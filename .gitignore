@@ -23,3 +23,6 @@ playwright-report/
 *.sqlite
 *.db-*
 *.sqlite-*
+
+# what a deploy from this checkout leaves behind (the stack's state is in its own state store)
+.alchemy
