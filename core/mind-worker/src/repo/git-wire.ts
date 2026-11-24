@@ -873,6 +873,12 @@ export function createGitWireTransport(input: {
       parseLsRefs(await post("git-upload-pack", encodeLsRefsRequest([ref]))).find(
         (entry) => entry.name === ref,
       )?.oid,
+    /** Every ref whose name starts with `prefix`, each with its commit: `refs/heads/` asks for the
+     *  branches. */
+    refsUnder: async (prefix: string): Promise<{ name: string; oid: string }[]> =>
+      parseLsRefs(await post("git-upload-pack", encodeLsRefsRequest([prefix]))).filter((entry) =>
+        entry.name.startsWith(prefix),
+      ),
     push: async (request: {
       newOid: string;
       oldOid: string;

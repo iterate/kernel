@@ -218,7 +218,7 @@ const IDEMPOTENT_CALLS: ReadonlySet<string> = new Set([
     ] satisfies (keyof StreamProcessorDurableObject)[]
   ).map((read) => `facets.get.${read}`),
   "repos.list",
-  ...["tip", "readFile", "modules", "listFiles", "log", "origin"].map(
+  ...["tip", "readFile", "modules", "listFiles", "log", "branches", "origin"].map(
     (verb) => `repos.get.${verb}`,
   ),
   "workspaces.list",

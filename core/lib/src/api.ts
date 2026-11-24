@@ -1312,7 +1312,12 @@ export type RepoHandle = InvokeHandle & {
     parent?: string | null;
   }): Promise<RepoCommitResult>;
   writeFile(path: string, content: string): Promise<RepoCommitResult>;
-  log(options?: { limit?: number }): Promise<RepoLogEntry[]>;
+  /** The newest commits, newest first, each step along the commit's first parent: from main's
+   *  tip, or `from` any commit (a branch's tip, which reads a proposal's own commits). */
+  log(options?: { limit?: number; from?: string }): Promise<RepoLogEntry[]>;
+  /** Every branch with its newest commit. The mind reads and publishes `main`; a push to any
+   *  other branch changes nothing that runs. */
+  branches(): Promise<{ name: string; commitOid: string }[]>;
   /** Lands the tip's `repo/commit-completed` fact again, and answers the tip. On a stack whose
    *  queue has the repo's Artifacts subscription (the config repo's, made at each deploy), a
    *  `git push` to the repo's remote lands the fact by itself, so `/repos/config` publishes. Call

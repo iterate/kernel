@@ -109,6 +109,7 @@ export const repoVerbs = [
   "commitFiles",
   "writeFile",
   "log",
+  "branches",
   "origin",
   "setOrigin",
   "pull",
@@ -881,13 +882,31 @@ export class RepoFacet extends StreamProcessorDurableObject<
     return this.commitFiles({ message: `write ${path}`, changes: [{ path, content }] });
   }
 
-  async log(options: { limit?: number } = {}): Promise<RepoLogEntry[]> {
+  // EVERY BRANCH, with its newest commit. The mind reads `main` and publishes it. Any other branch
+  // is somebody's proposal: a push to it publishes nothing (the reduce above takes main's alone).
+  async branches(): Promise<{ name: string; commitOid: string }[]> {
+    await this.#created();
+    const heads = "refs/heads/";
+    const transport = await this.#transport("read");
+    return (await transport.refsUnder(heads))
+      .map(({ name, oid }) => ({ name: name.slice(heads.length), commitOid: oid }))
+      .sort((a, b) => (a.name < b.name ? -1 : 1));
+  }
+
+  // From main's tip, or `from` any commit: a branch's tip, which is how a proposal's own commits
+  // are read. Each step follows the commit's first parent.
+  async log(options: { limit?: number; from?: string } = {}): Promise<RepoLogEntry[]> {
     await this.#created();
     const limit = options.limit ?? 20;
     if (!Number.isInteger(limit) || limit < 1)
       throw new Error(`repo.log: limit must be a positive integer (got ${String(limit)})`);
+    const from = z
+      .string()
+      .regex(/^[a-f0-9]{40}$/)
+      .optional()
+      .parse(options.from);
     const transport = await this.#transport("read");
-    const tip = await transport.tipOf(REF);
+    const tip = from || (await transport.tipOf(REF));
     if (!tip) return [];
     const objects = new Map<string, RawGitObject>(
       (await transport.fetchObjects({ wants: [tip], deepen: limit })).map((o) => [o.oid, o]),

@@ -201,6 +201,27 @@ test("a whole-tip fetch that fails does not stop the next: the read queued behin
   expect(git).toMatchObject({ packs: 2, mostPacksInFlight: 1 });
 });
 
+test("a repo lists its branches, each with its newest commit, and reads the history of any of them", async () => {
+  const [proposal, newest, first] = await commitsOf(["a proposal", "two", "one"]);
+  const repo = repoWith([]);
+  serveGit(repo.storage, [proposal!, newest!, first!], {
+    artifacts: newest!.oid,
+    branches: { "a-proposal": proposal!.oid },
+  });
+
+  expect(await repo.facet.branches()).toEqual([
+    { name: "a-proposal", commitOid: proposal!.oid },
+    { name: "main", commitOid: newest!.oid },
+  ]);
+  // from the branch's tip: its own commit, then main's that it stands on
+  expect(await gitLog(repo.facet, { from: proposal!.oid, limit: 2 })).toMatchObject([
+    { oid: proposal!.oid, message: "a proposal", parents: [newest!.oid] },
+    { oid: newest!.oid, message: "two", parents: [first!.oid] },
+  ]);
+  // with no `from`, main's
+  expect(await gitLog(repo.facet, { limit: 1 })).toMatchObject([{ oid: newest!.oid }]);
+});
+
 test("a pull's merge fetches its two tips one after the other", async () => {
   const [theirs, ours] = await commitsOf(["two", "one"]);
   const repo = repoWith([]);
@@ -330,6 +351,12 @@ function facetStorage() {
   };
 }
 
+/** The facet's own `log`: the facet that `repoWith` hosts answers `log` from the oids the test
+ *  gave it, so the git log itself is read through the class. */
+function gitLog(facet: RepoFacet, options: { from?: string; limit: number }) {
+  return RepoFacet.prototype.log.call(facet, options);
+}
+
 type Commit = { oid: string; objects: { payload: Uint8Array; type: GitObjectType }[] };
 
 /** Commits of one file each, newest first, each the child of the next: `notes.md` is its word. */
@@ -370,7 +397,7 @@ async function commitsOf(words: string[]): Promise<Commit[]> {
 function serveGit(
   storage: ReturnType<typeof facetStorage>,
   history: Commit[],
-  tips: { artifacts: string; origin?: string },
+  tips: { artifacts: string; origin?: string; branches?: Record<string, string> },
 ) {
   const until = Date.now() + 3_600_000;
   void storage.put("git-remote", "https://artifacts.example/config.git");
@@ -395,7 +422,10 @@ function serveGit(
       const tip = new URL(request.url).hostname === "origin.example" ? tips.origin : tips.artifacts;
       if (body.includes("command=ls-refs")) {
         git.lsRefs += 1;
-        return gitAnswer([pktLine(`${tip} refs/heads/main`)]);
+        const others = Object.entries(tips.branches || {}).map(([name, oid]) =>
+          pktLine(`${oid} refs/heads/${name}`),
+        );
+        return gitAnswer([pktLine(`${tip} refs/heads/main`), ...others]);
       }
       const want = history.findIndex(({ oid }) => body.includes(`want ${oid}`));
       if (body.includes("deepen 1\n")) {
