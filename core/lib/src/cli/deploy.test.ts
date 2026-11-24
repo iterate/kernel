@@ -98,7 +98,8 @@ test("the names asked about come from the person's name and words: the -erate na
 /** The repos a new mind is born with: iterate's own, each cloned from the mind that hosts them. */
 const iteratesRepos = ["home", "kernel", "stdlib", "dash", "tasks", "git", "config"].map((name) => ({
   path: `/repos/${name}`,
-  origin: `https://git.mindlew.com/repos/${name}`,
+  // each from the repo of its own name, but the config, which starts as the template
+  origin: `https://git.mindlew.com/repos/${name === "config" ? "config-template" : name}`,
 }));
 
 const answers = {
