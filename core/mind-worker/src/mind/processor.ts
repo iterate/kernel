@@ -19,7 +19,7 @@ import {
   type WorkerManifest,
 } from "core-itx";
 import { MindContract, type MindState } from "./contract.ts";
-import { configPointer, probedConfig, repoCall, type MindPublisher } from "./publication.ts";
+import { configPointer, probedConfig, type MindPublisher } from "./publication.ts";
 import { gatheredTree, treeKeyOf, type TreeCommits } from "./tree.ts";
 
 // a publication resolves its npm dependencies from esm.sh
@@ -345,8 +345,18 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
       }
       if (!origin || state.repoTips[path] || this.#cloneTried.has(path)) continue;
       this.#cloneTried.add(path);
-      await call(repoCall(path, "setOrigin", origin));
-      await call(repoCall(path, "pull", { remote: origin }));
+      // Through the mind's collection, as any caller reaches a repo, and never the repo's own
+      // facet: a pull goes out through its caller's egress, which is `/`'s `itx.fetch` here, and a
+      // facet that is called directly has no caller to take one from, so it refuses the pull.
+      const ofRepo = (verb: string, ...args: unknown[]): ItxExpression => [
+        "itx",
+        "builtins",
+        "repos",
+        ["get", path],
+        [verb, ...args],
+      ];
+      await call(ofRepo("setOrigin", origin));
+      await call(ofRepo("pull", { remote: origin }));
     }
   }
 

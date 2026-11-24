@@ -810,19 +810,24 @@ function mindOf({
   // The processor asks the root for its own row and schedules alone: a publication reads the
   // repos through its publisher.
   const invoke = async (expression: ItxExpression) => {
-    // a repo is made through the mind's collection, and cloned through its own facet
+    // A repo is made, and cloned, through the mind's collection (`itx.builtins.repos`): a pull
+    // goes out through its caller's egress, which the collection hands the repo. A pull asked of
+    // the repo's own facet (`cd(path).facets.get("repo")`) is one that a real repo refuses.
     const [verb, ...args] = expression.at(-1) as [string, ...unknown[]];
     const at = expression[2];
     if (at === "repos" && verb === "create") {
       root.did.push(`create ${args[0]}`);
       return { path: args[0] };
     }
-    if (Array.isArray(at) && at[0] === "cd" && String(at[1]).startsWith("/repos/")) {
+    const got = expression[3];
+    if (at === "repos" && Array.isArray(got) && got[0] === "get") {
       root.did.push(
-        [verb, at[1], ...args.map((arg) => (typeof arg === "string" ? arg : JSON.stringify(arg)))].join(" "),
+        [verb, got[1], ...args.map((arg) => (typeof arg === "string" ? arg : JSON.stringify(arg)))].join(" "),
       );
       return {};
     }
+    if (Array.isArray(at) && at[0] === "cd" && String(at[1]).startsWith("/repos/") && verb === "pull")
+      throw new Error(`repo ${at[1]}: a pull or push goes through its caller's egress`);
     const rootsOwn = ofTheRoot(expression);
     if (rootsOwn) return rootsOwn.answer;
     throw new Error(`the test's root has no ${JSON.stringify(expression)}`);
