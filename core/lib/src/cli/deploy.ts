@@ -155,18 +155,24 @@ type DeployedMind = z.infer<typeof DeployedConfig> & {
 const SOURCE_OF_REPOS = "https://git.mindlew.com/repos";
 
 /** THE REPOS A NEW MIND IS BORN WITH: the wiring that is the mind's code (`config`), the code it
- *  imports (`stdlib` and the apps), and `kernel` and `home` to read. Each is cloned from
- *  `reposFrom`, the address under which a mind serves its repos. `none` gives each no origin:
- *  the mind starts with empty repos, which get their code by pushes. That is how the mind that
- *  hosts iterate's own source began, since it had nowhere to clone from. */
+ *  imports (`stdlib` and the apps), and `kernel` and `home` to read. Each is cloned from the repo
+ *  of its own name under `reposFrom`, the address under which a mind serves its repos. But
+ *  `config` is cloned from `config-template`: a mind's config is its own and private, so the mind
+ *  that hosts the source serves beside its own the one that every mind starts with.
+ *
+ *  `none` gives each repo no origin: the mind starts with empty repos, which get their code by
+ *  pushes. That is how the mind that hosts iterate's own source began, since it had nowhere to
+ *  clone from. */
 function startingRepos(reposFrom: string) {
   if (reposFrom !== "none" && !z.url().safeParse(reposFrom).success)
     throw new Error(
       `--repos-from ${reposFrom} is no address: give the one under which a mind serves its repos (https://git.<its domain>/repos), or none.`,
     );
+  const source = reposFrom.replace(/\/$/, "");
   return ["home", "kernel", "stdlib", "dash", "tasks", "git", "config"].map((name) => ({
     path: `/repos/${name}`,
-    origin: reposFrom === "none" ? null : `${reposFrom.replace(/\/$/, "")}/${name}`,
+    origin:
+      reposFrom === "none" ? null : `${source}/${name === "config" ? "config-template" : name}`,
   }));
 }
 const STARTING_ENTRY = { repo: "/repos/config", module: "worker.ts" };

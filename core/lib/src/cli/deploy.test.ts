@@ -148,11 +148,16 @@ test("an owner's address is an email address that is not at the mind's own domai
   expect(() => deployConfigOf({ ...answers, owner: undefined })).toThrow(/is an email address/);
 });
 
-test("a new mind's repos are cloned from the address that --repos-from names, or start empty with none; anything else is refused", () => {
+test("a new mind's repos are cloned from the address that --repos-from names, its config from the template there, or start empty with none; anything else is refused", () => {
   const reposOf = (reposFrom: string) => deployConfigOf({ ...answers, reposFrom }).repos;
   expect(reposOf("https://git.ada-labs.com/repos/")).toContainEqual({
     path: "/repos/stdlib",
     origin: "https://git.ada-labs.com/repos/stdlib",
+  });
+  // a mind's config is its own: the new one starts as the template, never as that mind's config
+  expect(reposOf("https://git.ada-labs.com/repos/")).toContainEqual({
+    path: "/repos/config",
+    origin: "https://git.ada-labs.com/repos/config-template",
   });
   // the mind that hosts the source has nowhere to clone from: its repos get their code by pushes
   expect(reposOf("none")).toContainEqual({ path: "/repos/stdlib", origin: null });
