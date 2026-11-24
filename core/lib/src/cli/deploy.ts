@@ -83,6 +83,8 @@ export type DeployInput = {
   mailForwardTo?: string;
   /** the share of requests whose trace is kept, 0 to 1; `default` is every one (`deployConfigOf`) */
   traceSampling?: string;
+  /** where a new mind's repos are cloned from; `none` starts them empty (`deployConfigOf`) */
+  reposFrom?: string;
   yes?: boolean;
   buy?: boolean;
   eraseRecords?: boolean;
@@ -152,12 +154,21 @@ type DeployedMind = z.infer<typeof DeployedConfig> & {
  *  serves each of its public repos to anyone at `https://git.<its domain>/repos/<name>`. */
 const SOURCE_OF_REPOS = "https://git.mindlew.com/repos";
 
-/** THE REPOS A NEW MIND IS BORN WITH, each cloned from iterate's own: the wiring that is the
- *  mind's code (`config`), the code it imports (`stdlib` and the apps), and `kernel` and `home`
- *  to read. A mind that is there keeps the list it was deployed with. */
-const STARTING_REPOS = ["home", "kernel", "stdlib", "dash", "tasks", "git", "config"].map(
-  (name) => ({ path: `/repos/${name}`, origin: `${SOURCE_OF_REPOS}/${name}` }),
-);
+/** THE REPOS A NEW MIND IS BORN WITH: the wiring that is the mind's code (`config`), the code it
+ *  imports (`stdlib` and the apps), and `kernel` and `home` to read. Each is cloned from
+ *  `reposFrom`, the address under which a mind serves its repos. `none` gives each no origin:
+ *  the mind starts with empty repos, which get their code by pushes. That is how the mind that
+ *  hosts iterate's own source began, since it had nowhere to clone from. */
+function startingRepos(reposFrom: string) {
+  if (reposFrom !== "none" && !z.url().safeParse(reposFrom).success)
+    throw new Error(
+      `--repos-from ${reposFrom} is no address: give the one under which a mind serves its repos (https://git.<its domain>/repos), or none.`,
+    );
+  return ["home", "kernel", "stdlib", "dash", "tasks", "git", "config"].map((name) => ({
+    path: `/repos/${name}`,
+    origin: reposFrom === "none" ? null : `${reposFrom.replace(/\/$/, "")}/${name}`,
+  }));
+}
 const STARTING_ENTRY = { repo: "/repos/config", module: "worker.ts" };
 
 export function deployConfigOf(answers: {
@@ -169,6 +180,7 @@ export function deployConfigOf(answers: {
   egressGateway?: string;
   mailForwardTo?: string;
   traceSampling?: string;
+  reposFrom?: string;
   deployed?: DeployedMind;
 }) {
   const { deployed } = answers;
@@ -233,7 +245,8 @@ export function deployConfigOf(answers: {
     mindId: deployed?.mindId,
     controlPlaneHostname,
     ownerEmails,
-    repos: kept?.repos || STARTING_REPOS,
+    // a mind that is there keeps the repos it was deployed with: after birth they move by git
+    repos: kept?.repos || startingRepos(answers.reposFrom || SOURCE_OF_REPOS),
     entry: kept?.entry || STARTING_ENTRY,
     topology: deployed?.topology || ("full-cloudflare" as const),
     alchemy: { ...kept?.alchemy, stageName: deployed?.stageName || stageNameOf(answers.domain) },
@@ -2113,6 +2126,7 @@ export async function deployMind(input: DeployInput) {
       egressGateway: input.egressGateway,
       mailForwardTo: input.mailForwardTo,
       traceSampling: input.traceSampling,
+      reposFrom: input.reposFrom,
       deployed: mind,
     });
     const { controlPlaneHostname } = config;

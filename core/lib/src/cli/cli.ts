@@ -253,6 +253,12 @@ const launcherProcedures = {
           .describe(
             "Forward each mail to the mind there as it arrived, a verified destination address of the account's Email Routing; none stops it (default: none; for a mind that is there already: the one it has)",
           ),
+        reposFrom: z
+          .string()
+          .optional()
+          .describe(
+            "Where a new mind's repos are cloned from: the address under which a mind serves its repos (https://git.<its domain>/repos); none starts the mind with empty repos, which get their code by pushes (default: iterate's own repos; a mind that is there already keeps the repos it has)",
+          ),
         traceSampling: z
           .string()
           .optional()
