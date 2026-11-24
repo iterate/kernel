@@ -1,17 +1,23 @@
-// The probe admits a commit: its main module's default export is an `IterateConfigEntrypoint` that
-// constructs. Only the platform writes the pointer, `itx.config` (caller.ts `refuseNonPlatformWrites`).
+// The probe admits a tree of the mind's repos (tree.ts): its entry module's default export is an
+// `IterateConfigEntrypoint` that constructs. Only the platform writes the pointer, `itx.config`
+// (caller.ts `refuseNonPlatformWrites`).
 import type { ItxExpression } from "iterate/expression";
+import { failureKind, isPlatformFailureKind } from "iterate/platform-retry";
 import type { StreamEventInput } from "iterate/stream/processor";
 import { z } from "zod";
 import type { WorkerManifest } from "core-itx";
+import type { MindRepos } from "../config.ts";
 import { readPackage } from "../context/module-resolution.ts";
+import type { TreeCommits } from "./tree.ts";
 
-// The config repo's files at a commit: text, or `{ base64 }` for a file that is not text.
+// Files by path: text, or `{ base64 }` for a file that is not text. One repo's at a commit, or
+// the tree of several repos.
 type RepoFiles = Record<string, string | { base64: string }>;
 
 export type MindPublisher = {
-  head(): Promise<string | null>;
-  files(commitOid: string): Promise<RepoFiles>;
+  /** The newest commit of the repo's `main`, or null when it has none. */
+  head(repoPath: string): Promise<string | null>;
+  files(repoPath: string, commitOid: string): Promise<RepoFiles>;
   // throws when it does not resolve
   identityOf(files: RepoFiles, mainModule: string): Promise<string>;
   probe(files: RepoFiles, mainModule: string): Promise<unknown>;
@@ -30,13 +36,36 @@ export async function probedConfig(
   modules: WorkerManifest["modules"];
   missing: ConfigMethod[];
 }> {
-  const { entry } = readPackage(files, "the config repo");
+  const { entry } = readPackage(files, "the mind's code");
   if (Object.hasOwn(files, PROBE_MODULE))
     throw new Error(`${PROBE_MODULE} is the platform's publication probe: rename that file`);
-  const modules = [...new Set([entry, ...publishedModules(files)])];
-  const identities = await Promise.all(
-    modules.map(async (module) => [module, await publisher.identityOf(files, module)] as const),
+  // The entry must load. Any other file at a repo's root is one of the mind's modules only when
+  // it loads as a Worker's module: a script for a laptop that sits there is left out, and no
+  // facet's class can live in it.
+  const others = await Promise.all(
+    publishedModules(files)
+      .filter((module) => module !== entry)
+      .map(async (module) => {
+        try {
+          return [module, await publisher.identityOf(files, module)] as const;
+        } catch (error) {
+          if (isPlatformFailureKind(failureKind(error))) throw error;
+          console.info({
+            event: "mind.file-is-no-module",
+            namespace: "mind",
+            message: "a file at a repo's root does not load as a Worker's module, so it is not one of the mind's modules",
+            module,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return undefined;
+        }
+      }),
   );
+  const identities = [
+    [entry, await publisher.identityOf(files, entry)] as const,
+    ...others.filter((identified) => identified !== undefined),
+  ];
+  const modules = identities.map(([module]) => module);
   const probeSource = { ...files, [PROBE_MODULE]: probeModule(entry, modules) };
   const answer = ProbeAnswer.parse(await publisher.probe(probeSource, PROBE_MODULE));
   if (!answer.configEntrypoint)
@@ -64,24 +93,31 @@ export async function probedConfig(
 
 // At the fixed point: through `itx.repos` a hop reads `/`'s rule table first, and a read in the
 // SNAPSHOT_TTL_MS before a publication's commit would hold that commit's answer as long.
-const CONFIG_REPO_FACET: ItxExpression = [
+export const repoCall = (repoPath: string, verb: string, ...args: unknown[]): ItxExpression => [
   "itx",
   "builtins",
-  ["cd", "/repos/config"],
+  ["cd", repoPath],
   "builtins",
   "facets",
   ["get", "repo"],
-];
-
-export const configRepoCall = (verb: string, ...args: unknown[]): ItxExpression => [
-  ...CONFIG_REPO_FACET,
   [verb, ...args],
 ];
 
-// `itx.config.modules` names the repo facet at the fixed point, and a row on `itx.config…` is the
+/** The mind facet's `tree`, at the fixed point: the files of a set of commits as one tree. */
+const TREE_OF_COMMITS: ItxExpression = [
+  "itx",
+  "builtins",
+  ["cd", "/"],
+  "builtins",
+  "facets",
+  ["get", "mind"],
+  "tree",
+];
+
+// `itx.config.modules` names the mind facet at the fixed point, and a row on `itx.config…` is the
 // platform's alone, so no rule anyone appends re-points what loads under the published identity.
 export function configPointer(
-  commitOid: string,
+  tree: { commits: TreeCommits; key: string; entry: MindRepos["entry"] },
   mainModule: string,
   manifest: WorkerManifest,
 ): StreamEventInput[] {
@@ -94,8 +130,8 @@ export function configPointer(
     rule(
       "itx.config.modules",
       "config-modules",
-      [...CONFIG_REPO_FACET, "files"],
-      "the config repo's files at a commit, as the published config's producer reads them",
+      TREE_OF_COMMITS,
+      "the files of the mind's repos at a set of commits, as one tree, as the published code's producer reads them",
     ),
     rule(
       "itx.config",
@@ -107,14 +143,16 @@ export function configPointer(
         [
           "get",
           {
-            source: ["itx", "config", ["modules", { commitOid }]],
-            cacheKey: commitOid,
+            source: ["itx", "config", ["modules", { commits: tree.commits, entry: tree.entry }]],
+            cacheKey: tree.key,
             mainModule,
             manifest,
           },
         ],
       ],
-      `the mind's published config: /repos/config at ${commitOid.slice(0, 12)}, publication ${manifest.generation}`,
+      `the mind's published code: ${Object.entries(tree.commits)
+        .map(([repoPath, commitOid]) => `${repoPath} at ${commitOid.slice(0, 12)}`)
+        .join(", ")}, publication ${manifest.generation}`,
     ),
   ];
 }
@@ -134,13 +172,15 @@ const ProbeAnswer = z.object({
   missing: z.array(ConfigMethod).default([]),
 });
 
-// The modules a facet's class may live in: those at the root, and each app's backend
-// (`apps/<name>/backend.ts`). Not every file: the probe loads each one, and a page's script is not
-// a Worker's module.
+// The modules a facet's class may live in: those at the root of each repo of the tree
+// (`stdlib/agents.ts`), and each app's backend inside a repo (`config/apps/<name>/backend.ts`). Not
+// every file: the probe loads each one, and a page's script is not a Worker's module. A test is
+// not one either: it imports what a Worker has not got.
 function publishedModules(files: RepoFiles): string[] {
   return Object.keys(files)
     .filter((path) => /\.(ts|mts|js|mjs)$/.test(path) && !path.endsWith(".d.ts"))
-    .filter((path) => !path.includes("/") || /^apps\/[^/]+\/backend\.[a-z]+$/.test(path))
+    .filter((path) => !/\.test\.[a-z]+$/.test(path))
+    .filter((path) => /^[^/]+\/([^/]+|apps\/[^/]+\/backend\.[a-z]+)$/.test(path))
     .sort();
 }
 

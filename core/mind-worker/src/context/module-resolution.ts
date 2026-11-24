@@ -79,6 +79,27 @@ function joinPath(fromModule: string, specifier: string): string {
   return out.join("/");
 }
 
+/** Whether `specifier`, read in `fromModule`, names a path above the source's root. `joinPath`
+ *  stops at the root, so without this check `../../x.ts` in `a/b.ts` would load `x.ts`. */
+function climbsAboveRoot(fromModule: string, specifier: string): boolean {
+  let depth = fromModule.split("/").length - 1;
+  for (const part of specifier.split("/")) {
+    if (part === "..") depth--;
+    else if (part !== "." && part !== "") depth++;
+    if (depth < 0) return true;
+  }
+  return false;
+}
+
+/** The code file that an import of `path` loads from `source`, as a bundler would find it. */
+function sourceFileAt(source: SourceFiles, path: string): string | undefined {
+  const candidates = [path, `${path}.ts`, `${path}.js`, `${path}/index.ts`, `${path}/index.js`];
+  if (path.endsWith(".js")) candidates.push(path.replace(/\.js$/, ".ts"));
+  return candidates.find(
+    (candidate) => Object.hasOwn(source, candidate) && /\.(js|mjs|ts|mts)$/.test(candidate),
+  );
+}
+
 type SpecifierEdit = { specifier: string; start: number; end: number; dynamic: boolean };
 
 // static specifiers are unquoted spans, dynamic ones include their quotes
@@ -221,6 +242,38 @@ function fileModule(content: string | { base64: string }): string {
   ].join("\n");
 }
 
+/** THE TOP-LEVEL FOLDERS THAT THE CODE REACHED FROM `entry` IMPORTS FROM, each with the first
+ *  file found importing from it. It follows relative imports alone, through the files that
+ *  `source` holds: a folder with no file in `source` is still named, which is how the mind
+ *  learns that the entry's graph needs a repo it has not read yet (mind/tree.ts). */
+export function importedTopFolders(
+  source: SourceFiles,
+  entry: string,
+  where: string,
+): { folder: string; importedBy: string }[] {
+  const folders = new Map<string, string>();
+  const seen = new Set([entry]);
+  const queue = [entry];
+  while (queue.length) {
+    const path = queue.pop()!;
+    const authored = source[path];
+    if (typeof authored !== "string") continue;
+    const code = /\.m?ts$/.test(path) ? stripTypes(authored, path, where) : authored;
+    for (const { specifier } of importsOf(code, path, where)) {
+      if (!isRelative(specifier) || climbsAboveRoot(path, specifier)) continue;
+      const joined = joinPath(path, specifier);
+      const folder = joined.split("/")[0]!;
+      if (joined.includes("/") && !folders.has(folder)) folders.set(folder, path);
+      const file = specifier.endsWith("/") ? undefined : sourceFileAt(source, joined);
+      if (file && !seen.has(file)) {
+        seen.add(file);
+        queue.push(file);
+      }
+    }
+  }
+  return [...folders].map(([folder, importedBy]) => ({ folder, importedBy }));
+}
+
 export async function resolveModules(
   source: SourceFiles,
   opts: ResolveOptions,
@@ -240,13 +293,7 @@ export async function resolveModules(
     );
   const out: ModuleMap = {};
   const outputName = (path: string) => path.replace(/\.(mts|ts|mjs|js)$/, "") + ".js";
-  const findSourceFile = (path: string): string | undefined => {
-    const candidates = [path, `${path}.ts`, `${path}.js`, `${path}/index.ts`, `${path}/index.js`];
-    if (path.endsWith(".js")) candidates.push(path.replace(/\.js$/, ".ts"));
-    return candidates.find(
-      (candidate) => Object.hasOwn(source, candidate) && /\.(js|mjs|ts|mts)$/.test(candidate),
-    );
-  };
+  const findSourceFile = (path: string) => sourceFileAt(source, path);
   const platformUsed: string[] = [];
   const npmSpecifiers = new Set<string>();
   // `read`: every file the resolution read, as code or as text. `queued`: the files loaded as code.
@@ -297,6 +344,8 @@ export async function resolveModules(
       if (specifier.startsWith("cloudflare:")) continue;
       let target: string;
       if (isRelative(specifier)) {
+        if (climbsAboveRoot(path, specifier))
+          throw new Error(`${where}: ${path} imports ${specifier}, which is above the source's root`);
         const joined = joinPath(path, specifier);
         const file = specifier.endsWith("/") ? undefined : findSourceFile(joined);
         if (specifier.endsWith("/")) {

@@ -9,6 +9,8 @@ const hostname = z
   .toLowerCase()
   .regex(/^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/, "a hostname");
 
+const repoPath = z.string().regex(/^\/repos\/[a-z0-9][a-z0-9-]*$/, "a repo path: /repos/<name>");
+
 export const MindConfig = z
   .strictObject({
     /** The mind's id: the SHA-256 of its signed genesis, 64 lowercase hex characters
@@ -25,6 +27,18 @@ export const MindConfig = z
     /** Where the mind Worker runs: in the stack, or elsewhere, connecting in through the
      *  boundary. */
     topology: z.enum(["full-cloudflare", "external-mind-connects-into-cloudflare-boundary"]),
+    /** THE REPOS THE MIND IS BORN WITH, each directly under `/repos`. At its first wake the mind
+     *  makes each one that it does not have yet: one with an `origin` is cloned from that public
+     *  git URL, with its history, and one whose `origin` is null is made empty and gets its
+     *  first commit by a push. A later deploy never touches a repo that exists. A template is
+     *  this list: another start for a mind is another list. The stack also asks Cloudflare to
+     *  tell the mind of every push to one of these repos. */
+    repos: z
+      .array(z.strictObject({ path: repoPath, origin: z.url().nullable() }))
+      .min(1),
+    /** THE MIND'S CODE: `module` of the repo `repo`, one of `repos`, answers every request, mail
+     *  and event. Its relative imports may reach into the other repos, which sit beside it. */
+    entry: z.strictObject({ repo: repoPath, module: z.string().min(1) }),
     alchemy: z.strictObject({
       /** The Alchemy stage, and the middle of every resource's name: `iterate-<stageName>-auth`.
        *  `iterate deploy` infers it from the first zone. At most 32 characters: the state store's
@@ -79,6 +93,10 @@ export const MindConfig = z
         "a zone of the mind, or one label under one: Cloudflare's certificate for a zone covers the zone and *.<zone> alone, so a deeper name would get a route and no certificate",
     },
   )
+  .refine(({ repos, entry }) => repos.some((repo) => repo.path === entry.repo), {
+    path: ["entry", "repo"],
+    error: "one of repos: the mind cannot load code from a repo it is not born with",
+  })
   .refine(
     ({ ownerEmails, cloudflare }) =>
       ownerEmails.every((email) =>

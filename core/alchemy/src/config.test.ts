@@ -131,7 +131,27 @@ function config() {
     controlPlaneHostname: "iterate.example.com",
     ownerEmails: ["ada@example.org"],
     topology: "full-cloudflare",
+    repos: [
+      { path: "/repos/config", origin: "https://git.example.org/repos/config" },
+      { path: "/repos/stdlib", origin: null },
+    ],
+    entry: { repo: "/repos/config", module: "worker.ts" },
     alchemy: { stageName: "example-com" },
     cloudflare: { accountId: "a".repeat(32), zones: ["example.com", "sub.example.net"] },
   };
 }
+
+void test("the mind's code is a module of one of the repos it is born with, each directly under /repos", () => {
+  const parsed = (changed: object) => MindConfig.safeParse({ ...config(), ...changed });
+  assert.equal(parsed({}).success, true);
+  // an entry in a repo that the mind is not born with
+  assert.deepEqual(
+    parsed({ entry: { repo: "/repos/elsewhere", module: "worker.ts" } }).error?.issues[0]?.path,
+    ["entry", "repo"],
+  );
+  // a repo deeper than one level cannot sit beside the others
+  assert.equal(parsed({ repos: [{ path: "/repos/apps/dash", origin: null }] }).success, false);
+  // an origin is a URL or null, never left out
+  assert.equal(parsed({ repos: [{ path: "/repos/config" }] }).success, false);
+  assert.equal(parsed({ repos: [] }).success, false);
+});

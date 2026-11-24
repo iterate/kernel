@@ -1,6 +1,6 @@
 import type { ScheduledAppend } from "iterate/api";
 import type { ItxExpression } from "iterate/expression";
-import { errorCode, jsonEqual } from "iterate/lib";
+import { errorCode } from "iterate/lib";
 import { identitiesAfterAccepted, identitiesAfterRefused } from "iterate/mind-identity-log";
 import { failureKind, isPlatformFailureKind } from "iterate/platform-retry";
 import {
@@ -11,8 +11,6 @@ import {
   type StreamEventInput,
   StreamProcessor,
 } from "iterate/stream/processor";
-import { pinDependencies } from "iterate/package-builds";
-import { z } from "zod";
 import {
   runningUnder,
   sha256Hex,
@@ -20,20 +18,9 @@ import {
   type ItxEntrypointScope,
   type WorkerManifest,
 } from "core-itx";
-import { readPackage } from "../context/module-resolution.ts";
-import { PLATFORM_AUTHOR } from "../repo/contract.ts";
 import { MindContract, type MindState } from "./contract.ts";
-import { configPointer, configRepoCall, probedConfig, type MindPublisher } from "./publication.ts";
-import { seedRepos, type SeedRepos } from "./seed-repos.ts";
-import {
-  seedOf,
-  templateChanges,
-  templateCommitMessage,
-  versionsWritten,
-  writtenWith,
-  type RepoFiles,
-  type TemplateKept,
-} from "./template-update.ts";
+import { configPointer, probedConfig, repoCall, type MindPublisher } from "./publication.ts";
+import { gatheredTree, treeKeyOf, type TreeCommits } from "./tree.ts";
 
 // a publication resolves its npm dependencies from esm.sh
 const PUBLICATION_BUDGET_MS = 60_000;
@@ -49,36 +36,21 @@ const ingressToConfig = () => ({
   payload: { target: ["itx", "config"] },
 });
 
-const filesOf = (changes: { path: string; content: string }[]) =>
-  Object.fromEntries(changes.map((file) => [file.path, file.content]));
+/** A repo that sits directly under `/repos`: only such a repo can be part of the mind's code
+ *  (tree.ts). */
+const isSiblingRepo = (path: string) => /^\/repos\/[^/]+$/.test(path);
 
-// What the config repo's facet answers to the template's update (iterate/api `RepoHandle`).
-const LogAnswer = z.array(
-  z.object({
-    oid: z.string(),
-    message: z.string(),
-    author: z.object({ email: z.string() }),
-    parents: z.array(z.string()),
-  }),
-);
-const FilesAnswer = z.record(z.string(), z.union([z.string(), z.object({ base64: z.string() })]));
-const CommitAnswer = z.object({ commitOid: z.string().nullable() });
-
-/** The config templates this build bundles (the generated config-templates.js, which the facet
- *  hands over): each folder of core/configs by its name, with its files. */
-export type ConfigTemplates = Record<string, { path: string; content: string }[]>;
-
-/** The facet's own storage, for what no event carries (template-update.ts `TemplateKept`). Not the
- *  reduced state: a root's row names the types it delivers at its birth, so a root born before
- *  this code would never be handed a new one. */
-export type KeptByTheFacet = {
-  template(): Promise<TemplateKept | undefined>;
-  keepTemplate(kept: TemplateKept): Promise<void>;
-};
+type OwedCommit = MindState["unpublishedCommits"][number];
 
 type PublicationAttempt =
-  | { kind: "admitted"; mainModule: string; manifest: WorkerManifest; missing: string[] }
-  // `superseded`: main moved on before the commit was looked at, which says nothing about it
+  | {
+      kind: "admitted";
+      tree: { commits: TreeCommits; key: string };
+      mainModule: string;
+      manifest: WorkerManifest;
+      missing: string[];
+    }
+  // `superseded`: a newer commit came before this one was looked at, which says nothing about it
   | { kind: "refused"; error: string; superseded?: true }
   // The head read is not the commit and no newer commit is known: the read is behind the commit's
   // own fact (the remote's ref answered before the push, or a newer commit's fact is still on its
@@ -100,44 +72,32 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
 
   private readonly getItx: () => ItxEntrypointScope & Disposable;
   private readonly publisher: () => MindPublisher;
-  private readonly kept: KeptByTheFacet;
-  private readonly templates: ConfigTemplates;
-  private readonly seedRepos: SeedRepos;
 
-  constructor(
-    getItx: () => ItxEntrypointScope & Disposable,
-    publisher: () => MindPublisher,
-    kept: KeptByTheFacet,
-    templates: ConfigTemplates,
-    /** The repos a new mind starts with beside its config (seed-repos.ts); none by default. */
-    seedRepos: SeedRepos = {},
-  ) {
+  constructor(getItx: () => ItxEntrypointScope & Disposable, publisher: () => MindPublisher) {
     super();
     this.getItx = getItx;
     this.publisher = publisher;
-    this.kept = kept;
-    this.templates = templates;
-    this.seedRepos = seedRepos;
   }
 
   // per incarnation; the durable ground is the state
   #creating = false;
   #retriedFailedCreation = false;
-  #templateFollowed = false;
+  /** The repos this incarnation already made, and those it already tried to clone: the fact of
+   *  a new repo reaches the state a moment after the call, and a clone that keeps failing is
+   *  tried once per incarnation, not at every pass. */
+  #repoMade = new Set<string>();
+  #cloneTried = new Set<string>();
   /** Whether this incarnation made the root's own subscription row match the contract, or is
    *  about to; false again after a try that failed. */
   #ownRowMatched = false;
   /** When this root last looked for the grants' daily refresh; 0 before the first look. */
   #grantRefreshLookedAt = 0;
-  // The template commit this incarnation made: known here before the record of it is kept.
-  #templateCommit: { commitOid: string; template: string } | undefined;
   // One publication runs at a time and drains, oldest first: a commit that lands while one is in
   // flight is next, without waiting for another delivery.
   #unpublished: MindState["unpublishedCommits"] = [];
   #handledThrough = 0;
   #publishing = false;
   #newestState: MindState | null = null;
-  #seedProbes = new Map<string, ReturnType<typeof probedConfig>>();
 
   override reduce({
     event,
@@ -153,8 +113,8 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
             };
       case "events.iterate.com/mind/created":
         return { ...state, creation: { status: "created", offset: event.offset } };
-      case "events.iterate.com/mind/stack-deployed":
-        return { ...state, stack: event.payload };
+      case "events.iterate.com/mind/configured":
+        return { ...state, configured: event.payload };
       // The two identity events count only with the platform's stamp, which the append boundary
       // writes and nobody else can (core/itx caller.ts `stampCaller`). The boundary refuses these
       // types from anyone else today; the stamp also holds for an event that an older build of
@@ -221,15 +181,27 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
             [event.payload.childPath]: { createdAt: event.createdAt },
           },
         };
-      case "events.iterate.com/repo/commit-completed":
-        if (event.payload.path !== "/repos/config") return undefined;
+      case "events.iterate.com/repo/commit-completed": {
+        const { path, commitOid } = event.payload;
+        if (!isSiblingRepo(path)) return undefined;
+        const repoTips = { ...state.repoTips, [path]: { commitOid, offset: event.offset } };
+        // A commit asks for a publication when its repo is part of what the mind runs, or may
+        // be what makes a publication possible: before the first one, and after a refused one.
+        const asks =
+          !state.published ||
+          state.publicationRefused ||
+          path === state.configured?.entry.repo ||
+          Object.hasOwn(state.published.commits, path);
+        if (!asks) return { ...state, repoTips };
         return {
           ...state,
-          configRepoTip: { commitOid: event.payload.commitOid, offset: event.offset },
+          repoTips,
+          newestAsking: { path, commitOid, offset: event.offset },
           unpublishedCommits: [
             ...state.unpublishedCommits,
             {
-              commitOid: event.payload.commitOid,
+              path,
+              commitOid,
               offset: event.offset,
               ...(event.source?.cause && {
                 cause: { ...event.source.cause, parent: `${event.path}@${event.offset}` },
@@ -237,25 +209,29 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
             },
           ],
         };
+      }
       case "events.iterate.com/mind/worker-updated": {
-        const { commitOid, generation } = event.payload;
+        const { commits, generation } = event.payload;
         return {
           ...state,
           unpublishedCommits: state.unpublishedCommits.filter(
             ({ offset }) => offset !== generation,
           ),
           lastPublicationFactOffset: event.offset,
-          publishedCommit: commitOid,
+          published: { commits },
+          publicationRefused: false,
         };
       }
       case "events.iterate.com/mind/worker-update-failed": {
-        const { generation, unavailable } = event.payload;
+        const { generation, unavailable, superseded } = event.payload;
         return {
           ...state,
           unpublishedCommits: unavailable
             ? state.unpublishedCommits
             : state.unpublishedCommits.filter(({ offset }) => offset !== generation),
           lastPublicationFactOffset: event.offset,
+          // the platform's own give-up and a commit that was overtaken say nothing about the code
+          publicationRefused: unavailable || superseded ? state.publicationRefused : true,
         };
       }
       case "events.iterate.com/mind/sandbox-image-configured":
@@ -281,7 +257,8 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
     // before is a publication of its own. A state that owes nothing starts no background work.
     this.#unpublished = state.unpublishedCommits;
     const publisher = this.publisher();
-    if (this.#nextOwed() && !this.#publishing) {
+    // A publication needs the config's entry, which `mind/configured` brings.
+    if (state.configured && this.#nextOwed() && !this.#publishing) {
       this.#publishing = true;
       runInBackground(async () => {
         try {
@@ -304,15 +281,8 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
         } finally {
           this.#publishing = false;
         }
-        // The template's update waited for this drain, and the drain's own outcome was delivered
-        // while it still ran: no later delivery is owed, so it starts here.
-        await this.#followTemplateOnce(append);
       });
     }
-    // A NEWER TEMPLATE, once per incarnation (`#followTemplateOnce`): now when nothing is owed, else
-    // at the end of the publication above. A deploy restarts the root, whose next wake is
-    // delivered here.
-    if (this.#templateMayFollow()) runInBackground(() => this.#followTemplateOnce(append));
     // The root's own row takes the contract's event types, once per incarnation (`#matchOwnRow`).
     if (!this.#ownRowMatched) {
       this.#ownRowMatched = true;
@@ -330,16 +300,15 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
       );
       return;
     }
-    if (state.creation?.status !== "requested" || this.#creating) return;
-    // seeded, its publication not landed yet: the publication fact's delivery lands the certificate
-    if (state.configRepoTip && state.lastPublicationFactOffset === null) return;
+    // The config says which repos the mind is born with: nothing is made before it has come.
+    if (state.creation?.status !== "requested" || this.#creating || !state.configured) return;
     this.#creating = true;
     runInBackground(async () => {
       try {
-        if (!state.configRepoTip) {
-          await this.#seed(publisher);
-          return;
-        }
+        await this.#makeMissingRepos(state);
+        // THE MIND IS CREATED WHEN ITS CODE RUNS: after the first publication. A mind whose
+        // repos are empty waits here for the pushes that fill them.
+        if (!state.published) return;
         // The publication's batch already pointed the ingress: this repeat only waits out its fence.
         await append(ingressToConfig());
         await append({
@@ -358,61 +327,27 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
     });
   }
 
-  async #seed(publisher: MindPublisher): Promise<void> {
-    // one stub a call: the template's download outlasts any one of them
+  /** THE REPOS OF THE CONFIG THAT THE MIND DOES NOT HAVE YET are made, each cloned from its origin
+   *  when the config gives one. A repo that exists is never touched, except for one case: a repo
+   *  with an origin and still no commit is a clone that did not finish, and is tried again, once
+   *  in each incarnation. A clone's pull lands the commit's fact on `/`, which asks for the
+   *  publication. */
+  async #makeMissingRepos(state: MindState): Promise<void> {
+    // one stub a call: a clone outlasts any one of them
     const call = async (expression: ItxExpression) => {
       using itx = this.getItx();
       return await itx.invoke(expression);
     };
-    const repo = call(["itx", "builtins", "repos", ["create", "/repos/config"]]);
-    // The loader refuses a ref that moves (`…@main`), so the seed pins them; one that cannot be
-    // pinned fails the creation.
-    const files = (async () => {
-      const changes = await pinDependencies(this.#templateFilesOf("default"));
-      readPackage(filesOf(changes), "The config template");
-      return changes;
-    })();
-    const probed = files.then((changes) => probedConfig(filesOf(changes), publisher));
-    // the publication reads its outcome; one no publication reads is no unhandled rejection
-    probed.catch(() => {});
-    // Only on an unborn `main` (`parent: null`): `create` answers before the certificate, so the
-    // config repo may be written meanwhile, and the seed must never put its files back over that.
-    const [repoMade, filesMade] = await Promise.allSettled([repo, files]);
-    if (repoMade.status === "rejected") throw repoMade.reason;
-    let commitOid: string | null;
-    try {
-      if (filesMade.status === "rejected") throw filesMade.reason;
-      const changes = filesMade.value;
-      const seeded = (await call(
-        configRepoCall("commitFiles", {
-          message: "seed: core/configs/default",
-          changes,
-          parent: null,
-        }),
-      )) as { commitOid: string | null; changedPaths: string[] };
-      commitOid = seeded.commitOid;
-      if (
-        commitOid &&
-        jsonEqual([...seeded.changedPaths].sort(), changes.map((file) => file.path).sort())
-      )
-        this.#seedProbes.set(commitOid, probed);
-    } catch (error) {
-      // A main born before this mind (its Artifacts repo outlived the deployment) has no fact on
-      // this log for the follower to publish: `announceTip` lands one.
-      commitOid = (await call(configRepoCall("announceTip"))) as string | null;
-      if (!commitOid) throw error;
-      console.info({
-        event: "mind.seed-on-born-main",
-        namespace: "mind",
-        message:
-          "the seed threw with main born — the repo is older than this mind, or an earlier attempt seeded it, or a commit got there first (the seed refused itself), or the seed landed without its answer: main's tip is the mind's config, announced for publication",
-        commitOid,
-        error: error instanceof Error ? error.message : String(error),
-      });
+    for (const { path, origin } of state.configured!.repos) {
+      if (!state.repos[path] && !this.#repoMade.has(path)) {
+        await call(["itx", "builtins", "repos", ["create", path]]);
+        this.#repoMade.add(path);
+      }
+      if (!origin || state.repoTips[path] || this.#cloneTried.has(path)) continue;
+      this.#cloneTried.add(path);
+      await call(repoCall(path, "setOrigin", origin));
+      await call(repoCall(path, "pull", { remote: origin }));
     }
-    if (!commitOid) throw new Error("the config repo's seed left main unborn");
-    // the other repos the build names, after the config's seed: best effort, it never throws
-    await seedRepos(call, this.seedRepos);
   }
 
   /** THE ROOT'S OWN SUBSCRIPTION ROW names the event types that reach this processor, and a
@@ -433,16 +368,6 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
         error: error instanceof Error ? error.message : String(error),
       });
     }
-  }
-
-  // Created, nothing owed, no publication running, and not compared yet in this incarnation.
-  #templateMayFollow(): boolean {
-    return (
-      this.#newestState?.creation?.status === "created" &&
-      !this.#nextOwed() &&
-      !this.#publishing &&
-      !this.#templateFollowed
-    );
   }
 
   /** THE PERSONS' GRANTS THAT THE ITERATE CLOUD BROKERS ARE REFRESHED ONCE A DAY
@@ -468,7 +393,7 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
     if (Date.now() - this.#grantRefreshLookedAt < GRANT_REFRESH_LOOK_EVERY_MS) return;
     this.#grantRefreshLookedAt = Date.now();
     try {
-      // one stub a call, as the seed does
+      // one stub a call: no stub outlasts its call
       const call = async (...steps: ItxExpression) => {
         using itx = this.getItx();
         return await itx.invoke(["itx", "builtins", ...steps]);
@@ -517,202 +442,14 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
     }
   }
 
-  // A config repo is seeded once, and this code bundles the template it was built with: a mind
-  // seeded from an older one gets what that adds (template-update.ts). Never throws.
-  async #followTemplateOnce(
-    append: (...events: EmittedEventInput<typeof MindContract>[]) => Promise<unknown>,
-  ): Promise<void> {
-    if (!this.#templateMayFollow()) return;
-    this.#templateFollowed = true;
-    try {
-      const followed = await this.#followTemplate();
-      if (!followed) return;
-      if (followed.fact) await append(followed.fact);
-      await this.kept.keepTemplate(followed.kept);
-    } catch (error) {
-      // the next incarnation tries again: a commit made meanwhile only moved the tip
-      console.info({
-        event: "mind.template-not-followed",
-        namespace: "mind",
-        message: "the config repo was not compared with the bundled template",
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
-  // What to keep, and the fact to append when there is something to say. Compared once for each
-  // set of bundled templates. Nothing is kept when the commit is refused: the next incarnation
-  // compares again.
-  async #followTemplate() {
-    const hash = await sha256Hex(JSON.stringify(this.templates));
-    const kept = await this.kept.template();
-    // The same templates are compared again only where an app was left old and the repo moved
-    // since: its owner may have made the app's files the platform's again.
-    const tipNow = this.#newestState?.configRepoTip?.commitOid;
-    const sameTemplates = kept?.hash === hash;
-    if (sameTemplates && !(kept.leftOldAt && tipNow && kept.leftOldAt !== tipNow)) return undefined;
-    const call = async (expression: ItxExpression) => {
-      using itx = this.getItx();
-      return await itx.invoke(expression);
-    };
-    // the repo's facet answers an itx expression, which is typed `unknown`: each answer is parsed
-    const filesAt = async (commitOid: string) =>
-      FilesAnswer.parse(await call(configRepoCall("files", { commitOid })));
-    // 50 commits back: a seed older than that is out of reach, and the template then only adds
-    // the files the repo lacks
-    const log = LogAnswer.parse(await call(configRepoCall("log", { limit: 50 })));
-    const tip = log[0]?.oid;
-    if (!tip) return undefined;
-    const current = await filesAt(tip);
-    const hashesOf = async (files: RepoFiles) =>
-      Object.fromEntries(
-        await Promise.all(
-          Object.entries(files)
-            .filter((file): file is [string, string] => typeof file[1] === "string")
-            .map(async ([path, content]) => [path, await sha256Hex(content)] as const),
-        ),
-      );
-    // The platform's record of what it wrote. The seed commit writes no record, so a mind's first
-    // comparison starts from its seed: every file of that commit is the platform's.
-    const seed = kept?.written ? undefined : seedOf(log, PLATFORM_AUTHOR.email);
-    const seeded = seed && (seed.oid === tip ? current : await filesAt(seed.oid));
-    const written = kept?.written || (seeded ? await hashesOf(seeded) : {});
-    const manifest = typeof current["package.json"] === "string" ? current["package.json"] : "";
-    const name =
-      kept?.template ||
-      seed?.template ||
-      /"name":\s*"@iterate-com\/config-([\w-]+)"/.exec(manifest)?.[1] ||
-      "";
-    if (!Object.hasOwn(this.templates, name)) return { kept: { ...kept, hash }, fact: undefined };
-    const template = await pinDependencies(this.#templateFilesOf(name));
-    const now = await hashesOf(current);
-    // every version the record keeps counts: a file put back to an older one is the platform's
-    const untouched = new Set(
-      Object.keys(written).filter(
-        (path) => Object.hasOwn(now, path) && versionsWritten(written[path]).includes(now[path]!),
-      ),
-    );
-    const {
-      changes,
-      added,
-      replaced,
-      platforms,
-      leftAlone,
-      leftBehind,
-      putBack,
-      appsLeftOld,
-      heldBack,
-      refused,
-      packagesAdded,
-      packagesOlder,
-    } = templateChanges({
-      template,
-      current,
-      written: new Set(Object.keys(written)),
-      untouched,
-    });
-    if (refused.length > 0)
-      console.warn({
-        event: "mind.template-refused",
-        namespace: "mind",
-        message:
-          "the template's update would have left a config repo that does not load, so it wrote nothing",
-        template: name,
-        refused,
-      });
-    for (const app of appsLeftOld)
-      console.info({
-        event: "mind.template-app-left-old",
-        namespace: "mind",
-        message: "the template's newer version of an app was not written: the app stays whole",
-        ...app,
-      });
-    // only on the tip that was read: a commit made meanwhile refuses this one
-    const commit = changes.length
-      ? CommitAnswer.parse(
-          await call(
-            configRepoCall("commitFiles", {
-              message: templateCommitMessage(name),
-              changes,
-              parent: tip,
-            }),
-          ),
-        )
-      : null;
-    if (commit?.commitOid) this.#templateCommit = { commitOid: commit.commitOid, template: name };
-    const contents = new Map(template.map((file) => [file.path, file.content]));
-    const nowWritten = Object.fromEntries(
-      await Promise.all(
-        platforms.map(
-          async (path) =>
-            [path, writtenWith(written[path], await sha256Hex(contents.get(path)!))] as const,
-        ),
-      ),
-    );
-    return {
-      kept: {
-        hash,
-        template: name,
-        written: { ...written, ...nowWritten },
-        commit: commit?.commitOid || kept?.commit,
-        ...((appsLeftOld.length > 0 || heldBack.length > 0 || refused.length > 0) && {
-          leftOldAt: commit?.commitOid || tip,
-        }),
-      },
-      // a comparison of the same templates again says only what it wrote
-      fact:
-        changes.length ||
-        ((leftAlone.length || leftBehind.length || refused.length) && !sameTemplates)
-          ? {
-              type: "events.iterate.com/mind/template-applied" as const,
-              idempotencyKey: `mind/template-applied:${hash.slice(0, 16)}:${tip}`,
-              payload: {
-                template: name,
-                commitOid: commit?.commitOid || null,
-                added,
-                replaced,
-                leftAlone,
-                leftBehind,
-                putBack,
-                appsLeftOld,
-                heldBack,
-                refused,
-                packagesAdded,
-                packagesOlder,
-              },
-            }
-          : undefined,
-    };
-  }
-
-  // The template that `commitOid` applied, when it is the platform's last template commit: this
-  // incarnation's, or the one the record keeps from an earlier incarnation.
-  async #templateOf(commitOid: string): Promise<string | undefined> {
-    if (this.#templateCommit?.commitOid === commitOid) return this.#templateCommit.template;
-    const kept = await this.kept.template();
-    return kept?.commit === commitOid ? kept.template : undefined;
-  }
-
-  #templateFilesOf(name: string) {
-    const files = Object.hasOwn(this.templates, name) ? this.templates[name] : undefined;
-    if (!files)
-      throw new Error(
-        `no config template ${JSON.stringify(name)}: this build bundles ${Object.keys(this.templates).join(", ")} (core/configs)`,
-      );
-    return files;
-  }
-
-  #nextOwed(): MindState["unpublishedCommits"][number] | undefined {
+  #nextOwed(): OwedCommit | undefined {
     return this.#unpublished.find(({ offset }) => offset > this.#handledThrough);
   }
 
   // The pointer and `mind/worker-updated` land in one batch, so no state of `/` holds either
   // without the other. True once the outcome landed, false after a give-up.
-  async #publish(
-    commit: { commitOid: string; offset: number },
-    publisher: MindPublisher,
-  ): Promise<boolean> {
-    const { commitOid } = commit;
+  async #publish(commit: OwedCommit, publisher: MindPublisher): Promise<boolean> {
+    const trigger = { path: commit.path, commitOid: commit.commitOid };
     const generation = commit.offset;
     const giveUpAt = Date.now() + PUBLICATION_BUDGET_MS;
     let lastFailure: unknown;
@@ -724,7 +461,7 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
       let budget: ReturnType<typeof setTimeout> | undefined;
       try {
         attempt = await Promise.race([
-          this.#attemptPublication(commitOid, generation, publisher),
+          this.#attemptPublication(commit, publisher),
           new Promise<never>((_, reject) => {
             budget = setTimeout(
               () =>
@@ -750,34 +487,30 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
         continue;
       }
       if (attempt.kind === "refused") {
-        const refused: StreamEventInput[] = [
-          {
-            type: "events.iterate.com/mind/worker-update-failed",
-            idempotencyKey: `mind/publication:${generation}`,
-            payload: { commitOid, generation, error: attempt.error },
+        await landOnce(publisher, {
+          type: "events.iterate.com/mind/worker-update-failed",
+          idempotencyKey: `mind/publication:${generation}`,
+          payload: {
+            trigger,
+            generation,
+            error: attempt.error,
+            ...(attempt.superseded && { superseded: true }),
           },
-        ];
-        // THE PLATFORM'S OWN COMMIT DOES NOT LOAD: a fact of its own, in the same batch. The mind
-        // goes on with the commit published before, so nothing looks broken and a deploy ends
-        // well: a deploy's check reads this fact. The commit is not undone: its tree and this
-        // fact are how the cause is found.
-        const template = attempt.superseded ? undefined : await this.#templateOf(commitOid);
-        if (template)
-          refused.push({
-            type: "events.iterate.com/mind/template-not-published",
-            idempotencyKey: `mind/template-not-published:${generation}`,
-            payload: { template, commitOid, error: attempt.error },
-          });
-        await landOnce(publisher, ...refused);
+        });
         return true;
       }
-      const { mainModule, manifest, missing } = attempt;
-      const pointer = configPointer(commitOid, mainModule, manifest);
+      const { tree, mainModule, manifest, missing } = attempt;
+      const pointer = configPointer(
+        { ...tree, entry: this.#newestState!.configured!.entry },
+        mainModule,
+        manifest,
+      );
       const outcome = {
         type: "events.iterate.com/mind/worker-updated",
         idempotencyKey: `mind/publication:${generation}`,
         payload: {
-          commitOid,
+          trigger,
+          commits: tree.commits,
           generation,
           modules: manifest.modules,
           ...(missing.length > 0 && { missing }),
@@ -798,7 +531,7 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
     await publisher.appendAsPlatform({
       type: "events.iterate.com/mind/worker-update-failed",
       payload: {
-        commitOid,
+        trigger,
         generation,
         error: lastFailure instanceof Error ? lastFailure.message : String(lastFailure),
         unavailable: true,
@@ -807,34 +540,50 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
     return false;
   }
 
+  /** ONE LOOK AT WHAT THE REPOS HOLD NOW. A publication is asked for by one commit, and it
+   *  publishes the newest commit of every repo that the entry's imports reach: the commit that
+   *  asked is read as itself, every other repo at its tip. */
   async #attemptPublication(
-    commitOid: string,
-    generation: number,
+    commit: OwedCommit,
     publisher: MindPublisher,
   ): Promise<PublicationAttempt> {
-    // Only a newer commit's fact makes this one superseded, owed still or settled already: the
-    // state's tip is the newest commit fact, in a checkpoint of any age. A head read is not ordered
-    // after the fact that woke this publication, so a head that is not the commit may be its parent.
-    const tip = this.#newestState?.configRepoTip;
-    if (tip && tip.offset > generation)
+    const state = this.#newestState!;
+    const generation = commit.offset;
+    // Only a newer commit fact that asked for a publication makes this one superseded, owed
+    // still or settled already: that publication reads every repo's tip, this commit's too. A
+    // head read is not ordered after the fact that woke this publication, so a head that is not
+    // the commit may be its parent.
+    const newer = state.newestAsking;
+    if (newer && newer.offset > generation)
       return {
         kind: "refused",
         superseded: true,
-        error: `main moved on to ${tip.commitOid} before this commit was published`,
+        error: `${newer.path} moved on to ${newer.commitOid} before this commit was published`,
       };
-    const head = await publisher.head();
-    if (head !== commitOid)
+    const head = await publisher.head(commit.path);
+    if (head !== commit.commitOid)
       return {
         kind: "behind",
-        error: `the config repo's main read ${head || "no commit (unborn)"}, not ${commitOid}, and no newer commit of it is known`,
+        error: `main of ${commit.path} read ${head || "no commit (unborn)"}, not ${commit.commitOid}, and no newer commit of it is known`,
       };
-    // once: an attempt run again probes what the repo holds
-    const seedProbe = this.#seedProbes.get(commitOid);
-    this.#seedProbes.delete(commitOid);
     try {
-      const { mainModule, modules, missing } = await (seedProbe ||
-        probedConfig(await publisher.files(commitOid), publisher));
-      return { kind: "admitted", mainModule, manifest: { generation, modules }, missing };
+      const { files, commits } = await gatheredTree({
+        entry: state.configured!.entry,
+        // a repo the mind does not have has no commit: the tree's error names who imports from it
+        commitOf: async (repoPath) => {
+          if (repoPath === commit.path) return commit.commitOid;
+          return state.repos[repoPath] ? await publisher.head(repoPath) : null;
+        },
+        filesOf: (repoPath, commitOid) => publisher.files(repoPath, commitOid),
+      });
+      const { mainModule, modules, missing } = await probedConfig(files, publisher);
+      return {
+        kind: "admitted",
+        tree: { commits, key: await sha256Hex(treeKeyOf(commits)) },
+        mainModule,
+        manifest: { generation, modules },
+        missing,
+      };
     } catch (error) {
       if (isPlatformFailureKind(failureKind(error))) throw error;
       return { kind: "refused", error: error instanceof Error ? error.message : String(error) };

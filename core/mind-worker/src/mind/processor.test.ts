@@ -1,106 +1,175 @@
-// The mind's processor and the template's update (template-update.ts): WHEN in an incarnation
-// the config repo is compared with the bundled template. The processor runs here with a repo and a
-// publisher that record what they are asked.
-import { Redacted } from "iterate/app-config";
+// The mind's processor: how a mind is born from the repos its config names, and how a commit of
+// one of them publishes the mind's code. The processor runs here with repos and a publisher that
+// record what they are asked.
 import type { ItxExpression } from "iterate/expression";
 import { identityHashOf, type SignedRecord } from "iterate/mind-identity";
 import { ProcessorEngine, type StreamEvent, type StreamEventInput } from "iterate/stream/processor";
 import { memoryStorage, memoryStream } from "iterate/stream/test-support";
 import { expect, test, vi } from "vitest";
 import { newIdentityLog } from "../../../lib/src/test-support/identity-log.ts";
-import { rootWakeEvents } from "./context-birth-events.ts";
 import { MindContract, type MindState } from "./contract.ts";
 import { MindProcessor } from "./processor.ts";
 import type { MindPublisher } from "./publication.ts";
-import { seedRepos } from "./seed-repos.ts";
-import type { TemplateKept } from "./template-update.ts";
 
-test("an incarnation whose first wake still owes a publication compares the template when the publication is over, with no further event", async () => {
-  const mind = mindOf({ owes: true });
-  // the first wake: a commit is owed, so its publication starts and the template waits
-  mind.deliver(mind.state);
-  await mind.settled();
-  expect(mind).toMatchObject({
-    // the publication's outcome was delivered while it still ran, and nothing came after it
-    asked: ["publication:outcome delivered while it runs", "log", "files"],
-    committed: [
-      {
-        message: "template: core/configs/default",
-        parent: "seed",
-        changes: [
-          { path: "worker.ts", content: "the newer worker\n" },
-          { path: "apps/onboarding/app.ts", content: "the onboarding app\n" },
-        ],
+test("a commit of a repo that the mind's code imports from publishes the newest commit of every repo of the tree, and names them", async () => {
+  const mind = mindOf({
+    owes: false,
+    probed: aConfig,
+    repos: {
+      "/repos/config": {
+        "worker.ts": `import { init } from "../stdlib/init.ts"; export default class { ready = init(); }`,
       },
-    ],
-    facts: [
-      {
-        type: "events.iterate.com/mind/template-applied",
-        payload: { added: ["apps/onboarding/app.ts"], replaced: ["worker.ts"], leftAlone: [] },
-      },
-    ],
-    kept: { template: "default" },
+      "/repos/stdlib": { "init.ts": "export const init = () => true;" },
+      // nothing imports from it: a publication never reads it
+      "/repos/kernel": { "README.md": "what only a deploy can change" },
+    },
   });
-});
+  // a push to stdlib: its commit's fact asks for a publication
+  const pushed = { path: "/repos/stdlib", commitOid: "stdlib@1", offset: 9 };
+  mind.deliver({ ...mind.state, newestAsking: pushed, unpublishedCommits: [pushed] });
+  await mind.settled();
 
-test("with nothing owed, the first wake compares the template at once, and a second pass of the same incarnation does not again", async () => {
-  const mind = mindOf({ owes: false });
-  mind.deliver(mind.state);
-  mind.deliver(mind.state);
-  await mind.settled();
-  expect(mind).toMatchObject({ asked: ["log", "files"], committed: [{ parent: "seed" }] });
-  expect(mind.committed).toHaveLength(1);
-});
-
-test("the platform's own template commit that does not load is said as a fact of its own, with why", async () => {
-  // main stays at the template's commit, and the config repo it holds does not load
-  const mind = mindOf({ owes: false, head: "template" });
-  mind.deliver(mind.state);
-  await mind.settled();
-  expect(mind.committed).toHaveLength(1);
-  // the commit's own fact arrives: its publication is owed
-  mind.deliver(mind.owing("template", 7));
-  await mind.settled();
-  expect(mind.platformFacts).toMatchObject([
-    {
-      type: "events.iterate.com/mind/worker-update-failed",
-      payload: { commitOid: "template", generation: 7 },
-    },
-    {
-      type: "events.iterate.com/mind/template-not-published",
-      idempotencyKey: "mind/template-not-published:7",
-      payload: { template: "default", commitOid: "template" },
-    },
+  expect(mind.published).toEqual([
+    "files /repos/config",
+    "files /repos/stdlib",
+    "identity stdlib/init.ts",
+    "identity config/worker.ts",
+    "probe",
+    "keep config/worker.ts",
+    "append",
   ]);
-  // why: the publication's own words
-  const [failed, said] = mind.platformFacts.map((fact) => Object(fact.payload).error);
-  expect(said).toBe(failed);
-  expect(said).toEqual(expect.stringMatching(/\S/));
-  expect(mind.kept).toMatchObject({ commit: "template" });
+  const [modules, pointer, updated] = mind.platformFacts;
+  const commits = { "/repos/config": "seed", "/repos/stdlib": "stdlib@1" };
+  expect(updated).toMatchObject({
+    type: "events.iterate.com/mind/worker-updated",
+    payload: { trigger: { path: "/repos/stdlib", commitOid: "stdlib@1" }, commits, generation: 9 },
+  });
+  // the pointer names the tree by its commits, so a load reads the same files every time
+  expect(modules).toMatchObject({ payload: { match: "itx.config.modules" } });
+  expect(pointer).toMatchObject({
+    payload: {
+      match: "itx.config",
+      target: [
+        "itx",
+        "builtins",
+        "workers",
+        [
+          "get",
+          {
+            source: [
+              "itx",
+              "config",
+              ["modules", { commits, entry: { repo: "/repos/config", module: "worker.ts" } }],
+            ],
+            mainModule: "config/worker.ts",
+          },
+        ],
+      ],
+    },
+  });
+  expect(mind.current).toMatchObject({ published: { commits }, unpublishedCommits: [] });
 });
 
-test("a template commit that a newer commit replaced is not said so, and neither is somebody's commit that does not load", async () => {
-  // main is at another commit when the template's commit is looked at, and that commit's fact came
-  const replaced = mindOf({ owes: false, head: "another commit" });
-  replaced.deliver(replaced.state);
-  await replaced.settled();
-  replaced.deliver(replaced.owing("template", 7, { commitOid: "another commit", offset: 8 }));
-  await replaced.settled();
-  // the template's commit is superseded, and the newer commit does not load: its own failure
-  expect(replaced.platformFacts.map((fact) => [fact.type, Object(fact.payload).commitOid])).toEqual(
-    [
-      ["events.iterate.com/mind/worker-update-failed", "template"],
-      ["events.iterate.com/mind/worker-update-failed", "another commit"],
-    ],
+test("a commit asks for a publication when its repo is part of what the mind runs; any repo's commit does before the first publication and after a refused one", async () => {
+  const root = memoryStream("/");
+  const committed = (path: string, commitOid: string) => ({
+    type: "events.iterate.com/repo/commit-completed",
+    payload: { path, commitOid, message: "a commit", changedPaths: [] },
+  });
+  // A new engine on new storage reduces the whole log, through the contract's own `consumes`.
+  // It answers the commits whose publication is owed, each by the offset of its fact.
+  const owedAfter = async (...events: StreamEventInput[]) => {
+    root.stream.append(...events);
+    const engine = new ProcessorEngine(reducingProcessor(), {
+      stream: root.stream,
+      storage: memoryStorage(),
+    });
+    const { unpublishedCommits } = (await engine.snapshot()).state;
+    return Object.fromEntries(
+      unpublishedCommits.map(({ path, commitOid, offset }) => [`${path} ${commitOid}`, offset]),
+    );
+  };
+  /** The outcome of the publication that the commit fact at offset `generation` asked for. */
+  const outcome = (type: string, generation: number, payload: object) => ({
+    type: `events.iterate.com/mind/${type}`,
+    payload: { trigger: { path: "/repos/config", commitOid: "c1" }, generation, ...payload },
+  });
+
+  // nothing runs yet: every repo's commit may be what makes the first publication possible
+  const first = await owedAfter(
+    configuredEvent({}),
+    committed("/repos/stdlib", "s1"),
+    committed("/repos/config", "c1"),
   );
-  // somebody's own commit after the template's: its failure is its own fact alone
-  const theirs = mindOf({ owes: false, head: "theirs" });
-  theirs.deliver(theirs.state);
-  await theirs.settled();
-  theirs.deliver(theirs.owing("theirs", 9));
-  await theirs.settled();
-  expect(theirs.platformFacts.map((fact) => fact.type)).toEqual([
-    "events.iterate.com/mind/worker-update-failed",
+  expect(Object.keys(first)).toEqual(["/repos/stdlib s1", "/repos/config c1"]);
+
+  // the publication that the config's commit asked for runs config and stdlib
+  const published = outcome("worker-updated", first["/repos/config c1"]!, {
+    commits: { "/repos/config": "c1", "/repos/stdlib": "s1" },
+    modules: {},
+  });
+  // The kernel's repo is not part of what runs, and a repo deeper than /repos/<name> never is:
+  // their commits ask for nothing. Stdlib's does.
+  const running = await owedAfter(
+    published,
+    committed("/repos/kernel", "k1"),
+    committed("/repos/github.com/iterate/core", "g1"),
+    committed("/repos/stdlib", "s2"),
+  );
+  expect(Object.keys(running)).toEqual(["/repos/stdlib s1", "/repos/stdlib s2"]);
+
+  // after a refused publication, a commit of a repo outside the tree may be what mends it
+  const refused = outcome("worker-update-failed", running["/repos/stdlib s2"]!, {
+    error: "config/worker.ts imports from /repos/words, which has no commit on main",
+  });
+  expect(Object.keys(await owedAfter(refused, committed("/repos/words", "w1")))).toEqual([
+    "/repos/stdlib s1",
+    "/repos/words w1",
+  ]);
+});
+
+test("a mind is born by making the repos that its config names and cloning the ones with an origin, once; its first publication is what creates it", async () => {
+  const mind = mindOf({ owes: false });
+  const unborn: MindState = {
+    ...mind.state,
+    creation: { status: "requested", offset: 2 },
+    configured: configuredEvent({
+      repos: [
+        { path: "/repos/config", origin: null },
+        { path: "/repos/stdlib", origin: "https://git.example.org/repos/stdlib" },
+      ],
+    }).payload as MindState["configured"],
+    repos: {},
+    repoTips: {},
+    newestAsking: null,
+    published: null,
+    lastPublicationFactOffset: null,
+  };
+  mind.deliver(unborn);
+  await mind.settled();
+  // a second pass of the same incarnation, before the repos' facts reached the state
+  mind.deliver(unborn);
+  await mind.settled();
+
+  expect(mind.root.did).toEqual([
+    "create /repos/config",
+    "create /repos/stdlib",
+    "setOrigin /repos/stdlib https://git.example.org/repos/stdlib",
+    'pull /repos/stdlib {"remote":"https://git.example.org/repos/stdlib"}',
+  ]);
+  // its repos are there and nothing runs yet: the mind is not created
+  expect(mind.facts).toEqual([]);
+
+  // the first publication landed: the next pass creates the mind
+  mind.deliver({
+    ...unborn,
+    published: { commits: { "/repos/config": "seed" } },
+    lastPublicationFactOffset: 7,
+  });
+  await mind.settled();
+  expect(mind.facts.map((fact) => fact.type)).toEqual([
+    "events.iterate.com/itx/ingress-configured",
+    "events.iterate.com/mind/created",
   ]);
 });
 
@@ -112,7 +181,13 @@ test("a publication keeps the entry module's files after its probe passed and be
     published: mind.published,
     facts: mind.platformFacts.map((fact) => fact.type),
   }).toEqual({
-    published: ["files", "identity worker.ts", "probe", "keep worker.ts", "append"],
+    published: [
+      "files /repos/config",
+      "identity config/worker.ts",
+      "probe",
+      "keep config/worker.ts",
+      "append",
+    ],
     facts: [
       "events.iterate.com/itx/rewrite-rule-configured",
       "events.iterate.com/itx/rewrite-rule-configured",
@@ -132,7 +207,11 @@ test("a commit whose class lacks an abstract method is published, and its worker
   expect(lacking.platformFacts.at(-1)).toMatchObject({
     type: "events.iterate.com/mind/worker-updated",
     idempotencyKey: "mind/publication:5",
-    payload: { commitOid: "seed", missing: ["email", "processEvent"] },
+    payload: {
+      trigger: { path: "/repos/config", commitOid: "seed" },
+      commits: { "/repos/config": "seed" },
+      missing: ["email", "processEvent"],
+    },
   });
   const whole = mindOf({ owes: true, head: "seed", probed: aConfig });
   whole.deliver(whole.state);
@@ -152,7 +231,7 @@ test("a publication whose probe is refused keeps nothing", async () => {
   mind.deliver(mind.state);
   await mind.settled();
   expect(mind).toMatchObject({
-    published: ["files", "identity worker.ts", "probe", "append"],
+    published: ["files /repos/config", "identity config/worker.ts", "probe", "append"],
     platformFacts: [{ type: "events.iterate.com/mind/worker-update-failed" }],
   });
 });
@@ -212,15 +291,17 @@ test("a commit left owed by its bounded give-up, and overtaken by a newer commit
     await mind.settled();
     expect(mind.current).toMatchObject({ unpublishedCommits: [{ commitOid: "seed", offset: 5 }] });
     // the newer commit's fact, in the same incarnation: it publishes, and the seed stays owed
+    const newer = { path: "/repos/config", commitOid: "newer", offset: 8 };
     mind.deliver({
       ...mind.current,
-      configRepoTip: { commitOid: "newer", offset: 8 },
-      unpublishedCommits: [...mind.current.unpublishedCommits, { commitOid: "newer", offset: 8 }],
+      repoTips: { "/repos/config": { commitOid: "newer", offset: 8 } },
+      newestAsking: newer,
+      unpublishedCommits: [...mind.current.unpublishedCommits, newer],
     });
     await vi.advanceTimersByTimeAsync(1_000);
     await mind.settled();
     expect(mind.current).toMatchObject({
-      publishedCommit: "newer",
+      published: { commits: { "/repos/config": "newer" } },
       unpublishedCommits: [{ commitOid: "seed", offset: 5 }],
     });
     const before = { reads: mind.headReads, facts: mind.platformFacts.length };
@@ -243,9 +324,10 @@ test("a checkpoint of the older build that holds an owed commit a newer one over
   // a state that owes the seed (offset 5) while a newer commit (offset 8) is the tip and published
   const checkpoint: MindState = {
     ...mind.state,
-    configRepoTip: { commitOid: "newer", offset: 8 },
-    unpublishedCommits: [{ commitOid: "seed", offset: 5 }],
-    publishedCommit: "newer",
+    repoTips: { "/repos/config": { commitOid: "newer", offset: 8 } },
+    newestAsking: { path: "/repos/config", commitOid: "newer", offset: 8 },
+    unpublishedCommits: [{ path: "/repos/config", commitOid: "seed", offset: 5 }],
+    published: { commits: { "/repos/config": "newer" } },
   };
   mind.deliver(checkpoint);
   await mind.settled();
@@ -267,9 +349,9 @@ test("a head that stays behind is read on the publication's bounded waits, each 
     const failed = {
       type: "events.iterate.com/mind/worker-update-failed",
       payload: {
-        commitOid: "seed",
+        trigger: { path: "/repos/config", commitOid: "seed" },
         generation: 5,
-        error: "the config repo's main read parent, not seed, and no newer commit of it is known",
+        error: "main of /repos/config read parent, not seed, and no newer commit of it is known",
         unavailable: true,
       },
     };
@@ -282,9 +364,6 @@ test("a head that stays behind is read on the publication's bounded waits, each 
   }
 });
 
-/** A created mind on `/`, seeded from an older template and untouched since, and the processor
- *  with everything it reaches recorded. `owes`: its newest commit is not published yet. `head`:
- *  the commit main is at when a publication looks (by default the seed). */
 test("the first wake of an incarnation gives the root what refreshes the persons' grants once a day, and a second pass does not again", async () => {
   const mind = mindOf({ owes: false });
   mind.deliver(mind.state);
@@ -348,49 +427,29 @@ test("a root that stays awake looks again an hour after its last look: a schedul
   }
 });
 
-test("each deploy lands one `mind/stack-deployed` on `/`, with the config's secrets redacted, and the state keeps the latest", async () => {
-  const config = {
-    mindId: "a".repeat(64),
-    controlPlaneHostname: "iterate.example.com",
-    zones: ["example.com", "example.org"],
-    ownerEmails: ["ada@elsewhere.example"],
-    topology: "full-cloudflare",
-    signingKey: new Redacted("the-signing-key"),
-  };
-  const [first] = rootWakeEvents(config, "version-1");
-  expect(first).toEqual({
-    type: "events.iterate.com/mind/stack-deployed",
-    idempotencyKey: "mind/stack-deployed:version-1",
-    payload: { config: { ...config, signingKey: "REDACTED" }, versionId: "version-1" },
-  });
-  expect(JSON.stringify(first)).not.toContain("the-signing-key");
+test("the state keeps the mind's config as the latest `mind/configured` says it: its repos, its entry and the kernel's commit", async () => {
   // a new engine on new storage reduces the whole log, through the contract's own `consumes`
   const root = memoryStream("/");
-  const stackAfter = async (events: StreamEventInput[]) => {
+  const configuredAfter = async (events: StreamEventInput[]) => {
     root.stream.append(...events);
-    const processor = new MindProcessor(
-      () => {
-        throw new Error("the reduce reaches no context");
-      },
-      () => ({}) as MindPublisher,
-      { template: async () => undefined, keepTemplate: async () => {} },
-      {},
-    );
-    const engine = new ProcessorEngine(processor, {
+    const engine = new ProcessorEngine(reducingProcessor(), {
       stream: root.stream,
       storage: memoryStorage(),
     });
-    return (await engine.snapshot()).state.stack;
+    return (await engine.snapshot()).state.configured;
   };
-  expect(await stackAfter([])).toBeNull();
-  expect(await stackAfter(rootWakeEvents(config, "version-1"))).toMatchObject({
-    versionId: "version-1",
-    config: { zones: ["example.com", "example.org"], signingKey: "REDACTED" },
+  expect(await configuredAfter([])).toBeNull();
+  expect(await configuredAfter([configuredEvent({})])).toMatchObject({
+    zones: ["example.com"],
+    signingKey: "REDACTED",
+    repos: [{ path: "/repos/config", origin: null }],
+    entry: { repo: "/repos/config", module: "worker.ts" },
+    kernel: { commit: "a".repeat(40), dirty: false },
   });
-  const moved = { ...config, zones: ["example.com"] };
-  expect(await stackAfter(rootWakeEvents(moved, "version-2"))).toEqual({
-    versionId: "version-2",
-    config: { ...moved, signingKey: "REDACTED" },
+  // a deploy from a newer kernel commit: the state says the newer one
+  const newer = { commit: "b".repeat(40), dirty: true };
+  expect(await configuredAfter([configuredEvent({ kernel: newer })])).toMatchObject({
+    kernel: newer,
   });
 });
 
@@ -398,17 +457,7 @@ test("the root keeps a log for each mind id and never empties one: after one id'
   const [first, other] = [await newIdentityLog(), await newIdentityLog()];
   const second = await first.next(first.genesis, { alsoKnownAs: ["did:example:ada"] });
   const third = await first.next(second, { alsoKnownAs: [] });
-  const deployed = (mindId: string, versionId: string) =>
-    rootWakeEvents(
-      {
-        mindId,
-        controlPlaneHostname: "iterate.example.com",
-        zones: ["example.com"],
-        ownerEmails: ["ada@elsewhere.example"],
-        topology: "full-cloudflare",
-      },
-      versionId,
-    );
+  const deployed = (mindId: string, _versionId: string) => [configuredEvent({ mindId })];
   const accepted = async (signed: SignedRecord, mind: string) => ({
     type: "events.iterate.com/mind/identity-record-accepted",
     // as the append boundary stamps the platform's own append
@@ -425,14 +474,7 @@ test("the root keeps a log for each mind id and never empties one: after one id'
   // a new engine on new storage reduces the whole log, through the contract's own `consumes`
   const identitiesAfter = async (...events: StreamEventInput[]) => {
     root.stream.append(...events);
-    const processor = new MindProcessor(
-      () => {
-        throw new Error("the reduce reaches no context");
-      },
-      () => ({}) as MindPublisher,
-      { template: async () => undefined, keepTemplate: async () => {} },
-      {},
-    );
+    const processor = reducingProcessor();
     const engine = new ProcessorEngine(processor, {
       stream: root.stream,
       storage: memoryStorage(),
@@ -504,16 +546,7 @@ test("the root keeps a log for each mind id and never empties one: after one id'
 
 test("a root born before the identity events gets them: at its first wake its own row takes the contract's types, so an identity event is in the batch that its span of the log is delivered as", async () => {
   const log = await newIdentityLog();
-  const deployed = rootWakeEvents(
-    {
-      mindId: log.mind,
-      controlPlaneHostname: "iterate.example.com",
-      zones: ["example.com"],
-      ownerEmails: ["ada@elsewhere.example"],
-      topology: "full-cloudflare",
-    },
-    "version-2",
-  );
+  const deployed = [configuredEvent({ mindId: log.mind })];
   // THE ROOT AS A BUILD BEFORE THE IDENTITY EVENTS LEFT IT: its own row with the event types of
   // its birth, and a checkpoint of contract version 1, whose state has no `identities`.
   const { root, storage, row, pushed } = rootWithRow([
@@ -607,14 +640,7 @@ test("the latest `mind/sandbox-image-configured` on `/` names the image the mind
   // a new engine on new storage reduces the whole log, through the contract's own `consumes`
   const imageAfter = async (event: StreamEventInput) => {
     root.stream.append(event);
-    const processor = new MindProcessor(
-      () => {
-        throw new Error("the reduce reaches no context");
-      },
-      () => ({}) as MindPublisher,
-      { template: async () => undefined, keepTemplate: async () => {} },
-      {},
-    );
+    const processor = reducingProcessor();
     const engine = new ProcessorEngine(processor, {
       stream: root.stream,
       storage: memoryStorage(),
@@ -629,49 +655,6 @@ test("the latest `mind/sandbox-image-configured` on `/` names the image the mind
     first: "registry.cloudflare.com/account/first@sha256:digest",
     latest: "registry.cloudflare.com/account/latest@sha256:digest",
     cleared: null,
-  });
-});
-
-test("each repo the build names is made and gets its files as one first commit; a repo with a commit is left as it is, and a failure is one warning that throws nothing", async () => {
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  const did: string[] = [];
-  /** `/repos/old` has a commit already; `/repos/broken` refuses to be made. */
-  const call = async (expression: ItxExpression) => {
-    const at = expression[2];
-    const [verb, argument] = expression.at(-1) as [string, unknown];
-    const path = Array.isArray(at) ? at[1] : argument;
-    did.push(`${verb} ${path}`);
-    if (verb === "create" && path === "/repos/broken") throw new Error("no such account");
-    if (verb === "tip") return path === "/repos/old" ? "c0" : null;
-    if (verb === "commitFiles") {
-      expect(argument).toEqual({
-        message: `seed: ${path}`,
-        changes: [{ path: "index.html", content: "<p>hello</p>\n" }],
-        parent: null,
-      });
-      return { commitOid: "c1", changedPaths: ["index.html"] };
-    }
-    return { path };
-  };
-  const files = [{ path: "index.html", content: "<p>hello</p>\n" }];
-  await seedRepos(call, {
-    "/repos/broken": files,
-    "/repos/onboarding": files,
-    "/repos/old": files,
-  });
-  expect(did).toEqual([
-    "create /repos/broken",
-    "create /repos/onboarding",
-    "tip /repos/onboarding",
-    "commitFiles /repos/onboarding",
-    "create /repos/old",
-    "tip /repos/old",
-  ]);
-  expect(warn).toHaveBeenCalledOnce();
-  expect(warn.mock.calls[0]![0]).toMatchObject({
-    event: "mind.seed-repo-failed",
-    path: "/repos/broken",
-    error: "no such account",
   });
 });
 
@@ -735,8 +718,6 @@ function incarnationOf({
       new MindProcessor(
         () => ({ invoke, [Symbol.dispose]() {} }) as unknown as ReturnType<ItxScope>,
         () => ({}) as MindPublisher,
-        { template: async () => undefined, keepTemplate: async () => {} },
-        {},
       ),
       { stream: root.stream, storage, fedByPushes: true },
     ),
@@ -750,8 +731,13 @@ function mindOf({
   head = "seed",
   there = {},
   probed = {},
+  repos = { "/repos/config": { "worker.ts": "export default class {}\n" } },
 }: {
   owes: boolean;
+  /** The files of each repo of the mind. A repo but `/repos/config` has one commit,
+   *  `<name>@1`. A publication reads these for their imports; what loads them is the
+   *  publisher's own, given here. */
+  repos?: Record<string, Record<string, string>>;
   /** What each read of main's head answers, in turn; the last answer stays. */
   head?: string | string[];
   /** What the publication's probe answers: by default nothing of a config, so it is refused. */
@@ -763,19 +749,21 @@ function mindOf({
   const asked: string[] = [];
   /** What the publication asked of its publisher, in order. */
   const published: string[] = [];
-  const committed: unknown[] = [];
   const facts: StreamEventInput[] = [];
   const platformFacts: StreamEventInput[] = [];
   const background: Promise<unknown>[] = [];
-  let kept: TemplateKept | undefined;
-  const seeded = { "worker.ts": "the older worker\n" };
   let headReads = 0;
   const state: MindState = MindContract.stateSchema.parse({
     creation: { status: "created", offset: 2 },
-    configRepoTip: { commitOid: "seed", offset: 5 },
-    unpublishedCommits: owes ? [{ commitOid: "seed", offset: 5 }] : [],
+    configured: configuredEvent({}).payload,
+    repos: Object.fromEntries(
+      Object.keys(repos).map((path) => [path, { createdAt: "2026-11-24T00:00:00.000Z" }]),
+    ),
+    repoTips: { "/repos/config": { commitOid: "seed", offset: 5 } },
+    newestAsking: SEED,
+    unpublishedCommits: owes ? [SEED] : [],
     lastPublicationFactOffset: owes ? null : 6,
-    publishedCommit: owes ? null : "seed",
+    published: owes ? null : { commits: { "/repos/config": "seed" } },
   });
   // The root's own schedules and rows, as the daily refresh of the grants asks for them: what it
   // read and what it wrote, in order.
@@ -819,27 +807,25 @@ function mindOf({
     }
     return undefined;
   };
-  // the config repo's facet, as the template's update asks it
+  // The processor asks the root for its own row and schedules alone: a publication reads the
+  // repos through its publisher.
   const invoke = async (expression: ItxExpression) => {
+    // a repo is made through the mind's collection, and cloned through its own facet
+    const [verb, ...args] = expression.at(-1) as [string, ...unknown[]];
+    const at = expression[2];
+    if (at === "repos" && verb === "create") {
+      root.did.push(`create ${args[0]}`);
+      return { path: args[0] };
+    }
+    if (Array.isArray(at) && at[0] === "cd" && String(at[1]).startsWith("/repos/")) {
+      root.did.push(
+        [verb, at[1], ...args.map((arg) => (typeof arg === "string" ? arg : JSON.stringify(arg)))].join(" "),
+      );
+      return {};
+    }
     const rootsOwn = ofTheRoot(expression);
     if (rootsOwn) return rootsOwn.answer;
-    const [verb, argument] = expression.at(-1) as [string, Record<string, unknown>];
-    if (verb === "commitFiles") {
-      committed.push(argument);
-      return { commitOid: "template", changedPaths: [] };
-    }
-    asked.push(verb);
-    if (verb === "log")
-      return [
-        {
-          oid: "seed",
-          message: "seed: core/configs/default",
-          author: { email: "config@iterate.com" },
-          parents: [],
-        },
-      ];
-    if (verb === "files") return seeded;
-    throw new Error(`the test's repo has no ${verb}`);
+    throw new Error(`the test's root has no ${JSON.stringify(expression)}`);
   };
   // the state last delivered, which the platform's facts reduce onto, each at the next offset
   let current = state;
@@ -855,13 +841,14 @@ function mindOf({
   const publisher: MindPublisher = {
     // A commit that main is at does not load here unless `probed` says so: by default the probe
     // answers nothing of a config, and the publication is refused, an outcome like any other.
-    head: async () => {
+    head: async (repoPath) => {
+      if (repoPath !== "/repos/config") return `${repoPath.slice("/repos/".length)}@1`;
       headReads += 1;
       return typeof head === "string" ? head : head[Math.min(headReads, head.length) - 1]!;
     },
-    files: async () => {
-      published.push("files");
-      return seeded;
+    files: async (repoPath) => {
+      published.push(`files ${repoPath}`);
+      return repos[repoPath]!;
     },
     identityOf: async (_files, mainModule) => {
       published.push(`identity ${mainModule}`);
@@ -894,24 +881,12 @@ function mindOf({
     new MindProcessor(
       () => ({ invoke, [Symbol.dispose]() {} }) as unknown as ReturnType<ItxScope>,
       () => publisher,
-      {
-        template: async () => kept,
-        keepTemplate: async (next) => void (kept = next),
-      },
-      // the build's templates: one, with a file newer than the repo's and a file the repo lacks
-      {
-        default: [
-          { path: "worker.ts", content: "the newer worker\n" },
-          { path: "apps/onboarding/app.ts", content: "the onboarding app\n" },
-        ],
-      },
     );
   let processor = incarnation();
   return {
     state,
     asked,
     published,
-    committed,
     facts,
     platformFacts,
     root,
@@ -922,13 +897,17 @@ function mindOf({
       commitOid: string,
       offset: number,
       newer?: { commitOid: string; offset: number },
-    ): MindState => ({
-      ...state,
-      configRepoTip: newer || { commitOid, offset },
-      unpublishedCommits: [{ commitOid, offset }, ...(newer ? [newer] : [])],
-    }),
-    get kept() {
-      return kept;
+    ): MindState => {
+      const [first, ...later] = [{ commitOid, offset }, ...(newer ? [newer] : [])].map(
+        (commit) => ({ path: "/repos/config", ...commit }),
+      );
+      const newest = later.at(-1) || first!;
+      return {
+        ...state,
+        repoTips: { "/repos/config": { commitOid: newest.commitOid, offset: newest.offset } },
+        newestAsking: newest,
+        unpublishedCommits: [first!, ...later],
+      };
     },
     /** The state last delivered, with the platform's facts reduced onto it. */
     get current() {
@@ -960,8 +939,42 @@ const superseded = (commitOid: string, generation: number, by: string) => ({
   type: "events.iterate.com/mind/worker-update-failed",
   idempotencyKey: `mind/publication:${generation}`,
   payload: {
-    commitOid,
+    trigger: { path: "/repos/config", commitOid },
     generation,
-    error: `main moved on to ${by} before this commit was published`,
+    error: `/repos/config moved on to ${by} before this commit was published`,
+    superseded: true,
   },
 });
+
+/** The config repo's commit that every mind of `mindOf` starts with, and the fact that asked for
+ *  its publication. */
+const SEED = { path: "/repos/config", commitOid: "seed", offset: 5 };
+
+/** `mind/configured`, as the mind Worker appends it: one repo that is the mind's code, unless
+ *  `changed` says otherwise. */
+function configuredEvent(changed: object) {
+  return {
+    type: "events.iterate.com/mind/configured",
+    payload: {
+      mindId: "a".repeat(64),
+      controlPlaneHostname: "iterate.example.com",
+      zones: ["example.com"],
+      ownerEmails: ["ada@elsewhere.example"],
+      topology: "full-cloudflare",
+      signingKey: "REDACTED",
+      repos: [{ path: "/repos/config", origin: null }],
+      entry: { repo: "/repos/config", module: "worker.ts" },
+      kernel: { commit: "a".repeat(40), dirty: false },
+      ...changed,
+    },
+  };
+}
+
+/** A processor that only reduces: it reaches no context and no publisher. */
+const reducingProcessor = () =>
+  new MindProcessor(
+    () => {
+      throw new Error("the reduce reaches no context");
+    },
+    () => ({}) as MindPublisher,
+  );

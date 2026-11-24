@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { CoreEventCatalog, WorkerManifest } from "core-itx";
 import { MindConfig } from "iterate/mind-config";
+import { MindRepos } from "../config.ts";
 import {
   IdentityRecordAccepted,
   IdentityRecordRefused,
@@ -18,14 +19,24 @@ const EventCause = z.object({
   parent: z.string().optional(),
 });
 
-/** The shared fields are typed; the Worker's own fields (its key, as "REDACTED") are kept as they
- *  come. */
-const StackDeployed = z.object({ config: MindConfig.loose(), versionId: z.string().min(1) });
+/** The mind Worker's config, as `mind/configured` carries it: the fields that every Worker of the
+ *  mind gets, the repos the mind is born with and its entry, and the kernel's commit. The key is
+ *  the string "REDACTED" and is kept as it comes. */
+const MindConfigured = MindConfig.safeExtend({
+  ...MindRepos.shape,
+  kernel: z.object({ commit: z.string(), dirty: z.boolean() }),
+}).loose();
+
+/** The commit of each repo in a tree of the mind's code, by the repo's path (tree.ts). */
+const TreeCommits = z.record(z.string(), z.string().min(1));
+
+/** The commit fact that asked for a publication: a push or a commit on a repo's `main`. */
+const PublicationTrigger = z.object({ path: z.string(), commitOid: z.string().min(1) });
 
 export const MindContract = defineProcessorContract({
   slug: "mind",
   // The engine reuses a checkpoint reduced under the same version: bump it to re-reduce every root.
-  version: "3",
+  version: "4",
   description:
     "The mind: where its own creation stands, the identity logs that it was given (the signed records accepted for each mind id, side by side), every context under it (from the announcements each lands on /), the catalog of every repo born under it (from the certificates cross-posted to /), the publication of its config repo, and the image its sandboxes start on.",
   stateSchema: z.object({
@@ -36,8 +47,8 @@ export const MindContract = defineProcessorContract({
       })
       .nullable()
       .default(null),
-    // the latest deploy; null on a root that no deploy of this code has woken
-    stack: StackDeployed.nullable().default(null),
+    // the mind's config, as the latest `mind/configured` says it; null before the first one
+    configured: MindConfigured.nullable().default(null),
     // Every identity log that the root was given, each under its mind id, never emptied. The
     // mind's own identity is the log under its config's `mindId` (iterate/mind-identity-log
     // `identityOfMind`). A projection of the auth Worker's rows: nothing is decided by it.
@@ -47,14 +58,29 @@ export const MindContract = defineProcessorContract({
     sandboxes: z.record(z.string(), z.object({ createdAt: z.string() })).default({}),
     // `/` itself is not in it.
     contexts: z.record(z.string(), z.object({ createdAt: z.string() })).default({}),
-    configRepoTip: z
-      .object({ commitOid: z.string().min(1), offset: z.number().int().positive() })
+    // the newest commit fact of each repo directly under /repos
+    repoTips: z
+      .record(
+        z.string(),
+        z.object({ commitOid: z.string().min(1), offset: z.number().int().positive() }),
+      )
+      .default({}),
+    // The newest commit fact that asked for a publication, owed still or settled already: an
+    // older one that is still owed was overtaken.
+    newestAsking: z
+      .object({
+        path: z.string(),
+        commitOid: z.string().min(1),
+        offset: z.number().int().positive(),
+      })
       .nullable()
       .default(null),
-    // oldest first, each with the fact's cause, which its publication runs under
+    // The commit facts whose publication is owed: oldest first, each with the fact's cause, which
+    // its publication runs under. Only a commit of a repo that the mind's code may load from.
     unpublishedCommits: z
       .array(
         z.object({
+          path: z.string(),
           commitOid: z.string().min(1),
           offset: z.number().int().positive(),
           cause: EventCause.optional(),
@@ -63,14 +89,18 @@ export const MindContract = defineProcessorContract({
       .default([]),
     // the platform's give-up included
     lastPublicationFactOffset: z.number().int().positive().nullable().default(null),
-    // not the tip while the tip's publication is owed or was refused
-    publishedCommit: z.string().min(1).nullable().default(null),
+    // The tree the mind runs: the commit of each repo that its code loads from. Null before the
+    // first publication. Not the tips while a publication is owed or was refused.
+    published: z.object({ commits: TreeCommits }).nullable().default(null),
+    // The last publication was refused. Until one is admitted, a commit of any repo may be what
+    // mends it, so each one asks for a publication.
+    publicationRefused: z.boolean().default(false),
     sandboxImage: z.string().min(1).nullable().default(null),
   }),
   events: {
     "events.iterate.com/mind/create-requested": {
       description:
-        "The mind was born and asked for its config repo (the root's birth events, core/mind-worker's itx-host.ts), seeded from the template core/configs/default, which the build bundled. The processor lands created or create-failed; a request after the certificate is a harmless fact.",
+        "The mind was born and asked for its repos (the root's birth events, core/mind-worker's itx-host.ts): each repo that its config names is made, and cloned when the config gives it an origin. `mind/created` follows the first publication of its code.",
       payloadSchema: z.object({}),
     },
     "events.iterate.com/mind/created": {
@@ -82,10 +112,10 @@ export const MindContract = defineProcessorContract({
       description: "What provisioning reported. Terminal until a new request.",
       payloadSchema: z.object({ error: z.string() }),
     },
-    "events.iterate.com/mind/stack-deployed": {
+    "events.iterate.com/mind/configured": {
       description:
-        "A deploy of the stack reached the mind: the root woke on the mind Worker's version `versionId` for the first time (its wake events, core/mind-worker's itx-host.ts). `config` is that Worker's config as JSON: the mind's id, its control-plane hostname, its zones, its owners and where its mind Worker runs, and each secret as the string REDACTED. One deploy lands one event, and the state keeps the latest.",
-      payloadSchema: StackDeployed,
+        "The mind Worker's config, each time it differs from the one before: the mind's id, its control plane, zones and owners, the repos it is born with (`repos`), the module that is its code (`entry`), and the kernel commit the stack was built from (`kernel`). The Worker's key is the string \"REDACTED\". A deploy that changes nothing lands none. The mind Worker appends it when one of its isolates starts and finds that the config is not the one it last recorded (config-record.ts).",
+      payloadSchema: MindConfigured,
     },
     "events.iterate.com/mind/identity-record-accepted": {
       description:
@@ -99,12 +129,13 @@ export const MindContract = defineProcessorContract({
     },
     "events.iterate.com/mind/worker-updated": {
       description:
-        "The platform published commit `commitOid` of `/repos/config` as publication `generation`, the offset on `/` of the commit fact that asked for it: `itx.config` on `/` names its worker from this fact on, and every context resolves through it within 5 seconds (the rule snapshot TTL), so every context's events reach its `processEvent` and its facets load from it. Its modules passed the probe: every top-level module resolves, and the main module's default export is an IterateConfigEntrypoint that constructs. The config entrypoint's init case. Only the platform appends it.",
+        "The platform published the mind's code as publication `generation`, the offset on `/` of the commit fact that asked for it (`trigger`). `commits` is the tree that now runs: the commit of the entry repo and of each repo that its imports reach, by the repo's path. `itx.config` on `/` points at that tree from the same batch of events. `modules` are the tree's modules that a facet's class may live in, each with its identity and its Durable Object classes. Only the platform appends it.",
       payloadSchema: z.object({
-        commitOid: z.string().min(1),
+        trigger: PublicationTrigger,
+        commits: TreeCommits,
         generation: z.number().int().positive(),
         modules: WorkerManifest.shape.modules,
-        /** The abstract methods of `IterateConfigEntrypoint` that the main module's class lacks,
+        /** The abstract methods of `IterateConfigEntrypoint` that the entry module's class lacks,
          *  as the probe read its prototype; absent when it has all three. Published all the
          *  same: a request then gets a 501 page, an event is taken as handled, and a mail is kept
          *  and not passed on (`email/hook-failed` `missing`). */
@@ -113,11 +144,14 @@ export const MindContract = defineProcessorContract({
     },
     "events.iterate.com/mind/worker-update-failed": {
       description:
-        "Commit `commitOid` of `/repos/config` failed its publication as `generation`, and why: `main` moved on before it was published, a module that does not resolve, or a main module whose default export is no IterateConfigEntrypoint or does not construct. With `unavailable`, the platform could not finish it for now (esm.sh, a module lock, the probe's load): the commit is still owed, and the platform runs its publication again 30 seconds later, twice, then in the mind's next incarnation. `itx.config` still names the publication before it. Only the platform appends it.",
+        "The publication `generation` that the commit fact `trigger` asked for did not happen, and `error` says why: a newer commit came before it was looked at, a repo that the code imports from has no commit, a module does not resolve, or the entry module's class does not construct. The mind goes on with the tree published before. `unavailable` marks the platform's own give-up (a read or a load that did not answer): that commit stays owed. Only the platform appends it.",
       payloadSchema: z.object({
-        commitOid: z.string().min(1),
+        trigger: PublicationTrigger,
         generation: z.number().int().positive(),
         error: z.string(),
+        /** A newer commit asked for a publication before this one was looked at: nothing was
+         *  found wrong with this commit. */
+        superseded: z.literal(true).optional(),
         unavailable: z.literal(true).optional(),
       }),
     },
@@ -135,76 +169,10 @@ export const MindContract = defineProcessorContract({
         }),
       }),
     },
-    "events.iterate.com/mind/template-applied": {
-      description:
-        "New code compared `/repos/config` with the template it bundles (`template`), once: the files it `added` and `replaced` are one commit of the platform's, `commitOid` (null when it wrote nothing). A file in `leftAlone` was changed or deleted by somebody, so the platform did not write it: `lacks` are the template's lines that file has not, to add by hand (none for a deleted file). A file in `leftBehind` is one the platform wrote that this template no longer has, and that somebody changed: it stays, and the newer files do not read it. For people and for the installer: no processor reads it.",
-      payloadSchema: z.object({
-        template: z.string(),
-        commitOid: z.string().nullable(),
-        added: z.array(z.string()),
-        replaced: z.array(z.string()),
-        leftAlone: z.array(z.object({ path: z.string(), lacks: z.array(z.string()) })),
-        // files the platform wrote that this template no longer has, and that somebody changed:
-        // they stay, and the newer files do not read them (absent on a fact from before the rule)
-        leftBehind: z.array(z.string()).optional(),
-        // a deleted file that one of the platform's own files imports: written again, with one
-        // file that imports it (absent on a fact from before the rule)
-        putBack: z.array(z.object({ path: z.string(), importedBy: z.string() })).optional(),
-        // an app whose newer files were not written, so that it stays one version: `yours` are
-        // its files somebody changed or deleted, `lacksPackages` what the repo's own
-        // package.json does not list (absent on a fact from before the rule)
-        appsLeftOld: z
-          .array(
-            z.object({
-              app: z.string(),
-              yours: z.array(z.string()),
-              lacksPackages: z.array(z.string()),
-              // the files of another app left old that this app's newer files import
-              imports: z.array(z.string()).optional(),
-              // the files held back that import a file of this app, at their older version
-              importedBy: z.array(z.string()).optional(),
-              notWritten: z.array(z.string()),
-            }),
-          )
-          .optional(),
-        // a file outside `apps/` that was not written because it imports a file that was not
-        // (absent on a fact from before the rule)
-        heldBack: z
-          .array(
-            z.object({
-              path: z.string(),
-              imports: z.array(z.string()),
-              // the files held back that import this one, at their older version
-              importedBy: z.array(z.string()).optional(),
-            }),
-          )
-          .optional(),
-        // the update wrote nothing, because the tree it would have left does not load: each file
-        // it would have written, with what was wrong (absent on a fact from before the rule)
-        refused: z.array(z.object({ path: z.string(), why: z.string() })).optional(),
-        // packages added to a package.json that is somebody's, because files written in this
-        // update import them (absent on a fact from before the rule)
-        packagesAdded: z.array(z.object({ name: z.string(), version: z.string() })).optional(),
-        // packages that a file written in this update imports, and that the repo's own
-        // package.json lists at an older version than the template's: left as they are
-        packagesOlder: z
-          .array(z.object({ name: z.string(), yours: z.string(), template: z.string() }))
-          .optional(),
-      }),
-    },
     "events.iterate.com/mind/sandbox-image-configured": {
       description:
         "The image a sandbox of the mind starts on when its start names no image and it has no snapshot to restore: `cloudflare/debian-trixie`, the name of an image of the stack, or a digest-pinned image of the account's own registry (`registry.cloudflare.com/<account>/<repository>@sha256:<digest>`). The latest one wins; `null` gives back the stack's default: its named image when its config names exactly one, else `cloudflare/debian-trixie`.",
       payloadSchema: z.object({ image: z.string().min(1).nullable() }),
-    },
-    "events.iterate.com/mind/template-not-published": {
-      description:
-        "The platform's own commit of a template (`template-applied`'s `commitOid`) was refused publication, and `error` says why. The mind still runs the commit published before it, and no later commit publishes until the config repo loads again. Not said for a commit that a newer one replaced before it was published.",
-      payloadSchema: z.object({
-        template: z.string(),
-        commitOid: z.string().min(1),
-        error: z.string(),
-      }),
     },
   },
   processorDeps: [RepoContract, WorkspaceContract, SandboxContract, CoreEventCatalog],
@@ -212,7 +180,7 @@ export const MindContract = defineProcessorContract({
     "events.iterate.com/mind/create-requested",
     "events.iterate.com/mind/created",
     "events.iterate.com/mind/create-failed",
-    "events.iterate.com/mind/stack-deployed",
+    "events.iterate.com/mind/configured",
     "events.iterate.com/mind/identity-record-accepted",
     "events.iterate.com/mind/identity-record-refused",
     "events.iterate.com/itx/child-created",
@@ -232,8 +200,6 @@ export const MindContract = defineProcessorContract({
     "events.iterate.com/mind/created",
     "events.iterate.com/mind/create-failed",
     "events.iterate.com/itx/ingress-configured",
-    "events.iterate.com/mind/template-applied",
-    "events.iterate.com/mind/template-not-published",
   ],
 });
 

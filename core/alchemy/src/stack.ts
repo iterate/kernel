@@ -38,6 +38,7 @@ import { z } from "zod";
 import { AccessTeam } from "./access-team.ts";
 import { ArtifactsNamespace } from "./artifacts-namespace.ts";
 import { ArtifactsRepoSubscription } from "./artifacts-repo-subscription.ts";
+import { kernelCommit } from "./kernel-commit.ts";
 import { CatalogTablesOfSinks } from "./catalog-tables-of-sinks.ts";
 import { type MindConfig, namesOf } from "./config.ts";
 import { bindAnalyticsSql } from "./analytics-sql-binding.ts";
@@ -476,16 +477,20 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
     // ── the mind Worker, and what only it needs: with "full-cloudflare" alone ──
     const mindInTheStack = Effect.gen(function* () {
       const repos = yield* ArtifactsNamespace("Repos", { namespace: names.repos });
-      // A push to the mind's config repo publishes the mind, and a write token of that repo is a
-      // right to publish it: each becomes an event on the mind's `/repos/config`.
-      yield* ArtifactsRepoSubscription("ConfigRepoEvents", {
-        name: `${names.cloudflareEvents}-config-repo`,
-        namespace: repos.namespace,
-        // the Artifacts name of the mind's `/repos/config`
-        repo: "repos--config",
-        events: ["pushed", "token.created"],
-        queueId: cloudflareEvents.queueId,
-      });
+      // A push to a repo that the mind's code loads from publishes the mind, and a write token
+      // of such a repo is a right to publish it: each becomes an event on that repo's context.
+      // The mind hears of every repo it is born with, since any of them may come to hold code.
+      for (const { path } of config.repos) {
+        const name = path.slice("/repos/".length);
+        yield* ArtifactsRepoSubscription(`RepoEvents-${name}`, {
+          name: `${names.cloudflareEvents}-repo-${name}`,
+          namespace: repos.namespace,
+          // the repo's name in Artifacts (core/mind-worker src/context/cf-artifacts.ts)
+          repo: `repos--${name}`,
+          events: ["pushed", "token.created"],
+          queueId: cloudflareEvents.queueId,
+        });
+      }
       return yield* Cloudflare.Worker("Mind", {
         ...sharedWorkerProps,
         name: names.mind,
@@ -498,7 +503,14 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
         // one capnweb session or MCP run is one long invocation
         limits: { subrequests: 1_000_000, cpuMs: 300_000 },
         env: {
-          ITERATE: JSON.stringify(sharedConfigOf(config)),
+          // what every Worker gets, and what the mind Worker alone is told: its repos, its
+          // entry and the kernel commit of this checkout (core/mind-worker src/config.ts)
+          ITERATE: JSON.stringify({
+            ...sharedConfigOf(config),
+            repos: config.repos,
+            entry: config.entry,
+            kernel: kernelCommit(),
+          }),
           ITERATE__SIGNING_KEY: yield* Alchemy.makeRandom("MindSigningKey", KEY),
           DOOR: Effect.map(declaredBoundary, (boundary) =>
             Cloudflare.WorkerEntrypoint(boundary, { entrypoint: "Door" }),

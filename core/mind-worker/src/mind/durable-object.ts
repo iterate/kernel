@@ -1,13 +1,21 @@
 import { StreamProcessorDurableObject, type ItxEntrypointService } from "iterate/sdk";
 import { contextAt, runningCause, type ItxEntrypointScope } from "core-itx";
+import { MindRepos } from "../config.ts";
+import type { SourceFiles } from "../context/module-resolution.ts";
 import { keepModulesOfIdentity, moduleIdentityOf } from "../context/worker-loader.ts";
-import { seedRepos, templates } from "../generated/config-templates.js";
 import { EntityCollectionRpcTarget } from "./collection.ts";
 import type { MindState } from "./contract.ts";
 import type { EntitySlug } from "./entity-lifecycle.ts";
 import { MindProcessor } from "./processor.ts";
-import { configRepoCall, type MindPublisher } from "./publication.ts";
-import type { TemplateKept } from "./template-update.ts";
+import { repoCall, type MindPublisher } from "./publication.ts";
+import { mergedTree } from "./tree.ts";
+import { z } from "zod";
+
+/** What `tree` is asked: the commit of each repo, and the entry that the tree's root names. */
+const TreeAsked = z.object({
+  commits: z.record(z.string(), z.string().min(1)),
+  entry: MindRepos.shape.entry,
+});
 
 export class MindFacet extends StreamProcessorDurableObject<
   MindState,
@@ -20,37 +28,46 @@ export class MindFacet extends StreamProcessorDurableObject<
     "workspaces",
     "sandboxes",
     "sandboxImage",
+    "tree",
   ];
 
   processor = new MindProcessor(
     () => this.getItx(),
     () => this.#publisher(),
-    {
-      template: () => this.ctx.storage.get<TemplateKept>("config-template"),
-      keepTemplate: (kept) => this.ctx.storage.put("config-template", kept),
-    },
-    templates,
-    seedRepos,
   );
+
+  async #filesOf(repoPath: string, commitOid: string): Promise<SourceFiles> {
+    using itx = this.getItx();
+    // the repo facet answers an itx expression, which is typed `unknown`
+    return (await itx.invoke(repoCall(repoPath, "files", { commitOid }))) as SourceFiles;
+  }
+
+  /** THE FILES OF A SET OF COMMITS AS ONE TREE (tree.ts): what the published code's pointer names
+   *  as its source. A load whose modules are not kept yet reads it; it reads each repo at the
+   *  commit that the publication recorded, so the same pointer always answers the same tree. */
+  async tree(asked: unknown): Promise<SourceFiles> {
+    const { commits, entry } = TreeAsked.parse(asked);
+    const read = await Promise.all(
+      Object.entries(commits).map(
+        async ([repoPath, commitOid]) =>
+          [repoPath, await this.#filesOf(repoPath, commitOid)] as const,
+      ),
+    );
+    return mergedTree(entry, Object.fromEntries(read));
+  }
 
   #publisher(): MindPublisher {
     const root = contextAt("/");
     return {
-      head: async () => {
+      head: async (repoPath) => {
         using itx = this.getItx();
-        return (await itx.invoke(configRepoCall("tip"))) as string | null;
+        return (await itx.invoke(repoCall(repoPath, "tip"))) as string | null;
       },
-      files: async (commitOid) => {
-        using itx = this.getItx();
-        return (await itx.invoke(configRepoCall("files", { commitOid }))) as Record<
-          string,
-          string | { base64: string }
-        >;
-      },
+      files: (repoPath, commitOid) => this.#filesOf(repoPath, commitOid),
       identityOf: (files, mainModule) =>
-        moduleIdentityOf(files, mainModule, `the config repo's ${mainModule}`),
+        moduleIdentityOf(files, mainModule, `the mind's ${mainModule}`),
       keepModules: (files, mainModule) =>
-        keepModulesOfIdentity(files, mainModule, `the config repo's ${mainModule}`),
+        keepModulesOfIdentity(files, mainModule, `the mind's ${mainModule}`),
       probe: async (files, mainModule) => {
         using itx = this.getItx();
         return await itx.invoke([

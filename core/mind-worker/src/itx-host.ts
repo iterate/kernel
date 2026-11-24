@@ -40,7 +40,6 @@ import { libraryRoots } from "./library.ts";
 import {
   MIND_CONTEXT_BIRTH_EVENTS,
   rootBirthEvents,
-  rootWakeEvents,
 } from "./mind/context-birth-events.ts";
 import { MindContract } from "./mind/contract.ts";
 import { MindFacet } from "./mind/durable-object.ts";
@@ -95,10 +94,7 @@ defineItxHost({
     ...MIND_CONTEXT_BIRTH_EVENTS,
     ...(path === "/" ? rootBirthEvents() : integrationBirthEvents(path)),
   ],
-  wakeEvents: (path) => [
-    ...PLATFORM_WAKE_EVENTS,
-    ...(path === "/" ? rootWakeEvents(config(), env.CF_VERSION_METADATA.id) : []),
-  ],
+  wakeEvents: () => [...PLATFORM_WAKE_EVENTS],
   get metrics() {
     return env.TELEMETRY_METRICS;
   },

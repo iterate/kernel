@@ -41,7 +41,6 @@ import {
   ONE_MORE_TRY,
   saysTheConsumerIsNotSeenYet,
   saysTheStateStoreRefused,
-  seedReposEnvOf,
   stateStoreAddress,
   STORE_WAIT_MS,
   waitForStore,
@@ -96,6 +95,12 @@ test("the names asked about come from the person's name and words: the -erate na
   ]);
 });
 
+/** The repos a new mind is born with: iterate's own, each cloned from the mind that hosts them. */
+const iteratesRepos = ["home", "kernel", "stdlib", "dash", "tasks", "git", "config"].map((name) => ({
+  path: `/repos/${name}`,
+  origin: `https://git.mindlew.com/repos/${name}`,
+}));
+
 const answers = {
   accountId: "0".repeat(32),
   domain: "ada-labs.com",
@@ -109,6 +114,9 @@ test("a new mind's config is the script's one input but for its id: the zone who
     controlPlaneHostname: "iterate.ada-labs.com",
     ownerEmails: ["ada@example.org"],
     topology: "full-cloudflare",
+    // a new mind is born with iterate's own repos, each cloned, and its code is the config's
+    repos: iteratesRepos,
+    entry: { repo: "/repos/config", module: "worker.ts" },
     alchemy: { stageName: "ada-labs-com" },
     cloudflare: { accountId: "0".repeat(32), zones: ["ada-labs.com"] },
   });
@@ -156,6 +164,8 @@ test("a deploy over a mind keeps what the mind has, its id among it, and a flag 
     controlPlaneHostname: "ada-labs.com",
     ownerEmails: ["ada@example.org", "charles@example.org"],
     topology: "external-mind-connects-into-cloudflare-boundary",
+    repos: iteratesRepos,
+    entry: { repo: "/repos/config", module: "worker.ts" },
     alchemy: { stageName: "ada" },
     cloudflare: { accountId, zones: ["ada-labs.com", "ada.example"] },
   });
@@ -740,6 +750,11 @@ test("a deploy over a mind keeps every field of the config that the mind was dep
     controlPlaneHostname: "iterate.ada-labs.com",
     ownerEmails: ["ada@example.org"],
     topology: "full-cloudflare",
+    repos: [
+      { path: "/repos/config", origin: null },
+      { path: "/repos/stdlib", origin: "https://git.ada-labs.com/repos/stdlib" },
+    ],
+    entry: { repo: "/repos/config", module: "worker.ts" },
     alchemy: { stageName: "ada-labs-com" },
     cloudflare: {
       accountId,
@@ -754,6 +769,8 @@ test("a deploy over a mind keeps every field of the config that the mind was dep
   type Shape = Record<string, object>;
   const pathsOf = (shape: Shape, at = ""): string[] =>
     Object.entries(shape).flatMap(([key, field]) => {
+      // a list is one field, whatever its elements are
+      if ("element" in field) return [`${at}${key}`];
       const inner = "unwrap" in field ? (field as { unwrap: () => object }).unwrap() : field;
       return "shape" in inner ? pathsOf(inner.shape as Shape, `${at}${key}.`) : [`${at}${key}`];
     });
@@ -894,6 +911,8 @@ const begun = {
   controlPlaneHostname: "iterate.ada-labs.com",
   ownerEmails: ["ada@example.org"],
   topology: "full-cloudflare",
+  repos: [{ path: "/repos/config", origin: null }],
+  entry: { repo: "/repos/config", module: "worker.ts" },
   alchemy: { stageName: "ada-labs-com" },
   cloudflare: { accountId: "0".repeat(32), zones: ["ada-labs.com"] },
 };
@@ -1378,15 +1397,6 @@ test("assertSupportedNodeVersion rejects Node < 24.7 before sign-in and accepts 
   for (const ok of ["24.7.0", "24.12.1", "25.0.0", "26.13.0"]) {
     expect(() => assertSupportedNodeVersion(ok)).not.toThrow();
   }
-});
-
-test("a source that holds core/repos/onboarding tells the mind Worker's build to seed /repos/onboarding from it; an older source names no repo", () => {
-  const source = mkdtempSync(join(tmpdir(), "deploy-seed-"));
-  expect(seedReposEnvOf(source)).toEqual({});
-  mkdirSync(join(source, "core/repos/onboarding"), { recursive: true });
-  expect(JSON.parse(seedReposEnvOf(source).ITERATE_SEED_REPOS!)).toEqual({
-    "/repos/onboarding": join(source, "core/repos/onboarding"),
-  });
 });
 
 /** An account's answer for the settings of the Worker at each path in `found`, a 404 elsewhere. */

@@ -14,7 +14,6 @@
     "src/stream/test-support.ts",
     "src/test-support/ssh-signer.ts",
     "src/test-support/identity-log.ts",
-    "src/test-support/config-default-instance.ts",
     "src/**/*.test.*",
     "src/cli"
   ]

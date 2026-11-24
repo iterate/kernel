@@ -29,6 +29,11 @@ const base = {
   mindId: "a".repeat(64),
   controlPlaneHostname: "example.com",
   ownerEmails: ["owner@owner.example"],
+  repos: [
+    { path: "/repos/config", origin: null },
+    { path: "/repos/stdlib", origin: null },
+  ],
+  entry: { repo: "/repos/config", module: "worker.ts" },
   alchemy: { stageName: "example-com" },
   cloudflare: { accountId, zones: ["example.com"] },
 };
@@ -251,7 +256,7 @@ void test("a stack that names no egress gateway binds none, and has the same ITE
     );
     assert.equal(
       texts.Boundary!.DEPLOY_CONFIG,
-      `{"mindId":"${id}","controlPlaneHostname":"example.com","ownerEmails":["owner@owner.example"],"topology":"${topology}","alchemy":{"stageName":"example-com"},"cloudflare":{"accountId":"${accountId}","zones":["example.com"]}${mail}}`,
+      `{"mindId":"${id}","controlPlaneHostname":"example.com","ownerEmails":["owner@owner.example"],"topology":"${topology}","repos":[{"path":"/repos/config","origin":null},{"path":"/repos/stdlib","origin":null}],"entry":{"repo":"/repos/config","module":"worker.ts"},"alchemy":{"stageName":"example-com"},"cloudflare":{"accountId":"${accountId}","zones":["example.com"]}${mail}}`,
       name,
     );
     // no binding of any Worker, and no plain-text variable, names a gateway

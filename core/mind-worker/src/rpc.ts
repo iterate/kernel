@@ -7,6 +7,7 @@ import { requestWithOwnedBody } from "core-itx/request-body";
 import { memberPrincipalOf } from "iterate/principal";
 import type { MindTarget } from "iterate/workers";
 import { runApprovedAct } from "./approved-acts.ts";
+import { configRecorded } from "./config-record.ts";
 import type { Env } from "./env.ts";
 import { mindResponse } from "./http.ts";
 import { EMAIL_PATH, receiveEmail } from "./integrations/email.ts";
@@ -15,6 +16,13 @@ import { LenderRoot } from "./lender-root.ts";
 import { appendAsPlatform } from "./platform-append.ts";
 
 export class Mind extends WorkerEntrypoint<Env> implements MindTarget {
+  // Every call of the boundary makes one of these, so the first call that an isolate gets also
+  // records the mind's config on its log, when it changed (./config-record.ts).
+  constructor(ctx: ExecutionContext, env: Env) {
+    super(ctx, env);
+    ctx.waitUntil(configRecorded(env));
+  }
+
   // The body goes on to the config's Worker, or a context, which may answer without reading it:
   // this invocation reads it itself (core-itx/request-body).
   fetch(request: Parameters<MindTarget["fetch"]>[0]) {
