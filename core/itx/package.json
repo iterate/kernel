@@ -1,0 +1,27 @@
+{
+  "name": "core-itx",
+  "type": "module",
+  "description": "itx: the context kernel as a library. A context Durable Object class any Worker can host",
+  "exports": {
+    ".": "./src/index.ts",
+    "./end-when-silent": "./src/end-when-silent.ts",
+    "./fetch-upgrade": "./src/context/fetch-upgrade.ts",
+    "./request-body": "./src/request-body.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@mmkal/jsonata": "2.2.1",
+    "capnweb": "catalog:",
+    "iterate": "workspace:*",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "catalog:",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

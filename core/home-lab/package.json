@@ -1,0 +1,24 @@
+{
+  "name": "core-home-lab",
+  "type": "module",
+  "description": "A mind that runs on a home machine: the real mind Worker in local workerd, dialled into its stack",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test 'src/**/*.test.ts'"
+  },
+  "dependencies": {
+    "capnweb": "catalog:",
+    "esbuild": "catalog:",
+    "iterate": "workspace:*",
+    "miniflare": "5.20261104.0-beta"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "catalog:",
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  }
+}

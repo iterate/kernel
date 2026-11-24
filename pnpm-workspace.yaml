@@ -1,0 +1,84 @@
+# iterate/core's workspace: generated in iterate's own repo from its pnpm-workspace.yaml, for
+# these packages alone, with the same settings and the catalog trimmed to what they use.
+packages:
+  - core/*
+# Every dependency two or more packages use is pinned here once and written `catalog:` in each
+# package.json; a dependency only one package uses keeps its version in that package.json. The
+# catalog is kept by hand: pnpm's other catalog modes have `pnpm add` write every new dependency
+# into it, rewriting this file.
+cleanupUnusedCatalogs: true
+catalog:
+  # One Cloudflare toolchain for every Worker in the repo, pinned here even where one package uses
+  # it: the Vite plugin, the wrangler it builds and deploys with, the runtime types and the
+  # containers library. Alchemy deploys a mind's stack (core/alchemy), on Effect: all pinned
+  # exactly, so every deployer runs the same set.
+  "@cloudflare/workers-types": ^5.20261103.1
+  alchemy: 2.0.0-beta.87
+  "@alchemy.run/cloudflare": 2.0.0-beta.87
+  # the Cloudflare SDK under Alchemy, at the version that Alchemy 2.0.0-beta.87 pins: core/alchemy's
+  # own provider calls it (src/artifacts-repo-subscription.ts)
+  "@distilled.cloud/cloudflare": 1.0.0-rc.20
+  effect: 4.1.4
+  "@effect/platform-node": 4.1.4
+
+  "@cloudflare/workers-oauth-provider": 1.2.4
+  "@modelcontextprotocol/client": 2.1.0
+  "@modelcontextprotocol/server": 2.1.0
+  "@types/node": ^26.6.6
+  "@types/react": ^19.3.0
+  "@types/ws": 8.18.1
+  capnweb: npm:@iterate-com/capnweb@0.13.0
+  esbuild: ^0.28.2
+  jose: 6.2.12
+  json5: ^2.2.3
+  oauth4webapi: ^3.8.8
+  pako: ^3.0.2
+  react: ^19.3.0
+  standardwebhooks: 1.1.1
+  trpc-cli: 0.17.0
+  tsdown: 0.23.0
+  # TypeScript 7, the native compiler, and no 6 anywhere. typescript-eslint, under the oxlint
+  # jsPlugin @tanstack/eslint-plugin-router, peers on typescript <6.1 (typescript-eslint#10940), so
+  # pnpm warns of an unmet peer; the one rule lint loads from it never reaches TypeScript.
+  typescript: ^7.0.2
+  uqr: 0.1.3
+  vitest: ^4.1.11
+  ws: 8.21.3
+  zod: 4.6.5
+minimumReleaseAge: 1440
+minimumReleaseAgeExclude:
+  # pinned exactly above, and taken the day it ships, with the packages each release carries
+  - alchemy
+  - "@alchemy.run/*"
+  - "@distilled.cloud/*"
+  - miniflare
+  - wrangler
+  - workerd
+  - "@cloudflare/workerd-darwin-64"
+  - "@cloudflare/workerd-darwin-arm64"
+  - "@cloudflare/workerd-linux-64"
+  - "@cloudflare/workerd-linux-arm64"
+  - "@cloudflare/workerd-windows-64"
+  - "@cloudflare/unenv-preset"
+  - "@cloudflare/vite-plugin"
+  - "@cloudflare/vitest-plugin"
+  - "@cloudflare/workers-types"
+  - trpc-cli
+  - "@iterate-com/capnweb"
+allowBuilds:
+  "@tailwindcss/oxide": true
+  esbuild: true
+  lightningcss: true
+  sharp: true
+  workerd: true
+  "@parcel/watcher": false
+  core-js: false
+  msw: false
+overrides:
+  # One pinned workerd for tests and local dev across Miniflare, Wrangler and Alchemy,
+  # whose declared versions otherwise resolve to different binaries.
+  workerd: 1.20261116.1
+  ws: "catalog:"
+patchedDependencies:
+  "@cloudflare/workers-oauth-provider@1.2.4": patches/@cloudflare__workers-oauth-provider@1.2.4.patch
+  zod@4.6.5: patches/zod@4.6.5.patch

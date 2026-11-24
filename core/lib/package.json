@@ -1,0 +1,287 @@
+{
+  "name": "iterate",
+  "version": "0.4.1",
+  "description": "SDK and CLI for Iterate",
+  "license": "Apache-2.0",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iterate/core",
+    "directory": "core/lib"
+  },
+  "homepage": "https://github.com/iterate/core#readme",
+  "bugs": {
+    "url": "https://github.com/iterate/core/issues"
+  },
+  "keywords": [
+    "iterate",
+    "sdk",
+    "capnweb",
+    "cli"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    "./sdk": "./src/sdk/index.ts",
+    "./app": "./src/app.ts",
+    "./app-server": "./src/app-server.ts",
+    "./app-session": "./src/app-session.ts",
+    "./client": "./src/client/live-state.ts",
+    "./react": "./src/client/react.tsx",
+    "./event-log": "./src/client/event-log.ts",
+    "./api": "./src/api.ts",
+    "./lib": "./src/lib.ts",
+    "./expression": "./src/expression.ts",
+    "./principal": "./src/principal.ts",
+    "./workers": "./src/workers.ts",
+    "./mind-api": "./src/mind-api.ts",
+    "./facts": "./src/facts.ts",
+    "./acts": "./src/acts.ts",
+    "./signed": "./src/signed.ts",
+    "./mind-identity": "./src/mind-identity.ts",
+    "./mind-identity-log": "./src/mind-identity-log.ts",
+    "./secret-placeholder": "./src/secret-placeholder.ts",
+    "./stream/processor": "./src/stream/processor.ts",
+    "./stream/contract": "./src/stream/contract.ts",
+    "./stream/test-support": "./src/stream/test-support.ts",
+    "./oauth-scopes": "./src/oauth-scopes.ts",
+    "./mind-ingress": "./src/mind-ingress.ts",
+    "./app-description": "./src/app-description.ts",
+    "./app-config": "./src/app-config.ts",
+    "./mind-config": "./src/mind-config.ts",
+    "./compatibility-date": "./src/compatibility-date.ts",
+    "./package-builds": "./src/package-builds.ts",
+    "./platform-retry": "./src/platform-retry.ts",
+    "./oauth": "./src/client/oauth.ts",
+    "./stream/run": "./src/stream/run.ts",
+    "./email": "./src/email.ts",
+    "./integrations": "./src/integrations.ts",
+    "./agents": "./src/agents/index.ts",
+    "./agents/install": "./src/agents/install.ts",
+    "./agents/kinds": "./src/agents/kinds.ts",
+    "./agents/contract": "./src/agents/contract.ts",
+    "./agents/at-work": "./src/agents/at-work.ts",
+    "./node": "./src/node.ts",
+    "./standalone-page": "./src/standalone-page.ts",
+    "./theme.css": "./src/theme/theme.css",
+    "./tokens.css": "./src/theme/tokens.css"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      "./sdk": {
+        "types": "./dist/sdk.d.mts",
+        "import": "./dist/sdk.mjs"
+      },
+      "./app": {
+        "types": "./dist/app.d.mts",
+        "import": "./dist/app.mjs"
+      },
+      "./app-server": {
+        "types": "./dist/app-server.d.mts",
+        "import": "./dist/app-server.mjs"
+      },
+      "./app-session": {
+        "types": "./dist/app-session.d.mts",
+        "import": "./dist/app-session.mjs"
+      },
+      "./client": {
+        "types": "./dist/client.d.mts",
+        "import": "./dist/client.mjs"
+      },
+      "./react": {
+        "types": "./dist/react.d.mts",
+        "import": "./dist/react.mjs"
+      },
+      "./event-log": {
+        "types": "./dist/event-log.d.mts",
+        "import": "./dist/event-log.mjs"
+      },
+      "./api": {
+        "types": "./dist/api.d.mts",
+        "import": "./dist/api.mjs"
+      },
+      "./lib": {
+        "types": "./dist/lib.d.mts",
+        "import": "./dist/lib.mjs"
+      },
+      "./expression": {
+        "types": "./dist/expression.d.mts",
+        "import": "./dist/expression.mjs"
+      },
+      "./principal": {
+        "types": "./dist/principal.d.mts",
+        "import": "./dist/principal.mjs"
+      },
+      "./workers": {
+        "types": "./dist/workers.d.mts",
+        "import": "./dist/workers.mjs"
+      },
+      "./mind-api": {
+        "types": "./dist/mind-api.d.mts",
+        "import": "./dist/mind-api.mjs"
+      },
+      "./facts": {
+        "types": "./dist/facts.d.mts",
+        "import": "./dist/facts.mjs"
+      },
+      "./acts": {
+        "types": "./dist/acts.d.mts",
+        "import": "./dist/acts.mjs"
+      },
+      "./signed": {
+        "types": "./dist/signed.d.mts",
+        "import": "./dist/signed.mjs"
+      },
+      "./mind-identity": {
+        "types": "./dist/mind-identity.d.mts",
+        "import": "./dist/mind-identity.mjs"
+      },
+      "./mind-identity-log": {
+        "types": "./dist/mind-identity-log.d.mts",
+        "import": "./dist/mind-identity-log.mjs"
+      },
+      "./secret-placeholder": {
+        "types": "./dist/secret-placeholder.d.mts",
+        "import": "./dist/secret-placeholder.mjs"
+      },
+      "./stream/processor": {
+        "types": "./dist/stream/processor.d.mts",
+        "import": "./dist/stream/processor.mjs"
+      },
+      "./stream/contract": {
+        "types": "./dist/stream/contract.d.mts",
+        "import": "./dist/stream/contract.mjs"
+      },
+      "./stream/test-support": {
+        "types": "./dist/stream/test-support.d.mts",
+        "import": "./dist/stream/test-support.mjs"
+      },
+      "./oauth-scopes": {
+        "types": "./dist/oauth-scopes.d.mts",
+        "import": "./dist/oauth-scopes.mjs"
+      },
+      "./mind-ingress": {
+        "types": "./dist/mind-ingress.d.mts",
+        "import": "./dist/mind-ingress.mjs"
+      },
+      "./app-description": {
+        "types": "./dist/app-description.d.mts",
+        "import": "./dist/app-description.mjs"
+      },
+      "./app-config": {
+        "types": "./dist/app-config.d.mts",
+        "import": "./dist/app-config.mjs"
+      },
+      "./mind-config": {
+        "types": "./dist/mind-config.d.mts",
+        "import": "./dist/mind-config.mjs"
+      },
+      "./compatibility-date": {
+        "types": "./dist/compatibility-date.d.mts",
+        "import": "./dist/compatibility-date.mjs"
+      },
+      "./package-builds": {
+        "types": "./dist/package-builds.d.mts",
+        "import": "./dist/package-builds.mjs"
+      },
+      "./platform-retry": {
+        "types": "./dist/platform-retry.d.mts",
+        "import": "./dist/platform-retry.mjs"
+      },
+      "./oauth": {
+        "types": "./dist/oauth.d.mts",
+        "import": "./dist/oauth.mjs"
+      },
+      "./stream/run": {
+        "types": "./dist/stream/run.d.mts",
+        "import": "./dist/stream/run.mjs",
+        "default": "./dist/stream/run.mjs"
+      },
+      "./email": {
+        "types": "./dist/email.d.mts",
+        "import": "./dist/email.mjs",
+        "default": "./dist/email.mjs"
+      },
+      "./integrations": {
+        "types": "./dist/integrations.d.mts",
+        "import": "./dist/integrations.mjs",
+        "default": "./dist/integrations.mjs"
+      },
+      "./agents": {
+        "types": "./dist/agents.d.mts",
+        "import": "./dist/agents.mjs"
+      },
+      "./agents/install": {
+        "types": "./dist/agents/install.d.mts",
+        "import": "./dist/agents/install.mjs"
+      },
+      "./agents/kinds": {
+        "types": "./dist/agents/kinds.d.mts",
+        "import": "./dist/agents/kinds.mjs"
+      },
+      "./agents/contract": {
+        "types": "./dist/agents/contract.d.mts",
+        "import": "./dist/agents/contract.mjs"
+      },
+      "./agents/at-work": {
+        "types": "./dist/agents/at-work.d.mts",
+        "import": "./dist/agents/at-work.mjs"
+      },
+      "./node": {
+        "types": "./dist/node.d.mts",
+        "import": "./dist/node.mjs"
+      },
+      "./standalone-page": {
+        "types": "./dist/standalone-page.d.mts",
+        "import": "./dist/standalone-page.mjs"
+      },
+      "./theme.css": "./src/theme/theme.css",
+      "./tokens.css": "./src/theme/tokens.css"
+    }
+  },
+  "files": [
+    "bin",
+    "dist",
+    "src/theme",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.node.json && tsc -p tsconfig.cli.json",
+    "test": "vitest run",
+    "prepack": "pnpm build"
+  },
+  "dependencies": {
+    "@clack/prompts": "1.9.0",
+    "capnweb": "catalog:",
+    "json5": "catalog:",
+    "oauth4webapi": "catalog:",
+    "trpc-cli": "catalog:",
+    "uqr": "catalog:",
+    "ws": "catalog:",
+    "zod": "catalog:"
+  },
+  "peerDependencies": {
+    "react": "^19.1.0"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "catalog:",
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/ws": "catalog:",
+    "react": "catalog:",
+    "tsdown": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "bin": {
+    "iterate": "./bin/iterate.js"
+  }
+}
