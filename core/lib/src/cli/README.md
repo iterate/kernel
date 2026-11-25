@@ -636,6 +636,9 @@ the profile the current folder or a parent of it is mapped to, the default profi
 profile, then `default`. `iterate login <address>` points the selected profile at the mind.
 `--mind <address>` names another mind for one command, with that mind's own sign-in.
 
+`--config <profile>` stands before the command. After the command the flag is the command's own:
+`iterate deploy --config <address>` names the repo that a new mind's config starts as.
+
 ```sh
 iterate login example.com                  # the profile `default`
 iterate config set --name lab              # a second profile
