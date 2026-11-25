@@ -3,6 +3,7 @@
 // record what they are asked.
 import type { ItxExpression } from "iterate/expression";
 import { identityHashOf, type SignedRecord } from "iterate/mind-identity";
+import { sha256Hex } from "core-itx";
 import { ProcessorEngine, type StreamEvent, type StreamEventInput } from "iterate/stream/processor";
 import { memoryStorage, memoryStream } from "iterate/stream/test-support";
 import { expect, test, vi } from "vitest";
@@ -200,7 +201,7 @@ test("a commit whose class lacks an abstract method is published, and its worker
   const lacking = mindOf({
     owes: true,
     head: "seed",
-    probed: { ...aConfig, missing: ["email", "processEvent"] },
+    probed: { ...aConfig, missing: ["fetch", "processEvent"] },
   });
   lacking.deliver(lacking.state);
   await lacking.settled();
@@ -210,7 +211,7 @@ test("a commit whose class lacks an abstract method is published, and its worker
     payload: {
       trigger: { path: "/repos/config", commitOid: "seed" },
       commits: { "/repos/config": "seed" },
-      missing: ["email", "processEvent"],
+      missing: ["fetch", "processEvent"],
     },
   });
   const whole = mindOf({ owes: true, head: "seed", probed: aConfig });
@@ -840,7 +841,9 @@ function mindOf({
     processor.processEvent({
       state: delivered,
       delivery: { caughtUp: true },
-      append: async (...events: StreamEventInput[]) => void facts.push(...events),
+      append: async (...events: StreamEventInput[]) => {
+        facts.push(...events);
+      },
       runInBackground: (work: () => Promise<unknown>) => void background.push(work()),
     } as unknown as Parameters<MindProcessor["processEvent"]>[0]);
   const publisher: MindPublisher = {
