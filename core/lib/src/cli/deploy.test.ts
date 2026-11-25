@@ -32,10 +32,10 @@ import {
   identityKeyLineOf,
   isColorEnabled,
   isInteractiveEnv,
-  kernelCheckout,
-  kernelOriginOf,
+  kernelPlanOf,
   mindConfigIn,
   onboardingUrlOf,
+  ownKernelRepo,
   parseExtraOwnerEmails,
   pickDomain,
   planArgsOf,
@@ -105,17 +105,20 @@ test("the names asked about come from the person's name and words: the -erate na
   ]);
 });
 
-/** The repos a new mind is born with: iterate's own, each cloned from the mind that hosts them. */
-const iteratesRepos = ["home", "kernel", "stdlib", "dash", "tasks", "git", "config"].map((name) => ({
-  path: `/repos/${name}`,
-  // each from the repo of its own name, but the config, which starts as the template
-  origin: `https://git.mindlew.com/repos/${name === "config" ? "config-template" : name}`,
-}));
+/** The repos that a deploy names for a new mind: the kernel's and its config, each with where it
+ *  comes from. */
+const iteratesRepos = [
+  { path: "/repos/kernel", origin: "https://git.mindlew.com/repos/kernel" },
+  { path: "/repos/config", origin: "https://git.mindlew.com/repos/config-template" },
+];
 
+/** What a person answers for a new mind, and the two addresses that its birth names. */
 const answers = {
   accountId: "0".repeat(32),
   domain: "ada-labs.com",
   owner: "Ada@Example.org",
+  kernel: "https://git.mindlew.com/repos/kernel",
+  config: "https://git.mindlew.com/repos/config-template",
 };
 
 test("a new mind's config is the script's one input but for its id: the zone whole, one owner, iterate.<zone>, and the stage from the zone", () => {
@@ -159,40 +162,91 @@ test("an owner's address is an email address that is not at the mind's own domai
   expect(() => deployConfigOf({ ...answers, owner: undefined })).toThrow(/is an email address/);
 });
 
-test("a new mind's repos are cloned from the address that --repos-from names, its config from the template there, or start empty with none; anything else is refused", () => {
-  const reposOf = (reposFrom: string) => deployConfigOf({ ...answers, reposFrom }).repos;
-  expect(reposOf("https://git.ada-labs.com/repos/")).toContainEqual({
-    path: "/repos/stdlib",
-    origin: "https://git.ada-labs.com/repos/stdlib",
-  });
-  // a mind's config is its own: the new one starts as the template, never as that mind's config
-  expect(reposOf("https://git.ada-labs.com/repos/")).toContainEqual({
-    path: "/repos/config",
-    origin: "https://git.ada-labs.com/repos/config-template",
-  });
-  // the mind that hosts the source has nowhere to clone from: its repos get their code by pushes
-  expect(reposOf("none")).toContainEqual({ path: "/repos/stdlib", origin: null });
-  expect(() => reposOf("somewhere")).toThrow("--repos-from somewhere is no address");
-});
+test("a new mind's deploy names two repos, the kernel's and its config, each with the address it is cloned from; --config none starts the mind with empty repos", () => {
+  const reposOf = (flags: { kernel?: string; config?: string }) =>
+    deployConfigOf({ accountId: "0".repeat(32), domain: "ada-labs.com", owner: "ada@example.org", ...flags }).repos;
 
-test("a deploy's kernel comes from where the new mind's repos come from: the kernel repo under --repos-from, iterate's own with no flag, and nowhere with none", () => {
-  expect(kernelOriginOf("https://git.ada-labs.com/repos/")).toBe(
-    "https://git.ada-labs.com/repos/kernel",
+  expect(
+    reposOf({
+      kernel: "https://git.ada-labs.com/repos/kernel",
+      config: "https://git.ada-labs.com/repos/config-template/",
+    }),
+  ).toEqual([
+    { path: "/repos/kernel", origin: "https://git.ada-labs.com/repos/kernel" },
+    { path: "/repos/config", origin: "https://git.ada-labs.com/repos/config-template" },
+  ]);
+  // the mind that hosts the source is deployed from a checkout, and its repos get their code by pushes
+  expect(reposOf({ config: "none" })).toEqual([
+    { path: "/repos/kernel", origin: null },
+    { path: "/repos/config", origin: null },
+  ]);
+  expect(() => reposOf({ config: "somewhere" })).toThrow("--config somewhere is no address");
+  expect(() => reposOf({ kernel: "git@ada-labs.com:kernel", config: "none" })).toThrow(
+    "--kernel git@ada-labs.com:kernel is no address",
   );
-  expect(kernelOriginOf(undefined)).toBe("https://git.mindlew.com/repos/kernel");
-  // the mind that hosts the source has no mind to take a kernel from: it is deployed with --source
-  expect(kernelOriginOf("none")).toBeNull();
-  expect(() => kernelOriginOf("somewhere")).toThrow("--repos-from somewhere is no address");
+  expect(() => reposOf({})).toThrow("A new mind needs --config");
 });
 
-test("--source deploys a checkout on this computer as it is, and with --repos-from none and no --source there is no kernel to deploy", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "deploy-"));
-  expect(await kernelCheckout({ source: dir, reposFrom: "none" })).toEqual({
-    dir,
-    from: `the checkout ${dir}`,
+test("the kernel that a deploy builds: the checkout that --source names, the address that --kernel names for a new mind, and for a mind that is there its own kernel repo", () => {
+  const kernel = "https://git.ada-labs.com/repos/kernel";
+  const newMind = { deployed: false, begunWith: null };
+  const mindThatIs = { deployed: true, begunWith: kernel };
+
+  expect(kernelPlanOf({ source: "/work/kernel" }, newMind)).toEqual({
+    kind: "checkout",
+    dir: "/work/kernel",
   });
-  await expect(kernelCheckout({ reposFrom: "none" })).rejects.toThrow(
-    "--repos-from none names no mind to take the kernel from: give a checkout of the kernel with --source.",
+  expect(kernelPlanOf({ kernel, ref: "next" }, newMind)).toEqual({
+    kind: "address",
+    origin: kernel,
+    ref: "next",
+  });
+  // a deploy for any other reason builds what the mind's own kernel repo holds: nothing is fetched from outside
+  expect(kernelPlanOf({}, mindThatIs)).toEqual({ kind: "own", ref: "main" });
+  // a deploy that stopped before the mind was there goes on with the kernel it named
+  expect(kernelPlanOf({}, { deployed: false, begunWith: kernel })).toEqual({
+    kind: "address",
+    origin: kernel,
+    ref: "main",
+  });
+  expect(() => kernelPlanOf({}, newMind)).toThrow(
+    "A new mind needs a kernel: --kernel with the address of a kernel repo, or --source with a checkout of one.",
+  );
+  // the flags of a birth say where a new mind's repos come from: a mind that is there has its own
+  expect(() => kernelPlanOf({ kernel }, mindThatIs)).toThrow(
+    "--kernel is for a mind's birth. This mind has a kernel repo of its own: bring the change into /repos/kernel there, then deploy.",
+  );
+  expect(() => kernelPlanOf({ config: "https://git.ada-labs.com/repos/config" }, mindThatIs)).toThrow(
+    "--config is for a mind's birth. This mind has a config repo of its own: change /repos/config there.",
+  );
+  // a checkout is deployed over any mind: that is how a kernel is tried before it is in a repo
+  expect(kernelPlanOf({ source: "/work/kernel" }, mindThatIs)).toMatchObject({ kind: "checkout" });
+});
+
+test("a mind's own kernel repo is read with the Cloudflare access the deploy holds: its address, and a token that reads it for ten minutes", async () => {
+  const asked: string[] = [];
+  const cf = async (method: string, path: string, body?: unknown) => {
+    asked.push(`${method} ${path} ${JSON.stringify(body) || ""}`.trim());
+    const result = path.endsWith("/tokens")
+      ? { plaintext: "art_v1_secret?expires=1795700000" }
+      : { remote: "https://abc.artifacts.cloudflare.net/git/iterate-ada-repos/repos--kernel.git" };
+    return { status: 200, result, total: 0, error: "" };
+  };
+
+  expect(await ownKernelRepo(cf, "0".repeat(32), "ada")).toEqual({
+    origin: "https://abc.artifacts.cloudflare.net/git/iterate-ada-repos/repos--kernel.git",
+    authorization: "Bearer art_v1_secret?expires=1795700000",
+  });
+  const namespace = `/accounts/${"0".repeat(32)}/artifacts/namespaces/iterate-ada-repos`;
+  expect(asked).toEqual([
+    `GET ${namespace}/repos/repos--kernel`,
+    `POST ${namespace}/tokens {"repo":"repos--kernel","scope":"read","ttl":600}`,
+  ]);
+
+  // a mind from before its kernel was a repo of its own: nothing to build
+  const none = async () => ({ status: 404, result: null, total: 0, error: "not found" });
+  await expect(ownKernelRepo(none, "0".repeat(32), "ada")).rejects.toThrow(
+    "This mind has no /repos/kernel to build (not found). Give --source with a checkout of the kernel.",
   );
 });
 
@@ -203,13 +257,15 @@ test("the kernel is fetched at the branch asked for into a folder that is kept, 
   const next = upstream.commit("core/alchemy/alchemy.run.ts", "// the script on next");
   const dir = join(mkdtempSync(join(tmpdir(), "deploy-")), "kernel");
   const script = () => readFileSync(join(dir, "core/alchemy/alchemy.run.ts"), "utf8");
+  // a repo that anyone may read: no credential goes with the fetch
+  const anyone = { origin: upstream.url, dir, authorization: null };
 
-  expect(await fetchedKernel({ origin: upstream.url, ref: "main", dir })).toBe(main);
+  expect(await fetchedKernel({ ...anyone, ref: "main" })).toBe(main);
   expect(script()).toBe("// the script on main");
   // the same folder takes the next kernel asked for
-  expect(await fetchedKernel({ origin: upstream.url, ref: "next", dir })).toBe(next);
+  expect(await fetchedKernel({ ...anyone, ref: "next" })).toBe(next);
   expect(script()).toBe("// the script on next");
-  await expect(fetchedKernel({ origin: upstream.url, ref: "gone", dir })).rejects.toThrow(
+  await expect(fetchedKernel({ ...anyone, ref: "gone" })).rejects.toThrow(
     `The kernel could not be fetched from ${upstream.url} at gone`,
   );
 });
@@ -230,7 +286,8 @@ test("a deploy over a mind keeps what the mind has, its id among it, and a flag 
     controlPlaneHostname: "ada-labs.com",
     ownerEmails: ["ada@example.org", "charles@example.org"],
     topology: "external-mind-connects-into-cloudflare-boundary",
-    repos: iteratesRepos,
+    // a mind from before a deploy named its repos has the one repo that held its code
+    repos: [{ path: "/repos/config", origin: null }],
     entry: { repo: "/repos/config", module: "worker.ts" },
     alchemy: { stageName: "ada" },
     cloudflare: { accountId, zones: ["ada-labs.com", "ada.example"] },
@@ -1756,6 +1813,7 @@ test("parseExtraOwnerEmails and deployConfigOf support adding additional owner s
     domain: "ada-labs.com",
     owner: "cf@work.com",
     extraOwners: ["Personal@Gmail.com", "cf@work.com"],
+    config: "none",
   });
   expect(config).toMatchObject({ ownerEmails: ["cf@work.com", "personal@gmail.com"] });
 });

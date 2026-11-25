@@ -36,17 +36,20 @@ export const MindConfig = z
     /** Where the mind Worker runs: in the stack, or elsewhere, connecting in through the
      *  boundary. */
     topology: z.enum(["full-cloudflare", "external-mind-connects-into-cloudflare-boundary"]),
-    /** THE REPOS THE MIND IS BORN WITH, each directly under `/repos`. At its first wake the mind
-     *  makes each one that it does not have yet: one with an `origin` is cloned from that public
-     *  git URL, with its history, and one whose `origin` is null is made empty and gets its
-     *  first commit by a push. A later deploy never touches a repo that exists. A template is
-     *  this list: another start for a mind is another list. The stack also asks Cloudflare to
-     *  tell the mind of every push to one of these repos. */
+    /** THE REPOS THAT A DEPLOY NAMES FOR THE MIND, each directly under `/repos`: the kernel's
+     *  and the one that holds the mind's code. At its first wake the mind makes each one that it
+     *  does not have yet: one with an `origin` is cloned from that public git URL, with its
+     *  history, and one whose `origin` is null is made empty and gets its first commit by a
+     *  push. The mind's other repos are named by the entry repo's own package.json, and the mind
+     *  clones those at its birth from beside the entry repo's origin. A later deploy never
+     *  touches a repo that exists. The stack also asks Cloudflare to tell the mind of every push
+     *  to one of the repos listed here; a push to any other reaches the mind through its own git
+     *  app, which says so. */
     repos: z
       .array(z.strictObject({ path: repoPath, origin: z.url().nullable() }))
       .min(1),
     /** THE MIND'S CODE: `module` of the repo `repo`, one of `repos`, answers every request, mail
-     *  and event. Its relative imports may reach into the other repos, which sit beside it. */
+     *  and event. It names a file of another repo as `@repos/<repo>/<path>`. */
     entry: z.strictObject({ repo: repoPath, module: z.string().min(1) }),
     alchemy: z.strictObject({
       /** The Alchemy stage, and the middle of every resource's name: `iterate-<stageName>-auth`.

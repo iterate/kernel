@@ -108,8 +108,12 @@ export type DeployInput = {
   mailForwardTo?: string;
   /** the share of requests whose trace is kept, 0 to 1; `default` is every one (`deployConfigOf`) */
   traceSampling?: string;
-  /** where a new mind's repos are cloned from; `none` starts them empty (`deployConfigOf`) */
-  reposFrom?: string;
+  /** a new mind's kernel repo: the address it is cloned from, and what this deploy builds
+   *  (`kernelPlanOf`) */
+  kernel?: string;
+  /** a new mind's config repo: the address it is cloned from; `none` starts the mind's repos
+   *  empty (`deployConfigOf`) */
+  config?: string;
   yes?: boolean;
   buy?: boolean;
   eraseRecords?: boolean;
@@ -180,30 +184,32 @@ type DeployedMind = z.infer<typeof DeployedConfig> & {
  *  `mindId` is the deployed mind's own, and nothing here ever gives a mind that has an id
  *  another. A mind with none gets the hash of the genesis that the command signs right before
  *  the deploy (./identity.ts `newIdentity`), which names the hostname that this answers. */
-/** WHERE A NEW MIND'S REPOS ARE CLONED FROM: the mind that hosts iterate's own source, which
- *  serves each of its public repos to anyone at `https://git.<its domain>/repos/<name>`. */
-const SOURCE_OF_REPOS = "https://git.mindlew.com/repos";
-
-/** THE REPOS A NEW MIND IS BORN WITH: the wiring that is the mind's code (`config`), the code it
- *  imports (`stdlib` and the apps), and `kernel` and `home` to read. Each is cloned from the repo
- *  of its own name under `reposFrom`, the address under which a mind serves its repos. But
- *  `config` is cloned from `config-template`: a mind's config is its own and private, so the mind
- *  that hosts the source serves beside its own the one that every mind starts with.
+/** THE TWO REPOS THAT A DEPLOY NAMES FOR A NEW MIND, each with the address it is cloned from at
+ *  the mind's birth: the kernel's (`--kernel`) and the one that holds the mind's code
+ *  (`--config`). Every other repo is named by the config repo's own package.json, and the mind
+ *  clones those from beside `--config` (core/mind-worker src/mind/tree.ts `originBeside`). No
+ *  address is used after the birth: from then on the repos are the mind's own.
  *
- *  `none` gives each repo no origin: the mind starts with empty repos, which get their code by
- *  pushes. That is how the mind that hosts iterate's own source began, since it had nowhere to
- *  clone from. */
-function startingRepos(reposFrom: string) {
-  if (reposFrom !== "none" && !z.url().safeParse(reposFrom).success)
+ *  A repo with no address is made empty and gets its code by a push. `--config none` says so
+ *  for the config repo, and a kernel that is deployed from a checkout (`--source`) has none. That
+ *  is how the mind that hosts iterate's own source began, since it had nowhere to clone from. */
+function startingRepos(from: { kernel: string | undefined; config: string | undefined }) {
+  if (!from.config)
     throw new Error(
-      `--repos-from ${reposFrom} is no address: give the one under which a mind serves its repos (https://git.<its domain>/repos), or none.`,
+      "A new mind needs --config: the address of the repo that its own config starts as (https://git.<a mind's domain>/repos/config-template), or none for a mind whose repos start empty.",
     );
-  const source = reposFrom.replace(/\/$/, "");
-  return ["home", "kernel", "stdlib", "dash", "tasks", "git", "config"].map((name) => ({
-    path: `/repos/${name}`,
-    origin:
-      reposFrom === "none" ? null : `${source}/${name === "config" ? "config-template" : name}`,
-  }));
+  const origin = (flag: string, address: string | undefined) => {
+    if (!address || address === "none") return null;
+    if (!address.startsWith("https://") || !z.url().safeParse(address).success)
+      throw new Error(
+        `${flag} ${address} is no address: give the https address of a git repo, such as https://git.<a mind's domain>/repos/<name>.`,
+      );
+    return address.replace(/\/$/, "");
+  };
+  return [
+    { path: "/repos/kernel", origin: origin("--kernel", from.kernel) },
+    { path: "/repos/config", origin: origin("--config", from.config) },
+  ];
 }
 const STARTING_ENTRY = { repo: "/repos/config", module: "worker.ts" };
 
@@ -217,7 +223,8 @@ export function deployConfigOf(answers: {
   egressGateway?: string;
   mailForwardTo?: string;
   traceSampling?: string;
-  reposFrom?: string;
+  kernel?: string;
+  config?: string;
   deployed?: DeployedMind;
 }) {
   const { deployed } = answers;
@@ -300,8 +307,13 @@ export function deployConfigOf(answers: {
     mindId: deployed?.mindId,
     controlPlaneHostname,
     ownerEmails,
-    // a mind that is there keeps the repos it was deployed with: after birth they move by git
-    repos: kept?.repos || startingRepos(answers.reposFrom || SOURCE_OF_REPOS),
+    // A mind that is there keeps the repos it was deployed with: after birth they move by git.
+    // One from before a deploy named any has the one repo that held its code.
+    repos:
+      kept?.repos ||
+      (deployed
+        ? [{ path: STARTING_ENTRY.repo, origin: null }]
+        : startingRepos({ kernel: answers.kernel, config: answers.config })),
     entry: kept?.entry || STARTING_ENTRY,
     // the patterns are what the flag says, else what the mind has; `none` takes them away
     ...(patterns && { ownerEmailPatterns: named.length ? named : undefined }),
@@ -980,29 +992,103 @@ const seconds = (since: number) => duration(Date.now() - since);
  *  it: the command and its first arguments. */
 type Source = { dir: string; from: string; pnpm: { command: string; first: string[] } };
 
-/** WHERE A DEPLOY'S KERNEL COMES FROM when `--source` names no checkout: the kernel repo of the
- *  mind that a new mind's repos are cloned from (`startingRepos`). The new mind clones that same
- *  repo at birth, so its own /repos/kernel holds the commit that it runs. Null with `none`: the
- *  mind that hosts the source has no mind to take a kernel from. */
-export const kernelOriginOf = (reposFrom: string | undefined) =>
-  startingRepos(reposFrom || SOURCE_OF_REPOS).find(({ path }) => path === "/repos/kernel")!.origin;
+/** WHICH KERNEL A DEPLOY BUILDS, decided from the flags and from whether the mind is there.
+ *
+ *    --source <folder>   that checkout, whatever it holds, over any mind: how someone who works
+ *                        on the kernel tries it, and how the mind that hosts the source is deployed
+ *    --kernel <address>  for a new mind: that repo, at `main` or at `--ref`. The mind clones the
+ *                        same repo at birth, so its own /repos/kernel holds what it runs
+ *    neither             over a mind that is there: the mind's OWN /repos/kernel. Nothing is
+ *                        fetched from outside the mind, so a deploy for another reason (a
+ *                        binding, a Worker) builds the same kernel again, and a new kernel comes
+ *                        by a pull or a merge into that repo first
+ *
+ *  `--kernel` and `--config` are for a birth and are refused over a mind that is there.
+ *  `begunWith` is the kernel address of a deploy that stopped before the mind was there, whose
+ *  config is on this computer: the next run goes on with it. */
+export function kernelPlanOf(
+  input: DeployInput,
+  mind: { deployed: boolean; begunWith: string | null },
+):
+  | { kind: "checkout"; dir: string }
+  | { kind: "address"; origin: string; ref: string }
+  | { kind: "own"; ref: string } {
+  if (mind.deployed && input.kernel)
+    throw new Error(
+      "--kernel is for a mind's birth. This mind has a kernel repo of its own: bring the change into /repos/kernel there, then deploy.",
+    );
+  if (mind.deployed && input.config)
+    throw new Error(
+      "--config is for a mind's birth. This mind has a config repo of its own: change /repos/config there.",
+    );
+  if (input.source) return { kind: "checkout", dir: resolve(input.source) };
+  const ref = input.ref || "main";
+  if (mind.deployed) return { kind: "own", ref };
+  const origin = input.kernel || mind.begunWith;
+  if (!origin)
+    throw new Error(
+      "A new mind needs a kernel: --kernel with the address of a kernel repo, or --source with a checkout of one.",
+    );
+  return { kind: "address", origin, ref };
+}
+
+/** The address that a config's repo list gives the kernel's repo, or null: a list that a
+ *  deployed mind keeps is read as it comes. */
+const kernelAddressIn = (repos: unknown) =>
+  z
+    .array(z.object({ path: z.string(), origin: z.string().nullable() }))
+    .safeParse(repos)
+    .data?.find(({ path }) => path === "/repos/kernel")?.origin || null;
+
+/** A MIND'S OWN KERNEL REPO, as git reaches it: the address of its /repos/kernel in Cloudflare
+ *  Artifacts, and a token that reads it for ten minutes. The deploy asks Cloudflare with the
+ *  access it holds already. The repo is the mind's own and may be private, so it is not read
+ *  through the mind's git app. */
+export async function ownKernelRepo(cf: Cloudflare, account: string, stageName: string) {
+  const namespace = `/accounts/${account}/artifacts/namespaces/iterate-${stageName}-repos`;
+  const repo = "repos--kernel";
+  const found = await cf("GET", `${namespace}/repos/${repo}`);
+  const origin = resultOf(z.object({ remote: z.string().min(1) }), found)?.remote;
+  if (!origin)
+    throw new Error(
+      `This mind has no /repos/kernel to build (${found.error || found.status}). Give --source with a checkout of the kernel.`,
+    );
+  const made = await cf("POST", `${namespace}/tokens`, { repo, scope: "read", ttl: 600 });
+  const token = resultOf(z.object({ plaintext: z.string().min(1) }), made)?.plaintext;
+  if (!token)
+    throw new Error(
+      `Cloudflare gave no token to read this mind's /repos/kernel (${made.error || made.status}).`,
+    );
+  return { origin, authorization: `Bearer ${token}` };
+}
 
 /** The kernel of `origin` at `ref`, checked out in `dir`, and the commit that it is. One shallow
- *  fetch, into a folder that is kept, so a later run fetches only what is new. It sends no
- *  credential: the new mind clones this repo at birth with none, and a token for the host that
- *  git has kept and that has ended would refuse a repo anyone may read. */
+ *  fetch, into a folder that is kept, so a later run fetches only what is new. `authorization`
+ *  is the header that reads a repo of the mind's own (`ownKernelRepo`); null for an address
+ *  that anyone may read, which a new mind clones at birth with no credential too. No credential
+ *  that git has kept is used: one that has ended would refuse a repo anyone may read. The header
+ *  goes to git through its environment, so it is in no command line. */
 export async function fetchedKernel(input: {
   origin: string;
   ref: string;
   dir: string;
+  authorization: string | null;
 }): Promise<string> {
   if (spawnSync("git", ["--version"], { stdio: "ignore" }).status !== 0)
     throw new Error(
       "git is not installed: the deploy fetches iterate's kernel with it. Install git and run again.",
     );
   mkdirSync(input.dir, { recursive: true });
+  const header = input.authorization && {
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "http.extraHeader",
+    GIT_CONFIG_VALUE_0: `Authorization: ${input.authorization}`,
+  };
   const git = (...args: string[]) =>
-    exec("git", ["-c", "credential.helper=", ...args], { cwd: input.dir });
+    exec("git", ["-c", "credential.helper=", ...args], {
+      cwd: input.dir,
+      env: { ...process.env, ...header },
+    });
   // in a folder that is a repo already this changes nothing
   await git("init", "-q");
   try {
@@ -1113,31 +1199,29 @@ export function pnpmCommandOf(
   return { command: "npx", first: ["--yes", packageManager] };
 }
 
-/** THE KERNEL THAT A DEPLOY BUILDS, as a folder on this computer. With no flag it is the kernel
- *  repo of the mind that the new mind's repos are cloned from (`kernelOriginOf`), at `main` or at
- *  `--ref`, fetched into the cache folder: what runs is then what the mind's own /repos/kernel
- *  holds. `--source` names a checkout instead, which is how someone who works on the kernel
- *  deploys what is on their disk, and how the mind that hosts the source is deployed. The folder
- *  this command happens to run in is never the kernel by itself. */
-export async function kernelCheckout(input: DeployInput) {
-  if (input.source) {
-    const dir = resolve(input.source);
-    return { dir, from: `the checkout ${dir}` };
+/** THE KERNEL THAT A DEPLOY BUILDS (`kernelPlanOf`), as a folder on this computer with its
+ *  dependencies installed, and where it is from in words for the person. A kernel that is
+ *  fetched goes into the cache folder. `own` answers the mind's own kernel repo (`ownKernelRepo`),
+ *  and is asked only for a mind that is there. A source whose core/alchemy is not the one script
+ *  that this command writes the input of is refused. The folder this command happens to run in
+ *  is never the kernel by itself. */
+async function sourceOf(
+  plan: ReturnType<typeof kernelPlanOf>,
+  own: () => Promise<{ origin: string; authorization: string }>,
+): Promise<Source> {
+  const fetched = join(CACHE, "kernel");
+  let dir = fetched;
+  let from: string;
+  if (plan.kind === "checkout") {
+    dir = plan.dir;
+    from = `the checkout ${dir}`;
+  } else if (plan.kind === "address") {
+    const commit = await fetchedKernel({ ...plan, dir, authorization: null });
+    from = `${plan.origin} at ${commit.slice(0, 12)}`;
+  } else {
+    const commit = await fetchedKernel({ ...(await own()), ref: plan.ref, dir });
+    from = `this mind's own /repos/kernel at ${commit.slice(0, 12)}`;
   }
-  const origin = kernelOriginOf(input.reposFrom);
-  if (!origin)
-    throw new Error(
-      "--repos-from none names no mind to take the kernel from: give a checkout of the kernel with --source.",
-    );
-  const dir = join(CACHE, "kernel");
-  const commit = await fetchedKernel({ origin, ref: input.ref || "main", dir });
-  return { dir, from: `${origin} at ${commit.slice(0, 12)}` };
-}
-
-/** The kernel's checkout (`kernelCheckout`) with its dependencies installed. A source whose
- *  core/alchemy is not the one script that this command writes the input of is refused. */
-async function sourceOf(input: DeployInput): Promise<Source> {
-  const { dir, from } = await kernelCheckout(input);
   const marker = "core/alchemy/alchemy.run.ts";
   if (!existsSync(join(dir, marker)))
     throw new Error(`${from} holds no ${marker}: it is not iterate's kernel.`);
@@ -1157,7 +1241,7 @@ async function sourceOf(input: DeployInput): Promise<Source> {
   const localPnpm = spawnSync("pnpm", ["--version"], { encoding: "utf8" });
   const pnpm = pnpmCommandOf(manager, localPnpm.status === 0 ? localPnpm.stdout : undefined);
   // a checkout of one's own is installed once; the cache follows its lockfile at every run
-  if (!input.source || !existsSync(join(dir, "core/alchemy/node_modules/alchemy/bin/cli.js")))
+  if (dir === fetched || !existsSync(join(dir, "core/alchemy/node_modules/alchemy/bin/cli.js")))
     await exec(pnpm.command, [...pnpm.first, "install", "--frozen-lockfile"], {
       cwd: dir,
       env: { ...pnpmEnvFor(pnpm.command), CI: "1" },
@@ -2235,10 +2319,17 @@ export async function deployMind(input: DeployInput) {
     assertSupportedNodeVersion();
     // a wrong `--mcp` stops before anything changes, not after the deploy
     if (input.mcp) mcpClientsOf(input.mcp, []);
-    // the source comes while the person signs in and chooses
-    const sourceBegan = Date.now();
-    const source = sourceOf(input);
-    source.catch(() => {});
+    // A kernel that a flag names comes while the person signs in and chooses. A mind's own
+    // kernel repo can be read only once the mind is known, further down.
+    let sourceBegan = Date.now();
+    const noOwn = async (): Promise<never> => {
+      throw new Error("no mind is known yet, so none has a kernel repo to read");
+    };
+    const early =
+      input.source || input.kernel
+        ? sourceOf(kernelPlanOf(input, { deployed: false, begunWith: null }), noOwn)
+        : undefined;
+    early?.catch(() => {});
     const signIn = (fresh = false) =>
       cloudflareAccess(
         DEPLOY_SCOPES,
@@ -2473,9 +2564,20 @@ export async function deployMind(input: DeployInput) {
       ownerEmailPatterns: input.ownerEmailPatterns,
       mailForwardTo: input.mailForwardTo,
       traceSampling: input.traceSampling,
-      reposFrom: input.reposFrom,
+      kernel: input.kernel,
+      config: input.config,
       deployed: mind,
     });
+    // WHICH KERNEL THIS DEPLOY BUILDS (`kernelPlanOf`): the flags of a birth are refused over a
+    // mind that is there, and with no flag over such a mind it is the mind's own kernel repo
+    const plan = kernelPlanOf(input, {
+      deployed: Boolean(deployed),
+      begunWith: kernelAddressIn(config.repos),
+    });
+    if (!early) sourceBegan = Date.now();
+    const source =
+      early || sourceOf(plan, () => ownKernelRepo(cf, account.id, stageName));
+    source.catch(() => {});
     const { controlPlaneHostname } = config;
     // A PLAN CHANGES NOTHING: only over a mind that is there, whose account needs no step that
     // writes (each one below is skipped when this holds), and that has its id

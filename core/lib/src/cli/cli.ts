@@ -290,11 +290,17 @@ const launcherProcedures = {
           .describe(
             "Forward each mail to the mind there as it arrived, a verified destination address of the account's Email Routing; none stops it (default: none; for a mind that is there already: the one it has)",
           ),
-        reposFrom: z
+        kernel: z
           .string()
           .optional()
           .describe(
-            "Where a new mind's repos are cloned from: the address under which a mind serves its repos (https://git.<its domain>/repos); none starts the mind with empty repos, which get their code by pushes, and needs --source. The kernel that is deployed comes from the kernel repo there too (default: iterate's own repos; a mind that is there already keeps the repos it has)",
+            "For a new mind: the https address of the kernel repo, such as https://git.<a mind's domain>/repos/kernel. The deploy builds it, and the mind clones it at birth as its own /repos/kernel. Refused over a mind that is there, whose own /repos/kernel is what a deploy builds",
+          ),
+        config: z
+          .string()
+          .optional()
+          .describe(
+            "For a new mind: the https address of the repo that its config starts as, such as https://git.<a mind's domain>/repos/config-template. The mind clones it at birth as its own /repos/config, and the repos that its package.json names from beside it. none starts the mind with empty repos, which get their code by pushes. Refused over a mind that is there",
           ),
         traceSampling: z
           .string()
@@ -322,12 +328,12 @@ const launcherProcedures = {
           .string()
           .optional()
           .describe(
-            "A checkout of iterate's kernel on this computer to deploy, whatever it holds (default: none; the kernel is fetched from the kernel repo under --repos-from)",
+            "A checkout of iterate's kernel on this computer to deploy, whatever it holds, over any mind (default: none; a new mind's kernel is the repo that --kernel names, and a mind that is there builds its own /repos/kernel)",
           ),
         ref: z
           .string()
           .optional()
-          .describe("A branch of that kernel repo to deploy (default: main)"),
+          .describe("A branch of the kernel repo to deploy (default: main)"),
         plan: z
           .boolean()
           .optional()

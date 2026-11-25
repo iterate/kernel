@@ -145,17 +145,21 @@ What it does, in order:
    - `mindId`: for a new mind, the id of the identity that the command makes right before the
      deploy ([The mind's identity key](#the-minds-identity-key)). A mind that is there already
      keeps its own.
-7. **The kernel.** It comes from the same place as the new mind's repos: the kernel repo under
-   `--repos-from`, at its `main`. The mind clones that repo at birth, so the kernel that runs is
-   the commit that the mind's own `/repos/kernel` holds. The command fetches it into
-   `${XDG_CACHE_HOME:-~/.cache}/iterate/kernel` with git, sending no credential, and installs it
-   with pnpm (using local `pnpm` when its major version matches `packageManager`, otherwise
-   `npx --yes <packageManager>`), while you sign in. `--ref <branch>` takes another branch of
-   that repo.
-   `--source <folder>` deploys a checkout on this computer instead, whatever it holds: for
-   someone who works on the kernel, and for the mind that hosts the source, whose
-   `--repos-from none` names no mind to take a kernel from. The folder the command runs in is
-   never the kernel by itself.
+7. **The kernel.** Which one a deploy builds:
+   - **A new mind:** the repo that `--kernel <address>` names, at its `main` (`--ref <branch>`
+     takes another branch). The mind clones the same repo at birth, so its own `/repos/kernel`
+     holds the commit that it runs. The command fetches it into
+     `${XDG_CACHE_HOME:-~/.cache}/iterate/kernel` with git, sending no credential.
+   - **A mind that is there:** its own `/repos/kernel`, read with the Cloudflare access the
+     command holds. Nothing is fetched from outside the mind. So a deploy for another reason
+     builds the same kernel again, and a new kernel arrives by a pull or a merge into that repo
+     first. `--kernel` and `--config` are refused here: they are for a birth.
+   - **`--source <folder>`:** a checkout on this computer, whatever it holds, over any mind. For
+     someone who works on the kernel, and for the mind that hosts the source.
+
+   The folder the command runs in is never the kernel by itself. The kernel is installed with
+   pnpm (using local `pnpm` when its major version matches `packageManager`, otherwise
+   `npx --yes <packageManager>`).
    A source from before the one Alchemy script is refused, before anything changes.
    When the source holds `core/repos/onboarding`, the command builds the mind Worker with
    `ITERATE_SEED_REPOS` naming it, and one line says that a new mind starts with
