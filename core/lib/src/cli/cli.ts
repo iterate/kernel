@@ -272,6 +272,12 @@ const launcherProcedures = {
           .describe(
             "More owners by pattern: *@<domain> makes EVERY address at exactly that domain an owner, who proves the address with Cloudflare and adds a passkey; a comma between two; none takes them away. Name a domain only when its mail is the company's own (default: none; for a mind that is there already: what it has)",
           ),
+        mcpTarget: z
+          .string()
+          .optional()
+          .describe(
+            "The method of the config's class that says what the mind's own MCP server offers: its instructions, the description of run, more tools and skills (the default config has mcp); none takes it away, and the platform's defaults then answer (for a mind that is there already: what it has)",
+          ),
         controlPlaneHostname: z
           .string()
           .optional()
@@ -289,6 +295,12 @@ const launcherProcedures = {
           .optional()
           .describe(
             "Forward each mail to the mind there as it arrived, a verified destination address of the account's Email Routing; none stops it (default: none; for a mind that is there already: the one it has)",
+          ),
+        zones: z
+          .string()
+          .optional()
+          .describe(
+            "The mind's whole list of domains, each a zone of the account, a comma between two, the mind's first domain first. The mind takes each whole: its hostnames and its mail, with an Email Sending domain that is there already. A domain that leaves the list loses its records, routes and mail (default: the domain; for a mind that is there already: the ones it has)",
           ),
         traceSampling: z
           .string()

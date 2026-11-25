@@ -102,12 +102,17 @@ export type DeployInput = {
   /** more owners by pattern, `*@<domain>` with commas between; `none` takes them away
    *  (`deployConfigOf`) */
   ownerEmailPatterns?: string;
+  /** the method of the config's class that answers the mind's part of its own MCP server;
+   *  `none` takes it away (`deployConfigOf`) */
+  mcpTarget?: string;
   controlPlaneHostname?: string;
   egressGateway?: string;
   /** where each mail is forwarded as it arrived; `none` stops the forward (`deployConfigOf`) */
   mailForwardTo?: string;
   /** the share of requests whose trace is kept, 0 to 1; `default` is every one (`deployConfigOf`) */
   traceSampling?: string;
+  /** the mind's whole list of zones, with commas between (`deployConfigOf`) */
+  zones?: string;
   yes?: boolean;
   buy?: boolean;
   eraseRecords?: boolean;
@@ -173,7 +178,14 @@ type DeployedMind = z.infer<typeof DeployedConfig> & {
  *  `mail.forwardTo`, and `none` there removes it: with no flag the mind keeps its forward. So does
  *  `traceSampling`, the config's `telemetry.traceSampling` (a number from 0 to 1), and `default`
  *  there removes it, so that every trace is kept. So does `ownerEmailPatterns`, the config's
- *  field of that name (`*@<domain>`, commas or spaces between), and `none` there removes it.
+ *  field of that name (`*@<domain>`, commas or spaces between), and `none` there removes it. So
+ *  does `mcpTarget`, the config's field of that name (a method's name), and `none` there
+ *  removes it.
+ *
+ *  `zones` is the mind's WHOLE list of zones (commas or spaces between), and replaces what the
+ *  mind has: the stack then makes each new zone's records, routes and mail, and deletes those
+ *  of a zone that left. It holds `domain`, and its first zone stays the first of a mind that is
+ *  there: the auth Worker's self-test sends from it.
  *
  *  `mindId` is the deployed mind's own, and nothing here ever gives a mind that has an id
  *  another. A mind with none gets the hash of the genesis that the command signs right before
@@ -184,14 +196,35 @@ export function deployConfigOf(answers: {
   owner?: string;
   extraOwners?: readonly string[];
   ownerEmailPatterns?: string;
+  mcpTarget?: string;
   controlPlaneHostname?: string;
   egressGateway?: string;
   mailForwardTo?: string;
   traceSampling?: string;
+  zones?: string;
   deployed?: DeployedMind;
 }) {
   const { deployed } = answers;
-  const zones = deployed?.zones || [answers.domain];
+  // an empty flag is an error, never "the zones it has" by accident
+  if (answers.zones === "")
+    throw new Error("--zones is empty: give the mind's whole list of domains, commas between.");
+  const listed = answers.zones
+    ?.toLowerCase()
+    .split(/[\s,]+/)
+    .filter(Boolean);
+  const zones = listed || deployed?.zones || [answers.domain];
+  if (listed) {
+    const first = deployed?.zones[0] || answers.domain;
+    if (
+      listed.some((zone) => !Hostname.safeParse(zone).success) ||
+      new Set(listed).size !== listed.length ||
+      !listed.includes(answers.domain) ||
+      listed[0] !== first
+    )
+      throw new Error(
+        `--zones ${answers.zones}: the mind's whole list of domains, each once, with ${first} first${first === answers.domain ? "" : ` and ${answers.domain} among them`}.`,
+      );
+  }
   const controlPlaneHostname = (
     answers.controlPlaneHostname ||
     deployed?.controlPlaneHostname ||
@@ -237,6 +270,12 @@ export function deployConfigOf(answers: {
     throw new Error(
       `The owner email pattern ${patternAtTheMind} is at a domain of the mind, and the mind takes that domain's mail. Name a domain elsewhere.`,
     );
+  const { mcpTarget } = answers;
+  // an empty flag is an error, never "no target" by accident
+  if (mcpTarget === "" || (mcpTarget && !/^[A-Za-z_$][\w$]{0,63}$/.test(mcpTarget)))
+    throw new Error(
+      `--mcp-target ${mcpTarget} is no method's name: give the name of a method of the config's class (the default config has mcp), or none to take it away.`,
+    );
   // a mind that is there starts from its deploy's whole config: only what a flag names changes
   const kept = deployed?.deployConfig;
   const forwardTo = answers.mailForwardTo;
@@ -272,6 +311,8 @@ export function deployConfigOf(answers: {
     ownerEmails,
     // the patterns are what the flag says, else what the mind has; `none` takes them away
     ...(patterns && { ownerEmailPatterns: named.length ? named : undefined }),
+    // the MCP target is what the flag says, else what the mind has; `none` takes it away
+    ...(mcpTarget && { mcpTarget: mcpTarget === "none" ? undefined : mcpTarget }),
     topology: deployed?.topology || ("full-cloudflare" as const),
     alchemy: { ...kept?.alchemy, stageName: deployed?.stageName || stageNameOf(answers.domain) },
     cloudflare: {
@@ -2418,8 +2459,10 @@ export async function deployMind(input: DeployInput) {
       controlPlaneHostname: input.controlPlaneHostname,
       egressGateway: input.egressGateway,
       ownerEmailPatterns: input.ownerEmailPatterns,
+      mcpTarget: input.mcpTarget,
       mailForwardTo: input.mailForwardTo,
       traceSampling: input.traceSampling,
+      zones: input.zones,
       deployed: mind,
     });
     const { controlPlaneHostname } = config;
@@ -2469,6 +2512,13 @@ export async function deployMind(input: DeployInput) {
                 ? `EVERY address at ${patternsAfter} as an owner`
                 : `no owner by a pattern (was ${patternsBefore})`,
             ]),
+        // a zone that joins gets its records, routes and mail; one that leaves loses them
+        ...config.cloudflare.zones
+          .filter((zone) => !deployed.zones.includes(zone))
+          .map((zone) => `${zone} as a domain of the mind, whole`),
+        ...deployed.zones
+          .filter((zone) => !config.cloudflare.zones.includes(zone))
+          .map((zone) => `${zone} no longer its domain, its records, routes and mail deleted`),
       ];
       const forwardBefore = forwardOf(deployed.deployConfig?.mail);
       const forwardAfter = forwardOf(config.mail);

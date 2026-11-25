@@ -184,6 +184,16 @@ test("a deploy over a mind keeps what the mind has, its id among it, and a flag 
 test("the owner email patterns are what --owner-email-patterns says, else what the mind has; none takes them away", () => {
   const { accountId } = answers;
   expect(deployConfigOf(answers)).not.toHaveProperty("ownerEmailPatterns");
+  // the MCP target: a method's name as the flag gives it, kept by a later deploy, and `none`
+  expect(deployConfigOf(answers)).not.toHaveProperty("mcpTarget");
+  expect(deployConfigOf({ ...answers, mcpTarget: "mcp" })).toMatchObject({ mcpTarget: "mcp" });
+  expect(
+    JSON.parse(JSON.stringify(deployConfigOf({ ...answers, mcpTarget: "none" }))),
+  ).not.toHaveProperty("mcpTarget");
+  for (const refused of ["", "a.b", "1mcp", "mcp()"])
+    expect(() => deployConfigOf({ ...answers, mcpTarget: refused }), refused).toThrow(
+      "--mcp-target",
+    );
   expect(
     deployConfigOf({ ...answers, ownerEmailPatterns: "*@company.example, *@second.example" }),
   ).toMatchObject({ ownerEmailPatterns: ["*@company.example", "*@second.example"] });
@@ -1049,6 +1059,7 @@ test("a deploy over a mind keeps every field of the config that the mind was dep
     controlPlaneHostname: "iterate.ada-labs.com",
     ownerEmails: ["ada@example.org"],
     ownerEmailPatterns: ["*@company.example"],
+    mcpTarget: "mcp",
     topology: "full-cloudflare",
     alchemy: { stageName: "ada-labs-com" },
     cloudflare: {
@@ -1134,6 +1145,23 @@ test("a deploy over a mind keeps every field of the config that the mind was dep
     withoutTelemetry,
   );
   expect(() => overMind(whole, { mailForwardTo: "team@ada-labs.com" })).toThrow(
+    /domain of the mind/,
+  );
+  // the zones: the flag is the whole list, the mind's first zone stays first, no flag keeps them
+  expect(overMind(whole, { zones: "ada-labs.com,second.example" })).toEqual({
+    ...whole,
+    cloudflare: { ...whole.cloudflare, zones: ["ada-labs.com", "second.example"] },
+  });
+  for (const zones of [
+    "",
+    "second.example",
+    "second.example,ada-labs.com",
+    "ada-labs.com,not a domain",
+    "ada-labs.com,ada-labs.com",
+  ])
+    expect(() => overMind(whole, { zones }), zones).toThrow(/--zones/);
+  // an owner or a forward at a zone that joins is refused, as at any zone of the mind
+  expect(() => overMind(whole, { zones: "ada-labs.com,example.org" })).toThrow(
     /domain of the mind/,
   );
   // the egress gateway: a flag names another Worker, `none` takes it away, no flag keeps it
