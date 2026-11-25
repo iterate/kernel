@@ -20,7 +20,13 @@ import {
 } from "core-itx";
 import { MindContract, type MindState } from "./contract.ts";
 import { configPointer, probedConfig, type MindPublisher } from "./publication.ts";
-import { gatheredTree, treeKeyOf, type TreeCommits } from "./tree.ts";
+import {
+  gatheredTree,
+  originBeside,
+  reposNamedIn,
+  treeKeyOf,
+  type TreeCommits,
+} from "./tree.ts";
 
 // a publication resolves its npm dependencies from esm.sh
 const PUBLICATION_BUDGET_MS = 60_000;
@@ -327,37 +333,47 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
     });
   }
 
-  /** THE REPOS OF THE CONFIG THAT THE MIND DOES NOT HAVE YET are made, each cloned from its origin
-   *  when the config gives one. A repo that exists is never touched, except for one case: a repo
-   *  with an origin and still no commit is a clone that did not finish, and is tried again, once
-   *  in each incarnation. A clone's pull lands the commit's fact on `/`, which asks for the
-   *  publication. */
+  /** THE REPOS THAT THE MIND IS BORN WITH AND DOES NOT HAVE YET are made, and cloned where there
+   *  is somewhere to clone them from. First the repos that the deploy named (the kernel's and the
+   *  entry repo, each with its origin). Then the repos that the entry repo's package.json names
+   *  (tree.ts `reposNamedIn`), each from beside where the entry repo came from (`originBeside`).
+   *  This runs while the mind is being born and never after: a repo that exists is never
+   *  touched, and a created mind fetches nothing. One case is tried again: a repo with an origin
+   *  and still no commit is a clone that did not finish, once in each incarnation. A clone's pull
+   *  lands the commit's fact on `/`, which asks for the publication. */
   async #makeMissingRepos(state: MindState): Promise<void> {
     // one stub a call: a clone outlasts any one of them
     const call = async (expression: ItxExpression) => {
       using itx = this.getItx();
       return await itx.invoke(expression);
     };
-    for (const { path, origin } of state.configured!.repos) {
+    // Through the mind's collection, as any caller reaches a repo, and never the repo's own
+    // facet: a pull goes out through its caller's egress, which is `/`'s `itx.fetch` here, and a
+    // facet that is called directly has no caller to take one from, so it refuses the pull.
+    const ofRepo = (path: string, verb: string, ...args: unknown[]): ItxExpression => [
+      "itx",
+      "builtins",
+      "repos",
+      ["get", path],
+      [verb, ...args],
+    ];
+    const make = async (path: string, origin: string | null) => {
       if (!state.repos[path] && !this.#repoMade.has(path)) {
         await call(["itx", "builtins", "repos", ["create", path]]);
         this.#repoMade.add(path);
       }
-      if (!origin || state.repoTips[path] || this.#cloneTried.has(path)) continue;
+      if (!origin || state.repoTips[path] || this.#cloneTried.has(path)) return;
       this.#cloneTried.add(path);
-      // Through the mind's collection, as any caller reaches a repo, and never the repo's own
-      // facet: a pull goes out through its caller's egress, which is `/`'s `itx.fetch` here, and a
-      // facet that is called directly has no caller to take one from, so it refuses the pull.
-      const ofRepo = (verb: string, ...args: unknown[]): ItxExpression => [
-        "itx",
-        "builtins",
-        "repos",
-        ["get", path],
-        [verb, ...args],
-      ];
-      await call(ofRepo("setOrigin", origin));
-      await call(ofRepo("pull", { remote: origin }));
-    }
+      await call(ofRepo(path, "setOrigin", origin));
+      await call(ofRepo(path, "pull", { remote: origin }));
+    };
+    const { repos, entry } = state.configured!;
+    for (const { path, origin } of repos) await make(path, origin);
+    // the entry repo has its files now, if it was cloned: null from a repo with no commit yet
+    const packageJson = await call(ofRepo(entry.repo, "readFile", "package.json"));
+    const entryOrigin = repos.find(({ path }) => path === entry.repo)?.origin || null;
+    for (const { path, from } of reposNamedIn(typeof packageJson === "string" ? packageJson : null))
+      await make(path, originBeside(entryOrigin, from));
   }
 
   /** THE ROOT'S OWN SUBSCRIPTION ROW names the event types that reach this processor, and a

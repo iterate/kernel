@@ -18,7 +18,7 @@ test("a commit of a repo that the mind's code imports from publishes the newest 
     probed: aConfig,
     repos: {
       "/repos/config": {
-        "worker.ts": `import { init } from "../stdlib/init.ts"; export default class { ready = init(); }`,
+        "worker.ts": `import { init } from "@repos/stdlib/init.ts"; export default class { ready = init(); }`,
       },
       "/repos/stdlib": { "init.ts": "export const init = () => true;" },
       // nothing imports from it: a publication never reads it
@@ -172,6 +172,82 @@ test("a mind is born by making the repos that its config names and cloning the o
     "events.iterate.com/itx/ingress-configured",
     "events.iterate.com/mind/created",
   ]);
+});
+
+test("a birth also makes the repos that the entry repo's package.json names, each cloned from beside where the entry repo came from", async () => {
+  const mind = mindOf({
+    owes: false,
+    repos: {
+      "/repos/config": {
+        "package.json": JSON.stringify({
+          main: "worker.ts",
+          dependencies: { yjs: "13.6.33", "@repos/stdlib": "../stdlib", "@repos/dash": "../dash" },
+        }),
+      },
+    },
+  });
+  const unborn: MindState = {
+    ...mind.state,
+    creation: { status: "requested", offset: 2 },
+    // what a deploy names: the kernel's repo and the entry repo, each with where it comes from
+    configured: configuredEvent({
+      repos: [
+        { path: "/repos/kernel", origin: "https://git.example.org/repos/kernel" },
+        { path: "/repos/config", origin: "https://git.example.org/repos/config-template" },
+      ],
+    }).payload as MindState["configured"],
+    repos: {},
+    repoTips: {},
+    newestAsking: null,
+    published: null,
+    lastPublicationFactOffset: null,
+  };
+  mind.deliver(unborn);
+  await mind.settled();
+
+  expect(mind.root.did).toEqual([
+    "create /repos/kernel",
+    "setOrigin /repos/kernel https://git.example.org/repos/kernel",
+    'pull /repos/kernel {"remote":"https://git.example.org/repos/kernel"}',
+    "create /repos/config",
+    "setOrigin /repos/config https://git.example.org/repos/config-template",
+    'pull /repos/config {"remote":"https://git.example.org/repos/config-template"}',
+    "create /repos/stdlib",
+    "setOrigin /repos/stdlib https://git.example.org/repos/stdlib",
+    'pull /repos/stdlib {"remote":"https://git.example.org/repos/stdlib"}',
+    "create /repos/dash",
+    "setOrigin /repos/dash https://git.example.org/repos/dash",
+    'pull /repos/dash {"remote":"https://git.example.org/repos/dash"}',
+  ]);
+});
+
+test("an entry repo that was cloned from nowhere has its named repos made empty, and a mind that is created fetches nothing for a new name", async () => {
+  const named = {
+    "/repos/config": {
+      "package.json": JSON.stringify({ dependencies: { "@repos/stdlib": "../stdlib" } }),
+    },
+  };
+  const empty = mindOf({ owes: false, repos: named });
+  empty.deliver({
+    ...empty.state,
+    creation: { status: "requested", offset: 2 },
+    configured: configuredEvent({
+      repos: [{ path: "/repos/config", origin: null }],
+    }).payload as MindState["configured"],
+    repos: {},
+    repoTips: {},
+    newestAsking: null,
+    published: null,
+    lastPublicationFactOffset: null,
+  });
+  await empty.settled();
+  expect(empty.root.did).toEqual(["create /repos/config", "create /repos/stdlib"]);
+
+  // after birth a name the mind has no repo for is nobody's to fetch: the publication says so
+  const alive = mindOf({ owes: false, repos: named });
+  alive.deliver(alive.state);
+  await alive.settled();
+  expect(alive.root.did.filter((did) => /^(create|setOrigin|pull) /.test(did))).toEqual([]);
 });
 
 test("a publication keeps the entry module's files after its probe passed and before it appends the pointer", async () => {
@@ -821,6 +897,8 @@ function mindOf({
       return { path: args[0] };
     }
     const got = expression[3];
+    if (at === "repos" && Array.isArray(got) && got[0] === "get" && verb === "readFile")
+      return repos[String(got[1])]?.[String(args[0])] || null;
     if (at === "repos" && Array.isArray(got) && got[0] === "get") {
       root.did.push(
         [verb, got[1], ...args.map((arg) => (typeof arg === "string" ? arg : JSON.stringify(arg)))].join(" "),

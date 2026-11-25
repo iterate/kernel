@@ -27,6 +27,45 @@ test.for([
   },
 );
 
+test("a file of another repo is imported by the repo's name, as code, as a file or as a folder, and is no npm package though package.json lists it", async () => {
+  const tree = {
+    "package.json": JSON.stringify({ main: "config/worker.ts" }),
+    "config/worker.ts": [
+      'import { init } from "@repos/stdlib/init.ts";',
+      'import theme from "@repos/stdlib/theme.css";',
+      'import files from "@repos/dash/public/";',
+      "export default { init, theme, files };",
+    ].join("\n"),
+    "stdlib/init.ts": 'import { step } from "./step.ts";\nexport const init = step;\n',
+    "stdlib/step.ts": "export const step = () => {};\n",
+    "stdlib/theme.css": ":root { color-scheme: light; }\n",
+    "dash/public/app.js": "console.log('the Dash');\n",
+  };
+
+  const { modules } = await resolveModules(tree, options());
+
+  expect(modules).toMatchObject({
+    "config/worker.js": expect.stringContaining('from "../stdlib/init.js"'),
+    "stdlib/init.js": expect.stringContaining('from "./step.js"'),
+    "stdlib/theme.css.file.js": expect.stringContaining("color-scheme: light"),
+    "dash/public.files.js": expect.stringContaining('"app.js"'),
+  });
+});
+
+test("a name under @repos with no such file says so, and one that climbs out of its repo is refused", async () => {
+  const worker = (specifier: string) => ({
+    "package.json": JSON.stringify({ main: "config/worker.ts" }),
+    "config/worker.ts": `import x from "${specifier}";\nexport default x;\n`,
+  });
+
+  await expect(resolveModules(worker("@repos/stdlib/init.ts"), options())).rejects.toThrow(
+    "config/worker.ts imports @repos/stdlib/init.ts, and there is no such file",
+  );
+  await expect(resolveModules(worker("@repos/stdlib/../../x.ts"), options())).rejects.toThrow(
+    "config/worker.ts imports @repos/stdlib/../../x.ts, which is no path of a repo",
+  );
+});
+
 /** A config whose worker.ts is `worker`, beside one code file in a folder. */
 function sourceWith(worker: string) {
   return {

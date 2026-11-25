@@ -51,6 +51,18 @@ const WORKERD_BUILTINS = ["cloudflare:email", "cloudflare:sockets", "cloudflare:
 
 const isRelative = (specifier: string) => specifier.startsWith("./") || specifier.startsWith("../");
 
+/** A FILE OF ANOTHER REPO OF THE MIND IS NAMED AS A PACKAGE: `@repos/<repo>/<path>`. A repo's
+ *  package.json calls the repo `@repos/<repo>`, and a repo that imports from it lists it under
+ *  "dependencies" as the folder next door (`"@repos/stdlib": "../stdlib"`), which an install on a
+ *  laptop links. Here, in a tree where each repo is a folder at the root (mind/tree.ts), the name
+ *  is the path `<repo>/<path>`. Undefined for any other specifier. */
+const REPOS_SCOPE = "@repos/";
+const pathInRepos = (specifier: string) =>
+  specifier.startsWith(REPOS_SCOPE) ? specifier.slice(REPOS_SCOPE.length) : undefined;
+/** Whether a path under `@repos/` stays where it says: no `.` and no `..` in it. */
+const staysInRepos = (path: string) =>
+  path.split("/").every((part) => part !== "." && part !== "..");
+
 function packageName(specifier: string): string {
   const parts = specifier.split("/");
   return parts.slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
@@ -242,10 +254,12 @@ function fileModule(content: string | { base64: string }): string {
   ].join("\n");
 }
 
-/** THE TOP-LEVEL FOLDERS THAT THE CODE REACHED FROM `entry` IMPORTS FROM, each with the first
- *  file found importing from it. It follows relative imports alone, through the files that
- *  `source` holds: a folder with no file in `source` is still named, which is how the mind
- *  learns that the entry's graph needs a repo it has not read yet (mind/tree.ts). */
+/** THE REPOS THAT THE CODE REACHED FROM `entry` IMPORTS FROM, each as its folder at the root of
+ *  `source` and with the first file found importing from it. It follows the imports that name a
+ *  repo (`@repos/<repo>/<path>`) and the relative ones, through the files that `source` holds: a
+ *  repo with no file in `source` is still named, which is how the mind learns that the entry's
+ *  graph needs a repo it has not read yet (mind/tree.ts). A relative import stays in its own
+ *  repo: one that leaves it is refused here, at a publication, with the name to write. */
 export function importedTopFolders(
   source: SourceFiles,
   entry: string,
@@ -259,11 +273,19 @@ export function importedTopFolders(
     const authored = source[path];
     if (typeof authored !== "string") continue;
     const code = /\.m?ts$/.test(path) ? stripTypes(authored, path, where) : authored;
+    const ownRepo = path.split("/")[0]!;
     for (const { specifier } of importsOf(code, path, where)) {
-      if (!isRelative(specifier) || climbsAboveRoot(path, specifier)) continue;
-      const joined = joinPath(path, specifier);
+      const named = pathInRepos(specifier);
+      if (!named && !isRelative(specifier)) continue;
+      // a name that is no path of a repo is the loader's to refuse (`resolveModules`)
+      if (named && !staysInRepos(named)) continue;
+      const joined = named || joinPath(path, specifier);
       const folder = joined.split("/")[0]!;
-      if (joined.includes("/") && !folders.has(folder)) folders.set(folder, path);
+      if (!named && (climbsAboveRoot(path, specifier) || folder !== ownRepo))
+        throw new Error(
+          `${where}: ${path} imports ${specifier}, which is outside its own repo: write ${REPOS_SCOPE}${joined}`,
+        );
+      if (named && !folders.has(folder)) folders.set(folder, path);
       const file = specifier.endsWith("/") ? undefined : sourceFileAt(source, joined);
       if (file && !seen.has(file)) {
         seen.add(file);
@@ -343,10 +365,14 @@ export async function resolveModules(
       const { specifier } = edit;
       if (specifier.startsWith("cloudflare:")) continue;
       let target: string;
-      if (isRelative(specifier)) {
-        if (climbsAboveRoot(path, specifier))
+      const named = pathInRepos(specifier);
+      if (named || isRelative(specifier)) {
+        if (named && !staysInRepos(named))
+          throw new Error(`${where}: ${path} imports ${specifier}, which is no path of a repo`);
+        if (!named && climbsAboveRoot(path, specifier))
           throw new Error(`${where}: ${path} imports ${specifier}, which is above the source's root`);
-        const joined = joinPath(path, specifier);
+        // a repo's name is a path from the root of the tree; a relative one is from this file
+        const joined = named ? joinPath("", named) : joinPath(path, specifier);
         const file = specifier.endsWith("/") ? undefined : findSourceFile(joined);
         if (specifier.endsWith("/")) {
           target = loadFolder(joined, path, specifier);

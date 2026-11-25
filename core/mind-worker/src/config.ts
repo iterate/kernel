@@ -11,16 +11,18 @@ export const RepoPath = z
   .string()
   .regex(/^\/repos\/[a-z0-9][a-z0-9-]*$/, "a repo path: /repos/<name>");
 
-/** THE REPOS THE MIND IS BORN WITH, and which of them holds its code. */
+/** THE REPOS THAT A DEPLOY NAMES FOR A MIND, and which of them holds its code. */
 export const MindRepos = z.object({
-  /** At its first wake the mind makes each repo that it does not have yet. One with an `origin`
-   *  is cloned from that public git URL, with its history. One whose `origin` is null is made
-   *  empty and gets its first commit by a push. A later deploy never touches a repo that exists:
-   *  after birth a repo moves by git alone. */
+  /** The kernel's repo and the one that holds the mind's code, as a deploy names them at the
+   *  mind's birth. At its first wake the mind makes each one that it does not have yet. One with
+   *  an `origin` is cloned from that public git URL, with its history. One whose `origin` is null
+   *  is made empty and gets its first commit by a push. The mind's other repos are named by the
+   *  entry repo's own package.json, and are made at the same wake (mind/tree.ts `reposNamedIn`).
+   *  A later deploy never touches a repo that exists: after birth a repo moves by git alone. */
   repos: z.array(z.object({ path: RepoPath, origin: z.url().nullable() })).min(1),
-  /** `module` of the repo `repo` answers every request, mail and event. Its relative imports may
-   *  reach into the repos beside it. The mind publishes the newest commits of the repos that it
-   *  loads from whenever one of them moves. */
+  /** `module` of the repo `repo` answers every request, mail and event. It names a file of
+   *  another repo as `@repos/<repo>/<path>`. The mind publishes the newest commits of the repos
+   *  that it loads from whenever one of them moves. */
   entry: z.object({ repo: RepoPath, module: z.string().min(1) }),
 });
 export type MindRepos = z.infer<typeof MindRepos>;
