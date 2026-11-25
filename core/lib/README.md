@@ -28,14 +28,14 @@ Nothing in `core/` imports outside `core/` ([core/AGENTS.md](../AGENTS.md);
 Code the platform loads for a mind (the config entrypoint, a facet, a worker behind a rewrite rule)
 imports each symbol from one path, and the loader links this deployment's own build of it:
 
-| Path                       | What it holds                                                                                                                                                                                                                                                              |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `iterate/sdk`              | The workerd hosts: `IterateConfigEntrypoint`, `FacetDurableObject`, `StreamProcessorDurableObject`, their types, and capnweb's constructors                                                                                                                                |
-| `iterate/stream/processor` | A processor's surface: `StreamProcessor`, `defineProcessorContract`, `LiveState`, the event and contract types. It runs in Node too                                                                                                                                        |
-| `iterate/stream/contract`  | `defineProcessorContract` and the contract types alone, which `iterate/stream/processor` re-exports. Code a browser loads imports it: the engine needs `node:async_hooks`                                                                                                  |
-| `iterate/email`            | The `email` facet's contract, `email/received` and `email/sent` and the threads they fold into; what the config's `email` hook gets (`EmailHookArgs`: the mail, `save` and `forward`) and records (`email/received` by its `save`, `email/forwarded`, `email/hook-failed`) |
-| `iterate/agents`           | The agents app: the collection's class, which a config's `agents.ts` re-exports and tells which agent to start; `iterate/agents/install` installs it; `iterate/agents/kinds` is kinds of agent ([its README](src/agents/README.md))                                        |
-| `zod`                      | zod, one copy per isolate, so a schema user code makes is the one the SDK checks                                                                                                                                                                                           |
+| Path                       | What it holds                                                                                                                                                                                                                                |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `iterate/sdk`              | The workerd hosts: `IterateConfigEntrypoint`, `FacetDurableObject`, `StreamProcessorDurableObject`, their types, and capnweb's constructors                                                                                                  |
+| `iterate/stream/processor` | A processor's surface: `StreamProcessor`, `defineProcessorContract`, `LiveState`, the event and contract types. It runs in Node too                                                                                                          |
+| `iterate/stream/contract`  | `defineProcessorContract` and the contract types alone, which `iterate/stream/processor` re-exports. Code a browser loads imports it: the engine needs `node:async_hooks`                                                                    |
+| `iterate/email`            | The `email` facet's contract, `email/received` and `email/sent` and the threads they fold into; and how a config asks for a received mail to be sent on (`email/forward-requested`, answered by `email/forwarded` or `email/forward-failed`) |
+| `iterate/agents`           | The agents app: the collection's class, which a config's `agents.ts` re-exports and tells which agent to start; `iterate/agents/install` installs it; `iterate/agents/kinds` is kinds of agent ([its README](src/agents/README.md))          |
+| `zod`                      | zod, one copy per isolate, so a schema user code makes is the one the SDK checks                                                                                                                                                             |
 
 ```js
 import { StreamProcessorDurableObject } from "iterate/sdk";
@@ -196,11 +196,15 @@ on: an offset names one event of the path for ever.
 
 ```
 K     itx/run-settled   (each open run, `interrupted`)
-K+n   itx/version-ended { version: 1, reason?, callerPath?, app?, held: { schedules, subscriptions, rewriteRules } }
+K+n   itx/started-over { version: 1, reason?, callerPath?, app?, held: { schedules, subscriptions, rewriteRules } }
 K+n+1 itx/created       { path, version: 2 }
       (the object restarts)
 K+n+2 itx/woken, then the host's birth events and its wake events: the version's birth
 ```
+
+A log that took a new version under the event's earlier name holds `itx/version-ended` in the
+place of `itx/started-over`: a reader of the border takes both (`STARTED_OVER_TYPES`,
+`client/new-version.ts`).
 
 The answer waits until no other isolate holds the earlier version's rules (5 s at most). An append
 that arrives between the capstone and the restart is refused as `UNAVAILABLE` and may be sent
@@ -214,7 +218,7 @@ link, and a rule at any other name. Under a jail every rule with a target goes, 
 too: there each is a grant. So the config writes a jail's grants again. A context that
 masks a name takes a new version only from a member's session.
 
-A subscriber whose target is a client's live callback gets the capstone (`itx/version-ended` and
+A subscriber whose target is a client's live callback gets the capstone (`itx/started-over` and
 `itx/created`) as its last batch, whatever it consumes: its row goes with the version. An event
 that its row does not take comes as the bare border, with the version alone. `iterate/client`
 then subscribes again and reads the new version from its start. The limits:
@@ -317,7 +321,8 @@ that the boundary kept for a mind that runs elsewhere while it was away (`iterat
 - **An integration** uses its own name as its namespace, for example `chrome`, `slack`, `google`,
   `github`.
 - **An app** of a mind uses its own name too: `ai-subscriptions` (the Claude and Codex accounts'
-  app, internal-packages/ai-subscriptions, and `apps/ai-subscriptions/` of a mind's config repo).
+  app, internal-packages/ai-subscriptions, and `apps/ai-subscriptions/` of a mind's config repo)
+  and `tasks` (the Tasks app, `apps/tasks/`: the change feed of a repo's task files).
 - **A channel** of an agent uses its own name, as an integration does: `agent-ui` is the web and
   mobile chat (`agent-ui/message-received` is what its composer creates, and
   `agent-ui/message-sent` is the agent's words for it), beside `slack`.

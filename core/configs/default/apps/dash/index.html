@@ -12,11 +12,11 @@
     <script type="importmap">
       {
         "imports": {
-          "@iterate-com/ui/": "https://esm.iterate.com/@iterate-com/ui@0.1.0-main.20261124T154040Z-83b4390/",
-          "react": "https://esm.iterate.com/@iterate-com/ui@0.1.0-main.20261124T154040Z-83b4390/react",
-          "react/": "https://esm.iterate.com/@iterate-com/ui@0.1.0-main.20261124T154040Z-83b4390/react/",
-          "react-dom": "https://esm.iterate.com/@iterate-com/ui@0.1.0-main.20261124T154040Z-83b4390/react-dom",
-          "react-dom/": "https://esm.iterate.com/@iterate-com/ui@0.1.0-main.20261124T154040Z-83b4390/react-dom/",
+          "@iterate-com/ui/": "https://esm.iterate.com/@iterate-com/ui@0.1.0-main.20261124T221123Z-9ecb4a7/",
+          "react": "https://esm.iterate.com/@iterate-com/ui@0.1.0-main.20261124T221123Z-9ecb4a7/react",
+          "react/": "https://esm.iterate.com/@iterate-com/ui@0.1.0-main.20261124T221123Z-9ecb4a7/react/",
+          "react-dom": "https://esm.iterate.com/@iterate-com/ui@0.1.0-main.20261124T221123Z-9ecb4a7/react-dom",
+          "react-dom/": "https://esm.iterate.com/@iterate-com/ui@0.1.0-main.20261124T221123Z-9ecb4a7/react-dom/",
           "lucide-react": "https://esm.iterate.com/lucide-react@1.48.0?external=react,react-dom"
         }
       }
@@ -39,23 +39,29 @@
     <!-- THE FRAME'S SHAPE, said before the first paint. The body draws the app's frame from HTML
          and app.css alone, in the places the shell will draw it, so nothing moves when the app
          takes over. These lines decide what the shell decides: the sidebar as the person left it
-         (the cookie `sidebar_state`, which the shell writes at each toggle), and whether the
-         page is an agent's, which has a header row. A first arrival at the onboarding agent, with
-         no choice stored, starts with the sidebar as a rail of icons, so the chat has the room:
-         app.js hands the Dash the same choice. `data-frame` on the root element tells the
-         components that the person's wait began with this frame. -->
+         (the cookie `sidebar_state`, which the shell writes at each toggle), or an explicit
+         `#sidebar=collapsed` / `?sidebar=collapsed` (or `open`) in the URL when no choice is
+         stored, and whether the page is an agent's, which has a header row. app.js hands the Dash
+         the same default. `data-frame` on the root element tells the components that the person's
+         wait began with this frame. -->
     <script>
       {
         const query = new URLSearchParams(location.search);
+        const hash = new URLSearchParams(location.hash.replace(/^#/, ""));
+        const sidebarParam = hash.get("sidebar") || query.get("sidebar");
         const agent = location.pathname.startsWith("/agents/")
           ? location.pathname.slice("/agents".length)
           : location.pathname === "/agents"
             ? query.get("contextPath")
             : null;
         const left = /(?:^|; )sidebar_state=(true|false)/.exec(document.cookie)?.[1];
-        const open = left ? left === "true" : agent !== "/agents/onboarding";
+        const open = left ? left === "true" : sidebarParam !== "collapsed";
         document.documentElement.dataset.sidebar = open ? "open" : "collapsed";
         if (agent) document.documentElement.dataset.page = "agent";
+        // `?embed=1`: the page is shown in a frame of another app of the mind (the Tasks app shows
+        // an agent's chat in a sheet). The frame is narrow, so the shell draws no sidebar; its
+        // button is hidden too (public/app.css). The page is the same Dash, for the same member.
+        if (query.get("embed") === "1") document.documentElement.dataset.embed = "";
       }
     </script>
     <!-- The stylesheet at the address the build serves it from: the shorter one answers with a
@@ -63,7 +69,7 @@
     <link
       rel="stylesheet"
       crossorigin
-      href="https://esm.iterate.com/@iterate-com/ui@0.1.0-main.20261124T154040Z-83b4390/dist/styles.css"
+      href="https://esm.iterate.com/@iterate-com/ui@0.1.0-main.20261124T221123Z-9ecb4a7/dist/styles.css"
     />
     <!-- The look of this mind's apps: apps/theme.css, one file for every app. One line there
          makes them all dark. shadcn's components also ask for the class `dark`, so the script
