@@ -146,14 +146,14 @@ What it does, in order:
      deploy ([The mind's identity key](#the-minds-identity-key)). A mind that is there already
      keeps its own.
 7. **The kernel.** Which one a deploy builds:
-   - **A new mind:** the repo that `--kernel <address>` names, at its `main` (`--ref <branch>`
-     takes another branch). The mind clones the same repo at birth, so its own `/repos/kernel`
-     holds the commit that it runs. The command fetches it into
+   - **A new mind:** the repo that `--kernel-repo <address>` names, at its `main`
+     (`--ref <branch>` takes another branch). The mind clones the same repo at birth, so its own
+     `/repos/kernel` holds the commit that it runs. The command fetches it into
      `${XDG_CACHE_HOME:-~/.cache}/iterate/kernel` with git, sending no credential.
    - **A mind that is there:** its own `/repos/kernel`, read with the Cloudflare access the
      command holds. Nothing is fetched from outside the mind. So a deploy for another reason
      builds the same kernel again, and a new kernel arrives by a pull or a merge into that repo
-     first. `--kernel` and `--config` are refused here: they are for a birth.
+     first. `--kernel-repo` and `--config-repo` are refused here: they are for a birth.
    - **`--source <folder>`:** a checkout on this computer, whatever it holds, over any mind. For
      someone who works on the kernel, and for the mind that hosts the source.
 
@@ -635,9 +635,6 @@ one per mind, so a sign-in to one mind never replaces another's. Selection order
 the profile the current folder or a parent of it is mapped to, the default profile, the only
 profile, then `default`. `iterate login <address>` points the selected profile at the mind.
 `--mind <address>` names another mind for one command, with that mind's own sign-in.
-
-`--config <profile>` stands before the command. After the command the flag is the command's own:
-`iterate deploy --config <address>` names the repo that a new mind's config starts as.
 
 ```sh
 iterate login example.com                  # the profile `default`

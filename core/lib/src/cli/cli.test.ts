@@ -3,19 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { z } from "zod";
-import { packageVersionOf, profileFlagIn } from "./cli.ts";
-
-test("--config before the command picks a profile; after the command it is the command's own flag", () => {
-  expect(profileFlagIn(["--config", "lab", "whoami"])).toEqual({
-    profile: "lab",
-    rest: ["whoami"],
-  });
-
-  const birth = ["deploy", "--config", "https://git.mindlew.com/repos/config-template"];
-  expect(profileFlagIn(birth)).toEqual({ profile: undefined, rest: birth });
-
-  expect(() => profileFlagIn(["--config"])).toThrow("--config requires a value");
-});
+import { packageVersionOf } from "./cli.ts";
 
 test("iterate --version and -v print the package version and exit 0", () => {
   const pkg = z

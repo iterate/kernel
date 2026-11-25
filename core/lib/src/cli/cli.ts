@@ -1,8 +1,8 @@
 // cli.ts — THE `iterate` CLI: sign in to a mind by its address, run scripts in it, and lend it
 // what runs on this machine (a file's functions, a local port, this computer). A profile
-// (./config.ts) names one mind; `--config <name>` before the command, a folder mapped to a
-// profile, the default profile, or the only one picks it, and `--mind <address>` overrides it for
-// one command. Every connection is the Node client's (../node.ts `connectMind`).
+// (./config.ts) names one mind; `--config <name>`, a folder mapped to a profile, the default
+// profile, or the only one picks it, and `--mind <address>` overrides it for one command. Every
+// connection is the Node client's (../node.ts `connectMind`).
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -54,17 +54,15 @@ import {
 
 const isAgent = isCodingAgent(process.env);
 let configFlagOverride: string | undefined;
-
-/** THE CLI'S OWN FLAG `--config <profile>` STANDS BEFORE THE COMMAND: `iterate --config lab
- *  whoami`. A `--config` after the command is that command's own flag and is left where it is:
- *  `iterate deploy --config <address>` names the repo that a new mind's config starts as. Answers
- *  the profile, and the arguments without the flag. */
-export function profileFlagIn(args: string[]) {
-  if (args[0] !== "--config") return { profile: undefined, rest: args };
-  const profile = args[1];
-  if (!profile || profile.startsWith("-")) throw new Error("--config requires a value");
-  return { profile, rest: args.slice(2) };
-}
+const consumeCliStringFlag = (flagName: string): string | undefined => {
+  const args = process.argv.slice(2);
+  const flagIndex = args.indexOf(flagName);
+  if (flagIndex === -1) return undefined;
+  const value = args[flagIndex + 1];
+  if (!value || value.startsWith("-")) throw new Error(`${flagName} requires a value`);
+  process.argv.splice(flagIndex + 2, 2);
+  return value;
+};
 
 /**
  * Which profile to use. Priority: --config flag > workspace match (walk up from cwd) > default >
@@ -292,13 +290,13 @@ const launcherProcedures = {
           .describe(
             "Forward each mail to the mind there as it arrived, a verified destination address of the account's Email Routing; none stops it (default: none; for a mind that is there already: the one it has)",
           ),
-        kernel: z
+        kernelRepo: z
           .string()
           .optional()
           .describe(
             "For a new mind: the https address of the kernel repo, such as https://git.<a mind's domain>/repos/kernel. The deploy builds it, and the mind clones it at birth as its own /repos/kernel. Refused over a mind that is there, whose own /repos/kernel is what a deploy builds",
           ),
-        config: z
+        configRepo: z
           .string()
           .optional()
           .describe(
@@ -330,7 +328,7 @@ const launcherProcedures = {
           .string()
           .optional()
           .describe(
-            "A checkout of iterate's kernel on this computer to deploy, whatever it holds, over any mind (default: none; a new mind's kernel is the repo that --kernel names, and a mind that is there builds its own /repos/kernel)",
+            "A checkout of iterate's kernel on this computer to deploy, whatever it holds, over any mind (default: none; a new mind's kernel is the repo that --kernel-repo names, and a mind that is there builds its own /repos/kernel)",
           ),
         ref: z
           .string()
@@ -906,9 +904,7 @@ export const runCli = async () => {
     process.exitCode = await runFs(process.argv.slice(3), process);
     return;
   }
-  const { profile, rest } = profileFlagIn(process.argv.slice(2));
-  configFlagOverride = profile;
-  process.argv.splice(2, process.argv.length, ...rest);
+  configFlagOverride = consumeCliStringFlag("--config");
   if (process.argv.length === 2) process.argv.push("--help");
   if (process.argv.length === 3 && process.argv[2] === "-v") process.argv[2] = "--version";
   const cli = createCli({

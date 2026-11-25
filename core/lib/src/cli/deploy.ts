@@ -110,10 +110,10 @@ export type DeployInput = {
   traceSampling?: string;
   /** a new mind's kernel repo: the address it is cloned from, and what this deploy builds
    *  (`kernelPlanOf`) */
-  kernel?: string;
+  kernelRepo?: string;
   /** a new mind's config repo: the address it is cloned from; `none` starts the mind's repos
    *  empty (`deployConfigOf`) */
-  config?: string;
+  configRepo?: string;
   yes?: boolean;
   buy?: boolean;
   eraseRecords?: boolean;
@@ -185,18 +185,21 @@ type DeployedMind = z.infer<typeof DeployedConfig> & {
  *  another. A mind with none gets the hash of the genesis that the command signs right before
  *  the deploy (./identity.ts `newIdentity`), which names the hostname that this answers. */
 /** THE TWO REPOS THAT A DEPLOY NAMES FOR A NEW MIND, each with the address it is cloned from at
- *  the mind's birth: the kernel's (`--kernel`) and the one that holds the mind's code
- *  (`--config`). Every other repo is named by the config repo's own package.json, and the mind
- *  clones those from beside `--config` (core/mind-worker src/mind/tree.ts `originBeside`). No
- *  address is used after the birth: from then on the repos are the mind's own.
+ *  the mind's birth: the kernel's (`--kernel-repo`) and the one that holds the mind's code
+ *  (`--config-repo`). Every other repo is named by the config repo's own package.json, and the
+ *  mind clones those from beside `--config-repo` (core/mind-worker src/mind/tree.ts
+ *  `originBeside`). No address is used after the birth: from then on the repos are the mind's own.
  *
- *  A repo with no address is made empty and gets its code by a push. `--config none` says so
+ *  A repo with no address is made empty and gets its code by a push. `--config-repo none` says so
  *  for the config repo, and a kernel that is deployed from a checkout (`--source`) has none. That
  *  is how the mind that hosts iterate's own source began, since it had nowhere to clone from. */
-function startingRepos(from: { kernel: string | undefined; config: string | undefined }) {
-  if (!from.config)
+function startingRepos(from: {
+  kernelRepo: string | undefined;
+  configRepo: string | undefined;
+}) {
+  if (!from.configRepo)
     throw new Error(
-      "A new mind needs --config: the address of the repo that its own config starts as (https://git.<a mind's domain>/repos/config-template), or none for a mind whose repos start empty.",
+      "A new mind needs --config-repo: the address of the repo that its own config starts as (https://git.<a mind's domain>/repos/config-template), or none for a mind whose repos start empty.",
     );
   const origin = (flag: string, address: string | undefined) => {
     if (!address || address === "none") return null;
@@ -207,8 +210,8 @@ function startingRepos(from: { kernel: string | undefined; config: string | unde
     return address.replace(/\/$/, "");
   };
   return [
-    { path: "/repos/kernel", origin: origin("--kernel", from.kernel) },
-    { path: "/repos/config", origin: origin("--config", from.config) },
+    { path: "/repos/kernel", origin: origin("--kernel-repo", from.kernelRepo) },
+    { path: "/repos/config", origin: origin("--config-repo", from.configRepo) },
   ];
 }
 const STARTING_ENTRY = { repo: "/repos/config", module: "worker.ts" };
@@ -223,8 +226,8 @@ export function deployConfigOf(answers: {
   egressGateway?: string;
   mailForwardTo?: string;
   traceSampling?: string;
-  kernel?: string;
-  config?: string;
+  kernelRepo?: string;
+  configRepo?: string;
   deployed?: DeployedMind;
 }) {
   const { deployed } = answers;
@@ -313,7 +316,7 @@ export function deployConfigOf(answers: {
       kept?.repos ||
       (deployed
         ? [{ path: STARTING_ENTRY.repo, origin: null }]
-        : startingRepos({ kernel: answers.kernel, config: answers.config })),
+        : startingRepos({ kernelRepo: answers.kernelRepo, configRepo: answers.configRepo })),
     entry: kept?.entry || STARTING_ENTRY,
     // the patterns are what the flag says, else what the mind has; `none` takes them away
     ...(patterns && { ownerEmailPatterns: named.length ? named : undefined }),
@@ -994,16 +997,17 @@ type Source = { dir: string; from: string; pnpm: { command: string; first: strin
 
 /** WHICH KERNEL A DEPLOY BUILDS, decided from the flags and from whether the mind is there.
  *
- *    --source <folder>   that checkout, whatever it holds, over any mind: how someone who works
- *                        on the kernel tries it, and how the mind that hosts the source is deployed
- *    --kernel <address>  for a new mind: that repo, at `main` or at `--ref`. The mind clones the
- *                        same repo at birth, so its own /repos/kernel holds what it runs
- *    neither             over a mind that is there: the mind's OWN /repos/kernel. Nothing is
- *                        fetched from outside the mind, so a deploy for another reason (a
- *                        binding, a Worker) builds the same kernel again, and a new kernel comes
- *                        by a pull or a merge into that repo first
+ *    --source <folder>        that checkout, whatever it holds, over any mind: how someone who
+ *                             works on the kernel tries it, and how the mind that hosts the
+ *                             source is deployed
+ *    --kernel-repo <address>  for a new mind: that repo, at `main` or at `--ref`. The mind clones
+ *                             the same repo at birth, so its own /repos/kernel holds what it runs
+ *    neither                  over a mind that is there: the mind's OWN /repos/kernel. Nothing is
+ *                             fetched from outside the mind, so a deploy for another reason (a
+ *                             binding, a Worker) builds the same kernel again, and a new kernel
+ *                             comes by a pull or a merge into that repo first
  *
- *  `--kernel` and `--config` are for a birth and are refused over a mind that is there.
+ *  `--kernel-repo` and `--config-repo` are for a birth and are refused over a mind that is there.
  *  `begunWith` is the kernel address of a deploy that stopped before the mind was there, whose
  *  config is on this computer: the next run goes on with it. */
 export function kernelPlanOf(
@@ -1013,21 +1017,21 @@ export function kernelPlanOf(
   | { kind: "checkout"; dir: string }
   | { kind: "address"; origin: string; ref: string }
   | { kind: "own"; ref: string } {
-  if (mind.deployed && input.kernel)
+  if (mind.deployed && input.kernelRepo)
     throw new Error(
-      "--kernel is for a mind's birth. This mind has a kernel repo of its own: bring the change into /repos/kernel there, then deploy.",
+      "--kernel-repo is for a mind's birth. This mind has a kernel repo of its own: bring the change into /repos/kernel there, then deploy.",
     );
-  if (mind.deployed && input.config)
+  if (mind.deployed && input.configRepo)
     throw new Error(
-      "--config is for a mind's birth. This mind has a config repo of its own: change /repos/config there.",
+      "--config-repo is for a mind's birth. This mind has a config repo of its own: change /repos/config there.",
     );
   if (input.source) return { kind: "checkout", dir: resolve(input.source) };
   const ref = input.ref || "main";
   if (mind.deployed) return { kind: "own", ref };
-  const origin = input.kernel || mind.begunWith;
+  const origin = input.kernelRepo || mind.begunWith;
   if (!origin)
     throw new Error(
-      "A new mind needs a kernel: --kernel with the address of a kernel repo, or --source with a checkout of one.",
+      "A new mind needs a kernel: --kernel-repo with the address of a kernel repo, or --source with a checkout of one.",
     );
   return { kind: "address", origin, ref };
 }
@@ -2326,7 +2330,7 @@ export async function deployMind(input: DeployInput) {
       throw new Error("no mind is known yet, so none has a kernel repo to read");
     };
     const early =
-      input.source || input.kernel
+      input.source || input.kernelRepo
         ? sourceOf(kernelPlanOf(input, { deployed: false, begunWith: null }), noOwn)
         : undefined;
     early?.catch(() => {});
@@ -2564,8 +2568,8 @@ export async function deployMind(input: DeployInput) {
       ownerEmailPatterns: input.ownerEmailPatterns,
       mailForwardTo: input.mailForwardTo,
       traceSampling: input.traceSampling,
-      kernel: input.kernel,
-      config: input.config,
+      kernelRepo: input.kernelRepo,
+      configRepo: input.configRepo,
       deployed: mind,
     });
     // WHICH KERNEL THIS DEPLOY BUILDS (`kernelPlanOf`): the flags of a birth are refused over a

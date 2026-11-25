@@ -117,8 +117,8 @@ const answers = {
   accountId: "0".repeat(32),
   domain: "ada-labs.com",
   owner: "Ada@Example.org",
-  kernel: "https://git.mindlew.com/repos/kernel",
-  config: "https://git.mindlew.com/repos/config-template",
+  kernelRepo: "https://git.mindlew.com/repos/kernel",
+  configRepo: "https://git.mindlew.com/repos/config-template",
 };
 
 test("a new mind's config is the script's one input but for its id: the zone whole, one owner, iterate.<zone>, and the stage from the zone", () => {
@@ -162,62 +162,66 @@ test("an owner's address is an email address that is not at the mind's own domai
   expect(() => deployConfigOf({ ...answers, owner: undefined })).toThrow(/is an email address/);
 });
 
-test("a new mind's deploy names two repos, the kernel's and its config, each with the address it is cloned from; --config none starts the mind with empty repos", () => {
-  const reposOf = (flags: { kernel?: string; config?: string }) =>
+test("a new mind's deploy names two repos, the kernel's and its config, each with the address it is cloned from; --config-repo none starts the mind with empty repos", () => {
+  const reposOf = (flags: { kernelRepo?: string; configRepo?: string }) =>
     deployConfigOf({ accountId: "0".repeat(32), domain: "ada-labs.com", owner: "ada@example.org", ...flags }).repos;
 
   expect(
     reposOf({
-      kernel: "https://git.ada-labs.com/repos/kernel",
-      config: "https://git.ada-labs.com/repos/config-template/",
+      kernelRepo: "https://git.ada-labs.com/repos/kernel",
+      configRepo: "https://git.ada-labs.com/repos/config-template/",
     }),
   ).toEqual([
     { path: "/repos/kernel", origin: "https://git.ada-labs.com/repos/kernel" },
     { path: "/repos/config", origin: "https://git.ada-labs.com/repos/config-template" },
   ]);
   // the mind that hosts the source is deployed from a checkout, and its repos get their code by pushes
-  expect(reposOf({ config: "none" })).toEqual([
+  expect(reposOf({ configRepo: "none" })).toEqual([
     { path: "/repos/kernel", origin: null },
     { path: "/repos/config", origin: null },
   ]);
-  expect(() => reposOf({ config: "somewhere" })).toThrow("--config somewhere is no address");
-  expect(() => reposOf({ kernel: "git@ada-labs.com:kernel", config: "none" })).toThrow(
-    "--kernel git@ada-labs.com:kernel is no address",
+  expect(() => reposOf({ configRepo: "somewhere" })).toThrow(
+    "--config-repo somewhere is no address",
   );
-  expect(() => reposOf({})).toThrow("A new mind needs --config");
+  expect(() => reposOf({ kernelRepo: "git@ada-labs.com:kernel", configRepo: "none" })).toThrow(
+    "--kernel-repo git@ada-labs.com:kernel is no address",
+  );
+  expect(() => reposOf({})).toThrow("A new mind needs --config-repo");
 });
 
-test("the kernel that a deploy builds: the checkout that --source names, the address that --kernel names for a new mind, and for a mind that is there its own kernel repo", () => {
-  const kernel = "https://git.ada-labs.com/repos/kernel";
+test("the kernel that a deploy builds: the checkout that --source names, the address that --kernel-repo names for a new mind, and for a mind that is there its own kernel repo", () => {
+  const kernelRepo = "https://git.ada-labs.com/repos/kernel";
   const newMind = { deployed: false, begunWith: null };
-  const mindThatIs = { deployed: true, begunWith: kernel };
+  const mindThatIs = { deployed: true, begunWith: kernelRepo };
 
   expect(kernelPlanOf({ source: "/work/kernel" }, newMind)).toEqual({
     kind: "checkout",
     dir: "/work/kernel",
   });
-  expect(kernelPlanOf({ kernel, ref: "next" }, newMind)).toEqual({
+  expect(kernelPlanOf({ kernelRepo, ref: "next" }, newMind)).toEqual({
     kind: "address",
-    origin: kernel,
+    origin: kernelRepo,
     ref: "next",
   });
   // a deploy for any other reason builds what the mind's own kernel repo holds: nothing is fetched from outside
   expect(kernelPlanOf({}, mindThatIs)).toEqual({ kind: "own", ref: "main" });
   // a deploy that stopped before the mind was there goes on with the kernel it named
-  expect(kernelPlanOf({}, { deployed: false, begunWith: kernel })).toEqual({
+  expect(kernelPlanOf({}, { deployed: false, begunWith: kernelRepo })).toEqual({
     kind: "address",
-    origin: kernel,
+    origin: kernelRepo,
     ref: "main",
   });
   expect(() => kernelPlanOf({}, newMind)).toThrow(
-    "A new mind needs a kernel: --kernel with the address of a kernel repo, or --source with a checkout of one.",
+    "A new mind needs a kernel: --kernel-repo with the address of a kernel repo, or --source with a checkout of one.",
   );
   // the flags of a birth say where a new mind's repos come from: a mind that is there has its own
-  expect(() => kernelPlanOf({ kernel }, mindThatIs)).toThrow(
-    "--kernel is for a mind's birth. This mind has a kernel repo of its own: bring the change into /repos/kernel there, then deploy.",
+  expect(() => kernelPlanOf({ kernelRepo }, mindThatIs)).toThrow(
+    "--kernel-repo is for a mind's birth. This mind has a kernel repo of its own: bring the change into /repos/kernel there, then deploy.",
   );
-  expect(() => kernelPlanOf({ config: "https://git.ada-labs.com/repos/config" }, mindThatIs)).toThrow(
-    "--config is for a mind's birth. This mind has a config repo of its own: change /repos/config there.",
+  expect(() =>
+    kernelPlanOf({ configRepo: "https://git.ada-labs.com/repos/config" }, mindThatIs),
+  ).toThrow(
+    "--config-repo is for a mind's birth. This mind has a config repo of its own: change /repos/config there.",
   );
   // a checkout is deployed over any mind: that is how a kernel is tried before it is in a repo
   expect(kernelPlanOf({ source: "/work/kernel" }, mindThatIs)).toMatchObject({ kind: "checkout" });
@@ -1813,7 +1817,7 @@ test("parseExtraOwnerEmails and deployConfigOf support adding additional owner s
     domain: "ada-labs.com",
     owner: "cf@work.com",
     extraOwners: ["Personal@Gmail.com", "cf@work.com"],
-    config: "none",
+    configRepo: "none",
   });
   expect(config).toMatchObject({ ownerEmails: ["cf@work.com", "personal@gmail.com"] });
 });
