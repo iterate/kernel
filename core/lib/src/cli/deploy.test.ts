@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
@@ -21,6 +22,7 @@ import {
   earlierDeployOf,
   ENTER_NEW_DOMAIN,
   erateOf,
+  fetchedKernel,
   FIRST_PAGES_WAIT_MS,
   firstPagesAnswer,
   firstPagesOf,
@@ -28,6 +30,7 @@ import {
   identityKeyLineOf,
   isColorEnabled,
   isInteractiveEnv,
+  kernelOriginOf,
   mindConfigIn,
   onboardingUrlOf,
   parseExtraOwnerEmails,
@@ -163,6 +166,34 @@ test("a new mind's repos are cloned from the address that --repos-from names, it
   // the mind that hosts the source has nowhere to clone from: its repos get their code by pushes
   expect(reposOf("none")).toContainEqual({ path: "/repos/stdlib", origin: null });
   expect(() => reposOf("somewhere")).toThrow("--repos-from somewhere is no address");
+});
+
+test("a deploy's kernel comes from where the new mind's repos come from: the kernel repo under --repos-from, iterate's own with no flag, and nowhere with none", () => {
+  expect(kernelOriginOf("https://git.ada-labs.com/repos/")).toBe(
+    "https://git.ada-labs.com/repos/kernel",
+  );
+  expect(kernelOriginOf(undefined)).toBe("https://git.mindlew.com/repos/kernel");
+  // the mind that hosts the source has no mind to take a kernel from: it is deployed with --source
+  expect(kernelOriginOf("none")).toBeNull();
+  expect(() => kernelOriginOf("somewhere")).toThrow("--repos-from somewhere is no address");
+});
+
+test("the kernel is fetched at the branch asked for into a folder that is kept, and the deploy learns which commit it holds", async () => {
+  using upstream = kernelRepo();
+  const main = upstream.commit("core/alchemy/alchemy.run.ts", "// the script on main");
+  upstream.git("switch", "-q", "-c", "next");
+  const next = upstream.commit("core/alchemy/alchemy.run.ts", "// the script on next");
+  const dir = join(mkdtempSync(join(tmpdir(), "deploy-")), "kernel");
+  const script = () => readFileSync(join(dir, "core/alchemy/alchemy.run.ts"), "utf8");
+
+  expect(await fetchedKernel({ origin: upstream.url, ref: "main", dir })).toBe(main);
+  expect(script()).toBe("// the script on main");
+  // the same folder takes the next kernel asked for
+  expect(await fetchedKernel({ origin: upstream.url, ref: "next", dir })).toBe(next);
+  expect(script()).toBe("// the script on next");
+  await expect(fetchedKernel({ origin: upstream.url, ref: "gone", dir })).rejects.toThrow(
+    `The kernel could not be fetched from ${upstream.url} at gone`,
+  );
 });
 
 const deployed = {
@@ -1432,6 +1463,30 @@ const configFileOf = (config?: object) => {
 };
 
 const ADDRESS = stateStoreAddress("blunfin-com", "iterate-dev-preview");
+
+/** A mind's kernel repo, as git itself serves it from a folder: `commit` writes one file and
+ *  answers the new commit, and `url` is what a deploy is told to fetch from. */
+function kernelRepo() {
+  const dir = mkdtempSync(join(tmpdir(), "kernel-repo-"));
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=Ada", "-c", "user.email=ada@example.org", ...args], {
+      cwd: dir,
+      encoding: "utf8",
+    }).trim();
+  git("init", "-q", "-b", "main");
+  return {
+    url: `file://${dir}`,
+    git,
+    commit(path: string, content: string) {
+      mkdirSync(join(dir, path, ".."), { recursive: true });
+      writeFileSync(join(dir, path), content);
+      git("add", "-A");
+      git("commit", "-q", "-m", `${path} changes`);
+      return git("rev-parse", "HEAD");
+    },
+    [Symbol.dispose]: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
 
 /** A clock that only `pause` moves, and a store that answers as `answers` says, read by read. */
 function storeClock(answers: boolean[]) {

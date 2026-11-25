@@ -32,7 +32,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual, promisify, styleText } from "node:util";
 import * as p from "@clack/prompts";
@@ -880,14 +880,45 @@ const seconds = (since: number) => duration(Date.now() - since);
 // ---------------------------------------------------------------------------------------------
 // The stack's source.
 
-/** A checkout, and how pnpm is run in it: the command and its first arguments. */
-type Source = { dir: string; pnpm: { command: string; first: string[] } };
+/** A checkout of the kernel, where it is from in words for the person, and how pnpm is run in
+ *  it: the command and its first arguments. */
+type Source = { dir: string; from: string; pnpm: { command: string; first: string[] } };
 
-function findUp(relative: string, from: string): string | undefined {
-  for (let dir = resolve(from); ; dir = dirname(dir)) {
-    if (existsSync(join(dir, relative))) return dir;
-    if (dirname(dir) === dir) return undefined;
+/** WHERE A DEPLOY'S KERNEL COMES FROM when `--source` names no checkout: the kernel repo of the
+ *  mind that a new mind's repos are cloned from (`startingRepos`). The new mind clones that same
+ *  repo at birth, so its own /repos/kernel holds the commit that it runs. Null with `none`: the
+ *  mind that hosts the source has no mind to take a kernel from. */
+export const kernelOriginOf = (reposFrom: string | undefined) =>
+  startingRepos(reposFrom || SOURCE_OF_REPOS).find(({ path }) => path === "/repos/kernel")!.origin;
+
+/** The kernel of `origin` at `ref`, checked out in `dir`, and the commit that it is. One shallow
+ *  fetch, into a folder that is kept, so a later run fetches only what is new. It sends no
+ *  credential: the new mind clones this repo at birth with none, and a token for the host that
+ *  git has kept and that has ended would refuse a repo anyone may read. */
+export async function fetchedKernel(input: {
+  origin: string;
+  ref: string;
+  dir: string;
+}): Promise<string> {
+  if (spawnSync("git", ["--version"], { stdio: "ignore" }).status !== 0)
+    throw new Error(
+      "git is not installed: the deploy fetches iterate's kernel with it. Install git and run again.",
+    );
+  mkdirSync(input.dir, { recursive: true });
+  const git = (...args: string[]) =>
+    exec("git", ["-c", "credential.helper=", ...args], { cwd: input.dir });
+  // in a folder that is a repo already this changes nothing
+  await git("init", "-q");
+  try {
+    await git("fetch", "-q", "--depth", "1", input.origin, input.ref);
+  } catch (error) {
+    throw new Error(`The kernel could not be fetched from ${input.origin} at ${input.ref}.`, {
+      cause: error,
+    });
   }
+  await git("checkout", "-q", "--detach", "--force", "FETCH_HEAD");
+  const head = await git("rev-parse", "HEAD");
+  return head.stdout.trim();
 }
 
 /** Environment overrides for pnpm child processes so strict engine or packageManager checks do not
@@ -986,33 +1017,34 @@ export function pnpmCommandOf(
   return { command: "npx", first: ["--yes", packageManager] };
 }
 
-/** A checkout that holds core/alchemy, with its dependencies installed: `--source`, else the
- *  checkout this command runs in, else iterate/core at `ref` in the cache folder. A source whose
+/** THE KERNEL THAT A DEPLOY BUILDS, as a folder on this computer. With no flag it is the kernel
+ *  repo of the mind that the new mind's repos are cloned from (`kernelOriginOf`), at `main` or at
+ *  `--ref`, fetched into the cache folder: what runs is then what the mind's own /repos/kernel
+ *  holds. `--source` names a checkout instead, which is how someone who works on the kernel
+ *  deploys what is on their disk, and how the mind that hosts the source is deployed. The folder
+ *  this command happens to run in is never the kernel by itself. */
+async function kernelCheckout(input: DeployInput) {
+  if (input.source) {
+    const dir = resolve(input.source);
+    return { dir, from: `the checkout ${dir}` };
+  }
+  const origin = kernelOriginOf(input.reposFrom);
+  if (!origin)
+    throw new Error(
+      "--repos-from none names no mind to take the kernel from: give a checkout of the kernel with --source.",
+    );
+  const dir = join(CACHE, "kernel");
+  const commit = await fetchedKernel({ origin, ref: input.ref || "main", dir });
+  return { dir, from: `${origin} at ${commit.slice(0, 12)}` };
+}
+
+/** The kernel's checkout (`kernelCheckout`) with its dependencies installed. A source whose
  *  core/alchemy is not the one script that this command writes the input of is refused. */
 async function sourceOf(input: DeployInput): Promise<Source> {
+  const { dir, from } = await kernelCheckout(input);
   const marker = "core/alchemy/alchemy.run.ts";
-  const own = input.source
-    ? resolve(input.source)
-    : input.ref
-      ? undefined
-      : findUp(marker, process.cwd());
-  if (own && !existsSync(join(own, marker)))
-    throw new Error(`${own} holds no ${marker}: not a checkout of iterate's core.`);
-  const dir = own || join(CACHE, "core");
-  if (!own) {
-    if (spawnSync("git", ["--version"], { stdio: "ignore" }).status !== 0)
-      throw new Error(
-        "git is not installed: the deploy fetches iterate's source with it. Install git and run again.",
-      );
-    mkdirSync(dir, { recursive: true });
-    const git = (...args: string[]) => exec("git", args, { cwd: dir });
-    if (!existsSync(join(dir, ".git"))) {
-      await git("init", "-q");
-      await git("remote", "add", "origin", "https://github.com/iterate/core");
-    }
-    await git("fetch", "-q", "--depth", "1", "origin", input.ref || "main");
-    await git("checkout", "-q", "--detach", "--force", "FETCH_HEAD");
-  }
+  if (!existsSync(join(dir, marker)))
+    throw new Error(`${from} holds no ${marker}: it is not iterate's kernel.`);
   // the script whose input this command writes names the control plane's hostname in its config
   const scriptConfig = join(dir, "core/alchemy/src/config.ts");
   if (
@@ -1029,7 +1061,7 @@ async function sourceOf(input: DeployInput): Promise<Source> {
   const localPnpm = spawnSync("pnpm", ["--version"], { encoding: "utf8" });
   const pnpm = pnpmCommandOf(manager, localPnpm.status === 0 ? localPnpm.stdout : undefined);
   // a checkout of one's own is installed once; the cache follows its lockfile at every run
-  if (!own || !existsSync(join(dir, "core/alchemy/node_modules/alchemy/bin/cli.js")))
+  if (!input.source || !existsSync(join(dir, "core/alchemy/node_modules/alchemy/bin/cli.js")))
     await exec(pnpm.command, [...pnpm.first, "install", "--frozen-lockfile"], {
       cwd: dir,
       env: { ...pnpmEnvFor(pnpm.command), CI: "1" },
@@ -1042,7 +1074,7 @@ async function sourceOf(input: DeployInput): Promise<Source> {
     env: { ...pnpmEnvFor(pnpm.command), CI: "1" },
     maxBuffer: 64 << 20,
   });
-  return { dir, pnpm };
+  return { dir, from, pnpm };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2257,12 +2289,12 @@ export async function deployMind(input: DeployInput) {
         );
     }
 
-    const waiting = wait("Getting iterate's source");
+    const waiting = wait("Getting iterate's kernel");
     const ready = await source.catch((error: unknown) => {
-      waiting.fail("iterate's source did not install");
+      waiting.fail("iterate's kernel did not install");
       throw error;
     });
-    waiting.done(`iterate's source is ready (${seconds(sourceBegan)}): ${ready.dir}`);
+    waiting.done(`iterate's kernel is ready (${seconds(sourceBegan)}): ${ready.from}`);
     mkdirSync(work, { recursive: true, mode: 0o700 });
     const log = join(work, "deploy.log");
     writeFileSync(log, "");

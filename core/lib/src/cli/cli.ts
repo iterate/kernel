@@ -257,7 +257,7 @@ const launcherProcedures = {
           .string()
           .optional()
           .describe(
-            "Where a new mind's repos are cloned from: the address under which a mind serves its repos (https://git.<its domain>/repos); none starts the mind with empty repos, which get their code by pushes (default: iterate's own repos; a mind that is there already keeps the repos it has)",
+            "Where a new mind's repos are cloned from: the address under which a mind serves its repos (https://git.<its domain>/repos); none starts the mind with empty repos, which get their code by pushes, and needs --source. The kernel that is deployed comes from the kernel repo there too (default: iterate's own repos; a mind that is there already keeps the repos it has)",
           ),
         traceSampling: z
           .string()
@@ -285,9 +285,12 @@ const launcherProcedures = {
           .string()
           .optional()
           .describe(
-            "A checkout of iterate's core to deploy from (default: the one this runs in, else iterate/core's main)",
+            "A checkout of iterate's kernel on this computer to deploy, whatever it holds (default: none; the kernel is fetched from the kernel repo under --repos-from)",
           ),
-        ref: z.string().optional().describe("A branch or commit of iterate/core to deploy"),
+        ref: z
+          .string()
+          .optional()
+          .describe("A branch of that kernel repo to deploy (default: main)"),
         plan: z
           .boolean()
           .optional()
