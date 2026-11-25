@@ -30,6 +30,7 @@ import {
   identityKeyLineOf,
   isColorEnabled,
   isInteractiveEnv,
+  kernelCheckout,
   kernelOriginOf,
   mindConfigIn,
   onboardingUrlOf,
@@ -176,6 +177,17 @@ test("a deploy's kernel comes from where the new mind's repos come from: the ker
   // the mind that hosts the source has no mind to take a kernel from: it is deployed with --source
   expect(kernelOriginOf("none")).toBeNull();
   expect(() => kernelOriginOf("somewhere")).toThrow("--repos-from somewhere is no address");
+});
+
+test("--source deploys a checkout on this computer as it is, and with --repos-from none and no --source there is no kernel to deploy", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "deploy-"));
+  expect(await kernelCheckout({ source: dir, reposFrom: "none" })).toEqual({
+    dir,
+    from: `the checkout ${dir}`,
+  });
+  await expect(kernelCheckout({ reposFrom: "none" })).rejects.toThrow(
+    "--repos-from none names no mind to take the kernel from: give a checkout of the kernel with --source.",
+  );
 });
 
 test("the kernel is fetched at the branch asked for into a folder that is kept, and the deploy learns which commit it holds", async () => {

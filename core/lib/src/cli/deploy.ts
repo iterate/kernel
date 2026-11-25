@@ -1023,7 +1023,7 @@ export function pnpmCommandOf(
  *  holds. `--source` names a checkout instead, which is how someone who works on the kernel
  *  deploys what is on their disk, and how the mind that hosts the source is deployed. The folder
  *  this command happens to run in is never the kernel by itself. */
-async function kernelCheckout(input: DeployInput) {
+export async function kernelCheckout(input: DeployInput) {
   if (input.source) {
     const dir = resolve(input.source);
     return { dir, from: `the checkout ${dir}` };
