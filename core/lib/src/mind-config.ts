@@ -66,7 +66,8 @@ export const MindConfig = z
      *  that answers an MCP server's class for the client that asks (iterate/sdk `McpServerTarget`):
      *  its instructions, the description of `run`, more tools, and the mind's skills. Absent: the
      *  platform's defaults. Set, and the method fails, is slow or answers what is no such class:
-     *  the failure is logged and the defaults answer. */
+     *  the failure is logged, the defaults answer, and the server tells the client which part
+     *  failed. */
     mcpTarget: z
       .string()
       .regex(/^[A-Za-z_$][\w$]{0,63}$/, "the name of a method")

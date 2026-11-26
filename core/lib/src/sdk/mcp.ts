@@ -17,7 +17,8 @@
 //   - THE MIND'S OWN MCP SERVER, at its control-plane hostname, for members. The platform serves
 //     it, with its tool `run`. A deploy's config may name a method of the config's class
 //     (`mcpTarget`, iterate/mind-config) that answers the class for a client; what the class says
-//     is added to the platform's defaults, and when it fails the defaults answer alone.
+//     is added to the platform's defaults. When a part of it fails, the default answers for that
+//     part, and the server tells the client which part failed.
 //   - ANY HOST OF THE MIND, from the config's `fetch`: `this.auth.mcpServer(request, { target })`
 //     (./auth.ts) answers for `/mcp` and names the method that answers the class.
 import { RpcTarget } from "cloudflare:workers";

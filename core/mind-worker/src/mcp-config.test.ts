@@ -218,11 +218,15 @@ test("the mind's own server: the class describes run and adds to it; a class tha
   const [defaultRun] = (defaults.result || {}).tools as { name: string; description: string }[];
   expect(defaultRun).toMatchObject({ name: "run" });
 
-  const custom = classOf({
-    instructions: () => "Read the skills first.",
-    tools: () => [{ name: "run", description: "Run, as this mind says." }, { name: "hello" }],
-    hello: () => "hi",
-  });
+  const calls: unknown[][] = [];
+  const custom = classOf(
+    {
+      instructions: () => "Read the skills first.",
+      tools: () => [{ name: "run", description: "Run, as this mind says." }, { name: "hello" }],
+      hello: () => "hi",
+    },
+    calls,
+  );
   expect((await answerOf(await mind(custom, "initialize", INIT))).result).toMatchObject({
     instructions: "Read the skills first.",
   });
@@ -230,6 +234,19 @@ test("the mind's own server: the class describes run and adds to it; a class tha
     expect.objectContaining({ name: "hello" }),
     expect.objectContaining({ name: "run", description: "Run, as this mind says." }),
   ]);
+
+  // A CALL OF `run` ASKS THE CLASS NOTHING: the tool is the platform's, so a slow class holds no
+  // run. A call of the class's own tool asks for its tools, and then calls the method.
+  calls.length = 0;
+  const ran = await answerOf(
+    await mind(custom, "tools/call", { name: "run", arguments: { script: "async () => 1" } }),
+  );
+  expect(ran.result).toHaveProperty("content");
+  expect(calls).toEqual([]);
+  expect(
+    (await answerOf(await mind(custom, "tools/call", { name: "hello", arguments: {} }))).result,
+  ).toMatchObject({ content: [{ type: "text", text: "hi" }], isError: false });
+  expect(calls.map(([, method]) => method)).toEqual(["tools", "hello"]);
 
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const broken = classOf({
@@ -244,17 +261,76 @@ test("the mind's own server: the class describes run and adds to it; a class tha
   await vi.advanceTimersByTimeAsync(6000);
   vi.useRealTimers();
   const init = await answerOf(await pending);
-  expect(init.result?.instructions).toMatch(/^One tool, `run/);
+  // the client is told what failed, before the default instructions
+  const [note, defaultInstructions] = String(init.result?.instructions).split("\n\n");
+  expect(note).toMatch(/^THIS MIND'S OWN MCP SETTINGS FAILED/);
+  expect(note).toContain(
+    "What failed: instructions() threw an error; skills() gave no answer in 5000 ms; tools() answered what the platform cannot use.",
+  );
+  expect(defaultInstructions).toMatch(/^One tool, `run/);
   expect(init.result?.capabilities).not.toHaveProperty("resources");
-  expect((await answerOf(await mind(broken, "tools/list"))).result?.tools).toEqual([
-    expect.objectContaining({ name: "run", description: defaultRun.description }),
+  // A LIST OF THE TOOLS THAT THE CLASS FAILED TO ANSWER has `run` alone, and its description
+  // begins with the note: the instructions do not travel with a list
+  const listed = ((await answerOf(await mind(broken, "tools/list"))).result || {}).tools;
+  expect(listed).toEqual([
+    expect.objectContaining({
+      name: "run",
+      description: expect.stringMatching(
+        /^THIS MIND'S OWN MCP SETTINGS FAILED.* What failed: tools\(\) answered what the platform cannot use\. /,
+      ),
+    }),
   ]);
+  expect(listed).toEqual([
+    expect.objectContaining({ description: expect.stringContaining(defaultRun.description) }),
+  ]);
+  // THE ERROR'S OWN TEXT REACHES NO CLIENT: the config's code wrote it, perhaps from another
+  // party's answer, and a client hands what it gets to a model
+  expect(JSON.stringify([init, listed])).not.toContain("the config broke");
   // each failure is one log line: the initialize asked all three, the list its tools again
   expect(warn.mock.calls.map(([line]) => (line as { what: string }).what).sort()).toEqual([
     "iterate-mind.instructions",
     "iterate-mind.skills",
     "iterate-mind.tools",
     "iterate-mind.tools",
+  ]);
+  warn.mockRestore();
+});
+
+test("the mind's own server tells its client which part of the class failed; an app's server does not", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const half = classOf({
+    instructions: () => "Read the skills first.",
+    skills: () => {
+      throw new Error("no folder\n  /srv/config/skills");
+    },
+  });
+  // ONE PART FAILS: the note names it in the platform's words, and the class's own instructions
+  // stay
+  const own = await serveMcp(
+    post("initialize", INIT, { "x-itx-principal": JSON.stringify(member) }),
+    () => Promise.reject(new Error("no file is read")),
+    half,
+  ).then(answerOf);
+  expect(own.result?.instructions).toMatch(
+    /^THIS MIND'S OWN MCP SETTINGS FAILED.* What failed: skills\(\) threw an error\. .*\n\nRead the skills first\.$/,
+  );
+  expect(JSON.stringify(own)).not.toContain("/srv/config");
+  // a class that has no such method failed nothing: no note
+  const quiet = await serveMcp(
+    post("initialize", INIT, { "x-itx-principal": JSON.stringify(member) }),
+    () => Promise.reject(new Error("no file is read")),
+    classOf({ instructions: () => "Read the skills first." }),
+  ).then(answerOf);
+  expect(quiet.result?.instructions).toBe("Read the skills first.");
+
+  // AN APP'S SERVER answers people who are no members: the words of the config's code stay in
+  // the log
+  const told = await app(half, "initialize", INIT);
+  expect(told.result?.instructions).toBe("Read the skills first.");
+  expect(JSON.stringify(told)).not.toContain("/srv/config");
+  expect(warn.mock.calls.map(([line]) => (line as { what: string }).what)).toEqual([
+    "iterate-mind.skills",
+    "guestbook.skills",
   ]);
   warn.mockRestore();
 });

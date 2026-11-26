@@ -24,7 +24,9 @@ import { skillCatalog, type SkillCatalog } from "./mcp-skills.ts";
 //
 // THE CONFIG CANNOT BREAK A SERVER. Each thing it is asked (`askConfig`) has a time limit and a
 // schema. What fails, is slow or does not fit is logged, and the default stands: the mind's own
-// server then answers as it does with no `mcpTarget`.
+// server then answers that part as it does with no `mcpTarget`, and its instructions tell the
+// client what failed (`configFailedNote`). A call of the platform's own `run` asks the config
+// nothing, so a slow class holds no run.
 
 /** One call of the config's class for this server: `method` with `args`
  *  (iterate/sdk `IterateConfigEntrypoint.mcpCall`). */
@@ -334,6 +336,9 @@ type Said = {
   instructions?: string;
   tools?: z.infer<typeof ConfigTools>;
   skills?: SkillCatalog;
+  /** Each part that failed, as "<method>() <why>" in the platform's words, on the mind's own
+   *  server alone. */
+  failed?: string[];
 };
 
 const CONFIG_ANSWER_TIMEOUT_MS = 5000;
@@ -369,27 +374,32 @@ const UriParams = z.looseObject({ uri: z.string() });
 const AnyResult = z.looseObject({});
 
 /** ONE QUESTION TO THE CONFIG'S CLASS, which cannot break the server: its answer within the time
- *  limit and in `schema`'s shape, or undefined, with one log line that says what went wrong. */
+ *  limit and in `schema`'s shape, or undefined, with one log line that says what went wrong.
+ *  `failed` gets why in the platform's own words, one of three. The error's text goes to the log
+ *  alone: the config's code wrote it, and may have copied it from somewhere else. */
 async function askConfig<T>(
   ask: () => Promise<unknown>,
   schema: z.ZodType<T>,
   what: string,
+  failed: (why: string) => void,
 ): Promise<T | undefined> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let why = "threw an error";
   try {
     const answer = await Promise.race([
       ask(),
       new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(
-          () => reject(new Error(`no answer in ${CONFIG_ANSWER_TIMEOUT_MS} ms`)),
-          CONFIG_ANSWER_TIMEOUT_MS,
-        );
+        timer = setTimeout(() => {
+          why = `gave no answer in ${CONFIG_ANSWER_TIMEOUT_MS} ms`;
+          reject(new Error(`no answer in ${CONFIG_ANSWER_TIMEOUT_MS} ms`));
+        }, CONFIG_ANSWER_TIMEOUT_MS);
       }),
     ]);
     // the class has no such method: the default stands, and nothing is wrong
     if (!answer) return undefined;
     const parsed = schema.safeParse(answer);
     if (parsed.success) return parsed.data;
+    why = "answered what the platform cannot use";
     throw new Error(`not the expected shape: ${parsed.error.issues[0]?.message || "invalid"}`);
   } catch (error) {
     console.warn({
@@ -397,14 +407,31 @@ async function askConfig<T>(
       what,
       message: (error instanceof Error ? error.message : String(error)).slice(0, 300),
     });
+    failed(why);
     return undefined;
   } finally {
     clearTimeout(timer);
   }
 }
 
+/** WHAT THE MIND'S OWN SERVER TELLS A CLIENT WHEN THE CONFIG'S CLASS FAILED. Without it a broken
+ *  config looks like a mind that has no instructions, tools or skills of its own, and only the
+ *  log says otherwise. It goes first in the instructions, and first in the description of `run`
+ *  when a list of the tools failed: a client may cut either (Claude Code keeps 4,096 characters
+ *  of the instructions).
+ *
+ *  EVERY WORD OF IT IS THE PLATFORM'S. `failed` names one of the three methods and one of three
+ *  reasons (`askConfig`). An error's own text stays in the log: a client hands these words to its
+ *  model, so text that the config's code took from another party would instruct that model, and
+ *  a secret in it would go to the model's provider.
+ *
+ *  An app's server does not say it: the people it answers can do nothing about the mind's config. */
+const configFailedNote = (failed: string[]) =>
+  `THIS MIND'S OWN MCP SETTINGS FAILED, and the platform's defaults answer in their place. What failed: ${failed.join("; ")}. Tell the person you work for: the mind's own instructions, tools or skills can be missing here. \`run\` works. The class that failed is in the mind's config repo (\`mcp.ts\` in the default config), and the mind Worker's log says why (\`mcp.config-target-failed\`).`;
+
 function buildServer(caller: Caller, served: Served, said: Said, client: McpClient): McpServer {
-  const instructions = said.instructions || (served.run ? runInstructions : undefined);
+  const own = said.instructions || (served.run ? runInstructions : undefined);
+  const instructions = said.failed && own ? `${configFailedNote(said.failed)}\n\n${own}` : own;
   const mcpServer = new McpServer(
     { name: served.name, version: "0.1.0" },
     instructions ? { instructions } : {},
@@ -443,7 +470,11 @@ function buildServer(caller: Caller, served: Served, said: Said, client: McpClie
     "run",
     {
       title: "Run a script",
-      description: said.tools?.find((tool) => tool.name === "run")?.description || runDescription,
+      // a list that the class failed to answer has `run` alone: its description says so
+      description: [
+        ...(said.failed ? [configFailedNote(said.failed)] : []),
+        said.tools?.find((tool) => tool.name === "run")?.description || runDescription,
+      ].join("\n\n"),
       inputSchema: fromJsonSchema(
         {
           type: "object",
@@ -553,17 +584,28 @@ async function mcpResponse(request: Request, caller: Caller, served: Served) {
   const said: Said = {};
   const { config } = served;
   if (config) {
+    const failed: string[] = [];
     const say = <T>(method: string, schema: z.ZodType<T>) =>
-      askConfig(() => config(client, method, []), schema, `${served.name}.${method}`);
-    const [instructions, tools, files] = await Promise.all([
+      askConfig(
+        () => config(client, method, []),
+        schema,
+        `${served.name}.${method}`,
+        (why) => failed.push(`${method}() ${why}`),
+      );
+    // A call of the platform's own `run` needs nothing of the class: it does not wait for one
+    // that is slow.
+    const tools = asked.tools && !(served.run && asked.callsRunAlone);
+    const [instructions, toolList, files] = await Promise.all([
       asked.instructions ? say("instructions", ConfigInstructions) : undefined,
       // an initialize says whether the server has tools and skills at all
-      asked.tools || asked.instructions ? say("tools", ConfigTools) : undefined,
+      tools || asked.instructions ? say("tools", ConfigTools) : undefined,
       asked.skills || asked.instructions ? say("skills", ConfigSkillFiles) : undefined,
     ]);
     said.instructions = instructions;
-    said.tools = tools;
+    said.tools = toolList;
     if (files) said.skills = await skillCatalog(files);
+    // in one order, whichever part failed first
+    if (served.run && failed.length > 0) said.failed = failed.sort();
   }
   return createMcpHandler(
     () => buildServer(caller, served, said, client),
@@ -616,13 +658,14 @@ async function isDiscoverProbe(request: Request): Promise<boolean> {
 }
 
 const ClientInfo = z.looseObject({ name: z.string().max(256), version: z.string().max(64) });
-/** One JSON-RPC message, as far as this file reads it before the SDK does: its method, and how
- *  the client named itself (`initialize`'s `clientInfo`, or each call's envelope from MCP
- *  2026-07-28 on). */
+/** One JSON-RPC message, as far as this file reads it before the SDK does: its method, the tool
+ *  a `tools/call` names, and how the client named itself (`initialize`'s `clientInfo`, or each
+ *  call's envelope from MCP 2026-07-28 on). */
 const AskedMessage = z.looseObject({
   method: z.string(),
   params: z
     .looseObject({
+      name: z.string().optional().catch(undefined),
       clientInfo: ClientInfo.optional().catch(undefined),
       _meta: z
         .looseObject({
@@ -647,6 +690,7 @@ async function askedOf(request: Request) {
     return parsed.success ? [parsed.data] : [];
   });
   const methods = messages.map((message) => message.method);
+  const ofTools = messages.filter((message) => message.method.startsWith("tools/"));
   const named = messages
     .map(
       (message) =>
@@ -656,7 +700,11 @@ async function askedOf(request: Request) {
   return {
     client: named ? { name: named.name, version: named.version } : {},
     instructions: methods.some((method) => method === "initialize" || method === "server/discover"),
-    tools: methods.some((method) => method.startsWith("tools/")),
+    tools: ofTools.length > 0,
+    /** Every message about tools is a call of the tool named `run`. */
+    callsRunAlone:
+      ofTools.length > 0 &&
+      ofTools.every((message) => message.method === "tools/call" && message.params?.name === "run"),
     skills: methods.some(
       (method) => method.startsWith("skills/") || method.startsWith("resources/"),
     ),
