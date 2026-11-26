@@ -22,7 +22,7 @@ catalog:
   "@effect/platform-node": 4.1.4
 
   "@cloudflare/workers-oauth-provider": 1.2.4
-  "@modelcontextprotocol/client": 2.1.0
+  "@modelcontextprotocol/client": 2.4.0
   "@modelcontextprotocol/server": 2.1.0
   "@types/node": ^26.6.6
   "@types/react": ^19.3.0

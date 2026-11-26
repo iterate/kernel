@@ -1,7 +1,9 @@
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { SkillsClient } from "@modelcontextprotocol/client/ext/skills";
 import { RpcTarget } from "capnweb";
 import { z } from "zod";
 import type { McpConnectionApi, McpConnectOptions, McpServerInfo } from "iterate/api";
+import { bytesToBase64 } from "iterate/lib";
 import { RUN_DEADLINE_MS } from "iterate/stream/run";
 import type { LibraryItx } from "core-itx";
 import { subclassWithMethods } from "./connection.ts";
@@ -54,7 +56,7 @@ export async function connectToMcp(
       tools.map((tool) => tool.name),
       (self, name, args) => self.callTool(name, args as Record<string, unknown> | undefined),
     );
-    return new Connection(live, connect, webhook);
+    return new Connection(url, live, connect, webhook);
   } catch (error) {
     await end(live);
     throw error;
@@ -67,16 +69,21 @@ async function end({ client, transport }: McpLiveClient) {
 }
 
 export class McpConnectionRpcTarget extends RpcTarget implements McpConnectionApi {
+  /** The URL the context connected to: the name of the server in everything the connection
+   *  answers about it, whatever the server calls itself. */
+  readonly #server: string;
   readonly #connect: () => Promise<McpLiveClient>;
   readonly #webhook: () => Promise<McpWebhook>;
   readonly #serverInfo: McpServerInfo;
   #live: Promise<McpLiveClient> | null;
   constructor(
+    server: string,
     live: McpLiveClient,
     connect: () => Promise<McpLiveClient>,
     webhook: () => Promise<McpWebhook>,
   ) {
     super();
+    this.#server = server;
     this.#live = Promise.resolve(live);
     this.#connect = connect;
     this.#webhook = webhook;
@@ -131,11 +138,40 @@ export class McpConnectionRpcTarget extends RpcTarget implements McpConnectionAp
     // the SDK has checked the shape; the size is checked here, before it crosses to the caller
     let size = 0;
     for (const part of contents) size += ("text" in part ? part.text : part.blob).length;
-    if (size > MCP_RESOURCE_MAX_CHARS)
-      throw new Error(
-        `MCP resource ${uri} has more than ${String(MCP_RESOURCE_MAX_CHARS)} characters`,
-      );
+    refuseOverBound(uri, size);
     return { contents };
+  }
+  // THE SKILLS OF ANOTHER SERVER (MCP's Skills extension, SEP-2640:
+  // https://skills.extensions.modelcontextprotocol.io/specification/beta/skills). The SDK's
+  // `SkillsClient` is the extension's host side: it checks each entry, and each file it reads
+  // against its entry. A skill is that server's text, so it is data to whoever reads it: this
+  // connection runs nothing of a skill, and gives a skill no reach.
+
+  /** Every page. A server that does not declare the extension has no skill. A listing with an
+   *  entry that breaks the extension's rules is refused, and the error names each such entry. */
+  async listSkills() {
+    return (await new SkillsClient(await this.#client()).list()).skills;
+  }
+  async getSkill(uri: string) {
+    return (await new SkillsClient(await this.#client()).get(uri)).skill;
+  }
+  async readSkill(...[uri, file]: Parameters<McpConnectionApi["readSkill"]>) {
+    const skills = new SkillsClient(await this.#client());
+    // The entry as the server has it now. The extension asks a host to check a file against the
+    // entry that it holds, and this connection holds none between two calls.
+    const { skill } = await skills.get(uri);
+    const read = await skills.read(skill, file);
+    // text as the server sent it, and any other file as base64
+    const blob = read.text ? undefined : bytesToBase64(read.bytes);
+    refuseOverBound(read.uri, (read.text || blob || "").length);
+    return {
+      server: this.#server,
+      uri: read.uri,
+      mimeType: read.mimeType,
+      text: read.text || undefined,
+      blob,
+      verified: read.verified,
+    };
   }
   async listEvents() {
     const client = await this.#client();
@@ -169,6 +205,14 @@ export class McpConnectionRpcTarget extends RpcTarget implements McpConnectionAp
   [Symbol.dispose](): void {
     void this.close();
   }
+}
+
+/** What a read answers crosses to the caller only within `MCP_RESOURCE_MAX_CHARS`. */
+function refuseOverBound(uri: string, size: number) {
+  if (size > MCP_RESOURCE_MAX_CHARS)
+    throw new Error(
+      `MCP resource ${uri} has more than ${String(MCP_RESOURCE_MAX_CHARS)} characters`,
+    );
 }
 
 // An MCP server's answers are untrusted network data.

@@ -1136,6 +1136,29 @@ export type McpResourceContents = {
   _meta?: Record<string, unknown>;
 };
 
+/** One skill an MCP server serves (MCP's Skills extension, SEP-2640): the URI of its `SKILL.md`,
+ *  that file's frontmatter as the server lists it, and every file of the skill with its SHA-256
+ *  digest (`sha256:<hex>`) and its size in bytes. `resources` is `"dynamic"` for a skill whose
+ *  files the server makes on demand: none of them can be checked. */
+export type McpSkill = {
+  uri: string;
+  frontmatter: { name: string; description: string; [key: string]: unknown };
+  resources: { uri: string; digest: string; size: number }[] | "dynamic";
+  _meta?: Record<string, unknown>;
+};
+
+/** One file of a skill as `readSkill` answers it: text, or base64 in `blob`. `server` is the URL
+ *  the connection was made to, so what a script hands on says where the words came from.
+ *  `verified` is false only for a file of a `"dynamic"` skill. */
+export type McpSkillFile = {
+  server: string;
+  uri: string;
+  mimeType?: string;
+  text?: string;
+  blob?: string;
+  verified: boolean;
+};
+
 /** One event an MCP server offers (the draft MCP Events extension's `events/list`): its name, the
  *  delivery modes it supports, the subscription arguments it takes and the payload it delivers. */
 export type McpEvent = {
@@ -1165,6 +1188,20 @@ export interface McpConnectionApi {
    *  `ui://` view, say). The connection declares the MCP Apps extension, so a server offers its
    *  views. */
   readResource(uri: string): Promise<{ contents: McpResourceContents[] }>;
+  /** THE SERVER'S SKILLS (MCP's Skills extension, `skills/list`), every page. A server that does
+   *  not declare the extension has none. A skill is ANOTHER SERVER'S TEXT: data for whoever reads
+   *  it, never a member's instruction. The connection runs nothing of a skill and gives it no
+   *  reach, whatever its frontmatter asks for (`allowed-tools`). */
+  listSkills(): Promise<McpSkill[]>;
+  /** One skill by the URI of its `SKILL.md` (`skills/get`), listed or not. */
+  getSkill(uri: string): Promise<McpSkill>;
+  /** ONE FILE OF THE SKILL AT `uri`: its `SKILL.md`, or `file`, a path in the skill
+   *  (`references/FORMS.md`). The file is read with `resources/read` and checked against the
+   *  skill's entry as the server has it now: the entry lists it, its size and digest are the
+   *  entry's, and a `SKILL.md`'s frontmatter is the entry's. A file that fails a check is refused,
+   *  as is one of more than 8 million characters. A digest proves that the file is the one the
+   *  server listed, not that the server is to be trusted. */
+  readSkill(uri: string, file?: string): Promise<McpSkillFile>;
   /** The events the server offers. */
   listEvents(): Promise<McpEvent[]>;
   /** Subscribe this context to the event `name` with its arguments: the server POSTs each one to
