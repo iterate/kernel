@@ -1,5 +1,12 @@
-// The webhook mode of the draft MCP Events extension (github.com/modelcontextprotocol/experimental-ext-triggers-events).
+// THE RECEIVING END OF MCP EVENTS' WEBHOOK MODE (SEP-3415,
+// https://github.com/modelcontextprotocol/ext-events/blob/main/specification/beta/events/events.mdx,
+// "Webhook-Based Delivery"). ../library/mcp.ts `subscribe` gives a server this address and its
+// secret; the server POSTs each occurrence here, signed per Standard Webhooks.
+//
 // A URL's secret is derived from its path and server under the signing key: nothing is stored.
+// So this end keeps no list of subscriptions, and takes every delivery that the secret signed,
+// also after an `unsubscribe` or a lapse: a server that goes on sending is heard until the
+// mind's signing key changes.
 import { env } from "cloudflare:workers";
 import { contextAt, type LibraryItx } from "core-itx";
 import type { McpConnectOptions } from "iterate/api";

@@ -25,7 +25,7 @@ test("the client declares the MCP Apps extension, and a tool keeps its title and
   );
   expect(declared.length).toBeGreaterThan(0);
   for (const capabilities of declared)
-    expect(capabilities).toEqual({
+    expect(capabilities).toMatchObject({
       extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } },
     });
   expect(await mcp.listTools()).toContainEqual(
