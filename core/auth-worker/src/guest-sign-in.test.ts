@@ -482,7 +482,13 @@ test("an owner blocks a guest by id: the token and the cookie end at once", asyn
   expect(factsOf(blocked).flatMap((fact) => fact.events.map((event) => event.type))).toEqual([
     "events.iterate.com/account/grant-ended",
     "events.iterate.com/account/person-blocked",
+    "events.iterate.com/account/person-blocked",
   ]);
+  // the block is told on the guest's own context too: an open socket of theirs ends by it
+  expect(factsOf(blocked).at(-1)).toMatchObject({
+    path: `/users/${bob.userId}`,
+    events: [{ type: "events.iterate.com/account/person-blocked" }],
+  });
   expect(await tokenIdentity(env, token, MEET)).toBeNull();
   expect(await tokenIdentity(env, evesToken, MEET)).toMatchObject({ name: "Eve" });
   // the cookie earns nothing more, and the form says so with one event on the guest's context
@@ -500,7 +506,13 @@ test("an owner blocks a guest by id: the token and the cookie end at once", asyn
     { path: `/users/${bob.userId}`, events: [{ payload: { reason: "blocked" } }] },
   ]);
 
-  expect(await (await members("unblock", bob.userId)).text()).toContain("is no longer blocked");
+  // the block's end is told on the guest's own context too, where the block is
+  const unblocked = await members("unblock", bob.userId);
+  expect(await unblocked.text()).toContain("is no longer blocked");
+  expect(factsOf(unblocked).at(-1)).toMatchObject({
+    path: `/users/${bob.userId}`,
+    events: [{ type: "events.iterate.com/account/person-unblocked" }],
+  });
   expect(originAndPath(await meet.ask(bob.cookie))).toBe(`${MEET}/.iterate/callback`);
 });
 

@@ -6,11 +6,16 @@ import { expect, test, vi } from "vitest";
 import { PERSON_METHOD_MAX_CHARS } from "./context/facet-public-methods.ts";
 import {
   ADMITS_EVERY_MS,
+  ADMITTED_GUEST_SOCKET_MS,
   admissionOf,
+  BLOCK_EVERY_MS,
+  BLOCK_READ_FAILURES,
+  blockWatchOf,
   asAFacetIsTold,
   asAPersonReads,
   PersonContextRpcTarget,
   personItxSession,
+  socketEndOf,
   principalOf,
   readsOf,
 } from "./person-context.ts";
@@ -859,6 +864,112 @@ test.for<{ name: string; headers: Record<string, string>; path: string | null; s
     path,
   });
   expect(answer).toMatchObject({ status });
+});
+
+// A guest's sign-in on an app's host lasts 15 minutes. Its end cut every guest out of a call,
+// while the call's own check still admitted them.
+test("a guest's socket whose reach a facet is asked about outlives the guest's sign-in, for 4 hours at most", () => {
+  const now = 1_795_700_000_000;
+  const signInEndsAt = now + 15 * 60_000;
+  expect(socketEndOf({ signInEndsAt, admittedGuest: true, now })).toBe(
+    now + ADMITTED_GUEST_SOCKET_MS,
+  );
+  expect(ADMITTED_GUEST_SOCKET_MS).toBe(4 * 60 * 60_000);
+  // a member, a person who proved an address, and a guest with no facet named: the sign-in's end
+  expect(socketEndOf({ signInEndsAt, admittedGuest: false, now })).toBe(signInEndsAt);
+});
+
+// What ends such a socket is the facet's no: a link that ended, on the next frame.
+test("the facet's no ends an admitted guest's socket on its traffic, whatever the sign-in's end", async () => {
+  let clock = 0;
+  let live = true;
+  const { onFrame, gate } = admissionOf({
+    facet: "call",
+    member: false,
+    ask: async () => live,
+    now: () => clock,
+  });
+  // 20 minutes of traffic, past the sign-in's 15: still admitted
+  for (clock = 0; clock <= 20 * 60_000; clock += ADMITS_EVERY_MS)
+    expect(await onFrame!()).toBeUndefined();
+  // the link ends: the next frame after the wait ends the session, and a write is refused
+  live = false;
+  clock += ADMITS_EVERY_MS;
+  expect(await onFrame!()).toBe("your access to this context ended");
+  await expect(gate()).rejects.toThrow("your access to this context ended");
+  // a no is final: a link that is live again does not bring the socket back
+  live = true;
+  clock += ADMITS_EVERY_MS;
+  expect(await onFrame!()).toBe("your access to this context ended");
+});
+
+// The block, and its end, are on the guest's own context, written by the auth Worker.
+const BLOCKED = { type: "events.iterate.com/account/person-blocked" };
+const UNBLOCKED = { type: "events.iterate.com/account/person-unblocked" };
+/** A watch over a log that the test writes, with its clock and the offsets it read from. */
+function blockWatch(log: unknown[]) {
+  const world = { clock: 1_795_700_000_000, reads: [] as number[], fails: false };
+  const watch = blockWatchOf({
+    now: () => world.clock,
+    read: async (afterOffset) => {
+      world.reads.push(afterOffset);
+      if (world.fails) throw new Error("no answer");
+      return { events: log.slice(afterOffset), scannedThroughOffset: log.length, atHead: true };
+    },
+  });
+  return { world, watch };
+}
+
+test("an owner's block ends a guest's open socket at the next read, and it is final", async () => {
+  // at the open: the sign-in, and a block from before that an owner took back
+  const log: unknown[] = [
+    { type: "events.iterate.com/account/guest-signed-in" },
+    BLOCKED,
+    UNBLOCKED,
+  ];
+  const { world, watch } = blockWatch(log);
+  expect(await watch.blockedNow()).toBe(false);
+  // frames within the minute read nothing
+  world.clock += BLOCK_EVERY_MS - 1;
+  expect(await watch.onFrame()).toBeUndefined();
+  expect(world.reads).toEqual([0]);
+  // an owner blocks the guest: the next read, from where the last one stopped, ends the session
+  log.push(BLOCKED);
+  world.clock += 1;
+  expect(await watch.onFrame()).toBe("your access to this context ended");
+  expect(world.reads).toEqual([0, 3]);
+  // final: an owner who takes the block back does not bring the socket back, and nothing is read
+  log.push(UNBLOCKED);
+  world.clock += BLOCK_EVERY_MS;
+  expect(await watch.onFrame()).toBe("your access to this context ended");
+  expect(world.reads).toEqual([0, 3]);
+});
+
+test("a guest who is blocked at the open gets no socket, whatever the time on the block", async () => {
+  expect(await blockWatch([BLOCKED]).watch.blockedNow()).toBe(true);
+  expect(await blockWatch([BLOCKED, UNBLOCKED, BLOCKED]).watch.blockedNow()).toBe(true);
+  expect(await blockWatch([]).watch.blockedNow()).toBe(false);
+});
+
+test("reads of the guest's log that fail: one says nothing, three in a row end the session", async () => {
+  const log: unknown[] = [];
+  const { world, watch } = blockWatch(log);
+  world.fails = true;
+  // the open is not refused for a read that failed (the first of the three)
+  expect(await watch.blockedNow()).toBe(false);
+  world.clock += BLOCK_EVERY_MS;
+  expect(await watch.onFrame()).toBeUndefined();
+  // a read that answers starts the count again
+  world.fails = false;
+  world.clock += BLOCK_EVERY_MS;
+  expect(await watch.onFrame()).toBeUndefined();
+  world.fails = true;
+  for (let n = 1; n < BLOCK_READ_FAILURES; n += 1) {
+    world.clock += BLOCK_EVERY_MS;
+    expect(await watch.onFrame()).toBeUndefined();
+  }
+  world.clock += BLOCK_EVERY_MS;
+  expect(await watch.onFrame()).toBe("your access to this context ended");
 });
 
 // Who asked, as every event of theirs then names them (`source.onBehalfOf.principal`).

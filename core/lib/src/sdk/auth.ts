@@ -214,7 +214,11 @@ export const auth = {
    *  person still reaches it. For a person who is no member, the platform asks it before each
    *  write and at most once every 5 seconds of the socket's traffic, and a `false` or a throw
    *  ends the socket: a guest whose link ended is out of the context, not only of a call. A
-   *  member is never asked. */
+   *  member is never asked. A GUEST'S socket with `admits` does not end with the guest's 15
+   *  minutes on your host: the facet's answer ends it, and 4 hours at the latest. So a guest stays
+   *  in a call while your facet admits them, and your `admits()` is the whole check for an open
+   *  socket, but for a block: a guest whom an owner blocks is out of an open socket about a
+   *  minute and a half later, and comes in nowhere again. */
   /** AN MCP SERVER OF THIS APP, SERVED BY THE PLATFORM (./mcp.ts). Call it in `fetch` for the
    *  app's host, before the app's own paths: it answers for `/mcp` and for the document that
    *  tells a client where to sign in, and null for every other path. `target` names the method

@@ -72,6 +72,15 @@ type CallAsPerson = (
 /** How often a person's socket asks the named facet whether the person still reaches the
  *  context, at most (`admissionOf`). */
 export const ADMITS_EVERY_MS = 5_000;
+/** How long a guest's socket lasts at most, when a facet is asked whether the guest still
+ *  reaches the context (`socketEndOf`). */
+export const ADMITTED_GUEST_SOCKET_MS = 4 * 60 * 60_000;
+/** How often such a socket reads whether an owner blocked its guest, at most (`blockWatchOf`). */
+export const BLOCK_EVERY_MS = 60_000;
+/** How many reads of the guest's log in a row may fail before the socket ends. */
+export const BLOCK_READ_FAILURES = 3;
+const PERSON_BLOCKED = "events.iterate.com/account/person-blocked";
+const PERSON_UNBLOCKED = "events.iterate.com/account/person-unblocked";
 const ACCESS_ENDED = "your access to this context ended";
 const FACET_NAME = /^[A-Za-z0-9_.-]+$/;
 // The only `invoke` texts: the seed of a live state, and a facet's state, for the chat's views.
@@ -410,7 +419,8 @@ class AgentRpcTarget extends RpcTarget {
  *  named the context; it named no caller and handed over no Request. The person is the one the
  *  boundary stamped on the Request this invocation was given, so nothing user code built or
  *  altered is read. As a member's socket (serve-host.ts `itxSession`): a WebSocket upgrade from
- *  this origin alone, ended when the person's sign-in ends. */
+ *  this origin alone, ended when the person's sign-in ends; a guest's whose reach a facet is
+ *  asked about lasts longer (`socketEndOf`). */
 export async function personItxSession(args: {
   ctx: ExecutionContext;
   request: Request;
@@ -477,11 +487,32 @@ export async function personItxSession(args: {
         true,
       ),
   });
+  const admittedGuest = person.method === "guest" && !!admission.onFrame;
+  // the guest's own context, where the auth Worker writes a block of them
+  const ofThePerson = new IterateContextRpcTarget(
+    contexts(),
+    DurableObjectNameCodec.address(`/users/${person.userId}`),
+    new SessionTeardown(),
+    (promise) => ctx.waitUntil(promise),
+    { principal: null },
+  );
+  const block = blockWatchOf({
+    read: (afterOffset) =>
+      ofThePerson.invoke(["itx", "builtins", ["readEvents", afterOffset, 200]]),
+  });
+  // a guest who is blocked gets no such socket, whatever the upgrade's stamp says
+  if (admittedGuest && (await block.blockedNow()))
+    return new Response("Your access ended\n", { status: 403 });
+  const onFrame = admittedGuest
+    ? async () => (await admission.onFrame!()) || (await block.onFrame())
+    : admission.onFrame;
   return serveSession(ctx, {
     caller: { principal: null },
-    endsAt,
-    endReason: "the sign-in for this session ended: sign in again",
-    onFrame: admission.onFrame,
+    endsAt: socketEndOf({ signInEndsAt: endsAt, admittedGuest, now: Date.now() }),
+    endReason: admittedGuest
+      ? "this socket was open for 4 hours: open the page again"
+      : "the sign-in for this session ended: sign in again",
+    onFrame,
     root: (context, teardown) => {
       const reads = context.cd(path);
       // The kernel's own code names the person here, so no signed token is needed, and a redial
@@ -505,6 +536,87 @@ export async function personItxSession(args: {
       );
     },
   });
+}
+
+/** WHEN A PERSON'S SOCKET ENDS AT THE LATEST. A sign-in's end ends the socket. One case differs:
+ *  a GUEST whose reach a facet is asked about (`admissionOf`: the app's answer named `admits`).
+ *  A guest's sign-in on an app's host lasts 15 minutes and is renewed only by a page load
+ *  (core/auth-worker/src/guest-sign-in.ts), so its end cut every guest out of a call four times
+ *  an hour, while the call's own check said that the guest was still in. For such a socket the
+ *  facet's answer is what ends it (asked on the socket's traffic at most every `ADMITS_EVERY_MS`,
+ *  and a session with no traffic is probed, which is traffic): a link that ends, ends the socket.
+ *  The sign-in's renewal is not asked while the socket is open, so the socket itself reads
+ *  whether an owner blocked the guest (`blockWatchOf`): a block ends it about a minute and a
+ *  half later, at the latest. The bound is 4 hours, as long as a member's relay credentials
+ *  last in a call.
+ *  A member, a person who proved an address, and a guest's socket with no facet named end with
+ *  the sign-in, as before. */
+export function socketEndOf(args: {
+  signInEndsAt: number;
+  admittedGuest: boolean;
+  now: number;
+}): number {
+  return args.admittedGuest ? args.now + ADMITTED_GUEST_SOCKET_MS : args.signInEndsAt;
+}
+
+/** A BLOCK ENDS A GUEST'S OPEN SOCKET. An owner's block ends the guest's tokens at once, and a
+ *  socket that outlives the sign-in asks for no token again. The auth Worker writes a block, and
+ *  its end, on the guest's own context (`/users/<id>`, core/auth-worker/src/members.ts), and
+ *  `read` reads that log from an offset on. Whether the guest is blocked is what the log says
+ *  last: no clock is compared.
+ *  - `blockedNow` reads the log at the open: a guest who is blocked gets no socket, also when the
+ *    upgrade was stamped a moment before the block.
+ *  - `onFrame` reads on the socket's traffic, at most every `BLOCK_EVERY_MS`. A socket has a frame
+ *    every 30 to 40 s or is ended (./end-when-silent.ts), so a block ends the session about a
+ *    minute and a half after it is in the log, at the latest. It is final.
+ *  - A read that fails says nothing; `BLOCK_READ_FAILURES` of them in a row end the session, so
+ *    a guest whose block cannot be read is not kept. The guest's page opens a socket again, and
+ *    the sign-in refuses a blocked guest there.
+ *  What this cannot see: a block whose fact never reached the mind (the auth Worker's facts are
+ *  delivered best effort, iterate/facts). Such a guest's socket ends by the facet's no or the
+ *  socket's own bound (`socketEndOf`), and they come in nowhere again. */
+export function blockWatchOf(args: {
+  read: (afterOffset: number) => Promise<unknown>;
+  now?: () => number;
+}) {
+  const now = args.now || Date.now;
+  const Page = z.object({
+    events: z.array(z.object({ type: z.string() }).loose()),
+    scannedThroughOffset: z.number(),
+    atHead: z.boolean(),
+  });
+  let after = 0;
+  let askedAt = 0;
+  let blocked = false;
+  let failures = 0;
+  let ended = false;
+  const look = async () => {
+    askedAt = now();
+    // at most 10 pages a look: a log longer than that is read on at the next one
+    for (let pages = 0; pages < 10; pages += 1) {
+      const page = Page.safeParse(await args.read(after).catch(() => null));
+      if (!page.success) return void (failures += 1);
+      for (const event of page.data.events) {
+        if (event.type === PERSON_BLOCKED) blocked = true;
+        else if (event.type === PERSON_UNBLOCKED) blocked = false;
+      }
+      after = Math.max(after, page.data.scannedThroughOffset);
+      if (page.data.atHead) return void (failures = 0);
+    }
+  };
+  return {
+    blockedNow: async () => {
+      await look();
+      return blocked;
+    },
+    onFrame: async () => {
+      if (!ended && now() - askedAt >= BLOCK_EVERY_MS) {
+        await look();
+        ended = blocked || failures >= BLOCK_READ_FAILURES;
+      }
+      if (ended) return ACCESS_ENDED;
+    },
+  };
 }
 
 /** ADMITS: whether a person who is no member still reaches the context, by the facet the app's

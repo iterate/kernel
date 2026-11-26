@@ -510,6 +510,13 @@ async function block(
     type: "events.iterate.com/account/person-blocked",
     payload: { email },
   });
+  // and on the blocked person's own context: a socket of theirs that is open in the mind ends by
+  // it (core/itx/src/person-context.ts `blockWatchOf`), since no token is asked for again there
+  if (person)
+    facts.add(person.id, {
+      type: "events.iterate.com/account/person-blocked",
+      payload: { email },
+    });
   console.info({ event: "auth.person-blocked", by: actor.userId, known: Boolean(person) });
   return {
     facts,
@@ -549,6 +556,16 @@ async function unblock(
     type: "events.iterate.com/account/person-unblocked",
     payload: { email },
   });
+  // on the person's own context too, where their block is: what that log says last is whether
+  // an open socket of theirs ends (core/itx/src/person-context.ts `blockWatchOf`)
+  const person = await env.DB.prepare("select id from users where email = ?1")
+    .bind(email)
+    .first<{ id: string }>();
+  if (person)
+    facts.add(person.id, {
+      type: "events.iterate.com/account/person-unblocked",
+      payload: { email },
+    });
   return { facts, notice: `${email} is no longer blocked.` };
 }
 
