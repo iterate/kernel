@@ -387,13 +387,13 @@ const launcherProcedures = {
           .string()
           .optional()
           .describe(
-            "For a new mind: the https address of the kernel repo, such as https://git.<a mind's domain>/repos/kernel. The deploy builds it, and the mind clones it at birth as its own /repos/kernel. Refused over a mind that is there, whose own /repos/kernel is what a deploy builds",
+            "For a new mind: the https address of the kernel repo (default: https://git.iterate.com/repos/kernel, or none with --source). The deploy builds it, and the mind clones it at birth as its own /repos/kernel. Refused over a mind that is there, whose own /repos/kernel is what a deploy builds",
           ),
         configRepo: z
           .string()
           .optional()
           .describe(
-            "For a new mind: the https address of the repo that its config starts as, such as https://git.<a mind's domain>/repos/config-template. The mind clones it at birth as its own /repos/config, and the repos that its package.json names from beside it. none starts the mind with empty repos, which get their code by pushes. Refused over a mind that is there",
+            "For a new mind: the https address of the repo that its config starts as (default: https://git.iterate.com/repos/config-template). The mind clones it at birth as its own /repos/config, and the repos that its package.json names from beside it. none starts the mind with empty repos, which get their code by pushes. Refused over a mind that is there",
           ),
         zones: z
           .string()
@@ -427,7 +427,7 @@ const launcherProcedures = {
           .string()
           .optional()
           .describe(
-            "A checkout of iterate's kernel on this computer to deploy, whatever it holds, over any mind (default: none; a new mind's kernel is the repo that --kernel-repo names, and a mind that is there builds its own /repos/kernel)",
+            "A checkout of iterate's kernel on this computer to deploy, whatever it holds, over any mind (default: none; a new mind's kernel is the repo that --kernel-repo names, iterate's own with no flag, and a mind that is there builds its own /repos/kernel)",
           ),
         ref: z
           .string()

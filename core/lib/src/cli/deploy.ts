@@ -202,6 +202,8 @@ type DeployedMind = z.infer<typeof DeployedConfig> & {
  *  mind clones those from beside `--config-repo` (core/mind-worker src/mind/tree.ts
  *  `originBeside`). No address is used after the birth: from then on the repos are the mind's own.
  *
+ *  The command gives both a default (`birthReposOf`), so this is told an address or `none`.
+ *
  *  A repo with no address is made empty and gets its code by a push. `--config-repo none` says so
  *  for the config repo, and a kernel that is deployed from a checkout (`--source`) has none. That
  *  is how the mind that hosts iterate's own source began, since it had nowhere to clone from. */
@@ -227,6 +229,81 @@ function startingRepos(from: {
   ];
 }
 const STARTING_ENTRY = { repo: "/repos/config", module: "worker.ts" };
+
+/** WHERE A NEW MIND'S REPOS COME FROM WHEN NO FLAG SAYS: iterate's own mind, which serves the
+ *  kernel and the config that every mind starts with to anyone. So `iterate deploy` with no flag
+ *  makes a mind. */
+export const NEW_MIND_REPOS = {
+  kernel: "https://git.iterate.com/repos/kernel",
+  config: "https://git.iterate.com/repos/config-template",
+} as const;
+
+/** The two addresses of a birth: what each flag names, else `NEW_MIND_REPOS`. A kernel that is
+ *  deployed from a checkout (`--source`) has no address unless `--kernel-repo` gives one. */
+export function birthReposOf(input: { source?: string; kernelRepo?: string; configRepo?: string }) {
+  return {
+    kernelRepo: input.kernelRepo ?? (input.source ? undefined : NEW_MIND_REPOS.kernel),
+    configRepo: input.configRepo ?? NEW_MIND_REPOS.config,
+  };
+}
+
+/** THE REPOS OF A BIRTH THAT A NEW MIND COULD NOT CLONE, each as its address and what git said:
+ *  the two that the deploy names, and each repo that the config repo's package.json names, from
+ *  beside the config repo (core/mind-worker src/mind/tree.ts `reposNamedIn`, `originBeside`). A
+ *  mind clones with no credential, so this asks with none, and never at the terminal. Empty when
+ *  the birth can clone every one. `dir` keeps the config repo's one commit. */
+export async function birthReposRefused(named: unknown, dir: string): Promise<string[]> {
+  // a config's repo list is read as it comes, as `kernelAddressIn` reads it
+  const repos =
+    z.array(z.object({ path: z.string(), origin: z.string().nullable() })).safeParse(named).data ||
+    [];
+  const git = (cwd: string, ...args: string[]) =>
+    exec("git", ["-c", "credential.helper=", ...args], {
+      cwd,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "" },
+    });
+  const said = (error: unknown) =>
+    String((error as { stderr?: unknown }).stderr || error)
+      .trim()
+      .split("\n")
+      .pop();
+  const refused: string[] = [];
+  const asked = async (origin: string) => {
+    try {
+      await git(process.cwd(), "ls-remote", "--exit-code", origin, "refs/heads/main");
+    } catch (error) {
+      refused.push(`${origin} (${said(error) || "it has no main"})`);
+    }
+  };
+  const entry = repos.find(({ path }) => path === STARTING_ENTRY.repo)?.origin;
+  await Promise.all(
+    repos.flatMap(({ path, origin }) =>
+      origin && path !== STARTING_ENTRY.repo ? [asked(origin)] : [],
+    ),
+  );
+  if (!entry) return refused;
+  let manifest: unknown;
+  try {
+    mkdirSync(dir, { recursive: true });
+    await git(dir, "init", "-q");
+    await git(dir, "fetch", "-q", "--depth", "1", entry, "main");
+    manifest = JSON.parse((await git(dir, "show", "FETCH_HEAD:package.json")).stdout);
+  } catch (error) {
+    return [...refused, `${entry} (${said(error)})`];
+  }
+  const lines = z
+    .object({ dependencies: z.record(z.string(), z.string()) })
+    .safeParse(manifest).data?.dependencies;
+  await Promise.all(
+    Object.entries(lines || {})
+      .filter(
+        ([name, from]) =>
+          /^@repos\/[a-z0-9][a-z0-9-]*$/.test(name) && /^(\.\.?\/|https:\/\/)/.test(from),
+      )
+      .map(([, from]) => asked(new URL(from, `${entry}/`).href.replace(/\/$/, ""))),
+  );
+  return refused;
+}
 
 export function deployConfigOf(answers: {
   accountId: string;
@@ -508,10 +585,12 @@ type FirstPage = {
  *   - the apex of the first zone answers below 400: the mind's own code (that request is also
  *     the one at which a new mind is born);
  *   - `https://onboarding.<zone>/` and `https://dash.<zone>/` (plus on a first deploy
- *     `https://onboarding.<zone>/.well-known/iterate-app` returning 200): proves the wildcard
+ *     `https://dash.<zone>/.well-known/iterate-app` returning 200): proves the wildcard
  *     record, certificate, route, and config Worker apps are live. Node's fetch sends
  *     `sec-fetch-mode: cors`, so member apps answer 401 here (a browser redirects to sign-in);
- *     404 says the app is not live yet.
+ *     404 from the Dash says the app is not live yet. A mind's config may have no onboarding
+ *     app (the config that a new mind starts with has none), so its 404 is an answer: the page
+ *     proves the name and the route, and `setupHomeOf` says where setup goes on.
  *   - for a new mind, `/sign-in/access`, the one way in for an owner with no passkey yet
  *     (core/auth-worker/src/access-sign-in.ts): Cloudflare Access redirects it to the team's
  *     sign-in. Until the Access application is live at the edge, the auth Worker itself answers
@@ -532,12 +611,12 @@ export function firstPagesOf(mind: {
       works: ({ status }) => status === 200,
     },
     { address: `https://${mind.zone}/`, works: ({ status }) => status < 400 },
-    { address: onboardingUrlOf(mind.zone), works: memberHostWorks },
+    { address: onboardingUrlOf(mind.zone), works: ({ status }) => status < 500 },
     { address: `https://dash.${mind.zone}/`, works: memberHostWorks },
     ...(mind.firstDeploy
       ? [
           {
-            address: `https://onboarding.${mind.zone}/.well-known/iterate-app`,
+            address: `https://dash.${mind.zone}/.well-known/iterate-app`,
             works: ({ status }: { status: number }) => status === 200,
           },
           {
@@ -738,8 +817,20 @@ export function redactMindConfig(value: unknown): unknown {
 export const formatMindConfigForStdout = (config: Record<string, unknown>) =>
   JSON.stringify(redactMindConfig(config), null, 2);
 
-/** Where setup continues in the browser once the mind is deployed and answering. */
+/** Where setup continues in the browser once the mind is deployed and answering, when the
+ *  mind's config has an onboarding app. */
 export const onboardingUrlOf = (zone: string) => `https://onboarding.${zone}/`;
+
+/** WHERE SETUP GOES ON FOR THIS MIND: its onboarding app when its config serves one (the app's
+ *  description answers 200 to anyone), else its Dash. One read, after the first pages answered. */
+export async function setupHomeOf(zone: string, read: typeof fetch = fetch) {
+  const onboarding = onboardingUrlOf(zone);
+  const described = await read(`${onboarding}.well-known/iterate-app`, {
+    signal: AbortSignal.timeout(10_000),
+    redirect: "manual",
+  }).catch(() => null);
+  return described?.status === 200 ? onboarding : `https://dash.${zone}/`;
+}
 
 /** THE PAGE THE COMMAND OPENS AT THE END OF A DEPLOY, and the line printed right before
  *  "Press Enter to open in browser...".
@@ -748,16 +839,21 @@ export const onboardingUrlOf = (zone: string) => `https://onboarding.${zone}/`;
  *    `auth-worker` redirects to `onboarding.<zone>/` automatically — saving a click through `/sign-in`).
  *  - On a redeploy, opens `https://onboarding.<zone>/` directly (the owner already has a passkey,
  *    and `/sign-in/access` refuses owners who already have one).
+ *  `home` is where setup goes on when it is not the onboarding app (`setupHomeOf`): a first
+ *  deploy then names it as `next`, since the auth Worker sends a first passkey to onboarding.
  *  Always prints the owner email address to sign in with before the Enter prompt. */
 export function setupDestinationOf(mind: {
   controlPlaneHostname: string;
   zone: string;
   ownerEmails: string[];
   firstDeploy: boolean;
+  home?: string;
 }) {
-  const url = mind.firstDeploy
-    ? `https://${mind.controlPlaneHostname}/sign-in/access`
-    : onboardingUrlOf(mind.zone);
+  const onboarding = onboardingUrlOf(mind.zone);
+  const home = mind.home || onboarding;
+  const access = `https://${mind.controlPlaneHostname}/sign-in/access`;
+  const first = home === onboarding ? access : `${access}?${new URLSearchParams({ next: home })}`;
+  const url = mind.firstDeploy ? first : home;
   const emails = mind.ownerEmails.join(" or ");
   const prompt = emails
     ? `Continue setup in your browser (sign in with ${emails}):`
@@ -2610,8 +2706,7 @@ export async function deployMind(input: DeployInput) {
       mcpTarget: input.mcpTarget,
       mailForwardTo: input.mailForwardTo,
       traceSampling: input.traceSampling,
-      kernelRepo: input.kernelRepo,
-      configRepo: input.configRepo,
+      ...birthReposOf(input),
       zones: input.zones,
       deployed: mind,
     });
@@ -2646,6 +2741,15 @@ export async function deployMind(input: DeployInput) {
     }
     // A new mind needs an ML-DSA-65 identity key: check before mutating the account or buying a domain.
     if (!config.mindId) await mlDsaRequired();
+    // A new mind clones its repos at birth, with no credential: one that does not answer would
+    // leave a mind with no code, so ask each now.
+    if (!deployed) {
+      const refused = await birthReposRefused(config.repos, join(CACHE, "config"));
+      if (refused.length > 0)
+        throw new Error(
+          `A new mind clones its repos with no credential, and ${refused.length === 1 ? "this one" : "these"} did not answer: ${refused.join("; ")}. Nothing was changed. --kernel-repo and --config-repo name repos that anyone may read.`,
+        );
+    }
     if (deployed) {
       p.log.info(
         [
@@ -2969,7 +3073,7 @@ export async function deployMind(input: DeployInput) {
     // after their no, the command still ends every later step, opens nothing and then fails.
     const isFirstDeploy = !deployed || Boolean(resuming?.firstDeploy);
     const primaryZone = config.cloudflare.zones[0] || domain;
-    const setup = setupDestinationOf({
+    let setup = setupDestinationOf({
       controlPlaneHostname,
       zone: primaryZone,
       ownerEmails: config.ownerEmails,
@@ -3014,7 +3118,15 @@ export async function deployMind(input: DeployInput) {
     if (keyLine) p.log.info(keyLine);
     // the pages that did not answer end the command non-zero, with setup's address and no open
     if (unanswered) throw new Error(unanswered);
-    const onboarding = onboardingUrlOf(primaryZone);
+    // setup goes on in the onboarding app when this mind's config has one, else in its Dash
+    const onboarding = await setupHomeOf(primaryZone);
+    setup = setupDestinationOf({
+      controlPlaneHostname,
+      zone: primaryZone,
+      ownerEmails: config.ownerEmails,
+      firstDeploy: isFirstDeploy,
+      home: onboarding,
+    });
     const here =
       input.setup === false
         ? { opened: false, signedIn: false }
@@ -3024,7 +3136,7 @@ export async function deployMind(input: DeployInput) {
             setup,
             onboarding,
           });
-    // signed in, the owner has a passkey: setup is the onboarding page itself
+    // signed in, the owner has a passkey: setup is the onboarding page itself (or the Dash)
     const next = here.signedIn ? { ...setup, url: onboarding } : setup;
     // a browser that went toward setup already is not sent there twice
     if (!here.opened) {

@@ -180,9 +180,15 @@ What it does, in order:
      keeps its own.
 7. **The kernel.** Which one a deploy builds:
    - **A new mind:** the repo that `--kernel-repo <address>` names, at its `main`
-     (`--ref <branch>` takes another branch). The mind clones the same repo at birth, so its own
+     (`--ref <branch>` takes another branch). With no flag it is iterate's own,
+     `https://git.iterate.com/repos/kernel`. The mind clones the same repo at birth, so its own
      `/repos/kernel` holds the commit that it runs. The command fetches it into
      `${XDG_CACHE_HOME:-~/.cache}/iterate/kernel` with git, sending no credential.
+     The mind's `/repos/config` is cloned at birth from `--config-repo <address>`, with no flag
+     from `https://git.iterate.com/repos/config-template`, and each repo that its package.json
+     names (`"@repos/stdlib": "../stdlib"`) from beside that address. The mind clones with no
+     credential. So before anything changes the command asks each of those addresses for its
+     `main` with none, and stops with the ones that did not answer.
    - **A mind that is there:** its own `/repos/kernel`, read with the Cloudflare access the
      command holds. Nothing is fetched from outside the mind. So a deploy for another reason
      builds the same kernel again, and a new kernel arrives by a pull or a merge into that repo
@@ -275,9 +281,16 @@ row:
 
 - `https://<control plane>/sign-in` answers 200.
 - `https://<zone>/` answers below 400.
-- `https://onboarding.<zone>/`, the page that the command opens, answers: for a new mind below
-  400 or the app's own 401 (the command's read is no browser navigation), over a mind that was
-  there anything below 500.
+- `https://dash.<zone>/` answers: for a new mind below 400 or the app's own 401 (the command's
+  read is no browser navigation), with the Dash's description at `/.well-known/iterate-app`
+  answering 200; over a mind that was there anything below 500.
+- `https://onboarding.<zone>/` answers anything below 500. A mind's config may have no
+  onboarding app, and its 404 is then the mind's own answer.
+
+Setup goes on in the onboarding app when the mind's config serves one (its
+`/.well-known/iterate-app` answers 200), else in the Dash: where this text says
+`https://onboarding.<zone>/` below, such a mind has `https://dash.<zone>/`.
+
 - For a new mind, `https://<control plane>/sign-in/access` redirects to the account's Cloudflare
   Access sign-in. It is the first owner's one way in, and until the Access application is live
   the page there refuses.
