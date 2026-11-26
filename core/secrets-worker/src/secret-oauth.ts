@@ -500,6 +500,15 @@ export async function completeSecretOAuth(
 ): Promise<SecretRecord> {
   const { options } = pending;
   const { cloud } = options;
+  // RFC 8707 and the MCP authorization spec: the resource goes in the token request too. An issuer
+  // that serves more than one resource (a mind's own, for each of its hostnames) picks its
+  // authorization server by it, and refuses a code that the default one did not grant.
+  // It is the one the authorization URL carried: `extra`'s, or else the endpoint's own query's.
+  // An empty one is none, as it was in the authorization URL.
+  const resource =
+    options.extra.resource ||
+    new URL(options.authorizationEndpoint).searchParams.get("resource") ||
+    undefined;
   const response = await fetchFn(
     oauthTokenRequest({
       tokenEndpoint: options.tokenEndpoint,
@@ -513,6 +522,7 @@ export async function completeSecretOAuth(
           redirect_uri: pending.redirectUri,
           code_verifier: pending.codeVerifier,
         }),
+        resource,
         ...(cloud && { cloud_proof: cloudProof }),
       },
     }),
@@ -524,6 +534,7 @@ export async function completeSecretOAuth(
     clientAuth: options.clientAuth,
     // the ceiling holds at each refresh too
     grantedWithin: options.grantedWithin,
+    resource,
     // the Cloud that the attempt named is the secret's Cloud from here on
     ...(cloud && { client: { cloud: cloud.name, origin: cloud.origin } }),
   };

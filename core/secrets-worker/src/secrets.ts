@@ -654,16 +654,17 @@ async function jsonRecordOf(response: Response): Promise<Record<string, unknown>
   return isRecord(body) ? body : {};
 }
 
-// A client with no secret is sent as `none`, whatever it declared.
+// A client with no secret is sent as `none`, whatever it declared. A param with no value is not sent.
 export function oauthTokenRequest(input: {
   tokenEndpoint: string;
   clientId: string;
   clientSecret: string;
   clientAuth: ClientAuth;
-  params: Record<string, string>;
+  params: Record<string, string | undefined>;
 }): Request {
   const method = input.clientSecret ? input.clientAuth : "none";
-  const body = new URLSearchParams(input.params);
+  const body = new URLSearchParams();
+  for (const [key, value] of Object.entries(input.params)) if (value) body.set(key, value);
   if (method !== "client_secret_basic") body.set("client_id", input.clientId);
   if (method === "client_secret_post") body.set("client_secret", input.clientSecret);
   return new Request(input.tokenEndpoint, {
@@ -751,7 +752,12 @@ export async function refreshSecretMaterial(
     clientId,
     clientSecret: await clientSecretOf(clientSecret, refresh.tokenEndpoint),
     clientAuth: refresh.clientAuth || "client_secret_basic",
-    params: { grant_type: "refresh_token", refresh_token: refreshToken },
+    params: {
+      grant_type: "refresh_token",
+      refresh_token: refreshToken,
+      // RFC 8707: the resource that the authorization request named (./secret-oauth.ts)
+      resource: refresh.resource,
+    },
   });
   const response = await fetchFn(request).catch((error: unknown) => {
     throw new RefreshUnanswered(

@@ -480,6 +480,10 @@ export type SecretRefresh =
        *  the provider: a refresh whose answer names a scope outside it, or names none, is refused,
        *  and the new tokens are not kept. */
       grantedWithin?: string[];
+      /** RFC 8707: the resource the grant is for (an MCP server's URL), as the authorization
+       *  request named it in `extra.resource`. Each refresh sends it again: an issuer that serves
+       *  more than one resource picks its authorization server by it. */
+      resource?: string;
       /** `cloud`: the client is that of the iterate Cloud at `origin`, and `tokenEndpoint` is that
        *  Cloud's broker, which adds the client secret. The refresh token in the material is sealed
        *  for this deployment and means nothing anywhere else. `stack`: the stack's former client

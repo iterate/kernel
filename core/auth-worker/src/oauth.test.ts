@@ -159,6 +159,23 @@ test("a person signs in on a hostname of the mind's second zone: its token is fo
   expect(await whoIs(stack, token, HOST)).toBeNull();
 });
 
+test("a code for a mind hostname is taken only when the token request names the resource too, as RFC 8707 says", async () => {
+  const stack = stackOf({ zones: ["example.com"] });
+  // the vault's client before the fix: the authorization request named the resource, the token
+  // request did not, so the stack's default server took the code and did not know it
+  const withoutResource = async (request: Request) => {
+    const form = new URLSearchParams(await request.text());
+    form.delete("resource");
+    return tokenEndpointResponse(stack, tokenRequest(Object.fromEntries(form)), ctx);
+  };
+  const refused = await exchanged(stack, HOST, owner, "app", withoutResource);
+  expect(refused.answer).toMatchObject({ status: 400 });
+  const taken = await exchanged(stack, HOST, owner);
+  expect(taken.answer).toMatchObject({ status: 200 });
+  const { access_token: token } = TokenAnswer.parse(await taken.answer.json());
+  expect(await whoIs(stack, token, HOST)).toMatchObject({ member: true });
+});
+
 test("a path on a mind hostname names the host, as an MCP client names its server; nothing else changes", () => {
   const known = (resource: string) => knownResourceOf(env, resource);
   expect(known("https://guestbook.example.com/mcp")).toBe("https://guestbook.example.com");

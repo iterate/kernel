@@ -34,6 +34,8 @@ const StoredRefresh: z.ZodType<SecretRefresh> = z.union([
     clientAuth: z.enum(["client_secret_basic", "client_secret_post", "none"]),
     /** The grant's scope ceiling, checked again at each refresh (../secret-oauth.ts). */
     grantedWithin: z.array(z.string().min(1)).optional(),
+    /** RFC 8707: the resource the grant is for, sent again at each refresh (../secret-oauth.ts). */
+    resource: z.string().min(1).optional(),
     /** The iterate Cloud's client that brokers the refresh, and that Cloud's origin, when the
      *  grant was connected through one (../cloud-client.ts). Or the stack's own client at
      *  Cloudflare, which the stack does not make: such a grant is read, and does not refresh. */
