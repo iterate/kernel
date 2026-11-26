@@ -1069,16 +1069,35 @@ export type CfImagesApi = {
   text(content: string, options: TextOptions): CfImageTransformer;
 };
 
-/** A token for an Artifacts repo's git remote. */
+/** A token for an Artifacts repo's git remote. `id` names it to `revokeToken` and in
+ *  `listTokens`, and opens nothing. */
 export interface ArtifactToken {
+  id?: string;
   plaintext: string;
   expiresAt?: string;
 }
 
-/** `itx.cfArtifacts.get(path)`: the repo's handle — a token for its remote, and the remote's
- *  git-over-HTTPS URL. A repo that does not exist fails at these, with the binding's own error. */
+/** What Artifacts says of a token after the mint: never its text. */
+export interface ArtifactTokenInfo {
+  id: string;
+  scope: "read" | "write";
+  state: "active" | "expired" | "revoked";
+  createdAt: string;
+  expiresAt: string;
+}
+
+/** `itx.cfArtifacts.get(path)`: the repo's handle — a token for its remote, the tokens that
+ *  Artifacts has for it, and the remote's git-over-HTTPS URL. A repo that does not exist fails at
+ *  these, with the binding's own error. */
 export interface CfArtifactRepoApi {
   createToken(scope: "read" | "write", ttlSeconds: number): Promise<ArtifactToken>;
+  /** The tokens of this repo that still open it, with no token's text. One that ended, by its
+   *  date or by `revokeToken`, is not listed. */
+  listTokens(): Promise<{ tokens: ArtifactTokenInfo[]; total: number }>;
+  /** Ends one token of this repo, by its id. A token's text is refused: pass none, a script's
+   *  source is on its caller's log. True also for a token that has ended already; false when the
+   *  repo never had a token of that id. */
+  revokeToken(id: string): Promise<boolean>;
   remote(): Promise<string>;
 }
 

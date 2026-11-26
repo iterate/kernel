@@ -137,7 +137,8 @@ defineItxHost({
           new ItxAi(env.AI, { mindSlug: config().controlPlaneHostname, path: scope.path }),
       },
       cfArtifacts: {
-        description: "the Artifacts binding, mind-scoped (`repos` is the friendlier surface)",
+        description:
+          "the Artifacts binding, mind-scoped (`repos` is the friendlier surface); a repo's tokens: `(await cfArtifacts.get(path)).createToken(scope, ttlSeconds)` · `listTokens()` → { tokens: [{ id, scope, state, createdAt, expiresAt }], total }, the live ones, never a token's text · `revokeToken(id)`",
         build: () => mindScopedArtifacts({ namespace: env.ARTIFACTS }),
       },
       r2: {

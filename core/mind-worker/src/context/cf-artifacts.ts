@@ -1,7 +1,12 @@
 // A proxy to the binding, by the repo's path: git itself lives in the repo facet (../repo/).
 import { RpcTarget } from "capnweb";
 import { failureKind, retryPlatformFailures, UPSTREAM_ONCE } from "iterate/platform-retry";
-import type { ArtifactToken, CfArtifactRepoApi, CfArtifactsApi } from "iterate/api";
+import type {
+  ArtifactToken,
+  ArtifactTokenInfo,
+  CfArtifactRepoApi,
+  CfArtifactsApi,
+} from "iterate/api";
 import { errorCode } from "iterate/lib";
 import { unavailableError } from "core-itx";
 
@@ -19,6 +24,8 @@ interface ArtifactRepoHandle {
   // a method: the handle is a Workers-RPC stub, whose data fields do not cross the wire
   info(): Promise<{ remote: string }>;
   createToken(scope: "read" | "write", ttlSeconds: number): Promise<ArtifactToken>;
+  listTokens(): Promise<{ tokens: ArtifactTokenInfo[]; total: number }>;
+  revokeToken(tokenOrId: string): Promise<boolean>;
 }
 interface ArtifactListResult {
   repos: { name: string }[];
@@ -43,6 +50,44 @@ class ScopedArtifactRepoRpcTarget extends RpcTarget implements CfArtifactRepoApi
       ),
     );
   }
+  // The tokens of this repo that still open it, and never a token's text: Artifacts has none after
+  // the mint. A token that ended, by its date or by `revokeToken`, is not in the list (measured on
+  // a dev mind, 26 Nov 2026). Each row is copied field by field, so a field that Artifacts adds
+  // later does not leave the mind unread.
+  async listTokens() {
+    const { tokens, total } = await retryingOnePlatformFailure("listTokens", this.#name, () =>
+      withArtifactRepoHandle(this.#namespace, this.#name, "listTokens", (handle) =>
+        handle.listTokens(),
+      ),
+    );
+    return {
+      tokens: tokens.map(({ id, scope, state, createdAt, expiresAt }) => ({
+        id,
+        scope,
+        state,
+        createdAt,
+        expiresAt,
+      })),
+      total,
+    };
+  }
+  // BY ITS ID ALONE. The binding takes a token's text too, and this refuses one, so that no caller
+  // learns to pass a token here: a script's source is on the caller's log before this runs, and
+  // nothing here can take a token out of it. The handle is this repo's, so an id of another
+  // repo's token is not found here: false. SAFE TO RUN TWICE: Artifacts answers true again for a
+  // token that has ended (measured on a dev mind, 26 Nov 2026), so a second attempt after a lost
+  // answer says the same as the first would have.
+  async revokeToken(id: string) {
+    if (typeof id !== "string" || !TOKEN_ID.test(id) || id.startsWith("art_"))
+      throw refusal(
+        "revokeToken takes a token's id, as listTokens() and createToken() answer it, and never the token itself",
+      );
+    return await retryingOnePlatformFailure("revokeToken", this.#name, () =>
+      withArtifactRepoHandle(this.#namespace, this.#name, "revokeToken", (handle) =>
+        handle.revokeToken(id),
+      ),
+    );
+  }
   async remote() {
     const { remote } = await retryingOnePlatformFailure("remote", this.#name, () =>
       withArtifactRepoHandle(this.#namespace, this.#name, "info", (handle) => handle.info()),
@@ -51,11 +96,15 @@ class ScopedArtifactRepoRpcTarget extends RpcTarget implements CfArtifactRepoApi
   }
 }
 
+/** A token's id as a caller may write it: short, and with no character of a token's text that an
+ *  id has not (`?`, `=`). What an id of Artifacts looks like is Artifacts' to say. */
+const TOKEN_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
 // The handle and the answer object each keep this actor's session to Artifacts open until disposed.
 async function withArtifactRepoHandle<T>(
   namespace: ArtifactsNamespace,
   name: string,
-  method: "createToken" | "info",
+  method: "createToken" | "info" | "listTokens" | "revokeToken",
   verb: (handle: ArtifactRepoHandle) => Promise<T>,
 ): Promise<T> {
   const handle = await answeredInTime(`get(${name})`, namespace.get(name));
