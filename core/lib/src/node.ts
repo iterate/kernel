@@ -94,6 +94,7 @@ export async function signInToMind(
         deviceName: `iterate CLI on ${hostname()}`,
         print,
         colors: showsColors(process.stderr.isTTY, process.env),
+        screen: process.stderr,
         through: options.through,
       })
     : await oauthLogin({
