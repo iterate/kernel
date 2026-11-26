@@ -1829,6 +1829,129 @@ export type ContextListing = {
   activities?: ContextActivity[];
 };
 
+/** THE ORDERS OF A WATCHED QUERY (`itx.contexts.watch`). Each is total: the path breaks a tie.
+ *  - `active`: the newest activity first (`activeMs`, then the path, both descending).
+ *  - `created`: the newest context first (`createdMs`, then the path, both descending).
+ *  - `path`: by path, A to Z, as UTF-8 bytes. */
+export type CatalogOrder = "active" | "created" | "path";
+
+/** A QUERY OF THE MIND'S CATALOG THAT IS WATCHED (`itx.contexts.watch`). Nothing declares a query
+ *  ahead of time: a watcher sends one at run time. One of three kinds:
+ *  - a window: the contexts that hold every fact named (`where`, `under`, `childrenOf`), in one
+ *    `order`, up to `limit`;
+ *  - `keys`: exactly these paths, which is what a join asks for;
+ *  - `awake`: the contexts that have work now.
+ *
+ *  A FACT is a scalar at the top of a context's `metadata` (its newest
+ *  `events.iterate.com/itx/described`), or a scalar of a list there: `{ status: "open" }` matches
+ *  `metadata.status === "open"`, and `{ tags: "pinned" }` matches a `metadata.tags` that holds
+ *  `"pinned"`. A number or a boolean matches as its text. The kernel's own facts start with `$`:
+ *  `$processor` is a processor that the context hosts. A query that the catalog cannot answer
+ *  exactly is refused with the reason: nothing is dropped. So a query cannot name a fact that the
+ *  index does not hold: a key of more than 80 characters, a value of more than 200, or another
+ *  key that starts with `$`.
+ *
+ *  ONE KIND OF CONTEXT IS IN NO WATCHED ANSWER, and `contexts.list` has it: one whose row the
+ *  catalog cannot order or index (a path that is not well-formed text, or more than 2,048
+ *  facts). The catalog logs each (`context.reactive-catalog-row-refused`). */
+export type CatalogQuery = {
+  /** Every fact must hold. */
+  where?: Record<string, string | number | boolean>;
+  /** The context at this path and every context below it. */
+  under?: string;
+  /** The contexts one level below this path. */
+  childrenOf?: string;
+  /** `active` when absent. */
+  order?: CatalogOrder;
+  /** At most this many rows, 50 when absent and never more than 500. */
+  limit?: number;
+  /** Exactly these paths, at most 500, with no order and no limit. It stands alone. */
+  keys?: string[];
+  /** The contexts that are awake now. It stands alone. */
+  awake?: true;
+};
+
+/** ONE CONTEXT AS A WATCH SENDS IT: its listing without `awake` and `activities` (the awake list
+ *  is a watch of its own, `{ awake: true }`), the two values that the orders sort by, and the
+ *  catalog's revision at which the row last changed. A row changes when its context says
+ *  something new of itself: at most once in 15 s while it works, and once when it goes quiet. */
+export type CatalogRow = Omit<ContextListing, "awake" | "activities"> & {
+  /** What the order `active` sorts by, in milliseconds: when the context was last active
+   *  (`lastActivityAt`, or `lastEventAt` when it has had no activity of its own). */
+  activeMs: number;
+  /** What the order `created` sorts by, in milliseconds: `createdAt`. */
+  createdMs: number;
+  rev: number;
+};
+
+/** One row of the awake list (`{ awake: true }`). It comes from the open sockets alone, so it has
+ *  no revision. */
+export type CatalogAwakeRow = { path: string; since: number; activities?: ContextActivity[] };
+
+/** WHAT A WATCHER HOLDS OF A QUERY, for a watch that starts again (a page that reconnects): the
+ *  catalog then sends every path of the answer and only the rows that the watcher lacks. `gen`,
+ *  `rev` and `q` are those of the watcher's last frame. A cursor of another generation or another
+ *  query gets every row. */
+export type CatalogCursor = {
+  gen: string;
+  rev: number;
+  q: string;
+  /** Of a window: the sort key of the LAST row that the watcher holds, in the window's order
+   *  (`[activeMs, path]`, `[createdMs, path]`, or `[0, path]` for the order `path`); null when it
+   *  holds none. */
+  bound?: [at: number, path: string] | null;
+  /** Of a `keys` query: the paths that the watcher holds. */
+  have?: string[];
+};
+
+/** WHAT A WATCH'S CALLBACK IS CALLED WITH. The first frame is the answer: `reset` holds every
+ *  row; `resume` (the answer to a cursor) holds every path of the answer in `ids` and only the
+ *  rows that the watcher lacks. Every later frame is a `change`: the paths that left the answer
+ *  and the rows that came or changed. `from` is the revision of the frame before, so a watcher
+ *  sees a gap; the session's end sees it first and sends a `reset`. A `reset` may come at any
+ *  time (after a deploy, the catalog is asked again), and it is the whole truth: a watcher puts
+ *  its rows in the place of what it holds, also where a row's `rev` is the one it has, since a
+ *  new `gen` counts its revisions anew.
+ *
+ *  ONE WRITE IS ONE BATCH, of any size. A write that changes several watches of one session sends
+ *  one frame to each, and every frame but the last says `more: true`: a watcher that joins two
+ *  watches applies the frames of a batch together, and never sees half of a write. */
+export type CatalogFrame<Row = CatalogRow> = { gen: string; rev: number; more?: true } & (
+  | { type: "reset"; q: string; full: boolean; rows: Row[] }
+  | { type: "resume"; q: string; full: boolean; ids: string[]; rows: Row[] }
+  | { type: "change"; from: number; del: string[]; rows: Row[] }
+);
+
+/** What `itx.contexts.watches()` answers: the catalog's own account of who watches what. */
+export type CatalogWatches = {
+  /** False until the first watch: the catalog then copies each context's row and keeps the copy. */
+  active: boolean;
+  gen: string;
+  rev: number;
+  rows: number;
+  sockets: number;
+  awake: number;
+  windows: {
+    /** The query in the catalog's one form of it. */
+    query: string;
+    size: number;
+    bound: [at: number, path: string] | null;
+    rev: number;
+    watchers: number;
+  }[];
+  /** How many contexts' rows the copy could not write, and still owes: each is made again from
+   *  the catalog's own row, after a wait, eight times at most. 0 in a catalog that is whole. */
+  owed: number;
+  /** What the catalog did since it last woke: statements with the rows that SQLite read and
+   *  wrote for them (what the object is billed by), writes, the writes that changed no window,
+   *  seeks, messages and characters sent. */
+  counters: Record<string, number>;
+  /** With `{ verify: true }`: each window whose stored size or bound disagrees with the rows. */
+  faults?: string[];
+  /** With `{ plans: true }`: how SQLite reads each statement of the engine. */
+  plans?: Record<string, string[]>;
+};
+
 /** An entity collection root (`itx.repos`, `itx.workspaces`, `itx.sandboxes`): `get(path)` the entity's handle,
  *  `list()` the mind catalog, `create(path)` the creation saga on that path (the parent link the
  *  caller's context writes first, then the processor row, the request, the terminal fact — created,
@@ -2297,8 +2420,32 @@ export interface IterateContextApi {
   /** THE MIND'S CATALOG OF ITS CONTEXTS, on the mind's root: `list(options)` answers what each
    *  context last said about itself, the most recently active first, and which are awake now. A
    *  context says it when it has had work, so a row is at most one wake behind its log
-   *  (core/itx/src/context/context-catalog.ts). */
-  contexts: { list(options?: ContextListOptions): Promise<ContextListing[]> };
+   *  (core/itx/src/context/context-catalog.ts).
+   *
+   *  `watch(query, onFrame, options?)` keeps answering a query: the catalog calls `onFrame` with
+   *  the answer, and then with each change to it, for as long as the handle lives
+   *  (core/itx/src/context/reactive-catalog.ts). The call resolves when `onFrame` has returned
+   *  from the answer. It rejects with the reason, and each reason has its code: `INVALID_INPUT`
+   *  for a query that the catalog cannot answer exactly, `WATCH_LIMIT` when the session has 64
+   *  watches or the mind 512 different live queries, `UNAVAILABLE` when the catalog could not be
+   *  reached or did not answer, `FORBIDDEN` for loaded code. It is a session's call: the frames
+   *  ride the session's own connection, and the session's end closes every watch. The handle's
+   *  `ended()` settles with the reason when the watch ends: the watcher's own dispose, the
+   *  session's end, or a catalog that could not be reached again, after which the watcher
+   *  watches again. Who may `list` may `watch`. `options.cursor` says what the watcher holds
+   *  already. `watches()` answers who watches what: it names the paths and the facts that other
+   *  sessions ask for, so it is a session's call too, and loaded code is refused (`FORBIDDEN`). */
+  contexts: {
+    list(options?: ContextListOptions): Promise<ContextListing[]>;
+    watch<Query extends CatalogQuery>(
+      query: Query,
+      onFrame: (
+        frame: CatalogFrame<Query extends { awake: true } ? CatalogAwakeRow : CatalogRow>,
+      ) => void,
+      options?: { cursor?: CatalogCursor },
+    ): Promise<{ ended(): Promise<string>; [Symbol.dispose](): void }>;
+    watches(options?: { verify?: boolean; plans?: boolean }): Promise<CatalogWatches>;
+  };
   processors: {
     enable(
       name: string,

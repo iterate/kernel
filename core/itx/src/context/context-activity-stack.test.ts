@@ -25,7 +25,7 @@ import {
   describeScriptRunActivity,
   withTrackedActivity,
 } from "./context-activity-stack.ts";
-import { ContextCatalog, type ContextSummaryMessage } from "./context-catalog.ts";
+import { ContextCatalog, type ContextSummaryMessage, NotASummary } from "./context-catalog.ts";
 import { ItxExpressionResolver } from "./itx-expression-rewriting.ts";
 
 defineItxHost({ firstPartyFacets: {} });
@@ -206,7 +206,32 @@ test("ContextCatalog never persists activities to SQLite and clears them the ins
   };
 
   const extracted = catalog.store("/agents/builder", JSON.stringify(summaryMsg));
-  setAwakeActivities(ws, extracted);
+  setAwakeActivities(ws, extracted.activities);
+  // the row as a watched query serves it: the listing, and the two times the orders sort by
+  expect(extracted.row).toMatchObject({
+    path: "/agents/builder",
+    activeMs: Date.parse("2026-11-25T12:00:05.000Z"),
+    createdMs: Date.parse("2026-11-25T12:00:00.000Z"),
+    eventCount: 8,
+    processors: ["agent"],
+    description: "Builds pull requests",
+  });
+  expect(extracted.row).not.toHaveProperty("activities");
+  expect(extracted.row).not.toHaveProperty("throughOffset");
+  // a summary of an earlier offset is not kept, and so is no row for a watcher either
+  expect(
+    catalog.store("/agents/builder", JSON.stringify({ ...summaryMsg, throughOffset: 7 })),
+  ).toMatchObject({ row: undefined });
+  expect(catalog.rowsAfter("", 10)).toEqual([extracted.row]);
+  expect(catalog.rowsAfter("/agents/builder", 10)).toEqual([]);
+  // one context's row, which a write that the watched copy owes is made again from
+  expect(catalog.row("/agents/builder")).toEqual(extracted.row);
+  expect(catalog.row("/agents/nobody")).toBeUndefined();
+  // a message that is no summary is refused as such: saying it again would change nothing
+  expect(() => catalog.store("/agents/builder", "not JSON")).toThrow(NotASummary);
+  expect(() => catalog.store("/agents/builder", JSON.stringify({ eventCount: "many" }))).toThrow(
+    NotASummary,
+  );
 
   // SQLite `context_catalog.summary` must NOT contain ephemeral `activities`
   const storedColumns = rawRows();
@@ -249,6 +274,8 @@ test("AwakeSocket.activityChanged coalesces sub-debounce bursts and leaves zero 
     let open = 0;
     let busy = true;
     let stack: string[] = [];
+    // the accepting context answers each summary, as the catalog does (awake.ts)
+    const answerers: (() => void)[] = [];
     const awake = new AwakeSocket({
       path: "/agents/a",
       busy: () => busy,
@@ -262,8 +289,13 @@ test("AwakeSocket.activityChanged coalesces sub-debounce bursts and leaves zero 
           close: () => {
             open -= 1;
           },
-          send: (msg: string) => void sent.push(msg),
-          addEventListener: (() => undefined) as WebSocket["addEventListener"],
+          send: (msg: string) => {
+            sent.push(msg);
+            queueMicrotask(() => answerers.forEach((answer) => answer()));
+          },
+          addEventListener: ((type: string, listener: () => void) => {
+            if (type === "message") answerers.push(listener);
+          }) as WebSocket["addEventListener"],
         },
       }),
     });
@@ -503,8 +535,8 @@ function memorySqlStorage(): {
       const rows = db.prepare(query).all(...(bindings as never[])) as T[];
       return { toArray: () => rows };
     }
-    db.prepare(query).run(...(bindings as never[]));
-    return { toArray: () => [] as T[] };
+    const { changes } = db.prepare(query).run(...(bindings as never[]));
+    return { toArray: () => [] as T[], rowsWritten: Number(changes) };
   };
   return {
     sql: { exec } as unknown as SqlStorage,

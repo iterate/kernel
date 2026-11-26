@@ -9,7 +9,7 @@ import {
   type ItxExpressionInput,
   InvokeHandle,
 } from "iterate/expression";
-import type { FacetSpec, IterateContextApi } from "iterate/api";
+import type { CatalogWatches, FacetSpec, IterateContextApi } from "iterate/api";
 import { failureKind, ONCE_NOW, retryPlatformFailures } from "iterate/platform-retry";
 import type { Cause } from "../cause.ts";
 import { refusePlatformIdempotencyKeys, sha256Hex, stampCaller, type Caller } from "../caller.ts";
@@ -37,6 +37,7 @@ import {
 import { unavailableError } from "../unavailable.ts";
 import { facetSpecOf, hostedFacetMarkerOf } from "../stream/core-processor.ts";
 import { AWAKE_CONTEXT_PATH } from "./awake.ts";
+import { catalogWatchTicket, refuseLoadedCode, type CatalogWatchTicket } from "./catalog-watch.ts";
 import { DurableObjectNameCodec } from "./paths.ts";
 import { requestScriptRun } from "./run.ts";
 import type { Connections } from "./connections.ts";
@@ -86,7 +87,11 @@ export interface BuiltInScope {
     get(rpcStubKey: string): RpcStubHandle;
   };
   rewriteRules: IterateContextApi["rewriteRules"];
-  contexts: IterateContextApi["contexts"];
+  contexts: Omit<IterateContextApi["contexts"], "watch"> & {
+    // The half of a watch that this table gates: the query, checked, as a ticket for the session's
+    // end, which alone holds the callback and the socket (../iterate-context.ts `#watchContexts`).
+    watch(query: unknown, options?: unknown): Promise<CatalogWatchTicket>;
+  };
   facets: Omit<IterateContextApi["facets"], "get"> & {
     get(name: string, spec?: FacetSpec): FacetHandle;
   };
@@ -434,6 +439,20 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
         contexts()
           .getByName(DurableObjectNameCodec.stringify(AWAKE_CONTEXT_PATH))
           .listContexts(options || {}),
+      // A ticket opens nothing: the session's end dials the catalog with it (catalog-watch.ts).
+      // It is answered here so that a watch passes this table as a list does. Both calls are
+      // for a caller that is no code (`refuseLoadedCode`).
+      watch: async (query, options) => {
+        refuseLoadedCode(deps.caller(), "watch");
+        return catalogWatchTicket(query, options);
+      },
+      watches: async (options) => {
+        refuseLoadedCode(deps.caller(), "watches");
+        // The cast: workerd's RPC types read a window's bound, a pair, as a list.
+        return (await contexts()
+          .getByName(DurableObjectNameCodec.stringify(AWAKE_CONTEXT_PATH))
+          .catalogWatches(options || {})) as unknown as CatalogWatches;
+      },
     },
     workers: workersRoot({
       path,

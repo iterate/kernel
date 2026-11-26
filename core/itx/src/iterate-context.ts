@@ -47,6 +47,15 @@ import {
   type ItxExpressionResolver,
 } from "./context/itx-expression-rewriting.ts";
 import { FETCH_UPGRADE_CONTEXT_HEADER, type LentFetchHolder } from "./context/fetch-upgrade.ts";
+import { AWAKE_CONTEXT_PATH } from "./context/awake.ts";
+import {
+  CATALOG_WATCH_HEADER,
+  CatalogWatchRelay,
+  catalogWatchRelayOf,
+  isCatalogWatchTicket,
+  refuseLoadedCode,
+  type CatalogWatchHandle,
+} from "./context/catalog-watch.ts";
 import { lendRefusal } from "./context/lent-names.ts";
 import { FetchRouteConfiguredPayload } from "./fetch-routes.ts";
 import type { BuiltInScope } from "./context/built-ins.ts";
@@ -95,8 +104,10 @@ class SubscriptionHandleRpcTarget extends RpcTarget {
 }
 
 // Declaration merging types the built-in roots; the prototype fallback below is the runtime.
-export interface IterateContextRpcTarget extends Omit<BuiltInScope, "cd" | "facets"> {
+export interface IterateContextRpcTarget extends Omit<BuiltInScope, "cd" | "facets" | "contexts"> {
   facets: IterateContextApi["facets"];
+  // `watch` is this edge's own (`#watchContexts`): the table answers its ticket alone
+  contexts: IterateContextApi["contexts"];
 }
 
 type StatelessReach = (
@@ -189,7 +200,10 @@ export class IterateContextRpcTarget extends RpcTarget {
     // the context it was reached through has read its answer already
     if (this.#reachedThrough)
       return this.#reachedThrough(normalizedItxExpression(call).slice(1), args);
-    const answer = await this.#dispatch(call, args);
+    const expression = normalizedItxExpression(call);
+    const watch = contextsWatchOf(expression, args);
+    if (watch) return this.#watchContexts(watch);
+    const answer = await this.#dispatch(expression, args);
     if (!(answer instanceof Response)) return answer;
     const refused = await loopLimitOf(answer);
     if (refused) throw refused;
@@ -226,6 +240,59 @@ export class IterateContextRpcTarget extends RpcTarget {
         this.#contextFetchRequest(terminalFetch.steps, terminalFetch.request),
       );
     return this.#invokeOnDurableObject(itxExpression, args);
+  }
+
+  /** `itx.contexts.watch(query, onFrame, options?)`: THE CATALOG KEEPS ANSWERING A QUERY, and each
+   *  frame of its answer goes to the caller's function over the caller's own session. The
+   *  function is a live stub, which stays at this edge (the head of this file). So the call has
+   *  two halves:
+   *    1. the query goes through this context's table, as `contexts.list` goes, to the built-in
+   *       `contexts.watch`, which answers a ticket. Who may list may watch, and a table that
+   *       sends `contexts` elsewhere sends the watch there too;
+   *    2. with the ticket, the session's ONE socket into the catalog takes the query
+   *       (./context/catalog-watch.ts), and its frames are handed to the function.
+   *  Loaded code has no session whose end could hold the socket, and reads `contexts.list`. */
+  async #watchContexts(watch: {
+    root: ItxExpression;
+    query: unknown;
+    onFrame: unknown;
+    options: unknown;
+  }): Promise<CatalogWatchHandle> {
+    refuseLoadedCode(this.#caller, "watch");
+    if (typeof watch.onFrame !== "function")
+      throw codedError(
+        "INVALID_INPUT",
+        "contexts.watch(query, onFrame, options?): onFrame is the function that each frame goes to",
+      );
+    const ticket = await this.#dispatch(
+      [
+        ...watch.root,
+        // an absent option stays absent: the built-in refuses any second argument but `{ cursor? }`
+        watch.options === undefined
+          ? ["watch", watch.query]
+          : ["watch", watch.query, watch.options],
+      ],
+      [],
+    );
+    if (!isCatalogWatchTicket(ticket))
+      throw codedError(
+        "NOT_A_METHOD",
+        "contexts.watch: what answers `contexts` at this context is not the mind's catalog",
+      );
+    return catalogWatchRelayOf(
+      this.#sessionTeardown,
+      () =>
+        new CatalogWatchRelay({
+          dial: () =>
+            this.#contextNamespace
+              .getByName(DurableObjectNameCodec.stringify(AWAKE_CONTEXT_PATH))
+              .fetch("https://catalog-watch/", {
+                headers: { Upgrade: "websocket", [CATALOG_WATCH_HEADER]: "1" },
+              }),
+          waitUntil: this.#waitUntil,
+        }),
+      (relay) => this.#sessionTeardown.add("catalog-watch", relay),
+    ).watch(ticket, watch.onFrame as Parameters<CatalogWatchRelay["watch"]>[1]);
   }
 
   /** What this context's Durable Object answers as `<steps>.fetch(request)` by this caller. */
@@ -477,6 +544,22 @@ export class IterateContextRpcTarget extends RpcTarget {
 }
 
 installPrototypeInvokeFallback(IterateContextRpcTarget, ["itx"]);
+
+/** The parts of `itx.contexts.watch(query, onFrame, options?)` (or `itx.builtins.contexts.watch`),
+ *  when `expression` is that call, however its arguments came: in its last step, as the dotted
+ *  call puts them, or beside the expression. `root` is what stands before `watch`. */
+function contextsWatchOf(
+  expression: ItxExpression,
+  args: unknown[],
+): { root: ItxExpression; query: unknown; onFrame: unknown; options: unknown } | undefined {
+  const last = expression.at(-1);
+  const root = expression.slice(0, -1);
+  if (!last || itxExpressionStepName(last) !== "watch" || root.at(-1) !== "contexts")
+    return undefined;
+  if (root.length !== (root[1] === "builtins" ? 3 : 2)) return undefined;
+  const [query, onFrame, options] = typeof last === "string" ? args : [...last.slice(1), ...args];
+  return { root, query, onFrame, options };
+}
 
 /** THE MIND'S ROOT CONTEXT FOR ONE SESSION THAT ENDS IN ANOTHER WORKER: the boundary ends every
  *  session of the API and holds what this answers as a Workers RPC stub (the mind Worker's

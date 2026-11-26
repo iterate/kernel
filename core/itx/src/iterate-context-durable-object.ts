@@ -23,6 +23,7 @@ import {
   normalizedItxExpression,
 } from "iterate/expression";
 import type {
+  CatalogWatches,
   ContextListing,
   ContextListOptions,
   RewriteRuleListEntry,
@@ -92,6 +93,9 @@ import { firstPartyFacetClassOf } from "./first-party-facets.ts";
 import { Residency } from "./context/residency.ts";
 import {
   AWAKE_CONTEXT_PATH,
+  AWAKE_SUMMARY_FAILED,
+  AWAKE_SUMMARY_KEPT,
+  AWAKE_SUMMARY_REFUSED,
   AWAKE_WEBSOCKET_HEADER,
   AwakeSocket,
   acceptAwakeWebSocket,
@@ -99,7 +103,9 @@ import {
   awakeContexts,
   isAwakeWebSocket,
   setAwakeActivities,
+  unansweredSummaryTries,
 } from "./context/awake.ts";
+import { CATALOG_WATCH_HEADER } from "./context/catalog-watch.ts";
 import {
   ContextActivityReport,
   ContextActivityTracker,
@@ -108,8 +114,13 @@ import {
   describeScriptRunActivity,
   withTrackedActivity,
 } from "./context/context-activity-stack.ts";
-import { ContextCatalog, type ContextSummaryMessage } from "./context/context-catalog.ts";
-import { ContextSummaryTracker } from "./context/context-summary.ts";
+import {
+  ContextCatalog,
+  NotASummary,
+  type ContextSummaryMessage,
+} from "./context/context-catalog.ts";
+import { CONTEXT_DESCRIBED_TYPE, ContextSummaryTracker } from "./context/context-summary.ts";
+import { ReactiveCatalog } from "./context/reactive-catalog.ts";
 import { egress } from "./context/egress.ts";
 import {
   SNAPSHOT_TTL_MS,
@@ -370,6 +381,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       });
       this.#contextSummary.committed(events);
       this.#activityStack.committed(events, this.#durableObjectAddress.path);
+      // What a context says of itself for good goes to the catalog within the debounce, not at the
+      // next summary that is due: a watcher of the catalog sees a new title at once (awake.ts).
+      if (events.some((event) => !event.ephemeral && event.type === CONTEXT_DESCRIBED_TYPE))
+        this.#awakeSocket.activityChanged();
       const woken = events.find((event) => event.type === "events.iterate.com/itx/woken");
       if (woken) this.#announceToAncestors(woken.source?.cause);
       this.#measureSize();
@@ -1040,6 +1055,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       ...this.#durableAlarmDeadlines(),
       ...Object.values(this.#residency.deadlines()),
       ...[...this.#runsOwedToTheAlarm.values()].map(({ requestedAt }) => requestedAt),
+      // until the catalog has answered all that this context said of itself (context/awake.ts)
+      this.#awakeSocket.recoverAt(),
     ],
     held: () => this.#residency.holdsResident() || this.#runsOwedToTheAlarm.size > 0,
     // The prd fault alarm's pin (PINNED_WORKAROUNDS) counts the re-arm warning.
@@ -1149,6 +1166,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
             [AWAKE_WEBSOCKET_HEADER]: encodeURIComponent(this.#durableObjectAddress.path),
           },
         }),
+    recoveryChanged: () => this.#alarmCoordinator.reconcile(),
+    unanswered: unansweredSummaryTries(this.ctx.storage.kv),
   });
 
   // Live in-flight activities in RAM only (never persisted to KV/SQLite), streaming deltas via
@@ -1175,11 +1194,37 @@ export class IterateContextDurableObject extends DurableObject<Env> {
 
   // The rows of the context that accepts the awake sockets (context/context-catalog.ts).
   readonly #contextCatalog = new ContextCatalog(this.ctx.storage.sql);
+  // A copy of those rows that answers watched queries, in the same context
+  // (context/reactive-catalog.ts). It keeps nothing until the first watch, and fills itself then
+  // from the catalog's own rows.
+  readonly #reactiveCatalog = new ReactiveCatalog(this.ctx.storage.sql, this.ctx, {
+    awake: () => awakeContexts(this.ctx),
+    seed: (after, limit) => this.#contextCatalog.rowsAfter(after, limit),
+    row: (path) => this.#contextCatalog.row(path),
+  });
 
   /** The mind's catalog of its contexts, asked of the context that accepts their sockets. It
    *  records no wake: a list reads the rows and the sockets this object holds. */
   listContexts(options: ContextListOptions): ContextListing[] {
     return this.#contextCatalog.list(options, awakeContexts(this.ctx));
+  }
+
+  /** Who watches what in the catalog, asked as `listContexts` is: it records no wake. */
+  catalogWatches(options: { verify?: boolean; plans?: boolean }): CatalogWatches {
+    return this.#reactiveCatalog.watches(options);
+  }
+
+  /** A context woke, said what it does now, or went quiet: who watches the awake list hears of
+   *  it. `closing` is the socket whose close is being handled. With no watcher this reads
+   *  nothing. It never throws. */
+  #awakeListChanged(path: string, closing?: WebSocket): void {
+    try {
+      if (!this.#reactiveCatalog.awakeWatched()) return;
+      this.#reactiveCatalog.awakeChanged(path, awakeContexts(this.ctx, closing).get(path));
+    } catch (error) {
+      // the awake socket's accept, summary and close go on, whatever the watched copy does
+      reportIssue("iterate-context.reactive-catalog", error, { path });
+    }
   }
 
   #traceAlarm(
@@ -1292,7 +1337,14 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       !wakeRecordSettlesARun &&
       !(schedule || delivery || facetClaim)
     ) {
-      await this.#alarmCoordinator.pass(async () => this.#residency.alarmPassStarted(wokeAt));
+      await this.#alarmCoordinator.pass(async () => {
+        // Nothing durable is due, so this may be the alarm that an entry leaves until the catalog
+        // has answered all that the context said of itself (context/awake.ts): the context then
+        // says its summary again. No wake record: nothing happened here, and the summary is of
+        // the log as it is. Inside the pass, so its next alarm is written once, when the pass ends.
+        this.#awakeSocket.recover(wokeAt);
+        await this.#residency.alarmPassStarted(wokeAt);
+      });
       return;
     }
     try {
@@ -1584,7 +1636,23 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     // nothing. Loaded code dials none, as it attaches no pager.
     if (!fromLoadedCode) {
       const awake = acceptAwakeWebSocket(this.ctx, this.#durableObjectAddress.path, request);
-      if (awake) return awake;
+      if (awake) {
+        if (awake.status === 101)
+          this.#awakeListChanged(
+            decodeURIComponent(request.headers.get(AWAKE_WEBSOCKET_HEADER) || ""),
+          );
+        return awake;
+      }
+      // A watch of the catalog, dialled by a session's end (context/catalog-watch.ts): the kernel's
+      // own dial, as the awake socket is. A request that names an expression is a caller's `fetch`
+      // and is none: no session and no code opens a watch socket by a header.
+      if (
+        request.headers.has(CATALOG_WATCH_HEADER) &&
+        !request.headers.has(ITX_EXPRESSION_FETCH_HEADER)
+      )
+        return this.#durableObjectAddress.path === AWAKE_CONTEXT_PATH
+          ? this.#reactiveCatalog.acceptWatchWebSocket()
+          : new Response(`only ${AWAKE_CONTEXT_PATH} accepts a watch socket\n`, { status: 404 });
     }
     this.#awakeSocket.entered();
     const kind = fromLoadedCode ? "loaded" : "other";
@@ -1673,25 +1741,48 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
     // A context's summary: one durable row written, live activities kept on the socket attachment.
     if (isAwakeWebSocket(this.ctx, ws)) {
-      const { path } = awakeContextOf(ws);
+      const { path, activities: saidBefore } = awakeContextOf(ws);
+      // WHAT THE CONTEXT IS ANSWERED (context/awake.ts). `kept`: the catalog has its row.
+      // `refused`: the message is no summary. `failed`: the catalog could not keep it, and the
+      // context says it again. The copy that answers watched queries is ABOVE the catalog: a
+      // write that it cannot make it records and makes again itself
+      // (context/reactive-catalog.ts `keep`), and the catalog's row stands in every case. Only a
+      // copy that cannot even record its debt has the context say its summary again.
+      let answer = AWAKE_SUMMARY_KEPT;
       try {
-        const activities = this.#contextCatalog.store(
-          path,
-          typeof message === "string" ? message : "",
-        );
-        setAwakeActivities(ws, activities);
+        const kept = this.#contextCatalog.store(path, typeof message === "string" ? message : "");
+        setAwakeActivities(ws, kept.activities);
+        if (JSON.stringify(kept.activities || []) !== JSON.stringify(saidBefore || []))
+          this.#awakeListChanged(path);
+        if (kept.row) this.#reactiveCatalog.keep(kept.row);
       } catch (error) {
-        console.info({
-          event: "context.catalog-summary-refused",
-          path,
-          message: error instanceof Error ? error.message : String(error),
-        });
+        if (error instanceof NotASummary) {
+          answer = AWAKE_SUMMARY_REFUSED;
+          console.info({
+            event: "context.catalog-summary-refused",
+            path,
+            message: error.message,
+          });
+        } else {
+          answer = AWAKE_SUMMARY_FAILED;
+          reportIssue("iterate-context.catalog-summary", error, { path });
+        }
+      }
+      // The context waits for this before it closes its socket. The runtime holds it until the
+      // row is durable.
+      try {
+        ws.send(answer);
+      } catch {
+        // a socket that is closing: the context says its summary again
       }
       return;
     }
+    if (this.#reactiveCatalog.isWatchWebSocket(ws))
+      return this.#reactiveCatalog.handleWatchMessage(ws, message);
     this.#inboundRequestInOneTurn("webSocketMessage");
     this.#rpcStubFetch.handleWebSocketMessage(ws, message);
   }
+
   webSocketClose(ws: WebSocket, code: number, reason: string): void {
     // An awake socket that closed is off the list already: no wake record, no entry.
     if (isAwakeWebSocket(this.ctx, ws)) {
@@ -1701,8 +1792,11 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       } catch {
         // already closing
       }
+      this.#awakeListChanged(awakeContextOf(ws).path, ws);
       return;
     }
+    if (this.#reactiveCatalog.isWatchWebSocket(ws))
+      return this.#reactiveCatalog.handleWatchClose(ws);
     this.#inboundRequestInOneTurn("webSocketClose");
     if (this.#rpcStubFetch.handleWebSocketClose(ws, code, reason)) return;
     this.#rpcStubs.rpcStubPagerClosed(ws);
