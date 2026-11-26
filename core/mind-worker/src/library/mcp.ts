@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { McpConnectionApi, McpConnectOptions, McpServerInfo } from "iterate/api";
 import { keySortedForPrint } from "iterate/expression";
 import { bytesToBase64, STEP_FORGIVEN_EVERY_MS } from "iterate/lib";
+import { headerNamesASecret, secretPathsIn } from "iterate/secret-placeholder";
 import { RUN_DEADLINE_MS } from "iterate/stream/run";
 import { sha256Hex, type LibraryItx } from "core-itx";
 import { subclassWithMethods } from "./connection.ts";
@@ -29,8 +30,11 @@ export const MCP_RESOURCE_MAX_CHARS = 8_000_000;
 /** The lifetime this client suggests for a webhook subscription: a day, the longest that the
  *  extension recommends ("Recommended grants", SEP-3415). The server's grant decides. */
 const MCP_SUBSCRIPTION_TTL_MS = 24 * 60 * 60_000;
-/** How long a follow-up's script waits before its second and last try. */
+/** How long after a follow-up's first try its second and last try runs. */
 const MCP_FOLLOW_UP_SECOND_TRY_MS = 2 * 60_000;
+/** How long after a follow-up's last try began the context is told that it did not end: longer
+ *  than a script may run. */
+const MCP_FOLLOW_UP_UNENDED_MS = RUN_DEADLINE_MS + 60_000;
 /** The wait before the mind first asks a server about a task, and the longest wait. Each wait is
  *  three times the one before, so a task of seconds is noticed in seconds, and a task of hours
  *  costs one script run every ten minutes. Three asks fall into the first two minutes: the
@@ -51,6 +55,10 @@ export async function connectToMcp(
   options: McpConnectOptions,
   webhook: () => Promise<McpWebhook>,
 ): Promise<McpConnectionRpcTarget> {
+  const unfollowed = whyNoFollowUp(url, options);
+  // A connection with no follow-up could not ask about a task later. So it does not declare MCP
+  // tasks, and a server answers its tool calls with results, as it does to any client without.
+  const { "io.modelcontextprotocol/tasks": _tasks, ...extensionsWithoutTasks } = MCP_EXTENSIONS;
   /** Every GET is answered 405: the older protocol's standing stream may be held open for good and
    *  keep this context resident, and nothing here listens. */
   const connect = async (): Promise<McpLiveClient> => {
@@ -59,7 +67,7 @@ export async function connectToMcp(
       {
         versionNegotiation: { mode: "auto" },
         capabilities: {
-          extensions: MCP_EXTENSIONS,
+          extensions: unfollowed ? extensionsWithoutTasks : MCP_EXTENSIONS,
         },
       },
     );
@@ -85,7 +93,7 @@ export async function connectToMcp(
       tools.map((tool) => tool.name),
       (self, name, args) => self.callTool(name, args as Record<string, unknown> | undefined),
     );
-    return new Connection(itx, url, options, live, connect, webhook);
+    return new Connection(itx, url, options, live, connect, webhook, unfollowed);
   } catch (error) {
     await end(live);
     throw error;
@@ -109,6 +117,8 @@ export class McpConnectionRpcTarget extends RpcTarget implements McpConnectionAp
   #live: Promise<McpLiveClient> | null;
   /** Whether the server declares MCP Events, once it is known (`#offersEvents`). */
   #eventsDeclared: boolean | undefined;
+  /** Why this connection has no follow-up (`whyNoFollowUp`), or null. */
+  readonly #unfollowed: string | null;
   constructor(
     itx: LibraryItx,
     server: string,
@@ -116,6 +126,7 @@ export class McpConnectionRpcTarget extends RpcTarget implements McpConnectionAp
     live: McpLiveClient,
     connect: () => Promise<McpLiveClient>,
     webhook: () => Promise<McpWebhook>,
+    unfollowed: string | null,
   ) {
     super();
     this.#itx = itx;
@@ -124,6 +135,7 @@ export class McpConnectionRpcTarget extends RpcTarget implements McpConnectionAp
     this.#live = Promise.resolve(live);
     this.#connect = connect;
     this.#webhook = webhook;
+    this.#unfollowed = unfollowed;
     this.#serverInfo = {
       protocolVersion: live.client.getNegotiatedProtocolVersion(),
       capabilities: live.client.getServerCapabilities(),
@@ -161,7 +173,12 @@ export class McpConnectionRpcTarget extends RpcTarget implements McpConnectionAp
     // The caller gets the task at once. The result comes when the server has it, which may be
     // hours on, so no script waits for it: the context's own schedule asks the server
     // (`followTask`), and the end lands on this context as `events.iterate.com/mcp/task-settled`.
-    // An answer that says it is a task and is none (no id, a status nobody knows) is refused.
+    // An answer that says it is a task and is none (no id, a status nobody knows) is refused. So
+    // is a task for a connection that did not declare MCP tasks: nothing here could follow it.
+    if (this.#unfollowed)
+      throw new Error(
+        `the MCP server ${this.#server} answered the tool call ${name} with a task, and this connection did not declare MCP tasks: ${this.#unfollowed}`,
+      );
     const task = Task.parse(carried);
     await this.#askAboutTaskLater({
       taskId: task.taskId,
@@ -191,28 +208,44 @@ export class McpConnectionRpcTarget extends RpcTarget implements McpConnectionAp
   }
   async getTask(taskId: string) {
     const client = await this.#client();
-    return await client.request({ method: "tasks/get", params: { taskId } }, Task);
+    const task = await client.request({ method: "tasks/get", params: { taskId } }, Task);
+    // a server's answer about another task is no word on this one
+    if (task.taskId !== taskId)
+      throw new Error(
+        `the MCP server ${this.#server} answered tasks/get for the task ${taskId} with another task (${JSON.stringify(task.taskId.slice(0, 80))})`,
+      );
+    return task;
   }
   async cancelTask(taskId: string) {
     const client = await this.#client();
     await client.request({ method: "tasks/cancel", params: { taskId } }, z.looseObject({}));
   }
   async followTask(follow: Parameters<McpConnectionApi["followTask"]>[0]) {
+    if (this.#unfollowed)
+      throw new Error(`this connection follows no task: ${this.#unfollowed}`);
     // a caller's word, and the script's: checked like any input
-    const { taskId, tool, waitMs = MCP_TASK_FIRST_WAIT_MS, ...asked } = TaskFollowed.parse(follow);
+    const {
+      taskId,
+      tool,
+      waitMs = MCP_TASK_FIRST_WAIT_MS,
+      claim,
+      ...asked
+    } = TaskFollowed.parse(follow);
     // when the asking began: never later than now, so every asking ends within its day
     const since = Math.min(asked.since || Date.now(), Date.now());
     const key = await this.#scheduleKey("mcp-task", [taskId]);
     // One fact for one asking: an ask that finds the same end twice writes it once. An asking
     // that began later (`followTask` after a task was `lost`) writes its own. The end ends every
-    // asking of the task: a caller's `followTask` beside the context's own schedule leaves no
-    // ask that would write the end again.
+    // asking of the task: a caller's `followTask` beside the context's own schedule takes that
+    // schedule away, and an ask of the schedule that runs just then finds its claim gone and
+    // writes nothing (`#holds`).
     const settle = async (
       outcome: Pick<
         z.output<typeof Task>,
         "statusMessage" | "result" | "error" | "inputRequests"
       > & { status: z.output<typeof Task>["status"] | "lost" },
     ) => {
+      if (!(await this.#holds(key, claim))) return { taskId, status: outcome.status };
       if (await this.#itx.builtins.schedules.get(key))
         await this.#itx.builtins.schedules.cancel(key);
       await this.#itx.builtins.append({
@@ -241,26 +274,30 @@ export class McpConnectionRpcTarget extends RpcTarget implements McpConnectionAp
         status: "lost",
         error: "the task still works a day after the asking began: followTask asks again",
       });
-    await this.#askAboutTaskLater({
-      taskId,
-      tool,
-      since,
-      waitMs: taskWaitMs(Math.min(MCP_TASK_LONGEST_WAIT_MS, waitMs * 3), task.pollIntervalMs),
-    });
+    await this.#askAboutTaskLater(
+      {
+        taskId,
+        tool,
+        since,
+        waitMs: taskWaitMs(Math.min(MCP_TASK_LONGEST_WAIT_MS, waitMs * 3), task.pollIntervalMs),
+      },
+      claim,
+    );
     return { taskId, status: task.status };
   }
   /** The next ask about a task: a schedule of the context whose script calls `followTask`. When
    *  that script fails twice nothing asks any more, and it tells the context that the task is
-   *  `lost` to the mind. */
-  async #askAboutTaskLater(follow: {
-    taskId: string;
-    tool: string | undefined;
-    since: number;
-    waitMs: number;
-  }) {
+   *  `lost` to the mind. An ask of the schedule sets the next one only while it holds its claim
+   *  (`#holds`). */
+  async #askAboutTaskLater(
+    follow: { taskId: string; tool: string | undefined; since: number; waitMs: number },
+    claim?: number,
+  ) {
     const { taskId, tool } = follow;
+    const key = await this.#scheduleKey("mcp-task", [taskId]);
+    if (!(await this.#holds(key, claim))) return;
     await this.#itx.builtins.schedules.set({
-      key: await this.#scheduleKey("mcp-task", [taskId]),
+      key,
       when: { afterMs: follow.waitMs },
       events: [
         {
@@ -269,6 +306,7 @@ export class McpConnectionRpcTarget extends RpcTarget implements McpConnectionAp
             code: followUpScript({
               server: this.#server,
               options: this.#options,
+              key,
               call: ["followTask", follow],
               failed: {
                 type: "events.iterate.com/mcp/task-settled",
@@ -383,6 +421,13 @@ export class McpConnectionRpcTarget extends RpcTarget implements McpConnectionAp
   }
   async subscribe(...[name, args, options]: Parameters<McpConnectionApi["subscribe"]>) {
     await this.#refuseWithoutEvents();
+    const schedules = this.#itx.builtins.schedules;
+    const key = await this.#scheduleKey("mcp-subscription", [name, args || {}]);
+    // A RENEWAL GOES ON ONLY WHILE IT HOLDS ITS CLAIM (`#holds`). It asks before it subscribes
+    // and again before it sets the next renewal: `unsubscribe` may run beside it.
+    const claim = options?.claim;
+    const gone = "the subscription was ended, or subscribed again, while this renewal ran";
+    if (!(await this.#holds(key, claim))) throw new Error(gone);
     const client = await this.#client();
     const { url, secret } = await this.#webhook();
     const subscription = await client.request(
@@ -398,6 +443,12 @@ export class McpConnectionRpcTarget extends RpcTarget implements McpConnectionAp
       },
       Subscription,
     );
+    if (!(await this.#holds(key, claim))) {
+      // `unsubscribe` took the claim while the server was asked: what this renewal subscribed is
+      // ended again. A claim that another `subscribe` took over is that one's subscription.
+      if (!(await schedules.get(key))) await this.#endAtServer(name, args).catch(() => undefined);
+      return { ...subscription, notRenewed: gone };
+    }
     // only a server that was asked for no expiry may grant none, and this client does not ask
     if (!subscription.refreshBefore) return subscription;
     // THE RENEWAL. A subscription lapses at `refreshBefore` unless the client subscribes again,
@@ -407,20 +458,35 @@ export class McpConnectionRpcTarget extends RpcTarget implements McpConnectionAp
     // When that script fails twice nothing renews the subscription any more: it lapses, and
     // the script tells the context.
     //
-    // After two thirds of the grant: the script's two tries have the last third. No sooner than
-    // the kernel's loop guard forgives a step (core/itx/src/cause.ts): each renewal is one step
-    // of one chain, and a chain that goes faster is refused at its sixteenth step. No later than
-    // the lifetime this client asked for.
+    // After two thirds of the grant: the second try has the last third. No sooner than the
+    // kernel's loop guard forgives a step (core/itx/src/cause.ts): each renewal is one step of
+    // one chain, and a chain that goes faster is refused at its sixteenth step. No later than the
+    // lifetime this client asked for.
     const lifetimeMs = Date.parse(subscription.refreshBefore) - Date.now();
+    const afterMs = Math.min(
+      MCP_SUBSCRIPTION_TTL_MS,
+      Math.max(STEP_FORGIVEN_EVERY_MS, Math.floor((lifetimeMs * 2) / 3)),
+    );
+    // A GRANT THAT THIS CONTEXT DOES NOT RENEW says so, and why. Two reasons: the connection has
+    // no follow-up, or the grant is over before a renewal may run. A renewal after the lapse
+    // would be a new subscription with a gap that nobody sees.
+    const notRenewed =
+      this.#unfollowed ||
+      (afterMs >= lifetimeMs
+        ? `the server's grant lasts ${String(Math.max(0, Math.round(lifetimeMs / 1000)))} seconds, and a context renews no sooner than after ${String(STEP_FORGIVEN_EVERY_MS / 1000)}`
+        : null);
+    if (notRenewed) {
+      // a renewal that an earlier, longer grant left is this subscription's no more
+      if (claim === undefined && (await schedules.get(key))) await schedules.cancel(key);
+      return {
+        ...subscription,
+        notRenewed: `${notRenewed}. Nothing renews the subscription: it lapses at ${subscription.refreshBefore}`,
+      };
+    }
     const subscribed = { name, arguments: args || {} };
-    await this.#itx.builtins.schedules.set({
-      key: await this.#scheduleKey("mcp-subscription", [name, args || {}]),
-      when: {
-        afterMs: Math.min(
-          MCP_SUBSCRIPTION_TTL_MS,
-          Math.max(STEP_FORGIVEN_EVERY_MS, Math.floor((lifetimeMs * 2) / 3)),
-        ),
-      },
+    await schedules.set({
+      key,
+      when: { afterMs },
       events: [
         {
           type: "events.iterate.com/itx/run-requested",
@@ -428,6 +494,7 @@ export class McpConnectionRpcTarget extends RpcTarget implements McpConnectionAp
             code: followUpScript({
               server: this.#server,
               options: this.#options,
+              key,
               call: [
                 "subscribe",
                 subscribed.name,
@@ -448,15 +515,43 @@ export class McpConnectionRpcTarget extends RpcTarget implements McpConnectionAp
   async unsubscribe(...[name, args]: Parameters<McpConnectionApi["unsubscribe"]>) {
     // The renewal goes first: whatever the server answers below, and whether it still declares
     // the extension, a subscription that nobody renews lapses at its `refreshBefore`.
+    const schedules = this.#itx.builtins.schedules;
     const key = await this.#scheduleKey("mcp-subscription", [name, args || {}]);
-    if (await this.#itx.builtins.schedules.get(key)) await this.#itx.builtins.schedules.cancel(key);
-    await this.#refuseWithoutEvents();
+    const endRenewal = async () => {
+      if (await schedules.get(key)) await schedules.cancel(key);
+    };
+    await endRenewal();
+    try {
+      await this.#refuseWithoutEvents();
+      await this.#endAtServer(name, args);
+    } finally {
+      // A renewal that began meanwhile has taken its claim, or has set the next renewal: that
+      // goes too. A renewal that runs on finds its claim gone, and ends what it subscribed.
+      await endRenewal();
+    }
+  }
+  async #endAtServer(name: string, args: Record<string, unknown> | undefined) {
     const client = await this.#client();
     const { url } = await this.#webhook();
     await client.request(
       { method: "events/unsubscribe", params: { name, arguments: args || {}, delivery: { url } } },
       z.looseObject({}),
     );
+  }
+  /** WHETHER A FOLLOW-UP STILL HOLDS ITS SCHEDULE. A follow-up's script begins with a claim: it
+   *  sets the follow-up's schedule again, to what happens when this try does not end
+   *  (`followUpScript`), and hands the offset of that fact on as `claim`. While the schedule is
+   *  still that one, the follow-up goes on. `unsubscribe`, or an end that another ask wrote,
+   *  cancels the schedule; a later `subscribe` or `followTask` of a caller sets its own. Either
+   *  way the claim is gone, and this follow-up sets no schedule and writes no end. A caller's
+   *  own call has no claim: it begins a follow-up.
+   *
+   *  The check and the write after it are two calls, and a try starts a moment after its
+   *  schedule fired. An `unsubscribe` that falls into one of those gaps can lose against a
+   *  renewal: `unsubscribe` asks once more at its end, which catches a renewal that was faster. */
+  async #holds(key: [string, string], claim: number | undefined) {
+    if (claim === undefined) return true;
+    return (await this.#itx.builtins.schedules.get(key))?.scheduledAtOffset === claim;
   }
   /** The key of a follow-up among the context's schedules: a subscription's renewal, or the next
    *  ask about a task. It names the server and how the client signs in there (two accounts are
@@ -495,36 +590,103 @@ function refuseOverBound(uri: string, size: number) {
 const taskWaitMs = (wanted: number, pollIntervalMs: number | undefined) =>
   Math.ceil(Math.min(MCP_TASK_FOLLOWED_MS, Math.max(pollIntervalMs || 0, wanted)));
 
+/** WHY A CONNECTION HAS NO FOLLOW-UP, or null. A follow-up's script holds the address and the
+ *  headers that the connection was made with, and the script is in the context's log. So a
+ *  connection gets a follow-up only when no credential is written out in them: a header that
+ *  carries one names a secret (`getSecret("/secrets/<name>")`, which egress fills in), and so
+ *  does a password or a key in the address. Which header or parameter carries a credential is
+ *  read from its name. */
+export function whyNoFollowUp(url: string, options: McpConnectOptions): string | null {
+  const address = new URL(url);
+  const header = Object.entries(options.headers || {}).find(
+    ([name, value]) => CREDENTIAL_NAME.test(name) && !headerNamesASecret(value),
+  )?.[0];
+  const parameter = [...address.searchParams].find(
+    ([name, value]) => CREDENTIAL_NAME.test(name) && !secretPathsIn(value).length,
+  )?.[0];
+  const what =
+    header !== undefined
+      ? `header ${JSON.stringify(header)}`
+      : address.password && !secretPathsIn(decodeURIComponent(address.password)).length
+        ? "address's password"
+        : parameter !== undefined
+          ? `address's parameter ${JSON.stringify(parameter)}`
+          : null;
+  return (
+    what &&
+    `the connection's ${what} is written out, and a follow-up's script would keep it in this context's log. Name a secret in its place ('Bearer getSecret("/secrets/<name>")') and connect again`
+  );
+}
+/** The name of a header or of an address's parameter that carries a credential. */
+const CREDENTIAL_NAME = /auth|cookie|key|token|secret|passw|credential|session|signature/i;
+
 /** THE SCRIPT OF A FOLLOW-UP, which a schedule of the context runs as that context's own code. It
  *  connects as the connection did and calls one method of it (`call`): `subscribe`, to renew a
  *  subscription, or `followTask`, to ask about a task. Each of the two sets the next schedule
- *  when there is more to follow. The script tries twice, so a server that restarts loses no
- *  follow-up. When both tries fail nothing follows up any more, and the script tells the context
- *  with the event `failed`, to whose payload it adds the error's text: so that the end is no
- *  silence. The values go in as JSON text, so no value is read as code. */
+ *  when there is more to follow.
+ *
+ *  IT TRIES TWICE, AND EACH TRY BEGINS WITH A CLAIM: the script sets the follow-up's schedule
+ *  (`key`) again, to what happens when this try does not end. For the first try that is the
+ *  second try, two minutes on. For the second try it is the event `failed`. So the follow-up's
+ *  schedule stands while a try runs: `unsubscribe`, or the end of a task, takes it away, and the
+ *  try then sets no schedule and writes no end (`#holds`). A script that dies is no silence
+ *  either. The claim's offset goes to the method as `claim`, in its last argument. So the script
+ *  needs `itx.schedules` of its context, beside `itx.connectToMcp` and `itx.append`: a context
+ *  whose rules give its code no schedules is told with the event `failed` at the first try.
+ *
+ *  When both tries fail nothing follows up any more, and the script tells the context with the
+ *  event `failed`, to whose payload it adds the error's text. It tells the context the same way
+ *  when a renewal's grant is one that the context does not renew (`notRenewed`). The values go in
+ *  as JSON text, so no value is read as code. */
 export function followUpScript(followUp: {
   server: string;
   options: McpConnectOptions;
+  key: [string, string];
   call: [method: "subscribe" | "followTask", ...args: unknown[]];
   failed: { type: string; payload: Record<string, unknown> };
 }) {
-  return [
-    "async (itx) => {",
-    `  const { server, options, call: [method, ...args], failed } = JSON.parse(${JSON.stringify(JSON.stringify(followUp))});`,
-    "  let failure;",
-    `  for (const waitMs of [0, ${String(MCP_FOLLOW_UP_SECOND_TRY_MS)}]) {`,
-    "    await new Promise((resolve) => setTimeout(resolve, waitMs));",
-    "    try {",
-    "      return await (await itx.connectToMcp(server, options))[method](...args);",
-    "    } catch (error) {",
-    "      failure = error;",
-    "    }",
-    "  }",
-    "  const error = String((failure && failure.message) || failure).slice(0, 1000);",
-    "  await itx.append({ type: failed.type, payload: { ...failed.payload, error } });",
-    "  throw failure;",
-    "}",
-  ].join("\n");
+  const aTry = (retry: string | null) =>
+    [
+      "async (itx) => {",
+      `  const { server, options, key, call: [method, ...args], failed, retry } = JSON.parse(${JSON.stringify(JSON.stringify({ ...followUp, retry }))});`,
+      "  const words = (failure) => String((failure && failure.message) || failure).slice(0, 1000);",
+      "  const claim = await itx.schedules",
+      "    .set({",
+      "      key,",
+      `      when: { afterMs: retry ? ${String(MCP_FOLLOW_UP_SECOND_TRY_MS)} : ${String(MCP_FOLLOW_UP_UNENDED_MS)} },`,
+      "      events: [",
+      "        retry",
+      '          ? { type: "events.iterate.com/itx/run-requested", payload: { code: retry } }',
+      '          : { type: failed.type, payload: { ...failed.payload, error: "the last try of the follow-up did not end" } },',
+      "      ],",
+      "    })",
+      "    .catch(async (failure) => {",
+      '      const error = "the follow-up could not hold its schedule: " + words(failure);',
+      "      await itx.append({ type: failed.type, payload: { ...failed.payload, error } });",
+      "      throw failure;",
+      "    });",
+      "  const held = async () => {",
+      "    const now = await itx.schedules.get(key);",
+      "    return !!now && now.scheduledAtOffset === claim.scheduledAtOffset;",
+      "  };",
+      "  const end = async (error) => {",
+      "    if (!(await held())) return;",
+      "    await itx.append({ type: failed.type, payload: { ...failed.payload, error } });",
+      "    await itx.schedules.cancel(claim);",
+      "  };",
+      "  try {",
+      "    const last = args.pop();",
+      "    const answer = await (await itx.connectToMcp(server, options))[method](...args, { ...last, claim: claim.scheduledAtOffset });",
+      "    if (answer && answer.notRenewed) await end(words(answer.notRenewed));",
+      "    else if (await held()) await itx.schedules.cancel(claim);",
+      "    return answer;",
+      "  } catch (failure) {",
+      "    if (!retry) await end(words(failure));",
+      "    throw failure;",
+      "  }",
+      "}",
+    ].join("\n");
+  return aTry(aTry(null));
 }
 
 /** A TASK ANSWER, HANDED TO THE SDK AS A RESULT IT TAKES. A server may answer a tool call with a
@@ -575,19 +737,31 @@ function eventNameHeaderOf(method: string | null, body: unknown) {
 /** A task as a server states it (SEP-2663, "Tasks"), with what its status brings: a completed
  *  task's `result`, a failed one's `error`, and the `inputRequests` of one that asks for input.
  *  A status that the extension does not name is refused: the asking could not tell whether it
- *  is an end. */
-const Task = z.object({
-  taskId: z.string().min(1),
-  status: z.enum(["working", "input_required", "completed", "cancelled", "failed"]),
-  statusMessage: z.string().optional(),
-  createdAt: z.string().optional(),
-  lastUpdatedAt: z.string().optional(),
-  ttlMs: z.number().nullish(),
-  pollIntervalMs: z.number().nonnegative().optional(),
-  result: z.unknown().optional(),
-  error: z.unknown().optional(),
-  inputRequests: z.unknown().optional(),
-});
+ *  is an end. So is a status without what it brings: an end with nothing in it would end the
+ *  asking, and the context would never get the result. */
+const Task = z
+  .object({
+    taskId: z.string().min(1),
+    status: z.enum(["working", "input_required", "completed", "cancelled", "failed"]),
+    statusMessage: z.string().optional(),
+    createdAt: z.string().optional(),
+    lastUpdatedAt: z.string().optional(),
+    ttlMs: z.number().nullish(),
+    pollIntervalMs: z.number().nonnegative().optional(),
+    result: z.unknown().optional(),
+    error: z.unknown().optional(),
+    inputRequests: z.unknown().optional(),
+  })
+  .superRefine((task, context) => {
+    const brings = (
+      { completed: "result", failed: "error", input_required: "inputRequests" } as const
+    )[task.status as "completed" | "failed" | "input_required"];
+    if (brings && task[brings] == null)
+      context.addIssue({
+        code: "custom",
+        message: `a task that is ${task.status} has no ${brings}`,
+      });
+  });
 /** A JSON-RPC answer whose result is a task. */
 const TaskAnswer = z.looseObject({
   result: z.looseObject({
@@ -595,13 +769,14 @@ const TaskAnswer = z.looseObject({
     _meta: z.record(z.string(), z.unknown()).optional(),
   }),
 });
-/** What `followTask` takes: a task's id, the name the fact gives the task, when the asking began
- *  and the wait before this ask. */
+/** What `followTask` takes: a task's id, the name the fact gives the task, when the asking began,
+ *  the wait before this ask, and the claim of the schedule's own script (`#holds`). */
 const TaskFollowed = z.object({
   taskId: z.string().min(1),
   tool: z.string().optional(),
   since: z.number().int().positive().optional(),
   waitMs: z.number().int().positive().optional(),
+  claim: z.number().int().nonnegative().optional(),
 });
 
 const NamesAnEvent = z.object({ params: z.object({ name: z.string().min(1) }) });

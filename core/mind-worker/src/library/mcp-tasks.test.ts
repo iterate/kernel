@@ -63,38 +63,32 @@ test("a tool call that the server runs as a task answers the task at once, and s
   });
   // the first ask after five seconds: the server asks for two at least
   const follow = { taskId: "task-1", tool: "make_report", since: NOW, waitMs: 5000 };
-  expect(context).toMatchObject({
-    schedules: [
+  expect(context.schedules).toHaveLength(1);
+  const key = z
+    .tuple([z.literal("mcp-task"), z.string().regex(/^[0-9a-f]{32}$/)])
+    .parse(context.schedules[0]?.set?.key);
+  expect(context.schedules[0]?.set).toEqual({
+    key,
+    when: { afterMs: 5000 },
+    events: [
       {
-        set: {
-          key: ["mcp-task", expect.stringMatching(/^[0-9a-f]{32}$/)],
-          when: { afterMs: 5000 },
-          events: [
-            {
-              type: "events.iterate.com/itx/run-requested",
-              payload: {
-                code: followUpScript({
-                  server: SHOP,
-                  options: { headers },
-                  call: ["followTask", follow],
-                  failed: {
-                    type: "events.iterate.com/mcp/task-settled",
-                    payload: {
-                      server: SHOP,
-                      tool: "make_report",
-                      taskId: "task-1",
-                      status: "lost",
-                    },
-                  },
-                }),
-              },
+        type: "events.iterate.com/itx/run-requested",
+        payload: {
+          code: followUpScript({
+            server: SHOP,
+            options: { headers },
+            key,
+            call: ["followTask", follow],
+            failed: {
+              type: "events.iterate.com/mcp/task-settled",
+              payload: { server: SHOP, tool: "make_report", taskId: "task-1", status: "lost" },
             },
-          ],
+          }),
         },
       },
     ],
-    appended: [],
   });
+  expect(context.appended).toEqual([]);
   // the same answer from `callTool`, which a tool's own method calls
   expect(await mcp.callTool("make_report")).toMatchObject({ task: { taskId: "task-1" } });
   await mcp.close();
@@ -247,8 +241,94 @@ test("the script of an ask asks the server, and a task that has ended lands on t
       },
     ],
   });
-  // the schedule that fired is gone, so nothing is cancelled and nothing is set
-  expect(context.schedules).toHaveLength(1);
+  // The script's first act is its claim: the same key, set to the second try, two minutes on.
+  // The end takes the claim away, so nothing asks again.
+  const key = context.schedules[0]?.set?.key;
+  expect(context.schedules.slice(1)).toMatchObject([
+    { set: { key, when: { afterMs: 2 * 60_000 } } },
+    { cancel: key },
+  ]);
+  await mcp.close();
+});
+
+test("an ask of the schedule that a caller's followTask overtakes writes no second end", async () => {
+  const context = contextOfFake();
+  const mcp = await connectToMcp(context.itx, SHOP, {}, noWebhook);
+  await mcp.callTool("make_report");
+  context.state({ ...WORKING, status: "completed", result: REPORT });
+  // a caller asks while the server answers the schedule's own ask: it settles the task
+  context.whileAsking(async () => {
+    context.whileAsking(async () => undefined);
+    await mcp.followTask({ taskId: "task-1" });
+  });
+  expect(await context.runScheduled(context.schedules[0])).toEqual({
+    taskId: "task-1",
+    status: "completed",
+  });
+  // the caller's ask took the claim away, so the schedule's ask found it gone and wrote nothing
+  expect(context.appended).toHaveLength(1);
+  expect(context.schedules.map((row) => (row.set ? "set" : "cancel"))).toEqual([
+    "set",
+    "set",
+    "cancel",
+  ]);
+  await mcp.close();
+});
+
+test.for([
+  {
+    name: "names another task",
+    task: { ...WORKING, taskId: "task-2", status: "completed", result: REPORT },
+    refused: "with another task",
+  },
+  {
+    name: "is completed and has no result",
+    task: { ...WORKING, status: "completed" },
+    refused: "a task that is completed has no result",
+  },
+  {
+    name: "is failed and has no error",
+    task: { ...WORKING, status: "failed" },
+    refused: "a task that is failed has no error",
+  },
+  {
+    name: "asks for input and names none",
+    task: { ...WORKING, status: "input_required" },
+    refused: "a task that is input_required has no inputRequests",
+  },
+])(
+  "an answer about a task that $name is refused, and settles nothing",
+  async ({ task, refused }) => {
+    const context = contextOfFake();
+    const mcp = await connectToMcp(context.itx, SHOP, {}, noWebhook);
+    await mcp.callTool("make_report");
+    context.state(task);
+    await expect(mcp.followTask({ taskId: "task-1" })).rejects.toThrow(refused);
+    await expect(mcp.getTask("task-1")).rejects.toThrow(refused);
+    // no end is written, and the context's own ask still stands
+    expect(context.appended).toEqual([]);
+    expect(context.schedules).toHaveLength(1);
+    await mcp.close();
+  },
+);
+
+test("a connection with a credential written out declares no MCP tasks, and follows none", async () => {
+  const context = contextOfFake();
+  const headers = { authorization: "Bearer abc" };
+  const mcp = await connectToMcp(context.itx, SHOP, { headers }, noWebhook);
+  // the server answers such a client with a result, as it does to any client without the extension
+  expect(await mcp.callTool("make_report")).toBe("no task for this client");
+  expect(context.sent.at(-1)).toMatchObject({ method: "tools/call" });
+  expect(context.sent.at(-1)?.capabilities).not.toHaveProperty([
+    "extensions",
+    "io.modelcontextprotocol/tasks",
+  ]);
+  // a server that answers with a task all the same is refused, and so is a follow
+  const why = 'the connection\'s header "authorization" is written out';
+  await expect(mcp.callTool("make_task_anyway")).rejects.toThrow(why);
+  await expect(mcp.followTask({ taskId: "task-1" })).rejects.toThrow(why);
+  // no script, so no copy of the credential in the context's log
+  expect(context).toMatchObject({ schedules: [], appended: [] });
   await mcp.close();
 });
 
@@ -272,34 +352,36 @@ test("an ask that gets no answer twice, two minutes apart, tells the context tha
   const mcp = await connectToMcp(context.itx, SHOP, {}, noWebhook);
   await mcp.callTool("make_report");
   context.state("unreachable");
-  vi.useFakeTimers({ toFake: ["setTimeout"] });
-  onTestFinished(() => void vi.useRealTimers());
-  const asked = context.runScheduled(context.schedules[0]);
-  const failure = expect(asked).rejects.toThrow("the shop is closed");
-  // The first try ends on a real tick (the digest of the schedule's key), so the clock moves two
-  // minutes at a time until the script has told the context.
-  await vi.waitFor(async () => {
-    await vi.advanceTimersByTimeAsync(2 * 60_000);
-    expect(context.appended).toHaveLength(1);
-  });
-  await failure;
+  const [first] = context.schedules;
+  const key = first?.set?.key;
+  // the first try: its claim is the second try, and that stands when the try fails
+  await expect(context.runScheduled(first)).rejects.toThrow("the shop is closed");
+  expect(context.schedules).toMatchObject([first, { set: { key, when: { afterMs: 120_000 } } }]);
+  expect(context.appended).toEqual([]);
+  // the second try, as the schedule fires it: its claim is the fact that it did not end
+  await expect(context.runScheduled(context.schedules[1])).rejects.toThrow("the shop is closed");
   expect(context.sent.filter(({ method }) => method === "tasks/get")).toHaveLength(2);
-  expect(context).toMatchObject({
-    appended: [
-      {
-        type: "events.iterate.com/mcp/task-settled",
-        payload: {
-          server: SHOP,
-          tool: "make_report",
-          taskId: "task-1",
-          status: "lost",
-          error: expect.stringContaining("the shop is closed"),
-        },
+  const lost = {
+    type: "events.iterate.com/mcp/task-settled",
+    payload: { server: SHOP, tool: "make_report", taskId: "task-1", status: "lost" },
+  };
+  expect(context.appended).toEqual([
+    { ...lost, payload: { ...lost.payload, error: expect.stringContaining("the shop is closed") } },
+  ]);
+  // the last claim would have said so by itself after eleven minutes; the script took it away,
+  // and nothing asks again
+  expect(context.schedules.slice(2)).toEqual([
+    {
+      set: {
+        key,
+        when: { afterMs: 11 * 60_000 },
+        events: [
+          { ...lost, payload: { ...lost.payload, error: "the last try of the follow-up did not end" } },
+        ],
       },
-    ],
-  });
-  // no ask after the first: nothing asks again
-  expect(context.schedules).toHaveLength(1);
+    },
+    { cancel: key },
+  ]);
   await mcp.close();
 });
 
@@ -335,6 +417,8 @@ function contextOfFake() {
       {},
       () => ({ resultType: "task", status: "working" }) as never,
     );
+    // a server that answers with a task to a client that declared none, against the extension
+    server.registerTool("make_task_anyway", {}, () => ({ resultType: "task", ...WORKING }) as never);
     return server;
   });
   const sent: { method: string; name: string | null; params: unknown; capabilities: unknown }[] =
@@ -342,6 +426,31 @@ function contextOfFake() {
   const schedules: Scheduled[] = [];
   const fired = new Set<Scheduled | undefined>();
   const appended: unknown[] = [];
+  // THE CONTEXT'S SCHEDULES, as the kernel keeps them: `schedules` is every `set` and `cancel` in
+  // order, and a row's place is its offset. The schedule of a key stands while its newest row is
+  // a `set` that has not fired. A receipt cancels the one definition that it names.
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const standing = (key: unknown) => {
+    const at = schedules.findLastIndex((row) => same(row.set?.key, key) || same(row.cancel, key));
+    const row = schedules[at];
+    return row?.set && !fired.has(row) ? { ...row.set, scheduledAtOffset: at } : null;
+  };
+  const Receipt = z.object({ key: z.string(), scheduledAtOffset: z.number() });
+  const scheduleTable = {
+    set: async (set: NonNullable<Scheduled["set"]>) => ({
+      key: JSON.stringify(set.key),
+      scheduledAtOffset: schedules.push({ set }) - 1,
+    }),
+    get: async (key: unknown) => standing(key),
+    cancel: async (named: unknown) => {
+      const receipt = Receipt.safeParse(named);
+      if (!receipt.success) return void schedules.push({ cancel: named });
+      const key: unknown = JSON.parse(receipt.data.key);
+      if (standing(key)?.scheduledAtOffset === receipt.data.scheduledAtOffset)
+        schedules.push({ cancel: key });
+    },
+  };
+  let asking: (() => Promise<void>) | undefined;
   const Sent = z.object({
     id: z.union([z.string(), z.number()]).optional(),
     method: z.string(),
@@ -370,6 +479,7 @@ function contextOfFake() {
       // The SDK's server (2.1.0) answers "Method not found" to the tasks extension's own
       // methods, so a server of the extension answers them before it, as the dummy pet shop does.
       if (!method.startsWith("tasks/")) return await handler.fetch(request);
+      await asking?.();
       if (task === "unreachable" || !task)
         return Response.json({
           jsonrpc: "2.0",
@@ -385,19 +495,7 @@ function contextOfFake() {
       });
     },
     builtins: {
-      schedules: {
-        set: async (set: NonNullable<Scheduled["set"]>) => void schedules.push({ set }),
-        get: async (key: unknown) => {
-          // the newest word on a key decides whether its schedule stands, and one that fired is gone
-          const last = schedules.findLast((row) =>
-            [row.set?.key, row.cancel].some(
-              (named) => JSON.stringify(named) === JSON.stringify(key),
-            ),
-          );
-          return (last && !fired.has(last) && last.set) || null;
-        },
-        cancel: async (cancel: unknown) => void schedules.push({ cancel }),
-      },
+      schedules: scheduleTable,
       append: async (event: unknown) => void appended.push(event),
     },
     // the cast: the connection uses `fetch`, its schedules and `append` alone of a context's itx
@@ -408,6 +506,7 @@ function contextOfFake() {
     schedules,
     appended,
     state: (next: typeof task) => void (task = next),
+    whileAsking: (hook: () => Promise<void>) => void (asking = hook),
     runScheduled: async (scheduled: Scheduled | undefined) => {
       // as the kernel: a schedule that fires is gone before its script runs
       fired.add(scheduled);
@@ -420,6 +519,7 @@ function contextOfFake() {
         connectToMcp: (server: string, options: { headers?: Record<string, string> }) =>
           connectToMcp(itx, server, options, noWebhook),
         append: async (event: unknown) => void appended.push(event),
+        schedules: scheduleTable,
       });
     },
   };

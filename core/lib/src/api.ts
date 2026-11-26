@@ -1098,7 +1098,11 @@ export interface CfArtifactsApi {
 }
 
 /** `connectToMcp`'s options: headers every request carries (`getSecret(…)` placeholders substitute
- *  at egress). */
+ *  at egress). A CREDENTIAL NAMES A SECRET: `{ authorization: 'Bearer getSecret("/secrets/x")' }`.
+ *  A connection with a credential that is written out, in a header or in its address, works for
+ *  one script, and the context follows nothing up for it: a subscription is not renewed
+ *  (`McpSubscription.notRenewed`), and the connection declares no MCP tasks, so a tool call is
+ *  held until its result. A follow-up's script would keep that credential in the context's log. */
 export type McpConnectOptions = { headers?: Record<string, string> };
 
 /** An MCP server's protocol version, capabilities, name and version. */
@@ -1207,13 +1211,16 @@ export type McpEventOccurrence = {
  *  (an ISO time, or null for never). `cursor` is the place in the event's stream that the server
  *  has delivered up to, and `truncated` says that events before it were skipped. `deliveryStatus`
  *  is the server's word on its deliveries, when it gives one: `active` (false: it had stopped
- *  after failures, and this call started it again), `lastError`, `throttled`. */
+ *  after failures, and this call started it again), `lastError`, `throttled`. `notRenewed`: this
+ *  context does not renew the grant, and why. The subscription then lapses at `refreshBefore`,
+ *  and a script that wants to go on subscribes again before that. */
 export type McpSubscription = {
   id: string;
   refreshBefore: string | null;
   cursor?: string | null;
   truncated?: boolean;
   deliveryStatus?: Record<string, unknown>;
+  notRenewed?: string;
 };
 
 /** `itx.connectToMcp(url)`: an MCP server over Streamable HTTP. Besides these, the connection has
@@ -1247,13 +1254,17 @@ export interface McpConnectionApi {
    *  the connection does by itself for a tool call that became a task. Call it for a task that
    *  was `lost`, or whose id came another way. An end that this ask finds lands on the context
    *  as `mcp/task-settled`, and no schedule asks about the task after it. `tool` is the name that
-   *  the fact gives the task. `since` and `waitMs` are what the schedule's own script hands on:
-   *  when the asking began, and the wait before this ask. Answers the status this ask found. */
+   *  the fact gives the task. `since`, `waitMs` and `claim` are what the schedule's own script
+   *  hands on: when the asking began, the wait before this ask, and the script's hold on the
+   *  schedule. A caller gives no `claim`. Answers the status this ask found. A server's answer
+   *  that names another task, or an end without what it brings (a `completed` task with no
+   *  `result`), is refused, and the asking goes on. */
   followTask(follow: {
     taskId: string;
     tool?: string;
     since?: number;
     waitMs?: number;
+    claim?: number;
   }): Promise<{ taskId: string; status: McpTask["status"] | "lost" }>;
   /** `resources/read`: the resource's parts, at most 8 million characters in all (an MCP App's
    *  `ui://` view, say). The connection declares the MCP Apps extension, so a server offers its
@@ -1287,15 +1298,20 @@ export interface McpConnectionApi {
    *  after two thirds of each grant, with the cursor of the grant before. When that script fails
    *  twice, two minutes apart, nothing renews the subscription any more, and this context gets
    *  `events.iterate.com/mcp/subscription-ended` `{ server, name, arguments, error }`: subscribe
-   *  again to go on. `cursor`: where delivery begins, for a subscription that lapsed; without it,
-   *  now. */
+   *  again to go on. A GRANT THAT THE CONTEXT DOES NOT RENEW says so in `notRenewed`: one that is
+   *  over within two minutes, the soonest a context renews, and one of a connection with a
+   *  credential that is written out (`McpConnectOptions`). When a renewal gets such a grant, the
+   *  context gets `mcp/subscription-ended` too. `cursor`: where delivery begins, for a
+   *  subscription that lapsed; without it, now. `claim` is the renewal script's own, its hold on
+   *  the schedule: a caller gives none. */
   subscribe(
     name: string,
     args?: Record<string, unknown>,
-    options?: { cursor?: string },
+    options?: { cursor?: string; claim?: number },
   ): Promise<McpSubscription>;
   /** End the subscription `subscribe(name, args)` made, and its renewal. The renewal ends first:
-   *  when the server does not answer, the subscription still lapses at its `refreshBefore`. */
+   *  when the server does not answer, the subscription still lapses at its `refreshBefore`. A
+   *  renewal that runs at that moment ends what it subscribed, and sets no next renewal. */
   unsubscribe(name: string, args?: Record<string, unknown>): Promise<void>;
   /** ONE POLL of the event `name` (`events/poll`), for an event that a server offers by poll
    *  alone: the occurrences after `cursor`, and the cursor to go on from. No cursor starts from

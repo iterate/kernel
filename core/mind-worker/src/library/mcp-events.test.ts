@@ -8,7 +8,7 @@ import { createMcpHandler, McpServer, ProtocolError } from "@modelcontextprotoco
 import { expect, onTestFinished, test, vi } from "vitest";
 import { z } from "zod";
 import type { LibraryItx } from "core-itx";
-import { connectToMcp, followUpScript } from "./mcp.ts";
+import { connectToMcp, followUpScript, whyNoFollowUp } from "./mcp.ts";
 
 const SHOP = "https://petshop.test/mcp";
 const WEBHOOK = "https://iterate.mind.test/api/mcp-webhook?path=%2Fagents%2Fmain";
@@ -84,32 +84,27 @@ test("subscribe asks for a day, hands the server's grant on, and sets the renewa
     ttlMs: 24 * HOUR_MS,
   });
   // after two thirds of the hour, a script that subscribes again from the grant's cursor
-  expect(context).toMatchObject({
-    schedules: [
+  expect(context.schedules).toHaveLength(1);
+  const key = z
+    .tuple([z.literal("mcp-subscription"), z.string().regex(/^[0-9a-f]{32}$/)])
+    .parse(context.schedules[0]?.set?.key);
+  expect(context.schedules[0]?.set).toEqual({
+    key,
+    when: { afterMs: 40 * 60_000 },
+    events: [
       {
-        set: {
-          key: ["mcp-subscription", expect.stringMatching(/^[0-9a-f]{32}$/)],
-          when: { afterMs: 40 * 60_000 },
-          events: [
-            {
-              type: "events.iterate.com/itx/run-requested",
-              payload: {
-                code: followUpScript({
-                  server: SHOP,
-                  options: { headers },
-                  call: ["subscribe", "pet.adopted", { species: "beagle" }, { cursor: "7" }],
-                  failed: {
-                    type: "events.iterate.com/mcp/subscription-ended",
-                    payload: {
-                      server: SHOP,
-                      name: "pet.adopted",
-                      arguments: { species: "beagle" },
-                    },
-                  },
-                }),
-              },
+        type: "events.iterate.com/itx/run-requested",
+        payload: {
+          code: followUpScript({
+            server: SHOP,
+            options: { headers },
+            key,
+            call: ["subscribe", "pet.adopted", { species: "beagle" }, { cursor: "7" }],
+            failed: {
+              type: "events.iterate.com/mcp/subscription-ended",
+              payload: { server: SHOP, name: "pet.adopted", arguments: { species: "beagle" } },
             },
-          ],
+          }),
         },
       },
     ],
@@ -118,17 +113,68 @@ test("subscribe asks for a day, hands the server's grant on, and sets the renewa
 });
 
 test.for([
-  // sooner, and the kernel's loop guard would count the renewals as one fast chain
-  { name: "a grant of a minute", grantMs: 60_000, afterMs: 2 * 60_000 },
+  // two thirds of four minutes
+  { name: "a grant of four minutes", grantMs: 4 * 60_000, afterMs: 160_000 },
+  // sooner than two minutes, and the kernel's loop guard would count the renewals as one fast chain
+  { name: "a grant of two and a half minutes", grantMs: 150_000, afterMs: 2 * 60_000 },
   { name: "a grant of thirty days", grantMs: 30 * 24 * HOUR_MS, afterMs: 24 * HOUR_MS },
 ])("the renewal of $name is set within its bounds", async ({ grantMs, afterMs }) => {
   vi.useFakeTimers({ toFake: ["Date"], now: NOW });
   onTestFinished(() => void vi.useRealTimers());
   const context = contextOfFake({ grantMs });
   const mcp = await connectToMcp(context.itx, SHOP, {}, webhook);
-  await mcp.subscribe("pet.adopted");
+  expect(await mcp.subscribe("pet.adopted")).not.toHaveProperty("notRenewed");
   expect(context.schedules).toMatchObject([{ set: { when: { afterMs } } }]);
   await mcp.close();
+});
+
+test("a grant that is over before a renewal may run is not renewed, and says so", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+  onTestFinished(() => void vi.useRealTimers());
+  const context = contextOfFake({});
+  const mcp = await connectToMcp(context.itx, SHOP, {}, webhook);
+  await mcp.subscribe("pet.adopted");
+  // the server's next grant lasts a minute: a renewal after two minutes would come after the lapse
+  context.grant(60_000);
+  const lapse = new Date(NOW + 60_000).toISOString();
+  expect(await mcp.subscribe("pet.adopted")).toMatchObject({
+    refreshBefore: lapse,
+    notRenewed: `the server's grant lasts 60 seconds, and a context renews no sooner than after 120. Nothing renews the subscription: it lapses at ${lapse}`,
+  });
+  // and the renewal that the hour's grant had set is the subscription's no more
+  expect(context.schedules).toMatchObject([{ set: {} }, { cancel: context.schedules[0]?.set?.key }]);
+  await mcp.close();
+});
+
+test.for<{ written: string; headers: Record<string, string> }>([
+  { written: "the header authorization", headers: { authorization: "Bearer abc" } },
+  { written: "the header X-Api-Key", headers: { "X-Api-Key": "abc" } },
+])("a connection with $written written out is not renewed, and says so", async ({ headers }) => {
+  const context = contextOfFake({});
+  const mcp = await connectToMcp(context.itx, SHOP, { headers }, webhook);
+  const [name = ""] = Object.keys(headers);
+  expect(await mcp.subscribe("pet.adopted")).toMatchObject({
+    id: "sub_1",
+    notRenewed: expect.stringContaining(`the connection's header "${name}" is written out`),
+  });
+  // no script, so no copy of the credential in the context's log
+  expect(context.schedules).toEqual([]);
+  await mcp.close();
+});
+
+test.for<{ url: string; headers: Record<string, string>; why: string | null }>([
+  { url: SHOP, headers: {}, why: null },
+  { url: SHOP, headers: { authorization: 'Bearer getSecret("/secrets/shop")' }, why: null },
+  { url: SHOP, headers: { "accept-language": "en", "x-tenant": "acme" }, why: null },
+  { url: `${SHOP}?api_key=getSecret("/secrets/shop")`, headers: {}, why: null },
+  { url: `${SHOP}?page=2`, headers: {}, why: null },
+  { url: SHOP, headers: { Cookie: "sid=abc" }, why: 'header "Cookie"' },
+  { url: `${SHOP}?api_key=abc`, headers: {}, why: 'address\'s parameter "api_key"' },
+  { url: "https://shop:hunter2@petshop.test/mcp", headers: {}, why: "address's password" },
+])("whyNoFollowUp of $url with $headers names $why", ({ url, headers, why }) => {
+  const reason = whyNoFollowUp(url, { headers });
+  if (why === null) expect(reason).toBeNull();
+  else expect(reason).toContain(`the connection's ${why} is written out`);
 });
 
 test("a grant that never lapses sets no renewal", async () => {
@@ -140,17 +186,26 @@ test("a grant that never lapses sets no renewal", async () => {
 });
 
 test("the renewal's script subscribes again from the cursor, which sets the next renewal", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+  onTestFinished(() => void vi.useRealTimers());
   const context = contextOfFake({});
   const mcp = await connectToMcp(context.itx, SHOP, {}, webhook);
   await mcp.subscribe("pet.adopted", { species: "beagle" });
   const [first] = context.schedules;
+  const key = first?.set?.key;
   expect(await context.runScheduled(first)).toMatchObject({ id: "sub_1" });
   expect(context.sent.at(-1)).toMatchObject({
     method: "events/subscribe",
     params: { name: "pet.adopted", arguments: { species: "beagle" }, cursor: "7" },
   });
-  // the same key, so the context holds one renewal for one subscription
-  expect(context.schedules).toMatchObject([first, { set: { key: first?.set?.key } }]);
+  // The script's first act is its claim: the same key, set to the second try, two minutes on.
+  // The next renewal takes the claim's place, so the context holds one schedule for one
+  // subscription at every moment.
+  expect(context.schedules).toMatchObject([
+    first,
+    { set: { key, when: { afterMs: 2 * 60_000 } } },
+    { set: { key, when: { afterMs: 40 * 60_000 } } },
+  ]);
   expect(context).toMatchObject({ appended: [] });
   await mcp.close();
 });
@@ -159,30 +214,129 @@ test("a renewal that fails twice, two minutes apart, tells the context that the 
   const context = contextOfFake({});
   const mcp = await connectToMcp(context.itx, SHOP, {}, webhook);
   await mcp.subscribe("pet.adopted", { species: "beagle" });
+  const [first] = context.schedules;
+  const key = first?.set?.key;
   context.refuse("Forbidden: access was revoked");
-  vi.useFakeTimers({ toFake: ["setTimeout"] });
-  onTestFinished(() => void vi.useRealTimers());
-  const renewed = context.runScheduled(context.schedules[0]);
-  const failure = expect(renewed).rejects.toThrow("Forbidden: access was revoked");
-  await vi.advanceTimersByTimeAsync(2 * 60_000);
-  await failure;
+  // the first try: its claim is the second try, and that stands when the try fails
+  await expect(context.runScheduled(first)).rejects.toThrow("Forbidden: access was revoked");
+  expect(context.schedules).toMatchObject([first, { set: { key, when: { afterMs: 120_000 } } }]);
+  expect(context).toMatchObject({ appended: [] });
+  // the second try, as the schedule fires it: its claim is the fact that it did not end
+  await expect(context.runScheduled(context.schedules[1])).rejects.toThrow(
+    "Forbidden: access was revoked",
+  );
   expect(context.sent.filter(({ method }) => method === "events/subscribe")).toHaveLength(3);
-  // the fact names the subscription and the server's own reason
-  expect(context).toMatchObject({
-    appended: [
-      {
-        type: "events.iterate.com/mcp/subscription-ended",
-        payload: {
-          server: SHOP,
-          name: "pet.adopted",
-          arguments: { species: "beagle" },
-          error: expect.stringContaining("Forbidden: access was revoked"),
-        },
+  // the fact names the subscription and the server's own reason, once
+  const ended = {
+    type: "events.iterate.com/mcp/subscription-ended",
+    payload: { server: SHOP, name: "pet.adopted", arguments: { species: "beagle" } },
+  };
+  expect(context.appended).toEqual([
+    {
+      ...ended,
+      payload: {
+        ...ended.payload,
+        error: expect.stringContaining("Forbidden: access was revoked"),
       },
-    ],
+    },
+  ]);
+  // the last claim would have said so by itself after eleven minutes; the script took it away,
+  // and nothing subscribes again
+  expect(context.schedules.slice(2)).toEqual([
+    {
+      set: {
+        key,
+        when: { afterMs: 11 * 60_000 },
+        events: [
+          {
+            ...ended,
+            payload: { ...ended.payload, error: "the last try of the follow-up did not end" },
+          },
+        ],
+      },
+    },
+    { cancel: key },
+  ]);
+  await mcp.close();
+});
+
+test("a renewal on a context whose rules give its code no schedules tells the context at once", async () => {
+  const context = contextOfFake({});
+  const mcp = await connectToMcp(context.itx, SHOP, {}, webhook);
+  await mcp.subscribe("pet.adopted");
+  const refused = 'no rewrite rule matches "itx.schedules.set(...)"';
+  const schedules = { set: async () => Promise.reject(new Error(refused)) };
+  await expect(context.runScheduled(context.schedules[0], { schedules })).rejects.toThrow(refused);
+  // nothing was asked of the server, and the end is no silence
+  expect(context.sent.filter(({ method }) => method === "events/subscribe")).toHaveLength(1);
+  expect(context.appended).toEqual([
+    {
+      type: "events.iterate.com/mcp/subscription-ended",
+      payload: {
+        server: SHOP,
+        name: "pet.adopted",
+        arguments: {},
+        error: `the follow-up could not hold its schedule: ${refused}`,
+      },
+    },
+  ]);
+  await mcp.close();
+});
+
+test("a renewal that gets a grant which the context does not renew tells the context", async () => {
+  const context = contextOfFake({});
+  const mcp = await connectToMcp(context.itx, SHOP, {}, webhook);
+  await mcp.subscribe("pet.adopted");
+  const [first] = context.schedules;
+  context.grant(60_000);
+  expect(await context.runScheduled(first)).toMatchObject({
+    notRenewed: expect.stringContaining("the server's grant lasts 60 seconds"),
   });
-  // no renewal after the first: nothing subscribes again
-  expect(context.schedules).toHaveLength(1);
+  expect(context.appended).toMatchObject([
+    {
+      type: "events.iterate.com/mcp/subscription-ended",
+      payload: { name: "pet.adopted", error: expect.stringContaining("lasts 60 seconds") },
+    },
+  ]);
+  // the claim went with the fact: no schedule stands
+  expect(context.schedules.at(-1)).toEqual({ cancel: first?.set?.key });
+  await mcp.close();
+});
+
+test("a renewal that unsubscribe overtakes sets no renewal, ends what it subscribed, and writes no end", async () => {
+  const context = contextOfFake({});
+  const mcp = await connectToMcp(context.itx, SHOP, {}, webhook);
+  await mcp.subscribe("pet.adopted");
+  const [first] = context.schedules;
+  // `unsubscribe` runs while the server answers the renewal: it finds the renewal's claim
+  context.whileSubscribing(async () => {
+    context.whileSubscribing(async () => undefined);
+    await mcp.unsubscribe("pet.adopted");
+  });
+  expect(await context.runScheduled(first)).toMatchObject({
+    notRenewed: "the subscription was ended, or subscribed again, while this renewal ran",
+  });
+  expect(context.schedules.map((row) => (row.set ? "set" : "cancel"))).toEqual([
+    "set",
+    "set",
+    "cancel",
+  ]);
+  // the server was asked to end it twice: by `unsubscribe`, and by the renewal for what it made
+  expect(context.sent.map(({ method }) => method).filter((m) => m.startsWith("events/"))).toEqual([
+    "events/subscribe",
+    "events/subscribe",
+    "events/unsubscribe",
+    "events/unsubscribe",
+  ]);
+  expect(context.appended).toEqual([]);
+
+  // a renewal whose claim is gone before it asks the server asks nothing
+  await mcp.subscribe("pet.created");
+  const sent = context.sent.length;
+  await expect(mcp.subscribe("pet.created", {}, { claim: 0 })).rejects.toThrow(
+    "the subscription was ended, or subscribed again, while this renewal ran",
+  );
+  expect(context.sent).toHaveLength(sent);
   await mcp.close();
 });
 
@@ -260,15 +414,18 @@ type Scheduled = { set?: { key: unknown; when: unknown; events: unknown[] }; can
  *  the server got (its method, its `Mcp-Name` header, its params, the capabilities it declared),
  *  each schedule set or cancelled, and each event appended. `runScheduled` runs the script of a
  *  schedule as the context would: with an `itx` whose `connectToMcp` is this connection's.
- *  `grantMs`: how long the server's grant lasts, or null for one that never lapses. `declared`:
- *  where the server declares MCP Events, which `declare` changes for every later connection. */
+ *  `grantMs`: how long the server's grant lasts, or null for one that never lapses; `grant`
+ *  changes it for later grants. `declared`: where the server declares MCP Events, which `declare`
+ *  changes for every later connection. `whileSubscribing`: what happens on the context while the
+ *  server answers `events/subscribe`. */
 function contextOfFake({
   declared = "extensions",
-  grantMs = HOUR_MS,
+  grantMs: firstGrantMs = HOUR_MS,
 }: {
   declared?: "extensions" | "sketch" | "none";
   grantMs?: number | null;
 }) {
+  let grantMs = firstGrantMs;
   let declares = declared;
   let refusal: string | undefined;
   const refuseIfAsked = () => {
@@ -305,8 +462,9 @@ function contextOfFake({
     server.server.setRequestHandler(
       "events/subscribe",
       { params: Named, result: AnyResult },
-      () => {
+      async () => {
         refuseIfAsked();
+        await subscribing?.();
         return {
           id: "sub_1",
           refreshBefore: grantMs === null ? null : new Date(Date.now() + grantMs).toISOString(),
@@ -344,6 +502,32 @@ function contextOfFake({
     [];
   const schedules: Scheduled[] = [];
   const appended: unknown[] = [];
+  // THE CONTEXT'S SCHEDULES, as the kernel keeps them: `schedules` is every `set` and `cancel` in
+  // order, and a row's place is its offset. The schedule of a key stands while its newest row is
+  // a `set` that has not fired. A receipt cancels the one definition that it names.
+  const fired = new Set<Scheduled>();
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const standing = (key: unknown) => {
+    const at = schedules.findLastIndex((row) => same(row.set?.key, key) || same(row.cancel, key));
+    const row = schedules[at];
+    return row?.set && !fired.has(row) ? { ...row.set, scheduledAtOffset: at } : null;
+  };
+  const Receipt = z.object({ key: z.string(), scheduledAtOffset: z.number() });
+  const scheduleTable = {
+    set: async (set: NonNullable<Scheduled["set"]>) => ({
+      key: JSON.stringify(set.key),
+      scheduledAtOffset: schedules.push({ set }) - 1,
+    }),
+    get: async (key: unknown) => standing(key),
+    cancel: async (named: unknown) => {
+      const receipt = Receipt.safeParse(named);
+      if (!receipt.success) return void schedules.push({ cancel: named });
+      const key: unknown = JSON.parse(receipt.data.key);
+      if (standing(key)?.scheduledAtOffset === receipt.data.scheduledAtOffset)
+        schedules.push({ cancel: key });
+    },
+  };
+  let subscribing: (() => Promise<void>) | undefined;
   const Sent = z.object({
     method: z.string(),
     params: z
@@ -369,21 +553,7 @@ function contextOfFake({
       }
       return await handler.fetch(request);
     },
-    builtins: {
-      schedules: {
-        set: async (set: NonNullable<Scheduled["set"]>) => void schedules.push({ set }),
-        get: async (key: unknown) => {
-          // the newest word on a key decides whether its schedule stands
-          const last = schedules.findLast((row) =>
-            [row.set?.key, row.cancel].some(
-              (named) => JSON.stringify(named) === JSON.stringify(key),
-            ),
-          );
-          return last?.set || null;
-        },
-        cancel: async (cancel: unknown) => void schedules.push({ cancel }),
-      },
-    },
+    builtins: { schedules: scheduleTable },
     // the cast: the connection uses `fetch` and its schedules alone of a context's itx
   } as unknown as LibraryItx;
   return {
@@ -393,16 +563,23 @@ function contextOfFake({
     appended,
     refuse: (message: string) => void (refusal = message),
     declare: (next: typeof declares) => void (declares = next),
-    runScheduled: async (scheduled: Scheduled | undefined) => {
+    grant: (ms: number) => void (grantMs = ms),
+    whileSubscribing: (hook: () => Promise<void>) => void (subscribing = hook),
+    runScheduled: async (scheduled: Scheduled | undefined, masked?: { schedules: unknown }) => {
       const { code } = z
         .object({ payload: z.object({ code: z.string() }) })
         .parse(scheduled?.set?.events[0]).payload;
+      // a schedule that fires is the context's no more
+      if (scheduled) fired.add(scheduled);
       // the script is the text of a function of the context's itx, as the kernel runs it
       const script: (itx: unknown) => Promise<unknown> = runInThisContext(`(${code})`);
       return await script({
         connectToMcp: (server: string, options: { headers?: Record<string, string> }) =>
           connectToMcp(itx, server, options, webhook),
         append: async (event: unknown) => void appended.push(event),
+        schedules: scheduleTable,
+        // what the context's rules take from its own code, for a context that is held
+        ...masked,
       });
     },
   };
