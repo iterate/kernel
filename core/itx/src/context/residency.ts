@@ -68,7 +68,10 @@ export class Residency {
   }
 
   // Borrowed stubs and open sockets keep the actor resident on the edge (workerd#6800), so a timer
-  // releases them. A pending timer itself holds off eviction and hibernation, billed.
+  // releases them. A pending timer itself holds off eviction and hibernation, billed. A pin call
+  // is a use of them: a library hop, a call of a lent stub, and every call into the context until
+  // its answer's body has ended (iterate-context-durable-object.ts `invoke`), so that nothing is
+  // let go while an answer still arrives over it.
   #pinReleaseTimer: ReturnType<typeof setTimeout> | undefined;
   #pinCallsInFlight = 0;
 

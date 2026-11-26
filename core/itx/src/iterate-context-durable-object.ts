@@ -66,6 +66,7 @@ import { ALARM_MAX_REARMS, AlarmCoordinator } from "./alarm-coordinator.ts";
 import { ancestorPathsOf, DurableObjectNameCodec } from "./context/paths.ts";
 import { expressionFetchErrorAnswer } from "./unavailable.ts";
 import { contexts, deployId, itxEntrypointFor, itxHost, type LibraryItx } from "./host.ts";
+import { untilBodyEnds } from "./context/answer-body.ts";
 import { Connections } from "./context/connections.ts";
 import { executeScript, runSettlementOf, settlementOfRun } from "./context/run.ts";
 import { metrics } from "./metrics.ts";
@@ -1427,18 +1428,40 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       );
     this.#awakeSocket.entered();
     this.#residency.inboundCallStarted();
+    // THE CALL USES THIS CONTEXT'S PINS UNTIL ITS ANSWER HAS ENDED, BODY AND ALL. A held
+    // connection's socket and a lent stub are let go 30 s after the last use of them
+    // (residency.ts), and an answer's body arrives over them after the call has answered: a
+    // model's answer through a lent AI binding takes minutes. Until 26 Nov 2026 only the hop that
+    // opened a connection counted, so every such body was cut 30 s after that hop ("ReadableStream
+    // received over RPC disconnected prematurely").
+    this.#residency.pinCallStarted();
     // An approved act's text is for this one call (`Caller.approvedAct`).
     const { approvedAct, ...asCalled } = caller;
-    const result = await (
-      approvedAct
-        ? this.#callerStorage.run(asCalled, () =>
-            this.#itxExpressionResolver.invokeApproved(approvedAct, call, args),
-          )
-        : this.#invokeInProcess(call, args, caller)
-    ).finally(() => this.#residency.inboundCallEnded(caller.app === true));
+    let result: unknown;
+    try {
+      result = await (
+        approvedAct
+          ? this.#callerStorage.run(asCalled, () =>
+              this.#itxExpressionResolver.invokeApproved(approvedAct, call, args),
+            )
+          : this.#invokeInProcess(call, args, caller)
+      ).finally(() => this.#residency.inboundCallEnded(caller.app === true));
+    } catch (error) {
+      this.#residency.pinCallEnded();
+      throw error;
+    }
     // Every Workers-RPC caller arrives here, so the caller's session ends with the call, whatever
     // the caller disposes.
-    return itxAnswerDetachedFromSession(result, call, args);
+    return untilBodyEnds(itxAnswerDetachedFromSession(result, call, args), (how) => {
+      this.#residency.pinCallEnded();
+      // a body that nobody reads must not keep the pins, and with them this context, for good
+      if (how === "unread")
+        console.warn({
+          event: "iterate-context.answer-body-unread",
+          path: this.#durableObjectAddress.path,
+          call: normalizedItxExpression(call).map(itxExpressionStepName).join(".").slice(0, 200),
+        });
+    });
   }
 
   // A thrown error can lose its `code` between runtimes (since workerd v1.20261030.1), and a gradual
