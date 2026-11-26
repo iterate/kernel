@@ -1,10 +1,11 @@
-// mind-made-telemetry-tables.ts — THE TELEMETRY TABLES THAT A MIND MADE ITSELF, AS A RESOURCE. A
-// stack with no telemetry token makes the bucket and the streams. The mind's own code, with a
-// token of the account that a member gave it, may have made the catalog, the sinks and the
-// pipelines on them; the default config has no code that makes them. This resource makes
-// nothing. Its delete removes what the mind made, with the deploy's own credential: the
-// pipelines, then the sinks, then the catalog with its tables. It reads the bucket's and the
-// streams' names from their resources, so a destroy runs it before they go.
+// mind-made-telemetry-tables.ts — THE TELEMETRY TABLES THAT A MIND MADE ITSELF, AS A RESOURCE
+// THAT A DEPLOY ONLY DELETES. Until 26 Nov 2026 a stack with no telemetry token made a bucket and
+// three streams, and declared this resource beside them. Until 25 Nov 2026 the mind's own code,
+// with a token that a member gave it, could make a catalog, sinks and pipelines on them. A stack
+// declares none of this now (./stack.ts), so the next deploy of such a stack deletes the state's
+// row of this resource, before the bucket and the streams that the row names. Its delete removes
+// what the mind made, with the deploy's own credential: the pipelines, then the sinks, then the
+// catalog with its tables. The provider stays for that delete alone.
 import type * as Cloudflare from "@alchemy.run/cloudflare";
 import * as pipelines from "@distilled.cloud/cloudflare/pipelines";
 import * as catalog from "@distilled.cloud/cloudflare/r2-data-catalog";
@@ -14,7 +15,7 @@ import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 
-export type MindMadeTelemetryTables = Resource<
+type MindMadeTelemetryTables = Resource<
   "Iterate.MindMadeTelemetryTables",
   {
     accountId: string;
@@ -28,7 +29,7 @@ export type MindMadeTelemetryTables = Resource<
   never,
   Cloudflare.Providers
 >;
-export const MindMadeTelemetryTables = Resource<MindMadeTelemetryTables>(
+const MindMadeTelemetryTables = Resource<MindMadeTelemetryTables>(
   "Iterate.MindMadeTelemetryTables",
 );
 

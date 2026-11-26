@@ -338,7 +338,7 @@ for (const name of ["full-cloudflare, no mail forward", "external mind, no mail 
     }
   });
 
-void test("telemetry modes: minted keeps both AccountApiToken resources, given uses TelemetryToken, and off makes the bucket and streams but no token, catalog, sink or pipeline, while other Workers stay identical", async () => {
+void test("telemetry modes: minted keeps its AccountApiToken, given uses TelemetryToken, and off makes no bucket, stream, export, token, catalog, sink or pipeline, while the other Workers' bindings stay identical", async () => {
   const config = MindConfig.parse(CASES["full-cloudflare, no mail forward"]);
   const runMode = (telemetryMode: TelemetryMode) =>
     Effect.runPromise(declaredOf(config, { telemetryMode }) as Effect.Effect<Declared>);
@@ -378,20 +378,13 @@ void test("telemetry modes: minted keeps both AccountApiToken resources, given u
   assert.equal(given.resources.TelemetryToken, "Iterate.TelemetryToken");
   assert.equal(given.resources.TelemetryCatalogToken, undefined);
   assert.equal(given.resources.TelemetryAnalyticsToken, undefined);
-  // the tables that a mind made itself are only an "off" stack's
-  assert.equal(given.resources.TelemetryTablesOfTheMind, undefined);
-  assert.equal(minted.resources.TelemetryTablesOfTheMind, undefined);
 
-  // Off mode binds the three streams and declares the bucket, the streams and the destinations,
-  // and no token, catalog, sink or pipeline
+  // Off mode binds what reads Cloudflare's own datasets and writes `metrics`, and declares
+  // nothing of Pipelines or R2 for telemetry, and no export of logs and spans
   assert.deepEqual(off.workers.Telemetry, [
     "ANALYTICS:analytics",
-    "EVENTS:Cloudflare.Pipelines.Stream Telemetry_events_stream",
     "ITERATE:plain_text",
-    "ITERATE__OTLP_SECRET:output of TelemetryOtlpSecret.text",
-    "LOGS:Cloudflare.Pipelines.Stream Telemetry_logs_stream",
     "METRICS:Cloudflare.AnalyticsEngine.Dataset",
-    "SPANS:Cloudflare.Pipelines.Stream Telemetry_spans_stream",
   ]);
   for (const declared of [
     "TelemetryBucket",
@@ -400,10 +393,17 @@ void test("telemetry modes: minted keeps both AccountApiToken resources, given u
     "Telemetry_spans_stream",
     "Telemetry_logs",
     "Telemetry_traces",
-    "TelemetryTablesOfTheMind",
   ])
-    assert.ok(off.resources[declared], `${declared} should be declared when off`);
+    assert.ok(given.resources[declared] && minted.resources[declared], `${declared} with tables`);
   for (const omitted of [
+    "TelemetryBucket",
+    "TelemetryOtlpSecret",
+    "Telemetry_events_stream",
+    "Telemetry_logs_stream",
+    "Telemetry_spans_stream",
+    "Telemetry_logs",
+    "Telemetry_traces",
+    "TelemetryTablesOfTheMind",
     "TelemetryToken",
     "TelemetryCatalogToken",
     "TelemetryAnalyticsToken",

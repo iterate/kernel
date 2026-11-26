@@ -92,7 +92,8 @@ export class Telemetry extends WorkerEntrypoint<Env> implements TelemetryService
         message: "rows over 1 MB, which no stream takes, never reach the events table",
         count: dropped,
       });
-    for (const chunk of sends(rows)) await this.env.EVENTS.send(chunk);
+    // a stack with no telemetry tables has no stream: its events are counted in `metrics` alone
+    if (this.env.EVENTS) for (const chunk of sends(rows)) await this.env.EVENTS.send(chunk);
     writeEventPoints(this.env.METRICS, all);
   }
 

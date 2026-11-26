@@ -8,8 +8,9 @@
 //   mind       the one Worker that hosts the mind's contexts, its repos, files and sandboxes
 //   boundary   the only Worker on the mind's zones: every request and every mail comes in here
 //
-// One more address is public: the telemetry Worker's, on workers.dev, where Cloudflare posts the
-// other Workers' logs and spans with a bearer secret. It answers nothing else.
+// One more address is public on a stack that has telemetry tables: the telemetry Worker's, on
+// workers.dev, where Cloudflare posts the other Workers' logs and spans with a bearer secret. It
+// answers nothing else.
 //
 // `config.topology` says where the mind runs. "full-cloudflare": the mind Worker is in this stack.
 // "external-mind-connects-into-cloudflare-boundary": it runs on a machine of the owner's and
@@ -18,7 +19,7 @@
 //
 // The stack generates four keys (three with an external mind) and keeps one owner-created
 // telemetry API token in state, when it is given one. With a token it makes the telemetry
-// tables; with none it makes their bucket and streams and no tables, and the mind reads
+// tables. With none it makes nothing of Pipelines or R2 for telemetry, and the mind reads
 // Cloudflare's own datasets and `metrics` through `itx.telemetry.query`. It makes no OAuth client: a
 // member connects the mind to the account through Cloudflare's MCP server, for which the mind is
 // its own client (core/configs/default/cloudflare.ts).
@@ -44,7 +45,7 @@ import { kernelCommit } from "./kernel-commit.ts";
 import { CatalogTablesOfSinks } from "./catalog-tables-of-sinks.ts";
 import { type MindConfig, namesOf } from "./config.ts";
 import { bindAnalyticsSql } from "./analytics-sql-binding.ts";
-import { MindMadeTelemetryTables, telemetryTableNames } from "./mind-made-telemetry-tables.ts";
+import { telemetryTableNames } from "./mind-made-telemetry-tables.ts";
 import { REALTIME_SFU, realtimeConfigOf, TURN_KEY } from "./realtime.ts";
 import { type TelemetryMode, TelemetryToken } from "./telemetry-token.ts";
 
@@ -99,59 +100,54 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
     // ── keys, generated once and kept in the stack's state: each is a secret of its Worker ──
     const atRestKey = yield* Alchemy.makeRandom("SecretsAtRestKey", KEY);
     const authSigningKey = yield* Alchemy.makeRandom("AuthSigningKey", KEY);
-    const otlpSecret = yield* Alchemy.makeRandom("TelemetryOtlpSecret", KEY);
 
     // ── telemetry: first, because every other Worker exports its logs and spans to it ──
     // Three modes (./telemetry-token.ts `telemetryModeOf`):
-    //   - "minted": two stack-managed AccountApiToken resources.
+    //   - "minted": a stack-managed AccountApiToken.
     //   - "given": one owner-created TelemetryToken kept in state.
-    //   A deploy takes no new token, so a stack's mode never changes from "off".
-    //   - "off": no token. The bucket, the streams and the OTLP destinations are made, and no
-    //     catalog, sink or pipeline. A destroy removes the ones that the mind's own code made
-    //     (./mind-made-telemetry-tables.ts). A stream with no pipeline keeps what it is sent,
-    //     and a pipeline made later writes it into the table (measured on 20 Nov 2026).
-    const telemetryBucket = yield* Cloudflare.R2.Bucket("TelemetryBucket", {
-      name: names.telemetryBucket,
-      forceDestroy: true,
-      // A sink leaves multipart uploads open, and a destroy can abort them only with a token
-      // that it can read. With this rule R2 aborts them itself after a day.
-      lifecycleRules: [
-        {
-          id: "abort-stale-uploads",
-          abortMultipartUploadsTransition: { condition: { type: "Age", maxAge: 86_400 } },
-        },
-      ],
-    });
-    /** The stream that a Worker writes, one for each table. A changed schema replaces the stream,
-     *  and what the old one still held is lost: a column change is a new table. */
-    const streamOf = (table: "events" | "logs" | "spans") =>
-      Cloudflare.Pipelines.Stream(`Telemetry_${table}_stream`, {
-        name: telemetryTableNames(names.telemetryTables, table).stream,
-        format: { type: "json" },
-        http: false,
-        workerBinding: { enabled: true },
-        schema: TelemetryStreamFields.parse(
-          JSON.parse(readFileSync(core(`telemetry-worker/schemas/${table}.json`), "utf8")),
-        ),
-      });
-    const streams = {
-      EVENTS: yield* streamOf("events"),
-      LOGS: yield* streamOf("logs"),
-      SPANS: yield* streamOf("spans"),
-    };
-    // The tables that the mind made itself, which a destroy removes before the bucket and the
-    // streams go. A stack's mode never changes, so a live stack never loses this resource.
-    if (telemetryMode === "off")
-      yield* MindMadeTelemetryTables("TelemetryTablesOfTheMind", {
-        accountId,
-        bucket: telemetryBucket.bucketName,
-        streams: [streams.EVENTS.name, streams.LOGS.name, streams.SPANS.name],
-        tables: names.telemetryTables,
-      });
-    let telemetryTokenBindings:
-      | { ITERATE__CATALOG_TOKEN: Output.Output<Redacted.Redacted<string>> }
+    //   - "off": no token, and a deploy takes no new one, so a stack's mode never changes from
+    //     "off". Such a stack has no tables, so it makes nothing that only fills them: no bucket,
+    //     no stream, no sink, no pipeline, and no export of the other Workers' logs and spans.
+    //     Its mind reads Cloudflare's own datasets and `metrics`.
+    /** What the telemetry Worker binds for the tables: their streams, the token that reads them,
+     *  and the secret of the export that fills two of them. */
+    let tables:
+      | (Record<"EVENTS" | "LOGS" | "SPANS", Cloudflare.Pipelines.Stream> & {
+          ITERATE__CATALOG_TOKEN: Output.Output<Redacted.Redacted<string>>;
+          ITERATE__OTLP_SECRET: Output.Output<Redacted.Redacted<string>>;
+        })
       | undefined;
     if (telemetryMode !== "off") {
+      const otlpSecret = yield* Alchemy.makeRandom("TelemetryOtlpSecret", KEY);
+      const telemetryBucket = yield* Cloudflare.R2.Bucket("TelemetryBucket", {
+        name: names.telemetryBucket,
+        forceDestroy: true,
+        // A sink leaves multipart uploads open, and a destroy can abort them only with a token
+        // that it can read. With this rule R2 aborts them itself after a day.
+        lifecycleRules: [
+          {
+            id: "abort-stale-uploads",
+            abortMultipartUploadsTransition: { condition: { type: "Age", maxAge: 86_400 } },
+          },
+        ],
+      });
+      /** The stream that a Worker writes, one for each table. A changed schema replaces the
+       *  stream, and what the old one still held is lost: a column change is a new table. */
+      const streamOf = (table: "events" | "logs" | "spans") =>
+        Cloudflare.Pipelines.Stream(`Telemetry_${table}_stream`, {
+          name: telemetryTableNames(names.telemetryTables, table).stream,
+          format: { type: "json" },
+          http: false,
+          workerBinding: { enabled: true },
+          schema: TelemetryStreamFields.parse(
+            JSON.parse(readFileSync(core(`telemetry-worker/schemas/${table}.json`), "utf8")),
+          ),
+        });
+      const streams = {
+        EVENTS: yield* streamOf("events"),
+        LOGS: yield* streamOf("logs"),
+        SPANS: yield* streamOf("spans"),
+      };
       let catalogTokenValue: Output.Output<Redacted.Redacted<string>>;
       if (telemetryMode === "minted") {
         // The stack-managed catalog token keeps existing sinks bound to the credential they were
@@ -223,7 +219,11 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
           sql: Output.interpolate`INSERT INTO ${sink.name} SELECT * FROM ${stream.name}`,
         });
       }
-      telemetryTokenBindings = { ITERATE__CATALOG_TOKEN: catalogTokenValue };
+      tables = {
+        ...streams,
+        ITERATE__CATALOG_TOKEN: catalogTokenValue,
+        ITERATE__OTLP_SECRET: otlpSecret,
+      };
     }
     const telemetryMetrics = yield* Cloudflare.AnalyticsEngine.Dataset("TELEMETRY_METRICS", {
       dataset: names.telemetryMetrics,
@@ -235,13 +235,14 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
       // never exported to itself: a failure to land would make more of what failed to land
       observability: { ...KEEP_ALL, logs: { ...KEEP_ALL, invocationLogs: true }, traces },
       // Cloudflare's export posts to this workers.dev address. The other Workers name the
-      // export's destinations, so the intake cannot be behind one of them.
-      workersDev: { enabled: true, previewsEnabled: false },
+      // export's destinations, so the intake cannot be behind one of them. A stack with no
+      // tables has no export, and its telemetry Worker has no public address.
+      workersDev: { enabled: Boolean(tables), previewsEnabled: false },
       env: {
         ITERATE: JSON.stringify({
           ...sharedConfigOf(config),
           accountId,
-          telemetryBucketName: names.telemetryBucket,
+          ...(tables && { telemetryBucketName: names.telemetryBucket }),
           metricsDatasetName: names.telemetryMetrics,
           // an external mind writes no log to Cloudflare, and no Worker writes its events
           workerNamesThatQueriesReadWhole: mindIsInTheStack
@@ -259,22 +260,26 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
           ],
           eventsWriterName: mindIsInTheStack ? names.mind : "external-mind",
         }),
-        ITERATE__OTLP_SECRET: otlpSecret,
-        ...telemetryTokenBindings,
-        ...streams,
+        ...tables,
         METRICS: telemetryMetrics,
       },
     });
     // `ANALYTICS`: Cloudflare's own datasets, read with no token and cut to the mind's rows
     // (core/telemetry-worker/src/store-query.ts)
     yield* bindAnalyticsSql(telemetry, "ANALYTICS");
-    const telemetryDestination = (dataset: "logs" | "traces") =>
+    // Cloudflare's export of the other Workers' logs and spans to the telemetry Worker, which
+    // lands them in the tables' streams: only a stack with tables has it.
+    const otlpSecret = tables?.ITERATE__OTLP_SECRET;
+    const telemetryDestination = (
+      dataset: "logs" | "traces",
+      secret: NonNullable<typeof otlpSecret>,
+    ) =>
       Cloudflare.Workers.ObservabilityDestination(`Telemetry_${dataset}`, {
         name: `${names.telemetry}-${dataset}`,
         url: Output.interpolate`${telemetry.url}/v1/${dataset}`,
         headers: {
-          authorization: Output.map(otlpSecret, (secret) =>
-            Redacted.make(`Bearer ${Redacted.value(secret)}`),
+          authorization: Output.map(secret, (value) =>
+            Redacted.make(`Bearer ${Redacted.value(value)}`),
           ),
         },
         logpushDataset: `opentelemetry-${dataset}`,
@@ -282,8 +287,8 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
         // a fresh workers.dev hostname is not routed everywhere yet (1042)
         skipPreflightCheck: true,
       });
-    const logsDestination = yield* telemetryDestination("logs");
-    const tracesDestination = yield* telemetryDestination("traces");
+    const logsDestination = otlpSecret && (yield* telemetryDestination("logs", otlpSecret));
+    const tracesDestination = otlpSecret && (yield* telemetryDestination("traces", otlpSecret));
 
     // ── the settings that the four Workers below share ──
     const sharedWorkerProps = {
@@ -292,11 +297,11 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
         logs: {
           ...KEEP_ALL,
           invocationLogs: true,
-          destinations: [logsDestination.slug],
+          ...(logsDestination && { destinations: [logsDestination.slug] }),
         },
         traces: {
           ...traces,
-          destinations: [tracesDestination.slug],
+          ...(tracesDestination && { destinations: [tracesDestination.slug] }),
         },
       },
       // a Durable Object runs a deploy's code at once, as the Worker in front of it does

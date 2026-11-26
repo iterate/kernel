@@ -8,8 +8,9 @@ import { z } from "zod";
 const own = {
   /** The Cloudflare account of the stack: both SQL APIs are addressed by it. */
   accountId: z.string().min(1),
-  /** The R2 bucket whose data catalog holds the tables `events`, `logs` and `spans`. */
-  telemetryBucketName: z.string().min(1),
+  /** The R2 bucket whose data catalog holds the tables `events`, `logs` and `spans`, on a stack
+   *  that has them. */
+  telemetryBucketName: z.string().min(1).optional(),
   /** The Analytics Engine dataset that a query reads as `metrics`. */
   metricsDatasetName: z.string().min(1),
   /** The Workers whose logs and spans a query reads whole: the mind's own. Of the stack's other
@@ -23,8 +24,8 @@ const own = {
    *  or `external-mind` when the mind runs outside the stack and no Worker writes its events. */
   eventsWriterName: z.string().min(1),
   /** What Cloudflare's OpenTelemetry export proves itself with. Set by the secret variable
-   *  `ITERATE__OTLP_SECRET`. */
-  otlpSecret: redacted(z.string().min(1)),
+   *  `ITERATE__OTLP_SECRET`, on a stack that has telemetry tables. */
+  otlpSecret: redacted(z.string().min(1)).optional(),
   /** The API token that reads `events`, `logs` and `spans` (R2 SQL), set by the secret variable
    *  `ITERATE__CATALOG_TOKEN` when telemetry tables are enabled. */
   catalogToken: redacted(z.string().min(1)).optional(),

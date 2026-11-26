@@ -20,8 +20,13 @@ export async function otlpResponse(request: Request, env: Env) {
       "core/telemetry-worker: Cloudflare's OpenTelemetry export posts to /v1/logs and /v1/traces (docs/telemetry.md)\n",
       { status: pathname === "/" ? 200 : 404 },
     );
-  // 503, not 401: the destination sends the batch again, so rotating the secret loses nothing
+  // A stack with no telemetry tables has no export, no secret and no stream: nothing lands.
   const { otlpSecret } = telemetryWorkerConfigOf(env);
+  if (!otlpSecret || !env.LOGS || !env.SPANS)
+    return new Response("core/telemetry-worker: this stack has no telemetry tables\n", {
+      status: 404,
+    });
+  // 503, not 401: the destination sends the batch again, so rotating the secret loses nothing
   if (!bearerMatches(request.headers.get("authorization"), otlpSecret.exposeSecret())) {
     console.warn({ event: "telemetry.secret-refused", pathname });
     return new Response(null, { status: 503 });

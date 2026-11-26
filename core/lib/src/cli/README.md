@@ -133,8 +133,8 @@ What it does, in order:
    another Worker, or with an A, AAAA, CNAME or MX record, is in use: the command says what is
    there and asks before it goes on. With your yes (or `--erase-records`) it erases every DNS
    record and Workers route of that domain, right before the deploy and after every other check.
-4. **Telemetry: no token.** The deploy makes the telemetry bucket and its streams, and no tables
-   (`events`, `logs`, `spans`). The mind reads Cloudflare's own datasets and `metrics` through
+4. **Telemetry: no token.** The deploy makes no telemetry tables (`events`, `logs`, `spans`), and
+   no bucket or Pipelines stream for them. The mind reads Cloudflare's own datasets and `metrics` through
    `itx.telemetry.query`, with no token (`onboarding/telemetry.md` of `/repos/onboarding`). A mind
    whose tables an earlier deploy made with a token keeps that token in the stack's state.
 5. **Workers Paid, R2 and Zero Trust.** It opens the page for each one that is off and waits

@@ -11,7 +11,7 @@ void test("the stack's variables become the Worker's settings, and a binding bes
     "iterate-example-com-boundary",
   ]);
   assert.equal(config.eventsWriterName, "iterate-example-com-mind");
-  assert.equal(config.otlpSecret.exposeSecret(), "the-otlp-secret");
+  assert.equal(config.otlpSecret?.exposeSecret(), "the-otlp-secret");
   assert.equal(config.catalogToken?.exposeSecret(), "the-catalog-token");
 });
 
@@ -21,16 +21,18 @@ void test("no secret prints", () => {
     assert.equal(printed.includes(secret), false);
 });
 
-void test("a missing otlpSecret is refused by its name, while catalogToken is optional", () => {
-  const { ITERATE__OTLP_SECRET: _, ...withoutOtlp } = stackVariables();
-  assert.throws(
-    () => telemetryWorkerConfigOf(withoutOtlp),
-    /ITERATE otlpSecret \(ITERATE__OTLP_SECRET\)/,
-  );
-
-  const { ITERATE__CATALOG_TOKEN: _catalog, ...withoutTelemetryToken } = stackVariables();
-  const config = telemetryWorkerConfigOf(withoutTelemetryToken);
+void test("a stack with no telemetry tables gives no otlpSecret, catalogToken or bucket name", () => {
+  const {
+    ITERATE__OTLP_SECRET: _,
+    ITERATE__CATALOG_TOKEN: _catalog,
+    ...noSecrets
+  } = stackVariables();
+  const { telemetryBucketName: _bucket, ...fields } = JSON.parse(noSecrets.ITERATE);
+  const config = telemetryWorkerConfigOf({ ITERATE: JSON.stringify(fields) });
+  assert.equal(config.otlpSecret, undefined);
   assert.equal(config.catalogToken, undefined);
+  assert.equal(config.telemetryBucketName, undefined);
+  assert.equal(config.metricsDatasetName, "iterate_example_com_metrics");
 });
 
 void test("one env is parsed once", () => {

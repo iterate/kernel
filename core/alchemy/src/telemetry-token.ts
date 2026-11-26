@@ -45,9 +45,8 @@ export const TelemetryToken = Resource<TelemetryToken>("Iterate.TelemetryToken")
  *    catalog token's `AccountApiToken` so catalog sinks keep their original credentials. The
  *    analytics token, which nothing reads since 22 Nov 2026, is not declared: a deploy deletes it.
  *  - `"given"`: state holds `TelemetryToken` — use that one owner-created token.
- *  - `"off"`: neither — the bucket and the streams are made, and no token, catalog, sink or
- *    pipeline. A destroy removes the ones that the mind's own code made
- *    (./mind-made-telemetry-tables.ts). */
+ *  - `"off"`: neither — the stack has no telemetry tables and makes nothing for them: no bucket,
+ *    stream, token, catalog, sink or pipeline. */
 export type TelemetryMode = "minted" | "given" | "off";
 
 const isLiveResource = (persisted: PersistedState | undefined): persisted is ResourceState =>
