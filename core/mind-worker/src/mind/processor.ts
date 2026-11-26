@@ -36,6 +36,14 @@ const PUBLICATION_ATTEMPT_WAITS_MS = [0, 5_000, 30_000] as const;
 // After the last give-up the commit stays owed to the mind's next incarnation.
 const PUBLICATION_RERUN_WAITS_MS = [30_000, 30_000] as const;
 
+// A BIRTH THAT FAILED IS ASKED FOR AGAIN after each of these waits, in one incarnation. A new
+// mind's first request can come while its stack is still being deployed: a Worker that Alchemy
+// has not finished answers "Alchemy worker is being deployed", and two tries failed so within a
+// second (blimro.com, 26 Nov 2026), after which the mind had no repo until its next incarnation,
+// ten minutes later. After the last wait the failure stands for this incarnation, and the next
+// one starts the waits again. Each failed try is a `mind/create-failed` on the log.
+const CREATION_RETRY_WAITS_MS = [0, 5_000, 15_000, 30_000, 60_000, 120_000] as const;
+
 const ingressToConfig = () => ({
   type: "events.iterate.com/itx/ingress-configured" as const,
   idempotencyKey: "itx/ingress-configured",
@@ -87,10 +95,13 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
 
   // per incarnation; the durable ground is the state
   #creating = false;
-  #retriedFailedCreation = false;
-  /** The repos this incarnation already made, and those it already tried to clone: the fact of
-   *  a new repo reaches the state a moment after the call, and a clone that keeps failing is
-   *  tried once per incarnation, not at every pass. */
+  /** How many times this incarnation asked again for a birth that failed, and whether one such
+   *  ask waits now (`CREATION_RETRY_WAITS_MS`). */
+  #creationRetries = 0;
+  #creationRetryWaits = false;
+  /** The repos this incarnation already made, and those it already cloned or is cloning: the
+   *  fact of a new repo reaches the state a moment after the call. A clone that failed fails
+   *  the birth, and the birth's next try clones again. */
   #repoMade = new Set<string>();
   #cloneTried = new Set<string>();
   /** Whether this incarnation made the root's own subscription row match the contract, or is
@@ -297,13 +308,22 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
     // The persons' grants are refreshed once a day: the root gets what does that, and looks
     // again at most once an hour (`#armGrantRefresh`).
     if (state.creation?.status === "created") runInBackground(() => this.#armGrantRefresh());
-    // A failed creation is asked for again, once per incarnation: only the root's birth writes the
-    // request, so a failure that stood would leave the mind with no site for good.
-    if (state.creation?.status === "failed" && !this.#retriedFailedCreation) {
-      this.#retriedFailedCreation = true;
-      runInBackground(() =>
-        append({ type: "events.iterate.com/mind/create-requested", payload: {} }),
-      );
+    // A failed creation is asked for again, after a bounded row of waits in each incarnation
+    // (`CREATION_RETRY_WAITS_MS`): only the root's birth writes the request, so a failure that
+    // stood would leave the mind with no site for good.
+    if (state.creation?.status === "failed") {
+      const wait = CREATION_RETRY_WAITS_MS[this.#creationRetries];
+      if (wait === undefined || this.#creationRetryWaits) return;
+      this.#creationRetries += 1;
+      this.#creationRetryWaits = true;
+      runInBackground(async () => {
+        try {
+          if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+          await append({ type: "events.iterate.com/mind/create-requested", payload: {} });
+        } finally {
+          this.#creationRetryWaits = false;
+        }
+      });
       return;
     }
     // The config says which repos the mind is born with: nothing is made before it has come.
@@ -364,8 +384,14 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
       }
       if (!origin || state.repoTips[path] || this.#cloneTried.has(path)) return;
       this.#cloneTried.add(path);
-      await call(ofRepo(path, "setOrigin", origin));
-      await call(ofRepo(path, "pull", { remote: origin }));
+      try {
+        await call(ofRepo(path, "setOrigin", origin));
+        await call(ofRepo(path, "pull", { remote: origin }));
+      } catch (error) {
+        // the birth fails with this error, and its next try clones this repo again
+        this.#cloneTried.delete(path);
+        throw error;
+      }
     };
     const { repos, entry } = state.configured!;
     for (const { path, origin } of repos) await make(path, origin);

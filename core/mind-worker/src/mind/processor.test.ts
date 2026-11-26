@@ -174,6 +174,88 @@ test("a mind is born by making the repos that its config names and cloning the o
   ]);
 });
 
+test("a birth that failed is asked for again after bounded waits in one incarnation, and its next try clones the repo whose clone failed", async () => {
+  vi.useFakeTimers();
+  try {
+    const mind = mindOf({ owes: false });
+    const unborn: MindState = {
+      ...mind.state,
+      creation: { status: "requested", offset: 2 },
+      configured: configuredEvent({
+        repos: [{ path: "/repos/config", origin: "https://git.example.org/repos/config-template" }],
+      }).payload as MindState["configured"],
+      repos: {},
+      repoTips: {},
+      newestAsking: null,
+      published: null,
+      lastPublicationFactOffset: null,
+    };
+    const failed: MindState = { ...unborn, creation: { status: "failed", offset: 3 } };
+    const typesOf = () => mind.facts.map((fact) => fact.type.split("/").slice(1).join("/"));
+    // a new mind's stack is still being deployed at its first request: the repo cannot be made
+    mind.root.refusals.push(
+      "create: Alchemy worker is being deployed",
+      "create: Alchemy worker is being deployed",
+    );
+    mind.deliver(unborn);
+    await mind.settled();
+    expect(mind.facts.at(-1)).toMatchObject({
+      type: "events.iterate.com/mind/create-failed",
+      payload: { error: "Alchemy worker is being deployed" },
+    });
+    // the first ask comes at once, and it fails the same way
+    mind.deliver(failed);
+    await mind.settled();
+    mind.deliver(unborn);
+    await mind.settled();
+    expect(typesOf()).toEqual(["mind/create-failed", "mind/create-requested", "mind/create-failed"]);
+    // the second ask waits 5 s, and a pass in between asks for nothing more
+    mind.deliver(failed);
+    mind.deliver(failed);
+    await vi.advanceTimersByTimeAsync(4_900);
+    expect(typesOf()).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(100);
+    await mind.settled();
+    expect(typesOf().at(-1)).toBe("mind/create-requested");
+    // this try makes the repo, and its clone fails: the birth fails, and the try after it clones again
+    mind.root.refusals.push("pull: the origin did not answer");
+    mind.deliver(unborn);
+    await mind.settled();
+    expect(mind.facts.at(-1)).toMatchObject({ payload: { error: "the origin did not answer" } });
+    mind.deliver(failed);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await mind.settled();
+    mind.deliver(unborn);
+    await mind.settled();
+    expect(mind.root.did).toEqual([
+      "create /repos/config",
+      "setOrigin /repos/config https://git.example.org/repos/config-template",
+      "setOrigin /repos/config https://git.example.org/repos/config-template",
+      'pull /repos/config {"remote":"https://git.example.org/repos/config-template"}',
+    ]);
+    // THE ROW OF WAITS ENDS: three more asks (30 s, 60 s, 120 s), then none in this incarnation
+    const asks = () => typesOf().filter((type) => type === "mind/create-requested").length;
+    expect(asks()).toBe(3);
+    for (const wait of [30_000, 60_000, 120_000]) {
+      mind.deliver(failed);
+      await vi.advanceTimersByTimeAsync(wait);
+      await mind.settled();
+    }
+    expect(asks()).toBe(6);
+    mind.deliver(failed);
+    await vi.advanceTimersByTimeAsync(600_000);
+    await mind.settled();
+    expect(asks()).toBe(6);
+    // a new incarnation starts the row again
+    mind.restart();
+    mind.deliver(failed);
+    await mind.settled();
+    expect(asks()).toBe(7);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("a birth also makes the repos that the entry repo's package.json names, each cloned from beside where the entry repo came from", async () => {
   const mind = mindOf({
     owes: false,
@@ -844,7 +926,13 @@ function mindOf({
   });
   // The root's own schedules and rows, as the daily refresh of the grants asks for them: what it
   // read and what it wrote, in order.
-  const root = { schedule: there.schedule, row: there.row, did: [] as string[] };
+  // `refusals`: what the next call of a repo's `create` or `pull` throws, as "<verb>: <error>"
+  const root = {
+    schedule: there.schedule,
+    row: there.row,
+    did: [] as string[],
+    refusals: [] as string[],
+  };
   const ofTheRoot = (expression: ItxExpression): { answer: unknown } | undefined => {
     const [registry, last] = [expression[2], expression.at(-1)];
     const [verb, argument] = Array.isArray(last) ? last : [];
@@ -892,6 +980,8 @@ function mindOf({
     // the repo's own facet (`cd(path).facets.get("repo")`) is one that a real repo refuses.
     const [verb, ...args] = expression.at(-1) as [string, ...unknown[]];
     const at = expression[2];
+    if (at === "repos" && root.refusals[0]?.startsWith(`${verb}: `))
+      throw new Error(root.refusals.shift()!.slice(verb.length + 2));
     if (at === "repos" && verb === "create") {
       root.did.push(`create ${args[0]}`);
       return { path: args[0] };
