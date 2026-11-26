@@ -24,14 +24,30 @@ const asked: { method: string; params: unknown }[] = [];
 const AnyResult = z.looseObject({});
 const AnyParams = z.looseObject({});
 
-/** A server of MCP Events (SEP-3415) with one event, which grants an hour. The tool `asked`
- *  answers every events request it got. */
-const fakeServer = createMcpHandler(() => {
+/** The task that the fake server makes of a call of `make_report`. */
+const TASK = {
+  taskId: "task-1",
+  createdAt: "2026-11-26T12:00:00Z",
+  lastUpdatedAt: "2026-11-26T12:00:00Z",
+  ttlMs: null,
+  pollIntervalMs: 1000,
+};
+
+/** A server of MCP Events (SEP-3415) with one event, which grants an hour, and of MCP tasks
+ *  (SEP-2663) with one tool, `make_report`, which it runs as a task. The tool `asked` answers
+ *  every events request and every tasks request it got. */
+const sdkServer = createMcpHandler(() => {
   const server = new McpServer(
     { name: "fake-petshop", version: "1" },
     { capabilities: { extensions: { "io.modelcontextprotocol/events": {} } } },
   );
   server.registerTool("asked", {}, () => ({ content: [], structuredContent: { asked } }));
+  server.registerTool(
+    "make_report",
+    {},
+    // the cast: the SDK's type of a tool's answer knows no task, and hands this one on
+    () => ({ resultType: "task", ...TASK, status: "working" }) as never,
+  );
   server.server.setRequestHandler(
     "events/subscribe",
     { params: AnyParams, result: AnyResult },
@@ -48,9 +64,32 @@ const fakeServer = createMcpHandler(() => {
   return server;
 });
 
+/** The SDK's server (2.1.0) answers "Method not found" to the tasks extension's own methods, so
+ *  `tasks/get` is answered before it, as the dummy pet shop does: the task has completed. */
+async function fakeServer(request: Request) {
+  if (request.headers.get("mcp-method") !== "tasks/get") return sdkServer.fetch(request);
+  const { id, params } = z
+    .object({
+      id: z.union([z.string(), z.number()]),
+      params: z.looseObject({ taskId: z.string() }),
+    })
+    .parse(await request.json());
+  asked.push({ method: "tasks/get", params: { taskId: params.taskId } });
+  return Response.json({
+    jsonrpc: "2.0",
+    id,
+    result: {
+      resultType: "complete",
+      ...TASK,
+      status: "completed",
+      result: { content: [{ type: "text", text: "3 pets" }] },
+    },
+  });
+}
+
 defineItxHost({
   firstPartyFacets: {},
-  egress: (request) => fakeServer.fetch(request),
+  egress: fakeServer,
   loader: {
     // Only what `itx.run` hands over: a script's module, `worker.js` (core-itx
     // `runScriptModule`).

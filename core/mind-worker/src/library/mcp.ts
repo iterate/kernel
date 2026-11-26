@@ -1,4 +1,4 @@
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { Client, ProtocolError, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { SkillsClient } from "@modelcontextprotocol/client/ext/skills";
 import { RpcTarget } from "capnweb";
 import { z } from "zod";
@@ -16,10 +16,12 @@ type McpLiveClient = { client: Client; transport: StreamableHTTPClientTransport 
 /** The extensions this client declares, in `initialize` and in each request of revision 2026-07-28.
  *  MCP Apps (modelcontextprotocol/ext-apps, 2026-01-26): the client may read a tool's `ui://`
  *  resource and draw it, so a server may offer its tools' views. MCP Events (SEP-3415): the client
- *  knows the extension. */
+ *  knows the extension. MCP tasks (SEP-2663): a server may answer a tool call with a task, and
+ *  it must not answer so to a client that does not declare this. */
 const MCP_EXTENSIONS = {
   "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] },
   "io.modelcontextprotocol/events": {},
+  "io.modelcontextprotocol/tasks": {},
 };
 /** A resource read answers at most this many characters of text and base64 in all: an event holds
  *  up to 8 million, and an MCP App's document is 0.1 to 5 MB as a rule. */
@@ -27,8 +29,20 @@ export const MCP_RESOURCE_MAX_CHARS = 8_000_000;
 /** The lifetime this client suggests for a webhook subscription: a day, the longest that the
  *  extension recommends ("Recommended grants", SEP-3415). The server's grant decides. */
 const MCP_SUBSCRIPTION_TTL_MS = 24 * 60 * 60_000;
-/** How long the renewal's script waits before its second and last try. */
-const MCP_RENEWAL_SECOND_TRY_MS = 2 * 60_000;
+/** How long a follow-up's script waits before its second and last try. */
+const MCP_FOLLOW_UP_SECOND_TRY_MS = 2 * 60_000;
+/** The wait before the mind first asks a server about a task, and the longest wait. Each wait is
+ *  three times the one before, so a task of seconds is noticed in seconds, and a task of hours
+ *  costs one script run every ten minutes. Three asks fall into the first two minutes: the
+ *  kernel's loop guard forgives one step in that time and counts three, of the sixteen that it
+ *  allows a chain (core/itx/src/cause.ts). */
+const MCP_TASK_FIRST_WAIT_MS = 5_000;
+const MCP_TASK_LONGEST_WAIT_MS = 10 * 60_000;
+/** How long the mind asks about one task. A task that still works then is `lost`, with the
+ *  reason, and `followTask` asks again. */
+const MCP_TASK_FOLLOWED_MS = 24 * 60 * 60_000;
+/** Where a task answer is handed to the SDK (`carryTaskAnswers`). */
+const MCP_TASK_META = "com.iterate/mcp-task";
 
 /** A tool named like one of the connection's own members is reachable through `callTool` only. */
 export async function connectToMcp(
@@ -60,6 +74,7 @@ export async function connectToMcp(
       requestInit: { headers: options.headers },
     });
     await client.connect(transport);
+    carryTaskAnswers(transport);
     return { client, transport };
   };
   const live = await connect();
@@ -135,13 +150,33 @@ export class McpConnectionRpcTarget extends RpcTarget implements McpConnectionAp
   async #call(name: string, args: Record<string, unknown> | undefined) {
     const client = await this.#client();
     // a tool may run as long as a script may (the SDK's default stops it at 60 s)
-    return await client.callTool({ name, arguments: args || {} }, { timeout: RUN_DEADLINE_MS });
+    const result = await client.callTool(
+      { name, arguments: args || {} },
+      { timeout: RUN_DEADLINE_MS },
+    );
+    const carried = result._meta?.[MCP_TASK_META];
+    if (!carried) return result;
+    // THE SERVER RUNS THE CALL AS A TASK (MCP tasks, SEP-2663:
+    // https://github.com/modelcontextprotocol/ext-tasks/blob/main/specification/2026-07-28/tasks.md).
+    // The caller gets the task at once. The result comes when the server has it, which may be
+    // hours on, so no script waits for it: the context's own schedule asks the server
+    // (`followTask`), and the end lands on this context as `events.iterate.com/mcp/task-settled`.
+    // An answer that says it is a task and is none (no id, a status nobody knows) is refused.
+    const task = Task.parse(carried);
+    await this.#askAboutTaskLater({
+      taskId: task.taskId,
+      tool: name,
+      since: Date.now(),
+      waitMs: taskWaitMs(MCP_TASK_FIRST_WAIT_MS, task.pollIntervalMs),
+    });
+    return { content: [], task };
   }
   async callToolResult(...[name, args]: Parameters<McpConnectionApi["callToolResult"]>) {
     return await this.#call(name, args);
   }
   async callTool(...[name, args]: Parameters<McpConnectionApi["callTool"]>) {
     const result = await this.#call(name, args);
+    if ("task" in result) return result;
     const text = result.content
       .flatMap((part) => (part.type === "text" ? [part.text] : []))
       .join("\n");
@@ -153,6 +188,97 @@ export class McpConnectionRpcTarget extends RpcTarget implements McpConnectionAp
     } catch {
       return text;
     }
+  }
+  async getTask(taskId: string) {
+    const client = await this.#client();
+    return await client.request({ method: "tasks/get", params: { taskId } }, Task);
+  }
+  async cancelTask(taskId: string) {
+    const client = await this.#client();
+    await client.request({ method: "tasks/cancel", params: { taskId } }, z.looseObject({}));
+  }
+  async followTask(follow: Parameters<McpConnectionApi["followTask"]>[0]) {
+    // a caller's word, and the script's: checked like any input
+    const { taskId, tool, waitMs = MCP_TASK_FIRST_WAIT_MS, ...asked } = TaskFollowed.parse(follow);
+    // when the asking began: never later than now, so every asking ends within its day
+    const since = Math.min(asked.since || Date.now(), Date.now());
+    const key = await this.#scheduleKey("mcp-task", [taskId]);
+    // One fact for one asking: an ask that finds the same end twice writes it once. An asking
+    // that began later (`followTask` after a task was `lost`) writes its own. The end ends every
+    // asking of the task: a caller's `followTask` beside the context's own schedule leaves no
+    // ask that would write the end again.
+    const settle = async (
+      outcome: Pick<
+        z.output<typeof Task>,
+        "statusMessage" | "result" | "error" | "inputRequests"
+      > & { status: z.output<typeof Task>["status"] | "lost" },
+    ) => {
+      if (await this.#itx.builtins.schedules.get(key))
+        await this.#itx.builtins.schedules.cancel(key);
+      await this.#itx.builtins.append({
+        type: "events.iterate.com/mcp/task-settled",
+        idempotencyKey: `mcp/task-settled:${key[1]}:${String(since)}`,
+        payload: { server: this.#server, tool, taskId, ...outcome },
+      });
+      return { taskId, status: outcome.status };
+    };
+    let task: z.output<typeof Task>;
+    try {
+      task = await this.getTask(taskId);
+    } catch (error) {
+      // -32602 is the server's answer for a task that it does not know, or knows no more: its
+      // word on the task, and the end of the asking. Any other failure may pass, so it is
+      // thrown, and the script that asks tries again.
+      if (!(error instanceof ProtocolError) || error.code !== -32602) throw error;
+      return settle({ status: "lost", error: error.message });
+    }
+    if (task.status !== "working") {
+      const { status, statusMessage, result, error, inputRequests } = task;
+      return settle({ status, statusMessage, result, error, inputRequests });
+    }
+    if (Date.now() - since > MCP_TASK_FOLLOWED_MS)
+      return settle({
+        status: "lost",
+        error: "the task still works a day after the asking began: followTask asks again",
+      });
+    await this.#askAboutTaskLater({
+      taskId,
+      tool,
+      since,
+      waitMs: taskWaitMs(Math.min(MCP_TASK_LONGEST_WAIT_MS, waitMs * 3), task.pollIntervalMs),
+    });
+    return { taskId, status: task.status };
+  }
+  /** The next ask about a task: a schedule of the context whose script calls `followTask`. When
+   *  that script fails twice nothing asks any more, and it tells the context that the task is
+   *  `lost` to the mind. */
+  async #askAboutTaskLater(follow: {
+    taskId: string;
+    tool: string | undefined;
+    since: number;
+    waitMs: number;
+  }) {
+    const { taskId, tool } = follow;
+    await this.#itx.builtins.schedules.set({
+      key: await this.#scheduleKey("mcp-task", [taskId]),
+      when: { afterMs: follow.waitMs },
+      events: [
+        {
+          type: "events.iterate.com/itx/run-requested",
+          payload: {
+            code: followUpScript({
+              server: this.#server,
+              options: this.#options,
+              call: ["followTask", follow],
+              failed: {
+                type: "events.iterate.com/mcp/task-settled",
+                payload: { server: this.#server, tool, taskId, status: "lost" },
+              },
+            }),
+          },
+        },
+      ],
+    });
   }
   async readResource(uri: string) {
     const client = await this.#client();
@@ -276,16 +402,19 @@ export class McpConnectionRpcTarget extends RpcTarget implements McpConnectionAp
     if (!subscription.refreshBefore) return subscription;
     // THE RENEWAL. A subscription lapses at `refreshBefore` unless the client subscribes again,
     // and a context may be asleep by then. So the context's own schedule runs a script that
-    // subscribes again (`renewalScript`), which sets the next schedule: the schedule is the
+    // subscribes again (`followUpScript`), which sets the next schedule: the schedule is the
     // record that this context holds the subscription, and `itx.schedules.list()` shows it.
+    // When that script fails twice nothing renews the subscription any more: it lapses, and
+    // the script tells the context.
     //
     // After two thirds of the grant: the script's two tries have the last third. No sooner than
     // the kernel's loop guard forgives a step (core/itx/src/cause.ts): each renewal is one step
     // of one chain, and a chain that goes faster is refused at its sixteenth step. No later than
     // the lifetime this client asked for.
     const lifetimeMs = Date.parse(subscription.refreshBefore) - Date.now();
+    const subscribed = { name, arguments: args || {} };
     await this.#itx.builtins.schedules.set({
-      key: await this.#renewalKey(name, args),
+      key: await this.#scheduleKey("mcp-subscription", [name, args || {}]),
       when: {
         afterMs: Math.min(
           MCP_SUBSCRIPTION_TTL_MS,
@@ -296,12 +425,19 @@ export class McpConnectionRpcTarget extends RpcTarget implements McpConnectionAp
         {
           type: "events.iterate.com/itx/run-requested",
           payload: {
-            code: renewalScript({
+            code: followUpScript({
               server: this.#server,
               options: this.#options,
-              name,
-              arguments: args || {},
-              cursor: subscription.cursor || undefined,
+              call: [
+                "subscribe",
+                subscribed.name,
+                subscribed.arguments,
+                { cursor: subscription.cursor || undefined },
+              ],
+              failed: {
+                type: "events.iterate.com/mcp/subscription-ended",
+                payload: { server: this.#server, ...subscribed },
+              },
             }),
           },
         },
@@ -312,7 +448,7 @@ export class McpConnectionRpcTarget extends RpcTarget implements McpConnectionAp
   async unsubscribe(...[name, args]: Parameters<McpConnectionApi["unsubscribe"]>) {
     // The renewal goes first: whatever the server answers below, and whether it still declares
     // the extension, a subscription that nobody renews lapses at its `refreshBefore`.
-    const key = await this.#renewalKey(name, args);
+    const key = await this.#scheduleKey("mcp-subscription", [name, args || {}]);
     if (await this.#itx.builtins.schedules.get(key)) await this.#itx.builtins.schedules.cancel(key);
     await this.#refuseWithoutEvents();
     const client = await this.#client();
@@ -322,14 +458,16 @@ export class McpConnectionRpcTarget extends RpcTarget implements McpConnectionAp
       z.looseObject({}),
     );
   }
-  /** The key of a subscription's renewal among the context's schedules. It names what the
-   *  extension's own subscription key names, as far as the client knows it: the server, how the
-   *  client signs in there (two accounts are two subscriptions), the event and its arguments. */
-  async #renewalKey(name: string, args: Record<string, unknown> | undefined) {
-    const subscription = [this.#server, this.#options, name, args || {}];
+  /** The key of a follow-up among the context's schedules: a subscription's renewal, or the next
+   *  ask about a task. It names the server and how the client signs in there (two accounts are
+   *  two subscriptions, and a task is one account's), and then what the follow-up is about: an
+   *  event and its arguments, which is the extension's own key of a subscription, or a task's
+   *  id. A hash, since a schedule's key holds at most 200 characters. */
+  async #scheduleKey(kind: "mcp-subscription" | "mcp-task", about: unknown[]) {
+    const named = [this.#server, this.#options, ...about];
     return [
-      "mcp-subscription",
-      (await sha256Hex(JSON.stringify(subscription, keySortedForPrint))).slice(0, 32),
+      kind,
+      (await sha256Hex(JSON.stringify(named, keySortedForPrint))).slice(0, 32),
     ] satisfies [string, string];
   }
   async close() {
@@ -351,39 +489,69 @@ function refuseOverBound(uri: string, size: number) {
     );
 }
 
-/** THE SCRIPT THAT A RENEWAL'S SCHEDULE RUNS on the subscribing context, as that context's own
- *  code: it subscribes again, and `subscribe` sets the next renewal. It tries twice, so a server
- *  that restarts keeps its subscriber. When both tries fail nothing renews the subscription any
- *  more: it lapses at its `refreshBefore`, and the script tells the context with
- *  `events.iterate.com/mcp/subscription-ended`, so that the end is no silence. The values go in
- *  as JSON text, so no value is read as code. */
-export function renewalScript(subscription: {
+/** The wait before an ask about a task: the wait the mind wants, but no sooner than the server
+ *  asks (`pollIntervalMs`), and never longer than an asking lasts. Whole milliseconds, as a
+ *  schedule takes them. */
+const taskWaitMs = (wanted: number, pollIntervalMs: number | undefined) =>
+  Math.ceil(Math.min(MCP_TASK_FOLLOWED_MS, Math.max(pollIntervalMs || 0, wanted)));
+
+/** THE SCRIPT OF A FOLLOW-UP, which a schedule of the context runs as that context's own code. It
+ *  connects as the connection did and calls one method of it (`call`): `subscribe`, to renew a
+ *  subscription, or `followTask`, to ask about a task. Each of the two sets the next schedule
+ *  when there is more to follow. The script tries twice, so a server that restarts loses no
+ *  follow-up. When both tries fail nothing follows up any more, and the script tells the context
+ *  with the event `failed`, to whose payload it adds the error's text: so that the end is no
+ *  silence. The values go in as JSON text, so no value is read as code. */
+export function followUpScript(followUp: {
   server: string;
   options: McpConnectOptions;
-  name: string;
-  arguments: Record<string, unknown>;
-  cursor?: string;
+  call: [method: "subscribe" | "followTask", ...args: unknown[]];
+  failed: { type: string; payload: Record<string, unknown> };
 }) {
   return [
     "async (itx) => {",
-    `  const { server, options, name, arguments: args, cursor } = JSON.parse(${JSON.stringify(JSON.stringify(subscription))});`,
+    `  const { server, options, call: [method, ...args], failed } = JSON.parse(${JSON.stringify(JSON.stringify(followUp))});`,
     "  let failure;",
-    `  for (const waitMs of [0, ${String(MCP_RENEWAL_SECOND_TRY_MS)}]) {`,
+    `  for (const waitMs of [0, ${String(MCP_FOLLOW_UP_SECOND_TRY_MS)}]) {`,
     "    await new Promise((resolve) => setTimeout(resolve, waitMs));",
     "    try {",
-    "      return await (await itx.connectToMcp(server, options)).subscribe(name, args, { cursor });",
+    "      return await (await itx.connectToMcp(server, options))[method](...args);",
     "    } catch (error) {",
     "      failure = error;",
     "    }",
     "  }",
     "  const error = String((failure && failure.message) || failure).slice(0, 1000);",
-    "  await itx.append({",
-    '    type: "events.iterate.com/mcp/subscription-ended",',
-    "    payload: { server, name, arguments: args, error },",
-    "  });",
+    "  await itx.append({ type: failed.type, payload: { ...failed.payload, error } });",
     "  throw failure;",
     "}",
   ].join("\n");
+}
+
+/** A TASK ANSWER, HANDED TO THE SDK AS A RESULT IT TAKES. A server may answer a tool call with a
+ *  task (`resultType: "task"`, SEP-2663). The SDK's client knows the kinds `complete` and
+ *  `input_required` alone and refuses any other before its caller sees the answer ("Unsupported
+ *  result type 'task'"; ./mcp-tasks.test.ts pins that). So this hands a task answer on as a
+ *  complete tool result that carries the task in `_meta`, where `#call` reads it. `isError`
+ *  keeps the SDK from holding the carrier against the tool's output schema. Remove it once the
+ *  SDK hands an extension's kind of result to its caller (`acceptResultType`,
+ *  https://github.com/modelcontextprotocol/typescript-sdk/pull/2820, in no release on 26 Nov
+ *  2026). */
+function carryTaskAnswers(transport: StreamableHTTPClientTransport) {
+  const deliver = transport.onmessage;
+  transport.onmessage = (message) => {
+    const answer = TaskAnswer.safeParse(message);
+    if (!answer.success) return deliver?.(message);
+    const { resultType: _task, _meta, ...task } = answer.data.result;
+    return deliver?.({
+      ...message,
+      result: {
+        resultType: "complete",
+        content: [],
+        isError: true,
+        _meta: { ..._meta, [MCP_TASK_META]: task },
+      },
+    });
+  };
 }
 
 /** MCP Events' routing header (SEP-3415, "Streamable HTTP: Routing Headers"): a request that
@@ -403,6 +571,38 @@ function eventNameHeaderOf(method: string | null, body: unknown) {
 }
 
 // An MCP server's answers are untrusted network data.
+
+/** A task as a server states it (SEP-2663, "Tasks"), with what its status brings: a completed
+ *  task's `result`, a failed one's `error`, and the `inputRequests` of one that asks for input.
+ *  A status that the extension does not name is refused: the asking could not tell whether it
+ *  is an end. */
+const Task = z.object({
+  taskId: z.string().min(1),
+  status: z.enum(["working", "input_required", "completed", "cancelled", "failed"]),
+  statusMessage: z.string().optional(),
+  createdAt: z.string().optional(),
+  lastUpdatedAt: z.string().optional(),
+  ttlMs: z.number().nullish(),
+  pollIntervalMs: z.number().nonnegative().optional(),
+  result: z.unknown().optional(),
+  error: z.unknown().optional(),
+  inputRequests: z.unknown().optional(),
+});
+/** A JSON-RPC answer whose result is a task. */
+const TaskAnswer = z.looseObject({
+  result: z.looseObject({
+    resultType: z.literal("task"),
+    _meta: z.record(z.string(), z.unknown()).optional(),
+  }),
+});
+/** What `followTask` takes: a task's id, the name the fact gives the task, when the asking began
+ *  and the wait before this ask. */
+const TaskFollowed = z.object({
+  taskId: z.string().min(1),
+  tool: z.string().optional(),
+  since: z.number().int().positive().optional(),
+  waitMs: z.number().int().positive().optional(),
+});
 
 const NamesAnEvent = z.object({ params: z.object({ name: z.string().min(1) }) });
 

@@ -8,7 +8,7 @@ import { createMcpHandler, McpServer, ProtocolError } from "@modelcontextprotoco
 import { expect, onTestFinished, test, vi } from "vitest";
 import { z } from "zod";
 import type { LibraryItx } from "core-itx";
-import { connectToMcp, renewalScript } from "./mcp.ts";
+import { connectToMcp, followUpScript } from "./mcp.ts";
 
 const SHOP = "https://petshop.test/mcp";
 const WEBHOOK = "https://iterate.mind.test/api/mcp-webhook?path=%2Fagents%2Fmain";
@@ -94,12 +94,18 @@ test("subscribe asks for a day, hands the server's grant on, and sets the renewa
             {
               type: "events.iterate.com/itx/run-requested",
               payload: {
-                code: renewalScript({
+                code: followUpScript({
                   server: SHOP,
                   options: { headers },
-                  name: "pet.adopted",
-                  arguments: { species: "beagle" },
-                  cursor: "7",
+                  call: ["subscribe", "pet.adopted", { species: "beagle" }, { cursor: "7" }],
+                  failed: {
+                    type: "events.iterate.com/mcp/subscription-ended",
+                    payload: {
+                      server: SHOP,
+                      name: "pet.adopted",
+                      arguments: { species: "beagle" },
+                    },
+                  },
                 }),
               },
             },

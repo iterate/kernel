@@ -1,7 +1,7 @@
 // mcp-in-workerd.test.ts — what the connection of `itx.connectToMcp` leaves to the kernel, in
 // workerd (./fixtures/mcp-in-workerd.ts): a schedule on the context whose event is a script run,
 // and a script that reaches the connection again as the context's own code. The connection's own
-// answers are ./mcp-events.test.ts, in Node.
+// answers are ./mcp-events.test.ts and ./mcp-tasks.test.ts, in Node.
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { Miniflare } from "miniflare";
@@ -50,6 +50,40 @@ test(
     await expect
       .poll(async () => (await renewal())?.scheduledAtOffset, { timeout: 10_000, interval: 250 })
       .toBeGreaterThan(first?.scheduledAtOffset || Infinity);
+  },
+);
+
+test(
+  "a tool call that the server runs as a task: the context's schedule asks five seconds on, and the end lands on the context",
+  { timeout: 60_000 },
+  async () => {
+    await using mind = await mindInWorkerd();
+    expect(
+      await mind.run(`async (itx) => (await itx.connectToMcp("${SHOP}")).callTool("make_report")`),
+    ).toMatchObject({ content: [], task: { taskId: "task-1", status: "working" } });
+    // The script that made the call has ended, and nothing has asked the server yet. This script
+    // only reads the context's log, to show what lands there.
+    expect(
+      await mind.run(
+        `async (itx) => itx.waitForEvent({ type: "events.iterate.com/mcp/task-settled", afterOffset: 0, timeoutMs: 30000 })`,
+      ),
+    ).toMatchObject({
+      type: "events.iterate.com/mcp/task-settled",
+      payload: {
+        server: SHOP,
+        tool: "make_report",
+        taskId: "task-1",
+        status: "completed",
+        result: { content: [{ type: "text", text: "3 pets" }] },
+      },
+    });
+    // one ask, and no schedule left to ask again
+    expect(
+      Asked.parse(
+        await mind.run(`async (itx) => (await itx.connectToMcp("${SHOP}")).callTool("asked")`),
+      ).asked,
+    ).toMatchObject([{ method: "tasks/get", params: { taskId: "task-1" } }]);
+    expect(Renewals.parse(await mind.run("async (itx) => itx.schedules.list()"))).toEqual([]);
   },
 );
 
