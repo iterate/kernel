@@ -195,6 +195,30 @@ async function provideWith(input: {
   });
 }
 
+/** What `iterate login` takes. */
+export const LoginInput = z.object({
+  address: z.string().meta({ positional: true }).describe("The mind's address, e.g. example.com"),
+  device: z
+    .boolean()
+    .optional()
+    .describe(
+      "Approve from a browser on any device, when the mind's issuer offers it: the default over SSH, on Linux with no display, and under a coding agent",
+    ),
+  expectUser: z.string().optional().describe("Refuse and end a session for anyone but this email"),
+});
+
+/** `--device` takes an optional `true` or `false`, so the parser reads the word after it as its
+ *  value: `iterate login --device example.com` lost its address. Here a `--device` of `login` that
+ *  no `true` or `false` follows is spelled `--device=true`, and the next word stays what it was. */
+export const loginArgvOf = (argv: string[]): string[] =>
+  argv[0] === "login"
+    ? argv.map((arg, index) =>
+        arg === "--device" && !["true", "false"].includes(argv[index + 1] ?? "")
+          ? "--device=true"
+          : arg,
+      )
+    : argv;
+
 /** `iterate login`: sign in to the mind at `address` (as `addressOf` read it from what a person
  *  typed), check who that is, and make it the profile's mind. `chatgpt connect` signs in by this
  *  too. */
@@ -679,24 +703,7 @@ const launcherProcedures = {
       }),
   },
   login: os
-    .input(
-      z.object({
-        address: z
-          .string()
-          .meta({ positional: true })
-          .describe("The mind's address, e.g. example.com"),
-        device: z
-          .boolean()
-          .optional()
-          .describe(
-            "Approve from a browser on any device, when the mind's issuer offers it: the default over SSH, on Linux with no display, and under a coding agent",
-          ),
-        expectUser: z
-          .string()
-          .optional()
-          .describe("Refuse and end a session for anyone but this email"),
-      }),
-    )
+    .input(LoginInput)
     .meta({ description: "Sign in to a mind and make it the profile's mind" })
     .handler(async ({ input }) => login({ ...input, address: addressOf(input.address) })),
   logout: os
@@ -1068,6 +1075,7 @@ export const runCli = async () => {
     return;
   }
   configFlagOverride = consumeCliStringFlag("--config");
+  process.argv.splice(2, Infinity, ...loginArgvOf(process.argv.slice(2)));
   if (process.argv.length === 2) process.argv.push("--help");
   if (process.argv.length === 3 && process.argv[2] === "-v") process.argv[2] = "--version";
   const cli = createCli({
