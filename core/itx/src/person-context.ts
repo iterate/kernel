@@ -563,7 +563,10 @@ export function socketEndOf(args: {
  *  socket that outlives the sign-in asks for no token again. The auth Worker writes a block, and
  *  its end, on the guest's own context (`/users/<id>`, core/auth-worker/src/members.ts), and
  *  `read` reads that log from an offset on. Whether the guest is blocked is what the log says
- *  last: no clock is compared.
+ *  last: no clock is compared. ONLY THE PLATFORM'S OWN FACT COUNTS (`source.platform`, which the
+ *  mind Worker stamps on what the auth Worker's answer carries and on nothing else): anyone who
+ *  can append to the mind can write an event of these types on that context, and such an event
+ *  neither ends a guest's socket nor hides an owner's block from it.
  *  - `blockedNow` reads the log at the open: a guest who is blocked gets no socket, also when the
  *    upgrade was stamped a moment before the block.
  *  - `onFrame` reads on the socket's traffic, at most every `BLOCK_EVERY_MS`. A socket has a frame
@@ -581,7 +584,14 @@ export function blockWatchOf(args: {
 }) {
   const now = args.now || Date.now;
   const Page = z.object({
-    events: z.array(z.object({ type: z.string() }).loose()),
+    events: z.array(
+      z
+        .object({
+          type: z.string(),
+          source: z.object({ platform: z.unknown().optional() }).loose().optional(),
+        })
+        .loose(),
+    ),
     scannedThroughOffset: z.number(),
     atHead: z.boolean(),
   });
@@ -597,6 +607,9 @@ export function blockWatchOf(args: {
       const page = Page.safeParse(await args.read(after).catch(() => null));
       if (!page.success) return void (failures += 1);
       for (const event of page.data.events) {
+        // the platform's own append alone (core/itx/src/caller.ts stamps it, and nobody else
+        // can): a fact of these types that a member or loaded code wrote says nothing here
+        if (event.source?.platform !== true) continue;
         if (event.type === PERSON_BLOCKED) blocked = true;
         else if (event.type === PERSON_UNBLOCKED) blocked = false;
       }

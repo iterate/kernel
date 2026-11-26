@@ -904,8 +904,16 @@ test("the facet's no ends an admitted guest's socket on its traffic, whatever th
 });
 
 // The block, and its end, are on the guest's own context, written by the auth Worker.
-const BLOCKED = { type: "events.iterate.com/account/person-blocked" };
-const UNBLOCKED = { type: "events.iterate.com/account/person-unblocked" };
+// The platform's stamp is on them: the mind Worker appends what the auth Worker's answer carries.
+const BLOCKED = { type: "events.iterate.com/account/person-blocked", source: { platform: true } };
+const UNBLOCKED = {
+  type: "events.iterate.com/account/person-unblocked",
+  source: { platform: true },
+};
+/** The same types as a member's script appends them: stamped with the member, never `platform`. */
+const BY_A_MEMBER = { onBehalfOf: { principal: { actor: "user_member" } } };
+const FORGED_BLOCK = { type: BLOCKED.type, source: BY_A_MEMBER };
+const FORGED_UNBLOCK = { type: UNBLOCKED.type, source: BY_A_MEMBER };
 /** A watch over a log that the test writes, with its clock and the offsets it read from. */
 function blockWatch(log: unknown[]) {
   const world = { clock: 1_795_700_000_000, reads: [] as number[], fails: false };
@@ -949,6 +957,36 @@ test("a guest who is blocked at the open gets no socket, whatever the time on th
   expect(await blockWatch([BLOCKED]).watch.blockedNow()).toBe(true);
   expect(await blockWatch([BLOCKED, UNBLOCKED, BLOCKED]).watch.blockedNow()).toBe(true);
   expect(await blockWatch([]).watch.blockedNow()).toBe(false);
+});
+
+test("a block that the platform did not write ends no socket and refuses none", async () => {
+  // at the open: a member's script wrote the type on the guest's context, also with no source
+  const log: unknown[] = [FORGED_BLOCK, { type: BLOCKED.type }, { type: BLOCKED.type, source: {} }];
+  const { world, watch } = blockWatch(log);
+  expect(await watch.blockedNow()).toBe(false);
+  // and during the call: the read sees it and the session goes on
+  log.push(FORGED_BLOCK, { type: BLOCKED.type, source: { platform: "true" } });
+  world.clock += BLOCK_EVERY_MS;
+  expect(await watch.onFrame()).toBeUndefined();
+  expect(world.reads).toEqual([0, 3]);
+  // an owner's real block still ends it
+  log.push(BLOCKED);
+  world.clock += BLOCK_EVERY_MS;
+  expect(await watch.onFrame()).toBe("your access to this context ended");
+});
+
+test("an unblock that the platform did not write hides no block", async () => {
+  // at the open: an owner's block, then a member's script wrote its end
+  expect(await blockWatch([BLOCKED, FORGED_UNBLOCK]).watch.blockedNow()).toBe(true);
+  // during the call: the block and the forged end arrive in one read, and the session ends
+  const log: unknown[] = [];
+  const { world, watch } = blockWatch(log);
+  expect(await watch.blockedNow()).toBe(false);
+  log.push(BLOCKED, FORGED_UNBLOCK, { type: UNBLOCKED.type });
+  world.clock += BLOCK_EVERY_MS;
+  expect(await watch.onFrame()).toBe("your access to this context ended");
+  // an owner's real end of the block counts, as before
+  expect(await blockWatch([BLOCKED, FORGED_UNBLOCK, UNBLOCKED]).watch.blockedNow()).toBe(false);
 });
 
 test("reads of the guest's log that fail: one says nothing, three in a row end the session", async () => {
