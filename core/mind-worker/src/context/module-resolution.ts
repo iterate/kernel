@@ -296,6 +296,18 @@ export function importedTopFolders(
   return [...folders].map(([folder, importedBy]) => ({ folder, importedBy }));
 }
 
+/** A MODULE'S NAME WITH NO REPO'S FOLDER IS THE ENTRY REPO'S. The tree of a mind's repos holds
+ *  each file under its repo's folder (`config/apps/agents/backend.ts`). A mind whose code was
+ *  written as one repo names its modules from that repo's root (`apps/agents/backend.ts`), in
+ *  rows that outlive every commit. So a name that is no file of the source is looked for in the
+ *  folder of the source's main module, and found there it is that file. A name that is a file
+ *  is that file, whatever the entry's folder holds. */
+export function moduleNamed(source: SourceFiles, name: string, main: string): string {
+  if (Object.hasOwn(source, name) || !main.includes("/")) return name;
+  const inEntryRepo = `${main.slice(0, main.indexOf("/"))}/${name}`;
+  return Object.hasOwn(source, inEntryRepo) ? inEntryRepo : name;
+}
+
 export async function resolveModules(
   source: SourceFiles,
   opts: ResolveOptions,
@@ -308,7 +320,7 @@ export async function resolveModules(
   const { where, platform } = opts;
   const { entry: main, dependencies, compatibilityFlags } = readPackage(source, where);
   const nodejsCompat = compatibilityFlags?.includes("nodejs_compat") ?? false;
-  const entry = opts.mainModule ? joinPath("", opts.mainModule) : main;
+  const entry = opts.mainModule ? moduleNamed(source, joinPath("", opts.mainModule), main) : main;
   if (!Object.hasOwn(source, entry))
     throw new Error(
       `${where}: no module ${JSON.stringify(opts.mainModule)} to load as the main module`,

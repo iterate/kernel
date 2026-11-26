@@ -33,6 +33,8 @@ const NamedWorkerSpec = z.object({
     "a worker's source is its files or an itx expression that produces them",
   ),
   cacheKey: z.string().optional(),
+  // the module the worker loads as its main one when a load names no other
+  mainModule: z.string().optional(),
   // read only from a rule the platform wrote (`vouched`)
   manifest: z.unknown().optional(),
 });
@@ -77,10 +79,18 @@ function parseNamedWorkerLoad(
   where: string,
   className?: string,
 ): { source: WorkerSource; cacheKey?: string; moduleIdentity?: string; generation?: number } {
-  const { source, cacheKey, manifest: given } = NamedWorkerSpec.parse(named.spec);
+  const { source, cacheKey, mainModule: main, manifest: given } = NamedWorkerSpec.parse(named.spec);
   const manifest = named.vouched && given !== undefined ? WorkerManifest.parse(given) : undefined;
   if (!manifest || !mainModule) return { source, cacheKey, generation: manifest?.generation };
-  const published = manifest.modules[mainModule];
+  // A MODULE'S NAME WITH NO REPO'S FOLDER IS THE ENTRY REPO'S. The manifest names each module by
+  // its place in the tree of the mind's repos (`config/apps/agents/backend.ts`), and a mind whose
+  // code was written as one repo names it from that repo's root (`apps/agents/backend.ts`), in
+  // rows that outlive every commit. The loader finds the file the same way (core/mind-worker
+  // src/context/module-resolution.ts `moduleNamed`), so both names are one module, one identity.
+  const entryFolder = main?.includes("/") ? main.slice(0, main.indexOf("/")) : undefined;
+  const published =
+    manifest.modules[mainModule] ||
+    (entryFolder ? manifest.modules[`${entryFolder}/${mainModule}`] : undefined);
   if (!published)
     throw new Error(
       `${where}: the worker its source names publishes no module ${JSON.stringify(mainModule)}`,

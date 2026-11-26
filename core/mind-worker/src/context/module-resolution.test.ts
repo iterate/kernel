@@ -66,6 +66,40 @@ test("a name under @repos with no such file says so, and one that climbs out of 
   );
 });
 
+test("a main module named from the entry repo's root loads that repo's file, in a tree of repos", async () => {
+  const tree = {
+    "package.json": JSON.stringify({ main: "config/worker.ts" }),
+    "config/worker.ts": "export default {};\n",
+    "config/apps/agents/backend.ts": 'import { step } from "@repos/stdlib/step.ts";\nexport const run = step;\n',
+    "stdlib/step.ts": "export const step = () => {};\n",
+    "stdlib/agents.ts": "export const agents = 1;\n",
+    "config/agents.ts": "export const agents = 2;\n",
+  };
+
+  const byRootName = await resolveModules(tree, { ...options(), mainModule: "apps/agents/backend.ts" });
+  const byTreeName = await resolveModules(tree, {
+    ...options(),
+    mainModule: "config/apps/agents/backend.ts",
+  });
+
+  expect(byRootName).toMatchObject({
+    mainModule: "config/apps/agents/backend.js",
+    modules: { "config/apps/agents/backend.js": expect.stringContaining('from "../../../stdlib/step.js"') },
+  });
+  expect(byRootName.modules).toEqual(byTreeName.modules);
+  // a name that two repos have, with no folder, is the entry repo's
+  expect(await resolveModules(tree, { ...options(), mainModule: "agents.ts" })).toMatchObject({
+    mainModule: "config/agents.js",
+  });
+  // and with another repo's folder it is that repo's
+  expect(await resolveModules(tree, { ...options(), mainModule: "stdlib/agents.ts" })).toMatchObject({
+    mainModule: "stdlib/agents.js",
+  });
+  await expect(resolveModules(tree, { ...options(), mainModule: "apps/none.ts" })).rejects.toThrow(
+    'no module "apps/none.ts" to load as the main module',
+  );
+});
+
 /** A config whose worker.ts is `worker`, beside one code file in a folder. */
 function sourceWith(worker: string) {
   return {
