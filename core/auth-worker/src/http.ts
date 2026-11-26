@@ -27,6 +27,7 @@ import { vouchResponse } from "./vouch.ts";
 import { firstPasskeyResponse } from "./enrolment.ts";
 import { configOf, dashOf, type Env, issuerOf } from "./env.ts";
 import { identityIntakeResponse, identityLogResponse } from "./identity.ts";
+import { hostTokenResponse } from "./host-tokens.ts";
 import { keyTokenResponse } from "./key-tokens.ts";
 import { keysPagesResponse } from "./keys-pages.ts";
 import { isMemberSession, membersResponse } from "./members.ts";
@@ -85,7 +86,9 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
   if (pathname === AUTHORIZE_ENDPOINT) return authorizeResponse(env, request);
   if (pathname === TOKEN_ENDPOINT && request.method === "POST")
     return (
-      (await devicePollResponse(env, request, ctx)) || tokenEndpointResponse(env, request, ctx)
+      (await devicePollResponse(env, request, ctx)) ||
+      (await hostTokenResponse(env, request)) ||
+      tokenEndpointResponse(env, request, ctx)
     );
   if (pathname === "/.well-known/oauth-authorization-server" && request.method === "GET")
     return metadataResponse(env, request, ctx);

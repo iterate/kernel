@@ -60,6 +60,38 @@ test("a member's passkey is stamped on the person, beside the principal", async 
   expect(stamped.forwarded.headers.get("x-itx-principal")).not.toBeNull();
 });
 
+test("a token as the password of Basic, as git sends one, is read as a bearer is, and never reaches the app", async () => {
+  const member: TokenIdentity = { ...signedIn, member: true, method: "passkey" };
+  const asked: unknown[] = [];
+  const auth = {
+    whoIs: async (token: string, resource: string) => {
+      asked.push([token, resource]);
+      return token === "t.o:k" ? member : null;
+    },
+  } as unknown as AuthService;
+  const basic = (pair: string) =>
+    stampedRequest(
+      new Request("https://git.example.com/repos/config/info/refs", {
+        headers: { authorization: `Basic ${btoa(pair)}` },
+      }),
+      { auth, route: null, config },
+    );
+  // the username says nothing, and the password is all that follows the first colon
+  const stamped = await basic("iterate:t.o:k");
+  expect(asked).toEqual([["t.o:k", "https://git.example.com"]]);
+  expect(stamped).toMatchObject({ caller: "member", email: "ada@elsewhere.example" });
+  expect(stamped.forwarded.headers.get("authorization")).toBeNull();
+  // a password that is no token of ours may be the app's own: it goes on as it came
+  const other = await basic("ada:secret");
+  expect(other).toMatchObject({ caller: "anonymous", email: null });
+  expect(other.forwarded.headers.get("authorization")).toBe(`Basic ${btoa("ada:secret")}`);
+  expect(other.forwarded.headers.get("x-itx-principal")).toBeNull();
+  // no password, and what is no pair, asks nobody
+  asked.length = 0;
+  for (const pair of ["ada:", "ada"]) expect(await basic(pair)).toMatchObject({ caller: "anonymous" });
+  expect(asked).toEqual([]);
+});
+
 test("a token that says no sign-in method is no person's: it stamps nobody", async () => {
   const { method: _none, ...noPerson } = signedIn;
   const auth = { whoIs: async () => noPerson } as unknown as AuthService;

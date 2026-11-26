@@ -21,6 +21,7 @@ npx iterate use-my-computer --name myComputer
 npx iterate tunnel 5173 --name blog       # a local port on blog.<address>
 npx iterate provide ./whatsapp.ts         # a local file's functions as itx.whatsapp
 npx iterate chatgpt connect example.com   # a ChatGPT plan pays for the mind's Responses requests
+npx iterate git setup git.example.com     # plain git at the mind's git host, with this computer's sign-in
 npx iterate logout
 npx iterate fs read ./notes.md            # a file's bytes on stdout; also write, stat, lstat, ls, mkdir, mv, rm
 ```
@@ -57,6 +58,36 @@ instead, which needs this machine's localhost. Every login prints whom it signed
 In a terminal with colors, the QR code is drawn as `qrencode -t ANSI` draws it; without colors (a
 pipe, `NO_COLOR`, `TERM=dumb`) as half blocks in the text color. `FORCE_COLOR=1` forces the colors.
 The link under the code works everywhere.
+
+## Git with the mind's sign-in
+
+`iterate git setup git.example.com` lets plain `git clone`, `git pull` and `git push` work at a
+host where a mind serves its repos. It signs this computer in to the mind when it is not signed in
+(the mind is the host without its first label; `--mind` names another), and writes two things
+into git's global config for that one host:
+
+- the credential helper `iterate git-credential`, with the inherited helpers cleared for this
+  host, so no keychain and no password window is asked for it;
+- the request header `X-Iterate-Git: 1`, which is public and proves nothing: it tells the host
+  that this git has the helper, so the host answers 401 and git asks it.
+
+The helper hands git a token for that one hostname, which the mind's issuer exchanges the CLI's
+session for (RFC 8693; `core/auth-worker/src/host-tokens.ts`). It opens nothing else of the mind,
+it ends within the hour, and the issuer asks at every use whether the session is still held and
+its person still a member. It is kept in `sessions.json` beside the session, under the host's
+origin, and git sends it as the password of Basic.
+
+With no sign-in, the helper signs in while git waits when a person is at the terminal. With
+nobody there (no terminal, `GIT_TERMINAL_PROMPT=0`, a coding agent) it prints the setup command
+and git stops without asking for a password. Run under `npx`, the setup names the helper as
+`npx --yes iterate git-credential`; otherwise by the Node and the file that ran it.
+
+In a sandbox of the mind, `iterate git setup <host>` signs nobody in. The helper there reaches
+the mind as the code of the sandbox's own context, mints a write token for the one repo that git
+names (`itx.cfArtifacts`, five minutes, kept nowhere) and hands it to git, and the host passes it
+on. A sandbox whose requests the mind filters has no such session, and so no git.
+
+Not tried on macOS or Windows.
 
 ## Deploy a mind
 

@@ -123,7 +123,8 @@ export async function openForSignIn(url: URL, print: (line: string) => void) {
 
 /** A LIVE BEARER FOR `resource` of the mind at `address` (as it is: `addressOf` reads what a
  *  person typed): `token`, else ITERATE_MIND_TOKEN,
- *  else the stored session, refreshed when it ends within the minute. With none, or one the issuer
+ *  else the stored session, refreshed when it ends within the minute, or within `leastLeftMs`
+ *  for a caller that needs more of it (cli/git.ts). With none, or one the issuer
  *  refuses to refresh, a sign-in when `signIn` allows it; else an error that says how to sign in. */
 export async function mindToken(input: {
   address: string;
@@ -131,19 +132,21 @@ export async function mindToken(input: {
   token?: string;
   /** false: never sign in, fail instead (a script, the smoke check) */
   signIn?: SignInOptions | false;
+  leastLeftMs?: number;
 }): Promise<string> {
   const fixed = input.token || process.env.ITERATE_MIND_TOKEN?.trim();
   if (fixed) return fixed;
   const { resource } = input;
+  const endsSoon = (session: StoredSession) => endsWithin(session, input.leastLeftMs ?? 60_000);
   const stored = readSession(resource);
-  if (stored && !endsWithinTheMinute(stored)) return stored.token;
+  if (stored && !endsSoon(stored)) return stored.token;
   if (stored?.refreshToken) {
     // ONE AT A TIME (cli/config.ts `withSessionsLock`), and the file is read again inside: a
     // process that waited finds the sign-in that the first one renewed, or finds none that can
     // be renewed (null: the sign-in below).
     const token = await withSessionsLock(async () => {
       const now = readSession(resource);
-      if (now && !endsWithinTheMinute(now)) return now.token;
+      if (now && !endsSoon(now)) return now.token;
       if (!now?.refreshToken) return null;
       try {
         const refreshed = await refreshOAuthSession({ resource, session: now });
@@ -174,10 +177,10 @@ export async function mindToken(input: {
   return (await signInToMind(mind, resource, input.signIn)).token;
 }
 
-const endsWithinTheMinute = (session: StoredSession) => {
+const endsWithin = (session: StoredSession, ms: number) => {
   if (!session.expiresAt) return false;
   const expiresAt = Date.parse(session.expiresAt);
-  return Number.isFinite(expiresAt) && expiresAt <= Date.now() + 60_000;
+  return Number.isFinite(expiresAt) && expiresAt <= Date.now() + ms;
 };
 
 /** The mind's root context, as capnweb hands it: pipelined, and disposable. */

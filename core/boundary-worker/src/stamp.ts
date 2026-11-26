@@ -144,9 +144,12 @@ export async function stampedRequest(
   const statement = request.headers.get(ITERATE_STATEMENT_HEADER);
   if (statement) return mindStamped(request, headers, statement, auth, config);
 
-  // An app's own script may send a bearer of its own beside the session cookie.
+  // An app's own script may send a bearer of its own beside the session cookie. GIT SENDS ITS
+  // CREDENTIAL AS BASIC, and before 2.46 knows no other way: a token as the password of Basic is
+  // read as a bearer is, whatever the username says (core/lib/src/cli/git.ts hands git one).
   const session = sessionTokenOf(request);
-  const byBearer = bearer ? await auth.whoIs(bearer, url.origin) : null;
+  const presented = bearer || basicPasswordOf(request.headers);
+  const byBearer = presented ? await auth.whoIs(presented, url.origin) : null;
   const tokenIdentity = byBearer || (session ? await auth.whoIs(session, url.origin) : null);
   // A PERSON'S TOKEN SAYS HOW THE PERSON SIGNED IN (iterate/workers `TokenIdentity.method`), and
   // the stamp carries it to the app (iterate/sdk `auth.person`). A token that says none is no
@@ -162,7 +165,7 @@ export async function stampedRequest(
     request,
   });
   setAppCookies(headers, request.headers.get("cookie"));
-  // a bearer of ours never reaches the app; one that did not verify may be the app's own
+  // a token of ours never reaches the app; one that did not verify may be the app's own
   if (byBearer) headers.delete("authorization");
   if (identity && caller !== "anonymous") {
     const person = personOf(
@@ -296,6 +299,21 @@ function remember(key: string, stamp: MindStamp) {
  *  client that writes `bearer` sent the same credential. */
 export const bearerOf = (headers: Headers) =>
   headers.get("authorization")?.match(/^Bearer +(.+)$/i)?.[1];
+
+/** THE PASSWORD OF A REQUEST'S BASIC CREDENTIAL (RFC 7617: base64 of `user:password`, split at
+ *  the first colon), or undefined when the header is absent, of another scheme, or not such a
+ *  pair. */
+export function basicPasswordOf(headers: Headers): string | undefined {
+  const encoded = headers.get("authorization")?.match(/^Basic +([A-Za-z0-9+/]+=*)$/i)?.[1];
+  if (!encoded) return undefined;
+  try {
+    const pair = atob(encoded);
+    const colon = pair.indexOf(":");
+    return colon < 0 ? undefined : pair.slice(colon + 1) || undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function stamp(headers: Headers, identity: TokenIdentity) {
   headers.set(ITX_PRINCIPAL_HEADER, JSON.stringify(identity.principal));

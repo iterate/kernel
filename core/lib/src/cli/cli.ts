@@ -4,10 +4,10 @@
 // profile, or the only one picks it, and `--mind <address>` overrides it for one command. Every
 // connection is the Node client's (../node.ts `connectMind`).
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { text as streamText } from "node:stream/consumers";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import process from "node:process";
 import repl from "node:repl";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -15,8 +15,20 @@ import { fileURLToPath } from "node:url";
 import { RpcTarget } from "capnweb";
 import { createCli, os, yamlTableConsoleLogger } from "trpc-cli";
 import { z } from "zod";
-import { addressOf, connectMind, discoveredMind, openForSignIn, signInToMind } from "../node.ts";
-import { mindApiUrlOf, mindMcpUrlOf, mindProvideConnectResourceOf } from "../mind-api.ts";
+import {
+  addressOf,
+  connectMind,
+  discoveredMind,
+  mindToken,
+  openForSignIn,
+  signInToMind,
+} from "../node.ts";
+import {
+  mindApiUrlOf,
+  mindMcpUrlOf,
+  mindProvideConnectResourceOf,
+  ownSandboxOf,
+} from "../mind-api.ts";
 import { MCP_CLIENTS, type McpClient, mcpAddArgvOf } from "./mcp-clients.ts";
 import { connectChatgpt } from "./chatgpt.ts";
 import { isCodingAgent } from "./coding-agent.ts";
@@ -31,6 +43,15 @@ import {
   writeKeptSignIn,
 } from "./cloudflare-access.ts";
 import { deployMind } from "./deploy.ts";
+import {
+  gitCredential,
+  type GitCredentialIo,
+  gitHostOf,
+  isHostOfMind,
+  mindOfGitHost,
+  personIsThere,
+  writeGitConfig,
+} from "./git.ts";
 import { IDENTITIES, type IdentityIo, postIdentity, shownIdentity } from "./identity.ts";
 import { recoverOwner } from "./recover.ts";
 import { runFs } from "./fs.ts";
@@ -198,6 +219,72 @@ const login = async (input: { address: string; device?: boolean; expectUser?: st
     profile: name,
     expiresAt: session.expiresAt,
   };
+};
+
+/** How git's credential helper reaches the CLI's sign-in to the mind at `address` (./git.ts). */
+const gitCredentialIo = (address: string): GitCredentialIo => ({
+  say: (line) => console.error(line),
+  async session({ leastLeftMs, signIn, anew }) {
+    const resource = mindApiUrlOf(address);
+    if (anew) removeSession(resource);
+    const token = await mindToken({
+      address,
+      resource,
+      leastLeftMs,
+      signIn: signIn ? {} : false,
+    });
+    const stored = readSession(resource);
+    if (stored?.token === token) return stored;
+    // a token from the environment (ITERATE_MIND_TOKEN): the issuer is found by discovery
+    const mind = await discoveredMind(address);
+    return { issuer: mind.issuer, tokenEndpoint: mind.endpoints.token, clientId: "", token };
+  },
+  // in a sandbox of this mind: the mind's own token for the repo, by the sandbox's own session
+  ...(ownSandboxOf(process.env, address) && {
+    async repoToken(repo, host) {
+      using connection = await connectMind({ address });
+      const mindUrl = await connection.itx.url();
+      if (!isHostOfMind(host, mindUrl))
+        throw new Error(`${host} is no host of this mind (${mindUrl}), so it gets no token`);
+      const token = await connection.itx.cfArtifacts.get(repo).createToken("write", 300);
+      return token.plaintext;
+    },
+  }),
+});
+
+/** THE COMMAND THAT GIT RUNS AS ITS HELPER for a host of the mind at `address`: this same CLI,
+ *  by the Node and the file that run now. A CLI that npx fetched lives in npx's cache, which npm
+ *  may clear, so that one is named as `npx` finds it again. */
+const gitHelperCommandOf = (address: string) => {
+  const script = realpathSync(process.argv[1]!);
+  const cli = script.includes(`${sep}_npx${sep}`)
+    ? ["npx", "--yes", "iterate"]
+    : [process.execPath, script];
+  return shellCommand([...cli, "git-credential", "--mind", address]);
+};
+
+/** `iterate git-credential --mind <address> <operation>`, as git runs it (./git.ts): its answer
+ *  goes to stdout as it is, with no logger between. */
+const runGitCredential = async (args: string[]): Promise<number> => {
+  const at = args.indexOf("--mind");
+  const address = at >= 0 ? args[at + 1] : undefined;
+  const operation = args.filter((_arg, index) => at < 0 || (index !== at && index !== at + 1))[0];
+  if (!address || !operation) {
+    console.error(
+      "iterate git-credential is git's own helper: `iterate git setup <host>` tells git how to run it.",
+    );
+    return 1;
+  }
+  process.stdout.write(
+    await gitCredential({
+      operation,
+      asked: await streamText(process.stdin),
+      address,
+      interactive: personIsThere(process.env, Boolean(process.stderr.isTTY)),
+      io: gitCredentialIo(address),
+    }),
+  );
+  return 0;
 };
 
 const mindOption = z
@@ -529,6 +616,65 @@ const launcherProcedures = {
               ? "Its published log shows them all."
               : `Its published log shows ${published} of them.`,
           ].join(" "),
+        };
+      }),
+  },
+  git: {
+    setup: os
+      .input(
+        z.object({
+          host: z
+            .string()
+            .meta({ positional: true })
+            .describe("The host that serves the mind's repos, e.g. git.example.com"),
+          mind: z
+            .string()
+            .optional()
+            .describe("The mind's address (default: the host without its first label)"),
+        }),
+      )
+      .meta({
+        description:
+          "Let plain git clone, pull and push at a mind's git host with this computer's sign-in: sign in if needed, and set git's credential helper for that one host",
+      })
+      .handler(async ({ input }) => {
+        const host = gitHostOf(input.host);
+        // in a sandbox of the mind there is nobody to sign in: the helper asks the mind itself
+        const told = process.env.ITERATE_MIND?.trim().toLowerCase() || "";
+        if (!input.mind && ownSandboxOf(process.env, told)) {
+          using connection = await connectMind({ address: told });
+          const mindUrl = await connection.itx.url();
+          if (!isHostOfMind(host, mindUrl))
+            throw new Error(
+              `${host} is no host of this sandbox's mind (${mindUrl}): a sandbox's git is set up for its own mind's host alone.`,
+            );
+          writeGitConfig({ host, helper: gitHelperCommandOf(told), namesRepo: true });
+          return {
+            message: `Git is set up for https://${host} in this sandbox, with no sign-in: it asks ${told} for each repo's token.`,
+          };
+        }
+        const mind = await discoveredMind(addressOf(input.mind || mindOfGitHost(host)));
+        const signedIn =
+          readSession(mindApiUrlOf(mind.address)) || process.env.ITERATE_MIND_TOKEN?.trim()
+            ? undefined
+            : (await login({ address: mind.address })).message;
+        writeGitConfig({ host, helper: gitHelperCommandOf(mind.address) });
+        // one token now, so a host that is not this mind's, or a sign-in that cannot be used for
+        // it, is said here and not at the first clone
+        const said: string[] = [];
+        const credential = await gitCredential({
+          operation: "get",
+          asked: `protocol=https\nhost=${host}\n\n`,
+          address: mind.address,
+          interactive: true,
+          io: { ...gitCredentialIo(mind.address), say: (line) => said.push(line) },
+        });
+        if (!credential.startsWith("username="))
+          throw new Error(
+            `Git's config is written, but no token came for ${host}:\n${said.join("\n")}`,
+          );
+        return {
+          message: `${signedIn ? `${signedIn}. ` : ""}Git is set up for https://${host}. Run your git command again.`,
         };
       }),
   },
@@ -914,6 +1060,11 @@ export const runCli = async () => {
   // the machine's own files, no sign-in and no flags of ours (fs.ts); a sandbox runs the same file alone
   if (process.argv[2] === "fs") {
     process.exitCode = await runFs(process.argv.slice(3), process);
+    return;
+  }
+  // git's own helper (git.ts): git reads its stdout, so no flag of ours and no logger
+  if (process.argv[2] === "git-credential") {
+    process.exitCode = await runGitCredential(process.argv.slice(3));
     return;
   }
   configFlagOverride = consumeCliStringFlag("--config");
