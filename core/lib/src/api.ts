@@ -1117,7 +1117,8 @@ export interface CfArtifactsApi {
 }
 
 /** `connectToMcp`'s options: headers every request carries (`getSecret(…)` placeholders substitute
- *  at egress). A CREDENTIAL NAMES A SECRET: `{ authorization: 'Bearer getSecret("/secrets/x")' }`.
+ *  at egress). A CREDENTIAL NAMES A SECRET, AND NOTHING BESIDE IT:
+ *  `{ authorization: 'Bearer getSecret("/secrets/x")' }`, and each pair of a `cookie` likewise.
  *  A connection with a credential that is written out, in a header or in its address, works for
  *  one script, and the context follows nothing up for it: a subscription is not renewed
  *  (`McpSubscription.notRenewed`), and the connection declares no MCP tasks, so a tool call is
@@ -1316,8 +1317,10 @@ export interface McpConnectionApi {
    *  (`itx.schedules.list()`, key `["mcp-subscription", …]`) runs a script that subscribes again
    *  after two thirds of each grant, with the cursor of the grant before. When that script fails
    *  twice, two minutes apart, nothing renews the subscription any more, and this context gets
-   *  `events.iterate.com/mcp/subscription-ended` `{ server, name, arguments, error }`: subscribe
-   *  again to go on. A GRANT THAT THE CONTEXT DOES NOT RENEW says so in `notRenewed`: one that is
+   *  `events.iterate.com/mcp/subscription-ended` `{ server, name, arguments, error }`, once:
+   *  subscribe again to go on. It tries once when a second try would come after the grant's
+   *  lapse, and a renewal that begins after the lapse subscribes nothing and says that the grant
+   *  lapsed. A GRANT THAT THE CONTEXT DOES NOT RENEW says so in `notRenewed`: one that is
    *  over within two minutes, the soonest a context renews, and one of a connection with a
    *  credential that is written out (`McpConnectOptions`). When a renewal gets such a grant, the
    *  context gets `mcp/subscription-ended` too. `cursor`: where delivery begins, for a

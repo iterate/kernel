@@ -81,8 +81,12 @@ test("a tool call that the server runs as a task answers the task at once, and s
             call: ["followTask", follow],
             failed: {
               type: "events.iterate.com/mcp/task-settled",
+              // the key of the asking's one end, as `followTask` writes it
+              idempotencyKey: `mcp/task-settled:${key[1]}:${String(NOW)}`,
               payload: { server: SHOP, tool: "make_report", taskId: "task-1", status: "lost" },
             },
+            // a task has no end of its own that the mind knows
+            lapsesAt: null,
           }),
         },
       },
@@ -361,27 +365,65 @@ test("an ask that gets no answer twice, two minutes apart, tells the context tha
   // the second try, as the schedule fires it: its claim is the fact that it did not end
   await expect(context.runScheduled(context.schedules[1])).rejects.toThrow("the shop is closed");
   expect(context.sent.filter(({ method }) => method === "tasks/get")).toHaveLength(2);
-  const lost = {
-    type: "events.iterate.com/mcp/task-settled",
-    payload: { server: SHOP, tool: "make_report", taskId: "task-1", status: "lost" },
-  };
-  expect(context.appended).toEqual([
-    { ...lost, payload: { ...lost.payload, error: expect.stringContaining("the shop is closed") } },
-  ]);
-  // the last claim would have said so by itself after eleven minutes; the script took it away,
-  // and nothing asks again
-  expect(context.schedules.slice(2)).toEqual([
+  const lost = [
+    {
+      type: "events.iterate.com/mcp/task-settled",
+      // the key that a `followTask` of this asking writes its end under
+      idempotencyKey: expect.stringMatching(/^mcp\/task-settled:[0-9a-f]{32}:\d+$/),
+      payload: {
+        server: SHOP,
+        tool: "make_report",
+        taskId: "task-1",
+        status: "lost",
+        error: expect.stringContaining("the shop is closed"),
+      },
+    },
+  ];
+  expect(context.appended).toEqual(lost);
+  // the last claim is a script that would have said so by itself after eleven minutes; the try
+  // took it away, and nothing asks again
+  expect(context.schedules.slice(2)).toMatchObject([
     {
       set: {
         key,
         when: { afterMs: 11 * 60_000 },
-        events: [
-          { ...lost, payload: { ...lost.payload, error: "the last try of the follow-up did not end" } },
-        ],
+        events: [{ type: "events.iterate.com/itx/run-requested" }],
       },
     },
     { cancel: key },
   ]);
+  // ONE END FOR ONE ASKING: had the claim stayed and fired, its script writes under the same key,
+  // and the log keeps the end that the try wrote
+  await context.runScheduled(context.schedules[2]);
+  expect(context.appended).toEqual(lost);
+  await mcp.close();
+});
+
+test("the end that a last claim writes by itself does not stand beside a task's end", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+  onTestFinished(() => void vi.useRealTimers());
+  const context = contextOfFake();
+  const mcp = await connectToMcp(context.itx, SHOP, {}, noWebhook);
+  await mcp.callTool("make_report");
+  context.state("unreachable");
+  await expect(context.runScheduled(context.schedules[0])).rejects.toThrow("the shop is closed");
+  // the second try finds the end, and writes it under the asking's key
+  context.state({ ...WORKING, status: "completed", result: REPORT });
+  expect(await context.runScheduled(context.schedules[1])).toEqual({
+    taskId: "task-1",
+    status: "completed",
+  });
+  const completed = [
+    {
+      idempotencyKey: expect.stringMatching(new RegExp(`^mcp/task-settled:[0-9a-f]{32}:${String(NOW)}$`)),
+      payload: { status: "completed", result: REPORT },
+    },
+  ];
+  expect(context.appended).toMatchObject(completed);
+  // its claim, had it stayed: the script's "lost" has the same key, so the log refuses it
+  await context.runScheduled(context.schedules[2]);
+  expect(context.appended).toHaveLength(1);
+  expect(context.appended).toMatchObject(completed);
   await mcp.close();
 });
 
@@ -425,7 +467,19 @@ function contextOfFake() {
     [];
   const schedules: Scheduled[] = [];
   const fired = new Set<Scheduled | undefined>();
-  const appended: unknown[] = [];
+  const appended: { idempotencyKey?: string }[] = [];
+  // as the log: a key that comes back with the same body writes nothing, and with another body
+  // it is refused
+  const append = async (event: { idempotencyKey?: string }) => {
+    const kept = appended.find(
+      (row) => event.idempotencyKey && row.idempotencyKey === event.idempotencyKey,
+    );
+    if (!kept) return void appended.push(event);
+    if (JSON.stringify(kept) !== JSON.stringify(event))
+      throw Object.assign(new Error(`${String(event.idempotencyKey)}: another body`), {
+        code: "IDEMPOTENCY_CONFLICT",
+      });
+  };
   // THE CONTEXT'S SCHEDULES, as the kernel keeps them: `schedules` is every `set` and `cancel` in
   // order, and a row's place is its offset. The schedule of a key stands while its newest row is
   // a `set` that has not fired. A receipt cancels the one definition that it names.
@@ -496,7 +550,7 @@ function contextOfFake() {
     },
     builtins: {
       schedules: scheduleTable,
-      append: async (event: unknown) => void appended.push(event),
+      append,
     },
     // the cast: the connection uses `fetch`, its schedules and `append` alone of a context's itx
   } as unknown as LibraryItx;
@@ -518,7 +572,7 @@ function contextOfFake() {
       return await script({
         connectToMcp: (server: string, options: { headers?: Record<string, string> }) =>
           connectToMcp(itx, server, options, noWebhook),
-        append: async (event: unknown) => void appended.push(event),
+        append,
         schedules: scheduleTable,
       });
     },

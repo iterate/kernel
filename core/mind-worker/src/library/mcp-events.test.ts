@@ -102,8 +102,12 @@ test("subscribe asks for a day, hands the server's grant on, and sets the renewa
             call: ["subscribe", "pet.adopted", { species: "beagle" }, { cursor: "7" }],
             failed: {
               type: "events.iterate.com/mcp/subscription-ended",
+              // the subscription and the moment of this renewal's setting: one end for it
+              idempotencyKey: `mcp/subscription-ended:${key[1]}:${String(NOW)}`,
               payload: { server: SHOP, name: "pet.adopted", arguments: { species: "beagle" } },
             },
+            // the grant's own end: no try of the renewal subscribes after it
+            lapsesAt: NOW + HOUR_MS,
           }),
         },
       },
@@ -168,7 +172,31 @@ test.for<{ url: string; headers: Record<string, string>; why: string | null }>([
   { url: SHOP, headers: { "accept-language": "en", "x-tenant": "acme" }, why: null },
   { url: `${SHOP}?api_key=getSecret("/secrets/shop")`, headers: {}, why: null },
   { url: `${SHOP}?page=2`, headers: {}, why: null },
+  {
+    url: SHOP,
+    headers: { cookie: 'a=getSecret("/secrets/a"); b=getSecret("/secrets/b", { field: "sid" })' },
+    why: null,
+  },
+  {
+    url: SHOP,
+    headers: { authorization: `Basic ${btoa('shop:getSecret("/secrets/shop")')}` },
+    why: null,
+  },
   { url: SHOP, headers: { Cookie: "sid=abc" }, why: 'header "Cookie"' },
+  // one secret by name beside one that is written out: the header as a whole is not a reference
+  {
+    url: SHOP,
+    headers: { Cookie: 'a=getSecret("/secrets/a"); sid=abc' },
+    why: 'header "Cookie"',
+  },
+  {
+    url: SHOP,
+    headers: { authorization: 'Bearer abc getSecret("/secrets/shop")' },
+    why: 'header "authorization"',
+  },
+  { url: SHOP, headers: { authorization: `Basic ${btoa("shop:hunter2")}` }, why: 'header "authorization"' },
+  { url: SHOP, headers: { "x-api-key": 'k-getSecret("/secrets/shop")' }, why: 'header "x-api-key"' },
+  { url: `${SHOP}?token=abcgetSecret("/secrets/shop")`, headers: {}, why: 'address\'s parameter "token"' },
   { url: `${SHOP}?api_key=abc`, headers: {}, why: 'address\'s parameter "api_key"' },
   { url: "https://shop:hunter2@petshop.test/mcp", headers: {}, why: "address's password" },
 ])("whyNoFollowUp of $url with $headers names $why", ({ url, headers, why }) => {
@@ -227,36 +255,84 @@ test("a renewal that fails twice, two minutes apart, tells the context that the 
   );
   expect(context.sent.filter(({ method }) => method === "events/subscribe")).toHaveLength(3);
   // the fact names the subscription and the server's own reason, once
-  const ended = {
-    type: "events.iterate.com/mcp/subscription-ended",
-    payload: { server: SHOP, name: "pet.adopted", arguments: { species: "beagle" } },
-  };
-  expect(context.appended).toEqual([
+  const ended = [
     {
-      ...ended,
+      type: "events.iterate.com/mcp/subscription-ended",
+      idempotencyKey: expect.stringMatching(/^mcp\/subscription-ended:[0-9a-f]{32}:\d+$/),
       payload: {
-        ...ended.payload,
+        server: SHOP,
+        name: "pet.adopted",
+        arguments: { species: "beagle" },
         error: expect.stringContaining("Forbidden: access was revoked"),
       },
     },
-  ]);
-  // the last claim would have said so by itself after eleven minutes; the script took it away,
-  // and nothing subscribes again
-  expect(context.schedules.slice(2)).toEqual([
+  ];
+  expect(context.appended).toEqual(ended);
+  // the last claim is a script that would have said so by itself after eleven minutes; the try
+  // took it away, and nothing subscribes again
+  expect(context.schedules.slice(2)).toMatchObject([
     {
       set: {
         key,
         when: { afterMs: 11 * 60_000 },
-        events: [
-          {
-            ...ended,
-            payload: { ...ended.payload, error: "the last try of the follow-up did not end" },
-          },
-        ],
+        events: [{ type: "events.iterate.com/itx/run-requested" }],
       },
     },
     { cancel: key },
   ]);
+  // ONE END FOR ONE FOLLOW-UP: had the claim stayed and fired, its script writes under the same
+  // key, and the log keeps the end that the try wrote
+  await context.runScheduled(context.schedules[2]);
+  expect(context.appended).toEqual(ended);
+  await mcp.close();
+});
+
+test("a renewal with no time for a second try before the grant lapses tries once", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+  onTestFinished(() => void vi.useRealTimers());
+  const context = contextOfFake({ grantMs: 3 * 60_000 });
+  const mcp = await connectToMcp(context.itx, SHOP, {}, webhook);
+  await mcp.subscribe("pet.adopted");
+  const [first] = context.schedules;
+  expect(first).toMatchObject({ set: { when: { afterMs: 2 * 60_000 } } });
+  // two minutes on, with one minute of the grant left: a second try would come after the lapse
+  vi.setSystemTime(NOW + 2 * 60_000);
+  context.refuse("the shop is closed");
+  await expect(context.runScheduled(first)).rejects.toThrow("the shop is closed");
+  expect(context.appended).toMatchObject([
+    {
+      type: "events.iterate.com/mcp/subscription-ended",
+      payload: { name: "pet.adopted", error: expect.stringContaining("the shop is closed") },
+    },
+  ]);
+  // its claim was the end and not a second try, and the try took it away
+  expect(context.schedules.slice(1)).toMatchObject([
+    { set: { when: { afterMs: 11 * 60_000 } } },
+    { cancel: first?.set?.key },
+  ]);
+  await mcp.close();
+});
+
+test("a renewal that begins after the grant lapsed asks the server nothing, and tells the context", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+  onTestFinished(() => void vi.useRealTimers());
+  const context = contextOfFake({});
+  const mcp = await connectToMcp(context.itx, SHOP, {}, webhook);
+  await mcp.subscribe("pet.adopted");
+  // the context was away: its schedule fires a minute after the hour's grant ended
+  vi.setSystemTime(NOW + HOUR_MS + 60_000);
+  expect(await context.runScheduled(context.schedules[0])).toBeNull();
+  expect(context.sent.filter(({ method }) => method === "events/subscribe")).toHaveLength(1);
+  expect(context.appended).toMatchObject([
+    {
+      type: "events.iterate.com/mcp/subscription-ended",
+      payload: {
+        name: "pet.adopted",
+        error: `the grant lapsed at ${new Date(NOW + HOUR_MS).toISOString()}, before a renewal ran`,
+      },
+    },
+  ]);
+  expect(context.schedules.at(-1)).toEqual({ cancel: context.schedules[0]?.set?.key });
   await mcp.close();
 });
 
@@ -272,6 +348,7 @@ test("a renewal on a context whose rules give its code no schedules tells the co
   expect(context.appended).toEqual([
     {
       type: "events.iterate.com/mcp/subscription-ended",
+      idempotencyKey: expect.stringMatching(/^mcp\/subscription-ended:[0-9a-f]{32}:\d+$/),
       payload: {
         server: SHOP,
         name: "pet.adopted",
@@ -501,7 +578,19 @@ function contextOfFake({
   const sent: { method: string; name: string | null; params: unknown; capabilities: unknown }[] =
     [];
   const schedules: Scheduled[] = [];
-  const appended: unknown[] = [];
+  const appended: { idempotencyKey?: string }[] = [];
+  // as the log: a key that comes back with the same body writes nothing, and with another body
+  // it is refused
+  const append = async (event: { idempotencyKey?: string }) => {
+    const kept = appended.find(
+      (row) => event.idempotencyKey && row.idempotencyKey === event.idempotencyKey,
+    );
+    if (!kept) return void appended.push(event);
+    if (JSON.stringify(kept) !== JSON.stringify(event))
+      throw Object.assign(new Error(`${String(event.idempotencyKey)}: another body`), {
+        code: "IDEMPOTENCY_CONFLICT",
+      });
+  };
   // THE CONTEXT'S SCHEDULES, as the kernel keeps them: `schedules` is every `set` and `cancel` in
   // order, and a row's place is its offset. The schedule of a key stands while its newest row is
   // a `set` that has not fired. A receipt cancels the one definition that it names.
@@ -576,7 +665,7 @@ function contextOfFake({
       return await script({
         connectToMcp: (server: string, options: { headers?: Record<string, string> }) =>
           connectToMcp(itx, server, options, webhook),
-        append: async (event: unknown) => void appended.push(event),
+        append,
         schedules: scheduleTable,
         // what the context's rules take from its own code, for a context that is held
         ...masked,

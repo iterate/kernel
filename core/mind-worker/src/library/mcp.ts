@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { McpConnectionApi, McpConnectOptions, McpServerInfo } from "iterate/api";
 import { keySortedForPrint } from "iterate/expression";
 import { bytesToBase64, STEP_FORGIVEN_EVERY_MS } from "iterate/lib";
-import { headerNamesASecret, secretPathsIn } from "iterate/secret-placeholder";
+import { basicCredentialOf, SECRET_PLACEHOLDER } from "iterate/secret-placeholder";
 import { RUN_DEADLINE_MS } from "iterate/stream/run";
 import { sha256Hex, type LibraryItx } from "core-itx";
 import { subclassWithMethods } from "./connection.ts";
@@ -310,8 +310,11 @@ export class McpConnectionRpcTarget extends RpcTarget implements McpConnectionAp
               call: ["followTask", follow],
               failed: {
                 type: "events.iterate.com/mcp/task-settled",
+                // the key of the asking's one end, as `followTask` writes it
+                idempotencyKey: `mcp/task-settled:${key[1]}:${String(follow.since)}`,
                 payload: { server: this.#server, tool, taskId, status: "lost" },
               },
+              lapsesAt: null,
             }),
           },
         },
@@ -503,8 +506,11 @@ export class McpConnectionRpcTarget extends RpcTarget implements McpConnectionAp
               ],
               failed: {
                 type: "events.iterate.com/mcp/subscription-ended",
+                // one end for this renewal, whoever writes it: the moment names the renewal
+                idempotencyKey: `mcp/subscription-ended:${key[1]}:${String(Date.now())}`,
                 payload: { server: this.#server, ...subscribed },
               },
+              lapsesAt: Date.parse(subscription.refreshBefore),
             }),
           },
         },
@@ -599,15 +605,15 @@ const taskWaitMs = (wanted: number, pollIntervalMs: number | undefined) =>
 export function whyNoFollowUp(url: string, options: McpConnectOptions): string | null {
   const address = new URL(url);
   const header = Object.entries(options.headers || {}).find(
-    ([name, value]) => CREDENTIAL_NAME.test(name) && !headerNamesASecret(value),
+    ([name, value]) => CREDENTIAL_NAME.test(name) && !headerIsASecretAlone(name, value),
   )?.[0];
   const parameter = [...address.searchParams].find(
-    ([name, value]) => CREDENTIAL_NAME.test(name) && !secretPathsIn(value).length,
+    ([name, value]) => CREDENTIAL_NAME.test(name) && !ONE_SECRET.test(value),
   )?.[0];
   const what =
     header !== undefined
       ? `header ${JSON.stringify(header)}`
-      : address.password && !secretPathsIn(decodeURIComponent(address.password)).length
+      : address.password && !ONE_SECRET.test(decodeURIComponent(address.password))
         ? "address's password"
         : parameter !== undefined
           ? `address's parameter ${JSON.stringify(parameter)}`
@@ -619,6 +625,22 @@ export function whyNoFollowUp(url: string, options: McpConnectOptions): string |
 }
 /** The name of a header or of an address's parameter that carries a credential. */
 const CREDENTIAL_NAME = /auth|cookie|key|token|secret|passw|credential|session|signature/i;
+/** One placeholder of a secret, and nothing beside it. */
+const ONE_SECRET = new RegExp(`^(?:${SECRET_PLACEHOLDER.source})$`);
+/** WHETHER A CREDENTIAL'S HEADER HOLDS SECRETS BY NAME ALONE. A header that names one secret and
+ *  writes another out would leave the second in the script. So: each pair of a `cookie` is one
+ *  placeholder; the password of a `Basic` credential is one; and any other value is one, after
+ *  the word of its scheme at most (`Bearer`). */
+function headerIsASecretAlone(name: string, value: string) {
+  if (name.toLowerCase() === "cookie")
+    return value
+      .split(";")
+      .filter((pair) => pair.trim())
+      .every((pair) => ONE_SECRET.test(pair.slice(pair.indexOf("=") + 1).trim()));
+  const basic = basicCredentialOf(value);
+  if (basic !== null) return ONE_SECRET.test(basic.slice(basic.indexOf(":") + 1));
+  return ONE_SECRET.test(value.trim().replace(/^[A-Za-z][A-Za-z-]{0,15}\s+/, ""));
+}
 
 /** THE SCRIPT OF A FOLLOW-UP, which a schedule of the context runs as that context's own code. It
  *  connects as the connection did and calls one method of it (`call`): `subscribe`, to renew a
@@ -627,42 +649,60 @@ const CREDENTIAL_NAME = /auth|cookie|key|token|secret|passw|credential|session|s
  *
  *  IT TRIES TWICE, AND EACH TRY BEGINS WITH A CLAIM: the script sets the follow-up's schedule
  *  (`key`) again, to what happens when this try does not end. For the first try that is the
- *  second try, two minutes on. For the second try it is the event `failed`. So the follow-up's
- *  schedule stands while a try runs: `unsubscribe`, or the end of a task, takes it away, and the
- *  try then sets no schedule and writes no end (`#holds`). A script that dies is no silence
- *  either. The claim's offset goes to the method as `claim`, in its last argument. So the script
- *  needs `itx.schedules` of its context, beside `itx.connectToMcp` and `itx.append`: a context
- *  whose rules give its code no schedules is told with the event `failed` at the first try.
+ *  second try, two minutes on. For the last try it is a script that writes the event `failed`.
+ *  So the follow-up's schedule stands while a try runs: `unsubscribe`, or the end of a task,
+ *  takes it away, and the try then sets no schedule and writes no end (`#holds`). A script that
+ *  dies is no silence either. The claim's offset goes to the method as `claim`, in its last
+ *  argument. So the script needs `itx.schedules` of its context, beside `itx.connectToMcp` and
+ *  `itx.append`: a context whose rules give its code no schedules is told with the event
+ *  `failed` at the first try.
  *
- *  When both tries fail nothing follows up any more, and the script tells the context with the
- *  event `failed`, to whose payload it adds the error's text. It tells the context the same way
- *  when a renewal's grant is one that the context does not renew (`notRenewed`). The values go in
- *  as JSON text, so no value is read as code. */
+ *  A TRY IS THE LAST WHEN A SECOND ONE WOULD COME TOO LATE. `lapsesAt` is when what is followed
+ *  ends by itself: a subscription's grant. A second try at or after it would subscribe anew and
+ *  call that a renewal, with a gap that nobody sees. So a first try with less than two minutes
+ *  left is the last, and a try that begins after the lapse asks the server nothing and tells the
+ *  context that the grant lapsed.
+ *
+ *  ONE END FOR ONE FOLLOW-UP. When the last try fails nothing follows up any more, and the
+ *  script tells the context with the event `failed`, to whose payload it adds the error's text.
+ *  It tells the context the same way when a renewal's grant is one that the context does not
+ *  renew (`notRenewed`). Every writer of that end uses `failed.idempotencyKey`: the script, the
+ *  claim of the last try, and `followTask` for a task's end. So the log keeps one end, also
+ *  when a try wrote it and could not take its claim away. The values go in as JSON text, so no
+ *  value is read as code. */
 export function followUpScript(followUp: {
   server: string;
   options: McpConnectOptions;
   key: [string, string];
   call: [method: "subscribe" | "followTask", ...args: unknown[]];
-  failed: { type: string; payload: Record<string, unknown> };
+  failed: { type: string; idempotencyKey: string; payload: Record<string, unknown> };
+  lapsesAt: number | null;
 }) {
+  const { failed } = followUp;
+  // a second end under the key is refused by the log: that is the purpose, and no failure
+  const once = '.catch((failure) => { if (!failure || failure.code !== "IDEMPOTENCY_CONFLICT") throw failure; })';
+  // what the last try's claim runs when the try did not end
+  const unended = [
+    "async (itx) => {",
+    `  await itx.append(JSON.parse(${JSON.stringify(JSON.stringify({ ...failed, payload: { ...failed.payload, error: "the last try of the follow-up did not end" } }))}))${once};`,
+    "}",
+  ].join("\n");
   const aTry = (retry: string | null) =>
     [
       "async (itx) => {",
-      `  const { server, options, key, call: [method, ...args], failed, retry } = JSON.parse(${JSON.stringify(JSON.stringify({ ...followUp, retry }))});`,
+      `  const { server, options, key, call: [method, ...args], failed, lapsesAt, retry, unended } = JSON.parse(${JSON.stringify(JSON.stringify({ ...followUp, retry, unended }))});`,
       "  const words = (failure) => String((failure && failure.message) || failure).slice(0, 1000);",
+      `  const tell = (error) => itx.append({ ...failed, payload: { ...failed.payload, error } })${once};`,
+      "  const lapsed = lapsesAt !== null && Date.now() >= lapsesAt;",
+      `  const last = !retry || (lapsesAt !== null && Date.now() + ${String(MCP_FOLLOW_UP_SECOND_TRY_MS)} >= lapsesAt);`,
       "  const claim = await itx.schedules",
       "    .set({",
       "      key,",
-      `      when: { afterMs: retry ? ${String(MCP_FOLLOW_UP_SECOND_TRY_MS)} : ${String(MCP_FOLLOW_UP_UNENDED_MS)} },`,
-      "      events: [",
-      "        retry",
-      '          ? { type: "events.iterate.com/itx/run-requested", payload: { code: retry } }',
-      '          : { type: failed.type, payload: { ...failed.payload, error: "the last try of the follow-up did not end" } },',
-      "      ],",
+      `      when: { afterMs: last ? ${String(MCP_FOLLOW_UP_UNENDED_MS)} : ${String(MCP_FOLLOW_UP_SECOND_TRY_MS)} },`,
+      '      events: [{ type: "events.iterate.com/itx/run-requested", payload: { code: last ? unended : retry } }],',
       "    })",
       "    .catch(async (failure) => {",
-      '      const error = "the follow-up could not hold its schedule: " + words(failure);',
-      "      await itx.append({ type: failed.type, payload: { ...failed.payload, error } });",
+      '      await tell("the follow-up could not hold its schedule: " + words(failure));',
       "      throw failure;",
       "    });",
       "  const held = async () => {",
@@ -671,17 +711,21 @@ export function followUpScript(followUp: {
       "  };",
       "  const end = async (error) => {",
       "    if (!(await held())) return;",
-      "    await itx.append({ type: failed.type, payload: { ...failed.payload, error } });",
+      "    await tell(error);",
       "    await itx.schedules.cancel(claim);",
       "  };",
+      "  if (lapsed) {",
+      '    await end("the grant lapsed at " + new Date(lapsesAt).toISOString() + ", before a renewal ran");',
+      "    return null;",
+      "  }",
       "  try {",
-      "    const last = args.pop();",
-      "    const answer = await (await itx.connectToMcp(server, options))[method](...args, { ...last, claim: claim.scheduledAtOffset });",
+      "    const given = args.pop();",
+      "    const answer = await (await itx.connectToMcp(server, options))[method](...args, { ...given, claim: claim.scheduledAtOffset });",
       "    if (answer && answer.notRenewed) await end(words(answer.notRenewed));",
       "    else if (await held()) await itx.schedules.cancel(claim);",
       "    return answer;",
       "  } catch (failure) {",
-      "    if (!retry) await end(words(failure));",
+      "    if (last) await end(words(failure));",
       "    throw failure;",
       "  }",
       "}",
