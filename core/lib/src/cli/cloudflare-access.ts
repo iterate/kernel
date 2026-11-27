@@ -108,6 +108,14 @@ export const DEPLOY_SCOPES = [
   ...STACK_SCOPES,
 ];
 
+/** A SCOPE THAT `iterate deploy` ASKS FOR AND DOES NOT NEED: AI Gateway's read, by which
+ *  Cloudflare says whether the account has a payment card on file (`paymentCardOf` in
+ *  deploy.ts). It is in no list of needed scopes: a sign-in that did not grant it and an API
+ *  token without it deploy as before, and the command then does not know about the card. ONLY
+ *  THE ONE-HOUR SIGN-IN OF A PERSON AT THE TERMINAL ASKS FOR IT: a kept sign-in
+ *  (`keptSignInOf`) never does. */
+export const CARD_SCOPE = "aig.read";
+
 /** WHAT `iterate recover` ASKS FOR: the reads that find the mind (its zone with the zone's
  *  account, the zone's routes, the boundary Worker's settings), and D1's write for the two
  *  statements. */
@@ -348,16 +356,32 @@ async function deviceSignIn(
   throw new Error("Nobody approved the sign-in at Cloudflare in time. Run the command again.");
 }
 
+/** WHETHER THE TOKEN IN THE CONFIG FOLDER SERVES A RUN that needs `scopes`: its sign-in asked for
+ *  each of them, and it lives long enough still. What else that sign-in asked for, or did not,
+ *  decides nothing: a scope of `alsoAsk` is for a new sign-in alone and forces none, so a token
+ *  of a version before such a scope is used and not signed in for again. */
+export const keptTokenServes = (
+  kept: { scopes: string; expiresAt: number },
+  scopes: readonly string[],
+  now: number,
+) => {
+  const had = new Set(kept.scopes.split(" "));
+  return scopes.every((scope) => had.has(scope)) && kept.expiresAt - now > LEAST_LEFT_MS;
+};
+
 /** A token for Cloudflare's API: the environment's, the kept sign-in in the file `keptIn`, the
  *  kept one of a sign-in that asked for these `scopes`, or a new sign-in, for which `show` gets the
  *  page to open and the code the person checks there. `fresh` skips the token in the config
- *  folder. */
+ *  folder. `alsoAsk`: scopes that a new sign-in asks for beside `scopes` and that nothing needs:
+ *  one that is not granted is in no `lacks`, and a kept sign-in is not asked for them. */
 export async function cloudflareAccess(
   scopes: readonly string[],
   show: (page: { url: URL; code: string; minutes: number }) => void | Promise<void>,
   fresh = false,
   keptIn?: string,
+  alsoAsk: readonly string[] = [],
 ): Promise<Access> {
+  const asked = [...scopes, ...alsoAsk];
   const given = process.env.CLOUDFLARE_API_TOKEN?.trim();
   if (keptIn) {
     if (given)
@@ -368,10 +392,10 @@ export async function cloudflareAccess(
   }
   if (given) return { token: given, from: "environment", lacks: [] };
   const before = !fresh && existsSync(KEPT) ? parsed(Kept, readFileSync(KEPT, "utf8")) : undefined;
-  if (before && before.scopes === scopes.join(" ") && before.expiresAt - Date.now() > LEAST_LEFT_MS)
+  if (before && keptTokenServes(before, scopes, Date.now()))
     return { token: before.token, from: "sign-in", lacks: before.lacks };
 
-  const answer = await deviceSignIn(scopes, show);
+  const answer = await deviceSignIn(asked, show);
   // none was asked for: one that comes all the same is ended at once
   await revoke(answer.refresh_token);
   const lacks = scopesLacking(scopes, answer.scope);
@@ -381,7 +405,7 @@ export async function cloudflareAccess(
     JSON.stringify({
       token: answer.access_token,
       expiresAt: Date.now() + (answer.expires_in || 3600) * 1000,
-      scopes: scopes.join(" "),
+      scopes: asked.join(" "),
       lacks,
     }),
     { mode: 0o600 },
@@ -587,7 +611,9 @@ async function keptAccess(file: string, scopes: readonly string[]): Promise<Acce
 
 /** `iterate cloudflare sign-in`: a sign-in with the deploy's scopes and `offline_access`, by the
  *  same client and page as the deploy's. A grant that lacks a scope, or comes with no refresh
- *  token, could not deploy with nobody there: it is revoked and nothing is kept. */
+ *  token, could not deploy with nobody there: it is revoked and nothing is kept. IT ASKS FOR NO
+ *  SCOPE THAT A DEPLOY DOES NOT NEED (`CARD_SCOPE`): this grant lives until it is signed out of,
+ *  and whoever can read its file has it for that long. */
 export async function keptSignInOf(
   show: (page: { url: URL; code: string; minutes: number }) => void | Promise<void>,
 ): Promise<KeptSignIn> {

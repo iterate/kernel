@@ -111,11 +111,21 @@ What it does, in order:
    Cloudflare login. `CLOUDFLARE_API_TOKEN` replaces the sign-in.
    - The sign-in asks for what one deploy of the stack needs and for nothing more (never "Account
      API Token Provisioning"): `STACK_SCOPES` in [cloudflare-access.ts](cloudflare-access.ts) says
-     which resource needs each scope.
+     which resource needs each scope. One scope more is asked for and not needed: AI Gateway's
+     read (`CARD_SCOPE`), which says whether the account has a payment card. A kept sign-in
+     (`iterate cloudflare sign-in`) does not ask for it.
 2. **The account.** One that you selected on Cloudflare's page, or a new one in your name
    (`--new-account`): one Cloudflare login can own several accounts (up to five extra), giving the
    mind a clean, separate place. An approval covers only the accounts selected on that page, so for
    a new account, or one you did not select, Cloudflare asks once more.
+   - **A payment card comes first.** When Cloudflare says that the account has no card on file
+     and Workers Paid is off, the command's first step is the card: it opens the account's
+     billing page and waits until the card is there, before the domain and before Workers Paid.
+     The card is typed on Cloudflare's page. The command takes no card and buys nothing at this
+     step. If it stopped (or nobody is at the terminal), it prints the command that goes on:
+     `npx iterate@latest deploy --account <id>`. An account with a card is asked nothing. When
+     the card cannot be read (a kept sign-in or a token without the scope), the command goes on
+     as before, and the step for Workers Paid says that Cloudflare's page asks for a card.
 3. **The domain.** One unified list puts **Buy a brand new domain** at the top (available names
    made from your name with their yearly price, plus **Enter a brand new domain name and buy
    that** to type a domain or keywords) and **Use an existing cloudflare zone** right below it. If

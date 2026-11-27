@@ -40,6 +40,8 @@ import {
   onboardingUrlOf,
   ownKernelRepo,
   parseExtraOwnerEmails,
+  paymentCardOf,
+  paymentCardStep,
   pickDomain,
   planArgsOf,
   setupDestinationOf,
@@ -60,6 +62,7 @@ import {
   WAITING_FOR_BOUNDARY,
   stageNameOf,
   unfinishedDeployIn,
+  until,
   workersPaidPrompt,
   zeroTrustStep,
   zoneOf,
@@ -881,6 +884,134 @@ test("workersPaidPrompt covers Purchase, bank confirmation, card declines, and t
   const created = workersPaidPrompt(true);
   expect(created).toContain(existing);
   expect(created).toContain("not authorized, wait a minute and reload");
+});
+
+// FIXTURES OF CLOUDFLARE'S ANSWER to GET /accounts/<id>/ai-gateway/billing/credit-balance, in the
+// shape that iterate's browser installer saw on 10 Nov 2026. No request leaves this file.
+const cardAnswer = (status: number, result: unknown, error = "") => ({
+  status,
+  result,
+  total: 0,
+  error,
+});
+const noCard = cardAnswer(200, { has_default_payment_method: false, balance: 0 });
+const aCard = cardAnswer(200, {
+  has_default_payment_method: true,
+  payment_method: { brand: "visa", last4: "4242" },
+  balance: 0,
+});
+const cardAccount = "0123456789abcdef0123456789abcdef";
+
+test("an account with no payment card gets the card as its first step: Cloudflare's billing page, no card typed here, no purchase, and the command that goes on", () => {
+  expect(paymentCardOf(noCard)).toBe("none");
+  const step = paymentCardStep({ account: cardAccount, card: "none", paid: false, created: false });
+  expect(step).toMatchObject({
+    page: `https://dash.cloudflare.com/${cardAccount}/billing/payment-info`,
+    resume: `npx iterate@latest deploy --account ${cardAccount}`,
+  });
+  expect(step!.words).toContain("Add a payment card to your Cloudflare account");
+  expect(step!.words).toContain("Type the card on Cloudflare's page, never here");
+  expect(step!.words).toContain("this step buys nothing");
+  expect(step!.words).toContain(`If it has stopped, run ${step!.resume}`);
+  expect(step!.words).not.toContain("contact your administrator");
+
+  // the command that goes on is the person's own, every flag kept (the owner above all), with the
+  // account by its id in place of the flags that chose one; a new account gets the note
+  const named = paymentCardStep({
+    account: cardAccount,
+    card: "none",
+    paid: false,
+    created: true,
+    args: [
+      "deploy",
+      "--new-account",
+      "--domain",
+      "ada-labs.com",
+      "--owner",
+      "ada@example.org",
+      "--owner-email-patterns",
+      "*@ada's.example",
+    ],
+  });
+  expect(named!.resume).toBe(
+    `npx iterate@latest deploy --domain ada-labs.com --owner ada@example.org --owner-email-patterns '*@ada'\\''s.example' --account ${cardAccount}`,
+  );
+  expect(named!.words).toContain("contact your administrator");
+  for (const chosen of [["--account", "Ada Labs"], ["--account=other"]])
+    expect(
+      paymentCardStep({
+        account: cardAccount,
+        card: "none",
+        paid: false,
+        created: false,
+        args: ["deploy", ...chosen, "--buy"],
+      })!.resume,
+    ).toBe(`npx iterate@latest deploy --buy --account ${cardAccount}`);
+});
+
+test("an account with a card is asked nothing, and a card that nobody could read is never read as no card", () => {
+  expect(paymentCardOf(aCard)).toBe("there");
+  expect(
+    paymentCardStep({ account: cardAccount, card: "there", paid: false, created: false }),
+  ).toBeUndefined();
+  // Workers Paid is on: Cloudflare sold it, so the account is asked for no card
+  expect(
+    paymentCardStep({ account: cardAccount, card: "none", paid: true, created: false }),
+  ).toBeUndefined();
+
+  // a sign-in without the scope, an outage, and an answer in another shape
+  for (const unread of [
+    cardAnswer(403, null, "Authentication error (code 10000)"),
+    cardAnswer(429, null, "busy"),
+    cardAnswer(503, null, "unavailable"),
+    cardAnswer(200, {}),
+    cardAnswer(200, { has_default_payment_method: "yes" }),
+    cardAnswer(200, null),
+  ]) {
+    expect(paymentCardOf(unread)).toBe("unknown");
+  }
+  expect(
+    paymentCardStep({ account: cardAccount, card: "unknown", paid: false, created: false }),
+  ).toBeUndefined();
+  // only then do the words for Workers Paid say that Cloudflare's page asks for a card
+  expect(workersPaidPrompt(false, "unknown")).toContain("Cloudflare's page asks for one first");
+  expect(workersPaidPrompt(false, "there")).toBe(workersPaidPrompt(false));
+  expect(workersPaidPrompt(false, "none")).toBe(workersPaidPrompt(false));
+});
+
+test("the wait for the card ends when Cloudflare says the card is there, and a second run of the command asks for no card", async () => {
+  // the person adds the card while the command waits: none, an outage, none, then the card
+  const answers = [noCard, cardAnswer(503, null, "unavailable"), noCard, aCard];
+  const read: string[] = [];
+  const arrived = await until(
+    "Waiting for the payment card",
+    async () => {
+      const card = paymentCardOf(answers[Math.min(read.length, answers.length - 1)]!);
+      read.push(card);
+      return card === "there";
+    },
+    1,
+    async () => undefined,
+  );
+  expect(arrived).toBe(true);
+  expect(read).toEqual(["none", "unknown", "none", "there"]);
+
+  // the command stopped, the person added the card, and runs the command that the step printed
+  const before = paymentCardStep({
+    account: cardAccount,
+    card: paymentCardOf(noCard),
+    paid: false,
+    created: false,
+  });
+  expect(before!.resume).toContain(`--account ${cardAccount}`);
+  expect(
+    paymentCardStep({
+      account: cardAccount,
+      card: paymentCardOf(aCard),
+      paid: false,
+      created: false,
+    }),
+  ).toBeUndefined();
 });
 
 test("redactMindConfig and formatMindConfigForStdout print full MindConfig while redacting any sensitive keys", () => {

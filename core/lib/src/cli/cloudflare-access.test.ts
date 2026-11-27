@@ -3,7 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import {
+  CARD_SCOPE,
   DEPLOY_SCOPES,
+  keptTokenServes,
   describeNetworkError,
   dropKeptAccess,
   KeptSignIn,
@@ -212,4 +214,18 @@ test("dropKeptAccess removes the kept access file and revokes its token, and is 
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
+});
+
+test("a token in the config folder from before the card's scope still serves a deploy; one that lacks a needed scope, or ends soon, does not", () => {
+  const at = 1_800_000_000_000;
+  const before = { scopes: DEPLOY_SCOPES.join(" "), expiresAt: at + 40 * 60_000 };
+  // the deploy asks a new sign-in for CARD_SCOPE too, and needs it for nothing
+  expect(keptTokenServes(before, DEPLOY_SCOPES, at)).toBe(true);
+  const withCard = { ...before, scopes: [...DEPLOY_SCOPES, CARD_SCOPE].join(" ") };
+  expect(keptTokenServes(withCard, DEPLOY_SCOPES, at)).toBe(true);
+  expect(DEPLOY_SCOPES).not.toContain(CARD_SCOPE);
+
+  const lacking = { ...before, scopes: DEPLOY_SCOPES.filter((s) => s !== "d1.write").join(" ") };
+  expect(keptTokenServes(lacking, DEPLOY_SCOPES, at)).toBe(false);
+  expect(keptTokenServes({ ...before, expiresAt: at + 19 * 60_000 }, DEPLOY_SCOPES, at)).toBe(false);
 });

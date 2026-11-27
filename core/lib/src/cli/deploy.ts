@@ -51,6 +51,7 @@ import { discoveredMind, signInToMind } from "../node.ts";
 import { isCodingAgent } from "./coding-agent.ts";
 import {
   type Answer,
+  CARD_SCOPE,
   type Cloudflare,
   cloudflare,
   cloudflareAccess,
@@ -971,13 +972,80 @@ export function alternativesOf(domain: string): string[] {
     .slice(0, 20);
 }
 
+/** WHETHER THE ACCOUNT HAS A PAYMENT CARD ON FILE, from AI Gateway's credit balance
+ *  (`GET /accounts/<id>/ai-gateway/billing/credit-balance`, read with `CARD_SCOPE`): its
+ *  `has_default_payment_method`. ANY OTHER ANSWER IS "unknown", NEVER "none": a sign-in without
+ *  the scope is refused the read, and a refusal says nothing about the card. */
+export type PaymentCard = "there" | "none" | "unknown";
+export function paymentCardOf(answer: Answer): PaymentCard {
+  if (answer.status !== 200) return "unknown";
+  const said = resultOf(z.object({ has_default_payment_method: z.boolean() }), answer);
+  if (!said) return "unknown";
+  return said.has_default_payment_method ? "there" : "none";
+}
+
+/** The command that goes on with this deploy: THE PERSON'S OWN COMMAND, every flag of it kept
+ *  (`--owner` names a new mind's owner, and a command without it would give the mind another),
+ *  with the account by its id in place of `--account` and `--new-account`, so that a second run
+ *  asks for no account and makes no second new one. `args`: what followed the program's name. */
+export function resumeCommandOf(account: string, args: readonly string[] = ["deploy"]) {
+  const kept: string[] = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!;
+    if (arg === "--new-account" || arg.startsWith("--account=")) continue;
+    if (arg === "--account") index++;
+    else kept.push(arg);
+  }
+  const quoted = (arg: string) =>
+    /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`;
+  return ["npx", "iterate@latest", ...kept, "--account", account].map(quoted).join(" ");
+}
+
+/** THE STEP FOR A PAYMENT CARD, which comes before every other step of the account: only for an
+ *  account that Cloudflare says has no card (`paymentCardOf`) and that has no Workers Paid, so one
+ *  that has a card, or whose card nobody could read, is asked nothing here. Without a card
+ *  Cloudflare sells neither Workers Paid nor a domain, so nothing after it can work. THE COMMAND
+ *  NEVER TAKES A CARD AND BUYS NOTHING HERE: the card is typed on Cloudflare's own page. `words`
+ *  say how to go on: the command waits and sees the card, and `resume` is the command that goes on
+ *  after it stopped. */
+export function paymentCardStep(input: {
+  account: string;
+  card: PaymentCard;
+  paid: boolean;
+  created: boolean;
+  /** the command's own arguments (`resumeCommandOf`) */
+  args?: readonly string[];
+}) {
+  if (input.card !== "none" || input.paid) return undefined;
+  const resume = resumeCommandOf(input.account, input.args);
+  const lines = [
+    "Add a payment card to your Cloudflare account. It is the one step that only you can do: without a card Cloudflare sells neither Workers Paid ($5 a month) nor a domain, and a mind needs both.",
+    "Type the card on Cloudflare's page, never here. This command does not ask for a card, and this step buys nothing.",
+    `Then come back to this terminal: the command sees the card and goes on. If it has stopped, run ${resume}`,
+  ];
+  if (input.created)
+    lines.push(
+      "On a new account, Cloudflare's billing page can say “contact your administrator” for a minute or two. Wait a minute, then open it again.",
+    );
+  return {
+    page: `https://dash.cloudflare.com/${input.account}/billing/payment-info`,
+    words: lines.join("\n"),
+    resume,
+  };
+}
+
 /** Instructions for turning on Workers Paid. When this run just created the account, Cloudflare's
- *  dashboard can briefly say "not authorized" until the new account propagates. */
-export function workersPaidPrompt(created: boolean) {
+ *  dashboard can briefly say "not authorized" until the new account propagates. `card`: with a
+ *  card that nobody could read, the words say that Cloudflare's page asks for one. */
+export function workersPaidPrompt(created: boolean, card: PaymentCard = "there") {
   const lines = [
     "Turn on Workers Paid ($5 a month). It only counts after you press Purchase, and your bank may ask to confirm the payment.",
     "If Cloudflare declines a card on a new account, try another card or an account you already have.",
   ];
+  if (card === "unknown")
+    lines.unshift(
+      "If the account has no payment card yet, Cloudflare's page asks for one first: type it there, never here.",
+    );
   if (created)
     lines.push("If Cloudflare's page says you are not authorized, wait a minute and reload.");
   return lines.join("\n");
@@ -1076,7 +1144,7 @@ class Stop extends Error {}
 
 /** Asks `check` every few seconds until it answers something. A check that throws is asked
  *  again, and the end of the wait says the last such error. */
-async function until<T>(
+export async function until<T>(
   title: string,
   check: () => Promise<T | undefined | false | null>,
   minutes = 30,
@@ -2483,6 +2551,8 @@ export async function deployMind(input: DeployInput) {
         fresh,
         // a kept sign-in (`iterate cloudflare sign-in`) is a sign-in too: the same checks
         process.env[SIGN_IN_FILE]?.trim() || undefined,
+        // asked for and not needed: whether the account has a payment card (`paymentCardOf`)
+        [CARD_SCOPE],
       );
     if (input.newSignIn) {
       // a new sign-in is the device flow's: a token from the environment would still be used
@@ -2607,21 +2677,55 @@ export async function deployMind(input: DeployInput) {
     const paidPath = "/containers/applications";
     const r2Path = "/r2/buckets?per_page=1";
     const zeroTrustPath = `/accounts/${account.id}/access/organizations`;
-    const [paidRead, r2Read, zones, subdomain, zeroTrustRead] = await Promise.all([
+    // a read that fails is "unknown", as a refusal is: the card stops no deploy by itself
+    const cardRead = () =>
+      cf("GET", `/accounts/${account.id}/ai-gateway/billing/credit-balance`).then(
+        paymentCardOf,
+        (error: unknown): PaymentCard => {
+          if (error instanceof Stop) throw error;
+          return "unknown";
+        },
+      );
+    const [paidRead, r2Read, zones, subdomain, zeroTrustRead, card] = await Promise.all([
       product("Workers Paid", paidPath),
       product("R2", r2Path),
       zonesOf(cf, account.id),
       cf("GET", `/accounts/${account.id}/workers/subdomain`),
       cf("GET", zeroTrustPath),
+      cardRead(),
     ]);
     const { on: paid } = paidRead;
     const { on: r2 } = r2Read;
     let zeroTrust = zeroTrustStep(account.id, zeroTrustRead, false);
     if (zeroTrust.next === "stop") throw new Error(zeroTrust.words);
     const state = (read: typeof paidRead) => (read.on ? "on" : `off (Cloudflare: ${read.why})`);
+    const cardWords = { there: "on file", none: "none", unknown: "not known" }[card];
     p.log.info(
-      `Account ${c.account(account.name)}: Workers Paid ${state(paidRead)}, R2 ${state(r2Read)}, ${zones.length} domain${zones.length === 1 ? "" : "s"}.`,
+      `Account ${c.account(account.name)}: payment card ${cardWords}, Workers Paid ${state(paidRead)}, R2 ${state(r2Read)}, ${zones.length} domain${zones.length === 1 ? "" : "s"}.`,
     );
+    // THE PAYMENT CARD FIRST (`paymentCardStep`): before the domain, which may be a purchase, and
+    // before Workers Paid. Nothing was changed yet, but for an account that this run made.
+    const cardStep = input.plan
+      ? undefined
+      : paymentCardStep({
+          account: account.id,
+          card,
+          paid,
+          created,
+          args: process.argv.slice(2),
+        });
+    if (cardStep) {
+      if (!interactive())
+        throw new Error(`${cardStep.words}\n${cardStep.page}\nNothing is deployed.`);
+      await page(cardStep.words, cardStep.page);
+      // Workers Paid that comes on ends the wait too: Cloudflare sold it, so it has a card
+      await until(
+        "Waiting for the payment card",
+        async () =>
+          (await cardRead()) === "there" || (await product("Workers Paid", paidPath)).on,
+      );
+      p.log.success("The account has a payment card.");
+    }
 
     // the names offered come from the person's name at Cloudflare, else from the owner's address
     const person = input.domain
@@ -2883,7 +2987,7 @@ export async function deployMind(input: DeployInput) {
     writeFileSync(log, "");
     if (!paid) {
       await page(
-        workersPaidPrompt(created),
+        workersPaidPrompt(created, card),
         `https://dash.cloudflare.com/${account.id}/workers/plans`,
       );
       await until(
