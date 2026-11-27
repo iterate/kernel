@@ -92,6 +92,7 @@ import {
 } from "./mcp-clients.ts";
 import { refreshOAuthSession } from "./oauth.ts";
 import { openPageCommand } from "./open-page.ts";
+import { protocolChangeLine, setZoneProtocols, zoneProtocolChanges } from "./zone-protocols.ts";
 
 const exec = promisify(execFile);
 const CACHE = join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "iterate");
@@ -3337,7 +3338,11 @@ export async function deployMind(input: DeployInput) {
     const deployedConfig = { ...config, mindId };
     writeFileSync(configFile, `${JSON.stringify(deployedConfig, null, 2)}\n`);
     access = await renewed();
+    // HTTP/3 on and 0-RTT off on each zone of the mind (./zone-protocols.ts): read at every run,
+    // and written before the deploy, and before anything of the domain is erased
+    const protocolChanges = await zoneProtocolChanges(cf, account.id, config.cloudflare.zones);
     if (input.plan) {
+      for (const change of protocolChanges) p.log.info(protocolChangeLine(change, false));
       const plan = join(work, "plan.log");
       writeFileSync(plan, "");
       const planning = wait(`Planning the deploy of the mind at ${c.domain(controlPlaneHostname)}`);
@@ -3362,6 +3367,9 @@ export async function deployMind(input: DeployInput) {
       p.outro(`Nothing was changed. Done in ${seconds(began)}.`);
       return;
     }
+    // before the erase: a write that Cloudflare refuses stops the run with the domain as it was
+    await setZoneProtocols(cf, protocolChanges);
+    for (const change of protocolChanges) p.log.success(protocolChangeLine(change, true));
     if (holdings) {
       const erased = await eraseHoldings(cf, zone.id);
       p.log.success(

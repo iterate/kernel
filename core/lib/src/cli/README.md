@@ -143,6 +143,11 @@ What it does, in order:
    another Worker, or with an A, AAAA, CNAME or MX record, is in use: the command says what is
    there and asks before it goes on. With your yes (or `--erase-records`) it erases every DNS
    record and Workers route of that domain, right before the deploy and after every other check.
+   Every run, a new mind's and a later one's, leaves each domain of the mind with HTTP/3 on and
+   0-RTT Connection Resumption off: it reads both settings and writes one that differs, before
+   the deploy and before it erases anything ([zone-protocols.ts](zone-protocols.ts) says why).
+   The settings are the whole domain's. `--plan` says what a deploy would turn, and writes
+   nothing.
 4. **Telemetry: no token.** The deploy makes no telemetry tables (`events`, `logs`, `spans`), and
    no bucket or Pipelines stream for them. The mind reads Cloudflare's own datasets and `metrics` through
    `itx.telemetry.query`, with no token (`onboarding/telemetry.md` of `/repos/onboarding`). A mind
@@ -182,6 +187,7 @@ What it does, in order:
    plan there. Cloudflare may ask for a payment method and charges nothing for the Free plan.
    With nobody at the terminal it stops with that page's address. Whether Cloudflare allows the
    set-up through the API on an account that never had Zero Trust is not yet seen.
+
 6. **The config**, which is the script's one input, written to
    `${XDG_CACHE_HOME:-~/.cache}/iterate/deploys/<stage>/config.json` and printed (with any
    sensitive keys redacted) to stdout after the deploy:
@@ -239,6 +245,7 @@ What it does, in order:
    `/repos/onboarding`: the onboarding page, its agent's guides and the cards of the Tasks board.
    A new mind commits that folder as the repo's first commit at its birth, after its config. A
    mind that has the repo already keeps it as it is.
+
 8. **The deploy**: `pnpm run deploy --stage <stage> --yes` of core/alchemy. Its output goes to
    `deploy.log` beside the config. A new state store can refuse the run that made it ("State
    store request failed"): the command then deploys once more by itself. So it does, a minute

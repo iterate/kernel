@@ -93,8 +93,9 @@ export const STACK_SCOPES = [
 /** WHAT `iterate deploy` ASKS A SIGN-IN FOR: the stack's scopes, and those of the command's own
  *  steps. Nothing here adds a zone: a domain from another registrar is added on Cloudflare's own
  *  page. The command's other calls need no scope beyond the stack's: the zone's routes and
- *  records (read, and erased after a yes), the account's workers.dev name, whether Workers Paid
- *  and R2 are on, and a deployed mind's config, which is in its boundary Worker's settings. */
+ *  records (read, and erased after a yes), each zone's HTTP/3 and 0-RTT settings
+ *  (zone-protocols.ts, by `zone-settings.write`), the account's workers.dev name, whether Workers
+ *  Paid and R2 are on, and a deployed mind's config, which is in its boundary Worker's settings. */
 export const DEPLOY_SCOPES = [
   // the person: their address is the owner's, and their name makes the domain names offered
   "user-details.read",
