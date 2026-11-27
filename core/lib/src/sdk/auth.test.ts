@@ -299,17 +299,66 @@ test("an MCP run is handed over for a member alone: the message, and the header 
     params: { name: "run" as const, arguments: { script: "async (itx) => itx.whoami()" } },
   };
   const member = { "x-itx-principal": JSON.stringify({ actor: "user_1", email: "a@example.com" }) };
-  const handed = auth.mcpRun(workerRequest("POST", member), message);
+  const handed = auth.mcpRun(
+    workerRequest("POST", { ...member, "x-iterate-serve-token": "token-1" }),
+    message,
+  );
   expect({
     status: handed.status,
     serve: handed.headers.get("x-iterate-serve"),
+    token: handed.headers.get("x-iterate-serve-token"),
     body: await handed.json(),
-  }).toEqual({ status: 200, serve: "mcp-run", body: message });
-  for (const headers of [{}, byMind, { ...member, origin: "https://evil.example" }]) {
-    const refused = auth.mcpRun(workerRequest("POST", headers), message);
+  }).toEqual({ status: 200, serve: "mcp-run", token: "token-1", body: message });
+  // nobody, another mind, another site's page, and a page on another host of the same mind
+  // (same-site, so the browser sends the session cookie)
+  for (const headers of [
+    {},
+    byMind,
+    { ...member, origin: "https://evil.example" },
+    { ...member, origin: `https://sibling.${new URL(workerRequest("POST", {}).url).hostname}` },
+  ]) {
+    const refused = auth.mcpRun(
+      workerRequest("POST", { ...headers, "x-iterate-serve-token": "token-1" }),
+      message,
+    );
     expect(refused.headers.get("x-iterate-serve")).toBeNull();
+    expect(refused.headers.get("x-iterate-serve-token")).toBeNull();
     expect(refused.status).toBeGreaterThanOrEqual(401);
   }
+});
+
+test("each answer that asks the platform to serve echoes the token of its request, and none where the request has none", () => {
+  const member = {
+    "x-itx-principal": JSON.stringify({ actor: "user_1", email: "a@example.com" }),
+    "x-itx-person": JSON.stringify({
+      userId: "user_1",
+      email: "a@example.com",
+      name: "a",
+      method: "passkey",
+    }),
+  };
+  const answers = (token: Record<string, string>) => {
+    const request = (path: string, method = "GET") =>
+      new Request(`https://app.example.org${path}`, { method, headers: { ...member, ...token } });
+    return [
+      auth.itx(request("/itx")),
+      auth.personItx(request("/socket"), "/agents/a"),
+      auth.mcpServer(request("/mcp", "POST"), { target: "mcp" })!,
+    ].map((answer) => [
+      answer.headers.get("x-iterate-serve"),
+      answer.headers.get("x-iterate-serve-token"),
+    ]);
+  };
+  expect(answers({ "x-iterate-serve-token": "token-1" })).toEqual([
+    ["itx", "token-1"],
+    ["person-itx", "token-1"],
+    ["mcp-server", "token-1"],
+  ]);
+  expect(answers({})).toEqual([
+    ["itx", null],
+    ["person-itx", null],
+    ["mcp-server", null],
+  ]);
 });
 
 test("a mind asking for the member's itx gets the refusal, not the socket", () => {

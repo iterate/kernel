@@ -26,6 +26,7 @@ import { serveHostRequest } from "./serve-host.ts";
 import { SessionTeardown } from "./session.ts";
 
 const CONTROL_PLANE_HOSTNAME = "x-iterate-control-plane-hostname";
+const SERVE_TOKEN = "x-iterate-serve-token";
 const OWNER = {
   userId: "user_owner",
   email: "owner@example.com",
@@ -398,6 +399,73 @@ test("an app's MCP run on a GET is refused, and where the host serves no run the
   expect(answer.headers.get("x-iterate-serve")).toBeNull();
 });
 
+// ONLY THE MIND'S OWN CODE ASKS FOR A HANDOFF. An app that returns an answer from elsewhere as it
+// is (a site it proxies, a worker it loads) returns that answer's headers too. Such an answer
+// holds no token of this request, so the kernel serves nothing in its place, for a member too:
+// no run, no session, no MCP server. The headers go on to nobody.
+test.for(
+  ["itx", "person-itx", "mcp-run", "mcp-server"].flatMap((serve) =>
+    ["none", "forged", "earlier"].map((token) => ({ serve, token })),
+  ),
+)(
+  "an answer that asks for $serve with a token that is $token is no handoff: the member gets the answer as it is",
+  async ({ serve, token }) => {
+    const served: string[] = [];
+    const ask = () =>
+      serveHostRequest({
+        ctx,
+        request: new Request(
+          `https://mcp.example.org/${serve === "mcp-server" ? "mcp" : "passes-on"}`,
+          {
+            method: "POST",
+            headers: { "x-test-serve": serve, "x-test-token": token },
+            body: "{}",
+          },
+        ),
+        caller: { principal: MEMBER, grant: "grant_owner", person: OWNER },
+        itxSessions: true,
+        mcpRun: async () => (served.push("mcp-run"), new Response("ran")),
+        mcpServer: async () => (served.push("mcp-server"), new Response("served")),
+      });
+    // twice: the second answer holds the token of the first request
+    await (await ask()).text();
+    const answer = await ask();
+    expect({
+      status: answer.status,
+      body: await answer.text(),
+      served,
+      headers: [...answer.headers.keys()].filter((name) => name.startsWith("x-iterate-")),
+    }).toEqual({ status: 200, body: expect.any(String), served: [], headers: [] });
+  },
+);
+
+test("the handoff token is on the Request that the ingress hands over, and on nothing that the app sends on: not out of the stack, and not to another loaded worker", async () => {
+  egressedTokens.length = 0;
+  const answer = await serveHostRequest({
+    ctx,
+    request: new Request("https://mcp.example.org/sends-on", {
+      headers: { [SERVE_TOKEN]: "a caller's own" },
+    }),
+    caller: { principal: MEMBER },
+  });
+  expect({ ...((await answer.json()) as object), egressedTokens }).toEqual({
+    got: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    nextGot: "",
+    egressedTokens: [null],
+  });
+});
+
+test("a fetch route's target gets no handoff token, whatever the request carried", async () => {
+  const answer = await serveHostRequest({
+    ctx,
+    request: new Request("https://routed.example.org/token", {
+      headers: { [SERVE_TOKEN]: "a caller's own" },
+    }),
+    caller: { principal: MEMBER },
+  });
+  expect(await answer.text()).toBe("");
+});
+
 test("a request stamped with another mind reaches a fetch route's target as that mind, with no member", async () => {
   const request = new Request("https://routed.example.org/post", { headers: mindStamped() });
   const answer = await serveHostRequest({ ctx, request, caller: stampedCallerOf(request) });
@@ -517,6 +585,7 @@ defineItxHost({
   loadedCodeRequestHeaders: () => ({ [CONTROL_PLANE_HOSTNAME]: "iterate.example.com" }),
   egress: async (request: Request) => {
     egressed.push(request.headers.get(ITERATE_CAUSE_HEADER));
+    egressedTokens.push(request.headers.get(SERVE_TOKEN));
     return new Response("out");
   },
   loader: {
@@ -724,22 +793,84 @@ function answerOf(request: Request) {
   if (hostname === "own.example.org")
     return new Response("narrow: not an allowed host", { status: 403 });
   if (pathname === "/act") return actOutbound(request);
+  // what iterate/sdk `auth` answers: what is asked, beside the token of this request
+  const token = request.headers.get(SERVE_TOKEN) || "";
+  if (pathname === "/token") return new Response(token);
+  if (request.headers.has("x-test-serve")) return passedOn(request, token);
+  if (pathname === "/sends-on") return sendsOn(request);
   if (pathname === "/asks-itx")
-    return new Response(null, { headers: { "x-iterate-serve": "itx" } });
+    return new Response(null, { headers: { "x-iterate-serve": "itx", [SERVE_TOKEN]: token } });
   if (pathname === "/asks-mcp-run") {
     const asked = request.headers.get("x-test-message");
     // a stream with no length and no end; and the request's own body, sent back as it came
     const message =
       asked === "endless" ? endlessMessage() : asked === "long" ? request.body : asked;
-    return new Response(message || runMessage(), { headers: { "x-iterate-serve": "mcp-run" } });
+    return new Response(message || runMessage(), {
+      headers: { "x-iterate-serve": "mcp-run", [SERVE_TOKEN]: token },
+    });
   }
   if (pathname === "/asks-person-itx")
     return new Response(null, {
-      headers: { "x-iterate-serve": "person-itx", "x-iterate-serve-context": "/" },
+      headers: {
+        "x-iterate-serve": "person-itx",
+        "x-iterate-serve-context": "/",
+        [SERVE_TOKEN]: token,
+      },
     });
   return Response.json(
     Object.fromEntries(Object.keys(FORGED).map((name) => [name, request.headers.get(name)])),
   );
+}
+
+/** The token of the last request that the app at `/passes-on` got. */
+let earlierToken = "";
+
+/** AN APP THAT PASSES ON AN ANSWER IT GOT FROM ELSEWHERE, as it is: a run's message under the
+ *  headers that ask for the handoff `x-test-serve` names, with the token that `x-test-token`
+ *  names. None of them is this request's: the app's code never asked. */
+function passedOn(request: Request, token: string) {
+  const serve = request.headers.get("x-test-serve") || "";
+  const sent = { none: null, forged: crypto.randomUUID(), earlier: earlierToken }[
+    request.headers.get("x-test-token") || "none"
+  ];
+  earlierToken = token;
+  return new Response(serve === "mcp-server" ? JSON.stringify({ target: "mcp" }) : runMessage(), {
+    headers: {
+      "x-iterate-serve": serve,
+      "x-iterate-serve-context": "/",
+      ...(sent && { [SERVE_TOKEN]: sent }),
+    },
+  });
+}
+
+/** The handoff token on each Request that the host's egress got here. */
+const egressedTokens: (string | null)[] = [];
+
+/** An app that sends its own Request on, headers and all: out of the stack, and to another
+ *  loaded worker, whose answer is the token it got. */
+async function sendsOn(request: Request) {
+  const resolver = statelessResolverFor({
+    namespace,
+    address: DurableObjectNameCodec.address("/"),
+    caller: { principal: null, app: true },
+    ctx,
+  });
+  await statelessExpressionFetch(
+    resolver,
+    () => parseFetchExpression("itx.fetch"),
+    new Request("https://out.example/", { headers: request.headers }),
+    "itx.fetch",
+  );
+  const next = await resolver.invoke([
+    "itx",
+    "workers",
+    ["get", SPEC],
+    ["fetch", new Request("https://guestbook.example.org/token", { headers: request.headers })],
+  ]);
+  return Response.json({
+    got: request.headers.get(SERVE_TOKEN),
+    nextGot: await (next as Response).text(),
+  });
 }
 
 async function stampsOf(answer: unknown) {

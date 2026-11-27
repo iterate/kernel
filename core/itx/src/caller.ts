@@ -58,6 +58,11 @@ export type Caller = {
   // mind Worker's MCP server and by serve-host.ts, where the platform itself names the client and
   // the person: no other caller reaches `mcpCall` (./context/built-ins.ts `workersRoot`).
   mcpServer?: true;
+  // The token of the one request that serve-host.ts hands to the ingress row's target
+  // (iterate/mind-ingress `ITERATE_SERVE_TOKEN_HEADER`). Set only there. It is written on the
+  // Request that loaded code gets from this call (./context/rpc-stubs.ts `requestForLoadedCode`)
+  // and crosses no hop: a call that loaded code makes has a caller of its own, with none.
+  serveToken?: string;
   // An internal hop made through `libraryItx` (`repos`, `sandboxes`, `files`) on behalf of an
   // outer expression: activity tracking records the outer call alone so internal hops do not stack
   // duplicate pills underneath it.

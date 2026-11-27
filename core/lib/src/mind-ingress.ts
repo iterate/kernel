@@ -19,8 +19,20 @@ export const ITERATE_CONTROL_PLANE_HOSTNAME_HEADER = "x-iterate-control-plane-ho
  *  whole MCP server, whose class the answer's body names (iterate/sdk `auth.mcpServer`). An answer, never a call: the platform serves it for the
  *  caller the boundary stamped on the request it still holds, so the config worker names no
  *  caller. The platform drops both headers from every answer it does not honour, so they never
- *  reach a browser. */
+ *  reach a browser.
+ *
+ *  ONLY THE MIND'S OWN CODE CAN ASK. The platform acts on this header only beside
+ *  `ITERATE_SERVE_TOKEN_HEADER` with the token of this one request. So an answer that the config
+ *  worker got from somewhere else and returns as it is (a site it proxies) asks for nothing,
+ *  whatever headers it holds. Ask through iterate/sdk `auth`, which echoes the token. */
 export const ITERATE_SERVE_HEADER = "x-iterate-serve";
+
+/** THE TOKEN OF ONE HANDOFF: random for each request, on the Request that the platform hands to
+ *  the code its ingress names, and on no other. The kernel sets it from the call's own state,
+ *  over whatever a Request carried, and takes it off every Request that code sends on: out of
+ *  the stack, to a sandbox's port, or to other loaded code. An answer asks the platform to serve
+ *  in its place (`ITERATE_SERVE_HEADER`) only when it holds the same token in this header. */
+export const ITERATE_SERVE_TOKEN_HEADER = "x-iterate-serve-token";
 
 /** The context path a `person-itx` answer names: the one context the person's socket reaches. */
 export const ITERATE_SERVE_CONTEXT_HEADER = "x-iterate-serve-context";

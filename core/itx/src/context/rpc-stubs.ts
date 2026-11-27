@@ -1,5 +1,6 @@
 import { failureKind } from "iterate/platform-retry";
 import { codedError, errorCode, ITERATE_CAUSE_HEADER, ITX_OWN_HEADER } from "iterate/lib";
+import { ITERATE_SERVE_TOKEN_HEADER } from "iterate/mind-ingress";
 import { ITERATE_STATEMENT_HEADER } from "iterate/signed";
 import {
   ITX_EXPIRES_HEADER,
@@ -645,6 +646,9 @@ export function requestForLoadedCode(
   });
   for (const [name, value] of Object.entries(itxHost().loadedCodeRequestHeaders?.() || {}))
     headers.set(name, value);
+  // the handoff token is this call's or none: a Request that code sends on carries none
+  headers.delete(ITERATE_SERVE_TOKEN_HEADER);
+  if (caller.serveToken) headers.set(ITERATE_SERVE_TOKEN_HEADER, caller.serveToken);
   return new Request(request, { headers });
 }
 

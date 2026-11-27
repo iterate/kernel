@@ -17,6 +17,7 @@ import {
   ITERATE_SERVE_ADMITS_HEADER,
   ITERATE_SERVE_CONTEXT_HEADER,
   ITERATE_SERVE_HEADER,
+  ITERATE_SERVE_TOKEN_HEADER,
 } from "../mind-ingress.ts";
 
 /** GUARDS FOR A MIND'S CONFIG WORKER, before it serves a page. Every hostname of the mind's
@@ -103,6 +104,14 @@ import {
  *  session cookie is `SameSite=Lax`: every hostname of the domain is same-site with every other, so
  *  a page on another of the mind's hosts could otherwise open a socket to this app with the
  *  visitor's cookie. */
+/** The headers of an answer that asks the platform to serve in its place: what is asked, and the
+ *  token of the request that the platform handed over, which shows that this code asks
+ *  (iterate/mind-ingress `ITERATE_SERVE_TOKEN_HEADER`). */
+function asks(request: Request, serve: string): Record<string, string> {
+  const token = request.headers.get(ITERATE_SERVE_TOKEN_HEADER);
+  return { [ITERATE_SERVE_HEADER]: serve, ...(token && { [ITERATE_SERVE_TOKEN_HEADER]: token }) };
+}
+
 export const auth = {
   require(request: Request): Response | null {
     const refused = crossSiteRefusal(request);
@@ -161,7 +170,7 @@ export const auth = {
       auth.require(request) ||
       new Response("Open this path as a WebSocket: it is the page's itx.\n", {
         status: 426,
-        headers: { upgrade: "websocket", [ITERATE_SERVE_HEADER]: "itx" },
+        headers: { upgrade: "websocket", ...asks(request, "itx") },
       })
     );
   },
@@ -185,10 +194,7 @@ export const auth = {
    *        _meta: call.params._meta } });
    *  ``` */
   mcpRun(request: Request, message: McpRunMessage): Response {
-    return (
-      auth.require(request) ||
-      Response.json(message, { headers: { [ITERATE_SERVE_HEADER]: "mcp-run" } })
-    );
+    return auth.require(request) || Response.json(message, { headers: asks(request, "mcp-run") });
   },
   /** A SIGNED-IN PERSON'S LIVE VIEW OF ONE CONTEXT, for the page they are on: answer this from
    *  the path the page opens its WebSocket on (a capnweb session). It answers the person guard's
@@ -247,7 +253,7 @@ export const auth = {
       pathname !== "/.well-known/oauth-protected-resource/mcp"
     )
       return null;
-    return Response.json(server, { headers: { [ITERATE_SERVE_HEADER]: "mcp-server" } });
+    return Response.json(server, { headers: asks(request, "mcp-server") });
   },
   personItx(
     request: Request,
@@ -260,7 +266,7 @@ export const auth = {
         status: 426,
         headers: {
           upgrade: "websocket",
-          [ITERATE_SERVE_HEADER]: "person-itx",
+          ...asks(request, "person-itx"),
           [ITERATE_SERVE_CONTEXT_HEADER]: path,
           ...(options.admits && { [ITERATE_SERVE_ADMITS_HEADER]: options.admits }),
         },

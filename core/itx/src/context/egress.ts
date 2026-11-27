@@ -1,4 +1,5 @@
 import { ITERATE_CAUSE_HEADER } from "iterate/lib";
+import { ITERATE_SERVE_TOKEN_HEADER } from "iterate/mind-ingress";
 import { parseCause, causeHeader, refuseActPastLimit, type Cause } from "../cause.ts";
 import { itxHost } from "../host.ts";
 import { FETCH_UPGRADE_RESUMABLE_HEADER } from "./fetch-upgrade.ts";
@@ -22,6 +23,8 @@ export function egress(
   // what the host says to loaded code is for the mind's own code alone
   for (const name of Object.keys(itxHost().loadedCodeRequestHeaders?.() || {}))
     headers.delete(name);
+  // and so is the token of a handoff: a site that got it could ask for one in its answer
+  headers.delete(ITERATE_SERVE_TOKEN_HEADER);
   if (cause) headers.set(ITERATE_CAUSE_HEADER, causeHeader(cause, new URL(request.url).hostname));
   headers.delete(FETCH_UPGRADE_RESUMABLE_HEADER);
   // Chromium drops User-Agent on a Request it builds, and GitHub's API refuses a request without one.

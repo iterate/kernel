@@ -5,6 +5,7 @@ import {
   ITERATE_SERVE_ADMITS_HEADER,
   ITERATE_SERVE_CONTEXT_HEADER,
   ITERATE_SERVE_HEADER,
+  ITERATE_SERVE_TOKEN_HEADER,
 } from "iterate/mind-ingress";
 import type { Caller } from "./caller.ts";
 import {
@@ -134,7 +135,14 @@ export async function serveHostRequest(args: {
         : undefined;
     // The ingress row's target is run as the person who asks, and as a row's run
     // (`Caller.runsRow`): a member's request writes no row that loaded code could not write.
-    const answer = await resolverUnder({ ...caller, runsRow: true }).invoke(ingress, request);
+    // ONLY THIS REQUEST'S OWN ANSWER MAY ASK FOR A HANDOFF. The token is on the Request that the
+    // ingress row's target gets, and on nothing that code sends on; an answer asks (`asks`) only
+    // with it. So an answer that the config worker passes on from elsewhere asks for nothing.
+    const serveToken = crypto.randomUUID();
+    const answer = await resolverUnder({ ...caller, runsRow: true, serveToken }).invoke(
+      ingress,
+      request,
+    );
     if (
       unserved &&
       answer instanceof Response &&
@@ -145,12 +153,11 @@ export async function serveHostRequest(args: {
     }
     if (!(answer instanceof Response))
       return new Response(`expression fetch: ${JSON.stringify(answer)}\n`);
-    const mcpServer =
-      args.mcpServer &&
-      forMcpServer &&
-      answer instanceof Response &&
-      answer.headers.get(ITERATE_SERVE_HEADER) === "mcp-server" &&
-      args.mcpServer;
+    const asks =
+      answer.headers.get(ITERATE_SERVE_TOKEN_HEADER) === serveToken
+        ? answer.headers.get(ITERATE_SERVE_HEADER)
+        : null;
+    const mcpServer = args.mcpServer && forMcpServer && asks === "mcp-server" && args.mcpServer;
     // Never awaited: the copy is one branch of a tee, and its cancellation settles only when the
     // other branch, which the config's `fetch` got, is cancelled or ends. An answer must not
     // wait for a sender's upload.
@@ -175,9 +182,9 @@ export async function serveHostRequest(args: {
         ] as never),
       );
     }
-    if (args.mcpRun && answer.headers.get(ITERATE_SERVE_HEADER) === "mcp-run")
+    if (args.mcpRun && asks === "mcp-run")
       return await mcpRunAnswer({ ...args, mcpRun: args.mcpRun }, answer);
-    const serve = args.itxSessions && answer.headers.get(ITERATE_SERVE_HEADER);
+    const serve = args.itxSessions && asks;
     if (serve === "itx") {
       await answer.body?.cancel();
       return await itxSession(args);
@@ -223,20 +230,20 @@ const MCPServerAsked = z.object({
 });
 export type MCPServerAsked = z.infer<typeof MCPServerAsked>;
 
+const SERVE_HEADERS = [
+  ITERATE_SERVE_HEADER,
+  ITERATE_SERVE_TOKEN_HEADER,
+  ITERATE_SERVE_CONTEXT_HEADER,
+  ITERATE_SERVE_ADMITS_HEADER,
+];
+
 // The headers are the platform's to act on: no answer that goes on to a browser keeps them.
 const withoutServeHeader =
   (next: (answer: Response) => Response) =>
   (answer: Response): Response => {
-    if (
-      !answer.headers.has(ITERATE_SERVE_HEADER) &&
-      !answer.headers.has(ITERATE_SERVE_CONTEXT_HEADER) &&
-      !answer.headers.has(ITERATE_SERVE_ADMITS_HEADER)
-    )
-      return next(answer);
+    if (!SERVE_HEADERS.some((name) => answer.headers.has(name))) return next(answer);
     const headers = new Headers(answer.headers);
-    headers.delete(ITERATE_SERVE_HEADER);
-    headers.delete(ITERATE_SERVE_CONTEXT_HEADER);
-    headers.delete(ITERATE_SERVE_ADMITS_HEADER);
+    for (const name of SERVE_HEADERS) headers.delete(name);
     return next(
       new Response(answer.body, {
         status: answer.status,

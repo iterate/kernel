@@ -88,7 +88,8 @@ test("a token as the password of Basic, as git sends one, is read as a bearer is
   expect(other.forwarded.headers.get("x-itx-principal")).toBeNull();
   // no password, and what is no pair, asks nobody
   asked.length = 0;
-  for (const pair of ["ada:", "ada"]) expect(await basic(pair)).toMatchObject({ caller: "anonymous" });
+  for (const pair of ["ada:", "ada"])
+    expect(await basic(pair)).toMatchObject({ caller: "anonymous" });
   expect(asked).toEqual([]);
 });
 
@@ -219,4 +220,105 @@ test("a member of another mind is stamped with that mind, no address and no prin
   });
   expect(stamped).toMatchObject({ caller: "non-member" });
   expect(stamped.forwarded.headers.get("x-itx-principal")).toBeNull();
+});
+
+// WHO REACHES AN APP'S HANDOFF AS A MEMBER (iterate/sdk `auth.mcpRun`, `auth.itx`): the kernel
+// serves a run or a session for the member that this stamp names, and for nobody else
+// (core/itx/src/serve-host.ts). So these are the ways a member's stamp must NOT come about.
+const memberIdentity: TokenIdentity = { ...signedIn, member: true, method: "passkey" };
+const HOST = "https://mcp.example.com";
+
+test.for<{ from: string; origin: string | null; caller: string }>([
+  {
+    from: "a page on another host of the same mind",
+    origin: "https://tasks.example.com",
+    caller: "anonymous",
+  },
+  { from: "another site's page", origin: "https://evil.example", caller: "anonymous" },
+  { from: "the host's own page", origin: HOST, caller: "member" },
+  { from: "a client that is no browser", origin: null, caller: "member" },
+])("a member's session cookie on a POST from $from stamps $caller", async ({ origin, caller }) => {
+  const auth = { whoIs: async () => memberIdentity } as unknown as AuthService;
+  const stamped = await stampedRequest(
+    new Request(`${HOST}/mcp`, {
+      method: "POST",
+      headers: { cookie: "__Host-iterate-session=t", ...(origin && { origin }) },
+      body: "{}",
+    }),
+    { auth, route: null, config },
+  );
+  expect({
+    caller: stamped.caller,
+    principal: stamped.forwarded.headers.has("x-itx-principal"),
+    person: stamped.forwarded.headers.has("x-itx-person"),
+  }).toEqual({ caller, principal: caller === "member", person: caller === "member" });
+});
+
+test("a bearer is asked for this host's own origin alone: a member's token for another host, or for the mind's own /mcp, stamps nobody here", async () => {
+  const asked: string[] = [];
+  // the auth Worker answers a token for the resource it was made for, and for no other
+  const madeFor: Record<string, string> = {
+    "for-this-host": HOST,
+    "for-a-sibling": "https://tasks.example.com",
+    "for-the-mind": "https://iterate.example.com/mcp",
+  };
+  const auth = {
+    whoIs: async (token: string, resource: string) => {
+      asked.push(resource);
+      return madeFor[token] === resource ? memberIdentity : null;
+    },
+  } as unknown as AuthService;
+  const callers: Record<string, unknown> = {};
+  for (const token of Object.keys(madeFor)) {
+    const stamped = await stampedRequest(
+      new Request(`${HOST}/mcp`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "x-itx-principal": '{"actor":"user_1"}' },
+        body: "{}",
+      }),
+      { auth, route: null, config },
+    );
+    callers[token] = [stamped.caller, stamped.forwarded.headers.has("x-itx-principal")];
+  }
+  expect(callers).toEqual({
+    "for-this-host": ["member", true],
+    "for-a-sibling": ["anonymous", false],
+    "for-the-mind": ["anonymous", false],
+  });
+  expect(new Set(asked)).toEqual(new Set([HOST]));
+});
+
+test("on the control plane's /mcp a token is asked for the mind's own MCP address: a host's token and a session cookie stamp nobody, and the boundary answers the 401 itself", async () => {
+  const asked: string[] = [];
+  const auth = {
+    whoIs: async (token: string, resource: string) => {
+      asked.push(resource);
+      return token === "for-the-mind" ? memberIdentity : null;
+    },
+  } as unknown as AuthService;
+  const at = (headers: Record<string, string>) =>
+    stampedRequest(
+      new Request("https://iterate.example.com/mcp", { method: "POST", headers, body: "{}" }),
+      { auth, route: "mcp", config },
+    );
+  const host = await at({ authorization: "Bearer for-a-host" });
+  const cookie = await at({ cookie: "__Host-iterate-session=t" });
+  const mind = await at({
+    authorization: "Bearer for-the-mind",
+    cookie: "__Host-iterate-session=t",
+  });
+  expect(
+    [host, cookie, mind].map((stamped) => ({
+      caller: stamped.caller,
+      principal: stamped.forwarded.headers.has("x-itx-principal"),
+      status: stamped.answer?.status,
+      // the mind gets no cookie and no credential of the control plane's
+      passedOn: ["cookie", "authorization"].filter((name) => stamped.forwarded.headers.has(name)),
+    })),
+  ).toEqual([
+    { caller: "anonymous", principal: false, status: 401, passedOn: [] },
+    { caller: "anonymous", principal: false, status: 401, passedOn: [] },
+    { caller: "member", principal: true, status: undefined, passedOn: [] },
+  ]);
+  expect(new Set(asked)).toEqual(new Set(["https://iterate.example.com/mcp"]));
 });
