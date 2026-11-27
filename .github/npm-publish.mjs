@@ -119,8 +119,7 @@ export async function pack({ distTag, out }) {
 
     const manifestPath = join(work, "packed/package/package.json");
     const { devDependencies: _d, ...manifest } = JSON.parse(readFileSync(manifestPath, "utf8"));
-    if (manifest.name !== name)
-      throw new Error(`${folder} holds ${manifest.name}, not ${name}`);
+    if (manifest.name !== name) throw new Error(`${folder} holds ${manifest.name}, not ${name}`);
     const version = versionAt({ version: manifest.version, distTag, committedAt, sha });
     writeFileSync(
       manifestPath,
@@ -200,6 +199,16 @@ export async function publish({ tarball, distTag, dryRun }) {
       throw new Error(`${name}@${version} was not packed for the dist-tag ${distTag}`);
     const npm = await packumentOf(name);
     const last = await publishedAt(name, distTag, work);
+    // a run that was held back: the dist-tag names a later commit's version already. The date
+    // leads the version, so text order is commit order.
+    if (
+      last &&
+      last.version.startsWith(`${version.split("-")[0]}-${distTag}.`) &&
+      last.version > version
+    )
+      return await say(
+        `npm \`${distTag}\` names ${last.version}, which is later than ${version}: not published`,
+      );
     const unchanged = last && !differs(filesOf(join(work, "packed/package")), last.files);
     const has = Boolean(npm?.versions[version]);
     const names = unchanged ? last.version : version;
@@ -251,13 +260,9 @@ export async function check() {
   const missing = await missingOnNpm(NAME, oidc);
   if (!missing) return await say(`npm is ready for this workflow to publish ${NAME}.`);
   await say(
-    [
-      `${missing.said}. As someone who may publish it:`,
-      "",
-      "```sh",
-      ...missing.setup,
-      "```",
-    ].join("\n"),
+    [`${missing.said}. As someone who may publish it:`, "", "```sh", ...missing.setup, "```"].join(
+      "\n",
+    ),
   );
   throw new Error(`npm is not ready for ${NAME}`);
 }
