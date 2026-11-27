@@ -17,6 +17,11 @@ The platform behind [iterate](https://iterate.com). A **mind** is one deployment
 | `core/home-lab`         | Runs the mind Worker on your own machine, behind a deployed boundary.                                                                                                   |
 | `core/configs`          | The templates a new mind's config repo starts from. `default/` has its apps (agents, onboarding, and a guestbook as an example of an app for end users).                |
 
+## Guides
+
+- [docs/engineering-invariants.md](docs/engineering-invariants.md): expected outcomes are modeled, and recovery is bounded and observable.
+- [docs/telemetry.md](docs/telemetry.md): how a mind reads its own telemetry.
+
 ## Deploy a mind
 
 - With the wizard at [cloud.iterate.com](https://cloud.iterate.com), which runs the same deploy in your Cloudflare account.
