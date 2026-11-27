@@ -1,8 +1,10 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import {
+  BILLING_SCOPE,
+  briefAccess,
   CARD_SCOPE,
   DEPLOY_SCOPES,
   keptTokenServes,
@@ -229,3 +231,112 @@ test("a token in the config folder from before the card's scope still serves a d
   expect(keptTokenServes(lacking, DEPLOY_SCOPES, at)).toBe(false);
   expect(keptTokenServes({ ...before, expiresAt: at + 19 * 60_000 }, DEPLOY_SCOPES, at)).toBe(false);
 });
+
+test("the billing access is asked for alone, held in no file, used for the one act and ended at Cloudflare, also when the act throws", async () => {
+  // the scope that can spend is in no list that a kept or cached sign-in asks for
+  expect(DEPLOY_SCOPES).not.toContain(BILLING_SCOPE);
+  expect(CARD_SCOPE).not.toBe(BILLING_SCOPE);
+
+  const calls: { path: string; form: Record<string, string> }[] = [];
+  let revokeFails = false;
+  let extra: Record<string, string> = {};
+  const cloudflareSays = (granted: string) =>
+    vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      const form = Object.fromEntries(new URLSearchParams(String(init?.body)));
+      calls.push({ path, form });
+      const answer = path.endsWith("/device/auth")
+        ? {
+            device_code: "device-1",
+            user_code: "ABCD-EFGH",
+            verification_uri: "https://dash.cloudflare.com/oauth2/device",
+            expires_in: 300,
+            interval: 1,
+          }
+        : path.endsWith("/token")
+          ? { access_token: "billing-token", expires_in: 3600, scope: granted, ...extra }
+          : {};
+      if (path.endsWith("/revoke") && revokeFails) return new Response("{}", { status: 400 });
+      return new Response(JSON.stringify(answer), { headers: { "content-type": "application/json" } });
+    });
+  const revoked = () => calls.filter((call) => call.path.endsWith("/revoke")).map((call) => call.form.token);
+  try {
+    cloudflareSays(BILLING_SCOPE);
+    let shown = "";
+    const made = await briefAccess(
+      [BILLING_SCOPE],
+      ({ code }) => {
+        shown = code;
+      },
+      async (token) => `acted with ${token}`,
+    );
+    expect(shown).toBe("ABCD-EFGH");
+    expect(made).toEqual({ lacks: [], done: "acted with billing-token" });
+    expect(calls[0]!.form.scope).toBe(BILLING_SCOPE);
+    expect(revoked()).toEqual(["billing-token"]);
+
+    // an act that throws: the access is ended all the same
+    calls.length = 0;
+    await expect(
+      briefAccess([BILLING_SCOPE], () => {}, async () => {
+        throw new Error("Cloudflare is down");
+      }),
+    ).rejects.toThrow("Cloudflare is down");
+    expect(revoked()).toEqual(["billing-token"]);
+
+    // an approval without the scope: no act, and the access is ended
+    calls.length = 0;
+    cloudflareSays("user-details.read");
+    let acted = false;
+    expect(
+      await briefAccess([BILLING_SCOPE], () => {}, async () => {
+        acted = true;
+      }),
+    ).toEqual({ lacks: [BILLING_SCOPE] });
+    expect(acted).toBe(false);
+    expect(revoked()).toEqual(["billing-token"]);
+
+    // a revocation that Cloudflare refuses: asked for three times, and said, never silent
+    calls.length = 0;
+    revokeFails = true;
+    cloudflareSays(BILLING_SCOPE);
+    const waits: number[] = [];
+    const notEnded = await briefAccess(
+      [BILLING_SCOPE],
+      () => {},
+      async () => "acted",
+      async (ms) => void waits.push(ms),
+    );
+    expect(notEnded).toEqual({
+      lacks: [],
+      done: "acted",
+      notEnded: "the access token: HTTP 400",
+    });
+    expect(revoked()).toEqual(["billing-token", "billing-token", "billing-token"]);
+    expect(waits).toEqual([1000, 2000]);
+    await expect(
+      briefAccess(
+        [BILLING_SCOPE],
+        () => {},
+        async () => {
+          throw new Error("The act failed.");
+        },
+        async () => {},
+      ),
+    ).rejects.toThrow(
+      "The act failed. The access for it was not ended at Cloudflare (the access token: HTTP 400)",
+    );
+
+    // a refresh token that came unasked: its end is tried three times and its failure is named
+    calls.length = 0;
+    extra = { refresh_token: "refresh-unasked" };
+    const both = await briefAccess([BILLING_SCOPE], () => {}, async () => "acted", async () => {});
+    expect(both.notEnded).toBe(
+      "the access token: HTTP 400; the refresh token, which does not end by itself: HTTP 400",
+    );
+    expect(revoked().filter((token) => token === "refresh-unasked")).toHaveLength(3);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  // each sign-in here waits one second for the device flow's first poll
+}, 20_000);

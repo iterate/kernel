@@ -51,6 +51,8 @@ import { discoveredMind, signInToMind } from "../node.ts";
 import { isCodingAgent } from "./coding-agent.ts";
 import {
   type Answer,
+  BILLING_SCOPE,
+  briefAccess,
   CARD_SCOPE,
   type Cloudflare,
   cloudflare,
@@ -1049,6 +1051,175 @@ export function workersPaidPrompt(created: boolean, card: PaymentCard = "there")
   if (created)
     lines.push("If Cloudflare's page says you are not authorized, wait a minute and reload.");
   return lines.join("\n");
+}
+
+/** THE PRODUCTS THAT THE COMMAND CAN TURN ON FOR THE PERSON, each with its rate plan in
+ *  Cloudflare's catalog (`GET /billing/rate_plans/<plan>`, a public read), Cloudflare's page of
+ *  its prices by use, and the page where a person turns it on by hand. */
+export const PRODUCTS = {
+  "Workers Paid": {
+    plan: "workers_paid",
+    pricing: "https://developers.cloudflare.com/workers/platform/pricing/",
+    manual: (account: string) => `https://dash.cloudflare.com/${account}/workers/plans`,
+  },
+  R2: {
+    plan: "r2_paid",
+    pricing: "https://developers.cloudflare.com/r2/pricing/",
+    manual: (account: string) => `https://dash.cloudflare.com/${account}/r2/overview`,
+  },
+} as const;
+export type Product = keyof typeof PRODUCTS;
+
+/** WHAT A RATE PLAN COSTS EACH MONTH BEFORE ANY USE, from Cloudflare's catalog: the plan's own
+ *  name and the sum of its fixed monthly fees. ANYTHING THAT IS NOT READ FOR CERTAIN IS
+ *  undefined, and the command then makes no offer: another plan than the one asked for, a
+ *  currency that is not US dollars, a fee that is not a fixed price, or an answer of another
+ *  shape. A person is never asked to agree to a price that the command worked out by a guess. */
+export type PlanTerms = { plan: string; name: string; monthly: number };
+export function planTermsOf(plan: string, answer: Answer | undefined): PlanTerms | undefined {
+  if (answer?.status !== 200) return undefined;
+  const said = resultOf(
+    z.object({
+      id: z.string(),
+      public_name: z.string().min(1),
+      currency: z.string(),
+      components: z
+        .array(
+          z.object({
+            chargeType: z.string(),
+            defaultQuantity: z.number(),
+            tiers: z.array(
+              z.object({
+                lowerThreshold: z.number(),
+                upperThreshold: z.number(),
+                pricingType: z.string(),
+                price: z.number().nonnegative(),
+              }),
+            ),
+          }),
+        )
+        .min(1),
+    }),
+    answer,
+  );
+  if (!said || said.id.toLowerCase() !== plan || said.currency !== "USD") return undefined;
+  let monthly = 0;
+  for (const part of said.components) {
+    // a part charged by use is no fee of the month: Cloudflare's pricing page says it
+    if (part.chargeType === "usage") continue;
+    if (part.chargeType !== "subscription") return undefined;
+    // the tier of the amount that a new subscription has; an upper end of 0 is no end
+    const tier = part.tiers.filter(
+      (each) =>
+        each.lowerThreshold <= part.defaultQuantity &&
+        (each.upperThreshold === 0 || part.defaultQuantity <= each.upperThreshold),
+    );
+    if (tier.length !== 1 || tier[0]!.pricingType !== "fixed") return undefined;
+    monthly += tier[0]!.price;
+  }
+  return { plan, name: said.public_name, monthly };
+}
+
+const dollars = (amount: number) =>
+  `$${Number.isInteger(amount) ? amount : amount.toFixed(2)}`;
+
+/** THE OFFER TO TURN A PRODUCT ON FOR THE PERSON: the exact terms, and the question that only a
+ *  yes answers. No offer (undefined), so the person turns it on by hand on Cloudflare's page as
+ *  before, when: the terms are not known for certain (`planTermsOf`), the account has no payment
+ *  card (Cloudflare then sells nothing), or `person` is false: nobody is at the terminal, or the
+ *  access is an API token or a kept sign-in, where nobody is at Cloudflare's page to approve. */
+export function activationOffer(input: {
+  product: Product;
+  terms: PlanTerms | undefined;
+  account: string;
+  card: PaymentCard;
+  person: boolean;
+}) {
+  const { product, terms } = input;
+  if (!terms || input.card === "none" || !input.person) return undefined;
+  const price = `${dollars(terms.monthly)} a month`;
+  const lines = [
+    terms.monthly > 0
+      ? `${product} is off. This command can turn it on for you: ${terms.name}, ${price}. Cloudflare charges the payment card of the account ${input.account} now and each month until you cancel it at Cloudflare.`
+      : `${product} is off. This command can turn it on for you: ${terms.name}, ${price}.`,
+    `Use beyond what Cloudflare includes costs more, charged to the same card: ${PRODUCTS[product].pricing}`,
+    "After a yes, Cloudflare asks you once to approve billing access for this command. The command uses it for this alone and ends it at once. After a no, you turn it on yourself on Cloudflare's page.",
+  ];
+  return {
+    words: lines.join("\n"),
+    question: `Turn on ${product} now, for ${price}?`,
+  };
+}
+
+/** What makes the subscription: the rate plan by its name in the catalog, renewed each month. */
+export const subscriptionBodyOf = (plan: string) => ({
+  rate_plan: { id: plan },
+  frequency: "monthly",
+});
+
+/** WHAT BECAME OF ONE SUBSCRIPTION: on, with the monthly price that Cloudflare's answer names
+ *  when it names one; not made, with the reason; or `lost`, when the request went out and no
+ *  answer came, so that Cloudflare may have made it and nobody may say "nothing was turned on". */
+export type Activation =
+  | { on: true; charged?: number }
+  | { on: false; why: string }
+  | { lost: string };
+export function activationOutcomeOf(answer: Answer): Activation {
+  if (answer.status === 200 || answer.status === 201) {
+    const said = resultOf(z.object({ price: z.number() }), answer);
+    return said ? { on: true, charged: said.price } : { on: true };
+  }
+  // an answer of Cloudflare's own servers in trouble does not say that nothing was made
+  if (answer.status >= 500) return { lost: `${answer.status}: ${answer.error}` };
+  return { on: false, why: `${answer.status}: ${answer.error}` };
+}
+
+/** Whether the terms read right before the subscription are the terms that the person said yes
+ *  to: the same plan, name and monthly fee. Terms that changed, or that cannot be read now, make
+ *  no subscription. */
+export const sameTerms = (agreed: PlanTerms, now: PlanTerms | undefined) =>
+  Boolean(now) &&
+  now!.plan === agreed.plan &&
+  now!.name === agreed.name &&
+  now!.monthly === agreed.monthly;
+
+/** What the person is told after the subscriptions, one line for each product, and which
+ *  products still need Cloudflare's own page. `stillOff`: for a `lost` one, what a read of the
+ *  account said after it; such a product may be bought already, so its line sends the person to
+ *  the account's subscriptions BEFORE any purchase by hand. */
+export function activationReport(input: {
+  account: string;
+  outcomes: readonly { product: Product; agreed: PlanTerms; outcome: Activation; onNow: boolean }[];
+}) {
+  const lines: { kind: "success" | "warn"; text: string }[] = [];
+  const byHand: Product[] = [];
+  const subscriptions = `https://dash.cloudflare.com/${input.account}/billing/subscriptions`;
+  for (const { product, agreed, outcome, onNow } of input.outcomes) {
+    if ("lost" in outcome) {
+      if (onNow) lines.push({ kind: "success", text: `${product} is on.` });
+      else {
+        byHand.push(product);
+        lines.push({
+          kind: "warn",
+          text: `Cloudflare's answer for ${product} did not arrive (${outcome.lost}). Cloudflare may have made the subscription all the same. Look at the account's subscriptions before you buy it by hand, so that you do not buy it twice: ${subscriptions}`,
+        });
+      }
+    } else if (outcome.on) {
+      lines.push({ kind: "success", text: `${product} is on.` });
+      if (outcome.charged !== undefined && outcome.charged !== agreed.monthly)
+        lines.push({
+          kind: "warn",
+          text: `Cloudflare's answer names ${dollars(outcome.charged)} a month for ${product}, not the ${dollars(agreed.monthly)} that you said yes to. If you do not agree, cancel it: ${subscriptions}`,
+        });
+    } else {
+      byHand.push(product);
+      lines.push({
+        kind: "warn",
+        text: `Cloudflare did not turn ${product} on (${outcome.why}). Nothing was bought for it. Turn it on yourself on Cloudflare's page.`,
+      });
+    }
+  }
+  return { lines, byHand };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2985,21 +3156,138 @@ export async function deployMind(input: DeployInput) {
     mkdirSync(work, { recursive: true, mode: 0o700 });
     const log = join(work, "deploy.log");
     writeFileSync(log, "");
-    if (!paid) {
-      await page(
-        workersPaidPrompt(created, card),
-        `https://dash.cloudflare.com/${account.id}/workers/plans`,
+    // WORKERS PAID AND R2, FOR THE PERSON (`activationOffer`): only a product that is off, only
+    // after its exact terms and a yes, and with an access that is made for this alone and ended
+    // at once (`briefAccess`). A no, no offer, or a subscription that Cloudflare refuses leaves
+    // the way by hand, as before: Cloudflare's own page, and the wait for it.
+    const missing: Product[] = [
+      ...(paid ? [] : ["Workers Paid" as const]),
+      ...(r2 ? [] : ["R2" as const]),
+    ];
+    const atThePage = interactive() && access.from === "sign-in" && !access.keptIn;
+    const agreed: { product: Product; terms: PlanTerms }[] = [];
+    // the plan's terms in Cloudflare's catalog now, or undefined when they are not read
+    const termsNow = async (plan: string) =>
+      planTermsOf(
+        plan,
+        await cf("GET", `/billing/rate_plans/${plan}`).catch((error: unknown) => {
+          if (error instanceof Stop) throw error;
+          return undefined;
+        }),
       );
+    for (const each of atThePage ? missing : []) {
+      const terms = await termsNow(PRODUCTS[each].plan);
+      const offer = activationOffer({
+        product: each,
+        terms,
+        account: account.name,
+        card,
+        person: atThePage,
+      });
+      if (!offer || !terms) continue;
+      p.log.step(offer.words);
+      const yes = await ask<boolean>("", () =>
+        p.confirm({ message: offer.question, initialValue: false }),
+      );
+      if (yes) agreed.push({ product: each, terms });
+    }
+    const turnedOn = new Set<Product>();
+    if (agreed.length > 0) {
+      const names = agreed.map(
+        ({ product, terms }) => `${product} (${dollars(terms.monthly)} a month)`,
+      );
+      const isOn = async (each: Product) =>
+        (await product(each, each === "R2" ? r2Path : paidPath)).on;
+      // ONE PRODUCT'S SUBSCRIPTION. It never throws: every end is an `Activation`, so one
+      // product's failure loses no other's result. Read again first: the approval took a while,
+      // and a product that came on in that time is never subscribed to twice; then the terms
+      // again, so that the request follows, within the moment, a price that the person agreed to.
+      const subscribe = async (
+        token: string,
+        { product: each, terms }: (typeof agreed)[number],
+      ): Promise<Activation> => {
+        try {
+          if (await isOn(each)) return { on: true };
+          if (!sameTerms(terms, await termsNow(terms.plan)))
+            return {
+              on: false,
+              why: "Cloudflare's terms for it changed, or were not read, after your yes",
+            };
+        } catch (error) {
+          if (error instanceof Stop) throw error;
+          return { on: false, why: error instanceof Error ? error.message : String(error) };
+        }
+        return cloudflare(token)(
+          "POST",
+          `/accounts/${account.id}/subscriptions`,
+          subscriptionBodyOf(terms.plan),
+        ).then(activationOutcomeOf, (error: unknown) => ({
+          lost: error instanceof Error ? error.message : String(error),
+        }));
+      };
+      const made = await briefAccess(
+        [BILLING_SCOPE],
+        async ({ url, code, minutes }) => {
+          await page(
+            `Approve the billing access at Cloudflare. This command uses it for ${names.join(" and ")} alone. Check that the page shows the code ${c.code(code)}. Select the account ${c.account(account.name)}. The code works for ${minutes} minutes.`,
+            url.href,
+          );
+        },
+        async (token) => {
+          const outcomes: Activation[] = [];
+          for (const each of agreed) outcomes.push(await subscribe(token, each));
+          return outcomes;
+        },
+      ).catch((error: unknown) => {
+        if (error instanceof Stop) throw error;
+        return error instanceof Error ? error.message : String(error);
+      });
+      // a sign-in that failed, or an approval without the scope: no request for a subscription
+      // went out, so "nothing was bought" is a fact
+      if (typeof made === "string")
+        p.log.warn(`${made}\nNothing was bought. Turn it on yourself on Cloudflare's page.`);
+      else if (!made.done)
+        p.log.warn(
+          `The approval at Cloudflare did not grant ${made.lacks.join(", ")}. Nothing was bought. Turn it on yourself on Cloudflare's page.`,
+        );
+      else {
+        // an answer that did not arrive: Cloudflare may still have made the subscription, so
+        // the account is read for up to two minutes before the person is sent to buy by hand
+        const outcomes = [];
+        for (const [index, outcome] of made.done.entries()) {
+          const { product: each, terms } = agreed[index]!;
+          const onNow =
+            "lost" in outcome
+              ? await until(`Asking Cloudflare whether ${each} is on`, () => isOn(each), 2).catch(
+                  (error: unknown) => {
+                    if (error instanceof Stop) throw error;
+                    return false;
+                  },
+                )
+              : false;
+          outcomes.push({ product: each, agreed: terms, outcome, onNow });
+        }
+        const report = activationReport({ account: account.id, outcomes });
+        for (const line of report.lines) p.log[line.kind](line.text);
+        for (const { product: each } of agreed)
+          if (!report.byHand.includes(each)) turnedOn.add(each);
+      }
+      if (typeof made !== "string" && made.notEnded)
+        p.log.warn(
+          `Cloudflare did not confirm the end of the billing access (${made.notEnded}). An access token ends by itself within the hour. Remove this application's access in your Cloudflare profile now.`,
+        );
+    }
+    if (!paid) {
+      if (!turnedOn.has("Workers Paid"))
+        await page(workersPaidPrompt(created, card), PRODUCTS["Workers Paid"].manual(account.id));
       await until(
         "Waiting for Workers Paid",
         async () => (await product("Workers Paid", paidPath)).on,
       );
     }
     if (!r2) {
-      await page(
-        "Turn on R2: it is free at this size.",
-        `https://dash.cloudflare.com/${account.id}/r2/overview`,
-      );
+      if (!turnedOn.has("R2"))
+        await page("Turn on R2: it is free at this size.", PRODUCTS.R2.manual(account.id));
       await until("Waiting for R2", async () => (await product("R2", r2Path)).on);
     }
     // ZERO TRUST (`zeroTrustStep`): set up by the command where Cloudflare allows it, else a gate

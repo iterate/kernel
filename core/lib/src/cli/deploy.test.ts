@@ -6,6 +6,9 @@ import { expect, test } from "vitest";
 import { MindConfig as ScriptConfig } from "../../../alchemy/src/config.ts";
 import { DEPLOY_SCOPES, RECOVER_SCOPES, scopesLacking, STACK_SCOPES } from "./cloudflare-access.ts";
 import {
+  activationOffer,
+  activationOutcomeOf,
+  activationReport,
   alternativesOf,
   assertSupportedNodeVersion,
   boundaryCheck,
@@ -19,6 +22,10 @@ import {
   deployStack,
   deployConfigOf,
   patternsRefusalOf,
+  planTermsOf,
+  sameTerms,
+  PRODUCTS,
+  subscriptionBodyOf,
   deployedMind,
   domainPickerOptions,
   earlierDeployOf,
@@ -2189,3 +2196,252 @@ function storeClock(answers: boolean[]) {
     },
   };
 }
+
+// What Cloudflare's public catalog answered on 27 Nov 2026 for the two rate plans
+// (GET /billing/rate_plans/<plan>, read with no credentials), cut to a few of their parts.
+const catalog = (result: unknown) => ({ status: 200, result, total: 0, error: "" });
+const workersPaidPlan = {
+  "id": "WORKERS_PAID",
+  "public_name": "Cloudflare Workers Paid",
+  "currency": "USD",
+  "components": [
+    {
+      "name": "account",
+      "publicName": "Base Monthly Fee",
+      "kind": "enum",
+      "type": "flatPricingComponent",
+      "aggregate": "",
+      "chargeType": "subscription",
+      "chargeModel": "flat",
+      "defaultQuantity": 1,
+      "tiers": [
+        {
+          "lowerThreshold": 1,
+          "upperThreshold": 1,
+          "pricingType": "fixed",
+          "price": 5,
+          "bucketSize": 0
+        }
+      ],
+      "discounts": {}
+    },
+    {
+      "name": "queues_enabled",
+      "publicName": "Queues",
+      "kind": "enum",
+      "type": "tieredPricingComponent",
+      "aggregate": "",
+      "features": [
+        "queues.enabled"
+      ],
+      "chargeType": "subscription",
+      "chargeModel": "tiered",
+      "defaultQuantity": 1,
+      "tiers": [
+        {
+          "lowerThreshold": 0,
+          "upperThreshold": 1,
+          "pricingType": "fixed",
+          "price": 0,
+          "bucketSize": 0
+        }
+      ],
+      "discounts": {}
+    }
+  ]
+};
+const r2Plan = {
+  "id": "R2_PAID",
+  "public_name": "R2 Storage",
+  "currency": "USD",
+  "components": [
+    {
+      "name": "base",
+      "publicName": "Base",
+      "kind": "enum",
+      "type": "flatPricingComponent",
+      "aggregate": "",
+      "chargeType": "subscription",
+      "chargeModel": "flat",
+      "defaultQuantity": 1,
+      "tiers": [
+        {
+          "lowerThreshold": 0,
+          "upperThreshold": 0,
+          "pricingType": "fixed",
+          "price": 0,
+          "bucketSize": 0
+        }
+      ],
+      "discounts": {}
+    },
+    {
+      "name": "r2_storage",
+      "publicName": "R2 Storage",
+      "kind": "usage",
+      "type": "tieredPricingComponent",
+      "metric": "r2_storage",
+      "aggregate": "sum",
+      "chargeType": "usage",
+      "chargeModel": "tiered",
+      "defaultQuantity": 0,
+      "tiers": [
+        {
+          "lowerThreshold": 0,
+          "upperThreshold": 0,
+          "pricingType": "unit",
+          "price": 0.015,
+          "bucketSize": 0
+        }
+      ],
+      "discounts": {},
+      "cfUOM": "GIGABYTE",
+      "cfQuantityLabel": "{{comma .}} GB-Month",
+      "cfStartOfFirstUnit": 300000000001,
+      "cfUsageDivisor": 30000000000,
+      "cfUsageID": "r2_storage"
+    }
+  ]
+};
+
+test("a product that is off is offered with its exact terms from Cloudflare's catalog, and only a yes makes the subscription", () => {
+  const terms = planTermsOf("workers_paid", catalog(workersPaidPlan));
+  expect(terms).toEqual({ plan: "workers_paid", name: "Cloudflare Workers Paid", monthly: 5 });
+  const offer = activationOffer({
+    product: "Workers Paid",
+    terms,
+    account: "Ada's Account",
+    card: "there",
+    person: true,
+  });
+  expect(offer!.question).toBe("Turn on Workers Paid now, for $5 a month?");
+  expect(offer!.words).toContain("Cloudflare Workers Paid, $5 a month");
+  expect(offer!.words).toContain("charges the payment card of the account Ada's Account");
+  expect(offer!.words).toContain("each month until you cancel it");
+  expect(offer!.words).toContain(PRODUCTS["Workers Paid"].pricing);
+  expect(offer!.words).toContain("After a no, you turn it on yourself");
+
+  // R2 has no monthly fee: the words promise no charge now, and still name the prices by use
+  const free = activationOffer({
+    product: "R2",
+    terms: planTermsOf("r2_paid", catalog(r2Plan)),
+    account: "Ada's Account",
+    card: "unknown",
+    person: true,
+  });
+  expect(free!.question).toBe("Turn on R2 now, for $0 a month?");
+  expect(free!.words).toContain("R2 Storage, $0 a month.");
+  expect(free!.words).not.toContain("charges the payment card");
+  expect(free!.words).toContain(PRODUCTS.R2.pricing);
+
+  // what the yes sends, and what Cloudflare's answer means
+  expect(subscriptionBodyOf(PRODUCTS.R2.plan)).toEqual({
+    rate_plan: { id: "r2_paid" },
+    frequency: "monthly",
+  });
+  expect(activationOutcomeOf({ status: 200, result: {}, total: 0, error: "" })).toEqual({ on: true });
+});
+
+test("no offer without certain terms, without a card, or with nobody at Cloudflare's page: the way by hand stays", () => {
+  const terms = planTermsOf("workers_paid", catalog(workersPaidPlan));
+  const base = { product: "Workers Paid" as const, terms, account: "A", card: "there" as const };
+  expect(activationOffer({ ...base, person: true })).toBeDefined();
+  // an API token, a kept sign-in, CI or a coding agent: nobody can approve the billing access
+  expect(activationOffer({ ...base, person: false })).toBeUndefined();
+  expect(activationOffer({ ...base, card: "none", person: true })).toBeUndefined();
+  expect(activationOffer({ ...base, terms: undefined, person: true })).toBeUndefined();
+
+  // terms that are not read for certain are no terms
+  expect(planTermsOf("workers_paid", undefined)).toBeUndefined();
+  expect(planTermsOf("workers_paid", { ...catalog(workersPaidPlan), status: 404 })).toBeUndefined();
+  expect(planTermsOf("r2_paid", catalog(workersPaidPlan))).toBeUndefined();
+  expect(
+    planTermsOf("workers_paid", catalog({ ...workersPaidPlan, currency: "EUR" })),
+  ).toBeUndefined();
+  expect(planTermsOf("workers_paid", catalog({ id: "WORKERS_PAID" }))).toBeUndefined();
+  const perUnit = structuredClone(workersPaidPlan);
+  perUnit.components[0]!.tiers[0]!.pricingType = "unit";
+  expect(planTermsOf("workers_paid", catalog(perUnit))).toBeUndefined();
+  const otherCharge = structuredClone(workersPaidPlan);
+  otherCharge.components[0]!.chargeType = "oneTime";
+  expect(planTermsOf("workers_paid", catalog(otherCharge))).toBeUndefined();
+});
+
+test("a subscription that Cloudflare refuses is not on, and its words are kept for the person", () => {
+  expect(
+    activationOutcomeOf({
+      status: 403,
+      result: undefined,
+      total: 0,
+      error: "Authentication error (code 10000)",
+    }),
+  ).toEqual({ on: false, why: "403: Authentication error (code 10000)" });
+  expect(
+    activationOutcomeOf({ status: 400, result: undefined, total: 0, error: "no payment method" }),
+  ).toEqual({ on: false, why: "400: no payment method" });
+});
+
+test("the request follows the terms that the person agreed to: terms that changed after the yes make no subscription", () => {
+  const agreed = planTermsOf("workers_paid", catalog(workersPaidPlan))!;
+  expect(sameTerms(agreed, planTermsOf("workers_paid", catalog(workersPaidPlan)))).toBe(true);
+  const dearer = structuredClone(workersPaidPlan);
+  dearer.components[0]!.tiers[0]!.price = 6;
+  expect(sameTerms(agreed, planTermsOf("workers_paid", catalog(dearer)))).toBe(false);
+  expect(sameTerms(agreed, undefined)).toBe(false);
+});
+
+test("after the subscriptions: one product's failure loses no other's result, and a lost answer is never called nothing bought", () => {
+  const paid = planTermsOf("workers_paid", catalog(workersPaidPlan))!;
+  const r2 = planTermsOf("r2_paid", catalog(r2Plan))!;
+  // an answer with a 5xx, like a request that threw, is lost: Cloudflare may have made it
+  expect(activationOutcomeOf({ status: 502, result: undefined, total: 0, error: "bad gateway" })).toEqual({
+    lost: "502: bad gateway",
+  });
+  expect(activationOutcomeOf({ status: 200, result: { price: 5 }, total: 0, error: "" })).toEqual({
+    on: true,
+    charged: 5,
+  });
+
+  // Workers Paid was made, the answer for R2 was lost and R2 is still off
+  const report = activationReport({
+    account: "acc1",
+    outcomes: [
+      { product: "Workers Paid", agreed: paid, outcome: { on: true, charged: 5 }, onNow: false },
+      { product: "R2", agreed: r2, outcome: { lost: "fetch failed" }, onNow: false },
+    ],
+  });
+  expect(report.byHand).toEqual(["R2"]);
+  expect(report.lines[0]).toEqual({ kind: "success", text: "Workers Paid is on." });
+  expect(report.lines[1]!.kind).toBe("warn");
+  expect(report.lines[1]!.text).toContain("may have made the subscription");
+  expect(report.lines[1]!.text).toContain("https://dash.cloudflare.com/acc1/billing/subscriptions");
+  expect(report.lines[1]!.text).not.toContain("Nothing was");
+
+  // a lost answer whose product the account then shows on: it is on, and nothing is bought by hand
+  expect(
+    activationReport({
+      account: "acc1",
+      outcomes: [{ product: "R2", agreed: r2, outcome: { lost: "fetch failed" }, onNow: true }],
+    }),
+  ).toEqual({ lines: [{ kind: "success", text: "R2 is on." }], byHand: [] });
+
+  // a refusal: nothing was bought for it, and the page by hand follows
+  const refused = activationReport({
+    account: "acc1",
+    outcomes: [
+      { product: "Workers Paid", agreed: paid, outcome: { on: false, why: "403: no" }, onNow: false },
+    ],
+  });
+  expect(refused.byHand).toEqual(["Workers Paid"]);
+  expect(refused.lines[0]!.text).toContain("Nothing was bought for it");
+
+  // a price in Cloudflare's answer that is not the price agreed to is said, with where to cancel
+  const other = activationReport({
+    account: "acc1",
+    outcomes: [
+      { product: "Workers Paid", agreed: paid, outcome: { on: true, charged: 6 }, onNow: false },
+    ],
+  });
+  expect(other.byHand).toEqual([]);
+  expect(other.lines[1]!.text).toContain("names $6 a month for Workers Paid, not the $5");
+});
