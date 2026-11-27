@@ -6,12 +6,12 @@
   "type": "module",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/iterate/core",
+    "url": "git+https://github.com/iterate/kernel.git",
     "directory": "core/lib"
   },
-  "homepage": "https://github.com/iterate/core#readme",
+  "homepage": "https://github.com/iterate/kernel/tree/main/core/lib#readme",
   "bugs": {
-    "url": "https://github.com/iterate/core/issues"
+    "url": "https://github.com/iterate/kernel/issues"
   },
   "keywords": [
     "iterate",

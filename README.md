@@ -1,4 +1,4 @@
-# iterate/core
+# iterate/kernel
 
 The platform behind [iterate](https://iterate.com). A **mind** is one deployment: a small stack of Cloudflare Workers in its owner's own Cloudflare account, at its own domain. It holds agents, their memory as event logs, git repos, secrets and the apps its owner writes. Its people are members, who reach all of it, and anyone else, who reaches only what its apps serve.
 
@@ -36,9 +36,7 @@ The packages built on core are in [iterate/packages](https://github.com/iterate/
 
 AGPL-3.0 ([LICENSE](LICENSE)), except the SDK (`core/lib`, npm `iterate`) and the templates (`core/configs`), which are Apache-2.0 by the LICENSE in each folder.
 
-This repo is a read-only copy of `core/` from iterate's own repo, made by [Copybara](https://github.com/google/copybara) after each change to it. Paths are the same in both, and each commit ends in `GitOrigin-RevId: <sha>`, naming the commit it came from. A comment here may name a file outside `core/` (`docs/`, `tasks/`, `lint/`, `packages/`): that file is in iterate's own repo, or in iterate/packages.
+The source is `https://git.iterate.com/repos/kernel`. [github.com/iterate/kernel](https://github.com/iterate/kernel) is a read-only mirror of it, with the same commits: [`.github/workflows/mirror.yml`](.github/workflows/mirror.yml) pushes the source's main there. The mirror publishes `core/lib` to npm as `iterate` ([`.github/workflows/npm-publish.yml`](.github/workflows/npm-publish.yml)).
 
-- Found a bug, or want something? [Open an issue](https://github.com/iterate/core/issues).
-- Have a fix in mind? Push it to a fork and link the compare view in an issue. Pull requests are turned off here: the next copy would overwrite them.
-
-This README lives in iterate's repo at `copybara/core/README.md`.
+- Found a bug, or want something? [Open an issue](https://github.com/iterate/kernel/issues).
+- Have a fix in mind? Push it to a fork and link the compare view in an issue. A pull request on the mirror cannot be merged: the mirror takes the source's commits alone.
