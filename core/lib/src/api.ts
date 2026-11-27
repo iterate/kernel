@@ -1873,8 +1873,14 @@ export type CatalogQuery = {
 
 /** ONE CONTEXT AS A WATCH SENDS IT: its listing without `awake` and `activities` (the awake list
  *  is a watch of its own, `{ awake: true }`), the two values that the orders sort by, and the
- *  catalog's revision at which the row last changed. A row changes when its context says
- *  something new of itself: at most once in 15 s while it works, and once when it goes quiet. */
+ *  catalog's revision at which the row last changed. A ROW CHANGES WHEN ITS CONTEXT SENDS A
+ *  SUMMARY THAT DIFFERS in something the row holds: the counts and times of its events, its
+ *  storage, what it says of itself. A context that works sends a summary shortly after each
+ *  burst of changes of its activity stack, once in 15 s with no such change, and once when it
+ *  goes quiet. It gathers a burst for 100 ms, and that is no least time between two summaries.
+ *  So the row of a context that does many short pieces of work, each of which adds to its log,
+ *  changes about ten times a second: a watcher that draws should not draw at each frame. One
+ *  long piece of work that only adds to the log changes the row once in 15 s. */
 export type CatalogRow = Omit<ContextListing, "awake" | "activities"> & {
   /** What the order `active` sorts by, in milliseconds: when the context was last active
    *  (`lastActivityAt`, or `lastEventAt` when it has had no activity of its own). */

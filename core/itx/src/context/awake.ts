@@ -13,10 +13,21 @@
 // - One Durable Object accepts 32,768 sockets. A dial refused past that is logged, and that
 //   context is missing from the list: nothing else depends on the socket.
 //
-// The same socket carries what a context says about itself (context-summary.ts), at most once per
-// 15 s while it works and once before it closes. The accepting context keeps the newest of each in
-// one SQLite row (context-catalog.ts): one row written per wake of a context, beside the rows that
-// wake writes in its own log.
+// The same socket carries what a context says about itself (context-summary.ts). A context that
+// works sends its summary at three times:
+// - `AWAKE_ACTIVITY_DEBOUNCE_MS` after its activity stack changed or it said what it is. That
+//   wait gathers a burst of such changes into one summary. It is no least time between two
+//   summaries;
+// - at a recheck, each `AWAKE_QUIET_MS` while it is busy, when such a change is not yet said or
+//   the last summary is `AWAKE_SUMMARY_EVERY_MS` old;
+// - before it closes.
+// A summary whose text equals the last one sent is not sent, so a wake can send none. A context
+// whose activity stack changes often sends about ten summaries a second; one long activity that
+// only appends sends one per `AWAKE_SUMMARY_EVERY_MS`. The accepting context keeps the durable
+// part of each summary that comes in one SQLite row (context-catalog.ts `store`). It writes that
+// row at each summary of an equal or later offset and does not compare the two: a summary that
+// differs in its activities alone writes the same row again. These rows are beside the rows
+// that the wake writes in the context's own log.
 //
 // THE CATALOG ANSWERS EACH SUMMARY, on the same socket: it kept it, or it refused it. A context
 // that goes quiet keeps its socket until its last summary is answered, at most
