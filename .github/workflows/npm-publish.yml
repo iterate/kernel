@@ -13,6 +13,10 @@ name: npm
 # its tarball on computers that have nothing of ours. `publish` hands npm the tarball that both
 # installs passed, with no script of it run. `check` asks npm, as this workflow, whether the
 # package trusts it; it writes and removes the tag `npm-publish-check` and nothing else.
+#
+# `publish` and `check` wait for a person: the environment `npm` has required reviewers. That gate
+# is a setting on GitHub, so no commit here can remove it. Without it, a commit that edits this
+# file could publish, and mirror.yml brings every commit of the source's main.
 on:
   push:
     branches:
@@ -85,7 +89,8 @@ jobs:
           path: ${{ runner.temp }}/tarball
       - run: node .github/npm-publish.mjs install --tarball "$(ls "$RUNNER_TEMP"/tarball/*.tgz)"
   # npm gets the tarball that both installs passed, as it is: no script of the package runs here.
-  # Only a dispatch on main that names a dist-tag gets here. The environment `npm` takes main alone.
+  # Only a dispatch on main that names a dist-tag gets here. The environment `npm` takes main
+  # alone, and a reviewer of it approves the job.
   publish:
     needs: [pack, install]
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.action == 'canary' || inputs.action == 'main')
@@ -102,8 +107,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 26
-      # trusted publishing needs npm 11.5.1 or later
-      - run: npm install --global npm@11
+      # trusted publishing needs npm 11.5.1 or later; an exact version, because this job holds
+      # npm's token
+      - run: npm install --global npm@11.21.3
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: tarball
