@@ -750,5 +750,8 @@ connection. A lost connection ends the REPL visibly; it never silently repeats y
 
 ## Development
 
-In this repository `pnpm exec iterate` runs the source (`src/cli.ts`); the launcher uses the
-published build when installed through `npx`, or when `ITERATE_FORCE_BUILT_PACKAGE=1`.
+The launcher (`bin/iterate.js`) runs its own package and no other: the source (`src/cli/cli.ts`)
+in a checkout, so `pnpm exec iterate` here runs the source, and the build in the published
+package, or when `ITERATE_FORCE_BUILT_PACKAGE=1`. It never hands a command to another iterate CLI
+of the working folder: git's credential helper and a service run in any folder, and must answer
+the same in each. To run a checkout's CLI from elsewhere: `node <checkout>/core/lib/bin/iterate.js`.

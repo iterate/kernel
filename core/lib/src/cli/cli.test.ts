@@ -1,5 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createCli, os } from "trpc-cli";
 import { expect, test } from "vitest";
@@ -106,4 +108,34 @@ test("iterate --version and -v print the package version and exit 0", () => {
       stdout: pkg.version,
     });
   }
+});
+
+test("the bin runs its own package in a folder that holds another iterate CLI", () => {
+  // git runs `iterate git-credential` in git's own working folder: a checkout with an older CLI
+  // there must not answer for this one
+  using folder = mkdtempDisposableSync(join(tmpdir(), "iterate-test-"));
+  const decoy = `export const runCli = () => console.log("the decoy ran");`;
+  writeFileSync(join(folder.path, "pnpm-workspace.yaml"), "packages: []\n");
+  for (const [file, text] of [
+    ["core/lib/bin/iterate.js", ""],
+    ["core/lib/package.json", "{}"],
+    ["core/lib/src/cli/cli.ts", decoy],
+    ["node_modules/.bin/iterate", ""],
+    ["node_modules/iterate/bin/iterate.js", ""],
+    ["node_modules/iterate/dist/cli.mjs", decoy],
+  ] as const) {
+    mkdirSync(dirname(join(folder.path, file)), { recursive: true });
+    writeFileSync(join(folder.path, file), text);
+  }
+  const bin = fileURLToPath(new URL("../../bin/iterate.js", import.meta.url));
+  const result = spawnSync(process.execPath, [bin, "--version"], {
+    encoding: "utf8",
+    cwd: folder.path,
+    // not as `npx` runs it: the old launcher looked for another CLI only then
+    env: { ...process.env, npm_command: "", npm_lifecycle_event: "" },
+  });
+  expect({ status: result.status, stdout: result.stdout.trim() }).toEqual({
+    status: 0,
+    stdout: packageVersionOf(),
+  });
 });
