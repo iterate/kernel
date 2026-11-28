@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 
@@ -74,8 +74,8 @@ function readJson<T>(path: string, schema: z.ZodType<T>): T | Record<string, nev
 
 /** Write `value` to `path`, mode 600 in a folder of mode 700. A file that existed keeps its mode
  *  through `writeFileSync`, so the mode is set again. */
-function writeJson(path: string, value: unknown) {
-  mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+export function writePrivateJson(path: string, value: unknown) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   chmodSync(path, 0o600);
 }
@@ -85,7 +85,7 @@ export const readConfigFile = (): ConfigFile => readJson(CONFIG_PATH, ConfigFile
 export const writeConfigFile = (configFile: ConfigFile): void => {
   const parsed = ConfigFile.safeParse(configFile);
   if (!parsed.success) throw new Error(`Invalid config file: ${z.prettifyError(parsed.error)}`);
-  writeJson(CONFIG_PATH, parsed.data);
+  writePrivateJson(CONFIG_PATH, parsed.data);
 };
 
 /** A named profile, or an Error naming what is wrong. The default profile exists empty. */
@@ -109,14 +109,14 @@ export function readSession(resource: string): StoredSession | null {
 }
 
 export function writeSession(resource: string, session: StoredSession) {
-  writeJson(SESSIONS_PATH, { ...readJson(SESSIONS_PATH, SessionsFile), [resource]: session });
+  writePrivateJson(SESSIONS_PATH, { ...readJson(SESSIONS_PATH, SessionsFile), [resource]: session });
 }
 
 export function removeSession(resource: string) {
   const sessions = readJson(SESSIONS_PATH, SessionsFile);
   if (!(resource in sessions)) return;
   delete sessions[resource];
-  writeJson(SESSIONS_PATH, sessions);
+  writePrivateJson(SESSIONS_PATH, sessions);
 }
 
 /** What the lock file holds, or "" when it is gone. */

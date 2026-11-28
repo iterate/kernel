@@ -20,6 +20,7 @@ npx iterate mcp claude                    # the command that adds the mind's MCP
 npx iterate use-my-computer --name myComputer
 npx iterate tunnel 5173 --name blog       # a local port on blog.<address>
 npx iterate provide ./whatsapp.ts         # a local file's functions as itx.whatsapp
+npx iterate daemon start                  # this computer's one connection to the mind, for local programs
 npx iterate chatgpt connect example.com   # a ChatGPT plan pays for the mind's Responses requests
 npx iterate git setup git.example.com     # plain git at the mind's git host, with this computer's sign-in
 npx iterate logout
@@ -703,6 +704,72 @@ iterate provide ./whatsapp.ts --key ~/.iterate/whatsapp.key --mind example.com
 - **The file is the bridge.** Whoever can read the key file can lend that name. Keep it on the
   bridge's machine alone. The private key is read in one function (`signer` in `bridge-key.ts`):
   a TPM, a Secure Enclave or the OS keychain would go there, so the key never leaves the hardware.
+
+## Daemon
+
+`iterate daemon` is one process on a computer that holds the connection to a mind. Every other
+local program reaches the mind through it and makes no connection of its own: a bridge for a
+coding agent's CLI (Claude Code, Codex, agy, Grok, OpenCode), a desktop app, a script. The same
+code on Linux and macOS. Its code is [daemon.ts](daemon.ts) and [daemon-client.ts](daemon-client.ts).
+
+```sh
+iterate login example.com   # once: the daemon never signs in by itself
+iterate daemon start        # in the background; output in daemon.log of the config folder
+iterate daemon              # status: the minds, the local programs, their lends
+iterate daemon stop
+iterate daemon run          # in the foreground, for systemd, launchd or a terminal
+```
+
+The daemon listens on `127.0.0.1`, on any free port (`--port` names one), and writes
+`${XDG_CONFIG_HOME:-~/.config}/iterate/daemon.json` (mode 600): its pid, the port and a token that
+is new at each start. One daemon runs for a config folder. It serves the profile's mind
+(`--mind` names another), and connects to any other mind that a program names, with that mind's
+stored sign-in.
+
+A program connects with a WebSocket and capnweb. From Node:
+
+```ts
+import { connectDaemon } from "iterate/node";
+
+const daemon = await connectDaemon({ name: "bridge.codex" });
+// lend the mind a capability: itx.beelink.codex.deliverEvent(event) now runs here
+await daemon.provide(
+  "beelink.codex",
+  { deliverEvent: async (event) => {/* … */} },
+  { description: "Codex sessions on beelink" },
+);
+// the mind's own API, over the daemon's connection: asked for at each use, disposed of after
+{
+  using itx = daemon.itx();
+  using session = itx.cd("/agents/codex/abc");
+  await session.append({ type: "codex/record-received", payload });
+}
+await daemon.closed; // the daemon ended: connect and provide again
+```
+
+Without this package, in any language with capnweb: read `daemon.json`, open
+`ws://127.0.0.1:<port>/` with no `Origin` header, and call `authenticate(token, { name, pid })` on
+the root. Its answer has `provide(name, target, { description?, mind? })`, `itx(mind?)` and
+`status()`.
+
+- **A lend follows the daemon's connection, not the program's.** The daemon lends each name again
+  over every connection it makes to the mind, and before a sign-in ends it makes the next
+  connection first, so a name is never without a lender. It reconnects for as long as it runs
+  (1 s, doubling, at most 60 s). A program does nothing at any of that.
+- **A program that goes away takes its lends along**, at once. The newest lend of a name wins.
+- **Ask for `itx()` at each use, and dispose of it after.** What it answers lives as long as the
+  daemon's current connection to the mind, and the calls on it go with the call that asks for it:
+  one round trip to the daemon. One that is never disposed of is held at the daemon until the
+  program goes away. A call waits up to 30 s for a connection, then fails.
+- **Who may connect: this computer's user.** Whoever can read `daemon.json` can read the stored
+  sign-in beside it. The port alone opens nothing, and a request with an `Origin` header (a
+  browser's page) is refused. A program that connects acts as the sign-in's person, with all that
+  the person may do: there is no narrower grant for one program yet.
+- **A service.** `iterate daemon run` under systemd or launchd, with the service's own restart.
+  Name the CLI by its file (`node <path>/bin/iterate.js daemon run`): the launcher runs its own
+  package in any working folder.
+
+Not tried on macOS.
 
 ## A ChatGPT plan
 

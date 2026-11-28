@@ -39,6 +39,11 @@ import {
 /** What `iterate provide --json` prints, one per line: parse each line with it. */
 export { ProvideState } from "./cli/provide-state.ts";
 
+/** A local program's connection to `iterate daemon`, which holds this computer's one connection
+ *  to a mind (cli/daemon.ts): lend the mind a capability, and reach the mind's `itx`. */
+export { connectDaemon, type DaemonConnection } from "./cli/daemon-client.ts";
+export type { DaemonStatus } from "./cli/daemon.ts";
+
 /** Where a line for the person goes: stderr, so stdout stays a command's answer. */
 const printToStderr = (line: string) => console.error(line);
 

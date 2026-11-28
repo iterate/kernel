@@ -3,8 +3,15 @@
 // (./config.ts) names one mind; `--config <name>`, a folder mapped to a profile, the default
 // profile, or the only one picks it, and `--mind <address>` overrides it for one command. Every
 // connection is the Node client's (../node.ts `connectMind`).
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
 import { readFile } from "node:fs/promises";
 import { text as streamText } from "node:stream/consumers";
 import { dirname, join, sep } from "node:path";
@@ -61,8 +68,11 @@ import { bridgeAppend, bridgeKeyOf, bridgeToken } from "./bridge-key.ts";
 import { importProvidedFile, nameOfFile, type ProvidedFile, runProvide } from "./provide.ts";
 import { finalStateOf, type ProvideState } from "./provide-state.ts";
 import { runTunnel } from "./tunnel.ts";
+import { startDaemon } from "./daemon.ts";
+import { connectDaemon, DAEMON_FILE, readDaemonFile, runningDaemon } from "./daemon-client.ts";
 import { shareMyComputer } from "./share-my-computer.ts";
 import {
+  CONFIG_DIR,
   CONFIG_PATH,
   DEFAULT_CONFIG_NAME,
   readConfig,
@@ -974,6 +984,100 @@ const launcherProcedures = {
         throw error;
       }
     }),
+  daemon: {
+    run: os
+      .input(
+        z.object({
+          port: z
+            .number()
+            .int()
+            .min(0)
+            .max(65535)
+            .optional()
+            .describe("The localhost port to listen on (default: any free one)"),
+          mind: mindOption,
+        }),
+      )
+      .meta({
+        description:
+          "Hold this computer's one connection to a mind and serve it to local programs on localhost over capnweb, until Ctrl-C or a signal: for a service manager, or a terminal. Never signs in: run `iterate login` first",
+      })
+      .handler(async ({ input }) => {
+        const daemon = await startDaemon({
+          mind: await resolveMind(input.mind),
+          // a daemon has nobody at a terminal: a sign-in that ended is said, and tried again
+          connect: (address) => connectMind({ address, signIn: false }),
+          endsAt: signInEndsAt,
+          addressOf,
+          version: packageVersionOf(),
+          port: input.port,
+        });
+        process.once("SIGINT", daemon.stop);
+        process.once("SIGTERM", daemon.stop);
+        await daemon.stopped;
+        // a socket of a mind that is still closing must not hold the process
+        process.exit(0);
+      }),
+    start: os
+      .input(z.object({ port: z.number().int().min(0).max(65535).optional(), mind: mindOption }))
+      .meta({
+        description:
+          "Start the daemon in the background, with its output in daemon.log of the CLI's config folder; the same on Linux and macOS",
+      })
+      .handler(async ({ input }) => {
+        const running = await runningDaemon();
+        if (running)
+          return { already: true, pid: running.pid, port: running.port, mind: running.mind };
+        // the mind is read here, where a person sees the error of a profile that names none
+        const mind = await resolveMind(input.mind);
+        const log = join(CONFIG_DIR, "daemon.log");
+        mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+        const out = openSync(log, "a", 0o600);
+        const child = spawn(
+          process.execPath,
+          [
+            // the file that runs now: the same CLI, whatever folder the daemon is in
+            process.argv[1]!,
+            "daemon",
+            "run",
+            "--mind",
+            mind,
+            ...(input.port === undefined ? [] : ["--port", String(input.port)]),
+          ],
+          { detached: true, stdio: ["ignore", out, out] },
+        );
+        child.unref();
+        for (const giveUpAt = Date.now() + 15_000; Date.now() < giveUpAt; await sleep(100)) {
+          const file = readDaemonFile();
+          if (file && file.pid === child.pid) return { pid: file.pid, port: file.port, mind, log };
+          if (child.exitCode !== null) break;
+        }
+        throw new Error(`The daemon did not start: read ${log}.`);
+      }),
+    stop: os
+      .input(z.object({}))
+      .meta({ description: "Stop the daemon of this computer's user" })
+      .handler(async () => {
+        // only a daemon that answered with this pid gets the signal (daemon-client.ts)
+        const running = await runningDaemon();
+        if (!running) return { running: false };
+        process.kill(running.pid, "SIGTERM");
+        for (const giveUpAt = Date.now() + 10_000; Date.now() < giveUpAt; await sleep(100))
+          if (!(await runningDaemon())) return { stopped: running.pid };
+        throw new Error(`The daemon (pid ${running.pid}) did not stop in 10 s.`);
+      }),
+    status: os
+      .input(z.object({}))
+      .meta({
+        default: true,
+        description: "The daemon's minds and their connections, the local programs and their lends",
+      })
+      .handler(async () => {
+        if (!(await runningDaemon())) return { running: false, file: DAEMON_FILE };
+        using daemon = await connectDaemon({ name: "iterate daemon status" });
+        return await daemon.status();
+      }),
+  },
   config: {
     get: os
       .input(z.object({}))
