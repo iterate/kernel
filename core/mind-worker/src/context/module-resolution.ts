@@ -14,14 +14,21 @@ import { transform } from "sucrase";
 import { z } from "zod";
 import { sha256Hex, unavailableError } from "core-itx";
 
-export type ModuleMap = Record<string, string>;
+// Code alone: a module's name → its JavaScript.
+export type CodeModules = Record<string, string>;
+// A Wasm binary, as base64 so that a resolution stays JSON (the resolved memo, the module identity).
+// The loader hands its bytes to the Worker Loader as `{ wasm }`, which compiles them: an import of
+// it is a `WebAssembly.Module`. Loaded code cannot compile bytes itself ("Wasm code generation
+// disallowed by embedder").
+export type WasmModule = { wasm: string };
+export type ModuleMap = Record<string, string | WasmModule>;
 
 // A source as authored: a file is its text, or `{ base64 }` when it is not text (the repo facet's
 // `files()`).
 export type SourceFiles = Record<string, string | { base64: string }>;
 
 export type PlatformModules = {
-  modules: ModuleMap;
+  modules: CodeModules;
   // esbuild's metafile
   imports: Record<string, string[]>;
 };
@@ -241,6 +248,11 @@ function platformModuleOf(
 // export is its text, or its bytes (a `Uint8Array`) when it is not text. An import that ends in `/`
 // loads every file under that folder as one object, path → text or bytes: code there is text too,
 // since it is a page's, not this worker's.
+// A WASM IMPORT. A relative import of a `.wasm` file that is not text loads it as a compiled
+// `WebAssembly.Module` (`import kernel from "./kernel.wasm"`, as Wrangler has it). A folder import
+// still gives its bytes: those are a page's.
+const isWasmFile = (path: string, content: string | { base64: string }) =>
+  path.endsWith(".wasm") && typeof content !== "string";
 const fileModuleName = (path: string) => `${path}.file.js`;
 
 function fileModule(content: string | { base64: string }): string {
@@ -340,6 +352,13 @@ export async function resolveModules(
       throw new Error(`${where}: ${from} and another file both load as ${name}`);
     out[name] = code;
   };
+  // under the file's own name: every code module's name ends in `.js`, so no other module has it
+  const loadWasm = (file: string): string => {
+    read.add(file);
+    const content = source[file]!;
+    if (typeof content !== "string") out[file] ||= { wasm: content.base64 };
+    return file;
+  };
   const loadFile = (file: string): string => {
     read.add(file);
     addModule(fileModuleName(file), fileModule(source[file]!), file);
@@ -396,7 +415,7 @@ export async function resolveModules(
           }
           target = outputName(file);
         } else if (Object.hasOwn(source, joined)) {
-          target = loadFile(joined);
+          target = isWasmFile(joined, source[joined]!) ? loadWasm(joined) : loadFile(joined);
         } else {
           throw new Error(`${where}: ${path} imports ${specifier}, and there is no such file`);
         }
@@ -456,6 +475,19 @@ function addPlatformModules(out: ModuleMap, names: string[], platform: PlatformM
   }
 }
 
+// What the Worker Loader takes: code as it is, and a Wasm binary as its bytes, which the loader
+// compiles (loaded code cannot: "Wasm code generation disallowed by embedder").
+export function loaderModules(modules: ModuleMap): WorkerLoaderWorkerCode["modules"] {
+  return Object.fromEntries(
+    Object.entries(modules).map(([name, module]) => [
+      name,
+      typeof module === "string"
+        ? module
+        : { wasm: Uint8Array.from(atob(module.wasm), (char) => char.charCodeAt(0)) },
+    ]),
+  );
+}
+
 export const LOADED_WORKER_MODULE = "node_modules/.platform/loaded-worker.js";
 
 // on the main module's first line, so its lines keep their numbers
@@ -467,11 +499,13 @@ export function enteredThroughPlatform(
   addPlatformModules(modules, [LOADED_WORKER_MODULE], platform);
   const { mainModule } = resolved;
   const platformFirst = JSON.stringify(relativeSpecifier(mainModule, LOADED_WORKER_MODULE));
-  modules[mainModule] = `import ${platformFirst}; ${modules[mainModule]}`;
+  const main = modules[mainModule];
+  if (typeof main !== "string") throw new Error(`the main module ${mainModule} is not code`);
+  modules[mainModule] = `import ${platformFirst}; ${main}`;
   return { mainModule, modules, compatibilityFlags: resolved.compatibilityFlags };
 }
 
-type DependencyGraph = { modules: ModuleMap; platformModules: string[] };
+type DependencyGraph = { modules: CodeModules; platformModules: string[] };
 
 async function lockedDependencyGraph(
   specifiers: string[],
@@ -587,7 +621,7 @@ async function resolveFromEsm(
 ): Promise<DependencyGraph> {
   const { where, platform } = opts;
   const query = new URLSearchParams({ target: "es2022", external: lock.externals.join(",") });
-  const modules: ModuleMap = {};
+  const modules: CodeModules = {};
   const platformModules = new Set<string>();
   const started = new Map<string, string>();
   const aliases = new Map<string, string>();

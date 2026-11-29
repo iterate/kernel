@@ -1,5 +1,9 @@
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import { Miniflare } from "miniflare";
+import { COMPATIBILITY_DATE } from "iterate/compatibility-date";
 import { expect, test } from "vitest";
-import { resolveModules, type ResolveOptions } from "./module-resolution.ts";
+import { loaderModules, resolveModules, type ResolveOptions } from "./module-resolution.ts";
 
 // A folder import loads every file under the folder as text, code too (a page's). A file there can
 // also be imported as code by another module: both must be loaded, in either order.
@@ -99,6 +103,111 @@ test("a main module named from the entry repo's root loads that repo's file, in 
     'no module "apps/none.ts" to load as the main module',
   );
 });
+
+test("a relative import of a .wasm file is a Wasm module of the loader, and a folder import still gives its bytes", async () => {
+  const base64 = btoa(String.fromCharCode(...ADD_WASM));
+  const tree = {
+    "package.json": JSON.stringify({ main: "config/worker.ts" }),
+    "config/worker.ts":
+      'import add from "./bin/add.wasm";\nimport again from "@repos/config/bin/add.wasm";\nimport { other } from "./other.ts";\nimport bin from "./bin/";\nimport notes from "./notes.wasm";\nexport default { add, again, other, bin, notes };\n',
+    "config/other.ts": 'import add from "./bin/add.wasm";\nexport const other = add;\n',
+    "config/bin/add.wasm": { base64 },
+    // text under the name is no binary: it loads as any other file, its text
+    "config/notes.wasm": "not a binary\n",
+  };
+  const { modules, files } = await resolveModules(tree, options());
+  expect(modules).toMatchObject({
+    "config/bin/add.wasm": { wasm: base64 },
+    "config/bin/add.wasm.file.js": expect.stringContaining("export default bytes;"),
+    "config/notes.wasm.file.js": `export default ${JSON.stringify("not a binary\n")};\n`,
+    "config/other.js": expect.stringContaining('from "./bin/add.wasm"'),
+  });
+  expect(modules["config/worker.js"]).toContain('import add from "./bin/add.wasm"');
+  expect(modules["config/worker.js"]).toContain('import again from "./bin/add.wasm"');
+  expect(modules["config/worker.js"]).toContain('import notes from "./notes.wasm.file.js"');
+  expect(Object.keys(files)).toContain("config/bin/add.wasm");
+  // the loader gets the bytes, which it compiles; code stays text
+  const loaded = loaderModules(modules);
+  expect(loaded["config/bin/add.wasm"]).toEqual({ wasm: new Uint8Array(ADD_WASM) });
+  expect(loaded["config/worker.js"]).toBe(modules["config/worker.js"]);
+  // a resolution is JSON, so the resolved memo and the module identity hold a Wasm module too
+  expect(JSON.parse(JSON.stringify(modules))).toEqual(modules);
+});
+
+// THE REASON FOR THE WASM MODULE: in workerd, loaded code cannot compile bytes ("Wasm code
+// generation disallowed by embedder"), so a facet runs Wasm only when the loader hands it over
+// compiled. Once the first answer below is a number, a file import's bytes would do.
+test(
+  "a loaded worker runs the Wasm module it imports, and cannot compile the same bytes itself, in workerd",
+  { timeout: 60_000 },
+  async () => {
+    const bundle = await build({
+      entryPoints: [fileURLToPath(new URL("./fixtures/wasm-module.ts", import.meta.url).href)],
+      bundle: true,
+      write: false,
+      format: "esm",
+      platform: "neutral",
+      mainFields: ["module", "main"],
+      conditions: ["workerd"],
+      target: "es2022",
+      external: ["cloudflare:*", "node:*"],
+    });
+    const source = {
+      "package.json": JSON.stringify({ main: "worker.ts" }),
+      "worker.ts": [
+        'import add from "./bin/add.wasm";',
+        'import bin from "./bin/";',
+        "export default {",
+        "  async fetch(): Promise<Response> {",
+        "    const compiledHere = await WebAssembly.compile(bin[\"add.wasm\"]).then(",
+        "      (module) => new WebAssembly.Instance(module).exports.add(2, 3),",
+        "      (error) => String(error),",
+        "    );",
+        "    const imported = new WebAssembly.Instance(add).exports.add(2, 3);",
+        "    return Response.json({ compiledHere, imported, isModule: add instanceof WebAssembly.Module });",
+        "  },",
+        "};",
+      ].join("\n"),
+      "bin/add.wasm": { base64: btoa(String.fromCharCode(...ADD_WASM)) },
+    };
+    const runtime = new Miniflare({
+      workers: [
+        {
+          config: {
+            name: "loader",
+            compatibilityDate: COMPATIBILITY_DATE,
+            manifest: {
+              mainModule: "worker.js",
+              modules: { "worker.js": { type: "esm", contents: bundle.outputFiles[0]!.text } },
+            },
+            env: {
+              LOADER: { type: "worker-loader" },
+              SOURCE: { type: "text", value: JSON.stringify(source) },
+              COMPATIBILITY_DATE: { type: "text", value: COMPATIBILITY_DATE },
+            },
+          },
+        },
+      ],
+    });
+    try {
+      await runtime.ready;
+      const answer = await runtime.dispatchFetch("http://loader.example/");
+      expect(await answer.json()).toEqual({
+        compiledHere: expect.stringContaining("Wasm code generation disallowed by embedder"),
+        imported: 5,
+        isModule: true,
+      });
+    } finally {
+      await runtime.dispose();
+    }
+  },
+);
+
+// (module (func (export "add") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add))
+const ADD_WASM = [
+  0, 97, 115, 109, 1, 0, 0, 0, 1, 7, 1, 96, 2, 127, 127, 1, 127, 3, 2, 1, 0, 7, 7, 1, 3, 97, 100,
+  100, 0, 0, 10, 9, 1, 7, 0, 32, 0, 32, 1, 106, 11,
+];
 
 /** A config whose worker.ts is `worker`, beside one code file in a folder. */
 function sourceWith(worker: string) {

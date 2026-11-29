@@ -17,7 +17,9 @@ import { z } from "zod";
 import PLATFORM_MODULES from "../generated/platform-modules.js";
 import {
   enteredThroughPlatform,
+  loaderModules,
   LOADED_WORKER_MODULE,
+  type ModuleMap,
   readPackage,
   resolveModules,
   type ResolveOptions,
@@ -32,7 +34,7 @@ const KV_VALUE_MAX_BYTES = 25 * 1024 * 1024;
 // newline, then the payload.
 const ResolvedMemo = z.object({
   mainModule: z.string(),
-  modules: z.record(z.string(), z.string()),
+  modules: z.record(z.string(), z.union([z.string(), z.object({ wasm: z.string() })])),
   platformModules: z.array(z.string()),
   compatibilityFlags: z.array(z.string()).nullable(),
   locks: z.record(z.string(), z.string()),
@@ -101,7 +103,7 @@ function applySdkCompatibilityFlags(declared: string[] | undefined, where: strin
 
 // Bump when a change here, in module-resolution.ts, or to sucrase or es-module-lexer, changes what a
 // source produces or which files a resolution reads: memos are kept under this format.
-const LOADED_CODE_FORMAT = 3;
+const LOADED_CODE_FORMAT = 4;
 // The hash is kept, never the hashing under way: a promise belongs to the request that made it
 // (iterate/mind-identity-log `published`).
 let platformIdentity: string | undefined;
@@ -315,7 +317,7 @@ export async function prepareConfinedWorker(
           const lockHashes: Record<string, string> = {};
           for (const [key, value] of locks) lockHashes[key] = await sha256Hex(value);
           // a source file under a platform module's name keeps its own text
-          const isPlatformCopy = ([name, code]: [string, string]) =>
+          const isPlatformCopy = ([name, code]: [string, ModuleMap[string]]) =>
             Object.hasOwn(PLATFORM_MODULES.modules, name) &&
             PLATFORM_MODULES.modules[name] === code;
           const entries = Object.entries(snapshot.modules);
@@ -400,7 +402,7 @@ export async function prepareConfinedWorker(
         // the default 10,000 ends a voice call, one append per speaker frame, after ~17 minutes
         limits: { subRequests: 1_000_000 },
         mainModule: worker.mainModule,
-        modules: worker.modules,
+        modules: loaderModules(worker.modules),
         env: { ITX: opts.itxEntrypoint },
         globalOutbound: opts.itxEntrypoint,
       };
