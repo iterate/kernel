@@ -2,6 +2,9 @@
 // do-alarm-held-repro). Remove the overdue watch when fixed (scripts/ci/prd-fault-alarm.ts).
 const ALARM_OVERDUE_AFTER_MS = 5_000;
 export const ALARM_MAX_REARMS = 3;
+// setTimeout overflows signed 32-bit int past 2^31 - 1 ms (~24.85 days) and fires immediately.
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
+const ALARM_RETRY_MAX_MS = 5 * 60_000;
 
 type OverdueAlarm = {
   armedAt: number;
@@ -28,6 +31,8 @@ export class AlarmCoordinator {
   #lastPassStartedAt: number | null = null;
   // An overdue alarm after a thrown pass is the runtime's retry; re-arming would defeat its backoff.
   #passThrew = false;
+  #passFailures = 0;
+  #retryNotBefore: number | null = null;
   #overdueTimer: ReturnType<typeof setTimeout> | undefined;
   #overdueTimerCheckAt: number | null = null;
   readonly #deps: AlarmCoordinatorDeps;
@@ -53,23 +58,49 @@ export class AlarmCoordinator {
     this.#armedAt = at;
   }
 
-  // Nothing is written while the work runs, so a pass that dies is retried by the runtime. The
-  // fired alarm is forgotten either way: workerd deletes it after the handler or its retries.
-  async pass(work: () => Promise<void>): Promise<void> {
+  // Nothing is written while the work runs. If the pass throws, arm a fallback alarm directly:
+  // workerd retries a throwing alarm() only a limited number of times and then drops it. Only let
+  // the error reach workerd's retry if arming the fallback itself fails.
+  async pass(
+    work: () => Promise<void>,
+  ): Promise<{ ok: true } | { ok: false; error: unknown; retryAt: number; failures: number }> {
     this.#passInProgress = true;
     this.#lastPassStartedAt = Date.now();
     this.#passThrew = false;
     this.#stopOverdueTimer();
+    let failed: unknown;
+    let hasError = false;
     try {
       await work();
     } catch (error) {
-      this.#passThrew = true;
-      throw error;
+      failed = error;
+      hasError = true;
     } finally {
       this.#passInProgress = false;
       this.#armedAt = null;
     }
-    this.reconcile();
+    if (!hasError) {
+      this.#passFailures = 0;
+      this.#retryNotBefore = null;
+      this.reconcile();
+      return { ok: true };
+    }
+    const failures = (this.#passFailures += 1);
+    const delay = Math.min(ALARM_RETRY_MAX_MS, 15_000 * 2 ** (failures - 1));
+    const now = Date.now();
+    const retryAt = now + delay;
+    try {
+      await this.#deps.setAlarm(retryAt);
+    } catch {
+      this.#passThrew = true;
+      throw failed;
+    }
+    this.#armedAt = retryAt;
+    this.#writtenAt = now;
+    this.#retryNotBefore = retryAt;
+    this.#rearms = 0;
+    this.watch();
+    return { ok: false, error: failed, retryAt, failures };
   }
 
   reconcile() {
@@ -104,7 +135,7 @@ export class AlarmCoordinator {
         this.#overdueTimer = undefined;
         this.#rearmIfStillOverdue(Date.now());
       },
-      Math.max(0, checkAt - Date.now()),
+      Math.min(MAX_TIMEOUT_MS, Math.max(0, checkAt - Date.now())),
     );
   }
 
@@ -145,6 +176,8 @@ export class AlarmCoordinator {
     let wanted: number | null = null;
     for (const at of this.#deps.deadlines())
       if (at !== null && (wanted === null || at < wanted)) wanted = at;
+    if (wanted !== null && this.#retryNotBefore !== null && wanted < this.#retryNotBefore)
+      return this.#retryNotBefore;
     return wanted;
   }
 

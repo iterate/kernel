@@ -1337,7 +1337,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       !wakeRecordSettlesARun &&
       !(schedule || delivery || facetClaim)
     ) {
-      await this.#alarmCoordinator.pass(async () => {
+      const outcome = await this.#alarmCoordinator.pass(async () => {
         // Nothing durable is due, so this may be the alarm that an entry leaves until the catalog
         // has answered all that the context said of itself (context/awake.ts): the context then
         // says its summary again. No wake record: nothing happened here, and the summary is of
@@ -1345,11 +1345,13 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         this.#awakeSocket.recover(wokeAt);
         await this.#residency.alarmPassStarted(wokeAt);
       });
+      if (!outcome.ok) this.#recordAbandonedAlarm(fired, outcome);
       return;
     }
+    let outcome: Awaited<ReturnType<AlarmCoordinator["pass"]>>;
     try {
       this.#awakeSocket.entered();
-      await this.#alarmCoordinator.pass(async () => {
+      outcome = await this.#alarmCoordinator.pass(async () => {
         await this.#residency.alarmPassStarted(wokeAt);
         // Recorded inside the hold, so a wake with nothing else owed ends with no alarm write.
         const { schedules, scriptRuns } = this.#stream.coreReducedState;
@@ -1457,8 +1459,21 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       this.#traceAlarm("alarm-abandoned", fired, { error: String(error).slice(0, 256) });
       throw error;
     }
-    this.#traceAlarm("alarm-pass", fired);
+    if (outcome.ok) this.#traceAlarm("alarm-pass", fired);
+    else this.#recordAbandonedAlarm(fired, outcome);
     this.#residency.outsideActivityEnded();
+  }
+
+  #recordAbandonedAlarm(
+    fired: number | null,
+    outcome: { error: unknown; retryAt: number; failures: number },
+  ): void {
+    this.#traceAlarm("alarm-abandoned", fired, { error: String(outcome.error).slice(0, 256) });
+    reportIssue("iterate-context.alarm-failed", outcome.error, {
+      name: this.#durableObjectAddress.name,
+      retryAt: new Date(outcome.retryAt).toISOString(),
+      failures: outcome.failures,
+    });
   }
 
   async invoke(
