@@ -201,6 +201,43 @@ test("a whole-tip fetch that fails does not stop the next: the read queued behin
   expect(git).toMatchObject({ packs: 2, mostPacksInFlight: 1 });
 });
 
+test("a commit's files are held as their bytes: a read decodes its file, and the kept copy is bytes", async () => {
+  const [commit] = await commitsOf(["žluťoučký — one"]);
+  const repo = repoWith([]);
+  await repo.storage.put("snapshot-2", { tip: "c".repeat(40), files: { "notes.md": "old" } });
+  const git = serveGit(repo.storage, [commit!], { artifacts: commit!.oid });
+  expect(await repo.facet.readFile("notes.md")).toBe("žluťoučký — one");
+  const kept = (await repo.storage.get("snapshot-3")) as { files: Record<string, unknown> };
+  expect(kept.files["notes.md"]).toEqual(new TextEncoder().encode("žluťoučký — one"));
+  expect(await repo.storage.get("snapshot-2")).toBeUndefined();
+  // a commit of a file that is not text, and of one that is: both read back with no fetch
+  const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0, 1, 2);
+  const { commitOid } = await repo.facet.commitFiles({
+    message: "two files",
+    changes: [
+      { path: "pixel.png", bytes: png },
+      { path: "more.md", content: "more — text" },
+    ],
+  });
+  // by its oid: the served remote's main stays where the test put it
+  const at = { commitOid: commitOid! };
+  const packs = git.packs;
+  expect(await repo.facet.files(at)).toEqual({
+    "notes.md": "žluťoučký — one",
+    "more.md": "more — text",
+    "pixel.png": { base64: btoa(String.fromCharCode(...png)) },
+  });
+  expect(await repo.facet.modules(at)).toEqual({
+    "notes.md": "žluťoučký — one",
+    "more.md": "more — text",
+  });
+  await expect(repo.facet.readFile("pixel.png", at)).rejects.toThrow("is not text");
+  const bytes = await repo.facet.readBytes("pixel.png", at);
+  expect(new Uint8Array(await new Response(bytes!.data).arrayBuffer())).toEqual(png);
+  expect(bytes).toMatchObject({ size: png.byteLength });
+  expect(git).toMatchObject({ packs });
+});
+
 test("a repo lists its branches, each with its newest commit, and reads the history of any of them", async () => {
   const [proposal, newest, first] = await commitsOf(["a proposal", "two", "one"]);
   const repo = repoWith([]);
@@ -385,7 +422,7 @@ function facetStorage() {
     },
     get: async (key: string) => values.get(key),
     put: async (key: string, value: unknown) => void values.set(key, value),
-    delete: async (key: string) => values.delete(key),
+    delete: async (key: string | string[]) => [key].flat().map((k) => values.delete(k)),
   };
 }
 

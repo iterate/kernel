@@ -65,16 +65,19 @@ const SETTLED_PUSH_KEY = "push-settled";
 const TOKEN_TTL_SECONDS = 300;
 /** An operation must not outlive its token. */
 const TOKEN_REUSE_MARGIN_MS = 60_000;
-const textEncoder = new TextEncoder();
 
 type Transport = ReturnType<typeof createGitWireTransport>;
 type StoredToken = { token: string; until: number };
 type TipSnapshot = { manifest: RepoManifest; objects: Map<string, RawGitObject> };
 // A file is its text when it is text, else its bytes.
 type FileContent = string | Uint8Array;
-type Snapshot = { tip: string | null; files: Record<string, FileContent> };
-// "snapshot" held every file decoded as text, a binary one mangled.
-const KEPT_SNAPSHOT = "snapshot-2";
+// A commit's files are held as their blobs' bytes, the very arrays the pack gave, and a read
+// decodes the file it answers. Decoded, a whole tip was held a second time, at two bytes a
+// character for any file with one character outside Latin-1: 26 MiB for a tip of 11 MiB.
+type Snapshot = { tip: string | null; files: Record<string, Uint8Array> };
+// "snapshot" held every file decoded as text, a binary one mangled; "snapshot-2" held text as text.
+const KEPT_SNAPSHOT = "snapshot-3";
+const OLDER_KEPT_SNAPSHOTS = ["snapshot", "snapshot-2"];
 const strictTextDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
 
 // Git's own test first (a NUL byte), then whether the bytes are UTF-8 at all.
@@ -379,7 +382,7 @@ export class RepoFacet extends StreamProcessorDurableObject<
         const blob = objects.get(entry.oid);
         if (blob?.type !== "blob")
           throw new Error(`repo: the pack omitted the blob of ${file} (${entry.oid})`);
-        files[file] = contentOf(blob.payload);
+        files[file] = blob.payload;
       }
     }
     return this.#remember({ tip, files });
@@ -389,14 +392,14 @@ export class RepoFacet extends StreamProcessorDurableObject<
   // the whole tip (1.6–2.7 s measured).
   async #remember(snapshot: Snapshot): Promise<Snapshot> {
     this.#snapshotMemo = snapshot;
-    // a stored value is at most 2 MB: up to two bytes a character, and each entry's framing
+    // a stored value is at most 2 MB: up to two bytes a character of a path, and each entry's framing
     let bytes = 0;
     for (const [path, content] of Object.entries(snapshot.files))
-      bytes += 2 * path.length + (typeof content === "string" ? 2 : 1) * content.length + 64;
+      bytes += 2 * path.length + content.byteLength + 64;
     try {
       if (snapshot.tip && bytes <= 1_800_000) {
         await this.ctx.storage.put(KEPT_SNAPSHOT, snapshot, { allowUnconfirmed: true });
-        await this.ctx.storage.delete("snapshot");
+        await this.ctx.storage.delete(OLDER_KEPT_SNAPSHOTS);
       }
     } catch (error) {
       console.warn("[repo] the tip's snapshot was not kept", { tip: snapshot.tip, bytes, error });
@@ -490,7 +493,7 @@ export class RepoFacet extends StreamProcessorDurableObject<
       .parse(options);
     const { files } = await this.#fresh(revision?.commitOid);
     if (!Object.hasOwn(files, path)) return null;
-    const content = files[path]!;
+    const content = contentOf(files[path]!);
     if (typeof content !== "string")
       throw new Error(`repo: ${path} is not text: read it with readBytes`);
     return content;
@@ -508,8 +511,7 @@ export class RepoFacet extends StreamProcessorDurableObject<
       .parse(options);
     const { files } = await this.#fresh(revision?.commitOid);
     if (!Object.hasOwn(files, path)) return null;
-    const content = files[path]!;
-    const bytes = typeof content === "string" ? textEncoder.encode(content) : content;
+    const bytes = files[path]!;
     return {
       size: bytes.byteLength,
       data: new ReadableStream<Uint8Array>({
@@ -550,10 +552,12 @@ export class RepoFacet extends StreamProcessorDurableObject<
     const { files } = await this.#fresh(commitOid);
     const prefix = dir ? `${dir.replace(/\/$/, "")}/` : "";
     const out: Record<string, string | { base64: string }> = {};
-    for (const [path, content] of Object.entries(files))
-      if (path.startsWith(prefix))
-        out[path.slice(prefix.length)] =
-          typeof content === "string" ? content : { base64: base64Of(content) };
+    for (const [path, bytes] of Object.entries(files)) {
+      if (!path.startsWith(prefix)) continue;
+      const content = contentOf(bytes);
+      out[path.slice(prefix.length)] =
+        typeof content === "string" ? content : { base64: base64Of(content) };
+    }
     return out;
   }
   async listFiles(): Promise<{ commitOid: string | null; paths: string[] }> {
@@ -635,7 +639,7 @@ export class RepoFacet extends StreamProcessorDurableObject<
       : { manifest: new Map(), objects: new Map() };
     const toPush: { payload: Uint8Array; type: GitObjectType }[] = [];
     const changedPaths: string[] = [];
-    const written = new Map<string, FileContent>();
+    const written = new Map<string, Uint8Array>();
     // Deletes first: a write may take a path a delete in the same batch frees.
     for (const change of input.changes) {
       if (!("delete" in change)) continue;
@@ -650,7 +654,7 @@ export class RepoFacet extends StreamProcessorDurableObject<
           throw new Error(`repo.commitFiles: "${file}" collides with "${existing}"`);
       const blob = blobOf(change);
       const oid = await hashObject("blob", blob);
-      written.set(oid, "content" in change ? change.content : contentOf(blob));
+      written.set(oid, blob);
       const current = manifest.get(file);
       if (current?.oid === oid) continue;
       manifest.set(file, { oid, mode: current ? current.mode : "100644" });
@@ -708,14 +712,14 @@ export class RepoFacet extends StreamProcessorDurableObject<
     commitOid: string,
     manifest: RepoManifest,
     objects: Map<string, RawGitObject>,
-    written: Map<string, FileContent>,
+    written: Map<string, Uint8Array>,
   ): { tip: string; files: Snapshot["files"] } | null {
     const files: Snapshot["files"] = {};
     for (const [file, entry] of manifest) {
       if (entry.mode === SUBMODULE_MODE) continue;
       const blob = objects.get(entry.oid);
       if (written.has(entry.oid)) files[file] = written.get(entry.oid)!;
-      else if (blob?.type === "blob") files[file] = contentOf(blob.payload);
+      else if (blob?.type === "blob") files[file] = blob.payload;
       else return null;
     }
     return { tip: commitOid, files };
