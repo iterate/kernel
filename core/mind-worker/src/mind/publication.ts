@@ -135,21 +135,21 @@ export function configPointer(
   mainModule: string,
   manifest: WorkerManifest,
 ): StreamEventInput[] {
-  const rule = (match: string, key: string, target: unknown, description: string) => ({
+  const rule = (match: string, idempotencyKey: string, target: unknown, description: string) => ({
     type: "events.iterate.com/itx/rewrite-rule-configured",
-    idempotencyKey: `mind/${key}:${manifest.generation}`,
+    idempotencyKey,
     payload: { match, target, description },
   });
   return [
     rule(
       "itx.config.modules",
-      "config-modules",
+      "mind/config-modules:tree",
       TREE_OF_COMMITS,
       "the files of the mind's repos at a set of commits, as one tree, as the published code's producer reads them",
     ),
     rule(
       "itx.config",
-      "config-pointer",
+      `mind/config-pointer:${manifest.generation}`,
       [
         "itx",
         "builtins",

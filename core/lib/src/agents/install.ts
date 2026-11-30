@@ -16,8 +16,23 @@ type Processors = Pick<IterateContextApi["processors"], "enable" | "disable"> & 
   list(): readonly { name: string }[] | PromiseLike<readonly { name: string }[]>;
 };
 
-/** Idempotent: enabling the row again appends nothing, the rules are written back if removed, and a
- *  catalog row on the root is disabled once. */
+async function ruleEvent(payload: { match: string; target: unknown; description: string }) {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(JSON.stringify(payload)),
+  );
+  const hash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0"))
+    .join("")
+    .slice(0, 16);
+  return {
+    type: "events.iterate.com/itx/rewrite-rule-configured",
+    idempotencyKey: `agents-install:${payload.match}:${hash}`,
+    payload,
+  };
+}
+
+/** Idempotent: enabling the row again appends nothing, unchanged rules are deduplicated by
+ *  idempotencyKey, and a catalog row on the root is disabled once. */
 export async function installAgents(
   itx: Pick<IterateContextApi, "append"> & {
     processors: Processors;
@@ -45,34 +60,27 @@ export async function installAgents(
   // `/agents` has no link to the root. The collection stores the attachments of a message
   // through its own itx (message.ts `appendMessage`), so these two names reach the root's.
   await agents.append(
-    {
-      type: "events.iterate.com/itx/rewrite-rule-configured",
-      payload: {
-        match: "itx.files",
-        target: ["itx", ["cd", "/"], "files"],
-        description:
-          "The mind's files: the agents collection stores here the attachments of a message to an agent",
-      },
-    },
-    {
-      type: "events.iterate.com/itx/rewrite-rule-configured",
-      payload: {
-        match: "itx.r2",
-        target: ["itx", ["cd", "/"], "r2"],
-        description:
-          "The mind's R2: the mind's files are built on it, and call it through this context's rules",
-      },
-    },
+    await ruleEvent({
+      match: "itx.files",
+      target: ["itx", ["cd", "/"], "files"],
+      description:
+        "The mind's files: the agents collection stores here the attachments of a message to an agent",
+    }),
+    await ruleEvent({
+      match: "itx.r2",
+      target: ["itx", ["cd", "/"], "r2"],
+      description:
+        "The mind's R2: the mind's files are built on it, and call it through this context's rules",
+    }),
   );
-  await itx.append({
-    type: "events.iterate.com/itx/rewrite-rule-configured",
-    payload: {
+  await itx.append(
+    await ruleEvent({
       match: "itx.agents",
       target: ["itx", ["cd", AGENTS_PATH], "facets", ["get", "agents", spec]],
       description:
         "The mind's installed agents app, every context under /agents: list(), create(path), get(path).message(text), delete(path)",
-    },
-  });
+    }),
+  );
   // A catalog on the root is read by nothing, and would fold every copy an agent still sends to `/`.
   const rows = await itx.processors.list();
   if (rows.some((row) => row.name === "agents")) await itx.processors.disable("agents");

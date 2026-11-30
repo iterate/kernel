@@ -50,6 +50,7 @@ test("installAgents writes the rows on /agents by which the collection stores an
       "/agents append",
       {
         type: "events.iterate.com/itx/rewrite-rule-configured",
+        idempotencyKey: expect.stringMatching(/^agents-install:itx\.files:[0-9a-f]{16}$/),
         payload: {
           match: "itx.files",
           target: ["itx", ["cd", "/"], "files"],
@@ -58,6 +59,7 @@ test("installAgents writes the rows on /agents by which the collection stores an
       },
       {
         type: "events.iterate.com/itx/rewrite-rule-configured",
+        idempotencyKey: expect.stringMatching(/^agents-install:itx\.r2:[0-9a-f]{16}$/),
         payload: {
           match: "itx.r2",
           target: ["itx", ["cd", "/"], "r2"],
