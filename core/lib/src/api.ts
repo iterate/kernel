@@ -32,7 +32,11 @@ import type {
   TextOptions,
   UniversalGatewayOptions,
 } from "@cloudflare/workers-types";
-import type { InvokeHandle, ItxExpression, ItxExpressionInput } from "./expression.ts";
+import type {
+  InvokeHandle,
+  ItxExpression,
+  ItxExpressionInput,
+} from "./expression.ts";
 import type { ActRule } from "./acts.ts";
 import type { Principal } from "./principal.ts";
 import type { Envelope } from "./signed.ts";
@@ -125,7 +129,11 @@ export type SubscriptionListEntry = {
   /** Set for a row the context delivers at-least-once (an itx expression target; a facet and a lent
    *  stub own their progress): the offset the last acked call confirmed, the retry ladder's attempt
    *  and when the next attempt is due. */
-  cursor?: { confirmedOffset: number; attempt: number; nextAttemptAtMs?: number };
+  cursor?: {
+    confirmedOffset: number;
+    attempt: number;
+    nextAttemptAtMs?: number;
+  };
   /** Set once delivery exhausted its retries: the offset it stopped after, and why. */
   halted?: { afterOffset: number; attempts: number; error?: string };
   /** Set on a live-callback row (its target is `itx.builtins.rpcStubs.get("subscription:<name>")`):
@@ -174,7 +182,8 @@ export type ScheduleKey = string | [string, string];
 
 /** When a schedule fires: at an instant (ISO, with offset), after a delay, or on an interval (at
  *  least a second; missed ticks coalesce). */
-export type ScheduleWhen = { at: string } | { afterMs: number } | { everyMs: number };
+export type ScheduleWhen =
+  { at: string } | { afterMs: number } | { everyMs: number };
 
 /** What `schedules.set` takes: the key, when, and the events (one to a hundred) each occurrence
  *  appends — an event's type, payload and metadata only: identity and provenance are the firing's. */
@@ -488,7 +497,8 @@ export type SecretRefresh =
        *  Cloud's broker, which adds the client secret. The refresh token in the material is sealed
        *  for this deployment and means nothing anywhere else. `stack`: the stack's former client
        *  at Cloudflare (`StackClientName`): such a grant no longer refreshes. */
-      client?: { platform: IntegrationProvider } | CloudClientName | StackClientName;
+      client?:
+        { platform: IntegrationProvider } | CloudClientName | StackClientName;
     }
   /** A GitHub App installation's token (`POST <apiOrigin>/app/installations/<id>/access_tokens`
    *  with an App JWT) → `accessToken`, minted on first use and on a 401. The App is iterate Cloud's
@@ -708,7 +718,13 @@ export type SecretEqualsVerification = {
 /** EVERY PROVIDER AN INTEGRATION CONNECTS, spelled once: a connection to one is the log
  *  `/integrations/<provider>/<connection>` and the secret `/secrets/<provider>-<connection>`. The
  *  kinds below are read off it. */
-export const INTEGRATION_PROVIDERS = ["slack", "google", "cloudflare", "github", "x"] as const;
+export const INTEGRATION_PROVIDERS = [
+  "slack",
+  "google",
+  "cloudflare",
+  "github",
+  "x",
+] as const;
 export type IntegrationProvider = (typeof INTEGRATION_PROVIDERS)[number];
 
 /** Each provider's name as a person reads it, wherever a page or a message names one. */
@@ -807,7 +823,13 @@ export type SecretOAuthOptions = {
    *  that ends in `@json` reads a string that holds JSON, as an MCP tool's text does:
    *  `result.content.0.text@json.id`. Not with `client`: the deployment's app names its own
    *  accounts. */
-  account?: { url: string; id: string; name?: string; method?: "GET" | "POST"; body?: unknown };
+  account?: {
+    url: string;
+    id: string;
+    name?: string;
+    method?: "GET" | "POST";
+    body?: unknown;
+  };
   /** Whoever holds the start link may consent, signed in or not; the page says so. Without it, only
    *  a member of the mind, signed in. */
   anyoneWithLink?: boolean;
@@ -954,8 +976,14 @@ export type ItxAiGateway = {
 /** What `itx.ai.websearch` answers: the Web Search API's JSON. A result carries more fields when its
  *  provider gives them (Exa: `imageUrl`, `lastModifiedDate`). */
 export type ItxWebSearchAnswer = {
-  items: ({ url: string; title: string; description?: string } & Record<string, unknown>)[];
-  metadata: { query: string; requestId: string; latencyMs: number } & Record<string, unknown>;
+  items: ({ url: string; title: string; description?: string } & Record<
+    string,
+    unknown
+  >)[];
+  metadata: { query: string; requestId: string; latencyMs: number } & Record<
+    string,
+    unknown
+  >;
 };
 
 /** `itx.browser`: Cloudflare Browser Run.
@@ -975,11 +1003,20 @@ export type ItxWebSearchAnswer = {
  *  `fetch` is the binding's raw endpoint, for a library that speaks CDP itself. */
 export type CfBrowserApi = {
   fetch(input: Request | string | URL, init?: RequestInit): Promise<Response>;
-  quickAction(action: CfBrowserQuickAction, options: CfBrowserQuickActionOptions): Promise<unknown>;
+  quickAction(
+    action: CfBrowserQuickAction,
+    options: CfBrowserQuickActionOptions,
+  ): Promise<unknown>;
   /** A new session with `url` open in its page. `keepAlive` is five minutes when omitted. */
-  openPage(input: { url: string } & CfBrowserSessionOptions): Promise<CfBrowserPage>;
+  openPage(
+    input: { url: string } & CfBrowserSessionOptions,
+  ): Promise<CfBrowserPage>;
   /** Another URL in a session's page (the first page, or `targetId`'s). */
-  navigate(sessionId: string, url: string, options?: CfBrowserCdpOptions): Promise<CfBrowserPage>;
+  navigate(
+    sessionId: string,
+    url: string,
+    options?: CfBrowserCdpOptions,
+  ): Promise<CfBrowserPage>;
   /** One CDP command on a session's page, answered with the command's result. A CDP error throws. */
   cdp(
     sessionId: string,
@@ -989,7 +1026,10 @@ export type CfBrowserApi = {
   ): Promise<unknown>;
   /** The binding's own `acquire`: a session with a blank page, and `targets` when asked for. */
   acquire(
-    options?: CfBrowserSessionOptions & { targets?: boolean; liveViewUrlExpiresInMs?: number },
+    options?: CfBrowserSessionOptions & {
+      targets?: boolean;
+      liveViewUrlExpiresInMs?: number;
+    },
   ): Promise<{ sessionId: string; targets?: CfBrowserTarget[] }>;
   /** The session's times and state, or null when there is no such session. */
   getSession(sessionId: string): Promise<Record<string, unknown> | null>;
@@ -1004,7 +1044,11 @@ export type CfBrowserApi = {
       expiresInMs?: number;
       guardrails?: { mode: "readonly" };
     },
-  ): Promise<{ webSocketDebuggerUrl: string; devtoolsFrontendUrl: string; id: string }>;
+  ): Promise<{
+    webSocketDebuggerUrl: string;
+    devtoolsFrontendUrl: string;
+    id: string;
+  }>;
   /** How many sessions the account may run and is running, and when the next may start. */
   limits(): Promise<{
     activeSessions: number;
@@ -1019,8 +1063,14 @@ export type CfBrowserApi = {
     listTargets(sessionId: string): Promise<CfBrowserTarget[]>;
     getTarget(sessionId: string, targetId: string): Promise<CfBrowserTarget>;
     newTarget(sessionId: string, url?: string): Promise<CfBrowserTarget>;
-    activateTarget(sessionId: string, targetId: string): Promise<{ message: string }>;
-    closeTarget(sessionId: string, targetId: string): Promise<{ message: string }>;
+    activateTarget(
+      sessionId: string,
+      targetId: string,
+    ): Promise<{ message: string }>;
+    closeTarget(
+      sessionId: string,
+      targetId: string,
+    ): Promise<{ message: string }>;
   };
 };
 
@@ -1055,7 +1105,9 @@ export type CfImageTransformer = {
 export type CfImageTransformationResult = {
   response(options?: ImageTransformationResponseOptions): Promise<Response>;
   contentType(): Promise<string>;
-  image(options?: ImageTransformationOutputOptions): Promise<ReadableStream<Uint8Array>>;
+  image(
+    options?: ImageTransformationOutputOptions,
+  ): Promise<ReadableStream<Uint8Array>>;
   /** The image into a file, without visiting the caller; answers the stored file's record. */
   writeTo(file: CfImagesFile): Promise<FileRecord>;
 };
@@ -1064,7 +1116,10 @@ export type CfImageTransformationResult = {
  *  `CfImageSource`s. `info` is free; every unique transformation is billed once a month. Not wrapped
  *  yet: `hosted`. A caller's non-image fails as `INVALID_INPUT`. */
 export type CfImagesApi = {
-  info(image: CfImageSource, options?: ImageInputOptions): Promise<ImageInfoResponse>;
+  info(
+    image: CfImageSource,
+    options?: ImageInputOptions,
+  ): Promise<ImageInfoResponse>;
   input(image: CfImageSource, options?: ImageInputOptions): CfImageTransformer;
   text(content: string, options: TextOptions): CfImageTransformer;
 };
@@ -1090,7 +1145,10 @@ export interface ArtifactTokenInfo {
  *  Artifacts has for it, and the remote's git-over-HTTPS URL. A repo that does not exist fails at
  *  these, with the binding's own error. */
 export interface CfArtifactRepoApi {
-  createToken(scope: "read" | "write", ttlSeconds: number): Promise<ArtifactToken>;
+  createToken(
+    scope: "read" | "write",
+    ttlSeconds: number,
+  ): Promise<ArtifactToken>;
   /** The tokens of this repo that still open it, with no token's text. One that ended, by its
    *  date or by `revokeToken`, is not listed. */
   listTokens(): Promise<{ tokens: ArtifactTokenInfo[]; total: number }>;
@@ -1264,7 +1322,10 @@ export interface McpConnectionApi {
    *  it gave no answer twice, or the day is over). */
   callTool(name: string, args?: Record<string, unknown>): Promise<unknown>;
   /** The tool's whole result, `isError` included: what an MCP App's view is given. */
-  callToolResult(name: string, args?: Record<string, unknown>): Promise<McpToolResult>;
+  callToolResult(
+    name: string,
+    args?: Record<string, unknown>,
+  ): Promise<McpToolResult>;
   /** A task as the server states it now (`tasks/get`). */
   getTask(taskId: string): Promise<McpTask>;
   /** Ask the server to cancel a task (`tasks/cancel`). The server decides whether it stops, so
@@ -1355,7 +1416,10 @@ export interface McpConnectionApi {
 
 /** `connectToOpenApi`'s options: the base URL requests go to (default: the document's first
  *  server), and headers every request carries. */
-export type OpenApiConnectOptions = { baseUrl?: string; headers?: Record<string, string> };
+export type OpenApiConnectOptions = {
+  baseUrl?: string;
+  headers?: Record<string, string>;
+};
 
 /** An OpenAPI 3 document — only `openapi`, `servers` and `paths` are read. */
 export type OpenApiDocument = {
@@ -1487,7 +1551,10 @@ export type RepoLogEntry = {
 };
 /** What a commit reports: the new tip (null on an unborn repo that stayed empty) and the paths it
  *  changed (none when the tree was already as asked). */
-export type RepoCommitResult = { commitOid: string | null; changedPaths: string[] };
+export type RepoCommitResult = {
+  commitOid: string | null;
+  changedPaths: string[];
+};
 /** How a `pull` or `push` ended: `main` moved from `previousOid` to `commitOid` (`updated`), or both
  *  sides were already at `commitOid` (`up-to-date`). Pulling or pushing without `force` when neither
  *  side contains the other throws `NOT_FAST_FORWARD`, with `{ ours, theirs }` as its data. */
@@ -1502,14 +1569,20 @@ export type RepoHandle = InvokeHandle & {
   tip(): Promise<string | null>;
   /** A text file's text; null when the repo has no such file. A file that is not text is refused:
    *  `readBytes` reads any file. */
-  readFile(path: string, options?: { commitOid: string }): Promise<string | null>;
+  readFile(
+    path: string,
+    options?: { commitOid: string },
+  ): Promise<string | null>;
   /** Any file's bytes, as a stream with its size: `await new Response(file.data).bytes()`. */
   readBytes(
     path: string,
     options?: { commitOid: string },
   ): Promise<{ data: ReadableStream<Uint8Array>; size: number } | null>;
   /** The repo's text files by path, or with `dir` those under that folder. */
-  modules(options?: { commitOid?: string; dir?: string }): Promise<Record<string, string>>;
+  modules(options?: {
+    commitOid?: string;
+    dir?: string;
+  }): Promise<Record<string, string>>;
   /** Every file, as the loader reads a worker's source: text, or `{ base64 }` for a file that is
    *  not text. */
   files(options?: {
@@ -1548,7 +1621,11 @@ export type RepoHandle = InvokeHandle & {
    *  `repo/commit-completed` like a commit, so `/repos/config` publishes. `remote` defaults to origin.
    *  `ref` names what of the remote comes into `main` instead of its `main`: a branch as its ref
    *  (`refs/heads/<branch>`), or one commit by its whole id of 40 characters. */
-  pull(options?: { remote?: string; force?: boolean; ref?: string }): Promise<RepoSyncResult>;
+  pull(options?: {
+    remote?: string;
+    force?: boolean;
+    ref?: string;
+  }): Promise<RepoSyncResult>;
   /** Send this repo's `main` to the remote's `main`, fast-forward only unless `force` (which
    *  overwrites the remote's). `remote` defaults to origin. */
   push(options?: { remote?: string; force?: boolean }): Promise<RepoSyncResult>;
@@ -1557,9 +1634,16 @@ export type RepoHandle = InvokeHandle & {
 };
 
 /** One overlay entry as a workspace's `gitStatus` reports it, against its mount at HEAD. */
-export type WorkspaceChange = { path: string; change: "added" | "deleted" | "modified" };
+export type WorkspaceChange = {
+  path: string;
+  change: "added" | "deleted" | "modified";
+};
 /** One mount as `gitStatus` reports it: its path, its repo, and the overlay's changes under it. */
-export type WorkspaceMountStatus = { path: string; repo: string; changes: WorkspaceChange[] };
+export type WorkspaceMountStatus = {
+  path: string;
+  repo: string;
+  changes: WorkspaceChange[];
+};
 /** `itx.workspaces.get(path)`: a private overlay over the mind's repos, each repo mounted at its
  *  path (core/mind-worker/src/workspace). Reads see the overlay, then the mounted repo's tip. */
 export type WorkspaceHandle = InvokeHandle & {
@@ -1574,13 +1658,21 @@ export type WorkspaceHandle = InvokeHandle & {
   /** Drop the overlay's entry at `path`. */
   revert(path: string): Promise<void>;
   listAllFiles(): Promise<string[]>;
-  gitStatus(): Promise<{ mounts: WorkspaceMountStatus[]; unmounted: WorkspaceChange[] }>;
+  gitStatus(): Promise<{
+    mounts: WorkspaceMountStatus[];
+    unmounted: WorkspaceChange[];
+  }>;
   /** Commit the overlay's changes under one mount (`scope`, needed when several are dirty). */
   gitCommit(input: {
     message: string;
     scope?: string;
     author?: { name: string; email: string };
-  }): Promise<{ commitOid: string | null; mount: string; repo: string; changedPaths: string[] }>;
+  }): Promise<{
+    commitOid: string | null;
+    mount: string;
+    repo: string;
+    changedPaths: string[];
+  }>;
   gitLog(input?: { scope?: string; limit?: number }): Promise<RepoLogEntry[]>;
   /** Append the workspace's own events on its context; its lifecycle facts are the collection's. */
   append(...events: StreamEventInput[]): Promise<StreamEvent[]>;
@@ -1653,13 +1745,18 @@ export type SandboxFilesApi = {
   /** `stat` without following a symbolic link at the end of the path. */
   lstat(path: string): Promise<SandboxFileStat>;
   /** A directory's immediate entries, in the order it gives them. */
-  readDirectory(path: string): Promise<{ name: string; type: SandboxFileStat["type"] }[]>;
+  readDirectory(
+    path: string,
+  ): Promise<{ name: string; type: SandboxFileStat["type"] }[]>;
   /** A directory; with `recursive`, its missing parents too, and no error when it exists. */
   mkdir(path: string, options?: { recursive?: boolean }): Promise<void>;
   /** A file, directory or link renamed; an existing file at the destination is replaced. */
   rename(source: string, destination: string): Promise<void>;
   /** A file or link removed; a directory needs `recursive`, `force` makes a missing path no error. */
-  remove(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>;
+  remove(
+    path: string,
+    options?: { recursive?: boolean; force?: boolean },
+  ): Promise<void>;
 };
 
 /** `itx.sandboxes.get(path).container`: the Durable Object container API (`ctx.container`) itself,
@@ -1774,11 +1871,19 @@ export type SandboxHandle = InvokeHandle & {
   unexposePort(port: number): Promise<{ port: number; name: string | null }>;
   /** The ports that a host serves now, read from the fetch routes on `/`. */
   getExposedPorts(): Promise<
-    { port: number; name: string; url: string; public: boolean; command?: string[] }[]
+    {
+      port: number;
+      name: string;
+      url: string;
+      public: boolean;
+      command?: string[];
+    }[]
   >;
   /** How long the sandbox may sit unused before it is saved and stopped: 1 second to 1 hour, five
    *  minutes by default. */
-  configure(settings: { idleAfterMs?: number }): Promise<{ idleAfterMs: number }>;
+  configure(settings: {
+    idleAfterMs?: number;
+  }): Promise<{ idleAfterMs: number }>;
   /** Append the sandbox's own events on its context; its lifecycle facts are the collection's. */
   append(...events: StreamEventInput[]): Promise<StreamEvent[]>;
 };
@@ -1894,7 +1999,11 @@ export type CatalogRow = Omit<ContextListing, "awake" | "activities"> & {
 
 /** One row of the awake list (`{ awake: true }`). It comes from the open sockets alone, so it has
  *  no revision. */
-export type CatalogAwakeRow = { path: string; since: number; activities?: ContextActivity[] };
+export type CatalogAwakeRow = {
+  path: string;
+  since: number;
+  activities?: ContextActivity[];
+};
 
 /** WHAT A WATCHER HOLDS OF A QUERY, for a watch that starts again (a page that reconnects): the
  *  catalog then sends every path of the answer and only the rows that the watcher lacks. `gen`,
@@ -1924,7 +2033,11 @@ export type CatalogCursor = {
  *  ONE WRITE IS ONE BATCH, of any size. A write that changes several watches of one session sends
  *  one frame to each, and every frame but the last says `more: true`: a watcher that joins two
  *  watches applies the frames of a batch together, and never sees half of a write. */
-export type CatalogFrame<Row = CatalogRow> = { gen: string; rev: number; more?: true } & (
+export type CatalogFrame<Row = CatalogRow> = {
+  gen: string;
+  rev: number;
+  more?: true;
+} & (
   | { type: "reset"; q: string; full: boolean; rows: Row[] }
   | { type: "resume"; q: string; full: boolean; ids: string[]; rows: Row[] }
   | { type: "change"; from: number; del: string[]; rows: Row[] }
@@ -2016,8 +2129,8 @@ export const isTelemetryDatasetQuery = (sql: string) =>
 /** A context whose mind installed the named apps: with the app's package imported,
  *  `IterateContextApiWith<"myApp">` spells `itx.myApp`. Code that holds a plain scope asserts it
  *  (`itx as IterateContextApiWith<"myApp">`) where it knows the app is installed. */
-export type IterateContextApiWith<App extends keyof InstalledAppRoots> = IterateContextApi &
-  Pick<InstalledAppRoots, App>;
+export type IterateContextApiWith<App extends keyof InstalledAppRoots> =
+  IterateContextApi & Pick<InstalledAppRoots, App>;
 
 /** THE ROOT OF EVERY SESSION AT `https://<controlPlaneHostname>/api`, the control plane's API: a
  *  capnweb session over a WebSocket, which the boundary ends (core/boundary-worker
@@ -2030,7 +2143,8 @@ export interface ControlPlaneApi {
    *  that the stack publishes at `/keys/stack.json`. */
   about(): Promise<{
     controlPlaneHostname: string;
-    topology: "full-cloudflare" | "external-mind-connects-into-cloudflare-boundary";
+    topology:
+      "full-cloudflare" | "external-mind-connects-into-cloudflare-boundary";
     stackKey: unknown;
   }>;
   /** ONE WAY IN FOR EVERY KIND OF CLIENT. With `token`: a token of this mind's issuer. With
@@ -2283,7 +2397,11 @@ export interface IterateContextApi {
       input: { nonce: string },
     ): Promise<
       | { status: "pending" }
-      | { status: "complete"; scopes: string[]; account?: { id: string; name: string | null } }
+      | {
+          status: "complete";
+          scopes: string[];
+          account?: { id: string; name: string | null };
+        }
       | { status: "declined" | "failed"; error: string }
       | { status: "unavailable" }
     >;
@@ -2301,14 +2419,20 @@ export interface IterateContextApi {
      *  `proxy` and no value here. `set` is false for a path that holds neither, one never set
      *  included. A read alone: no fact. The answer has more fields
      *  (`SecretDescription`, iterate/workers). */
-    describe(path: string): Promise<{ path: string; set: boolean; proxy?: SecretProxy }>;
+    describe(
+      path: string,
+    ): Promise<{ path: string; set: boolean; proxy?: SecretProxy }>;
     list(): Promise<SecretCatalogEntry[]>;
     /** A secret's stored cell as text, for a backup: ciphertext that only the stack's at-rest key
      *  opens, handed to a caller whose `proof` is the HMAC-SHA256 of
      *  `[path, "exportSealed", until]` as JSON under that key. `until` is when the proof ends, in
      *  milliseconds since the epoch, five minutes ahead at most. One fact on the secret's path
      *  says that it left. */
-    exportSealed(path: string, proof: string, until: number): Promise<{ sealed: string }>;
+    exportSealed(
+      path: string,
+      proof: string,
+      until: number,
+    ): Promise<{ sealed: string }>;
     /** A sealed cell, taken in once: one that `exportSealed` handed out on a stack with the same
      *  at-rest key, which comes back as it was. `proof`: the HMAC-SHA256 of `[path, cell]` as JSON
      *  under that key.
@@ -2317,7 +2441,11 @@ export interface IterateContextApi {
      *  imports over nothing, so an archive can bring back a secret, or a proxy, that the owner
      *  has replaced since (main's behaviour for a value too). A cell of
      *  a grant whose refresh token works once holds a token that is spent by then. */
-    importSealed(path: string, cell: string, proof: string): Promise<{ path: string }>;
+    importSealed(
+      path: string,
+      cell: string,
+      proof: string,
+    ): Promise<{ path: string }>;
     /** The persons' grants that the iterate Cloud brokers, refreshed now, whichever client of the
      *  Cloud a grant is of: one row for each. core/secrets-worker/src/grant-refresh.ts says why a
      *  mind asks for this, and when.
@@ -2358,7 +2486,10 @@ export interface IterateContextApi {
      *  only send as it is (a webhook's static header token): one bit back, constant-time, run in the
      *  secrets Worker, for a secret made with it in `operations`. No string at the field answers
      *  false. A replayable token stays replayable: prefer `verifyHmac` wherever the sender signs. */
-    verifyEquals(path: string, input: SecretEqualsVerification): Promise<boolean>;
+    verifyEquals(
+      path: string,
+      input: SecretEqualsVerification,
+    ): Promise<boolean>;
     /** A P-256 key made in the secrets Worker and kept at `path`, its private half never outside
      *  it: not in `describe`, not through a placeholder (a signing secret is never sent), not lent.
      *  The answer and `describe`'s `public` give its public half (`publicKey`, SPKI DER as
@@ -2374,7 +2505,10 @@ export interface IterateContextApi {
      *  (iterate/signed `Envelope`). Only a secret made with it in `operations` answers, within its
      *  limit per minute, and only for a `path` under its `statementPaths`; a secret with an
      *  approval rule signs nothing (`FORBIDDEN`). */
-    signStatement(path: string, input: SecretStatementSigning): Promise<Envelope>;
+    signStatement(
+      path: string,
+      input: SecretStatementSigning,
+    ): Promise<Envelope>;
     /** `plaintext` sealed under a key derived from the secret's (`SecretSealing`), the key never
      *  outside the secrets Worker; for a secret made with it in `operations`. A secret with an
      *  approval rule seals nothing (`FORBIDDEN`), as it signs nothing. */
@@ -2389,7 +2523,10 @@ export interface IterateContextApi {
    *  route takes from `route.target` (a WebSocket upgrade included), before the config worker's
    *  fetch; a write answers once no host is served from the routes before it. */
   fetchRoutes: {
-    set(fetchRouteName: string, route: FetchRouteInput | null): Promise<{ fetchRouteName: string }>;
+    set(
+      fetchRouteName: string,
+      route: FetchRouteInput | null,
+    ): Promise<{ fetchRouteName: string }>;
     list(): Promise<FetchRouteEntry[]>;
     match(request: {
       url: string;
@@ -2452,11 +2589,16 @@ export interface IterateContextApi {
     watch<Query extends CatalogQuery>(
       query: Query,
       onFrame: (
-        frame: CatalogFrame<Query extends { awake: true } ? CatalogAwakeRow : CatalogRow>,
+        frame: CatalogFrame<
+          Query extends { awake: true } ? CatalogAwakeRow : CatalogRow
+        >,
       ) => void,
       options?: { cursor?: CatalogCursor },
     ): Promise<{ ended(): Promise<string>; [Symbol.dispose](): void }>;
-    watches(options?: { verify?: boolean; plans?: boolean }): Promise<CatalogWatches>;
+    watches(options?: {
+      verify?: boolean;
+      plans?: boolean;
+    }): Promise<CatalogWatches>;
   };
   processors: {
     enable(
@@ -2530,7 +2672,9 @@ export interface IterateContextApi {
      *  member's page makes the call through a context's fetch channel, the source has the member
      *  and not `via.appPage`, because that channel carries no `via`; an ordinary append of the
      *  same page keeps it. */
-    get(domain: string): InvokeHandle & { fetch(request: Request): Promise<Response> };
+    get(
+      domain: string,
+    ): InvokeHandle & { fetch(request: Request): Promise<Response> };
   };
   /** A subscription: a pure itx expression, or a live callback lent to the registry (what live state
    *  uses); `null` removes the row. The handle's dispose removes it too. */
@@ -2654,7 +2798,9 @@ export interface IterateContextApi {
     rules(): Promise<{ locked: boolean; rules: ActRule[] }>;
     setRules(rules: ActRule[]): Promise<ActRule[]>;
     /** With `secret`, a rule for a request with that secret is proposed: the mind's code sets no
-     *  such rule, and a member signs the proposal into one or rejects it. */
+     *  such rule, and a member signs the proposal into one or rejects it. A path of `freePaths`
+     *  never waits: one that ends with `/` frees every path under it (`/jmap/upload/`), and one
+     *  that does not frees that path alone (`/gmail/v1/users/me/drafts`, and not `…/drafts/send`). */
     propose(
       rule:
         | ActRule
@@ -2681,7 +2827,10 @@ export interface IterateContextApi {
   };
   /** An MCP server over Streamable HTTP, through this context's egress; its events subscribed to
    *  land on this context. */
-  connectToMcp(url: string, options?: McpConnectOptions): Promise<McpConnectionApi>;
+  connectToMcp(
+    url: string,
+    options?: McpConnectOptions,
+  ): Promise<McpConnectionApi>;
   /** An OpenAPI 3 service from its document or the URL of one, through this context's egress. */
   connectToOpenApi(
     specOrUrl: string | OpenApiDocument,
@@ -2689,5 +2838,8 @@ export interface IterateContextApi {
   ): Promise<OpenApiConnectionApi>;
   /** A remote capnweb API's main object — a WebSocket session through egress (default) or one
    *  HTTP batch per chain (`{ transport: "batch" }`). */
-  connectToCapnweb(url: string, options?: CapnwebConnectOptions): Promise<CapnwebConnectionApi>;
+  connectToCapnweb(
+    url: string,
+    options?: CapnwebConnectOptions,
+  ): Promise<CapnwebConnectionApi>;
 }

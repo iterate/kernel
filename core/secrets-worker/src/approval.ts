@@ -4,11 +4,18 @@ import { z } from "zod";
 export const ApprovalRule = z
   .object({
     methods: z
-      .array(z.string().regex(/^[A-Za-z]+$/, "a method is a word, such as POST"))
+      .array(
+        z.string().regex(/^[A-Za-z]+$/, "a method is a word, such as POST"),
+      )
       .min(1, "name the methods that wait"),
     hosts: z
       .array(
-        z.string().regex(/^[A-Za-z0-9.-]+$/, "a host is a hostname, such as gmail.googleapis.com"),
+        z
+          .string()
+          .regex(
+            /^[A-Za-z0-9.-]+$/,
+            "a host is a hostname, such as gmail.googleapis.com",
+          ),
       )
       .min(1, "name the hosts that wait"),
     /** With these, a request to those methods and hosts waits only when its JSON body names one
@@ -28,19 +35,26 @@ export const ApprovalRule = z
       // A string of marks that are not seen compares as nothing, and nothing is inside every
       // string: such a rule would read as one that holds more, and would hold a body with no
       // string in it not at all.
-      .refine((strings) => (strings || []).every((string) => comparable(string)), {
-        error: "a string of the body has a letter, a digit or a sign that is seen",
-      }),
-    /** A request to a path under one of these never waits, whatever its body (`pathIsFree`). For
-     *  a host that takes files at an address of its own: JMAP's upload, whose body is no JSON
-     *  and would else always wait. Each starts and ends with `/` and names a folder at least. */
+      .refine(
+        (strings) => (strings || []).every((string) => comparable(string)),
+        {
+          error:
+            "a string of the body has a letter, a digit or a sign that is seen",
+        },
+      ),
+    /** A request to one of these paths never waits, whatever its body (`pathIsFree`). One that
+     *  ends with `/` frees every path under it, for a host that takes files at an address of its
+     *  own: JMAP's upload, whose body is no JSON and would else always wait. ONE THAT DOES NOT
+     *  END WITH `/` FREES THAT PATH ALONE, AND NOTHING UNDER IT: `/gmail/v1/users/me/drafts`
+     *  lets a draft be made, and `/gmail/v1/users/me/drafts/send` still waits. Each starts with
+     *  `/` and names a folder at least. */
     freePaths: z
       .array(
         z
           .string()
           .regex(
-            /^\/(?:(?!\.{1,2}\/)[A-Za-z0-9._~-]+\/)+$/,
-            "a path that never waits starts and ends with /, in letters, digits and . _ ~ -, such as /jmap/upload/",
+            /^(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9._~-]+)+\/?$/,
+            "a path that never waits starts with /, in letters, digits and . _ ~ -: /jmap/upload/ for every path under it, /gmail/v1/users/me/drafts for that path alone",
           ),
       )
       .max(10, "name 10 paths that never wait at most")
@@ -51,26 +65,43 @@ export const ApprovalRule = z
     methods: [...new Set(methods.map((method) => method.toUpperCase()))].sort(),
     hosts: [...new Set(hosts.map((host) => host.toLowerCase()))].sort(),
     // an empty list is no list: the form sends one when its field is empty
-    ...(!!jsonStrings?.length && { jsonStrings: [...new Set(jsonStrings)].sort() }),
+    ...(!!jsonStrings?.length && {
+      jsonStrings: [...new Set(jsonStrings)].sort(),
+    }),
     ...(!!freePaths?.length && { freePaths: [...new Set(freePaths)].sort() }),
   }));
 export type ApprovalRule = z.infer<typeof ApprovalRule>;
 
 /** The headers by which a request names another method than its own (`methodsOf`). */
-export const METHOD_HEADERS = ["x-http-method-override", "x-http-method", "x-method-override"];
+export const METHOD_HEADERS = [
+  "x-http-method-override",
+  "x-http-method",
+  "x-method-override",
+];
 
 /** EVERY METHOD A HOST MAY TAKE THE REQUEST FOR: its own, and one that a header names. Some hosts
  *  (Google's APIs among them) run a POST with `X-HTTP-Method-Override: DELETE` as a DELETE. A rule
  *  that names DELETE holds that POST too. */
-export function methodsOf(request: { method: string; headers: Headers }): string[] {
-  const named = METHOD_HEADERS.flatMap((header) => request.headers.get(header) || []);
-  return [request.method, ...named].map((method) => method.trim().toUpperCase());
+export function methodsOf(request: {
+  method: string;
+  headers: Headers;
+}): string[] {
+  const named = METHOD_HEADERS.flatMap(
+    (header) => request.headers.get(header) || [],
+  );
+  return [request.method, ...named].map((method) =>
+    method.trim().toUpperCase(),
+  );
 }
 
 /** Whether the rule's methods and hosts name the request, at a path the rule does not free: all
  *  that a rule with no `jsonStrings` asks, and what is asked before a body is read. `method` is
  *  the request's own, or every method it may be taken for (`methodsOf`). */
-export function ruleNames(rule: ApprovalRule, method: string | string[], url: string): boolean {
+export function ruleNames(
+  rule: ApprovalRule,
+  method: string | string[],
+  url: string,
+): boolean {
   return (
     [method].flat().some((one) => rule.methods.includes(one.toUpperCase())) &&
     rule.hosts.includes(new URL(url).hostname) &&
@@ -78,15 +109,23 @@ export function ruleNames(rule: ApprovalRule, method: string | string[], url: st
   );
 }
 
+/** Whether a rule's path that never waits frees `pathname`: every path under one that ends with
+ *  `/`, and of one that does not, that path alone, letter by letter. */
+const frees = (free: string, pathname: string) =>
+  free.endsWith("/") ? pathname.startsWith(free) : pathname === free;
+
 /** WHETHER A REQUEST GOES TO A PATH THAT NEVER WAITS. Only a path that is written plainly counts,
  *  with no query: letters, digits and `. _ ~ -` between single slashes. The URL's own parser has
  *  resolved `..` by then. A `%`, which a host may read as a `/` or a `.`, and so take the request
  *  to another address than the one read here, makes the path one that waits. */
-function pathIsFree(freePaths: readonly string[] | undefined, url: string): boolean {
+function pathIsFree(
+  freePaths: readonly string[] | undefined,
+  url: string,
+): boolean {
   if (!freePaths) return false;
   const { pathname, search } = new URL(url);
   if (search || !/^(?:\/[A-Za-z0-9._~-]+)+\/?$/.test(pathname)) return false;
-  return freePaths.some((prefix) => pathname.startsWith(prefix));
+  return freePaths.some((free) => frees(free, pathname));
 }
 
 /** WHETHER A REQUEST WAITS. `body` is its body as text (`bodyTextOf`), or null when that is not
@@ -129,10 +168,13 @@ function isJson(text: string): boolean {
 const comparable = (string: string) =>
   string
     // any count of leading zeros: `\u{0000064}` is `d` to a language that reads the escape
-    .replace(/\\u\{0*([0-9a-f]{1,6})\}|\\u([0-9a-f]{4})/gi, (written, braced, plain) => {
-      const code = Number.parseInt(braced || plain, 16);
-      return code <= 0x10ffff ? String.fromCodePoint(code) : written;
-    })
+    .replace(
+      /\\u\{0*([0-9a-f]{1,6})\}|\\u([0-9a-f]{4})/gi,
+      (written, braced, plain) => {
+        const code = Number.parseInt(braced || plain, 16);
+        return code <= 0x10ffff ? String.fromCodePoint(code) : written;
+      },
+    )
     .normalize("NFKC")
     .replace(/[\p{Cc}\p{Cf}]/gu, "")
     .toLowerCase();
@@ -143,18 +185,24 @@ export async function bodyTextOf(request: {
   headers: Headers;
   clone(): { arrayBuffer(): Promise<ArrayBuffer> };
 }): Promise<string | null> {
-  if (Number(request.headers.get("content-length") || 0) > HELD_BODY_LIMIT) return null;
+  if (Number(request.headers.get("content-length") || 0) > HELD_BODY_LIMIT)
+    return null;
   const bytes = new Uint8Array(await request.clone().arrayBuffer());
   if (bytes.length > HELD_BODY_LIMIT) return null;
   try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+      bytes,
+    );
   } catch {
     return null;
   }
 }
 
 /** Whether `after` holds every request that `before` holds. */
-export function isTightening(before: ApprovalRule | null, after: ApprovalRule | null): boolean {
+export function isTightening(
+  before: ApprovalRule | null,
+  after: ApprovalRule | null,
+): boolean {
   if (!after) return false;
   if (!before) return true;
   // A string holds every body that a longer string with it inside holds.
@@ -162,12 +210,14 @@ export function isTightening(before: ApprovalRule | null, after: ApprovalRule | 
     !after.jsonStrings ||
     Boolean(
       before.jsonStrings?.every((was) =>
-        after.jsonStrings?.some((now) => comparable(was).includes(comparable(now))),
+        after.jsonStrings?.some((now) =>
+          comparable(was).includes(comparable(now)),
+        ),
       ),
     );
-  // A path frees no more than a path above it frees.
+  // A path frees no more than a path above it frees, and one path alone no more than itself.
   const paths = (after.freePaths || []).every((now) =>
-    before.freePaths?.some((was) => now.startsWith(was)),
+    before.freePaths?.some((was) => frees(was, now)),
   );
   return (
     before.methods.every((method) => after.methods.includes(method)) &&
@@ -180,7 +230,8 @@ export function isTightening(before: ApprovalRule | null, after: ApprovalRule | 
 export const HELD_BODY_LIMIT = 1024 * 1024;
 
 // Headers that change between two tries of one request: left out of the text, and so not sent.
-const HOP_HEADER = /^(?:cf-|x-iterate-|x-itx-)|^(?:traceparent|tracestate|content-length)$/;
+const HOP_HEADER =
+  /^(?:cf-|x-iterate-|x-itx-)|^(?:traceparent|tracestate|content-length)$/;
 
 // The placeholder of the secret stays in it.
 export type HeldRequest = {
@@ -225,13 +276,16 @@ export function heldOfText(text: string) {
 }
 
 /** What a held request fills (`HeldRequest.fills`), from its stored text. */
-export const fillsOfText = (text: string): HeldFills | undefined => heldOfText(text).fills;
+export const fillsOfText = (text: string): HeldFills | undefined =>
+  heldOfText(text).fills;
 
 const HeldText = z.object({
   method: z.string(),
   url: z.string(),
   headers: z.array(z.tuple([z.string(), z.string()])),
-  fills: z.object({ fields: z.array(z.string()), version: z.number() }).optional(),
+  fills: z
+    .object({ fields: z.array(z.string()), version: z.number() })
+    .optional(),
 });
 
 export function requestOfText(text: string): Request {

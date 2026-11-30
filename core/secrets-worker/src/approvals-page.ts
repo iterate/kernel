@@ -21,7 +21,12 @@ import { SECRET_PATH } from "iterate/secret-placeholder";
 import type { SecretAnswer } from "iterate/workers";
 import { z } from "zod";
 import type { Envelope } from "iterate/signed";
-import type { GateDecision, GateFacts, GateState, RuleWriter } from "./acts-gate.ts";
+import type {
+  GateDecision,
+  GateFacts,
+  GateState,
+  RuleWriter,
+} from "./acts-gate.ts";
 import {
   ACT_RULES_PATH,
   ACTS_SCRIPT,
@@ -32,10 +37,18 @@ import {
   proposedRules,
   secretRuleInWords,
 } from "./acts-page.ts";
-import { type ApprovalRule, fillsOfText, type HeldRequest } from "./approval.ts";
+import {
+  type ApprovalRule,
+  fillsOfText,
+  type HeldRequest,
+} from "./approval.ts";
 import { admitted, callbackPage, escaped, plainPage } from "./callback-page.ts";
 import type { HeldRow } from "./secret/durable-object.ts";
-import { APPROVED, REJECTED, RULE_CONFIGURED } from "./secret/durable-object.ts";
+import {
+  APPROVED,
+  REJECTED,
+  RULE_CONFIGURED,
+} from "./secret/durable-object.ts";
 
 const SECRET_APPROVALS_PATH = "/secrets/approvals";
 const STATEMENTS_PATH = `${SECRET_APPROVALS_PATH}/statements`;
@@ -64,19 +77,35 @@ type ApprovalsDeps = {
   secretOf(path: string): {
     approvals(
       path: string,
-    ): Promise<{ rule: ApprovalRule | null; held: HeldRow[]; bodyFields?: SecretBodyField[] }>;
+    ): Promise<{
+      rule: ApprovalRule | null;
+      held: HeldRow[];
+      bodyFields?: SecretBodyField[];
+    }>;
     tightenRule(
       path: string,
       input: { rule: unknown; by: { userId: string; email: string } },
     ): Promise<SecretAnswer<{ rule: ApprovalRule }>>;
-    decide(path: string, envelope: Envelope): Promise<SecretAnswer<{ error?: string }>>;
+    decide(
+      path: string,
+      envelope: Envelope,
+    ): Promise<SecretAnswer<{ error?: string }>>;
   };
   /** The gate for a mail and for a verb's call (./acts-gate.ts). */
   gate: {
     state(): Promise<GateState>;
-    setRules(input: { rules: unknown; by: RuleWriter }): Promise<{ facts: GateFacts }>;
-    decide(envelope: Envelope): Promise<{ result: GateDecision; facts: GateFacts }>;
-    proposalTaken(id: string, secret: string, rule: unknown): Promise<{ facts: GateFacts }>;
+    setRules(input: {
+      rules: unknown;
+      by: RuleWriter;
+    }): Promise<{ facts: GateFacts }>;
+    decide(
+      envelope: Envelope,
+    ): Promise<{ result: GateDecision; facts: GateFacts }>;
+    proposalTaken(
+      id: string,
+      secret: string,
+      rule: unknown,
+    ): Promise<{ facts: GateFacts }>;
     rejectProposal(input: {
       id: string;
       by: { userId: string; email: string };
@@ -92,12 +121,19 @@ export const isApprovalsPath = (pathname: string) =>
   pathname === ACT_RULES_PATH ||
   pathname === PROPOSALS_PATH;
 
-export async function secretApprovals(request: Request, deps: ApprovalsDeps): Promise<Response> {
+export async function secretApprovals(
+  request: Request,
+  deps: ApprovalsDeps,
+): Promise<Response> {
   const { pathname } = new URL(request.url);
-  if (pathname === STATEMENTS_PATH && request.method === "POST") return statement(request, deps);
+  if (pathname === STATEMENTS_PATH && request.method === "POST")
+    return statement(request, deps);
   const admission = admitted(request, false);
   if (admission instanceof Response) return admission;
-  const by = { userId: admission.by?.userId || "", email: admission.by?.email || "" };
+  const by = {
+    userId: admission.by?.userId || "",
+    email: admission.by?.email || "",
+  };
   if (pathname === RULES_PATH && request.method === "POST") {
     const form = await request.formData();
     const path = String(form.get("path") ?? "");
@@ -129,46 +165,74 @@ export async function secretApprovals(request: Request, deps: ApprovalsDeps): Pr
       return withFacts(
         new Response(null, {
           status: 303,
-          headers: { location: SECRET_APPROVALS_PATH, "cache-control": "no-store" },
+          headers: {
+            location: SECRET_APPROVALS_PATH,
+            "cache-control": "no-store",
+          },
         }),
         answer.facts,
       );
     } catch (error) {
-      return callbackPage(request, 400, error instanceof Error ? error.message : String(error));
+      return callbackPage(
+        request,
+        400,
+        error instanceof Error ? error.message : String(error),
+      );
     }
   }
   // The rules for acts, by a member's session alone. The gate says when that is not enough, and
   // the page then signs the same rules.
   if (pathname === ACT_RULES_PATH && request.method === "POST") {
-    const body = z.object({ rules: z.unknown() }).safeParse(await request.json().catch(() => null));
+    const body = z
+      .object({ rules: z.unknown() })
+      .safeParse(await request.json().catch(() => null));
     try {
-      const { facts } = await deps.gate.setRules({ rules: body.data?.rules, by: { member: by } });
+      const { facts } = await deps.gate.setRules({
+        rules: body.data?.rules,
+        by: { member: by },
+      });
       return withFacts(Response.json({ ok: true }), facts);
     } catch (error) {
       const forbidden = errorCode(error) === "FORBIDDEN";
       return Response.json(
-        { error: error instanceof Error ? error.message : String(error), signed: forbidden },
+        {
+          error: error instanceof Error ? error.message : String(error),
+          signed: forbidden,
+        },
         { status: forbidden ? 403 : 400 },
       );
     }
   }
   // A member's no to a proposed rule. The session alone: a proposal holds nothing.
   if (pathname === PROPOSALS_PATH && request.method === "POST") {
-    const body = z.object({ reject: z.string() }).safeParse(await request.json().catch(() => null));
-    if (!body.success) return Response.json({ error: "name the proposal" }, { status: 400 });
-    const { facts } = await deps.gate.rejectProposal({ id: body.data.reject, by });
+    const body = z
+      .object({ reject: z.string() })
+      .safeParse(await request.json().catch(() => null));
+    if (!body.success)
+      return Response.json({ error: "name the proposal" }, { status: 400 });
+    const { facts } = await deps.gate.rejectProposal({
+      id: body.data.reject,
+      by,
+    });
     return withFacts(Response.json({ ok: true }), facts);
   }
-  if (pathname === SECRET_APPROVALS_PATH && request.method === "GET") return page(request, deps);
+  if (pathname === SECRET_APPROVALS_PATH && request.method === "GET")
+    return page(request, deps);
   return new Response("Method not allowed", { status: 405 });
 }
 
 /** A statement that sets a secret's rule and names the proposal it takes up. */
-const SignedRule = z.object({ payload: z.object({ proposal: z.string(), rule: z.unknown() }) });
+const SignedRule = z.object({
+  payload: z.object({ proposal: z.string(), rule: z.unknown() }),
+});
 
 // The secret's object checks the path again once the statement is verified.
-async function statement(request: Request, deps: ApprovalsDeps): Promise<Response> {
-  const refuse = (error: string, status = 400) => Response.json({ error }, { status });
+async function statement(
+  request: Request,
+  deps: ApprovalsDeps,
+): Promise<Response> {
+  const refuse = (error: string, status = 400) =>
+    Response.json({ error }, { status });
   const text = await request.text();
   if (text.length > ENVELOPE_LIMIT) return refuse("the envelope is too large");
   let envelope: Envelope;
@@ -184,20 +248,30 @@ async function statement(request: Request, deps: ApprovalsDeps): Promise<Respons
     if (result.error) return withFacts(refuse(result.error, 403), facts);
     // Acts whose caller stopped waiting: the boundary hands them to the mind, which does them now.
     // By their ids: an act's text does not fit a header.
-    const headers = result.run?.length ? { [RUN_ACTS_HEADER]: result.run.join(",") } : undefined;
+    const headers = result.run?.length
+      ? { [RUN_ACTS_HEADER]: result.run.join(",") }
+      : undefined;
     return withFacts(Response.json({ ok: true }, { headers }), facts);
   }
   if (typeof path !== "string" || !SECRET_PATH.test(path))
     return refuse("the statement names no secret");
   const answer = await deps.secretOf(path).decide(path, envelope);
-  if (answer.result.error) return withFacts(refuse(answer.result.error, 403), answer.facts);
+  if (answer.result.error)
+    return withFacts(refuse(answer.result.error, 403), answer.facts);
   // A rule that a member signed for a proposal: the gate, which kept the proposal, is told. The
   // secret's own object verified the statement and took the rule; the gate compares it again.
   const signed = SignedRule.safeParse(JSON.parse(envelope.statement));
   const taken = signed.success
-    ? await deps.gate.proposalTaken(signed.data.payload.proposal, path, signed.data.payload.rule)
+    ? await deps.gate.proposalTaken(
+        signed.data.payload.proposal,
+        path,
+        signed.data.payload.rule,
+      )
     : { facts: [] };
-  return withFacts(Response.json({ ok: true }), [...answer.facts, ...taken.facts]);
+  return withFacts(Response.json({ ok: true }), [
+    ...answer.facts,
+    ...taken.facts,
+  ]);
 }
 
 // The script shows a request's parts, from the text it hashed.
@@ -209,9 +283,17 @@ async function page(request: Request, deps: ApprovalsDeps): Promise<Response> {
     bodyFields?: SecretBodyField[];
   }[] = [];
   for (const path of await deps.index.paths()) {
-    const { rule, held, bodyFields } = await deps.secretOf(path).approvals(path);
+    const { rule, held, bodyFields } = await deps
+      .secretOf(path)
+      .approvals(path);
     if (!rule && !held.length) await deps.index.remove(path);
-    else secrets.push({ path, rule, held: held.sort((a, b) => b.at - a.at), bodyFields });
+    else
+      secrets.push({
+        path,
+        rule,
+        held: held.sort((a, b) => b.at - a.at),
+        bodyFields,
+      });
   }
   const gate = await deps.gate.state();
   const waiting = secrets.filter((secret) => secret.held.length);
@@ -242,8 +324,14 @@ async function page(request: Request, deps: ApprovalsDeps): Promise<Response> {
     `<p role="alert" data-type="error" data-keys hidden>You have no passkey or security key here. <a href="/keys?next=${encodeURIComponent(SECRET_APPROVALS_PATH)}">Add one</a>, then come back.</p>`,
     `<p role="alert" data-type="error" data-failure hidden></p>`,
     heldActs(gate),
-    proposedRules(gate, (path) => secrets.find((secret) => secret.path === path)?.rule),
-    requests || (gate.held.length || gate.proposed.length ? "" : "<p>Nothing is waiting.</p>"),
+    proposedRules(
+      gate,
+      (path) => secrets.find((secret) => secret.path === path)?.rule,
+    ),
+    requests ||
+      (gate.held.length || gate.proposed.length
+        ? ""
+        : "<p>Nothing is waiting.</p>"),
     actRules(gate),
     "<h2>Rules for requests with a secret</h2>",
     "<p>A request that uses a secret and matches that secret's rule waits on this page until a member approves it with a passkey.</p>",
@@ -297,14 +385,23 @@ function filledInWords(path: string, text: string): string {
  *  the block says so under the rule's own words. */
 export function ruleForm(
   path: string,
-  rule: Pick<ApprovalRule, "methods" | "hosts" | "jsonStrings" | "freePaths"> | null,
+  rule: Pick<
+    ApprovalRule,
+    "methods" | "hosts" | "jsonStrings" | "freePaths"
+  > | null,
   bodyFields?: readonly SecretBodyField[],
 ): string {
-  const field = (name: string, label: string, value: string, required = "required") =>
+  const field = (
+    name: string,
+    label: string,
+    value: string,
+    required = "required",
+  ) =>
     `<label>${label} <input name="${name}" value="${escaped(value)}" size="44" ${required}></label>`;
   // THE RULE IN WORDS, ABOVE ITS FIELDS: what waits and what stays free, as a proposed rule's row
   // says it. The page's script says them again from the fields as a member types.
-  const words = path && rule ? secretRuleInWords({ ...rule, secret: path }) : "";
+  const words =
+    path && rule ? secretRuleInWords({ ...rule, secret: path }) : "";
   return `<form method="post" action="${RULES_PATH}" class="stack" data-rule${path ? ` id="${escaped(ruleBlockId(path))}"` : ""}>
 ${path ? `<input type="hidden" name="path" value="${escaped(path)}"><h3>${escaped(path)}</h3>` : `<input type="hidden" name="new" value="1"><h3>A new rule</h3>${field("path", "Secret", "/secrets/")}<p role="alert" data-type="error" data-has-rule hidden></p>`}
 <p data-words${words ? "" : " hidden"}>${escaped(words)}</p>${bodyFields?.length ? `\n<p>A request that sends ${escaped(path)} inside its body waits too, whatever its method and host: ${bodyFields.map(({ method, url, field }) => `a ${escaped(method)} to ${escaped(url)}, in the field ${escaped(field)}`).join("; ")}.</p>` : ""}
@@ -314,7 +411,7 @@ ${field("jsonStrings", "Only when the JSON body holds one of these (empty: every
 ${field("freePaths", "Paths that never wait (optional)", rule?.freePaths?.join(", ") ?? "", "")}
 <details><summary>When to use the two optional fields</summary>
 <p class="muted">The JSON body: for an API that reads and acts through one address. EmailSubmission/set holds a mail sent through JMAP and lets a read go. With this, a body that is not JSON waits too.</p>
-<p class="muted">The paths: for an address that takes files, whose body is no JSON. /jmap/upload/ lets an attachment go to Fastmail. A path with a % or a query still waits.</p>
+<p class="muted">The paths: for an address that takes files, whose body is no JSON. /jmap/upload/ lets an attachment go to Fastmail. A path with no / at its end is that path alone: /gmail/v1/users/me/drafts lets a draft be made in Gmail, and /gmail/v1/users/me/drafts/send still waits. A path with a % or a query still waits.</p>
 </details>
 <p class="actions"><button type="submit">Save</button>${path ? ` <button type="button" class="link" data-sign-rule>Save with passkey</button> <button type="button" class="link" data-remove-rule>Remove with passkey</button>` : ""}</p>${
     path
@@ -338,8 +435,11 @@ export const wordsAsTyped = (saved: string, typed: string) =>
  *  the page's own hash of the row's text is its id. No other row: one press of Approve signs for
  *  every ticked row, and a member has read the row a link brought them to, not the rows under it.
  *  It runs in the page: the script below carries its source, for held requests and held acts. */
-export const tickedAtOpen = (digest: string, good: boolean, wanted: string | null) =>
-  good && digest === wanted;
+export const tickedAtOpen = (
+  digest: string,
+  good: boolean,
+  wanted: string | null,
+) => good && digest === wanted;
 
 // `signedBytes` must match iterate/signed's: DSSE's pre-authentication encoding, lengths in bytes.
 export const SCRIPT = `

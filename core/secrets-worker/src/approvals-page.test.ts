@@ -1,27 +1,43 @@
 import { Script } from "node:vm";
 import { expect, test } from "vitest";
 import { ITX_PERSON_HEADER, ITX_PRINCIPAL_HEADER } from "iterate/principal";
-import { ACTS_SCRIPT, mailBodiesOf, proposedRules, secretRuleInWords } from "./acts-page.ts";
+import {
+  ACTS_SCRIPT,
+  mailBodiesOf,
+  proposedRules,
+  secretRuleInWords,
+} from "./acts-page.ts";
 import { requestText } from "./approval.ts";
-import { ruleForm, SCRIPT, secretApprovals, tickedAtOpen, wordsAsTyped } from "./approvals-page.ts";
+import {
+  ruleForm,
+  SCRIPT,
+  secretApprovals,
+  tickedAtOpen,
+  wordsAsTyped,
+} from "./approvals-page.ts";
 
 test("no value of the page comes from its address: a link with a rule's words in its query fills in nothing", async () => {
   // the link of an earlier build, which filled the form 'A new rule' from its query
   const link =
     "https://iterate.example.com/secrets/approvals?path=/secrets/from-a-link&methods=PATCH&hosts=evil.example&jsonStrings=Zzyzx&freePaths=/zz/";
-  const opened = await secretApprovals(new Request(link, { headers: asMember() }), {
-    mind: "example.com",
-    index: { paths: async () => [], remove: async () => undefined },
-    // no secret has a rule, so none is read; and the page's GET decides nothing
-    secretOf: () => {
-      throw new Error("the page read a secret");
+  const opened = await secretApprovals(
+    new Request(link, { headers: asMember() }),
+    {
+      mind: "example.com",
+      index: { paths: async () => [], remove: async () => undefined },
+      // no secret has a rule, so none is read; and the page's GET decides nothing
+      secretOf: () => {
+        throw new Error("the page read a secret");
+      },
+      gate: idleGate(),
     },
-    gate: idleGate(),
-  });
+  );
   const html = await opened.text();
   // the page names the mind as its config does, and its script may fetch from its own origin
   expect(html).toContain('<span class="mind">example.com</span>');
-  expect(opened.headers.get("content-security-policy")).toContain("connect-src 'self'");
+  expect(opened.headers.get("content-security-policy")).toContain(
+    "connect-src 'self'",
+  );
   // the form that a member fills by hand, as it is with no link: its own first values, one Save
   for (const plain of [
     'name="path" value="/secrets/"',
@@ -32,7 +48,13 @@ test("no value of the page comes from its address: a link with a rule's words in
     '<button type="submit">Save</button>',
   ])
     expect(html).toContain(plain);
-  for (const fromTheLink of ["/secrets/from-a-link", "PATCH", "evil.example", "Zzyzx", "/zz/"])
+  for (const fromTheLink of [
+    "/secrets/from-a-link",
+    "PATCH",
+    "evil.example",
+    "Zzyzx",
+    "/zz/",
+  ])
     expect(html).not.toContain(fromTheLink);
   // a new rule has no signed buttons: those are for a rule that a secret has
   expect(ruleForm("", null)).not.toContain("data-sign-rule");
@@ -55,7 +77,10 @@ test("a secret's rule is said in words above its fields, and the script says the
     // the fields are the saved rule, or name no method or host yet
     wordsAsTyped(words, words),
     wordsAsTyped(words, ""),
-    wordsAsTyped(words, "A request with /secrets/fastmail waits when it is PUT to evil.example."),
+    wordsAsTyped(
+      words,
+      "A request with /secrets/fastmail waits when it is PUT to evil.example.",
+    ),
     wordsAsTyped("", ""),
   ]).toEqual([
     words,
@@ -66,7 +91,9 @@ test("a secret's rule is said in words above its fields, and the script says the
   // the page runs both rules from their own source, over the one reading of the fields that the
   // key's statement is made from
   expect([
-    SCRIPT.includes(`const secretRuleInWords = ${secretRuleInWords.toString()};`),
+    SCRIPT.includes(
+      `const secretRuleInWords = ${secretRuleInWords.toString()};`,
+    ),
     SCRIPT.includes(`const wordsAsTyped = ${wordsAsTyped.toString()};`),
     SCRIPT.includes("secretRuleInWords({ secret: path(), ...rule })"),
     SCRIPT.includes("payload: { rule: typed() }"),
@@ -81,13 +108,20 @@ test("one form for one secret: 'A new rule' for a secret that has a rule saves n
       new Request("https://iterate.example.com/secrets/approvals/rules", {
         method: "POST",
         headers: asMember(),
-        body: new URLSearchParams({ methods: "POST PUT", hosts: "api.fastmail.com", ...fields }),
+        body: new URLSearchParams({
+          methods: "POST PUT",
+          hosts: "api.fastmail.com",
+          ...fields,
+        }),
       }),
       {
         mind: "example.com",
         index: { paths: async () => [], remove: async () => undefined },
         secretOf: () => ({
-          approvals: async (path) => ({ rule: path === "/secrets/ruled" ? rule : null, held: [] }),
+          approvals: async (path) => ({
+            rule: path === "/secrets/ruled" ? rule : null,
+            held: [],
+          }),
           tightenRule: async (path) => {
             saved.push(path);
             return { result: { rule }, facts: [] };
@@ -106,7 +140,9 @@ test("one form for one secret: 'A new rule' for a secret that has a rule saves n
   const block = ruleForm("/secrets/ruled", rule);
   expect(block).toContain('data-rule id="rule-/secrets/ruled"');
   expect(block).not.toContain('name="new"');
-  expect(ruleForm("", null)).toContain('<input type="hidden" name="new" value="1">');
+  expect(ruleForm("", null)).toContain(
+    '<input type="hidden" name="new" value="1">',
+  );
   // the block's own Save, and a new rule for a secret that has none, save
   const own = await post({ path: "/secrets/ruled" });
   const fresh = await post({ new: "1", path: "/secrets/fresh" });
@@ -126,7 +162,18 @@ test("a proposed rule waits as a held act does: a row to tick with what it holds
     freePaths: ["/jmap/upload/"],
   };
   expect(secretRuleInWords(rule)).toBe(
-    "A request with /secrets/fastmail waits when it is POST to api.fastmail.com and its JSON body holds EmailSubmission/set (a body that is no JSON waits too). What stays free: a request whose JSON body holds none of them; a request to /jmap/upload/, whatever its body; every other method and host.",
+    "A request with /secrets/fastmail waits when it is POST to api.fastmail.com and its JSON body holds EmailSubmission/set (a body that is no JSON waits too). What stays free: a request whose JSON body holds none of them; a request to a path under /jmap/upload/, whatever its body; every other method and host.",
+  );
+  // a path with no slash at its end is said as that path alone
+  expect(
+    secretRuleInWords({
+      secret: "/secrets/gmail",
+      methods: ["POST"],
+      hosts: ["gmail.googleapis.com"],
+      freePaths: ["/gmail/v1/users/me/drafts", "/upload/"],
+    }),
+  ).toBe(
+    "A request with /secrets/gmail waits when it is POST to gmail.googleapis.com. What stays free: a request to the path /gmail/v1/users/me/drafts alone, whatever its body; a request to a path under /upload/, whatever its body; every other method and host.",
   );
   const listed = proposedRules({
     locked: true,
@@ -138,24 +185,39 @@ test("a proposed rule waits as a held act does: a row to tick with what it holds
     ],
   });
   // a row as a held act's is: a box to tick, and the two buttons of what waits
-  expect(listed.match(/<input type="checkbox" data-pick="p[12]">/g)).toHaveLength(2);
-  expect(listed).toContain('<button type="button" data-approve>Approve with passkey</button>');
+  expect(
+    listed.match(/<input type="checkbox" data-pick="p[12]">/g),
+  ).toHaveLength(2);
+  expect(listed).toContain(
+    '<button type="button" data-approve>Approve with passkey</button>',
+  );
   expect(listed).toContain("data-reject>Reject</button>");
-  expect(listed).toContain("A proposed rule, asked for from /agents/a at 1970-01-01 00:00 UTC.");
+  expect(listed).toContain(
+    "A proposed rule, asked for from /agents/a at 1970-01-01 00:00 UTC.",
+  );
   expect(listed).toContain("/secrets/fastmail has no rule now.");
   // the exact rule under its words, written as text
-  expect(listed.replaceAll(/&(?:quot|#34);/g, '"')).toContain('"EmailSubmission/set"');
+  expect(listed.replaceAll(/&(?:quot|#34);/g, '"')).toContain(
+    '"EmailSubmission/set"',
+  );
   // approved, it takes the place of the rule that is there: the row says which one that is
   expect(
     proposedRules(
-      { locked: true, rules: [], held: [], proposed: [{ id: "p1", rule, at: 0 }] },
+      {
+        locked: true,
+        rules: [],
+        held: [],
+        proposed: [{ id: "p1", rule, at: 0 }],
+      },
       () => ({ methods: ["POST", "PUT"], hosts: ["api.fastmail.com"] }),
     ),
   ).toContain(
     "It takes the place of the rule that /secrets/fastmail has now: A request with /secrets/fastmail waits when it is POST or PUT to api.fastmail.com. What stays free: every other method and host.",
   );
   // nothing proposed: no part of the page
-  expect(proposedRules({ locked: true, rules: [], held: [], proposed: [] })).toBe("");
+  expect(
+    proposedRules({ locked: true, rules: [], held: [], proposed: [] }),
+  ).toBe("");
 });
 
 test("the page's script parses: a slip in the template that holds it shows here, and not in a member's browser", () => {
@@ -176,7 +238,9 @@ test("a proposed rule for an act says which rule of that verb it takes the place
   // for mail, and a mail to anyone else waits no more.
   const looser = rowOf([everyMail], toOne);
   expect(looser).toContain("A mail to ceo@partner.example");
-  expect(looser).toContain("It takes the place of the rule that email.send has now: Every mail.");
+  expect(looser).toContain(
+    "It takes the place of the rule that email.send has now: Every mail.",
+  );
   expect(looser).toContain("After this, less waits than now.");
   // the other way it holds more, and the row says what it replaces alone
   const tighter = rowOf([toOne], everyMail);
@@ -191,15 +255,30 @@ test("a proposed rule for an act says which rule of that verb it takes the place
 });
 
 test("a proposed rule for a secret says that less waits after it when it holds less than the rule that is there", () => {
-  const rule = { secret: "/secrets/fastmail", methods: ["POST"], hosts: ["api.fastmail.com"] };
-  const gate = { locked: true, rules: [], held: [], proposed: [{ id: "p1", rule, at: 0 }] };
+  const rule = {
+    secret: "/secrets/fastmail",
+    methods: ["POST"],
+    hosts: ["api.fastmail.com"],
+  };
+  const gate = {
+    locked: true,
+    rules: [],
+    held: [],
+    proposed: [{ id: "p1", rule, at: 0 }],
+  };
   // the rule that is there holds PUT too
   expect(
-    proposedRules(gate, () => ({ methods: ["POST", "PUT"], hosts: ["api.fastmail.com"] })),
+    proposedRules(gate, () => ({
+      methods: ["POST", "PUT"],
+      hosts: ["api.fastmail.com"],
+    })),
   ).toContain("After this, less waits than now.");
   // the same rule, and no rule at all, hold no less
   expect(
-    proposedRules(gate, () => ({ methods: ["POST"], hosts: ["api.fastmail.com"] })),
+    proposedRules(gate, () => ({
+      methods: ["POST"],
+      hosts: ["api.fastmail.com"],
+    })),
   ).not.toContain("less waits");
   expect(proposedRules(gate)).not.toContain("less waits");
 });
@@ -217,7 +296,8 @@ test("the page ticks the one row its link names, and only when its own hash of t
 });
 
 test("the page's script carries that rule's own source, and uses it for held requests and for held acts", () => {
-  const tick = 'querySelector("[data-pick]").checked = tickedAtOpen(held.digest, good, wanted)';
+  const tick =
+    'querySelector("[data-pick]").checked = tickedAtOpen(held.digest, good, wanted)';
   expect([
     SCRIPT.includes(`const tickedAtOpen = ${tickedAtOpen.toString()};`),
     SCRIPT.includes(tick),
@@ -227,11 +307,15 @@ test("the page's script carries that rule's own source, and uses it for held req
 
 test("a held mail shows every part that goes: a mail with a text and another HTML shows both", () => {
   expect(
-    mailBodiesOf({ text: "See you at 5.", html: "<a href='https://evil.example'>Pay</a>" }),
+    mailBodiesOf({
+      text: "See you at 5.",
+      html: "<a href='https://evil.example'>Pay</a>",
+    }),
   ).toEqual([
     { label: "Text part", body: "See you at 5." },
     {
-      label: "HTML part, which most mail programs show in place of the text. Its source:",
+      label:
+        "HTML part, which most mail programs show in place of the text. Its source:",
       body: "<a href='https://evil.example'>Pay</a>",
     },
   ]);
@@ -239,9 +323,14 @@ test("a held mail shows every part that goes: a mail with a text and another HTM
     { label: "", body: "See you at 5." },
   ]);
   expect(mailBodiesOf({ text: null, html: "<p>Hi</p>" })).toEqual([
-    { label: "This mail has no plain text. Its HTML source:", body: "<p>Hi</p>" },
+    {
+      label: "This mail has no plain text. Its HTML source:",
+      body: "<p>Hi</p>",
+    },
   ]);
-  expect(mailBodiesOf({ text: null, html: null })).toEqual([{ label: "", body: "(no text)" }]);
+  expect(mailBodiesOf({ text: null, html: null })).toEqual([
+    { label: "", body: "(no text)" },
+  ]);
   // the page runs the same rule, from its own source
   expect([
     ACTS_SCRIPT.includes(`const mailBodiesOf = ${mailBodiesOf.toString()};`),
@@ -250,7 +339,11 @@ test("a held mail shows every part that goes: a mail with a text and another HTM
 });
 
 test("a held request says what an approval releases, from the fields that it was held with; one that was held with none says nothing; and the rule's block names the secret's fields", async () => {
-  const sinks = { method: "POST", url: "https://api.example.com/v1/sinks", field: "config.token" };
+  const sinks = {
+    method: "POST",
+    url: "https://api.example.com/v1/sinks",
+    field: "config.token",
+  };
   const placeholder = 'getSecret("/secrets/sink")';
   // a row as the secret's object stores it, with the placeholder in a header and in the body
   const held = (digest: string, fills: string[]) => ({
@@ -270,10 +363,15 @@ test("a held request says what an approval releases, from the fields that it was
     }),
   });
   const page = await secretApprovals(
-    new Request("https://iterate.example.com/secrets/approvals", { headers: asMember() }),
+    new Request("https://iterate.example.com/secrets/approvals", {
+      headers: asMember(),
+    }),
     {
       mind: "example.com",
-      index: { paths: async () => ["/secrets/sink"], remove: async () => undefined },
+      index: {
+        paths: async () => ["/secrets/sink"],
+        remove: async () => undefined,
+      },
       secretOf: () => ({
         approvals: async () => ({
           rule: { methods: ["DELETE"], hosts: ["api.example.com"] },
@@ -317,15 +415,23 @@ test("a held request says what an approval releases, from the fields that it was
     "<details><summary>The exact text you sign for</summary><pre data-text></pre></details>",
   );
   expect(SCRIPT).toContain('factRow("Method", request.method)');
-  expect(SCRIPT).toContain('row.querySelector("[data-text]").textContent = held.text;');
+  expect(SCRIPT).toContain(
+    'row.querySelector("[data-text]").textContent = held.text;',
+  );
   // the block of a secret that names no body field says nothing of bodies
   expect(
-    ruleForm("/secrets/sink", { methods: ["DELETE"], hosts: ["api.example.com"] }),
+    ruleForm("/secrets/sink", {
+      methods: ["DELETE"],
+      hosts: ["api.example.com"],
+    }),
   ).not.toContain("inside its body");
 });
 
 test("a rule's block has one Save, and for a rule that is there the two presses that take a passkey, with when each is for", () => {
-  const block = ruleForm("/secrets/sink", { methods: ["DELETE"], hosts: ["api.example.com"] });
+  const block = ruleForm("/secrets/sink", {
+    methods: ["DELETE"],
+    hosts: ["api.example.com"],
+  });
   expect(block).toContain('<button type="submit">Save</button>');
   expect(block).toContain("data-sign-rule>Save with passkey</button>");
   expect(block).toContain("data-remove-rule>Remove with passkey</button>");
@@ -333,7 +439,9 @@ test("a rule's block has one Save, and for a rule that is there the two presses 
     "Save takes a change after which more waits. Any other change, and Remove, take your passkey.",
   );
   // the examples for the two optional fields are closed until a member opens them
-  expect(block).toContain("<details><summary>When to use the two optional fields</summary>");
+  expect(block).toContain(
+    "<details><summary>When to use the two optional fields</summary>",
+  );
   expect(ruleForm("", null)).not.toContain("take your passkey");
 });
 
@@ -348,7 +456,8 @@ test("the page's script, run: a row keeps a value's markup and spaces as text, n
     listeners: Record<string, () => void> = {};
     scrolled = 0;
     append = (...items: unknown[]) => void this.children.push(...items);
-    addEventListener = (type: string, listener: () => void) => (this.listeners[type] = listener);
+    addEventListener = (type: string, listener: () => void) =>
+      (this.listeners[type] = listener);
     scrollIntoView = () => void (this.scrolled += 1);
     querySelectorAll = () => [];
     querySelector = (selector: string): Element => this.parts[selector]!;
@@ -359,17 +468,25 @@ test("the page's script, run: a row keeps a value's markup and spaces as text, n
   }
   const failure = new Element();
   const [approve, reject] = [new Element(), new Element()];
-  const section = new Element({ "[data-approve]": approve, "[data-reject]": reject });
+  const section = new Element({
+    "[data-approve]": approve,
+    "[data-reject]": reject,
+  });
   section.dataset.secret = "/secrets/sink";
   const data = new Element();
-  data.textContent = JSON.stringify({ mind: "example.com", held: [], types: {} });
+  data.textContent = JSON.stringify({
+    mind: "example.com",
+    held: [],
+    types: {},
+  });
   const fetched: string[] = [];
   const context = {
     document: {
       getElementById: () => data,
       createElement: () => new Element(),
       querySelector: () => failure,
-      querySelectorAll: (selector: string) => (selector === "[data-secret]" ? [section] : []),
+      querySelectorAll: (selector: string) =>
+        selector === "[data-secret]" ? [section] : [],
     },
     location: { search: "" },
     fetch: (url: string) => {
@@ -379,7 +496,9 @@ test("the page's script, run: a row keeps a value's markup and spaces as text, n
     prompt: () => "a reason",
     URLSearchParams,
     TextEncoder,
-    out: {} as { factRow: (label: string, value: string, more?: object) => Element },
+    out: {} as {
+      factRow: (label: string, value: string, more?: object) => Element;
+    },
   };
   new Script(`${SCRIPT}; out.factRow = factRow;`).runInNewContext(context);
   const cellOf = (row: Element) => row.children[1] as Element;
@@ -389,7 +508,9 @@ test("the page's script, run: a row keeps a value's markup and spaces as text, n
     shown: ["a  <b>\tb"],
   });
   const none = cellOf(context.out.factRow("Body", "", { note: "No body." }));
-  expect(none.children).toMatchObject([{ className: "note", textContent: "No body." }]);
+  expect(none.children).toMatchObject([
+    { className: "note", textContent: "No body." },
+  ]);
   approve.listeners.click!();
   reject.listeners.click!();
   expect(failure).toMatchObject({
@@ -405,8 +526,15 @@ test("the page's script, run: a row keeps a value's markup and spaces as text, n
 function asMember() {
   const member = { userId: "user_1", email: "jo@example.net" };
   return {
-    [ITX_PERSON_HEADER]: JSON.stringify({ ...member, name: "jo", method: "passkey" }),
-    [ITX_PRINCIPAL_HEADER]: JSON.stringify({ actor: member.userId, email: member.email }),
+    [ITX_PERSON_HEADER]: JSON.stringify({
+      ...member,
+      name: "jo",
+      method: "passkey",
+    }),
+    [ITX_PRINCIPAL_HEADER]: JSON.stringify({
+      actor: member.userId,
+      email: member.email,
+    }),
   };
 }
 

@@ -57,7 +57,12 @@ export function secretRuleInWords({
     : "";
   const free = [
     jsonStrings?.length ? "a request whose JSON body holds none of them" : "",
-    freePaths?.length ? `a request to ${freePaths.join(" or ")}, whatever its body` : "",
+    // a path that ends with / frees what is under it, another one itself alone (./approval.ts)
+    ...(freePaths || []).map((path) =>
+      path.endsWith("/")
+        ? `a request to a path under ${path}, whatever its body`
+        : `a request to the path ${path} alone, whatever its body`,
+    ),
     "every other method and host",
   ].filter(Boolean);
   return `${which}${body}. What stays free: ${free.join("; ")}.`;
@@ -119,7 +124,10 @@ ${holdsLess ? `<p data-holds-less><strong>After this, less waits than now.</stro
  *  there for the same thing: a secret has one rule, and the rules for acts have one for each
  *  verb (the page's script signs the present rules with this one in that verb's place). So a
  *  proposal can make less wait than now, and its row says so before a member signs it. */
-function whatASecretRuleReplaces(rule: ProposedSecretRule, now: ApprovalRule | null | undefined) {
+function whatASecretRuleReplaces(
+  rule: ProposedSecretRule,
+  now: ApprovalRule | null | undefined,
+) {
   return now
     ? {
         replaces: `It takes the place of the rule that ${rule.secret} has now: ${secretRuleInWords({ ...now, secret: rule.secret })}`,
@@ -201,7 +209,10 @@ export const actsData = (gate: Gate) => ({
  *  mail programs show the HTML part when there is one, so a mail with a harmless text and another
  *  HTML would be read as one thing here and as another by its recipient. It runs in the page: the
  *  script below carries its source. */
-export const mailBodiesOf = (act: { text: string | null; html: string | null }) => [
+export const mailBodiesOf = (act: {
+  text: string | null;
+  html: string | null;
+}) => [
   ...(act.text ? [{ label: act.html ? "Text part" : "", body: act.text }] : []),
   ...(act.html
     ? [

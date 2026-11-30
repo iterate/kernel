@@ -38,7 +38,11 @@ const cellOfAnotherVault = {
     refresh: null,
     version: 1,
     nonce: "nonce-of-the-other-vault",
-    material: { algorithm: "AES-256-GCM+SECRET-V1", iv: "AAAA", ciphertext: "AAAA" },
+    material: {
+      algorithm: "AES-256-GCM+SECRET-V1",
+      iv: "AAAA",
+      ciphertext: "AAAA",
+    },
     placement: "header",
     operations: [],
     lendTo: [],
@@ -75,7 +79,13 @@ test("a matching request is held at once with its fact, and the wait call sends 
   await approve(digest);
   expect({ status: (await waited).status, sent }).toEqual({
     status: 200,
-    sent: [{ authorization: "Bearer real-token-aaaa", body: '{"raw":"hello"}', extra: null }],
+    sent: [
+      {
+        authorization: "Bearer real-token-aaaa",
+        body: '{"raw":"hello"}',
+        extra: null,
+      },
+    ],
   });
   const again = await secret.fetch(gmailPost("hello"));
   expect({
@@ -98,7 +108,11 @@ test("a wait call sends the stored text, not the body or headers it carries itse
   await approve(digest);
   await waited;
   expect(sent).toEqual([
-    { authorization: "Bearer real-token-aaaa", body: '{"raw":"stored"}', extra: null },
+    {
+      authorization: "Bearer real-token-aaaa",
+      body: '{"raw":"stored"}',
+      extra: null,
+    },
   ]);
 });
 
@@ -123,8 +137,13 @@ test("two wait calls for one request send it once", async () => {
   const digest = await held(secret, "twice");
   const both = [secret.fetch(waitCall(digest)), secret.fetch(waitCall(digest))];
   await approve(digest);
-  const statuses = (await Promise.all(both)).map((answer) => answer.status).sort();
-  expect({ statuses, sends: sent.length }).toEqual({ statuses: [200, 409], sends: 1 });
+  const statuses = (await Promise.all(both))
+    .map((answer) => answer.status)
+    .sort();
+  expect({ statuses, sends: sent.length }).toEqual({
+    statuses: [200, 409],
+    sends: 1,
+  });
 });
 
 test("an approved request with no wait call is never sent, and the identical retry sends it at once", async () => {
@@ -133,7 +152,10 @@ test("an approved request with no wait call is never sent, and the identical ret
   await approve(digest);
   // nothing asks for it: a caller that never makes the wait call sends nothing
   expect(sent).toEqual([]);
-  expect({ status: (await secret.fetch(gmailPost("later"))).status, sends: sent.length }).toEqual({
+  expect({
+    status: (await secret.fetch(gmailPost("later"))).status,
+    sends: sent.length,
+  }).toEqual({
     status: 200,
     sends: 1,
   });
@@ -143,7 +165,11 @@ test("a rejection answers the wait call 403 with the reason, and nothing is sent
   const { secret, sent, decide } = await vault();
   const digest = await held(secret, "no");
   const waited = secret.fetch(waitCall(digest));
-  await decide(MEMBER, { type: REJECTED, about: [digest], payload: { reason: "not this one" } });
+  await decide(MEMBER, {
+    type: REJECTED,
+    about: [digest],
+    payload: { reason: "not this one" },
+  });
   const answer = await waited;
   expect({
     status: answer.status,
@@ -180,38 +206,48 @@ test.for([
     path: PATH,
     refused: "names no request",
   },
-])("$name, and the wait call runs out", async ({ key, about, path, refused }) => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  try {
-    const { secret, sent, decide } = await vault();
-    const digest = await held(secret, "wait");
-    const waited = secret.fetch(waitCall(digest));
-    const answer = await decide(key, { type: APPROVED, about: about ? [digest] : [], path });
-    // the wait call holds once its timer is set
-    await vi.waitFor(() => expect(vi.getTimerCount()).toEqual(1));
-    await vi.advanceTimersByTimeAsync(HOLD_MS);
-    const expired = await waited;
-    expect({
-      refusal: answer.result.error,
-      status: expired.status,
-      kind: expired.headers.get(VAULT_ANSWER_HEADER),
-      sends: sent.length,
-    }).toMatchObject({
-      refusal: expect.stringContaining(refused),
-      status: 403,
-      kind: "waiting",
-      sends: 0,
-    });
-  } finally {
-    vi.useRealTimers();
-  }
-});
+])(
+  "$name, and the wait call runs out",
+  async ({ key, about, path, refused }) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { secret, sent, decide } = await vault();
+      const digest = await held(secret, "wait");
+      const waited = secret.fetch(waitCall(digest));
+      const answer = await decide(key, {
+        type: APPROVED,
+        about: about ? [digest] : [],
+        path,
+      });
+      // the wait call holds once its timer is set
+      await vi.waitFor(() => expect(vi.getTimerCount()).toEqual(1));
+      await vi.advanceTimersByTimeAsync(HOLD_MS);
+      const expired = await waited;
+      expect({
+        refusal: answer.result.error,
+        status: expired.status,
+        kind: expired.headers.get(VAULT_ANSWER_HEADER),
+        sends: sent.length,
+      }).toMatchObject({
+        refusal: expect.stringContaining(refused),
+        status: 403,
+        kind: "waiting",
+        sends: 0,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 
 test("a rule set while a request is being sent holds it: the rule is read again right before it leaves", async () => {
   const { secret, sent, state } = await vault();
-  const get = useRequest("https://gmail.googleapis.com/gmail/v1/users/me/messages", {
-    method: "GET",
-  });
+  const get = useRequest(
+    "https://gmail.googleapis.com/gmail/v1/users/me/messages",
+    {
+      method: "GET",
+    },
+  );
   // the rule names POST when the request arrives, and GET too by the time it would leave
   const read = state.storage.kv.get;
   let reads = 0;
@@ -240,9 +276,13 @@ test("a flood of requests is refused past the limit, and nothing is stored for i
 
 test("a request the rule does not match is sent at once, and an upstream's copy of the vault's header goes", async () => {
   const { secret, upstream } = await vault();
-  upstream.mockResolvedValue(new Response("ok", { headers: { [VAULT_ANSWER_HEADER]: "waiting" } }));
+  upstream.mockResolvedValue(
+    new Response("ok", { headers: { [VAULT_ANSWER_HEADER]: "waiting" } }),
+  );
   const answer = await secret.fetch(
-    useRequest("https://gmail.googleapis.com/gmail/v1/users/me/messages", { method: "GET" }),
+    useRequest("https://gmail.googleapis.com/gmail/v1/users/me/messages", {
+      method: "GET",
+    }),
   );
   expect({
     status: answer.status,
@@ -261,15 +301,23 @@ test("a request with a secret is pinned, then substituted, then handed to the ga
   const { secret, upstream } = await vault();
   const carried = gatewayOf(
     (request) =>
-      new Response("ok", { headers: { "x-echo": request.headers.get("authorization") ?? "" } }),
+      new Response("ok", {
+        headers: { "x-echo": request.headers.get("authorization") ?? "" },
+      }),
   );
   const answer = await secret.fetch(useRequest(MESSAGES, { method: "GET" }));
-  expect({ status: answer.status, echo: answer.headers.get("x-echo") }).toEqual({
-    status: 200,
-    echo: "Bearer [redacted]",
-  });
+  expect({ status: answer.status, echo: answer.headers.get("x-echo") }).toEqual(
+    {
+      status: 200,
+      echo: "Bearer [redacted]",
+    },
+  );
   expect(carried).toEqual([
-    { url: MESSAGES, authorization: "Bearer real-token-aaaa", redirect: "manual" },
+    {
+      url: MESSAGES,
+      authorization: "Bearer real-token-aaaa",
+      redirect: "manual",
+    },
   ]);
   expect(upstream).not.toHaveBeenCalled();
 });
@@ -277,10 +325,15 @@ test("a request with a secret is pinned, then substituted, then handed to the ga
 test("a request that the pin refuses, and one that waits for an approval, never reach the gateway", async () => {
   const { secret, upstream } = await vault();
   const carried = gatewayOf(() => new Response("carried"));
-  const outside = await secret.fetch(useRequest("https://example.net/steal", { method: "GET" }));
+  const outside = await secret.fetch(
+    useRequest("https://example.net/steal", { method: "GET" }),
+  );
   expect(outside).toMatchObject({ status: 403 });
   const held = await secret.fetch(gmailPost("hello"));
-  expect([held.status, held.headers.get(VAULT_ANSWER_HEADER)]).toEqual([202, "held"]);
+  expect([held.status, held.headers.get(VAULT_ANSWER_HEADER)]).toEqual([
+    202,
+    "held",
+  ]);
   expect(carried).toEqual([]);
   expect(upstream).not.toHaveBeenCalled();
 });
@@ -295,10 +348,14 @@ test("a gateway's 502 is the request's failure: nothing is sent by the platform'
       }),
   );
   const answer = await secret.fetch(useRequest(MESSAGES, { method: "GET" }));
-  expect([answer.status, answer.headers.get("iterate-egress-gateway")]).toEqual([502, "failed"]);
+  expect([answer.status, answer.headers.get("iterate-egress-gateway")]).toEqual(
+    [502, "failed"],
+  );
   // and a gateway that throws is a failure too, in the vault's own words, with a log line that
   // names the origin and no URL
-  const thrown = gatewayOf(() => Promise.reject(new Error("the gateway broke")));
+  const thrown = gatewayOf(() =>
+    Promise.reject(new Error("the gateway broke")),
+  );
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
   const refused = await secret.fetch(useRequest(MESSAGES, { method: "GET" }));
   expect(logged).toHaveBeenCalledWith({
@@ -339,17 +396,27 @@ test("a secret's exchange code sends through the gateway, and an origin outside 
   vi.stubGlobal("fetch", platform);
   const carried = gatewayOf(() => new Response("through the gateway"));
   // The Workers shim's entrypoint has no constructor: the test gives it its props, the pin.
-  const jail = Object.assign(new PinnedOutbound(undefined as never, undefined as never), {
-    ctx: { props: { urls: ["https://oauth.example.net"] } },
-    env: vaultEnv,
-  });
+  const jail = Object.assign(
+    new PinnedOutbound(undefined as never, undefined as never),
+    {
+      ctx: { props: { urls: ["https://oauth.example.net"] } },
+      env: vaultEnv,
+    },
+  );
   const exchanged = await jail.fetch(
-    new Request("https://oauth.example.net/token", { method: "POST", body: "code" }),
+    new Request("https://oauth.example.net/token", {
+      method: "POST",
+      body: "code",
+    }),
   );
   expect(await exchanged.text()).toBe("through the gateway");
-  const outside = await jail.fetch(new Request("https://example.org/token", { method: "POST" }));
+  const outside = await jail.fetch(
+    new Request("https://example.org/token", { method: "POST" }),
+  );
   expect(outside).toMatchObject({ status: 403 });
-  expect(carried).toMatchObject([{ url: "https://oauth.example.net/token", redirect: "manual" }]);
+  expect(carried).toMatchObject([
+    { url: "https://oauth.example.net/token", redirect: "manual" },
+  ]);
   expect(platform).not.toHaveBeenCalled();
 });
 
@@ -359,7 +426,11 @@ test("a rule with strings of the body lets a read go with its body whole, and ho
   await decide(MEMBER, {
     type: "events.iterate.com/secret/approval-rule-configured",
     payload: {
-      rule: { methods: ["POST"], hosts: ["gmail.googleapis.com"], jsonStrings: ["messages/send"] },
+      rule: {
+        methods: ["POST"],
+        hosts: ["gmail.googleapis.com"],
+        jsonStrings: ["messages/send"],
+      },
     },
   });
   const post = (body: string) =>
@@ -383,7 +454,9 @@ test("a rule with strings of the body lets a read go with its body whole, and ho
   }).toEqual({
     statuses: [200, 202, 202],
     kinds: [null, "held", "held"],
-    sent: [{ authorization: "Bearer real-token-aaaa", body: read, extra: null }],
+    sent: [
+      { authorization: "Bearer real-token-aaaa", body: read, extra: null },
+    ],
   });
 });
 
@@ -403,7 +476,10 @@ test("a member's passkey that did not check its user approves no request and cha
   ]);
   expect({ sent, approvals: await secret.approvals(PATH) }).toMatchObject({
     sent: [],
-    approvals: { rule: { methods: ["POST"] }, held: [{ digest, state: "waiting" }] },
+    approvals: {
+      rule: { methods: ["POST"] },
+      held: [{ digest, state: "waiting" }],
+    },
   });
 });
 
@@ -415,7 +491,9 @@ test("a collection form's description is at most 4,000 characters: the page's Ma
       description,
     });
   await expect(ask("[".repeat(4001))).rejects.toThrow(/4000/);
-  await expect(ask("a".repeat(4000))).resolves.toMatchObject({ url: expect.any(String) });
+  await expect(ask("a".repeat(4000))).resolves.toMatchObject({
+    url: expect.any(String),
+  });
 });
 
 test("a delete that comes in while a new value is being sealed is the later word: the value is not stored", async () => {
@@ -425,27 +503,45 @@ test("a delete that comes in while a new value is being sealed is the later word
     material: "newer-token-bbbb",
     urls: ["https://gmail.googleapis.com"],
   });
-  const stored = expect(set).rejects.toThrow("deleted while this value was being stored");
+  const stored = expect(set).rejects.toThrow(
+    "deleted while this value was being stored",
+  );
   await secret.secret(PATH, "delete", {});
   await stored;
-  expect(await secret.secret(PATH, "describe", {})).toEqual({ path: PATH, set: false });
+  expect(await secret.secret(PATH, "describe", {})).toEqual({
+    path: PATH,
+    set: false,
+  });
   // a value set after the delete is kept
-  await secret.secret(PATH, "set", { material: "newest", urls: ["https://gmail.googleapis.com"] });
-  expect(await secret.secret(PATH, "describe", {})).toMatchObject({ set: true });
+  await secret.secret(PATH, "set", {
+    material: "newest",
+    urls: ["https://gmail.googleapis.com"],
+  });
+  expect(await secret.secret(PATH, "describe", {})).toMatchObject({
+    set: true,
+  });
 });
 
 test("a secret's object keeps its own row in the vault's list of set secrets: there when it is set, gone when it is deleted, and right when the two cross", async () => {
   const { secret, listedAsSet } = await vault();
-  const value = { material: "newer-token-bbbb", urls: ["https://gmail.googleapis.com"] };
+  const value = {
+    material: "newer-token-bbbb",
+    urls: ["https://gmail.googleapis.com"],
+  };
   expect(listedAsSet()).toEqual([PATH]);
   await secret.secret(PATH, "delete", {});
   expect(listedAsSet()).toEqual([]);
   // a set that a delete overtakes stores nothing, and leaves no row
   await secret.secret(PATH, "set", value);
-  const lost = expect(secret.secret(PATH, "set", value)).rejects.toThrow("deleted while");
+  const lost = expect(secret.secret(PATH, "set", value)).rejects.toThrow(
+    "deleted while",
+  );
   await secret.secret(PATH, "delete", {});
   await lost;
-  expect(await secret.secret(PATH, "describe", {})).toEqual({ path: PATH, set: false });
+  expect(await secret.secret(PATH, "describe", {})).toEqual({
+    path: PATH,
+    set: false,
+  });
   expect(listedAsSet()).toEqual([]);
   await secret.secret(PATH, "set", value);
   expect(listedAsSet()).toEqual([PATH]);
@@ -456,12 +552,16 @@ test("a secret's object keeps its own row in the vault's list of set secrets: th
 
 test("a set whose value a delete took while the vault's list was written is refused, and no fact says that the secret is set", async () => {
   const { secret, listedAsSet, holdListCall } = await vault();
-  const value = { material: "newer-token-bbbb", urls: ["https://gmail.googleapis.com"] };
+  const value = {
+    material: "newer-token-bbbb",
+    urls: ["https://gmail.googleapis.com"],
+  };
   // a write calls the list once before it stores and once after: the second call is held open
   const afterTheStore = holdListCall(2);
   const set = secret.secret(PATH, "set", value).then(
     () => "set",
-    (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    (error: unknown) =>
+      error instanceof Error ? error.message : String(error),
   );
   const letGo = await afterTheStore;
   // the value is stored now, and the delete takes it
@@ -470,15 +570,23 @@ test("a set whose value a delete took while the vault's list was written is refu
 
   expect(await set).toContain("deleted while this value was being stored");
   expect(deleted).toMatchObject({
-    facts: [{ path: PATH, events: [{ type: "events.iterate.com/secret/deleted" }] }],
+    facts: [
+      { path: PATH, events: [{ type: "events.iterate.com/secret/deleted" }] },
+    ],
   });
-  expect(await secret.secret(PATH, "describe", {})).toEqual({ path: PATH, set: false });
+  expect(await secret.secret(PATH, "describe", {})).toEqual({
+    path: PATH,
+    set: false,
+  });
   expect(listedAsSet()).toEqual([]);
 });
 
 test("a delete that a set overtook while the vault's list was written gives no fact: the set's own fact is the last word", async () => {
   const { secret, listedAsSet, holdListCall } = await vault();
-  const value = { material: "newer-token-bbbb", urls: ["https://gmail.googleapis.com"] };
+  const value = {
+    material: "newer-token-bbbb",
+    urls: ["https://gmail.googleapis.com"],
+  };
   // a delete clears the object and then calls the list: that call is held open
   const afterTheClear = holdListCall(1);
   const deleted = secret.secret(PATH, "delete", {});
@@ -489,9 +597,13 @@ test("a delete that a set overtook while the vault's list was written gives no f
 
   expect(await deleted).toMatchObject({ result: { path: PATH }, facts: [] });
   expect(set).toMatchObject({
-    facts: [{ path: PATH, events: [{ type: "events.iterate.com/secret/set" }] }],
+    facts: [
+      { path: PATH, events: [{ type: "events.iterate.com/secret/set" }] },
+    ],
   });
-  expect(await secret.secret(PATH, "describe", {})).toMatchObject({ set: true });
+  expect(await secret.secret(PATH, "describe", {})).toMatchObject({
+    set: true,
+  });
   expect(listedAsSet()).toEqual([PATH]);
 });
 
@@ -499,15 +611,25 @@ test("an import with no proof keeps nothing of the cell: the cell with its proof
   const { secret } = await vault();
   // a cell of another vault: its value does not open here, which the proof does not depend on
   const cell = JSON.stringify(cellOfAnotherVault);
-  const proof = await hmacSha256Hex("at-rest-key-for-tests-only", JSON.stringify([PATH, cell]));
-  const importing = (given: string) => secret.secret(PATH, "importSealed", { cell, proof: given });
+  const proof = await hmacSha256Hex(
+    "at-rest-key-for-tests-only",
+    JSON.stringify([PATH, cell]),
+  );
+  const importing = (given: string) =>
+    secret.secret(PATH, "importSealed", { cell, proof: given });
 
   // whoever does not hold the at-rest key names the cell and proves nothing
-  await expect(importing("0".repeat(64))).rejects.toThrow("no proof under the at-rest key");
+  await expect(importing("0".repeat(64))).rejects.toThrow(
+    "no proof under the at-rest key",
+  );
   // The cell's own import is not shut out by that: it gets as far as the value.
-  await expect(importing(proof)).rejects.toThrow("does not open under this stack's at-rest key");
+  await expect(importing(proof)).rejects.toThrow(
+    "does not open under this stack's at-rest key",
+  );
   // a cell that does not open was not imported: asked again, it gets as far as the value again
-  await expect(importing(proof)).rejects.toThrow("does not open under this stack's at-rest key");
+  await expect(importing(proof)).rejects.toThrow(
+    "does not open under this stack's at-rest key",
+  );
 });
 
 test("the sealed cell leaves the vault only for a caller that proves the at-rest key, as ciphertext, and one fact says that it left", async () => {
@@ -515,7 +637,10 @@ test("the sealed cell leaves the vault only for a caller that proves the at-rest
 
   // whoever does not hold the at-rest key gets no ciphertext to keep for a day when the key leaks
   await expect(
-    secret.secret(PATH, "exportSealed", { proof: "0".repeat(64), until: Date.now() + 60_000 }),
+    secret.secret(PATH, "exportSealed", {
+      proof: "0".repeat(64),
+      until: Date.now() + 60_000,
+    }),
   ).rejects.toThrow("no proof under the at-rest key");
   const exported = await handedOut(secret);
 
@@ -524,7 +649,12 @@ test("the sealed cell leaves the vault only for a caller that proves the at-rest
     facts: [
       {
         path: PATH,
-        events: [{ type: "events.iterate.com/secret/exported", payload: { path: PATH } }],
+        events: [
+          {
+            type: "events.iterate.com/secret/exported",
+            payload: { path: PATH },
+          },
+        ],
       },
     ],
   });
@@ -542,7 +672,9 @@ test.for([
     const { secret } = await vault();
 
     // a proof that was read in a log, on a later day, pulls no ciphertext
-    await expect(handedOut(secret, Date.now() + from)).rejects.toThrow("the proof's time");
+    await expect(handedOut(secret, Date.now() + from)).rejects.toThrow(
+      "the proof's time",
+    );
   },
 );
 
@@ -554,21 +686,27 @@ test("an export's proof whose time is text is refused, though the key made it an
     JSON.stringify([PATH, "exportSealed", until]),
   );
 
-  await expect(secret.secret(PATH, "exportSealed", { proof, until })).rejects.toThrow(
-    "the proof's time",
-  );
+  await expect(
+    secret.secret(PATH, "exportSealed", { proof, until }),
+  ).rejects.toThrow("the proof's time");
 });
 
 test("a cell that the vault handed out is taken back after a delete, once, and the secret works as it did", async () => {
   const { secret, sent } = await vault();
   const { sealed } = (await handedOut(secret)).result;
   await secret.secret(PATH, "delete", undefined);
-  const proof = await hmacSha256Hex("at-rest-key-for-tests-only", JSON.stringify([PATH, sealed]));
-  const importing = () => secret.secret(PATH, "importSealed", { cell: sealed, proof });
+  const proof = await hmacSha256Hex(
+    "at-rest-key-for-tests-only",
+    JSON.stringify([PATH, sealed]),
+  );
+  const importing = () =>
+    secret.secret(PATH, "importSealed", { cell: sealed, proof });
 
   const imported = await importing();
   // a read: the harness's rule holds a POST, which is not what this test is about
-  await secret.fetch(useRequest("https://gmail.googleapis.com/gmail/v1/users/me/profile", {}));
+  await secret.fetch(
+    useRequest("https://gmail.googleapis.com/gmail/v1/users/me/profile", {}),
+  );
 
   expect(imported).toMatchObject({
     result: { path: PATH },
@@ -606,16 +744,24 @@ test("a handed-out cell whose pin was changed does not open: an import cannot wi
   await expect(
     secret.secret(PATH, "importSealed", {
       cell: widened,
-      proof: await hmacSha256Hex("at-rest-key-for-tests-only", JSON.stringify([PATH, widened])),
+      proof: await hmacSha256Hex(
+        "at-rest-key-for-tests-only",
+        JSON.stringify([PATH, widened]),
+      ),
     }),
   ).rejects.toThrow("does not open under this stack's at-rest key");
-  expect(await secret.secret(PATH, "describe", {})).toMatchObject({ set: false });
+  expect(await secret.secret(PATH, "describe", {})).toMatchObject({
+    set: false,
+  });
   // The changed cell has the true cell's nonce. It wrote nothing, so it does not shut the true
   // cell out: a damaged copy of a backup, tried first, must not lock out the good one.
   expect(
     await secret.secret(PATH, "importSealed", {
       cell: sealed,
-      proof: await hmacSha256Hex("at-rest-key-for-tests-only", JSON.stringify([PATH, sealed])),
+      proof: await hmacSha256Hex(
+        "at-rest-key-for-tests-only",
+        JSON.stringify([PATH, sealed]),
+      ),
     }),
   ).toMatchObject({ result: { path: PATH } });
 });
@@ -624,13 +770,18 @@ test("an import whose write did not end with the value stored leaves the cell fr
   const { secret, holdListCall } = await vault();
   const { sealed } = (await handedOut(secret)).result;
   await secret.secret(PATH, "delete", undefined);
-  const proof = await hmacSha256Hex("at-rest-key-for-tests-only", JSON.stringify([PATH, sealed]));
-  const importing = () => secret.secret(PATH, "importSealed", { cell: sealed, proof });
+  const proof = await hmacSha256Hex(
+    "at-rest-key-for-tests-only",
+    JSON.stringify([PATH, sealed]),
+  );
+  const importing = () =>
+    secret.secret(PATH, "importSealed", { cell: sealed, proof });
   // a write calls the list once before it stores and once after: the second call is held open
   const afterTheStore = holdListCall(2);
   const first = importing().then(
     () => "imported",
-    (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    (error: unknown) =>
+      error instanceof Error ? error.message : String(error),
   );
   const letGo = await afterTheStore;
   // the value is stored now, and a delete takes it
@@ -657,22 +808,32 @@ test("an import takes the public fields that stand beside the cell only when eac
     const changed = JSON.stringify({ ...JSON.parse(sealed), public: fields });
     return secret.secret(PATH, "importSealed", {
       cell: changed,
-      proof: await hmacSha256Hex("at-rest-key-for-tests-only", JSON.stringify([PATH, changed])),
+      proof: await hmacSha256Hex(
+        "at-rest-key-for-tests-only",
+        JSON.stringify([PATH, changed]),
+      ),
     });
   };
 
   // another value for a public field: the catalog would say what the secret is not
-  await expect(withPublic({ clientId: "someone-else" })).rejects.toThrow("public fields");
+  await expect(withPublic({ clientId: "someone-else" })).rejects.toThrow(
+    "public fields",
+  );
   // the name of a SECRET field: its value would go into the fact and the catalog. Whoever
   // changed the copy does not know that value, so the copy cannot say it.
   await expect(
     withPublic({ clientId: "the-real-client", clientSecret: "a-guess" }),
   ).rejects.toThrow("public fields");
-  expect(await secret.secret(PATH, "describe", {})).toMatchObject({ set: false });
+  expect(await secret.secret(PATH, "describe", {})).toMatchObject({
+    set: false,
+  });
   // the copy as the vault handed it out comes back with its public field
   await secret.secret(PATH, "importSealed", {
     cell: sealed,
-    proof: await hmacSha256Hex("at-rest-key-for-tests-only", JSON.stringify([PATH, sealed])),
+    proof: await hmacSha256Hex(
+      "at-rest-key-for-tests-only",
+      JSON.stringify([PATH, sealed]),
+    ),
   });
   expect(await secret.secret(PATH, "describe", {})).toMatchObject({
     set: true,
@@ -702,12 +863,58 @@ test("a rule with a path that never waits lets a file go there, and refuses the 
         body: new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
       }),
     );
-  const answers = [await file("/upload/u1/"), await file("/batch"), await file("/upload/u%31/")];
+  const answers = [
+    await file("/upload/u1/"),
+    await file("/batch"),
+    await file("/upload/u%31/"),
+  ];
   expect({
     statuses: answers.map((answer) => answer.status),
     kinds: answers.map((answer) => answer.headers.get(VAULT_ANSWER_HEADER)),
     sends: upstream.mock.calls.length,
-  }).toEqual({ statuses: [200, 415, 415], kinds: [null, "refused", "refused"], sends: 1 });
+  }).toEqual({
+    statuses: [200, 415, 415],
+    kinds: [null, "refused", "refused"],
+    sends: 1,
+  });
+});
+
+test("a rule that frees Gmail's one path for a new draft lets the draft go, and holds each send", async () => {
+  const { secret, upstream, decide } = await vault();
+  await decide(MEMBER, {
+    type: "events.iterate.com/secret/approval-rule-configured",
+    payload: {
+      rule: {
+        methods: ["POST"],
+        hosts: ["gmail.googleapis.com"],
+        freePaths: ["/gmail/v1/users/me/drafts"],
+      },
+    },
+  });
+  const post = (path: string) =>
+    secret.fetch(
+      useRequest(`https://gmail.googleapis.com${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ message: { raw: "SGk" } }),
+      }),
+    );
+  const answers = [
+    await post("/gmail/v1/users/me/drafts"),
+    await post("/gmail/v1/users/me/drafts/send"),
+    await post("/gmail/v1/users/me/messages/send"),
+    await post("/upload/gmail/v1/users/me/messages/send"),
+    await post("/batch/gmail/v1"),
+  ];
+  expect({
+    statuses: answers.map((answer) => answer.status),
+    kinds: answers.map((answer) => answer.headers.get(VAULT_ANSWER_HEADER)),
+    sends: upstream.mock.calls.length,
+  }).toEqual({
+    statuses: [200, 202, 202, 202, 202],
+    kinds: [null, "held", "held", "held", "held"],
+    sends: 1,
+  });
 });
 
 test("a POST that a header makes a DELETE is held by a rule for DELETE, and a plain POST is not", async () => {
@@ -724,7 +931,10 @@ test("a POST that a header makes a DELETE is held by a rule for DELETE, and a pl
         body: "{}",
       }),
     );
-  const answers = [await post({}), await post({ "X-HTTP-Method-Override": "DELETE" })];
+  const answers = [
+    await post({}),
+    await post({ "X-HTTP-Method-Override": "DELETE" }),
+  ];
   expect({
     statuses: answers.map((answer) => answer.status),
     kinds: answers.map((answer) => answer.headers.get(VAULT_ANSWER_HEADER)),
@@ -734,12 +944,22 @@ test("a POST that a header makes a DELETE is held by a rule for DELETE, and a pl
 
 test("a secret made to lend to every secret says so when described, and is the same after it is set again with what it said", async () => {
   const { secret } = await vault();
-  const made = { material: "client-secret-aaaa", urls: ["https://gmail.googleapis.com"] };
+  const made = {
+    material: "client-secret-aaaa",
+    urls: ["https://gmail.googleapis.com"],
+  };
   await secret.secret(PATH, "set", { ...made, lendTo: null });
   const described = await secret.secret(PATH, "describe", undefined);
-  expect(described).toMatchObject({ lendTo: null, placement: "header", operations: [] });
+  expect(described).toMatchObject({
+    lendTo: null,
+    placement: "header",
+    operations: [],
+  });
   // set again from what `describe` answered: nothing is narrowed
-  const { lendTo, placement, operations } = described as Record<string, unknown>;
+  const { lendTo, placement, operations } = described as Record<
+    string,
+    unknown
+  >;
   await secret.secret(PATH, "set", { ...made, lendTo, placement, operations });
   expect(await secret.secret(PATH, "describe", undefined)).toMatchObject({
     lendTo: null,
@@ -748,7 +968,9 @@ test("a secret made to lend to every secret says so when described, and is the s
   });
   // and with no word on it, a secret lends to no other
   await secret.secret(PATH, "set", made);
-  expect(await secret.secret(PATH, "describe", undefined)).toMatchObject({ lendTo: [] });
+  expect(await secret.secret(PATH, "describe", undefined)).toMatchObject({
+    lendTo: [],
+  });
 });
 
 test("a secret with an approval rule signs nothing on the side, and still checks a signature", async () => {
@@ -758,19 +980,28 @@ test("a secret with an approval rule signs nothing on the side, and still checks
     urls: ["https://gmail.googleapis.com"],
     operations: ["signHmac", "verifyHmac"],
   });
-  const signed = () => secret.secret(PATH, "signHmac", { payload: "pay 5 to jo" });
+  const signed = () =>
+    secret.secret(PATH, "signHmac", { payload: "pay 5 to jo" });
   // the rule of `vault()` stands: what the secret signed would leave in a request it never sees
   expect(await signed()).toMatchObject({
-    refused: { code: "FORBIDDEN", message: expect.stringContaining("has an approval rule") },
+    refused: {
+      code: "FORBIDDEN",
+      message: expect.stringContaining("has an approval rule"),
+    },
   });
   expect(
-    await secret.secret(PATH, "verifyHmac", { payload: "pay 5 to jo", signature: "00" }),
+    await secret.secret(PATH, "verifyHmac", {
+      payload: "pay 5 to jo",
+      signature: "00",
+    }),
   ).toMatchObject({ result: false });
   await decide(MEMBER, {
     type: "events.iterate.com/secret/approval-rule-configured",
     payload: { rule: null },
   });
-  expect(await signed()).toMatchObject({ result: expect.stringMatching(/^[0-9a-f]{64}$/) });
+  expect(await signed()).toMatchObject({
+    result: expect.stringMatching(/^[0-9a-f]{64}$/),
+  });
 });
 
 test("an ask of the Cloud that the secret's rule names is held, and is sent once a member approves it", async () => {
@@ -808,13 +1039,18 @@ test("an ask of the Cloud that the secret's rule names is held, and is sent once
     url: sent?.url,
     // the Cloud gets the stack's signed statement and no header that names the secret
     namesTheSecret: sent?.headers.get("authorization"),
-    facts: decodeFacts(answer.headers.get(FACTS_HEADER) || "")[0]?.events.at(-1),
+    facts: decodeFacts(answer.headers.get(FACTS_HEADER) || "")[0]?.events.at(
+      -1,
+    ),
   }).toMatchObject({
     status: 200,
     sends: 1,
     url: `${CLOUD}/clients/github/ask/reply`,
     namesTheSecret: null,
-    facts: { type: "events.iterate.com/secret/used", payload: { status: 200, digest } },
+    facts: {
+      type: "events.iterate.com/secret/used",
+      payload: { status: 200, digest },
+    },
   });
 });
 
@@ -823,7 +1059,10 @@ test("an ask of the Cloud that the rule does not name goes at once, with no valu
   // the rule names the provider's host, not the Cloud's
   const { secret, upstream } = await vault({ cloud: CLOUD });
   const answer = await secret.fetch(
-    useRequest(`${CLOUD}/clients/github/ask/reply`, { method: "POST", body: "{}" }),
+    useRequest(`${CLOUD}/clients/github/ask/reply`, {
+      method: "POST",
+      body: "{}",
+    }),
   );
   expect({
     status: answer.status,
@@ -835,7 +1074,11 @@ test("an ask of the Cloud that the rule does not name goes at once, with no valu
 test("a person's grant that the Cloud brokers is refreshed on word: the Cloud is asked with the stack's statement, and the secret holds what the provider gave", async () => {
   const { secret } = await vault({ cloud: CLOUD_OF_GRANTS, material: GRANT });
   const cloud = cloudThatAnswers(() =>
-    Response.json({ access_token: "new-access", refresh_token: "new-refresh", expires_in: 28800 }),
+    Response.json({
+      access_token: "new-access",
+      refresh_token: "new-refresh",
+      expires_in: 28800,
+    }),
   );
 
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -844,7 +1087,10 @@ test("a person's grant that the Cloud brokers is refreshed on word: the Cloud is
     facts: [{ path: PATH, events: [REFRESHED(true)] }],
   });
   // within the hour it is fresh: a refresh token works once, and one is not spent for nothing
-  expect(await secret.refreshGrant(PATH)).toEqual({ result: { outcome: "fresh" }, facts: [] });
+  expect(await secret.refreshGrant(PATH)).toEqual({
+    result: { outcome: "fresh" },
+    facts: [],
+  });
   // an hour later the next refresh sends the token that the first one brought
   vi.setSystemTime(Date.now() + 61 * 60_000);
   await secret.refreshGrant(PATH);
@@ -852,8 +1098,16 @@ test("a person's grant that the Cloud brokers is refreshed on word: the Cloud is
 
   expect(cloud).toMatchObject({
     asked: [
-      { url: `${CLOUD_OF_GRANTS}/clients/github/token`, refreshToken: "old-refresh", signed: true },
-      { url: `${CLOUD_OF_GRANTS}/clients/github/token`, refreshToken: "new-refresh", signed: true },
+      {
+        url: `${CLOUD_OF_GRANTS}/clients/github/token`,
+        refreshToken: "old-refresh",
+        signed: true,
+      },
+      {
+        url: `${CLOUD_OF_GRANTS}/clients/github/token`,
+        refreshToken: "new-refresh",
+        signed: true,
+      },
     ],
   });
 });
@@ -873,7 +1127,10 @@ test.for<{ secret: string; own: boolean }>([
       await secret.secret(PATH, "set", {
         material,
         urls: GMAIL,
-        refresh: { kind: "oauth-refresh-token", tokenEndpoint: `${GMAIL[0]}/token` },
+        refresh: {
+          kind: "oauth-refresh-token",
+          tokenEndpoint: `${GMAIL[0]}/token`,
+        },
       });
     const named = (field: string) =>
       secret.fetch(
@@ -900,7 +1157,9 @@ test.for<{ secret: string; own: boolean }>([
     expect(upstream).not.toHaveBeenCalled();
     // the token that the refresh makes is the one a request carries
     expect(await named("accessToken")).toMatchObject({ status: 200 });
-    expect(sent).toEqual([{ authorization: "Bearer old-access", body: "", extra: "old-access" }]);
+    expect(sent).toEqual([
+      { authorization: "Bearer old-access", body: "", extra: "old-access" },
+    ]);
 
     // and no other secret's refresh borrows such a field
     const lent = await secret.clientSecretFor(PATH, {
@@ -911,7 +1170,9 @@ test.for<{ secret: string; own: boolean }>([
     expect(lent).toMatchObject({
       refused: {
         code: "FORBIDDEN",
-        message: expect.stringContaining('"refreshToken" of /secrets/gmail is what the secret'),
+        message: expect.stringContaining(
+          '"refreshToken" of /secrets/gmail is what the secret',
+        ),
       },
     });
   },
@@ -919,7 +1180,9 @@ test.for<{ secret: string; own: boolean }>([
 
 test("a refresh on word that the provider refuses says so, and the secret is as it was", async () => {
   const { secret } = await vault({ cloud: CLOUD_OF_GRANTS, material: GRANT });
-  const cloud = cloudThatAnswers(() => new Response("bad_refresh_token", { status: 401 }));
+  const cloud = cloudThatAnswers(
+    () => new Response("bad_refresh_token", { status: 401 }),
+  );
 
   const refused = await secret.refreshGrant(PATH);
   // it deletes nothing: the secret is set, and the next try sends the same refresh token
@@ -927,7 +1190,10 @@ test("a refresh on word that the provider refuses says so, and the secret is as 
 
   // a refusal is the provider's answer: it is not said as a lost one, and one call asks once
   expect(refused).toEqual({
-    result: { outcome: "failed", error: expect.stringContaining("answered 401") },
+    result: {
+      outcome: "failed",
+      error: expect.stringContaining("answered 401"),
+    },
     facts: [
       {
         path: PATH,
@@ -945,8 +1211,13 @@ test("a refresh on word that the provider refuses says so, and the secret is as 
       },
     ],
   });
-  expect(await secret.secret(PATH, "describe", {})).toMatchObject({ set: true });
-  expect(cloud.asked.map((ask) => ask.refreshToken)).toEqual(["old-refresh", "old-refresh"]);
+  expect(await secret.secret(PATH, "describe", {})).toMatchObject({
+    set: true,
+  });
+  expect(cloud.asked.map((ask) => ask.refreshToken)).toEqual([
+    "old-refresh",
+    "old-refresh",
+  ]);
 });
 
 test("a refresh on word whose answer does not arrive is tried once more with the same refresh token, and the log has both", async () => {
@@ -955,7 +1226,11 @@ test("a refresh on word whose answer does not arrive is tried once more with the
     () => {
       throw new Error("Network connection lost.");
     },
-    () => Response.json({ access_token: "new-access", refresh_token: "new-refresh" }),
+    () =>
+      Response.json({
+        access_token: "new-access",
+        refresh_token: "new-refresh",
+      }),
   ];
   const cloud = cloudThatAnswers(() => answers.shift()!());
 
@@ -979,19 +1254,28 @@ test("a refresh on word whose answer does not arrive is tried once more with the
       },
     ],
   });
-  expect(cloud.asked.map((ask) => ask.refreshToken)).toEqual(["old-refresh", "old-refresh"]);
+  expect(cloud.asked.map((ask) => ask.refreshToken)).toEqual([
+    "old-refresh",
+    "old-refresh",
+  ]);
 });
 
 test("a refresh on word that is answered 502 twice says that the answer was lost, asks no third time, and the secret is as it was", async () => {
   const { secret } = await vault({ cloud: CLOUD_OF_GRANTS, material: GRANT });
-  const cloud = cloudThatAnswers(() => new Response("no decision", { status: 502 }));
+  const cloud = cloudThatAnswers(
+    () => new Response("no decision", { status: 502 }),
+  );
 
   const lost = await secret.refreshGrant(PATH);
   // the next day's try sends the same refresh token: only the provider knows if it is spent
   await secret.refreshGrant(PATH);
 
   expect(lost).toMatchObject({
-    result: { outcome: "failed", answerLost: true, error: expect.stringContaining("answered 502") },
+    result: {
+      outcome: "failed",
+      answerLost: true,
+      error: expect.stringContaining("answered 502"),
+    },
     facts: [
       {
         path: PATH,
@@ -1002,7 +1286,9 @@ test("a refresh on word that is answered 502 twice says that the answer was lost
       },
     ],
   });
-  expect(await secret.secret(PATH, "describe", {})).toMatchObject({ set: true });
+  expect(await secret.secret(PATH, "describe", {})).toMatchObject({
+    set: true,
+  });
   expect(cloud.asked.map((ask) => ask.refreshToken)).toEqual([
     "old-refresh",
     "old-refresh",
@@ -1030,7 +1316,9 @@ test.for([
         answerLost: true,
         error: expect.stringContaining(`answered ${status}`),
       },
-      facts: [{ path: PATH, events: [{ payload: { ok: false, answerLost: true } }] }],
+      facts: [
+        { path: PATH, events: [{ payload: { ok: false, answerLost: true } }] },
+      ],
     });
     expect(cloud.asked.map((ask) => ask.refreshToken)).toEqual(["old-refresh"]);
   },
@@ -1073,13 +1361,23 @@ test("the Cloud mints no installation token for a secret pinned beyond the hosts
   const beyond = await cloud.use(`${ELSEWHERE}/`);
   const mintedBeyond = cloud.minted;
   await cloud.set(GITHUB_HOSTS);
-  const within = await cloud.use("https://api.github.com/installation/repositories");
+  const within = await cloud.use(
+    "https://api.github.com/installation/repositories",
+  );
   expect({
-    beyond: { status: beyond.status, text: await beyond.text(), minted: mintedBeyond },
+    beyond: {
+      status: beyond.status,
+      text: await beyond.text(),
+      minted: mintedBeyond,
+    },
     within: within.status,
     sent: cloud.sent,
   }).toEqual({
-    beyond: { status: 502, text: expect.stringContaining(`not ${ELSEWHERE}`), minted: 0 },
+    beyond: {
+      status: 502,
+      text: expect.stringContaining(`not ${ELSEWHERE}`),
+      minted: 0,
+    },
     within: 200,
     sent: [
       {
@@ -1093,35 +1391,49 @@ test("the Cloud mints no installation token for a secret pinned beyond the hosts
 test("a secret made with one Cloud sends nothing to another, whatever a later call names: an ask, a new connect and a refresh", async () => {
   const OTHER = "https://other-cloud.example";
   const { secret } = await vault({ cloud: CLOUD_OF_GRANTS, material: GRANT });
-  const seen: { url: string; method: string; statement: boolean; body: string }[] = [];
-  vi.stubGlobal("fetch", async (input: Request | string, init?: RequestInit) => {
-    const request = new Request(input, init);
-    const { origin, pathname } = new URL(request.url);
-    seen.push({
-      url: request.url,
-      method: request.method,
-      statement: request.headers.has("iterate-auth-statement"),
-      body: await request.text(),
-    });
-    // the other Cloud publishes a client of the same name, with every address on its own origin
-    if (pathname === "/.well-known/iterate-cloud")
-      return Response.json({
-        clients: {
-          github: {
-            clientId: "Iv1.other",
-            authorizationEndpoint: "https://provider.example/authorize",
-            redirectUri: `${origin}/clients/github/callback`,
-            tokenEndpoint: `${origin}/clients/github/token`,
-            urls: GMAIL,
-          },
-        },
+  const seen: {
+    url: string;
+    method: string;
+    statement: boolean;
+    body: string;
+  }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    async (input: Request | string, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const { origin, pathname } = new URL(request.url);
+      seen.push({
+        url: request.url,
+        method: request.method,
+        statement: request.headers.has("iterate-auth-statement"),
+        body: await request.text(),
       });
-    return Response.json({ access_token: "new-access", refresh_token: "new-refresh" });
-  });
+      // the other Cloud publishes a client of the same name, with every address on its own origin
+      if (pathname === "/.well-known/iterate-cloud")
+        return Response.json({
+          clients: {
+            github: {
+              clientId: "Iv1.other",
+              authorizationEndpoint: "https://provider.example/authorize",
+              redirectUri: `${origin}/clients/github/callback`,
+              tokenEndpoint: `${origin}/clients/github/token`,
+              urls: GMAIL,
+            },
+          },
+        });
+      return Response.json({
+        access_token: "new-access",
+        refresh_token: "new-refresh",
+      });
+    },
+  );
   // 1. an ask that names the other Cloud's address is no ask: it is a request with the secret
   //    for a host outside its pin, and it is refused
   const asked = await secret.fetch(
-    useRequest(`${OTHER}/clients/github/ask/reply`, { method: "POST", body: "{}" }),
+    useRequest(`${OTHER}/clients/github/ask/reply`, {
+      method: "POST",
+      body: "{}",
+    }),
   );
   // 2. a new connect on the same path that names the other Cloud begins a new secret: the
   //    other Cloud's public document is read, and nothing of the secret that stands goes there
@@ -1130,10 +1442,13 @@ test("a secret made with one Cloud sends nothing to another, whatever a later ca
   });
   // 3. the refresh of the secret that stands goes to its own Cloud
   const refreshed = await secret.refreshGrant(PATH);
-  const to = (origin: string) => seen.filter(({ url }) => new URL(url).origin === origin);
+  const to = (origin: string) =>
+    seen.filter(({ url }) => new URL(url).origin === origin);
   expect({
     asked: asked.status,
-    begun: z.object({ result: z.object({ nonce: z.string() }) }).safeParse(begun).success,
+    begun: z
+      .object({ result: z.object({ nonce: z.string() }) })
+      .safeParse(begun).success,
     refreshed: refreshed.result,
     other: to(OTHER),
     own: to(CLOUD_OF_GRANTS).map(({ url, statement, body }) => ({
@@ -1146,7 +1461,12 @@ test("a secret made with one Cloud sends nothing to another, whatever a later ca
     begun: true,
     refreshed: { outcome: "refreshed" },
     other: [
-      { url: `${OTHER}/.well-known/iterate-cloud`, method: "GET", statement: false, body: "" },
+      {
+        url: `${OTHER}/.well-known/iterate-cloud`,
+        method: "GET",
+        statement: false,
+        body: "",
+      },
     ],
     own: [
       {
@@ -1164,7 +1484,9 @@ test("a cell whose broker is not at its own Cloud's origin refreshes nowhere: no
     broker: "https://other-cloud.example",
     material: GRANT,
   });
-  const cloud = cloudThatAnswers(() => Response.json({ access_token: "new-access" }));
+  const cloud = cloudThatAnswers(() =>
+    Response.json({ access_token: "new-access" }),
+  );
   expect((await secret.refreshGrant(PATH)).result).toMatchObject({
     outcome: "failed",
     error: expect.stringContaining("is not this secret's Cloud"),
@@ -1184,7 +1506,9 @@ test.for([
     const { secret } = await vault();
     const cloud = cloudThatAnswers(() => Response.json({}));
     await expect(
-      secret.secret(PATH, "beginOAuth", { client: { cloud: "github", origin } }),
+      secret.secret(PATH, "beginOAuth", {
+        client: { cloud: "github", origin },
+      }),
     ).rejects.toThrow("a Cloud is named by its origin");
     await expect(
       cloudWithGithubApp().set(GITHUB_HOSTS, { cloud: "github", origin }),
@@ -1197,7 +1521,10 @@ test("a rule cannot be loosened without a signature, and a member's signed state
   const { secret, decide } = await vault();
   const by = { userId: "user_aaaa", email: "member@example.com" };
   await expect(
-    secret.tightenRule(PATH, { rule: { methods: ["PUT"], hosts: ["gmail.googleapis.com"] }, by }),
+    secret.tightenRule(PATH, {
+      rule: { methods: ["PUT"], hosts: ["gmail.googleapis.com"] },
+      by,
+    }),
   ).rejects.toThrow(
     `That takes your key, whether the rules for mail and calls are locked or not: go back, and press "Save with passkey" in the block of ${PATH}`,
   );
@@ -1216,15 +1543,21 @@ test.for([
   async ({ error, status }) => {
     const { secret } = await vault();
     // the object's verbs answer untyped
-    const { nonce } = z.object({ result: z.object({ nonce: z.string() }) }).parse(
-      await secret.secret(PATH, "beginOAuth", {
-        authorizationEndpoint: "https://provider.example/authorize",
-        tokenEndpoint: "https://provider.example/token",
-        clientId: "client",
-      }),
-    ).result;
+    const { nonce } = z
+      .object({ result: z.object({ nonce: z.string() }) })
+      .parse(
+        await secret.secret(PATH, "beginOAuth", {
+          authorizationEndpoint: "https://provider.example/authorize",
+          tokenEndpoint: "https://provider.example/token",
+          clientId: "client",
+        }),
+      ).result;
     const result = () => secret.secret(PATH, "oauthResult", { nonce });
-    const member = { userId: "user_aaaa", email: "member@example.com", member: true };
+    const member = {
+      userId: "user_aaaa",
+      email: "member@example.com",
+      member: true,
+    };
     const before = await result();
     const refused = await Promise.all(
       [
@@ -1237,7 +1570,11 @@ test.for([
         ),
       ),
     );
-    const recorded = await secret.recordOAuthError(PATH, { nonce, error, by: member });
+    const recorded = await secret.recordOAuthError(PATH, {
+      nonce,
+      error,
+      by: member,
+    });
     expect({ before, refused, recorded, after: await result() }).toEqual({
       before: { status: "pending" },
       refused: [
@@ -1251,7 +1588,10 @@ test.for([
           {
             path: PATH,
             events: [
-              { type: "events.iterate.com/secret/oauth-ended", payload: { nonce, status, error } },
+              {
+                type: "events.iterate.com/secret/oauth-ended",
+                payload: { nonce, status, error },
+              },
             ],
           },
         ],
@@ -1264,20 +1604,25 @@ test.for([
 test("an attempt begun straightToProvider tells the start link so, and one begun without it does not", async () => {
   const { secret } = await vault();
   const startTarget = async (options: object) => {
-    const { nonce } = z.object({ result: z.object({ nonce: z.string() }) }).parse(
-      await secret.secret(PATH, "beginOAuth", {
-        authorizationEndpoint: "https://provider.example/authorize",
-        tokenEndpoint: "https://provider.example/token",
-        clientId: "client",
-        ...options,
-      }),
-    ).result;
+    const { nonce } = z
+      .object({ result: z.object({ nonce: z.string() }) })
+      .parse(
+        await secret.secret(PATH, "beginOAuth", {
+          authorizationEndpoint: "https://provider.example/authorize",
+          tokenEndpoint: "https://provider.example/token",
+          clientId: "client",
+          ...options,
+        }),
+      ).result;
     return await secret.oauthStartTarget(PATH, { nonce });
   };
   expect([
     (await startTarget({ straightToProvider: true }))?.straightToProvider,
     await startTarget({}),
-  ]).toEqual([true, expect.not.objectContaining({ straightToProvider: expect.anything() })]);
+  ]).toEqual([
+    true,
+    expect.not.objectContaining({ straightToProvider: expect.anything() }),
+  ]);
 });
 
 test("an attempt may come back to any hostname of any zone of the mind, or to the control-plane hostname, and nowhere else", async () => {
@@ -1296,7 +1641,11 @@ test("an attempt may come back to any hostname of any zone of the mind, or to th
     "https://shop.second.example/done",
   ])
     expect(await begun(next)).toMatchObject({
-      result: { authorizationUrl: expect.stringContaining("https://iterate.example.com/") },
+      result: {
+        authorizationUrl: expect.stringContaining(
+          "https://iterate.example.com/",
+        ),
+      },
     });
   for (const next of [
     "https://elsewhere.test/",
@@ -1307,7 +1656,10 @@ test("an attempt may come back to any hostname of any zone of the mind, or to th
 });
 
 test.for([
-  ["a field that this code does not write", { ...cellOfAnotherVault.cell, client: "github" }],
+  [
+    "a field that this code does not write",
+    { ...cellOfAnotherVault.cell, client: "github" },
+  ],
   [
     "a refresh through a client that this code does not know",
     {
@@ -1331,37 +1683,61 @@ test.for([
       },
     },
   ],
-  ["no word of what it may be used for", { ...cellOfAnotherVault.cell, placement: undefined }],
-] as const)("a sealed cell with %s is no cell: the import refuses its shape", async ([, cell]) => {
-  const { secret } = await vault();
-  const text = JSON.stringify({ cell });
-  const proof = await hmacSha256Hex("at-rest-key-for-tests-only", JSON.stringify([PATH, text]));
-  await expect(secret.secret(PATH, "importSealed", { cell: text, proof })).rejects.toThrow(
-    z.ZodError,
-  );
-  // the proof was not asked: nothing of the cell was kept
-  expect(await secret.secret(PATH, "describe", {})).toMatchObject({ set: true, urls: GMAIL });
-});
+  [
+    "no word of what it may be used for",
+    { ...cellOfAnotherVault.cell, placement: undefined },
+  ],
+] as const)(
+  "a sealed cell with %s is no cell: the import refuses its shape",
+  async ([, cell]) => {
+    const { secret } = await vault();
+    const text = JSON.stringify({ cell });
+    const proof = await hmacSha256Hex(
+      "at-rest-key-for-tests-only",
+      JSON.stringify([PATH, text]),
+    );
+    await expect(
+      secret.secret(PATH, "importSealed", { cell: text, proof }),
+    ).rejects.toThrow(z.ZodError);
+    // the proof was not asked: nothing of the cell was kept
+    expect(await secret.secret(PATH, "describe", {})).toMatchObject({
+      set: true,
+      urls: GMAIL,
+    });
+  },
+);
 
 test.for([
-  ["a token endpoint over http", { tokenEndpoint: "http://provider.example/token" }],
-  ["an authorization endpoint over http", { authorizationEndpoint: "http://provider.example/a" }],
+  [
+    "a token endpoint over http",
+    { tokenEndpoint: "http://provider.example/token" },
+  ],
+  [
+    "an authorization endpoint over http",
+    { authorizationEndpoint: "http://provider.example/a" },
+  ],
   [
     "an account lookup over http",
-    { account: { url: "http://provider.example/me", id: "id" }, urls: ["http://provider.example"] },
+    {
+      account: { url: "http://provider.example/me", id: "id" },
+      urls: ["http://provider.example"],
+    },
   ],
-] as const)("an attempt with %s is refused, and no attempt waits", async ([, options]) => {
-  const { secret, state } = await vault();
-  await expect(
-    secret.secret(PATH, "beginOAuth", {
-      authorizationEndpoint: "https://provider.example/authorize",
-      tokenEndpoint: "https://provider.example/token",
-      clientId: "client",
-      ...options,
-    }),
-  ).rejects.toThrow(/https/);
-  expect(state.storage.kv.get("pending")).toBeUndefined();
-});
+] as const)(
+  "an attempt with %s is refused, and no attempt waits",
+  async ([, options]) => {
+    const { secret, state } = await vault();
+    await expect(
+      secret.secret(PATH, "beginOAuth", {
+        authorizationEndpoint: "https://provider.example/authorize",
+        tokenEndpoint: "https://provider.example/token",
+        clientId: "client",
+        ...options,
+      }),
+    ).rejects.toThrow(/https/);
+    expect(state.storage.kv.get("pending")).toBeUndefined();
+  },
+);
 
 test("a refresh endpoint over http is refused when a secret is set", async () => {
   const { secret } = await vault();
@@ -1369,7 +1745,10 @@ test("a refresh endpoint over http is refused when a secret is set", async () =>
     secret.secret(PATH, "set", {
       material: { refreshToken: "r", clientId: "c" },
       urls: ["http://provider.example"],
-      refresh: { kind: "oauth-refresh-token", tokenEndpoint: "http://provider.example/token" },
+      refresh: {
+        kind: "oauth-refresh-token",
+        tokenEndpoint: "http://provider.example/token",
+      },
     }),
   ).rejects.toThrow("must be an https URL");
 });
@@ -1411,9 +1790,12 @@ test.for<SaysWhatItIs>([
     // the rule names POST, and each of these is a POST: without the refusal it would wait
     const { secret, upstream } = await vault({ material });
     const answer = await secret.fetch(
-      material ? withFields(headers, "POST") : useRequest(LABELS, { method: "POST", headers }),
+      material
+        ? withFields(headers, "POST")
+        : useRequest(LABELS, { method: "POST", headers }),
     );
-    const facts = decodeFacts(answer.headers.get(FACTS_HEADER) || "")[0]?.events ?? [];
+    const facts =
+      decodeFacts(answer.headers.get(FACTS_HEADER) || "")[0]?.events ?? [];
     expect({
       status: answer.status,
       kind: answer.headers.get(VAULT_ANSWER_HEADER),
@@ -1474,7 +1856,9 @@ test.for<SaysWhatItIs>([
         ? { methods: ["DELETE"], hosts: ["gmail.googleapis.com"] }
         : read(key);
     const answer = await secret.fetch(
-      material ? withFields(headers, method) : useRequest(LABELS, { method, headers }),
+      material
+        ? withFields(headers, method)
+        : useRequest(LABELS, { method, headers }),
     );
     expect({
       status: answer.status,
@@ -1490,10 +1874,14 @@ test("with no rule, a request whose Upgrade header the secret fills leaves as a 
     material: { token: "real-token-aaaa", transport: "websocket" },
   });
   await decide(MEMBER, { type: RULE_CONFIGURED, payload: { rule: null } });
-  const answer = await secret.fetch(withFields({ upgrade: fieldOf("transport") }));
+  const answer = await secret.fetch(
+    withFields({ upgrade: fieldOf("transport") }),
+  );
   expect({
     status: answer.status,
-    upgrade: upstream.mock.calls.map(([request]) => request.headers.get("upgrade")),
+    upgrade: upstream.mock.calls.map(([request]) =>
+      request.headers.get("upgrade"),
+    ),
   }).toEqual({ status: 200, upgrade: ["websocket"] });
 });
 
@@ -1513,13 +1901,23 @@ test.for([
       withFields({ "x-http-method-override": fieldOf("verb") }, "POST"),
     );
     // written plainly, the rule reads it: the request waits
-    const written = await secret.fetch(withFields({ "x-http-method-override": "DELETE" }, "POST"));
+    const written = await secret.fetch(
+      withFields({ "x-http-method-override": "DELETE" }, "POST"),
+    );
     expect({
-      filled: [filled.status, filled.headers.get(VAULT_ANSWER_HEADER), await filled.text()],
+      filled: [
+        filled.status,
+        filled.headers.get(VAULT_ANSWER_HEADER),
+        await filled.text(),
+      ],
       written: [written.status, written.headers.get(VAULT_ANSWER_HEADER)],
       sends: upstream.mock.calls.length,
     }).toEqual({
-      filled: [403, "refused", noPlaceholder("its x-http-method-override header")],
+      filled: [
+        403,
+        "refused",
+        noPlaceholder("its x-http-method-override header"),
+      ],
       written: [202, "held"],
       sends: 0,
     });
@@ -1544,7 +1942,11 @@ function fieldOf(name: string) {
 function withFields(headers: Record<string, string>, method = "GET") {
   return new Request(LABELS, {
     method,
-    headers: { authorization: `Bearer ${fieldOf("token")}`, [SECRET_USE_HEADER]: PATH, ...headers },
+    headers: {
+      authorization: `Bearer ${fieldOf("token")}`,
+      [SECRET_USE_HEADER]: PATH,
+      ...headers,
+    },
   });
 }
 
@@ -1579,7 +1981,11 @@ async function vault(
     material?: Record<string, string>;
   } = {},
 ) {
-  const sent: { authorization: string | null; body: string; extra: string | null }[] = [];
+  const sent: {
+    authorization: string | null;
+    body: string;
+    extra: string | null;
+  }[] = [];
   const upstream = vi.fn(async (request: Request) => {
     sent.push({
       authorization: request.headers.get("authorization"),
@@ -1590,7 +1996,9 @@ async function vault(
   });
   vi.stubGlobal("fetch", upstream);
   const sets = new Map<string, Set<string>>();
-  const list: { calls: number; wait?: (call: number) => Promise<void> } = { calls: 0 };
+  const list: { calls: number; wait?: (call: number) => Promise<void> } = {
+    calls: 0,
+  };
   const env = {
     ...VARS,
     // the vault's sets of paths, by name: "index" (a rule or a held request) and "set"
@@ -1680,10 +2088,16 @@ async function vault(
       { context, urls, refresh, version, nonce, use },
       env.ITERATE__AT_REST_KEY,
     );
-    state.storage.kv.put("current", { ...current, cell: { ...current.cell, refresh, material } });
+    state.storage.kv.put("current", {
+      ...current,
+      cell: { ...current.cell, refresh, material },
+    });
   }
   await secret.tightenRule(PATH, {
-    rule: options.rule || { methods: ["POST"], hosts: ["gmail.googleapis.com"] },
+    rule: options.rule || {
+      methods: ["POST"],
+      hosts: ["gmail.googleapis.com"],
+    },
     by: { userId: "user_aaaa", email: "member@example.com" },
   });
   const decide = (
@@ -1707,7 +2121,8 @@ async function vault(
     upstream,
     sent,
     decide,
-    approve: (digest: string) => decide(MEMBER, { type: APPROVED, about: [digest] }),
+    approve: (digest: string) =>
+      decide(MEMBER, { type: APPROVED, about: [digest] }),
     /** The paths in the vault's set of secrets that are set. */
     listedAsSet: () => [...(sets.get("set") ?? [])],
     /** Holds the list's call that is `after` calls from now open. Answers a promise that settles
@@ -1716,7 +2131,9 @@ async function vault(
       const at = list.calls + after;
       return new Promise<() => void>((reached) => {
         list.wait = (call) =>
-          call === at ? new Promise<void>((go) => reached(go)) : Promise.resolve();
+          call === at
+            ? new Promise<void>((go) => reached(go))
+            : Promise.resolve();
       });
     },
   };
@@ -1727,23 +2144,39 @@ async function held(secret: SecretDurableObject, raw: string): Promise<string> {
   return ((await answer.json()) as { digest: string }).digest;
 }
 
-function waitCall(digest: string, init: { body?: string; headers?: Record<string, string> } = {}) {
-  return useRequest("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
-    method: "POST",
-    headers: { "content-type": "application/json", [SECRET_HELD_HEADER]: digest, ...init.headers },
-    body: init.body,
-  });
+function waitCall(
+  digest: string,
+  init: { body?: string; headers?: Record<string, string> } = {},
+) {
+  return useRequest(
+    "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        [SECRET_HELD_HEADER]: digest,
+        ...init.headers,
+      },
+      body: init.body,
+    },
+  );
 }
 
 /** The secret's stored cell, as the vault hands it out to a caller that proves the at-rest key. */
-async function handedOut(secret: SecretDurableObject, until = Date.now() + 60_000) {
+async function handedOut(
+  secret: SecretDurableObject,
+  until = Date.now() + 60_000,
+) {
   const proof = await hmacSha256Hex(
     "at-rest-key-for-tests-only",
     JSON.stringify([PATH, "exportSealed", until]),
   );
   // the object's verbs answer untyped
   return z
-    .object({ result: z.object({ sealed: z.string() }), facts: z.array(z.unknown()) })
+    .object({
+      result: z.object({ sealed: z.string() }),
+      facts: z.array(z.unknown()),
+    })
     .parse(await secret.secret(PATH, "exportSealed", { proof, until }));
 }
 
@@ -1755,11 +2188,17 @@ function useRequest(url: string, init: RequestInit) {
 }
 
 function gmailPost(raw: string) {
-  return useRequest("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
-    method: "POST",
-    headers: { "content-type": "application/json", traceparent: `00-${crypto.randomUUID()}-01` },
-    body: JSON.stringify({ raw }),
-  });
+  return useRequest(
+    "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        traceparent: `00-${crypto.randomUUID()}-01`,
+      },
+      body: JSON.stringify({ raw }),
+    },
+  );
 }
 
 // ordered as SQLite's
@@ -1771,7 +2210,8 @@ function fakeState(name: string) {
     storage: {
       kv: {
         get: (key: string) => structuredClone(store.get(key)),
-        put: (key: string, value: unknown) => void store.set(key, structuredClone(value)),
+        put: (key: string, value: unknown) =>
+          void store.set(key, structuredClone(value)),
         delete: (key: string) => store.delete(key),
         list: ({ prefix = "" }: { prefix?: string } = {}) =>
           [...store.entries()]
@@ -1785,7 +2225,11 @@ function fakeState(name: string) {
 
 const CLOUD_OF_GRANTS = "https://cloud.example.com";
 /** A person's grant as a connect through the Cloud leaves it: the tokens and the client's id. */
-const GRANT = { accessToken: "old-access", refreshToken: "old-refresh", clientId: "Iv1.client" };
+const GRANT = {
+  accessToken: "old-access",
+  refreshToken: "old-refresh",
+  clientId: "Iv1.client",
+};
 const REFRESHED = (ok: boolean) => ({
   type: "events.iterate.com/secret/refreshed",
   payload: { kind: "oauth-refresh-token", ok },
@@ -1793,11 +2237,14 @@ const REFRESHED = (ok: boolean) => ({
 
 /** The Cloud's token route, standing in for `fetch`: what each call asked, and `answer` to it. */
 function cloudThatAnswers(answer: () => Response) {
-  const asked: { url: string; refreshToken: string | null; signed: boolean }[] = [];
+  const asked: { url: string; refreshToken: string | null; signed: boolean }[] =
+    [];
   vi.stubGlobal("fetch", async (request: Request) => {
     asked.push({
       url: request.url,
-      refreshToken: new URLSearchParams(await request.text()).get("refresh_token"),
+      refreshToken: new URLSearchParams(await request.text()).get(
+        "refresh_token",
+      ),
       signed: request.headers.has("iterate-auth-statement"),
     });
     return answer();
@@ -1813,7 +2260,10 @@ const ELSEWHERE = "https://elsewhere.example";
  *  and mints an installation's token. The Cloud and every other host stand in for `fetch`:
  *  `minted` counts the tokens the Cloud gave, and `sent` is what reached another host. */
 function cloudWithGithubApp() {
-  const cloud = { minted: 0, sent: [] as { url: string; authorization: string | null }[] };
+  const cloud = {
+    minted: 0,
+    sent: [] as { url: string; authorization: string | null }[],
+  };
   // the Cloud's facts are fetched by their URL alone
   vi.stubGlobal("fetch", async (input: Request | string) => {
     const request = new Request(input);
@@ -1835,12 +2285,17 @@ function cloudWithGithubApp() {
       cloud.minted += 1;
       return Response.json({ token: "installation-token-aaaa" });
     }
-    cloud.sent.push({ url: request.url, authorization: request.headers.get("authorization") });
+    cloud.sent.push({
+      url: request.url,
+      authorization: request.headers.get("authorization"),
+    });
     return new Response("sent");
   });
   const env = {
     ...VARS,
-    APPROVALS: { getByName: () => ({ add: async () => {}, remove: async () => {} }) },
+    APPROVALS: {
+      getByName: () => ({ add: async () => {}, remove: async () => {} }),
+    },
     AUTH: {
       sign: async (input: object) => ({
         statement: JSON.stringify(input),
@@ -1849,9 +2304,15 @@ function cloudWithGithubApp() {
     },
   };
   // the cast: the object reads only the bindings above
-  const secret = new SecretDurableObject(fakeState(INSTALLATION) as never, env as never);
+  const secret = new SecretDurableObject(
+    fakeState(INSTALLATION) as never,
+    env as never,
+  );
   return Object.assign(cloud, {
-    set: (urls: string[], client: object = { cloud: "github", origin: CLOUD_OF_GRANTS }) =>
+    set: (
+      urls: string[],
+      client: object = { cloud: "github", origin: CLOUD_OF_GRANTS },
+    ) =>
       secret.secret(INSTALLATION, "set", {
         material: {},
         urls,
@@ -1877,7 +2338,11 @@ function cloudWithGithubApp() {
 /** The stack's deploy named an egress gateway: the vault's `EGRESS_GATEWAY` for one test. It says
  *  what it was handed, and answers `answer`. */
 function gatewayOf(answer: (request: Request) => Promise<Response> | Response) {
-  const carried: { url: string; authorization: string | null; redirect?: string }[] = [];
+  const carried: {
+    url: string;
+    authorization: string | null;
+    redirect?: string;
+  }[] = [];
   const bindings = vaultEnv as { EGRESS_GATEWAY?: unknown };
   bindings.EGRESS_GATEWAY = {
     fetch: async (request: Request, init?: RequestInit) => {
