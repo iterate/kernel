@@ -19,7 +19,8 @@
 //
 //   GET  /sign-in/guest?next=…   the form, for a hostname's own sign-in whose app names guests.
 //                                It makes nothing: a browser that fetches the page is no guest
-//   POST /sign-in/guest          makes the guest, and goes on to `next`
+//   POST /sign-in/guest          makes the guest, and goes on to `next`. An answer without the
+//                                form's cookie and state makes nobody, and shows the form anew
 //
 // ONCE A BROWSER. The cookie lasts 30 days from the browser's last visit, so the name is asked
 // once. A guest's session on an app's host lasts 15 minutes (./oauth.ts), and the next one comes
@@ -67,8 +68,8 @@ const GUESTS_PER_TEN_MINUTES = 120;
 /** Guests' sessions on the apps' hosts that the stack gives in ten minutes (./authorize.ts). */
 export const GUEST_SESSIONS_PER_TEN_MINUTES = 600;
 
-/** The form's own answer is small: a state and a name. */
-const FORM_MAX_BYTES = 4096;
+/** The form's own answer is small: a state, a name, and the request it goes on to. */
+const FORM_MAX_BYTES = 8192;
 
 export async function guestSignInResponse(env: Env, request: Request): Promise<Response | null> {
   const url = new URL(request.url);
@@ -98,7 +99,7 @@ async function form(env: Env, request: Request, url: URL): Promise<Response> {
   const shown = await guestFormOf(env, request);
   const state = shown?.next === next ? shown.state : crypto.randomUUID();
   const headers = new Headers({ "set-cookie": await guestFormCookie(env, { next, state }) });
-  return formPage(app, state, headers);
+  return formPage(app, { next, state }, headers);
 }
 
 async function made(env: Env, request: Request): Promise<Response> {
@@ -110,15 +111,13 @@ async function made(env: Env, request: Request): Promise<Response> {
     return errorPage("This form is too long.", 413);
   const shown = await guestFormOf(env, request);
   const sent = await request.formData().catch(() => null);
-  const cleared = new Headers({ "set-cookie": clearGuestFormCookie });
-  if (!shown || sent?.get("state") !== shown.state)
-    return errorPage("This form is too old. Open the link you came by again.", 400, cleared, []);
+  if (!shown || sent?.get("state") !== shown.state) return tooOld(env, request, shown, sent);
   const app = await guestAppOf(env, shown.next);
   if (!app) return new Response("Not found", { status: 404 });
   const held = await heldBefore(env, request, app, shown.next);
   if (held) return held;
   const name = displayNameOf(String(sent.get("name") || ""));
-  if (!name) return formPage(app, shown.state, new Headers(), "Type a name.");
+  if (!name) return formPage(app, shown, new Headers(), { error: "Type a name." });
   if (!(await admitted(env, "guest", request, GUESTS_PER_TEN_MINUTES)))
     return guestRefusal("rate", app.host);
   // A new person at each form: the subject is this guest's alone, and its key reaches no address.
@@ -139,6 +138,52 @@ async function made(env: Env, request: Request): Promise<Response> {
   // one way at a time: a mind's session in this browser ends, so authorize takes this guest
   headers.append("set-cookie", clearMindCookie);
   return facts.on(new Response(null, { status: 303, headers }));
+}
+
+/** THE FORM'S ANSWER CAME WITHOUT THE FORM'S COOKIE, OR WITH ANOTHER STATE: the form was open
+ *  longer than its cookie's ten minutes, another tab's answer ended it, or the browser kept no
+ *  cookie. Nobody is made by such an answer. What changes is the way back: the page says where
+ *  it was going (`next`, a field of the form), and that is checked as the form's own address is.
+ *  So the person gets the form again, new, with the name they typed, and presses once more; a
+ *  browser that became a guest meanwhile goes straight on. A form that fails twice in a row is
+ *  a browser that keeps no cookie, and reads that. With no `next` that an app's sign-in takes,
+ *  only the link the person came by can say where to go. */
+async function tooOld(
+  env: Env,
+  request: Request,
+  shown: { next: string; state: string } | null,
+  sent: FormData | null,
+): Promise<Response> {
+  const cleared = () => unlisted(new Headers({ "set-cookie": clearGuestFormCookie }));
+  const field = (name: string) => {
+    const value = sent?.get(name);
+    return typeof value === "string" ? value : "";
+  };
+  const next = sameOriginPath(field("next") || shown?.next || "/", issuerOf(env));
+  const app = await guestAppOf(env, next);
+  if (!app)
+    return errorPage(
+      "This form is too old. Open the link you came by again: the invitation, or the page that sent you here.",
+      400,
+      cleared(),
+      [],
+    );
+  const held = await heldBefore(env, request, app, next);
+  if (held) return held;
+  if (field("again"))
+    return errorPage(
+      `Your browser did not keep this form. Allow cookies for ${new URL(issuerOf(env)).host}, then try again.`,
+      400,
+      cleared(),
+      [{ href: guestFormHref(env, next), label: "Try again" }],
+    );
+  const state = shown?.next === next ? shown.state : crypto.randomUUID();
+  const headers = new Headers({ "set-cookie": await guestFormCookie(env, { next, state }) });
+  return formPage(app, { next, state }, headers, {
+    error: "This page was open too long. Press Continue once more.",
+    name: field("name").slice(0, DISPLAY_NAME_MAX_CHARACTERS),
+    again: true,
+  });
 }
 
 /** WHAT A BROWSER THAT IS SOMEONE ALREADY GETS in place of the form, or null for a stranger.
@@ -203,7 +248,15 @@ export function guestRefusal(
   return facts.on(refused);
 }
 
-function formPage(app: AskingApp, state: string, headers: Headers, error?: string): Response {
+/** The name form. `next` is where it goes on, for the way back alone (`tooOld`): the answer that
+ *  makes a guest goes where the cookie says. `again` marks a form that was shown anew after a
+ *  failed answer, with the `name` typed then. */
+function formPage(
+  app: AskingApp,
+  { next, state }: { next: string; state: string },
+  headers: Headers,
+  { error, name = "", again = false }: { error?: string; name?: string; again?: boolean } = {},
+): Response {
   return page(
     {
       ...appPage(app),
@@ -213,7 +266,13 @@ function formPage(app: AskingApp, state: string, headers: Headers, error?: strin
       ${error ? `<p class="center" role="alert"><strong>${text(error)}</strong></p>` : ""}
       <form method="post" action="${GUEST_SIGN_IN_PATH}" class="stack">
         <input type="hidden" name="state" value="${text(state)}">
-        <label>Your name <input type="text" name="name" maxlength="${DISPLAY_NAME_MAX_CHARACTERS}" autocomplete="name" autofocus required></label>
+        <input type="hidden" name="next" value="${text(next)}">${
+          again
+            ? `
+        <input type="hidden" name="again" value="1">`
+            : ""
+        }
+        <label>Your name <input type="text" name="name" value="${text(name)}" maxlength="${DISPLAY_NAME_MAX_CHARACTERS}" autocomplete="name" autofocus required></label>
         <button type="submit">Continue</button>
       </form>`,
     },

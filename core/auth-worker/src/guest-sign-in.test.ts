@@ -83,7 +83,7 @@ test.for([
   { name: "another state than the form's", change: { state: "guessed" }, status: 400 },
   { name: "no name", change: { name: "" }, status: 400 },
   { name: "a name of marks and space alone", change: { name: " \u200B\u202E\n" }, status: 400 },
-  { name: "a form past its size", change: { length: "5000" }, status: 413 },
+  { name: "a form past its size", change: { length: "9000" }, status: 413 },
 ])("the form's answer makes nobody: $name \u2192 $status", async ({ change, status }) => {
   const { env, people } = stackOf();
   const meet = await hostSignInOf(env, MEET, "guest");
@@ -121,6 +121,75 @@ test("a browser that is shown the form twice answers either page: a second tab d
     ctx,
   );
   expect(await others.text()).not.toContain(`value="${first.state}"`);
+});
+
+test("a form that is too old is shown anew with the name, and its next answer makes the guest", async () => {
+  const { env, people } = stackOf();
+  const meet = await hostSignInOf(env, MEET, "guest");
+  const shown = await formOf(env, meet.next);
+  for (const change of [{ cookie: "" }, { state: "guessed" }]) {
+    const made = people().length;
+    // the page's own answer, as a browser sends it: with where the form goes on
+    const old = await posted(env, { ...shown, name: 'Bob "B"', next: meet.path, ...change });
+    const html = await old.text();
+    expect([old.status, html]).toEqual([400, expect.stringContaining("Press Continue once more")]);
+    expect(html).toContain('name="name" value="Bob &#34;B&#34;"');
+    expect(old.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    expect(people()).toHaveLength(made);
+    const anew = {
+      state: /name="state" value="([^"]+)"/.exec(html)?.[1] || "",
+      cookie: (old.headers.get("set-cookie") || "").split(";")[0]!,
+    };
+    expect(anew.cookie).toMatch(/^__Host-iterate-auth-guest-form=./);
+    // the new form's state is no answer without the new form's cookie
+    if (!change.cookie && "cookie" in change) {
+      const twice = await posted(env, {
+        ...anew,
+        cookie: "",
+        name: "Bob",
+        next: meet.path,
+        again: "1",
+      });
+      const said = await twice.text();
+      expect([twice.status, said]).toEqual([
+        400,
+        expect.stringContaining("did not keep this form"),
+      ]);
+      expect(said).toContain(
+        `<a href="${FORM}?${new URLSearchParams({ next: meet.path })}">Try again</a>`,
+      );
+      expect(people()).toHaveLength(made);
+    }
+    const answer = await posted(env, { ...anew, name: "Bob", next: meet.path, again: "1" });
+    expect(answer).toMatchObject({ status: 303 });
+    expect(answer.headers.get("location")).toBe(meet.path);
+  }
+  expect(people()).toHaveLength(2);
+});
+
+test("a form that is too old goes on only to an app's own sign-in that takes guests, and a guest goes straight on", async () => {
+  const { env, people } = stackOf();
+  const meet = await hostSignInOf(env, MEET, "guest");
+  const notForGuests = await hostSignInOf(env, OTHER, "email");
+  for (const next of [undefined, "/members", "https://evil.test/", notForGuests.path]) {
+    const old = await posted(env, { state: "old", cookie: "", name: "Bob", next });
+    const html = await old.text();
+    expect([old.status, html]).toEqual([400, expect.stringContaining("Open the link you came by")]);
+    expect(html).not.toContain("<form");
+    expect(html).not.toContain("<a ");
+  }
+  // the cookie's `next` is the way back of a page that says none
+  const shown = await formOf(env, meet.next);
+  const stale = await posted(env, { ...shown, state: "old", name: "Bob" });
+  expect(await stale.text()).toContain(`name="state" value="${shown.state}"`);
+  expect(people()).toEqual([]);
+  // another tab made this browser a guest meanwhile: the old page goes on as that guest
+  const bob = await joined(env, meet.next, "Bob");
+  const late = await posted(env, { ...shown, cookie: bob.cookie, name: "Bobby", next: meet.path });
+  expect(late).toMatchObject({ status: 303 });
+  expect(late.headers.get("location")).toBe(meet.path);
+  expect(late.headers.get("set-cookie")).toBeNull();
+  expect(people()).toHaveLength(1);
 });
 
 test("two browsers with two names are two people, each with a name, an event and 15 minutes on the app's host", async () => {
@@ -634,7 +703,15 @@ async function formOf(env: Env, next: string) {
 /** The form's answer. `origin: null` sends none; `length` claims a Content-Length. */
 function posted(
   env: Env,
-  sent: { state: string; cookie: string; name: string; origin?: string | null; length?: string },
+  sent: {
+    state: string;
+    cookie: string;
+    name: string;
+    origin?: string | null;
+    length?: string;
+    next?: string;
+    again?: string;
+  },
 ) {
   const headers = new Headers({ cookie: sent.cookie });
   // null is "send none", which is not the same as "the form's own"
@@ -645,7 +722,12 @@ function posted(
     new Request(FORM, {
       method: "POST",
       headers,
-      body: new URLSearchParams({ state: sent.state, name: sent.name }),
+      body: new URLSearchParams({
+        state: sent.state,
+        name: sent.name,
+        ...(sent.next ? { next: sent.next } : {}),
+        ...(sent.again ? { again: sent.again } : {}),
+      }),
     }),
     env,
     ctx,
