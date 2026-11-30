@@ -178,9 +178,10 @@ test("iterate provide --json prints only states on stdout, the last one as it en
   const file = join(temporary.path, "hello.mjs");
   writeFileSync(file, `export default () => ({ hello: () => "hello" });`);
   using cli = cliConfig("http://127.0.0.1:1");
-  // a name that never resolves (RFC 2606), and the bridge's own key: no sign-in, no browser
+  // a closed port on this machine, and the bridge's own key: no sign-in, no browser. Not a
+  // name that should never resolve (RFC 2606): a sandbox's egress answers for every name
   const key = join(temporary.path, "hello.key");
-  const run = cli.provide([file, "--mind", "mind.invalid", "--key", key, "--json"]);
+  const run = cli.provide([file, "--mind", "localhost", "--key", key, "--json"]);
   expect(await run.exited, run.stderr()).not.toBe(0);
   const states = run
     .stdout()
@@ -189,7 +190,7 @@ test("iterate provide --json prints only states on stdout, the last one as it en
     .map((line) => ProvideState.parse(JSON.parse(line)));
   // the address is checked before any connection: no "connecting"
   expect(states).toEqual([
-    { state: "stopped", why: "iterate.mind.invalid could not be reached. Check the address." },
+    { state: "stopped", why: "localhost could not be reached. Check the address." },
   ]);
 }, 60_000);
 
