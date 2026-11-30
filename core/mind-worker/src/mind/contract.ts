@@ -38,7 +38,7 @@ export const MindContract = defineProcessorContract({
   // The engine reuses a checkpoint reduced under the same version: bump it to re-reduce every root.
   version: "4",
   description:
-    "The mind: where its own creation stands, the identity logs that it was given (the signed records accepted for each mind id, side by side), every context under it (from the announcements each lands on /), the catalog of every repo born under it (from the certificates cross-posted to /), the publication of its config repo, and the image its sandboxes start on.",
+    "The mind: where its own creation stands, the identity logs that it was given (the signed records accepted for each mind id, side by side), the catalog of every repo born under it (from the certificates cross-posted to /), the publication of its config repo, and the image its sandboxes start on.",
   stateSchema: z.object({
     creation: z
       .object({
@@ -56,8 +56,6 @@ export const MindContract = defineProcessorContract({
     repos: z.record(z.string(), z.object({ createdAt: z.string() })).default({}),
     workspaces: z.record(z.string(), z.object({ createdAt: z.string() })).default({}),
     sandboxes: z.record(z.string(), z.object({ createdAt: z.string() })).default({}),
-    // `/` itself is not in it.
-    contexts: z.record(z.string(), z.object({ createdAt: z.string() })).default({}),
     // The newest commit that the root was told of, for each repo directly under /repos: every
     // commit while the mind is being born, then only one that asked for a publication.
     repoTips: z
@@ -189,7 +187,6 @@ export const MindContract = defineProcessorContract({
     "events.iterate.com/mind/configured",
     "events.iterate.com/mind/identity-record-accepted",
     "events.iterate.com/mind/identity-record-refused",
-    "events.iterate.com/itx/child-created",
     "events.iterate.com/repo/created",
     "events.iterate.com/repo/deleted",
     "events.iterate.com/workspace/created",

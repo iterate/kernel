@@ -117,7 +117,24 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
   #publishing = false;
   #newestState: MindState | null = null;
 
-  override reduce({
+  /** A STATE FROM BEFORE 1 DEC 2026 HOLDS `contexts`: a row for every `itx/child-created` on `/`,
+   *  never removed and read by nobody. The state is one storage cell: on iterate.com that map
+   *  was 910 KB of a 1.13 MB state at 9,828 contexts, and near 20,000 the checkpoint would have
+   *  been refused for good (REDUCE_CHECKPOINT_TOO_LARGE). The first event reduced over such a
+   *  state drops the map, whatever the event is; the contract's version is the same, so no root
+   *  reduces its log anew. The mind's contexts are the catalog's (`itx.contexts.list`). */
+  override reduce(
+    args: ReduceArgs<MindState, ConsumedEvent<typeof MindContract>>,
+  ): MindState | undefined {
+    const next = this.#reduced(args);
+    if (!Object.hasOwn(args.state, "contexts")) return next;
+    const { contexts: _dropped, ...kept } = (next || args.state) as MindState & {
+      contexts?: unknown;
+    };
+    return kept;
+  }
+
+  #reduced({
     event,
     state,
   }: ReduceArgs<MindState, ConsumedEvent<typeof MindContract>>): MindState | undefined {
@@ -190,15 +207,6 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
         const { [event.payload.path]: _gone, ...sandboxes } = state.sandboxes;
         return { ...state, sandboxes };
       }
-      case "events.iterate.com/itx/child-created":
-        if (state.contexts[event.payload.childPath]) return undefined;
-        return {
-          ...state,
-          contexts: {
-            ...state.contexts,
-            [event.payload.childPath]: { createdAt: event.createdAt },
-          },
-        };
       // The commit's own fact on `/` is what a log from before `mind/publication-requested`
       // holds: the repo's facet wrote it here for every commit, and the rule was applied here.
       case "events.iterate.com/repo/commit-completed":

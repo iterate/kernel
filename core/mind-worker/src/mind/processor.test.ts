@@ -894,6 +894,89 @@ test("a root born before the identity events gets them: at its first wake its ow
   expect(row).toMatchObject({ did: Array(2).fill("processors.enable mind"), written: 1 });
 });
 
+test("a root whose state holds a row for every context drops them at the next event that it reduces, a cell from the ceiling, and keeps what it published, its repos and its sandboxes; a new context adds nothing", async () => {
+  const childCreated = "events.iterate.com/itx/child-created";
+  // THE ROOT AS A BUILD BEFORE 1 DEC 2026 LEFT IT: its row takes `itx/child-created`, and its
+  // checkpoint holds `contexts`, here within 40 KB of the cell's ceiling (2,093,056 chars).
+  const { root, storage, row, pushed } = rootWithRow([
+    ...MindContract.consumes,
+    childCreated,
+    "events.iterate.com/itx/woken",
+  ]);
+  const before = (await root.stream.append(configuredEvent({}))) as StreamEvent[];
+  const kept = MindContract.stateSchema.parse({
+    creation: { status: "created", offset: 2 },
+    configured: configuredEvent({}).payload,
+    repos: { "/repos/config": { createdAt: "2026-11-24T00:00:00.000Z" } },
+    sandboxes: { "/sandboxes/one": { createdAt: "2026-11-24T00:00:00.000Z" } },
+    repoTips: { "/repos/config": { commitOid: "seed", offset: 5 } },
+    newestAsking: SEED,
+    lastPublicationFactOffset: 6,
+    published: { commits: { "/repos/config": "seed" } },
+  });
+  const contexts: Record<string, { createdAt: string }> = {};
+  for (let size = 0, n = 0; size < 2_050_000; n += 1) {
+    const path = `/agents/claude/a-worker-of-some-card-${String(n).padStart(8, "0")}`;
+    contexts[path] = { createdAt: "2026-11-30T19:14:00.000Z" };
+    size += JSON.stringify({ [path]: contexts[path] }).length - 1;
+  }
+  expect(Object.keys(contexts).length).toBeGreaterThan(20_000);
+  storage.write(
+    "mind",
+    {
+      reducerVersion: MindContract.version,
+      reducedThroughOffset: before.at(-1)!.offset,
+    },
+    { ...kept, contexts },
+    true,
+  );
+  const cell = () => JSON.stringify(storage.read("mind")!.state).length;
+  expect(cell()).toBeGreaterThan(2_050_000);
+
+  // THE DEPLOY OF THIS CODE. One more context, through the old row: the engine hands the
+  // reducer no event that the contract does not consume, so nothing is written. Then the first
+  // event that the root reduces, whatever it is: the map is gone.
+  let incarnation = incarnationOf({ root, storage, row });
+  await pushed(incarnation, [{ type: childCreated, payload: { childPath: "/agents/one-more" } }]);
+  await incarnation.settled();
+  expect(cell()).toBeGreaterThan(2_050_000);
+  const image = {
+    type: "events.iterate.com/mind/sandbox-image-configured",
+    payload: { image: null },
+  };
+  await pushed(incarnation, [image]);
+  expect((await incarnation.engine.snapshot()).state).toEqual(kept);
+  expect(cell()).toBeLessThan(2_000);
+  // the row no longer takes a context's announcement
+  expect(row.consumes).not.toContain(childCreated);
+
+  // 5,000 contexts more, as the old row would still hand them over, and a sandbox: only the
+  // sandbox is in the state
+  row.consumes = [...row.consumes, childCreated];
+  await pushed(incarnation, [
+    ...Array.from({ length: 5_000 }, (_, n) => ({
+      type: childCreated,
+      payload: { childPath: `/agents/later-${n}` },
+    })),
+    {
+      type: "events.iterate.com/sandbox/created",
+      payload: { path: "/sandboxes/two" },
+    },
+  ]);
+  const after = {
+    ...kept,
+    sandboxes: {
+      ...kept.sandboxes,
+      "/sandboxes/two": { createdAt: expect.any(String) },
+    },
+  };
+  expect((await incarnation.engine.snapshot()).state).toEqual(after);
+  expect(cell()).toBeLessThan(2_000);
+  // a restart reads the small checkpoint
+  incarnation = incarnationOf({ root, storage, row });
+  expect((await incarnation.engine.snapshot()).state).toEqual(after);
+});
+
 test("a root that could not look at its own row looks again at its next pass, and then no more in that incarnation", async () => {
   const { root, storage, row, pushed } = rootWithRow([
     ...MindContract.consumes,
