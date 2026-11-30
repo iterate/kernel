@@ -192,6 +192,29 @@ test("a form that is too old goes on only to an app's own sign-in that takes gue
   expect(people()).toHaveLength(1);
 });
 
+test("another site's answer is never shown the form anew: no name, no next and no cookie of its choice", async () => {
+  const { env, people } = stackOf();
+  const meet = await hostSignInOf(env, MEET, "guest");
+  const shown = await formOf(env, meet.next);
+  // the form's cookie is SameSite=Lax, so another site's POST comes without it; with it too
+  for (const cookie of ["", shown.cookie])
+    for (const origin of ["https://evil.test", MEET, null]) {
+      const answer = await posted(env, {
+        state: "old",
+        cookie,
+        name: "Mallory",
+        next: meet.path,
+        origin,
+      });
+      const html = await answer.text();
+      expect([answer.status, html]).toEqual([403, expect.stringContaining("its own page")]);
+      expect(html).not.toContain("<form");
+      expect(html).not.toContain("Mallory");
+      expect(answer.headers.get("set-cookie")).toBeNull();
+    }
+  expect(people()).toEqual([]);
+});
+
 test("two browsers with two names are two people, each with a name, an event and 15 minutes on the app's host", async () => {
   const { env, people } = stackOf();
   const meet = await hostSignInOf(env, MEET, "guest passkey");
