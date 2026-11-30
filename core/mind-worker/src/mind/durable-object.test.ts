@@ -40,12 +40,17 @@ test("a commit of a repo of the published tree asks for a publication once, howe
   ]);
 });
 
-test("while a publication is owed, a commit of any repo directly under /repos asks: that publication may be what makes the repo part of the code", async () => {
+test("a commit of a repo outside the tree does not ask while the root owes a publication: a root's state can hold commits that nothing settled", async () => {
   const mind = mindWith(published({ "/repos/config": "c1" }));
+  // owed, and never settled here: this root has no `mind/configured`, so nothing publishes
   await mind.told("/repos/config", "c2");
-  expect(await mind.told("/repos/words", "w1")).toEqual({ asked: true });
-  expect(await mind.told("/repos/github.com/iterate/core", "g1")).toEqual({ asked: false });
-  expect(mind.requests().map((request) => request?.path)).toEqual(["/repos/config", "/repos/words"]);
+  expect((await mind.facet.snapshot()).state.unpublishedCommits).toHaveLength(1);
+  expect(await mind.told("/repos/words", "w1")).toEqual({ asked: false });
+  expect(mind.requests().map((request) => request?.path)).toEqual(["/repos/config"]);
+  // so nothing overtakes the config's commit: its own publication is not failed as superseded
+  const { state } = await mind.facet.snapshot();
+  expect(state.newestAsking).toMatchObject({ path: "/repos/config", commitOid: "c2" });
+  expect(state.unpublishedCommits).toHaveLength(1);
 });
 
 test("before the first publication every repo's commit asks", async () => {

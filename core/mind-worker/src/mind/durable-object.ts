@@ -131,9 +131,8 @@ export class MindFacet extends StreamProcessorDurableObject<
 
   /** A REPO'S FACET TELLS THE ROOT OF A COMMIT ON ITS MAIN, before it writes the commit's fact on
    *  its own log. The fact itself is never on `/`. When the commit asks for a publication
-   *  (processor.ts `asksForPublication`, read at the head of the log; and while a publication is
-   *  owed, when any repo directly under /repos asks: that publication may be the one that makes
-   *  this repo part of the code), the root gets one
+   *  (processor.ts `asksForPublication`, read at the head of the log: the rule that the reducer
+   *  applied to the commit's fact while that was on `/`), the root gets one
    *  `mind/publication-requested`, under a key made from the fact's own, so a repo that tells
    *  twice asks once. Then the log is read through that event: the publication starts here, also
    *  on a root whose row does not take the event's type yet. Whoever can reach this can ask for a
@@ -142,10 +141,10 @@ export class MindFacet extends StreamProcessorDurableObject<
     const { path, commitOid, key } = CommitLanded.parse(told);
     await this.catchUpFromLog();
     const { state } = await this.snapshot();
-    const asks =
-      isSiblingRepo(path) &&
-      (asksForPublication(state, path) || state.unpublishedCommits.length > 0);
-    if (!asks) return { asked: false };
+    // That rule alone. `unpublishedCommits` says nothing here: a root's state can hold commits
+    // that no publication ever settled (iterate.com held 922 on 30 Nov 2026), and a root that
+    // asked while it held any published anew for each commit of every repo.
+    if (!asksForPublication(state, path)) return { asked: false };
     {
       using itx = this.getItx();
       await itx.append({
