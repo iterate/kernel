@@ -14,7 +14,7 @@ test("the verb rules are read once for a few seconds, and a mail's rule is not a
 });
 
 // held-verb-rules.ts says why a call never waits on another call's read.
-test("a call while another call's read is in flight makes its own read, and never waits on that one", async () => {
+test("before the first read, a call while another call's read is in flight makes its own read, and never waits on that one", async () => {
   const answers: ((answer: { rules: ActRule[] }) => void)[] = [];
   const rules = heldVerbRules(() => new Promise((answer) => answers.push(answer)));
   // the first request's read never answers here, as when its request has ended
@@ -23,6 +23,47 @@ test("a call while another call's read is in flight makes its own read, and neve
   expect(answers).toHaveLength(2);
   answers[1]({ rules: [verb] });
   expect(await second).toEqual([verb]);
+});
+
+test("one call reads rules that are too old: the calls beside it take the last rules and wait for nothing", async () => {
+  vi.useFakeTimers();
+  const answers: ((answer: { rules: ActRule[] }) => void)[] = [];
+  const read = vi.fn(() => new Promise<{ rules: ActRule[] }>((answer) => answers.push(answer)));
+  const rules = heldVerbRules(read, 5_000);
+  const first = rules();
+  answers[0]({ rules: [verb] });
+  await first;
+  await vi.advanceTimersByTimeAsync(5_000);
+
+  const reader = rules();
+  // 285 such calls came to / in one millisecond: each read the vault's gate for itself
+  expect(await Promise.all([rules(), rules(), rules()])).toEqual([[verb], [verb], [verb]]);
+  expect(read).toHaveBeenCalledTimes(2);
+  answers[1]({ rules: [verb, other] });
+  expect(await reader).toEqual([verb, other]);
+  expect(await rules()).toEqual([verb, other]);
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+test("a read of old rules that never answers, as when its request has ended, is read again by the next call after the keeping time", async () => {
+  vi.useFakeTimers();
+  const answers: ((answer: { rules: ActRule[] }) => void)[] = [];
+  const read = vi.fn(() => new Promise<{ rules: ActRule[] }>((answer) => answers.push(answer)));
+  const rules = heldVerbRules(read, 5_000);
+  const first = rules();
+  answers[0]({ rules: [verb] });
+  await first;
+  await vi.advanceTimersByTimeAsync(5_000);
+
+  void rules();
+  await vi.advanceTimersByTimeAsync(4_999);
+  expect(await rules()).toEqual([verb]);
+  expect(read).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
+  const next = rules();
+  expect(read).toHaveBeenCalledTimes(3);
+  answers[2]({ rules: [other] });
+  expect(await next).toEqual([other]);
 });
 
 test("a vault that cannot be reached after a read stops no call and lifts no rule: the last rules stand", async () => {
@@ -98,3 +139,4 @@ function pretendBoundary() {
 
 const verb = ActRule.parse({ verb: "itx.whatsapp.sendMessage" });
 const mail = ActRule.parse({ verb: "email.send" });
+const other = ActRule.parse({ verb: "itx.slack.postMessage" });
