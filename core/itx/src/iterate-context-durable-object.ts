@@ -826,9 +826,18 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     connections: this.#connections,
     pruneSettledRuns: (input) => {
       const dbBytesBefore = this.ctx.storage.sql.databaseSize;
-      const result = this.#stream.pruneSettledRuns(input);
+      const { readers, unknown } = this.#subscriptionDelivery.readersOf([
+        "events.iterate.com/itx/run-requested",
+        "events.iterate.com/itx/run-settled",
+      ]);
+      const result = this.#stream.pruneSettledRuns(input, readers);
       const dbBytesAfter = this.ctx.storage.sql.databaseSize;
-      return { ...result, dbBytesBefore, dbBytesAfter };
+      return {
+        ...result,
+        ...(unknown.length > 0 ? { readersNotChecked: unknown } : {}),
+        dbBytesBefore,
+        dbBytesAfter,
+      };
     },
   });
 

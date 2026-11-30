@@ -720,14 +720,20 @@ export class Stream {
   }
 
   /** Deletes old settled `itx/run-requested` and `itx/run-settled` rows (and their chunks) in one
-   *  bounded batch. Never touches offsets >= head - 100, any in-flight scriptRun, or anything past
-   *  the core reducer checkpoint, so MAX(offset) and live state never move. */
-  pruneSettledRuns(input?: { afterOffset?: number; beforeOffset?: number; limit?: number }): {
+   *  bounded batch. Never touches offsets >= head - 100, any in-flight scriptRun, anything past
+   *  the core reducer checkpoint, or anything a reader in `readers` has still to read, so
+   *  MAX(offset) and live state never move and no cursor finds a row gone. `heldBy` names the
+   *  reader that set the bound. */
+  pruneSettledRuns(
+    input?: { afterOffset?: number; beforeOffset?: number; limit?: number },
+    readers: readonly { name: string; readThroughOffset: number }[] = [],
+  ): {
     deleted: number;
     scanned: number;
     scannedThroughOffset: number;
     atEnd: boolean;
     safeBeforeOffset: number;
+    heldBy?: string;
   } {
     const afterOffset = Math.max(0, Math.floor(input?.afterOffset ?? 0));
     const limit = Math.max(1, Math.min(1_000, Math.floor(input?.limit ?? 500)));
@@ -739,6 +745,13 @@ export class Stream {
     if (input?.beforeOffset !== undefined)
       safeBefore = Math.min(safeBefore, Math.floor(input.beforeOffset));
     for (const active of activeOffsets) if (active > 0) safeBefore = Math.min(safeBefore, active);
+    let heldBy: string | undefined;
+    for (const reader of readers) {
+      if (reader.readThroughOffset + 1 >= safeBefore) continue;
+      safeBefore = Math.max(0, reader.readThroughOffset + 1);
+      heldBy = reader.name;
+    }
+    const held = heldBy === undefined ? {} : { heldBy };
     if (safeBefore <= afterOffset) {
       return {
         deleted: 0,
@@ -746,6 +759,7 @@ export class Stream {
         scannedThroughOffset: afterOffset,
         atEnd: true,
         safeBeforeOffset: safeBefore,
+        ...held,
       };
     }
     const result = this.storage.pruneSettledRuns({
@@ -754,7 +768,7 @@ export class Stream {
       limit,
       skipOffsets: new Set(activeOffsets),
     });
-    return { ...result, safeBeforeOffset: safeBefore };
+    return { ...result, safeBeforeOffset: safeBefore, ...held };
   }
 }
 
@@ -762,6 +776,11 @@ type DurableObjectStorageSlice = {
   sql: SqlStorageHandle;
   transactionSync<T>(closure: () => T): T;
 };
+
+const RUN_ROW_TYPES: readonly string[] = [
+  "events.iterate.com/itx/run-requested",
+  "events.iterate.com/itx/run-settled",
+];
 
 // A SQLite TEXT cell caps around 2 MB (SQLITE_TOOBIG).
 const EVENT_CHUNK_SIZE = 512 * 1024;
@@ -980,22 +999,17 @@ class StreamStorage {
     for (const row of rows) {
       const offset = Number(row.offset);
       if (input.skipOffsets.has(offset)) continue;
-      let headText = String(row.body);
-      if (headText === "") {
-        const chunk0 = this.#sql
-          .exec<{ chunk: string }>(
-            "SELECT chunk FROM event_chunks WHERE offset = ? AND chunk_index = 0",
-            offset,
-          )
-          .toArray()[0];
-        headText = chunk0 ? String(chunk0.chunk) : "";
+      // The row's own type, never a text match alone: an event of another type may carry a run
+      // event in its payload.
+      const body = this.#reassembleBody(offset, String(row.body));
+      if (!RUN_ROW_TYPES.some((type) => body.includes(type))) continue;
+      let type: unknown;
+      try {
+        type = (JSON.parse(body) as { type?: unknown }).type;
+      } catch {
+        continue;
       }
-      if (
-        headText.includes('"type":"events.iterate.com/itx/run-requested"') ||
-        headText.includes('"type":"events.iterate.com/itx/run-settled"')
-      ) {
-        toDelete.push(offset);
-      }
+      if (RUN_ROW_TYPES.includes(type as string)) toDelete.push(offset);
     }
     if (toDelete.length > 0) {
       this.transactionSync(() => {

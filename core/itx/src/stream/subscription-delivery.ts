@@ -539,6 +539,41 @@ export class SubscriptionDelivery {
     return this.#deliveryRecordByName.get(name)?.cursor;
   }
 
+  // What each row that takes an event of one of `types` has read of the log: `readThroughOffset`
+  // is the last offset it will not read again. A facet with no catch-up owed keeps its own
+  // progress, which the stream cannot see: `unknown`. A lent stub is pushed live and reads no log.
+  readersOf(types: readonly string[]): {
+    readers: { name: string; readThroughOffset: number }[];
+    unknown: string[];
+  } {
+    const state = this.#stream.coreReducedState;
+    const readers: { name: string; readThroughOffset: number }[] = [];
+    const unknown: string[] = [];
+    for (const [name, row] of Object.entries(state.subscriptions)) {
+      const taken = types.filter((type) => rowTakes(row, { type } as StreamEvent));
+      // never a copy of an `itx/*` event (`fanOutAdmits`)
+      if (taken.every((type) => row.copy && type.startsWith("events.iterate.com/itx/"))) continue;
+      const record = this.#deliveryRecordByName.get(name);
+      if (targetOwnsProgress(state, row)) {
+        if (record?.cursor?.facetCatchUpOwed)
+          readers.push({ name, readThroughOffset: record.cursor.confirmedOffset });
+        else if (!targetIsLentCallback(state, row)) unknown.push(name);
+        continue;
+      }
+      let readThroughOffset =
+        record?.fanOut?.admittedThroughOffset ??
+        record?.cursor?.confirmedOffset ??
+        row.afterOffset ??
+        row.configuredAtOffset;
+      if (row.resumed && row.resumed.atOffset !== record?.cursor?.resumeAppliedAtOffset)
+        readThroughOffset = Math.min(readThroughOffset, row.resumed.afterOffset ?? Infinity);
+      for (const offset of record?.deliveries.keys() ?? [])
+        readThroughOffset = Math.min(readThroughOffset, offset - 1);
+      readers.push({ name, readThroughOffset });
+    }
+    return { readers, unknown };
+  }
+
   // A new version's: no row of the earlier version is delivered again, nor claims the alarm.
   forgetEverySubscription(): void {
     this.#stream.storage.deleteEverySubscriptionRow();
