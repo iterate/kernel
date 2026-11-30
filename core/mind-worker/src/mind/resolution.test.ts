@@ -90,6 +90,30 @@ test("the probe's load reads the graph that the entrypoint resolved ahead: it tr
     .toEqual([expect.objectContaining({ modules: "resolved-memo" })]);
 });
 
+test("a load of the published entry reads the graph that the publisher resolved ahead: no isolate transpiles it, and none calls the producer", async () => {
+  const info = vi.spyOn(console, "info").mockImplementation(() => {});
+  using tree = await resolvedElsewhere(service()).resolution(FILES);
+  await tree.keepModules("config/worker.ts");
+  const invoke = vi.fn();
+  // as a context loads `itx.config` after the publication's pointer: by the entry's identity
+  const { load } = await prepareConfinedWorker({
+    kind: "worker",
+    owner: "/",
+    where: "workers.get",
+    source: ["itx", "config", "modules"],
+    moduleIdentity: await moduleIdentityOf(FILES, "config/worker.ts", "the mind's config/worker.ts"),
+    mainModule: "config/worker.ts",
+    invoke,
+  } as unknown as Parameters<typeof prepareConfinedWorker>[0]);
+  await (load() as unknown as { getEntrypoint(): { probe(): Promise<void> } })
+    .getEntrypoint()
+    .probe();
+  expect(built).toHaveLength(1);
+  expect(info.mock.calls.map(([line]) => line).filter((line) => line.event === "worker-loader.built"))
+    .toEqual([expect.objectContaining({ modules: "resolved-memo" })]);
+  expect(invoke).not.toHaveBeenCalled();
+});
+
 // A service that records what crosses, in front of the real one.
 function recorded(parts: string[][]): ModuleResolutionService {
   const real = service().tree();

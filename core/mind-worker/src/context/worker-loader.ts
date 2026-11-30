@@ -589,6 +589,12 @@ export async function moduleIdentityOf(
 // loads that follow a publication find it and do not each call the producer. It is one awaited
 // write in the caller's own call: no other request waits on it. It never throws: a resolve or a
 // write that fails is logged, the publication goes on, and a load calls its producer.
+//
+// The resolved memo is kept with the files, under the key that such a load reads first
+// (`produce`). With the files alone, each isolate that loaded the new code first transpiled the
+// graph itself, on its own thread, until one of them had written the memo: 17 to 33 isolates in
+// the 10 s after each publication on 30 Nov 2026, 81 to 1,798 ms each. A resolution that wrote a
+// lock keeps no memo, as a load's.
 export async function keepModulesOfIdentity(
   files: WorkerModules,
   mainModule: string,
@@ -598,9 +604,22 @@ export async function keepModulesOfIdentity(
   // owner "/": the mind's root context publishes
   const publisher = { owner: "/", where };
   const kept = (async () => {
-    const resolved = await resolveModules(files, resolveOptions(where, mainModule, cache));
+    const { store, locks, wroteLock } = lockReadingStore();
+    const resolved = await resolveModules(files, {
+      ...resolveOptions(where, mainModule, cache),
+      store,
+    });
     const kvKey = await keptModulesKey(await identityOfResolved(resolved), mainModule);
-    await putKept(publisher, kvKey, async () => JSON.stringify(resolved.files), aDayFromNow());
+    const expiresAt = aDayFromNow();
+    await putKept(publisher, kvKey, async () => JSON.stringify(resolved.files), expiresAt);
+    if (wroteLock()) return;
+    const worker = enteredThroughPlatform(resolved, PLATFORM_MODULES);
+    await putKept(
+      publisher,
+      await resolvedMemoKey(kvKey, mainModule),
+      () => sealedMemo(worker, locks),
+      expiresAt,
+    );
   })().catch(moduleCacheFailed(publisher, "put"));
   // A publication never waits on the cache for long: after ten seconds it goes on, the write
   // goes on behind it, and the loads that come first call their producer.
