@@ -27,26 +27,44 @@ export function gateOf(boundary: () => Pick<Door, "actRules" | "act">) {
  *  wait for nothing. Each of them read for itself before: / got some 27 reads a second on
  *  30 Nov 2026, as many as 285 in one millisecond, each three Workers away, and every call waited
  *  for its own. So a new rule holds within `keptMs` and the time of one read. A read that has not
- *  answered after `keptMs` may be a request's that has ended: the next call reads again. */
+ *  answered after `keptMs` may be a request's that has ended: the next call reads again.
+ *
+ *  NO CALL TAKES RULES THAT NO READ HAS CONFIRMED FOR `oldestMs` WITHOUT A READ OF ITS OWN: the
+ *  rules say who may do what, and a vault that does not answer must not let a new rule wait
+ *  without end. From then each call waits for its own read, as every call did before.
+ *
+ *  THE NEWEST READ'S RULES STAND, by when the reads began: a slow read that answers after a later
+ *  one must not put older rules back. */
 export function heldVerbRules(
   read: () => Promise<{ rules: ActRule[] }>,
   keptMs = 5_000,
+  oldestMs = 30_000,
 ): () => Promise<readonly ActRule[]> {
   let last: readonly ActRule[] | undefined;
   let keptUntil = 0;
-  let readingSince = 0;
+  let confirmedAt = 0;
+  let reads = 0;
+  let newestAnswered = 0;
+  let reading = { read: 0, since: 0 };
   return async () => {
-    if (last && keptUntil > Date.now()) return last;
-    if (last && readingSince + keptMs > Date.now()) return last;
-    readingSince = Date.now();
+    const now = Date.now();
+    if (last && keptUntil > now) return last;
+    if (last && reading.since + keptMs > now && confirmedAt + oldestMs > now) return last;
+    const mine = (reads += 1);
+    reading = { read: mine, since: now };
     try {
       const { rules } = await read();
-      last = rules.filter((rule) => rule.verb !== EMAIL_SEND);
+      const newest = mine > newestAnswered;
+      last = newest || !last ? rules.filter((rule) => rule.verb !== EMAIL_SEND) : last;
+      if (newest) {
+        newestAnswered = mine;
+        confirmedAt = Date.now();
+      }
     } catch (error) {
       reportIssue("approval.rules-not-read", error);
       if (!last) throw error;
     } finally {
-      readingSince = 0;
+      if (reading.read === mine) reading = { read: 0, since: 0 };
     }
     keptUntil = Date.now() + keptMs;
     return last;
