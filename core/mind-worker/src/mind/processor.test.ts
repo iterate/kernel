@@ -118,14 +118,14 @@ test("a commit asks for a publication when its repo is part of what the mind run
     committed("/repos/github.com/iterate/core", "g1"),
     committed("/repos/stdlib", "s2"),
   );
-  expect(Object.keys(running)).toEqual(["/repos/stdlib s1", "/repos/stdlib s2"]);
+  // stdlib's first commit, from before that publication, is published by it and owed no more
+  expect(Object.keys(running)).toEqual(["/repos/stdlib s2"]);
 
   // after a refused publication, a commit of a repo outside the tree may be what mends it
   const refused = outcome("worker-update-failed", running["/repos/stdlib s2"]!, {
     error: "config/worker.ts imports from /repos/words, which has no commit on main",
   });
   expect(Object.keys(await owedAfter(refused, committed("/repos/words", "w1")))).toEqual([
-    "/repos/stdlib s1",
     "/repos/words w1",
   ]);
 });
@@ -532,7 +532,7 @@ test("a commit whose newer commit's fact came is still a supersession, with its 
   });
 });
 
-test("a commit left owed by its bounded give-up, and overtaken by a newer commit that published, is settled at the next incarnation with one event and no read", async () => {
+test("a commit left owed by its bounded give-up is settled by the publication of a newer commit: the next incarnation writes nothing and reads nothing", async () => {
   vi.useFakeTimers();
   try {
     // nine reads behind the seed's fact, then main at the newer commit
@@ -542,7 +542,8 @@ test("a commit left owed by its bounded give-up, and overtaken by a newer commit
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     await mind.settled();
     expect(mind.current).toMatchObject({ unpublishedCommits: [{ commitOid: "seed", offset: 5 }] });
-    // the newer commit's fact, in the same incarnation: it publishes, and the seed stays owed
+    // the newer commit's fact, in the same incarnation: it publishes main's newest commit, which
+    // holds the seed, so nothing is owed
     const newer = { path: "/repos/config", commitOid: "newer", offset: 8 };
     mind.deliver({
       ...mind.current,
@@ -554,7 +555,7 @@ test("a commit left owed by its bounded give-up, and overtaken by a newer commit
     await mind.settled();
     expect(mind.current).toMatchObject({
       published: { commits: { "/repos/config": "newer" } },
-      unpublishedCommits: [{ commitOid: "seed", offset: 5 }],
+      unpublishedCommits: [],
     });
     const before = { reads: mind.headReads, facts: mind.platformFacts.length };
     mind.restart();
@@ -565,10 +566,42 @@ test("a commit left owed by its bounded give-up, and overtaken by a newer commit
       reads: mind.headReads - before.reads,
       facts: mind.platformFacts.slice(before.facts),
       owed: mind.current.unpublishedCommits,
-    }).toEqual({ reads: 0, facts: [superseded("seed", 5, "newer")], owed: [] });
+    }).toEqual({ reads: 0, facts: [], owed: [] });
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("a publication settles every commit owed from before it, also one whose own outcome never reached the state, and leaves a commit that came after it owed", () => {
+  const mind = mindOf({ owes: false, head: "newer", probed: aConfig });
+  const owed = (commitOid: string, offset: number) => ({ path: "/repos/config", commitOid, offset });
+  // three commits of long ago, whose outcomes this reducer never took; the commit that publishes
+  // now; and one that landed while it ran
+  const state: MindState = {
+    ...mind.state,
+    newestAsking: owed("after", 9),
+    unpublishedCommits: [owed("a", 2), owed("b", 3), owed("c", 5), owed("newer", 8), owed("after", 9)],
+  };
+  const reduced = new MindProcessor(
+    () => ({}) as never,
+    () => ({}) as never,
+  ).reduce({
+    event: {
+      type: "events.iterate.com/mind/worker-updated",
+      offset: 10,
+      payload: {
+        trigger: { path: "/repos/config", commitOid: "newer" },
+        generation: 8,
+        commits: { "/repos/config": "newer" },
+        modules: {},
+      },
+    },
+    state,
+  } as unknown as Parameters<MindProcessor["reduce"]>[0]);
+  expect(reduced).toMatchObject({
+    unpublishedCommits: [owed("after", 9)],
+    published: { commits: { "/repos/config": "newer" } },
+  });
 });
 
 test("a checkpoint of the older build that holds an owed commit a newer one overtook settles it at its first wake, with one event and no read", async () => {

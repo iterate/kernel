@@ -238,9 +238,12 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
         const { commits, generation } = event.payload;
         return {
           ...state,
-          unpublishedCommits: state.unpublishedCommits.filter(
-            ({ offset }) => offset !== generation,
-          ),
+          // A publication publishes every repo's newest commit, so it settles each commit owed
+          // from before it too. One that only its own outcome settled could stay owed for good:
+          // an outcome that this reducer cannot read (an older build's) holds the key that the
+          // next incarnation's supersession would land under, so that never landed, and each
+          // start tried it again for every such commit (iterate.com, 30 Nov 2026: 922 of them).
+          unpublishedCommits: state.unpublishedCommits.filter(({ offset }) => offset > generation),
           lastPublicationFactOffset: event.offset,
           published: { commits },
           publicationRefused: false,
