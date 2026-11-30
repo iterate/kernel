@@ -627,6 +627,7 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
           return state.repos[repoPath] ? await publisher.head(repoPath) : null;
         },
         filesOf: (repoPath, commitOid) => publisher.files(repoPath, commitOid),
+        importedFolders: (files, entry, where) => publisher.importedFolders(files, entry, where),
       });
       const { mainModule, modules, missing } = await probedConfig(files, publisher);
       return {

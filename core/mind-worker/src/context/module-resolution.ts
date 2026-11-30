@@ -51,8 +51,9 @@ type CachedFileModule = {
   code: string;
 };
 
-/** Per-publication cache of transpiled/parsed source files and static file modules, so resolving
- *  many entry modules against the same tree transforms and parses each file at most once. */
+/** Cache of transpiled/parsed source files and static file modules, so resolving many entry
+ *  modules against the same tree transforms and parses each file at most once. An entry is used
+ *  only for the text it was made from, so one cache may serve the trees of many publications. */
 export type ResolutionCache = {
   parsed: Map<string, AnalyzedSourceFile>;
   fileModules: Map<string, CachedFileModule>;
@@ -200,6 +201,23 @@ function stripTypes(code: string, name: string, where: string): string {
   }
 }
 
+/** A source file as JavaScript, with its imports. With a cache, a file whose text is the text
+ *  that the cache holds is neither transpiled nor parsed again. `name` is what an error calls it. */
+function analyzedFile(
+  path: string,
+  authored: string,
+  name: string,
+  where: string,
+  cache: ResolutionCache | undefined,
+): AnalyzedSourceFile {
+  const known = cache?.parsed.get(path);
+  if (known && known.authored === authored) return known;
+  const code = /\.m?ts$/.test(path) ? stripTypes(authored, path, where) : authored;
+  const analyzed = { authored, code, ...analyzeImports(code, name, where) };
+  cache?.parsed.set(path, analyzed);
+  return analyzed;
+}
+
 const PackageManifest = z.object({
   main: z.string().optional(),
   dependencies: z.record(z.string(), z.string()).optional(),
@@ -312,6 +330,7 @@ export function importedTopFolders(
   source: SourceFiles,
   entry: string,
   where: string,
+  cache?: ResolutionCache,
 ): { folder: string; importedBy: string }[] {
   const folders = new Map<string, string>();
   const seen = new Set([entry]);
@@ -320,9 +339,8 @@ export function importedTopFolders(
     const path = queue.pop()!;
     const authored = source[path];
     if (typeof authored !== "string") continue;
-    const code = /\.m?ts$/.test(path) ? stripTypes(authored, path, where) : authored;
     const ownRepo = path.split("/")[0]!;
-    for (const { specifier } of importsOf(code, path, where)) {
+    for (const { specifier } of analyzedFile(path, authored, path, where, cache).imports) {
       const named = pathInRepos(specifier);
       if (!named && !isRelative(specifier)) continue;
       // a name that is no path of a repo is the loader's to refuse (`resolveModules`)
@@ -439,16 +457,11 @@ export async function resolveModules(
     const authored = source[path]!;
     if (typeof authored !== "string")
       throw new Error(`${where}: ${path} is not text, so it is not a module`);
-    let analyzed = cache?.parsed.get(path);
-    if (!analyzed || analyzed.authored !== authored) {
-      const code = /\.m?ts$/.test(path) ? stripTypes(authored, path, where) : authored;
-      const { imports, hasImportMeta } = analyzeImports(code, name, where);
-      analyzed = { authored, code, imports, hasImportMeta };
-      cache?.parsed.set(path, analyzed);
-      if (++parsedSinceYield >= 8) {
-        parsedSinceYield = 0;
-        await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      }
+    const known = cache?.parsed.get(path);
+    const analyzed = analyzedFile(path, authored, name, where, cache);
+    if (analyzed !== known && ++parsedSinceYield >= 8) {
+      parsedSinceYield = 0;
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
     }
     const { code, imports, hasImportMeta } = analyzed;
     const edits: SpecifierEdit[] = [];

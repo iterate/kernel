@@ -279,20 +279,7 @@ export async function prepareConfinedWorker(
       return { worker: remembered, modules: "resolved-memo", resolveMs: Date.now() - started };
     }
     const { files, keep, expiresAt } = await getModules();
-    // a resolution that wrote a lock keeps no memo: the next one reads what KV kept
-    const locks = new Map<string, string>();
-    let wroteLock = false;
-    const store = {
-      get: async (key: string) => {
-        const value = await env.MIND_KV.get(key);
-        if (value) locks.set(key, value);
-        return value;
-      },
-      put: (key: string, value: string) => {
-        wroteLock = true;
-        return env.MIND_KV.put(key, value);
-      },
-    };
+    const { store, locks, wroteLock } = lockReadingStore();
     started = Date.now();
     const resolved = await resolveModules(files, {
       ...resolveOptions(where, mainModule),
@@ -304,33 +291,12 @@ export async function prepareConfinedWorker(
     const isNamed = () => (namedCheck ||= isTheNamedCode(resolved).catch(() => false));
     keep?.(resolved, isNamed);
     // owned here before the write's turn: the loader has `worker`'s objects
-    const snapshot = {
-      mainModule: worker.mainModule,
-      modules: { ...worker.modules },
-      compatibilityFlags: worker.compatibilityFlags ? [...worker.compatibilityFlags] : null,
-    };
-    if (!wroteLock && expiresAt !== undefined)
+    const snapshot = { ...worker, modules: { ...worker.modules } };
+    if (!wroteLock() && expiresAt !== undefined)
       keepInKv(
         opts,
         await memoKey,
-        async () => {
-          if (!(await isNamed())) return undefined;
-          const lockHashes: Record<string, string> = {};
-          for (const [key, value] of locks) lockHashes[key] = await sha256Hex(value);
-          // a source file under a platform module's name keeps its own text
-          const isPlatformCopy = ([name, code]: [string, ModuleMap[string]]) =>
-            Object.hasOwn(PLATFORM_MODULES.modules, name) &&
-            PLATFORM_MODULES.modules[name] === code;
-          const entries = Object.entries(snapshot.modules);
-          const payload = JSON.stringify({
-            mainModule: snapshot.mainModule,
-            modules: Object.fromEntries(entries.filter((entry) => !isPlatformCopy(entry))),
-            platformModules: entries.filter(isPlatformCopy).map(([name]) => name),
-            compatibilityFlags: snapshot.compatibilityFlags,
-            locks: lockHashes,
-          } satisfies z.infer<typeof ResolvedMemo>);
-          return `${await sha256Hex(payload)}\n${payload}`;
-        },
+        async () => ((await isNamed()) ? sealedMemo(snapshot, locks) : undefined),
         expiresAt,
       );
     return { worker, modules: "transformed", resolveMs };
@@ -500,6 +466,42 @@ const keptModulesKey = async (moduleIdentity: string, mainModule: string | undef
     JSON.stringify([LOADED_CODE_FORMAT, `module:${moduleIdentity}`, mainModule]),
   )}`;
 
+// A resolution's store: `locks` is every module lock that it read. A resolution that wrote a lock
+// keeps no memo: the next one reads what KV kept.
+function lockReadingStore() {
+  const locks = new Map<string, string>();
+  let wrote = false;
+  const store = {
+    get: async (key: string) => {
+      const value = await env.MIND_KV.get(key);
+      if (value) locks.set(key, value);
+      return value;
+    },
+    put: (key: string, value: string) => {
+      wrote = true;
+      return env.MIND_KV.put(key, value);
+    },
+  };
+  return { store, locks, wroteLock: () => wrote };
+}
+
+async function sealedMemo(worker: StartedWorker, locks: Map<string, string>): Promise<string> {
+  const lockHashes: Record<string, string> = {};
+  for (const [key, value] of locks) lockHashes[key] = await sha256Hex(value);
+  // a source file under a platform module's name keeps its own text
+  const isPlatformCopy = ([name, code]: [string, ModuleMap[string]]) =>
+    Object.hasOwn(PLATFORM_MODULES.modules, name) && PLATFORM_MODULES.modules[name] === code;
+  const entries = Object.entries(worker.modules);
+  const payload = JSON.stringify({
+    mainModule: worker.mainModule,
+    modules: Object.fromEntries(entries.filter((entry) => !isPlatformCopy(entry))),
+    platformModules: entries.filter(isPlatformCopy).map(([name]) => name),
+    compatibilityFlags: worker.compatibilityFlags ? [...worker.compatibilityFlags] : null,
+    locks: lockHashes,
+  } satisfies z.infer<typeof ResolvedMemo>);
+  return `${await sha256Hex(payload)}\n${payload}`;
+}
+
 // a change to `ResolvedMemo` is a new prefix
 async function resolvedMemoKey(source: string, mainModule: string | undefined): Promise<string> {
   // null: the esm origin's place, kept so the key is as stored
@@ -613,6 +615,34 @@ export async function keepModulesOfIdentity(
       where,
       waitedMs: 10_000,
     });
+}
+
+// THE RESOLVED MEMO OF FILES THAT A LOAD WILL HAND IN AS ITS SOURCE, kept before that load: the
+// load then reads the memo and resolves nothing (`produce`). A publication's probe is such a load,
+// in `/`: the publisher resolves the probe's graph where it resolves the rest (mind/resolution.ts),
+// and `/` transpiles no file. The key is the one that `prepareConfinedWorker` reads for the same
+// files in the same order. It never throws: with no memo, the load resolves the files itself.
+export async function keepResolvedMemoOf(
+  files: WorkerModules,
+  mainModule: string,
+  where: string,
+  cache?: ResolutionCache,
+): Promise<void> {
+  const publisher = { owner: "/", where };
+  try {
+    const { store, locks, wroteLock } = lockReadingStore();
+    const resolved = await resolveModules(files, {
+      ...resolveOptions(where, mainModule, cache),
+      store,
+    });
+    if (wroteLock()) return;
+    const worker = enteredThroughPlatform(resolved, PLATFORM_MODULES);
+    const source = `content:${await sha256Hex(JSON.stringify(files))}`;
+    const kvKey = await resolvedMemoKey(source, mainModule);
+    await putKept(publisher, kvKey, () => sealedMemo(worker, locks), aDayFromNow());
+  } catch (error) {
+    moduleCacheFailed(publisher, "put")(error);
+  }
 }
 
 function identityOfResolved(resolved: ResolvedWorker): Promise<string> {

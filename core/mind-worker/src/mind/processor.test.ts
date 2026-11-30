@@ -10,6 +10,7 @@ import { expect, test, vi } from "vitest";
 import { newIdentityLog } from "../../../lib/src/test-support/identity-log.ts";
 import { MindContract, type MindState } from "./contract.ts";
 import { MindProcessor } from "./processor.ts";
+import { importedTopFolders } from "../context/module-resolution.ts";
 import type { MindPublisher } from "./publication.ts";
 
 test("a commit of a repo that the mind's code imports from publishes the newest commit of every repo of the tree, and names them", async () => {
@@ -1026,15 +1027,23 @@ function mindOf({
       published.push(`files ${repoPath}`);
       return repos[repoPath]!;
     },
-    identityOf: async (_files, mainModule) => {
-      published.push(`identity ${mainModule}`);
-      return "identity";
-    },
+    importedFolders: async (files, entry, where) => importedTopFolders(files, entry, where),
+    resolution: async () => ({
+      identitiesOf: async (modules) =>
+        Object.fromEntries(
+          modules.map((module) => {
+            published.push(`identity ${module}`);
+            return [module, { identity: "identity" }];
+          }),
+        ),
+      keepProbeResolved: async () => {},
+      keepModules: async (mainModule) => void published.push(`keep ${mainModule}`),
+      [Symbol.dispose]: () => {},
+    }),
     probe: async () => {
       published.push("probe");
       return probed;
     },
-    keepModules: async (_files, mainModule) => void published.push(`keep ${mainModule}`),
     // The platform's fact lands on `/` and is delivered to this processor before the publication's
     // own work returns: the order a root's log gives.
     appendAsPlatform: async (...events: StreamEventInput[]) => {

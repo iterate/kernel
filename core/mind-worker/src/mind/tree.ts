@@ -91,6 +91,12 @@ export async function gatheredTree(input: {
   entry: MindRepos["entry"];
   commitOf: (repoPath: string) => Promise<string | null>;
   filesOf: (repoPath: string, commitOid: string) => Promise<SourceFiles>;
+  /** `importedTopFolders`, for a caller that reads the tree's code elsewhere (resolution.ts). */
+  importedFolders?: (
+    files: SourceFiles,
+    entry: string,
+    where: string,
+  ) => Promise<{ folder: string; importedBy: string }[]>;
 }): Promise<{ files: SourceFiles; commits: TreeCommits }> {
   const { entry } = input;
   const commits: TreeCommits = {};
@@ -109,9 +115,12 @@ export async function gatheredTree(input: {
   await read(entry.repo, null);
   for (;;) {
     const files = mergedTree(entry, filesByRepo);
-    const unread = importedTopFolders(files, entryModuleOf(entry), "the mind's code").filter(
-      ({ folder }) => !commits[REPOS + folder],
+    const imported = await (input.importedFolders ?? importedTopFolders)(
+      files,
+      entryModuleOf(entry),
+      "the mind's code",
     );
+    const unread = imported.filter(({ folder }) => !commits[REPOS + folder]);
     if (unread.length === 0) return { files, commits };
     for (const { folder, importedBy } of unread) await read(REPOS + folder, importedBy);
   }

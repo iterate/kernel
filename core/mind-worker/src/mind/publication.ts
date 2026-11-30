@@ -2,7 +2,6 @@
 // `IterateConfigEntrypoint` that constructs. Only the platform writes the pointer, `itx.config`
 // (caller.ts `refuseNonPlatformWrites`).
 import type { ItxExpression } from "iterate/expression";
-import { failureKind, isPlatformFailureKind } from "iterate/platform-retry";
 import type { StreamEventInput } from "iterate/stream/processor";
 import { z } from "zod";
 import type { WorkerManifest } from "core-itx";
@@ -14,15 +13,31 @@ import type { TreeCommits } from "./tree.ts";
 // the tree of several repos.
 type RepoFiles = Record<string, string | { base64: string }>;
 
+/** Why a module did not resolve: the code's own fault. */
+export type ModuleIdentities = Record<string, { identity: string } | { error: string }>;
+
+/** THE MODULE RESOLUTION OF ONE TREE, for the steps of one publication (resolution.ts). */
+export type TreeResolver = Disposable & {
+  /** The identity of each module, and why for one that does not resolve. */
+  identitiesOf(modules: string[]): Promise<ModuleIdentities>;
+  // resolves the probe's graph where the probe's load reads it; a failure leaves the load to resolve it
+  keepProbeResolved(module: string, code: string): Promise<void>;
+  // keeps the module's files where a load under its identity reads them; a failed write is logged
+  keepModules(mainModule: string): Promise<void>;
+};
+
 export type MindPublisher = {
   /** The newest commit of the repo's `main`, or null when it has none. */
   head(repoPath: string): Promise<string | null>;
   files(repoPath: string, commitOid: string): Promise<RepoFiles>;
-  // throws when it does not resolve
-  identityOf(files: RepoFiles, mainModule: string): Promise<string>;
+  /** `importedTopFolders` (context/module-resolution.ts). */
+  importedFolders(
+    files: RepoFiles,
+    entry: string,
+    where: string,
+  ): Promise<{ folder: string; importedBy: string }[]>;
+  resolution(files: RepoFiles): Promise<TreeResolver>;
   probe(files: RepoFiles, mainModule: string): Promise<unknown>;
-  // keeps the module's files where a load under its identity reads them; a failed write is logged
-  keepModules(files: RepoFiles, mainModule: string): Promise<void>;
   appendAsPlatform(...events: StreamEventInput[]): Promise<unknown>;
 };
 
@@ -30,7 +45,7 @@ export type MindPublisher = {
 // meets it again.
 export async function probedConfig(
   files: RepoFiles,
-  publisher: Pick<MindPublisher, "identityOf" | "probe" | "keepModules">,
+  publisher: Pick<MindPublisher, "resolution" | "probe">,
 ): Promise<{
   mainModule: string;
   modules: WorkerManifest["modules"];
@@ -39,34 +54,34 @@ export async function probedConfig(
   const { entry } = readPackage(files, "the mind's code");
   if (Object.hasOwn(files, PROBE_MODULE))
     throw new Error(`${PROBE_MODULE} is the platform's publication probe: rename that file`);
+  using resolver = await publisher.resolution(files);
   // The entry must load. Any other file at a repo's root is one of the mind's modules only when
   // it loads as a Worker's module: a script for a laptop that sits there is left out, and no
-  // facet's class can live in it. Sequential and yielding between modules so a publication inside
-  // the root DO neither holds N resolved graphs in heap at once nor starves incoming RPCs.
-  const others: (readonly [string, string])[] = [];
-  for (const module of publishedModules(files)) {
-    if (module === entry) continue;
-    try {
-      others.push([module, await publisher.identityOf(files, module)] as const);
-    } catch (error) {
-      if (isPlatformFailureKind(failureKind(error))) throw error;
+  // facet's class can live in it.
+  const candidates = publishedModules(files).filter((module) => module !== entry);
+  const found = await resolver.identitiesOf([...candidates, entry]);
+  const identityOf = (module: string) => found[module] ?? { error: "it was not resolved" };
+  const ofEntry = identityOf(entry);
+  if ("error" in ofEntry) throw new Error(ofEntry.error);
+  const identities: (readonly [string, string])[] = [[entry, ofEntry.identity]];
+  for (const module of candidates) {
+    const answer = identityOf(module);
+    if ("identity" in answer) identities.push([module, answer.identity]);
+    else
       console.info({
         event: "mind.file-is-no-module",
         namespace: "mind",
         message: "a file at a repo's root does not load as a Worker's module, so it is not one of the mind's modules",
         module,
-        error: error instanceof Error ? error.message : String(error),
+        error: answer.error,
       });
-    }
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
   }
-  const identities = [
-    [entry, await publisher.identityOf(files, entry)] as const,
-    ...others,
-  ];
   const modules = identities.map(([module]) => module);
-  const probeSource = { ...files, [PROBE_MODULE]: probeModule(entry, modules) };
-  const answer = ProbeAnswer.parse(await publisher.probe(probeSource, PROBE_MODULE));
+  const probe = probeModule(entry, modules);
+  await resolver.keepProbeResolved(PROBE_MODULE, probe);
+  const answer = ProbeAnswer.parse(
+    await publisher.probe({ ...files, [PROBE_MODULE]: probe }, PROBE_MODULE),
+  );
   if (!answer.configEntrypoint)
     throw new Error(
       `${entry}'s default export is not an IterateConfigEntrypoint (iterate/sdk): every context's events are delivered to its deliverEvent`,
@@ -77,7 +92,7 @@ export async function probedConfig(
     );
   // Before the pointer is appended, so the isolates that load the new config read the files from KV
   // and do not each ask the repo for the commit. A commit the probe refused keeps nothing.
-  await publisher.keepModules(files, entry);
+  await resolver.keepModules(entry);
   return {
     mainModule: entry,
     missing: answer.missing,
