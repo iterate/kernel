@@ -177,4 +177,12 @@ void test("the mind's code is a module of one of the repos it is born with, each
   // an origin is a URL or null, never left out
   assert.equal(parsed({ repos: [{ path: "/repos/config" }] }).success, false);
   assert.equal(parsed({ repos: [] }).success, false);
+  // what of the origin is cloned, when not its main: a branch as its ref, or a commit's whole id
+  const at = (ref: string) =>
+    parsed({ repos: [{ path: "/repos/config", origin: "https://git.example.org/repos/c", ref }] })
+      .success;
+  assert.equal(at("refs/heads/ada/try-it"), true);
+  assert.equal(at("aaaaabbbbbccccc111112222233333aaaaabbbbb"), true);
+  assert.equal(at("next"), false);
+  assert.equal(at("aaaaabbbbbcc"), false);
 });

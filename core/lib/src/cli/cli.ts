@@ -421,13 +421,19 @@ const launcherProcedures = {
           .string()
           .optional()
           .describe(
-            "For a new mind: the https address of the kernel repo (default: https://git.iterate.com/repos/kernel, or none with --source). The deploy builds it, and the mind clones it at birth as its own /repos/kernel. Refused over a mind that is there, whose own /repos/kernel is what a deploy builds",
+            "For a new mind: the https address of the kernel repo (default: https://git.iterate.com/repos/kernel, or none with --source). The deploy builds it, and the mind clones it at birth as its own /repos/kernel. /tree/<branch> or /commit/<the commit's whole id> after the address names a branch or one commit of it. Refused over a mind that is there, whose own /repos/kernel is what a deploy builds",
           ),
         configRepo: z
           .string()
           .optional()
           .describe(
-            "For a new mind: the https address of the repo that its config starts as (default: https://git.iterate.com/repos/config-template). The mind clones it at birth as its own /repos/config, and the repos that its package.json names from beside it. none starts the mind with empty repos, which get their code by pushes. Refused over a mind that is there",
+            "For a new mind: the https address of the repo that its config starts as (default: https://git.iterate.com/repos/config-template). The mind clones it at birth as its own /repos/config, and the repos that its package.json names from beside it. /tree/<branch> or /commit/<the commit's whole id> after the address names a branch or one commit of it. none starts the mind with empty repos, which get their code by pushes. Refused over a mind that is there",
+          ),
+        repo: z
+          .array(z.string())
+          .optional()
+          .describe(
+            "For a new mind, once for each repo: /repos/<name>=<address>, where the mind clones that repo from at birth. The address is the repo's page in a mind's git app: https://git.<domain>/repos/<name> for its main, with /tree/<branch> after it for a branch, or /commit/<the commit's whole id of 40 characters> for one commit. It wins over what the config repo's package.json says of that repo, and /repos/kernel and /repos/config may be named so. Anyone must be able to read the repo. Refused over a mind that is there",
           ),
         zones: z
           .string()

@@ -230,10 +230,19 @@ What it does, in order:
      names (`"@repos/stdlib": "../stdlib"`) from beside that address. The mind clones with no
      credential. So before anything changes the command asks each of those addresses for its
      `main` with none, and stops with the ones that did not answer.
+     `--repo /repos/<name>=<address>`, once for each repo, says where the mind clones that repo
+     from, and wins over what package.json says of it. An address is the repo's page in a mind's
+     git app: `https://git.<domain>/repos/<name>` is its `main`,
+     `.../repos/<name>/tree/<branch>` a branch (all that follows `tree/`), and
+     `.../repos/<name>/commit/<id>` one commit, by its whole id of 40 characters. The mind's own
+     `main` of that repo starts there. `--kernel-repo` and `--config-repo` take the same forms,
+     and `--repo` may name `/repos/kernel` or `/repos/config` in their place. A commit's id cut
+     short, a file's page (`blob/`) and a folder under a repo are refused.
    - **A mind that is there:** its own `/repos/kernel`, read with the Cloudflare access the
      command holds. Nothing is fetched from outside the mind. So a deploy for another reason
      builds the same kernel again, and a new kernel arrives by a pull or a merge into that repo
-     first. `--kernel-repo` and `--config-repo` are refused here: they are for a birth.
+     first. `--kernel-repo`, `--config-repo` and `--repo` are refused here: they are for a
+     birth.
    - **`--source <folder>`:** a checkout on this computer, whatever it holds, over any mind. For
      someone who works on the kernel, and for the mind that hosts the source.
 

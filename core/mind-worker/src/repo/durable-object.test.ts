@@ -235,6 +235,44 @@ test("a pull's merge fetches its two tips one after the other", async () => {
   expect(git).toMatchObject({ packs: 2, mostPacksInFlight: 1 });
 });
 
+test("a pull that names a ref brings that branch of the remote, or that one commit, into main", async () => {
+  const [proposal, theirs, ours] = await commitsOf(["a proposal", "two", "one"]);
+  const remote = "https://origin.example/config.git";
+  const served = () =>
+    serveGit(repo.storage, [proposal!, theirs!, ours!], {
+      artifacts: ours!.oid,
+      origin: theirs!.oid,
+      branches: { "ada/try-it": proposal!.oid },
+    });
+  let repo = repoWith([]);
+  let git = served();
+  // the branch's tip, not main's
+  expect(await repo.facet.pull({ remote, ref: "refs/heads/ada/try-it" }, git.fetch)).toEqual({
+    status: "updated",
+    commitOid: proposal!.oid,
+    previousOid: ours!.oid,
+  });
+  // a commit is asked for by its id: the remote is not asked what its refs are
+  repo = repoWith([]);
+  git = served();
+  expect(await repo.facet.pull({ remote, ref: proposal!.oid }, git.fetch)).toEqual({
+    status: "updated",
+    commitOid: proposal!.oid,
+    previousOid: ours!.oid,
+  });
+  await expect(repo.facet.pull({ remote, ref: "refs/heads/none" }, git.fetch)).rejects.toThrow(
+    "has no refs/heads/none to pull",
+  );
+  // a ref is a branch's whole ref or a whole id: a short id and a bare name are refused
+  await expect(repo.facet.pull({ remote, ref: "next" }, git.fetch)).rejects.toThrow();
+  await expect(
+    repo.facet.pull({ remote, ref: proposal!.oid.slice(0, 12) }, git.fetch),
+  ).rejects.toThrow();
+  await expect(repo.facet.push({ remote, ref: proposal!.oid } as never, git.fetch)).rejects.toThrow(
+    "a push sends main, and takes no ref",
+  );
+});
+
 /** A created repo at PATH whose main holds `oids`, newest first, and a facet that hosts it. */
 function repoWith(oids: string[]) {
   const own = memoryStream(PATH);

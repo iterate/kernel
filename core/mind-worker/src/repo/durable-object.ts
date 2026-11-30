@@ -55,6 +55,8 @@ import {
 import { blobOf, filePath } from "./remote-commit.ts";
 
 const REF = "refs/heads/main";
+/** What a pull may name of its remote: a branch as its ref, or one commit by its whole id. */
+const PulledRef = z.string().regex(/^(refs\/heads\/\S+|[a-f0-9]{40})$/);
 /** The commit whose `repo/commit-completed` landed last (`#commitFact`). */
 const LANDED_KEY = "commit-fact-landed";
 /** The offset of the push to main whose fact is settled: landed for it, or for a newer tip
@@ -767,25 +769,38 @@ export class RepoFacet extends StreamProcessorDurableObject<
     return { origin };
   }
 
-  pull(options?: { remote?: string; force?: boolean }, egress?: Egress): Promise<RepoSyncResult> {
+  // `ref` names what of the remote comes into our main: a ref of it (`refs/heads/<branch>`), or
+  // one commit by its whole id, which is asked for as it is. With none it is the remote's main.
+  pull(
+    options?: { remote?: string; force?: boolean; ref?: string },
+    egress?: Egress,
+  ): Promise<RepoSyncResult> {
     return this.#serialized(() => this.#pull(options, egress));
   }
   async #pull(options: unknown, egress: Egress | undefined): Promise<RepoSyncResult> {
     const path = await this.#created();
-    const { remote, force } = await this.#syncOptions(options, egress);
+    const { remote, force, ref = REF } = await this.#syncOptions(options, egress);
     const artifacts = await this.#transport("write");
     const [ours = null, theirs = null] = await Promise.all([
       artifacts.tipOf(REF),
-      remote.transport.tipOf(REF),
+      /^[a-f0-9]{40}$/.test(ref) ? ref : remote.transport.tipOf(ref),
     ]);
     await this.#settleOwedFact(ours);
-    if (!theirs) throw new Error(`repo ${path}: ${remote.shown} has no main to pull`);
+    if (!theirs)
+      throw new Error(
+        `repo ${path}: ${remote.shown} has no ${ref === REF ? "main" : ref} to pull`,
+      );
     if (theirs === ours) return { status: "up-to-date", commitOid: ours, previousOid: ours };
     const pack = await remote.transport.fetchPack({ wants: [theirs], haves: ours ? [ours] : [] });
     if (ours && !force && !commitReaches(await parseBounded(pack), theirs, ours)) {
       if (await reaches(artifacts, ours, theirs))
         return { status: "up-to-date", commitOid: ours, previousOid: ours };
-      throw notFastForward(path, `${remote.shown}'s main does not contain ours`, ours, theirs);
+      throw notFastForward(
+        path,
+        `${remote.shown}'s ${ref === REF ? "main" : ref} does not contain ours`,
+        ours,
+        theirs,
+      );
     }
     this.#snapshotMemo = null;
     const [before, after] = await Promise.all([
@@ -820,7 +835,8 @@ export class RepoFacet extends StreamProcessorDurableObject<
     egress?: Egress,
   ): Promise<RepoSyncResult> {
     const path = await this.#created();
-    const { remote, force } = await this.#syncOptions(options, egress);
+    const { remote, force, ref } = await this.#syncOptions(options, egress);
+    if (ref) throw codedError("INVALID_INPUT", `repo ${path}: a push sends main, and takes no ref`);
     const artifacts = await this.#transport("read");
     const [ours = null, theirs = null] = await Promise.all([
       artifacts.tipOf(REF),
@@ -854,9 +870,16 @@ export class RepoFacet extends StreamProcessorDurableObject<
         "INVALID_INPUT",
         `repo ${this.#path}: a pull or push goes through its caller's egress — call it on itx.repos.get(path)`,
       );
-    const { remote: named, force = false } =
-      z
-        .object({ remote: z.string().optional(), force: z.boolean().optional() })
+    const {
+      remote: named,
+      force = false,
+      ref,
+    } = z
+        .object({
+          remote: z.string().optional(),
+          force: z.boolean().optional(),
+          ref: PulledRef.optional(),
+        })
         .strict()
         .optional()
         .parse(options) ?? {};
@@ -872,7 +895,7 @@ export class RepoFacet extends StreamProcessorDurableObject<
       authorization,
       fetch: egress,
     });
-    return { force, remote: { transport, shown: redactRemote(url) } };
+    return { force, ref, remote: { transport, shown: redactRemote(url) } };
   }
 
   writeFile(

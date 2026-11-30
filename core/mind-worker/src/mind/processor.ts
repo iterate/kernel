@@ -354,9 +354,11 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
   }
 
   /** THE REPOS THAT THE MIND IS BORN WITH AND DOES NOT HAVE YET are made, and cloned where there
-   *  is somewhere to clone them from. First the repos that the deploy named (the kernel's and the
-   *  entry repo, each with its origin). Then the repos that the entry repo's package.json names
-   *  (tree.ts `reposNamedIn`), each from beside where the entry repo came from (`originBeside`).
+   *  is somewhere to clone them from. First the repos that the deploy named (the kernel's, the
+   *  entry repo and any that `--repo` named, each with its origin, and with its `ref` when the
+   *  clone is of a branch or of one commit and not of the origin's main). Then the repos that the
+   *  entry repo's package.json names and the deploy did not (tree.ts `reposNamedIn`), each from
+   *  beside where the entry repo came from (`originBeside`).
    *  This runs while the mind is being born and never after: a repo that exists is never
    *  touched, and a created mind fetches nothing. One case is tried again: a repo with an origin
    *  and still no commit is a clone that did not finish, once in each incarnation. A clone's pull
@@ -377,7 +379,7 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
       ["get", path],
       [verb, ...args],
     ];
-    const make = async (path: string, origin: string | null) => {
+    const make = async (path: string, origin: string | null, ref?: string) => {
       if (!state.repos[path] && !this.#repoMade.has(path)) {
         await call(["itx", "builtins", "repos", ["create", path]]);
         this.#repoMade.add(path);
@@ -386,7 +388,7 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
       this.#cloneTried.add(path);
       try {
         await call(ofRepo(path, "setOrigin", origin));
-        await call(ofRepo(path, "pull", { remote: origin }));
+        await call(ofRepo(path, "pull", { remote: origin, ...(ref && { ref }) }));
       } catch (error) {
         // the birth fails with this error, and its next try clones this repo again
         this.#cloneTried.delete(path);
@@ -394,12 +396,14 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
       }
     };
     const { repos, entry } = state.configured!;
-    for (const { path, origin } of repos) await make(path, origin);
+    for (const { path, origin, ref } of repos) await make(path, origin, ref);
     // the entry repo has its files now, if it was cloned: null from a repo with no commit yet
     const packageJson = await call(ofRepo(entry.repo, "readFile", "package.json"));
     const entryOrigin = repos.find(({ path }) => path === entry.repo)?.origin || null;
+    // a repo that the deploy named is made as the deploy said, whatever the file says of it
     for (const { path, from } of reposNamedIn(typeof packageJson === "string" ? packageJson : null))
-      await make(path, originBeside(entryOrigin, from));
+      if (!repos.some((repo) => repo.path === path))
+        await make(path, originBeside(entryOrigin, from));
   }
 
   /** THE ROOT'S OWN SUBSCRIPTION ROW names the event types that reach this processor, and a

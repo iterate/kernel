@@ -39,6 +39,7 @@ import {
   identityKeyLineOf,
   isColorEnabled,
   isInteractiveEnv,
+  birthRepoOf,
   birthReposOf,
   birthReposRefused,
   NEW_MIND_REPOS,
@@ -226,7 +227,7 @@ test("a deploy with no flag takes a new mind's kernel and config from iterate's 
     { path: "/repos/kernel", origin: NEW_MIND_REPOS.kernel },
     { path: "/repos/config", origin: NEW_MIND_REPOS.config },
   ]);
-  expect(kernelPlanOf({}, { deployed: false, begunWith: NEW_MIND_REPOS.kernel })).toEqual({
+  expect(kernelPlanOf({}, { deployed: false, begunWith: { origin: NEW_MIND_REPOS.kernel } })).toEqual({
     kind: "address",
     origin: "https://git.iterate.com/repos/kernel",
     ref: "main",
@@ -302,13 +303,66 @@ test("the repos of a birth that a new mind could not clone are named before anyt
       cache,
     ),
   ).toEqual([]);
-  // about 30 git processes: a loaded computer needs more than the 5 s a test has
+  // A REPO THAT NAMES A BRANCH OR ONE COMMIT is asked for that, and not for its main
+  const next = repo("words", { "README.md": "words" });
+  const wordsDir = join(host.path, "words");
+  const inWords = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.org", ...args], {
+      cwd: wordsDir,
+      stdio: "pipe",
+    })
+      .toString()
+      .trim();
+  inWords("checkout", "-q", "-b", "ada/try-it");
+  inWords("commit", "-q", "--allow-empty", "-m", "second");
+  const commit = inWords("rev-parse", "HEAD");
+  // a config repo on a branch, whose package.json names a repo that only that branch names
+  const templateDir = join(host.path, "config-template");
+  const inTemplate = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.org", ...args], {
+      cwd: templateDir,
+      stdio: "pipe",
+    });
+  inTemplate("checkout", "-q", "-b", "next");
+  writeFileSync(
+    join(templateDir, "package.json"),
+    JSON.stringify({ dependencies: { "@repos/stdlib": "../stdlib", "@repos/words": "../nowhere" } }),
+  );
+  inTemplate("commit", "-q", "-am", "names words");
+  expect(
+    await birthReposRefused(
+      [
+        { path: "/repos/kernel", origin: kernel },
+        { path: "/repos/config", origin: template, ref: "refs/heads/next" },
+        // the deploy names /repos/words, so what package.json says of it is not asked
+        { path: "/repos/words", origin: next, ref: "refs/heads/ada/try-it" },
+        { path: "/repos/stdlib", origin: next, ref: commit },
+      ],
+      cache,
+    ),
+  ).toEqual([]);
+  const gone = await birthReposRefused(
+    [
+      { path: "/repos/kernel", origin: kernel, ref: "refs/heads/no-branch" },
+      { path: "/repos/config", origin: template, ref: "refs/heads/no-config-branch" },
+      { path: "/repos/words", origin: next, ref: "aaaaabbbbbccccc111112222233333aaaaabbbbb" },
+    ],
+    cache,
+  );
+  expect(gone.map((line) => line.split(" (")[0]).sort()).toEqual(
+    [
+      `${kernel} at no-branch`,
+      `${template} at no-config-branch`,
+      `${next} at commit aaaaabbbbbccccc111112222233333aaaaabbbbb`,
+    ].sort(),
+  );
+  // about 40 git processes: a loaded computer needs more than the 5 s a test has
 }, 60_000);
 
 test("the kernel that a deploy builds: the checkout that --source names, the address that --kernel-repo names for a new mind, and for a mind that is there its own kernel repo", () => {
   const kernelRepo = "https://git.ada-labs.com/repos/kernel";
   const newMind = { deployed: false, begunWith: null };
-  const mindThatIs = { deployed: true, begunWith: kernelRepo };
+  const mindThatIs = { deployed: true, begunWith: { origin: kernelRepo } };
 
   expect(kernelPlanOf({ source: "/work/kernel" }, newMind)).toEqual({
     kind: "checkout",
@@ -322,7 +376,7 @@ test("the kernel that a deploy builds: the checkout that --source names, the add
   // a deploy for any other reason builds what the mind's own kernel repo holds: nothing is fetched from outside
   expect(kernelPlanOf({}, mindThatIs)).toEqual({ kind: "own", ref: "main" });
   // a deploy that stopped before the mind was there goes on with the kernel it named
-  expect(kernelPlanOf({}, { deployed: false, begunWith: kernelRepo })).toEqual({
+  expect(kernelPlanOf({}, { deployed: false, begunWith: { origin: kernelRepo } })).toEqual({
     kind: "address",
     origin: kernelRepo,
     ref: "main",
@@ -341,6 +395,139 @@ test("the kernel that a deploy builds: the checkout that --source names, the add
   );
   // a checkout is deployed over any mind: that is how a kernel is tried before it is in a repo
   expect(kernelPlanOf({ source: "/work/kernel" }, mindThatIs)).toMatchObject({ kind: "checkout" });
+});
+
+test("a flag names a repo of a birth as its page in a mind's git app: the repo is its main, tree/<branch> a branch, commit/<whole id> one commit, and anything else is refused", () => {
+  const repo = "https://git.ada-labs.com/repos/stdlib";
+  const commit = "aaaaabbbbbccccc111112222233333aaaaabbbbb";
+  expect(birthRepoOf("--repo", repo)).toEqual({ origin: repo });
+  expect(birthRepoOf("--repo", `${repo}/`)).toEqual({ origin: repo });
+  expect(birthRepoOf("--repo", `${repo}/tree/next`)).toEqual({
+    origin: repo,
+    ref: "refs/heads/next",
+  });
+  // all that follows tree/ is the branch
+  expect(birthRepoOf("--repo", `${repo}/tree/ada/try-it`)).toEqual({
+    origin: repo,
+    ref: "refs/heads/ada/try-it",
+  });
+  expect(birthRepoOf("--repo", `${repo}/commit/${commit}`)).toEqual({ origin: repo, ref: commit });
+  // GitHub writes a repo's pages the same way
+  expect(birthRepoOf("--repo", "https://github.com/ada/words/tree/main")).toEqual({
+    origin: "https://github.com/ada/words",
+    ref: "refs/heads/main",
+  });
+
+  expect(() => birthRepoOf("--repo", `${repo}/commit/${commit.slice(0, 12)}`)).toThrow(
+    "names a commit by a part of its id, and git asks for a commit by its whole id of 40 characters",
+  );
+  expect(() => birthRepoOf("--repo", `${repo}/commit/${commit}/x`)).toThrow("names no commit");
+  expect(() => birthRepoOf("--repo", `${repo}/commit/${commit.toUpperCase()}`)).toThrow(
+    "names no commit",
+  );
+  expect(() => birthRepoOf("--repo", `${repo}/blob/main/README.md`)).toThrow(
+    "is the page of a file, not of a repo",
+  );
+  expect(() => birthRepoOf("--repo", `${repo}/src`)).toThrow("names something inside a repo");
+  expect(() => birthRepoOf("--repo", `${repo}/tree/`)).toThrow("names no branch");
+  expect(() => birthRepoOf("--repo", `${repo}/tree/--upload-pack=x`)).toThrow("names no branch");
+  expect(() => birthRepoOf("--repo", `${repo}/tree/a..b`)).toThrow("names no branch");
+  expect(() => birthRepoOf("--repo", "https://git.ada-labs.com/stdlib")).toThrow("names no repo");
+  expect(() => birthRepoOf("--repo", `${repo}?ref=next`)).toThrow(
+    "holds more than the address of a repo",
+  );
+  expect(() => birthRepoOf("--repo", "git@ada-labs.com:stdlib")).toThrow("is no address");
+
+  // --kernel-repo and --config-repo take the three forms, and any other address as they did
+  const elsewhere = "https://artifacts.example.org/git/ada/kernel.git";
+  expect(birthRepoOf("--kernel-repo", elsewhere, true)).toEqual({ origin: elsewhere });
+  expect(birthRepoOf("--kernel-repo", `${repo}/tree/next`, true)).toEqual({
+    origin: repo,
+    ref: "refs/heads/next",
+  });
+  expect(() => birthRepoOf("--kernel-repo", `${repo}/commit/abc1234`, true)).toThrow(
+    "by a part of its id",
+  );
+});
+
+test("--repo names where a new mind clones a repo from, and wins for the path that it names: the kernel's and the config's too, each named by one flag", () => {
+  const git = "https://git.ada-labs.com/repos";
+  const commit = "aaaaabbbbbccccc111112222233333aaaaabbbbb";
+  const reposOf = (input: Parameters<typeof birthReposOf>[0]) =>
+    deployConfigOf({
+      accountId: "0".repeat(32),
+      domain: "ada-labs.com",
+      owner: "ada@example.org",
+      ...birthReposOf(input),
+    }).repos;
+  expect(
+    reposOf({
+      configRepo: `${git}/config-template/tree/next`,
+      repo: [`/repos/stdlib=${git}/stdlib/tree/ada/try-it`, `/repos/dash=${git}/dash`],
+    }),
+  ).toEqual([
+    { path: "/repos/kernel", origin: NEW_MIND_REPOS.kernel },
+    { path: "/repos/config", origin: `${git}/config-template`, ref: "refs/heads/next" },
+    { path: "/repos/stdlib", origin: `${git}/stdlib`, ref: "refs/heads/ada/try-it" },
+    { path: "/repos/dash", origin: `${git}/dash` },
+  ]);
+  // the kernel's repo by --repo: the deploy builds what the mind clones
+  const kernel = { repo: [`/repos/kernel=${git}/kernel/commit/${commit}`] };
+  expect(reposOf(kernel)).toEqual([
+    { path: "/repos/kernel", origin: `${git}/kernel`, ref: commit },
+    { path: "/repos/config", origin: NEW_MIND_REPOS.config },
+  ]);
+  const newMind = { deployed: false, begunWith: null };
+  expect(kernelPlanOf(kernel, newMind)).toEqual({
+    kind: "address",
+    origin: `${git}/kernel`,
+    ref: commit,
+  });
+  expect(kernelPlanOf({ kernelRepo: `${git}/kernel/tree/next` }, newMind)).toEqual({
+    kind: "address",
+    origin: `${git}/kernel`,
+    ref: "refs/heads/next",
+  });
+  // a deploy that stopped before the mind was there goes on with the branch that it named
+  expect(
+    kernelPlanOf(
+      {},
+      { deployed: false, begunWith: { origin: `${git}/kernel`, ref: "refs/heads/next" } },
+    ),
+  ).toMatchObject({ ref: "refs/heads/next" });
+  expect(() => kernelPlanOf({ ...kernel, ref: "next" }, newMind)).toThrow(
+    "both say what of the kernel repo to build: say it once.",
+  );
+  // a kernel from a checkout that the mind clones from an address
+  expect((reposOf({ source: "/work/kernel", ...kernel }) as unknown[])[0]).toEqual({
+    path: "/repos/kernel",
+    origin: `${git}/kernel`,
+    ref: commit,
+  });
+  expect(kernelPlanOf({ source: "/work/kernel", ...kernel }, newMind)).toMatchObject({
+    kind: "checkout",
+  });
+
+  expect(() => reposOf({ kernelRepo: `${git}/kernel`, ...kernel })).toThrow(
+    "--kernel-repo and --repo /repos/kernel=… both name /repos/kernel: name it with one of them.",
+  );
+  expect(() =>
+    reposOf({ configRepo: "none", repo: [`/repos/config=${git}/config-template`] }),
+  ).toThrow("--config-repo and --repo /repos/config=… both name /repos/config");
+  expect(() =>
+    reposOf({ repo: [`/repos/stdlib=${git}/stdlib`, `/repos/stdlib=${git}/stdlib/tree/next`] }),
+  ).toThrow("--repo names /repos/stdlib twice: name a repo once.");
+  expect(() => reposOf({ repo: [`stdlib=${git}/stdlib`] })).toThrow("names no repo of the mind");
+  expect(() => reposOf({ repo: [`${git}/stdlib`] })).toThrow("names no repo of the mind");
+  expect(() => reposOf({ repo: [`/repos/stdlib=${git}/stdlib/commit/abc1234`] })).toThrow(
+    "by a part of its id",
+  );
+  expect(() =>
+    kernelPlanOf(
+      { repo: [`/repos/stdlib=${git}/stdlib`] },
+      { deployed: true, begunWith: { origin: `${git}/kernel` } },
+    ),
+  ).toThrow("--repo is for a mind's birth.");
 });
 
 test("a mind's own kernel repo is read with the Cloudflare access the deploy holds: its address, and a token that reads it for ten minutes", async () => {

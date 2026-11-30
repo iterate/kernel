@@ -28,10 +28,11 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  mkdtempSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual, promisify, styleText } from "node:util";
@@ -121,6 +122,9 @@ export type DeployInput = {
   /** a new mind's config repo: the address it is cloned from; `none` starts the mind's repos
    *  empty (`deployConfigOf`) */
   configRepo?: string;
+  /** a new mind's repos by path, each `/repos/<name>=<address>`: where the mind clones that repo
+   *  from, at its main, a branch or one commit (`birthRepoOf`, `startingRepos`) */
+  repo?: string[];
   /** the mind's whole list of zones, with commas between (`deployConfigOf`) */
   zones?: string;
   yes?: boolean;
@@ -200,13 +204,93 @@ type DeployedMind = z.infer<typeof DeployedConfig> & {
  *  `mindId` is the deployed mind's own, and nothing here ever gives a mind that has an id
  *  another. A mind with none gets the hash of the genesis that the command signs right before
  *  the deploy (./identity.ts `newIdentity`), which names the hostname that this answers. */
-/** THE TWO REPOS THAT A DEPLOY NAMES FOR A NEW MIND, each with the address it is cloned from at
- *  the mind's birth: the kernel's (`--kernel-repo`) and the one that holds the mind's code
- *  (`--config-repo`). Every other repo is named by the config repo's own package.json, and the
- *  mind clones those from beside `--config-repo` (core/mind-worker src/mind/tree.ts
- *  `originBeside`). No address is used after the birth: from then on the repos are the mind's own.
+/** WHERE A FLAG SAYS THAT A REPO OF A BIRTH COMES FROM: the address that git clones, and what of
+ *  it when that is not its `main`, as the mind's config keeps it (`ref`: a branch as its ref, or
+ *  one commit by its whole id). The address is written as the page of the repo is in a mind's
+ *  git app, which is GitHub's form too:
  *
- *  The command gives both a default (`birthReposOf`), so this is told an address or `none`.
+ *    https://git.<domain>/repos/<name>                        its main
+ *    https://git.<domain>/repos/<name>/tree/<branch>          that branch: all that follows tree/
+ *    https://git.<domain>/repos/<name>/commit/<40 characters>  that one commit
+ *
+ *  Anything else is refused: a commit's id cut short (git asks a remote for a whole id alone),
+ *  a file's page (blob/), a folder under a repo. `--repo` takes these three forms and no other.
+ *  `--kernel-repo` and `--config-repo` take them too, and any other https address as they always
+ *  did, as the address of a repo (`anyAddress`). */
+export function birthRepoOf(
+  flag: string,
+  address: string,
+  anyAddress = false,
+): { origin: string; ref?: string } {
+  const no = (why: string) =>
+    new Error(
+      `${flag} ${address} ${why}. Give the https address of a git repo (https://git.<a mind's domain>/repos/<name>), with /tree/<branch> after it for a branch or /commit/<the commit's whole id of 40 characters> for one commit.`,
+    );
+  if (!address.startsWith("https://") || !z.url().safeParse(address).success)
+    throw no("is no address");
+  const url = new URL(address);
+  if (url.search || url.hash || url.username || url.password)
+    throw no("holds more than the address of a repo");
+  const [owner, repo, kind, ...rest] = url.pathname.replace(/\/$/, "").slice(1).split("/");
+  if (anyAddress && !["tree", "commit", "blob"].includes(kind || ""))
+    return { origin: address.replace(/\/$/, "") };
+  if (!owner || !repo) throw no("names no repo");
+  const origin = `${url.origin}/${owner}/${repo}`;
+  if (kind === undefined) return { origin };
+  if (kind === "tree") {
+    let branch: string;
+    try {
+      branch = decodeURIComponent(rest.join("/"));
+    } catch {
+      throw no("names no branch");
+    }
+    // what git allows in a branch's name, and nothing that it could read as an option
+    if (!branch || /[\s~^:?*[\\\x00-\x1f\x7f]|\.\.|@\{|\/\/|^[-/]|[/.]$|\.lock$/.test(branch))
+      throw no("names no branch");
+    return { origin, ref: `refs/heads/${branch}` };
+  }
+  if (kind === "commit") {
+    if (rest.length === 1 && /^[a-f0-9]{40}$/.test(rest[0]!)) return { origin, ref: rest[0]! };
+    throw no(
+      rest.length === 1 && /^[a-f0-9]{4,39}$/.test(rest[0]!)
+        ? "names a commit by a part of its id, and git asks for a commit by its whole id of 40 characters"
+        : "names no commit",
+    );
+  }
+  throw no(
+    kind === "blob" ? "is the page of a file, not of a repo" : "names something inside a repo",
+  );
+}
+
+/** THE REPOS THAT `--repo` NAMES, by the mind's path of each: `/repos/<name>=<address>`, an
+ *  address as `birthRepoOf` reads it. A path is named once. */
+export function namedReposOf(flags: readonly string[] | undefined) {
+  const named = new Map<string, { origin: string; ref?: string }>();
+  for (const flag of flags || []) {
+    const at = flag.indexOf("=");
+    const path = flag.slice(0, Math.max(at, 0));
+    if (!/^\/repos\/[a-z0-9][a-z0-9-]*$/.test(path))
+      throw new Error(
+        `--repo ${flag} names no repo of the mind: write /repos/<name>=<address>, such as /repos/stdlib=https://git.<a mind's domain>/repos/stdlib/tree/<branch>.`,
+      );
+    if (named.has(path)) throw new Error(`--repo names ${path} twice: name a repo once.`);
+    named.set(path, birthRepoOf("--repo", flag.slice(at + 1)));
+  }
+  return named;
+}
+
+/** THE REPOS THAT A DEPLOY NAMES FOR A NEW MIND, each with the address it is cloned from at
+ *  the mind's birth: the kernel's (`--kernel-repo`), the one that holds the mind's code
+ *  (`--config-repo`), and each one that a `--repo /repos/<name>=<address>` names. An address may
+ *  name a branch or one commit (`birthRepoOf`), and the mind's own `main` of that repo then
+ *  starts there. Every other repo is named by the config repo's own package.json, and the
+ *  mind clones those from beside `--config-repo`, at their `main` (core/mind-worker
+ *  src/mind/tree.ts `originBeside`): a `--repo` wins for the path that it names, and that file
+ *  says where the rest are. No address is used after the birth: from then on the repos are the
+ *  mind's own.
+ *
+ *  The command gives the first two a default (`birthReposOf`), so this is told an address or
+ *  `none` for each.
  *
  *  A repo with no address is made empty and gets its code by a push. `--config-repo none` says so
  *  for the config repo, and a kernel that is deployed from a checkout (`--source`) has none. That
@@ -214,23 +298,20 @@ type DeployedMind = z.infer<typeof DeployedConfig> & {
 function startingRepos(from: {
   kernelRepo: string | undefined;
   configRepo: string | undefined;
+  repos?: readonly string[];
 }) {
   if (!from.configRepo)
     throw new Error(
       "A new mind needs --config-repo: the address of the repo that its own config starts as (https://git.<a mind's domain>/repos/config-template), or none for a mind whose repos start empty.",
     );
-  const origin = (flag: string, address: string | undefined) => {
-    if (!address || address === "none") return null;
-    if (!address.startsWith("https://") || !z.url().safeParse(address).success)
-      throw new Error(
-        `${flag} ${address} is no address: give the https address of a git repo, such as https://git.<a mind's domain>/repos/<name>.`,
-      );
-    return address.replace(/\/$/, "");
-  };
-  return [
-    { path: "/repos/kernel", origin: origin("--kernel-repo", from.kernelRepo) },
-    { path: "/repos/config", origin: origin("--config-repo", from.configRepo) },
-  ];
+  const flagged = (flag: string, address: string | undefined) =>
+    !address || address === "none" ? { origin: null } : birthRepoOf(flag, address, true);
+  const repos = new Map<string, { origin: string | null; ref?: string }>([
+    ["/repos/kernel", flagged("--kernel-repo", from.kernelRepo)],
+    ["/repos/config", flagged("--config-repo", from.configRepo)],
+  ]);
+  for (const [path, named] of namedReposOf(from.repos)) repos.set(path, named);
+  return [...repos].map(([path, from]) => ({ path, ...from }));
 }
 const STARTING_ENTRY = { repo: "/repos/config", module: "worker.ts" };
 
@@ -242,25 +323,43 @@ export const NEW_MIND_REPOS = {
   config: "https://git.iterate.com/repos/config-template",
 } as const;
 
-/** The two addresses of a birth: what each flag names, else `NEW_MIND_REPOS`. A kernel that is
- *  deployed from a checkout (`--source`) has no address unless `--kernel-repo` gives one. */
-export function birthReposOf(input: { source?: string; kernelRepo?: string; configRepo?: string }) {
+/** The addresses of a birth: what each flag names, else `NEW_MIND_REPOS`. A kernel that is
+ *  deployed from a checkout (`--source`) has no address unless a flag gives one. `--repo` may
+ *  name the kernel's repo or the config's, and that repo is then named by one flag, not by two. */
+export function birthReposOf(input: {
+  source?: string;
+  kernelRepo?: string;
+  configRepo?: string;
+  repo?: string[];
+}) {
+  const named = namedReposOf(input.repo);
+  for (const [path, flag, given] of [
+    ["/repos/kernel", "--kernel-repo", input.kernelRepo],
+    ["/repos/config", "--config-repo", input.configRepo],
+  ] as const)
+    if (given && named.has(path))
+      throw new Error(`${flag} and --repo ${path}=… both name ${path}: name it with one of them.`);
   return {
     kernelRepo: input.kernelRepo ?? (input.source ? undefined : NEW_MIND_REPOS.kernel),
     configRepo: input.configRepo ?? NEW_MIND_REPOS.config,
+    repos: input.repo,
   };
 }
 
 /** THE REPOS OF A BIRTH THAT A NEW MIND COULD NOT CLONE, each as its address and what git said:
- *  the two that the deploy names, and each repo that the config repo's package.json names, from
+ *  the ones that the deploy names, each at what it names of it (its main, a branch, one commit),
+ *  and each repo that the config repo's package.json names and the deploy does not, from
  *  beside the config repo (core/mind-worker src/mind/tree.ts `reposNamedIn`, `originBeside`). A
  *  mind clones with no credential, so this asks with none, and never at the terminal. Empty when
  *  the birth can clone every one. `dir` keeps the config repo's one commit. */
 export async function birthReposRefused(named: unknown, dir: string): Promise<string[]> {
   // a config's repo list is read as it comes, as `kernelAddressIn` reads it
   const repos =
-    z.array(z.object({ path: z.string(), origin: z.string().nullable() })).safeParse(named).data ||
-    [];
+    z
+      .array(
+        z.object({ path: z.string(), origin: z.string().nullable(), ref: z.string().optional() }),
+      )
+      .safeParse(named).data || [];
   const git = (cwd: string, ...args: string[]) =>
     exec("git", ["-c", "credential.helper=", ...args], {
       cwd,
@@ -272,28 +371,41 @@ export async function birthReposRefused(named: unknown, dir: string): Promise<st
       .split("\n")
       .pop();
   const refused: string[] = [];
-  const asked = async (origin: string) => {
+  const asked = async (origin: string, ref = "refs/heads/main") => {
+    const commit = /^[a-f0-9]{40}$/.test(ref);
+    const what = commit ? `commit ${ref}` : ref.replace(/^refs\/heads\//, "");
+    // a remote lists its branches and no commit, so a commit is fetched: itself, with no file
+    // where the remote can leave the files out
+    const scratch = commit && mkdtempSync(join(tmpdir(), "iterate-birth-"));
     try {
-      await git(process.cwd(), "ls-remote", "--exit-code", origin, "refs/heads/main");
+      if (scratch) {
+        await git(scratch, "init", "-q");
+        await git(scratch, "fetch", "-q", "--depth", "1", "--filter=blob:none", origin, ref);
+      } else await git(process.cwd(), "ls-remote", "--exit-code", origin, ref);
     } catch (error) {
-      refused.push(`${origin} (${said(error) || "it has no main"})`);
+      refused.push(
+        `${origin}${what === "main" ? "" : ` at ${what}`} (${said(error) || `it has no ${what}`})`,
+      );
+    } finally {
+      if (scratch) rmSync(scratch, { recursive: true, force: true });
     }
   };
-  const entry = repos.find(({ path }) => path === STARTING_ENTRY.repo)?.origin;
+  const entry = repos.find(({ path }) => path === STARTING_ENTRY.repo);
   await Promise.all(
-    repos.flatMap(({ path, origin }) =>
-      origin && path !== STARTING_ENTRY.repo ? [asked(origin)] : [],
+    repos.flatMap(({ path, origin, ref }) =>
+      origin && path !== STARTING_ENTRY.repo ? [asked(origin, ref)] : [],
     ),
   );
-  if (!entry) return refused;
+  if (!entry?.origin) return refused;
   let manifest: unknown;
   try {
     mkdirSync(dir, { recursive: true });
     await git(dir, "init", "-q");
-    await git(dir, "fetch", "-q", "--depth", "1", entry, "main");
+    await git(dir, "fetch", "-q", "--depth", "1", entry.origin, entry.ref || "main");
     manifest = JSON.parse((await git(dir, "show", "FETCH_HEAD:package.json")).stdout);
   } catch (error) {
-    return [...refused, `${entry} (${said(error)})`];
+    const what = entry.ref?.replace(/^refs\/heads\//, "");
+    return [...refused, `${entry.origin}${what ? ` at ${what}` : ""} (${said(error)})`];
   }
   const lines = z
     .object({ dependencies: z.record(z.string(), z.string()) })
@@ -302,9 +414,12 @@ export async function birthReposRefused(named: unknown, dir: string): Promise<st
     Object.entries(lines || {})
       .filter(
         ([name, from]) =>
-          /^@repos\/[a-z0-9][a-z0-9-]*$/.test(name) && /^(\.\.?\/|https:\/\/)/.test(from),
+          /^@repos\/[a-z0-9][a-z0-9-]*$/.test(name) &&
+          /^(\.\.?\/|https:\/\/)/.test(from) &&
+          // a repo that the deploy names is asked above, where the deploy says it is
+          !repos.some(({ path }) => path === `/repos/${name.slice("@repos/".length)}`),
       )
-      .map(([, from]) => asked(new URL(from, `${entry}/`).href.replace(/\/$/, ""))),
+      .map(([, from]) => asked(new URL(from, `${entry.origin}/`).href.replace(/\/$/, ""))),
   );
   return refused;
 }
@@ -322,6 +437,8 @@ export function deployConfigOf(answers: {
   traceSampling?: string;
   kernelRepo?: string;
   configRepo?: string;
+  /** what each `--repo` said (`startingRepos`) */
+  repos?: readonly string[];
   zones?: string;
   deployed?: DeployedMind;
 }) {
@@ -436,7 +553,11 @@ export function deployConfigOf(answers: {
       kept?.repos ||
       (deployed
         ? [{ path: STARTING_ENTRY.repo, origin: null }]
-        : startingRepos({ kernelRepo: answers.kernelRepo, configRepo: answers.configRepo })),
+        : startingRepos({
+            kernelRepo: answers.kernelRepo,
+            configRepo: answers.configRepo,
+            repos: answers.repos,
+          })),
     entry: kept?.entry || STARTING_ENTRY,
     // the patterns are what the flag says, else what the mind has; `none` takes them away
     ...(patterns && { ownerEmailPatterns: named.length ? named : undefined }),
@@ -1377,19 +1498,21 @@ type Source = { dir: string; from: string; pnpm: { command: string; first: strin
  *    --source <folder>        that checkout, whatever it holds, over any mind: how someone who
  *                             works on the kernel tries it, and how the mind that hosts the
  *                             source is deployed
- *    --kernel-repo <address>  for a new mind: that repo, at `main` or at `--ref`. The mind clones
+ *    --kernel-repo <address>  for a new mind: that repo, at `main` or at `--ref`, or at the
+ *                             branch or the commit that the address itself names (`birthRepoOf`).
+ *                             `--repo /repos/kernel=<address>` says the same. The mind clones
  *                             the same repo at birth, so its own /repos/kernel holds what it runs
  *    neither                  over a mind that is there: the mind's OWN /repos/kernel. Nothing is
  *                             fetched from outside the mind, so a deploy for another reason (a
  *                             binding, a Worker) builds the same kernel again, and a new kernel
  *                             comes by a pull or a merge into that repo first
  *
- *  `--kernel-repo` and `--config-repo` are for a birth and are refused over a mind that is there.
- *  `begunWith` is the kernel address of a deploy that stopped before the mind was there, whose
- *  config is on this computer: the next run goes on with it. */
+ *  `--kernel-repo`, `--config-repo` and `--repo` are for a birth and are refused over a mind that
+ *  is there. `begunWith` is the kernel's repo of a deploy that stopped before the mind was there,
+ *  whose config is on this computer: the next run goes on with it. */
 export function kernelPlanOf(
   input: DeployInput,
-  mind: { deployed: boolean; begunWith: string | null },
+  mind: { deployed: boolean; begunWith: { origin: string; ref?: string } | null },
 ):
   | { kind: "checkout"; dir: string }
   | { kind: "address"; origin: string; ref: string }
@@ -1402,24 +1525,42 @@ export function kernelPlanOf(
     throw new Error(
       "--config-repo is for a mind's birth. This mind has a config repo of its own: change /repos/config there.",
     );
+  if (mind.deployed && input.repo?.length)
+    throw new Error(
+      "--repo is for a mind's birth. This mind has its repos already: change each one there, by git.",
+    );
   if (input.source) return { kind: "checkout", dir: resolve(input.source) };
-  const ref = input.ref || "main";
-  if (mind.deployed) return { kind: "own", ref };
-  const origin = input.kernelRepo || mind.begunWith;
-  if (!origin)
+  if (mind.deployed) return { kind: "own", ref: input.ref || "main" };
+  const named = kernelFlagOf(input) || mind.begunWith;
+  if (!named)
     throw new Error(
       "A new mind needs a kernel: --kernel-repo with the address of a kernel repo, or --source with a checkout of one.",
     );
-  return { kind: "address", origin, ref };
+  if (named.ref && input.ref)
+    throw new Error(
+      `--ref ${input.ref} and the kernel repo's address (${named.ref.replace(/^refs\/heads\//, "")}) both say what of the kernel repo to build: say it once.`,
+    );
+  return { kind: "address", origin: named.origin, ref: named.ref || input.ref || "main" };
 }
 
-/** The address that a config's repo list gives the kernel's repo, or null: a list that a
- *  deployed mind keeps is read as it comes. */
-const kernelAddressIn = (repos: unknown) =>
-  z
-    .array(z.object({ path: z.string(), origin: z.string().nullable() }))
+/** The kernel's repo as a flag of this run names it, `--kernel-repo` or `--repo /repos/kernel=…`,
+ *  or null when none does. */
+export const kernelFlagOf = (input: DeployInput) =>
+  input.kernelRepo && input.kernelRepo !== "none"
+    ? birthRepoOf("--kernel-repo", input.kernelRepo, true)
+    : namedReposOf(input.repo).get("/repos/kernel") || null;
+
+/** What a config's repo list says of the kernel's repo, or null when it gives it no address: a
+ *  list that a deployed mind keeps is read as it comes. */
+const kernelAddressIn = (repos: unknown) => {
+  const kernel = z
+    .array(
+      z.object({ path: z.string(), origin: z.string().nullable(), ref: z.string().optional() }),
+    )
     .safeParse(repos)
-    .data?.find(({ path }) => path === "/repos/kernel")?.origin || null;
+    .data?.find(({ path }) => path === "/repos/kernel");
+  return kernel?.origin ? { origin: kernel.origin, ref: kernel.ref } : null;
+};
 
 /** A MIND'S OWN KERNEL REPO, as git reaches it: the address of its /repos/kernel in Cloudflare
  *  Artifacts, and a token that reads it for ten minutes. The deploy asks Cloudflare with the
@@ -2707,7 +2848,7 @@ export async function deployMind(input: DeployInput) {
       throw new Error("no mind is known yet, so none has a kernel repo to read");
     };
     const early =
-      input.source || input.kernelRepo
+      input.source || kernelFlagOf(input)
         ? sourceOf(kernelPlanOf(input, { deployed: false, begunWith: null }), noOwn)
         : undefined;
     early?.catch(() => {});
@@ -3023,7 +3164,7 @@ export async function deployMind(input: DeployInput) {
       const refused = await birthReposRefused(config.repos, join(CACHE, "config"));
       if (refused.length > 0)
         throw new Error(
-          `A new mind clones its repos with no credential, and ${refused.length === 1 ? "this one" : "these"} did not answer: ${refused.join("; ")}. Nothing was changed. --kernel-repo and --config-repo name repos that anyone may read.`,
+          `A new mind clones its repos with no credential, and ${refused.length === 1 ? "this one" : "these"} did not answer: ${refused.join("; ")}. Nothing was changed. --kernel-repo, --config-repo and --repo name repos that anyone may read.`,
         );
     }
     if (deployed) {

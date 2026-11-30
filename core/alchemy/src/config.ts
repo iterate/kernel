@@ -45,12 +45,24 @@ export const MindConfig = z
      *  does not have yet: one with an `origin` is cloned from that public git URL, with its
      *  history, and one whose `origin` is null is made empty and gets its first commit by a
      *  push. The mind's other repos are named by the entry repo's own package.json, and the mind
-     *  clones those at its birth from beside the entry repo's origin. A later deploy never
+     *  clones those at its birth from beside the entry repo's origin; a repo that is listed here
+     *  is made as this list says, whatever that file says of it. A later deploy never
      *  touches a repo that exists. The stack also asks Cloudflare to tell the mind of every push
      *  to one of the repos listed here; a push to any other reaches the mind through its own git
      *  app, which says so. */
     repos: z
-      .array(z.strictObject({ path: repoPath, origin: z.url().nullable() }))
+      .array(
+        z.strictObject({
+          path: repoPath,
+          origin: z.url().nullable(),
+          /** What of `origin` the mind clones as its own `main`, when not the origin's `main`: a
+           *  branch as its ref (`refs/heads/<branch>`), or one commit by its whole id. */
+          ref: z
+            .string()
+            .regex(/^(refs\/heads\/\S+|[a-f0-9]{40})$/)
+            .optional(),
+        }),
+      )
       .min(1),
     /** THE MIND'S CODE: `module` of the repo `repo`, one of `repos`, answers every request, mail
      *  and event. It names a file of another repo as `@repos/<repo>/<path>`. */

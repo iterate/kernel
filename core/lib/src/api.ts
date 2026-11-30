@@ -1545,8 +1545,10 @@ export type RepoHandle = InvokeHandle & {
   setOrigin(url: string | null): Promise<{ origin: string | null }>;
   /** Bring the remote's `main` into this repo, the same commits and oids, fast-forward only unless
    *  `force` (which resets `main` to the remote's). A pull that moves `main` lands
-   *  `repo/commit-completed` like a commit, so `/repos/config` publishes. `remote` defaults to origin. */
-  pull(options?: { remote?: string; force?: boolean }): Promise<RepoSyncResult>;
+   *  `repo/commit-completed` like a commit, so `/repos/config` publishes. `remote` defaults to origin.
+   *  `ref` names what of the remote comes into `main` instead of its `main`: a branch as its ref
+   *  (`refs/heads/<branch>`), or one commit by its whole id of 40 characters. */
+  pull(options?: { remote?: string; force?: boolean; ref?: string }): Promise<RepoSyncResult>;
   /** Send this repo's `main` to the remote's `main`, fast-forward only unless `force` (which
    *  overwrites the remote's). `remote` defaults to origin. */
   push(options?: { remote?: string; force?: boolean }): Promise<RepoSyncResult>;

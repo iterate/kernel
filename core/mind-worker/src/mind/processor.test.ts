@@ -304,6 +304,63 @@ test("a birth also makes the repos that the entry repo's package.json names, eac
   ]);
 });
 
+test("a repo that the deploy names with a ref is cloned at that branch or commit, and is made as the deploy says whatever the entry repo's package.json says of it", async () => {
+  const mind = mindOf({
+    owes: false,
+    repos: {
+      "/repos/config": {
+        "package.json": JSON.stringify({
+          dependencies: { "@repos/stdlib": "../stdlib", "@repos/dash": "../dash" },
+        }),
+      },
+    },
+  });
+  const commit = "aaaaabbbbbccccc111112222233333aaaaabbbbb";
+  const unborn: MindState = {
+    ...mind.state,
+    creation: { status: "requested", offset: 2 },
+    configured: configuredEvent({
+      repos: [
+        { path: "/repos/kernel", origin: "https://git.example.org/repos/kernel", ref: commit },
+        {
+          path: "/repos/config",
+          origin: "https://git.example.org/repos/config-template",
+          ref: "refs/heads/next",
+        },
+        // --repo /repos/stdlib=…: from another place than beside the config repo
+        {
+          path: "/repos/stdlib",
+          origin: "https://git.elsewhere.org/repos/stdlib",
+          ref: "refs/heads/ada/try-it",
+        },
+      ],
+    }).payload as MindState["configured"],
+    repos: {},
+    repoTips: {},
+    newestAsking: null,
+    published: null,
+    lastPublicationFactOffset: null,
+  };
+  mind.deliver(unborn);
+  await mind.settled();
+
+  expect(mind.root.did).toEqual([
+    "create /repos/kernel",
+    "setOrigin /repos/kernel https://git.example.org/repos/kernel",
+    `pull /repos/kernel {"remote":"https://git.example.org/repos/kernel","ref":"${commit}"}`,
+    "create /repos/config",
+    "setOrigin /repos/config https://git.example.org/repos/config-template",
+    'pull /repos/config {"remote":"https://git.example.org/repos/config-template","ref":"refs/heads/next"}',
+    "create /repos/stdlib",
+    "setOrigin /repos/stdlib https://git.elsewhere.org/repos/stdlib",
+    'pull /repos/stdlib {"remote":"https://git.elsewhere.org/repos/stdlib","ref":"refs/heads/ada/try-it"}',
+    // the one repo that the deploy did not name: its main, from beside the config repo
+    "create /repos/dash",
+    "setOrigin /repos/dash https://git.example.org/repos/dash",
+    'pull /repos/dash {"remote":"https://git.example.org/repos/dash"}',
+  ]);
+});
+
 test("an entry repo that was cloned from nowhere has its named repos made empty, and a mind that is created fetches nothing for a new name", async () => {
   const named = {
     "/repos/config": {
