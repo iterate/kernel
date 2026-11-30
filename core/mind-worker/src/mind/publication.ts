@@ -5,9 +5,9 @@ import type { ItxExpression } from "iterate/expression";
 import type { StreamEventInput } from "iterate/stream/processor";
 import { z } from "zod";
 import type { WorkerManifest } from "core-itx";
-import type { MindRepos } from "../config.ts";
+import { MindRepos } from "../config.ts";
 import { readPackage } from "../context/module-resolution.ts";
-import type { TreeCommits } from "./tree.ts";
+import { gatheredTree, type TreeCommits } from "./tree.ts";
 
 // Files by path: text, or `{ base64 }` for a file that is not text. One repo's at a commit, or
 // the tree of several repos.
@@ -22,13 +22,39 @@ export type TreeResolver = Disposable & {
   identitiesOf(modules: string[]): Promise<ModuleIdentities>;
   // resolves the probe's graph where the probe's load reads it; a failure leaves the load to resolve it
   keepProbeResolved(module: string, code: string): Promise<void>;
-  // keeps the module's files where a load under its identity reads them; a failed write is logged
-  keepModules(mainModule: string): Promise<void>;
+  // keeps each module's files where a load under its identity reads them; a failed write is logged
+  keepModules(...mainModules: string[]): Promise<void>;
+};
+
+/** What a publication is asked to admit: the entry, the commit that asked for it, and the repos
+ *  that the mind has. */
+export const PublicationAsked = z.object({
+  entry: MindRepos.shape.entry,
+  commit: z.object({ path: z.string().min(1), commitOid: z.string().min(1) }),
+  repos: z.array(z.string()),
+});
+export type PublicationAsked = z.infer<typeof PublicationAsked>;
+
+/** A tree that the probe admitted: the commit of each repo, and what the pointer says of it. */
+export type AdmittedTree = {
+  commits: TreeCommits;
+  mainModule: string;
+  modules: WorkerManifest["modules"];
+  missing: ConfigMethod[];
 };
 
 export type MindPublisher = {
   /** The newest commit of the repo's `main`, or null when it has none. */
   head(repoPath: string): Promise<string | null>;
+  /** `admittedTree`, run where a whole tree may be held: never in `/` (resolution.ts). */
+  admitted(asked: PublicationAsked): Promise<AdmittedTree>;
+  appendAsPlatform(...events: StreamEventInput[]): Promise<unknown>;
+};
+
+/** What reads, resolves and probes a tree. Each of `files`, `importedFolders`, `resolution` and
+ *  `probe` holds the whole tree. */
+export type TreeReader = {
+  head: MindPublisher["head"];
   files(repoPath: string, commitOid: string): Promise<RepoFiles>;
   /** `importedTopFolders` (context/module-resolution.ts). */
   importedFolders(
@@ -38,14 +64,33 @@ export type MindPublisher = {
   ): Promise<{ folder: string; importedBy: string }[]>;
   resolution(files: RepoFiles): Promise<TreeResolver>;
   probe(files: RepoFiles, mainModule: string): Promise<unknown>;
-  appendAsPlatform(...events: StreamEventInput[]): Promise<unknown>;
 };
+
+/** ONE LOOK AT WHAT THE REPOS HOLD NOW: the commit that asked is read as itself, every other repo
+ *  that the entry's imports reach at its tip, and the tree is probed. A refusal is thrown as an
+ *  Error, a platform failure as itself. */
+export async function admittedTree(
+  asked: PublicationAsked,
+  reader: TreeReader,
+): Promise<AdmittedTree> {
+  const { files, commits } = await gatheredTree({
+    entry: asked.entry,
+    // a repo the mind does not have has no commit: the tree's error names who imports from it
+    commitOf: async (repoPath) => {
+      if (repoPath === asked.commit.path) return asked.commit.commitOid;
+      return asked.repos.includes(repoPath) ? await reader.head(repoPath) : null;
+    },
+    filesOf: (repoPath, commitOid) => reader.files(repoPath, commitOid),
+    importedFolders: (tree, entry, where) => reader.importedFolders(tree, entry, where),
+  });
+  return { commits, ...(await probedConfig(files, reader)) };
+}
 
 // A platform failure on the way (a module lock, the probe's load) throws as itself: the follower
 // meets it again.
 export async function probedConfig(
   files: RepoFiles,
-  publisher: Pick<MindPublisher, "resolution" | "probe">,
+  publisher: Pick<TreeReader, "resolution" | "probe">,
 ): Promise<{
   mainModule: string;
   modules: WorkerManifest["modules"];
@@ -90,9 +135,14 @@ export async function probedConfig(
     throw new Error(
       `${entry}'s default export does not construct: ${answer.constructError} — every delivery and every request constructs it`,
     );
-  // Before the pointer is appended, so the isolates that load the new config read the files from KV
-  // and do not each ask the repo for the commit. A commit the probe refused keeps nothing.
+  // Before the pointer is appended, so the isolates that load the new code read its files from KV
+  // and do not each ask `/` for the whole tree: the entry first, then each module that a facet's
+  // class lives in. A commit the probe refused keeps nothing.
   await resolver.keepModules(entry);
+  const facetModules = modules.filter(
+    (module) => module !== entry && (answer.classes[module] ?? []).length > 0,
+  );
+  if (facetModules.length > 0) await resolver.keepModules(...facetModules);
   return {
     mainModule: entry,
     missing: answer.missing,

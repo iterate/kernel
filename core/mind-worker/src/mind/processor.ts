@@ -19,15 +19,8 @@ import {
   type WorkerManifest,
 } from "core-itx";
 import { MindContract, type MindState } from "./contract.ts";
-import { configPointer, probedConfig, type MindPublisher } from "./publication.ts";
-import {
-  gatheredTree,
-  originBeside,
-  reposNamedIn,
-  treeKeyOf,
-  type TreeCommits,
-  isSiblingRepo,
-} from "./tree.ts";
+import { configPointer, type MindPublisher } from "./publication.ts";
+import { originBeside, reposNamedIn, treeKeyOf, type TreeCommits, isSiblingRepo } from "./tree.ts";
 
 // a publication resolves its npm dependencies from esm.sh
 const PUBLICATION_BUDGET_MS = 60_000;
@@ -633,17 +626,12 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
         error: `main of ${commit.path} read ${head || "no commit (unborn)"}, not ${commit.commitOid}, and no newer commit of it is known`,
       };
     try {
-      const { files, commits } = await gatheredTree({
+      // The tree is read, resolved and probed outside this Durable Object: `/` holds no file of it.
+      const { commits, mainModule, modules, missing } = await publisher.admitted({
         entry: state.configured!.entry,
-        // a repo the mind does not have has no commit: the tree's error names who imports from it
-        commitOf: async (repoPath) => {
-          if (repoPath === commit.path) return commit.commitOid;
-          return state.repos[repoPath] ? await publisher.head(repoPath) : null;
-        },
-        filesOf: (repoPath, commitOid) => publisher.files(repoPath, commitOid),
-        importedFolders: (files, entry, where) => publisher.importedFolders(files, entry, where),
+        commit: { path: commit.path, commitOid: commit.commitOid },
+        repos: Object.keys(state.repos),
       });
-      const { mainModule, modules, missing } = await probedConfig(files, publisher);
       return {
         kind: "admitted",
         tree: { commits, key: await sha256Hex(treeKeyOf(commits)) },

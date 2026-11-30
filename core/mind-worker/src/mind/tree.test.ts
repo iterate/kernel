@@ -2,7 +2,14 @@
 // the tree looks like to the loader, and what it says when a repo it needs is not there.
 import { expect, test } from "vitest";
 import { importedTopFolders, readPackage } from "../context/module-resolution.ts";
-import { gatheredTree, mergedTree, originBeside, reposNamedIn, treeKeyOf } from "./tree.ts";
+import {
+  gatheredTree,
+  mergedTree,
+  oneAtATime,
+  originBeside,
+  reposNamedIn,
+  treeKeyOf,
+} from "./tree.ts";
 
 test("a publication reads the entry repo and every repo that its imports reach, each at one commit, and no other repo", async () => {
   const mind = mindWith({
@@ -170,3 +177,24 @@ function mindWith(repos: Record<string, Record<string, string>>) {
     },
   };
 }
+
+test("one at a time: a work starts when the one before it settled, also after one that threw", async () => {
+  const queue = oneAtATime();
+  const seen: string[] = [];
+  const work =
+    (name: string, fails = false) =>
+    async () => {
+      seen.push(`start ${name}`);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      seen.push(`end ${name}`);
+      if (fails) throw new Error(name);
+      return name;
+    };
+  const answers = await Promise.allSettled([
+    queue(work("a")),
+    queue(work("b", true)),
+    queue(work("c")),
+  ]);
+  expect(seen).toEqual(["start a", "end a", "start b", "end b", "start c", "end c"]);
+  expect(answers.map((answer) => answer.status)).toEqual(["fulfilled", "rejected", "fulfilled"]);
+});

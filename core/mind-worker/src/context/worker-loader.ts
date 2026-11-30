@@ -585,44 +585,52 @@ export async function moduleIdentityOf(
   return identityOfResolved(await resolveModules(files, resolveOptions(where, mainModule, cache)));
 }
 
-// The publisher keeps the graph of `mainModule` where a load under its identity reads it, so the
-// loads that follow a publication find it and do not each call the producer. It is one awaited
-// write in the caller's own call: no other request waits on it. It never throws: a resolve or a
-// write that fails is logged, the publication goes on, and a load calls its producer.
+// The publisher keeps the graph of each of `mainModules` where a load under its identity reads it,
+// so the loads that follow a publication find it and do not each call the producer, which reads
+// the whole tree through `/`. One module after another: each graph is megabytes as JSON. The
+// writes are awaited in the caller's own call: no other request waits on them. It never throws: a
+// resolve or a write that fails is logged, the publication goes on, and a load calls its producer.
 //
 // The resolved memo is kept with the files, under the key that such a load reads first
 // (`produce`). With the files alone, each isolate that loaded the new code first transpiled the
 // graph itself, on its own thread, until one of them had written the memo: 17 to 33 isolates in
 // the 10 s after each publication on 30 Nov 2026, 81 to 1,798 ms each. A resolution that wrote a
 // lock keeps no memo, as a load's.
+//
+// Each of the two is not written again while KV holds its own key for half a day more: most
+// commits change few identities.
 export async function keepModulesOfIdentity(
   files: WorkerModules,
-  mainModule: string,
-  where: string,
+  mainModules: string[],
+  whereOf: (mainModule: string) => string,
   cache?: ResolutionCache,
 ): Promise<void> {
-  // owner "/": the mind's root context publishes
-  const publisher = { owner: "/", where };
   const kept = (async () => {
-    const { store, locks, wroteLock } = lockReadingStore();
-    const resolved = await resolveModules(files, {
-      ...resolveOptions(where, mainModule, cache),
-      store,
-    });
-    const kvKey = await keptModulesKey(await identityOfResolved(resolved), mainModule);
-    const expiresAt = aDayFromNow();
-    await putKept(publisher, kvKey, async () => JSON.stringify(resolved.files), expiresAt);
-    if (wroteLock()) return;
-    const worker = enteredThroughPlatform(resolved, PLATFORM_MODULES);
-    await putKept(
-      publisher,
-      await resolvedMemoKey(kvKey, mainModule),
-      () => sealedMemo(worker, locks),
-      expiresAt,
-    );
-  })().catch(moduleCacheFailed(publisher, "put"));
-  // A publication never waits on the cache for long: after ten seconds it goes on, the write
-  // goes on behind it, and the loads that come first call their producer.
+    for (const mainModule of mainModules) {
+      // owner "/": the mind's root context publishes
+      const publisher = { owner: "/", where: whereOf(mainModule) };
+      try {
+        const { store, locks, wroteLock } = lockReadingStore();
+        const resolved = await resolveModules(files, {
+          ...resolveOptions(publisher.where, mainModule, cache),
+          store,
+        });
+        const kvKey = await keptModulesKey(await identityOfResolved(resolved), mainModule);
+        const expiresAt = aDayFromNow();
+        if (!(await isKeptForLong(kvKey)))
+          await putKept(publisher, kvKey, async () => JSON.stringify(resolved.files), expiresAt);
+        if (wroteLock()) continue;
+        const memoKey = await resolvedMemoKey(kvKey, mainModule);
+        if (await isKeptForLong(memoKey)) continue;
+        const worker = enteredThroughPlatform(resolved, PLATFORM_MODULES);
+        await putKept(publisher, memoKey, () => sealedMemo(worker, locks), expiresAt);
+      } catch (error) {
+        moduleCacheFailed(publisher, "put")(error);
+      }
+    }
+  })();
+  // A publication never waits on the cache for long: after ten seconds it goes on, the writes
+  // go on behind it, and the loads that come first call their producer.
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<"late">((resolve) => {
     timer = setTimeout(() => resolve("late"), 10_000);
@@ -631,9 +639,22 @@ export async function keepModulesOfIdentity(
     console.warn({
       event: "worker-loader.module-cache-keep-deadline",
       name: "/",
-      where,
+      where: mainModules.map(whereOf).join(", "),
       waitedMs: 10_000,
     });
+}
+
+// Whether KV holds `kvKey` for at least half its day more, read from the key's own expiry: the
+// value is not read. A list that fails, or that has not seen the key yet, answers no, and the
+// graph is written.
+async function isKeptForLong(kvKey: string): Promise<boolean> {
+  try {
+    const { keys } = await env.MIND_KV.list({ prefix: kvKey, limit: 1 });
+    const expiration = keys[0]?.name === kvKey ? keys[0].expiration : undefined;
+    return !!expiration && expiration > Date.now() / 1000 + PRODUCED_MODULES_TTL_SECONDS / 2;
+  } catch {
+    return false;
+  }
 }
 
 // THE RESOLVED MEMO OF FILES THAT A LOAD WILL HAND IN AS ITS SOURCE, kept before that load: the

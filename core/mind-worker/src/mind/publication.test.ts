@@ -8,7 +8,7 @@ const FILES = {
   "config/laptop-script.ts": "import 'node:child_process';",
 };
 
-function publisherOf(found: ModuleIdentities) {
+function publisherOf(found: ModuleIdentities, classes: Record<string, string[]> = {}) {
   const steps: string[] = [];
   let probeResolvedAhead: Record<string, string> = {};
   let probeSource: Record<string, unknown> = {};
@@ -22,13 +22,18 @@ function publisherOf(found: ModuleIdentities) {
         steps.push("probe resolved ahead");
         probeResolvedAhead = { [module]: code };
       },
-      keepModules: async (mainModule) => void steps.push(`keep ${mainModule}`),
+      keepModules: async (...mainModules) => void steps.push(`keep ${mainModules.join(" ")}`),
       [Symbol.dispose]: () => void steps.push("disposed"),
     }),
     probe: async (files) => {
       steps.push("probe");
       probeSource = files;
-      return { configEntrypoint: true, constructError: null, classes: {}, missing: [] };
+      return {
+        configEntrypoint: true,
+        constructError: null,
+        classes,
+        missing: [],
+      };
     },
   };
   return { publisher, steps, probe: () => ({ probeResolvedAhead, probeSource }) };
@@ -66,4 +71,21 @@ test("an entry that does not resolve refuses the commit with the resolution's ow
     "the mind's config/worker.ts: ./gone is not a file",
   );
   expect(steps.slice(1)).toEqual(["disposed"]);
+});
+
+test("the graph of each module that a facet's class lives in is kept ahead too, after the entry's, and of no other module", async () => {
+  const { publisher, steps } = publisherOf(
+    {
+      "config/worker.ts": { identity: "id:worker" },
+      "config/facets.ts": { identity: "id:facets" },
+      "config/laptop-script.ts": { identity: "id:script" },
+    },
+    {
+      "config/worker.ts": ["Main"],
+      "config/facets.ts": ["Counter"],
+      "config/laptop-script.ts": [],
+    },
+  );
+  await probedConfig(FILES, publisher);
+  expect(steps.slice(3)).toEqual(["keep config/worker.ts", "keep config/facets.ts", "disposed"]);
 });

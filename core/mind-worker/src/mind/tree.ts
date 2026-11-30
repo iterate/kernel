@@ -135,3 +135,17 @@ export const treeKeyOf = (commits: TreeCommits) =>
 
 /** A repo that sits directly under `/repos`: only such a repo can be part of the mind's code. */
 export const isSiblingRepo = (path: string) => /^\/repos\/[^/]+$/.test(path);
+
+/** A queue of one: each `work` starts when the one before it has settled, whatever it answered.
+ *  The queue holds no answer: a tree would stay in memory until the next one. */
+export function oneAtATime(): <T>(work: () => Promise<T>) => Promise<T> {
+  let last: Promise<void> = Promise.resolve();
+  return (work) => {
+    const run = last.then(work);
+    last = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+}

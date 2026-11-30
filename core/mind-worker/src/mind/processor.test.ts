@@ -11,7 +11,7 @@ import { newIdentityLog } from "../../../lib/src/test-support/identity-log.ts";
 import { MindContract, type MindState } from "./contract.ts";
 import { MindProcessor } from "./processor.ts";
 import { importedTopFolders } from "../context/module-resolution.ts";
-import type { MindPublisher } from "./publication.ts";
+import { admittedTree, type MindPublisher, type TreeReader } from "./publication.ts";
 
 test("a commit of a repo that the mind's code imports from publishes the newest commit of every repo of the tree, and names them", async () => {
   const mind = mindOf({
@@ -1140,7 +1140,7 @@ function mindOf({
       },
       runInBackground: (work: () => Promise<unknown>) => void background.push(work()),
     } as unknown as Parameters<MindProcessor["processEvent"]>[0]);
-  const publisher: MindPublisher = {
+  const reader: TreeReader = {
     // A commit that main is at does not load here unless `probed` says so: by default the probe
     // answers nothing of a config, and the publication is refused, an outcome like any other.
     head: async (repoPath) => {
@@ -1169,6 +1169,11 @@ function mindOf({
       published.push("probe");
       return probed;
     },
+  };
+  const publisher: MindPublisher = {
+    head: reader.head,
+    // in the test's own process; in a mind the stateless entrypoint runs it (resolution.ts)
+    admitted: (asked) => admittedTree(asked, reader),
     // The platform's fact lands on `/` and is delivered to this processor before the publication's
     // own work returns: the order a root's log gives.
     appendAsPlatform: async (...events: StreamEventInput[]) => {

@@ -7,8 +7,8 @@ import type { MindState } from "./contract.ts";
 import type { EntitySlug } from "./entity-lifecycle.ts";
 import { asksForPublication, MindProcessor } from "./processor.ts";
 import { repoCall, type MindPublisher } from "./publication.ts";
-import { resolvedElsewhere, type ModuleResolutionService } from "./resolution.ts";
-import { isSiblingRepo, mergedTree } from "./tree.ts";
+import { admittedElsewhere, type ModuleResolutionService } from "./resolution.ts";
+import { isSiblingRepo, mergedTree, oneAtATime } from "./tree.ts";
 import { z } from "zod";
 
 /** What `tree` is asked: the commit of each repo, and the entry that the tree's root names. */
@@ -50,44 +50,39 @@ export class MindFacet extends StreamProcessorDurableObject<
     return (await itx.invoke(repoCall(repoPath, "files", { commitOid }))) as SourceFiles;
   }
 
+  // A tree is megabytes, in this isolate and again on the wire: `/` holds one at a time.
+  #oneTreeAtATime = oneAtATime();
+
   /** THE FILES OF A SET OF COMMITS AS ONE TREE (tree.ts): what the published code's pointer names
-   *  as its source. A load whose modules are not kept yet reads it; it reads each repo at the
-   *  commit that the publication recorded, so the same pointer always answers the same tree. */
+   *  as its source. A load whose modules are not kept reads it (a publication keeps them ahead,
+   *  publication.ts `probedConfig`, so that is a load after a keep that failed or ran out); it
+   *  reads each repo at the commit that the publication recorded, so the same pointer always
+   *  answers the same tree. The loads that ask at once are answered one after another: every
+   *  answer is the whole tree in the memory of `/`. */
   async tree(asked: unknown): Promise<SourceFiles> {
     const { commits, entry } = TreeAsked.parse(asked);
-    const read = await Promise.all(
-      Object.entries(commits).map(
-        async ([repoPath, commitOid]) =>
-          [repoPath, await this.#filesOf(repoPath, commitOid)] as const,
-      ),
-    );
-    return mergedTree(entry, Object.fromEntries(read));
+    return await this.#oneTreeAtATime(async () => {
+      const read: Record<string, SourceFiles> = {};
+      for (const [repoPath, commitOid] of Object.entries(commits))
+        read[repoPath] = await this.#filesOf(repoPath, commitOid);
+      return mergedTree(entry, read);
+    });
   }
 
   #publisher(): MindPublisher {
     const root = contextAt("/");
-    // This facet runs in `/`'s Durable Object, and resolving the tree is seconds of CPU: the
-    // stateless entrypoint of this worker does it (resolution.ts). `ctx.exports` is typed from
-    // the main module, which exports this class too, so the cast names the entrypoint.
+    // This facet runs in `/`'s Durable Object, and a publication's tree is megabytes of files and
+    // seconds of CPU: the stateless entrypoint of this worker reads, resolves and probes it
+    // (resolution.ts). `ctx.exports` is typed from the main module, which exports this class too,
+    // so the cast names the entrypoint.
     const { ModuleResolution } = this.ctx.exports as unknown as {
       ModuleResolution: ModuleResolutionService;
     };
     return {
-      ...resolvedElsewhere(ModuleResolution),
+      admitted: admittedElsewhere(ModuleResolution),
       head: async (repoPath) => {
         using itx = this.getItx();
         return (await itx.invoke(repoCall(repoPath, "tip"))) as string | null;
-      },
-      files: (repoPath, commitOid) => this.#filesOf(repoPath, commitOid),
-      probe: async (files, mainModule) => {
-        using itx = this.getItx();
-        return await itx.invoke([
-          "itx",
-          "builtins",
-          "workers",
-          ["get", { source: files, mainModule }],
-          ["probe"],
-        ]);
       },
       // caused by what the follower reacts to, so the init it sets off runs one deeper than the commit
       appendAsPlatform: (...events) =>
