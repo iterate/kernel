@@ -416,7 +416,8 @@ export class IterateContextRpcTarget extends RpcTarget {
       options.onlyFromItself && this.#caller.grant,
       lentFetch && { holder: lentFetch, context: this.#durableObjectAddress.name },
     );
-    // The DO, not this session, un-sets the rule when the key's last pager closes.
+    // The DO, not this session, un-sets the rule: when the key's last pager closes, or when the
+    // grace after its drop ends with no pager (rpc-stubs.ts `rpcStubPagerClosed`).
     const lease = this.#sessionTeardown.add(sessionTeardownKey, pager);
     return new RewriteRuleHandleRpcTarget(() => lease.dispose(), pager.lendEnded);
   }
@@ -570,7 +571,8 @@ function contextsWatchOf(
  *       invocation has I/O open, and a lend's pager is an open WebSocket;
  *    2. the end of this invocation, which workerd cancels when the holder's own invocation is gone
  *       (measured 2026-11-18 in local workerd: within about 70 ms). Its pagers close with it, and
- *       the context un-sets a lend's rows at its pager's close (./context/rpc-stubs.ts);
+ *       the context un-sets a lend's rows at its pager's close, or the grace after its drop
+ *       (./context/rpc-stubs.ts `rpcStubPagerClosed`);
  *    3. the error of the next call on a lent stub whose invocation is gone, which the context
  *       reads as a stub that went offline.
  *  A Workers RPC stub has no `onRpcBroken`, so nothing here waits for one. The other way round,

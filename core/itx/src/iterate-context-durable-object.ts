@@ -240,10 +240,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         ephemeral: true,
         payload: { rpcStubKey },
       }).catch(() => undefined);
-      // Decided here, not in the lender's session: a reconnect replaces the pager (never a detach),
-      // so only this side knows a close is the last.
-      if (kind === "detached") this.#unsetWhatNamesRpcStub(rpcStubKey);
     },
+    unsetWhatNamesRpcStub: (rpcStubKey) => this.#unsetWhatNamesRpcStub(rpcStubKey),
   });
 
   #unsetWhatNamesRpcStub(rpcStubKey: string): void {
@@ -1814,7 +1812,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       return this.#reactiveCatalog.handleWatchClose(ws);
     this.#inboundRequestInOneTurn("webSocketClose");
     if (this.#rpcStubFetch.handleWebSocketClose(ws, code, reason)) return;
-    this.#rpcStubs.rpcStubPagerClosed(ws);
+    this.#rpcStubs.rpcStubPagerClosed(ws, code);
   }
   webSocketError(ws: WebSocket): void {
     this.#nameActiveSpan();

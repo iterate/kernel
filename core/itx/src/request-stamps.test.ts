@@ -560,6 +560,7 @@ function lentStub() {
   const stubs = new RpcStubDirectory({
     ctx: { acceptWebSocket: () => {}, getWebSockets: () => [] },
     onPresence: () => {},
+    unsetWhatNamesRpcStub: () => {},
     rpcStubFetch: {
       serve: async (_stub: unknown, _steps: ItxExpression, request: Request) => {
         served.push(request);

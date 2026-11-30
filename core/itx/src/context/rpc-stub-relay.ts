@@ -340,7 +340,7 @@ export async function lendRpcStubOverPager(
       console.warn({
         event: "rpc-stub-pager-redialed",
         message:
-          "a lent stub's pager dropped under a live session and is back in service; the DO re-appended what names the key",
+          "a lent stub's pager dropped under a live session and is back in service; the DO set again what it had un-set of the key's rows",
         ...drop,
         attempt: redialed.dials,
       });
@@ -349,7 +349,7 @@ export async function lendRpcStubOverPager(
     console.error({
       event: "rpc-stub-pager-redial-failed",
       message:
-        "a lent stub's pager dropped under a live session and could not be re-dialed; the lend ends, and the DO un-sets what named it on the pager's close or, when the DO reset took the pager with no close run, on its next wake",
+        "a lent stub's pager dropped under a live session and could not be re-dialed; the lend ends, and the DO un-sets what named it when the grace after the pager's drop ends or, when the DO reset took the pager with no close run, on its next wake",
       ...drop,
       lastFailure: redialed.gaveUp,
     });

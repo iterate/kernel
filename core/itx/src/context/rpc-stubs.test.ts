@@ -7,6 +7,7 @@ import type { ItxExpressionRewriteRule } from "./itx-expression-rewriting.ts";
 import {
   appendAtAttach,
   eventsOfARedial,
+  RPC_STUB_PAGER_DROP_GRACE_MS,
   RpcStubDirectory,
   callerOfStampedRequest,
   stampCallerHeaders,
@@ -36,20 +37,27 @@ const NOTHING = unsetByClose(undefined);
 test.for([
   { when: "the context un-set each row at the close", now: {}, unset: UNSET, sets: ALL },
   {
+    // the rule and the subscription stand as the lend wrote them: only the route is set again
     when: "each row is still this lend's",
-    now: { rule: LEND, route: LEND, hears: LEND },
+    now: { rule: LEND, description: "a bridge", route: LEND, hears: LEND },
     unset: NOTHING,
-    sets: ALL,
+    sets: [ROUTE],
+  },
+  {
+    when: "the rule is still this lend's, with another description",
+    now: { rule: LEND, description: "an older bridge" },
+    unset: NOTHING,
+    sets: [RULE],
   },
   {
     when: "someone pointed the name elsewhere",
-    now: { rule: ELSEWHERE, route: LEND, hears: LEND },
+    now: { rule: ELSEWHERE, route: LEND },
     unset: UNSET,
     sets: [ROUTE, HEARS],
   },
   {
     when: "someone masked the name",
-    now: { rule: null, route: LEND, hears: LEND },
+    now: { rule: null, route: LEND },
     unset: UNSET,
     sets: [ROUTE, HEARS],
   },
@@ -73,7 +81,11 @@ test.for([
     unset: { rules: ["itx.other"], subscriptions: ["other"], fetchRoutes: ["other"] },
     sets: [],
   },
-])("a redial sets a row again only where it is still its own: $when", ({ now, unset, sets }) => {
+])("a redial sets a row only where it is its own and does not stand as written: $when", ({
+  now,
+  unset,
+  sets,
+}) => {
   expect(eventsOfARedial(ALL, rows(now), unset)).toEqual(sets);
 });
 
@@ -159,7 +171,8 @@ test("a redial is not refused where another lender's row holds the name", () => 
     rows: rows({ rule: LEND, lentBy: "grant:member", route: LEND, hears: LEND }),
   });
   attach.run();
-  expect(attach.state()).toEqual({ record: undefined, appended: [ALL] });
+  // the subscription stands as written; the rule's row names another lender, so it is set
+  expect(attach.state()).toEqual({ record: undefined, appended: [[RULE, ROUTE]] });
 });
 
 test("a lend that takes the name from anyone (a member's) takes it from another lender", () => {
@@ -271,6 +284,51 @@ test.for([
   const request = new Request("https://context.example/", { headers });
   expect(() => callerOfStampedRequest(request, headers, false)).toThrow(refusal);
 });
+
+/** A context's directory with the pagers of `open`, and each key whose rows it un-set. */
+function directoryWithPagers(open: WebSocket[]) {
+  const unset: string[] = [];
+  const directory = new RpcStubDirectory({
+    ctx: { acceptWebSocket: () => {}, getWebSockets: () => open },
+    onPresence: () => {},
+    unsetWhatNamesRpcStub: (rpcStubKey) => void unset.push(rpcStubKey),
+    // only its type is read here: no stub is fetched through
+    rpcStubFetch: {} as ConstructorParameters<typeof RpcStubDirectory>[0]["rpcStubFetch"],
+    appendEvents: () => {},
+  });
+  return { directory, unset };
+}
+
+/** The context's end of a pager of `itx.bridge`: only what the directory reads of a socket. */
+const pagerOfBridge = () =>
+  ({
+    readyState: WebSocket.OPEN,
+    deserializeAttachment: () => ({ rpcStubKey: "itx.bridge" }),
+  }) as unknown as WebSocket;
+
+test("a pager that its lender closed un-sets the lend's rows at once", () => {
+  const { directory, unset } = directoryWithPagers([]);
+  directory.rpcStubPagerClosed(pagerOfBridge(), 1000);
+  expect(unset).toEqual(["itx.bridge"]);
+});
+
+test.for([1006, 1013, 4000])(
+  "a pager that dropped (%i) keeps the lend's rows while its relay dials again, and loses them when the grace ends with no pager",
+  (code) => {
+    vi.useFakeTimers();
+    const redialed: WebSocket[] = [];
+    const left = directoryWithPagers([]);
+    const back = directoryWithPagers(redialed);
+    left.directory.rpcStubPagerClosed(pagerOfBridge(), code);
+    back.directory.rpcStubPagerClosed(pagerOfBridge(), code);
+    vi.advanceTimersByTime(RPC_STUB_PAGER_DROP_GRACE_MS - 1);
+    expect([left.unset, back.unset]).toEqual([[], []]);
+    redialed.push(pagerOfBridge());
+    vi.advanceTimersByTime(1);
+    expect([left.unset, back.unset]).toEqual([["itx.bridge"], []]);
+    vi.useRealTimers();
+  },
+);
 
 const member = { actor: "user_1", email: "a@example.com" };
 const person = { actor: "user_2", email: "b@example.com" };
@@ -467,6 +525,7 @@ function attachOnlyFromKeyOne(input: { rows: ReturnType<typeof rows>; redial?: b
  *  `bridge` and the subscription `bridge-hears`, each only when given. */
 function rows(now: {
   rule?: ItxExpressionRewriteRule["target"];
+  description?: string;
   lentBy?: string;
   route?: ItxExpression;
   hears?: ItxExpression;
@@ -482,6 +541,7 @@ function rows(now: {
             {
               match: parseItxExpressionPrefix("itx.bridge"),
               target: now.rule!,
+              description: now.description,
               lentBy: now.lentBy,
             },
           ]
@@ -514,6 +574,7 @@ function attach(request: Record<string, unknown>) {
   const directory = new RpcStubDirectory({
     ctx: { acceptWebSocket: () => {}, getWebSockets: () => [] },
     onPresence: () => {},
+    unsetWhatNamesRpcStub: () => {},
     // only its type is read here: no stub is fetched through
     rpcStubFetch: {} as ConstructorParameters<typeof RpcStubDirectory>[0]["rpcStubFetch"],
     appendEvents: (events, lend) => {

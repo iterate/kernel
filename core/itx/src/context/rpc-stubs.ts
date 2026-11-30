@@ -167,7 +167,12 @@ export function unsetByClose(stored: UnsetByClose | string[] | undefined): Unset
  *  while the pager was down. A name with no row takes the row only when the context itself un-set
  *  it at the pager's close (`unset`, the context's own record): with no such record somebody
  *  removed the row, and that is their word too. The lend then comes back without it, and its
- *  lender lends again to ask for it. A row that is still this lend's is set again. */
+ *  lender lends again to ask for it. A rule or a subscription that still stands as this lend
+ *  wrote it is not written again: a stall of the context drops every pager at once, and one more
+ *  event for each row of each lend was most of what the mind's root then wrote (30 Nov 2026: 633
+ *  of 1,000 events). A rule stands when the reduce would change nothing (the same target,
+ *  description and lender); a subscription when its target is the same, since its name is its
+ *  key's. A fetch route that is still this lend's is set again. */
 export function eventsOfARedial(
   events: StreamEventInput[],
   rows: {
@@ -187,6 +192,8 @@ export function eventsOfARedial(
         // `target` is the target of one of the lender's own events (WHY THE CASTS ARE SAFE,
         // below): an expression, in any of its spellings
         print(row) === print(normalizedItxExpression(target as ItxExpressionInput));
+  // oxlint-disable-next-line iterate/simple-truthiness-check -- undefined is no row, as in `own`
+  const stands = (row: ItxExpression | null | undefined) => row !== undefined;
   return events.filter((event) => {
     // WHY THE CASTS ARE SAFE, here and in `own`: the lender's own session wrote each event
     // (iterate-context.ts `provide` and `subscribe`), as a row of the kind its type names.
@@ -195,7 +202,10 @@ export function eventsOfARedial(
         event.payload as RewriteRuleConfigured,
       );
       const row = rows.rules.find((rule) => print(rule.match) === print(match));
-      return own(row && row.target, target, unset.rules.includes(print(match)));
+      // the lender's own row of this type (above)
+      const { description, lentBy } = event.payload as { description?: string; lentBy?: string };
+      const asWritten = !!row && row.description === description && row.lentBy === lentBy;
+      return own(row && row.target, target, unset.rules.includes(print(match))) && !asWritten;
     }
     if (event.type === "events.iterate.com/itx/subscription-configured") {
       // the lender's own row of this type (above)
@@ -203,7 +213,7 @@ export function eventsOfARedial(
       const row = Object.hasOwn(rows.subscriptionTargets, name)
         ? rows.subscriptionTargets[name]
         : undefined;
-      return own(row, target, unset.subscriptions.includes(name));
+      return own(row, target, unset.subscriptions.includes(name)) && !stands(row);
     }
     if (event.type === "events.iterate.com/itx/fetch-route-configured") {
       // the lender's own row of this type (above)
@@ -275,6 +285,11 @@ export const RPC_STUB_PAGER_KEEPALIVE_REQUEST = "itx-pager-keepalive";
 export const RPC_STUB_PAGER_KEEPALIVE_RESPONSE = "itx-pager-keepalive-ack";
 // The relay answers a page at once, so 10 s is a dead relay, not a slow one.
 const RPC_STUB_PAGE_TIMEOUT_MS = 10_000;
+/** How long the rows of a lend stand after its pager dropped with no word from its lender. A
+ *  context that stalls drops its pagers, and their relays dial again (nine in ten within 10 s, on
+ *  the mind's root, 30 Nov 2026). Un-set at the close, each drop wrote its rows away and back,
+ *  and each rule taken away held every writer of the context for the snapshot's lease. */
+export const RPC_STUB_PAGER_DROP_GRACE_MS = 15_000;
 
 export type BorrowedRpcStub = RpcStubFetchTransport & {
   invoke(itxExpressionSteps: ItxExpression): Promise<unknown>;
@@ -290,6 +305,7 @@ export function disposeRpcStub(x: unknown): void {
 export class RpcStubDirectory {
   readonly #ctx: Pick<DurableObjectState, "acceptWebSocket" | "getWebSockets">;
   readonly #onPresence: (kind: "attached" | "detached", rpcStubKey: string) => void;
+  readonly #unsetWhatNamesRpcStub: (rpcStubKey: string) => void;
   readonly #rpcStubFetch: RpcStubFetchServer;
 
   // A borrowed stub pins the DO awake: stubs go back at the pins' release, never per call and never
@@ -317,6 +333,8 @@ export class RpcStubDirectory {
   constructor(deps: {
     ctx: Pick<DurableObjectState, "acceptWebSocket" | "getWebSockets">;
     onPresence: (kind: "attached" | "detached", rpcStubKey: string) => void;
+    /** Un-sets the rows that name the key's stub: called when its lend is over. */
+    unsetWhatNamesRpcStub: (rpcStubKey: string) => void;
     rpcStubFetch: RpcStubFetchServer;
     appendEvents: (
       events: StreamEventInput[],
@@ -330,6 +348,7 @@ export class RpcStubDirectory {
   }) {
     this.#ctx = deps.ctx;
     this.#onPresence = deps.onPresence;
+    this.#unsetWhatNamesRpcStub = deps.unsetWhatNamesRpcStub;
     this.#rpcStubFetch = deps.rpcStubFetch;
     this.#appendEvents = deps.appendEvents;
   }
@@ -439,13 +458,23 @@ export class RpcStubDirectory {
   }
 
   // Wire after the DO's own rpc-stub-fetch close routing.
-  rpcStubPagerClosed(ws: WebSocket): void {
+  // Decided here, not in the lender's session: a reconnect replaces the pager (never a detach), so
+  // only this side knows a close is the last. The stub is offline at once. Its rows go at once
+  // only when the lender closed the pager (1000: the lend is over). Any other close is a drop, and
+  // the relay of a live lender dials again: the rows go when the grace ends with no pager. The
+  // timer holds this DO resident for the grace; a DO that is reset before it fires un-sets the
+  // rows of every key with no pager at its next wake.
+  rpcStubPagerClosed(ws: WebSocket, code: number): void {
     if (this.#closedRpcStubPagerSockets.has(ws)) return;
     this.#closedRpcStubPagerSockets.add(ws);
     const { rpcStubKey } = this.#rpcStubPagerRecord(ws);
     if (this.#rpcStubPagerFor(rpcStubKey)) return;
     this.#returnRpcStubAndFailItsPage(rpcStubKey);
     this.#onPresence("detached", rpcStubKey);
+    if (code === 1000) return this.#unsetWhatNamesRpcStub(rpcStubKey);
+    setTimeout(() => {
+      if (!this.#rpcStubPagerFor(rpcStubKey)) this.#unsetWhatNamesRpcStub(rpcStubKey);
+    }, RPC_STUB_PAGER_DROP_GRACE_MS);
   }
 
   #dropReplacedRpcStubPager(ws: WebSocket): void {
