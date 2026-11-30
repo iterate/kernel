@@ -301,11 +301,10 @@ test("a file that a dead daemon left is no daemon: its pid may be another proces
   using folder = mkdtempDisposableSync(join(tmpdir(), "iterate-daemon-"));
   using mind = await standInMind();
   const file = join(folder.path, "daemon.json");
-  // a port that nothing listens on, and the pid of a process that runs (this test's parent)
-  const unused = new WebSocketServer({ port: 0, host: "127.0.0.1" });
-  await new Promise((resolve) => unused.once("listening", resolve));
-  const { port } = unused.address() as { port: number };
-  await new Promise((resolve) => unused.close(resolve));
+  // a port that nothing listens on (below 1024: the system gives it to no program that asks for
+  // any port, as it may give one that a test just closed), and the pid of a process that runs
+  // (this test's parent)
+  const port = 4;
   writeFileSync(
     file,
     JSON.stringify({

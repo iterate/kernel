@@ -75,7 +75,7 @@ test("HTTP: path, query, method, headers and body reach localhost:<port>; a redi
 });
 
 test("nothing listening on the port: a 502 naming it", async () => {
-  const port = await freePort();
+  const port = PORT_OF_NOBODY;
   const response = await new LocalPortRpcTarget(port).fetch(
     new Request("https://blog--acme.iterate.app/"),
   );
@@ -163,10 +163,8 @@ async function listen(
   };
 }
 
-async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, "localhost", resolve));
-  const { port } = server.address() as AddressInfo;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
-}
+/** A port that nothing listens on, on any machine: below 1024, so no program gets it from the
+ *  system when it asks for any port, and no service has it by name; not one that `fetch` refuses
+ *  to dial. (Until 30 Nov 2026 the test took a port from the system and closed it: on a machine
+ *  where other programs start listeners, one of them had the port a moment later, and answered.) */
+const PORT_OF_NOBODY = 4;

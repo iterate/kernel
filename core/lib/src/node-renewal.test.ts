@@ -87,6 +87,15 @@ test.for([
   },
 );
 
+test("another program's request to the issuer's port is no renewal: the renewal after it is not refused", async () => {
+  const { issuer, resource } = await signInAboutToEnd();
+  await fetch(issuer.url);
+  await fetch(`${issuer.url}/token`, { method: "POST" });
+
+  expect(await tokenFor(resource)).toBe("access-1");
+  expect(issuer).toMatchObject({ renewed: ["refresh-0"], strangers: ["GET /", "POST /token"] });
+});
+
 test("a process whose lock another one took over leaves that one's lock in place", async () => {
   onTestFinished(() => rmSync(lock, { force: true }));
 
@@ -161,20 +170,29 @@ async function signInAboutToEnd() {
 
 /** A token endpoint on this machine. Each renewal makes the next refresh token; the one given must
  *  be the newest or the one before it (the mind's issuer keeps one earlier token, for a client
- *  that lost an answer). `renewed` holds the refresh token of each renewal, in order. */
+ *  that lost an answer). `renewed` holds the refresh token of each renewal, in order. Only a POST
+ *  to /token that gives a refresh token is a renewal: the port is open to every program on this
+ *  machine, and a stranger's request (`strangers`) moves nothing. (Until 30 Nov 2026 any request
+ *  counted as one with the token "", which the first `before` was: the renewal after it was then
+ *  refused as `invalid_grant`.) */
 async function rotatingIssuer() {
   const renewed: string[] = [];
+  const strangers: string[] = [];
   let newest = "refresh-0";
-  let before = "";
+  let before: string | null = null;
   const server = createServer((request, response) => {
     let body = "";
     request.on("data", (chunk) => (body += chunk));
     request.on("end", () => {
-      const given = new URLSearchParams(body).get("refresh_token") || "";
+      const given = new URLSearchParams(body).get("refresh_token");
       const json = (status: number, value: unknown) => {
         response.writeHead(status, { "content-type": "application/json" });
         response.end(JSON.stringify(value));
       };
+      if (request.method !== "POST" || request.url !== "/token" || !given) {
+        strangers.push(`${request.method} ${request.url}`);
+        return json(404, { error: "not_found" });
+      }
       if (given !== newest && given !== before) return json(400, { error: "invalid_grant" });
       renewed.push(given);
       before = given;
@@ -189,5 +207,6 @@ async function rotatingIssuer() {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   onTestFinished(() => void server.close());
-  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, renewed };
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return { url, renewed, strangers };
 }

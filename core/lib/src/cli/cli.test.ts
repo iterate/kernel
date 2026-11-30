@@ -1,4 +1,5 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -93,22 +94,27 @@ test("iterate login --help shows the flag as it is taken", async () => {
   expect((await parsedLogin(["login", "--help"])).printed).toContain("--device [boolean]");
 });
 
-test("iterate --version and -v print the package version and exit 0", () => {
+// A start of the CLI loads its whole source: 0.6 s on an idle machine, near 2 s beside the other
+// test files. So the three starts run at once, and the limit is for a busy machine.
+test("iterate --version and -v print the package version and exit 0", async () => {
   const pkg = z
     .object({ version: z.string().min(1) })
     .parse(JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")));
   expect(packageVersionOf()).toBe(pkg.version);
 
   const bin = fileURLToPath(new URL("../../bin/iterate.js", import.meta.url));
-  for (const flag of ["--version", "-v", "-V"]) {
-    const result = spawnSync(process.execPath, [bin, flag], { encoding: "utf8" });
-    expect({ flag, status: result.status, stdout: result.stdout.trim() }).toEqual({
-      flag,
-      status: 0,
-      stdout: pkg.version,
-    });
-  }
-});
+  const flags = ["--version", "-v", "-V"];
+  const results = await Promise.all(
+    flags.map(async (flag) => {
+      const child = spawn(process.execPath, [bin, flag], { stdio: ["ignore", "pipe", "inherit"] });
+      let stdout = "";
+      child.stdout.on("data", (chunk) => (stdout += chunk));
+      const [status] = await once(child, "close");
+      return { flag, status, stdout: stdout.trim() };
+    }),
+  );
+  expect(results).toEqual(flags.map((flag) => ({ flag, status: 0, stdout: pkg.version })));
+}, 30_000);
 
 test("the bin runs its own package in a folder that holds another iterate CLI", () => {
   // git runs `iterate git-credential` in git's own working folder: a checkout with an older CLI
@@ -138,4 +144,4 @@ test("the bin runs its own package in a folder that holds another iterate CLI", 
     status: 0,
     stdout: packageVersionOf(),
   });
-});
+}, 30_000);
