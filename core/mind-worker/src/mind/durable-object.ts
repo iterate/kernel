@@ -5,16 +5,23 @@ import type { SourceFiles } from "../context/module-resolution.ts";
 import { EntityCollectionRpcTarget } from "./collection.ts";
 import type { MindState } from "./contract.ts";
 import type { EntitySlug } from "./entity-lifecycle.ts";
-import { MindProcessor } from "./processor.ts";
+import { asksForPublication, MindProcessor } from "./processor.ts";
 import { repoCall, type MindPublisher } from "./publication.ts";
 import { resolvedElsewhere, type ModuleResolutionService } from "./resolution.ts";
-import { mergedTree } from "./tree.ts";
+import { isSiblingRepo, mergedTree } from "./tree.ts";
 import { z } from "zod";
 
 /** What `tree` is asked: the commit of each repo, and the entry that the tree's root names. */
 const TreeAsked = z.object({
   commits: z.record(z.string(), z.string().min(1)),
   entry: MindRepos.shape.entry,
+});
+
+/** What `commitLanded` is told: the commit, and the idempotency key of its fact. */
+const CommitLanded = z.object({
+  path: z.string().min(1),
+  commitOid: z.string().min(1),
+  key: z.string().min(1),
 });
 
 export class MindFacet extends StreamProcessorDurableObject<
@@ -29,6 +36,7 @@ export class MindFacet extends StreamProcessorDurableObject<
     "sandboxes",
     "sandboxImage",
     "tree",
+    "commitLanded",
   ];
 
   processor = new MindProcessor(
@@ -119,5 +127,34 @@ export class MindFacet extends StreamProcessorDurableObject<
    *  such key, and a path to a missing key fails the call. */
   async sandboxImage(): Promise<string | null> {
     return (await this.snapshot()).state.sandboxImage ?? null;
+  }
+
+  /** A REPO'S FACET TELLS THE ROOT OF A COMMIT ON ITS MAIN, before it writes the commit's fact on
+   *  its own log. The fact itself is never on `/`. When the commit asks for a publication
+   *  (processor.ts `asksForPublication`, read at the head of the log; and while a publication is
+   *  owed, when any repo directly under /repos asks: that publication may be the one that makes
+   *  this repo part of the code), the root gets one
+   *  `mind/publication-requested`, under a key made from the fact's own, so a repo that tells
+   *  twice asks once. Then the log is read through that event: the publication starts here, also
+   *  on a root whose row does not take the event's type yet. Whoever can reach this can ask for a
+   *  publication and no more: a publication reads each repo's main itself. */
+  async commitLanded(told: unknown): Promise<{ asked: boolean }> {
+    const { path, commitOid, key } = CommitLanded.parse(told);
+    await this.catchUpFromLog();
+    const { state } = await this.snapshot();
+    const asks =
+      isSiblingRepo(path) &&
+      (asksForPublication(state, path) || state.unpublishedCommits.length > 0);
+    if (!asks) return { asked: false };
+    {
+      using itx = this.getItx();
+      await itx.append({
+        type: "events.iterate.com/mind/publication-requested",
+        payload: { path, commitOid },
+        idempotencyKey: `mind/publication-requested:${key}`,
+      });
+    }
+    await this.catchUpFromLog();
+    return { asked: true };
   }
 }

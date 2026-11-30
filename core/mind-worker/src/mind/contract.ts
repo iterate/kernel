@@ -58,7 +58,8 @@ export const MindContract = defineProcessorContract({
     sandboxes: z.record(z.string(), z.object({ createdAt: z.string() })).default({}),
     // `/` itself is not in it.
     contexts: z.record(z.string(), z.object({ createdAt: z.string() })).default({}),
-    // the newest commit fact of each repo directly under /repos
+    // The newest commit that the root was told of, for each repo directly under /repos: every
+    // commit while the mind is being born, then only one that asked for a publication.
     repoTips: z
       .record(
         z.string(),
@@ -127,9 +128,14 @@ export const MindContract = defineProcessorContract({
         "A record that a current root key of the mind `mind` validly signed was refused as the next of its log, and `reason` with `message` says why (iterate/mind-identity `nextIdentity`). At most one for each record's hash. A record that no current root key signed gets an HTTP error and no event. Only the platform appends it.",
       payloadSchema: IdentityRecordRefused,
     },
+    "events.iterate.com/mind/publication-requested": {
+      description:
+        "A commit landed on the main of a repo that the mind's code may load from, and asks for a publication of the mind's code: the commit `commitOid` of the repo at `path`. The commit's own fact, `repo/commit-completed`, is on the repo's path alone; this is the only word of it on `/`, and a commit of any other repo writes nothing here. Its offset is the publication's `generation`. The mind's facet appends it when a repo's facet tells it of the commit (`commitLanded`), at most once for each commit fact.",
+      payloadSchema: PublicationTrigger,
+    },
     "events.iterate.com/mind/worker-updated": {
       description:
-        "The platform published the mind's code as publication `generation`, the offset on `/` of the commit fact that asked for it (`trigger`). `commits` is the tree that now runs: the commit of the entry repo and of each repo that its imports reach, by the repo's path. `itx.config` on `/` points at that tree from the same batch of events. `modules` are the tree's modules that a facet's class may live in, each with its identity and its Durable Object classes. Only the platform appends it.",
+        "The platform published the mind's code as publication `generation`, the offset on `/` of the fact that asked for it (`trigger`): a `mind/publication-requested`, or on an older log the commit's own fact. `commits` is the tree that now runs: the commit of the entry repo and of each repo that its imports reach, by the repo's path. `itx.config` on `/` points at that tree from the same batch of events. `modules` are the tree's modules that a facet's class may live in, each with its identity and its Durable Object classes. Only the platform appends it.",
       payloadSchema: z.object({
         trigger: PublicationTrigger,
         commits: TreeCommits,
@@ -191,6 +197,7 @@ export const MindContract = defineProcessorContract({
     "events.iterate.com/sandbox/created",
     "events.iterate.com/sandbox/deleted",
     "events.iterate.com/repo/commit-completed",
+    "events.iterate.com/mind/publication-requested",
     "events.iterate.com/mind/worker-updated",
     "events.iterate.com/mind/worker-update-failed",
     "events.iterate.com/mind/sandbox-image-configured",

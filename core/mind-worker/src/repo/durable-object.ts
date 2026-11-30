@@ -24,6 +24,7 @@ import {
 import { env } from "cloudflare:workers";
 import { mindWorkerConfigOf } from "../config.ts";
 import { assertCreated, EntityLifecycleProcessor } from "../mind/entity-lifecycle.ts";
+import { isSiblingRepo } from "../mind/tree.ts";
 import {
   ZERO_OID,
   buildPack,
@@ -725,8 +726,10 @@ export class RepoFacet extends StreamProcessorDurableObject<
     return { tip: commitOid, files };
   }
 
-  // `/` first: the mind follows the config repo's commits, so a commit whose own-path fact lost
-  // its answer is published anyway.
+  // The root is told first, and writes its own request for a publication when the commit asks
+  // for one (the mind facet's `commitLanded`): a commit whose own-path fact lost its answer is
+  // published anyway. The fact itself is on this repo's log alone. Only a repo directly under
+  // /repos can be part of the mind's code, so no other tells the root.
   async #commitFact({ key, ...payload }: OwedFact): Promise<void> {
     const committed: EventInput<typeof RepoContract> = {
       type: "events.iterate.com/repo/commit-completed",
@@ -735,7 +738,19 @@ export class RepoFacet extends StreamProcessorDurableObject<
       idempotencyKey: key || `repo/commit-completed:${payload.path}:${payload.commitOid}`,
     };
     using itx = this.getItx();
-    await itx.cd("/").append(committed);
+    if (isSiblingRepo(payload.path))
+      await itx
+        .cd("/")
+        .invoke([
+          "itx",
+          "builtins",
+          "facets",
+          ["get", "mind"],
+          [
+            "commitLanded",
+            { path: payload.path, commitOid: payload.commitOid, key: committed.idempotencyKey },
+          ],
+        ]);
     await itx.append(committed);
     await this.ctx.storage.put(LANDED_KEY, payload.commitOid);
     await this.ctx.storage.delete("commit-fact");

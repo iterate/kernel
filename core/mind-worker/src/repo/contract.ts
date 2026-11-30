@@ -76,7 +76,7 @@ export const RepoContract = defineProcessorContract({
     },
     "events.iterate.com/repo/commit-completed": {
       description:
-        "A commit landed on the repo's main through the repo facet: on the repo's path, and cross-posted to / — hence it names the path — where the mind processor follows the config repo's commits with the apex (a commit to /repos/config IS its publication).",
+        "A commit landed on the repo's main through the repo facet. It is on the repo's path alone, and names the path; a log from before 30 Nov 2026 holds a copy of each on / too. A repo directly under /repos tells the mind's facet of the commit first, which asks for a publication on / when the mind's code may load from the repo (`mind/publication-requested`: a commit to /repos/config IS its publication). To follow a repo's commits, read or subscribe to the repo's own path; a mind's `processEvent` gets the fact with `event.path` the repo's.",
       payloadSchema: CommitCompleted,
     },
     "events.iterate.com/repo/pushed": {

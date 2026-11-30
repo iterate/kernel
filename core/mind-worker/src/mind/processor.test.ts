@@ -130,6 +130,41 @@ test("a commit asks for a publication when its repo is part of what the mind run
   ]);
 });
 
+test("`mind/publication-requested` asks for a publication whatever runs, as the offset it landed at, and names the repo's newest commit", async () => {
+  const root = memoryStream("/");
+  root.stream.append(
+    configuredEvent({}),
+    {
+      type: "events.iterate.com/mind/worker-updated",
+      payload: {
+        trigger: { path: "/repos/config", commitOid: "c1" },
+        generation: 1,
+        commits: { "/repos/config": "c1" },
+        modules: {},
+      },
+    },
+    // the mind's facet decided that it asks (`commitLanded`): the reduce does not judge it again
+    {
+      type: "events.iterate.com/mind/publication-requested",
+      payload: { path: "/repos/words", commitOid: "w1" },
+    },
+    // a repo deeper than /repos/<name> is never part of the code
+    {
+      type: "events.iterate.com/mind/publication-requested",
+      payload: { path: "/repos/github.com/iterate/core", commitOid: "g1" },
+    },
+  );
+  const engine = new ProcessorEngine(reducingProcessor(), {
+    stream: root.stream,
+    storage: memoryStorage(),
+  });
+  const { state } = await engine.snapshot();
+  const asked = { path: "/repos/words", commitOid: "w1", offset: 3 };
+  expect(state.unpublishedCommits).toEqual([asked]);
+  expect(state.newestAsking).toEqual(asked);
+  expect(state.repoTips).toEqual({ "/repos/words": { commitOid: "w1", offset: 3 } });
+});
+
 test("a mind is born by making the repos that its config names and cloning the ones with an origin, once; its first publication is what creates it", async () => {
   const mind = mindOf({ owes: false });
   const unborn: MindState = {

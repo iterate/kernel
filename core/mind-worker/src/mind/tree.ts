@@ -132,3 +132,6 @@ export const treeKeyOf = (commits: TreeCommits) =>
     .sort()
     .map((repoPath) => `${folderOf(repoPath)}@${commits[repoPath]}`)
     .join(",");
+
+/** A repo that sits directly under `/repos`: only such a repo can be part of the mind's code. */
+export const isSiblingRepo = (path: string) => /^\/repos\/[^/]+$/.test(path);

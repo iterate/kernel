@@ -25,13 +25,14 @@ const TIP = "a".repeat(40);
 const PARENT = "b".repeat(40);
 const ZERO = "0".repeat(40);
 
-test("a push to main lands one `repo/commit-completed` for the tip, on the repo's path and on /", async () => {
+test("a push to main lands one `repo/commit-completed` for the tip, on the repo's path alone, and tells the root of it first", async () => {
   const repo = repoWith([TIP, PARENT]);
   await repo.pushed({ ref: "refs/heads/main", after: TIP });
   expect(repo.factsOn(PATH)).toEqual([
     { path: PATH, commitOid: TIP, message: `commit ${TIP}`, changedPaths: [] },
   ]);
-  expect(repo.factsOn("/")).toEqual(repo.factsOn(PATH));
+  expect(repo.factsOn("/")).toEqual([]);
+  expect(repo.toldRoot).toEqual(repo.factsOn(PATH).map((fact) => fact?.commitOid));
 });
 
 test("the same push seen again, as a new incarnation's pass over the log, adds nothing", async () => {
@@ -39,7 +40,7 @@ test("the same push seen again, as a new incarnation's pass over the log, adds n
   await repo.pushed({ ref: "refs/heads/main", after: TIP });
   await repo.restarted();
   expect(repo.factsOn(PATH)).toHaveLength(1);
-  expect(repo.factsOn("/")).toHaveLength(1);
+  expect(repo.toldRoot).toEqual([TIP]);
 });
 
 test("a push of a commit whose fact the facet landed itself adds nothing", async () => {
@@ -48,7 +49,7 @@ test("a push of a commit whose fact the facet landed itself adds nothing", async
   await repo.facet.announceTip();
   await repo.pushed({ ref: "refs/heads/main", after: TIP });
   expect(repo.factsOn(PATH)).toHaveLength(1);
-  expect(repo.factsOn("/")).toHaveLength(1);
+  expect(repo.toldRoot).toEqual([TIP]);
 });
 
 test("a push that a later push overtook lands the newest commit: the tip is what publishes", async () => {
@@ -65,7 +66,7 @@ test.for([
   const repo = repoWith([TIP, PARENT]);
   await repo.pushed(push);
   expect(repo.factsOn(PATH)).toEqual([]);
-  expect(repo.factsOn("/")).toEqual([]);
+  expect(repo.toldRoot).toEqual([]);
 });
 
 test("a push that could not be published is one fact on the repo's log, and the next pass publishes it", async () => {
@@ -129,7 +130,8 @@ test("a force push back to a commit pushed before publishes it again, after the 
   main.shift();
   await repo.pushed({ ref: "refs/heads/main", after: TIP });
   expect(repo.factsOn(PATH).map((fact) => fact?.commitOid)).toEqual([TIP, PARENT, TIP]);
-  expect(repo.factsOn("/")).toEqual(repo.factsOn(PATH));
+  expect(repo.factsOn("/")).toEqual([]);
+  expect(repo.toldRoot).toEqual(repo.factsOn(PATH).map((fact) => fact?.commitOid));
 });
 
 test("a `repo/pushed` whose payload does not parse is ignored by the reduce, which never throws", () => {
@@ -317,12 +319,23 @@ function repoWith(oids: string[]) {
   const storage = facetStorage();
   const state = { gitLogFailures: 0, gitLogError: "Artifacts did not answer", logReads: 0 };
   let pushes = 0;
+  // what the mind's facet on `/` was told (`commitLanded`), each by its key: a debt tells again
+  const told = new Map<string, string>();
   const scope = {
     append: (...events: Parameters<typeof own.stream.append>) => own.stream.append(...events),
     readEvents: (after: number, limit: number) => own.stream.read(after, limit),
     processors: { claim: async () => {} },
     cd: () => ({
       append: (...events: Parameters<typeof root.stream.append>) => root.stream.append(...events),
+      invoke: async (expression: unknown[]) => {
+        expect(expression.slice(0, 4)).toEqual(["itx", "builtins", "facets", ["get", "mind"]]);
+        const [verb, commit] = expression[4] as [string, { commitOid: string; key: string }];
+        expect(verb).toBe("commitLanded");
+        // the root is told before the fact is on the repo's own log
+        expect(own.events.some((event) => event.idempotencyKey === commit.key)).toBe(false);
+        told.set(commit.key, commit.commitOid);
+        return { asked: true };
+      },
     }),
   };
   class Repo extends RepoFacet {
@@ -361,6 +374,9 @@ function repoWith(oids: string[]) {
     },
     set gitLogFailures(failures: number) {
       state.gitLogFailures = failures;
+    },
+    get toldRoot() {
+      return [...told.values()];
     },
     get logReads() {
       return state.logReads;

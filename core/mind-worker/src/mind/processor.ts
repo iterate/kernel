@@ -26,6 +26,7 @@ import {
   reposNamedIn,
   treeKeyOf,
   type TreeCommits,
+  isSiblingRepo,
 } from "./tree.ts";
 
 // a publication resolves its npm dependencies from esm.sh
@@ -50,9 +51,16 @@ const ingressToConfig = () => ({
   payload: { target: ["itx", "config"] },
 });
 
-/** A repo that sits directly under `/repos`: only such a repo can be part of the mind's code
- *  (tree.ts). */
-const isSiblingRepo = (path: string) => /^\/repos\/[^/]+$/.test(path);
+
+/** A COMMIT OF THE REPO AT `path` ASKS FOR A PUBLICATION when the repo is part of what the mind
+ *  runs, or may be what makes a publication possible: before the first one, and after a refused
+ *  one. */
+export const asksForPublication = (state: MindState, path: string): boolean =>
+  isSiblingRepo(path) &&
+  (!state.published ||
+    state.publicationRefused ||
+    path === state.configured?.entry.repo ||
+    Object.hasOwn(state.published.commits, path));
 
 type OwedCommit = MindState["unpublishedCommits"][number];
 
@@ -198,17 +206,16 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
             [event.payload.childPath]: { createdAt: event.createdAt },
           },
         };
-      case "events.iterate.com/repo/commit-completed": {
+      // The commit's own fact on `/` is what a log from before `mind/publication-requested`
+      // holds: the repo's facet wrote it here for every commit, and the rule was applied here.
+      case "events.iterate.com/repo/commit-completed":
+      case "events.iterate.com/mind/publication-requested": {
         const { path, commitOid } = event.payload;
         if (!isSiblingRepo(path)) return undefined;
         const repoTips = { ...state.repoTips, [path]: { commitOid, offset: event.offset } };
-        // A commit asks for a publication when its repo is part of what the mind runs, or may
-        // be what makes a publication possible: before the first one, and after a refused one.
         const asks =
-          !state.published ||
-          state.publicationRefused ||
-          path === state.configured?.entry.repo ||
-          Object.hasOwn(state.published.commits, path);
+          event.type === "events.iterate.com/mind/publication-requested" ||
+          asksForPublication(state, path);
         if (!asks) return { ...state, repoTips };
         return {
           ...state,
@@ -362,7 +369,7 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
    *  This runs while the mind is being born and never after: a repo that exists is never
    *  touched, and a created mind fetches nothing. One case is tried again: a repo with an origin
    *  and still no commit is a clone that did not finish, once in each incarnation. A clone's pull
-   *  lands the commit's fact on `/`, which asks for the publication. */
+   *  tells the root of its commit, which asks for the publication. */
   async #makeMissingRepos(state: MindState): Promise<void> {
     // one stub a call: a clone outlasts any one of them
     const call = async (expression: ItxExpression) => {
