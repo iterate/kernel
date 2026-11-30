@@ -1,6 +1,7 @@
 // The provider's callback with `error=`: the attempt keeps it. The person's no goes on as after a
 // consent; any other error is a failure, with a way to try again.
 import { timingSafeEqual } from "node:crypto";
+import { decodeFacts, FACTS_HEADER } from "iterate/facts";
 import { expect, test, vi } from "vitest";
 import { stateOf } from "./secret-oauth.ts";
 import { secretOAuthCallback } from "./secret-oauth-callback.ts";
@@ -18,7 +19,10 @@ test.for([
 ])(
   "a declined consent is kept on the attempt, and the tab goes to next or says so, with no error ($status)",
   async ({ next, status, location }) => {
-    const recordOAuthError = vi.fn(async () => ({ status: "declined" as const, next }));
+    const recordOAuthError = vi.fn(async () => ({
+      result: { status: "declined" as const, next },
+      facts: ended("declined", "access_denied"),
+    }));
     const completeOAuth = vi.fn();
     const answer = await secretOAuthCallback(
       await callbackFromTheProvider("error=access_denied"),
@@ -36,6 +40,8 @@ test.for([
       alert: /<p role="alert" data-type="error">/.test(text),
       // the browser's binding to the attempt is spent, as after a consent
       cleared: /Max-Age=0/.test(answer.headers.get("set-cookie") || ""),
+      // the attempt's end goes to the secret's log with the answer
+      facts: factsOf(answer),
     }).toEqual({
       status,
       location,
@@ -44,14 +50,15 @@ test.for([
       said: status === 200,
       alert: false,
       cleared: true,
+      facts: ended("declined", "access_denied"),
     });
   },
 );
 
 test("an error that is the provider's, not the person's no, is kept as a failure, with a link to try again", async () => {
   const recordOAuthError = vi.fn(async () => ({
-    status: "failed" as const,
-    next: "https://ada.example/connected",
+    result: { status: "failed" as const, next: "https://ada.example/connected" },
+    facts: ended("failed", "server_error"),
   }));
   const answer = await secretOAuthCallback(
     await callbackFromTheProvider("error=server_error"),
@@ -70,6 +77,7 @@ test("an error that is the provider's, not the person's no, is kept as a failure
     ),
     again: again && new URL(again, PLATFORM).href,
     cleared: /Max-Age=0/.test(answer.headers.get("set-cookie") || ""),
+    facts: factsOf(answer),
   }).toEqual({
     status: 400,
     location: null,
@@ -77,6 +85,7 @@ test("an error that is the provider's, not the person's no, is kept as a failure
     said: true,
     again: startLinkOf(PLATFORM, PATH, "n-1"),
     cleared: false,
+    facts: ended("failed", "server_error"),
   });
 });
 
@@ -94,6 +103,26 @@ test("a decline that matches no live attempt says so, and is no decline", async 
     expect.stringContaining("no pending attempt matches this callback"),
   ]);
 });
+
+/** The fact of an attempt that ended with no secret set, as the vault answers it. */
+function ended(status: "declined" | "failed", error: string) {
+  return [
+    {
+      path: PATH,
+      events: [
+        {
+          type: "events.iterate.com/secret/oauth-ended",
+          payload: { nonce: "n-1", status, error },
+        },
+      ],
+    },
+  ];
+}
+
+/** The facts that an answer carries for the secret's log. */
+function factsOf(answer: Response) {
+  return decodeFacts(answer.headers.get(FACTS_HEADER) || "");
+}
 
 /** The provider's redirect back to the platform's callback, in the browser that opened the start
  *  link: its start cookie is set by the start page, as a person's would be. */

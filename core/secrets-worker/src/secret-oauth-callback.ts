@@ -17,7 +17,7 @@ type CompleteOAuth = (
 type RecordOAuthError = (
   path: string,
   input: { nonce: string; error: string; by: PageCaller },
-) => Promise<{ status: "declined" | "failed"; next: string | null }>;
+) => Promise<SecretAnswer<{ status: "declined" | "failed"; next: string | null }>>;
 
 export async function secretOAuthCallback(
   request: Request,
@@ -50,18 +50,26 @@ export async function secretOAuthCallback(
     } catch (error) {
       return callbackPage(request, 400, error instanceof Error ? error.message : String(error));
     }
-    if (ended.status === "declined")
-      return withStartCleared(
-        ended.next
-          ? seeOther(ended.next)
-          : callbackPage(request, 200, "You declined. You can close this tab."),
-        { start, path: state.path, nonce: state.nonce },
+    // the attempt's end, as a fact for the mind's code
+    const { result, facts } = ended;
+    if (result.status === "declined")
+      return withFacts(
+        await withStartCleared(
+          result.next
+            ? seeOther(result.next)
+            : callbackPage(request, 200, "You declined. You can close this tab."),
+          { start, path: state.path, nonce: state.nonce },
+        ),
+        facts,
       );
     const again = new URL(startLinkOf(url.origin, state.path, state.nonce));
-    return plainPage(
-      request,
-      400,
-      `<p role="alert" data-type="error">${escaped(`The provider could not connect the account. It answered: ${providerError}`)}</p><p><a href="${escaped(again.pathname + again.search)}">Try again</a></p>`,
+    return withFacts(
+      plainPage(
+        request,
+        400,
+        `<p role="alert" data-type="error">${escaped(`The provider could not connect the account. It answered: ${providerError}`)}</p><p><a href="${escaped(again.pathname + again.search)}">Try again</a></p>`,
+      ),
+      facts,
     );
   }
   const code = url.searchParams.get("code");

@@ -113,6 +113,13 @@ export type SecretFact =
       type: "events.iterate.com/secret/grant-refused";
       payload: { nonce: string; reason: string; revoked: boolean };
     }
+  // an attempt that ended with no secret set: the person's no at the provider (`declined`), or the
+  // provider's error or the vault's refusal (`failed`). `nonce` names the attempt; `error`: the
+  // provider's word, or the vault's. A consent on the same link later may still complete it.
+  | {
+      type: "events.iterate.com/secret/oauth-ended";
+      payload: { nonce: string; status: "declined" | "failed"; error: string };
+    }
   // the sealed cell left the vault, for a caller that proved the at-rest key
   | { type: "events.iterate.com/secret/exported"; payload: { path: string } }
   // `answerLost`, on a refresh that failed: true when no answer came, so the provider may have

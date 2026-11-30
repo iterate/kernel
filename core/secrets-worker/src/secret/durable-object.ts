@@ -1206,11 +1206,11 @@ export class SecretDurableObject extends DurableObject<Env> {
    *  no: `declined`. Any other error is the provider's or the client's fault: `failed`. The attempt
    *  keeps it, so `oauthResult` says so at once rather than `pending` until the attempt runs out.
    *  The attempt stays: a consent on the same link later still completes it. Who may end it so is
-   *  who may complete it. */
+   *  who may complete it. The `secret/oauth-ended` fact tells the mind's code. */
   async recordOAuthError(
     path: string,
     input: { nonce: string; error: string; by: PageCaller },
-  ): Promise<{ status: "declined" | "failed"; next: string | null }> {
+  ): Promise<SecretAnswer<{ status: "declined" | "failed"; next: string | null }>> {
     this.#pathOf(path);
     const pending = this.ctx.storage.kv.get<PendingAttempt>("pending");
     if (!pending || pending.nonce !== input.nonce || pending.until <= Date.now())
@@ -1224,7 +1224,10 @@ export class SecretDurableObject extends DurableObject<Env> {
       ...pending,
       ended: { status, error, at: Date.now() },
     });
-    return { status, next: pending.options.next };
+    return {
+      result: { status, next: pending.options.next },
+      facts: [{ path, events: [oauthEnded(input.nonce, status, error)] }],
+    };
   }
 
   // A stale or foreign callback fails without touching the live attempt.
@@ -1347,7 +1350,8 @@ export class SecretDurableObject extends DurableObject<Env> {
   /** A GRANT THAT THE VAULT REFUSED: nothing is kept. The attempt ends with the words that the
    *  person's page shows, unless a newer attempt took its place while the provider answered; the
    *  refused tokens go back to the provider when the connect named its revocation endpoint
-   *  (RFC 7009); and the `secret/grant-refused` fact tells the mind's code. */
+   *  (RFC 7009); and the `secret/grant-refused` fact tells the mind's code, with
+   *  `secret/oauth-ended` when the attempt ended so. */
   async #refuseGrant(
     path: string,
     pending: PendingAttempt,
@@ -1356,7 +1360,8 @@ export class SecretDurableObject extends DurableObject<Env> {
     words: string,
   ): Promise<SecretRefusal> {
     const now = this.ctx.storage.kv.get<PendingAttempt>("pending");
-    if (now?.nonce === nonce)
+    const ended = now?.nonce === nonce;
+    if (ended)
       this.ctx.storage.kv.put<PendingAttempt>("pending", {
         ...now,
         ended: { status: "failed", error: words, at: Date.now() },
@@ -1373,6 +1378,7 @@ export class SecretDurableObject extends DurableObject<Env> {
               type: "events.iterate.com/secret/grant-refused",
               payload: { nonce, reason: words, revoked },
             },
+            ...(ended ? [oauthEnded(nonce, "failed", words)] : []),
           ],
         },
       ],
@@ -2573,3 +2579,8 @@ const dispatch = async (request: Request, place = "the pinned host"): Promise<Re
     clearTimeout(overdue);
   }
 };
+
+/** An attempt's end with no secret set, as a fact on the secret's log. */
+function oauthEnded(nonce: string, status: "declined" | "failed", error: string): SecretFact {
+  return { type: "events.iterate.com/secret/oauth-ended", payload: { nonce, status, error } };
+}

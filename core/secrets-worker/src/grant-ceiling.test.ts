@@ -313,7 +313,7 @@ test("a late refusal of one attempt leaves a newer attempt as it is", async () =
   await new Promise((resolve) => setTimeout(resolve, 0));
   const second = await begun(secret, CONNECT);
   answer();
-  expect(await late).toEqual(refused(first.nonce, /workers-scripts\.write/));
+  expect(await late).toEqual(refused(first.nonce, /workers-scripts\.write/, false, false));
   expect(await result(secret, second.nonce)).toEqual({ status: "pending" });
 });
 
@@ -436,7 +436,7 @@ test("the ceiling's words: none named, one beyond, all within", () => {
 });
 
 /** What the vault answers for a grant that it refused, and the fact that goes with it. */
-function refused(nonce: string, words: RegExp, revoked = false) {
+function refused(nonce: string, words: RegExp, revoked = false, ended = true) {
   return {
     refused: { code: "FORBIDDEN", message: expect.stringMatching(words) },
     facts: [
@@ -447,6 +447,15 @@ function refused(nonce: string, words: RegExp, revoked = false) {
             type: "events.iterate.com/secret/grant-refused",
             payload: { nonce, reason: expect.stringMatching(words), revoked },
           },
+          // the attempt ended so, unless a newer one took its place: who started it is told
+          ...(ended
+            ? [
+                {
+                  type: "events.iterate.com/secret/oauth-ended",
+                  payload: { nonce, status: "failed", error: expect.stringMatching(words) },
+                },
+              ]
+            : []),
         ],
       },
     ],

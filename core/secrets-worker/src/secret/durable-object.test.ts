@@ -1244,7 +1244,18 @@ test.for([
         "no pending attempt matches this callback — begin again",
         "only a member of the mind, signed in, may answer this attempt",
       ],
-      recorded: { status, next: null },
+      // the fact tells the mind's code which attempt ended, and how
+      recorded: {
+        result: { status, next: null },
+        facts: [
+          {
+            path: PATH,
+            events: [
+              { type: "events.iterate.com/secret/oauth-ended", payload: { nonce, status, error } },
+            ],
+          },
+        ],
+      },
       after: { status, error },
     });
   },
