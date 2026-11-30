@@ -272,6 +272,94 @@ test("a seed read that fails with NO_FACET clears the store; any other failure k
   await connection.dispose();
 });
 
+test("a facet that is not hosted at the first seed read is waited for: the row stays, the seed is read again, and the late facet's state lands with no delta", async () => {
+  const h = harness();
+  const resyncs: ("healed" | Error)[] = [];
+  const connecting = connectLiveState(h.itx, {
+    key: "k",
+    readSeed: h.readSeed,
+    onResync: (result) => resyncs.push(result),
+    facetRetryDelaysMs: [10, 10, 10],
+  });
+  await settle();
+  h.seedFailures[0]!(codedError("NO_FACET", "no facet k"));
+  const connection = await connecting; // the connect does not reject
+  expect(connection.store.rev()).toBeNull();
+  expect(connection.store.get()).toBeUndefined();
+  expect(h.rows.map((row) => row.disposed)).toEqual([false]);
+
+  // the second read finds no facet either, and the third finds it
+  await until(() => h.seedReads.length === 2);
+  h.seedFailures[1]!(codedError("NO_FACET", "no facet k"));
+  await until(() => h.seedReads.length === 3);
+  expect(resyncs).toEqual([]); // a wait is no failure
+  h.seedReads[2]!({ rev: 3, state: { n: 3 } });
+  await settle();
+  expect(connection.store.get()).toEqual({ n: 3 });
+  expect(resyncs).toEqual(["healed"]);
+
+  // the facet is there: no further read, and its deltas apply
+  await new Promise((r) => setTimeout(r, 40));
+  expect(h.seedReads).toHaveLength(3);
+  h.deliverDelta({ key: "k", from: 3, to: 4, patch: [{ op: "replace", path: "/n", value: 4 }] });
+  await settle();
+  expect(connection.store.get()).toEqual({ n: 4 });
+  await connection.dispose();
+  expect(h.rows.map((row) => row.disposed)).toEqual([true]);
+});
+
+test("a facet that never appears is reported once, when the retries are used up; a later delta reads the seed again", async () => {
+  const h = harness();
+  const resyncs: ("healed" | Error)[] = [];
+  const connecting = connectLiveState(h.itx, {
+    key: "k",
+    readSeed: h.readSeed,
+    onResync: (result) => resyncs.push(result),
+    facetRetryDelaysMs: [5, 5],
+  });
+  await settle();
+  h.seedFailures[0]!(codedError("NO_FACET", "no facet k"));
+  const connection = await connecting;
+  await until(() => h.seedReads.length === 2);
+  h.seedFailures[1]!(codedError("NO_FACET", "no facet k"));
+  await until(() => h.seedReads.length === 3);
+  expect(resyncs).toEqual([]);
+  h.seedFailures[2]!(codedError("NO_FACET", "no facet k"));
+  await new Promise((r) => setTimeout(r, 40));
+  expect(h.seedReads).toHaveLength(3); // no further read by the clock
+  expect(resyncs.map((result) => (result instanceof Error ? result.message : result))).toEqual([
+    "no facet k",
+  ]);
+
+  h.deliverDelta({ key: "k", from: 1, to: 2, patch: null });
+  await settle();
+  h.seedReads[3]!({ rev: 2, state: { n: 2 } });
+  await settle();
+  expect(connection.store.get()).toEqual({ n: 2 });
+  await connection.dispose();
+});
+
+test("a connection disposed while it waits for a facet reads no further seed", async () => {
+  const h = harness();
+  const connecting = connectLiveState(h.itx, {
+    key: "k",
+    readSeed: h.readSeed,
+    facetRetryDelaysMs: [5],
+  });
+  await settle();
+  h.seedFailures[0]!(codedError("NO_FACET", "no facet k"));
+  const connection = await connecting;
+  await connection.dispose();
+  await new Promise((r) => setTimeout(r, 30));
+  expect(h.seedReads).toHaveLength(1);
+  expect(h.rows.map((row) => row.disposed)).toEqual([true]);
+});
+
+const until = async (met: () => boolean) => {
+  for (let i = 0; i < 200 && !met(); i++) await new Promise((r) => setTimeout(r, 5));
+  expect(met()).toBe(true);
+};
+
 /** A fake itx session (its `subscribe` hands the delivery callback to the test; a delivery goes to
  *  the newest row) and a `readSeed` whose every read parks until the test answers or fails it. */
 function harness() {

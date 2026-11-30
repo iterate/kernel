@@ -146,7 +146,13 @@ export type LiveStateConnection<S> = {
  *  row (the kernel's last batch to every row, whatever it consumes): the store is cleared, the
  *  connection subscribes again — the row went with the earlier version — and reads the new
  *  producer's seed. A seed read that fails with code `NO_FACET` clears the store too: the facet
- *  whose state it held is not hosted now. */
+ *  whose state it held is not hosted now.
+ *
+ *  A facet that is not hosted YET is waited for (a new agent's facet is there about a second
+ *  after the agent is asked for). A first seed read that fails with `NO_FACET` keeps the row and
+ *  resolves with a store that holds nothing, and the seed is read again after each of
+ *  `facetRetryDelaysMs`, as it is after any later `NO_FACET`. A facet's hosting appends no delta,
+ *  so the wait cannot be for a delta alone. Any other failure of the first seed rejects. */
 export async function connectLiveState<S>(
   itx: LiveStateItx,
   opts: {
@@ -155,8 +161,14 @@ export async function connectLiveState<S>(
     readSeed: () => Promise<LiveStateSeed<S>>;
     /** Called after each gap heal attempt: "healed" on a fresh seed, the error when the seed read
      *  failed (the store keeps its last value, or holds nothing after `NO_FACET`; the next delta
-     *  retries), or when the subscribe of a new version failed. */
+     *  retries), or when the subscribe of a new version failed. A `NO_FACET` of a store that
+     *  holds nothing is reported once, when the last of `facetRetryDelaysMs` has passed: until
+     *  then the facet is waited for. */
     onResync?: (result: "healed" | Error) => void;
+    /** After a seed read that fails with `NO_FACET`, how long to wait before each further read.
+     *  When they are used up, the next delta of the key reads the seed again. A seed that lands
+     *  starts them over. Default: `FACET_RETRY_DELAYS_MS`, a minute in all. */
+    facetRetryDelaysMs?: readonly number[];
     /** Abort while the FIRST seed is still pending (a component unmounting): the row just configured
      *  is recalled and the connect rejects — a seed read that never answers leaves nothing lent. */
     signal?: AbortSignal;
@@ -170,6 +182,29 @@ export async function connectLiveState<S>(
   /** How many later versions of the context the connection has followed: a row's delivery and a
    *  seed read begun in an earlier version answer into nothing. */
   let versions = 0;
+  const facetRetryDelaysMs = opts.facetRetryDelaysMs ?? FACET_RETRY_DELAYS_MS;
+  /** How many of `facetRetryDelaysMs` the wait for the facet has used, and its pending read. */
+  let facetRetries = 0;
+  let facetRetry: ReturnType<typeof setTimeout> | undefined;
+  const facetIsThere = () => {
+    clearTimeout(facetRetry);
+    facetRetry = undefined;
+    facetRetries = 0;
+  };
+  /** A seed read answered `NO_FACET`: hold nothing and read again after the next delay. The
+   *  failure is reported when the store held a state, or when no further read is planned. */
+  const waitForFacet = (error: unknown) => {
+    const held = store.rev() !== null;
+    if (held) store.clear();
+    if (facetRetry === undefined && facetRetries < facetRetryDelaysMs.length) {
+      facetRetry = setTimeout(() => {
+        facetRetry = undefined;
+        reseed();
+      }, facetRetryDelaysMs[facetRetries++]);
+    }
+    if (held || facetRetry === undefined)
+      opts.onResync?.(error instanceof Error ? error : new Error(String(error)));
+  };
   const reseed = () => {
     if (disposed) return;
     if (healing) {
@@ -187,6 +222,7 @@ export async function connectLiveState<S>(
     void opts.readSeed().then(
       (s) => {
         if (!disposed && versions === of) {
+          facetIsThere();
           store.seed(s);
           opts.onResync?.("healed");
         }
@@ -194,8 +230,8 @@ export async function connectLiveState<S>(
       },
       (e: unknown) => {
         if (!disposed && versions === of) {
-          if (errorCode(e) === "NO_FACET") store.clear();
-          opts.onResync?.(e instanceof Error ? e : new Error(String(e)));
+          if (errorCode(e) === "NO_FACET") waitForFacet(e);
+          else opts.onResync?.(e instanceof Error ? e : new Error(String(e)));
         }
         settled();
       },
@@ -269,6 +305,7 @@ export async function connectLiveState<S>(
     const earlier = subscription;
     subscription = undefined;
     disposeRow(earlier);
+    facetIsThere();
     store.clear();
     void subscribeRow().then(
       (subscribed) => subscribed && reseed(),
@@ -295,21 +332,33 @@ export async function connectLiveState<S>(
     // a new version that started while the first seed was read reads its own seed
     if (versions === 0) store.seed(first);
   } catch (error) {
-    // The seed failed after the row was configured: recall it, or the server keeps delivering to a
-    // callback no one holds (and the session's other rows wait behind it).
-    disposed = true;
-    disposeRow(subscription);
-    throw error;
+    if (errorCode(error) === "NO_FACET" && !opts.signal?.aborted) {
+      // The facet is not hosted yet: the row stays, and the seed is read again. A new version
+      // that started meanwhile reads its own seed.
+      if (versions === 0) waitForFacet(error);
+    } else {
+      // The seed failed after the row was configured: recall it, or the server keeps delivering to a
+      // callback no one holds (and the session's other rows wait behind it).
+      disposed = true;
+      disposeRow(subscription);
+      throw error;
+    }
   }
   return {
     store,
     async dispose() {
       if (disposed) return;
       disposed = true;
+      clearTimeout(facetRetry);
       disposeRow(subscription); // the server removes the row and recalls the lent callback
     },
   };
 }
+
+/** The waits between the seed reads of a facet that is not hosted (`NO_FACET`): a minute in all. */
+export const FACET_RETRY_DELAYS_MS: readonly number[] = [
+  250, 500, 1000, 2000, 4000, 8000, 15000, 30000,
+];
 
 /** The delta event as the subscription delivers it. */
 const LiveStateDeltaEvent = z.object({ payload: LiveStateDeltaMessage });

@@ -47,7 +47,9 @@ export type LiveStateResult<S = unknown> = {
  *  stub of a context: a mind's root, or `root.cd(path)`), the producer's `key`, and a `readSeed`
  *  thunk that reads `{rev, state}` (`() => itx.invoke("itx.facets.get('slug').liveSnapshot()")`).
  *  Re-subscribes when the session, `key`, or `name` changes; unmount (and every re-subscribe)
- *  disposes the previous server-side subscription. */
+ *  disposes the previous server-side subscription. A facet that is not hosted yet (a new agent's)
+ *  is waited for: `status` stays `connecting` until its first seed lands, and is `error` when a
+ *  minute brought none (`connectLiveState`). */
 export function useLiveState<S>(
   itx: LiveStateItx | undefined,
   opts: {
@@ -130,8 +132,9 @@ export function useLiveState<S>(
   if (!store && opts.initial)
     return { value: opts.initial.state, rev: opts.initial.rev, status, error };
   const rev = store?.rev() ?? null;
-  // a live store that holds nothing was cleared (a new version of the context): it waits for the
-  // new producer's first seed, as a store does before its first
+  // a live store that holds nothing was cleared (a new version of the context) or waits for a
+  // facet that is not hosted yet: it waits for the producer's first seed, as a store does before
+  // its first
   return { value, rev, status: status === "live" && rev === null ? "connecting" : status, error };
 }
 
@@ -441,10 +444,11 @@ export function useIterateContext(
               });
             }),
           );
+          // a store that holds nothing waits for a facet that is not hosted yet
           patch(name, {
             value: connection.store.get(),
             rev: connection.store.rev(),
-            status: "live",
+            status: connection.store.rev() === null ? "connecting" : "live",
           });
         },
         (e: unknown) => {
