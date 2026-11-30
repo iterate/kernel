@@ -9,6 +9,8 @@ const FileUrlClaims = z.object({
   key: z.string().min(1),
   method: z.enum(["GET", "PUT"]),
   exp: z.number().int().positive(),
+  /** The context whose log gets an upload's `itx/file-set`; without it, `/`. */
+  recordOn: z.string().startsWith("/").optional(),
 });
 
 const DEFAULT_FILE_URL_TTL_SECONDS = 7 * 24 * 60 * 60;
@@ -19,6 +21,7 @@ export async function signedFileUrl(input: {
   key: string;
   method: "GET" | "PUT";
   expiresInSeconds?: number;
+  recordOn?: string;
 }): Promise<{ url: string; expiresAt: string }> {
   const url = new URL(
     `${mindApiUrlOf(input.controlPlaneHostname)}/files/${input.key.split("/").map(encodeURIComponent).join("/")}`,
@@ -27,7 +30,13 @@ export async function signedFileUrl(input: {
     Date.now() / 1000 + (input.expiresInSeconds ?? DEFAULT_FILE_URL_TTL_SECONDS),
   );
   const token = await signClaims(
-    { kind: "file-url", key: input.key, method: input.method, exp },
+    {
+      kind: "file-url",
+      key: input.key,
+      method: input.method,
+      exp,
+      ...(input.recordOn && input.recordOn !== "/" && { recordOn: input.recordOn }),
+    },
     input.secret,
   );
   url.searchParams.set("token", token);
@@ -39,12 +48,11 @@ export async function signedFileUrl(input: {
 export async function serveMindFileRequest(input: {
   bucket: R2Bucket;
   secret: string;
-  recordUpload: (file: {
-    path: string;
-    size: number;
-    contentType: string;
-    etag: string;
-  }) => Promise<unknown>;
+  /** `context`: the log the link was signed for (`recordOn`), else `/`. */
+  recordUpload: (
+    file: { path: string; size: number; contentType: string; etag: string },
+    context: string,
+  ) => Promise<unknown>;
   request: Request;
 }): Promise<Response> {
   const answer = await fileAnswer(input);
@@ -80,7 +88,10 @@ async function fileAnswer(input: Parameters<typeof serveMindFileRequest>[0]) {
         : request.body;
     const object = await input.bucket.put(key, body, { httpMetadata: { contentType } });
     const path = `/${claims.key}`;
-    await input.recordUpload({ path, size: object.size, contentType, etag: object.etag });
+    await input.recordUpload(
+      { path, size: object.size, contentType, etag: object.etag },
+      claims.recordOn || "/",
+    );
     return Response.json({ path, contentType, size: object.size });
   }
   // Handed the headers regardless, the bucket reports a range on a whole-object read too.

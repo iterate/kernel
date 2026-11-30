@@ -2181,7 +2181,8 @@ export interface IterateContextApi {
     list(prefix?: string): Promise<{ keys: string[] }>;
   };
   /** The object store: every write and delete lands `itx/file-set` or `itx/file-deleted` on the
-   *  context that made it, so a file always has evidence on a log (a signed upload's is on `/`).
+   *  context that made it, so a file always has evidence on a log (a signed upload's is on `/`, or on the
+   *  context that `presign` named with `recordOn`).
    *  The R2 binding's own verbs on the owner's slice of one bucket (every key
    *  prefixed, the prefix stripped from every key answered); what cannot cross the wire is answered
    *  as data — an `R2Object` as its fields, a body as its bytes. `list` is one page with its cursor.
@@ -2221,6 +2222,9 @@ export interface IterateContextApi {
       key: string;
       method?: "GET" | "PUT";
       expiresInSeconds?: number;
+      /** An upload's `itx/file-set` lands on this context's log and not on `/`: the caller's own
+       *  context or one beneath it (from `/`, any). */
+      recordOn?: string;
     }): Promise<{ url: string; expiresAt: string }>;
   };
   /** The mind's secrets, WRITE-ONLY: a secret IS its path (`/secrets/<name>`, the name

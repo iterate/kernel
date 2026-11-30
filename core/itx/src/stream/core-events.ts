@@ -49,7 +49,7 @@ export const CoreEventCatalog = {
     },
     "events.iterate.com/itx/file-set": {
       description:
-        "A file was written: the evidence every write through `itx.files` or `itx.r2` lands on the context that made it, and a signed upload on `/`. Its bytes stay in the bucket.",
+        "A file was written: the evidence every write through `itx.files` or `itx.r2` lands on the context that made it, and a signed upload on `/` or on the context its link names (`r2.presign`'s `recordOn`). Its bytes stay in the bucket.",
       payloadSchema: z.object({
         path: z.string().min(1),
         size: z.number().int().nonnegative(),

@@ -32,6 +32,38 @@ test("an expired link, a link for another file and a link with no or a wrong tok
   expect(await serve(new Request(unsigned))).toMatchObject({ status: 403 });
 });
 
+test("an upload's fact goes to the context its link names, and to / when it names none", async () => {
+  const stored: unknown[] = [];
+  const upload = async (recordOn?: string) => {
+    const { url } = await signedFileUrl({
+      secret,
+      controlPlaneHostname: "iterate.mind.example",
+      key: "devices/a.mac/record/1.mp4",
+      method: "PUT",
+      recordOn,
+    });
+    return serveMindFileRequest({
+      bucket: {
+        put: async () => ({ size: 3, etag: "etag" }),
+      } as unknown as R2Bucket,
+      secret,
+      recordUpload: async (file, context) => {
+        stored.push({ path: file.path, context });
+      },
+      request: new Request(url, { method: "PUT", body: new Uint8Array([1, 2, 3]) }),
+    });
+  };
+  expect(await upload()).toMatchObject({ status: 200 });
+  expect(await upload("/devices/a.mac")).toMatchObject({ status: 200 });
+  expect(await upload("/")).toMatchObject({ status: 200 });
+  const path = "/devices/a.mac/record/1.mp4";
+  expect(stored).toEqual([
+    { path, context: "/" },
+    { path, context: "/devices/a.mac" },
+    { path, context: "/" },
+  ]);
+});
+
 const secret = "a-test-signing-secret";
 const uploads: unknown[] = [];
 const sign = (input: { method: "GET" | "PUT"; expiresInSeconds?: number }) =>

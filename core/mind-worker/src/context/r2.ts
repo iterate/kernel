@@ -1,5 +1,6 @@
 import { stampCaller, type ItxHostRootContext } from "core-itx";
 import type { IterateContextApi, R2ObjectRecord } from "iterate/api";
+import { codedError, resolveContextPath } from "iterate/lib";
 import type { StreamEventInput } from "iterate/stream/processor";
 import { signedFileUrl } from "./file-urls.ts";
 import { hopCaller } from "./hop-caller.ts";
@@ -77,10 +78,24 @@ export function r2Root(
         key: input.key,
         method: input.method || "GET",
         expiresInSeconds: input.expiresInSeconds,
+        recordOn: input.recordOn === undefined ? undefined : recordOnOf(context, input.recordOn),
         controlPlaneHostname,
         secret: await secret(),
       }),
   };
+}
+
+/** The log a signed upload's fact lands on, when the link names one: the caller's own context or
+ *  one beneath it, so a context that was handed `r2` writes on no log above or beside itself. */
+function recordOnOf(context: Pick<ItxHostRootContext, "caller" | "path">, named: string): string {
+  const origin = hopCaller(context).path || context.path;
+  const absolute = typeof named === "string" ? resolveContextPath(origin, named) : "";
+  if (absolute !== origin && !absolute.startsWith(origin === "/" ? "/" : `${origin}/`))
+    throw codedError(
+      "FORBIDDEN",
+      `r2.presign({ recordOn: ${JSON.stringify(named)} }) from ${JSON.stringify(origin)}: a context names its own log or one beneath itself`,
+    );
+  return absolute;
 }
 
 function r2ObjectRecord(object: R2Object): R2ObjectRecord {
