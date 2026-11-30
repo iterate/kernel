@@ -105,6 +105,22 @@ const daemonFor = async (
     ...more,
   });
 
+/** A wait for what the daemon does in the background: never a fixed sleep, and long enough for a
+ *  loaded machine. */
+const eventually = <T>(check: () => T | Promise<T>) =>
+  vi.waitFor(check, { timeout: 10_000, interval: 10 });
+
+/** A program at the daemon, once the daemon's connection to the mind is up. `startDaemon` answers
+ *  when its server listens and connects to the mind in the background, so a `provide` before
+ *  this is kept and reaches the mind only later (the test of that is below). */
+async function programAt(file: string, name?: string) {
+  const program = await connectDaemon({ name, file });
+  await eventually(async () =>
+    expect((await program.status()).minds[0]).toMatchObject({ state: "connected" }),
+  );
+  return program;
+}
+
 const bridge = {
   deliverEvent: (event: { type: string }) => `delivered ${event.type}`,
   files: { read: (path: string) => new TextEncoder().encode(path) },
@@ -119,7 +135,7 @@ test("a local program lends a capability to the mind and reaches the mind's itx,
     expect(readDaemonFile(file)).toMatchObject({ pid: process.pid, mind: "iterate.example.com" });
     expect(statSync(file).mode & 0o777).toBe(0o600);
 
-    const program = await connectDaemon({ name: "bridge.codex", file });
+    const program = await programAt(file, "bridge.codex");
     await program.provide("beelink.codex", bridge, { description: "Codex sessions on beelink" });
     // the mind calls what the program lent: a function, and one of a nested object, with bytes
     const lent = mind.lent.get("itx.beelink.codex")!.target;
@@ -141,7 +157,7 @@ test("a local program lends a capability to the mind and reaches the mind's itx,
     });
 
     program[Symbol.dispose]();
-    await vi.waitFor(() => expect(mind.lent.has("itx.beelink.codex")).toBe(false));
+    await eventually(() => expect(mind.lent.has("itx.beelink.codex")).toBe(false));
   } finally {
     daemon.stop();
   }
@@ -154,20 +170,20 @@ test("the daemon's connection to the mind closes: it connects again and lends ev
   using mind = await standInMind();
   const daemon = await daemonFor(mind, folder.path);
   try {
-    using program = await connectDaemon({ file: join(folder.path, "daemon.json") });
+    using program = await programAt(join(folder.path, "daemon.json"));
     await program.provide("codex", bridge);
     expect(mind.lent.get("itx.codex")!.connection).toBe(1);
 
     mind.refuse("the network is down");
     mind.drop();
-    await vi.waitFor(async () =>
+    await eventually(async () =>
       expect((await program.status()).minds[0]).toMatchObject({
         state: "reconnecting",
         lastFailure: "the network is down",
       }),
     );
     mind.refuse("");
-    await vi.waitFor(() => expect(mind.lent.get("itx.codex")!.connection).toBe(2));
+    await eventually(() => expect(mind.lent.get("itx.codex")?.connection).toBe(2));
     expect(await mind.lent.get("itx.codex")!.target.deliverEvent({ type: "again" })).toBe(
       "delivered again",
     );
@@ -181,7 +197,16 @@ test("before a sign-in ends the daemon makes the next connection and lends over 
   using folder = mkdtempDisposableSync(join(tmpdir(), "iterate-daemon-"));
   using mind = await standInMind();
   let endsAt: number | undefined = Date.now() + 150;
+  // the next connection is made only after the program has lent: however slow the machine, the
+  // handover has a lend to carry
+  let made = 0;
+  let lend = () => {};
+  const hasLent = new Promise<void>((resolve) => (lend = resolve));
   const daemon = await daemonFor(mind, folder.path, {
+    connect: async (address) => {
+      if (made++) await hasLent;
+      return mind.connect(address);
+    },
     // the first connection's sign-in ends soon; the next one's end is not known
     endsAt: () => {
       const ends = endsAt;
@@ -191,18 +216,54 @@ test("before a sign-in ends the daemon makes the next connection and lends over 
     timing: { reconnectMs: 20, renewBeforeMs: 50, retireAfterMs: 20 },
   });
   try {
-    using program = await connectDaemon({ file: join(folder.path, "daemon.json") });
+    using program = await programAt(join(folder.path, "daemon.json"));
     await program.provide("codex", bridge);
     const seen = new Set<number | undefined>();
-    await vi.waitFor(() => {
+    seen.add(mind.lent.get("itx.codex")?.connection);
+    lend();
+    await eventually(() => {
       seen.add(mind.lent.get("itx.codex")?.connection);
-      expect(mind.lent.get("itx.codex")!.connection).toBe(2);
+      expect(mind.lent.get("itx.codex")?.connection).toBe(2);
     });
     // never unlent on the way from the first connection to the second
     expect(seen.has(undefined)).toBe(false);
     expect((await program.status()).minds[0]!.state).toBe("connected");
     expect(await mind.lent.get("itx.codex")!.target.deliverEvent({ type: "after" })).toBe(
       "delivered after",
+    );
+  } finally {
+    daemon.stop();
+  }
+});
+
+test("a program lends before the daemon's connection to the mind is up: provide answers at once, and the name reaches the mind when the connection is made", async () => {
+  using folder = mkdtempDisposableSync(join(tmpdir(), "iterate-daemon-"));
+  using mind = await standInMind();
+  let connect = () => {};
+  const mayConnect = new Promise<void>((resolve) => (connect = resolve));
+  const daemon = await daemonFor(mind, folder.path, {
+    connect: async (address) => {
+      await mayConnect;
+      return mind.connect(address);
+    },
+  });
+  try {
+    using program = await connectDaemon({ file: join(folder.path, "daemon.json") });
+    await program.provide("codex", bridge);
+    // the daemon keeps the lend, and says that no mind has it yet
+    expect(await program.status()).toMatchObject({
+      minds: [{ state: "connecting" }],
+      lends: [{ name: "itx.codex", live: false }],
+    });
+    expect(mind.lent.has("itx.codex")).toBe(false);
+
+    connect();
+    await eventually(async () =>
+      expect((await program.status()).lends).toMatchObject([{ name: "itx.codex", live: true }]),
+    );
+    expect(mind.lent.get("itx.codex")!.connection).toBe(1);
+    expect(await mind.lent.get("itx.codex")!.target.deliverEvent({ type: "late" })).toBe(
+      "delivered late",
     );
   } finally {
     daemon.stop();
