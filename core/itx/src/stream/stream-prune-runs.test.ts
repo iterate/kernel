@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "vitest";
 import { defineItxHost } from "../host.ts";
 import { normalizeControlEvent } from "./core-processor.ts";
-import { Stream } from "./stream.ts";
+import { PRUNE_DEFAULT_BUDGET_MS, PRUNE_SCAN_BUDGET_CHARS, Stream } from "./stream.ts";
 import { SubscriptionDelivery } from "./subscription-delivery.ts";
 
 defineItxHost({ firstPartyFacets: {} });
@@ -168,6 +168,96 @@ test("pruneSettledRuns deletes nothing a reader has still to read, and names the
   const free = stream.pruneSettledRuns({ limit: 1_000 }, [readers[0]!]);
   expect(free.deleted).toBe(2);
   expect(free.heldBy).toBeUndefined();
+});
+
+/** A clock that moves `stepMs` each time it is read. */
+const clockOf = (stepMs: number) => {
+  let at = 0;
+  return () => (at += stepMs);
+};
+
+test("pruneSettledRuns stops at its time budget, says so, and the next call goes on from where it stopped until every run row is gone", () => {
+  const { stream, typesLeft } = freshStream();
+  for (let i = 0; i < 20; i++) settledRun(stream);
+  for (let i = 0; i < 110; i++) stream.append({ type: "app/tail", payload: { i } });
+
+  // the clock is read once at the start and once after each row read or deleted: 10 ms a row,
+  // 70 ms in all, half of them to read
+  const first = stream.pruneSettledRuns({ limit: 1_000, budgetMs: 70 }, [], clockOf(10));
+  expect(first).toMatchObject({ scanned: 4, deleted: 3, atEnd: false, stoppedBy: "time" });
+  expect(first.scannedThroughOffset).toBeLessThan(first.safeBeforeOffset);
+
+  let afterOffset = first.scannedThroughOffset;
+  let deleted = first.deleted;
+  let calls = 1;
+  for (; calls < 100; calls++) {
+    const page = stream.pruneSettledRuns(
+      { afterOffset, limit: 1_000, budgetMs: 70 },
+      [],
+      clockOf(10),
+    );
+    expect(page.scanned).toBeLessThanOrEqual(4);
+    deleted += page.deleted;
+    afterOffset = page.scannedThroughOffset;
+    if (page.atEnd) break;
+    expect(page.stoppedBy).toBe("time");
+  }
+  expect(deleted).toBe(40);
+  expect(calls).toBeGreaterThan(10);
+  expect(typesLeft().filter((type) => type.startsWith("events.iterate.com/itx/run-"))).toEqual([]);
+});
+
+test("pruneSettledRuns with time to read and none to delete deletes one row at least, and keeps the rows after it for the next call", () => {
+  const { stream, typesLeft } = freshStream();
+  for (let i = 0; i < 3; i++) settledRun(stream);
+  for (let i = 0; i < 110; i++) stream.append({ type: "app/tail", payload: { i } });
+
+  // the scan of the 15 rows below the kept tail fits the budget: the clock is read at the start
+  // and after each row, and jumps past the budget at the first delete
+  let reads = 0;
+  const now = () => (++reads > 16 ? 10_000 : 0);
+  const cut = stream.pruneSettledRuns({ limit: 1_000, budgetMs: 1_000 }, [], now);
+  expect(cut).toMatchObject({ deleted: 1, atEnd: false, stoppedBy: "time" });
+  expect(typesLeft().filter((type) => type.startsWith("events.iterate.com/itx/run-"))).toHaveLength(5);
+
+  const rest = stream.pruneSettledRuns({ afterOffset: cut.scannedThroughOffset, limit: 1_000 });
+  expect(rest).toMatchObject({ deleted: 5, atEnd: true });
+  expect(rest.stoppedBy).toBeUndefined();
+});
+
+test("pruneSettledRuns stops at its budget of bodies read where the clock stands still, after the row that passed it", () => {
+  const { stream } = freshStream();
+  for (let i = 0; i < 4; i++) {
+    const [requested] = stream.append({
+      type: "events.iterate.com/itx/run-requested",
+      payload: { code: "x".repeat(PRUNE_SCAN_BUDGET_CHARS / 2) },
+    });
+    stream.append({
+      type: "events.iterate.com/itx/run-settled",
+      payload: { requestOffset: requested!.offset, result: { ok: true } },
+    });
+  }
+  for (let i = 0; i < 110; i++) stream.append({ type: "app/tail", payload: { i } });
+
+  const stopped = stream.pruneSettledRuns({ limit: 1_000 }, [], () => 0);
+  // two large rows and the small one between them
+  expect(stopped).toMatchObject({ scanned: 3, deleted: 3, atEnd: false, stoppedBy: "size" });
+});
+
+test("pruneSettledRuns with no budget given takes the default, and a budget is held to its bounds", () => {
+  const { stream } = freshStream();
+  for (let i = 0; i < 10; i++) settledRun(stream);
+  for (let i = 0; i < 110; i++) stream.append({ type: "app/tail", payload: { i } });
+  // 200 ms a row: the half of the default of one second is passed after the third
+  expect(stream.pruneSettledRuns({ limit: 1_000 }, [], clockOf(200))).toMatchObject({
+    scanned: 3,
+    stoppedBy: "time",
+  });
+  expect(PRUNE_DEFAULT_BUDGET_MS).toBe(1_000);
+  // an hour is asked for and five seconds are given: 1 s a row
+  expect(
+    stream.pruneSettledRuns({ limit: 1_000, budgetMs: 3_600_000 }, [], clockOf(1_000)),
+  ).toMatchObject({ scanned: 3, stoppedBy: "time" });
 });
 
 test("readersOf lists the rows that take a run event with what each has read: a cursor row by its cursor, a facet as unknown, and neither a lent callback nor a row that consumes other types", () => {

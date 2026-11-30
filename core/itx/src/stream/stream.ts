@@ -723,20 +723,33 @@ export class Stream {
    *  bounded batch. Never touches offsets >= head - 100, any in-flight scriptRun, anything past
    *  the core reducer checkpoint, or anything a reader in `readers` has still to read, so
    *  MAX(offset) and live state never move and no cursor finds a row gone. `heldBy` names the
-   *  reader that set the bound. */
+   *  reader that set the bound.
+   *
+   *  ONE CALL HOLDS THE CONTEXT FOR A BOUNDED TIME: it stops at `limit` rows, at `budgetMs` of the
+   *  clock (`PRUNE_DEFAULT_BUDGET_MS` when not given), or at `PRUNE_SCAN_BUDGET_CHARS` of bodies
+   *  read, whichever is first, and `stoppedBy` then says which. The count of characters is there
+   *  because a Worker's clock stands still between calls with no I/O. A row is whole, so one call
+   *  takes at least the time of its largest row. `scannedThroughOffset` is where the next call
+   *  goes on. */
   pruneSettledRuns(
-    input?: { afterOffset?: number; beforeOffset?: number; limit?: number },
+    input?: { afterOffset?: number; beforeOffset?: number; limit?: number; budgetMs?: number },
     readers: readonly { name: string; readThroughOffset: number }[] = [],
+    now: () => number = Date.now,
   ): {
     deleted: number;
     scanned: number;
     scannedThroughOffset: number;
     atEnd: boolean;
+    stoppedBy?: "time" | "size";
     safeBeforeOffset: number;
     heldBy?: string;
   } {
     const afterOffset = Math.max(0, Math.floor(input?.afterOffset ?? 0));
     const limit = Math.max(1, Math.min(1_000, Math.floor(input?.limit ?? 500)));
+    const budgetMs = Math.max(
+      1,
+      Math.min(PRUNE_MAX_BUDGET_MS, Math.floor(input?.budgetMs ?? PRUNE_DEFAULT_BUDGET_MS)),
+    );
     const head = this.highestDurableOffset();
     const checkpoint = this.storage.reduceCheckpoints.read<CoreState>(CoreContract.slug);
     const activeOffsets = Object.keys(this.#coreReducedState.scriptRuns).map(Number);
@@ -767,6 +780,8 @@ export class Stream {
       beforeOffset: safeBefore,
       limit,
       skipOffsets: new Set(activeOffsets),
+      budgetMs,
+      now,
     });
     return { ...result, safeBeforeOffset: safeBefore, ...held };
   }
@@ -781,6 +796,11 @@ const RUN_ROW_TYPES: readonly string[] = [
   "events.iterate.com/itx/run-requested",
   "events.iterate.com/itx/run-settled",
 ];
+
+// What one `pruneSettledRuns` call may take of the context's one thread (`Stream.pruneSettledRuns`).
+export const PRUNE_DEFAULT_BUDGET_MS = 1_000;
+const PRUNE_MAX_BUDGET_MS = 5_000;
+export const PRUNE_SCAN_BUDGET_CHARS = 8 * 1024 * 1024;
 
 // A SQLite TEXT cell caps around 2 MB (SQLITE_TOOBIG).
 const EVENT_CHUNK_SIZE = 512 * 1024;
@@ -968,26 +988,61 @@ class StreamStorage {
     return { rows, nextRowDidNotFit: false };
   }
 
+  // The scan ends before the deletes begin: no row is deleted under an open cursor. The scan has
+  // half of the time, so the rows it finds can be deleted in the same call. Each does one row at
+  // least, so a call always moves on.
   pruneSettledRuns(input: {
     afterOffset: number;
     beforeOffset: number;
     limit: number;
     skipOffsets: ReadonlySet<number>;
+    budgetMs: number;
+    now: () => number;
   }): {
     deleted: number;
     scanned: number;
     scannedThroughOffset: number;
     atEnd: boolean;
+    stoppedBy?: "time" | "size";
   } {
-    const rows = this.#sql
-      .exec<{ offset: number; body: string }>(
-        "SELECT offset, body FROM events WHERE offset > ? AND offset < ? ORDER BY offset ASC LIMIT ?",
-        input.afterOffset,
-        input.beforeOffset,
-        input.limit,
-      )
-      .toArray();
-    if (rows.length === 0) {
+    const startedAt = input.now();
+    const scanDeadline = startedAt + input.budgetMs / 2;
+    const deadline = startedAt + input.budgetMs;
+    const toDelete: number[] = [];
+    let scanned = 0;
+    let scannedChars = 0;
+    let lastOffset = input.afterOffset;
+    let stoppedBy: "time" | "size" | undefined;
+    for (const row of this.#sql.exec<{ offset: number; body: string }>(
+      "SELECT offset, body FROM events WHERE offset > ? AND offset < ? ORDER BY offset ASC LIMIT ?",
+      input.afterOffset,
+      input.beforeOffset,
+      input.limit,
+    )) {
+      const offset = Number(row.offset);
+      scanned += 1;
+      lastOffset = offset;
+      if (!input.skipOffsets.has(offset)) {
+        // The row's own type, never a text match alone: an event of another type may carry a run
+        // event in its payload.
+        const body = this.#reassembleBody(offset, String(row.body));
+        scannedChars += body.length;
+        if (RUN_ROW_TYPES.some((type) => body.includes(type))) {
+          let type: unknown;
+          try {
+            type = (JSON.parse(body) as { type?: unknown }).type;
+          } catch {
+            type = undefined;
+          }
+          if (RUN_ROW_TYPES.includes(type as string)) toDelete.push(offset);
+        }
+      }
+      if (scanned >= input.limit) break;
+      if (scannedChars >= PRUNE_SCAN_BUDGET_CHARS) stoppedBy = "size";
+      else if (input.now() >= scanDeadline) stoppedBy = "time";
+      if (stoppedBy) break;
+    }
+    if (scanned === 0) {
       return {
         deleted: 0,
         scanned: 0,
@@ -995,36 +1050,28 @@ class StreamStorage {
         atEnd: true,
       };
     }
-    const toDelete: number[] = [];
-    for (const row of rows) {
-      const offset = Number(row.offset);
-      if (input.skipOffsets.has(offset)) continue;
-      // The row's own type, never a text match alone: an event of another type may carry a run
-      // event in its payload.
-      const body = this.#reassembleBody(offset, String(row.body));
-      if (!RUN_ROW_TYPES.some((type) => body.includes(type))) continue;
-      let type: unknown;
-      try {
-        type = (JSON.parse(body) as { type?: unknown }).type;
-      } catch {
-        continue;
-      }
-      if (RUN_ROW_TYPES.includes(type as string)) toDelete.push(offset);
-    }
+    let deleted = 0;
     if (toDelete.length > 0) {
       this.transactionSync(() => {
         for (const offset of toDelete) {
           this.#sql.exec("DELETE FROM event_chunks WHERE offset = ?", offset);
           this.#sql.exec("DELETE FROM events WHERE offset = ?", offset);
+          deleted += 1;
+          if (deleted < toDelete.length && input.now() >= deadline) {
+            // the rows after this one were read and are kept: the next call reads them again
+            stoppedBy = "time";
+            lastOffset = offset;
+            break;
+          }
         }
       });
     }
-    const lastOffset = Number(rows[rows.length - 1]!.offset);
     return {
-      deleted: toDelete.length,
-      scanned: rows.length,
+      deleted,
+      scanned,
       scannedThroughOffset: lastOffset,
-      atEnd: rows.length < input.limit,
+      atEnd: !stoppedBy && scanned < input.limit,
+      ...(stoppedBy && { stoppedBy }),
     };
   }
 

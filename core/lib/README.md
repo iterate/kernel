@@ -257,6 +257,16 @@ An agent's kind sends the agent's start facts, keyed, with every input. After a 
 keys are free again. So the next input starts whatever implementation the config has now, on an
 empty version: `itx.cd(path).newVersion()` starts an agent over.
 
+## Pruning a context's old runs
+
+`itx.pruneSettledRuns({ afterOffset?, beforeOffset?, limit?, budgetMs? })` deletes the old settled
+`itx/run-requested` and `itx/run-settled` rows of the context it is called on;
+`itx.cd(path).pruneSettledRuns()` prunes another. It is for a member's own session, the mind's
+published config and the platform: a script, an MCP `run` among them, is refused. One call stops
+at `limit` rows or `budgetMs` (one second when not given) and holds the context that long. Go on
+from `scannedThroughOffset` until `atEnd`, and pause between calls for at least as long as the
+last call took, or the context answers "overloaded" to its other callers.
+
 ## Node connections
 
 `iterate/node` connects a Node script to a mind at its address, with the same protocol, sign-in

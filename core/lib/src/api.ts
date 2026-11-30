@@ -2265,6 +2265,37 @@ export interface IterateContextApi {
    *  workspace, mail, integrations), whose resources are outside the context. Another context of
    *  the mind: `itx.cd(path).newVersion()`. A rewrite rule masks it like any name. */
   newVersion(reason?: string): Promise<StreamEvent>;
+  /** Deletes old settled `itx/run-requested` and `itx/run-settled` rows of THIS context's log, to
+   *  give its storage back. Another context of the mind: `itx.cd(path).pruneSettledRuns()`. It
+   *  never deletes the newest 100 offsets, a run that is not settled, or a row that a
+   *  subscription of the context has still to read (`heldBy` names the reader that set the
+   *  bound; `readersNotChecked` lists the facets that keep their own progress). Offsets never move.
+   *  WHO MAY: a member in their own session, the mind's published config, and the platform. A
+   *  script (`itx.run`, an MCP `run`), any other loaded code and a stored row's target are refused
+   *  with FORBIDDEN, whatever names they hold: the rows are the record of what scripts ran.
+   *  ONE CALL IS BOUNDED, and holds the context while it runs: it stops at `limit` rows (500; at
+   *  most 1000), at `budgetMs` (1000; at most 5000) or at 8 MiB of bodies read, and `stoppedBy`
+   *  then says which. A row is whole, so a call takes at least the time of its largest row. Go on
+   *  from `scannedThroughOffset` until `atEnd`, and PAUSE BETWEEN CALLS for at least as long as
+   *  the last call took: a loop with no pause keeps every other caller of the context waiting,
+   *  and the context then answers "overloaded". */
+  pruneSettledRuns(input?: {
+    afterOffset?: number;
+    beforeOffset?: number;
+    limit?: number;
+    budgetMs?: number;
+  }): Promise<{
+    deleted: number;
+    scanned: number;
+    scannedThroughOffset: number;
+    atEnd: boolean;
+    stoppedBy?: "time" | "size";
+    safeBeforeOffset: number;
+    heldBy?: string;
+    readersNotChecked?: string[];
+    dbBytesBefore: number;
+    dbBytesAfter: number;
+  }>;
   readEvents(
     afterOffset?: number,
     limit?: number,

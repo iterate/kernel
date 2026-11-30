@@ -172,11 +172,13 @@ export interface BuildBuiltInsDeps {
     afterOffset?: number;
     beforeOffset?: number;
     limit?: number;
+    budgetMs?: number;
   }) => {
     deleted: number;
     scanned: number;
     scannedThroughOffset: number;
     atEnd: boolean;
+    stoppedBy?: "time" | "size";
     safeBeforeOffset: number;
     // the subscription whose unread events set `safeBeforeOffset`
     heldBy?: string;
@@ -326,11 +328,10 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
       // the DO's: it schedules the restart once the version has ended, whatever throws after
       return deps.startNewVersion(reason, source);
     },
-    pruneSettledRuns: (input?: {
-      afterOffset?: number;
-      beforeOffset?: number;
-      limit?: number;
-    }) => deps.pruneSettledRuns(input),
+    pruneSettledRuns: (input) => {
+      refusePruneBy(deps.caller(), path);
+      return deps.pruneSettledRuns(input);
+    },
     schedules: {
       ...deps.schedules,
       get: (key) => deps.schedules.get(ScheduleKey.parse(key)),
@@ -488,6 +489,24 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
       namedWorker: deps.namedWorker,
     }),
   } satisfies Omit<BuiltInScope, "builtins">;
+}
+
+/** WHO MAY PRUNE A CONTEXT'S LOG (`pruneSettledRuns`): a member in their own session, the mind's
+ *  published config, and the platform's own code. The verb deletes the record of what scripts
+ *  ran, so no script may call it (`itx.run`, an MCP `run`, an agent's), nor a worker that a
+ *  script loads, nor a stored row's target, which a script may have written. Such code holds the
+ *  names of the mind's root, and this boundary is by the caller, not by a name: a call that
+ *  crosses contexts keeps its caller. The config is the way for code: what it does with the verb
+ *  is a commit that publishes the mind. */
+export function refusePruneBy(
+  caller: Pick<Caller, "app" | "config" | "runsRow">,
+  path: string,
+): void {
+  if (caller.runsRow || (caller.app && !caller.config))
+    throw codedError(
+      "FORBIDDEN",
+      `itx.pruneSettledRuns deletes run rows of the log of ${path}: it is a call of a member's own session, of the mind's published config, or of the platform. ${caller.runsRow ? "A stored row's target" : "A script or other loaded code"} is refused`,
+    );
 }
 
 export function buildIdentityRoots(

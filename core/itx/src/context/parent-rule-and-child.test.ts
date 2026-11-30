@@ -43,6 +43,21 @@ test("a root of every context (the kernel's own: append, readEvents, run, facets
   }
 });
 
+test("`pruneSettledRuns` is a root of every context: a linked child prunes its own log, and a call that crosses into a context prunes that context, never the root that its parent link leads to", async () => {
+  const mind = mindWith({ "/box": [linkTo("/")] });
+  for (const entry of [mind.live, mind.loaded]) {
+    expect(await entry("/box/child", "itx.pruneSettledRuns({})")).toBe(
+      "/box/child: pruneSettledRuns({})",
+    );
+    expect(await entry("/", "itx.cd('/box/child').pruneSettledRuns({})")).toBe(
+      "/box/child: pruneSettledRuns({})",
+    );
+    expect(await entry("/box/child", "itx.cd('/').pruneSettledRuns({})")).toBe(
+      "/: pruneSettledRuns({})",
+    );
+  }
+});
+
 test("the parent's bare `itx => null` binds no root of every context either: the child keeps its own log, its own run and its own cd", async () => {
   const mind = mindWith({ "/box": [mask("itx")] });
   expect(await mind.live("/box", "itx.append({})")).toBe(REFUSED);
@@ -220,6 +235,7 @@ const KERNEL_ROOTS = [
   "appendOffsets",
   "abort",
   "newVersion",
+  "pruneSettledRuns",
   "schedules",
   "readEvents",
   "waitForEvent",
