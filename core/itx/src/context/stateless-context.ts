@@ -12,6 +12,7 @@ import {
 } from "./built-ins.ts";
 import {
   type ContextActivityReport,
+  activityReportedWhenSlow,
   describeFetchActivity,
   describeItxCallActivity,
   withTrackedActivity,
@@ -116,11 +117,10 @@ export function statelessResolverFor(args: {
       .catch(() => undefined);
     args.ctx.waitUntil(activityReportChain);
   };
-  const activityHooks = {
-    push: (entry: Extract<ContextActivityReport, { kind: "push" }>["entry"]) =>
-      sendActivityReport({ kind: "push", entry, createdAt: new Date().toISOString() }),
+  const activityHooks = activityReportedWhenSlow({
+    push: (entry, createdAt) => sendActivityReport({ kind: "push", entry, createdAt }),
     pop: (key: string) => sendActivityReport({ kind: "pop", key }),
-  };
+  });
   // No `connections`: a resolver lives one round trip, so a connector root is sent to the
   // context, whose residency holds and releases them.
   const resolverUnder = (callerNow: Caller): ItxExpressionResolver => {

@@ -636,6 +636,43 @@ function describeCrossContextCall(
   };
 }
 
+/** A stateless call reports its activity to its context only once it has run this long. Each
+ *  report is one call into the context's Durable Object and one live-state delta there, and most
+ *  calls (a kv read, a repo's tip) settle sooner than a watcher could see them: on a busy root the
+ *  reports of such calls were its most frequent request. */
+export const ACTIVITY_REPORTED_AFTER_MS = 500;
+
+/** Hooks that hand `hooks` the push of an activity only when it is still running after `afterMs`,
+ *  with the time it began, and its pop only when its push was handed on. */
+export function activityReportedWhenSlow(
+  hooks: {
+    push: (entry: ContextActivityPushedEntry, createdAt: string) => void;
+    pop: (key: string) => void;
+  },
+  afterMs = ACTIVITY_REPORTED_AFTER_MS,
+): { push: (entry: ContextActivityPushedEntry) => void; pop: (key: string) => void } {
+  const waiting = new Map<string, ReturnType<typeof setTimeout>>();
+  return {
+    push: (entry) => {
+      const createdAt = new Date().toISOString();
+      clearTimeout(waiting.get(entry.key));
+      waiting.set(
+        entry.key,
+        setTimeout(() => {
+          waiting.delete(entry.key);
+          hooks.push(entry, createdAt);
+        }, afterMs),
+      );
+    },
+    pop: (key) => {
+      const timer = waiting.get(key);
+      if (timer === undefined) return hooks.pop(key);
+      clearTimeout(timer);
+      waiting.delete(key);
+    },
+  };
+}
+
 /** Pushes `entry` before `work()` and pops its key when `work()` settles. */
 export async function withTrackedActivity<T>(
   entry: ContextActivityPushedEntry | null,

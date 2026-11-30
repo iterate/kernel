@@ -19,6 +19,7 @@ import {
   CONTEXT_ACTIVITY_POPPED_TYPE,
   CONTEXT_ACTIVITY_PUSHED_TYPE,
   CONTEXT_ACTIVITY_STACK_LIMIT,
+  activityReportedWhenSlow,
   ContextActivityTracker,
   describeFetchActivity,
   describeItxCallActivity,
@@ -502,6 +503,42 @@ test("automatic itx call hooks format safe labels, strip URL secrets, push while
   releaseRemote();
   await inFlightMessage;
   expect(tracker.active()).toEqual([]);
+});
+
+test("a stateless call reports its activity only while it runs past the delay, with the time it began", async () => {
+  vi.useFakeTimers({ now: Date.parse("2026-11-30T16:00:00.000Z") });
+  try {
+    const reports: string[] = [];
+    const hooks = activityReportedWhenSlow(
+      {
+        push: (entry, createdAt) => reports.push(`push ${entry.key} ${createdAt}`),
+        pop: (key) => reports.push(`pop ${key}`),
+      },
+      500,
+    );
+    const entry = (key: string) => ({ key, text: key });
+
+    // settles before the delay: no call into the context at all
+    const fast = withTrackedActivity(entry("fast"), hooks, async () => {
+      await new Promise((resolve) => setTimeout(resolve, 499));
+    });
+    await vi.advanceTimersByTimeAsync(499);
+    await fast;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(reports).toEqual([]);
+
+    // still running at the delay: its push, dated at its start, then its pop
+    const slow = withTrackedActivity(entry("slow"), hooks, async () => {
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(reports).toEqual(["push slow 2026-11-30T16:00:05.499Z"]);
+    await vi.advanceTimersByTimeAsync(1_500);
+    await slow;
+    expect(reports).toEqual(["push slow 2026-11-30T16:00:05.499Z", "pop slow"]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 function streamEvent(
