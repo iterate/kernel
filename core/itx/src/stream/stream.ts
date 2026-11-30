@@ -718,6 +718,44 @@ export class Stream {
     }
     return earliest;
   }
+
+  /** Deletes old settled `itx/run-requested` and `itx/run-settled` rows (and their chunks) in one
+   *  bounded batch. Never touches offsets >= head - 100, any in-flight scriptRun, or anything past
+   *  the core reducer checkpoint, so MAX(offset) and live state never move. */
+  pruneSettledRuns(input?: { afterOffset?: number; beforeOffset?: number; limit?: number }): {
+    deleted: number;
+    scanned: number;
+    scannedThroughOffset: number;
+    atEnd: boolean;
+    safeBeforeOffset: number;
+  } {
+    const afterOffset = Math.max(0, Math.floor(input?.afterOffset ?? 0));
+    const limit = Math.max(1, Math.min(1_000, Math.floor(input?.limit ?? 500)));
+    const head = this.highestDurableOffset();
+    const checkpoint = this.storage.reduceCheckpoints.read<CoreState>(CoreContract.slug);
+    const activeOffsets = Object.keys(this.#coreReducedState.scriptRuns).map(Number);
+    let safeBefore = Math.max(0, head - 100);
+    if (checkpoint) safeBefore = Math.min(safeBefore, checkpoint.reducedThroughOffset);
+    if (input?.beforeOffset !== undefined)
+      safeBefore = Math.min(safeBefore, Math.floor(input.beforeOffset));
+    for (const active of activeOffsets) if (active > 0) safeBefore = Math.min(safeBefore, active);
+    if (safeBefore <= afterOffset) {
+      return {
+        deleted: 0,
+        scanned: 0,
+        scannedThroughOffset: afterOffset,
+        atEnd: true,
+        safeBeforeOffset: safeBefore,
+      };
+    }
+    const result = this.storage.pruneSettledRuns({
+      afterOffset,
+      beforeOffset: safeBefore,
+      limit,
+      skipOffsets: new Set(activeOffsets),
+    });
+    return { ...result, safeBeforeOffset: safeBefore };
+  }
 }
 
 type DurableObjectStorageSlice = {
@@ -909,6 +947,71 @@ class StreamStorage {
       rows.push({ offset, body: this.#reassembleBody(offset, String(row.body)) });
     }
     return { rows, nextRowDidNotFit: false };
+  }
+
+  pruneSettledRuns(input: {
+    afterOffset: number;
+    beforeOffset: number;
+    limit: number;
+    skipOffsets: ReadonlySet<number>;
+  }): {
+    deleted: number;
+    scanned: number;
+    scannedThroughOffset: number;
+    atEnd: boolean;
+  } {
+    const rows = this.#sql
+      .exec<{ offset: number; body: string }>(
+        "SELECT offset, body FROM events WHERE offset > ? AND offset < ? ORDER BY offset ASC LIMIT ?",
+        input.afterOffset,
+        input.beforeOffset,
+        input.limit,
+      )
+      .toArray();
+    if (rows.length === 0) {
+      return {
+        deleted: 0,
+        scanned: 0,
+        scannedThroughOffset: input.beforeOffset,
+        atEnd: true,
+      };
+    }
+    const toDelete: number[] = [];
+    for (const row of rows) {
+      const offset = Number(row.offset);
+      if (input.skipOffsets.has(offset)) continue;
+      let headText = String(row.body);
+      if (headText === "") {
+        const chunk0 = this.#sql
+          .exec<{ chunk: string }>(
+            "SELECT chunk FROM event_chunks WHERE offset = ? AND chunk_index = 0",
+            offset,
+          )
+          .toArray()[0];
+        headText = chunk0 ? String(chunk0.chunk) : "";
+      }
+      if (
+        headText.includes('"type":"events.iterate.com/itx/run-requested"') ||
+        headText.includes('"type":"events.iterate.com/itx/run-settled"')
+      ) {
+        toDelete.push(offset);
+      }
+    }
+    if (toDelete.length > 0) {
+      this.transactionSync(() => {
+        for (const offset of toDelete) {
+          this.#sql.exec("DELETE FROM event_chunks WHERE offset = ?", offset);
+          this.#sql.exec("DELETE FROM events WHERE offset = ?", offset);
+        }
+      });
+    }
+    const lastOffset = Number(rows[rows.length - 1]!.offset);
+    return {
+      deleted: toDelete.length,
+      scanned: rows.length,
+      scannedThroughOffset: lastOffset,
+      atEnd: rows.length < input.limit,
+    };
   }
 
   listSubscriptionCursors(): [name: string, cursor: SubscriptionCursor][] {

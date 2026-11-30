@@ -64,6 +64,8 @@ const BUILT_IN_ROOT_DESCRIPTIONS = {
   processors: "hosted processors: `processors.enable(name, spec)` · `list()` · `disable(name)`",
   workers: "load code as a stateless worker: `workers.get({ source }).run()`",
   run: 'a fresh confined run of a script you write as text: `itx.run("async (itx) => …")`',
+  pruneSettledRuns:
+    "delete old settled `itx/run-requested` and `itx/run-settled` rows in bounded batches to reclaim SQLite pages: `itx.builtins.pruneSettledRuns({ afterOffset?, beforeOffset?, limit? })`",
 } as const satisfies Record<string, string>;
 
 export type BuiltInRoot = keyof typeof BUILT_IN_ROOT_DESCRIPTIONS;

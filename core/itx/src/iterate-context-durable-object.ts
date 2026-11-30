@@ -824,6 +824,12 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     itxEntrypoint: (config) => itxEntrypointFor(this.ctx, this.#durableObjectAddress.name, config),
     itx: this.#libraryItx,
     connections: this.#connections,
+    pruneSettledRuns: (input) => {
+      const dbBytesBefore = this.ctx.storage.sql.databaseSize;
+      const result = this.#stream.pruneSettledRuns(input);
+      const dbBytesAfter = this.ctx.storage.sql.databaseSize;
+      return { ...result, dbBytesBefore, dbBytesAfter };
+    },
   });
 
   // Declared after `#builtIns`: class fields initialize in order.

@@ -99,6 +99,7 @@ export interface BuiltInScope {
   processors: IterateContextApi["processors"];
   workers: IterateContextApi["workers"];
   run: IterateContextApi["run"];
+  pruneSettledRuns: BuildBuiltInsDeps["pruneSettledRuns"];
 }
 
 // `keyof BuiltInScope` and `BUILT_IN_ROOT_DESCRIPTIONS` must be the same set: this fails to typecheck
@@ -167,6 +168,19 @@ export interface BuildBuiltInsDeps {
     reason: string | undefined,
     source: NonNullable<StreamEventInput["source"]>,
   ) => Promise<StreamEvent>;
+  pruneSettledRuns: (input?: {
+    afterOffset?: number;
+    beforeOffset?: number;
+    limit?: number;
+  }) => {
+    deleted: number;
+    scanned: number;
+    scannedThroughOffset: number;
+    atEnd: boolean;
+    safeBeforeOffset: number;
+    dbBytesBefore: number;
+    dbBytesAfter: number;
+  };
   claimFacetAlarm: (name: string, at: number | null) => void;
   // `config`: the loopback of the mind's published config (`Caller.config`)
   itxEntrypoint: (config?: boolean) => Fetcher;
@@ -308,6 +322,11 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
       // the DO's: it schedules the restart once the version has ended, whatever throws after
       return deps.startNewVersion(reason, source);
     },
+    pruneSettledRuns: (input?: {
+      afterOffset?: number;
+      beforeOffset?: number;
+      limit?: number;
+    }) => deps.pruneSettledRuns(input),
     schedules: {
       ...deps.schedules,
       get: (key) => deps.schedules.get(ScheduleKey.parse(key)),

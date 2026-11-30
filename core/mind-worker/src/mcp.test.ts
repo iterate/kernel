@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { mcpRunRequest } from "core-itx";
-import { serveMcpRun, shownImages } from "./mcp.ts";
+import { mcpRunContextPath, serveMcpRun, shownImages } from "./mcp.ts";
 
 test("a result that names no image is answered as before", async () => {
   for (const value of [{ n: 1 }, "text", { "itx/images": "/shots/a.png" }, { "itx/images": [] }])
@@ -289,3 +289,29 @@ const read = async (url: string) => {
     headers: { "content-type": file.readAs || file.contentType },
   });
 };
+
+test("mcpRunContextPath routes MCP runs off / using session header, caller actor, or client name", () => {
+  expect(
+    mcpRunContextPath(
+      { headers: new Headers({ "mcp-session-id": "Sess_123/abc" }) },
+      { principal: { actor: "user_1", subject: "user_1", scopes: [] } as never },
+      { name: "claude" },
+    ),
+  ).toBe("/mcp/runs/s-sess_123-abc");
+
+  expect(
+    mcpRunContextPath(
+      { headers: new Headers() },
+      { principal: { actor: "user_d199ba8e", subject: "user_d199ba8e", scopes: [] } as never },
+      { name: "claude" },
+    ),
+  ).toBe("/mcp/runs/user_d199ba8e");
+
+  expect(
+    mcpRunContextPath({ headers: new Headers() }, { principal: null }, { name: "Claude Code" }),
+  ).toBe("/mcp/runs/claude-code");
+
+  expect(mcpRunContextPath({ headers: new Headers() }, { principal: null }, {})).toBe(
+    "/mcp/runs/default",
+  );
+});

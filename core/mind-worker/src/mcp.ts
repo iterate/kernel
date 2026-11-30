@@ -141,7 +141,7 @@ const runInstructions =
   "One tool, `run({ script })`, runs a script of yours against this iterate mind. Its description is the guide: how to inspect the mind, change its code and read the platform's source.";
 
 const runDescription = [
-  "Evaluate a JavaScript function, `async (itx) => { ... }`, with the mind's root `itx` handle at `/`. Each call runs the complete script in a worker, for at most ten minutes: await every operation and return a JSON-serializable result. No variable survives a call, so carry state in returned results or in the mind. Every call and its settlement are logged at `/` with your principal and grant, and what your script writes carries them too.",
+  "Evaluate a JavaScript function, `async (itx) => { ... }`, with an `itx` handle that inherits the mind's root `/` capabilities. Each call runs the complete script in a worker, for at most ten minutes: await every operation and return a JSON-serializable result. No variable survives a call, so carry state in returned results or in the mind. Every call and its settlement are logged on this MCP session's context under `/mcp/runs/…` (off `/`) with your principal and grant, and what your script writes carries them too.",
   'Start by reading who this context is, the mind\'s URL, and every capability with its description:\n```json\n{"script": "async (itx) => ({ context: await itx.whoami(), url: await itx.url(), capabilities: (await itx.rewriteRules.list()).map((rule) => [rule.match, rule.description]) })"}\n```',
   '`itx.cd("/path")` addresses another context of this mind.',
   'A result is JSON, and JSON is text to you. To SEE image files of the mind (`itx.files`), return their paths under the key `"itx/images"`: `return { note: "the page", "itx/images": ["/shots/page.png"] }`. Each arrives as an image beside the result: PNG, JPEG, GIF or WebP, at most 8 files and 5 MiB in all. `"itx/images-left-out"` in the result says which files did not come, and why.',
@@ -429,7 +429,65 @@ async function askConfig<T>(
 const configFailedNote = (failed: string[]) =>
   `THIS MIND'S OWN MCP SETTINGS FAILED, and the platform's defaults answer in their place. What failed: ${failed.join("; ")}. Tell the person you work for: the mind's own instructions, tools or skills can be missing here. \`run\` works. The class that failed is in the mind's config repo (\`mcp.ts\` in the default config), and the mind Worker's log says why (\`mcp.config-target-failed\`).`;
 
-function buildServer(caller: Caller, served: Served, said: Said, client: McpClient): McpServer {
+const ensuredMcpRunContexts = new Set<string>();
+
+function sanitizeMcpSlug(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+  return cleaned || "default";
+}
+
+/** Dedicated context path for an MCP `run` call so `itx/run-requested` and `itx/run-settled`
+ *  never accumulate on `/`. Prefers the MCP session header when present, else the caller's actor
+ *  or client name (bounded cardinality). */
+export function mcpRunContextPath(
+  request: Pick<Request, "headers">,
+  caller: Caller,
+  client: McpClient,
+): string {
+  const sessionId = request.headers.get("mcp-session-id");
+  if (sessionId && sessionId.trim()) return `/mcp/runs/s-${sanitizeMcpSlug(sessionId)}`;
+  if (caller.principal?.actor) return `/mcp/runs/${sanitizeMcpSlug(caller.principal.actor)}`;
+  if (client.name) return `/mcp/runs/${sanitizeMcpSlug(client.name)}`;
+  return "/mcp/runs/default";
+}
+
+async function ensureMcpRunContext(path: string): Promise<void> {
+  if (ensuredMcpRunContexts.has(path)) return;
+  await contextAt(path).invoke(
+    [
+      "itx",
+      "builtins",
+      [
+        "append",
+        {
+          type: "events.iterate.com/itx/rewrite-rule-configured",
+          idempotencyKey: "mcp-run-parent-root",
+          payload: {
+            match: "itx",
+            target: ["itx", ["cd", "/"]],
+            description: "MCP run context inherits the mind root's capabilities",
+          },
+        },
+      ],
+    ],
+    [],
+    { principal: null, platform: true },
+  );
+  ensuredMcpRunContexts.add(path);
+}
+
+function buildServer(
+  caller: Caller,
+  served: Served,
+  said: Said,
+  client: McpClient,
+  runPath: string,
+): McpServer {
   const own = said.instructions || (served.run ? runInstructions : undefined);
   const instructions = said.failed && own ? `${configFailedNote(said.failed)}\n\n${own}` : own;
   const mcpServer = new McpServer(
@@ -496,14 +554,15 @@ function buildServer(caller: Caller, served: Served, said: Said, client: McpClie
       // the validator has checked `raw` against the schema above
       const toolArguments = raw as { script: string };
       try {
-        const value = await contextAt("/").invoke(
+        await ensureMcpRunContext(runPath);
+        const value = await contextAt(runPath).invoke(
           ["itx", ["run", toolArguments.script]],
           [],
           caller,
         );
         const shown = await shownImages(
           value,
-          (paths) => contextAt("/").invoke(["itx", ["run", listShownFiles(paths)]], [], caller),
+          (paths) => contextAt(runPath).invoke(["itx", ["run", listShownFiles(paths)]], [], caller),
           readSignedFile,
         );
         // a round trip drops what JSON cannot carry and throws on what it refuses
@@ -607,8 +666,9 @@ async function mcpResponse(request: Request, caller: Caller, served: Served) {
     // in one order, whichever part failed first
     if (served.run && failed.length > 0) said.failed = failed.sort();
   }
+  const runPath = mcpRunContextPath(request, caller, client);
   return createMcpHandler(
-    () => buildServer(caller, served, said, client),
+    () => buildServer(caller, served, said, client, runPath),
     // A `run` can last ten minutes, and Claude Code gives up on a POST whose headers take 60 seconds.
     // "sse" sends the headers at once and a keep-alive every 15 seconds.
     { responseMode: "sse" },
