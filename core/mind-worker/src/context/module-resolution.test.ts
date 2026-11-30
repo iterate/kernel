@@ -3,7 +3,12 @@ import { build } from "esbuild";
 import { Miniflare } from "miniflare";
 import { COMPATIBILITY_DATE } from "iterate/compatibility-date";
 import { expect, test } from "vitest";
-import { loaderModules, resolveModules, type ResolveOptions } from "./module-resolution.ts";
+import {
+  createResolutionCache,
+  loaderModules,
+  resolveModules,
+  type ResolveOptions,
+} from "./module-resolution.ts";
 
 // A folder import loads every file under the folder as text, code too (a page's). A file there can
 // also be imported as code by another module: both must be loaded, in either order.
@@ -202,6 +207,37 @@ test(
     }
   },
 );
+
+test("a shared resolution cache produces identical output, reuses parsed modules across entries, and invalidates changed files", async () => {
+  const source = {
+    "package.json": JSON.stringify({ main: "a.ts" }),
+    "a.ts": 'import { shared } from "./shared.ts";\nimport note from "./note.txt";\nexport default [shared, note];\n',
+    "b.ts": 'import { shared } from "./shared.ts";\nexport default shared;\n',
+    "shared.ts": "export const shared: string = import.meta.url;\n",
+    "note.txt": "hello",
+  };
+  const cache = createResolutionCache();
+
+  const [aCached, bCached] = [
+    await resolveModules(source, { ...options(), mainModule: "a.ts", cache }),
+    await resolveModules(source, { ...options(), mainModule: "b.ts", cache }),
+  ];
+  const [aFresh, bFresh] = [
+    await resolveModules(source, { ...options(), mainModule: "a.ts" }),
+    await resolveModules(source, { ...options(), mainModule: "b.ts" }),
+  ];
+
+  expect(aCached).toEqual(aFresh);
+  expect(bCached).toEqual(bFresh);
+  expect(aCached.modules["shared.js"]).toContain('import.meta.url = "file:///shared.ts"');
+  expect(cache.parsed.has("shared.ts")).toBe(true);
+  expect(cache.fileModules.has("note.txt")).toBe(true);
+
+  const updated = { ...source, "shared.ts": "export const shared: number = 42;\n" };
+  const afterEdit = await resolveModules(updated, { ...options(), mainModule: "b.ts", cache });
+  expect(afterEdit.modules["shared.js"]).not.toContain("import.meta.url");
+  expect(afterEdit.modules["shared.js"]).toContain("42");
+});
 
 // (module (func (export "add") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add))
 const ADD_WASM = [

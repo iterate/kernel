@@ -1,7 +1,10 @@
 import { StreamProcessorDurableObject, type ItxEntrypointService } from "iterate/sdk";
 import { contextAt, runningCause, type ItxEntrypointScope } from "core-itx";
 import { MindRepos } from "../config.ts";
-import type { SourceFiles } from "../context/module-resolution.ts";
+import {
+  createResolutionCache,
+  type SourceFiles,
+} from "../context/module-resolution.ts";
 import { keepModulesOfIdentity, moduleIdentityOf } from "../context/worker-loader.ts";
 import { EntityCollectionRpcTarget } from "./collection.ts";
 import type { MindState } from "./contract.ts";
@@ -58,6 +61,9 @@ export class MindFacet extends StreamProcessorDurableObject<
 
   #publisher(): MindPublisher {
     const root = contextAt("/");
+    // Scoped to one publication: every published module and `keepModules` resolve against the same
+    // tree, so each file is transpiled and parsed once instead of once per entry module.
+    const cache = createResolutionCache();
     return {
       head: async (repoPath) => {
         using itx = this.getItx();
@@ -65,9 +71,9 @@ export class MindFacet extends StreamProcessorDurableObject<
       },
       files: (repoPath, commitOid) => this.#filesOf(repoPath, commitOid),
       identityOf: (files, mainModule) =>
-        moduleIdentityOf(files, mainModule, `the mind's ${mainModule}`),
+        moduleIdentityOf(files, mainModule, `the mind's ${mainModule}`, cache),
       keepModules: (files, mainModule) =>
-        keepModulesOfIdentity(files, mainModule, `the mind's ${mainModule}`),
+        keepModulesOfIdentity(files, mainModule, `the mind's ${mainModule}`, cache),
       probe: async (files, mainModule) => {
         using itx = this.getItx();
         return await itx.invoke([

@@ -41,29 +41,28 @@ export async function probedConfig(
     throw new Error(`${PROBE_MODULE} is the platform's publication probe: rename that file`);
   // The entry must load. Any other file at a repo's root is one of the mind's modules only when
   // it loads as a Worker's module: a script for a laptop that sits there is left out, and no
-  // facet's class can live in it.
-  const others = await Promise.all(
-    publishedModules(files)
-      .filter((module) => module !== entry)
-      .map(async (module) => {
-        try {
-          return [module, await publisher.identityOf(files, module)] as const;
-        } catch (error) {
-          if (isPlatformFailureKind(failureKind(error))) throw error;
-          console.info({
-            event: "mind.file-is-no-module",
-            namespace: "mind",
-            message: "a file at a repo's root does not load as a Worker's module, so it is not one of the mind's modules",
-            module,
-            error: error instanceof Error ? error.message : String(error),
-          });
-          return undefined;
-        }
-      }),
-  );
+  // facet's class can live in it. Sequential and yielding between modules so a publication inside
+  // the root DO neither holds N resolved graphs in heap at once nor starves incoming RPCs.
+  const others: (readonly [string, string])[] = [];
+  for (const module of publishedModules(files)) {
+    if (module === entry) continue;
+    try {
+      others.push([module, await publisher.identityOf(files, module)] as const);
+    } catch (error) {
+      if (isPlatformFailureKind(failureKind(error))) throw error;
+      console.info({
+        event: "mind.file-is-no-module",
+        namespace: "mind",
+        message: "a file at a repo's root does not load as a Worker's module, so it is not one of the mind's modules",
+        module,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  }
   const identities = [
     [entry, await publisher.identityOf(files, entry)] as const,
-    ...others.filter((identified) => identified !== undefined),
+    ...others,
   ];
   const modules = identities.map(([module]) => module);
   const probeSource = { ...files, [PROBE_MODULE]: probeModule(entry, modules) };

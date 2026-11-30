@@ -22,6 +22,7 @@ import {
   type ModuleMap,
   readPackage,
   resolveModules,
+  type ResolutionCache,
   type ResolveOptions,
 } from "./module-resolution.ts";
 
@@ -555,7 +556,11 @@ async function readResolvedMemo(
   return { mainModule, modules, compatibilityFlags: compatibilityFlags || undefined };
 }
 
-function resolveOptions(where: string, mainModule: string | undefined): ResolveOptions {
+function resolveOptions(
+  where: string,
+  mainModule: string | undefined,
+  cache?: ResolutionCache,
+): ResolveOptions {
   return {
     platform: PLATFORM_MODULES,
     store: env.MIND_KV,
@@ -563,6 +568,7 @@ function resolveOptions(where: string, mainModule: string | undefined): ResolveO
     fetch: (input, init) => fetch(input, init),
     where,
     mainModule,
+    cache,
   };
 }
 
@@ -572,8 +578,9 @@ export async function moduleIdentityOf(
   files: WorkerModules,
   mainModule: string,
   where: string,
+  cache?: ResolutionCache,
 ): Promise<string> {
-  return identityOfResolved(await resolveModules(files, resolveOptions(where, mainModule)));
+  return identityOfResolved(await resolveModules(files, resolveOptions(where, mainModule, cache)));
 }
 
 // The publisher keeps the graph of `mainModule` where a load under its identity reads it, so the
@@ -584,11 +591,12 @@ export async function keepModulesOfIdentity(
   files: WorkerModules,
   mainModule: string,
   where: string,
+  cache?: ResolutionCache,
 ): Promise<void> {
   // owner "/": the mind's root context publishes
   const publisher = { owner: "/", where };
   const kept = (async () => {
-    const resolved = await resolveModules(files, resolveOptions(where, mainModule));
+    const resolved = await resolveModules(files, resolveOptions(where, mainModule, cache));
     const kvKey = await keptModulesKey(await identityOfResolved(resolved), mainModule);
     await putKept(publisher, kvKey, async () => JSON.stringify(resolved.files), aDayFromNow());
   })().catch(moduleCacheFailed(publisher, "put"));

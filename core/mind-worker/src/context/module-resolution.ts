@@ -39,6 +39,29 @@ export type ModuleStore = {
   put(key: string, value: string): Promise<void>;
 };
 
+type AnalyzedSourceFile = {
+  authored: string;
+  code: string;
+  imports: SpecifierEdit[];
+  hasImportMeta: boolean;
+};
+
+type CachedFileModule = {
+  content: string | { base64: string };
+  code: string;
+};
+
+/** Per-publication cache of transpiled/parsed source files and static file modules, so resolving
+ *  many entry modules against the same tree transforms and parses each file at most once. */
+export type ResolutionCache = {
+  parsed: Map<string, AnalyzedSourceFile>;
+  fileModules: Map<string, CachedFileModule>;
+};
+
+export function createResolutionCache(): ResolutionCache {
+  return { parsed: new Map(), fileModules: new Map() };
+}
+
 export type ResolveOptions = {
   platform: PlatformModules;
   store: ModuleStore;
@@ -47,6 +70,7 @@ export type ResolveOptions = {
   nodejsCompat?: boolean;
   // in place of package.json's `main`; its dependencies are still package.json's
   mainModule?: string;
+  cache?: ResolutionCache;
 };
 
 // For a source whose package.json names no `main`, in order: a config repo seeded without `main`,
@@ -134,7 +158,11 @@ function rewriteSpecifiers(code: string, edits: SpecifierEdit[]): string {
 
 // An `import()` of a computed specifier is left as written: packages do it on purpose (pi-ai's
 // `importNodeModule` keeps bundlers off `node:fs` and catches the rejection).
-function importsOf(code: string, name: string, where: string): SpecifierEdit[] {
+function analyzeImports(
+  code: string,
+  name: string,
+  where: string,
+): { imports: SpecifierEdit[]; hasImportMeta: boolean } {
   let imports;
   try {
     [imports] = parse(code, name);
@@ -142,14 +170,22 @@ function importsOf(code: string, name: string, where: string): SpecifierEdit[] {
     throw new Error(`${where}: ${name} is not a valid module: ${String(error)}`);
   }
   const out: SpecifierEdit[] = [];
+  let hasImportMeta = false;
   for (const imp of imports) {
-    if (imp.d === -2) continue; // import.meta
+    if (imp.d === -2) {
+      hasImportMeta = true;
+      continue;
+    }
     const template = code.slice(imp.s, imp.e).match(/^`([^`\\$]*)`$/)?.[1];
     const specifier = imp.n || template;
     if (!specifier) continue;
     out.push({ specifier, start: imp.s, end: imp.e, dynamic: imp.d > -1 });
   }
-  return out;
+  return { imports: out, hasImportMeta };
+}
+
+function importsOf(code: string, name: string, where: string): SpecifierEdit[] {
+  return analyzeImports(code, name, where).imports;
 }
 
 function stripTypes(code: string, name: string, where: string): string {
@@ -329,7 +365,7 @@ export async function resolveModules(
   compatibilityFlags: string[] | undefined;
   files: SourceFiles;
 }> {
-  const { where, platform } = opts;
+  const { where, platform, cache } = opts;
   const { entry: main, dependencies, compatibilityFlags } = readPackage(source, where);
   const nodejsCompat = compatibilityFlags?.includes("nodejs_compat") ?? false;
   const entry = opts.mainModule ? moduleNamed(source, joinPath("", opts.mainModule), main) : main;
@@ -361,7 +397,16 @@ export async function resolveModules(
   };
   const loadFile = (file: string): string => {
     read.add(file);
-    addModule(fileModuleName(file), fileModule(source[file]!), file);
+    const content = source[file]!;
+    const cached = cache?.fileModules.get(file);
+    let code: string;
+    if (cached && cached.content === content) {
+      code = cached.code;
+    } else {
+      code = fileModule(content);
+      cache?.fileModules.set(file, { content, code });
+    }
+    addModule(fileModuleName(file), code, file);
     return fileModuleName(file);
   };
   const loadFolder = (dir: string, importer: string, specifier: string): string => {
@@ -382,6 +427,10 @@ export async function resolveModules(
     addModule(name, [...lines, `export default {`, ...entries, `};`, ``].join("\n"), dir);
     return name;
   };
+  // Yields to the event loop every 8 freshly-parsed files so a large resolution inside a Durable
+  // Object never blocks incoming RPCs long enough to trigger overload. A count, since a Worker's
+  // clock stands still between calls with no I/O.
+  let parsedSinceYield = 0;
   while (queue.length) {
     const path = queue.pop()!;
     const name = outputName(path);
@@ -390,9 +439,20 @@ export async function resolveModules(
     const authored = source[path]!;
     if (typeof authored !== "string")
       throw new Error(`${where}: ${path} is not text, so it is not a module`);
-    const code = /\.m?ts$/.test(path) ? stripTypes(authored, path, where) : authored;
+    let analyzed = cache?.parsed.get(path);
+    if (!analyzed || analyzed.authored !== authored) {
+      const code = /\.m?ts$/.test(path) ? stripTypes(authored, path, where) : authored;
+      const { imports, hasImportMeta } = analyzeImports(code, name, where);
+      analyzed = { authored, code, imports, hasImportMeta };
+      cache?.parsed.set(path, analyzed);
+      if (++parsedSinceYield >= 8) {
+        parsedSinceYield = 0;
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
+    }
+    const { code, imports, hasImportMeta } = analyzed;
     const edits: SpecifierEdit[] = [];
-    for (const edit of importsOf(code, name, where)) {
+    for (const edit of imports) {
       const { specifier } = edit;
       if (specifier.startsWith("cloudflare:")) continue;
       let target: string;
@@ -442,7 +502,7 @@ export async function resolveModules(
     }
     // workerd's `import.meta` is empty: an author's module that reads it gets the `url` it has in
     // Node or a bundler, `file:///<its path in the source>` (iterate/agents/kinds `makeAgentKind`).
-    const url = parse(code, name)[0].some((imp) => imp.d === -2)
+    const url = hasImportMeta
       ? `import.meta.url = ${JSON.stringify(new URL(path, "file:///").href)}; `
       : "";
     out[name] = url + rewriteSpecifiers(code, edits);
