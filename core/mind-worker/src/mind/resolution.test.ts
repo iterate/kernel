@@ -10,6 +10,19 @@ import {
 } from "./resolution.ts";
 import { gatheredTree } from "./tree.ts";
 
+// Git holds no built platform modules (scripts/build.ts writes them), and a clean clone runs this
+// test: the module that every loaded worker enters through, and the one that the probe imports,
+// stand for them.
+vi.mock("../generated/platform-modules.js", () => ({
+  default: {
+    modules: {
+      "node_modules/.platform/loaded-worker.js": "export {};",
+      "node_modules/iterate/sdk.js": "export class IterateConfigEntrypoint {}",
+    },
+    imports: {},
+  },
+}));
+
 // The bindings that a resolution reads: KV for the memo, and a loader that builds what it is asked.
 const kv = new Map<string, string>();
 const built: unknown[] = [];
@@ -34,9 +47,8 @@ const service = () => new ModuleResolution({} as never, env as never);
 const FILES = {
   "package.json": JSON.stringify({ main: "config/worker.ts" }),
   "config/worker.ts": [
-    `import { IterateConfigEntrypoint } from "iterate/sdk";`,
     `import { greeting } from "./words.ts";`,
-    `export default class extends IterateConfigEntrypoint { greeting: string = greeting; }`,
+    `export default class { greeting: string = greeting; }`,
   ].join("\n"),
   "config/words.ts": `export const greeting: string = "hello";`,
   "config/logo.png": { base64: "aGVsbG8=" },
