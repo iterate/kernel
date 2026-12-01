@@ -885,15 +885,17 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     builtIns: this.#builtIns,
     path: this.#durableObjectAddress.path,
     caller: () => this.#caller,
-    wrapActivity: (expression, caller, run) =>
-      withTrackedActivity(
-        describeItxCallActivity(expression, this.#durableObjectAddress.path, caller),
-        {
-          push: (entry) => this.#activityStack.push(entry),
-          pop: (key) => this.#activityStack.pop({ key }),
-        },
-        run,
-      ),
+    ...(this.#durableObjectAddress.path !== "/" && {
+      wrapActivity: (expression, caller, run) =>
+        withTrackedActivity(
+          describeItxCallActivity(expression, this.#durableObjectAddress.path, caller),
+          {
+            push: (entry) => this.#activityStack.push(entry),
+            pop: (key) => this.#activityStack.pop({ key }),
+          },
+          run,
+        ),
+    }),
   });
 
   // This incarnation only ends the version: the next one empties what it left and is born
@@ -1769,25 +1771,32 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   }
 
   #egress(request: Request, options?: { signFor?: string }): Promise<Response> {
+    const run = () =>
+      egress(request, {
+        cause: this.#caller.cause,
+        path: this.#durableObjectAddress.path,
+        ...options,
+      });
+    if (this.#durableObjectAddress.path === "/") return run();
     return withTrackedActivity(
       describeFetchActivity(request, options),
       {
         push: (entry) => this.#activityStack.push(entry),
         pop: (key) => this.#activityStack.pop({ key }),
       },
-      () =>
-        egress(request, {
-          cause: this.#caller.cause,
-          path: this.#durableObjectAddress.path,
-          ...options,
-        }),
+      run,
     );
   }
 
   /** Receives best-effort live activity push/pop notifications from `statelessResolverFor`.
-   *  Unborn or asleep contexts ignore notifications without recording a wake or touching storage. */
+   *  Root (`/`) and unborn or asleep contexts ignore notifications without touching storage. */
   reportActivity(rawReport: unknown): void {
-    if (this.#stream.highestDurableOffset() === 0 || !this.#stream.wakeRecorded()) return;
+    if (
+      this.#durableObjectAddress.path === "/" ||
+      this.#stream.highestDurableOffset() === 0 ||
+      !this.#stream.wakeRecorded()
+    )
+      return;
     const parsed = ContextActivityReport.safeParse(rawReport);
     if (!parsed.success) return;
     if (parsed.data.kind === "push") {

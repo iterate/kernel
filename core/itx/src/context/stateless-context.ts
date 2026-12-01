@@ -105,6 +105,9 @@ export function statelessResolverFor(args: {
     ctx: args.ctx,
   });
   const context = reach.contextOf;
+  // Root (`/`) is the mind's config/router, never an agent with a watched live activity stack:
+  // skip `reportActivity` RPCs to `/` entirely so router/config calls never spam the root DO.
+  const trackActivities = path !== "/";
   // Ordered per-resolver delivery so a fast `pop` never overtakes its preceding `push`. Best-effort
   // and rollover-safe: an awake context running an older release during a deploy lacks the method
   // and ignores it cleanly.
@@ -128,10 +131,12 @@ export function statelessResolverFor(args: {
       ...buildPortableBuiltIns({
         path,
         context,
-        egress: (request, options) =>
-          withTrackedActivity(describeFetchActivity(request, options), activityHooks, () =>
-            egress(request, { cause: callerNow.cause, path, ...options }),
-          ),
+        egress: (request, options) => {
+          const run = () => egress(request, { cause: callerNow.cause, path, ...options });
+          return trackActivities
+            ? withTrackedActivity(describeFetchActivity(request, options), activityHooks, run)
+            : run();
+        },
         afterTheAnswer: (work) => args.ctx.waitUntil(work),
         caller: () => callerNow,
         invokeAs: (callerThere, call) => resolverUnder(callerThere).invoke(call),
@@ -144,12 +149,14 @@ export function statelessResolverFor(args: {
       builtIns: build,
       path,
       caller: () => callerNow,
-      wrapActivity: (expression, callCaller, run) =>
-        withTrackedActivity(
-          describeItxCallActivity(expression, path, callCaller),
-          activityHooks,
-          run,
-        ),
+      ...(trackActivities && {
+        wrapActivity: (expression, callCaller, run) =>
+          withTrackedActivity(
+            describeItxCallActivity(expression, path, callCaller),
+            activityHooks,
+            run,
+          ),
+      }),
     });
     return resolver;
   };
