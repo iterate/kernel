@@ -1763,7 +1763,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
           ? result
           : new Response(`expression fetch: ${JSON.stringify(result)}\n`);
       } catch (error) {
-        return expressionFetchErrorAnswer(error, itxExpressionHeader);
+        return expressionFetchErrorAnswer(error, itxExpressionHeader, this.#durableObjectAddress.path);
       }
     }
     if (app) return new Response("loaded code's fetch names no expression\n", { status: 404 });

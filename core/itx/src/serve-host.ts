@@ -208,7 +208,7 @@ export async function serveHostRequest(args: {
     }
     if (unserved && code === "RPC_STUB_OFFLINE") return unserved("stub-offline");
     // a person's own page load gets words; every other caller the answer as it is
-    return await failedPageAnswer(args.request, expressionFetchErrorAnswer(error, label), error);
+    return await failedPageAnswer(args.request, expressionFetchErrorAnswer(error, label, "/"), error);
   }
 }
 

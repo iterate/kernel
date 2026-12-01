@@ -28,7 +28,11 @@ function unavailableAnswer(
   };
 }
 
-export function expressionFetchErrorAnswer(error: unknown, itxExpression: string): Response {
+export function expressionFetchErrorAnswer(
+  error: unknown,
+  itxExpression: string,
+  path?: string,
+): Response {
   const code = errorCode(error);
   const unavailable = unavailableAnswer(error);
   if (code === "LOOP_LIMIT")
@@ -45,6 +49,7 @@ export function expressionFetchErrorAnswer(error: unknown, itxExpression: string
   if (status === 500)
     reportIssue("iterate-context.expression-fetch", error, {
       itxExpression,
+      ...(path && { path }),
     });
   // The prd fault alarm (scripts/ci/prd-fault-alarm.ts) matches these events: an offline stub and
   // a deploy reset are expected and logged at info; any other platform failure is counted.
@@ -53,11 +58,13 @@ export function expressionFetchErrorAnswer(error: unknown, itxExpression: string
     console.info({
       event: status === 502 ? "expression-fetch.rpc-stub-offline" : "expression-fetch.deploy-reset",
       itxExpression,
+      ...(path && { path }),
     });
   else if (isPlatformFailureKind(kind))
     logPlatformFailure("expression-fetch", "answered", kind, {
       name: "expression-fetch",
       itxExpression,
+      ...(path && { path }),
       message: String(error),
     });
   return new Response(`expression fetch error: ${messageOf(error)}\n`, {

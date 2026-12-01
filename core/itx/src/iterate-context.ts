@@ -684,6 +684,7 @@ export class ItxEntrypoint extends cloudflareWorkers.WorkerEntrypoint<
       () => parseFetchExpression(expression),
       request,
       expression,
+      address.path,
     );
   }
 
@@ -705,6 +706,7 @@ export async function statelessExpressionFetch(
   steps: () => ItxExpression,
   request: Request,
   label: string,
+  path?: string,
 ): Promise<Response> {
   const headers = new Headers(request.headers);
   stampCallerHeaders(headers, null);
@@ -717,7 +719,7 @@ export async function statelessExpressionFetch(
       ? result
       : new Response(`expression fetch: ${JSON.stringify(result)}\n`);
   } catch (error) {
-    return expressionFetchErrorAnswer(error, label);
+    return expressionFetchErrorAnswer(error, label, path);
   }
 }
 
