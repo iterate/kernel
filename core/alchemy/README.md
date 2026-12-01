@@ -229,5 +229,18 @@ A destroy erases the mind: its contexts, files, repos, members and secrets. It l
   and other things in it may use them (`src/access-team.ts`).
 - The zones.
 
+A destroy does not leave a zone's mail settings, also when the zone had them before the mind
+(a member's decision, 1 Dec 2026: a mind takes each of its zones whole):
+
+- The zone's Email Sending domain is deleted, also one that its owner turned on before the first
+  deploy and that the stack took over. Cloudflare deletes the domain's DNS records with it: the
+  three MX records and the SPF TXT record of `cf-bounce.<zone>` and the DKIM TXT record of
+  `cf-bounce._domainkey.<zone>`. To get them back, turn Email Sending on for the zone again.
+- The zone's Email Routing is turned off, also when it was on before, and Cloudflare removes the
+  zone's routing MX records. The catch-all rule goes back to what it was.
+
+The same holds for a zone that leaves the config. Any other DNS record of the zone stays: the
+stack makes two AAAA records of its own there and deletes only those.
+
 A deploy of the same stage one second after its destroy can fail with "This Worker does not
 exist": run it again.
