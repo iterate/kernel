@@ -158,6 +158,8 @@ export async function runProvide(input: {
   endsAt?: () => number | undefined;
   /** how long before that end the next connection is made — a test's, `renewBeforeMs` otherwise */
   renewBeforeMs?: number;
+  /** Optional context path to lend on (e.g. `/bridges/claude-shortcut`), keeping `/` free of slow RPCs. */
+  context?: string;
   /** `--json`: each change of state (provide-state.ts); the human lines go to stderr regardless */
   report?: (state: ProvideState) => void;
 }): Promise<void> {
@@ -165,6 +167,12 @@ export async function runProvide(input: {
     throw new Error(
       `${JSON.stringify(input.name)} is not a capability name: letters and digits starting with a letter, dotted segments allowed (whatsapp, whatsapp.jonas).`,
     );
+  const contextPath =
+    input.context && input.context !== "/"
+      ? input.context.startsWith("/")
+        ? input.context
+        : `/${input.context}`
+      : undefined;
   const match = `itx.${input.name}`;
   /** how the mind calls the lend, known once the first is live */
   let spelled = match;
@@ -177,8 +185,9 @@ export async function runProvide(input: {
    *  mind: the newest lend of a name wins, and a call on its way is sent to it. */
   const lendOver = async (connection: MindConnection, how: "first" | "again" | "renewed") => {
     const mind = connection.itx;
+    const host = contextPath ? mind.cd(contextPath) : mind;
     const target = rpcTargetOf(await input.file.provide({ itx: mind, append: input.append }));
-    const lend = await mind.provide(
+    const lend = await host.provide(
       match,
       target,
       input.file.description ? { description: input.file.description } : undefined,
@@ -186,7 +195,7 @@ export async function runProvide(input: {
     if (how === "first") {
       // A session's root is `/` for a member, and a sandbox's own context for code in a sandbox:
       // the lend sits there, and the mind calls it through that context.
-      const { path } = await mind.whoami();
+      const path = contextPath || (await mind.whoami()).path;
       spelled = path === "/" ? match : `itx.cd(${JSON.stringify(path)}).${input.name}`;
       // with --json stdout is the states' alone: the name is the live state's
       if (!input.report) console.log(spelled);

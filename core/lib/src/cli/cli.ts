@@ -163,11 +163,12 @@ async function provideWith(input: {
   address: string;
   file: ProvidedFile;
   name: string;
+  context?: string;
   key?: string;
   paths?: string;
   report?: (state: ProvideState) => void;
 }) {
-  const { address, file, name, report } = input;
+  const { address, file, name, context, report } = input;
   if (!input.key) {
     // runProvide owns the connection from here, and every one `reconnect` opens
     await runProvide({
@@ -175,6 +176,7 @@ async function provideWith(input: {
       reconnect: () => connect(address),
       file,
       name,
+      context,
       endsAt: () => signInEndsAt(address),
       report,
     });
@@ -199,6 +201,7 @@ async function provideWith(input: {
     reconnect: () => connectWithKey(),
     file,
     name,
+    context,
     append: bridgeAppend(address, key),
     endsAt: () => tokenEndsAt,
     report,
@@ -947,6 +950,12 @@ const launcherProcedures = {
           .describe(
             "The capability's name, itx.<name> (default: the file's, whatsapp.ts → whatsapp)",
           ),
+        context: z
+          .string()
+          .optional()
+          .describe(
+            "The context path to lend on, e.g. /bridges/claude-shortcut (default: session root /)",
+          ),
         key: z
           .string()
           .optional()
@@ -983,7 +992,15 @@ const launcherProcedures = {
         const name = input.name || nameOfFile(input.file);
         const address = await resolveMind(input.mind);
         report?.({ state: "connecting", mind: address, name: `itx.${name}` });
-        await provideWith({ address, file, name, key: input.key, paths: input.paths, report });
+        await provideWith({
+          address,
+          file,
+          name,
+          context: input.context,
+          key: input.key,
+          paths: input.paths,
+          report,
+        });
         report?.({ state: "stopped", why: "stopped by Ctrl-C or a signal" });
       } catch (error) {
         report?.(finalStateOf(error));
