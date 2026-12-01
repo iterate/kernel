@@ -24,7 +24,7 @@ export class Mind extends WorkerEntrypoint<Env> {
   }
 
   api() {
-    return sessionContext((promise) => this.ctx.waitUntil(promise), member);
+    return sessionContext(this.ctx, member);
   }
 }
 

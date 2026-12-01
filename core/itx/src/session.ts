@@ -1,12 +1,11 @@
 import { newWebSocketRpcSession, type RpcTarget } from "capnweb";
 import type { Caller } from "./caller.ts";
-import { newChain } from "./cause.ts";
 import { DurableObjectNameCodec } from "./context/paths.ts";
 import { disposeRpcStub } from "./context/rpc-stubs.ts";
 import { endWhenSilent } from "./end-when-silent.ts";
 import { truncateCloseReason } from "./context/websocket-close.ts";
 import { contexts } from "./host.ts";
-import { IterateContextRpcTarget, statelessReach } from "./iterate-context.ts";
+import { IterateContextRpcTarget, sessionStatelessReach } from "./iterate-context.ts";
 
 // The longest delay a timer takes (2^31 − 1 ms).
 const MAX_TIMER_MS = 2 ** 31 - 1;
@@ -41,22 +40,13 @@ export function serveSession(
 ): Response {
   const teardown = new SessionTeardown();
   const namespace = contexts();
-  const resolverOf = session.stateless && statelessReach(namespace, ctx);
   const context = new IterateContextRpcTarget(
     namespace,
     DurableObjectNameCodec.address(session.path || "/"),
     teardown,
     (promise) => ctx.waitUntil(promise),
     session.caller,
-    // A call with no cause starts a chain of its own, as it does at a context
-    // (./iterate-context-durable-object.ts `invoke`).
-    resolverOf &&
-      ((address, caller, expression) =>
-        resolverOf(
-          address,
-          caller.cause ? caller : { ...caller, cause: newChain("a call") },
-          expression,
-        )),
+    session.stateless && sessionStatelessReach(namespace, ctx),
   );
   const root = session.root?.(context, teardown) ?? context;
   const pair = new WebSocketPair();

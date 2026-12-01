@@ -90,7 +90,7 @@ export class Mind extends WorkerEntrypoint<Env> {
   }
 
   api() {
-    return sessionContext((promise) => this.ctx.waitUntil(promise), {
+    return sessionContext(this.ctx, {
       principal: { actor: "usr_aaaaabbbbbccccc", email: "member@mind.example" },
     });
   }

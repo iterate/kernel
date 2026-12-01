@@ -375,6 +375,12 @@ export function entersOwnRoot(call: ItxExpression): boolean {
   );
 }
 
+/** Whether the call's root is one that a resolver builds wherever it runs: `fetch`, and each root
+ *  of the host's. A host's root of every context (`url`) is such a root and an own root both. */
+export function entersPortableRoot(call: ItxExpression): boolean {
+  return roots().portable.has(itxExpressionStepName(withoutBuiltIns(call)[0]) || "");
+}
+
 const withoutBuiltIns = (call: ItxExpression): ItxExpression =>
   isBuiltInsRooted(call) ? call.slice(2) : call.slice(1);
 

@@ -42,6 +42,7 @@ import {
 } from "./context/rpc-stub-relay.ts";
 import {
   entersOwnRoot,
+  entersPortableRoot,
   implicitRootsAt,
   normalizeRewriteRuleConfigured,
   type ItxExpressionResolver,
@@ -119,15 +120,31 @@ export type StatelessReach = (
 /** A CALL RESOLVED IN THE INVOCATION THAT ASKS, with no context's Durable Object on its way: the
  *  context's table is read from a snapshot, and a worker's verb and a portable root are walked
  *  here. A call into the context's own root skips the resolver, which would only send it on after
- *  building every portable root. A terminal fetch keeps the resolver's fetch channel and retry. */
+ *  building every portable root. A host's root of every context (`url`) is walked here as any
+ *  root of the host's is: the resolver reads the context's table for it and asks the context
+ *  nothing. A terminal fetch keeps the resolver's fetch channel and retry. */
 export function statelessReach(
   namespace: IterateContextNamespace,
   ctx: DurableObjectState | ExecutionContext,
 ): StatelessReach {
   return (address, caller, expression) =>
-    entersOwnRoot(expression) && itxExpressionStepName(expression.at(-1)) !== "fetch"
+    entersOwnRoot(expression) &&
+    !entersPortableRoot(expression) &&
+    itxExpressionStepName(expression.at(-1)) !== "fetch"
       ? undefined
       : statelessResolverFor({ namespace, address, caller, ctx });
+}
+
+/** `statelessReach` FOR A SESSION, whose caller is a member, a person or a key and no loaded code.
+ *  A call with no cause starts a chain of its own, as it does at a context
+ *  (./iterate-context-durable-object.ts `invoke`). */
+export function sessionStatelessReach(
+  namespace: IterateContextNamespace,
+  ctx: ExecutionContext,
+): StatelessReach {
+  const reach = statelessReach(namespace, ctx);
+  return (address, caller, expression) =>
+    reach(address, caller.cause ? caller : { ...caller, cause: newChain("a call") }, expression);
 }
 
 export class IterateContextRpcTarget extends RpcTarget {
@@ -325,10 +342,12 @@ export class IterateContextRpcTarget extends RpcTarget {
    *  holder sends this Request through the mind Worker's own `fetch` instead, which carries the
    *  socket, to this context's Durable Object (../serve-host.ts `fetchUpgradeLegResponse`). It is
    *  the Request that `fetch` sends there, stamped with this caller, so the context answers it as
-   *  it answers `fetch`: its rows, the gate and the egress all hold. Not for loaded code, whose
-   *  calls go through its own table (`ItxEntrypoint.fetch` carries its socket). */
+   *  it answers `fetch`: its rows, the gate and the egress all hold, wherever the session's other
+   *  calls are resolved. Not for loaded code or the platform's own (`ItxEntrypoint.get`, whose
+   *  answers are detached), whose calls go through its own table (`ItxEntrypoint.fetch` carries
+   *  its socket). */
   fetchUpgradeDial(request: Request): Request {
-    if (this.#reachedThrough || this.#statelessResolverOf)
+    if (this.#reachedThrough || this.#caller.app || this.#detachAnswers)
       throw codedError(
         "FORBIDDEN",
         "fetchUpgradeDial: loaded code opens a socket through env.ITX.fetch(request)",
@@ -591,17 +610,25 @@ function contextsWatchOf(
  *    3. the error of the next call on a lent stub whose invocation is gone, which the context
  *       reads as a stub that went offline.
  *  A Workers RPC stub has no `onRpcBroken`, so nothing here waits for one. The other way round,
- *  the holder hears that this invocation is gone by asking `sessionLives`. */
+ *  the holder hears that this invocation is gone by asking `sessionLives`.
+ *
+ *  THE SESSION'S CALLS ARE RESOLVED IN THAT INVOCATION (`statelessReach`), as a page's are
+ *  (./session.ts `stateless`): a worker's verb and a portable root run with no context's Durable
+ *  Object on their way, and only a call into a context's own root goes to that context. Until
+ *  1 Dec 2026 every call of the CLI, of the MCP run tool and of the Mac app was an `invoke` on
+ *  `/`, which then ran the mind's loaded code in its own invocation. */
 export function sessionContext(
-  waitUntil: (promise: Promise<unknown>) => void,
+  ctx: ExecutionContext,
   caller: Caller,
 ): IterateContextRpcTarget & Disposable & { sessionLives(): true } {
+  const namespace = contexts();
   return new SessionRootContext(
-    contexts(),
+    namespace,
     DurableObjectNameCodec.address("/"),
     new SessionTeardown(),
-    waitUntil,
+    (promise) => ctx.waitUntil(promise),
     caller,
+    sessionStatelessReach(namespace, ctx),
   );
 }
 

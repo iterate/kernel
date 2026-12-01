@@ -38,14 +38,13 @@ export class Mind extends WorkerEntrypoint<Env> implements MindTarget {
    *  so `who` is trusted as it stands. This invocation lives for as long as the boundary holds
    *  the answer, and what the session lent ends with it (core-itx `sessionContext`). */
   api(who: Parameters<MindTarget["api"]>[0]) {
-    const waitUntil = (promise: Promise<unknown>) => this.ctx.waitUntil(promise);
     if ("principal" in who)
-      return sessionContext(waitUntil, { ...who, principal: memberPrincipalOf(who.principal) });
+      return sessionContext(this.ctx, { ...who, principal: memberPrincipalOf(who.principal) });
     // A key is no principal. Its lend is its own act in the log, through its key, and the root
     // below is all that it reaches.
     const { lender } = who;
     return new LenderRoot(
-      sessionContext(waitUntil, { principal: { actor: lender.actor }, grant: lender.key }),
+      sessionContext(this.ctx, { principal: { actor: lender.actor }, grant: lender.key }),
       lender,
       implicitRootsAt("/"),
     );
