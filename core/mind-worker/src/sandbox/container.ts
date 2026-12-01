@@ -8,6 +8,7 @@ import { z } from "zod";
 import { mindWorkerConfigOf } from "../config.ts";
 import filesTool from "../generated/sandbox-files-tool.js";
 import { SANDBOX_MAX_BUSY_MS } from "./contract.ts";
+import { FailedRequestsOfARun, type SandboxRequestFailed } from "./failed-requests.ts";
 import { imageToStart } from "./image.ts";
 import {
   headersFromThePort,
@@ -223,6 +224,14 @@ export class SandboxContainer extends DurableObject {
     this.#portsOpen.clear();
     this.#portFailures.clear();
     this.#portsOpening.clear();
+    this.#failedRequests.clear();
+  }
+
+  /** Whether the egress is to record this failed request: once for each in a run of the
+   *  container (./failed-requests.ts). */
+  #failedRequests = new FailedRequestsOfARun();
+  async firstSuchFailedRequest(failed: Omit<SandboxRequestFailed, "filter">): Promise<boolean> {
+    return this.#failedRequests.first(failed);
   }
 
   /** A restarted object has no inactivity timeout, and Cloudflare then stops its container shortly

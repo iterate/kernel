@@ -28,6 +28,12 @@ export function ownSandboxOf(
  *  by the sandbox's egress alone, and read by the `iterate` CLI. */
 export const SANDBOX_SESSION_REFUSED_HEADER = "x-iterate-sandbox-session-refused";
 
+/** A sandbox's egress filter sets it on an answer that it gives in place of sending the request:
+ *  the value says why. The sandbox's egress then records the request as refused by the filter
+ *  (`events.iterate.com/sandbox/request-failed`), and the header reaches the tool in the
+ *  container. */
+export const SANDBOX_REQUEST_REFUSED_HEADER = "x-iterate-sandbox-request-refused";
+
 /** WHY A SANDBOX GOT NO SESSION OF ITS OWN, in words for whoever ran the command. `why` is the
  *  egress's own reason, on a 401 it marked (`SANDBOX_SESSION_REFUSED_HEADER`). Without it, nothing
  *  on the way served a session: a stack older than this CLI, or variables set outside a sandbox. */

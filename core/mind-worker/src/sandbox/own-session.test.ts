@@ -1,6 +1,12 @@
 // Which sandbox gets a session of its own (./own-session.ts), and what a live one does on a frame.
 import { expect, test } from "vitest";
-import { asksForOwnSession, egressFilterOf, ownSessionOf, sessionWatch } from "./own-session.ts";
+import {
+  asksForOwnSession,
+  egressFilterOf,
+  ownSessionOf,
+  requestFilterOf,
+  sessionWatch,
+} from "./own-session.ts";
 
 const CONTROL_PLANE_HOSTNAME = "iterate.example.com";
 const API = "https://iterate.example.com/api";
@@ -79,6 +85,17 @@ test("a masked itx.fetch, a bare null, and a list that is no list give no sessio
   );
   expect(egressFilterOf([])).toBe("itx.fetch is masked for it");
   expect(egressFilterOf("FORBIDDEN")).toBe("its context's rules could not be read");
+});
+
+test("what filters a sandbox's requests is the rule for itx.fetch alone: a mask of another name takes the session and filters no request", () => {
+  expect(requestFilterOf(unfiltered)).toBeNull();
+  const masked = [...unfiltered, { match: "itx.secrets", target: null, context: "/agents/ada" }];
+  expect(egressFilterOf(masked)).toBe("a context above it masks itx.secrets (at /agents/ada)");
+  expect(requestFilterOf(masked)).toBeNull();
+  const own = [{ match: "itx.fetch", target: "itx.cd('/').workers.get(@).fetch", context: BOX }];
+  expect(requestFilterOf(own)).toBe(egressFilterOf(own));
+  expect(requestFilterOf([])).toBe("itx.fetch is masked for it");
+  expect(requestFilterOf("FORBIDDEN")).toBe("its context's rules could not be read");
 });
 
 test("who the session is comes from the sandbox's name alone, as the code of its context", () => {

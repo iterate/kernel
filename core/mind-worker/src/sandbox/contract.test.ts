@@ -1,6 +1,7 @@
 // What agents read about sandboxes must be true on every stack. A stack with no named image starts
 // the Cloudflare-managed image, which has Node and npm and none of the other tools: a description
 // that promised the full list there sent agents to commands that do not exist.
+import { SANDBOX_REQUEST_REFUSED_HEADER } from "iterate/mind-api";
 import { expect, test } from "vitest";
 import { CLOUDFLARE_MANAGED_IMAGE, SANDBOXES_ROOT_DESCRIPTION } from "./contract.ts";
 
@@ -27,4 +28,11 @@ test("the sandboxes' description gives the tool list to iterate's image alone, a
   ).toBe(true);
   expect(managed.includes("no git")).toBe(true);
   expect(SANDBOXES_ROOT_DESCRIPTION.includes("command -v")).toBe(true);
+});
+
+test("the description says how a WebSocket reaches an egress filter, and how a filter's refusal is told from the service's", () => {
+  // a filter written from these words let `POST` alone through, and Codex's handshake was refused
+  expect(SANDBOXES_ROOT_DESCRIPTION).toContain("AS A `GET` WITH THE HEADER `upgrade: websocket`");
+  expect(SANDBOXES_ROOT_DESCRIPTION).toContain(SANDBOX_REQUEST_REFUSED_HEADER);
+  expect(SANDBOXES_ROOT_DESCRIPTION).toContain("events.iterate.com/sandbox/request-failed");
 });

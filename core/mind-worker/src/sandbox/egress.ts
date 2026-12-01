@@ -4,7 +4,8 @@
 // every request, handshakes included: that rule is how a mind limits one sandbox (contract.ts says
 // how to write it). Its target passes a socket on only through `env.ITX.fetch`, never over RPC.
 // One request is answered here and not sent: a sandbox's own session with the mind's API
-// (./own-session.ts), and only for a sandbox that no such rule limits.
+// (./own-session.ts), and only for a sandbox that no such rule limits. A request that a sandbox
+// with such a rule gets no good answer to is recorded on its log (./failed-requests.ts).
 import { WorkerEntrypoint } from "cloudflare:workers";
 import {
   contextAt,
@@ -18,12 +19,14 @@ import { SANDBOX_SESSION_REFUSED_HEADER } from "iterate/mind-api";
 import { mindWorkerConfigOf } from "../config.ts";
 import type { Env } from "../env.ts";
 import type { SandboxContainer } from "./container.ts";
+import { failedRequestOf } from "./failed-requests.ts";
 import {
   asHeaderValue,
   asksForOwnSession,
   egressFilterOf,
   ownSessionOf,
   ownSessionRoot,
+  requestFilterOf,
   sessionWatch,
 } from "./own-session.ts";
 
@@ -32,7 +35,14 @@ export class SandboxEgress extends WorkerEntrypoint<Env, { iterateContextName: s
   override async fetch(request: Request): Promise<Response> {
     const { path } = DurableObjectNameCodec.parse(this.ctx.props.iterateContextName);
     const { controlPlaneHostname } = mindWorkerConfigOf(this.env);
-    if (!asksForOwnSession(request, controlPlaneHostname)) return this.#send(request, path);
+    if (!asksForOwnSession(request, controlPlaneHostname)) {
+      const answer = await this.#send(request, path).catch((error: unknown) => {
+        this.#recordFailed(path, request, { error });
+        throw error;
+      });
+      this.#recordFailed(path, request, answer);
+      return answer;
+    }
     const filter = await this.#filter(path);
     if (!filter) return this.#session(path);
     // The rule's own target may add a bearer, so the request still goes. With none, the boundary's
@@ -65,16 +75,17 @@ export class SandboxEgress extends WorkerEntrypoint<Env, { iterateContextName: s
 
   /** Why this sandbox gets no session of its own, or null (./own-session.ts `egressFilterOf`). */
   async #filter(path: string): Promise<string | null> {
-    const rows = await contextAt(path).invoke(["itx", "builtins", "rewriteRules", ["list"]], [], {
+    return egressFilterOf(await this.#rules(path));
+  }
+
+  #rules(path: string): Promise<unknown> {
+    return contextAt(path).invoke(["itx", "builtins", "rewriteRules", ["list"]], [], {
       principal: null,
       path,
     });
-    return egressFilterOf(rows);
   }
 
-  /** The mind's API as the code of the sandbox's own context, for as long as the socket lives. No
-   *  credential ends it: a rule that lands later does (`sessionWatch`). */
-  async #session(path: string): Promise<Response> {
+  get #container(): DurableObjectStub<SandboxContainer> {
     // `ctx.exports` holds what the Worker's main module exports, and is typed from that module.
     // The module exports this class, so this file cannot name its type: the cast names the one
     // class that is used here (./container.ts, exported by ../worker.ts), which is safe because
@@ -82,7 +93,38 @@ export class SandboxEgress extends WorkerEntrypoint<Env, { iterateContextName: s
     const { SandboxContainer } = this.ctx.exports as unknown as {
       SandboxContainer: DurableObjectNamespace<SandboxContainer>;
     };
-    const container = SandboxContainer.getByName(this.ctx.props.iterateContextName);
+    return SandboxContainer.getByName(this.ctx.props.iterateContextName);
+  }
+
+  /** A failed request of a sandbox that a rule filters becomes a fact on its log, once for each
+   *  distinct request of a run (./failed-requests.ts). Never waited for, and it fails no request:
+   *  the answer goes to the container as it is. A sandbox that sends through the mind's own fetch
+   *  leaves none: its failures are the service's. */
+  #recordFailed(path: string, request: Request, answer: Response | { error: unknown }): void {
+    const failed = failedRequestOf(request, answer);
+    if (!failed) return;
+    const record = async () => {
+      const filter = requestFilterOf(await this.#rules(path));
+      if (!filter || !(await this.#container.firstSuchFailedRequest(failed))) return;
+      const payload = { ...failed, filter };
+      console.info({ event: "sandbox.request-failed", path, ...payload });
+      const event = { type: "events.iterate.com/sandbox/request-failed", payload };
+      await contextAt(path).invoke(["itx", "builtins", ["append", event]], [], {
+        principal: null,
+        path,
+      });
+    };
+    this.ctx.waitUntil(
+      record().catch((error: unknown) =>
+        console.warn({ event: "sandbox.request-failed-not-recorded", path, error: String(error) }),
+      ),
+    );
+  }
+
+  /** The mind's API as the code of the sandbox's own context, for as long as the socket lives. No
+   *  credential ends it: a rule that lands later does (`sessionWatch`). */
+  async #session(path: string): Promise<Response> {
+    const container = this.#container;
     // Never waited for: a stamp that fails or does not answer delays no session and skips no check.
     const used = () =>
       container.used().catch((error: unknown) => {

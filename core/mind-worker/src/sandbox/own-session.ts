@@ -72,17 +72,26 @@ const Rows = z.array(
  *  takes no session. Masks of the names implicit at the sandbox too (`cd`, `run`, `workers`) are
  *  not in the list, and this check cannot see them. */
 export function egressFilterOf(rows: unknown): string | null {
+  const filter = requestFilterOf(rows);
+  if (filter) return filter;
+  const mask = Rows.parse(rows).find(
+    (candidate) => candidate.target === null && candidate.context !== "/",
+  );
+  if (mask)
+    return `a context above it masks ${String(mask.match)} (at ${mask.context || "its context"})`;
+  return null;
+}
+
+/** WHAT STANDS BETWEEN A SANDBOX'S REQUESTS AND THE MIND'S OWN FETCH, by the same list, or null
+ *  when they go out through the built-in at `/`. A mask of another name is no such thing: it
+ *  takes the session and leaves the requests as they are. */
+export function requestFilterOf(rows: unknown): string | null {
   const parsed = Rows.safeParse(rows);
   if (!parsed.success) return "its context's rules could not be read";
   const row = parsed.data.find((candidate) => candidate.match === "itx.fetch");
   if (!row) return "itx.fetch is masked for it";
   if (row.target !== "itx.builtins.fetch" || row.context !== "/")
     return `the mind filters what it sends (the rule for itx.fetch at ${row.context || "its context"})`;
-  const mask = parsed.data.find(
-    (candidate) => candidate.target === null && candidate.context !== "/",
-  );
-  if (mask)
-    return `a context above it masks ${String(mask.match)} (at ${mask.context || "its context"})`;
   return null;
 }
 
