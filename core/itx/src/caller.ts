@@ -50,6 +50,11 @@ export type Caller = {
   // sent them (./context/carried-verb-rules.ts). Set only by a resolver, for the one context that
   // it calls: the context takes them off the caller at its entry, so they go no further.
   verbRules?: { rules: readonly ActRule[]; sentAt: number };
+  // The version of the table of the context `at` by which a resolver routed this call, when the
+  // resolver's snapshot of that table had ended (./context/rule-snapshots.ts `StaleTable`). Set
+  // only by a resolver, for the one context that it calls: that context runs the call only when
+  // the version is its table's now, and takes this off the caller.
+  ifTable?: { at: string; version: string };
   // The key that signed what this call appends, as the auth Worker verified it. Set only where the
   // auth Worker's own answer is appended (the mind Worker's `Mind.append`): an event never names its
   // own signer. `member`: whether the signer was a member of the mind at the signing.

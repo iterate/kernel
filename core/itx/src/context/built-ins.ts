@@ -50,6 +50,7 @@ import {
   terminalFetchOf,
 } from "./rpc-stubs.ts";
 import { refuseMoreArguments } from "./held-verbs.ts";
+import { StaleTable } from "./rule-snapshots.ts";
 import { admitRowsOfCall, namesAWorker } from "./itx-expression-rewriting.ts";
 import {
   assertFacetSourceWithinCeiling,
@@ -846,6 +847,8 @@ export function callContext(
     return now ? { ...made, delivery: now } : made;
   };
   const terminalFetch = terminalFetchOf(expression, args);
+  // a request carries no table version: its caller reads the table, and routes by that
+  if (terminalFetch && caller.ifTable) return Promise.reject(new StaleTable());
   if (terminalFetch) {
     const headers = new Headers(terminalFetch.request.headers);
     stampCallerHeaders(headers, made);
@@ -864,8 +867,14 @@ export function callContext(
   }
   // A call of the handle that the call answered is a new call: an approved act's text is for the
   // one call that it arrives with (`Caller.approvedAct`), and does not go with the next. Nor do
-  // the gate's rules that the call brought (`Caller.verbRules`).
-  const { approvedAct: _spent, verbRules: _read, ...afterTheCall } = made;
+  // the gate's rules that the call brought (`Caller.verbRules`), nor the table version by which
+  // the call was routed (`Caller.ifTable`).
+  const {
+    approvedAct: _spent,
+    verbRules: _read,
+    ifTable: _routedBy,
+    ...afterTheCall
+  } = made;
   return Promise.resolve(contextOf().invoke(expression, args, callerNow())).then((result) =>
     materializeItxHandleReference(result, (handleExpression) => {
       const now = delivery?.();

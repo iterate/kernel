@@ -38,7 +38,7 @@ import {
 } from "./dispatch.ts";
 import { withVerbRules } from "./carried-verb-rules.ts";
 import { calledNameOf, heldVerbOf, rulesWithRowsUnder } from "./held-verbs.ts";
-import { SNAPSHOT_REREADS, type RuleSnapshot } from "./rule-snapshots.ts";
+import { SNAPSHOT_REREADS, StaleTable, type RuleSnapshot } from "./rule-snapshots.ts";
 
 // Apart from the scope on purpose: the core reduce and the DO's `list()` read it, and neither may
 // import the scope. built-ins.ts asserts these keys and `keyof BuiltInScope` are the same set.
@@ -898,6 +898,12 @@ export async function describeRewriteRules(args: {
 type ResolverReach = {
   recordLoopLimit: (path: string, cause: Cause, message: string) => void;
   snapshotOf: (path: string) => Promise<Pick<RuleSnapshot, "rules" | "readAt" | "expiresAt">>;
+  /** The snapshot last read of a context's table, ended or not, when one is kept. */
+  heldSnapshotOf?: (
+    path: string,
+  ) => Pick<RuleSnapshot, "rules" | "version" | "readAt" | "expiresAt"> | undefined;
+  /** A read of a context's table that this call does not wait for, and that still answers. */
+  snapshotAhead?: (path: string) => void;
   located: (
     path: string,
     expression: ItxExpression,
@@ -1110,6 +1116,8 @@ export class ItxExpressionResolver {
   // A snapshot may expire while the next is read: the route is resolved again, a bounded number of times.
   // `approved`: the text of the act that this call is said to be (`invokeApproved`).
   async #dispatch(call: ItxExpressionInput, extraArgs: unknown[], approved?: string) {
+    // the contexts whose table this call reads before it is sent there (`StaleTable`)
+    const readFirst = new Set<string>();
     for (let routes = 0; routes < SNAPSHOT_REREADS; routes++) {
       // The gate's read begins with the route's (./read-ahead.ts), and this call takes it: a call
       // asked the gate only after every table had answered. A context's own read is taken first.
@@ -1118,7 +1126,7 @@ export class ItxExpressionResolver {
         gate && !this.#verbRulesAhead && !this.#caller().platform ? gate.verbRules() : undefined;
       // a read that fails and that this call does not take fails nothing
       verbRulesAhead?.catch(() => undefined);
-      const routed = await this.#route(call, extraArgs);
+      const routed = await this.#route(call, extraArgs, readFirst);
       const { route, rules } = routed;
       let { validUntil } = routed;
       if (Date.now() >= validUntil) continue;
@@ -1140,19 +1148,27 @@ export class ItxExpressionResolver {
           ? await this.#facetHandleUnasked(call, route, verbRulesAhead)
           : undefined;
       if (unasked && Date.now() >= unasked.validUntil) continue;
-      const value = unasked
-        ? unasked.value
-        : route.kind === "located"
-          ? await this.#reach.located(
-              route.at,
-              route.expression,
-              route.extraArgs,
-              await bringingVerbRules(
-                approved ? { ...route.caller, approvedAct: approved } : route.caller,
-                verbRulesAhead,
-              ),
-            )
-          : await this.#walk(route.builtIns, route.fixedPoint, route.extraArgs);
+      let value: unknown;
+      if (unasked) value = unasked.value;
+      else if (route.kind === "located")
+        try {
+          value = await this.#reach.located(
+            route.at,
+            route.expression,
+            route.extraArgs,
+            await bringingVerbRules(
+              approved ? { ...route.caller, approvedAct: approved } : route.caller,
+              verbRulesAhead,
+            ),
+          );
+        } catch (error) {
+          // The context did not run the call: its table is not the one that routed the call
+          // here. The call is routed again, by the table as it is now.
+          if (!(error instanceof StaleTable) || !route.caller.ifTable) throw error;
+          readFirst.add(route.at);
+          continue;
+        }
+      else value = await this.#walk(route.builtIns, route.fixedPoint, route.extraArgs);
       if (unasked) validUntil = Math.min(validUntil, unasked.validUntil);
       return { value, validUntil, route };
     }
@@ -1160,6 +1176,13 @@ export class ItxExpressionResolver {
       "overloaded",
       `${JSON.stringify(print(normalizedItxExpression(call)))}: the rule snapshots it resolves through expired ${SNAPSHOT_REREADS} times before it could run`,
     );
+  }
+
+  /** The snapshot of a context's table that is kept and has ended: `StaleTable` says what a call
+   *  may do with it. */
+  #endedSnapshotOf(path: string) {
+    const held = this.#reach.heldSnapshotOf?.(path);
+    return held && Date.now() >= held.expiresAt ? held : undefined;
   }
 
   // `facets.get(name)` THAT WOULD BE SENT TO A CONTEXT IS ANSWERED HERE WHEN THE CONTEXT WOULD
@@ -1193,7 +1216,14 @@ export class ItxExpressionResolver {
       const crossing = crossingOf(this.#path, normalizedItxExpression(call));
       const crossed = tablesCrossed.get(crossing) || [];
       if (!crossed.includes(route.at)) rememberCrossed(crossing, [...crossed, route.at]);
-      const snapshot = await this.#reach.snapshotOf(route.at);
+      // A HANDLE IS ANSWERED BY THE TABLE LAST READ, ENDED OR NOT, and the table is read beside
+      // the answer: the read woke the context, and the handle waited for it, before the method's
+      // call went the same way. A handle does nothing, and each call of it is sent whole to the
+      // context, whose table as it is then reads it: so a table that has changed since lets
+      // through no call, and the handle stands only until the read has had time to answer.
+      const ended = this.#reach.snapshotAhead && this.#endedSnapshotOf(route.at);
+      if (ended) this.#reach.snapshotAhead?.(route.at);
+      const snapshot = ended || (await this.#reach.snapshotOf(route.at));
       const fixedPoint = resolveItxExpression(
         () => snapshot.rules,
         expression,
@@ -1211,7 +1241,7 @@ export class ItxExpressionResolver {
       }
       return {
         value: itxHandleReferenceOf(expression),
-        validUntil: snapshot.expiresAt,
+        validUntil: ended ? Date.now() + ENDED_TABLE_HANDLE_MS : snapshot.expiresAt,
       };
     } catch {
       return undefined; // the context says what is wrong
@@ -1404,7 +1434,11 @@ export class ItxExpressionResolver {
 
   // Admitted whole, as its caller made it, then resolved through every context its chain crosses
   // without calling any of them. A located call's `Caller.path` marks its input as already admitted.
-  async #route(call: ItxExpressionInput, extraArgs: unknown[]) {
+  // `readFirst`: given by a call that will be sent, and so may be routed to a context by the
+  // table last read of it, ended or not (`StaleTable`); it names the contexts whose table is read
+  // first all the same. A route that is only read (a worker's name, a subscription's target) is
+  // by snapshots that have not ended.
+  async #route(call: ItxExpressionInput, extraArgs: unknown[], readFirst?: ReadonlySet<string>) {
     let expression = normalizedItxExpression(call);
     const last = expression.at(-1);
     if (extraArgs.length > 0 && typeof last === "string" && expression.length > 1) {
@@ -1430,7 +1464,9 @@ export class ItxExpressionResolver {
     const crossing = crossingOf(this.#path, expression);
     const crossedBefore = tablesCrossed.get(crossing) || [];
     tablesCrossed.delete(crossing);
-    for (const path of crossedBefore) void this.#reach.snapshotOf(path).catch(() => undefined);
+    for (const path of crossedBefore)
+      if (this.#reach.snapshotAhead) this.#reach.snapshotAhead(path);
+      else void this.#reach.snapshotOf(path).catch(() => undefined);
     const crossed: string[] = [];
     const remembered = <Routed>(routed: Routed): Routed => {
       if (crossed.length > 1) rememberCrossed(crossing, crossed);
@@ -1451,6 +1487,26 @@ export class ItxExpressionResolver {
       if (liveRules || !entersOwnRoot(entered) || roots().portable.has(enteredRoot)) {
         if (liveRules) rules = liveRules();
         else if (!isBuiltInsRooted(entered)) {
+          // The last context of a route, by the table last read of it: no read, and the call
+          // says which table routed it. Only a call that would be sent there whole: a table that
+          // sends it on, or names a worker, is read. The route stands for as long as a read of
+          // the table sent now would: the context that runs the call says that the table is this
+          // one, and keeps it as long as it keeps a table that was read (`rulesSnapshot`).
+          const ended =
+            readFirst && hops > 0 && at !== this.#path && !readFirst.has(at)
+              ? this.#endedSnapshotOf(at)
+              : undefined;
+          if (ended && sentWhole(ended.rules, entered, at))
+            return remembered({
+              route: located(at, entered, {
+                ...caller,
+                path: origin,
+                cause,
+                ifTable: { at, version: ended.version },
+              }),
+              validUntil: Math.min(validUntil, Date.now() + ended.expiresAt - ended.readAt),
+              rules: ended.rules,
+            });
           crossed.push(at);
           const snapshot = await this.#reach.snapshotOf(at);
           validUntil = Math.min(validUntil, snapshot.expiresAt);
@@ -1555,4 +1611,25 @@ async function bringingVerbRules(
   } catch {
     return caller;
   }
+}
+
+// A handle that was answered by a table whose snapshot had ended (`#facetHandleUnasked`) stands
+// for as long as the read beside it may take.
+const ENDED_TABLE_HANDLE_MS = 1_000;
+
+/** Whether `rules`, the table of the context `at` that is not the resolver's own, leave a call
+ *  to be sent to that context whole: `#route` says which calls it walks or sends further. */
+function sentWhole(
+  rules: readonly ItxExpressionRewriteRule[],
+  entered: ItxExpression,
+  at: string,
+): boolean {
+  let fixedPoint: ItxExpression;
+  try {
+    fixedPoint = resolveItxExpression(() => rules, entered, implicitRootsAt(at)).at(-1)!;
+  } catch {
+    return false;
+  }
+  const root = itxExpressionStepName(fixedPoint[2]) || "";
+  return root !== "cd" && root !== "workers" && !roots().portable.has(root);
 }

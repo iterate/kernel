@@ -19,7 +19,7 @@ import {
 import { egress } from "./egress.ts";
 import { ItxExpressionResolver } from "./itx-expression-rewriting.ts";
 import { DurableObjectNameCodec, type DurableObjectAddress } from "./paths.ts";
-import { ruleSnapshots, type RulesSnapshotAnswer } from "./rule-snapshots.ts";
+import { ruleSnapshots, StaleTable, type RulesSnapshotAnswer } from "./rule-snapshots.ts";
 
 export function contextReach(args: {
   namespace: IterateContextNamespace;
@@ -43,20 +43,27 @@ export function contextReach(args: {
     });
   const loadedCodeAt = (path: string, cause: Cause | undefined) => (call: ItxExpression) =>
     resolverAt(path, cause, true).invoke(call);
+  const snapshotOf = (path: string) =>
+    ruleSnapshots.get(
+      nameOf(path),
+      // workerd's RPC types wrap the `RulesSnapshotAnswer` in a type that no longer matches.
+      (ifVersion) =>
+        stubOf(path).rulesSnapshot(ifVersion) as unknown as Promise<RulesSnapshotAnswer>,
+      (reading) => args.ctx.waitUntil(reading),
+    );
   return {
     contextOf,
     loadedCodeAt,
     recordLoopLimit: (path: string, cause: Cause, message: string) =>
       args.ctx.waitUntil(stubOf(path).recordLoopLimit(cause, message)),
-    snapshotOf: (path: string) =>
-      ruleSnapshots.get(
-        nameOf(path),
-        // workerd's RPC types wrap the `RulesSnapshotAnswer` in a type that no longer matches.
-        (ifVersion) =>
-          stubOf(path).rulesSnapshot(ifVersion) as unknown as Promise<RulesSnapshotAnswer>,
-        (reading) => args.ctx.waitUntil(reading),
-      ),
+    snapshotOf,
+    heldSnapshotOf: (path: string) => ruleSnapshots.held(nameOf(path)),
+    // Kept alive: a read that its request does not wait for must still answer, because the next
+    // request takes the read that is under way.
+    snapshotAhead: (path: string) =>
+      args.ctx.waitUntil(snapshotOf(path).catch(() => undefined)),
     located: (path: string, expression: ItxExpression, callArgs: unknown[], caller: Caller) => {
+      const sentAt = Date.now();
       return callContext(
         () => contextOf(path),
         expression,
@@ -64,7 +71,12 @@ export function contextReach(args: {
         caller,
         path,
         () => ambient().delivery,
-      );
+      ).catch((error: unknown) => {
+        // the table that the context answered in place of running the call
+        if (error instanceof StaleTable && error.table)
+          ruleSnapshots.put(nameOf(path), error.table, sentAt);
+        throw error;
+      });
     },
     workersOf: (path: string, caller: Caller, hops: number, vouched: boolean) => {
       // Read per call: a row's target is resolved once and called for each delivery.

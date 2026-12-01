@@ -39,12 +39,42 @@ export type RuleSnapshot = {
 
 export const SNAPSHOT_REREADS = 3;
 
+/** A CONTEXT DID NOT RUN A CALL, BECAUSE THE CALL WAS ROUTED BY A TABLE THAT IS NO LONGER THE
+ *  CONTEXT'S. A caller whose snapshot of a context's table has ended does not read the table
+ *  again before a call that it would send to that context whole: it sends the call with the
+ *  version that it holds (`Caller.ifTable`), and the context runs the call only when that version
+ *  is its table's now. Else the context answers its table as a read of it would, the call has not
+ *  run, and the caller routes it again by the table it got. So a call after 5 s of quiet is one
+ *  trip, where it was a read of the table and then the call.
+ *
+ *  Made by the kernel's own code alone, from the envelope of a context's answer
+ *  (../context-stub.ts), never from a value that loaded code answered. Without a table: the call
+ *  could not carry a version (a `fetch`), and its caller reads the table first. */
+export class StaleTable extends Error {
+  readonly table: RulesSnapshotAnswer | undefined;
+  constructor(table?: RulesSnapshotAnswer) {
+    super("the call was routed by a table that is no longer the context's: route it again");
+    this.table = table;
+  }
+}
+
 type SnapshotRead = { answer: Promise<RuleSnapshot>; expiresAt: number };
 
 class RuleSnapshotCache {
   readonly #held = new Map<string, RuleSnapshot>();
   readonly #reading = new Map<string, SnapshotRead>();
   readonly #readBehind = new WeakSet<RuleSnapshot>();
+  /** The snapshot last read, ended or not: `get` says whether a call may be routed by it. */
+  held(name: string): RuleSnapshot | undefined {
+    return this.#held.get(name);
+  }
+
+  /** The table that a context answered in place of running a call (`StaleTable`), as a read sent
+   *  at `readAt` would have answered it. */
+  put(name: string, answered: RulesSnapshotAnswer, readAt: number): void {
+    this.#keep(name, structuredClone(answered), this.#held.get(name), readAt);
+  }
+
   // A read in flight may answer after its lifetime, or never, so validity is checked after every
   // wait. Past half its lifetime a snapshot is used at once and the owner read again behind it, once.
   async get(
@@ -136,26 +166,7 @@ class RuleSnapshotCache {
         // a copy: a Workers-RPC result holds its session, and the owner resident, until disposed
         const answered = structuredClone(result);
         releaseRpcSessions([result]);
-        const unchanged = answered.version === held?.version ? held : undefined;
-        const rules = answered.rules || unchanged?.rules;
-        const routing = answered.routing || unchanged?.routing;
-        if (!rules || !routing)
-          throw new Error(
-            `the rule snapshot of ${name} answered version ${answered.version} without its rows`,
-          );
-        const snapshot = {
-          version: answered.version,
-          rules,
-          routing,
-          readAt,
-          expiresAt: readAt + (answered.ttlMs ?? SNAPSHOT_TTL_MS),
-        };
-        // A read given up on may answer after a later one: its snapshot never replaces the newer.
-        if ((this.#held.get(name)?.readAt ?? -Infinity) > readAt) return snapshot;
-        this.#held.delete(name);
-        this.#held.set(name, snapshot);
-        if (this.#held.size > 1_000) this.#held.delete(this.#held.keys().next().value!);
-        return snapshot;
+        return this.#keep(name, answered, held, readAt);
       })
       .finally(() => {
         if (this.#reading.get(name) === reading) this.#reading.delete(name);
@@ -163,6 +174,34 @@ class RuleSnapshotCache {
     const reading = { answer, expiresAt };
     this.#reading.set(name, reading);
     return reading;
+  }
+
+  #keep(
+    name: string,
+    answered: RulesSnapshotAnswer,
+    held: RuleSnapshot | undefined,
+    readAt: number,
+  ): RuleSnapshot {
+    const unchanged = answered.version === held?.version ? held : undefined;
+    const rules = answered.rules || unchanged?.rules;
+    const routing = answered.routing || unchanged?.routing;
+    if (!rules || !routing)
+      throw new Error(
+        `the rule snapshot of ${name} answered version ${answered.version} without its rows`,
+      );
+    const snapshot = {
+      version: answered.version,
+      rules,
+      routing,
+      readAt,
+      expiresAt: readAt + (answered.ttlMs ?? SNAPSHOT_TTL_MS),
+    };
+    // A read given up on may answer after a later one: its snapshot never replaces the newer.
+    if ((this.#held.get(name)?.readAt ?? -Infinity) > readAt) return snapshot;
+    this.#held.delete(name);
+    this.#held.set(name, snapshot);
+    if (this.#held.size > 1_000) this.#held.delete(this.#held.keys().next().value!);
+    return snapshot;
   }
 }
 

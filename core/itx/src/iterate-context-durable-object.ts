@@ -549,9 +549,13 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   // A version is this life's: a context born again over empty storage counts offsets from 1. A read
   // records nothing, so it wakes no context and births none.
   rulesSnapshot(ifVersion?: string): RulesSnapshotAnswer {
+    this.#readAhead();
+    return this.#tableUnless(ifVersion);
+  }
+
+  #tableUnless(ifVersion?: string): RulesSnapshotAnswer {
     this.#nameActiveSpan();
     this.#residency.inboundCallInOneTurn();
-    this.#readAhead();
     const { snapshotVersion, itxExpressionRewriteRules, fetchRoutes, ingressTarget } =
       this.#stream.coreReducedState;
     const rules = Object.values(itxExpressionRewriteRules);
@@ -1650,6 +1654,17 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     args: unknown[] = [],
     caller: Caller = { principal: null },
   ) {
+    // A CALL THAT WAS ROUTED BY A TABLE VERSION RUNS ONLY WHEN THAT VERSION IS THIS TABLE'S NOW
+    // (./context/rule-snapshots.ts `StaleTable`). Else the answer is the table, as a read of it
+    // answers, and the call has not run: nothing is recorded, and no wake is. Said in the
+    // envelope, which loaded code's answer cannot be. A version of another context's table (a
+    // caller that a deploy has not reached sent it on) says nothing here.
+    const { ifTable, ...sent } = caller;
+    if (ifTable) caller = sent;
+    if (ifTable?.at === this.#durableObjectAddress.path) {
+      const table = this.#tableUnless(ifTable.version);
+      if (table.rules) return { ok: false as const, staleTable: table };
+    }
     try {
       const data = (await this.invoke(call, args, caller)) as Partial<Disposable> | undefined;
       // Never add a disposer to every answer: workerd would keep this context open after each call.

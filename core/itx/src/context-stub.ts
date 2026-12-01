@@ -10,6 +10,7 @@ import type { StreamEvent } from "iterate/stream/processor";
 import { failureKind, ONCE_NOW, retryPlatformFailures } from "iterate/platform-retry";
 import type { Caller } from "./caller.ts";
 import { DurableObjectNameCodec, type DurableObjectAddress } from "./context/paths.ts";
+import { StaleTable } from "./context/rule-snapshots.ts";
 import type { IterateContextNamespace } from "./iterate-context.ts";
 import type { IterateContextDurableObject } from "./iterate-context-durable-object.ts";
 import { settlementOfRun, type WaitForEventAt } from "./context/run.ts";
@@ -49,6 +50,12 @@ export function contextStub(
               const result = (await call) as Awaited<
                 ReturnType<IterateContextDurableObject["invokeSafe"]>
               >;
+              // the context did not run the call: its table, copied, and the session let go
+              if ("staleTable" in result) {
+                const table = structuredClone(result.staleTable);
+                release();
+                return new StaleTable(table);
+              }
               if (!result.ok) {
                 const { code, message, data } = result.error;
                 throw codedError(code, message, data);
@@ -79,6 +86,7 @@ export function contextStub(
       } catch (error) {
         throw unavailable(error);
       }
+      if (answer instanceof StaleTable) throw answer;
       if (!readsRunSettlements) return answer;
       return settlementOfRun(answer, waitForEventOnContext(namespace)) ?? answer;
     },
