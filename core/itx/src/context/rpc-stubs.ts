@@ -397,11 +397,14 @@ export class RpcStubDirectory {
       // A broken stub is dropped (the next call pages again), only if it is still the one this call
       // rode. A lost connection is the lender gone mid-call: coded offline, never an uncoded 500.
       const kind = failureKind(error);
-      if (kind !== "disconnected" && kind !== "deploy-reset") throw error;
+      if (kind !== "disconnected" && kind !== "deploy-reset" && kind !== "overloaded") throw error;
       if (this.#borrowedRpcStubs.get(rpcStubKey) === borrowed) {
         this.#borrowedRpcStubs.delete(rpcStubKey);
         disposeRpcStub(borrowed);
       }
+      // A stub that an overload broke replays the overload on every later call (prd 1 Dec 2026: 5
+      // to 6 minutes of them after each burst on /). The lender is not gone: the failure stays as it is.
+      if (kind === "overloaded") throw error;
       throw codedError(
         "RPC_STUB_OFFLINE",
         `rpc stub ${JSON.stringify(rpcStubKey)} went offline mid-call (${error instanceof Error ? error.message : String(error)})`,

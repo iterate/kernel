@@ -299,6 +299,32 @@ function directoryWithPagers(open: WebSocket[]) {
   return { directory, unset };
 }
 
+test("a lent stub that failed as overloaded is dropped, so the next call pages its lender anew", async () => {
+  const { directory } = directoryWithPagers([]);
+  const overloaded = Object.assign(new Error("Durable Object is overloaded."), { overloaded: true });
+  const disposed: string[] = [];
+  const stub = (name: string, invoke: () => Promise<unknown>) => ({
+    invoke,
+    fetch: async () => undefined,
+    [Symbol.dispose]: () => void disposed.push(name),
+  });
+  const caller: Caller = { principal: null };
+  directory.lendRpcStub({ rpcStubKey: "itx.bridge", stub: stub("broken", () => Promise.reject(overloaded)) });
+  // the failure itself reaches the caller: the lender is not offline
+  await expect(directory.invokeRpcStub("itx.bridge", ["run"], caller)).rejects.toBe(overloaded);
+  expect(disposed).toEqual(["broken"]);
+  expect(directory.hasBorrowedRpcStubs()).toBe(false);
+  // with no pager the next call finds no stub; with one it would page, and never replay the overload
+  await expect(directory.invokeRpcStub("itx.bridge", ["run"], caller)).rejects.toMatchObject({
+    code: "RPC_STUB_OFFLINE",
+  });
+  // a failure of the lender's own code leaves the stub lent
+  const refusal = codedError("INVALID_INPUT", "no such thing");
+  directory.lendRpcStub({ rpcStubKey: "itx.bridge", stub: stub("whole", () => Promise.reject(refusal)) });
+  await expect(directory.invokeRpcStub("itx.bridge", ["run"], caller)).rejects.toBe(refusal);
+  expect(directory.hasBorrowedRpcStubs()).toBe(true);
+});
+
 /** The context's end of a pager of `itx.bridge`: only what the directory reads of a socket. */
 const pagerOfBridge = () =>
   ({
