@@ -1,5 +1,11 @@
 import { expect, test } from "vitest";
-import { encodeCommit, manifestOf, parseTree, type RawGitObject } from "./git-wire.ts";
+import {
+  createGitWireTransport,
+  encodeCommit,
+  manifestOf,
+  parseTree,
+  type RawGitObject,
+} from "./git-wire.ts";
 
 const PLATFORM = { name: "iterate", email: "iterate@example.com" };
 
@@ -88,4 +94,24 @@ test("a tree entry has a name that git itself would take: none that is a way up,
   expect(parseTree(entry("..notes"))).toHaveLength(1);
   for (const name of ["", ".", "..", "a/b", "/abs", ".git", ".GIT"])
     expect(() => parseTree(entry(name)), JSON.stringify(name)).toThrow("a tree entry is named");
+});
+
+test("a pack over the cap says which remote, that a script cannot cut it, and what reads the repo", async () => {
+  let asked = 0;
+  const transport = createGitWireTransport({
+    remote: "https://git.example.com/repos/large",
+    authorization: null,
+    fetch: async () => {
+      asked++;
+      return new Response(new Uint8Array(16 * 1024 * 1024 + 1));
+    },
+  });
+  const refused = await transport.fetchPack({ wants: ["a".repeat(40)], haves: [] }).catch(String);
+  // the first message's words stay: callers and counts match them
+  expect(refused).toContain("answered more than 16777216 bytes");
+  expect(refused).toContain("git-upload-pack for https://git.example.com/repos/large");
+  expect(refused).toContain("(16 MiB)");
+  expect(refused).toContain("read this repo with git itself");
+  // the same read answers the same pack: it is not sent again
+  expect(asked).toBe(1);
 });

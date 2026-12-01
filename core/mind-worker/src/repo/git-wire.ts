@@ -735,7 +735,18 @@ export function basicAuthorization(credential: string): string {
   return `Basic ${btoa(String.fromCharCode(...textEncoder.encode(credential)))}`;
 }
 
-async function readCapped(response: Response, maxBytes: number): Promise<Uint8Array> {
+/** What a caller reads when a remote's answer is over the cap. It keeps the words of the first
+ *  message ("answered more than 16777216 bytes"), which callers and counts match. The answer is a
+ *  pack of the repo's files, so nothing that a script cuts from its own result makes it smaller:
+ *  17 failed runs of 30 Nov 2026 on iterate's own mind were retries of such a read. */
+const packTooLarge = (service: string, remote: string, maxBytes: number) =>
+  `${service} for ${remote} answered more than ${maxBytes} bytes: the repo's pack is larger than a mind reads in one answer (${maxBytes / (1024 * 1024)} MiB). No change to your script makes this read smaller, and the same call fails again: read this repo with git itself (a clone), not through \`itx.repos\``;
+
+async function readCapped(
+  response: Response,
+  maxBytes: number,
+  tooLarge = `the remote answered more than ${maxBytes} bytes`,
+): Promise<Uint8Array> {
   const reader = response.body?.getReader();
   if (!reader) return new Uint8Array(0);
   const chunks: Uint8Array[] = [];
@@ -746,7 +757,7 @@ async function readCapped(response: Response, maxBytes: number): Promise<Uint8Ar
     total += value.byteLength;
     if (total > maxBytes) {
       await reader.cancel();
-      throw new Error(`the remote answered more than ${maxBytes} bytes`);
+      throw new Error(tooLarge);
     }
     chunks.push(value);
   }
@@ -832,7 +843,11 @@ export function createGitWireTransport(input: {
               response,
             );
           }
-          return readCapped(response, MAX_RESPONSE_BYTES);
+          return readCapped(
+            response,
+            MAX_RESPONSE_BYTES,
+            packTooLarge(service, input.remote, MAX_RESPONSE_BYTES),
+          );
         })();
         let timer: ReturnType<typeof setTimeout> | undefined;
         const timedOut = new Promise<never>((_, reject) => {

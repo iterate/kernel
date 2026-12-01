@@ -217,6 +217,9 @@ test("the mind's own server: the class describes run and adds to it; a class tha
   const defaults = await answerOf(await mind(undefined, "tools/list"));
   const [defaultRun] = (defaults.result || {}).tools as { name: string; description: string }[];
   expect(defaultRun).toMatchObject({ name: "run" });
+  // the answers that are no array are named, so that a script does not chain on one
+  for (const shape of ["`{ commitOid, paths }`", "`{ events, scannedThroughOffset, atHead }`"])
+    expect(defaultRun!.description).toContain(shape);
 
   const calls: unknown[][] = [];
   const custom = classOf(
