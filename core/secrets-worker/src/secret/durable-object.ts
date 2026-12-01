@@ -281,6 +281,11 @@ export type GrantRefresh =
 /** When a refresh on word last brought new tokens, and for how long a grant is fresh after it. */
 const GRANT_REFRESHED_AT = "grant-refreshed-at";
 const GRANT_FRESH_MS = 60 * 60_000;
+/** When a status that the secret's refresh names (`refresh.statuses`) last started a refresh.
+ *  Such a status may be the request's own fault (a 400 for a bad body), and a provider's refresh
+ *  token works once: one refresh in this time, whatever came of it. A 401 is not counted. */
+const STATUS_REFRESH_AT = "status-refresh-at";
+const STATUS_REFRESH_MS = 10 * 60_000;
 /** How far ahead an export's proof may name its end (`#exportSealed`). */
 const EXPORT_PROOF_MS = 5 * 60_000;
 /** How often one refresh on word asks while no answer comes: once more, with the same token. */
@@ -2160,7 +2165,8 @@ export class SecretDurableObject extends DurableObject<Env> {
         refreshFailed = Boolean(await refreshed());
         valued = await readValue();
       }
-      // At most two attempts: a mintable miss or a 401 from the pinned host mints, then one retry.
+      // At most two attempts: a mintable miss, or a 401 or a status that the refresh names from
+      // the pinned host, mints, then one retry.
       for (let attempt = 0; ; attempt += 1) {
         const last = attempt > 0 || !retry || !valued || refreshFailed;
         let outbound: Request;
@@ -2199,7 +2205,8 @@ export class SecretDurableObject extends DurableObject<Env> {
         // the body is this request's now: a refusal in `send` cancels it there
         unread = outbound;
         const response = await send(outbound, attempt > 0);
-        if (response.status !== 401 || last || (await refreshed())) return answered(response);
+        const starts = !last && this.#startsRefresh(response.status, valued?.record.refresh);
+        if (!starts || (await refreshed())) return answered(response);
         await response.body?.cancel();
         valued = await readValue();
       }
@@ -2292,6 +2299,18 @@ export class SecretDurableObject extends DurableObject<Env> {
       // Node (undici) needs it for a streamed body; RequestInit does not declare it
       duplex: "half",
     } as RequestInit);
+  }
+
+  /** Whether an answer's status starts a refresh: a 401, or a status that the secret's refresh
+   *  names, once in `STATUS_REFRESH_MS`. The time is kept before the refresh runs: a refresh
+   *  that the provider refuses is not asked again by each request that follows. */
+  #startsRefresh(status: number, refresh: SecretRefresh | null | undefined): boolean {
+    if (status === 401) return true;
+    if (!refresh?.statuses?.includes(status)) return false;
+    const last = this.ctx.storage.kv.get<number>(STATUS_REFRESH_AT) ?? 0;
+    if (Date.now() - last < STATUS_REFRESH_MS) return false;
+    this.ctx.storage.kv.put(STATUS_REFRESH_AT, Date.now());
+    return true;
   }
 
   #refresh(path: string, nonce: string): Promise<SecretFact[]> {

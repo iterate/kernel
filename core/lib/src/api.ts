@@ -474,7 +474,11 @@ export const CLOUDFLARE_READS_LEFT_OUT: Record<string, string> = {};
  *  from the pinned host, and on first use when the placeholder's field is not there yet. An OAuth
  *  token whose endpoint said when it ends (`expires_in`, kept in the material as
  *  `accessTokenExpiresAt`) is also refreshed once that time has come, before the request goes:
- *  not every provider answers an ended token with 401. */
+ *  not every provider answers an ended token with 401.
+ *  `statuses`, on any kind: more statuses of the pinned host that start a refresh, for a provider
+ *  that answers a token it has ended with another one (OpenAI answers a cancelled ChatGPT plan
+ *  token with 400: `[400]`). Such a status may also be the request's own fault, so it starts a
+ *  refresh at most once in ten minutes for a secret; a 401 starts one each time. */
 export type SecretRefresh =
   /** RFC 6749 §6, the refresh_token grant: `refreshToken` + `clientId` (+ `clientSecret` for a
    *  confidential client) from the material → `accessToken` (+ the newest `refreshToken`). Google,
@@ -499,6 +503,7 @@ export type SecretRefresh =
        *  at Cloudflare (`StackClientName`): such a grant no longer refreshes. */
       client?:
         { platform: IntegrationProvider } | CloudClientName | StackClientName;
+      statuses?: number[];
     }
   /** A GitHub App installation's token (`POST <apiOrigin>/app/installations/<id>/access_tokens`
    *  with an App JWT) → `accessToken`, minted on first use and on a 401. The App is iterate Cloud's
@@ -516,6 +521,7 @@ export type SecretRefresh =
        *  The Cloud mints no token for a secret whose `urls` go beyond the hosts the Cloud names
        *  for the App. */
       client: { platform: "github" } | { mind: "github" } | CloudClientName;
+      statuses?: number[];
     }
   /** EXCHANGE CODE: `source` is one ES module exporting `async function exchange(material, fetch)`,
    *  which logs in (any vendor's shape: a CSRF form and its cookie, a GraphQL mutation) and returns
@@ -524,7 +530,7 @@ export type SecretRefresh =
    *  argument and the global alike) reaches the secret's pinned origins and nothing else — a
    *  request anywhere else fails the refresh — and `console` is silenced. Only the returned object
    *  is kept. The source is part of the record, so changing it is a `set` like the material's. */
-  | { kind: "worker"; source: string };
+  | { kind: "worker"; source: string; statuses?: number[] };
 
 /** A secret's catalog entry — `secrets.list()` — its path, the pin, the strategy's KIND, when it
  *  was first set and its public fields; never a secret value (the owner root's fold of the

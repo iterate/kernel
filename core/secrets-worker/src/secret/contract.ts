@@ -27,6 +27,9 @@ const CloudClientName = z.strictObject({
     .url({ protocol: /^https$/ })
     .refine((url) => URL.parse(url)?.origin === url, "an origin, with no path"),
 });
+/** More statuses of the pinned host that start a refresh (iterate/api `SecretRefresh`), as
+ *  ../secrets.ts `refreshStatusesOf` wrote them. */
+const statuses = z.array(z.number().int()).min(1).optional();
 const StoredRefresh: z.ZodType<SecretRefresh> = z.union([
   z.strictObject({
     kind: z.literal("oauth-refresh-token"),
@@ -42,14 +45,16 @@ const StoredRefresh: z.ZodType<SecretRefresh> = z.union([
     client: z
       .union([CloudClientName, z.strictObject({ stack: z.literal("cloudflare") })])
       .optional(),
+    statuses,
   }),
   z.strictObject({
     kind: z.literal("github-app-installation"),
     apiOrigin: z.url({ protocol: /^https$/ }),
     installationId: z.string().min(1),
     client: z.union([z.strictObject({ mind: z.literal("github") }), CloudClientName]),
+    statuses,
   }),
-  z.strictObject({ kind: z.literal("worker"), source: z.string().min(1) }),
+  z.strictObject({ kind: z.literal("worker"), source: z.string().min(1), statuses }),
 ]);
 
 /** A SECRET AS ITS OBJECT STORES IT, and as `exportSealed` hands it out and `importSealed` takes

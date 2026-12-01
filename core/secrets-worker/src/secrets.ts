@@ -265,6 +265,25 @@ export function originsOf(urls: unknown): string[] {
   return [...new Set(urls.map((url) => new URL(String(url)).origin))];
 }
 
+const REFRESH_STATUSES_MAX = 8;
+
+/** `refresh.statuses` as a cell keeps it: the statuses besides 401 that start a refresh, each a
+ *  client or server error, in order and once. Undefined when none is named. */
+export function refreshStatusesOf(statuses: unknown): { statuses?: number[] } {
+  if (statuses === undefined) return {};
+  if (
+    !Array.isArray(statuses) ||
+    statuses.length > REFRESH_STATUSES_MAX ||
+    !statuses.every((status) => Number.isInteger(status) && status >= 400 && status <= 599)
+  )
+    throw new Error(
+      `secrets: refresh.statuses is a list of at most ${REFRESH_STATUSES_MAX} statuses from 400 to 599, got ${JSON.stringify(statuses)}`,
+    );
+  // a 401 starts a refresh for every secret: it is not kept
+  const named = [...new Set<number>(statuses)].filter((status) => status !== 401);
+  return named.length ? { statuses: named.sort((a, b) => a - b) } : {};
+}
+
 export function normalizeSecretRecord(
   material: unknown,
   options:
@@ -299,6 +318,7 @@ export function normalizeSecretRecord(
       );
     const kind = parsedKind.data;
     const strategy = options.refresh;
+    const statuses = refreshStatusesOf(strategy.statuses);
     if (kind === "worker") {
       const { source } = strategy;
       if (typeof source !== "string" || !/\bexchange\b/.test(source))
@@ -309,7 +329,7 @@ export function normalizeSecretRecord(
         throw new Error(
           `secrets: refresh.source is ${source.length} chars, over the ${EXCHANGE_SOURCE_MAX_CHARS}-char ceiling`,
         );
-      return { material, urls, refresh: { kind, source }, ...use };
+      return { material, urls, refresh: { kind, source, ...statuses }, ...use };
     }
     const endpointKey = kind === "oauth-refresh-token" ? "tokenEndpoint" : "apiOrigin";
     const endpoint = new URL(String(strategy[endpointKey]));
@@ -330,6 +350,7 @@ export function normalizeSecretRecord(
         kind,
         tokenEndpoint: endpoint.href,
         clientAuth: clientAuthOf(strategy.clientAuth),
+        ...statuses,
       };
     } else {
       const installationId = String(strategy.installationId ?? "");
@@ -349,6 +370,7 @@ export function normalizeSecretRecord(
         client: cloud
           ? { cloud, origin: cloudOriginOf(client?.origin, "secrets: refresh.client.origin") }
           : { mind: "github" },
+        ...statuses,
       };
     }
   }

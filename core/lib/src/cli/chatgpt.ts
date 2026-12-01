@@ -330,7 +330,7 @@ export function finishScript(input: { code: string; clientId: string; verifier: 
   await itx.secrets.set(
     ${JSON.stringify(SECRET)},
     { accessToken: tokens.access_token, refreshToken: tokens.refresh_token, clientId: ${JSON.stringify(input.clientId)} },
-    { urls: ${JSON.stringify(PIN)}, refresh: { kind: "worker", source: ${JSON.stringify(EXCHANGE_SOURCE)} } },
+    { urls: ${JSON.stringify(PIN)}, refresh: { kind: "worker", source: ${JSON.stringify(EXCHANGE_SOURCE)}, statuses: [400] } },
   );
   await itx.kv.put(${JSON.stringify(ACCOUNT_KEY)}, JSON.stringify(account));
   await itx.kv.delete(${JSON.stringify(PENDING_KEY)});
