@@ -917,6 +917,7 @@ export class ItxExpressionResolver {
   readonly #path: string;
   readonly #caller: () => Caller;
   readonly #reach: ResolverReach;
+  readonly #verbRulesAhead: (() => Promise<readonly ActRule[]> | undefined) | undefined;
   readonly #wrapActivity:
     | ((expression: ItxExpression, caller: Caller, run: () => Promise<unknown>) => Promise<unknown>)
     | undefined;
@@ -927,6 +928,9 @@ export class ItxExpressionResolver {
     path: string;
     caller: () => Caller;
     reach: ResolverReach;
+    /** The read of the gate's verb rules that the context began before this call asked
+     *  (./read-ahead.ts), when there is one to take. */
+    verbRulesAhead?: () => Promise<readonly ActRule[]> | undefined;
     wrapActivity?: (
       expression: ItxExpression,
       caller: Caller,
@@ -939,6 +943,7 @@ export class ItxExpressionResolver {
     this.#path = args.path;
     this.#caller = args.caller;
     this.#reach = args.reach;
+    this.#verbRulesAhead = args.verbRulesAhead;
     this.#wrapActivity = args.wrapActivity;
   }
 
@@ -1196,7 +1201,7 @@ export class ItxExpressionResolver {
         "FORBIDDEN",
         `${name} changed while it waited for a member's approval: call it again`,
       );
-    const verbRules = gate ? await gate.verbRules() : [];
+    const verbRules = gate ? await (this.#verbRulesAhead?.() ?? gate.verbRules()) : [];
     const by =
       verbRules.length > 0
         ? await this.#heldBy(verbRules, route.fixedPoint, route.extraArgs, route.at, rules)

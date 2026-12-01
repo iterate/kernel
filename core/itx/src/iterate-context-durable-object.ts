@@ -22,6 +22,7 @@ import {
   InvokeHandle,
   normalizedItxExpression,
 } from "iterate/expression";
+import type { ActRule } from "iterate/acts";
 import type {
   CatalogWatches,
   ContextListing,
@@ -122,6 +123,7 @@ import {
 } from "./context/context-catalog.ts";
 import { CONTEXT_DESCRIBED_TYPE, ContextSummaryTracker } from "./context/context-summary.ts";
 import { ReactiveCatalog } from "./context/reactive-catalog.ts";
+import { ReadAhead } from "./context/read-ahead.ts";
 import { egress } from "./context/egress.ts";
 import {
   SNAPSHOT_TTL_MS,
@@ -545,6 +547,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   rulesSnapshot(ifVersion?: string): RulesSnapshotAnswer {
     this.#nameActiveSpan();
     this.#residency.inboundCallInOneTurn();
+    this.#readAhead();
     const { snapshotVersion, itxExpressionRewriteRules, fetchRoutes, ingressTarget } =
       this.#stream.coreReducedState;
     const rules = Object.values(itxExpressionRewriteRules);
@@ -886,6 +889,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     builtIns: this.#builtIns,
     path: this.#durableObjectAddress.path,
     caller: () => this.#caller,
+    verbRulesAhead: () => this.#verbRulesAhead.take(),
     ...(this.#durableObjectAddress.path !== "/" && {
       wrapActivity: (expression, caller, run) =>
         withTrackedActivity(
@@ -1535,6 +1539,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     nameActiveSpanCall(callSpanAttributes(normalizedItxExpression(call), caller));
     const kind = caller.app ? "loaded" : caller.path ? "context" : "other";
     if (!caller.cause) caller = { ...caller, cause: newChain("a call") };
+    // before the wake record: the output gate holds a read that is sent after a write
+    this.#readAhead(caller);
     if (!this.#stream.wakeRecorded())
       this.#stream.appendWakeRecord(
         {
@@ -1677,6 +1683,28 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     string,
     { rules: object; at: string; spec: unknown; vouched: boolean; validUntil: number }
   >();
+
+  // WHAT THE NEXT CALL WOULD WAIT FOR IS READ BEFORE THE CALL ASKS (./context/read-ahead.ts). A
+  // call of a facet waits for the gate's verb rules and then for the table that names the facet's
+  // worker, each kept 5 s: after 5 s of quiet that was two round trips, one after the other
+  // (measured 1 Dec 2026 on iterate.com: 20 to 40 ms and 20 ms, of a call that takes 15 to 35 ms
+  // warm). Begun by a read of this context's table, which a caller sends before its call, and by
+  // the call's own entry. Nothing is kept for longer than it was: the rules are the read's that
+  // the call would have made, and a named worker's answer ends when its snapshot does.
+  #readAhead(caller?: Caller): void {
+    const gate = itxHost().acts;
+    if (gate && !caller?.platform) this.#verbRulesAhead.begin(() => gate.verbRules());
+    const rules = this.#stream.coreReducedState.itxExpressionRewriteRules;
+    for (const [key, known] of this.#namedWorkers)
+      if (known.rules === rules && Date.now() >= known.validUntil) {
+        // gone until it resolves again: a name that no longer resolves is not asked for again
+        this.#namedWorkers.delete(key);
+        this.ctx.waitUntil(
+          this.#namedWorker(JSON.parse(key) as ItxExpressionInput).catch(() => undefined),
+        );
+      }
+  }
+  readonly #verbRulesAhead = new ReadAhead<readonly ActRule[]>();
 
   #invokeInProcess(call: ItxExpressionInput, args: unknown[], caller: Caller): Promise<unknown> {
     return this.#callerStorage.run(caller, () => this.#itxExpressionResolver.invoke(call, ...args));
