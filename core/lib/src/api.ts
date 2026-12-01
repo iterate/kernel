@@ -2004,6 +2004,13 @@ export type CatalogRow = Omit<ContextListing, "awake" | "activities"> & {
   rev: number;
 };
 
+/** ONE CONTEXT AS A WATCH THAT NAMES ITS FIELDS SENDS IT (`options.fields`): its path, and the
+ *  named fields that the row has. Of a field that was named by its keys (`metadata.status`),
+ *  those keys alone. */
+export type CatalogFieldsRow = { path: string } & Partial<
+  Omit<CatalogRow & CatalogAwakeRow, "path">
+>;
+
 /** One row of the awake list (`{ awake: true }`). It comes from the open sockets alone, so it has
  *  no revision. */
 export type CatalogAwakeRow = {
@@ -2620,18 +2627,39 @@ export interface IterateContextApi {
    *  `ended()` settles with the reason when the watch ends: the watcher's own dispose, the
    *  session's end, or a catalog that could not be reached again, after which the watcher
    *  watches again. Who may `list` may `watch`. `options.cursor` says what the watcher holds
-   *  already. `watches()` answers who watches what: it names the paths and the facts that other
+   *  already.
+   *
+   *  `options.fields` NAMES WHAT THE WATCHER READS OF A ROW, at most 32 names: a field of the
+   *  row (`"activeMs"`), or one key of a field that is an object (`"metadata.status"`). Each row
+   *  then comes as its path and those fields (`CatalogFieldsRow`), and a `change` comes only
+   *  when a row left the answer, came into it, or changed in a named field: its `rows` are those
+   *  rows alone, and its `from` is the `rev` of the frame that the watcher got before. A busy
+   *  context's row changes about ten times a second in its counts (`CatalogRow`), so a watcher
+   *  that draws a list names its fields. The window is still in the query's order: a watcher
+   *  that sorts by `activeMs` names it, and then gets each row's new activity. A cursor's `rev`
+   *  is that of the watcher's last frame, as ever; the answer to it may hold a row that changed
+   *  in no named field. The fields are cut at the session's end: the catalog keeps one window
+   *  for a query, whatever each watcher reads of it.
+   *
+   *  `watches()` answers who watches what: it names the paths and the facts that other
    *  sessions ask for, so it is a session's call too, and loaded code is refused (`FORBIDDEN`). */
   contexts: {
     list(options?: ContextListOptions): Promise<ContextListing[]>;
-    watch<Query extends CatalogQuery>(
+    watch<
+      Query extends CatalogQuery,
+      Fields extends readonly string[] | undefined = undefined,
+    >(
       query: Query,
       onFrame: (
         frame: CatalogFrame<
-          Query extends { awake: true } ? CatalogAwakeRow : CatalogRow
+          Fields extends readonly string[]
+            ? CatalogFieldsRow
+            : Query extends { awake: true }
+              ? CatalogAwakeRow
+              : CatalogRow
         >,
       ) => void,
-      options?: { cursor?: CatalogCursor },
+      options?: { cursor?: CatalogCursor; fields?: Fields },
     ): Promise<{ ended(): Promise<string>; [Symbol.dispose](): void }>;
     watches(options?: {
       verify?: boolean;

@@ -391,6 +391,138 @@ test("a ticket is the query, checked: a callback, a second option or a query the
   expect(() => catalogWatchTicket({ keys: ["/a"], limit: 2 }, undefined)).toThrow(/stands alone/);
 });
 
+test("a ticket carries the fields that the watcher names, and refuses a list that names none, too many, or no field", () => {
+  expect(
+    catalogWatchTicket({ limit: 5 }, { fields: ["activeMs", "metadata.status"] }),
+  ).toMatchObject({ $itxCatalogWatch: { fields: ["activeMs", "metadata.status"] } });
+  for (const fields of [[], [""], [".status"], ["metadata."], [7], "path", Array(33).fill("a")])
+    expect(() => catalogWatchTicket({}, { fields })).toThrow(/the fields of a row/);
+});
+
+/** A busy context's row: its counts change at each summary, and what it says of itself seldom. */
+function busyRow(path: string, eventCount: number, metadata: Record<string, unknown> = {}) {
+  return {
+    path,
+    activeMs: 1_000,
+    createdMs: 1,
+    rev: eventCount,
+    eventCount,
+    storageBytes: eventCount * 100,
+    processors: ["agent"],
+    metadata: { status: "open", tags: ["pinned"], note: `event ${eventCount}`, ...metadata },
+  };
+}
+
+test("a watch that names its fields gets each row as its path and those fields, and no frame for a change of another field", async () => {
+  const far = catalog();
+  const relay = far.relay();
+  const frames: CatalogFrame<unknown>[] = [];
+  const watching = relay.watch(
+    catalogWatchTicket(
+      { limit: 5 },
+      { fields: ["activeMs", "metadata.status", "metadata.tags", "metadata.needs", "title"] },
+    ),
+    (frame) => frames.push(frame),
+  );
+  const socket = await far.asked();
+  // the fields are this end's alone: the catalog keeps one window for the query
+  expect(socket.sent).toEqual([{ op: "subscribe", sub: "w1", query: { limit: 5 } }]);
+  socket.say({
+    sub: "w1",
+    q: "q",
+    gen: "g",
+    rev: 4,
+    full: false,
+    reset: [busyRow("/a", 1), busyRow("/b", 1)],
+  });
+  using _watch = await watching;
+  // a field that the row lacks (`title`) is absent, and so is a key (`metadata.needs`)
+  const cut = (path: string, status = "open") => ({
+    path,
+    activeMs: 1_000,
+    metadata: { status, tags: ["pinned"] },
+  });
+  expect(frames).toEqual([
+    { type: "reset", gen: "g", rev: 4, q: "q", full: false, rows: [cut("/a"), cut("/b")] },
+  ]);
+  frames.length = 0;
+
+  // ten summaries of a busy context, each with new counts: nothing that the watcher reads
+  for (let rev = 5; rev < 15; rev++)
+    socket.say({ gen: "g", rows: [busyRow("/a", rev)], d: [["w1", rev - 1, rev, [], ["/a"]]] });
+  expect(frames).toEqual([]);
+
+  // a named field of one row changes in a write that holds two rows: that row alone goes, and
+  // the frame follows the last one that the watcher got
+  socket.say({
+    gen: "g",
+    rows: [busyRow("/a", 15, { status: "closed" }), busyRow("/b", 2)],
+    d: [["w1", 14, 15, [], ["/a", "/b"]]],
+  });
+  expect(frames).toEqual([
+    { type: "change", gen: "g", from: 4, rev: 15, del: [], rows: [cut("/a", "closed")] },
+  ]);
+  frames.length = 0;
+
+  // a row that leaves the answer always goes, and a row that comes back is sent anew
+  socket.say({ gen: "g", rows: [], d: [["w1", 15, 16, ["/b"], []]] });
+  socket.say({ gen: "g", rows: [busyRow("/b", 3)], d: [["w1", 16, 17, [], ["/b"]]] });
+  expect(frames).toEqual([
+    { type: "change", gen: "g", from: 15, rev: 16, del: ["/b"], rows: [] },
+    { type: "change", gen: "g", from: 16, rev: 17, del: [], rows: [cut("/b")] },
+  ]);
+});
+
+test("a batch is over the frames that go: a watch whose named fields did not change is not in it", async () => {
+  const far = catalog();
+  const relay = far.relay();
+  const batch: [string, boolean][] = [];
+  const whole = relay.watch(ticket({ limit: 1 }), (frame) => batch.push(["whole", !!frame.more]));
+  const socket = await far.asked();
+  const named = relay.watch(catalogWatchTicket({ limit: 2 }, { fields: ["metadata.status"] }), () =>
+    batch.push(["named", false]),
+  );
+  await far.asked(2);
+  for (const sub of ["w1", "w2"])
+    socket.say({ sub, q: "q", gen: "g", rev: 1, full: false, reset: [busyRow("/a", 1)] });
+  using _whole = await whole;
+  using _named = await named;
+  batch.length = 0;
+  socket.say({
+    gen: "g",
+    rows: [busyRow("/a", 2)],
+    d: [
+      ["w1", 1, 2, [], ["/a"]],
+      ["w2", 1, 2, [], ["/a"]],
+    ],
+  });
+  expect(batch).toEqual([["whole", false]]);
+});
+
+test("after the socket drops, a watch that names its fields gets the whole answer again, cut down", async () => {
+  const far = catalog();
+  const relay = far.relay();
+  const frames: CatalogFrame<unknown>[] = [];
+  const watching = relay.watch(catalogWatchTicket({}, { fields: ["metadata.status"] }), (frame) =>
+    frames.push(frame),
+  );
+  const first = await far.asked();
+  first.say({ sub: "w1", q: "q", gen: "g", rev: 4, full: false, reset: [busyRow("/a", 1)] });
+  using _watch = await watching;
+  first.drop();
+  await vi.waitFor(() => expect(far.dials).toBe(2));
+  const second = await far.asked();
+  // the same rows in a new generation: a reset is the whole truth, also where nothing changed
+  second.say({ sub: "w1", q: "q", gen: "h", rev: 1, full: false, reset: [busyRow("/a", 9)] });
+  const row = { path: "/a", metadata: { status: "open" } };
+  expect(frames).toEqual([
+    { type: "reset", gen: "g", rev: 4, q: "q", full: false, rows: [row] },
+    { type: "reset", gen: "h", rev: 1, q: "q", full: false, rows: [row] },
+  ]);
+  second.say({ gen: "h", rows: [busyRow("/a", 10)], d: [["w1", 1, 2, [], ["/a"]]] });
+  expect(frames).toHaveLength(2);
+});
+
 function ticket(query: Parameters<typeof catalogWatchTicket>[0]) {
   return catalogWatchTicket(query, undefined);
 }

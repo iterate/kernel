@@ -191,6 +191,53 @@ test(
 );
 
 test(
+  "a watch that names its fields gets those alone, and no frame when the context's counts change",
+  { timeout: 60_000 },
+  async () => {
+    await using runtime = await mind();
+    using itx = await session(runtime, "/");
+    await described(itx, "/tasks/one", { status: "open", title: "One" });
+    await listed(itx, { "/tasks/one": "open" });
+    await quiet(itx);
+    const query: CatalogQuery = { childrenOf: "/tasks", order: "path" };
+    const whole = watcher();
+    const named = watcher();
+    using _whole = await itx.contexts.watch(query, whole.take);
+    using _named = await itx.contexts.watch(query, named.take, { fields: ["metadata.status"] });
+    expect(named.frames).toMatchObject([{ type: "reset" }]);
+    expect(named.frames[0]!.rows).toEqual([{ path: "/tasks/one", metadata: { status: "open" } }]);
+    // one query, one window, two watchers: the fields are the session's end's alone
+    expect(await itx.contexts.watches()).toMatchObject({ windows: [{ watchers: 2 }] });
+
+    // the context works: its counts change, and what it says of its status does not
+    const before = whole.rows()[0]!.eventCount;
+    await itx.cd("/tasks/one").append({ type: "test/noted", payload: {} });
+    await whole.until(([one]) => one!.eventCount > before);
+    await quiet(itx);
+    expect(whole.frames.length).toBeGreaterThan(1);
+    expect(named.frames).toHaveLength(1);
+
+    // a named field changes: one frame, which follows the answer, with the named field alone
+    await described(itx, "/tasks/one", { status: "closed", title: "One" });
+    await until(() => named.frames.length > 1);
+    await quiet(itx);
+    expect(named.frames.slice(1)).toEqual([
+      {
+        type: "change",
+        gen: named.frames[0]!.gen,
+        from: named.frames[0]!.rev,
+        rev: expect.any(Number),
+        del: [],
+        rows: [{ path: "/tasks/one", metadata: { status: "closed" } }],
+      },
+    ]);
+    expect(named.gaps).toEqual([]);
+    // a list of fields that the session's end cannot read is refused, with the reason
+    await expect(itx.contexts.watch(query, () => {}, { fields: [] })).rejects.toThrow(/fields/);
+  },
+);
+
+test(
   "the awake list is a watch too, and the catalog says who watches what",
   { timeout: 60_000 },
   async () => {
@@ -267,7 +314,7 @@ type Session = Disposable & {
     watch<Row = CatalogRow>(
       query: CatalogQuery,
       onFrame: (frame: CatalogFrame<Row>) => void,
-      options?: { cursor?: CatalogCursor },
+      options?: { cursor?: CatalogCursor; fields?: string[] },
     ): Promise<Disposable>;
     watches(options?: { verify?: boolean; plans?: boolean }): Promise<CatalogWatches>;
   };

@@ -16,6 +16,12 @@
 // and every watch is asked again with no cursor: each watcher gets a `reset` frame with the whole
 // answer. A frame that does not follow the one before (`from`) is treated the same way. When the
 // socket cannot be dialled again, every watch ends, and its handle's `ended()` says why.
+//
+// A WATCH THAT NAMES ITS FIELDS (`options.fields`) is cut down here, never in the catalog: the
+// catalog keeps one window for a query, whoever watches it and whatever each watcher reads. This
+// end sends such a watcher each row as its path and the named fields, and keeps what it sent for
+// each path. A change of the catalog that changes none of those fields of any row, and takes no
+// row out, sends the watcher nothing.
 import { RpcTarget } from "capnweb";
 import { z } from "zod";
 import type { CatalogCursor, CatalogFrame, CatalogQuery } from "iterate/api";
@@ -43,14 +49,70 @@ const ANSWER_DEADLINE_MS = 60_000;
  *  `setWebSocketAutoResponse`). Three in a row unanswered: the socket is dead, with no close. */
 const KEEPALIVE_EVERY_MS = 5_000;
 
-const WatchOptions = z.strictObject({ cursor: z.unknown().optional() }).optional();
+/** The most fields that a watch names, and the most characters of one name. */
+const FIELDS_LIMIT = 32;
+const FIELD_CHARS = 120;
+
+const WatchOptions = z
+  .strictObject({
+    cursor: z.unknown().optional(),
+    fields: z
+      .array(
+        z
+          .string()
+          .max(FIELD_CHARS)
+          // a field of the row, or one key of a field that is an object: `metadata.status`
+          .refine((name) => !name.startsWith(".") && !name.endsWith(".") && name.length > 0),
+      )
+      .min(1)
+      .max(FIELDS_LIMIT)
+      .optional(),
+  })
+  .optional();
+
+/** The fields that a watch names, in one form: each field of the row once, by name, the
+ *  path first, with the keys that it is cut down to (`metadata.status` and `metadata.tags` are
+ *  `["metadata", ["status", "tags"]]`), or with none for the whole field. The path is in every
+ *  row, named or not. */
+type RowFields = [field: string, keys?: string[]][];
+
+function rowFields(names: readonly string[]): RowFields {
+  const fields = new Map<string, Set<string> | null>([["path", null]]);
+  for (const name of [...names].sort()) {
+    const dot = name.indexOf(".");
+    const field = dot < 0 ? name : name.slice(0, dot);
+    const keys = fields.get(field);
+    // the whole field is named too: it wins
+    if (dot < 0 || keys === null) fields.set(field, null);
+    else fields.set(field, (keys || new Set()).add(name.slice(dot + 1)));
+  }
+  return [...fields].map(([field, keys]) => (keys ? [field, [...keys]] : [field]));
+}
+
+/** A row cut down to the fields that its watcher names. A field that the row lacks is absent,
+ *  and so is a key that the field lacks. Two rows that agree in every named field have the same
+ *  JSON. */
+function cutRow(row: unknown, fields: RowFields): Record<string, unknown> {
+  const whole = (typeof row === "object" && row) || {};
+  const cut: Record<string, unknown> = {};
+  for (const [field, keys] of fields) {
+    if (!Object.hasOwn(whole, field)) continue;
+    const value = (whole as Record<string, unknown>)[field];
+    if (!keys) cut[field] = value;
+    else if (typeof value === "object" && value && !Array.isArray(value))
+      cut[field] = Object.fromEntries(
+        keys.filter((key) => Object.hasOwn(value, key)).map((key) => [key, value[key as never]]),
+      );
+  }
+  return cut;
+}
 
 /** WHAT THE BUILT-IN `contexts.watch(query, options)` ANSWERS: the query, checked, for the
  *  session's end, which alone holds a callback and a socket. The built-in is reached through a
  *  context's own table, as `contexts.list` is, so who may list may watch. A ticket is data: it
  *  opens nothing, and whoever else reads one has what it sent. */
 export type CatalogWatchTicket = {
-  $itxCatalogWatch: { query: CatalogQuery; cursor?: CatalogCursor };
+  $itxCatalogWatch: { query: CatalogQuery; cursor?: CatalogCursor; fields?: string[] };
 };
 
 /** WHO MAY WATCH, AND WHO MAY ASK WHAT IS WATCHED: a session that is no code's (a member's, or
@@ -71,7 +133,7 @@ export function catalogWatchTicket(query: unknown, options: unknown): CatalogWat
   if (!parsed.success)
     throw codedError(
       "INVALID_INPUT",
-      "contexts.watch(query, onFrame, { cursor? }) is a session's call: the callback stays at the session's end, and the only option is a cursor. Loaded code reads the catalog with contexts.list(options)",
+      `contexts.watch(query, onFrame, { cursor?, fields? }) is a session's call: the callback stays at the session's end, and the options are a cursor and the fields of a row that the watcher reads (at most ${FIELDS_LIMIT} names, as "activeMs" or "metadata.status"). Loaded code reads the catalog with contexts.list(options)`,
     );
   try {
     normalizeQuery(query);
@@ -85,6 +147,7 @@ export function catalogWatchTicket(query: unknown, options: unknown): CatalogWat
       // checked above, and again by the catalog itself, which trusts no ticket
       query: query as CatalogQuery,
       cursor: parsed.data?.cursor as CatalogCursor | undefined,
+      fields: parsed.data?.fields,
     },
   };
 }
@@ -122,6 +185,10 @@ type Watch = {
   /** Of the watch's last frame: a change must follow it. */
   gen: string;
   rev: number;
+  /** Of a watch that names its fields: the fields, each path's row as the watcher has it (its
+   *  JSON), and the revision of the last frame that went to the watcher. A change says that it
+   *  follows that one, since the frames between changed nothing that the watcher reads. */
+  cut?: { fields: RowFields; sent: Map<string, string>; rev: number };
   /** Its query went to the catalog on a socket: a socket that takes that one's place asks it
    *  again. A watch that still waits for the first socket sends its query itself. */
   asked: boolean;
@@ -194,7 +261,7 @@ export class CatalogWatchRelay {
    *  the catalog's reason when it refuses the query. */
   async watch(ticket: CatalogWatchTicket, onFrame: FrameCallback): Promise<CatalogWatchHandle> {
     if (this.#over) throw unavailableError("disconnected", "contexts.watch: the session ended");
-    const { query, cursor } = ticket.$itxCatalogWatch;
+    const { query, cursor, fields } = ticket.$itxCatalogWatch;
     // dup first: the stub is the call's alone, and a watch outlives the call
     const callback = onFrame.dup ? onFrame.dup() : onFrame;
     const sub = `w${(this.#names += 1).toString(36)}`;
@@ -205,6 +272,7 @@ export class CatalogWatchRelay {
       onFrame: callback,
       gen: "",
       rev: -1,
+      cut: fields && { fields: rowFields(fields), sent: new Map(), rev: -1 },
       asked: false,
       end: (reason) => {
         if (this.#watches.get(sub) !== watch) return;
@@ -426,18 +494,18 @@ export class CatalogWatchRelay {
           continue;
         }
         watch.rev = rev;
-        this.#heldFrames.push({
-          sub,
-          watch,
-          frame: {
-            type: "change",
-            gen: message.gen,
-            from,
-            rev,
-            del,
-            rows: put.map((path) => rows.get(path)),
-          },
+        const change = this.#cutChange(watch, {
+          from,
+          rev,
+          del,
+          rows: put.map((path) => rows.get(path)),
         });
+        if (change)
+          this.#heldFrames.push({
+            sub,
+            watch,
+            frame: { type: "change", gen: message.gen, ...change },
+          });
       }
       // ONE WRITE IS ONE BATCH, however many messages the catalog cut it into: its frames go
       // when the last message has come. `more` is over the frames that go: the last one to go
@@ -455,11 +523,15 @@ export class CatalogWatchRelay {
     watch.gen = message.gen;
     watch.rev = message.rev;
     const head = { gen: message.gen, rev: message.rev, q: message.q, full: message.full };
+    // the whole answer: what this end kept of the answer before is void. After a `resume` it
+    // knows the rows of the frame alone, and the first change of any other row goes on.
+    if (watch.cut) watch.cut = { fields: watch.cut.fields, sent: new Map(), rev: message.rev };
+    const answer = this.#cutRows(watch, message.reset || message.put || []);
     const handed = this.#send(
       watch,
       message.reset
-        ? { type: "reset", ...head, rows: message.reset }
-        : { type: "resume", ...head, ids: message.ids || [], rows: message.put || [] },
+        ? { type: "reset", ...head, rows: answer }
+        : { type: "resume", ...head, ids: message.ids || [], rows: answer },
     );
     const { answered } = watch;
     if (!answered) return;
@@ -471,6 +543,39 @@ export class CatalogWatchRelay {
       watch.answered = undefined;
       answered.resolve();
     });
+  }
+
+  /** The rows of a frame as their watcher gets them: whole, or cut down to the fields that it
+   *  names. Of those, only the rows that differ from what the watcher has. */
+  #cutRows(watch: Watch, rows: unknown[]): unknown[] {
+    const { cut } = watch;
+    if (!cut) return rows;
+    const changed: unknown[] = [];
+    for (const row of rows) {
+      const mine = cutRow(row, cut.fields);
+      if (typeof mine.path !== "string") continue;
+      const json = JSON.stringify(mine);
+      if (cut.sent.get(mine.path) === json) continue;
+      cut.sent.set(mine.path, json);
+      changed.push(mine);
+    }
+    return changed;
+  }
+
+  /** A change as its watcher gets it. For a watch that names its fields: nothing, when no row
+   *  left the answer and no named field of a row changed. */
+  #cutChange<Change extends { from: number; rev: number; del: string[]; rows: unknown[] }>(
+    watch: Watch,
+    change: Change,
+  ): Change | undefined {
+    const { cut } = watch;
+    if (!cut) return change;
+    for (const path of change.del) cut.sent.delete(path);
+    const rows = this.#cutRows(watch, change.rows);
+    if (change.del.length === 0 && rows.length === 0) return undefined;
+    const from = cut.rev;
+    cut.rev = change.rev;
+    return { ...change, from, rows };
   }
 
   /** One frame to one watcher: settles when the watcher's function has returned from it, or

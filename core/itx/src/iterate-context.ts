@@ -281,7 +281,7 @@ export class IterateContextRpcTarget extends RpcTarget {
     const ticket = await this.#dispatch(
       [
         ...watch.root,
-        // an absent option stays absent: the built-in refuses any second argument but `{ cursor? }`
+        // an absent option stays absent: the built-in refuses any second argument but `{ cursor?, fields? }`
         watch.options === undefined
           ? ["watch", watch.query]
           : ["watch", watch.query, watch.options],
