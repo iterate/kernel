@@ -35,6 +35,7 @@ import { failureKind, isPlatformFailureKind, logPlatformFailure } from "iterate/
 import { causeOfDelivery, deepestCause, newChain, parseCause, type Cause } from "./cause.ts";
 import {
   ITX_APP_HEADER,
+  callSpanAttributes,
   isConfigPointerMatch,
   refuseNonPlatformWrites,
   sha256Hex,
@@ -85,7 +86,7 @@ import {
 } from "./context/itx-expression-rewriting.ts";
 import { buildBuiltIns } from "./context/built-ins.ts";
 import { refuseMoreArguments } from "./context/held-verbs.ts";
-import { nameActiveSpan } from "./iterate-context.ts";
+import { nameActiveSpan, nameActiveSpanCall } from "./iterate-context.ts";
 import { contextReach } from "./context/stateless-context.ts";
 import { FacetHost } from "./context/facet-host.ts";
 import type { NamedWorker } from "./context/worker-loader.ts";
@@ -1531,6 +1532,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     caller: Caller = { principal: null },
   ): Promise<unknown> {
     this.#nameActiveSpan();
+    nameActiveSpanCall(callSpanAttributes(normalizedItxExpression(call), caller));
     const kind = caller.app ? "loaded" : caller.path ? "context" : "other";
     if (!caller.cause) caller = { ...caller, cause: newChain("a call") };
     if (!this.#stream.wakeRecorded())

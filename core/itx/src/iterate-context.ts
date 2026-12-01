@@ -648,6 +648,11 @@ export function nameActiveSpan({ path }: { path: string }): void {
   cloudflareWorkers.tracing.getActiveSpan()?.setAttributes({ "iterate.path": path });
 }
 
+/** The call that the active span serves (./caller.ts `callSpanAttributes`). */
+export function nameActiveSpanCall(attributes: Record<string, string>): void {
+  cloudflareWorkers.tracing.getActiveSpan()?.setAttributes(attributes);
+}
+
 // The context is a prop of the stub, never a binding loaded code could reach around.
 export type ItxEntrypointScope = ReturnType<Service<ItxEntrypoint>["get"]>;
 export class ItxEntrypoint extends cloudflareWorkers.WorkerEntrypoint<

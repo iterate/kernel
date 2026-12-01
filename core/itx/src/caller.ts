@@ -1,4 +1,8 @@
-import { itxExpressionStepName, type ItxExpressionPrefix } from "iterate/expression";
+import {
+  itxExpressionStepName,
+  type ItxExpression,
+  type ItxExpressionPrefix,
+} from "iterate/expression";
 import { codedError } from "iterate/lib";
 import type { MemberPrincipal, MindPrincipal, Person, Principal } from "iterate/principal";
 import type { EventCopiedFrom, StreamEventInput } from "iterate/stream/processor";
@@ -71,6 +75,32 @@ export type Caller = {
   cause?: Cause;
   onBehalfOf?: OnBehalfOf;
 };
+/** WHAT A CALL'S SPAN SAYS OF ITS CALL (./iterate-context-durable-object.ts `invoke`): the call's
+ *  name, the kind of its caller, and the context that it came through. A span's own columns say
+ *  which context answered and how long it took, and never which call it was: on 1 Dec 2026 the
+ *  root context answered 400 calls a minute that nobody could name. Names and kinds alone: no
+ *  argument of the call, and nobody's address. */
+export function callSpanAttributes(call: ItxExpression, caller: Caller): Record<string, string> {
+  return {
+    "iterate.call": call.map(itxExpressionStepName).join(".").slice(0, 200),
+    "iterate.caller": callerKind(caller),
+    ...(caller.path && { "iterate.caller_path": caller.path }),
+  };
+}
+
+// Who asks first, then the road: a member's call that came through a `cd` is the member's.
+function callerKind(caller: Caller): string {
+  if (caller.app) return caller.config ? "config" : "loaded";
+  if (caller.principal)
+    return caller.via ? "page" : caller.grant?.startsWith("key:") ? "key" : "member";
+  if (caller.onBehalfOf) return "person";
+  if (caller.mind) return "mind";
+  if (caller.mcpServer) return "mcp";
+  if (caller.runsRow) return "row";
+  if (caller.platform) return "platform";
+  return caller.path ? "context" : "other";
+}
+
 export const ITX_GRANT_HEADER = "x-itx-grant";
 // Stripped from every Request that arrives from outside.
 export const ITX_APP_HEADER = "x-itx-app";

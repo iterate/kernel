@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { type Caller, refuseNonPlatformWrites, stampCaller } from "./caller.ts";
+import { type Caller, callSpanAttributes, refuseNonPlatformWrites, stampCaller } from "./caller.ts";
 
 const signer = { principal: { actor: "iterate-cloud" }, key: "cloud-key" };
 const wrong = { principal: { actor: "someone-else" }, key: "another-key" };
@@ -247,4 +247,45 @@ test("a mind is no Caller.principal, and a member is no Caller.mind, by type", (
   // @ts-expect-error a member in the mind's place
   const memberAsMind: Caller = { principal: null, mind: member };
   expect([mindAsMember.principal, memberAsMind.mind]).toEqual([mind, member]);
+});
+
+test("a call's span names the call by its steps alone, the kind of its caller, and the context that it came through", () => {
+  const member = { actor: "user_1", email: "a@example.com" };
+  const named = (caller: Caller) =>
+    callSpanAttributes(["itx", "config", ["dashAgentRows", { secret: "an argument" }]], caller);
+  expect(named({ principal: member, via: { appPage: "dash.example.com" } })).toEqual({
+    "iterate.call": "itx.config.dashAgentRows",
+    "iterate.caller": "page",
+  });
+  const callers: Caller[] = [
+    { principal: null, app: true, config: true },
+    { principal: null, app: true },
+    { principal: member, grant: "grant:1" },
+    { principal: { actor: "service" }, grant: "key:1" },
+    { principal: null, onBehalfOf: { principal: member, via: { appPage: "x.example.com" } } },
+    { principal: null, runsRow: true },
+    { principal: null, platform: true },
+    { principal: null },
+  ];
+  expect(callers.map((caller) => named(caller)["iterate.caller"])).toEqual([
+    "config",
+    "loaded",
+    "member",
+    "key",
+    "person",
+    "row",
+    "platform",
+    "other",
+  ]);
+  // a member's call that came through a `cd` is the member's, and says where it came from
+  expect(named({ principal: member, path: "/agents/a" })).toMatchObject({
+    "iterate.caller": "member",
+    "iterate.caller_path": "/agents/a",
+  });
+  expect(named({ principal: null, path: "/agents/a" })).toMatchObject({
+    "iterate.caller": "context",
+    "iterate.caller_path": "/agents/a",
+  });
+  const long = callSpanAttributes(Array<string>(100).fill("step"), platform);
+  expect(long["iterate.call"]).toHaveLength(200);
 });
