@@ -44,6 +44,24 @@ test("a 403 with no word of the filter is recorded without `refused`: the filter
   });
 });
 
+test("a path segment that could be a secret is not kept: a token in a path stays off the log", () => {
+  const refused = () => new Response("no", { status: 403 });
+  const urlOf = (address: string) => failedRequestOf(new Request(address), refused())?.url;
+  // an obvious fake, in the place where a bot's token goes
+  const bot = "https://api.telegram.example/bot000000000:FAKEfake0000FAKEfake0000/sendMessage";
+  expect(urlOf(bot)).toBe("https://api.telegram.example/<hidden>/sendMessage");
+  expect(urlOf("https://files.example/v1/00000000-0000-4000-8000-00000000abcd")).toBe(
+    "https://files.example/v1/<hidden>",
+  );
+  // a name is kept: words alone, or short
+  expect(urlOf("https://git.example/repos/config-template/info/refs")).toBe(
+    "https://git.example/repos/config-template/info/refs",
+  );
+  expect(urlOf("https://api.example/v1/a-long-name-of-words-alone/gpt-6.2-sol")).toBe(
+    "https://api.example/v1/a-long-name-of-words-alone/gpt-6.2-sol",
+  );
+});
+
 test("an answer that is no failure is not recorded; a marked one is, whatever its status", () => {
   const post = () => new Request(RESPONSES, { method: "POST", body: "{}" });
   expect(failedRequestOf(post(), new Response("{}"))).toBeNull();

@@ -9,7 +9,8 @@
 import { SANDBOX_REQUEST_REFUSED_HEADER } from "iterate/mind-api";
 import { z } from "zod";
 
-/** The address has no query: a query may hold a token, and the log keeps what it is given. */
+/** The address has no query, and no path segment that could be a secret: either may hold a token,
+ *  and the log keeps what it is given. */
 export const SandboxRequestFailed = z.object({
   method: z.string(),
   url: z.string(),
@@ -29,6 +30,21 @@ export type SandboxRequestFailed = z.infer<typeof SandboxRequestFailed>;
 const TEXT_LIMIT = 300;
 const cut = (text: string) => (text.length > TEXT_LIMIT ? `${text.slice(0, TEXT_LIMIT)}…` : text);
 
+/** A token in a path (`/bot<token>/sendMessage`) must not land on the log either. No rule knows a
+ *  secret from an id, so a segment that could be one is not kept: 20 characters or more with a run
+ *  of 16 letters, digits, `_` and `-` that holds both a letter and a digit. */
+const HIDDEN = "<hidden>";
+const couldBeASecret = (segment: string) =>
+  segment.length >= 20 &&
+  (segment.match(/[A-Za-z0-9_-]{16,}/g) ?? []).some(
+    (run) => /[A-Za-z]/.test(run) && /[0-9]/.test(run),
+  );
+const pathWithoutSecrets = (pathname: string) =>
+  pathname
+    .split("/")
+    .map((segment) => (couldBeASecret(segment) ? HIDDEN : segment))
+    .join("/");
+
 /** What the fact holds of a request and its answer, or null for an answer that is no failure: a
  *  status under 400 that no filter marked. `answer` is the Response, or what the call threw. */
 export function failedRequestOf(
@@ -38,7 +54,7 @@ export function failedRequestOf(
   const url = new URL(request.url);
   const asked = {
     method: request.method,
-    url: cut(`${url.origin}${url.pathname}`),
+    url: cut(`${url.origin}${pathWithoutSecrets(url.pathname)}`),
     upgrade: request.headers.get("upgrade")?.toLowerCase() === "websocket",
   };
   if (!(answer instanceof Response)) return { ...asked, error: cut(String(answer.error)) };
