@@ -1,14 +1,19 @@
 import { expect, test } from "vitest";
 import { readFileSync } from "node:fs";
-import { GUEST_COOKIES, OWN_REQUEST_ADDRESS, ownRequestHeaders } from "./own-request.ts";
+import {
+  GUEST_COOKIES,
+  HOST_SIGN_IN_COOKIES,
+  OWN_REQUEST_ADDRESS,
+  ownRequestHeaders,
+} from "./own-request.ts";
 
-test("the mind's own request to its host carries no session, and one fixed address in place of any it named", () => {
+test("the mind's own request to its host carries no session on the issuer, and one fixed address in place of any it named", () => {
   const kept = ownRequestHeaders(
     new Headers({
       accept: "application/json",
       authorization: "Bearer the-app's-own",
       "content-type": "application/x-www-form-urlencoded",
-      cookie: "__Host-iterate-session=someone's",
+      cookie: "__Host-iterate-auth-session=someone's",
       // the address the auth Worker counts its limits by: only the edge may say it
       "CF-Connecting-IP": "203.0.113.7",
       "cf-ipcountry": "GB",
@@ -44,8 +49,9 @@ test("every request of the mind's own carries the same address, also one that na
   expect(addresses).toEqual(["192.0.0.8", "192.0.0.8", "192.0.0.8"]);
 });
 
-// Gross, and needs a rethink (./own-request.ts): a guest proves nothing, so the mind's code may be one.
-test("the mind's own request keeps a guest's two cookies, and no other cookie beside them", () => {
+// Gross, and needs a rethink (./own-request.ts): a guest proves nothing, so the mind's code may be
+// one; and Jonas let the two cookies of a sign-in into an app's host through beside them.
+test("the mind's own request keeps a guest's two cookies and the two of a sign-in into an app's host, and no other cookie beside them", () => {
   const cookieOf = (cookie: string) => ownRequestHeaders(new Headers({ cookie })).get("cookie");
   expect(
     cookieOf(
@@ -56,17 +62,30 @@ test("the mind's own request keeps a guest's two cookies, and no other cookie be
         "__Secure-iterate-auth-mind-form=a form's",
         "__Host-iterate-session=a host's",
         " __Host-iterate-auth-guest-session=the-guest ",
+        "__Host-iterate-signed-out=1",
+        "__Host-iterate-sign-in=%7B%22state%22%3A%22s%22%7D",
         "theme=dark",
       ].join(";"),
     ),
-  ).toBe("__Host-iterate-auth-guest-form=the-form; __Host-iterate-auth-guest-session=the-guest");
-  // a name that only begins or ends as a guest's, a value that names one, and no name at all
+  ).toBe(
+    "__Host-iterate-auth-guest-form=the-form; __Host-iterate-session=a host's; __Host-iterate-auth-guest-session=the-guest; __Host-iterate-sign-in=%7B%22state%22%3A%22s%22%7D",
+  );
+  // a name that only begins or ends as a kept one, a value that names one, and no name at all
   expect(
     cookieOf(
       "__Host-iterate-auth-guest-session-2=x; x__Host-iterate-auth-guest-form=x; a=__Host-iterate-auth-guest-form=x; __Host-iterate-auth-guest-form",
     ),
   ).toBeNull();
+  expect(
+    cookieOf(
+      "__Host-iterate-session-2=x; x__Host-iterate-sign-in=x; a=__Host-iterate-session=x; __Host-iterate-sign-in; __Secure-iterate-session=x",
+    ),
+  ).toBeNull();
   expect(cookieOf("__Host-iterate-auth-session=a member's; theme=dark")).toBeNull();
+});
+
+test("the host's two names are the boundary's own: the flow's cookie and the host session", () => {
+  expect(HOST_SIGN_IN_COOKIES).toEqual(["__Host-iterate-sign-in", "__Host-iterate-session"]);
 });
 
 test("the two names are the auth Worker's own names of a guest's cookies", () => {
