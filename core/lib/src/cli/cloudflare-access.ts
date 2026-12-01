@@ -117,13 +117,6 @@ export const DEPLOY_SCOPES = [
  *  (`keptSignInOf`) never does. */
 export const CARD_SCOPE = "aig.read";
 
-/** THE SCOPE THAT TURNS A PRODUCT OF THE ACCOUNT ON (Workers Paid, R2): Cloudflare's billing
- *  write, which makes a subscription (`POST /accounts/<id>/subscriptions`). It can spend the
- *  account's money, so NO SIGN-IN THAT IS KEPT EVER HOLDS IT: neither the one-hour sign-in in the
- *  config folder nor a kept sign-in asks for it. Only `briefAccess` does, after the person said
- *  yes to a product's price, and it ends that access when the act is done. */
-export const BILLING_SCOPE = "billing:write";
-
 /** WHAT `iterate recover` ASKS FOR: the reads that find the mind (its zone with the zone's
  *  account, the zone's routes, the boundary Worker's settings), and D1's write for the two
  *  statements. */
@@ -422,53 +415,6 @@ export async function cloudflareAccess(
   );
   chmodSync(KEPT, 0o600);
   return { token: answer.access_token, from: "sign-in", lacks };
-}
-
-/** A SIGN-IN FOR ONE ACT, KEPT NOWHERE: the device flow with `scopes` alone, then `act` with its
- *  token, then the token's end at Cloudflare, whatever `act` did. The token is in no file and in
- *  no other call of the run. A sign-in that did not grant every scope does not act: `lacks` names
- *  what is missing. THE END IS ASKED FOR UP TO THREE TIMES, AND A FAILURE IS SAID: `notEnded` is
- *  Cloudflare's error for each token that may still work (the access token then ends by itself
- *  within the hour; a refresh token does not),
- *  and an `act` that throws carries the same words. It throws what the sign-in throws (refused,
- *  or nobody approved in time): nothing was acted on then. */
-export async function briefAccess<T>(
-  scopes: readonly string[],
-  show: Parameters<typeof deviceSignIn>[1],
-  act: (token: string) => Promise<T>,
-  pause: (ms: number) => Promise<unknown> = sleep,
-): Promise<{ lacks: string[]; done?: T; notEnded?: string }> {
-  const answer = await deviceSignIn(scopes, show);
-  // each token's end is asked for up to three times; none was asked for a refresh token, and one
-  // that comes all the same lives longer than the hour, so its failure is named as such
-  const ended = async (token: string | undefined) => {
-    for (let attempt = 1; ; attempt++) {
-      const problem = await revoke(token);
-      if (!problem || attempt === 3) return problem;
-      await pause(attempt * 1000);
-    }
-  };
-  const end = async () => {
-    const refresh = await ended(answer.refresh_token);
-    const access = await ended(answer.access_token);
-    const problems = [
-      ...(access ? [`the access token: ${access}`] : []),
-      ...(refresh ? [`the refresh token, which does not end by itself: ${refresh}`] : []),
-    ];
-    return problems.length > 0 ? problems.join("; ") : undefined;
-  };
-  const lacks = scopesLacking(scopes, answer.scope);
-  let done: T | undefined;
-  try {
-    if (lacks.length === 0) done = await act(answer.access_token);
-  } catch (error) {
-    const notEnded = await end();
-    if (notEnded && error instanceof Error)
-      error.message += ` The access for it was not ended at Cloudflare (${notEnded}).`;
-    throw error;
-  }
-  const notEnded = await end();
-  return { lacks, ...(lacks.length === 0 ? { done } : {}), ...(notEnded ? { notEnded } : {}) };
 }
 
 // ---------------------------------------------------------------------------------------------

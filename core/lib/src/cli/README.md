@@ -127,6 +127,14 @@ What it does, in order:
      `npx iterate@latest deploy --account <id>`. An account with a card is asked nothing. When
      the card cannot be read (a kept sign-in or a token without the scope), the command goes on
      as before, and the step for Workers Paid says that Cloudflare's page asks for a card.
+   - **Workers Paid and R2 come next, and you turn them on yourself.** For each one that is off
+     the command says so before the domain and before anything is deployed, opens its page at
+     Cloudflare (`productSteps`) and waits until it is on. Off means Cloudflare refused the
+     read, and the account's line shows its words. A read that failed is not a fact: a 429 or a
+     5xx is read again, and after three the command stops with nothing changed and says to run
+     it again. The command turns on neither and asks for no billing access: one sign-in at
+     Cloudflare is the whole of it. (Until 1 Dec 2026 it offered to turn them on, after a
+     second approval at Cloudflare for `billing:write`, in the middle of the run.)
 3. **The domain.** One unified list puts **Buy a brand new domain** at the top (available names
    made from your name with their yearly price, plus **Enter a brand new domain name and buy
    that** to type a domain or keywords) and **Use an existing cloudflare zone** right below it. If
@@ -153,34 +161,7 @@ What it does, in order:
    no bucket or Pipelines stream for them. The mind reads Cloudflare's own datasets and `metrics` through
    `itx.telemetry.query`, with no token (`onboarding/telemetry.md` of `/repos/onboarding`). A mind
    whose tables an earlier deploy made with a token keeps that token in the stack's state.
-5. **Workers Paid, R2 and Zero Trust.** It opens the page for each one that is off and waits
-   until it is on. Off means Cloudflare refused the read, and the account's line shows its words.
-   A read that failed is not a fact: a 429 or a 5xx is read again, and after three the command
-   stops with nothing changed and says to run it again.
-   - **The command offers to turn Workers Paid and R2 on itself**, for a person at the terminal
-     who signed in at Cloudflare's page. For each of the two that is off, it reads the rate plan
-     in Cloudflare's public catalog (`GET /billing/rate_plans/workers_paid`, `…/r2_paid`), shows
-     the plan's name and its fixed monthly fee, and asks. The default answer is no. After a yes,
-     Cloudflare asks once more for an approval, of the scope `billing:write` alone
-     (`BILLING_SCOPE`, `briefAccess`): that access is in no file, makes the subscriptions
-     (`POST /accounts/<id>/subscriptions`) and is ended at Cloudflare at once. No sign-in that is
-     kept ever holds that scope.
-   - **What the request is bound to.** Cloudflare's API takes the plan's name and no price, and
-     has no quote to agree to. So right before each request the command reads the product again
-     (one that came on meanwhile is not subscribed to twice) and the plan's terms again: terms
-     that changed after the yes make no subscription. A price in Cloudflare's answer that is not
-     the price agreed to is said, with where to cancel. A price that changes in the moment
-     between that read and the request is not caught.
-   - **An answer that does not arrive** (a 5xx, a dropped connection) may still be a subscription:
-     the command reads the account for up to two minutes, and sends the person to the account's
-     subscriptions before any purchase by hand. A revocation that Cloudflare does not confirm
-     after three tries is said: the access then ends by itself within the hour.
-   - **The way by hand stays.** With a no, with terms that the command could not read for
-     certain, with an API token or a kept sign-in, with nobody at the terminal, or when
-     Cloudflare refuses the approval or the subscription, the command opens the product's page
-     and waits, as before.
-
-   An owner proves their address through Cloudflare Access, which needs the
+5. **Zero Trust.** An owner proves their address through Cloudflare Access, which needs the
    account's Zero Trust organization. When the account has none, the command first sets one up
    through Cloudflare's API, as the script would, with a team name that Cloudflare picks. When
    Cloudflare refuses that because Zero Trust was never turned on, it opens the account's Zero
