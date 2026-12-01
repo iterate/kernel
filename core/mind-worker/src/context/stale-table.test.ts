@@ -45,6 +45,26 @@ test(
   },
 );
 
+// A context on code from before this check runs such a call unchecked (at a changeover of the
+// stack, a resolver on the new code reaches one). `at=/elsewhere` is that call here: its version
+// is not this table's to judge, so no check is made.
+test(
+  "a call that is run with no check of its table is still resolved by the context's own table: a name that was masked meanwhile is refused",
+  { timeout: 60_000 },
+  async () => {
+    await using runtime = await mind();
+    expect(await get(runtime, "/call?at=/elsewhere")).toEqual({ ok: true });
+    const before = (await get(runtime, "/table")) as Table;
+    await get(runtime, "/mask");
+    // routed by the table from before the mask, and not checked
+    expect(await get(runtime, `/call?at=/elsewhere&version=${before.version}`)).toEqual({
+      ok: false,
+      refused: "NO_ITX_EXPRESSION_MATCH",
+    });
+    expect(noted((await get(runtime, "/types")) as string[])).toBe(1);
+  },
+);
+
 async function get(runtime: Miniflare, path: string): Promise<unknown> {
   const response = await runtime.dispatchFetch(`http://mind.example${path}`);
   const text = await response.text();

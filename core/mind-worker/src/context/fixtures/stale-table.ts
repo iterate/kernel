@@ -37,6 +37,14 @@ export default class Mind extends WorkerEntrypoint<Env> {
       });
       return new Response("configured");
     }
+    // the context's table is narrowed: it masks the name that `/call` calls
+    if (pathname === "/mask") {
+      await context.append({
+        type: "events.iterate.com/itx/rewrite-rule-configured",
+        payload: { match: "itx.append", target: null },
+      });
+      return new Response("configured");
+    }
     // a call that appends, routed by the version of the table of `at`
     if (pathname === "/call") {
       // workerd's RPC types turn the answer's union into `never`
@@ -50,8 +58,9 @@ export default class Mind extends WorkerEntrypoint<Env> {
             version: searchParams.get("version") ?? "",
           },
         },
-      )) as unknown as { ok: boolean; staleTable?: unknown };
-      const { ok, staleTable } = answer;
+      )) as unknown as { ok: boolean; staleTable?: unknown; error?: { code: string } };
+      const { ok, staleTable, error } = answer;
+      if (error) return Response.json({ ok, refused: error.code });
       return Response.json(staleTable ? { ok, staleTable } : { ok });
     }
     return new Response("no such route", { status: 404 });
