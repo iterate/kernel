@@ -36,6 +36,7 @@ import {
   awaitAnswerReleasedIfRejected,
   itxHandleReferenceOf,
 } from "./dispatch.ts";
+import { withVerbRules } from "./carried-verb-rules.ts";
 import { calledNameOf, heldVerbOf, rulesWithRowsUnder } from "./held-verbs.ts";
 import { SNAPSHOT_REREADS, type RuleSnapshot } from "./rule-snapshots.ts";
 
@@ -1146,7 +1147,10 @@ export class ItxExpressionResolver {
               route.at,
               route.expression,
               route.extraArgs,
-              approved ? { ...route.caller, approvedAct: approved } : route.caller,
+              await bringingVerbRules(
+                approved ? { ...route.caller, approvedAct: approved } : route.caller,
+                verbRulesAhead,
+              ),
             )
           : await this.#walk(route.builtIns, route.fixedPoint, route.extraArgs);
       if (unasked) validUntil = Math.min(validUntil, unasked.validUntil);
@@ -1535,5 +1539,20 @@ export class ItxExpressionResolver {
     } finally {
       releaseRpcSessions(rpcSessionsSteppedPast);
     }
+  }
+}
+
+/** The caller of a call that is sent to a context, with the gate's rules that this call's
+ *  resolver read beside its route (./carried-verb-rules.ts): the context does not read them
+ *  again. A read that failed brings nothing, and the context says what is wrong. */
+async function bringingVerbRules(
+  caller: Caller,
+  verbRulesAhead: Promise<readonly ActRule[]> | undefined,
+): Promise<Caller> {
+  if (!verbRulesAhead || caller.platform) return caller;
+  try {
+    return withVerbRules(caller, await verbRulesAhead);
+  } catch {
+    return caller;
   }
 }

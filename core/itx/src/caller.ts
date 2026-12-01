@@ -4,6 +4,7 @@ import {
   type ItxExpressionPrefix,
 } from "iterate/expression";
 import { codedError } from "iterate/lib";
+import type { ActRule } from "iterate/acts";
 import type { MemberPrincipal, MindPrincipal, Person, Principal } from "iterate/principal";
 import type { EventCopiedFrom, StreamEventInput } from "iterate/stream/processor";
 import { storedCause, type Cause } from "./cause.ts";
@@ -45,6 +46,10 @@ export type Caller = {
   // host's own code and by a resolver that sends an approved call on. The call is no platform's
   // call (./context/itx-expression-rewriting.ts `invokeApproved` says how it is handled).
   approvedAct?: string;
+  // The gate's verb rules as the resolver that sends this call has just read them, and when it
+  // sent them (./context/carried-verb-rules.ts). Set only by a resolver, for the one context that
+  // it calls: the context takes them off the caller at its entry, so they go no further.
+  verbRules?: { rules: readonly ActRule[]; sentAt: number };
   // The key that signed what this call appends, as the auth Worker verified it. Set only where the
   // auth Worker's own answer is appended (the mind Worker's `Mind.append`): an event never names its
   // own signer. `member`: whether the signer was a member of the mind at the signing.

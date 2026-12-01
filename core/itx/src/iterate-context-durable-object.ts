@@ -123,6 +123,7 @@ import {
 } from "./context/context-catalog.ts";
 import { CONTEXT_DESCRIBED_TYPE, ContextSummaryTracker } from "./context/context-summary.ts";
 import { ReactiveCatalog } from "./context/reactive-catalog.ts";
+import { CarriedVerbRules } from "./context/carried-verb-rules.ts";
 import { ReadAhead } from "./context/read-ahead.ts";
 import { egress } from "./context/egress.ts";
 import {
@@ -892,7 +893,9 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     builtIns: this.#builtIns,
     path: this.#durableObjectAddress.path,
     caller: () => this.#caller,
-    verbRulesAhead: () => this.#verbRulesAhead.take(),
+    // the rules that the call brought, else the read begun ahead of it
+    verbRulesAhead: () =>
+      this.#carriedVerbRules.take(this.#caller) ?? this.#verbRulesAhead.take(),
     ...(this.#durableObjectAddress.path !== "/" && {
       wrapActivity: (expression, caller, run) =>
         withTrackedActivity(
@@ -1542,8 +1545,12 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     nameActiveSpanCall(callSpanAttributes(normalizedItxExpression(call), caller));
     const kind = caller.app ? "loaded" : caller.path ? "context" : "other";
     if (!caller.cause) caller = { ...caller, cause: newChain("a call") };
+    // The gate's rules that the call brought are for this one call (`Caller.verbRules`).
+    const { approvedAct, ...sent } = caller;
+    const asCalled = this.#carriedVerbRules.entered(sent);
+    caller = approvedAct ? { ...asCalled, approvedAct } : asCalled;
     // before the wake record: the output gate holds a read that is sent after a write
-    this.#readAhead(caller);
+    this.#readAhead(caller, this.#carriedVerbRules.has(asCalled));
     if (this.#stream.wakeRecorded()) this.#awakeSocket.entered();
     else
       this.#wakeForACall(
@@ -1563,7 +1570,6 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     // received over RPC disconnected prematurely").
     this.#residency.pinCallStarted();
     // An approved act's text is for this one call (`Caller.approvedAct`).
-    const { approvedAct, ...asCalled } = caller;
     let result: unknown;
     try {
       result = await (
@@ -1571,7 +1577,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
           ? this.#callerStorage.run(asCalled, () =>
               this.#itxExpressionResolver.invokeApproved(approvedAct, call, args),
             )
-          : this.#invokeInProcess(call, args, caller)
+          : this.#invokeInProcess(call, args, asCalled)
       ).finally(() => {
         this.#residency.inboundCallEnded(caller.app === true);
         this.#settleEntryIn(0);
@@ -1740,9 +1746,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   // warm). Begun by a read of this context's table, which a caller sends before its call, and by
   // the call's own entry. Nothing is kept for longer than it was: the rules are the read's that
   // the call would have made, and a named worker's answer ends when its snapshot does.
-  #readAhead(caller?: Caller): void {
+  #readAhead(caller?: Caller, broughtVerbRules = false): void {
     const gate = itxHost().acts;
-    if (gate && !caller?.platform) this.#verbRulesAhead.begin(() => gate.verbRules());
+    if (gate && !caller?.platform && !broughtVerbRules)
+      this.#verbRulesAhead.begin(() => gate.verbRules());
     const rules = this.#stream.coreReducedState.itxExpressionRewriteRules;
     for (const [key, known] of this.#namedWorkers)
       if (known.rules === rules && Date.now() >= known.validUntil) {
@@ -1754,6 +1761,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       }
   }
   readonly #verbRulesAhead = new ReadAhead<readonly ActRule[]>();
+  readonly #carriedVerbRules = new CarriedVerbRules();
 
   #invokeInProcess(call: ItxExpressionInput, args: unknown[], caller: Caller): Promise<unknown> {
     return this.#callerStorage.run(caller, () => this.#itxExpressionResolver.invoke(call, ...args));

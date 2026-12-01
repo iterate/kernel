@@ -863,8 +863,9 @@ export function callContext(
     });
   }
   // A call of the handle that the call answered is a new call: an approved act's text is for the
-  // one call that it arrives with (`Caller.approvedAct`), and does not go with the next.
-  const { approvedAct: _spent, ...afterTheCall } = made;
+  // one call that it arrives with (`Caller.approvedAct`), and does not go with the next. Nor do
+  // the gate's rules that the call brought (`Caller.verbRules`).
+  const { approvedAct: _spent, verbRules: _read, ...afterTheCall } = made;
   return Promise.resolve(contextOf().invoke(expression, args, callerNow())).then((result) =>
     materializeItxHandleReference(result, (handleExpression) => {
       const now = delivery?.();
