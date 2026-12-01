@@ -22,6 +22,10 @@ export const RULE_PROPOSAL_REJECTED = "events.iterate.com/approval/rule-proposal
 /** A member signed a proposed rule for a request with a secret into that secret's rule. A proposed
  *  rule for an act ends with `rule-set`, whose payload names the proposal. */
 export const RULE_PROPOSAL_SIGNED = "events.iterate.com/approval/rule-proposal-signed";
+/** On the context that asked for a statement (`itx.approvals.proposeStatement`): a person signed
+ *  it on its page. `{ draft, path, type, idempotencyKey, signer: { email?, actor, member } }`: the
+ *  signed event is on `path`, under that key. */
+export const STATEMENT_SIGNED = "events.iterate.com/approval/statement-signed";
 export const GATE_LOCKED = "events.iterate.com/approval/locked";
 export const GATE_UNLOCKED = "events.iterate.com/approval/unlocked";
 

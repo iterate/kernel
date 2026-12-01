@@ -3,6 +3,7 @@
 // link needs no sign-in: it shows the exact statement, and a passkey press signs it. The signed
 // statement goes through the intake of `POST /statements`, so it lands as an event with the person
 // as its signer, or is refused as there.
+import { STATEMENT_SIGNED } from "iterate/acts";
 import { codedError } from "iterate/lib";
 import { withFacts } from "iterate/facts";
 import type { MindConfig } from "iterate/mind-config";
@@ -400,10 +401,27 @@ async function pressed(env: Env, request: Request): Promise<Response> {
     .first();
   if (!deleted) return refused(404, "this link has ended", mark, LINK_CLOSED);
   console.info({ event: "auth.statement-signed", draft: mark, path: draft.path, type: draft.type });
-  return withFacts(
-    Response.json({ ...admitted.answer, next: draft.next }, { headers: NO_STORE }),
-    admitted.facts,
-  );
+  // THE CONTEXT THAT ASKED IS TOLD: one fact of the platform's on its own log, so that an agent
+  // which gave the link learns of the signature with no word from the person. It names where the
+  // signed event is, never its payload. `asked_from` is the mind's word about itself.
+  const asker = draft.asked_from && canonicalPath(draft.asked_from) ? draft.asked_from : null;
+  return withFacts(Response.json({ ...admitted.answer, next: draft.next }, { headers: NO_STORE }), [
+    ...admitted.facts,
+    ...(asker
+      ? [
+          {
+            path: asker,
+            events: [
+              {
+                type: STATEMENT_SIGNED,
+                idempotencyKey: `statement-signed:${id}`,
+                payload: { draft: id, ...admitted.answer, signer: admitted.signer },
+              },
+            ],
+          },
+        ]
+      : []),
+  ]);
 }
 
 /** A draft's name in a log line: a short hash. The id is the link's whole secret, and whoever reads

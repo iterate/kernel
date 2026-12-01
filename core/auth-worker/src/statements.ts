@@ -46,7 +46,12 @@ export async function admittedStatement(
   env: Env,
   envelope: Envelope,
 ): Promise<
-  | { answer: { path: string; type: string; idempotencyKey: string }; facts: Facts }
+  | {
+      answer: { path: string; type: string; idempotencyKey: string };
+      facts: Facts;
+      /** Who signed, as the event's `source.signer` says it. */
+      signer: { email?: string; actor: string; member: boolean };
+    }
   | { refused: string; status?: number }
 > {
   // Taken again when it comes again: this Worker cannot know that the first try's event was
@@ -118,6 +123,11 @@ export async function admittedStatement(
       : `statement:${hash}`;
   return {
     answer: { path: statement.path, type: statement.type, idempotencyKey },
+    signer: {
+      ...(signer.principal.email && { email: signer.principal.email }),
+      actor: signer.principal.actor,
+      member: signer.member,
+    },
     facts: [
       {
         path: statement.path,

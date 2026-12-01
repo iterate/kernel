@@ -269,7 +269,12 @@ export class ActsGate extends DurableObject<Env> {
     this.ctx.storage.kv.delete(`proposed:${id}`);
     // the rule's own fact, with its signature, is on the secret's log: this one says that the
     // proposal is open no more
-    return { facts: factsOf({ type: RULE_PROPOSAL_SIGNED, payload: { id, secret } }) };
+    return {
+      facts: factsOf({
+        type: RULE_PROPOSAL_SIGNED,
+        payload: { id, secret, ...askerOf(proposal) },
+      }),
+    };
   }
 
   /** A member says no to a proposed rule, with the session alone: nothing was in force, and
@@ -285,7 +290,7 @@ export class ActsGate extends DurableObject<Env> {
     return {
       facts: factsOf({
         type: RULE_PROPOSAL_REJECTED,
-        payload: { id: input.id, rule: proposal.rule, by: input.by },
+        payload: { id: input.id, rule: proposal.rule, by: input.by, ...askerOf(proposal) },
       }),
     };
   }
@@ -339,8 +344,9 @@ export class ActsGate extends DurableObject<Env> {
       // of the log knows which proposals are open
       const proposal = statement.payload?.proposal;
       if (typeof proposal !== "string") return done(RULE_SET, { rules });
+      const asked = this.ctx.storage.kv.get<ProposedRule>(`proposed:${proposal}`);
       this.ctx.storage.kv.delete(`proposed:${proposal}`);
-      return done(RULE_SET, { rules, proposal });
+      return done(RULE_SET, { rules, proposal, ...askerOf(asked) });
     }
     if (statement.type !== ACT_APPROVED && statement.type !== ACT_REJECTED)
       return refuse(`the gate does not act on ${statement.type}`);
@@ -423,6 +429,11 @@ export class ActsGate extends DurableObject<Env> {
     this.#waiting.delete(digest);
   }
 }
+
+/** The context that asked for a proposal, for the fact that ends it: whoever reads the log tells
+ *  the asker what a member decided, with no proposal's fact to look up. */
+const askerOf = (proposal: ProposedRule | undefined) =>
+  proposal?.from ? { from: proposal.from } : {};
 
 const factsOf = (event: { type: string; payload: Record<string, unknown> }): GateFacts => [
   { path: APPROVALS_CONTEXT, events: [event] },

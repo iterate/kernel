@@ -2872,7 +2872,9 @@ export interface IterateContextApi {
     /** With `secret`, a rule for a request with that secret is proposed: the mind's code sets no
      *  such rule, and a member signs the proposal into one or rejects it. A path of `freePaths`
      *  never waits: one that ends with `/` frees every path under it (`/jmap/upload/`), and one
-     *  that does not frees that path alone (`/gmail/v1/users/me/drafts`, and not `…/drafts/send`). */
+     *  that does not frees that path alone (`/gmail/v1/users/me/drafts`, and not `…/drafts/send`).
+     *  The fact on `/approvals` that ends a proposal (`rule-set`, `rule-proposal-signed`,
+     *  `rule-proposal-rejected`) names the context that called as `from`. */
     propose(
       rule:
         | ActRule
@@ -2888,7 +2890,8 @@ export interface IterateContextApi {
      *  for a day. Signed, it lands on `path` with the person as `event.source.signer`, whose
      *  `member` says whether a member signed. `next`: where the page goes then, an https URL on a
      *  host of the mind. `signerEmail`: the one person who signs; a non-member signs at
-     *  `/people/<address>` alone. */
+     *  `/people/<address>` alone. The context that called is told of the signature: the fact
+     *  `approval/statement-signed` lands on its own log (./acts.ts `STATEMENT_SIGNED`). */
     proposeStatement(input: {
       path: string;
       type: string;

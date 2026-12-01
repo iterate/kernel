@@ -77,6 +77,36 @@ test("a member's press lands the event with the member as its signer, and the dr
   expect(page!).toMatchObject({ status: 404 });
 });
 
+test("a press tells the context that asked: one fact of the platform's on its log, with where the signed event is and who signed", async () => {
+  const { env, passkeys } = await stack();
+  const { draft } = await proposed(env, { from: "/agents/onboarding" });
+  const answer = await pressed(env, draft, passkeys[MEMBER]);
+  const facts = decodeFacts(answer.headers.get(FACTS_HEADER) || "");
+  const { idempotencyKey } = facts[0]!.events[0]!;
+  expect(facts[1]).toEqual({
+    path: "/agents/onboarding",
+    events: [
+      {
+        type: "events.iterate.com/approval/statement-signed",
+        idempotencyKey: `statement-signed:${draft}`,
+        // no payload of the statement, and no `source`: the mind appends it as the platform
+        payload: {
+          draft,
+          path: "/minds/example.com",
+          type: TYPE,
+          idempotencyKey,
+          signer: { email: MEMBER, actor: expect.any(String), member: true },
+        },
+      },
+    ],
+  });
+  expect(facts).toHaveLength(2);
+  // an asker that is no path of a context is told nothing
+  const odd = await proposed(env, { from: "/agents/../secrets" });
+  const pressedOdd = await pressed(env, odd.draft, passkeys[MEMBER]);
+  expect(decodeFacts(pressedOdd.headers.get(FACTS_HEADER) || "")).toHaveLength(1);
+});
+
 test("a statement that differs from the draft is refused", async () => {
   const { env, passkeys } = await stack();
   const { draft } = await proposed(env);

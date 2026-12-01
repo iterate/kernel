@@ -226,7 +226,10 @@ test("a rule the mind proposes is no rule until a member signs it", async () => 
       type: RULE_SET,
       payload: { rules: [{ verb: "email.send" }], proposal: id },
     }),
-  ).toMatchObject({ facts: [{ events: [{ type: RULE_SET, payload: { proposal: id } }] }] });
+  ).toMatchObject({
+    // and the context that asked for it, which is told from this fact
+    facts: [{ events: [{ type: RULE_SET, payload: { proposal: id, from: "/agents/a" } }] }],
+  });
   expect(await gate.state()).toMatchObject({ rules: [{ verb: "email.send" }], proposed: [] });
   expect(await gate.act({ text: MAIL })).toMatchObject({ state: "held" });
 });
@@ -256,7 +259,9 @@ test("the mind proposes a rule for a request with a secret: the gate keeps it, p
   expect(await gate.state()).toMatchObject({ proposed: [{ id }] });
   // the proposal's own rule, signed for its own secret: it is open no more, and the log says so
   expect(await gate.proposalTaken(id, secret, rule)).toMatchObject({
-    facts: [{ events: [{ type: RULE_PROPOSAL_SIGNED, payload: { id, secret } }] }],
+    facts: [
+      { events: [{ type: RULE_PROPOSAL_SIGNED, payload: { id, secret, from: "/agents/a" } }] },
+    ],
   });
   expect(await gate.state()).toMatchObject({ proposed: [] });
 });
@@ -276,10 +281,15 @@ test.for([
 
 test("a member rejects a proposed rule with the session alone: it is gone, and the log says who said no", async () => {
   const { gate } = vault();
-  const { id } = await gate.propose({ rule: { verb: "itx.whatsapp.sendMessage" } });
+  const { id } = await gate.propose({
+    rule: { verb: "itx.whatsapp.sendMessage" },
+    from: "/agents/a",
+  });
   const by = { userId: "user_1", email: "jo@example.net" };
   expect(await gate.rejectProposal({ id, by })).toMatchObject({
-    facts: [{ events: [{ type: RULE_PROPOSAL_REJECTED, payload: { id, by } }] }],
+    facts: [
+      { events: [{ type: RULE_PROPOSAL_REJECTED, payload: { id, by, from: "/agents/a" } }] },
+    ],
   });
   expect(await gate.state()).toMatchObject({ rules: [], proposed: [] });
   // a proposal that is not there: nothing happens, and nothing is written
