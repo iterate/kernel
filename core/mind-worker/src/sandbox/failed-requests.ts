@@ -22,7 +22,8 @@ export const SandboxRequestFailed = z.object({
   error: z.string().optional(),
   /** Which rule the sandbox's requests go through (./own-session.ts `requestFilterOf`). */
   filter: z.string(),
-  /** The filter's own word that it refused the request: its answer's header. */
+  /** The filter's own word that it refused the request: its answer's header, kept as the filter
+   *  wrote it. */
   refused: z.string().optional(),
 });
 export type SandboxRequestFailed = z.infer<typeof SandboxRequestFailed>;
@@ -45,6 +46,18 @@ const pathWithoutSecrets = (pathname: string) =>
     .map((segment) => (couldBeASecret(segment) ? HIDDEN : segment))
     .join("/");
 
+/** What a call threw may quote an address whole, with its query: each address in the text is kept
+ *  as the fact's own is, with no query and no segment that could be a secret. */
+const textWithoutSecrets = (text: string) =>
+  text.replace(/\b(https?|wss?):\/\/[^\s"'<>)]+/g, (address) => {
+    try {
+      const url = new URL(address);
+      return `${url.origin}${pathWithoutSecrets(url.pathname)}`;
+    } catch {
+      return HIDDEN;
+    }
+  });
+
 /** What the fact holds of a request and its answer, or null for an answer that is no failure: a
  *  status under 400 that no filter marked. `answer` is the Response, or what the call threw. */
 export function failedRequestOf(
@@ -57,7 +70,7 @@ export function failedRequestOf(
     url: cut(`${url.origin}${pathWithoutSecrets(url.pathname)}`),
     upgrade: request.headers.get("upgrade")?.toLowerCase() === "websocket",
   };
-  if (!(answer instanceof Response)) return { ...asked, error: cut(String(answer.error)) };
+  if (!(answer instanceof Response)) return { ...asked, error: cut(textWithoutSecrets(String(answer.error))) };
   const refused = answer.headers.get(SANDBOX_REQUEST_REFUSED_HEADER);
   if (refused === null && answer.status < 400) return null;
   return {

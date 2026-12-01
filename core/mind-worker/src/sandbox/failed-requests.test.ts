@@ -83,6 +83,15 @@ test("a request that got no answer is recorded with what the call threw, cut to 
   expect(failed?.error?.length).toBeLessThan(320);
 });
 
+test("an address that the thrown error quotes loses its query and its secret segments", () => {
+  const thrown = new Error(
+    "no answer from https://api.example/v1/items?token=fake-in-a-query (and wss://s.example/bot000000000:FAKEfake0000FAKEfake0000/x)",
+  );
+  expect(failedRequestOf(handshake(), { error: thrown })?.error).toBe(
+    "Error: no answer from https://api.example/v1/items (and wss://s.example/<hidden>/x)",
+  );
+});
+
 test("one fact for each distinct request of a run, up to the limit, and a new run records again", () => {
   const run = new FailedRequestsOfARun();
   const refused = { method: "GET", url: RESPONSES, upgrade: true, status: 403 };
