@@ -251,11 +251,21 @@ export class Stream {
   // never re-run.
   appendWakeRecord(wake: Wake, cause?: Cause): void {
     if (this.#wakeRecorded) return;
+    // the wake has its record already, owed: the first entry names the wake
+    if (this.#owedWake) return this.settleOwedWakeRecord();
+    this.#refuseWakePastLimit(wake, cause);
+    this.#writeWakeRecord(wake, cause);
+  }
+
+  #refuseWakePastLimit(wake: Wake, cause?: Cause): void {
     if (wake.cause === "call")
       refuseActPastLimit(
         cause,
         this.#highestDurableOffset === 0 ? `a birth of ${this.#path}` : `waking ${this.#path}`,
       );
+  }
+
+  #writeWakeRecord(wake: Wake, cause?: Cause): void {
     // Workers Logs stamps a Durable Object's RPC call with no ray: the chain's ray joins it to the edge.
     console.log({
       event: "context.woken",
@@ -278,6 +288,58 @@ export class Stream {
     );
     this.#wakeRecorded = true;
     this.#appendOwedAtWake(cause && { cause });
+  }
+
+  // A WAKE RECORD THAT NOTHING WAITS FOR IS OWED, NOT WRITTEN, WHEN THE CALL ENTERS. A write holds
+  // everything the context sends after it until the write is confirmed, the call of a facet and
+  // the call's answer too: some 25 ms of the first call after a wake (measured 1 Dec 2026 on
+  // iterate.com), for a record that the call does not read. So the first call's entry takes the
+  // record's words and `settleOwedWakeRecord` writes them: before the first event that anything
+  // appends (`append`), so the record is still the first of its incarnation on the log, and else
+  // by the context once the call has answered (iterate-context-durable-object.ts). What is lost:
+  // an incarnation that dies between a call's entry and that write leaves no record, as one that
+  // served only reads leaves none.
+  //
+  // Owed only when the record is all that the wake writes. A birth, a version's start, a run to
+  // settle, a host's wake event that the context has not had and a reset facet are written at the
+  // entry as before: the call may read what they change.
+  #owedWake: { wake: Wake; cause?: Cause } | undefined;
+
+  /** True: the record is owed (or there already). False: the wake writes more than its record, and
+   *  the caller records it now (`appendWakeRecord`). */
+  oweWakeRecord(wake: Wake, cause?: Cause): boolean {
+    if (this.#wakeRecorded || this.#owedWake) return true;
+    if (this.#highestDurableOffset === 0 || this.atVersionStart()) return false;
+    if (Object.keys(this.#coreReducedState.scriptRuns).length > 0) return false;
+    if (Object.keys(this.#wakeRecordDetail?.() ?? {}).length > 0) return false;
+    try {
+      const owed = eventsOwedAtWake(
+        this.#wakeEvents(),
+        (key) => !!this.storage.readEventByIdempotencyKey(key),
+        Object.keys(this.#coreReducedState.subscriptions),
+        !!this.#coreReducedState.paused,
+      );
+      if (owed.length > 0) return false;
+    } catch {
+      return false; // `#appendOwedAtWake` reports it
+    }
+    this.#refuseWakePastLimit(wake, cause);
+    this.#owedWake = { wake, cause };
+    return true;
+  }
+
+  /** Writes the owed record. Nothing after a new version: the next incarnation is born. */
+  settleOwedWakeRecord(): void {
+    const owed = this.#owedWake;
+    if (!owed) return;
+    this.#owedWake = undefined;
+    if (this.#refusalAfterNewVersion) return;
+    this.#writeWakeRecord(owed.wake, owed.cause);
+  }
+
+  /** This incarnation has a wake, written or owed. */
+  woken(): boolean {
+    return this.#wakeRecorded || this.#owedWake !== undefined;
   }
 
   #interruptedRunSettlements(error: string): StreamEventInput[] {
@@ -407,6 +469,8 @@ export class Stream {
       if (typeof event.type !== "string" || event.type.trim() === "")
         throw new Error("append: every event needs a non-empty type");
     }
+    // first of its incarnation on the log, whenever it is written (`oweWakeRecord`)
+    this.settleOwedWakeRecord();
     const paused = this.#coreReducedState.paused;
     const afterOffset = this.#highestAssignedOffset;
     const createdAt = new Date().toISOString();

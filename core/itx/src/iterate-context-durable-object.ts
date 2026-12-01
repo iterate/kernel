@@ -183,6 +183,9 @@ export type Env = object;
 
 type RevocationFence = { until: number; takenAway: ItxExpressionPrefix[] };
 
+// How long a call's entry may owe its wake record and its awake socket (`#wakeForACall`).
+const ENTRY_SETTLES_AFTER_MS = 200;
+
 const SNAPSHOT_ROW_TYPES: ReadonlySet<string> = new Set([
   "events.iterate.com/itx/rewrite-rule-configured",
   "events.iterate.com/itx/fetch-route-configured",
@@ -1541,8 +1544,9 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     if (!caller.cause) caller = { ...caller, cause: newChain("a call") };
     // before the wake record: the output gate holds a read that is sent after a write
     this.#readAhead(caller);
-    if (!this.#stream.wakeRecorded())
-      this.#stream.appendWakeRecord(
+    if (this.#stream.wakeRecorded()) this.#awakeSocket.entered();
+    else
+      this.#wakeForACall(
         {
           cause: "call",
           caller: kind,
@@ -1550,7 +1554,6 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         },
         caller.cause,
       );
-    this.#awakeSocket.entered();
     this.#residency.inboundCallStarted();
     // THE CALL USES THIS CONTEXT'S PINS UNTIL ITS ANSWER HAS ENDED, BODY AND ALL. A held
     // connection's socket and a lent stub are let go 30 s after the last use of them
@@ -1569,7 +1572,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
               this.#itxExpressionResolver.invokeApproved(approvedAct, call, args),
             )
           : this.#invokeInProcess(call, args, caller)
-      ).finally(() => this.#residency.inboundCallEnded(caller.app === true));
+      ).finally(() => {
+        this.#residency.inboundCallEnded(caller.app === true);
+        this.#settleEntryIn(0);
+      });
     } catch (error) {
       this.#residency.pinCallEnded();
       throw error;
@@ -1586,6 +1592,49 @@ export class IterateContextDurableObject extends DurableObject<Env> {
           call: normalizedItxExpression(call).map(itxExpressionStepName).join(".").slice(0, 200),
         });
     });
+  }
+
+  // THE FIRST CALL AFTER A WAKE WAITS FOR NO WRITE OF ITS ENTRY. An entry wrote the wake record and
+  // the alarm of the awake socket, and the output gate held the call of a facet, and then the
+  // answer, until both were confirmed: some 25 ms (1 Dec 2026, iterate.com, context in LHR). Both
+  // are owed instead (`Stream.oweWakeRecord` says when a record can be) and are written in a turn
+  // after the call's answer was handed back, or `ENTRY_SETTLES_AFTER_MS` after the entry under a
+  // call that takes longer, so that a context at long work is in the catalog of the awake ones.
+  // An append in between writes the record first (`Stream.append`). A row that names an RPC stub
+  // is swept at the wake record's commit (`#unsetWhatNamesDeadRpcStubs`), so a context that has
+  // one records its wake at the entry: the call must not meet a stub that died with the last
+  // incarnation.
+  #entryOwed: ReturnType<typeof setTimeout> | undefined;
+
+  #wakeForACall(wake: Parameters<Stream["appendWakeRecord"]>[0], cause: Cause | undefined): void {
+    if (this.#entryOwed !== undefined) return;
+    if (
+      rpcStubKeysNamed(this.#rowsForRpcStubCensus()).size > 0 ||
+      !this.#stream.oweWakeRecord(wake, cause)
+    ) {
+      this.#stream.appendWakeRecord(wake, cause);
+      this.#awakeSocket.entered();
+      return;
+    }
+    this.#settleEntryIn(ENTRY_SETTLES_AFTER_MS, true);
+  }
+
+  #settleEntryIn(ms: number, entry = false): void {
+    if (!entry && this.#entryOwed === undefined) return;
+    clearTimeout(this.#entryOwed);
+    this.#entryOwed = setTimeout(() => {
+      this.#entryOwed = undefined;
+      try {
+        this.#stream.settleOwedWakeRecord();
+      } catch (error) {
+        // nothing waits for this turn: a record that could not be written is said, and the
+        // next entry that appends writes its own
+        reportIssue("iterate-context.owed-wake-record-failed", error, {
+          name: this.#durableObjectAddress.name,
+        });
+      }
+      this.#awakeSocket.entered();
+    }, ms);
   }
 
   // A thrown error can lose its `code` between runtimes (since workerd v1.20261030.1), and a gradual
@@ -1824,7 +1873,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     if (
       this.#durableObjectAddress.path === "/" ||
       this.#stream.highestDurableOffset() === 0 ||
-      !this.#stream.wakeRecorded()
+      !this.#stream.woken()
     )
       return;
     const parsed = ContextActivityReport.safeParse(rawReport);
