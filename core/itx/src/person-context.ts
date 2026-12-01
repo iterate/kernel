@@ -502,12 +502,15 @@ export async function personItxSession(args: {
     read: (afterOffset) =>
       ofThePerson.invoke(["itx", "builtins", ["readEvents", afterOffset, 200]]),
   });
-  // a guest who is blocked gets no such socket, whatever the upgrade's stamp says
-  if (admittedGuest && (await block.blockedNow()))
+  // EVERY GUEST'S SOCKET READS WHETHER AN OWNER BLOCKED THE GUEST, with a facet named or with
+  // none. A guest's sign-in lasts 4 hours since 1 Dec 2026 (core/auth-worker oauth.ts), and an
+  // open socket asks the auth Worker nothing: without this, a socket with no facet named would
+  // outlive a block by up to 4 hours (it was 15 minutes).
+  const guest = person.method === "guest";
+  // a guest who is blocked gets no socket, whatever the upgrade's stamp says
+  if (guest && (await block.blockedNow()))
     return new Response("Your access ended\n", { status: 403 });
-  const onFrame = admittedGuest
-    ? async () => (await admission.onFrame!()) || (await block.onFrame())
-    : admission.onFrame;
+  const onFrame = guestOnFrame({ guest, admission: admission.onFrame, block: block.onFrame });
   return serveSession(ctx, {
     caller: { principal: null },
     endsAt: socketEndOf({ signInEndsAt: endsAt, admittedGuest, now: Date.now() }),
@@ -540,6 +543,19 @@ export async function personItxSession(args: {
   });
 }
 
+/** WHAT A PERSON'S SOCKET ASKS AT ITS FRAMES: the facet's word when one is named (`admissionOf`),
+ *  and for a guest, with a facet or with none, whether an owner blocked them (`blockWatchOf`).
+ *  A reason it answers ends the socket. None for a person who is no guest and names no facet. */
+export function guestOnFrame(args: {
+  guest: boolean;
+  admission?: () => Promise<string | void>;
+  block: () => Promise<string | void>;
+}): (() => Promise<string | void>) | undefined {
+  const { guest, admission, block } = args;
+  if (!guest) return admission;
+  return async () => (await admission?.()) || (await block());
+}
+
 /** WHEN A PERSON'S SOCKET ENDS AT THE LATEST. A sign-in's end ends the socket. One case differs:
  *  a GUEST whose reach a facet is asked about (`admissionOf`: the app's answer named `admits`).
  *  A guest's sign-in on an app's host is renewed only by a page load
@@ -554,7 +570,7 @@ export async function personItxSession(args: {
  *  half later, at the latest. The bound is 4 hours, as long as a member's relay credentials
  *  last in a call.
  *  A member, a person who proved an address, and a guest's socket with no facet named end with
- *  the sign-in, as before. */
+ *  the sign-in, as before; such a guest's socket reads the block too (`guestOnFrame`). */
 export function socketEndOf(args: {
   signInEndsAt: number;
   admittedGuest: boolean;

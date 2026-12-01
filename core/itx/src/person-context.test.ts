@@ -15,6 +15,7 @@ import {
   asAPersonReads,
   PersonContextRpcTarget,
   personItxSession,
+  guestOnFrame,
   socketEndOf,
   principalOf,
   readsOf,
@@ -982,6 +983,24 @@ test("a guest's socket whose reach a facet is asked about outlives the guest's s
   expect(ADMITTED_GUEST_SOCKET_MS).toBe(4 * 60 * 60_000);
   // a member, a person who proved an address, and a guest with no facet named: the sign-in's end
   expect(socketEndOf({ signInEndsAt, admittedGuest: false, now })).toBe(signInEndsAt);
+});
+
+// A guest's sign-in lasts 4 hours, and an open socket asks the auth Worker nothing: every guest's
+// socket reads the block at its frames, also one whose app named no facet.
+test("a guest's socket reads the owner's block at its frames, with a facet named or with none; a person who is no guest reads none", async () => {
+  const block = vi.fn(async () => "your access to this context ended");
+  const none = guestOnFrame({ guest: true, block });
+  expect(await none!()).toBe("your access to this context ended");
+  // a facet's no comes first, and its yes still asks the block
+  const no = guestOnFrame({ guest: true, admission: async () => "the link ended", block });
+  expect(await no!()).toBe("the link ended");
+  const yes = guestOnFrame({ guest: true, admission: async () => undefined, block });
+  expect(await yes!()).toBe("your access to this context ended");
+  expect(block).toHaveBeenCalledTimes(2);
+  // a member or a person who proved an address: the facet's word alone, or no frame watch at all
+  const admission = async () => undefined;
+  expect(guestOnFrame({ guest: false, admission, block })).toBe(admission);
+  expect(guestOnFrame({ guest: false, block })).toBeUndefined();
 });
 
 // What ends such a socket is the facet's no: a link that ended, on the next frame.
