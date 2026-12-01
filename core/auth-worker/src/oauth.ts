@@ -185,9 +185,15 @@ const ACCESS_TOKEN_SECONDS = 3600;
 // The whole of the browser's session on a mind hostname (no refresh token); `whoIs` reads
 // membership afresh on every request.
 const HOST_ACCESS_TOKEN_SECONDS = 24 * 3600;
-// A guest's session on a mind hostname. The browser earns the next one with no question while it
-// comes back (./guest-sign-in.ts), so an app's own check of what the guest holds runs this often.
-const GUEST_HOST_ACCESS_TOKEN_SECONDS = 15 * 60;
+// A guest's session on a mind hostname: 4 hours (Jonas, 1 Dec 2026, on the board: "Yes, a guest's
+// sign-in lasts 4 hours"), as long as the socket of a guest whom a call admits
+// (core/itx/src/person-context.ts `ADMITTED_GUEST_SOCKET_MS`). It was 15 minutes until then, and
+// the next session comes only by a page load (./guest-sign-in.ts): a guest whose socket closed
+// after minute 15 of a call had to load the page again, which ends the call in that tab and its
+// picture-in-picture window. What ends a guest's reach sooner is asked at every request, not at
+// the renewal: an owner's block and an app that no longer names guests (`tokenIdentity` below),
+// and the app's own check of what the guest holds (iterate/sdk auth.ts, GUESTS).
+const GUEST_HOST_ACCESS_TOKEN_SECONDS = 4 * 3600;
 // The library writes a client again at a token exchange past half of this, so twice a grant's idle
 // life keeps every client that still has a grant.
 const CLIENT_REGISTRATION_SECONDS = 2 * SESSION_IDLE_SECONDS;
@@ -381,8 +387,8 @@ export function grantLifetimeOf(
   | "guest_no_refresh"
   | "mind_no_refresh" {
   const deadline = deadlineOf(grant);
-  // A GUEST'S 15 MINUTES ARE ALL A GRANT GIVES: no refresh token (0 is the library's "none"), and
-  // one a grant got before this rule renews nothing. The next 15 minutes are earned at the
+  // A GUEST'S 4 HOURS ARE ALL A GRANT GIVES: no refresh token (0 is the library's "none"), and
+  // one a grant got before this rule renews nothing. The next 4 hours are earned at the
   // authorization endpoint, where the cookie, the block and the bounds are asked again
   // (./guest-sign-in.ts). Any other host sign-in keeps the library's refresh token: an MCP client
   // of an app's host renews by it.

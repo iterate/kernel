@@ -49,7 +49,7 @@ import {
  *  one they typed, and nothing about whom is checked. A guest is never a member and never a
  *  principal. So that name alone must open nothing: check what the visitor holds (a share link's
  *  secret, say) before you serve, and check it again on every page load. A guest's session on
- *  your host lasts 15 minutes and is renewed with no question while the browser comes back, and
+ *  your host lasts 4 hours and is renewed with no question while the browser comes back, and
  *  only while your app's description still names "guest"; your check is what ends a guest's
  *  reach when a link ends. A member's passkey counts at every app: a member who is signed in
  *  comes in as the member, never as a guest. Name the other ways beside "guest" in `signIn`

@@ -30,7 +30,7 @@ export function clientOf(request: Request): string {
 /** `host-client` is asked with no client: the boundary asks for a visitor it does not name, so
  *  the stack's own count holds it. `guest-session` is counted for `guest`, the guest's user id,
  *  and never for an address: the guests of one office come from one address. One guest gets 6 in
- *  the window: a session lasts 15 minutes, on each host the guest has open. `stackBound`: the
+ *  the window: a session lasts 4 hours, on each host the guest has open. `stackBound`: the
  *  stack's bound for its guests, from its config; 120 for every other kind. */
 export async function admitted(
   env: Env,

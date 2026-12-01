@@ -23,10 +23,11 @@
 //                                form's cookie and state makes nobody, and shows the form anew
 //
 // ONCE A BROWSER. The cookie lasts 30 days from the browser's last visit, so the name is asked
-// once. A guest's session on an app's host lasts 15 minutes (./oauth.ts), and the next one comes
-// with no question: the host sends the browser here, and the cookie answers. That is when an app
-// checks again what the guest holds. A renewal stops when the app no longer names guests, an
-// owner blocks the guest, or the stack's bound is reached.
+// once. A guest's session on an app's host lasts 4 hours (./oauth.ts), and the next one comes
+// with no question: the host sends the browser here, and the cookie answers. A renewal stops
+// when the app no longer names guests, an owner blocks the guest, or the stack's bound is
+// reached; the first two also end a session that is not over, at its next request (./oauth.ts
+// `tokenIdentity`).
 //
 // SOMEONE ALREADY SIGNED IN IS NEVER MADE A GUEST. A browser with a session of the mind's own gets
 // no form: an app that takes guests and also names that person's method has let them in as
@@ -37,7 +38,7 @@
 // guests an address, and 6 sessions a guest, so that no one cookie uses up the stack's number
 // (./device/limits.ts). At a bound the page says to try again in ten minutes, and the mind gets
 // one `account/guest-refused` for that reason in that window. A guest's grant holds no refresh
-// token: every next 15 minutes are asked for here.
+// token: every next 4 hours are asked for here.
 import { sameOriginPath } from "iterate/lib";
 import { DISPLAY_NAME_MAX_CHARACTERS, displayNameOf } from "iterate/principal";
 import { AccountFacts } from "./account-facts.ts";

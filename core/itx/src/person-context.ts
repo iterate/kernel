@@ -542,9 +542,11 @@ export async function personItxSession(args: {
 
 /** WHEN A PERSON'S SOCKET ENDS AT THE LATEST. A sign-in's end ends the socket. One case differs:
  *  a GUEST whose reach a facet is asked about (`admissionOf`: the app's answer named `admits`).
- *  A guest's sign-in on an app's host lasts 15 minutes and is renewed only by a page load
- *  (core/auth-worker/src/guest-sign-in.ts), so its end cut every guest out of a call four times
- *  an hour, while the call's own check said that the guest was still in. For such a socket the
+ *  A guest's sign-in on an app's host is renewed only by a page load
+ *  (core/auth-worker/src/guest-sign-in.ts). It lasted 15 minutes until 1 Dec 2026, so its end
+ *  cut every guest out of a call four times an hour, while the call's own check said that the
+ *  guest was still in; it lasts 4 hours now, and this rule still holds a socket that was opened
+ *  late in a sign-in. For such a socket the
  *  facet's answer is what ends it (asked on the socket's traffic at most every `ADMITS_EVERY_MS`,
  *  and a session with no traffic is probed, which is traffic): a link that ends, ends the socket.
  *  The sign-in's renewal is not asked while the socket is open, so the socket itself reads

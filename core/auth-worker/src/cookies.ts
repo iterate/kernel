@@ -296,7 +296,7 @@ export const clearSessionCookie = cookie(SESSION_COOKIE, "", 0);
 // A GUEST'S COOKIE (./guest-sign-in.ts) is kept apart from the session's, and proves nothing: the
 // authorization endpoint alone reads it (./authorize.ts), for a host's own sign-in whose app names
 // guests. It holds no row: the user id, the key of the guest's row and the name they typed, signed.
-// It outlives a guest's 15 minutes on an app's host (./oauth.ts), so that a browser that comes back
+// It outlives a guest's 4 hours on an app's host (./oauth.ts), so that a browser that comes back
 // is the same guest and is asked for no name again: 30 days from the browser's last visit.
 const GUEST_COOKIE = "__Host-iterate-auth-guest-session";
 const GUEST_SECONDS = 30 * 24 * 3600;

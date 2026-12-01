@@ -215,7 +215,7 @@ test("another site's answer is never shown the form anew: no name, no next and n
   expect(people()).toEqual([]);
 });
 
-test("two browsers with two names are two people, each with a name, an event and 15 minutes on the app's host", async () => {
+test("two browsers with two names are two people, each with a name, an event and 4 hours on the app's host", async () => {
   const { env, people } = stackOf();
   const meet = await hostSignInOf(env, MEET, "guest passkey");
   const bob = await joined(env, meet.next, "Bob");
@@ -269,7 +269,7 @@ test("two browsers with two names are two people, each with a name, an event and
     name: "Bob",
   });
   const seconds = identity!.expiresAt - Date.now() / 1000;
-  expect(seconds > 880 && seconds <= 900).toBe(true);
+  expect(seconds > 14_380 && seconds <= 14_400).toBe(true);
 
   // a name is one clean line of at most 40 characters, whatever was typed
   const eves = await tokenIdentity(env, await meet.tokenFor(await meet.ask(eve.cookie)), MEET);
@@ -469,18 +469,18 @@ test("a member whose browser was a guest before is the member, never that guest,
   });
 });
 
-test("a guest's code gives 15 minutes and no refresh token", async () => {
+test("a guest's code gives 4 hours and no refresh token", async () => {
   const { env } = stackOf();
   const meet = await hostSignInOf(env, MEET, "guest");
   const bob = await joined(env, meet.next, "Bob");
   const tokens = await meet.tokensFor(await meet.ask(bob.cookie));
-  expect(tokens).toMatchObject({ access_token: expect.any(String), expires_in: 900 });
+  expect(tokens).toMatchObject({ access_token: expect.any(String), expires_in: 14_400 });
   expect(tokens).not.toHaveProperty("refresh_token");
   // the rule itself: nothing renews a guest's grant, and any other host sign-in is as it was
   const guest = { userId: "user_1", email: "guest:abc", method: "guest" } as const;
   const at = { host: true, now: Date.now() };
   expect(grantLifetimeOf(guest, { ...at, refresh: false })).toEqual({
-    accessTokenTTL: 900,
+    accessTokenTTL: 14_400,
     refreshTokenTTL: 0,
   });
   expect(grantLifetimeOf(guest, { ...at, refresh: true })).toBe("guest_no_refresh");
