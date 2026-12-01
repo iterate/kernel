@@ -391,5 +391,7 @@ async function itxSession(args: {
     caller: { ...caller, via: { appPage: url.hostname } },
     endsAt,
     endReason: "the sign-in for this session ended: sign in again",
+    // A page asks `itx.config.<method>` many times a minute: none of it runs in the root's object.
+    stateless: true,
   });
 }

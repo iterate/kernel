@@ -1,11 +1,12 @@
 import { newWebSocketRpcSession, type RpcTarget } from "capnweb";
 import type { Caller } from "./caller.ts";
+import { newChain } from "./cause.ts";
 import { DurableObjectNameCodec } from "./context/paths.ts";
 import { disposeRpcStub } from "./context/rpc-stubs.ts";
 import { endWhenSilent } from "./end-when-silent.ts";
 import { truncateCloseReason } from "./context/websocket-close.ts";
 import { contexts } from "./host.ts";
-import { IterateContextRpcTarget } from "./iterate-context.ts";
+import { IterateContextRpcTarget, statelessReach } from "./iterate-context.ts";
 
 // The longest delay a timer takes (2^31 − 1 ms).
 const MAX_TIMER_MS = 2 ** 31 - 1;
@@ -28,15 +29,34 @@ export function serveSession(
     onFrame?: () => string | void | Promise<string | void>;
     // `teardown` ends with the session: a lend made through another caller on it ends with it too.
     root?: (context: IterateContextRpcTarget, teardown: SessionTeardown) => RpcTarget;
+    // THE SESSION'S CALLS ARE RESOLVED HERE, IN THIS INVOCATION, as loaded code's are
+    // (./iterate-context.ts `statelessReach`): a worker's verb (`itx.config.<method>`) and a
+    // portable root run with no context's Durable Object on their way, and only a call into a
+    // context's own root goes to that context. Without it every call of the session is an
+    // `invoke` on the session's context, which then runs the mind's loaded code in its own
+    // invocation: on 1 Dec 2026 the open Dash pages held the root's answers that way.
+    // Who asks stays `caller`, and the table's rows decide as they do there.
+    stateless?: true;
   },
 ): Response {
   const teardown = new SessionTeardown();
+  const namespace = contexts();
+  const resolverOf = session.stateless && statelessReach(namespace, ctx);
   const context = new IterateContextRpcTarget(
-    contexts(),
+    namespace,
     DurableObjectNameCodec.address(session.path || "/"),
     teardown,
     (promise) => ctx.waitUntil(promise),
     session.caller,
+    // A call with no cause starts a chain of its own, as it does at a context
+    // (./iterate-context-durable-object.ts `invoke`).
+    resolverOf &&
+      ((address, caller, expression) =>
+        resolverOf(
+          address,
+          caller.cause ? caller : { ...caller, cause: newChain("a call") },
+          expression,
+        )),
   );
   const root = session.root?.(context, teardown) ?? context;
   const pair = new WebSocketPair();

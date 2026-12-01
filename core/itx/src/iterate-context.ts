@@ -110,11 +110,25 @@ export interface IterateContextRpcTarget extends Omit<BuiltInScope, "cd" | "face
   contexts: IterateContextApi["contexts"];
 }
 
-type StatelessReach = (
+export type StatelessReach = (
   address: DurableObjectAddress,
   caller: Caller,
   expression: ItxExpression,
 ) => ItxExpressionResolver | undefined;
+
+/** A CALL RESOLVED IN THE INVOCATION THAT ASKS, with no context's Durable Object on its way: the
+ *  context's table is read from a snapshot, and a worker's verb and a portable root are walked
+ *  here. A call into the context's own root skips the resolver, which would only send it on after
+ *  building every portable root. A terminal fetch keeps the resolver's fetch channel and retry. */
+export function statelessReach(
+  namespace: IterateContextNamespace,
+  ctx: DurableObjectState | ExecutionContext,
+): StatelessReach {
+  return (address, caller, expression) =>
+    entersOwnRoot(expression) && itxExpressionStepName(expression.at(-1)) !== "fetch"
+      ? undefined
+      : statelessResolverFor({ namespace, address, caller, ctx });
+}
 
 export class IterateContextRpcTarget extends RpcTarget {
   readonly #contextNamespace: IterateContextNamespace;
@@ -651,17 +665,7 @@ export class ItxEntrypoint extends cloudflareWorkers.WorkerEntrypoint<
       new SessionTeardown(),
       (p) => this.ctx.waitUntil(p),
       this.#caller(address, parseCause(cause)),
-      // A call into the context's own root skips the resolver, which would only send it on after
-      // building every portable root. A terminal fetch keeps the resolver's fetch channel and retry.
-      (at, caller, expression) =>
-        entersOwnRoot(expression) && itxExpressionStepName(expression.at(-1)) !== "fetch"
-          ? undefined
-          : statelessResolverFor({
-              namespace,
-              address: at,
-              caller,
-              ctx: this.ctx,
-            }),
+      statelessReach(namespace, this.ctx),
       true,
     );
   }
