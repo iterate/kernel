@@ -460,6 +460,7 @@ export class IterateContextRpcTarget extends RpcTarget {
     if (isLiveCallback) {
       const row: StreamEventInput = {
         type: "events.iterate.com/itx/subscription-configured",
+        ephemeral: true,
         payload: {
           name,
           target: ["itx", "builtins", "rpcStubs", ["get", rpcStubKey]],

@@ -22,6 +22,7 @@ import {
   type EventCopy,
   rowsPushingFacet,
   type Subscription,
+  subscriptionRowFromEvent,
   targetIsAnotherService,
   targetIsLentCallback,
   targetOwnsProgress,
@@ -214,6 +215,9 @@ export class SubscriptionDelivery {
   readonly #abortIncarnation: SubscriptionDeliveryDeps["abortIncarnation"];
   readonly #metrics: Metrics;
   readonly #deliveryRecordByName = new Map<string, SubscriptionDeliveryRecord>();
+  // In-memory rows for ephemeral live-callback subscriptions: never persisted to SQLite;
+  // restored across DO hibernation from the pager WebSocket's attachment.
+  readonly #liveSubscriptions = new Map<string, Subscription>();
   // Per name and outside the record: the loop that was draining a replaced row goes on to deliver the
   // replacement, so the lock outlives `#forgetSubscription`. A second kick joins the running loop.
   readonly #cursorDeliveryLoops = new Map<string, Promise<void>>();
@@ -236,6 +240,28 @@ export class SubscriptionDelivery {
       this.#deliveryRecordFor(name).cursor = cursor;
     for (const [name, delivery] of this.#stream.storage.listSubscriptionDeliveries())
       this.#deliveryRecordFor(name).deliveries.set(delivery.offset, delivery);
+  }
+
+  liveSubscriptions(): ReadonlyMap<string, Subscription> {
+    return this.#liveSubscriptions;
+  }
+
+  restoreLiveSubscriptions(entries: readonly { name: string; row: Subscription }[]): void {
+    const durable = this.#stream.coreReducedState.subscriptions;
+    for (const { name, row } of entries)
+      if (!Object.hasOwn(durable, name)) this.#liveSubscriptions.set(name, row);
+  }
+
+  #subscription(name: string): Subscription | undefined {
+    return this.#stream.coreReducedState.subscriptions[name] ?? this.#liveSubscriptions.get(name);
+  }
+
+  #allSubscriptionEntries(): [string, Subscription][] {
+    const durable = this.#stream.coreReducedState.subscriptions;
+    const entries: [string, Subscription][] = Object.entries(durable);
+    for (const [name, row] of this.#liveSubscriptions)
+      if (!Object.hasOwn(durable, name)) entries.push([name, row]);
+    return entries;
   }
 
   #deliveryRecordFor(name: string): SubscriptionDeliveryRecord {
@@ -320,10 +346,36 @@ export class SubscriptionDelivery {
           break;
         }
         case "events.iterate.com/itx/subscription-configured": {
+          const payload = event.payload as {
+            name: string;
+            target: unknown;
+            ifConfiguredAtOffset?: number;
+          };
+          const name = payload.name;
+          if (event.ephemeral) {
+            if (payload.target === null) {
+              const existing = this.#liveSubscriptions.get(name);
+              if (
+                existing &&
+                (!("ifConfiguredAtOffset" in payload) ||
+                  existing.configuredAtOffset === payload.ifConfiguredAtOffset)
+              ) {
+                this.#liveSubscriptions.delete(name);
+                this.#deliveryRecordByName.delete(name);
+              }
+            } else {
+              const row = subscriptionRowFromEvent(state, event);
+              if (row) {
+                this.#liveSubscriptions.set(name, row);
+                this.#deliveryRecordByName.delete(name);
+              }
+            }
+            break;
+          }
+          this.#liveSubscriptions.delete(name);
           mayHaveClaimed = true;
           // A row that owns its progress is evaluated now, whatever its `consumes` says, so `itx.facets.get(name)`
           // answers before its first consumed event. A cursor row that asked for history is delivered now.
-          const name = (event.payload as { name: string }).name;
           this.#forgetSubscription(name);
           const row = rows[name];
           if (!row) break;
@@ -343,7 +395,7 @@ export class SubscriptionDelivery {
         }
       }
     }
-    for (const [name, row] of Object.entries(rows)) {
+    for (const [name, row] of this.#allSubscriptionEntries()) {
       if (row.halted) continue;
       const record = this.#deliveryRecordFor(name);
       const events = freshEvents.filter((event) => rowTakes(row, event));
@@ -433,7 +485,7 @@ export class SubscriptionDelivery {
         const current = this.#deliveryRecordByName.get(name);
         const push = current?.pendingPush;
         if (current) current.pendingPush = undefined;
-        const row = this.#stream.coreReducedState.subscriptions[name];
+        const row = this.#subscription(name);
         // A push already waiting into a halted row would stack a second halt on the first.
         if (!push || !row || row.halted) return;
         if (push.droppedEvents > 0)
@@ -578,6 +630,7 @@ export class SubscriptionDelivery {
   forgetEverySubscription(): void {
     this.#stream.storage.deleteEverySubscriptionRow();
     this.#deliveryRecordByName.clear();
+    this.#liveSubscriptions.clear();
     this.#reconcileAlarm();
   }
 
@@ -588,7 +641,7 @@ export class SubscriptionDelivery {
   async liveCallbacks() {
     const state = this.#stream.coreReducedState;
     const calls = await Promise.all(
-      Object.entries(state.subscriptions).map(async ([name, row]) => {
+      this.#allSubscriptionEntries().map(async ([name, row]) => {
         if (!targetIsLentCallback(state, row)) return undefined;
         try {
           const { head, call } = await this.#evaluateTargetHeadForRow(name, row);
@@ -723,9 +776,9 @@ export class SubscriptionDelivery {
     if (
       events.every((event) => event.ephemeral) ||
       !this.#isStillTheRow(name, row) ||
-      state.subscriptions[name]!.halted ||
-      this.#stream.versionEnded() ||
       targetIsLentCallback(state, row) ||
+      state.subscriptions[name]?.halted ||
+      this.#stream.versionEnded() ||
       this.cursor(name)?.facetCatchUpOwed
     )
       return;
@@ -840,10 +893,9 @@ export class SubscriptionDelivery {
   }
 
   #isStillTheRow(name: string, row: Subscription): boolean {
-    return (
-      this.#stream.coreReducedState.subscriptions[name]?.configuredAtOffset ===
-      row.configuredAtOffset
-    );
+    const durable = this.#stream.coreReducedState.subscriptions[name];
+    if (durable) return durable.configuredAtOffset === row.configuredAtOffset;
+    return this.#liveSubscriptions.get(name) === row;
   }
 
   // Chained after this row's in-flight delivery; a catch-up that fails is reported, and the alarm

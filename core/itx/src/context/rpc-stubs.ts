@@ -43,6 +43,7 @@ import {
   type ItxExpressionRewriteRule,
   normalizeRewriteRuleConfigured,
 } from "./itx-expression-rewriting.ts";
+import type { Subscription } from "../stream/core-processor.ts";
 
 export const RPC_STUB_PAGER_WEBSOCKET_HEADER = "x-itx-rpc-stub-pager";
 // `redial`: the lender's session lost its pager and dials again, with the events of its first dial.
@@ -213,7 +214,12 @@ export function eventsOfARedial(
       const row = Object.hasOwn(rows.subscriptionTargets, name)
         ? rows.subscriptionTargets[name]
         : undefined;
-      return own(row, target, unset.subscriptions.includes(name)) && !stands(row);
+      // An ephemeral live-callback subscription lives in memory only and leaves no KV unset record
+      // on close or DO reset, so a redial re-establishes it whenever no row currently holds `name`.
+      return (
+        own(row, target, event.ephemeral === true || unset.subscriptions.includes(name)) &&
+        !stands(row)
+      );
     }
     if (event.type === "events.iterate.com/itx/fetch-route-configured") {
       // the lender's own row of this type (above)
@@ -296,7 +302,12 @@ export type BorrowedRpcStub = RpcStubFetchTransport & {
   dup?(): BorrowedRpcStub;
 };
 
-type RpcStubPagerRecord = { rpcStubKey: string };
+export type RpcStubLiveSubscription = { name: string; row: Subscription };
+
+type RpcStubPagerRecord = {
+  rpcStubKey: string;
+  liveSubscription?: RpcStubLiveSubscription;
+};
 
 export function disposeRpcStub(x: unknown): void {
   (x as Partial<Disposable> | null)?.[Symbol.dispose]?.();
@@ -329,6 +340,7 @@ export class RpcStubDirectory {
     events: StreamEventInput[],
     lend: { rpcStubKey: string; redial: boolean; onlyFrom?: string; lenderStamp?: LenderStamp },
   ) => void;
+  readonly #liveSubscriptionFor?: (rpcStubKey: string) => RpcStubLiveSubscription | undefined;
 
   constructor(deps: {
     ctx: Pick<DurableObjectState, "acceptWebSocket" | "getWebSockets">;
@@ -345,12 +357,15 @@ export class RpcStubDirectory {
         lenderStamp?: LenderStamp;
       },
     ) => void;
+    /** Returns the in-memory live subscription for `rpcStubKey`, stored on the hibernatable socket. */
+    liveSubscriptionFor?: (rpcStubKey: string) => RpcStubLiveSubscription | undefined;
   }) {
     this.#ctx = deps.ctx;
     this.#onPresence = deps.onPresence;
     this.#unsetWhatNamesRpcStub = deps.unsetWhatNamesRpcStub;
     this.#rpcStubFetch = deps.rpcStubFetch;
     this.#appendEvents = deps.appendEvents;
+    this.#liveSubscriptionFor = deps.liveSubscriptionFor;
   }
 
   lendRpcStub(input: { rpcStubKey: string; stub: BorrowedRpcStub }): void {
@@ -447,6 +462,17 @@ export class RpcStubDirectory {
         { status: code ? 409 : 500 },
       );
     }
+    // Persist the in-memory live subscription on the hibernatable socket so it survives hibernation
+    // with zero SQLite writes.
+    const liveSubscription = this.#liveSubscriptionFor?.(rpcStubKey);
+    if (liveSubscription) {
+      try {
+        pair[1].serializeAttachment({ rpcStubKey, liveSubscription } satisfies RpcStubPagerRecord);
+      } catch {
+        // Exceeds Cloudflare's 2 KiB attachment ceiling (e.g. a very long `consumes` list);
+        // keep `{ rpcStubKey }` so the subscription still works while resident.
+      }
+    }
     // One pager per key, the newest winning, enforced once it is visible (a concurrent provide's is
     // not yet). A page in flight is the key's, so it is sent again down this pager.
     for (const ws of this.#rpcStubPagerSockets())
@@ -494,6 +520,12 @@ export class RpcStubDirectory {
         ...this.#rpcStubPagerRecords().map((record) => record.rpcStubKey),
       ]),
     ];
+  }
+
+  liveSubscriptions(): RpcStubLiveSubscription[] {
+    return this.#rpcStubPagerRecords().flatMap((record) =>
+      record.liveSubscription ? [record.liveSubscription] : [],
+    );
   }
 
   #rpcStubPagerSockets(): WebSocket[] {

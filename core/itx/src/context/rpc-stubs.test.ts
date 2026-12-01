@@ -505,6 +505,40 @@ test("a redial hands on the same stamp as the first dial", () => {
   });
 });
 
+test("an ephemeral live-callback subscription redials back when absent (no KV unset record), skips when standing, and never clobbers another target", () => {
+  const EPHEMERAL_HEARS: StreamEventInput = {
+    type: "events.iterate.com/itx/subscription-configured",
+    ephemeral: true,
+    payload: { name: "bridge-hears", target: LEND },
+  };
+  expect(eventsOfARedial([EPHEMERAL_HEARS], rows({}), NOTHING)).toEqual([EPHEMERAL_HEARS]);
+  expect(eventsOfARedial([EPHEMERAL_HEARS], rows({ hears: LEND }), NOTHING)).toEqual([]);
+  expect(eventsOfARedial([EPHEMERAL_HEARS], rows({ hears: ELSEWHERE }), NOTHING)).toEqual([]);
+});
+
+test("liveSubscriptions() reads serialized live subscriptions back from hibernatable pager sockets", () => {
+  const row = {
+    target: ["itx", "builtins", "rpcStubs", ["get", "subscription:sub-1"]] as ItxExpression,
+    consumes: ["events.iterate.com/test/ping"],
+    configuredAtOffset: 42,
+  };
+  const openSocket = {
+    readyState: WebSocket.OPEN,
+    deserializeAttachment: () => ({
+      rpcStubKey: "subscription:sub-1",
+      liveSubscription: { name: "sub-1", row },
+    }),
+  } as unknown as WebSocket;
+  const directory = new RpcStubDirectory({
+    ctx: { acceptWebSocket: () => {}, getWebSockets: () => [openSocket] },
+    onPresence: () => {},
+    unsetWhatNamesRpcStub: () => {},
+    rpcStubFetch: {} as ConstructorParameters<typeof RpcStubDirectory>[0]["rpcStubFetch"],
+    appendEvents: () => {},
+  });
+  expect(directory.liveSubscriptions()).toEqual([{ name: "sub-1", row }]);
+});
+
 /** An attach of all three rows by the key `key:k1`, which takes the name only from itself. */
 function attachOnlyFromKeyOne(input: { rows: ReturnType<typeof rows>; redial?: boolean }) {
   let record: UnsetByClose | undefined = UNSET;

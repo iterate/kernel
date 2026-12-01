@@ -332,6 +332,70 @@ export function reduceCoreEventBatch(
   return state;
 }
 
+// Builds a subscription row from a normalized `events.iterate.com/itx/subscription-configured`
+// event (with a non-null `target`). Shared between the core reduce (durable subscriptions) and
+// `SubscriptionDelivery` (in-memory live-callback subscriptions).
+export function subscriptionRowFromEvent(
+  state: CoreState,
+  event: StreamEvent,
+): Subscription | undefined {
+  const payload = (event.payload || {}) as Record<string, unknown>;
+  if (payload.target === null) return undefined;
+  const name = payload.name as string;
+  const consumes = payload.consumes as string[] | undefined;
+  const afterOffset = payload.afterOffset as number | undefined;
+  const ordered = payload.ordered as false | undefined;
+  const copyTarget = CopyTarget.safeParse(payload.target);
+  const copy = copyTarget.success ? copyTarget.data : undefined;
+  const filter = payload.filter as string | undefined;
+  const configuredTarget: ItxExpression = copy
+    ? ["itx", ["cd", copy.path]]
+    : normalizedItxExpression(payload.target as ItxExpressionInput);
+  const { target, hostedFacet } = elideHostedFacetSource(
+    configuredTarget,
+    resolveThroughState(state, configuredTarget),
+  );
+  // A live callback's row names who lent the callback, by the platform's stamp on its event
+  // (the attach stamps it with the lender: rpc-stubs.ts `lenderStamp`), never by the payload.
+  // A member's own session, or a person's one-context view (`onBehalfOf` with neither `run`
+  // nor `call`). Code that ran for someone holds its callback itself: they have no page here.
+  const { principal, onBehalfOf } = event.source;
+  const personsView =
+    onBehalfOf && !onBehalfOf.run && !onBehalfOf.call ? onBehalfOf : undefined;
+  const lender = principal ? event.source : personsView;
+  const heldBy =
+    lender?.principal &&
+    jsonEqual(configuredTarget, [
+      "itx",
+      "builtins",
+      "rpcStubs",
+      ["get", `subscription:${name}`],
+    ])
+      ? {
+          principal: lender.principal,
+          // oxlint-disable-next-line iterate/simple-truthiness-check -- canonical subscription row (serialized to the JSON checkpoint, compared with jsonEqual which counts keys): an absent optional field must stay absent, not `field: undefined`
+          ...(lender.via && { via: lender.via }),
+        }
+      : undefined;
+  return {
+    target,
+    // oxlint-disable-next-line iterate/simple-truthiness-check -- canonical subscription row (serialized to the JSON checkpoint, compared with jsonEqual which counts keys): an absent optional field must stay absent, not `field: undefined`
+    ...(consumes && { consumes }),
+    configuredAtOffset: event.offset,
+    // oxlint-disable-next-line iterate/simple-truthiness-check -- canonical subscription row (serialized to the JSON checkpoint, compared with jsonEqual which counts keys): an absent optional field must stay absent, not `field: undefined`
+    ...(afterOffset !== undefined && { afterOffset }),
+    ...(ordered === false && { ordered }),
+    // oxlint-disable-next-line iterate/simple-truthiness-check -- canonical subscription row (serialized to the JSON checkpoint, compared with jsonEqual which counts keys): an absent optional field must stay absent, not `field: undefined`
+    ...(copy && { copy }),
+    // oxlint-disable-next-line iterate/simple-truthiness-check -- canonical subscription row (serialized to the JSON checkpoint, compared with jsonEqual which counts keys): an absent optional field must stay absent, not `field: undefined`
+    ...(filter && { filter }),
+    // oxlint-disable-next-line iterate/simple-truthiness-check -- canonical subscription row (serialized to the JSON checkpoint, compared with jsonEqual which counts keys): an absent optional field must stay absent, not `field: undefined`
+    ...(hostedFacet && { hostedFacet }),
+    // oxlint-disable-next-line iterate/simple-truthiness-check -- canonical subscription row (serialized to the JSON checkpoint, compared with jsonEqual which counts keys): an absent optional field must stay absent, not `field: undefined`
+    ...(heldBy && { heldBy }),
+  };
+}
+
 // `undefined` keeps the state: the host detects change by identity, so a no-op must not return a
 // fresh object (it would rewrite the checkpoint and publish a live-state delta). Ephemeral control
 // events are ignored: they would vanish from any rebuild.
@@ -510,58 +574,7 @@ function reduceCoreEvent(
           return undefined;
         return state.subscriptions[name] ? withSubscription(name, undefined) : undefined;
       }
-      const consumes = payload.consumes as string[] | undefined;
-      const afterOffset = payload.afterOffset as number | undefined;
-      const ordered = payload.ordered as false | undefined;
-      const copyTarget = CopyTarget.safeParse(payload.target);
-      const copy = copyTarget.success ? copyTarget.data : undefined;
-      const filter = payload.filter as string | undefined;
-      const configuredTarget: ItxExpression = copy
-        ? ["itx", ["cd", copy.path]]
-        : normalizedItxExpression(payload.target as ItxExpressionInput);
-      const { target, hostedFacet } = elideHostedFacetSource(
-        configuredTarget,
-        resolveThroughState(state, configuredTarget),
-      );
-      // A live callback's row names who lent the callback, by the platform's stamp on its event
-      // (the attach stamps it with the lender: rpc-stubs.ts `lenderStamp`), never by the payload.
-      // A member's own session, or a person's one-context view (`onBehalfOf` with neither `run`
-      // nor `call`). Code that ran for someone holds its callback itself: they have no page here.
-      const { principal, onBehalfOf } = event.source;
-      const personsView =
-        onBehalfOf && !onBehalfOf.run && !onBehalfOf.call ? onBehalfOf : undefined;
-      const lender = principal ? event.source : personsView;
-      const heldBy =
-        lender?.principal &&
-        jsonEqual(configuredTarget, [
-          "itx",
-          "builtins",
-          "rpcStubs",
-          ["get", `subscription:${name}`],
-        ])
-          ? {
-              principal: lender.principal,
-              // oxlint-disable-next-line iterate/simple-truthiness-check -- canonical subscription row (serialized to the JSON checkpoint, compared with jsonEqual which counts keys): an absent optional field must stay absent, not `field: undefined`
-              ...(lender.via && { via: lender.via }),
-            }
-          : undefined;
-      return withSubscription(name, {
-        target,
-        // oxlint-disable-next-line iterate/simple-truthiness-check -- canonical subscription row (serialized to the JSON checkpoint, compared with jsonEqual which counts keys): an absent optional field must stay absent, not `field: undefined`
-        ...(consumes && { consumes }),
-        configuredAtOffset: event.offset,
-        // oxlint-disable-next-line iterate/simple-truthiness-check -- canonical subscription row (serialized to the JSON checkpoint, compared with jsonEqual which counts keys): an absent optional field must stay absent, not `field: undefined`
-        ...(afterOffset !== undefined && { afterOffset }),
-        ...(ordered === false && { ordered }),
-        // oxlint-disable-next-line iterate/simple-truthiness-check -- canonical subscription row (serialized to the JSON checkpoint, compared with jsonEqual which counts keys): an absent optional field must stay absent, not `field: undefined`
-        ...(copy && { copy }),
-        // oxlint-disable-next-line iterate/simple-truthiness-check -- canonical subscription row (serialized to the JSON checkpoint, compared with jsonEqual which counts keys): an absent optional field must stay absent, not `field: undefined`
-        ...(filter && { filter }),
-        // oxlint-disable-next-line iterate/simple-truthiness-check -- canonical subscription row (serialized to the JSON checkpoint, compared with jsonEqual which counts keys): an absent optional field must stay absent, not `field: undefined`
-        ...(hostedFacet && { hostedFacet }),
-        // oxlint-disable-next-line iterate/simple-truthiness-check -- canonical subscription row (serialized to the JSON checkpoint, compared with jsonEqual which counts keys): an absent optional field must stay absent, not `field: undefined`
-        ...(heldBy && { heldBy }),
-      });
+      return withSubscription(name, subscriptionRowFromEvent(state, event));
     }
     case "events.iterate.com/itx/subscription-delivery-halted": {
       const row = state.subscriptions[payload.name as string];
@@ -768,13 +781,18 @@ export function normalizeControlEvent(event: StreamEventInput, ownPath: string):
       throw new Error("a run's request is durable: the scriptRuns table is rebuilt from the log");
     return { ...event, payload: RunRequested.parse(event.payload) };
   }
-  if (event.type === "events.iterate.com/itx/subscription-configured")
-    return {
-      ...event,
-      payload: normalizeSubscriptionConfigured(
-        event.payload as Parameters<typeof normalizeSubscriptionConfigured>[0],
-      ),
-    };
+  if (event.type === "events.iterate.com/itx/subscription-configured") {
+    const payload = normalizeSubscriptionConfigured(
+      event.payload as Parameters<typeof normalizeSubscriptionConfigured>[0],
+    );
+    if (
+      event.ephemeral &&
+      payload.target !== null &&
+      !jsonEqual(payload.target, ["itx", "builtins", "rpcStubs", ["get", `subscription:${payload.name}`]])
+    )
+      throw new Error("only live-callback subscriptions may be ephemeral");
+    return { ...event, payload };
+  }
   if (event.type === "events.iterate.com/itx/rewrite-rule-configured") {
     // The reduce keys its compare-and-set off `"ifTarget" in payload`, so the key passes through
     // only when the caller sent one.

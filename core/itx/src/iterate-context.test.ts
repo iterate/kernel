@@ -11,7 +11,7 @@ import { DurableObjectNameCodec } from "./context/paths.ts";
 import type { ClientRpcStub } from "./context/rpc-stub-relay.ts";
 import { isRowOfLend } from "./context/rpc-stubs.ts";
 import { SessionTeardown } from "./session.ts";
-import { CoreContract, reduceCoreEventBatch } from "./stream/core-processor.ts";
+import { CoreContract, subscriptionRowFromEvent } from "./stream/core-processor.ts";
 
 const member = { actor: "user_1", email: "a@example.com" };
 const person = { actor: "user_2", email: "b@example.com" };
@@ -75,6 +75,7 @@ test("a caller names no holder by what it writes in the subscribe input", async 
     appendEvents: [
       {
         type: "events.iterate.com/itx/subscription-configured",
+        ephemeral: true,
         payload: {
           name: "sub-1",
           target: ["itx", "builtins", "rpcStubs", ["get", "subscription:sub-1"]],
@@ -228,9 +229,7 @@ function rowAfterAttach(request: AttachRequest) {
       createdAt: "2026-01-01T00:00:00.000Z",
     };
   });
-  const state = reduceCoreEventBatch([event!], CoreContract.initialState(), (error) => {
-    throw error;
-  });
-  const { heldBy } = state.subscriptions["sub-1"]!;
+  const row = subscriptionRowFromEvent(CoreContract.initialState(), event!);
+  const { heldBy } = row!;
   return { source: event!.source, heldBy };
 }

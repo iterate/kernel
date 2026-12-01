@@ -210,15 +210,20 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     // The DO owns both ends of a lent stub's rule: this sets it, `#unsetWhatNamesRpcStub` un-sets it.
     appendEvents: (events, { rpcStubKey, redial, onlyFrom, lenderStamp }) => {
       const record = `rpc-stub-unset:${rpcStubKey}`;
+      // An ephemeral-only attach (a live-callback subscription) leaves no KV unset record and
+      // touches no SQLite KV on attach or redial.
+      const ephemeralOnly = events.length > 0 && events.every((event) => event.ephemeral);
       appendAtAttach({
         events,
         redial,
         onlyFrom,
         rows: this.#rowsForRpcStubCensus(),
-        record: {
-          read: () => this.ctx.storage.kv.get<UnsetByClose | string[]>(record),
-          end: () => void this.ctx.storage.kv.delete(record),
-        },
+        record: ephemeralOnly
+          ? { read: () => undefined, end: () => {} }
+          : {
+              read: () => this.ctx.storage.kv.get<UnsetByClose | string[]>(record),
+              end: () => void this.ctx.storage.kv.delete(record),
+            },
         append: (kept) =>
           void this.#appendAndRunCommittedEffects(
             kept.map((event) =>
@@ -232,6 +237,12 @@ export class IterateContextDurableObject extends DurableObject<Env> {
             ),
           ),
       });
+    },
+    liveSubscriptionFor: (rpcStubKey) => {
+      if (!rpcStubKey.startsWith("subscription:")) return undefined;
+      const name = rpcStubKey.slice("subscription:".length);
+      const row = this.#subscriptionDelivery.liveSubscriptions().get(name);
+      return row ? { name, row } : undefined;
     },
     // Ephemeral: the log must never claim a socket is open.
     onPresence: (kind, rpcStubKey) => {
@@ -251,13 +262,20 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       rpcStubKey,
       ...this.#rowsForRpcStubCensus(),
     });
-    // Kept until the key's next attach: a redial sets a row again only where this close un-set
-    // it, so a row that somebody removed while the lend was live stays removed (rpc-stubs.ts
-    // `eventsOfARedial`).
-    if (ruleUnsets.length + subscriptionNames.length + fetchRouteNames.length > 0)
+    const durableSubscriptions = this.#stream.coreReducedState.subscriptions;
+    const durableSubscriptionNames = subscriptionNames.filter((name) =>
+      Object.hasOwn(durableSubscriptions, name),
+    );
+    const liveSubscriptionNames = subscriptionNames.filter(
+      (name) => !Object.hasOwn(durableSubscriptions, name),
+    );
+    // Kept until the key's next attach: a redial sets a durable row again only where this close
+    // un-set it, so a row that somebody removed while the lend was live stays removed (rpc-stubs.ts
+    // `eventsOfARedial`). Ephemeral live-callback subscriptions leave no KV record.
+    if (ruleUnsets.length + durableSubscriptionNames.length + fetchRouteNames.length > 0)
       this.ctx.storage.kv.put<UnsetByClose>(`rpc-stub-unset:${rpcStubKey}`, {
         rules: ruleUnsets.map(({ match }) => print(match)),
-        subscriptions: subscriptionNames,
+        subscriptions: durableSubscriptionNames,
         fetchRoutes: fetchRouteNames,
       });
     const unset = (event: StreamEventInput) => {
@@ -273,9 +291,15 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         type: "events.iterate.com/itx/rewrite-rule-configured",
         payload: { match, target: null, ifTarget },
       });
-    for (const name of subscriptionNames)
+    for (const name of durableSubscriptionNames)
       unset({
         type: "events.iterate.com/itx/subscription-configured",
+        payload: { name, target: null },
+      });
+    for (const name of liveSubscriptionNames)
+      unset({
+        type: "events.iterate.com/itx/subscription-configured",
+        ephemeral: true,
         payload: { name, target: null },
       });
     for (const fetchRouteName of fetchRouteNames)
@@ -285,13 +309,21 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       });
   }
 
+  #allSubscriptions() {
+    return {
+      ...Object.fromEntries(this.#subscriptionDelivery.liveSubscriptions()),
+      ...this.#stream.coreReducedState.subscriptions,
+    };
+  }
+
   #rowsForRpcStubCensus(): {
     rules: ItxExpressionRewriteRule[];
     subscriptionTargets: Record<string, ItxExpression>;
     fetchRouteTargets: Record<string, ItxExpression>;
     implicitRoots: ReadonlySet<string>;
   } {
-    const { itxExpressionRewriteRules, subscriptions, fetchRoutes } = this.#stream.coreReducedState;
+    const { itxExpressionRewriteRules, fetchRoutes } = this.#stream.coreReducedState;
+    const subscriptions = this.#allSubscriptions();
     return {
       implicitRoots: this.#implicitRoots,
       rules: Object.values(itxExpressionRewriteRules),
@@ -340,6 +372,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       // The alarm first, so the emptying's reconcile meets the earlier version's alarm and clears it.
       this.#alarmCoordinator.restore(await this.ctx.storage.getAlarm());
       if (this.#stream.owesEmptying()) this.#emptyWhatTheEarlierVersionLeft();
+      // Restore in-memory live-callback subscriptions from hibernatable pager sockets (zero SQLite I/O).
+      this.#subscriptionDelivery.restoreLiveSubscriptions(this.#rpcStubs.liveSubscriptions());
       // Before this incarnation writes anything, so a facet evicted mid-write meets no commit stopped.
       await this.#residency.resetUnclaimedFacetsAtBirth();
       this.#stream.storage.countIncarnation();
@@ -1295,7 +1329,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   }
 
   #subscriptionList(): SubscriptionListEntry[] {
-    return Object.entries(this.#stream.coreReducedState.subscriptions).map(([name, s]) => {
+    return Object.entries(this.#allSubscriptions()).map(([name, s]) => {
       const cursor = this.#subscriptionDelivery.cursor(name);
       return {
         name,

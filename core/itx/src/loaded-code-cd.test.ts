@@ -25,6 +25,7 @@ test("loaded code's cd(path).subscribe with a live callback writes its row throu
           "append",
           {
             type: "events.iterate.com/itx/subscription-configured",
+            ephemeral: true,
             payload: {
               name: "feed",
               target: ["itx", "builtins", "rpcStubs", ["get", "subscription:feed"]],
