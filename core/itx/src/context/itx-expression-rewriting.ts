@@ -906,6 +906,28 @@ type ResolverReach = {
   workersOf: (path: string, caller: Caller, hops: number, vouched: boolean) => unknown;
 };
 
+// THE TABLES THAT A CALL'S ROUTE READ ARE READ TOGETHER THE NEXT TIME. A route reads one table to
+// learn whose table is next, so a call through three contexts waited for three reads, one after
+// the other, whenever their snapshots had ended: the caller's, the root's, then a context's that
+// the read wakes. A route begins the reads its last one made, by where it starts and its first
+// step, and then routes as before: each hop takes the read that is under way (`ruleSnapshots`),
+// and a table the route no longer crosses was read for nothing. A snapshot lasts from when its
+// read was sent, as before.
+const tablesCrossed = new Map<string, readonly string[]>();
+
+function rememberCrossed(crossing: string, paths: readonly string[]): void {
+  tablesCrossed.delete(crossing);
+  tablesCrossed.set(crossing, paths);
+  if (tablesCrossed.size > 1_000) tablesCrossed.delete(tablesCrossed.keys().next().value!);
+}
+
+function crossingOf(path: string, expression: ItxExpression): string {
+  const step = expression[1];
+  const name = itxExpressionStepName(step) || "";
+  const there = name === "cd" && Array.isArray(step) && typeof step[1] === "string" ? step[1] : "";
+  return JSON.stringify([path, name, there]);
+}
+
 export class ItxExpressionResolver {
   // built on first use: a call routed to a context walks none of them
   get #builtIns(): Record<string, unknown> {
@@ -1088,6 +1110,13 @@ export class ItxExpressionResolver {
   // `approved`: the text of the act that this call is said to be (`invokeApproved`).
   async #dispatch(call: ItxExpressionInput, extraArgs: unknown[], approved?: string) {
     for (let routes = 0; routes < SNAPSHOT_REREADS; routes++) {
+      // The gate's read begins with the route's (./read-ahead.ts), and this call takes it: a call
+      // asked the gate only after every table had answered. A context's own read is taken first.
+      const gate = itxHost().acts;
+      const verbRulesAhead =
+        gate && !this.#verbRulesAhead && !this.#caller().platform ? gate.verbRules() : undefined;
+      // a read that fails and that this call does not take fails nothing
+      verbRulesAhead?.catch(() => undefined);
       const routed = await this.#route(call, extraArgs);
       const { route, rules } = routed;
       let { validUntil } = routed;
@@ -1098,7 +1127,7 @@ export class ItxExpressionResolver {
       // where it arrives.
       if (route.kind === "walked") {
         const waited = !approved;
-        approved = await this.#heldUntilApproved(route, rules, approved);
+        approved = await this.#heldUntilApproved(route, rules, approved, verbRulesAhead);
         // The wait is minutes long, and the table may have moved under it: the call is routed
         // again, and must still be the act the member approved.
         if (approved && waited) continue;
@@ -1106,7 +1135,9 @@ export class ItxExpressionResolver {
       // An approved text goes on with a call that is sent on: the context where the call arrives
       // says whether the call still is that act.
       const unasked =
-        route.kind === "located" && !approved ? await this.#facetHandleUnasked(route) : undefined;
+        route.kind === "located" && !approved
+          ? await this.#facetHandleUnasked(call, route, verbRulesAhead)
+          : undefined;
       if (unasked && Date.now() >= unasked.validUntil) continue;
       const value = unasked
         ? unasked.value
@@ -1136,12 +1167,11 @@ export class ItxExpressionResolver {
   // Answered here only when the context's table, read as a snapshot, leaves the name as the
   // built-in, and no approval rule holds it: a row that sends `facets` elsewhere, a mask that
   // refuses it, and a held name all go to the context, which answers as it did.
-  async #facetHandleUnasked(route: {
-    at: string;
-    expression: ItxExpression;
-    extraArgs: unknown[];
-    caller: Caller;
-  }): Promise<{ value: unknown; validUntil: number } | undefined> {
+  async #facetHandleUnasked(
+    call: ItxExpressionInput,
+    route: { at: string; expression: ItxExpression; extraArgs: unknown[]; caller: Caller },
+    verbRulesAhead: Promise<readonly ActRule[]> | undefined,
+  ): Promise<{ value: unknown; validUntil: number } | undefined> {
     const { expression } = route;
     const get = expression[2];
     if (
@@ -1155,6 +1185,10 @@ export class ItxExpressionResolver {
     )
       return undefined;
     try {
+      // the route did not read this table: the next one begins its read with its own
+      const crossing = crossingOf(this.#path, normalizedItxExpression(call));
+      const crossed = tablesCrossed.get(crossing) || [];
+      if (!crossed.includes(route.at)) rememberCrossed(crossing, [...crossed, route.at]);
       const snapshot = await this.#reach.snapshotOf(route.at);
       const fixedPoint = resolveItxExpression(
         () => snapshot.rules,
@@ -1164,7 +1198,7 @@ export class ItxExpressionResolver {
       if (print(fixedPoint) !== print(["itx", "builtins", "facets", get])) return undefined;
       const gate = itxHost().acts;
       if (gate && !route.caller.platform) {
-        const verbRules = await gate.verbRules();
+        const verbRules = await (verbRulesAhead ?? gate.verbRules());
         if (
           verbRules.length > 0 &&
           (await this.#heldBy(verbRules, fixedPoint, [], route.at, snapshot.rules))
@@ -1192,6 +1226,7 @@ export class ItxExpressionResolver {
     route: { fixedPoint: ItxExpression; extraArgs: unknown[]; at: string },
     rules: readonly ItxExpressionRewriteRule[],
     approved: string | undefined,
+    verbRulesAhead?: Promise<readonly ActRule[]>,
   ): Promise<string | undefined> {
     const gate = itxHost().acts;
     const caller = this.#caller();
@@ -1201,7 +1236,9 @@ export class ItxExpressionResolver {
         "FORBIDDEN",
         `${name} changed while it waited for a member's approval: call it again`,
       );
-    const verbRules = gate ? await (this.#verbRulesAhead?.() ?? gate.verbRules()) : [];
+    const verbRules = gate
+      ? await (this.#verbRulesAhead?.() ?? verbRulesAhead ?? gate.verbRules())
+      : [];
     const by =
       verbRules.length > 0
         ? await this.#heldBy(verbRules, route.fixedPoint, route.extraArgs, route.at, rules)
@@ -1384,6 +1421,17 @@ export class ItxExpressionResolver {
         caller: callerThere,
       }) as const;
     const own = () => located(this.#path, expression, caller);
+    // `tablesCrossed`: forgotten until this route has answered, so a route that is refused
+    // begins no reads the next time
+    const crossing = crossingOf(this.#path, expression);
+    const crossedBefore = tablesCrossed.get(crossing) || [];
+    tablesCrossed.delete(crossing);
+    for (const path of crossedBefore) void this.#reach.snapshotOf(path).catch(() => undefined);
+    const crossed: string[] = [];
+    const remembered = <Routed>(routed: Routed): Routed => {
+      if (crossed.length > 1) rememberCrossed(crossing, crossed);
+      return routed;
+    };
     let validUntil = Infinity;
     let readAt = Infinity;
     let at = this.#path;
@@ -1399,6 +1447,7 @@ export class ItxExpressionResolver {
       if (liveRules || !entersOwnRoot(entered) || roots().portable.has(enteredRoot)) {
         if (liveRules) rules = liveRules();
         else if (!isBuiltInsRooted(entered)) {
+          crossed.push(at);
           const snapshot = await this.#reach.snapshotOf(at);
           validUntil = Math.min(validUntil, snapshot.expiresAt);
           readAt = Math.min(readAt, snapshot.readAt);
@@ -1408,7 +1457,7 @@ export class ItxExpressionResolver {
           fixedPoint = resolveItxExpression(() => rules, entered, implicitRootsAt(at)).at(-1)!;
         } catch (error) {
           if (errorCode(error) !== "NO_ITX_EXPRESSION_MATCH") throw error;
-          if (hops === 0 && !liveRules) return { route: own(), validUntil, rules };
+          if (hops === 0 && !liveRules) return remembered({ route: own(), validUntil, rules });
           // A refusal the snapshots gave stands only as long as they do. Refusing the config
           // pointer, which only a publication writes, means the mind has published no config.
           if (hops > 0 && error instanceof Error)
@@ -1451,7 +1500,7 @@ export class ItxExpressionResolver {
             : hops > 0 && !portable
               ? located(at, entered, { ...caller, path: origin, cause })
               : own();
-      return { route, validUntil, rules };
+      return remembered({ route, validUntil, rules });
     }
   }
 
