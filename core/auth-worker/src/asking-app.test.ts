@@ -303,6 +303,31 @@ test.for([
   },
 );
 
+test("an app whose row cannot be written is still the app that it said: every request of a page load asks at once, and the store takes one write of a key per second", async () => {
+  const stack = stackWith({ [HOST]: { name: "Guestbook", icon: null } });
+  await hostClientOf(stack.env, HOST);
+  stack.due(HOST);
+  const put = stack.env.OAUTH_KV.put;
+  // the description's row, and the host's client after it
+  stack.env.OAUTH_KV.put = () => Promise.reject(new Error("KV PUT failed: 429 Too Many Requests"));
+  {
+    using web = answers({ name: "Shop", icon: "/icon.svg" });
+    expect(await appOf(stack.env, ORIGIN)).toMatchObject({
+      host: HOST,
+      name: "Shop",
+      icon: `${ORIGIN}/icon.svg`,
+    });
+    expect(web.asked).toHaveLength(1);
+  }
+  // nothing was kept, so the next request asks the app again, and keeps what it says
+  stack.env.OAUTH_KV.put = put;
+  using web = answers({ name: "Shop" });
+  expect(await appOf(stack.env, ORIGIN)).toMatchObject({ name: "Shop", icon: null });
+  expect(web.asked).toHaveLength(1);
+  expect(await appOf(stack.env, ORIGIN)).toMatchObject({ name: "Shop" });
+  expect(web.asked).toHaveLength(1);
+});
+
 test("a row that an issuer kept with a list of domains is read as the patterns of those domains, and never as any address, also while the app does not answer", async () => {
   const stack = stackWith({});
   const key = `iterate-app-description:${HOST}`;

@@ -48,6 +48,7 @@
 // app as the sign-in pages do, and asks no app for it.
 import { APP_DESCRIPTION_PATH, AppDescription } from "iterate/app-description";
 import { domainOfOwnerEmailPattern, isOwnerEmail } from "iterate/mind-config";
+import { reportIssue } from "iterate/lib";
 import type { SignInMethod } from "iterate/principal";
 import { admitted } from "./device/limits.ts";
 import { configOf, type Env, issuerOf } from "./env.ts";
@@ -205,8 +206,16 @@ export async function appOf(env: Env, origin: string): Promise<AskingApp | null>
         { ...(kept || UNHEARD), askAfter: Date.now() + 60_000 };
     // The row goes a day after it was last written: an app that is asked about is written again
     // within five minutes, and a hostname that nobody asks about any more leaves no row.
-    await env.OAUTH_KV.put(key, JSON.stringify(kept), { expirationTtl: 24 * 3600 });
-    if (heard) await keepOnClient(env, origin, { name: kept.name || host, icon: kept.icon });
+    // A row that could not be written is asked for again by the next request: this one has its
+    // answer. Every request of a guest's page load comes here at once (`whoIs` of each asset), and
+    // the store takes one write of a key per second.
+    await env.OAUTH_KV.put(key, JSON.stringify(kept), { expirationTtl: 24 * 3600 }).catch((error) =>
+      reportIssue("asking-app.not-kept", error, { host }),
+    );
+    if (heard)
+      await keepOnClient(env, origin, { name: kept.name || host, icon: kept.icon }).catch((error) =>
+        reportIssue("asking-app.client-not-kept", error, { host }),
+      );
   }
   return {
     host,
