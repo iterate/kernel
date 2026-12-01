@@ -5,6 +5,11 @@
 // as any signed statement. Each rule is on `/minds/<the mind's id>` and names the hostname the
 // member saw. To end a meld is the rule `{ append: [], name }`. To let a mind in is the one
 // default rule, `{ append: ["/minds/<id>/"], name }`: a wider rule is an agent's proposal.
+//
+// A LINK FOR A MIND THAT IS LET IN ALREADY ASKS NO PASSKEY: `/minds?domain=…&mind=<id>` whose id
+// a row lets in says so, with who let it in and when, and shows no form for it. After a press the
+// page comes back with `?let-in=<domain>` or `?ended=<domain>` and says what was done, when a row
+// says the same.
 import { identityKeyIdOf } from "iterate/mind-identity";
 import { publishedMindOf } from "iterate/mind-identity-log";
 import { isMindControlPlaneHostname, isMindId, STATEMENTS_PATH } from "iterate/signed";
@@ -63,8 +68,14 @@ export async function mindsPageResponse(env: Env, request: Request): Promise<Res
   }
   const mind = configOf(env).controlPlaneHostname;
   if (!member) return notMemberPage({ mind, email: session.email });
-  return mindsPage(env, mind, prefill);
+  return mindsPage(env, mind, prefill, {
+    letIn: hostnameOf(url.searchParams.get("let-in")),
+    ended: hostnameOf(url.searchParams.get("ended")),
+  });
 }
+
+const hostnameOf = (value: string | null) =>
+  value && isMindControlPlaneHostname(value) ? value : "";
 
 /** What the identity log of the mind at `domain` lists, for the page to show before the press:
  *  the mind's id, and the ids and labels of the working keys that sign statements, never more,
@@ -88,7 +99,8 @@ async function publishedResponse(env: Env, domain: string): Promise<Response> {
 async function mindsPage(
   env: Env,
   mind: string,
-  prefill: { domain: string; expectedMind: string },
+  asked: { domain: string; expectedMind: string },
+  pressed: { letIn: string; ended: string },
 ): Promise<Response> {
   const { results } = await env.DB.prepare(
     `select m.domain, m.mind, m.append, m.key, m.configured_at, m.pinned_at, m.refused, u.email
@@ -96,6 +108,22 @@ async function mindsPage(
   ).all<MeldRow>();
   const melds = results.filter((row) => row.append !== "[]");
   const ended = results.filter((row) => row.append === "[]");
+  // the link's mind is let in already: its row says so, and the form below is an empty one
+  const already = asked.expectedMind
+    ? melds.find((row) => row.mind === asked.expectedMind)
+    : undefined;
+  const prefill = already ? { domain: "", expectedMind: "" } : asked;
+  // what the press before this page did, said only when a row says the same
+  const done = melds.some((row) => row.domain === pressed.letIn)
+    ? `${text(pressed.letIn)} is let in.`
+    : ended.some((row) => row.domain === pressed.ended)
+      ? `The meld with ${text(pressed.ended)} is ended.`
+      : "";
+  const notice = already
+    ? `<p role="status"><strong>${text(already.domain)} is already let in</strong> (by ${text(already.email || "a member")}, ${minute(already.configured_at)}). Nothing to sign.</p>`
+    : done
+      ? `<p role="status"><strong>${done}</strong></p>`
+      : "";
   const meldItem = (row: MeldRow) => {
     const append = z.array(z.string()).parse(JSON.parse(row.append));
     const refused = row.refused ? Refused.safeParse(JSON.parse(row.refused)).data : undefined;
@@ -121,6 +149,7 @@ async function mindsPage(
     title: `Minds that ${mind} lets in`,
     wide: true,
     body: `<h1>Minds that ${text(mind)} lets in</h1>
+      ${notice}
       ${prefill.domain ? letIn : ""}
       ${
         melds.length
@@ -166,13 +195,16 @@ async function signedRule(mind, name, append) {
   const signed = await signedStatement({ path: "/minds/" + mind, type: "events.iterate.com/mind-meld/configured", payload: { append, name } });
   const answer = await fetch("${STATEMENTS_PATH}", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(signed) });
   if (!answer.ok) throw new Error((await answer.json().catch(() => ({}))).refused || "The rule was not taken.");
-  location.replace("${MINDS_PATH}");
+  location.replace("${MINDS_PATH}?" + new URLSearchParams({ [append.length ? "let-in" : "ended"]: name }));
 }
 // a row by hostname with no id yet: the id that its hostname serves now is the one it ends
-for (const end of document.querySelectorAll("button[data-end]"))
+const letIn = new Map();
+for (const end of document.querySelectorAll("button[data-end]")) {
+  if (end.dataset.mind) letIn.set(end.dataset.mind, end.dataset.end);
   end.addEventListener("click", () =>
     (async () => signedRule(end.dataset.mind || (await published(end.dataset.end)).mind, end.dataset.end, []))()
       .catch((error) => said(error, "The meld did not end.")));
+}
 const form = document.getElementById("let-in");
 const found = document.getElementById("found");
 const requestedDomain = form.domain.defaultValue;
@@ -196,6 +228,8 @@ form.addEventListener("submit", async (event) => {
     const mind = answer.mind;
     if (domain === requestedDomain && expectedMind && mind !== expectedMind)
       throw new Error("This domain publishes a different mind ID from the one in the link.");
+    // a mind that a row of this page lets in already: nothing to review, and no passkey
+    if (letIn.has(mind)) return statusSay(status, letIn.get(mind) + " is already let in. Nothing to sign.");
     const path = "/minds/" + mind + "/";
     found.querySelector("[data-domain]").textContent = domain;
     found.querySelector("[data-mind]").textContent = mind;

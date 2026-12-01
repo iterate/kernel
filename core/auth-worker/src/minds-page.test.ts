@@ -184,10 +184,85 @@ test("a link whose expected identity differs from the published one cannot be ap
   expect(page).toMatchObject({ fetches: ["/keys.json", "/minds/published?domain=peer-three.net"] });
 });
 
-async function openPrefill(expectedMind: string, publishedMind: string) {
+test("a link for a mind that is let in already says so and asks no passkey", async () => {
+  const mind = "a".repeat(64);
+  const row = {
+    domain: "peer-three.net",
+    mind,
+    append: JSON.stringify([`/minds/${mind}/`]),
+    key: null,
+    configured_at: AT,
+    email: OWNER.email,
+  };
+  const { env } = stackOf([row]);
+  const owner = await signedIn(env, OWNER);
+  const body = await (await mindsPageResponse(
+    env,
+    get(`/minds?domain=peer-three.net&mind=${mind}`, owner),
+  ))!.text();
+  expect(body).toContain(
+    `<strong>peer-three.net is already let in</strong> (by ${OWNER.email}, 2026-11-17 09:30 UTC). Nothing to sign.`,
+  );
+  // the form is the empty one, so the page looks nothing up and signs nothing by itself
+  expect(body).not.toContain(`value="peer-three.net"`);
+  expect(body).toContain(`data-expected-mind=""`);
+  expect(body).toContain(`data-end="peer-three.net"`);
+
+  // an ended meld of the same mind lets nobody in: the link asks as before
+  const ended = stackOf([{ ...row, append: "[]" }]).env;
+  const again = await (await mindsPageResponse(
+    ended,
+    get(`/minds?domain=peer-three.net&mind=${mind}`, await signedIn(ended, OWNER)),
+  ))!.text();
+  expect(again).not.toContain("already let in</strong>");
+  expect(again).toContain(`value="peer-three.net"`);
+});
+
+test("a looked-up mind that a row of the page lets in already cannot be signed again", async () => {
+  // a link with no id: only the lookup says which mind the domain is
+  const mind = "a".repeat(64);
+  const page = await openPrefill("", mind, [{ end: "peer-three.net", mind }]);
+  expect(page.found).toMatchObject({ hidden: true });
+  expect(page.status.textContent).toBe("peer-three.net is already let in. Nothing to sign.");
+  await page.click();
+  expect(page.passkey).not.toHaveBeenCalled();
+});
+
+test("after a press the page says what was done, only when a row says the same", async () => {
+  const mind = "a".repeat(64);
+  const rows = [
+    { domain: "peer-three.net", mind, append: `["/minds/${mind}/"]`, configured_at: AT },
+    { domain: "peer-old.net", mind: null, append: "[]", configured_at: AT },
+  ];
+  const { env } = stackOf(rows);
+  const owner = await signedIn(env, OWNER);
+  const bodyOf = async (query: string) =>
+    (await mindsPageResponse(env, get(`/minds?${query}`, owner)))!.text();
+  expect(await bodyOf("let-in=peer-three.net")).toContain(
+    "<strong>peer-three.net is let in.</strong>",
+  );
+  expect(await bodyOf("ended=peer-old.net")).toContain(
+    "<strong>The meld with peer-old.net is ended.</strong>",
+  );
+  for (const query of ["let-in=peer-old.net", "ended=peer-three.net", "let-in=nobody.net"])
+    expect(await bodyOf(query)).not.toContain('<p role="status"><strong>');
+
+  // the press itself leads there
+  const page = await openPrefill(mind, mind);
+  await page.click();
+  expect(page.replaced).toEqual(["/minds?let-in=peer-three.net"]);
+});
+
+async function openPrefill(
+  expectedMind: string,
+  publishedMind: string,
+  ends: { end: string; mind: string }[] = [],
+) {
   const { env } = stackOf([]);
   const domain = "peer-three.net";
-  const path = `/minds?domain=${domain}&mind=${expectedMind}`;
+  const path = expectedMind
+    ? `/minds?domain=${domain}&mind=${expectedMind}`
+    : `/minds?domain=${domain}`;
   const page = (await mindsPageResponse(env, get(path, await signedIn(env, OWNER))))!;
   const script = (await page.text()).match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)![1]!;
   const fields: Record<string, { textContent: string }> = {};
@@ -230,6 +305,7 @@ async function openPrefill(expectedMind: string, publishedMind: string) {
     };
   });
   const fetches: string[] = [];
+  const replaced: string[] = [];
   let posted: string | undefined;
   runInNewContext(script, {
     TextEncoder,
@@ -239,10 +315,10 @@ async function openPrefill(expectedMind: string, publishedMind: string) {
     crypto,
     document: {
       getElementById: (id: string) => ({ status, found, "let-in": form })[id],
-      querySelectorAll: () => [],
+      querySelectorAll: () => ends.map((dataset) => ({ dataset, addEventListener() {} })),
     },
     navigator: { credentials: { get: passkey } },
-    location: { hostname: MIND, replace() {} },
+    location: { hostname: MIND, replace: (to: string) => replaced.push(to) },
     fetch: async (path: string, init?: RequestInit) => {
       fetches.push(init?.method ? `${init.method} ${path}` : path);
       if (path === "/keys.json")
@@ -260,6 +336,7 @@ async function openPrefill(expectedMind: string, publishedMind: string) {
     fields,
     status,
     fetches,
+    replaced,
     passkey,
     click: handlers.click!,
     statement: () => JSON.parse(posted!),
