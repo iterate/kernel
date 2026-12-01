@@ -891,7 +891,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         withTrackedActivity(
           describeItxCallActivity(expression, this.#durableObjectAddress.path, caller),
           {
-            push: (entry) => this.#activityStack.push(entry),
+            push: (entry, createdAt) => this.#activityStack.push(entry, { createdAt }),
             pop: (key) => this.#activityStack.pop({ key }),
           },
           run,
@@ -1783,7 +1783,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     return withTrackedActivity(
       describeFetchActivity(request, options),
       {
-        push: (entry) => this.#activityStack.push(entry),
+        push: (entry, createdAt) => this.#activityStack.push(entry, { createdAt }),
         pop: (key) => this.#activityStack.pop({ key }),
       },
       run,

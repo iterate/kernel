@@ -636,20 +636,34 @@ function describeCrossContextCall(
   };
 }
 
-/** Pushes `entry` before `work()` and pops its key when `work()` settles. */
+/** AN ACTIVITY THAT ENDS SOONER IS NEVER SHOWN. A pill that a page would draw for less is a
+ *  flicker, and showing it is not free: each push and each pop is a live-state delta to every
+ *  watcher and a message on the context's awake socket, and from a stateless resolver a call to
+ *  the context besides. On 1 Dec 2026 that was two extra calls and four deltas for one facet's
+ *  2 ms call of another context's facet. */
+export const ACTIVITY_SHOWN_AFTER_MS = 200;
+
+/** Pushes `entry` once `work()` has run for `ACTIVITY_SHOWN_AFTER_MS`, with the time it started,
+ *  and pops its key when `work()` settles. Work that settles sooner pushes and pops nothing. */
 export async function withTrackedActivity<T>(
   entry: ContextActivityPushedEntry | null,
   hooks: {
-    push: (entry: ContextActivityPushedEntry) => void;
+    push: (entry: ContextActivityPushedEntry, startedAt: string) => void;
     pop: (key: string) => void;
   },
   work: () => Promise<T>,
 ): Promise<T> {
   if (!entry) return work();
-  hooks.push(entry);
+  const startedAt = new Date().toISOString();
+  let pushed = false;
+  const timer = setTimeout(() => {
+    pushed = true;
+    hooks.push(entry, startedAt);
+  }, ACTIVITY_SHOWN_AFTER_MS);
   try {
     return await work();
   } finally {
-    hooks.pop(entry.key);
+    clearTimeout(timer);
+    if (pushed) hooks.pop(entry.key);
   }
 }

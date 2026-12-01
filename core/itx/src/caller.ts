@@ -266,14 +266,25 @@ const bytesFromBase64url = (text: string): Uint8Array<ArrayBuffer> =>
     (c) => c.charCodeAt(0),
   );
 
+// The imported key of each secret and usage, kept: a call that names its caller signs once and is
+// verified at each hop, and the import was a third of both (measured on 1 Dec 2026). The key
+// itself is kept, never the import under way: a promise belongs to the request that made it. A
+// mind signs with one secret, so the bound is never met but by a test.
+const hmacKeys = new Map<string, CryptoKey>();
 async function hmacKey(secret: string, usage: "sign" | "verify") {
-  return crypto.subtle.importKey(
+  const name = `${usage}:${secret}`;
+  const kept = hmacKeys.get(name);
+  if (kept) return kept;
+  const key = await crypto.subtle.importKey(
     "raw",
     encoder.encode(secret),
     { name: "HMAC", hash: "SHA-256" },
     false,
     [usage],
   );
+  if (hmacKeys.size >= 16) hmacKeys.clear();
+  hmacKeys.set(name, key);
+  return key;
 }
 
 export async function signClaims(claims: unknown, secret: string): Promise<string> {

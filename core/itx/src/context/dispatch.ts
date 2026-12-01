@@ -165,6 +165,11 @@ export function itxAnswerDetachedFromSession(
   return copy;
 }
 
+/** What a context answers for a call that ends in a handle: the caller mints the handle itself. */
+export const itxHandleReferenceOf = (expression: ItxExpression): unknown => ({
+  [ITX_HANDLE_REFERENCE_KEY]: expression,
+});
+
 export function materializeItxHandleReference(
   result: unknown,
   invoke: (expression: ItxExpression) => unknown,

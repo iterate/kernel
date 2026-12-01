@@ -15,6 +15,7 @@ import {
 } from "./awake.ts";
 import { buildPortableBuiltIns } from "./built-ins.ts";
 import {
+  ACTIVITY_SHOWN_AFTER_MS,
   CONTEXT_ACTIVITIES_FACET,
   CONTEXT_ACTIVITY_POPPED_TYPE,
   CONTEXT_ACTIVITY_PUSHED_TYPE,
@@ -577,3 +578,36 @@ function fakeAwakeSocketHost() {
     },
   };
 }
+
+test("work that settles before an activity would be shown pushes and pops nothing; longer work is shown from when it started", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2026-12-01T12:00:00.000Z"));
+    const calls: unknown[] = [];
+    const hooks = {
+      push: (entry: { key: string }, startedAt: string) =>
+        calls.push(["push", entry.key, startedAt]),
+      pop: (key: string) => calls.push(["pop", key]),
+    };
+    const entry = describeFetchActivity(new Request("https://example.com/a"))!;
+    const workFor = (ms: number) => () =>
+      new Promise<string>((resolve) => setTimeout(() => resolve("done"), ms));
+
+    const short = withTrackedActivity(entry, hooks, workFor(ACTIVITY_SHOWN_AFTER_MS - 1));
+    await vi.advanceTimersByTimeAsync(ACTIVITY_SHOWN_AFTER_MS * 2);
+    expect({ answer: await short, calls }).toEqual({ answer: "done", calls: [] });
+
+    vi.setSystemTime(new Date("2026-12-01T12:00:10.000Z"));
+    const long = withTrackedActivity(entry, hooks, workFor(ACTIVITY_SHOWN_AFTER_MS + 50));
+    await vi.advanceTimersByTimeAsync(ACTIVITY_SHOWN_AFTER_MS);
+    expect(calls).toEqual([["push", entry.key, "2026-12-01T12:00:10.000Z"]]);
+    await vi.advanceTimersByTimeAsync(50);
+    expect({ answer: await long, calls: calls.slice(1) }).toEqual({
+      answer: "done",
+      calls: [["pop", entry.key]],
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});

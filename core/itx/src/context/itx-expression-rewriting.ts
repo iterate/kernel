@@ -30,7 +30,12 @@ import { isConfigPointerMatch, sha256Hex, type Caller } from "../caller.ts";
 import { ScheduledAppendInput } from "../stream/scheduled-appends.ts";
 import { itxHost } from "../host.ts";
 import { unavailableError } from "../unavailable.ts";
-import { callOn, walkSteps, awaitAnswerReleasedIfRejected } from "./dispatch.ts";
+import {
+  callOn,
+  walkSteps,
+  awaitAnswerReleasedIfRejected,
+  itxHandleReferenceOf,
+} from "./dispatch.ts";
 import { calledNameOf, heldVerbOf, rulesWithRowsUnder } from "./held-verbs.ts";
 import { SNAPSHOT_REREADS, type RuleSnapshot } from "./rule-snapshots.ts";
 
@@ -1078,7 +1083,9 @@ export class ItxExpressionResolver {
   // `approved`: the text of the act that this call is said to be (`invokeApproved`).
   async #dispatch(call: ItxExpressionInput, extraArgs: unknown[], approved?: string) {
     for (let routes = 0; routes < SNAPSHOT_REREADS; routes++) {
-      const { route, validUntil, rules } = await this.#route(call, extraArgs);
+      const routed = await this.#route(call, extraArgs);
+      const { route, rules } = routed;
+      let { validUntil } = routed;
       if (Date.now() >= validUntil) continue;
       // Every call that is walked here, whoever walks it: a context's own object, or a resolver
       // with no object behind it (a script's, an agent's, loaded code's), which walks a worker's
@@ -1093,8 +1100,12 @@ export class ItxExpressionResolver {
       }
       // An approved text goes on with a call that is sent on: the context where the call arrives
       // says whether the call still is that act.
-      const value =
-        route.kind === "located"
+      const unasked =
+        route.kind === "located" && !approved ? await this.#facetHandleUnasked(route) : undefined;
+      if (unasked && Date.now() >= unasked.validUntil) continue;
+      const value = unasked
+        ? unasked.value
+        : route.kind === "located"
           ? await this.#reach.located(
               route.at,
               route.expression,
@@ -1102,12 +1113,66 @@ export class ItxExpressionResolver {
               approved ? { ...route.caller, approvedAct: approved } : route.caller,
             )
           : await this.#walk(route.builtIns, route.fixedPoint, route.extraArgs);
+      if (unasked) validUntil = Math.min(validUntil, unasked.validUntil);
       return { value, validUntil, route };
     }
     throw unavailableError(
       "overloaded",
       `${JSON.stringify(print(normalizedItxExpression(call)))}: the rule snapshots it resolves through expired ${SNAPSHOT_REREADS} times before it could run`,
     );
+  }
+
+  // `facets.get(name)` THAT WOULD BE SENT TO A CONTEXT IS ANSWERED HERE WHEN THE CONTEXT WOULD
+  // ANSWER A HANDLE AND NOTHING ELSE. A facet's handle does nothing until a method of it is called
+  // (./facet-host.ts `handle`), and the context answers it as the caller's own expression
+  // (./dispatch.ts `itxAnswerDetachedFromSession`): so the hop that asked for it carried nothing
+  // back, and each `facets.get(name).method()` cost two calls of the context. The method's call is
+  // sent whole, as before, and the context's table, its hold and its caller checks read it there.
+  // Answered here only when the context's table, read as a snapshot, leaves the name as the
+  // built-in, and no approval rule holds it: a row that sends `facets` elsewhere, a mask that
+  // refuses it, and a held name all go to the context, which answers as it did.
+  async #facetHandleUnasked(route: {
+    at: string;
+    expression: ItxExpression;
+    extraArgs: unknown[];
+    caller: Caller;
+  }): Promise<{ value: unknown; validUntil: number } | undefined> {
+    const { expression } = route;
+    const get = expression[2];
+    if (
+      route.extraArgs.length > 0 ||
+      expression.length !== 3 ||
+      expression[1] !== "facets" ||
+      !Array.isArray(get) ||
+      get.length !== 2 ||
+      get[0] !== "get" ||
+      typeof get[1] !== "string"
+    )
+      return undefined;
+    try {
+      const snapshot = await this.#reach.snapshotOf(route.at);
+      const fixedPoint = resolveItxExpression(
+        () => snapshot.rules,
+        expression,
+        implicitRootsAt(route.at),
+      ).at(-1)!;
+      if (print(fixedPoint) !== print(["itx", "builtins", "facets", get])) return undefined;
+      const gate = itxHost().acts;
+      if (gate && !route.caller.platform) {
+        const verbRules = await gate.verbRules();
+        if (
+          verbRules.length > 0 &&
+          (await this.#heldBy(verbRules, fixedPoint, [], route.at, snapshot.rules))
+        )
+          return undefined;
+      }
+      return {
+        value: itxHandleReferenceOf(expression),
+        validUntil: snapshot.expiresAt,
+      };
+    } catch {
+      return undefined; // the context says what is wrong
+    }
   }
 
   // A VERB AN APPROVAL RULE NAMES WAITS FOR A MEMBER'S YES (./held-verbs.ts, the host's `acts`).
@@ -1306,7 +1371,13 @@ export class ItxExpressionResolver {
     const walked = (builtIns: Record<string, unknown>, fixedPoint: ItxExpression, at: string) =>
       ({ kind: "walked", builtIns, fixedPoint, extraArgs, at }) as const;
     const located = (there: string, target: ItxExpression, callerThere: Caller) =>
-      ({ kind: "located", at: there, expression: target, extraArgs, caller: callerThere }) as const;
+      ({
+        kind: "located",
+        at: there,
+        expression: target,
+        extraArgs,
+        caller: callerThere,
+      }) as const;
     const own = () => located(this.#path, expression, caller);
     let validUntil = Infinity;
     let readAt = Infinity;

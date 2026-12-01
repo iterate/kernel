@@ -1,5 +1,5 @@
 import { actOfText, actText, type ActRule, type GateAnswer } from "iterate/acts";
-import type { ItxExpression } from "iterate/expression";
+import { print, type ItxExpression } from "iterate/expression";
 import { expect, test } from "vitest";
 import type { Caller } from "../caller.ts";
 import { defineItxHost } from "../host.ts";
@@ -383,6 +383,7 @@ defineItxHost({
  *  functions ran, and what the gate was asked. */
 function mindWith(rules: ActRule[]) {
   const ran: string[] = [];
+  const located: string[] = [];
   const gate: Gate = { rules, asked: [], answer: rejects };
   now = gate;
   const rows = Object.fromEntries(
@@ -416,10 +417,12 @@ function mindWith(rules: ActRule[]) {
           expiresAt: Date.now() + 60_000,
         }),
         // as a context's own entry does: an approved text is taken off the caller for that call
-        located: (there, expression, args, { approvedAct, ...callerThere }) =>
-          approvedAct
+        located: (there, expression, args, { approvedAct, ...callerThere }) => {
+          located.push(print(expression));
+          return approvedAct
             ? at(there, callerThere).invokeApproved(approvedAct, expression, args)
-            : at(there, callerThere).invoke(expression, ...args),
+            : at(there, callerThere).invoke(expression, ...args);
+        },
         workersOf: () => ({}),
       },
     });
@@ -430,6 +433,49 @@ function mindWith(rules: ActRule[]) {
     rows,
     asked: gate.asked,
     ran,
+    located,
     held: () => gate.asked.map(({ text, from }) => ({ ...actOfText(text), from })),
   };
 }
+
+test("another context's facets.get(name) is answered as the handle's expression without a call of that context, and its method's call is sent whole", async () => {
+  const mind = mindWith([{ verb: "itx.agents.delete" }]);
+  const get: ItxExpression = ["itx", ["cd", "/agents"], "facets", ["get", "agents"]];
+
+  expect(await mind.at("/").invoke(get)).toEqual({
+    $itxHandleExpression: ["itx", "facets", ["get", "agents"]],
+  });
+  expect(mind.located).toEqual([]);
+
+  // the method's call goes to the context, where the rule holds it as before
+  await expect(mind.at("/").invoke([...get, ["delete", "/agents/one"]])).rejects.toThrow(
+    "itx.agents.delete: a member rejected this call",
+  );
+  await mind.at("/").invoke([...get, ["list"]]);
+  expect({ ran: mind.ran, located: mind.located }).toEqual({
+    ran: ["/agents: list"],
+    located: ["itx.facets.get('agents').delete('/agents/one')", "itx.facets.get('agents').list()"],
+  });
+});
+
+test("facets.get goes to the context when its table sends the name elsewhere, when a rule holds it, and when it comes with a spec", async () => {
+  const get: ItxExpression = ["itx", ["cd", "/agents"], "facets", ["get", "agents"]];
+
+  const rowed = mindWith([]);
+  rowed.rows["/agents"]!.push({ match: ["itx", "facets"], target: ["itx", "rpcStubs"] });
+  expect(await rowed.at("/").invoke(get)).toHaveProperty("send");
+
+  const held = mindWith([{ verb: "itx.facets.get" }]);
+  await expect(held.at("/").invoke(get)).rejects.toThrow("a member rejected this call");
+
+  const withSpec = mindWith([]);
+  expect(
+    await withSpec.at("/").invoke(["itx", ["cd", "/agents"], "facets", ["get", "agents", spec]]),
+  ).toHaveProperty("list");
+
+  expect([rowed, held, withSpec].map((mind) => mind.located)).toEqual([
+    ["itx.facets.get('agents')"],
+    ["itx.facets.get('agents')"],
+    ["itx.facets.get('agents',{className:'AgentCollection'})"],
+  ]);
+});

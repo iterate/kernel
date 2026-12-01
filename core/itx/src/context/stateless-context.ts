@@ -120,8 +120,8 @@ export function statelessResolverFor(args: {
     args.ctx.waitUntil(activityReportChain);
   };
   const activityHooks = {
-    push: (entry: Extract<ContextActivityReport, { kind: "push" }>["entry"]) =>
-      sendActivityReport({ kind: "push", entry, createdAt: new Date().toISOString() }),
+    push: (entry: Extract<ContextActivityReport, { kind: "push" }>["entry"], createdAt: string) =>
+      sendActivityReport({ kind: "push", entry, createdAt }),
     pop: (key: string) => sendActivityReport({ kind: "pop", key }),
   };
   // No `connections`: a resolver lives one round trip, so a connector root is sent to the
