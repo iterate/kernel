@@ -162,7 +162,8 @@ export function secretUseOf(
  *  one way, or undefined for none. The URL is taken only as a URL writes itself, with a path of
  *  plain parts and no query: the request's own URL is compared with it letter by letter, and a
  *  `%` or a `..` that a host may read as another path matches nothing (./approval.ts `pathIsFree`
- *  holds a free path to the same). The field is a path of object keys: no index of a list. */
+ *  holds a free path to the same). The field is a path of object keys: no index of a list. Of a
+ *  form (`form: true`) it is one name. */
 function bodyFieldsOf(given: unknown, urls: readonly string[]): SecretBodyField[] | undefined {
   if (given === undefined) return undefined;
   const parsed = BodyFields.safeParse(given);
@@ -171,7 +172,7 @@ function bodyFieldsOf(given: unknown, urls: readonly string[]): SecretBodyField[
       `secrets: bodyFields lists at most 10 of { method, url, field }: ${parsed.error.issues[0]?.message}`,
     );
   const fields = new Map<string, SecretBodyField>();
-  for (const { method, url, field } of parsed.data) {
+  for (const { method, url, field, form } of parsed.data) {
     const written = URL.parse(url);
     if (written?.href !== url)
       throw new Error(`secrets: bodyFields: ${JSON.stringify(url)} is not as a URL writes itself`);
@@ -179,12 +180,27 @@ function bodyFieldsOf(given: unknown, urls: readonly string[]): SecretBodyField[
       throw new Error(
         `secrets: bodyFields: ${url} is outside the pin ${urls.join(", ")}: a secret goes into a body only at a pinned host`,
       );
+    if (form && field.includes("."))
+      throw new Error(
+        `secrets: bodyFields: ${field} is no field of a form: a form's field is one name, with no dot`,
+      );
     fields.set(JSON.stringify([method.toUpperCase(), url, field]), {
       method: method.toUpperCase(),
       url,
       field,
+      ...(form ? { form } : {}),
     });
   }
+  // one body is read one way: a request's fields are all of its JSON, or all of its form
+  for (const { method, url, form } of fields.values())
+    if (
+      [...fields.values()].some(
+        (other) => other.method === method && other.url === url && other.form !== form,
+      )
+    )
+      throw new Error(
+        `secrets: bodyFields: the fields of a ${method} to ${url} are all of a form, or all of JSON`,
+      );
   return fields.size ? [...fields.values()] : undefined;
 }
 
@@ -207,6 +223,7 @@ const BodyFields = z
           /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/,
           "field is the dotted name of a field of the body's JSON object, such as config.token",
         ),
+      form: z.literal(true, "form is true, or absent for a JSON body").optional(),
     }),
   )
   .max(10);

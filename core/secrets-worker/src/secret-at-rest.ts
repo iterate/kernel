@@ -21,7 +21,7 @@ type MaterialBinding = {
     operations: readonly string[];
     lendTo: readonly string[] | null;
     statementPaths?: readonly string[];
-    bodyFields?: readonly { method: string; url: string; field: string }[];
+    bodyFields?: readonly { method: string; url: string; field: string; form?: true }[];
     byProxy?: true;
   };
 };
@@ -91,7 +91,10 @@ function additionalDataOf(binding: MaterialBinding): Uint8Array<ArrayBuffer> {
             ? [
                 {
                   bodyFields: binding.use.bodyFields
-                    .map(({ method, url, field }) => JSON.stringify([method, url, field]))
+                    // a field of a form says so: a JSON field binds the same bytes as before
+                    .map(({ method, url, field, form }) =>
+                      JSON.stringify(form ? [method, url, field, "form"] : [method, url, field]),
+                    )
                     .sort(),
                 },
               ]

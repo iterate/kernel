@@ -112,8 +112,8 @@ export function useLines(
       ? [
           "<p>It may also be sent inside the body of a request. A secret that is sent in a body is not kept from this mind's own code if that service shows it back. So give it only the reach that you would give the mind itself.</p>",
           ...use.bodyFields.map(
-            ({ method, url, field }) =>
-              `<p>It may be sent inside the body, in the field ${escaped(field)}, of a ${escaped(method)} to ${escaped(url)}.</p>`,
+            ({ method, url, field, form }) =>
+              `<p>It may be sent inside the body, in the field ${escaped(field)}, of a ${escaped(method)} ${form ? "of a form " : ""}to ${escaped(url)}.</p>`,
           ),
         ]
       : []),

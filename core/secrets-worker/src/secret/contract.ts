@@ -76,10 +76,17 @@ export const StoredSecret = z.strictObject({
     /** Null: every secret of the mind. */
     lendTo: z.array(z.string()).nullable(),
     statementPaths: z.array(z.string()).optional(),
-    /** The fields of JSON request bodies that the value may go into (iterate/api
+    /** The fields of JSON or form request bodies that the value may go into (iterate/api
      *  `SecretBodyField`), as ../secrets.ts `secretUseOf` wrote them. In the binding. */
     bodyFields: z
-      .array(z.strictObject({ method: z.string(), url: z.string(), field: z.string() }))
+      .array(
+        z.strictObject({
+          method: z.string(),
+          url: z.string(),
+          field: z.string(),
+          form: z.literal(true).optional(),
+        }),
+      )
       .optional(),
   }),
   public: z.record(z.string(), z.string()).optional(),

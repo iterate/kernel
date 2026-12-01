@@ -59,6 +59,40 @@ test("a secret goes into a header and into its body field of one request, and it
   });
 });
 
+test("a secret goes into its field of a form, of that one request: an OAuth revoke leaves with the value as its token, and the same form to another path leaves as written", async () => {
+  const revoke = { method: "POST", url: `${API}/oauth2/revoke`, field: "token", form: true };
+  const { secret, sent } = await vault({ bodyFields: [revoke] });
+  const form = (url: string) =>
+    useRequest(url, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: "app", token: PLACEHOLDER }).toString(),
+    });
+  const answers = [await secret.fetch(form(revoke.url)), await secret.fetch(form(`${API}/notes`))];
+  expect({
+    statuses: answers.map(({ status }) => status),
+    sent,
+    described: await secret.secret(PATH, "describe", undefined),
+  }).toMatchObject({
+    statuses: [200, 200],
+    sent: [
+      { url: revoke.url, body: `client_id=app&token=${TOKEN}` },
+      {
+        url: `${API}/notes`,
+        body: new URLSearchParams({ client_id: "app", token: PLACEHOLDER }).toString(),
+      },
+    ],
+    described: { bodyFields: [revoke] },
+  });
+  // a JSON body to the form's URL fills nothing, and nothing leaves
+  const refused = await secret.fetch(useRequest(revoke.url, json({ token: PLACEHOLDER })));
+  expect([refused.status, await refused.text(), sent.length]).toEqual([
+    403,
+    expect.stringContaining("the content type of this body is no form"),
+    2,
+  ]);
+});
+
 test.for([
   {
     name: "to another path of the pinned host",
@@ -880,7 +914,7 @@ async function seen(request: Request) {
 /** A vault with the one secret, pinned to `API`, made with `options`, and its rule when one is
  *  given. The pinned host answers 200 and keeps what it got in `sent`. */
 async function vault(options: {
-  bodyFields?: { method: string; url: string; field: string }[];
+  bodyFields?: { method: string; url: string; field: string; form?: boolean }[];
   material?: Record<string, string>;
   refresh?: { kind: "oauth-refresh-token"; tokenEndpoint: string };
   rule?: { methods: string[]; hosts: string[] };

@@ -572,8 +572,12 @@ export type SecretOperation = (typeof SECRET_OPERATIONS)[number];
 /** ONE FIELD OF ONE REQUEST'S JSON BODY THAT A SECRET'S VALUE MAY GO INTO (`SecretUses.bodyFields`):
  *  the request's method, its exact URL (https, with no query, at an origin of the secret's `urls`),
  *  and the dotted name of a string field of the body's JSON object.
- *  `{ method: "POST", url: "https://api.example.com/v1/sinks", field: "config.token" }` */
-export type SecretBodyField = { method: string; url: string; field: string };
+ *  `{ method: "POST", url: "https://api.example.com/v1/sinks", field: "config.token" }`
+ *  `form: true`: the body is a form (`content-type: application/x-www-form-urlencoded`) and no
+ *  JSON, and the field is one of its names, with no dot, written once in the body: an OAuth
+ *  revoke. `{ method: "POST", url: "https://auth.example.com/oauth2/revoke", field: "token", form: true }`
+ *  The fields of one method and URL are all of a form, or all of JSON. */
+export type SecretBodyField = { method: string; url: string; field: string; form?: true };
 
 /** WHAT A SECRET MAY BE USED FOR, fixed when it is made, kept by the secrets Worker and shown to the
  *  person who gives it on the collection form or the OAuth start page: the mind's code cannot
@@ -592,6 +596,9 @@ export type SecretUses = {
    *  set: its keys keep the order of the parse, of a key written twice the last one stays, a
    *  number that a double does not hold exactly changes, and one beyond a double's range leaves
    *  as `null`. Its content type leaves as the one JSON type that it names, with no parameter.
+   *  A field of a form (`SecretBodyField.form`) is filled the same way, in a body that is a form:
+   *  the placeholder is the whole value of that name, which the body writes once, and the body
+   *  leaves written again as `application/x-www-form-urlencoded`.
    *  So a caller that signs its body cannot use this. Nothing else is read: a placeholder at
    *  another place of that body, or in the body of any other request, leaves as written. The
    *  method and the URL are the request's as it is written: one with a query, with a header

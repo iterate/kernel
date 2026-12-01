@@ -3,7 +3,7 @@
 // approval rule, is in ./secret/body-placement.test.ts.
 import { expect, test } from "vitest";
 import { HELD_BODY_LIMIT } from "./approval.ts";
-import { bodyToFill, fieldsToFill, withBodyFilled } from "./body-placement.ts";
+import { bodyToFill, fieldsToFill, fillsForm, withBodyFilled } from "./body-placement.ts";
 
 const TOKEN = "real-token-aaaa";
 const SINKS = "https://api.example.com/v1/sinks";
@@ -282,6 +282,117 @@ test.for([
     ]);
   },
 );
+
+const REVOKE = "https://auth.example.com/oauth2/revoke";
+const FORM_TYPE = new Headers({ "content-type": "application/x-www-form-urlencoded" });
+/** The placeholder as a form writes it. */
+const IN_FORM = encodeURIComponent(`getSecret("/secrets/sink")`);
+
+test("a request fills a form when its method and URL are those of a form field, and JSON otherwise", () => {
+  const bound = [
+    { method: "POST", url: SINKS, field: "a.b" },
+    { method: "POST", url: REVOKE, field: "token", form: true as const },
+  ];
+  const to = (url: string, method = "POST") => new Request(url, { method });
+  expect({
+    form: fillsForm(bound, to(REVOKE)),
+    json: fillsForm(bound, to(SINKS)),
+    otherMethod: fillsForm(bound, to(REVOKE, "PUT")),
+    query: fillsForm(bound, to(`${REVOKE}?x=1`)),
+    none: fillsForm(undefined, to(REVOKE)),
+  }).toEqual({ form: true, json: false, otherMethod: false, query: false, none: false });
+});
+
+test("a form's field is filled, and the form leaves written again under the one form type: the value escaped, the other fields as they were read, a placeholder at another field as text", async () => {
+  const value = "a&token=b c+d=é";
+  const sent = await withBodyFilled(
+    new Request(REVOKE, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded; charset=ibm037, application/json",
+      },
+      body: `client_id=app&token_type_hint=refresh_token&note=${IN_FORM}&token=${IN_FORM}`,
+    }),
+    ["token"],
+    holding(value),
+    true,
+  );
+  const body = await sent.text();
+  expect({
+    type: sent.headers.get("content-type"),
+    length: sent.headers.get("content-length"),
+    fields: [...new URLSearchParams(body)],
+  }).toEqual({
+    type: "application/x-www-form-urlencoded",
+    length: null,
+    fields: [
+      ["client_id", "app"],
+      ["token_type_hint", "refresh_token"],
+      ["note", `getSecret("/secrets/sink")`],
+      ["token", value],
+    ],
+  });
+  // one field more would be the fault: the value's own `&` and `=` are escaped
+  expect(body.split("&")).toHaveLength(4);
+});
+
+test.for([
+  {
+    name: "the field written twice, of which a host may read either",
+    body: `token=${IN_FORM}&token=x`,
+    refused: "this body has no placeholder there",
+  },
+  {
+    name: "the placeholder written twice at the field",
+    body: `token=${IN_FORM}&token=${IN_FORM}`,
+    refused: "this body has no placeholder there",
+  },
+  {
+    name: "a placeholder inside a longer value",
+    body: `token=Bearer+${IN_FORM}`,
+    refused: "this body has no placeholder there",
+  },
+  {
+    name: "a placeholder at another field alone",
+    body: `other=${IN_FORM}&token=x`,
+    refused: "this body has no placeholder there",
+  },
+  {
+    name: "a JSON body, which is what a JSON field fills",
+    body: `{"token":${WRITTEN}}`,
+    type: "application/json",
+    refused: "the content type of this body is no form",
+  },
+  {
+    name: "a form with no content type",
+    body: `token=${IN_FORM}`,
+    type: "",
+    refused: "the content type of this body is no form",
+  },
+  {
+    name: "a multipart form",
+    body: `token=${IN_FORM}`,
+    type: "multipart/form-data; boundary=x",
+    refused: "the content type of this body is no form",
+  },
+  { name: "a body of no bytes", body: "", refused: "this request has no body" },
+])("a request that fills a form is refused with $name", ({ body, type, refused }) => {
+  const headers =
+    type === undefined ? FORM_TYPE : new Headers(type ? { "content-type": type } : {});
+  expect(() => bodyToFill(headers, body, ["token"], true)).toThrow(refused);
+});
+
+test("a form body fills no JSON field: a request that fills JSON is refused with a form, whatever its text", () => {
+  expect(() => bodyToFill(FORM_TYPE, `token=${IN_FORM}`, ["token"])).toThrow(
+    "the content type of this body is not JSON",
+  );
+});
+
+test("the refusal of a form says what such a request is", () => {
+  expect(() => bodyToFill(FORM_TYPE, "a=b", ["token"], true)).toThrow(
+    "itx.fetch: this body has no placeholder there. A request with this method to this URL puts the secret into its body: the body is a form (content-type: application/x-www-form-urlencoded, UTF-8, at most 1 MiB) with the placeholder as the whole value of the field token, written once.",
+  );
+});
 
 test("a body with no end is given up at the limit: no more of it is read than a held request may be", async () => {
   const chunk = new Uint8Array(64 * 1024).fill(0x20);

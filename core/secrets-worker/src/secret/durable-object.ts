@@ -47,6 +47,7 @@ import type { PageCaller } from "../callback-page.ts";
 import {
   bodyToFill,
   fieldsToFill,
+  fillsForm,
   leavesAsRead,
   textOf,
   withBodyFilled,
@@ -2032,7 +2033,7 @@ export class SecretDurableObject extends DurableObject<Env> {
       // body is read first, within the limit of a held request, and one with no place to fill
       // is refused before a member is asked about it. (What the placeholder names is asked when
       // the request leaves: another secret's is held first, and refused then.) From here on the
-      // body is its parse written again, and its content type the one JSON type that it names:
+      // body is its parse written again, and its content type the one type that it names:
       // as it will leave but for the value, so a rule reads, a member approves and the host
       // gets one text. The caller sends the body as slowly as it likes, so the secret is read
       // again after it: one that was deleted or given again meanwhile sends nothing.
@@ -2042,11 +2043,16 @@ export class SecretDurableObject extends DurableObject<Env> {
           ? fieldsToFill(stored.record.bodyFields, request)
           : [];
       if (stored && "record" in stored && fillable.length) {
-        const checked = bodyToFill(request.headers, await textOf(request.body), fillable);
+        const checked = bodyToFill(
+          request.headers,
+          await textOf(request.body),
+          fillable,
+          fillsForm(stored.record.bodyFields, request),
+        );
         fills = { fields: checked.places.map(({ field }) => field), version: stored.version };
         const typed = new Headers(request.headers);
         typed.set("content-type", checked.type);
-        request = new Request(request, { headers: typed, body: JSON.stringify(checked.json) });
+        request = new Request(request, { headers: typed, body: checked.written() });
         unread = request;
         stored = await read();
         if (!stored || !("record" in stored) || stored.version !== fills.version)
@@ -2171,7 +2177,12 @@ export class SecretDurableObject extends DurableObject<Env> {
           if (!leavesAsRead(held ? held.fills : fills, valued?.version, toFill))
             throw new HeldAnswer(409, "refused", givenAgain(path));
           if (toFill.length) {
-            written = await withBodyFilled(written, toFill, resolve);
+            written = await withBodyFilled(
+              written,
+              toFill,
+              resolve,
+              fillsForm(valued?.record.bodyFields, request),
+            );
             bodyFilled = true;
           }
           outbound = await substituteMindSecrets(written, resolve, substituted);

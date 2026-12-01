@@ -214,6 +214,28 @@ test.for([
   expect(() => secretUseOf({ bodyFields: [{ ...sinks, ...field }] }, PIN)).toThrow(refused);
 });
 
+test("a field of a form is kept as one, a JSON field has no such mark, and the fields of one request are all of one kind", () => {
+  const revoke = { method: "post", url: "https://api.example.com/oauth2/revoke", field: "token" };
+  expect(
+    secretUseOf(
+      { bodyFields: [{ ...revoke, form: true }, { ...revoke, url: `${revoke.url}2` }] },
+      PIN,
+    ).bodyFields,
+  ).toEqual([
+    { ...revoke, method: "POST", form: true },
+    { ...revoke, method: "POST", url: `${revoke.url}2` },
+  ]);
+  expect(() =>
+    secretUseOf({ bodyFields: [{ ...revoke, form: true }, { ...revoke, field: "other" }] }, PIN),
+  ).toThrow("are all of a form, or all of JSON");
+  expect(() =>
+    secretUseOf({ bodyFields: [{ ...revoke, field: "a.b", form: true }] }, PIN),
+  ).toThrow("a.b is no field of a form");
+  expect(() => secretUseOf({ bodyFields: [{ ...revoke, form: false }] }, PIN)).toThrow(
+    "form is true, or absent for a JSON body",
+  );
+});
+
 test("a secret names ten body fields at most, and the list is a list", () => {
   const field = (n: number) => ({
     method: "POST",
