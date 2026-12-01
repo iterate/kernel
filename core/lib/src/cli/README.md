@@ -141,9 +141,15 @@ What it does, in order:
    a typed domain is taken and not yours at another registrar, the command checks alternatives made
    from its stem and shows them in the same picker. It
    asks before it buys, with the price; `--buy` is the yes. Cloudflare charges the account's
-   payment method and registers the domain to the account's contact. Both are set on Cloudflare's
-   own pages: an account that never registered a domain is sent to the page for its contact details
-   first, and a purchase that Cloudflare refuses says why and opens the page where that is set.
+   payment method and registers the domain to a contact. An account that registered a domain
+   before has a default contact, and the purchase takes it. For an account with no registration
+   you type the contact in the terminal (name, email, phone, address): it goes to Cloudflare
+   inline with the purchase (`contacts.registrant`), is shown back to you first, and is kept in
+   no file. A purchase that Cloudflare refuses says why: a contact that it does not take is
+   typed again, and for anything else the command opens Cloudflare's page where that is set (a
+   payment method, the registration agreement). Whether a new account buys before it accepted
+   the agreement on Cloudflare's page is not yet seen; when it does not, that page is the one
+   step left. With nobody at the terminal the purchase names no contact.
    A domain from another registrar you add on Cloudflare's own page, and the command waits until
    the account has it; once the zone appears as pending, it prints the nameservers to set and
    reminds you to turn DNSSEC off at the current registrar first. The mind takes a whole domain that

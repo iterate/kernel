@@ -2153,33 +2153,188 @@ const Registration = z.object({
   context: z.object({ action: z.unknown().optional() }).optional(),
 });
 
+/** THE REGISTRANT OF A DOMAIN, as Cloudflare's registrar takes it inline with a purchase
+ *  (`contacts.registrant` of `POST /accounts/<id>/registrar/registrations`): the person the
+ *  domain is registered to. */
+export type Registrant = {
+  email: string;
+  phone: string;
+  postal_info: {
+    name: string;
+    organization?: string;
+    address: {
+      street: string;
+      city: string;
+      state: string;
+      postal_code: string;
+      country_code: string;
+    };
+  };
+};
+
+/** A typed phone number as the registrar takes it, `+<country code>.<number>`, or undefined. No
+ *  list of country codes is here, so THE PERSON MARKS WHERE THE COUNTRY CODE ENDS, with a space,
+ *  a dot or a dash: `+1 555 555 5555`, `+44.2071234567`. */
+export function phoneOf(typed: string) {
+  const match = /^\+(\d{1,3})[ .-]+(\(?\d[\d ().-]*)$/.exec(typed.trim());
+  const number = match?.[2]!.replace(/\D/g, "") || "";
+  return match && number.length >= 4 && number.length <= 14 ? `+${match[1]}.${number}` : undefined;
+}
+
+/** What is wrong with one typed part of a registrant, in a few words, or undefined. */
+export const registrantFieldProblem = {
+  name: (typed: string) =>
+    /\S+\s+\S+/.test(typed.trim()) ? undefined : "Your full legal name, first and last",
+  email: (typed: string) => (/^\S+@\S+\.\S+$/.test(typed.trim()) ? undefined : "An email address"),
+  phone: (typed: string) =>
+    phoneOf(typed) ? undefined : "With the country code and a space after it: +1 5555555555",
+  country: (typed: string) =>
+    /^[A-Za-z]{2}$/.test(typed.trim()) ? undefined : "Two letters: US, GB, DE",
+  needed: (typed: string) => (typed.trim() ? undefined : "Cloudflare needs this"),
+} as const;
+
+/** The registrant from what the person typed, each part trimmed, the phone in the registrar's
+ *  form and the country in capitals. An organization that is empty is left out. */
+export function registrantOf(typed: {
+  name: string;
+  organization?: string;
+  email: string;
+  phone: string;
+  street: string;
+  city: string;
+  state: string;
+  postalCode: string;
+  country: string;
+}): Registrant {
+  const organization = typed.organization?.trim();
+  return {
+    email: typed.email.trim().toLowerCase(),
+    phone: phoneOf(typed.phone) || typed.phone.trim(),
+    postal_info: {
+      name: typed.name.trim(),
+      ...(organization ? { organization } : {}),
+      address: {
+        street: typed.street.trim(),
+        city: typed.city.trim(),
+        state: typed.state.trim(),
+        postal_code: typed.postalCode.trim(),
+        country_code: typed.country.trim().toUpperCase(),
+      },
+    },
+  };
+}
+
+/** A registrant in lines, for the person to read before the purchase. */
+export function registrantLines({ email, phone, postal_info: { name, organization, address } }: Registrant) {
+  return [
+    organization ? `${name}, ${organization}` : name,
+    address.street,
+    `${address.city}, ${address.state} ${address.postal_code}, ${address.country_code}`,
+    `${email}, ${phone}`,
+  ];
+}
+
+/** The body of a purchase: the domain, and the registrant when the person typed one here. With
+ *  none, Cloudflare takes the account's default contact. */
+export const registrationBodyOf = (domain: string, registrant?: Registrant) => ({
+  domain_name: domain,
+  ...(registrant ? { contacts: { registrant } } : {}),
+});
+
+/** Whether Cloudflare's words for a refused purchase are about the contact that went with it
+ *  (a phone, a postal code, a name), and not about the agreement or the payment. */
+export const saysTheContactIsWrong = (why: string) =>
+  /contact|registrant|phone|postal|address|street|city|state|country|email|name/i.test(why) &&
+  !/agreement|payment|billing|card|quote|domain name|domain_name/i.test(why);
+
+/** The page of Cloudflare's agreement for a registered domain. */
+const REGISTRATION_AGREEMENT = "https://www.cloudflare.com/domain-registration-agreement/";
+
+/** ASKS THE REGISTRANT IN THE TERMINAL, part by part, and shows it back until the person says
+ *  that it is right. `before`: what each question starts with (an earlier answer, or the name
+ *  and address that the person has at Cloudflare). Kept in no file and in no log. */
+async function askRegistrant(domain: string, before: Partial<Parameters<typeof registrantOf>[0]>) {
+  let typed = before;
+  for (;;) {
+    const part = (
+      message: string,
+      was: string | undefined,
+      validate: (value: string) => string | undefined,
+    ) =>
+      ask<string>("", () =>
+        p.text({
+          message,
+          initialValue: was || "",
+          validate: (value) => validate(value || ""),
+        }),
+      );
+    const { needed } = registrantFieldProblem;
+    const name = await part("Your full legal name", typed.name, registrantFieldProblem.name);
+    const organization = await part(
+      "Organization (press Enter for none)",
+      typed.organization,
+      () => undefined,
+    );
+    const email = await part("Email address", typed.email, registrantFieldProblem.email);
+    const phone = await part(
+      "Phone, with the country code and a space after it (+1 5555555555)",
+      typed.phone,
+      registrantFieldProblem.phone,
+    );
+    const street = await part("Street and number", typed.street, needed);
+    const city = await part("City", typed.city, needed);
+    const state = await part("State, province or region (TX, ON, Bavaria)", typed.state, needed);
+    const postalCode = await part("Postal code", typed.postalCode, needed);
+    const country = await part(
+      "Country, two letters (US, GB, DE)",
+      typed.country,
+      registrantFieldProblem.country,
+    );
+    const all = { name, organization, email, phone, street, city, state, postalCode, country };
+    typed = all;
+    const registrant = registrantOf(all);
+    p.log.info(`${domain} will be registered to:\n  ${registrantLines(registrant).join("\n  ")}`);
+    if (await ask<boolean>("", () => p.confirm({ message: "Is that right?" }))) return registrant;
+  }
+}
+
 /** BUYS THE DOMAIN at Cloudflare's registrar, for the price that the person said yes to
  *  (`pickDomain`). Cloudflare charges the account's default payment method and registers the
- *  domain to the account's default contact. Both are set on Cloudflare's own pages alone, and no
- *  call reads the contact. An account that has registered a domain has one, so a person whose
- *  account has none is sent to the page first. A purchase that Cloudflare refuses says why and
- *  opens the page where that is set. Cloudflare takes one registration for a domain, so a second
- *  try never buys twice. */
+ *  domain to a contact. An account that has registered a domain has a default contact, and the
+ *  purchase names none. No call reads or writes that contact, so FOR AN ACCOUNT WITH NO
+ *  REGISTRATION THE PERSON TYPES THE CONTACT HERE, and it goes with the purchase itself
+ *  (`contacts.registrant`): no visit to Cloudflare's page first. With nobody at the terminal
+ *  the purchase names no contact, as before. A purchase that Cloudflare refuses says why and
+ *  opens the page where that is set: Cloudflare's registration agreement is accepted there
+ *  alone, and whether a new account buys before it did so is not yet seen. Cloudflare takes one
+ *  registration for a domain, so a second try never buys twice. */
 async function buyDomain(cf: Cloudflare, account: string, domain: string, offer: Offer) {
   const registrations = `/accounts/${account}/registrar/registrations`;
   const contactPage = `https://dash.cloudflare.com/${account}/domains/registrations`;
   const earlier = resultOf(z.array(z.unknown()), await cf("GET", `${registrations}?per_page=1`));
+  let registrant: Registrant | undefined;
   if (earlier?.length === 0 && interactive()) {
-    await page(
-      "Cloudflare has no contact details for this account yet, and a domain is registered to a person. Add yours and accept the registration agreement on this page.",
-      contactPage,
+    p.log.step(
+      `A domain is registered to a person, and Cloudflare has no contact details for this account yet. Type yours here: they go to Cloudflare with the purchase and nowhere else. Cloudflare registers the domain under its registration agreement: ${REGISTRATION_AGREEMENT}`,
     );
-    const saved = await ask<boolean>("add your contact details on that page", () =>
-      p.confirm({ message: "Are your contact details saved there?" }),
+    const user = resultOf(
+      z.object({
+        email: z.string().nullish(),
+        first_name: z.string().nullish(),
+        last_name: z.string().nullish(),
+        country: z.string().nullish(),
+      }),
+      await cf("GET", "/user"),
     );
-    if (!saved)
-      throw new Error(
-        `Nothing was bought. Add your contact details at ${contactPage}, then run the command again.`,
-      );
+    registrant = await askRegistrant(domain, {
+      name: [user?.first_name, user?.last_name].filter(Boolean).join(" "),
+      email: user?.email || "",
+      country: /^[A-Za-z]{2}$/.test(user?.country || "") ? user!.country! : "",
+    });
   }
   for (;;) {
     const buying = wait(`Buying ${domain} for ${priceOf(offer)}`);
-    let answer = await cf("POST", registrations, { domain_name: domain });
+    let answer = await cf("POST", registrations, registrationBodyOf(domain, registrant));
     let registration = resultOf(Registration, answer);
     // Cloudflare answers 202 when the registry takes longer than its own wait: ask for five minutes
     for (
@@ -2218,14 +2373,52 @@ async function buyDomain(cf: Cloudflare, account: string, domain: string, offer:
       throw new Error(
         `Cloudflare did not sell ${domain}: ${why}. Nothing was bought. A payment method is set at https://dash.cloudflare.com/${account}/billing/payment-info, and the registrant's contact and the registration agreement at ${contactPage}. Then run the command again.`,
       );
-    await page(
-      "Set what Cloudflare asks for on this page: a payment method, your contact details, or the registration agreement.",
-      fixPage,
-    );
-    const again = await ask<boolean>("run the command again", () =>
-      p.confirm({ message: `Try to buy ${domain} again?` }),
-    );
-    if (!again) throw new Error("Nothing was bought. Run the command again with another domain.");
+    // a typed contact that Cloudflare refuses is typed again here: no page has it
+    if (registrant && saysTheContactIsWrong(why))
+      p.log.info(`Cloudflare's own page for a contact and the agreement: ${contactPage}`);
+    else
+      await page(
+        registrant
+          ? "Cloudflare did not take the purchase with the contact that you typed. Set what it asks for on this page: a payment method, or the registration agreement."
+          : "Set what Cloudflare asks for on this page: a payment method, your contact details, or the registration agreement.",
+        fixPage,
+      );
+    // what the next try names: the contact typed here, a corrected one, or none, which is the
+    // account's default contact when the person saved one on Cloudflare's page
+    const next = registrant
+      ? await ask<string>("run the command again", () =>
+          p.select({
+            message: `Try to buy ${domain} again?`,
+            options: [
+              { value: "same", label: "Yes, with the contact that I typed here" },
+              { value: "typed", label: "Yes, and I type the contact again" },
+              { value: "saved", label: "Yes, with the contact that I saved on Cloudflare's page" },
+              { value: "stop", label: "No" },
+            ],
+          }),
+        )
+      : (await ask<boolean>("run the command again", () =>
+            p.confirm({ message: `Try to buy ${domain} again?` }),
+          ))
+        ? "same"
+        : "stop";
+    if (next === "stop")
+      throw new Error("Nothing was bought. Run the command again with another domain.");
+    if (next === "saved") registrant = undefined;
+    if (next === "typed" && registrant) {
+      const { postal_info: was } = registrant;
+      registrant = await askRegistrant(domain, {
+        name: was.name,
+        organization: was.organization,
+        email: registrant.email,
+        phone: registrant.phone.replace(".", " "),
+        street: was.address.street,
+        city: was.address.city,
+        state: was.address.state,
+        postalCode: was.address.postal_code,
+        country: was.address.country_code,
+      });
+    }
   }
 }
 

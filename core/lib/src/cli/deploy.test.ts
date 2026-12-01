@@ -19,8 +19,14 @@ import {
   deployStack,
   deployConfigOf,
   patternsRefusalOf,
+  phoneOf,
   PRODUCTS,
   productSteps,
+  registrantFieldProblem,
+  registrantLines,
+  registrantOf,
+  registrationBodyOf,
+  saysTheContactIsWrong,
   deployedMind,
   domainPickerOptions,
   earlierDeployOf,
@@ -2411,4 +2417,78 @@ test("the command holds nothing that turns a product on: no billing scope, no su
   const run = source.slice(source.indexOf("export async function deployMind"));
   expect(run.indexOf("productSteps(")).toBeGreaterThan(0);
   expect(run.indexOf("productSteps(")).toBeLessThan(run.indexOf("await pickDomain("));
+});
+
+test("a new account's registrant is typed in the terminal and goes inline with the purchase, in the form that Cloudflare's registrar takes", () => {
+  // the phone: the person marks where the country code ends
+  expect(phoneOf("+1 555 555 5555")).toBe("+1.5555555555");
+  expect(phoneOf(" +44.2071234567 ")).toBe("+44.2071234567");
+  expect(phoneOf("+49-(30) 1234-5678")).toBe("+49.3012345678");
+  expect(phoneOf("+15555555555")).toBeUndefined();
+  expect(phoneOf("555 555 5555")).toBeUndefined();
+  expect(phoneOf("+1 12")).toBeUndefined();
+  expect(registrantFieldProblem.phone("+1 5555555555")).toBeUndefined();
+  expect(registrantFieldProblem.phone("5555555555")).toContain("country code");
+  expect(registrantFieldProblem.name("Ada")).toBeDefined();
+  expect(registrantFieldProblem.name("Ada Lovelace")).toBeUndefined();
+  expect(registrantFieldProblem.country("usa")).toBeDefined();
+  expect(registrantFieldProblem.country("us")).toBeUndefined();
+  expect(registrantFieldProblem.needed("  ")).toBeDefined();
+
+  const registrant = registrantOf({
+    name: " Ada Lovelace ",
+    organization: " ",
+    email: "Ada@Example.com",
+    phone: "+1 555 555 5555",
+    street: "123 Main St",
+    city: "Austin",
+    state: "TX",
+    postalCode: "78701",
+    country: "us",
+  });
+  // the shape of contacts.registrant in Cloudflare's reference of the create call
+  expect(registrant).toEqual({
+    email: "ada@example.com",
+    phone: "+1.5555555555",
+    postal_info: {
+      name: "Ada Lovelace",
+      address: {
+        street: "123 Main St",
+        city: "Austin",
+        state: "TX",
+        postal_code: "78701",
+        country_code: "US",
+      },
+    },
+  });
+  expect(registrantOf({ ...{ name: "Ada Lovelace", email: "a@b.co", phone: "+1 5555555555", street: "s", city: "c", state: "TX", postalCode: "1", country: "US" }, organization: "Example Inc" }).postal_info.organization).toBe("Example Inc");
+  expect(registrantLines(registrant)).toEqual([
+    "Ada Lovelace",
+    "123 Main St",
+    "Austin, TX 78701, US",
+    "ada@example.com, +1.5555555555",
+  ]);
+
+  expect(registrationBodyOf("ada-labs.com", registrant)).toEqual({
+    domain_name: "ada-labs.com",
+    contacts: { registrant },
+  });
+  // an account with a registration, or nobody at the terminal: the account's default contact
+  expect(registrationBodyOf("ada-labs.com")).toEqual({ domain_name: "ada-labs.com" });
+});
+
+test("a refusal about the typed contact asks for it again here, and one about the agreement or the payment opens Cloudflare's page", () => {
+  expect(saysTheContactIsWrong("400: contacts.registrant.phone is not a valid phone number")).toBe(true);
+  expect(saysTheContactIsWrong("400: invalid postal_code")).toBe(true);
+  expect(saysTheContactIsWrong("400: the registration agreement was not accepted for this account")).toBe(false);
+  expect(saysTheContactIsWrong("400: no default payment method")).toBe(false);
+  expect(saysTheContactIsWrong("400: domain name is not available")).toBe(false);
+  expect(saysTheContactIsWrong("502: bad gateway")).toBe(false);
+
+  // the purchase of an account with no registration never opens Cloudflare's page first
+  const source = readFileSync(new URL("./deploy.ts", import.meta.url), "utf8");
+  const buy = source.slice(source.indexOf("async function buyDomain"), source.indexOf("export async function zoneOf"));
+  expect(buy.indexOf("await askRegistrant(")).toBeGreaterThan(0);
+  expect(buy.indexOf("await askRegistrant(")).toBeLessThan(buy.indexOf('cf("POST", registrations'));
+  expect(buy.slice(0, buy.indexOf('cf("POST", registrations'))).not.toContain("await page(");
 });
