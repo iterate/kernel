@@ -6,10 +6,10 @@ import { expect, test, vi } from "vitest";
 import { PERSON_METHOD_MAX_CHARS } from "./context/facet-public-methods.ts";
 import {
   ADMITS_EVERY_MS,
+  ADMITS_RETRY_MAX_MS,
   ADMITTED_GUEST_SOCKET_MS,
   admissionOf,
   BLOCK_EVERY_MS,
-  BLOCK_READ_FAILURES,
   blockWatchOf,
   asAFacetIsTold,
   asAPersonReads,
@@ -709,7 +709,7 @@ test("a guest's socket ends within the check's interval after their link ends", 
   expect(await onFrame!()).toBeUndefined();
   clock += ADMITS_EVERY_MS;
   expect(await onFrame!()).toBe("your access to this context ended");
-  // a no is final, and a throw is a no
+  // before the facet's first yes a throw is a no: a facet that is not there leaves no socket open
   const throwing = admissionOf({
     facet: "call",
     member: false,
@@ -720,6 +720,111 @@ test("a guest's socket ends within the check's interval after their link ends", 
   });
   clock += ADMITS_EVERY_MS;
   expect(await throwing.onFrame!()).toBe("your access to this context ended");
+  await expect(throwing.gate()).rejects.toThrow("your access to this context ended");
+});
+
+// A mind that is overloaded answers no ask. That is no answer of the facet's: only its no ends
+// a guest's socket.
+test("asks that fail after the facet's yes end no guest's socket, however many: the facet's no does", async () => {
+  let clock = 1_000_000;
+  let answer: () => Promise<unknown> = async () => true;
+  const ask = vi.fn(() => answer());
+  const { onFrame } = admissionOf({ facet: "call", member: false, ask, now: () => clock });
+  clock += ADMITS_EVERY_MS;
+  expect(await onFrame!()).toBeUndefined();
+  // an hour of a frame each second, and every ask fails
+  answer = async () => {
+    throw new Error("Durable Object is overloaded");
+  };
+  const askedAt: number[] = [];
+  for (let second = 1; second <= 60 * 60; second += 1) {
+    clock += 1_000;
+    const asks = ask.mock.calls.length;
+    expect(await onFrame!()).toBeUndefined();
+    if (ask.mock.calls.length > asks) askedAt.push(second);
+  }
+  // the wait doubles from the check's interval up to the bound, so a mind that is down is not
+  // asked every 5 seconds
+  expect(askedAt.slice(0, 5)).toEqual([5, 15, 35, 75, 135]);
+  expect(askedAt[5]! - askedAt[4]!).toBe(ADMITS_RETRY_MAX_MS / 1_000);
+  // the mind answers again: the wait is the check's interval again
+  answer = async () => true;
+  clock += ADMITS_RETRY_MAX_MS;
+  expect(await onFrame!()).toBeUndefined();
+  const asks = ask.mock.calls.length;
+  clock += ADMITS_EVERY_MS;
+  expect(await onFrame!()).toBeUndefined();
+  expect(ask).toHaveBeenCalledTimes(asks + 1);
+  // and after failures the facet's no still ends the session, and is final
+  answer = async () => {
+    throw new Error("Durable Object is overloaded");
+  };
+  clock += ADMITS_EVERY_MS;
+  expect(await onFrame!()).toBeUndefined();
+  answer = async () => false;
+  clock += 2 * ADMITS_EVERY_MS;
+  expect(await onFrame!()).toBe("your access to this context ended");
+  answer = async () => true;
+  expect(await onFrame!()).toBe("your access to this context ended");
+});
+
+test("an answer that is not true is a no, also after a yes: only a throw says nothing", async () => {
+  for (const no of [false, undefined, null, "true", 1, {}]) {
+    let answer: unknown = true;
+    let clock = 0;
+    const { onFrame } = admissionOf({
+      facet: "call",
+      member: false,
+      ask: async () => answer,
+      now: () => clock,
+    });
+    clock += ADMITS_EVERY_MS;
+    expect(await onFrame!()).toBeUndefined();
+    answer = no;
+    clock += ADMITS_EVERY_MS;
+    expect(await onFrame!()).toBe("your access to this context ended");
+  }
+});
+
+test("a write whose ask fails after a yes is refused to be sent again, and ends nothing", async () => {
+  let clock = 0;
+  let answer: () => Promise<unknown> = async () => true;
+  const { gate, onFrame } = admissionOf({
+    facet: "call",
+    member: false,
+    ask: () => answer(),
+    now: () => clock,
+  });
+  await gate();
+  answer = async () => {
+    throw new Error("Durable Object is overloaded");
+  };
+  // no write goes through without a yes, and the refusal says that it is the platform's
+  const refusal = await gate().catch((error: unknown) => error);
+  expect(errorCode(refusal)).toBe("UNAVAILABLE");
+  expect(refusal).toMatchObject({ data: { kind: "overloaded" } });
+  // the socket stays, and the next write that is asked goes through
+  clock += ADMITS_RETRY_MAX_MS;
+  expect(await onFrame!()).toBeUndefined();
+  answer = async () => true;
+  await gate();
+  clock += ADMITS_RETRY_MAX_MS;
+  expect(await onFrame!()).toBeUndefined();
+});
+
+test("a failed ask that comes after a later no does not bring the socket back", async () => {
+  const asks: { resolve: (answer: unknown) => void; reject: (error: Error) => void }[] = [];
+  const ask = () => new Promise<unknown>((resolve, reject) => asks.push({ resolve, reject }));
+  const { gate } = admissionOf({ facet: "call", member: false, ask });
+  const yes = gate();
+  asks[0]!.resolve(true);
+  await yes;
+  const failed = gate();
+  const no = gate();
+  asks[2]!.resolve(false);
+  await expect(no).rejects.toThrow("your access to this context ended");
+  asks[1]!.reject(new Error("Durable Object is overloaded"));
+  await expect(failed).rejects.toThrow("your access to this context ended");
 });
 
 test("a guest's write after their link ended is refused at once, and a read is not asked", async () => {
@@ -989,23 +1094,24 @@ test("an unblock that the platform did not write hides no block", async () => {
   expect(await blockWatch([BLOCKED, FORGED_UNBLOCK, UNBLOCKED]).watch.blockedNow()).toBe(false);
 });
 
-test("reads of the guest's log that fail: one says nothing, three in a row end the session", async () => {
+test("reads of the guest's log that fail end no socket, however many: the block does, at the first read that answers", async () => {
   const log: unknown[] = [];
   const { world, watch } = blockWatch(log);
   world.fails = true;
-  // the open is not refused for a read that failed (the first of the three)
+  // the open is not refused for a read that failed
   expect(await watch.blockedNow()).toBe(false);
-  world.clock += BLOCK_EVERY_MS;
-  expect(await watch.onFrame()).toBeUndefined();
-  // a read that answers starts the count again
-  world.fails = false;
-  world.clock += BLOCK_EVERY_MS;
-  expect(await watch.onFrame()).toBeUndefined();
-  world.fails = true;
-  for (let n = 1; n < BLOCK_READ_FAILURES; n += 1) {
+  // an hour of reads that fail
+  for (let minute = 0; minute < 60; minute += 1) {
     world.clock += BLOCK_EVERY_MS;
     expect(await watch.onFrame()).toBeUndefined();
   }
+  expect(world.reads).toHaveLength(61);
+  // an owner blocks the guest while no read answers: still nothing ends
+  log.push(BLOCKED);
+  world.clock += BLOCK_EVERY_MS;
+  expect(await watch.onFrame()).toBeUndefined();
+  // the first read that answers ends the session
+  world.fails = false;
   world.clock += BLOCK_EVERY_MS;
   expect(await watch.onFrame()).toBe("your access to this context ended");
 });

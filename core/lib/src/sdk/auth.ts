@@ -218,9 +218,12 @@ export const auth = {
    *
    *  `admits` names a facet of that context whose person method `admits()` says whether the
    *  person still reaches it. For a person who is no member, the platform asks it before each
-   *  write and at most once every 5 seconds of the socket's traffic, and a `false` or a throw
+   *  write and at most once every 5 seconds of the socket's traffic, and any answer but `true`
    *  ends the socket: a guest whose link ended is out of the context, not only of a call. A
-   *  member is never asked. A GUEST'S socket with `admits` does not end with the guest's 15
+   *  throw ends it only before your facet's first yes on that socket. After one, an ask that
+   *  fails (an overload, a timeout) ends nothing: the write that asked is refused, to be sent
+   *  again, and the socket asks again later. So answer `false` to put a guest out. A member is
+   *  never asked. A GUEST'S socket with `admits` does not end with the guest's 15
    *  minutes on your host: the facet's answer ends it, and 4 hours at the latest. So a guest stays
    *  in a call while your facet admits them, and your `admits()` is the whole check for an open
    *  socket, but for a block: a guest whom an owner blocks is out of an open socket about a

@@ -57,6 +57,7 @@ import { contexts, itxHost } from "./host.ts";
 import { IterateContextRpcTarget } from "./iterate-context.ts";
 import { mintOnBehalfOf } from "./on-behalf-of.ts";
 import { SessionTeardown, serveSession } from "./session.ts";
+import { unavailableError } from "./unavailable.ts";
 
 /** What the view reaches of its context: reads as the session's caller, which names nobody, and a
  *  subscription as that caller with the person beside it (WHO CALLS, above). */
@@ -77,8 +78,9 @@ export const ADMITS_EVERY_MS = 5_000;
 export const ADMITTED_GUEST_SOCKET_MS = 4 * 60 * 60_000;
 /** How often such a socket reads whether an owner blocked its guest, at most (`blockWatchOf`). */
 export const BLOCK_EVERY_MS = 60_000;
-/** How many reads of the guest's log in a row may fail before the socket ends. */
-export const BLOCK_READ_FAILURES = 3;
+/** How long a socket waits at most before it asks the facet again after asks that failed: the
+ *  wait doubles from `ADMITS_EVERY_MS` with each failure in a row (`admissionOf`). */
+export const ADMITS_RETRY_MAX_MS = 60_000;
 const PERSON_BLOCKED = "events.iterate.com/account/person-blocked";
 const PERSON_UNBLOCKED = "events.iterate.com/account/person-unblocked";
 const ACCESS_ENDED = "your access to this context ended";
@@ -572,12 +574,12 @@ export function socketEndOf(args: {
  *  - `onFrame` reads on the socket's traffic, at most every `BLOCK_EVERY_MS`. A socket has a frame
  *    every 30 to 40 s or is ended (./end-when-silent.ts), so a block ends the session about a
  *    minute and a half after it is in the log, at the latest. It is final.
- *  - A read that fails says nothing; `BLOCK_READ_FAILURES` of them in a row end the session, so
- *    a guest whose block cannot be read is not kept. The guest's page opens a socket again, and
- *    the sign-in refuses a blocked guest there.
+ *  - A READ THAT FAILS SAYS NOTHING, however many fail in a row: a mind that is overloaded puts
+ *    no guest out of a call. The block alone ends the session, at the first read that answers.
  *  What this cannot see: a block whose fact never reached the mind (the auth Worker's facts are
- *  delivered best effort, iterate/facts). Such a guest's socket ends by the facet's no or the
- *  socket's own bound (`socketEndOf`), and they come in nowhere again. */
+ *  delivered best effort, iterate/facts), and a block while no read answers. Such a guest's
+ *  socket ends by the facet's no or the socket's own bound (`socketEndOf`), and they come in
+ *  nowhere again. */
 export function blockWatchOf(args: {
   read: (afterOffset: number) => Promise<unknown>;
   now?: () => number;
@@ -598,14 +600,14 @@ export function blockWatchOf(args: {
   let after = 0;
   let askedAt = 0;
   let blocked = false;
-  let failures = 0;
   let ended = false;
   const look = async () => {
     askedAt = now();
     // at most 10 pages a look: a log longer than that is read on at the next one
     for (let pages = 0; pages < 10; pages += 1) {
       const page = Page.safeParse(await args.read(after).catch(() => null));
-      if (!page.success) return void (failures += 1);
+      // a read that failed: what was read before stands, and the next look reads from there
+      if (!page.success) return;
       for (const event of page.data.events) {
         // the platform's own append alone (core/itx/src/caller.ts stamps it, and nobody else
         // can): a fact of these types that a member or loaded code wrote says nothing here
@@ -614,7 +616,7 @@ export function blockWatchOf(args: {
         else if (event.type === PERSON_UNBLOCKED) blocked = false;
       }
       after = Math.max(after, page.data.scannedThroughOffset);
-      if (page.data.atHead) return void (failures = 0);
+      if (page.data.atHead) return;
     }
   };
   return {
@@ -625,7 +627,7 @@ export function blockWatchOf(args: {
     onFrame: async () => {
       if (!ended && now() - askedAt >= BLOCK_EVERY_MS) {
         await look();
-        ended = blocked || failures >= BLOCK_READ_FAILURES;
+        ended = blocked;
       }
       if (ended) return ACCESS_ENDED;
     },
@@ -636,9 +638,15 @@ export function blockWatchOf(args: {
  *  answer named (iterate/sdk `auth.personItx`, `admits`). `ask` calls that facet's person method
  *  `admits()` as the person. `gate` asks before each of the view's own writes and refuses on a no;
  *  `onFrame` asks on the socket's traffic at most every `ADMITS_EVERY_MS` and ends the session on a
- *  no. A throw is a no, and a no is final, and so is a name that is no facet's name. A member, or an
- *  answer that named no facet, is never asked: then there is no `onFrame`, and the gate lets every
- *  write through. */
+ *  no. A NO IS AN ANSWER: any answer but `true`. It is final, and so is a name that is no facet's
+ *  name. AN ASK THAT FAILS (a throw: an overload, a timeout, a lost connection) IS NO ANSWER, once
+ *  the facet has said yes on this socket: it ends nothing, however many fail in a row, and the
+ *  socket asks again after a wait that doubles up to `ADMITS_RETRY_MAX_MS`. The write that asked
+ *  is refused as `UNAVAILABLE`, to be sent again: no write goes through without a yes. What then
+ *  ends the socket of a guest whose facet cannot be asked is an owner's block (`blockWatchOf`) or
+ *  the socket's own bound (`socketEndOf`). BEFORE THE FIRST YES A THROW IS A NO: a facet that is
+ *  not there, or has no `admits()`, never leaves a socket open. A member, or an answer that named
+ *  no facet, is never asked: then there is no `onFrame`, and the gate lets every write through. */
 export function admissionOf(args: {
   facet: string | null | undefined;
   member: boolean;
@@ -651,23 +659,46 @@ export function admissionOf(args: {
   // a name that is no facet's name is a no: a typo in an app never leaves the socket open
   let refused = named && !facet;
   let askedAt = now();
-  const admitted = async () => {
+  let saidYes = false;
+  let failures = 0;
+  /** `true`, `false` (a no, final), or nothing: the ask failed after a yes, and says nothing. */
+  const admitted = async (): Promise<boolean | undefined> => {
     if (refused) return false;
     if (!facet) return true;
+    const asked = await args.ask(facet).then(
+      (answer) => ({ answer }),
+      () => undefined,
+    );
     // a no only ever sets it: an answer that comes later, from a check that started earlier,
     // never clears it
-    if ((await args.ask(facet).catch(() => false)) !== true) refused = true;
-    return !refused;
+    if (refused) return false;
+    if (asked?.answer === true) {
+      saidYes = true;
+      failures = 0;
+      return true;
+    }
+    if (asked || !saidYes) {
+      refused = true;
+      return false;
+    }
+    failures += 1;
   };
   return {
     gate: async () => {
-      if (!(await admitted())) throw codedError("FORBIDDEN", ACCESS_ENDED);
+      const answer = await admitted();
+      if (answer === false) throw codedError("FORBIDDEN", ACCESS_ENDED);
+      if (!answer)
+        throw unavailableError(
+          "overloaded",
+          "whether you still reach this context could not be asked: send it again",
+        );
     },
     onFrame: named
       ? async () => {
-          if (!refused && now() - askedAt < ADMITS_EVERY_MS) return;
+          const wait = Math.min(ADMITS_EVERY_MS * 2 ** failures, ADMITS_RETRY_MAX_MS);
+          if (!refused && now() - askedAt < wait) return;
           askedAt = now();
-          if (!(await admitted())) return ACCESS_ENDED;
+          if ((await admitted()) === false) return ACCESS_ENDED;
         }
       : undefined,
   };
