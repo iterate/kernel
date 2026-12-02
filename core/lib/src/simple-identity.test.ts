@@ -101,8 +101,15 @@ describe("a simple mind's document", () => {
       },
     });
     expect(asked.map((request) => [request.url, request.redirect])).toEqual([
-      [`https://${HOST}/.well-known/iterate`, "error"],
+      // "manual", never "error": workerd refuses to build a Request with "error" at the platform's
+      // compatibility date, and every simple mind then read as one that did not answer
+      [`https://${HOST}/.well-known/iterate`, "manual"],
     ]);
+    expect(
+      await readSimpleIdentity(HOST, {
+        fetch: async () => new Response(null, { status: 302, headers: { location: "https://elsewhere.example/" } }),
+      }),
+    ).toEqual({ refused: `${HOST} answered 302` });
   });
 });
 

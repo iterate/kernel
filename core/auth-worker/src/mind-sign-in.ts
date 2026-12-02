@@ -360,7 +360,7 @@ async function answered(env: Env, request: Request): Promise<Response> {
     await json(
       fetch(`${there}/oauth2/token`, {
         method: "POST",
-        redirect: "error",
+        redirect: "manual",
         signal: AbortSignal.timeout(PROBE_MS),
         body: new URLSearchParams({
           grant_type: "authorization_code",
@@ -378,7 +378,7 @@ async function answered(env: Env, request: Request): Promise<Response> {
     await json(
       fetch(`${there}${MIND_MEMBER_PATH}`, {
         method: "POST",
-        redirect: "error",
+        redirect: "manual",
         signal: AbortSignal.timeout(PROBE_MS),
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ token: token.data.access_token }),

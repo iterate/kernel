@@ -197,7 +197,7 @@ async function documentAt(
   try {
     response = await fetcher(
       new Request(url, {
-        redirect: "error",
+        redirect: "manual",
         headers: { accept: "application/json" },
         signal: AbortSignal.timeout(timeoutMs),
       }),
