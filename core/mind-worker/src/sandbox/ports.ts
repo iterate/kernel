@@ -13,6 +13,7 @@ import { z } from "zod";
 import type { FetchRouteInput } from "iterate/api";
 import { itxExpressionStepName, type ItxExpression } from "iterate/expression";
 import { codedError, jsonEqual } from "iterate/lib";
+import { requestWithOwnedBody } from "core-itx/request-body";
 import { EntityCreationAndDeletionState } from "../mind/entity-lifecycle.ts";
 import { SandboxPortExposed } from "./contract.ts";
 
@@ -221,7 +222,11 @@ export async function runSandboxPortCall(
       });
     const headers = new Headers(call.request.headers);
     headers.set(SANDBOX_PORT_HEADER, String(call.port));
-    return deps.container().fetch(new Request(call.request, { headers }));
+    // The body is read here, not by workerd's pump into the container's object: a Request that
+    // came over Workers RPC is ended by its caller's side, and with the pump that end can arrive
+    // after the caller has its answer, which workerd ends as "code had hung" (itx `callContext`).
+    const owned = requestWithOwnedBody(call.request, `port ${call.port} of ${sandboxPath}`);
+    return deps.container().fetch(new Request(owned, { headers }));
   }
   if (call.verb === "getExposedPorts") {
     const [state, routes] = [await stateOf(), FetchRoutes.parse(await deps.routes())];

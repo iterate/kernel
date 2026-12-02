@@ -3,7 +3,7 @@
 // routes of `/` and the container's object are the injected calls of `runSandboxPortCall`; what
 // they do on a deployed stack is out of scope.
 import type { ItxExpression } from "iterate/expression";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import {
   heldPortFailure,
   portNameRefusal,
@@ -198,6 +198,47 @@ test("a request to a ready port goes to the container's object with the port nam
   const calls = portCalls({});
   await runSandboxPortCall({ verb: "fetch", port: 8080, request }, calls.deps);
   expect(calls).toMatchObject({ fetched: [{ url: request.url, port: "8080" }] });
+});
+
+test("a request to a port carries a body that this side reads itself", async () => {
+  const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
+  // a body that is cut off as workerd cuts one off: this side's own pipe ends it, where workerd's
+  // pump into the container's object would fail the invocation
+  const message = "Can't read from request stream after response has been sent.";
+  let reads = 0;
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        reads += 1;
+        if (reads === 1) controller.enqueue(new TextEncoder().encode('{"a":1}'));
+        else controller.error(new TypeError(message));
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const posted = new Request("https://web.mind.example/deliver", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body,
+    duplex: "half",
+  } as RequestInit);
+  const calls = portCalls({});
+  let read = "";
+  calls.deps.container = () => ({
+    fetch: async (sent) => {
+      read = `${sent.headers.get("x-iterate-sandbox-port")} ${await sent.text()}`;
+      return new Response("ok");
+    },
+  });
+  await runSandboxPortCall({ verb: "fetch", port: 8080, request: posted }, calls.deps);
+  expect(read).toBe('8080 {"a":1}');
+  expect(info).toHaveBeenCalledWith({
+    event: "request-body-unread",
+    where: `port 8080 of ${BOX}`,
+    afterAnswer: true,
+    message,
+  });
+  info.mockRestore();
 });
 
 function route(
