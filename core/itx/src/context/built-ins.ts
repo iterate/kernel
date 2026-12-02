@@ -35,6 +35,7 @@ import {
   type FetchRouteTable,
 } from "../fetch-routes.ts";
 import { unavailableError } from "../unavailable.ts";
+import { requestWithOwnedBody } from "../request-body.ts";
 import { facetSpecOf, hostedFacetMarkerOf } from "../stream/core-processor.ts";
 import { AWAKE_CONTEXT_PATH } from "./awake.ts";
 import { catalogWatchTicket, refuseLoadedCode, type CatalogWatchTicket } from "./catalog-watch.ts";
@@ -853,7 +854,15 @@ export function callContext(
     const headers = new Headers(terminalFetch.request.headers);
     stampCallerHeaders(headers, made);
     headers.set(ITX_EXPRESSION_FETCH_HEADER, encodeFetchExpression(terminalFetch.steps));
-    const request = new Request(terminalFetch.request, { headers });
+    // The body is read here, not by workerd's pump into the context. A Request that came over
+    // Workers RPC brings its body as a stream that the caller's side writes and then ends; a body
+    // of known length reads as whole before that end arrives. With the pump, the caller's write
+    // is done only when the context has taken the bytes, so its end can arrive after the context
+    // answered and the caller released its stubs: workerd then ends this invocation as "code had
+    // hung", though the caller has its answer.
+    const request = new Request(requestWithOwnedBody(terminalFetch.request, `fetch of ${path}`), {
+      headers,
+    });
     return retryPlatformFailures(() => contextOf().fetch(request), {
       area: "cd",
       schedule: ONCE_NOW,
