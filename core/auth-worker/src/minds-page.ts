@@ -12,6 +12,7 @@
 // says the same.
 import { identityKeyIdOf } from "iterate/mind-identity";
 import { publishedMindOf } from "iterate/mind-identity-log";
+import { readSimpleIdentity } from "iterate/simple-identity";
 import { isMindControlPlaneHostname, isMindId, STATEMENTS_PATH } from "iterate/signed";
 import { z } from "zod";
 import { sessionOf } from "./cookies.ts";
@@ -85,7 +86,13 @@ async function publishedResponse(env: Env, domain: string): Promise<Response> {
   if (!isMindControlPlaneHostname(domain) || domain === configOf(env).controlPlaneHostname)
     return Response.json({ why: "name another mind by its domain" }, { status: 400 });
   const published = await publishedMindOf(domain, (request) => fetch(request));
-  if ("why" in published) return Response.json(published, { status: 502 });
+  if ("why" in published) {
+    // A MIND WITH NO KEY (iterate/simple-identity) has no log: its id is its hostname's, and its
+    // requests come with its meld's token, so the rule names the id and no key
+    const simple = await readSimpleIdentity(domain);
+    if ("refused" in simple) return Response.json(published, { status: 502 });
+    return Response.json({ mind: simple.mind, keys: [], simple: true });
+  }
   return Response.json({
     mind: published.expected,
     keys: await Promise.all(
@@ -233,7 +240,7 @@ form.addEventListener("submit", async (event) => {
     const path = "/minds/" + mind + "/";
     found.querySelector("[data-domain]").textContent = domain;
     found.querySelector("[data-mind]").textContent = mind;
-    found.querySelector("[data-keys]").textContent = answer.keys.length ? answer.keys.map((key) => key.key.slice(0, 8)).join(", ") : "none that sign statements yet";
+    found.querySelector("[data-keys]").textContent = answer.simple ? "none: this mind has no key, and its requests come with its meld's token" : answer.keys.length ? answer.keys.map((key) => key.key.slice(0, 8)).join(", ") : "none that sign statements yet";
     found.querySelector("[data-path]").textContent = path;
     review = { domain, mind, path };
     found.hidden = false;

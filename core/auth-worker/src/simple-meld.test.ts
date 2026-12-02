@@ -12,6 +12,7 @@ import { sessionCookie } from "./cookies.ts";
 import { authResponse } from "./http.ts";
 import { identityIntakeResponse } from "./identity.ts";
 import { memberOfToken, mindOfToken, oauthHelpers, tokenIdentity } from "./oauth.ts";
+import { Melds } from "./rpc.ts";
 import { stackKeyResponse } from "./stack-key.ts";
 import { sqliteStack } from "./test-support.ts";
 import { userOf } from "./users.ts";
@@ -94,6 +95,15 @@ test("a new mind with no key melds with a mind in one press: its member signs in
   expect(await tokenIdentity(a.env, tokens.access_token, `https://${a.hostname}/mcp`)).toBeNull();
   expect(await memberOfToken(a.env, tokens.access_token)).toBeNull();
   expect(await mindOfToken(a.env, "user_x:grant:secret")).toBeNull();
+  // a Worker of the same account asks over the entrypoint that says this alone (the Cloud)
+  // the cast: the entrypoint's `env` is the runtime's to set, and this call reads no `ctx`
+  const melds = Object.assign(new (Melds as unknown as new () => Melds)(), { env: a.env });
+  expect(await melds.mindOfToken(tokens.access_token)).toMatchObject({
+    principal: { actor: n.mindId, kind: "mind", hostname: n.hostname },
+  });
+  expect(await melds.mindOfToken("user_x:grant:secret")).toBeNull();
+  expect(await melds.mindOfToken(undefined as never)).toBeNull();
+  expect(Object.getOwnPropertyNames(Melds.prototype)).toEqual(["constructor", "mindOfToken"]);
   // the vault refreshes it as it does any grant
   const refreshed = await meld.refresh(a, tokens.refresh_token!);
   expect(await mindOfToken(a.env, refreshed.access_token)).toMatchObject({

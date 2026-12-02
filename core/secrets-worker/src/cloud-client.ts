@@ -7,6 +7,7 @@
 //                   (./secrets.ts, beside the pin's own parser)
 //   cloudClientOf   the client's public facts, read from the Cloud at that origin
 //   brokered        a request to the Cloud's broker, signed by the stack's own key
+//   brokeredByMeld  the same of a mind with no key: with its meld's token
 //   askOf           whether a mind's request is an ask of the Cloud, about a client it connected
 //   cloudPinRefusal whether a secret that holds a token the Cloud mints is pinned within the
 //                   client's hosts
@@ -24,6 +25,7 @@
 // another address, whatever a later call names. Another origin is another secret.
 import type { CloudClientName } from "iterate/api";
 import { codedError, leavingTheStack } from "iterate/lib";
+import { isMindControlPlaneHostname } from "iterate/signed";
 import { z } from "zod";
 import { originsOf, sha256Hex } from "./secrets.ts";
 
@@ -50,7 +52,12 @@ const CloudClient = z.object({
   installUrl: z.url({ protocol: /^https$/ }).optional(),
   installationTokenEndpoint: z.url().optional(),
 });
-export type CloudClient = z.infer<typeof CloudClient> & { name: string };
+export type CloudClient = z.infer<typeof CloudClient> & {
+  name: string;
+  /** The control-plane hostname of the mind that runs the Cloud, when the Cloud names one: a
+   *  mind with no key asks the Cloud with its meld with that mind (`brokeredByMeld`). */
+  mind?: string;
+};
 
 /** The Cloud's client `name`, as the Cloud at `origin` publishes it. Every address the Cloud names
  *  for itself must be on `origin`: the secret names that Cloud, and no other host gets a code or a
@@ -59,7 +66,9 @@ export async function cloudClientOf(origin: string, name: string): Promise<Cloud
   // a redirect is no answer, and is refused below: workerd follows one or hands it back
   const answer = await fetch(`${origin}/.well-known/iterate-cloud`, { redirect: "manual" });
   const facts: unknown = answer.ok ? await answer.json().catch(() => null) : null;
-  const parsed = z.object({ clients: z.record(z.string(), z.unknown()) }).safeParse(facts);
+  const parsed = z
+    .object({ clients: z.record(z.string(), z.unknown()), mind: z.string().optional() })
+    .safeParse(facts);
   const client = CloudClient.safeParse(parsed.data?.clients[name]);
   if (!client.success)
     throw codedError(
@@ -73,7 +82,8 @@ export async function cloudClientOf(origin: string, name: string): Promise<Cloud
       "INVALID_INPUT",
       `secrets: the Cloud at ${origin} names another host as its own`,
     );
-  return { ...client.data, name };
+  const mind = parsed.data?.mind;
+  return { ...client.data, name, ...(mind && isMindControlPlaneHostname(mind) && { mind }) };
 }
 
 /** A TOKEN THE CLOUD MINTS GOES TO THE CLIENT'S HOSTS ALONE: the secret that holds it is pinned
@@ -135,6 +145,32 @@ export function brokered(
     const headers = new Headers(request.headers);
     headers.set(STATEMENT_HEADER, Buffer.from(JSON.stringify(signed)).toString("base64url"));
     // never followed: the statement and a sealed token go to the Cloud's own host alone
+    return fetch(leavingTheStack(new Request(request, { headers, redirect: "manual" })));
+  };
+}
+
+/** THE SAME FETCH OF A MIND WITH NO KEY (iterate/simple-identity): it signs nothing, so the
+ *  request goes with the token of this mind's meld with the mind that runs the Cloud, which the
+ *  Cloud names in its document (`mind`). `bearer` answers that token for the request's address,
+ *  and refuses when the meld's own pin does not hold the Cloud's origin: the Cloud's word alone
+ *  sends no token anywhere. A bearer binds no client, path or body as a statement does: the Cloud
+ *  reads them of the request itself. */
+export function brokeredByMeld(
+  bearer: (mind: string, url: string) => Promise<string>,
+  origin: string,
+  name: string,
+): (request: Request) => Promise<Response> {
+  return async (request) => {
+    if (new URL(request.url).origin !== origin)
+      throw new Error(`the broker ${new URL(request.url).origin} is not this secret's Cloud`);
+    const { mind } = await cloudClientOf(origin, name);
+    if (!mind)
+      throw new Error(
+        `the Cloud at ${origin} names no mind of its own, and this mind has no key to sign with: it cannot ask that Cloud`,
+      );
+    const headers = new Headers(request.headers);
+    headers.set("authorization", `Bearer ${await bearer(mind, request.url)}`);
+    // never followed: the meld's token goes to the Cloud's own host alone
     return fetch(leavingTheStack(new Request(request, { headers, redirect: "manual" })));
   };
 }

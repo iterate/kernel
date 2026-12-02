@@ -2,6 +2,7 @@
 // "End" and "Let it in", are a browser's passkey and are proven on a deployed mind, not here.
 import { runInNewContext } from "node:vm";
 import { identityHashOf } from "iterate/mind-identity";
+import { simpleIdentityOf, simpleMindIdOf } from "iterate/simple-identity";
 import { expect, test, vi } from "vitest";
 import { newIdentityLog, newRootKey } from "../../lib/src/test-support/identity-log.ts";
 import { browserSessionsFake } from "./browser-sessions-fake.ts";
@@ -381,3 +382,22 @@ function stackOf(melds: unknown[]) {
   } as unknown as Env;
   return { env };
 }
+
+test("/minds/published answers the id of a mind with no key, and no key: its hostname's own id, read at the hostname", async () => {
+  const { env } = stackOf([]);
+  const hostname = "iterate.peer-four.net";
+  const mindId = await simpleMindIdOf(hostname);
+  let document: unknown = await simpleIdentityOf({
+    mindId,
+    controlPlaneHostname: hostname,
+    ownerEmails: ["owner@peer-four.net"],
+  });
+  vi.stubGlobal("fetch", async () => Response.json(document));
+  const owner = await signedIn(env, OWNER);
+  const ask = () => mindsPageResponse(env, get(`/minds/published?domain=${hostname}`, owner));
+  expect(await (await ask())!.json()).toEqual({ mind: mindId, keys: [], simple: true });
+
+  // a document that says another mind's id is no identity: the page shows nothing to let in
+  document = { ...(document as object), mind: "b".repeat(64) };
+  expect(await ask()).toMatchObject({ status: 502 });
+});

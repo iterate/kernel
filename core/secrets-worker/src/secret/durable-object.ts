@@ -52,8 +52,16 @@ import {
   textOf,
   withBodyFilled,
 } from "../body-placement.ts";
-import { askOf, brokered, cloudClientOf, cloudPinRefusal } from "../cloud-client.ts";
+import {
+  askOf,
+  brokered,
+  brokeredByMeld,
+  cloudClientOf,
+  cloudPinRefusal,
+} from "../cloud-client.ts";
 import { configOf, type Env } from "../env.ts";
+import { meldSecretPathOf } from "iterate/simple-identity";
+import { isMindControlPlaneHostname } from "iterate/signed";
 import { decryptSecretMaterial, encryptSecretMaterial } from "../secret-at-rest.ts";
 import {
   accountOf,
@@ -1000,6 +1008,85 @@ export class SecretDurableObject extends DurableObject<Env> {
     return Buffer.from(node, "hex");
   }
 
+  // Only this Worker calls it, on the object of a meld's secret (iterate/simple-identity
+  // `meldSecretPathOf`): the meld's access token, for another secret's request to `origin`. The
+  // pin binds this use as it binds every other, and a token that has ended is refreshed first.
+  async meldTokenFor(
+    path: string,
+    input: { borrower: string; origin: string },
+  ): Promise<SecretAnswer<string> | SecretRefusal> {
+    this.#pathOf(path);
+    const { borrower, origin } = input;
+    const facts: Facts = [];
+    const operated = (outcome: "answered" | "refused") => {
+      console.info({ event: "secret.operated", path, verb: "meldTokenFor", borrower, outcome });
+      facts.push({
+        path,
+        events: [
+          {
+            type: "events.iterate.com/secret/operated",
+            payload: { verb: "meldTokenFor", outcome, borrower },
+          } satisfies SecretFact,
+        ],
+      });
+    };
+    const refusedWith = (message: string): SecretRefusal => {
+      operated("refused");
+      return { refused: { code: "FORBIDDEN", message }, facts };
+    };
+    let current = this.#current();
+    if (!current)
+      return refusedWith(
+        `secrets: ${path} holds no meld: this mind has no key, and asks ${origin} with its meld alone (iterate/simple-identity meldOAuthOptions, with ${origin} in urls)`,
+      );
+    if (current.cell.byProxy || this.#rule() || current.cell.operations?.includes("signStatement"))
+      return refusedWith(
+        `secrets: ${path} is no meld's token that another secret's request may carry (it goes by proxy, has an approval rule, or is a signing key)`,
+      );
+    if (!originPinned(origin, current.cell.urls))
+      return refusedWith(
+        `secrets: the meld ${path} is pinned to ${current.cell.urls.join(", ")}, not ${origin}: make the meld again with ${origin} in urls`,
+      );
+    let record = await this.#open(path, current);
+    if (record.refresh && accessTokenEnded(record.material)) {
+      try {
+        const events = await this.#refresh(path, current.cell.nonce);
+        if (events.length) facts.push({ path, events });
+      } catch (error) {
+        if (!(error instanceof RefreshFailed)) throw error;
+        facts.push({ path, events: error.facts }, ...error.lent);
+        return refusedWith(`secrets: the meld ${path} could not be refreshed: ${error.message}`);
+      }
+      current = this.#current();
+      if (!current) return refusedWith(`secrets: ${path} was deleted`);
+      record = await this.#open(path, current);
+    }
+    const token = secretMaterialStringOf(record.material, "accessToken");
+    if (!token) return refusedWith(`secrets: ${path} holds no access token`);
+    operated("answered");
+    return { result: token, facts };
+  }
+
+  /** WHAT A MIND WITH NO KEY SENDS IN A STATEMENT'S PLACE (iterate/simple-identity): the token
+   *  of its meld with the mind at `mind`, for the request to `url`. An id names no meld: the
+   *  other mind is named by its control-plane hostname. Throws why not, for the caller. */
+  async #meldBearer(mind: string, url: string, lent?: Facts): Promise<string> {
+    if (!isMindControlPlaneHostname(mind))
+      throw new SecretRefused(
+        `itx.fetch: this mind has no key and signs nothing: name the other mind by its control-plane hostname, not ${mind}, so that this mind's meld with it is found`,
+      );
+    const meld = meldSecretPathOf(mind);
+    // RPC's stub types cannot say which answer the object gives
+    const answer = (await this.env.SECRET.getByName(meld).meldTokenFor(meld, {
+      borrower: this.ctx.id.name || "",
+      origin: new URL(url).origin,
+    })) as SecretAnswer<string> | SecretRefusal;
+    lent?.push(...answer.facts);
+    if ("refused" in answer)
+      throw new SecretRefused(answer.refused.message.replace(/^secrets: /, "itx.fetch: "));
+    return answer.result;
+  }
+
   // Only this Worker calls it. The pin binds this use as it binds every other.
   async clientSecretFor(
     path: string,
@@ -1068,7 +1155,17 @@ export class SecretDurableObject extends DurableObject<Env> {
   /** A fetch toward the broker of the secret's own Cloud: `client` is what the secret (or the
    *  attempt that makes it) keeps, never what a call names. A request for any other origin
    *  throws before anything is signed or sent (../cloud-client.ts `brokered`). */
-  #brokered(client: CloudClientName, asks: "token" | "installation-token" | "ask") {
+  #brokered(
+    client: CloudClientName,
+    asks: "token" | "installation-token" | "ask",
+    lent?: Facts,
+  ) {
+    if (configOf(this.env).identity === "simple")
+      return brokeredByMeld(
+        (mind, url) => this.#meldBearer(mind, url, lent),
+        client.origin,
+        client.cloud,
+      );
     return brokered(
       (input) => this.env.AUTH.sign(input),
       client.origin,
@@ -2106,8 +2203,11 @@ export class SecretDurableObject extends DurableObject<Env> {
           throw new SecretRefused(`itx.fetch: ${proxyHoldsNoRule(path)}`);
       }
       if (stored && "proxy" in stored) {
-        unread = await this.#byProxy(request, stored.proxy, stored.proxied, upgrades);
+        unread = await this.#byProxy(request, stored.proxy, stored.proxied, upgrades, lent);
         substituted.add(unread.headers.get(ITERATE_STATEMENT_HEADER) ?? "");
+        // a mind with no key sent its meld's token in the statement's place
+        if (configOf(this.env).identity === "simple")
+          substituted.add(bearerOf(unread.headers.get("authorization")));
         return answered(await send(unread, false, stored.nonce));
       }
       if (ask) {
@@ -2127,7 +2227,11 @@ export class SecretDurableObject extends DurableObject<Env> {
           url: request.url,
           ...(held && { digest: held.digest }),
         });
-        const response = await this.#brokered(ask, "ask")(new Request(request, { headers: bare }));
+        const response = await this.#brokered(
+          ask,
+          "ask",
+          lent,
+        )(new Request(request, { headers: bare }));
         facts.push(usedFact(response.status));
         return answered(response);
       }
@@ -2280,14 +2384,32 @@ export class SecretDurableObject extends DurableObject<Env> {
 
   /** A use by proxy as it goes to the proxy: no header that names a secret, the statement added,
    *  the body streamed unread (nothing signs it). */
-  async #byProxy(request: Request, proxy: SecretProxy, proxied: string, upgrades: boolean) {
+  async #byProxy(
+    request: Request,
+    proxy: SecretProxy,
+    proxied: string,
+    upgrades: boolean,
+    lent: Facts,
+  ) {
     const headers = signedRequestHeaders(request.headers);
     for (const [name, value] of request.headers)
       if (headerNamesASecret(value)) headers.delete(name);
-    headers.set(
-      ITERATE_STATEMENT_HEADER,
-      await this.#statementFor(proxy.mind, request.method, proxied),
-    );
+    // A MIND WITH NO KEY signs nothing: its meld with the proxy's mind says who asks, as a
+    // bearer. A credential of the request's own in that header cannot go beside it.
+    if (configOf(this.env).identity === "simple") {
+      if (headers.has("authorization"))
+        throw new SecretRefused(
+          "itx.fetch: a use by proxy of a mind with no key carries this mind's meld in the authorization header: send no credential of your own there",
+        );
+      headers.set(
+        "authorization",
+        `Bearer ${await this.#meldBearer(proxy.mind, proxied, lent)}`,
+      );
+    } else
+      headers.set(
+        ITERATE_STATEMENT_HEADER,
+        await this.#statementFor(proxy.mind, request.method, proxied),
+      );
     // workerd refuses a body on a GET or a HEAD (as iterate-context-durable-object.ts rebuilds one)
     const bodyless = request.method === "GET" || request.method === "HEAD";
     return new Request(proxied, {
@@ -2534,6 +2656,8 @@ const noPlaceholder = (path: string, where: string) =>
 /** A request whose body the secret fills, and a secret that is no longer the one it was for. */
 const givenAgain = (path: string) =>
   `itx.fetch: ${path} was given again or deleted since this request arrived, and its value goes into this request's body; send the request again`;
+
+const bearerOf = (authorization: string | null) => authorization?.replace(/^Bearer /, "") ?? "";
 
 // `VAULT_ANSWER_HEADER` is the vault's alone: an upstream's copy goes. A 101 keeps its socket.
 function answerOf(

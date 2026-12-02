@@ -108,3 +108,12 @@ export class Enrolments extends WorkerEntrypoint<Env> {
     return isMindId(mind) && enrolledHere(this.env, mind);
   }
 }
+
+/** WHICH MIND A MELD'S TOKEN IS (iterate/simple-identity), for a Worker of the same account over
+ *  a binding to this entrypoint alone: the Cloud asks it for a request of a mind with no key,
+ *  which signs nothing. The answer of `AuthService.mindOfToken`, and nothing else of this Worker. */
+export class Melds extends WorkerEntrypoint<Env> {
+  async mindOfToken(token: string) {
+    return typeof token === "string" ? mindOfToken(this.env, token) : null;
+  }
+}

@@ -71,6 +71,30 @@ So the person's part of a meld is one link and one press, on their own mind.
 The grant has the scope `meld` alone, and reaches nothing that a member's token reaches: the API
 and the MCP server refuse it.
 
+## What a simple mind sends where a mind with a key sends a signed statement
+
+A simple mind's vault signs nothing (`core/secrets-worker/src/secret/durable-object.ts`). Where a
+mind with a key sends a statement in `iterate-auth-statement`, it sends
+`Authorization: Bearer <the access token of /secrets/meld.<the other mind's hostname>>`:
+
+- **To an iterate Cloud** (the token exchange, the refresh, an installation's token, an ask): the
+  Cloud's document `GET <cloud>/.well-known/iterate-cloud` names the mind that runs it, `mind:
+  "<control-plane hostname>"`, and the vault sends the meld with that mind (`brokeredByMeld`). A
+  Cloud that names none is not asked.
+- **To a secret's proxy** (`proxy: { mind, url }`): the meld with `proxy.mind`, which is a
+  hostname. A request with an `authorization` of its own is refused.
+
+The token leaves only for an origin in the meld's own `urls`, so the meld is made with the
+Cloud's or the proxy's origin beside the other mind's own (`meldOAuthOptions({ urls })`). The
+meld's log says each such use (`secret/operated`, verb `meldTokenFor`). A bearer binds no path and
+no body, as a statement does: the receiver reads them of the request.
+
+**The receiver**, a Worker of the other mind's account, asks that mind's auth Worker which mind
+the token is, over a binding to the entrypoint `Melds` (`mindOfToken(token)` alone,
+`core/auth-worker/src/rpc.ts`), and whether the mind was let in over `Enrolments`. A member lets a
+simple mind in on `/minds` as any other: the page reads its document, and the rule names its id
+and no key.
+
 ## Sign in with your mind
 
 A is the client, N the server, scope `mind-sign-in` (`core/auth-worker/src/mind-sign-in.ts`). A
@@ -96,6 +120,9 @@ mind at that domain names them.
 - `core/boundary-worker/src/mind-stamp.test.ts`, `rpc.test.ts`: the stamp of a meld's token, and
   `fetchForMind` of a simple mind.
 - `core/alchemy/src/config.test.ts`: the id that the deploy takes.
+- `core/secrets-worker/src/secret/by-proxy.test.ts`, `cloud-client.test.ts`: the meld's token in
+  a statement's place, and each refusal.
+- `core/auth-worker/src/minds-page.test.ts`: a simple mind on `/minds/published`.
 
 ## What a simple mind does not do
 

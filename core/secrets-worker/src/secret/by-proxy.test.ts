@@ -197,6 +197,84 @@ test("a use goes to the proxied URL, signed for the proxy's mind, with no header
   ]);
 });
 
+test("a mind with no key signs nothing: a use by proxy goes with the token of its meld with the proxy's mind, which leaves only for an origin of the meld's own pin", async () => {
+  const { secret, other, signs } = await vault({ simple: true });
+  const MELD = "/secrets/meld.iterate.example.com";
+  await secret.secret(PATH, "set", { material: null, urls: OPENAI, proxy: PROXY });
+  const use = () =>
+    secret.fetch(
+      useRequest("https://api.openai.com/v1/responses", {
+        method: "POST",
+        headers: { "x-own": "kept" },
+        body: "{}",
+      }),
+    );
+  const { sent } = useIs(
+    new Response("proxied", { headers: { "x-echo": "Bearer meld-token-aaaa" } }),
+  );
+
+  // no meld yet: refused, in words that say what to make, and nothing is sent
+  const none = await use();
+  expect(none.status).toBe(403);
+  expect(await none.text()).toContain(`${MELD} holds no meld`);
+
+  // a meld that is pinned to the other mind alone does not go to its proxy's origin
+  const meld = other(MELD);
+  await meld.secret(MELD, "set", {
+    material: { accessToken: "meld-token-aaaa" },
+    urls: ["https://iterate.example.com"],
+  });
+  const elsewhere = await use();
+  expect(elsewhere.status).toBe(403);
+  expect(await elsewhere.text()).toContain("not https://cloud.example.com");
+  expect(sent).toEqual([]);
+
+  await meld.secret(MELD, "set", {
+    material: { accessToken: "meld-token-aaaa" },
+    urls: ["https://iterate.example.com", "https://cloud.example.com"],
+  });
+  const answer = await use();
+  expect(answer.status).toBe(200);
+  // the token is cut out of what the proxy answers, as any substituted value is
+  expect(answer.headers.get("x-echo")).toBe("Bearer [redacted]");
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({
+    url: "https://cloud.example.com/secret-proxy/api.openai.com/v1/responses",
+    body: "{}",
+  });
+  expect(sent[0]!.headers).toMatchObject({
+    authorization: "Bearer meld-token-aaaa",
+    "x-own": "kept",
+  });
+  expect(sent[0]!.headers).not.toHaveProperty("iterate-auth-statement");
+  expect(signs).toEqual([]);
+  // the meld's own log says that another secret's request carried it
+  const facts = decodeFacts(answer.headers.get(FACTS_HEADER) || "");
+  expect(facts.map((fact) => fact.path)).toContain(MELD);
+
+  // the header is the meld's: a credential of the request's own does not go beside it
+  const own = await secret.fetch(
+    new Request("https://api.openai.com/v1/responses", {
+      headers: { authorization: "Bearer own", [SECRET_USE_HEADER]: PATH },
+    }),
+  );
+  expect(own.status).toBe(403);
+  expect(await own.text()).toContain("send no credential of your own there");
+  expect(sent).toHaveLength(1);
+
+  // an id names no meld: the proxy's mind is named by its hostname
+  const { secret: byId } = await vault({ simple: true });
+  await byId.secret(PATH, "set", {
+    material: null,
+    urls: OPENAI,
+    proxy: { ...PROXY, mind: "b".repeat(64) },
+  });
+  const refused = await byId.fetch(useRequest("https://api.openai.com/v1/responses", {}));
+  expect(refused.status).toBe(403);
+  expect(await refused.text()).toContain("by its control-plane hostname");
+  expect(sent).toHaveLength(1);
+});
+
 test("a use outside urls is refused before anything is signed or sent", async () => {
   const { secret, signs } = await vault();
   await secret.secret(PATH, "set", { material: null, urls: OPENAI, proxy: PROXY });
@@ -794,7 +872,9 @@ const SITE = { origin: "https://iterate.ada.example", rpId: "iterate.ada.example
 
 /** A secret's object on its own, whose auth Worker signs as `signedByStack` does: an ML-DSA-65
  *  key of the test's own, `from` this mind, `mind` the one it is for. */
-async function vault() {
+async function vault({ simple = false } = {}) {
+  /** The other secrets of the same vault, each an object of its own, as `env.SECRET` gives them. */
+  const others = new Map<string, SecretDurableObject>();
   const pair = (await crypto.subtle.generateKey({ name: "ML-DSA-65" }, true, [
     "sign",
     "verify",
@@ -818,7 +898,15 @@ async function vault() {
       zones: ["ada.example"],
       ownerEmails: ["owner@example.net"],
       topology: "full-cloudflare",
+      ...(simple && { identity: "simple" }),
     }),
+    SECRET: {
+      getByName: (path: string) => {
+        if (!others.has(path))
+          others.set(path, new SecretDurableObject(fakeState(path) as never, env as never));
+        return others.get(path)!;
+      },
+    },
     ITERATE__AT_REST_KEY: AT_REST_KEY,
     // a stack whose deploy made no SFU app or TURN key (../stack-secrets.test.ts has them)
     ITERATE__CLOUDFLARE_REALTIME: JSON.stringify({
@@ -880,6 +968,8 @@ async function vault() {
   const secret = new SecretDurableObject(fakeState(PATH) as never, env as never);
   return {
     secret,
+    /** Another secret of the same vault. */
+    other: (path: string) => env.SECRET.getByName(path),
     stackKey,
     signs,
     hooks,
