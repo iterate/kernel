@@ -130,6 +130,7 @@ describe("a mind as an OAuth client", () => {
     expect(await mindOfClient(identity.client_id, { fetch })).toEqual({
       mind: identity.mind,
       hostname: HOST,
+      simple: true,
     });
     // a simple mind is no client by the document of a mind with a log
     expect(await mindOfClient(`https://${HOST}/.well-known/iterate-client`, { fetch })).toBeNull();

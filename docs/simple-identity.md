@@ -40,7 +40,11 @@ body, and the document must name that hostname, the id that is the hostname's, a
 as `client_id`.
 
 The document is also the mind's OAuth client metadata document. A mind with a signed log answers
-its client metadata at `/.well-known/iterate-client`, so it is a client too.
+its client metadata at `/.well-known/iterate-client`, so it is a client too: of the sign-in with
+a mind alone. It gets no meld's token. Its log is public bytes, so whoever holds its hostname
+could serve the log again and be given its id with no key; it proves itself with its key, as
+before. A meld's token names a simple mind alone, whose id is its hostname's
+(`core/auth-worker/src/authorize.ts`, `oauth.ts` `mindOfToken`).
 
 ## The meld is an OAuth grant
 
@@ -52,6 +56,11 @@ const { path, options } = meldOAuthOptions({ to: "iterate.a.example", from: conf
 const { authorizationUrl } = await itx.secrets.beginOAuth(path, options);
 // a member of N opens authorizationUrl
 ```
+
+`iterate/simple-identity` is a module of the npm package, for a repo's own build and tests. It
+is not among the modules that code loaded in a mind can import
+(`core/mind-worker/src/platform-entries.ts`): such code spells the same options itself, as
+`/repos/connect` does (`meld.ts`, with a test that holds them equal to `meldOAuthOptions`).
 
 The vault keeps the token as the secret `/secrets/meld.<A's hostname>` and refreshes it. No code
 of N reads it. `itx.minds.get("<A's hostname>").fetch(request)` of a simple mind sends the request

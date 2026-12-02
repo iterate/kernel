@@ -9,7 +9,7 @@ import { codedError } from "iterate/lib";
 import { mindApiUrlOf } from "iterate/mind-api";
 import { type MindConfig, controlPlaneOriginOf, zoneOf } from "iterate/mind-config";
 import { SignInMethod } from "iterate/principal";
-import { MELD_SCOPE, MIND_SIGN_IN_SCOPE } from "iterate/simple-identity";
+import { MELD_SCOPE, MIND_SIGN_IN_SCOPE, simpleMindIdOf } from "iterate/simple-identity";
 import { HOST_SESSION_PREFIX, type TokenIdentity } from "iterate/workers";
 import { z } from "zod";
 import { AccountFacts } from "./account-facts.ts";
@@ -358,6 +358,9 @@ async function mindGrantOf(env: Env, token: string, purpose: "meld" | "sign-in")
 export async function mindOfToken(env: Env, token: string) {
   const found = await mindGrantOf(env, token, "meld");
   if (!found) return null;
+  // a token names a mind with no key alone, whose id is its hostname's: a mind with a signed log
+  // is named by its signature (./authorize.ts makes no other grant; this reads none either)
+  if (found.clientMind.id !== (await simpleMindIdOf(found.clientMind.hostname))) return null;
   return {
     principal: {
       actor: found.clientMind.id,

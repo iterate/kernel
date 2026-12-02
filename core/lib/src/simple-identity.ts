@@ -29,7 +29,8 @@
 //
 // A MIND WITH A SIGNED LOG is an OAuth client too: its log is too large to be a client document,
 // so it answers its client metadata alone at `MIND_CLIENT_PATH`, and its id is what its log
-// proves (`mindOfClient`).
+// proves (`mindOfClient`). It is a client of the sign-in alone: it gets no meld's token, since
+// its hostname alone must not name an id that its key proves.
 //
 // THE MELD (`MELD_SCOPE`): mind N holds a token of mind A's OAuth server, in N's vault, and a
 // request with it is N's at A. N's vault is the OAuth client (`meldOAuthOptions`), so no code of
@@ -255,18 +256,22 @@ export async function mindAt(hostname: string, options: ReadOptions = {}): Promi
 /** WHICH MIND AN OAUTH CLIENT IS, at the authorization server: a client whose id is the address
  *  of a simple mind's document, read there and found whole, or the client document of a mind
  *  whose signed log, at the same hostname, proves its id. Null for any other client (an MCP
- *  client, an app), which is no mind: it gets no meld and no sign-in of a mind's member. */
+ *  client, an app), which is no mind: it gets no meld and no sign-in of a mind's member.
+ *  `simple` says which kind: a mind with a signed log is proven by its key, and its hostname
+ *  alone, where anyone who holds it can serve the log's public bytes again, gets no meld. */
 export async function mindOfClient(
   clientId: string,
   options: ReadOptions = {},
-): Promise<{ mind: string; hostname: string } | null> {
+): Promise<{ mind: string; hostname: string; simple: boolean } | null> {
   if (!URL.canParse(clientId)) return null;
   const { hostname, href } = new URL(clientId);
   const simple = href === mindClientIdOf({ controlPlaneHostname: hostname, identity: "simple" });
   if (!simple && href !== mindClientIdOf({ controlPlaneHostname: hostname })) return null;
   const found = await mindAt(hostname, options);
   // each kind has its own client id: a simple mind is no client by the other document
-  return "refused" in found || found.simple !== simple ? null : { mind: found.mind, hostname };
+  return "refused" in found || found.simple !== simple
+    ? null
+    : { mind: found.mind, hostname, simple };
 }
 
 // ---------------------------------------------------------------------------------------------
