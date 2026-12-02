@@ -36,6 +36,7 @@ import {
   manifestOf,
   gitRemoteOf,
   MAX_INFLATED_BYTES,
+  readLog,
   parseCommit,
   parsePack,
   parseTree,
@@ -950,19 +951,16 @@ export class RepoFacet extends StreamProcessorDurableObject<
     const transport = await this.#transport("read");
     const tip = from || (await transport.tipOf(REF));
     if (!tip) return [];
-    const objects = new Map<string, RawGitObject>(
-      (await transport.fetchObjects({ wants: [tip], deepen: limit })).map((o) => [o.oid, o]),
+    return (await readLog(transport, tip, limit)).map(
+      ({ oid, message, author, committer, timestamp, parents }) => ({
+        oid,
+        message,
+        author,
+        committer,
+        timestamp,
+        parents,
+      }),
     );
-    const entries: RepoLogEntry[] = [];
-    let oid: string | undefined = tip;
-    while (oid && entries.length < limit) {
-      const commit = objects.get(oid);
-      if (commit?.type !== "commit") break; // past the shallow boundary
-      const { parents, author, committer, timestamp, message } = parseCommit(commit.payload);
-      entries.push({ oid, message, author, committer, timestamp, parents });
-      oid = parents[0];
-    }
-    return entries;
   }
 }
 

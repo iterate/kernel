@@ -343,7 +343,13 @@ function inflateAt(
   return { consumed: pushed - strm.avail_in, out: concat(chunks) };
 }
 
-function applyDelta(base: Uint8Array, program: Uint8Array, maxBytes?: number): Uint8Array {
+// `reserve` is told the result's size before it is allocated, and throws to refuse it.
+function applyDelta(
+  base: Uint8Array,
+  program: Uint8Array,
+  maxBytes?: number,
+  reserve?: (resultSize: number) => void,
+): Uint8Array {
   let cursor = 0;
   const varint = () => {
     let value = 0;
@@ -366,6 +372,7 @@ function applyDelta(base: Uint8Array, program: Uint8Array, maxBytes?: number): U
   const resultSize = varint();
   if (maxBytes !== undefined && resultSize > maxBytes)
     throw new Error(`pack object exceeds ${maxBytes} bytes`);
+  reserve?.(resultSize);
   const out = new Uint8Array(resultSize);
   let written = 0;
   while (cursor < program.length) {
@@ -407,6 +414,17 @@ function applyDelta(base: Uint8Array, program: Uint8Array, maxBytes?: number): U
   }
   return out;
 }
+
+/** A pack, or the answer that carried it, is larger than a mind reads at once. A read that asked
+ *  for several commits may ask for fewer (`readLog` does); no other read gets smaller. */
+export class PackTooLargeError extends Error {
+  override name = "PackTooLargeError";
+}
+
+const packTotalExceeded = (maxTotalObjectBytes: number) =>
+  new PackTooLargeError(
+    `pack objects exceed ${maxTotalObjectBytes} bytes in total (${+(maxTotalObjectBytes / (1024 * 1024)).toFixed(1)} MiB)`,
+  );
 
 // Every returned oid is recomputed from the payload. `limits` bound an untrusted remote's pack.
 export async function parsePack(
@@ -459,8 +477,7 @@ export async function parsePack(
     if (maxObjectBytes !== undefined && declaredSize > maxObjectBytes)
       throw new Error(`pack object exceeds ${maxObjectBytes} bytes`);
     declaredBytes += declaredSize;
-    if (declaredBytes > maxTotalObjectBytes)
-      throw new Error(`pack objects exceed ${maxTotalObjectBytes} bytes`);
+    if (declaredBytes > maxTotalObjectBytes) throw packTotalExceeded(maxTotalObjectBytes);
     const kind = OBJECT_TYPE_CODES[typeCode];
     if (!kind) throw new Error(`unknown pack object type ${typeCode}`);
     const entry: Entry = { offset: entryOffset, payload: new Uint8Array(0) };
@@ -501,8 +518,11 @@ export async function parsePack(
   // a result's size is reserved from the total before it is allocated
   let deltaBytes = 0;
   const delta = (base: Uint8Array, program: Uint8Array): Uint8Array => {
-    const bound = maxTotalObjectBytes - declaredBytes - deltaBytes;
-    const out = applyDelta(base, program, Math.min(maxObjectBytes ?? Infinity, bound));
+    // What is left of the total is no object's own limit: a result past it is named as the total.
+    const left = maxTotalObjectBytes - declaredBytes - deltaBytes;
+    const out = applyDelta(base, program, maxObjectBytes, (resultSize) => {
+      if (resultSize > left) throw packTotalExceeded(maxTotalObjectBytes);
+    });
     deltaBytes += out.byteLength;
     return out;
   };
@@ -542,8 +562,7 @@ export async function parsePack(
   const emit = async (entry: Entry) => {
     const out = resolve(entry);
     resolvedBytes += out.payload.byteLength;
-    if (resolvedBytes > maxTotalObjectBytes)
-      throw new Error(`pack objects exceed ${maxTotalObjectBytes} bytes`);
+    if (resolvedBytes > maxTotalObjectBytes) throw packTotalExceeded(maxTotalObjectBytes);
     const oid = await hashObject(out.type, out.payload);
     byOid.set(oid, out);
     objects.push({ oid, ...out });
@@ -745,7 +764,7 @@ const packTooLarge = (service: string, remote: string, maxBytes: number) =>
 async function readCapped(
   response: Response,
   maxBytes: number,
-  tooLarge = `the remote answered more than ${maxBytes} bytes`,
+  tooLarge: Error | string = `the remote answered more than ${maxBytes} bytes`,
 ): Promise<Uint8Array> {
   const reader = response.body?.getReader();
   if (!reader) return new Uint8Array(0);
@@ -757,7 +776,7 @@ async function readCapped(
     total += value.byteLength;
     if (total > maxBytes) {
       await reader.cancel();
-      throw new Error(tooLarge);
+      throw typeof tooLarge === "string" ? new Error(tooLarge) : tooLarge;
     }
     chunks.push(value);
   }
@@ -807,6 +826,57 @@ class GitRequestTimeout extends Error {
 }
 export const MAX_INFLATED_BYTES = 24 * 1024 * 1024;
 
+export type GitLogCommit = ReturnType<typeof parseCommit> & { oid: string };
+
+// A log's first page asks for this many commits, and each next page for twice the last.
+const LOG_FIRST_PAGE = 32;
+
+/** The newest `limit` commits from `tip`, each step to the commit's first parent. Artifacts takes no
+ *  `filter`, so a fetch of n commits brings every file that any of them holds, and one fetch of a
+ *  long log passes the pack's bound though each commit is small. So the log is read in pages: a
+ *  page that is too large is asked again at half its size, and no later page is larger. Only a
+ *  page of one commit that is too large fails: that commit's own files pass the bound. */
+export async function readLog(
+  transport: {
+    fetchObjects: (request: { deepen: number; wants: string[] }) => Promise<RawGitObject[]>;
+  },
+  tip: string,
+  limit: number,
+): Promise<GitLogCommit[]> {
+  const commits: GitLogCommit[] = [];
+  let oid: string | undefined = tip;
+  let page = LOG_FIRST_PAGE;
+  let grows = true;
+  while (oid && commits.length < limit) {
+    const deepen = Math.min(page, limit - commits.length);
+    let fetched: RawGitObject[];
+    try {
+      fetched = await transport.fetchObjects({ wants: [oid], deepen });
+    } catch (error) {
+      if (!(error instanceof PackTooLargeError)) throw error;
+      if (deepen === 1)
+        throw new PackTooLargeError(
+          `the log stops at commit ${oid}, whose own files are too large to read: ${error.message}`,
+        );
+      page = Math.floor(deepen / 2);
+      grows = false;
+      continue;
+    }
+    const objects = new Map(fetched.map((object) => [object.oid, object]));
+    const pageEnd = commits.length + deepen;
+    while (oid && commits.length < pageEnd) {
+      const commit = objects.get(oid);
+      // the remote has no such commit (a `from` that it does not hold): the log ends here
+      if (commit?.type !== "commit") return commits;
+      const parsed = parseCommit(commit.payload);
+      commits.push({ oid, ...parsed });
+      oid = parsed.parents[0];
+    }
+    if (grows) page *= 2;
+  }
+  return commits;
+}
+
 // Artifacts answers a git request 5xx now and then: a `git-upload-pack` only reads, so it is sent once
 // more. A `git-receive-pack` is a push, never sent twice: the caller reads the tip again and decides.
 export function createGitWireTransport(input: {
@@ -846,7 +916,7 @@ export function createGitWireTransport(input: {
           return readCapped(
             response,
             MAX_RESPONSE_BYTES,
-            packTooLarge(service, input.remote, MAX_RESPONSE_BYTES),
+            new PackTooLargeError(packTooLarge(service, input.remote, MAX_RESPONSE_BYTES)),
           );
         })();
         let timer: ReturnType<typeof setTimeout> | undefined;

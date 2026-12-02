@@ -1,9 +1,16 @@
+import { createHash } from "node:crypto";
+import { deflateSync } from "node:zlib";
 import { expect, test } from "vitest";
 import {
+  buildPack,
   createGitWireTransport,
   encodeCommit,
+  hashObject,
   manifestOf,
+  PackTooLargeError,
+  parsePack,
   parseTree,
+  readLog,
   type RawGitObject,
 } from "./git-wire.ts";
 
@@ -106,7 +113,12 @@ test("a pack over the cap says which remote, that a script cannot cut it, and wh
       return new Response(new Uint8Array(16 * 1024 * 1024 + 1));
     },
   });
-  const refused = await transport.fetchPack({ wants: ["a".repeat(40)], haves: [] }).catch(String);
+  const failure: unknown = await transport
+    .fetchPack({ wants: ["a".repeat(40)], haves: [] })
+    .catch((error: unknown) => error);
+  // a log's read asks for fewer commits on this failure
+  expect(failure).toBeInstanceOf(PackTooLargeError);
+  const refused = String(failure);
   // the first message's words stay: callers and counts match them
   expect(refused).toContain("answered more than 16777216 bytes");
   expect(refused).toContain("git-upload-pack for https://git.example.com/repos/large");
@@ -114,4 +126,105 @@ test("a pack over the cap says which remote, that a script cannot cut it, and wh
   expect(refused).toContain("read this repo with git itself");
   // the same read answers the same pack: it is not sent again
   expect(asked).toBe(1);
+});
+
+test("a delta whose result passes what is left of a pack's total is refused by the total, not by a false object size", async () => {
+  // a blob of 100 bytes, and an ofs-delta that copies all of it: 104 bytes declared, 100 more made
+  const blob = new Uint8Array(100).fill(7);
+  const program = Uint8Array.from([100, 100, 0x90, 100]);
+  const first = [Uint8Array.from([0x80 | (3 << 4) | (100 & 15), 100 >> 4]), deflateSync(blob)];
+  const distance = first[0]!.length + first[1]!.length;
+  const body = Buffer.concat([
+    Buffer.from("PACK"),
+    Uint8Array.from([0, 0, 0, 2, 0, 0, 0, 2]),
+    ...first,
+    Uint8Array.from([(6 << 4) | 4, distance]),
+    deflateSync(program),
+  ]);
+  const pack = Buffer.concat([body, createHash("sha1").update(body).digest()]);
+  expect(await parsePack(pack, { maxObjectBytes: 1000, maxTotalObjectBytes: 204 })).toHaveLength(2);
+  const refused = await parsePack(pack, { maxObjectBytes: 1000, maxTotalObjectBytes: 150 }).catch(
+    (error: unknown) => error,
+  );
+  expect(refused).toBeInstanceOf(PackTooLargeError);
+  expect(String(refused)).toContain("pack objects exceed 150 bytes in total");
+  // an object over its own limit is still named as one
+  await expect(parsePack(pack, { maxObjectBytes: 50 })).rejects.toThrow(
+    "pack object exceeds 50 bytes",
+  );
+});
+
+// A history of `count` commits, each with one new file of `fileBytes`, behind a remote that
+// answers as Artifacts does: no filter, so a fetch of n commits brings each one's files.
+async function historyOf(count: number, fileBytes: number, maxTotalObjectBytes: number) {
+  const objects = new Map<string, RawGitObject>();
+  const tree = "a".repeat(40);
+  const oids: string[] = [];
+  const files = new Map<string, Uint8Array>();
+  for (let at = 0; at < count; at++) {
+    const payload = encodeCommit({
+      author: { ...PLATFORM, date: new Date(at * 1000) },
+      committer: PLATFORM,
+      message: `commit ${at}`,
+      parents: oids.slice(-1),
+      tree,
+    });
+    const oid = await hashObject("commit", payload);
+    objects.set(oid, { oid, payload, type: "commit" });
+    files.set(oid, new Uint8Array(fileBytes).fill(at % 251));
+    oids.push(oid);
+  }
+  const asked: number[] = [];
+  const fetchObjects = async (request: { deepen: number; wants: string[] }) => {
+    asked.push(request.deepen);
+    const sent: { payload: Uint8Array; type: RawGitObject["type"] }[] = [];
+    let oid = request.wants[0];
+    for (let depth = 0; oid && depth < request.deepen; depth++) {
+      const commit = objects.get(oid);
+      if (!commit) break;
+      sent.push(commit, { payload: files.get(oid)!, type: "blob" });
+      oid = oids[oids.indexOf(oid) - 1];
+    }
+    return parsePack(await buildPack(sent), { maxTotalObjectBytes });
+  };
+  return { asked, fetchObjects, newestFirst: oids.toReversed() };
+}
+
+test("a log longer than one pack holds is read in pages: every commit is answered, in order", async () => {
+  // 115 commits of 1000 bytes of files each, and a pack bound of 40 000: no fetch of 64 fits
+  const { asked, fetchObjects, newestFirst } = await historyOf(115, 1000, 40_000);
+  const log = await readLog({ fetchObjects }, newestFirst[0]!, 200);
+  expect(log.map((commit) => commit.oid)).toEqual(newestFirst);
+  expect(log[0]!.message).toBe("commit 114");
+  expect(log.at(-1)!.parents).toEqual([]);
+  // 64 was too large, so the pages stay at 32
+  expect(asked).toEqual([32, 64, 32, 32, 32]);
+  // a limit is kept, from any commit
+  const part = await readLog({ fetchObjects }, newestFirst[10]!, 40);
+  expect(part.map((commit) => commit.oid)).toEqual(newestFirst.slice(10, 50));
+});
+
+test("a short log of a small repo is one fetch, and a long one grows its pages", async () => {
+  const { asked, fetchObjects, newestFirst } = await historyOf(300, 10, Infinity);
+  expect(await readLog({ fetchObjects }, newestFirst[0]!, 20)).toHaveLength(20);
+  expect(asked).toEqual([20]);
+  asked.length = 0;
+  expect(await readLog({ fetchObjects }, newestFirst[0]!, 400)).toHaveLength(300);
+  expect(asked).toEqual([32, 64, 128, 176]);
+  // a commit that the remote does not hold has no log
+  expect(await readLog({ fetchObjects }, "b".repeat(40), 5)).toEqual([]);
+});
+
+test("a commit whose own files pass the bound ends the log with that commit's name and the bound", async () => {
+  const { asked, fetchObjects, newestFirst } = await historyOf(3, 1000, 500);
+  const refused = await readLog({ fetchObjects }, newestFirst[0]!, 3).catch(
+    (error: unknown) => error,
+  );
+  expect(refused).toBeInstanceOf(PackTooLargeError);
+  expect(String(refused)).toContain(`the log stops at commit ${newestFirst[0]}`);
+  expect(String(refused)).toContain("pack objects exceed 500 bytes in total");
+  expect(asked).toEqual([3, 1]);
+  // any other failure of a fetch is the log's failure, at once
+  const down = { fetchObjects: async () => Promise.reject(new Error("503")) };
+  await expect(readLog(down, newestFirst[0]!, 3)).rejects.toThrow("503");
 });
