@@ -6,7 +6,11 @@ import type { StreamEvent, StreamEventInput } from "iterate/stream/processor";
 import { expect, test, vi } from "vitest";
 import { stampCaller, type Caller } from "./caller.ts";
 import { defineItxHost } from "./host.ts";
-import { IterateContextRpcTarget, statelessExpressionFetch } from "./iterate-context.ts";
+import {
+  IterateContextRpcTarget,
+  rpcResponseOf,
+  statelessExpressionFetch,
+} from "./iterate-context.ts";
 import { DurableObjectNameCodec } from "./context/paths.ts";
 import type { ClientRpcStub } from "./context/rpc-stub-relay.ts";
 import { isRowOfLend } from "./context/rpc-stubs.ts";
@@ -233,3 +237,66 @@ function rowAfterAttach(request: AttachRequest) {
   const { heldBy } = row!;
   return { source: event!.source, heldBy };
 }
+
+test("rpcResponseOf drains small JSON responses before returning so no stream crosses RPC", async () => {
+  let closed = false;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"ok":'));
+      controller.enqueue(new TextEncoder().encode("true}"));
+      controller.close();
+      closed = true;
+    },
+  });
+  const response = await rpcResponseOf(
+    new Response(body, { status: 201, headers: { "content-type": "application/json" } }),
+  );
+  expect(closed).toBe(true);
+  expect(response.status).toBe(201);
+  expect(await response.json()).toEqual({ ok: true });
+});
+
+test("rpcResponseOf preserves empty responses without a body", async () => {
+  const empty = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.close();
+    },
+  });
+  const response = await rpcResponseOf(new Response(empty, { status: 202 }));
+  expect(response.status).toBe(202);
+  expect(response.body).toBeNull();
+});
+
+test("rpcResponseOf streams responses larger than 64 KiB in order", async () => {
+  const part = "a".repeat(40 * 1024);
+  const tail = "b".repeat(40 * 1024);
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(part));
+      controller.enqueue(new TextEncoder().encode(tail));
+      controller.close();
+    },
+  });
+  const response = await rpcResponseOf(
+    new Response(body, { headers: { "content-type": "application/json" } }),
+  );
+  expect(await response.text()).toBe(part + tail);
+});
+
+test("rpcResponseOf does not wait for EOF on text/event-stream responses", async () => {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    start(c) {
+      controller = c;
+    },
+  });
+  const response = await rpcResponseOf(
+    new Response(body, { headers: { "content-type": "text/event-stream" } }),
+  );
+  controller.enqueue(new TextEncoder().encode("data: hi\n\n"));
+  const reader = response.body!.getReader();
+  const first = await reader.read();
+  expect(new TextDecoder().decode(first.value)).toBe("data: hi\n\n");
+  controller.close();
+  expect((await reader.read()).done).toBe(true);
+});

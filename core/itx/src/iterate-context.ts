@@ -239,9 +239,7 @@ export class IterateContextRpcTarget extends RpcTarget {
     const refused = await loopLimitOf(answer);
     if (refused) throw refused;
     if (!answer.body) return answer;
-    // Workaround: a DO's body pumped natively into a Workers-RPC answer can arrive with its chunks
-    // out of order; through a JS stream, workerd reads it in order.
-    return new Response(answer.body.pipeThrough(new TransformStream()), answer);
+    return rpcResponseOf(answer);
   }
 
   async #dispatch(call: ItxExpressionInput, args: unknown[]): Promise<unknown> {
@@ -776,4 +774,94 @@ function fetchRouteEventTo(
       `provide's fetchRoute ${JSON.stringify(route.fetchRouteName)}: ${z.prettifyError(parsed.error)}`,
     );
   return { type: "events.iterate.com/itx/fetch-route-configured", payload: parsed.data };
+}
+
+const RPC_RESPONSE_BUFFER_MAX = 64 * 1024;
+
+function isBufferableRpcResponse(answer: Response): boolean {
+  const type = (answer.headers.get("content-type") ?? "").toLowerCase();
+  if (type.includes("text/event-stream") || type.includes("ndjson")) return false;
+  const length = answer.headers.get("content-length");
+  if (length !== null) {
+    const n = Number(length);
+    return Number.isFinite(n) && n >= 0 && n <= RPC_RESPONSE_BUFFER_MAX;
+  }
+  return (
+    type.startsWith("application/json") ||
+    type.includes("+json") ||
+    type.startsWith("text/plain") ||
+    type.startsWith("text/html") ||
+    type === ""
+  );
+}
+
+/** Workaround: a DO's body pumped natively into a Workers-RPC answer can arrive with its chunks
+ *  out of order; through a JS stream, workerd reads it in order. An eager JS `TransformStream`
+ *  (`pipeThrough`) left open across Workers RPC also triggers workerd's hang detector once the
+ *  upstream subrequest closes before the RPC consumer drains or drops the stream.
+ *  Small non-streaming responses (<= 64 KiB) are drained into a static byte buffer so no stream
+ *  crosses RPC at all; larger or streaming responses use a pull-based ReadableStream. */
+export async function rpcResponseOf(answer: Response): Promise<Response> {
+  if (!answer.body) return answer;
+  const reader = answer.body.getReader();
+  const buffered: Uint8Array[] = [];
+  let size = 0;
+  if (isBufferableRpcResponse(answer)) {
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) {
+          reader.releaseLock();
+          if (size === 0) return new Response(null, answer);
+          if (buffered.length === 1) return new Response(buffered[0], answer);
+          const merged = new Uint8Array(size);
+          let at = 0;
+          for (const chunk of buffered) {
+            merged.set(chunk, at);
+            at += chunk.byteLength;
+          }
+          return new Response(merged, answer);
+        }
+        if (value && value.byteLength > 0) {
+          buffered.push(value);
+          size += value.byteLength;
+          if (size > RPC_RESPONSE_BUFFER_MAX) break;
+        }
+      }
+    } catch (error) {
+      reader.releaseLock();
+      throw error;
+    }
+  }
+  let index = 0;
+  const ordered = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (index < buffered.length) {
+        controller.enqueue(buffered[index++]!);
+        return;
+      }
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          controller.close();
+          reader.releaseLock();
+        } else if (value) {
+          controller.enqueue(value);
+        }
+      } catch (error) {
+        reader.releaseLock();
+        throw error;
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason).finally(() => {
+        try {
+          reader.releaseLock();
+        } catch {
+          // already released
+        }
+      });
+    },
+  });
+  return new Response(ordered, answer);
 }
