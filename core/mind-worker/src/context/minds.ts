@@ -14,7 +14,7 @@ import { hopCaller } from "./hop-caller.ts";
 import { assertDeliveryCaller } from "./webhooks.ts";
 
 export const MINDS_ROOT_DESCRIPTION =
-  "another mind that lets this one in, by its control-plane hostname, as a row's target: `subscribe({ name, target: \"itx.minds.get('<hostname>').deliverEvents\" })` signs each event with this mind's key and adds it on that mind under /minds/<this mind's id><the event's path>, signed for the id that the log at that hostname proves; `.at('<path>').deliverEvents` adds it at that context of the other mind instead, when its rule lets this mind append there (minds.md in the config repo); `itx.minds.get('<hostname or id>').fetch(request)` sends an https request to that mind signed as this one, five minutes, so its boundary stamps this mind as the caller (a WebSocket upgrade is refused on this path). It is `itx.fetch(request, { signFor: '<hostname>' })` of the context where dispatch starts, one Request and nothing more, so that context's rule for itx.fetch decides it: for loaded code that is the caller, wherever the call is spelled (`minds` is answered at the caller); a member's itx.cd(<context>) handle starts at that context, so there that context's fetch decides. A mask refuses it, and a narrow fetch passes the request on and nothing else, so the built-in does not sign it (a request that names a by-proxy secret is still signed by the secrets Worker for that proxy); a context signs wherever it can reach the built-in fetch unchanged, its own or another context's by itx.cd, exactly as it can fetch there: a table that masks its own fetch and leaves itx.cd('/') open has not narrowed fetch. The kernel's loop count does not cross a mind's edge: never answer another mind's request or event with one to that mind unless the app bounds the exchange itself (a nest of requests ends only at Cloudflare's limit, a 503 at about the 14th; a chain of events never ends)";
+  "another mind that lets this one in, by its control-plane hostname, as a row's target: `subscribe({ name, target: \"itx.minds.get('<hostname>').deliverEvents\" })` signs each event with this mind's key and adds it on that mind under /minds/<this mind's id><the event's path>, signed for the id that the log at that hostname proves; `.at('<path>').deliverEvents` adds it at that context of the other mind instead, when its rule lets this mind append there (minds.md in the config repo); `itx.minds.get('<hostname or id>').fetch(request)` sends an https request to that mind signed as this one, five minutes, so its boundary stamps this mind as the caller (a WebSocket upgrade is refused on this path). A mind with no key (config `identity: \"simple\"`) signs nothing: its `.fetch(request)` carries the token of its meld with the mind at that hostname, which the vault keeps at /secrets/meld.<hostname> (iterate/simple-identity `meldOAuthOptions`), and it has no deliverEvents. It is `itx.fetch(request, { signFor: '<hostname>' })` of the context where dispatch starts, one Request and nothing more, so that context's rule for itx.fetch decides it: for loaded code that is the caller, wherever the call is spelled (`minds` is answered at the caller); a member's itx.cd(<context>) handle starts at that context, so there that context's fetch decides. A mask refuses it, and a narrow fetch passes the request on and nothing else, so the built-in does not sign it (a request that names a by-proxy secret is still signed by the secrets Worker for that proxy); a context signs wherever it can reach the built-in fetch unchanged, its own or another context's by itx.cd, exactly as it can fetch there: a table that masks its own fetch and leaves itx.cd('/') open has not narrowed fetch. The kernel's loop count does not cross a mind's edge: never answer another mind's request or event with one to that mind unless the app bounds the exchange itself (a nest of requests ends only at Cloudflare's limit, a 503 at about the 14th; a chain of events never ends)";
 
 const NOT_SENT = [...PLATFORM_NAMESPACES, "mind-meld"];
 
@@ -42,8 +42,16 @@ export function mindsRoot(
   {
     mind,
     mindId,
+    simple,
     boundary,
-  }: { mind: string; mindId: string; boundary: () => Pick<Door, "signForMind"> },
+  }: {
+    mind: string;
+    mindId: string;
+    /** This mind has no key (iterate/simple-identity): it signs no event, and its `fetch` carries
+     *  its meld's token (core/boundary-worker `Door.fetchForMind`). */
+    simple?: boolean;
+    boundary: () => Pick<Door, "signForMind">;
+  },
 ) {
   // Through the mind root's `itx.fetch`, so the root's rules for a way out apply. Not the context's
   // own: a context with no parent link (`/integrations/…`, `/minds/…`) has no `itx.fetch` at all,
@@ -95,6 +103,11 @@ export function mindsRoot(
         if (methodSteps.length !== 1 || (method !== "deliverEvents" && method !== "deliverEvent"))
           throw new Error(
             `minds.get(hostname).${print(methodSteps)}: a mind answers deliverEvents(events) and deliverEvent(event), each also after at(path), and fetch(request)`,
+          );
+        if (simple)
+          throw codedError(
+            "INVALID_INPUT",
+            `minds.get(hostname).${method}: this mind has no key and signs no event. Send it with minds.get(hostname).fetch(request), which carries this mind's meld with that mind`,
           );
         // an id says who, not where: the events go to the hostname, whose log proves the id
         if (isMindId(peer))

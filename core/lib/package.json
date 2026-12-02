@@ -41,6 +41,7 @@
     "./signed": "./src/signed.ts",
     "./mind-identity": "./src/mind-identity.ts",
     "./mind-identity-log": "./src/mind-identity-log.ts",
+    "./simple-identity": "./src/simple-identity.ts",
     "./secret-placeholder": "./src/secret-placeholder.ts",
     "./stream/processor": "./src/stream/processor.ts",
     "./stream/contract": "./src/stream/contract.ts",
@@ -141,6 +142,10 @@
       "./mind-identity-log": {
         "types": "./dist/mind-identity-log.d.mts",
         "import": "./dist/mind-identity-log.mjs"
+      },
+      "./simple-identity": {
+        "types": "./dist/simple-identity.d.mts",
+        "import": "./dist/simple-identity.mjs"
       },
       "./secret-placeholder": {
         "types": "./dist/secret-placeholder.d.mts",

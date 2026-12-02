@@ -26,7 +26,15 @@ import { mindSignInResponse } from "./mind-sign-in.ts";
 import { vouchResponse } from "./vouch.ts";
 import { firstPasskeyResponse } from "./enrolment.ts";
 import { configOf, dashOf, type Env, issuerOf } from "./env.ts";
-import { identityIntakeResponse, identityLogResponse } from "./identity.ts";
+import { identityIntakeResponse, identityLogResponse, identityOf } from "./identity.ts";
+import {
+  OWNER_PROOF_PATH,
+  mindClientResponse,
+  mindMemberResponse,
+  ownerProofResponse,
+  simpleIdentityResponse,
+} from "./simple-identity.ts";
+import { MIND_CLIENT_PATH, MIND_MEMBER_PATH } from "iterate/simple-identity";
 import { hostTokenResponse } from "./host-tokens.ts";
 import { keyTokenResponse } from "./key-tokens.ts";
 import { keysPagesResponse } from "./keys-pages.ts";
@@ -103,6 +111,18 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
   if (pathname === DEVICE_CALLBACK_PATH && get) return deviceCallbackResponse(env, request);
   // THE MIND'S IDENTITY (./identity.ts): its log of signed records to read, and the next record
   // to post. Neither asks who sends: a record proves itself.
+  // A MIND WITH NO KEY (./simple-identity.ts, config `identity: "simple"`) answers one unsigned
+  // document there instead, and takes no record. Every mind is an OAuth client of another
+  // (`MIND_CLIENT_PATH`), says once whom it signed in for another (`MIND_MEMBER_PATH`), and
+  // reads whether its person owns a simple mind (`OWNER_PROOF_PATH`).
+  if (pathname === MIND_IDENTITY_PATH && configOf(env).identity === "simple")
+    return get
+      ? simpleIdentityResponse(env, url.hostname)
+      : new Response("This mind has no log of signed records.\n", { status: 405 });
+  if (pathname === MIND_CLIENT_PATH && get) return mindClientResponse(env, url.hostname);
+  if (pathname === MIND_MEMBER_PATH && request.method === "POST")
+    return mindMemberResponse(env, request);
+  if (pathname === OWNER_PROOF_PATH && get) return ownerProofResponse(env, request);
   if (pathname === MIND_IDENTITY_PATH && get)
     return identityLogResponse(env, {
       hostname: url.hostname,

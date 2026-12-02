@@ -33,6 +33,7 @@ export default defineConfig([
       signed: "src/signed.ts",
       "mind-identity": "src/mind-identity.ts",
       "mind-identity-log": "src/mind-identity-log.ts",
+      "simple-identity": "src/simple-identity.ts",
       "secret-placeholder": "src/secret-placeholder.ts",
       "stream/processor": "src/stream/processor.ts",
       "stream/contract": "src/stream/contract.ts",

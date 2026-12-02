@@ -45,14 +45,19 @@ export const domainOfOwnerEmailPattern = (pattern: string) => pattern.slice(2);
 
 export const MindConfig = z
   .object({
-    /** The mind's id: the SHA-256 of its signed genesis, 64 lowercase hex characters
-     *  (./mind-identity.ts). It stays when the hostname, the account or a key changes. The genesis
-     *  itself is not config: it is posted to the control plane after the deploy. */
+    /** The mind's id, 64 lowercase hex characters. Of a mind with a signed log: the SHA-256 of its
+     *  signed genesis (./mind-identity.ts), which stays when the hostname, the account or a key
+     *  changes; the genesis itself is not config: it is posted to the control plane after the
+     *  deploy. Of a simple mind (`identity`): the SHA-256 that its hostname gives
+     *  (./simple-identity.ts `simpleMindIdOf`). */
     mindId: z.string().regex(/^[0-9a-f]{64}$/, "a mind id: 64 lowercase hex characters"),
     /** The one hostname where the mind's sign-in, its API and its MCP server answer. Nothing
      *  computes it from a zone: it is any name that a zone's certificate covers
      *  (`zoneCoversControlPlaneHostname`). */
     controlPlaneHostname: Hostname,
+    /** "simple": the mind has no key and no signed log, and its hostname is its proof
+     *  (./simple-identity.ts). Absent: the signed log. */
+    identity: z.enum(["simple"]).optional(),
     /** The zones the mind takes, each whole: every hostname of each is the mind's own, and so is
      *  its mail. */
     zones: z.array(Hostname).min(1),

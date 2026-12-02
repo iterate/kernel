@@ -6,8 +6,10 @@ import {
   type TokenExchangeCallbackResult,
 } from "@cloudflare/workers-oauth-provider";
 import { codedError } from "iterate/lib";
+import { mindApiUrlOf } from "iterate/mind-api";
 import { type MindConfig, controlPlaneOriginOf, zoneOf } from "iterate/mind-config";
 import { SignInMethod } from "iterate/principal";
+import { MELD_SCOPE, MIND_SIGN_IN_SCOPE } from "iterate/simple-identity";
 import { HOST_SESSION_PREFIX, type TokenIdentity } from "iterate/workers";
 import { z } from "zod";
 import { AccountFacts } from "./account-facts.ts";
@@ -25,15 +27,21 @@ export const TOKEN_ENDPOINT = "/oauth2/token";
 export const CLIENT_REGISTRATION_ENDPOINT = "/oauth2/register";
 
 const OAuthScope = z.enum(["iterate", "identity"]);
+/** THE TWO SCOPES THAT ONLY A MIND ASKS FOR (iterate/simple-identity), at the API alone: a meld,
+ *  and the sign-in of a member of this mind to the client mind. A grant with one is never the
+ *  approving person's: `tokenIdentity` answers nobody for it. Neither is in the metadata, so no
+ *  client that asks for every listed scope asks for one. */
+const MIND_SCOPES = [MELD_SCOPE, MIND_SIGN_IN_SCOPE];
 
 /** What a request for `requested` scopes is granted: the resource's one scope, when the request
  *  names it or names none. A client that asks for every scope the metadata lists (the Codex CLI
  *  does, `iterate identity`) gets that one alone, as RFC 6749 §3.3 allows; the token answer says
- *  which. A request for other scopes only is refused (null). */
-export function grantedScopes(
-  requested: readonly string[],
-  hostResource: boolean,
-): string[] | null {
+ *  which. A request for other scopes only is refused (null). A MIND'S SCOPE is granted only alone,
+ *  so no client gets a member's reach and a meld in one grant; ./authorize.ts then asks whether
+ *  the client is a mind. */
+export function grantedScopes(requested: readonly string[], hostResource: boolean): string[] | null {
+  if (!hostResource && requested.length === 1 && MIND_SCOPES.includes(requested[0]!))
+    return [requested[0]!];
   const scope = hostResource ? "identity" : "iterate";
   return requested.length === 0 || requested.includes(scope) ? [scope] : null;
 }
@@ -158,6 +166,18 @@ const GrantFields = z.strictObject({
    *  remove it: the unmarked case in `grantIsMembers`, the write in ./authorize.ts, and this field
    *  once no stored grant holds it. */
   standingByMethod: z.literal(true).optional(),
+  /** THE GRANT IS A MIND'S, NOT ITS PERSON'S (`MIND_SCOPES`). The OAuth client is the mind at
+   *  `hostname`, whose identity this Worker read when the grant was made (iterate/simple-identity
+   *  `mindOfClient`). `for: "meld"`: a token is that mind's own, at this mind (`mindOfToken`).
+   *  `for: "sign-in"`: a token says once, to that mind, that the person is a member here
+   *  (`memberOfToken`). */
+  clientMind: z
+    .strictObject({
+      id: z.string().regex(/^[0-9a-f]{64}$/),
+      hostname: z.string().min(1),
+      for: z.enum(["meld", "sign-in"]),
+    })
+    .optional(),
   deadline: z.number().int().positive().optional(),
   letIn: z
     .strictObject({
@@ -182,6 +202,7 @@ const TokenProps = GrantFields.extend({ grantId: z.string().min(1) }).refine(
 
 const SESSION_IDLE_SECONDS = 7 * 24 * 3600;
 const ACCESS_TOKEN_SECONDS = 3600;
+const MEMBER_ANSWER_SECONDS = 60;
 // The whole of the browser's session on a mind hostname (no refresh token); `whoIs` reads
 // membership afresh on every request.
 const HOST_ACCESS_TOKEN_SECONDS = 24 * 3600;
@@ -267,6 +288,8 @@ export async function tokenIdentity(
   if (!validated) return null;
   const props = TokenProps.safeParse(validated.props);
   if (!props.success || props.data.userId !== validated.userId) return null;
+  // a mind's grant is never the person who approved it (`mindOfToken`, `memberOfToken`)
+  if (props.data.clientMind) return null;
   const deadline = deadlineOf(props.data);
   const expiresAt = deadline
     ? Math.min(validated.expiresAt, Math.floor(deadline / 1000))
@@ -315,6 +338,54 @@ export async function tokenIdentity(
   };
 }
 
+/** A mind's grant that a token of the API names, with what the library says of the token, or null. */
+async function mindGrantOf(env: Env, token: string, purpose: "meld" | "sign-in") {
+  if (new TextEncoder().encode(token).byteLength > 256) return null;
+  const resource = mindApiUrlOf(configOf(env).controlPlaneHostname);
+  const validated = await authorizationServer(env).validateToken(resource, token, env);
+  if (!validated) return null;
+  const props = TokenProps.safeParse(validated.props);
+  if (!props.success || props.data.userId !== validated.userId) return null;
+  const { clientMind } = props.data;
+  if (clientMind?.for !== purpose || validated.expiresAt * 1000 <= Date.now()) return null;
+  if (!(await mindGrantStands(env, props.data))) return null;
+  return { grant: props.data, clientMind, expiresAt: validated.expiresAt };
+}
+
+/** WHICH MIND A MELD'S TOKEN IS, or null: what the boundary asks before it stamps a request as a
+ *  mind's (iterate/principal `MindPrincipal`), as it asks ./mind-fetch.ts about a signed request.
+ *  The answer says who, and nothing of what that mind may do here: the mind's own code decides. */
+export async function mindOfToken(env: Env, token: string) {
+  const found = await mindGrantOf(env, token, "meld");
+  if (!found) return null;
+  return {
+    principal: {
+      actor: found.clientMind.id,
+      kind: "mind" as const,
+      hostname: found.clientMind.hostname,
+    },
+    expiresAt: found.expiresAt,
+  };
+}
+
+/** THE MEMBER OF THIS MIND WHOM A SIGN-IN'S TOKEN NAMES, for the client mind that asks
+ *  (./simple-identity.ts `mindMemberResponse`), or null. Once: the grant ends with the answer. */
+export async function memberOfToken(env: Env, token: string) {
+  const found = await mindGrantOf(env, token, "sign-in");
+  if (!found) return null;
+  await oauthHelpers(env).revokeGrant(found.grant.grantId, found.grant.userId);
+  return { userId: found.grant.userId, clientMind: found.clientMind };
+}
+
+/** WHETHER A MIND'S GRANT STANDS NOW. One that a member of this mind approved stands while that
+ *  person is a member. A meld that the client mind's own member got, signed in here by that mind
+ *  (./authorize.ts `describe`), stands by itself: the mind that was let in is the one that said
+ *  who the person was, and whether that person is still its member is that mind's to know. */
+const mindGrantStands = async (env: Env, grant: GrantProps) =>
+  grant.clientMind?.for === "meld" && grant.method === "mind"
+    ? grant.mind?.id === grant.clientMind.id
+    : grantIsMembers(env, grant);
+
 /** Whether a grant acts as a member now: a passkey's session got it, and its address is a
  *  member's. And, BY A RULE TO REMOVE (`GrantProps.standingByMethod`), a grant that the old stack
  *  made with no mark, for a mailed code or with no method at all: its address is one that the
@@ -330,7 +401,12 @@ const grantIsMembers = async (env: Env, grant: GrantProps) =>
 /** The instant a let-in grant, or a member of another mind's, ends: when their cookie does
  *  (./cookies.ts `mindSessionCookie`). One with none ended at its making. */
 const deadlineOf = (grant: GrantProps) =>
-  grant.letIn || grant.method === "mind" ? grant.deadline || 1 : undefined;
+  // a mind's grant is no person's session: it has no deadline (`grantLifetimeOf`)
+  grant.clientMind
+    ? undefined
+    : grant.letIn || grant.method === "mind"
+      ? grant.deadline || 1
+      : undefined;
 
 // The library revokes a grant this refuses, with its tokens. A let-in grant gets one access token
 // for its whole remaining time: nobody may refresh it. Any other grant gets an access token and
@@ -357,7 +433,10 @@ async function grantLifetime(
     throw refused("props_invalid", "The session is no longer active.");
   const grant = parsed.data;
   const hostResource = mindHostResourceOf(configOf(env), input.resource);
-  if (!hostResource && !(await grantIsMembers(env, grant)))
+  // a mind's grant is for the API alone, and stands by its own rule
+  if (grant.clientMind && (hostResource || !(await mindGrantStands(env, grant))))
+    throw refused("mind-grant-ended", "The session is no longer active.");
+  if (!grant.clientMind && !hostResource && !(await grantIsMembers(env, grant)))
     throw refused("not-member", "The session is no longer active.");
   if (hostResource && (await isBlocked(env, grant.email)))
     throw refused("blocked", "The session is no longer active.");
@@ -371,6 +450,8 @@ async function grantLifetime(
     throw refused(lifetime, "A guest's session is not renewed here. Open the page again.");
   if (lifetime === "mind_no_refresh")
     throw refused(lifetime, "A sign-in by another mind is not renewed here. Open the page again.");
+  if (lifetime === "member_no_refresh")
+    throw refused(lifetime, "A sign-in with a mind is asked once. Sign in again.");
   if (lifetime === "let_in_no_refresh")
     throw refused(lifetime, "Being let in cannot be renewed. Ask again.");
   return { accessTokenProps: { ...grant, grantId: input.grantId }, ...lifetime };
@@ -385,7 +466,16 @@ export function grantLifetimeOf(
   | "deadline_passed"
   | "let_in_no_refresh"
   | "guest_no_refresh"
-  | "mind_no_refresh" {
+  | "mind_no_refresh"
+  | "member_no_refresh" {
+  // A SIGN-IN WITH THIS MIND is one question, asked within the minute: no refresh token (KV's
+  // shortest expiry is the minute).
+  if (grant.clientMind?.for === "sign-in")
+    return exchange.refresh
+      ? "member_no_refresh"
+      : { accessTokenTTL: MEMBER_ANSWER_SECONDS, refreshTokenTTL: 0 };
+  // A MELD lives as any grant that its client keeps refreshing: the other mind's vault does.
+  if (grant.clientMind) return { accessTokenTTL: ACCESS_TOKEN_SECONDS };
   const deadline = deadlineOf(grant);
   // A GUEST'S 4 HOURS ARE ALL A GRANT GIVES: no refresh token (0 is the library's "none"), and
   // one a grant got before this rule renews nothing. The next 4 hours are earned at the

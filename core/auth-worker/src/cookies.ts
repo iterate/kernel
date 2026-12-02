@@ -429,7 +429,10 @@ export type MindForm = {
   hostname: string;
   mind: string;
   state: string;
-  nonce: string;
+  /** Of a sign-in that the other mind answers with a signed statement. */
+  nonce?: string;
+  /** Of a sign-in that the other mind answers with an OAuth code: the PKCE verifier. */
+  verifier?: string;
 };
 
 export async function mindFormCookie(env: Env, form: MindForm) {
@@ -447,7 +450,8 @@ export async function mindFormOf(env: Env, request: Request): Promise<MindForm |
       hostname: z.string().min(1),
       mind: z.string().min(1),
       state: z.string().min(1),
-      nonce: z.string().min(1),
+      nonce: z.string().min(1).optional(),
+      verifier: z.string().min(1).optional(),
     })
     .safeParse(await claimsOf(env, request, MIND_FORM_COOKIE, "mind-form"));
   if (!form.success) return null;

@@ -413,6 +413,9 @@ export function consentPage(input: {
   resource: string;
   /** A host of the mind that the client asks to use: the page names it by that hostname. */
   host?: string;
+  /** THE CLIENT IS ANOTHER MIND, asking for one of a mind's two scopes (./oauth.ts
+   *  `MIND_SCOPES`): the page says what that mind gets, which is never this person's reach. */
+  asksAsMind?: { hostname: string; for: "meld" | "sign-in" } | null;
   /** The authorization request, a path of this origin: where "use another account" comes back. */
   here: string;
   headers: Headers;
@@ -437,13 +440,19 @@ export function consentPage(input: {
       centered: true,
       imageOrigin: shownLogoOf(details)?.origin,
       body: `${
-        input.host
+        input.asksAsMind?.for === "meld"
+          ? `<h1>Let the mind at ${text(input.asksAsMind.hostname)} in?</h1>
+        <p>Its requests to ${mind} will then be known as that mind's. It does not act as you, and gets nothing of yours: what a mind may do here is decided by ${mind}'s own apps.</p>`
+          : input.asksAsMind
+            ? `<h1>Sign in to ${text(input.asksAsMind.hostname)} with this mind?</h1>
+        <p>${text(input.asksAsMind.hostname)} learns that you are a member of ${mind}, and nothing else: no email address and no name. It gets no access to ${mind}.</p>`
+            : input.host
           ? `<h1>${name} wants to use ${text(input.host)} as you</h1>
         <p>It learns that you are <strong>${text(input.email)}</strong>, and can do at ${text(input.host)} what you can do there. For a member of ${mind}, an app can go as far as running scripts that read and change everything in this mind.</p>`
           : `<h1>${name} wants to access ${mind}</h1>
         <p>It will act as <strong>${text(input.email)}</strong> through ${text(input.resource)}, and can read and change everything in this mind.</p>`
       }
-        ${origin}
+        ${input.asksAsMind ? "" : origin}
         ${loopback}
         <form method="post" class="actions">
           <input type="hidden" name="handle" value="${text(input.handle)}">

@@ -69,6 +69,8 @@ const KEEP_ALL = { enabled: true, headSamplingRate: 1, persist: true };
 const sharedConfigOf = (config: MindConfig) => ({
   mindId: config.mindId,
   controlPlaneHostname: config.controlPlaneHostname,
+  // absent on a mind with a signed log: such a mind's variable is as it was
+  identity: config.identity,
   zones: config.cloudflare.zones,
   ownerEmails: config.ownerEmails,
   // absent with no pattern: JSON leaves it out, so such a mind's variable is as it was
@@ -100,7 +102,6 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
     // ── keys, generated once and kept in the stack's state: each is a secret of its Worker ──
     const atRestKey = yield* Alchemy.makeRandom("SecretsAtRestKey", KEY);
     const authSigningKey = yield* Alchemy.makeRandom("AuthSigningKey", KEY);
-
     // ── telemetry: first, because every other Worker exports its logs and spans to it ──
     // Three modes (./telemetry-token.ts `telemetryModeOf`):
     //   - "minted": a stack-managed AccountApiToken.

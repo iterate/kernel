@@ -263,6 +263,15 @@ export interface AuthService {
     | { principal: { actor: string; kind: "mind"; hostname: string }; expiresAt: number }
     | { refused: string }
   >;
+  /** WHICH MIND A MELD'S TOKEN IS (iterate/simple-identity): a token of this mind's OAuth server
+   *  for the scope "meld", whose client is another mind and whose grant stands now. Null for any
+   *  other token. The stamp is the one of a mind's signed request. */
+  mindOfToken(
+    token: string,
+  ): Promise<{
+    principal: { actor: string; kind: "mind"; hostname: string };
+    expiresAt: number;
+  } | null>;
   /** A statement that waits a day for a member's passkey at `signAt`, a page that needs no
    *  sign-in. Signed, it lands on `path` as `POST /statements` takes it. `from`: the context that
    *  asks, as the page shows it; `next`: where the page goes once signed, a host of the mind.

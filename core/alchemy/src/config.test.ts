@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { MindConfig, namesOf } from "./config.ts";
 
@@ -14,6 +15,16 @@ void test("the mind id is 64 lowercase hex characters, and never left out", () =
     const refused = MindConfig.safeParse({ ...config(), mindId });
     assert.deepEqual(refused.error?.issues[0]?.path, ["mindId"]);
   }
+});
+
+void test("a simple mind's id is the hash of its control-plane hostname, and no other", () => {
+  const mindId = createHash("sha256")
+    .update(`iterate-mind:${config().controlPlaneHostname}`)
+    .digest("hex");
+  assert.equal(MindConfig.safeParse({ ...config(), identity: "simple", mindId }).success, true);
+  const refused = MindConfig.safeParse({ ...config(), identity: "simple" });
+  assert.deepEqual(refused.error?.issues[0]?.path, ["mindId"]);
+  assert.equal(MindConfig.safeParse({ ...config(), identity: "signed" }).success, false);
 });
 
 void test("the control plane's hostname is a zone of the mind, or one label under one", () => {

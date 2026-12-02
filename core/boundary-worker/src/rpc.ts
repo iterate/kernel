@@ -26,6 +26,7 @@ import {
   mindFetchStatements,
   signedRequestHeaders,
 } from "iterate/signed";
+import { meldAuthorizationOf, meldSecretPathOf } from "iterate/simple-identity";
 import { z } from "zod";
 import { boundaryConfigOf } from "./config.ts";
 import type { Env } from "./env.ts";
@@ -103,6 +104,19 @@ export class Door extends WorkerEntrypoint<Env, DoorProps> implements DoorServic
       secretPathsReferenced(unsigned).length > 0,
     );
     if (refusal) throw codedError("INVALID_INPUT", `fetch(request, { signFor }): ${refusal}`);
+    // A MIND WITH NO KEY SIGNS NOTHING (iterate/simple-identity): its request to another mind
+    // carries the token of its meld with that mind, which the vault holds and fills in on the
+    // way out, to the hosts that the meld's secret names. The other mind stamps it as this mind.
+    if (boundaryConfigOf(this.env).identity === "simple") {
+      if (!isMindControlPlaneHostname(signFor))
+        throw codedError(
+          "INVALID_INPUT",
+          "fetch(request, { signFor }): this mind has no key, so it names another mind by its hostname, and melds with it first (iterate/simple-identity `meldOAuthOptions`)",
+        );
+      headers.set("authorization", meldAuthorizationOf(signFor));
+      headers.set(SECRET_USE_HEADER, meldSecretPathOf(signFor));
+      return this.env.SECRET_USE.fetch(new Request(unsigned, { headers }));
+    }
     const statement = await this.#statementFor(signFor, unsigned);
     headers.set(ITERATE_STATEMENT_HEADER, statement);
     return withoutStatement(

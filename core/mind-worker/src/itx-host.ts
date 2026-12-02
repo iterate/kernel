@@ -183,6 +183,7 @@ defineItxHost({
           mindsRoot(scope, {
             mind: config().controlPlaneHostname,
             mindId: config().mindId,
+            simple: config().identity === "simple",
             boundary: () => env.DOOR,
           }),
         everyContext: true,

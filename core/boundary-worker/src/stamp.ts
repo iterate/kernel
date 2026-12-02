@@ -150,6 +150,25 @@ export async function stampedRequest(
   const session = sessionTokenOf(request);
   const presented = bearer || basicPasswordOf(request.headers);
   const byBearer = presented ? await auth.whoIs(presented, url.origin) : null;
+  // A MELD'S TOKEN (iterate/simple-identity) is another mind's own, stamped as a mind's signed
+  // request is: `ITX_MIND_HEADER` alone, and neither the token nor a session reaches the app. A
+  // token of this mind's issuer has three parts; any other bearer is the app's own and asks
+  // nobody.
+  if (presented && !byBearer && /^[^:\s]+:[^:\s]+:[^:\s]+$/.test(presented)) {
+    const meld = await auth.mindOfToken(presented);
+    if (meld) {
+      setAppCookies(headers, request.headers.get("cookie"));
+      headers.delete("authorization");
+      headers.set(ITX_MIND_HEADER, JSON.stringify(meld.principal));
+      headers.set(ITX_EXPIRES_HEADER, String(meld.expiresAt));
+      return {
+        forwarded: new Request(request, { headers }),
+        caller: "anonymous",
+        email: null,
+        byMind: true,
+      };
+    }
+  }
   const tokenIdentity = byBearer || (session ? await auth.whoIs(session, url.origin) : null);
   // A PERSON'S TOKEN SAYS HOW THE PERSON SIGNED IN (iterate/workers `TokenIdentity.method`), and
   // the stamp carries it to the app (iterate/sdk `auth.person`). A token that says none is no

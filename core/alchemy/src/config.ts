@@ -1,6 +1,7 @@
 // config.ts — THE ONE INPUT of the stack (./stack.ts): what `iterate deploy` learned from
 // the person and from Cloudflare. A JSON file, named in ITERATE_MIND_CONFIG. No field is optional
 // for a reason of history, and no variable of the environment changes what it means.
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { domainOfOwnerEmailPattern, OwnerEmailPattern } from "iterate/mind-config";
 import { z } from "zod";
@@ -21,6 +22,11 @@ export const MindConfig = z
     /** Where the mind's control plane answers: its sign-in, its API and its MCP server. A zone of
      *  the mind, or one label under one. Every other hostname of the zones is the mind's own. */
     controlPlaneHostname: hostname,
+    /** "simple": the mind has no key and no signed log (iterate/simple-identity). `mindId` is
+     *  then the SHA-256 of `iterate-mind:<controlPlaneHostname>` (`simpleMindIdOf`), which a reader
+     *  computes from the hostname, and `/.well-known/iterate` answers one unsigned document.
+     *  Absent: the signed log (iterate/mind-identity). */
+    identity: z.enum(["simple"]).optional(),
     /** The mind's owners, each by email address: a member from the first deploy, who signs in
      *  with a code mailed to that address and then adds a passkey. An owner may remove another
      *  member's passkeys. Members added later are in the mind, not here. */
@@ -108,6 +114,16 @@ export const MindConfig = z
     telemetry: z.strictObject({ traceSampling: z.number().min(0).max(1) }).optional(),
   })
   // One label, because Cloudflare's certificate for a zone covers the zone and `*.<zone>` alone.
+  .refine(
+    ({ identity, mindId, controlPlaneHostname }) =>
+      identity !== "simple" ||
+      mindId === createHash("sha256").update(`iterate-mind:${controlPlaneHostname}`).digest("hex"),
+    {
+      path: ["mindId"],
+      message:
+        "a simple mind's id is the SHA-256 of `iterate-mind:<controlPlaneHostname>` (iterate/simple-identity `simpleMindIdOf`)",
+    },
+  )
   .refine(
     ({ controlPlaneHostname, cloudflare }) =>
       cloudflare.zones.some(

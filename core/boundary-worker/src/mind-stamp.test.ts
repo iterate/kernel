@@ -261,3 +261,44 @@ const signed = (headers: Record<string, string> = {}, init: RequestInit = {}) =>
     ...init,
     headers: { "iterate-auth-statement": crypto.randomUUID(), ...headers },
   });
+
+test("a meld's token is the mind's: stamped in x-itx-mind as a signed request is, and the token reaches no app; a bearer that is none of the issuer's asks nobody and passes", async () => {
+  const asked: string[] = [];
+  const auth = {
+    whoIs: async () => null,
+    mindOfToken: async (token: string) => {
+      asked.push(token);
+      return token === "user_1:grant_1:secret"
+        ? { principal: MIND, expiresAt: 1_900_000_000 }
+        : null;
+    },
+    // the cast: the boundary reads only these methods of the auth Worker
+  } as unknown as AuthService;
+  const sent = (authorization: string) =>
+    stampedRequest(
+      new Request(URL_ASKED, {
+        method: "POST",
+        headers: { authorization, cookie: "app=kept", "x-itx-mind": '{"actor":"forged"}' },
+      }),
+      { auth, route: null, config },
+    );
+  const stamped = await sent("Bearer user_1:grant_1:secret");
+  expect(stamped).toMatchObject({ caller: "anonymous", email: null, byMind: true });
+  const forwarded = Object.fromEntries(stamped.forwarded.headers);
+  expect(forwarded).toMatchObject({
+    "x-itx-mind": JSON.stringify(MIND),
+    "x-itx-expires": "1900000000",
+    cookie: "app=kept",
+  });
+  expect(forwarded).not.toHaveProperty("authorization");
+  // a token of the issuer's shape that is no meld's stamps nobody
+  const other = await sent("Bearer user_2:grant_2:secret");
+  expect(other.byMind).toBeUndefined();
+  expect(Object.fromEntries(other.forwarded.headers)).not.toHaveProperty("x-itx-mind");
+  // the app's own bearer: nobody is asked, and it goes on to the app
+  const own = await sent("Bearer the-apps-own-key");
+  expect(Object.fromEntries(own.forwarded.headers)).toMatchObject({
+    authorization: "Bearer the-apps-own-key",
+  });
+  expect(asked).toEqual(["user_1:grant_1:secret", "user_2:grant_2:secret"]);
+});

@@ -10,6 +10,8 @@
 //                                          it to B's ./vouch.ts
 //   POST /sign-in/mind/return              B's page posts B's signed statement here; checked, it
 //                                          opens this mind's own session of the person
+//   GET  /sign-in/mind/callback            B's OAuth server sends the browser here with a code (THE
+//                                          OAUTH WAY below)
 //   GET  /sign-in/mind/app?host=<host>     B asks which app of this mind it vouches for: `{ host,
 //                                          name }` for an app of this mind that names "mind", a
 //                                          404 for any other hostname (`appNamed`)
@@ -21,6 +23,17 @@
 // that reached another host this mind's log lists opens nothing here. It is checked as a mind's
 // signed request is (./mind-fetch.ts), and its `state` and `nonce` must be this browser's, so a
 // statement for another browser opens nothing here. It is taken once.
+//
+// THE OAUTH WAY, with no statement (iterate/simple-identity): this mind is an OAUTH CLIENT of B's
+// authorization server, with its own document as the client id and the scope
+// `MIND_SIGN_IN_SCOPE`. A member of B allows it on B's consent page; B sends the browser to
+// `/sign-in/mind/callback` with a code; this Worker exchanges it (PKCE, and the state is this
+// browser's) and asks B once whom the token is (`MIND_MEMBER_PATH`): `{ mind, user, member }`.
+// B's answer is believed because it was read at B's hostname over TLS, which is what proves a
+// simple mind. It is the way for a mind B that has no signed log, and for A MELD: the
+// authorization request of another mind for the scope `MELD_SCOPE` (./authorize.ts) sends the
+// person here with B's hostname, they come back as B's member, and B's meld is granted with no
+// page of this mind. A mind with a signed log that signs in to an app keeps the statement.
 //
 // WHAT IT OPENS: a person whose method is "mind", whose row's key is `mind:<B's id>:<their user id
 // at B>` (./cookies.ts `MIND_KEY_PREFIX`): no address, so they are no member of A, and no member's
@@ -39,7 +52,6 @@
 // A STRANGER TYPES THE HOSTNAME, so this Worker fetches what anyone names: https alone, a 5-second
 // limit, counted for each visitor's address (`admitted`, "mind"), and the page answers one of three
 // fixed sentences, with nothing of what the host answered.
-import { publishedMindOf } from "iterate/mind-identity-log";
 import { displayNameOf } from "iterate/principal";
 import {
   envelopeOf,
@@ -49,6 +61,15 @@ import {
   statementOf,
   verifySignature,
 } from "iterate/signed";
+import {
+  MELD_SCOPE,
+  MIND_MEMBER_PATH,
+  MIND_SIGN_IN_CALLBACK_PATH,
+  MIND_SIGN_IN_SCOPE,
+  mindAt,
+  mindClientIdOf,
+} from "iterate/simple-identity";
+import { mindApiUrlOf } from "iterate/mind-api";
 import { z } from "zod";
 import { AccountFacts } from "./account-facts.ts";
 import { type AskingApp, appOf, askingAppOf } from "./asking-app.ts";
@@ -112,6 +133,10 @@ export async function mindSignInResponse(env: Env, request: Request): Promise<Re
     return request.method === "POST"
       ? returned(env, request)
       : new Response("Method not allowed", { status: 405, headers: { allow: "POST" } });
+  if (url.pathname === MIND_SIGN_IN_CALLBACK_PATH)
+    return request.method === "GET"
+      ? answered(env, request)
+      : new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
   if (url.pathname === MIND_APP_PATH)
     return request.method === "GET"
       ? appNamed(env, url.searchParams.get("host") || "")
@@ -120,6 +145,7 @@ export async function mindSignInResponse(env: Env, request: Request): Promise<Re
   if (request.method === "GET" || request.method === "HEAD") {
     const sign = await signInFor(env, url.searchParams.get("next"));
     if (!sign) return new Response("Not found", { status: 404 });
+    if (!sign.app) return start(env, request, sign, sign.mind);
     const typed = url.searchParams.get("mind");
     return typed ? start(env, request, sign, typed) : formPage(sign);
   }
@@ -130,11 +156,19 @@ export async function mindSignInResponse(env: Env, request: Request): Promise<Re
   const form = await request.formData().catch(() => null);
   const sign = await signInFor(env, String(form?.get("next") || ""));
   if (!sign) return new Response("Not found", { status: 404 });
-  return start(env, request, sign, String(form?.get("mind") || ""));
+  return start(env, request, sign, sign.mind || String(form?.get("mind") || ""));
 }
 
-/** A sign-in by another mind: where it goes on to, and the app that takes it. */
-type SignIn = { next: string; app: AskingApp };
+/** Where a page of this mind sends a person to sign in with the mind at `hostname`, then on to
+ *  `next`: a path of the issuer. */
+export const mindSignInHref = (next: string, hostname: string) =>
+  `${MIND_FORM_PATH}?${new URLSearchParams({ next, mind: hostname })}`;
+
+/** A sign-in by another mind: where it goes on to, and the app that takes it. A MELD's has no
+ *  app: `mind` is the hostname of the mind that asks for the meld, the only one that signs in
+ *  for it. */
+type SignIn = { next: string; app: AskingApp; mind?: undefined } | Meld;
+type Meld = { next: string; app: null; mind: string };
 
 /** THE SIGN-IN THAT `next` GOES ON TO, when its app names "mind", else null. `next` is an
  *  address of this mind's own (`honouredNext`): the authorization of a host's own sign-in, as the
@@ -144,6 +178,15 @@ async function signInFor(env: Env, asked: string | null): Promise<SignIn | null>
   const next = honouredNext(asked, config);
   if (!next) return null;
   const url = new URL(next);
+  // another mind's request for a meld: its client id is that mind's own address
+  if (
+    url.origin === issuerOf(env) &&
+    url.pathname === AUTHORIZE_ENDPOINT &&
+    url.searchParams.get("scope") === MELD_SCOPE
+  ) {
+    const mind = URL.parse(url.searchParams.get("client_id") || "")?.hostname;
+    return mind ? { next, app: null, mind } : null;
+  }
   const app =
     url.origin === issuerOf(env)
       ? await askingAppOf(env, next)
@@ -159,18 +202,51 @@ async function start(env: Env, request: Request, sign: SignIn, typed: string): P
     .toLowerCase()
     .replace(/^https:\/\//, "")
     .replace(/\/$/, "");
-  const again = (error: string, status = 400) => formPage(sign, error, typed, status);
+  const again = (error: string, status = 400) =>
+    sign.app
+      ? formPage(sign, error, typed, status)
+      : errorPage(error, status, new Headers({ "cache-control": "no-store" }), []);
   if (!isMindControlPlaneHostname(hostname))
     return again("Type your mind's address, such as iterate.example.com.");
   const own = configOf(env);
   if (hostname === own.controlPlaneHostname) return again(THIS_MIND);
   if (!(await admitted(env, "mind", request))) return again(TOO_MANY, 429);
-  const published = await publishedMindOf(hostname, (asked) => fetch(asked));
-  if ("why" in published) {
+  const found = await mindAt(hostname);
+  if ("refused" in found) {
     console.info({ event: "auth.mind-sign-in-refused", reason: "no-mind" });
     return again(NO_MIND);
   }
-  if (published.expected === own.mindId) return again(THIS_MIND);
+  if (found.mind === own.mindId) return again(THIS_MIND);
+  const waits = { next: sign.next, hostname, mind: found.mind };
+  // THE OAUTH WAY: for a mind with no signed log, which signs no statement, and for a meld
+  if (found.simple || !sign.app) {
+    const state = randomToken();
+    const verifier = randomToken() + randomToken();
+    const at = new URL(`https://${hostname}${AUTHORIZE_ENDPOINT}`);
+    at.search = new URLSearchParams({
+      response_type: "code",
+      client_id: mindClientIdOf(own),
+      redirect_uri: `${issuerOf(env)}${MIND_SIGN_IN_CALLBACK_PATH}`,
+      scope: MIND_SIGN_IN_SCOPE,
+      resource: mindApiUrlOf(hostname),
+      state,
+      code_challenge: await challengeOf(verifier),
+      code_challenge_method: "S256",
+    }).toString();
+    return new Response(null, {
+      status: 303,
+      headers: {
+        location: at.href,
+        "set-cookie": await mindFormCookie(env, {
+          ...waits,
+          ...(sign.app && { app: sign.app.host }),
+          state,
+          verifier,
+        }),
+        "cache-control": "no-store",
+      },
+    });
+  }
   if (!(await vouchesHere(hostname))) {
     console.info({ event: "auth.mind-sign-in-refused", reason: "older-release" });
     return again(OLDER_RELEASE);
@@ -188,14 +264,7 @@ async function start(env: Env, request: Request, sign: SignIn, typed: string): P
     status: 303,
     headers: {
       location: at.href,
-      "set-cookie": await mindFormCookie(env, {
-        next: sign.next,
-        app: sign.app.host,
-        hostname,
-        mind: published.expected,
-        state,
-        nonce,
-      }),
+      "set-cookie": await mindFormCookie(env, { ...waits, app: sign.app.host, state, nonce }),
       "cache-control": "no-store",
     },
   });
@@ -243,11 +312,92 @@ async function returned(env: Env, request: Request): Promise<Response> {
   if (Number(request.headers.get("content-length")) > RETURN_MAX_BYTES)
     return refused("the answer is too long");
   const form = await mindFormOf(env, request);
-  if (!form) return refused("no sign-in waits in this browser");
+  if (!form?.nonce) return refused("no sign-in waits in this browser");
   const sent = await request.formData().catch(() => null);
-  const vouched = await vouchedIn(env, String(sent?.get("envelope") || ""), form);
+  const vouched = await vouchedIn(env, String(sent?.get("envelope") || ""), {
+    ...form,
+    nonce: form.nonce,
+  });
   if ("refused" in vouched) return refused(vouched.refused);
-  const mind = { id: form.mind, hostname: form.hostname, userId: vouched.user };
+  return signedIn(env, form, vouched.user);
+}
+
+/** What the other mind's token endpoint answers, of which the access token alone is used. */
+const TokenAnswer = z.object({ access_token: z.string().min(1) });
+/** What the other mind says of its token (`MIND_MEMBER_PATH`). */
+const MemberAnswer = z.object({
+  mind: z.string().regex(/^[0-9a-f]{64}$/),
+  // as `VouchedPayload.user`: a plain token, never an address
+  user: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
+  member: z.literal(true),
+});
+
+/** GET /sign-in/mind/callback: the other mind's OAuth server sent this browser back with a
+ *  code. The state is this browser's, the code is exchanged with this browser's verifier at the
+ *  hostname that was asked, and that mind says once whom it signed in. */
+async function answered(env: Env, request: Request): Promise<Response> {
+  const refused = (reason: string) => {
+    console.info({ event: "auth.mind-sign-in-refused", reason });
+    return errorPage(
+      "Your mind's answer does not sign you in here. Start again.",
+      403,
+      new Headers({ "cache-control": "no-store" }),
+      [],
+    );
+  };
+  const url = new URL(request.url);
+  const form = await mindFormOf(env, request);
+  if (!form?.verifier) return refused("no sign-in waits in this browser");
+  if (url.searchParams.get("state") !== form.state) return refused("for another browser");
+  const code = url.searchParams.get("code");
+  if (!code) return refused(`the mind answered ${url.searchParams.get("error") || "no code"}`);
+  const there = `https://${form.hostname}`;
+  const json = async (asked: Promise<Response>) => {
+    const answer = await asked.catch(() => null);
+    return answer?.ok ? await answer.json().catch(() => null) : null;
+  };
+  const token = TokenAnswer.safeParse(
+    await json(
+      fetch(`${there}/oauth2/token`, {
+        method: "POST",
+        redirect: "error",
+        signal: AbortSignal.timeout(PROBE_MS),
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code,
+          redirect_uri: `${issuerOf(env)}${MIND_SIGN_IN_CALLBACK_PATH}`,
+          client_id: mindClientIdOf(configOf(env)),
+          code_verifier: form.verifier,
+          resource: mindApiUrlOf(form.hostname),
+        }),
+      }),
+    ),
+  );
+  if (!token.success) return refused("the code was not exchanged");
+  const member = MemberAnswer.safeParse(
+    await json(
+      fetch(`${there}${MIND_MEMBER_PATH}`, {
+        method: "POST",
+        redirect: "error",
+        signal: AbortSignal.timeout(PROBE_MS),
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token: token.data.access_token }),
+      }),
+    ),
+  );
+  if (!member.success) return refused("the mind named no member");
+  if (member.data.mind !== form.mind) return refused("from another mind than the one asked");
+  return signedIn(env, form, member.data.user);
+}
+
+/** THIS MIND'S SESSION of the person whom the mind of `form` named, and on to where the sign-in
+ *  was going. */
+async function signedIn(
+  env: Env,
+  form: { next: string; app?: string; hostname: string; mind: string },
+  userThere: string,
+): Promise<Response> {
+  const mind = { id: form.mind, hostname: form.hostname, userId: userThere };
   const user = await userOf(env.DB, `${MIND_KEY_PREFIX}${mind.id}:${mind.userId}`);
   console.info({ event: "auth.signed-in", method: "mind", userId: user.id, mind: mind.id });
   const facts = new AccountFacts();
@@ -354,8 +504,22 @@ const parsedJson = (value: string): unknown => {
 
 const randomToken = () => crypto.randomUUID().replaceAll("-", "");
 
+/** The S256 challenge of a PKCE verifier (RFC 7636). */
+async function challengeOf(verifier: string) {
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+  return btoa(String.fromCharCode(...new Uint8Array(hash)))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
+}
+
 /** THE ONE FIELD, for the sign-in `sign`. */
-function formPage({ next, app }: SignIn, error?: string, typed = "", status = 200) {
+function formPage(
+  { next, app }: { next: string; app: AskingApp },
+  error?: string,
+  typed = "",
+  status = 200,
+) {
   const asking = appSignIn(app);
   return page({
     title: asking.title,

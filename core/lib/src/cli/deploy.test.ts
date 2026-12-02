@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1637,8 +1638,10 @@ test("Zero Trust: an organization goes on; none, or Access not enabled, is set u
 test("a deploy over a mind keeps every field of the config that the mind was deployed with, and changes only what a flag names", () => {
   const accountId = "0".repeat(32);
   const whole = ScriptConfig.parse({
-    mindId: "cd".repeat(32),
+    // a simple mind's id is its hostname's (core/alchemy/src/config.ts)
+    mindId: createHash("sha256").update("iterate-mind:iterate.ada-labs.com").digest("hex"),
     controlPlaneHostname: "iterate.ada-labs.com",
+    identity: "simple",
     ownerEmails: ["ada@example.org"],
     ownerEmailPatterns: ["*@company.example"],
     mcpTarget: "mcp",

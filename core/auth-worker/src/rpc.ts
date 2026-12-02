@@ -13,7 +13,7 @@ import { verifiedStatement } from "./keys.ts";
 import { isMember, isMemberSession } from "./members.ts";
 import { mindOfSignedRequest } from "./mind-fetch.ts";
 import { enrolledHere } from "./minds.ts";
-import { hostClientOf } from "./oauth.ts";
+import { hostClientOf, mindOfToken } from "./oauth.ts";
 import { signedByStack, signedDeliveryByStack } from "./stack-key.ts";
 import { proposeStatement } from "./statement-drafts.ts";
 import { whoIs } from "./who-is.ts";
@@ -80,6 +80,10 @@ export class Auth extends WorkerEntrypoint<Env> implements AuthService {
 
   async mindOfSignedRequest(input: Parameters<AuthService["mindOfSignedRequest"]>[0]) {
     return mindOfSignedRequest(this.env, input);
+  }
+
+  async mindOfToken(token: string) {
+    return mindOfToken(this.env, token);
   }
 
   async proposeStatement(input: Parameters<AuthService["proposeStatement"]>[0]) {

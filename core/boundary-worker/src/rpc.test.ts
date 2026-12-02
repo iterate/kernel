@@ -199,6 +199,49 @@ test("only fetchForMind signs: it uses the statement again while it lives and le
   expect({ signs: signs.length, sent: sent.length }).toEqual({ signs: 1, sent: 4 });
 });
 
+test("a mind with no key signs nothing: fetchForMind sends its meld's token as a placeholder through the vault, to a mind named by hostname", async () => {
+  const used: { url: string; headers: Record<string, string> }[] = [];
+  const door = Object.assign(new Door(undefined as never, undefined as never), {
+    env: {
+      ITERATE: JSON.stringify({ ...config, identity: "simple" }),
+      AUTH: {
+        sign: async () => {
+          throw new Error("a mind with no key signs nothing");
+        },
+      },
+      SECRET_USE: {
+        fetch: async (request: Request) => {
+          used.push({ url: request.url, headers: Object.fromEntries(request.headers) });
+          return new Response("the other mind's");
+        },
+      },
+    },
+  });
+  const answer = await door.fetchForMind(
+    "iterate.peer.net",
+    new Request("https://app.peer.net/v1#frag", {
+      method: "POST",
+      body: "b",
+      headers: { authorization: "Bearer the code's own", "x-itx-principal": "{}" },
+    }),
+  );
+  expect(await answer.text()).toBe("the other mind's");
+  expect(used).toHaveLength(1);
+  expect(used[0]?.url).toBe("https://app.peer.net/v1");
+  expect(used[0]?.headers).toMatchObject({
+    authorization:
+      'Bearer getSecret("/secrets/meld.iterate.peer.net", { field: "accessToken" })',
+    "x-itx-secret-use": "/secrets/meld.iterate.peer.net",
+  });
+  expect(used[0]?.headers).not.toHaveProperty("x-itx-principal");
+  expect(used[0]?.headers).not.toHaveProperty("iterate-auth-statement");
+  // an id says who and not which meld: a mind with no key names the other by its hostname
+  await expect(
+    door.fetchForMind("b".repeat(64), new Request("https://app.peer.net/v1")),
+  ).rejects.toThrow("this mind has no key");
+  expect(used).toHaveLength(1);
+});
+
 // ── THE DOOR'S LAST HOP, WITH AN EGRESS GATEWAY AND WITHOUT ONE (iterate/lib `fetchLeavingTheStack`) ──
 
 test("a request with no secret to an outside host leaves through the gateway when the stack has one, and by the platform's fetch when it has none", async () => {

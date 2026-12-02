@@ -6,6 +6,7 @@ import {
 } from "@cloudflare/workers-oauth-provider";
 import { cookieValueOf } from "iterate/lib";
 import { mindMcpUrlOf, mindProvideConnectResourceOf } from "iterate/mind-api";
+import { MELD_SCOPE, MIND_SIGN_IN_SCOPE, mindOfClient } from "iterate/simple-identity";
 import { AccountFacts } from "./account-facts.ts";
 import { appOf, appTakes, askingAppOf } from "./asking-app.ts";
 import {
@@ -42,7 +43,7 @@ import { CHOICE_FIELD, chooserPage, consentPage, errorPage, notMemberPage } from
 import { signInHref } from "./sign-in.ts";
 import { admitted, TOO_MANY } from "./device/limits.ts";
 import { GUEST_SESSIONS_PER_TEN_MINUTES, guestRefusal } from "./guest-sign-in.ts";
-import { mindPersonName } from "./mind-sign-in.ts";
+import { mindPersonName, mindSignInHref } from "./mind-sign-in.ts";
 import { CALLBACK_PATH as DEVICE_CALLBACK_PATH } from "./device/protocol.ts";
 import { deviceStore } from "./device/store.ts";
 
@@ -116,12 +117,67 @@ async function describe(env: Env, request: Request, choice?: Choice) {
       ),
       302,
     );
+  // A MIND'S SCOPE IS ASKED BY A MIND ALONE: a client whose id is the address of a mind's own
+  // document, read now, and never this mind itself.
+  const mindScope = mindScopeOf(scope);
+  const clientMind = mindScope ? await mindOfClient(parsed.clientId) : null;
+  if (mindScope && (!clientMind || clientMind.mind === config.mindId))
+    return Response.redirect(
+      authorizationErrorRedirect(
+        parsed,
+        "unauthorized_client",
+        "Only another mind asks for this scope: the client id is the address of its own document.",
+      ),
+      302,
+    );
   const authRequest = { ...parsed, scope };
   const { prompt, here } = promptOf(new URL(request.url));
   // a hostname's own sign-in: the code goes to ingress on that host alone, and is not a consent
   const hostSignIn = hostResource && authRequest.redirectUri === hostCallbackOf(hostResource);
   // Anyone signed in: a mind hostname takes a person who is no member (`grantRefusal`).
   const person = await personSessionOf(env, request);
+  // A MELD IS APPROVED BY ONE OF TWO PEOPLE. A member of the client mind, whom that mind itself
+  // signed in here (./mind-sign-in.ts): the grant is made at once, with no page, since the mind
+  // that asks is the one that said who this person is, and the code goes to that mind's own
+  // address alone. Or a member of this mind, on the consent page below. Anyone else, signed in
+  // or not, is sent to sign in with the client mind: the person who starts a meld is that mind's.
+  if (clientMind && mindScope === "meld") {
+    const member = await mindSessionOf(env, request);
+    if (member?.mind.id === clientMind.mind) {
+      const client = await helpers.lookupClient(authRequest.clientId);
+      const signedIn: SignedIn = {
+        userId: member.userId,
+        email: member.email,
+        method: "mind",
+        name: mindPersonName(member.mind.hostname),
+        mind: member.mind,
+      };
+      const { redirectTo, grantId } = await complete(env, signedIn, authRequest, null, client);
+      const facts = new AccountFacts();
+      facts.add(member.userId, {
+        type: "events.iterate.com/account/consent-approved",
+        payload: {
+          clientId: authRequest.clientId,
+          clientName: client?.clientName || authRequest.clientId,
+          minds: null,
+          scopes: authRequest.scope,
+        },
+        idempotencyKey: `account/consent-approved/${grantId}`,
+      });
+      console.info({ event: "auth.meld-granted", by: "mind", mind: clientMind.mind });
+      return facts.on(
+        new Response(null, {
+          status: 302,
+          headers: { location: redirectTo, "cache-control": "no-store" },
+        }),
+      );
+    }
+    if (!person || !(await isMemberSession(env, person)))
+      return Response.redirect(
+        `${issuerOf(env)}${mindSignInHref(here, clientMind.hostname)}`,
+        302,
+      );
+  }
   // AN APP NAMES HOW ITS PEOPLE SIGN IN, and this endpoint holds every code for the app's host to
   // it, whichever client asks. A session that the app does not take is no session here: the
   // person goes to the sign-in for this request, which offers the app's methods alone, unless
@@ -266,10 +322,15 @@ async function describe(env: Env, request: Request, choice?: Choice) {
     mindMark: await mindMarkOf(env),
     resource: resourceInWords(env, authRequest.resource),
     host: hostResource ? new URL(hostResource).host : undefined,
+    asksAsMind: clientMind && mindScope ? { hostname: clientMind.hostname, for: mindScope } : null,
     here,
     headers: consent.headers,
   });
 }
+
+/** Which of a mind's two scopes a granted scope is (./oauth.ts `MIND_SCOPES`), or null. */
+const mindScopeOf = (scope: readonly string[]) =>
+  scope[0] === MELD_SCOPE ? "meld" : scope[0] === MIND_SIGN_IN_SCOPE ? "sign-in" : null;
 
 /** An authorization request's `prompt` (a space-separated list; `login` wins), and the request
  *  without it, as a path of the issuer: where a sign-in or the chooser goes on. */
@@ -502,12 +563,22 @@ async function complete(
     authRequest.redirectUri === `${issuerOf(env)}${DEVICE_CALLBACK_PATH}`
       ? (await deviceStore(env.OAUTH_KV).byKey(authRequest.state))?.letIn
       : undefined;
+  // a mind's grant names the client mind, read again as the grant is made
+  const mindScope = mindScopeOf(authRequest.scope);
+  const clientMind = mindScope ? await mindOfClient(authRequest.clientId) : null;
+  if (mindScope && !clientMind)
+    throw new Error("the client of a mind's scope is a mind: its document did not answer now");
   const props: GrantProps = {
+    ...(clientMind &&
+      mindScope && {
+        clientMind: { id: clientMind.mind, hostname: clientMind.hostname, for: mindScope },
+      }),
     userId: session.userId,
     email: session.email,
     method: session.method,
     name: session.name,
-    ...(session.mind && { mind: session.mind, deadline: session.until }),
+    // a meld is the client mind's, and does not end with the session of whoever got it
+    ...(session.mind && { mind: session.mind, ...(!mindScope && { deadline: session.until }) }),
     // a rule to remove, with its unmarked case (./oauth.ts `GrantProps.standingByMethod`)
     standingByMethod: true,
     ...(letIn && {
