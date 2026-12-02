@@ -35,6 +35,7 @@ export class MindFacet extends StreamProcessorDurableObject<
     "workspaces",
     "sandboxes",
     "sandboxImage",
+    "birthFailure",
     "tree",
     "commitLanded",
   ];
@@ -117,6 +118,14 @@ export class MindFacet extends StreamProcessorDurableObject<
   sandboxes(): EntityCollectionRpcTarget {
     return this.#collection("sandbox");
   }
+  /** What the last failed try of the mind's birth reported (`mind/create-failed`), while the mind
+   *  is not created; else null. The page of a mind with no site says it (the mind Worker's
+   *  http.ts), so a deploy can say why a new mind was not born. */
+  async birthFailure(): Promise<string | null> {
+    const { creation } = (await this.snapshot()).state;
+    return (creation?.status !== "created" && creation?.error) || null;
+  }
+
   /** The image that `events.iterate.com/mind/sandbox-image-configured` names, else null. Here and
    *  not by a path into the snapshot: the state of a root reduced before the field existed has no
    *  such key, and a path to a missing key fails the call. */

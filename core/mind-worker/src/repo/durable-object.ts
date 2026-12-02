@@ -791,15 +791,25 @@ export class RepoFacet extends StreamProcessorDurableObject<
 
   // `ref` names what of the remote comes into our main: a ref of it (`refs/heads/<branch>`), or
   // one commit by its whole id, which is asked for as it is. With none it is the remote's main.
+  //
+  // `overLeftover` is the birth's (the mind's processor, `#makeMissingRepos`). AN ARTIFACTS REPO
+  // CAN OUTLIVE THE MIND THAT WROTE IT: a namespace that a destroy left (a stack from before the
+  // namespace was a resource of it, or a destroy that did not hold) is adopted by the next deploy
+  // of its stage, and a new mind then finds another mind's commits on main. Its birth's pull was
+  // refused as no fast-forward at every try, so the mind had no site for good (blenlo.com, 2 Dec
+  // 2026). With `overLeftover`, a main that this repo's facet never wrote (`#wroteMain`) is such
+  // a leftover: the remote's commit replaces it, after the old main is kept as the branch
+  // `leftover-<12 characters of its id>`, so nothing is lost. A main that this mind wrote is
+  // refused as before, and so is every pull that does not say `overLeftover`.
   pull(
-    options?: { remote?: string; force?: boolean; ref?: string },
+    options?: { remote?: string; force?: boolean; ref?: string; overLeftover?: boolean },
     egress?: Egress,
   ): Promise<RepoSyncResult> {
     return this.#serialized(() => this.#pull(options, egress));
   }
   async #pull(options: unknown, egress: Egress | undefined): Promise<RepoSyncResult> {
     const path = await this.#created();
-    const { remote, force, ref = REF } = await this.#syncOptions(options, egress);
+    const { remote, force, overLeftover, ref = REF } = await this.#syncOptions(options, egress);
     const artifacts = await this.#transport("write");
     const [ours = null, theirs = null] = await Promise.all([
       artifacts.tipOf(REF),
@@ -810,17 +820,29 @@ export class RepoFacet extends StreamProcessorDurableObject<
       throw new Error(
         `repo ${path}: ${remote.shown} has no ${ref === REF ? "main" : ref} to pull`,
       );
-    if (theirs === ours) return { status: "up-to-date", commitOid: ours, previousOid: ours };
+    // after the owed fact is settled: a fact owed for this tip is a write of this mind
+    const leftover = Boolean(ours) && overLeftover && !(await this.#wroteMain());
+    if (theirs === ours) {
+      // the leftover is the remote's commit already, and this mind has no fact of it yet
+      if (leftover) {
+        const [newest] = await this.log({ limit: 1 });
+        if (newest?.oid === ours) await this.#tipFact(path, newest);
+      }
+      return { status: "up-to-date", commitOid: ours, previousOid: ours };
+    }
     const pack = await remote.transport.fetchPack({ wants: [theirs], haves: ours ? [ours] : [] });
+    let keptAs: string | undefined;
     if (ours && !force && !commitReaches(await parseBounded(pack), theirs, ours)) {
-      if (await reaches(artifacts, ours, theirs))
+      if (leftover) keptAs = await this.#keptAsBranch(path, artifacts, ours);
+      else if (await reaches(artifacts, ours, theirs))
         return { status: "up-to-date", commitOid: ours, previousOid: ours };
-      throw notFastForward(
-        path,
-        `${remote.shown}'s ${ref === REF ? "main" : ref} does not contain ours`,
-        ours,
-        theirs,
-      );
+      else
+        throw notFastForward(
+          path,
+          `${remote.shown}'s ${ref === REF ? "main" : ref} does not contain ours`,
+          ours,
+          theirs,
+        );
     }
     this.#snapshotMemo = null;
     const [before, after] = await Promise.all([
@@ -847,7 +869,47 @@ export class RepoFacet extends StreamProcessorDurableObject<
       throw new Error(`repo ${path}: the pull was refused: ${refused}`);
     }
     await this.#commitFact(committed);
-    return { status: "updated", commitOid: theirs, previousOid: ours };
+    return { status: "updated", commitOid: theirs, previousOid: ours, ...(keptAs && { keptAs }) };
+  }
+
+  /** Whether this repo's facet ever wrote main: it landed a commit's fact (a commit, a pull, a
+   *  push that it heard of), or Cloudflare told it of a push to main. A repo of a new mind whose
+   *  main holds commits all the same did not get them from this mind (`pull`, `overLeftover`). */
+  async #wroteMain(): Promise<boolean> {
+    if (await this.ctx.storage.get<string>(LANDED_KEY)) return true;
+    return (await this.snapshot()).state.mainPushedTo !== null;
+  }
+
+  /** Keeps `oid`, a commit that the Artifacts repo holds, as the branch `leftover-<12 characters
+   *  of its id>`, and answers the branch's name. A branch that is there already (an earlier try of
+   *  the same pull) is left. */
+  async #keptAsBranch(path: string, artifacts: Transport, oid: string): Promise<string> {
+    const name = `leftover-${oid.slice(0, 12)}`;
+    const ref = `refs/heads/${name}`;
+    const there = await artifacts.tipOf(ref);
+    if (there === oid) return name;
+    // the commit is in the store already: the pack holds no object
+    const refused = await artifacts.push({
+      oldOid: there || ZERO_OID,
+      newOid: oid,
+      pack: await buildPack([]),
+      ref,
+    });
+    // oxlint-disable-next-line iterate/simple-truthiness-check -- push() returns null only on success; an empty-string refusal is still a refusal
+    if (refused !== null)
+      throw new Error(
+        `repo ${path}: main holds commits that this mind did not write, and they could not be kept as the branch ${name}, so main was left as it is: ${refused}`,
+      );
+    console.info({
+      event: "repo.leftover-main-kept-as-branch",
+      namespace: "repo",
+      message:
+        "main held commits that this mind did not write: kept as a branch before the birth's pull replaced main",
+      path,
+      branch: name,
+      commitOid: oid,
+    });
+    return name;
   }
 
   async push(
@@ -855,8 +917,10 @@ export class RepoFacet extends StreamProcessorDurableObject<
     egress?: Egress,
   ): Promise<RepoSyncResult> {
     const path = await this.#created();
-    const { remote, force, ref } = await this.#syncOptions(options, egress);
+    const { remote, force, ref, overLeftover } = await this.#syncOptions(options, egress);
     if (ref) throw codedError("INVALID_INPUT", `repo ${path}: a push sends main, and takes no ref`);
+    if (overLeftover)
+      throw codedError("INVALID_INPUT", `repo ${path}: overLeftover is a pull's, never a push's`);
     const artifacts = await this.#transport("read");
     const [ours = null, theirs = null] = await Promise.all([
       artifacts.tipOf(REF),
@@ -894,11 +958,13 @@ export class RepoFacet extends StreamProcessorDurableObject<
       remote: named,
       force = false,
       ref,
+      overLeftover = false,
     } = z
         .object({
           remote: z.string().optional(),
           force: z.boolean().optional(),
           ref: PulledRef.optional(),
+          overLeftover: z.boolean().optional(),
         })
         .strict()
         .optional()
@@ -915,7 +981,7 @@ export class RepoFacet extends StreamProcessorDurableObject<
       authorization,
       fetch: egress,
     });
-    return { force, ref, remote: { transport, shown: redactRemote(url) } };
+    return { force, ref, overLeftover, remote: { transport, shown: redactRemote(url) } };
   }
 
   writeFile(

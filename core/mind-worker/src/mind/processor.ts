@@ -144,7 +144,12 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
           ? undefined
           : {
               ...state,
-              creation: { status: "requested", offset: event.offset },
+              creation: {
+                status: "requested",
+                offset: event.offset,
+                // the try before this one failed: its cause stays until a try holds
+                ...(state.creation?.error && { error: state.creation.error }),
+              },
             };
       case "events.iterate.com/mind/created":
         return { ...state, creation: { status: "created", offset: event.offset } };
@@ -172,7 +177,7 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
           ? undefined
           : {
               ...state,
-              creation: { status: "failed", offset: event.offset },
+              creation: { status: "failed", offset: event.offset, error: event.payload.error },
             };
       case "events.iterate.com/repo/created":
         if (state.repos[event.payload.path]) return undefined;
@@ -373,7 +378,10 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
    *  This runs while the mind is being born and never after: a repo that exists is never
    *  touched, and a created mind fetches nothing. One case is tried again: a repo with an origin
    *  and still no commit is a clone that did not finish, once in each incarnation. A clone's pull
-   *  tells the root of its commit, which asks for the publication. */
+   *  tells the root of its commit, which asks for the publication.
+   *  "No commit" is the root's own word (`repoTips`), not the store's: a repo that an earlier mind
+   *  of the stage left in the Artifacts namespace has commits and no fact here, and the clone's
+   *  pull replaces them (`overLeftover`). */
   async #makeMissingRepos(state: MindState): Promise<void> {
     // one stub a call: a clone outlasts any one of them
     const call = async (expression: ItxExpression) => {
@@ -399,7 +407,12 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
       this.#cloneTried.add(path);
       try {
         await call(ofRepo(path, "setOrigin", origin));
-        await call(ofRepo(path, "pull", { remote: origin, ...(ref && { ref }) }));
+        // `overLeftover`: the stage's Artifacts namespace may hold this repo from an earlier
+        // mind, with commits that the origin does not contain. The repo's facet replaces a main
+        // that this mind never wrote, and keeps it as a branch (the repo facet's `pull`).
+        await call(
+          ofRepo(path, "pull", { remote: origin, ...(ref && { ref }), overLeftover: true }),
+        );
       } catch (error) {
         // the birth fails with this error, and its next try clones this repo again
         this.#cloneTried.delete(path);

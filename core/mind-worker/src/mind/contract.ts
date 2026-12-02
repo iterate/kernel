@@ -44,6 +44,9 @@ export const MindContract = defineProcessorContract({
       .object({
         status: z.enum(["requested", "created", "failed"]),
         offset: z.number().int().positive(),
+        // what the last try that failed reported, kept while the mind is not created: the page
+        // of a mind with no site says it (the facet's `birthFailure`)
+        error: z.string().optional(),
       })
       .nullable()
       .default(null),

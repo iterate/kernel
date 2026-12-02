@@ -192,7 +192,7 @@ test("a mind is born by making the repos that its config names and cloning the o
     "create /repos/config",
     "create /repos/stdlib",
     "setOrigin /repos/stdlib https://git.example.org/repos/stdlib",
-    'pull /repos/stdlib {"remote":"https://git.example.org/repos/stdlib"}',
+    'pull /repos/stdlib {"remote":"https://git.example.org/repos/stdlib",\"overLeftover\":true}',
   ]);
   // its repos are there and nothing runs yet: the mind is not created
   expect(mind.facts).toEqual([]);
@@ -208,6 +208,26 @@ test("a mind is born by making the repos that its config names and cloning the o
     "events.iterate.com/itx/ingress-configured",
     "events.iterate.com/mind/created",
   ]);
+});
+
+test("the mind's state keeps what its birth's last failed try reported, until the mind is created", () => {
+  const mind = mindOf({ owes: false });
+  const processor = new MindProcessor(
+    () => ({}) as never,
+    () => ({}) as never,
+  );
+  const after = (state: MindState, type: string, offset: number, payload: object = {}) =>
+    processor.reduce({
+      event: { type: `events.iterate.com/mind/${type}`, offset, payload },
+      state,
+    } as unknown as Parameters<MindProcessor["reduce"]>[0]) as MindState;
+  const error = "repo /repos/config: not a fast-forward";
+  const failed = after({ ...mind.state, creation: null }, "create-failed", 3, { error });
+  expect(failed.creation).toEqual({ status: "failed", offset: 3, error });
+  // the next try is asked for: the cause stays until a try holds
+  const asked = after(failed, "create-requested", 4);
+  expect(asked.creation).toEqual({ status: "requested", offset: 4, error });
+  expect(after(asked, "created", 5).creation).toEqual({ status: "created", offset: 5 });
 });
 
 test("a birth that failed is asked for again after bounded waits in one incarnation, and its next try clones the repo whose clone failed", async () => {
@@ -267,7 +287,7 @@ test("a birth that failed is asked for again after bounded waits in one incarnat
       "create /repos/config",
       "setOrigin /repos/config https://git.example.org/repos/config-template",
       "setOrigin /repos/config https://git.example.org/repos/config-template",
-      'pull /repos/config {"remote":"https://git.example.org/repos/config-template"}',
+      'pull /repos/config {"remote":"https://git.example.org/repos/config-template",\"overLeftover\":true}',
     ]);
     // THE ROW OF WAITS ENDS: three more asks (30 s, 60 s, 120 s), then none in this incarnation
     const asks = () => typesOf().filter((type) => type === "mind/create-requested").length;
@@ -326,16 +346,16 @@ test("a birth also makes the repos that the entry repo's package.json names, eac
   expect(mind.root.did).toEqual([
     "create /repos/kernel",
     "setOrigin /repos/kernel https://git.example.org/repos/kernel",
-    'pull /repos/kernel {"remote":"https://git.example.org/repos/kernel"}',
+    'pull /repos/kernel {"remote":"https://git.example.org/repos/kernel",\"overLeftover\":true}',
     "create /repos/config",
     "setOrigin /repos/config https://git.example.org/repos/config-template",
-    'pull /repos/config {"remote":"https://git.example.org/repos/config-template"}',
+    'pull /repos/config {"remote":"https://git.example.org/repos/config-template",\"overLeftover\":true}',
     "create /repos/stdlib",
     "setOrigin /repos/stdlib https://git.example.org/repos/stdlib",
-    'pull /repos/stdlib {"remote":"https://git.example.org/repos/stdlib"}',
+    'pull /repos/stdlib {"remote":"https://git.example.org/repos/stdlib",\"overLeftover\":true}',
     "create /repos/dash",
     "setOrigin /repos/dash https://git.example.org/repos/dash",
-    'pull /repos/dash {"remote":"https://git.example.org/repos/dash"}',
+    'pull /repos/dash {"remote":"https://git.example.org/repos/dash",\"overLeftover\":true}',
   ]);
 });
 
@@ -382,17 +402,17 @@ test("a repo that the deploy names with a ref is cloned at that branch or commit
   expect(mind.root.did).toEqual([
     "create /repos/kernel",
     "setOrigin /repos/kernel https://git.example.org/repos/kernel",
-    `pull /repos/kernel {"remote":"https://git.example.org/repos/kernel","ref":"${commit}"}`,
+    `pull /repos/kernel {"remote":"https://git.example.org/repos/kernel","ref":"${commit}","overLeftover":true}`,
     "create /repos/config",
     "setOrigin /repos/config https://git.example.org/repos/config-template",
-    'pull /repos/config {"remote":"https://git.example.org/repos/config-template","ref":"refs/heads/next"}',
+    'pull /repos/config {"remote":"https://git.example.org/repos/config-template","ref":"refs/heads/next","overLeftover":true}',
     "create /repos/stdlib",
     "setOrigin /repos/stdlib https://git.elsewhere.org/repos/stdlib",
-    'pull /repos/stdlib {"remote":"https://git.elsewhere.org/repos/stdlib","ref":"refs/heads/ada/try-it"}',
+    'pull /repos/stdlib {"remote":"https://git.elsewhere.org/repos/stdlib","ref":"refs/heads/ada/try-it","overLeftover":true}',
     // the one repo that the deploy did not name: its main, from beside the config repo
     "create /repos/dash",
     "setOrigin /repos/dash https://git.example.org/repos/dash",
-    'pull /repos/dash {"remote":"https://git.example.org/repos/dash"}',
+    'pull /repos/dash {"remote":"https://git.example.org/repos/dash",\"overLeftover\":true}',
   ]);
 });
 

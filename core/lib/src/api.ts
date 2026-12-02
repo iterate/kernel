@@ -1575,6 +1575,9 @@ export type RepoSyncResult = {
   status: "updated" | "up-to-date";
   commitOid: string | null;
   previousOid: string | null;
+  /** Only from a pull with `overLeftover` that replaced a main which this mind did not write: the
+   *  branch that holds the old main. */
+  keptAs?: string;
 };
 /** `itx.repos.get(path)`: the repo's verbs, branch `main` only (core/mind-worker/src/repo). A
  *  `commitOid` pins a read to that commit; without one, a read is of the tip. */
@@ -1633,11 +1636,17 @@ export type RepoHandle = InvokeHandle & {
    *  `force` (which resets `main` to the remote's). A pull that moves `main` lands
    *  `repo/commit-completed` like a commit, so `/repos/config` publishes. `remote` defaults to origin.
    *  `ref` names what of the remote comes into `main` instead of its `main`: a branch as its ref
-   *  (`refs/heads/<branch>`), or one commit by its whole id of 40 characters. */
+   *  (`refs/heads/<branch>`), or one commit by its whole id of 40 characters.
+   *  `overLeftover` is what a mind's birth says: an Artifacts repo can outlive the mind that wrote
+   *  it, and a new mind then finds another mind's commits on `main`. When this repo never wrote
+   *  its `main` (it landed no commit and heard of no push), the remote's commit replaces it, and
+   *  the old `main` is kept as the branch `leftover-<12 characters of its id>` (`keptAs`). A
+   *  `main` that this mind wrote is refused as without it. */
   pull(options?: {
     remote?: string;
     force?: boolean;
     ref?: string;
+    overLeftover?: boolean;
   }): Promise<RepoSyncResult>;
   /** Send this repo's `main` to the remote's `main`, fast-forward only unless `force` (which
    *  overwrites the remote's). `remote` defaults to origin. */

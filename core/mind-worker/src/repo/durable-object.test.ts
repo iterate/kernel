@@ -312,6 +312,92 @@ test("a pull that names a ref brings that branch of the remote, or that one comm
   );
 });
 
+test("a birth's pull replaces a main that this mind never wrote, and keeps it as a branch", async () => {
+  // the stage's Artifacts namespace outlived an earlier mind: its repo holds that mind's commit,
+  // which the template does not contain
+  const [theirs, first] = await commitsOf(["two", "one"]);
+  const [stale] = await commitsOf(["an earlier mind's"]);
+  const remote = "https://origin.example/config.git";
+  const repo = repoWith([]);
+  const git = serveGit(repo.storage, [theirs!, first!, stale!], {
+    artifacts: stale!.oid,
+    origin: theirs!.oid,
+  });
+  // any other pull is refused, as it was
+  await expect(repo.facet.pull({ remote }, git.fetch)).rejects.toThrow("not a fast-forward");
+  expect(git.pushes).toEqual([]);
+
+  const branch = `leftover-${stale!.oid.slice(0, 12)}`;
+  expect(await repo.facet.pull({ remote, overLeftover: true }, git.fetch)).toEqual({
+    status: "updated",
+    commitOid: theirs!.oid,
+    previousOid: stale!.oid,
+    keptAs: branch,
+  });
+  // the old main is a branch before main moves
+  expect(git.pushes).toEqual([
+    { ref: `refs/heads/${branch}`, oldOid: "0".repeat(40), newOid: stale!.oid },
+    { ref: "refs/heads/main", oldOid: stale!.oid, newOid: theirs!.oid },
+  ]);
+  expect(repo.toldRoot).toEqual([theirs!.oid]);
+  expect(repo.factsOn(PATH)).toMatchObject([{ commitOid: theirs!.oid }]);
+  await expect(repo.facet.push({ remote, overLeftover: true } as never, git.fetch)).rejects.toThrow(
+    "overLeftover is a pull's",
+  );
+});
+
+test("a birth's pull leaves a branch that an earlier try made, and lands the fact of a leftover that is the template's commit", async () => {
+  const [theirs] = await commitsOf(["one"]);
+  const [stale] = await commitsOf(["an earlier mind's"]);
+  const remote = "https://origin.example/config.git";
+  let repo = repoWith([]);
+  let git = serveGit(repo.storage, [theirs!, stale!], {
+    artifacts: stale!.oid,
+    origin: theirs!.oid,
+    branches: { [`leftover-${stale!.oid.slice(0, 12)}`]: stale!.oid },
+  });
+  expect(await repo.facet.pull({ remote, overLeftover: true }, git.fetch)).toMatchObject({
+    status: "updated",
+    keptAs: `leftover-${stale!.oid.slice(0, 12)}`,
+  });
+  expect(git.pushes.map(({ ref }) => ref)).toEqual(["refs/heads/main"]);
+
+  // the earlier mind was born of the same template: nothing to move, and the root has no word of
+  // the commit yet, without which the birth waits for good
+  repo = repoWith([theirs!.oid]);
+  git = serveGit(repo.storage, [theirs!], { artifacts: theirs!.oid, origin: theirs!.oid });
+  expect(await repo.facet.pull({ remote }, git.fetch)).toMatchObject({ status: "up-to-date" });
+  expect(repo.toldRoot).toEqual([]);
+  expect(await repo.facet.pull({ remote, overLeftover: true }, git.fetch)).toEqual({
+    status: "up-to-date",
+    commitOid: theirs!.oid,
+    previousOid: theirs!.oid,
+  });
+  expect(git.pushes).toEqual([]);
+  expect(repo.toldRoot).toEqual([theirs!.oid]);
+});
+
+test("a birth's pull never replaces a main that this mind wrote", async () => {
+  const [theirs] = await commitsOf(["one"]);
+  const [mine] = await commitsOf(["this mind's"]);
+  const remote = "https://origin.example/config.git";
+  // a commit that the facet landed
+  let repo = repoWith([mine!.oid]);
+  let git = serveGit(repo.storage, [theirs!, mine!], { artifacts: mine!.oid, origin: theirs!.oid });
+  await repo.facet.announceTip();
+  await expect(repo.facet.pull({ remote, overLeftover: true }, git.fetch)).rejects.toThrow(
+    "not a fast-forward",
+  );
+  // a push to main that Cloudflare told of, whose fact has not landed yet
+  repo = repoWith([mine!.oid]);
+  git = serveGit(repo.storage, [theirs!, mine!], { artifacts: mine!.oid, origin: theirs!.oid });
+  repo.gitLogFailures = 100;
+  await repo.pushed({ ref: "refs/heads/main", after: mine!.oid });
+  expect(repo.toldRoot).toEqual([]);
+  await expect(repo.facet.pull({ remote, overLeftover: true }, git.fetch)).rejects.toThrow();
+  expect(git.pushes).toEqual([]);
+});
+
 /** A created repo at PATH whose main holds `oids`, newest first, and a facet that hosts it. */
 function repoWith(oids: string[]) {
   const own = memoryStream(PATH);
@@ -501,6 +587,9 @@ function serveGit(
     packsInFlight: 0,
     mostPacksInFlight: 0,
     failPacks: 0,
+    /** Each push that the Artifacts remote took, in order. The served tips stay where the test
+     *  put them. */
+    pushes: [] as { ref: string; oldOid: string; newOid: string }[],
     hold() {
       let release!: () => void;
       held = new Promise((resolve) => (release = resolve));
@@ -508,8 +597,12 @@ function serveGit(
     },
     async fetch(request: Request): Promise<Response> {
       const body = new TextDecoder().decode(await request.arrayBuffer());
-      if (request.url.endsWith("/git-receive-pack"))
-        return gitAnswer([pktLine("unpack ok"), pktLine("ok refs/heads/main")]);
+      if (request.url.endsWith("/git-receive-pack")) {
+        // the first line of a push: the ref's old commit, its new one, and the ref
+        const [, oldOid, newOid, ref] = /([0-9a-f]{40}) ([0-9a-f]{40}) (refs\/[^\0\n]+)/.exec(body)!;
+        git.pushes.push({ ref: ref!, oldOid: oldOid!, newOid: newOid! });
+        return gitAnswer([pktLine("unpack ok"), pktLine(`ok ${ref}`)]);
+      }
       const tip = new URL(request.url).hostname === "origin.example" ? tips.origin : tips.artifacts;
       if (body.includes("command=ls-refs")) {
         git.lsRefs += 1;

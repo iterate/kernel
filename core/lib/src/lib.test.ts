@@ -5,6 +5,7 @@
 import { expect, test, vi } from "vitest";
 import {
   applyPatch,
+  birthFailureOnPage,
   causeLeavingTheStack,
   cookieValueOf,
   deploymentEnvironment,
@@ -16,6 +17,7 @@ import {
   ITERATE_CAUSE_HEADER,
   fetchLeavingTheStack,
   leavingTheStack,
+  noSitePage,
   oneStepDeeper,
   isSameOriginBrowserRequest,
   type Issue,
@@ -421,3 +423,15 @@ function lastHop(answer: () => Promise<Response> | Response = () => new Response
     platform,
   };
 }
+
+test("the page of a mind with no site says its birth's failure on one line, and a reader finds it", () => {
+  expect(birthFailureOnPage(noSitePage())).toBeUndefined();
+  expect(birthFailureOnPage(noSitePage(null))).toBeUndefined();
+  const page = noSitePage("repo /repos/config: not a fast-forward\n(the template's main)");
+  expect(page.startsWith(noSitePage())).toBe(true);
+  expect(birthFailureOnPage(page)).toBe(
+    "repo /repos/config: not a fast-forward (the template's main)",
+  );
+  expect(birthFailureOnPage(noSitePage("x".repeat(2000)))).toHaveLength(500);
+  expect(birthFailureOnPage("Not found\n")).toBeUndefined();
+});

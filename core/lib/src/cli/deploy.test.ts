@@ -2241,7 +2241,9 @@ test("the deploy opens no page until the pages a browser asks first work: iterat
   expect(pages[6]!.works({ status: 200, location: null })).toBe(true);
   expect(pages[6]!.works({ status: 404, location: null })).toBe(false);
 
-  type Answer = { status: number; location: string | null } | { error: string };
+  type Answer =
+    | { status: number; location: string | null; birthFailure?: string }
+    | { error: string };
   const works: Record<string, Answer> = {
     [CONTROL_PLANE]: { status: 302, location: "https://dash.ada-labs.com/" },
     [SIGN_IN]: { status: 200, location: null },
@@ -2281,6 +2283,18 @@ test("the deploy opens no page until the pages a browser asks first work: iterat
     outcome: { answered: true },
     said: [`30 s: ${ONBOARDING} gave no answer (ENOTFOUND)`],
     waited: 81_000,
+  });
+  // A NEW MIND THAT IS NOT BORN: its page says what its birth reported, and so does the fault
+  const unborn = Array<Record<string, Answer>>(FIRST_PAGES_WAIT_MS / 3000 + 1).fill({
+    [APEX]: {
+      status: 404,
+      location: null,
+      birthFailure: "repo /repos/config: not a fast-forward",
+    },
+  });
+  expect((await wait(...unborn)).outcome).toEqual({
+    fault:
+      `${APEX} answered 404: the mind was not born, because repo /repos/config: not a fast-forward`,
   });
   // A FAULT THAT STAYS, each to the bound, with the page and its answer: a certificate that is
   // not there, a route that is not there, and an Access application that is not live, where the

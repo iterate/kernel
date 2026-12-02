@@ -1,4 +1,4 @@
-import { errorCode } from "iterate/lib";
+import { errorCode, noSitePage } from "iterate/lib";
 import { z } from "zod";
 import { stampedExpiryOf } from "iterate/principal";
 import {
@@ -51,6 +51,9 @@ export async function serveHostRequest(args: {
   request: Request;
   caller: Caller;
   unserved?: (reason: "no-ingress" | "no-rule" | "stub-offline") => Response;
+  // What the last failed try of the mind's birth reported, for the page of a mind with no site
+  // (`noSitePage`). A read that fails says nothing, and the page is as without it.
+  birthFailure?: () => Promise<string | null>;
   // The host whose own loaded config worker answers: only its answer may ask for a session, a
   // member's itx (`itxSession`) or a person's view of one context (./person-context.ts).
   itxSessions?: true;
@@ -118,10 +121,8 @@ export async function serveHostRequest(args: {
     if (!routing.ingressTarget) {
       ctx.waitUntil(reach.contextOf("/").read(0, 1));
       if (unserved) return unserved("no-ingress");
-      return new Response(
-        "This mind has no site yet: its config worker's fetch serves this page once the mind defines one\n",
-        { status: 404 },
-      );
+      const birthFailure = await args.birthFailure?.().catch(() => null);
+      return new Response(noSitePage(birthFailure), { status: 404 });
     }
     label = JSON.stringify(routing.ingressTarget);
     const ingress = itxExpressionEndingInFetch(routing.ingressTarget);

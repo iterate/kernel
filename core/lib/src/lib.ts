@@ -97,6 +97,25 @@ export function mailHopsOf(value: string | undefined): number | null {
   return /^[1-9]\d{0,8}$/.test(digits) ? Number(digits) : null;
 }
 
+/** THE PAGE OF A MIND WITH NO SITE: what every host of a mind answers, with 404, while its root
+ *  has no ingress, which a mind's birth sets. `birthFailure` is what the last failed try of the
+ *  birth reported: one line of at most 500 characters, so a deploy that waits for the mind can
+ *  say why it is not born (`birthFailureOnPage`). The page is public: the words are the birth's
+ *  own error, in which a remote is written with no credential. */
+export function noSitePage(birthFailure?: string | null): string {
+  const page =
+    "This mind has no site yet: its config worker's fetch serves this page once the mind defines one\n";
+  const cause = (birthFailure || "").replace(/\s+/g, " ").trim().slice(0, 500);
+  return cause ? `${page}${BIRTH_FAILED}${cause}\n` : page;
+}
+const BIRTH_FAILED = "The mind's birth failed: ";
+
+/** The birth's failure that `noSitePage` wrote on `page`, or none. */
+export function birthFailureOnPage(page: string): string | undefined {
+  const line = page.split("\n").find((each) => each.startsWith(BIRTH_FAILED));
+  return line?.slice(BIRTH_FAILED.length).trim() || undefined;
+}
+
 /** OUR MARK (core/itx/src/cause.ts): what the platform sends — a request, a mail — carries the cause of
  *  the code that sent it here, as JSON; only the mind's own request to the host that its fetch
  *  named resumes its chain with it (`causeOfOwnRequest` says which redirect is such a fetch). */

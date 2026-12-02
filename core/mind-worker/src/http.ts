@@ -2,6 +2,7 @@
 // stamped who asks. A request on the control-plane hostname is for the platform's own paths (a signed
 // file URL, a webhook, MCP). A request on any other hostname goes to the mind's own
 // host, which is the config's worker.
+import { z } from "zod";
 import {
   type Caller,
   causeOfOwnRequest,
@@ -43,6 +44,18 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
       request: host.request,
       caller: { ...stampedCallerOf(request), cause: host.cause },
       itxSessions: true,
+      // asked only for the page of a mind with no site, which says why the mind is not born
+      birthFailure: async () =>
+        z
+          .string()
+          .nullable()
+          .parse(
+            await contextAt("/").invoke(
+              ["itx", "builtins", "facets", ["get", "mind"], ["birthFailure"]],
+              [],
+              { principal: null, platform: true },
+            ),
+          ),
       mcpRun: (message, caller) => serveMcpRun(message, caller, readSignedFile),
       mcpServer: (asked, caller, server, call) =>
         serveAppMcp(asked, caller, {

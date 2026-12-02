@@ -38,6 +38,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual, promisify, styleText } from "node:util";
 import * as p from "@clack/prompts";
 import { z } from "zod";
+import { birthFailureOnPage } from "../lib.ts";
 import { mindAddressAsTyped, mindApiUrlOf, mindMcpNameOf, mindMcpUrlOf } from "../mind-api.ts";
 import {
   domainOfOwnerEmailPattern,
@@ -700,6 +701,8 @@ type FirstPage = {
   address: string;
   works: (answer: { status: number; location: string | null }) => boolean;
 };
+/** A page's answer: `birthFailure` is what a 404 of a mind with no site says of its birth. */
+type FirstPageAnswer = { status: number; location: string | null; birthFailure?: string };
 
 /** THE PAGES THAT A PERSON'S BROWSER ASKS FIRST AFTER A DEPLOY. The command opens no page until
  *  each of them works from this computer, over HTTPS with no redirect followed:
@@ -763,7 +766,13 @@ async function readFirstPage(page: FirstPage) {
       signal: AbortSignal.timeout(10_000),
       redirect: "manual",
     });
-    return { status: answer.status, location: answer.headers.get("location") };
+    const birthFailure =
+      answer.status === 404 ? birthFailureOnPage(await answer.text()) : undefined;
+    return {
+      status: answer.status,
+      location: answer.headers.get("location"),
+      ...(birthFailure && { birthFailure }),
+    };
   } catch (error) {
     const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
     if (cause instanceof Error && "code" in cause && typeof cause.code === "string")
@@ -776,7 +785,8 @@ async function readFirstPage(page: FirstPage) {
  *  them worked five times in a row, since a new route reaches Cloudflare's edge within a minute
  *  or two and until then some answers are 522, 500 or 404. At most `FIRST_PAGES_WAIT_MS`; then
  *  `fault` says the first page that did not work at the last read, and its answer. It says the
- *  fault of the moment each 30 s. */
+ *  fault of the moment each 30 s. A NEW MIND THAT IS NOT BORN answers 404 at every host, and its
+ *  page says what its birth's last try reported (iterate/lib `noSitePage`): the fault says it. */
 export async function firstPagesAnswer(
   pages: FirstPage[],
   {
@@ -785,9 +795,7 @@ export async function firstPagesAnswer(
     pause = sleep,
     now = Date.now,
   }: BoundaryWaitDeps & {
-    read?: (
-      page: FirstPage,
-    ) => Promise<{ status: number; location: string | null } | { error: string }>;
+    read?: (page: FirstPage) => Promise<FirstPageAnswer | { error: string }>;
   } = {},
 ): Promise<{ answered: true } | { fault: string }> {
   const began = now();
@@ -800,7 +808,7 @@ export async function firstPagesAnswer(
         const answer = answers[index]!;
         if ("error" in answer) return `${page.address} gave no answer (${answer.error})`;
         if (page.works(answer)) return undefined;
-        return `${page.address} answered ${answer.status}${answer.location ? ` to ${new URL(answer.location, page.address).origin}` : ""}`;
+        return `${page.address} answered ${answer.status}${answer.location ? ` to ${new URL(answer.location, page.address).origin}` : ""}${answer.birthFailure ? `: the mind was not born, because ${answer.birthFailure}` : ""}`;
       })
       .find(Boolean);
     good = fault ? 0 : good + 1;
