@@ -549,6 +549,12 @@ test("a body is read to its limit and to its deadline and no further, and a body
   expect(await textWithin(stalled, 10, deadline.expiry)).toBeNull();
   expect(deadline.passed()).toBe(true);
   expect(cancelled).toBe(true);
+
+  // a deadline that is cleared never passes
+  const cleared = deadlineIn(5);
+  cleared.clear();
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  expect(cleared.passed()).toBe(false);
 });
 
 test.for([

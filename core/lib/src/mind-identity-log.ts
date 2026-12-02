@@ -326,7 +326,14 @@ export function deadlineIn(ms: number): Deadline {
       resolve(undefined);
     }, ms);
   });
-  return { passed: () => passed, expiry, clear: () => clearTimeout(timer) };
+  return {
+    passed: () => passed,
+    expiry,
+    // spelled so for a repo of a mind, whose types (@cloudflare/workers-types) take no undefined
+    clear: () => {
+      if (timer !== undefined) clearTimeout(timer);
+    },
+  };
 }
 
 /** A body's text when it is at most `limit` bytes and is read before `expiry` resolves, else
