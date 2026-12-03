@@ -1646,8 +1646,9 @@ export type RepoHandle = InvokeHandle & {
    *  `overLeftover` is what a mind's birth says: an Artifacts repo can outlive the mind that wrote
    *  it, and a new mind then finds another mind's commits on `main`. When this repo never wrote
    *  its `main` (it landed no commit and heard of no push), the remote's commit replaces it, and
-   *  the old `main` is kept as the branch `leftover-<12 characters of its id>` (`keptAs`). A
-   *  `main` that this mind wrote is refused as without it. */
+   *  the old `main` is kept as the branch `leftover-<12 characters of its id>` (`keptAs`),
+   *  whatever the remote's history holds and however long it is. A `main` that this mind wrote
+   *  is refused as without it. */
   pull(options?: {
     remote?: string;
     force?: boolean;

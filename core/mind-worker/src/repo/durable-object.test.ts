@@ -16,6 +16,7 @@ import {
   buildPack,
   encodeCommit,
   hashObject,
+  MAX_INFLATED_BYTES,
   treeObjectsOf,
   type GitObjectType,
 } from "./git-wire.ts";
@@ -346,6 +347,37 @@ test("a birth's pull replaces a main that this mind never wrote, and keeps it as
   );
 });
 
+test("a birth's pull sets a leftover aside without reading the origin's history, however long it is", async () => {
+  const [theirs] = await commitsOf(["one"]);
+  const [stale] = await commitsOf(["an earlier mind's"]);
+  const remote = "https://origin.example/config.git";
+  const tips = { artifacts: stale!.oid, origin: theirs!.oid, originHistoryTooLong: true as const };
+  let repo = repoWith([]);
+  let git = serveGit(repo.storage, [theirs!, stale!], tips);
+  // a pull that must know whether it is a fast-forward reads the pack, and cannot
+  await expect(repo.facet.pull({ remote }, git.fetch)).rejects.toThrow("pack objects exceed");
+  expect(await repo.facet.pull({ remote, overLeftover: true }, git.fetch)).toEqual({
+    status: "updated",
+    commitOid: theirs!.oid,
+    previousOid: stale!.oid,
+    keptAs: `leftover-${stale!.oid.slice(0, 12)}`,
+  });
+  expect(git.pushes.map(({ ref }) => ref)).toEqual([
+    `refs/heads/leftover-${stale!.oid.slice(0, 12)}`,
+    "refs/heads/main",
+  ]);
+  expect(repo.toldRoot).toEqual([theirs!.oid]);
+
+  // a main that this mind wrote is no leftover: its pull reads the pack, as any other
+  repo = repoWith([stale!.oid]);
+  git = serveGit(repo.storage, [theirs!, stale!], tips);
+  await repo.facet.announceTip();
+  await expect(repo.facet.pull({ remote, overLeftover: true }, git.fetch)).rejects.toThrow(
+    "pack objects exceed",
+  );
+  expect(git.pushes).toEqual([]);
+});
+
 test("a birth's pull leaves a branch that an earlier try made, and lands the fact of a leftover that is the template's commit", async () => {
   const [theirs] = await commitsOf(["one"]);
   const [stale] = await commitsOf(["an earlier mind's"]);
@@ -575,7 +607,13 @@ async function commitsOf(words: string[]): Promise<Commit[]> {
 function serveGit(
   storage: ReturnType<typeof facetStorage>,
   history: Commit[],
-  tips: { artifacts: string; origin?: string; branches?: Record<string, string> },
+  tips: {
+    artifacts: string;
+    origin?: string;
+    branches?: Record<string, string>;
+    /** The origin's history, when it is asked for whole, is longer than a parse reads. */
+    originHistoryTooLong?: true;
+  },
 ) {
   const until = Date.now() + 3_600_000;
   void storage.put("git-remote", "https://artifacts.example/config.git");
@@ -629,7 +667,14 @@ function serveGit(
           git.packsInFlight -= 1;
         }
       }
-      const pack = await buildPack(history.slice(want).flatMap(({ objects }) => objects));
+      const objects = history.slice(want).flatMap(({ objects }) => objects);
+      if (tips.originHistoryTooLong && tip === tips.origin && !body.includes("deepen 1\n"))
+        for (const fill of [1, 2])
+          objects.push({
+            payload: new Uint8Array(MAX_INFLATED_BYTES / 2 + 1).fill(fill),
+            type: "blob",
+          });
+      const pack = await buildPack(objects);
       return gitAnswer([pktLine("packfile"), pktBytes(Uint8Array.of(1, ...pack))]);
     },
   };

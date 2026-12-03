@@ -826,7 +826,8 @@ export class RepoFacet extends StreamProcessorDurableObject<
   // refused as no fast-forward at every try, so the mind had no site for good (blenlo.com, 2 Dec
   // 2026). With `overLeftover`, a main that this repo's facet never wrote (`#wroteMain`) is such
   // a leftover: the remote's commit replaces it, after the old main is kept as the branch
-  // `leftover-<12 characters of its id>`, so nothing is lost. A main that this mind wrote is
+  // `leftover-<12 characters of its id>`, so nothing is lost; also when the remote's commit
+  // contains the leftover, which is not looked for. A main that this mind wrote is
   // refused as before, and so is every pull that does not say `overLeftover`.
   pull(
     options?: { remote?: string; force?: boolean; ref?: string; overLeftover?: boolean },
@@ -859,9 +860,12 @@ export class RepoFacet extends StreamProcessorDurableObject<
     }
     const pack = await remote.transport.fetchPack({ wants: [theirs], haves: ours ? [ours] : [] });
     let keptAs: string | undefined;
-    if (ours && !force && !commitReaches(await parseBounded(pack), theirs, ours)) {
-      if (leftover) keptAs = await this.#keptAsBranch(path, artifacts, ours);
-      else if (await reaches(artifacts, ours, theirs))
+    // A leftover is set aside whatever the remote's history holds, so the pack is not read: a
+    // remote that lacks the leftover sends its whole history, and one longer than the bound of a
+    // parse failed the birth (bimplo.com, 3 Dec 2026).
+    if (leftover) keptAs = await this.#keptAsBranch(path, artifacts, ours!);
+    else if (ours && !force && !commitReaches(await parseBounded(pack), theirs, ours)) {
+      if (await reaches(artifacts, ours, theirs))
         return { status: "up-to-date", commitOid: ours, previousOid: ours };
       else
         throw notFastForward(
