@@ -17,10 +17,16 @@ export function assertFacetMethodIsPublic(
 }
 
 // WHAT ONE PERSON CAN ASK OF A CONTEXT THROUGH THEIR VIEW (../person-context.ts), the two numbers
-// together: 120 calls of a person method a minute, each with arguments of at most 8 MiB of JSON
+// together: 1,200 calls of a person method a minute, each with arguments of at most 8 MiB of JSON
 // (the ceiling of one event, ../stream/stream.ts `EVENT_BODY_MAX_CHARS`, which is the bound on a
-// message through the view). So one person can make a context parse about 1 GiB a minute.
-export const PERSON_CALLS_PER_MINUTE = 120;
+// message through the view). So one person can make a context parse about 10 GiB a minute.
+// THE COUNT WAS 120 until 3 Dec 2026. A guest of a meeting on a canvas keeps the canvas in step
+// through person methods of the canvas's facet (a push of their changes, a pull of the others'),
+// on the same socket and the same count as the call's own methods: 2 calls a second made the
+// canvas a second and more late for a guest. 20 a second is what a canvas in step and a call
+// take together (Jonas, 3 Dec 2026, in a coding session, of guests on that canvas: "if you need
+// a core change, just let's get it, get it going").
+export const PERSON_CALLS_PER_MINUTE = 1_200;
 export const PERSON_METHOD_MAX_CHARS = 8 * 1024 * 1024;
 
 /** THE COUNT OF A PERSON'S CALLS, by the minute, in memory. Two places hold one each:

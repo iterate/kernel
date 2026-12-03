@@ -3,7 +3,7 @@
 // exact expression the view would send.
 import { errorCode } from "iterate/lib";
 import { expect, test, vi } from "vitest";
-import { PERSON_METHOD_MAX_CHARS } from "./context/facet-public-methods.ts";
+import { PERSON_CALLS_PER_MINUTE, PERSON_METHOD_MAX_CHARS } from "./context/facet-public-methods.ts";
 import {
   ADMITS_EVERY_MS,
   ADMITS_RETRY_MAX_MS,
@@ -208,16 +208,16 @@ test("one socket has one count a minute of calls of a person method, taken befor
   using _clock = clockAt(60_000 * 3_000);
   const { target, asPerson, context } = view();
   const join = ["itx", "facets", ["get", "call"], ["join", "page-1"]];
-  for (let n = 0; n < 120; n++) await target.invoke(join);
+  for (let n = 0; n < PERSON_CALLS_PER_MINUTE; n++) await target.invoke(join);
   const overTheBound = ["itx", "facets", ["get", "call"], ["join", { onTrack: () => {} }]];
   for (const call of [join, overTheBound, "itx.kv.get('k')"])
     expect(refusalOf(() => target.invoke(call))).toBe("PERSON_CALL_LIMIT");
-  expect(asPerson).toHaveBeenCalledTimes(120);
+  expect(asPerson).toHaveBeenCalledTimes(PERSON_CALLS_PER_MINUTE);
   await target.invoke("itx.facets.get('agent').liveSnapshot()");
   expect(context.invoke).toHaveBeenCalledTimes(1);
   vi.setSystemTime(60_000 * 3_001);
   await target.invoke(join);
-  expect(asPerson).toHaveBeenCalledTimes(121);
+  expect(asPerson).toHaveBeenCalledTimes(PERSON_CALLS_PER_MINUTE + 1);
 });
 
 test("a subscription takes the page's live callback under a name the kernel mints", async () => {

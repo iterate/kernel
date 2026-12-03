@@ -170,7 +170,7 @@ test("one person has one count a minute on a context, taken before the facet is 
   const over = await call(personView(BOB), "notes", ["add"]).catch((error) => error);
   expect(errorCode(over)).toBe("PERSON_CALL_LIMIT");
   expect(String(over)).toMatch(
-    /more than 120 calls of a person's methods on \/agents\/a in one minute: ask again in the next minute/,
+    /more than 1200 calls of a person's methods on \/agents\/a in one minute: ask again in the next minute/,
   );
   // `notes` was never started: the count refused the call before anything was asked of a facet
   expect(started).toEqual(["call"]);
