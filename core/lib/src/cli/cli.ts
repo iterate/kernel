@@ -402,6 +402,12 @@ const launcherProcedures = {
           .describe(
             "The method of the config's class that says what the mind's own MCP server offers: its instructions, the description of run, more tools and skills (the default config has mcp); none takes it away, and the platform's defaults then answer (for a mind that is there already: what it has)",
           ),
+        contextFacets: z
+          .string()
+          .optional()
+          .describe(
+            "JSON array of shared-loaderId config facets attached to every context (ITERATE.contextFacets); `none` takes them away (for a mind that is there already: what it has)",
+          ),
         controlPlaneHostname: z
           .string()
           .optional()

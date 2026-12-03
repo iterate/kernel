@@ -109,6 +109,8 @@ export type DeployInput = {
   /** the method of the config's class that answers the mind's part of its own MCP server;
    *  `none` takes it away (`deployConfigOf`) */
   mcpTarget?: string;
+  /** JSON array of context facets to attach to every context (`ITERATE.contextFacets`); `none` takes them away (`deployConfigOf`) */
+  contextFacets?: string;
   controlPlaneHostname?: string;
   egressGateway?: string;
   /** where each mail is forwarded as it arrived; `none` stops the forward (`deployConfigOf`) */
@@ -430,6 +432,7 @@ export function deployConfigOf(answers: {
   extraOwners?: readonly string[];
   ownerEmailPatterns?: string;
   mcpTarget?: string;
+  contextFacets?: string;
   controlPlaneHostname?: string;
   egressGateway?: string;
   mailForwardTo?: string;
@@ -562,6 +565,12 @@ export function deployConfigOf(answers: {
     ...(patterns && { ownerEmailPatterns: named.length ? named : undefined }),
     // the MCP target is what the flag says, else what the mind has; `none` takes it away
     ...(mcpTarget && { mcpTarget: mcpTarget === "none" ? undefined : mcpTarget }),
+    ...(answers.contextFacets && {
+      contextFacets:
+        answers.contextFacets === "none"
+          ? undefined
+          : (JSON.parse(answers.contextFacets) as unknown[]),
+    }),
     topology: deployed?.topology || ("full-cloudflare" as const),
     alchemy: { ...kept?.alchemy, stageName: deployed?.stageName || stageNameOf(answers.domain) },
     cloudflare: {
@@ -3191,6 +3200,7 @@ export async function deployMind(input: DeployInput) {
       egressGateway: input.egressGateway,
       ownerEmailPatterns: input.ownerEmailPatterns,
       mcpTarget: input.mcpTarget,
+      contextFacets: input.contextFacets,
       mailForwardTo: input.mailForwardTo,
       traceSampling: input.traceSampling,
       ...birthReposOf(input),
