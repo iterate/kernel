@@ -8,7 +8,7 @@ import { browserSessionsFake } from "./browser-sessions-fake.ts";
 import { endSessions, sessionCookie, sessionOf } from "./cookies.ts";
 import type { Env } from "./env.ts";
 import { configVars } from "./test-support.ts";
-import { browserNameOf, sessionsResponse } from "./sessions-page.ts";
+import { browserNameOf, minute, sessionsResponse } from "./sessions-page.ts";
 import { signOutResponse } from "./sign-in.ts";
 
 const ISSUER = "https://iterate.example.com";
@@ -186,6 +186,55 @@ test("the page lists a member's and a non-member's own browsers, this one marked
   expect(signedOut.headers.get("location")).toBe("/sign-in?next=%2Fsessions");
 });
 
+test("a member sees iterate's installer while it may act, and ends it; a person who is no member does neither", async () => {
+  const { env, installers } = stackOf();
+  const hash = "ab".repeat(32);
+  const madeAt = Date.now();
+  const endsAt = madeAt + 20 * 60_000;
+  installers.push(
+    {
+      hash,
+      made_by: "/agents/installer, run 1",
+      made_at: madeAt,
+      expires_at: endsAt,
+      ended_at: null,
+    },
+    // one whose time is over is no row of the page
+    { hash: "cd".repeat(32), made_by: "old", made_at: 1, expires_at: 2, ended_at: null },
+  );
+  const owner = await signedIn(env, OWNER);
+  const ada = await signedIn(env, ADA);
+
+  const owners = await pageOf(env, owner.cookie);
+  expect(owners).toContain(`iterate's installer can act here until ${minute(endsAt)}`);
+  expect(owners).toContain("Made by /agents/installer, run 1");
+  expect(owners).toContain(`name="installer" value="${hash.slice(0, 16)}"`);
+  expect(owners).not.toContain("cdcdcdcd");
+  expect(await pageOf(env, ada.cookie)).not.toMatch(/installer/);
+
+  // Ada is no member: her form ends nothing. Nor does a form from another origin.
+  await sessionsResponse(env, post(ada.cookie, { installer: hash.slice(0, 16) }));
+  const elsewhere = post(owner.cookie, { installer: hash.slice(0, 16) }, "https://evil.test");
+  expect(await sessionsResponse(env, elsewhere)).toMatchObject({ status: 403 });
+  expect(installers[0]!.ended_at).toBeNull();
+
+  const answer = (await sessionsResponse(env, post(owner.cookie, { installer: hash.slice(0, 16) })))!;
+  expect(answer.headers.get("location")).toBe("/sessions");
+  expect(installers[0]).toMatchObject({ ended_by: OWNER.email });
+  expect(installers[0]!.ended_at).not.toBeNull();
+  expect(installers[1]!.ended_at).toBeNull();
+  expect(await pageOf(env, owner.cookie)).not.toMatch(/installer/);
+});
+
+type InstallerRow = {
+  hash: string;
+  made_by: string;
+  made_at: number;
+  expires_at: number;
+  ended_at: number | null;
+  ended_by?: string;
+};
+
 const at = (cookie: string) => new Request(ISSUER, { headers: { cookie } });
 
 const post = (cookie: string, fields: Record<string, string>, origin = ISSUER) =>
@@ -226,6 +275,7 @@ async function forged(claims: Record<string, unknown>) {
 /** The owner is the config's member; Ada is no member. Each holds one passkey. No app holds a
  *  sign-in as anyone. */
 function stackOf() {
+  const installers: InstallerRow[] = [];
   const revoked = new Set<string>();
   const sessions = browserSessionsFake((key) => !revoked.has(key));
   const prepare = (sql: string, bound: unknown[] = []) => ({
@@ -240,7 +290,19 @@ function stackOf() {
     all: async () => {
       const session = sessions.statementOf(sql, bound);
       if (session) return session.all();
+      if (sql.includes("from installer_grants"))
+        return { results: installers.filter((row) => row.ended_at === null) };
       throw new Error(`not expected: ${sql}`);
+    },
+    // ./installer.ts `endInstallers`: the row of the id, or every live one
+    run: async () => {
+      if (!sql.includes("update installer_grants")) throw new Error(`not expected: ${sql}`);
+      const [at, by, id] = bound as [number, string, string | null];
+      const rows = installers.filter(
+        (row) => row.ended_at === null && (id === null || row.hash.startsWith(id)),
+      );
+      for (const row of rows) Object.assign(row, { ended_at: at, ended_by: by });
+      return { meta: { changes: rows.length } };
     },
     results: () => sessions.statementOf(sql, bound)!.results(),
   });
@@ -258,5 +320,5 @@ function stackOf() {
     },
     // the cast: the page reads these bindings and no other
   } as unknown as Env;
-  return { env, sessions, revoked };
+  return { env, sessions, revoked, installers };
 }
