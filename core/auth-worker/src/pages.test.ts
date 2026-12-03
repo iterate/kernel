@@ -105,15 +105,15 @@ test("the mind's sign-in offers the passkey as its main action, and below it an 
   );
   // an app's page asks for no passkey as it opens
   expect(forApp).not.toContain("signIn(false)");
-  // an app for members (such as Onboarding) shows the owner's Cloudflare Access link carrying its OAuth next
-  const forOnboarding = await signInPage({
+  // an app for members (such as the Dash) shows the owner's Cloudflare Access link carrying its OAuth next
+  const forDash = await signInPage({
     mind: MIND,
-    next: "/oauth2/auth?client_id=onboarding",
+    next: "/oauth2/auth?client_id=dash",
     app: {
-      host: "onboarding.example.com",
-      origin: "https://onboarding.example.com",
-      name: "Onboarding",
-      icon: "https://onboarding.example.com/icon.svg",
+      host: "dash.example.com",
+      origin: "https://dash.example.com",
+      name: "Dash",
+      icon: "https://dash.example.com/icon.svg",
       members: true,
       allowedEmails: null,
       signIn: ["passkey"],
@@ -123,28 +123,28 @@ test("the mind's sign-in offers the passkey as its main action, and below it an 
     asksAtOpen: false,
     noPasskeyYet: false,
   }).text();
-  expect(forOnboarding).toContain(
-    `<a href="/sign-in/access?next=%2Foauth2%2Fauth%3Fclient_id%3Donboarding">prove your email address with Cloudflare</a>`,
+  expect(forDash).toContain(
+    `<a href="/sign-in/access?next=%2Foauth2%2Fauth%3Fclient_id%3Ddash">prove your email address with Cloudflare</a>`,
   );
 });
 
 test("on a mind where nobody has a passkey yet, the sign-in for owners has the first passkey as its main button and asks the browser for nothing as it opens; an app for anyone keeps the passkey's page", async () => {
-  const onboarding = {
-    host: "onboarding.example.com",
-    origin: "https://onboarding.example.com",
-    name: "Onboarding",
-    icon: "https://onboarding.example.com/icon.svg",
+  const dash = {
+    host: "dash.example.com",
+    origin: "https://dash.example.com",
+    name: "Dash",
+    icon: "https://dash.example.com/icon.svg",
     members: true,
     allowedEmails: null,
     signIn: ["passkey" as const],
   };
-  const next = "/oauth2/auth?client_id=onboarding&state=a";
+  const next = "/oauth2/auth?client_id=dash&state=a";
   const html = await kept(
     "sign-in-first-passkey",
     signInPage({
       mind: MIND,
       next,
-      app: onboarding,
+      app: dash,
       offersEmail: false,
       offersGuest: false,
       asksAtOpen: true,
@@ -152,13 +152,13 @@ test("on a mind where nobody has a passkey yet, the sign-in for owners has the f
     }),
   );
   expect(html).toMatch(
-    /<p class="muted">Nobody has a passkey here yet. An owner proves their email address with Cloudflare, and then adds the first one.<\/p>\s*<form method="get" action="\/sign-in\/access" class="stack">\s*<input type="hidden" name="next" value="\/oauth2\/auth\?client_id=onboarding&#38;state=a">\s*<button type="submit">Set up your first passkey<\/button>\s*<\/form><p class="or">or<\/p>\s*<form id="passkey" class="stack" data-next="[^"]*">\s*<button type="submit" class="secondary">Sign in with a passkey<\/button>/,
+    /<p class="muted">Nobody has a passkey here yet. An owner proves their email address with Cloudflare, and then adds the first one.<\/p>\s*<form method="get" action="\/sign-in\/access" class="stack">\s*<input type="hidden" name="next" value="\/oauth2\/auth\?client_id=dash&#38;state=a">\s*<button type="submit">Set up your first passkey<\/button>\s*<\/form><p class="or">or<\/p>\s*<form id="passkey" class="stack" data-next="[^"]*">\s*<button type="submit" class="secondary">Sign in with a passkey<\/button>/,
   );
   expect(html).not.toMatch(
     /signIn\(false\)|An owner with no passkey yet|Use a passkey you added here/,
   );
   // Access is for owners alone: an app for anyone has the passkey's page, as on any mind
-  const forAnyone = { ...onboarding, members: false };
+  const forAnyone = { ...dash, members: false };
   const page = async (noPasskeyYet: boolean) =>
     (
       await signInPage({

@@ -239,7 +239,7 @@ What it does, in order:
    A source from before the one Alchemy script is refused, before anything changes.
    When the source holds `core/repos/onboarding`, the command builds the mind Worker with
    `ITERATE_SEED_REPOS` naming it, and one line says that a new mind starts with
-   `/repos/onboarding`: the onboarding page, its agent's guides and the cards of the Tasks board.
+   `/repos/onboarding`: the setup's steps, its agent's guides and the cards of the Tasks board.
    A new mind commits that folder as the repo's first commit at its birth, after its config. A
    mind that has the repo already keeps it as it is.
 
@@ -322,16 +322,11 @@ row:
 - `https://dash.<zone>/` answers: for a new mind below 400 or the app's own 401 (the command's
   read is no browser navigation), with the Dash's description at `/.well-known/iterate-app`
   answering 200; over a mind that was there anything below 500.
-- `https://onboarding.<zone>/` answers anything below 500. A mind's config may have no
-  onboarding app, and its 404 is then the mind's own answer.
-
-Setup goes on in the onboarding app when the mind's config serves one (its
-`/.well-known/iterate-app` answers 200), else in the Dash: where this text says
-`https://onboarding.<zone>/` below, such a mind has `https://dash.<zone>/`.
-
 - For a new mind, `https://<control plane>/sign-in/access` redirects to the account's Cloudflare
   Access sign-in. It is the first owner's one way in, and until the Access application is live
   the page there refuses.
+
+Setup goes on in the Dash, `https://dash.<zone>/`.
 
 Each 30 seconds a line names the page that does not work yet and its answer (`answered 522`,
 `gave no answer (ENOTFOUND)`, a certificate's error). After 10 minutes the command says so and
@@ -346,13 +341,13 @@ short link to this computer's own sign-in listener (`http://localhost:<port>/sta
 Enter and opens it. On a new mind the browser goes to `https://<control plane>/sign-in/access`:
 Cloudflare Access mails the owner a code, the owner adds their first passkey, and the browser goes
 on to the mind's consent page for the CLI, signed in. After **Allow** the browser comes back to the
-listener, which sends it on to `https://onboarding.<zone>/`. Over SSH or headless Linux, or for a
+listener, which sends it on to `https://dash.<zone>/`. Over SSH or headless Linux, or for a
 coding agent, the device sign-in prints the same way in, ending at the approval page with its code
 filled in. The command waits up to 30 minutes for the browser (the device code lasts 5). A failed
 sign-in does not fail the deploy: the command says to run `iterate login <control plane>`. A
 computer with no mind in any profile takes the new mind as its default profile's.
 
-A redeploy from a computer that has a sign-in to the mind opens `https://onboarding.<zone>/`.
+A redeploy from a computer that has a sign-in to the mind opens `https://dash.<zone>/`.
 `--no-sign-in` keeps the old end: setup's page alone. With `--no-setup`, or with nobody at the
 terminal and no coding agent (a CI job), nothing is signed in and the command prints setup's address
 without waiting or opening a browser.

@@ -22,7 +22,7 @@ test("a token for an owner with no passkey yet opens the session that adds the f
   const answer = await ask(env, "/sign-in/access", await tokenOf());
   expect({ status: answer.status, location: answer.headers.get("location") }).toEqual({
     status: 303,
-    location: `/keys/first?next=${encodeURIComponent("https://onboarding.example.com/")}`,
+    location: `/keys/first?next=${encodeURIComponent("https://example.com/")}`,
   });
   // the row's kind is this proof's own (./enrolment.ts `Proof`)
   expect(db.prepare("select method, key_id from browser_sessions").all()).toEqual([
@@ -36,7 +36,7 @@ test("a token for an owner with no passkey yet opens the session that adds the f
   expect(keys.headers.get("location")).toBe(`${ISSUER}/sign-in?next=%2Fkeys`);
 });
 
-test("the sign-in goes on to the `next` it was given, when that is an explicit address of the mind's own; bare control-plane root falls back to onboarding", async () => {
+test("the sign-in goes on to the `next` it was given, when that is an explicit address of the mind's own; bare control-plane root falls back to the homepage", async () => {
   const { env } = sqliteStack();
   const locationFor = async (next: string) =>
     (
@@ -44,20 +44,20 @@ test("the sign-in goes on to the `next` it was given, when that is an explicit a
     ).headers.get("location");
   expect([
     await locationFor("https://dash.example.com/agents"),
-    await locationFor("/oauth2/auth?client_id=onboarding"),
+    await locationFor("/oauth2/auth?client_id=dash"),
     await locationFor("/"),
     await locationFor("https://iterate.example.com/"),
     await locationFor("https://elsewhere.example.net/"),
   ]).toEqual([
     `/keys/first?next=${encodeURIComponent("https://dash.example.com/agents")}`,
-    `/keys/first?next=${encodeURIComponent("https://iterate.example.com/oauth2/auth?client_id=onboarding")}`,
-    `/keys/first?next=${encodeURIComponent("https://onboarding.example.com/")}`,
-    `/keys/first?next=${encodeURIComponent("https://onboarding.example.com/")}`,
-    `/keys/first?next=${encodeURIComponent("https://onboarding.example.com/")}`,
+    `/keys/first?next=${encodeURIComponent("https://iterate.example.com/oauth2/auth?client_id=dash")}`,
+    `/keys/first?next=${encodeURIComponent("https://example.com/")}`,
+    `/keys/first?next=${encodeURIComponent("https://example.com/")}`,
+    `/keys/first?next=${encodeURIComponent("https://example.com/")}`,
   ]);
 });
 
-test("new owner path from /sign-in (no next) through Cloudflare Access lands on the onboarding wizard, never the control-plane root", async () => {
+test("new owner path from /sign-in (no next) through Cloudflare Access lands on the homepage, never the control-plane root", async () => {
   const { env } = sqliteStack();
   const signInHtml = await (await ask(env, "/sign-in", null)).text();
   const match =
@@ -71,7 +71,7 @@ test("new owner path from /sign-in (no next) through Cloudflare Access lands on 
     location: accessAnswer.headers.get("location"),
   }).toEqual({
     status: 303,
-    location: `/keys/first?next=${encodeURIComponent("https://onboarding.example.com/")}`,
+    location: `/keys/first?next=${encodeURIComponent("https://example.com/")}`,
   });
 });
 

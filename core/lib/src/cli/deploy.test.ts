@@ -47,7 +47,6 @@ import {
   NEW_MIND_REPOS,
   kernelPlanOf,
   mindConfigIn,
-  onboardingUrlOf,
   ownKernelRepo,
   parseExtraOwnerEmails,
   paymentCardOf,
@@ -1251,8 +1250,8 @@ test("CLI color palette respects NO_COLOR/TERM/TTY and styles Cloudflare account
   expect(plain.account("Jonas's Account")).toBe("Jonas's Account");
   expect(plain.code("ABCD-EFGH")).toBe("ABCD-EFGH");
   expect(plain.domain("jonaserate.com")).toBe("jonaserate.com");
-  expect(plain.url("https://onboarding.jonaserate.com/")).toBe(
-    "https://onboarding.jonaserate.com/",
+  expect(plain.url("https://dash.jonaserate.com/")).toBe(
+    "https://dash.jonaserate.com/",
   );
 
   const colored = createPalette(true);
@@ -1260,7 +1259,7 @@ test("CLI color palette respects NO_COLOR/TERM/TTY and styles Cloudflare account
   expect(colored.account("Jonas's Account")).toContain("\u001b[");
   expect(colored.account("Jonas's Account")).not.toBe(colored.domain("Jonas's Account"));
   expect(colored.code("ABCD-EFGH")).toContain("\u001b[");
-  expect(colored.url("https://onboarding.jonaserate.com/")).toContain("\u001b[");
+  expect(colored.url("https://dash.jonaserate.com/")).toContain("\u001b[");
 
   const styledOptions = domainPickerOptions({ offers: [], zones: [], color: true });
   expect(styledOptions[0]?.label).toContain("Buy a brand new domain");
@@ -1514,8 +1513,8 @@ test("the sign-in after a first deploy goes through the first passkey to the iss
   });
 });
 
-test("deploy has no OAuth-client token prompt or Account API Token Provisioning, isolates token env vars, prints MindConfig, respects CI=1, waits for Enter before opening browser, and ends at onboarding.<zone>", () => {
-  expect(onboardingUrlOf("ada-labs.com")).toBe("https://onboarding.ada-labs.com/");
+test("deploy has no OAuth-client token prompt or Account API Token Provisioning, isolates token env vars, prints MindConfig, respects CI=1, waits for Enter before opening browser, and ends at dash.<zone>", () => {
+  expect(setupHomeOf("ada-labs.com")).toBe("https://dash.ada-labs.com/");
   expect(
     setupDestinationOf({
       controlPlaneHostname: "iterate.ada-labs.com",
@@ -1524,7 +1523,8 @@ test("deploy has no OAuth-client token prompt or Account API Token Provisioning,
       firstDeploy: true,
     }),
   ).toEqual({
-    url: "https://iterate.ada-labs.com/sign-in/access",
+    // a first passkey with no `next` goes to the homepage, so the Dash is named
+    url: "https://iterate.ada-labs.com/sign-in/access?next=https%3A%2F%2Fdash.ada-labs.com%2F",
     prompt: "Continue setup in your browser (sign in with ada@example.org):",
   });
   expect(
@@ -1535,28 +1535,17 @@ test("deploy has no OAuth-client token prompt or Account API Token Provisioning,
       firstDeploy: false,
     }),
   ).toEqual({
-    url: "https://onboarding.ada-labs.com/",
+    url: "https://dash.ada-labs.com/",
     prompt: "Continue setup in your browser (sign in with ada@example.org):",
   });
-  // a mind whose config has no onboarding app goes on in its Dash: a first deploy names it as next
-  expect(
-    setupDestinationOf({
-      controlPlaneHostname: "iterate.ada-labs.com",
-      zone: "ada-labs.com",
-      ownerEmails: [],
-      firstDeploy: true,
-      home: "https://dash.ada-labs.com/",
-    }).url,
-  ).toBe("https://iterate.ada-labs.com/sign-in/access?next=https%3A%2F%2Fdash.ada-labs.com%2F");
   expect(
     setupDestinationOf({
       controlPlaneHostname: "iterate.ada-labs.com",
       zone: "ada-labs.com",
       ownerEmails: [],
       firstDeploy: false,
-      home: "https://dash.ada-labs.com/",
-    }).url,
-  ).toBe("https://dash.ada-labs.com/");
+    }).prompt,
+  ).toBe("Continue setup in your browser:");
   expect(isInteractiveEnv({}, true)).toBe(true);
   expect(isInteractiveEnv({ CI: "1" }, true)).toBe(false);
   expect(isInteractiveEnv({ CI: "true" }, true)).toBe(false);
@@ -2181,29 +2170,12 @@ test("unfinishedDeployIn matches only a marker for the same account, stage, doma
   expect(source).toContain("deployed && !resuming?.firstDeploy");
 });
 
-test("setup goes on in the onboarding app when the mind's config serves one, else in its Dash", async () => {
-  const asked: string[] = [];
-  const answering = (status: number) =>
-    (async (address: string | URL | Request) => {
-      asked.push(String(address));
-      return new Response(null, { status });
-    }) as typeof fetch;
-  expect(await setupHomeOf("ada-labs.com", answering(200))).toBe("https://onboarding.ada-labs.com/");
-  expect(asked).toEqual(["https://onboarding.ada-labs.com/.well-known/iterate-app"]);
-  expect(await setupHomeOf("ada-labs.com", answering(404))).toBe("https://dash.ada-labs.com/");
-  const failing = (async () => {
-    throw new Error("no answer");
-  }) as typeof fetch;
-  expect(await setupHomeOf("ada-labs.com", failing)).toBe("https://dash.ada-labs.com/");
-});
-
-test("the deploy opens no page until the pages a browser asks first work: iterate.<domain>, the apex, onboarding.<zone>, dash.<zone> and, for a new mind, the app description and Cloudflare Access", async () => {
+test("the deploy opens no page until the pages a browser asks first work: iterate.<domain>, the apex, dash.<zone> and, for a new mind, the app description and Cloudflare Access", async () => {
   const mind = { controlPlaneHostname: "iterate.ada-labs.com", zone: "ada-labs.com" };
   const CONTROL_PLANE = "https://iterate.ada-labs.com/";
   const SIGN_IN = "https://iterate.ada-labs.com/sign-in";
   const OAUTH_META = "https://iterate.ada-labs.com/.well-known/oauth-authorization-server";
   const APEX = "https://ada-labs.com/";
-  const ONBOARDING = "https://onboarding.ada-labs.com/";
   const DASH = "https://dash.ada-labs.com/";
   const DASH_APP = "https://dash.ada-labs.com/.well-known/iterate-app";
   const ACCESS = "https://iterate.ada-labs.com/sign-in/access";
@@ -2213,7 +2185,6 @@ test("the deploy opens no page until the pages a browser asks first work: iterat
     SIGN_IN,
     OAUTH_META,
     APEX,
-    ONBOARDING,
     DASH,
     DASH_APP,
     ACCESS,
@@ -2226,20 +2197,16 @@ test("the deploy opens no page until the pages a browser asks first work: iterat
     SIGN_IN,
     OAUTH_META,
     APEX,
-    ONBOARDING,
     DASH,
   ]);
   expect(over[4]!.works({ status: 404, location: null })).toBe(true);
   expect(over[4]!.works({ status: 522, location: null })).toBe(false);
   // a new mind's Dash answers 401 to Node's fetch, which is no navigation; a 404 says that the
-  // app is not there yet. Its config may have no onboarding app, so that page's 404 is an answer
+  // app is not there yet
   expect(pages[4]!.works({ status: 401, location: null })).toBe(true);
-  expect(pages[4]!.works({ status: 404, location: null })).toBe(true);
-  expect(pages[4]!.works({ status: 522, location: null })).toBe(false);
-  expect(pages[5]!.works({ status: 401, location: null })).toBe(true);
+  expect(pages[4]!.works({ status: 404, location: null })).toBe(false);
+  expect(pages[5]!.works({ status: 200, location: null })).toBe(true);
   expect(pages[5]!.works({ status: 404, location: null })).toBe(false);
-  expect(pages[6]!.works({ status: 200, location: null })).toBe(true);
-  expect(pages[6]!.works({ status: 404, location: null })).toBe(false);
 
   type Answer =
     | { status: number; location: string | null; birthFailure?: string }
@@ -2249,7 +2216,6 @@ test("the deploy opens no page until the pages a browser asks first work: iterat
     [SIGN_IN]: { status: 200, location: null },
     [OAUTH_META]: { status: 200, location: null },
     [APEX]: { status: 200, location: null },
-    [ONBOARDING]: { status: 401, location: null },
     [DASH]: { status: 401, location: null },
     [DASH_APP]: { status: 200, location: null },
     [ACCESS]: {
@@ -2278,10 +2244,10 @@ test("the deploy opens no page until the pages a browser asks first work: iterat
   expect(await wait()).toEqual({ outcome: { answered: true }, said: [], waited: 12_000 });
   // DNS THAT COMES LATE: the wildcard's name does not resolve until 60 s, then one 522 breaks the
   // row of good reads, which starts again
-  const late = Array<Record<string, Answer>>(20).fill({ [ONBOARDING]: { error: "ENOTFOUND" } });
-  expect(await wait(...late, {}, {}, { [ONBOARDING]: { status: 522, location: null } })).toEqual({
+  const late = Array<Record<string, Answer>>(20).fill({ [DASH]: { error: "ENOTFOUND" } });
+  expect(await wait(...late, {}, {}, { [DASH]: { status: 522, location: null } })).toEqual({
     outcome: { answered: true },
-    said: [`30 s: ${ONBOARDING} gave no answer (ENOTFOUND)`],
+    said: [`30 s: ${DASH} gave no answer (ENOTFOUND)`],
     waited: 81_000,
   });
   // A NEW MIND THAT IS NOT BORN: its page says what its birth reported, and so does the fault
@@ -2302,9 +2268,9 @@ test("the deploy opens no page until the pages a browser asks first work: iterat
   const never = (answer: Record<string, Answer>) =>
     wait(...Array<Record<string, Answer>>(FIRST_PAGES_WAIT_MS / 3000 + 1).fill(answer));
   expect(
-    await never({ [ONBOARDING]: { error: "ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE" } }),
+    await never({ [DASH]: { error: "ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE" } }),
   ).toMatchObject({
-    outcome: { fault: `${ONBOARDING} gave no answer (ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE)` },
+    outcome: { fault: `${DASH} gave no answer (ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE)` },
     waited: FIRST_PAGES_WAIT_MS,
   });
   expect(await never({ [APEX]: { status: 522, location: null } })).toMatchObject({

@@ -137,7 +137,7 @@ export function appSignIn(app: AskingApp, { heading }: { heading?: string } = {}
  *  way. With `app`, the sign-in is for that app of the mind (`appSignIn`). `mind`
  *  is the mind's name, its control-plane hostname, on this page and on each page below. A sign-in
  *  whose first method is the mailed code opens on that page instead (./http.ts). A sign-in that
- *  names no app, or an app for members (such as Onboarding or Dash), also has an owner's link to
+ *  names no app, or an app for members (such as the Dash), also has an owner's link to
  *  Cloudflare Access, the one proof of an address that the mind takes for an owner with no passkey
  *  yet (./access-sign-in.ts); an app for anyone has not: Access is for owners alone.
  *  `noPasskeyYet`: nobody in the mind ever had a passkey, so no browser holds one to ask for. The

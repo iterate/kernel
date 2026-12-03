@@ -487,7 +487,7 @@ const launcherProcedures = {
           .default(true)
           .meta({ negatable: true })
           .describe(
-            "With a person at the terminal, after the deploy: wait for Enter and open https://onboarding.<zone>/ in the browser to continue setup",
+            "With a person at the terminal, after the deploy: wait for Enter and open https://dash.<zone>/ in the browser to continue setup",
           ),
         signIn: z
           .boolean()

@@ -1,12 +1,12 @@
 import { expect, test } from "vitest";
 import { listenForRedirect } from "./oauth.ts";
 
-test("the loopback's /start leads to a long page; the sign-in's own redirect goes on to onboarding", async () => {
+test("the loopback's /start leads to a long page; the sign-in's own redirect goes on to setup", async () => {
   await using onward = await listenForRedirect();
   const long =
     "https://iterate.ada-labs.com/sign-in/access?next=https%3A%2F%2Fiterate.ada-labs.com%2Foauth%2Fauthorize";
   const start = await fetch(onward.startAt(long), { redirect: "manual" });
-  onward.sendOnward("https://onboarding.ada-labs.com/", "s1");
+  onward.sendOnward("https://dash.ada-labs.com/", "s1");
   const answer = await fetch(`${onward.redirectUri}?code=abc&state=s1`, { redirect: "manual" });
   expect({
     start: [start.status, start.headers.get("location")],
@@ -16,7 +16,7 @@ test("the loopback's /start leads to a long page; the sign-in's own redirect goe
   }).toEqual({
     start: [303, long],
     status: 303,
-    location: "https://onboarding.ada-labs.com/",
+    location: "https://dash.ada-labs.com/",
     code: "abc",
   });
 });
@@ -24,7 +24,7 @@ test("the loopback's /start leads to a long page; the sign-in's own redirect goe
 test("a redirect with another state, or a refusal, gets the page and does not go on", async () => {
   for (const query of ["code=abc&state=other", "error=access_denied&state=s1"]) {
     await using loopback = await listenForRedirect();
-    loopback.sendOnward("https://onboarding.ada-labs.com/", "s1");
+    loopback.sendOnward("https://dash.ada-labs.com/", "s1");
     const answer = await fetch(`${loopback.redirectUri}?${query}`, { redirect: "manual" });
     expect({ query, status: answer.status, location: answer.headers.get("location") }).toEqual({
       query,

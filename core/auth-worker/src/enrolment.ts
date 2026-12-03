@@ -33,7 +33,7 @@ import { AccountFacts } from "./account-facts.ts";
 import { isOwner } from "./config.ts";
 import { cookieClaimsOf, cookieOf, newSessionId, sessionCookie, userAgentOf } from "./cookies.ts";
 import { sha256Hex } from "./device/protocol.ts";
-import { configOf, type Env, explicitFirstPasskeyNext, issuerOf, onboardingOf } from "./env.ts";
+import { configOf, type Env, explicitFirstPasskeyNext, issuerOf, homepageOf } from "./env.ts";
 import { outsiderKeysRevoked, outsiderKeysRevokedFacts } from "./keys-pages.ts";
 import { isMember } from "./members.ts";
 import { page, text } from "./pages.ts";
@@ -340,11 +340,11 @@ async function firstPasskeyAdded(
   return facts.on(
     Response.json(
       // where the browser goes on: the `next` the page was given, checked again here, else the
-      // mind's onboarding wizard
+      // mind's homepage
       {
         key,
         label,
-        next: explicitFirstPasskeyNext(input.data.next || null, env) || onboardingOf(env),
+        next: explicitFirstPasskeyNext(input.data.next || null, env) || homepageOf(env),
       },
       { headers: { "set-cookie": made.setCookie, "cache-control": "no-store" } },
     ),
@@ -410,7 +410,7 @@ async function linkSpent(env: Env, request: Request): Promise<Response> {
 
 function linkPage(env: Env, next: string | null) {
   const mind = configOf(env).controlPlaneHostname;
-  const signIn = `/sign-in?${new URLSearchParams({ next: next || onboardingOf(env) })}`;
+  const signIn = `/sign-in?${new URLSearchParams({ next: next || homepageOf(env) })}`;
   return page({
     title: `Add your passkey to ${mind}`,
     body: `<h1>Add your passkey to ${text(mind)}</h1>

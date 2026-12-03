@@ -15,7 +15,7 @@
 //   5. the stack's source (core/alchemy and the Workers), fetched and installed in the background
 //      while the person signs in, and the stack's own deploy, `pnpm run deploy` of core/alchemy;
 //   6. the post of the mind's identity records to the mind, when this computer holds them;
-//   7. opening https://onboarding.<zone>/ in the browser to continue setup.
+//   7. opening https://dash.<zone>/ in the browser to continue setup.
 //
 // It handles the expected way alone. A run that stops says why, changes nothing more, and can be
 // run again on the same computer: every step reads the account's state first, and a deploy keeps
@@ -710,13 +710,11 @@ type FirstPageAnswer = { status: number; location: string | null; birthFailure?:
  *     proves `iterate.<domain>` (boundary + auth Worker + OAuth issuer metadata) is live;
  *   - the apex of the first zone answers below 400: the mind's own code (that request is also
  *     the one at which a new mind is born);
- *   - `https://onboarding.<zone>/` and `https://dash.<zone>/` (plus on a first deploy
+ *   - `https://dash.<zone>/` (plus on a first deploy
  *     `https://dash.<zone>/.well-known/iterate-app` returning 200): proves the wildcard
  *     record, certificate, route, and config Worker apps are live. Node's fetch sends
  *     `sec-fetch-mode: cors`, so member apps answer 401 here (a browser redirects to sign-in);
- *     404 from the Dash says the app is not live yet. A mind's config may have no onboarding
- *     app (the config that a new mind starts with has none), so its 404 is an answer: the page
- *     proves the name and the route, and `setupHomeOf` says where setup goes on.
+ *     404 from the Dash says the app is not live yet.
  *   - for a new mind, `/sign-in/access`, the one way in for an owner with no passkey yet
  *     (core/auth-worker/src/access-sign-in.ts): Cloudflare Access redirects it to the team's
  *     sign-in. Until the Access application is live at the edge, the auth Worker itself answers
@@ -737,8 +735,7 @@ export function firstPagesOf(mind: {
       works: ({ status }) => status === 200,
     },
     { address: `https://${mind.zone}/`, works: ({ status }) => status < 400 },
-    { address: onboardingUrlOf(mind.zone), works: ({ status }) => status < 500 },
-    { address: `https://dash.${mind.zone}/`, works: memberHostWorks },
+    { address: setupHomeOf(mind.zone), works: memberHostWorks },
     ...(mind.firstDeploy
       ? [
           {
@@ -948,42 +945,27 @@ export function redactMindConfig(value: unknown): unknown {
 export const formatMindConfigForStdout = (config: Record<string, unknown>) =>
   JSON.stringify(redactMindConfig(config), null, 2);
 
-/** Where setup continues in the browser once the mind is deployed and answering, when the
- *  mind's config has an onboarding app. */
-export const onboardingUrlOf = (zone: string) => `https://onboarding.${zone}/`;
-
-/** WHERE SETUP GOES ON FOR THIS MIND: its onboarding app when its config serves one (the app's
- *  description answers 200 to anyone), else its Dash. One read, after the first pages answered. */
-export async function setupHomeOf(zone: string, read: typeof fetch = fetch) {
-  const onboarding = onboardingUrlOf(zone);
-  const described = await read(`${onboarding}.well-known/iterate-app`, {
-    signal: AbortSignal.timeout(10_000),
-    redirect: "manual",
-  }).catch(() => null);
-  return described?.status === 200 ? onboarding : `https://dash.${zone}/`;
-}
+/** WHERE SETUP GOES ON once the mind is deployed and answering: its Dash. */
+export const setupHomeOf = (zone: string) => `https://dash.${zone}/`;
 
 /** THE PAGE THE COMMAND OPENS AT THE END OF A DEPLOY, and the line printed right before
  *  "Press Enter to open in browser...".
  *  - On a first deploy, deep-links straight to `https://<controlPlaneHostname>/sign-in/access`
- *    (Cloudflare Access verifies the owner's email, sends them to add their first passkey, and
- *    `auth-worker` redirects to `onboarding.<zone>/` automatically — saving a click through `/sign-in`).
- *  - On a redeploy, opens `https://onboarding.<zone>/` directly (the owner already has a passkey,
+ *    (Cloudflare Access verifies the owner's email and sends them to add their first passkey —
+ *    saving a click through `/sign-in`), with the Dash (`setupHomeOf`) as `next`: with no `next`
+ *    the auth Worker sends a first passkey to the mind's homepage.
+ *  - On a redeploy, opens `https://dash.<zone>/` directly (the owner already has a passkey,
  *    and `/sign-in/access` refuses owners who already have one).
- *  `home` is where setup goes on when it is not the onboarding app (`setupHomeOf`): a first
- *  deploy then names it as `next`, since the auth Worker sends a first passkey to onboarding.
  *  Always prints the owner email address to sign in with before the Enter prompt. */
 export function setupDestinationOf(mind: {
   controlPlaneHostname: string;
   zone: string;
   ownerEmails: string[];
   firstDeploy: boolean;
-  home?: string;
 }) {
-  const onboarding = onboardingUrlOf(mind.zone);
-  const home = mind.home || onboarding;
+  const home = setupHomeOf(mind.zone);
   const access = `https://${mind.controlPlaneHostname}/sign-in/access`;
-  const first = home === onboarding ? access : `${access}?${new URLSearchParams({ next: home })}`;
+  const first = `${access}?${new URLSearchParams({ next: home })}`;
   const url = mind.firstDeploy ? first : home;
   const emails = mind.ownerEmails.join(" or ");
   const prompt = emails
@@ -1253,7 +1235,7 @@ export function createPalette(enabled: boolean) {
     code: (text: string) => styled(["bold", "magenta"], text, enabled),
     /** Domain names and mind hostnames. */
     domain: (text: string) => styled(["bold", "cyan"], text, enabled),
-    /** Clickable Cloudflare dashboard and onboarding URLs. */
+    /** Clickable Cloudflare dashboard and setup URLs. */
     url: (text: string) => styled(["underline", "blue"], text, enabled),
     /** Section headings inside the unified domain picker. */
     heading: (text: string) => styled("bold", text, enabled),
@@ -2737,7 +2719,7 @@ async function identityPublished(mind: { mindId: string; controlPlaneHostname: s
 /** THIS COMPUTER'S SIGN-IN TO THE MIND, ON THE WAY TO SETUP, so that `iterate` commands work
  *  right after the deploy (cli.ts `login` does the same). In the browser flow the setup page is the
  *  sign-in: the browser goes from the issuer's page (through the first passkey on a new mind,
- *  `signInPageOf`) to this computer's loopback, which sends it on to `onboarding`. The device flow
+ *  `signInPageOf`) to this computer's loopback, which sends it on to `home`. The device flow
  *  prints its page instead, for a browser on another computer. A sign-in that fails ends nothing:
  *  the deploy is done, and `iterate login` signs in later.
  *
@@ -2750,7 +2732,7 @@ async function signInHere(
     controlPlaneHostname: string;
     firstDeploy: boolean;
     setup: { url: string; prompt: string };
-    onboarding: string;
+    home: string;
   },
 ): Promise<{ opened: boolean; signedIn: boolean }> {
   const c = palette();
@@ -2772,7 +2754,7 @@ async function signInHere(
         if (!line.startsWith("Signing in to ")) console.log(line);
       },
       through: (page) => signInPageOf(mind, page),
-      then: mind.onboarding,
+      then: mind.home,
       waitMs: SIGN_IN_WAIT_MS,
       openBrowser: async (url) => {
         await page(mind.setup.prompt, url.href);
@@ -3613,14 +3595,13 @@ export async function deployMind(input: DeployInput) {
     if (keyLine) p.log.info(keyLine);
     // the pages that did not answer end the command non-zero, with setup's address and no open
     if (unanswered) throw new Error(unanswered);
-    // setup goes on in the onboarding app when this mind's config has one, else in its Dash
-    const onboarding = await setupHomeOf(primaryZone);
+    // setup goes on in the mind's Dash
+    const home = setupHomeOf(primaryZone);
     setup = setupDestinationOf({
       controlPlaneHostname,
       zone: primaryZone,
       ownerEmails: config.ownerEmails,
       firstDeploy: isFirstDeploy,
-      home: onboarding,
     });
     const here =
       input.setup === false
@@ -3629,10 +3610,10 @@ export async function deployMind(input: DeployInput) {
             controlPlaneHostname,
             firstDeploy: isFirstDeploy,
             setup,
-            onboarding,
+            home,
           });
-    // signed in, the owner has a passkey: setup is the onboarding page itself (or the Dash)
-    const next = here.signedIn ? { ...setup, url: onboarding } : setup;
+    // signed in, the owner has a passkey: setup is the Dash itself
+    const next = here.signedIn ? { ...setup, url: home } : setup;
     // a browser that went toward setup already is not sent there twice
     if (!here.opened) {
       if (input.setup !== false) await page(next.prompt, next.url);
