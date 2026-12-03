@@ -80,6 +80,8 @@ export async function mindHostResponse(
   if (decision === "not-a-member")
     return notMemberPage(deps.config.controlPlaneHostname, stamp.email || "");
   if (decision instanceof Response) return decision;
+  if (decision === "app-refused")
+    return appRefusedPage(url.host, stamp.email || "", answer.headers.get("www-authenticate"));
   return signInResponse(request, deps);
 }
 
@@ -270,6 +272,18 @@ function notMemberPage(mind: string, email: string) {
     undefined,
     `<form method="post" action="${SIGN_OUT_PATH}"><button type="submit">Use another account</button></form>`,
   );
+}
+
+// The app's own 401 and its challenge stay, so a client that reads the status sees what the app
+// answered. A sign-in is not offered: it would bring the same session back.
+function appRefusedPage(host: string, email: string, challenge: string | null) {
+  const page = plainPage(
+    "This app refused you",
+    `You are signed in${email ? ` as ${email}` : ""}, and you are a member of this mind. The code that serves ${host} refused your request all the same: the fault is in that app's code, not in your sign-in. Signing in again will not help.`,
+    401,
+  );
+  if (challenge) page.headers.set("www-authenticate", challenge);
+  return page;
 }
 
 /** `after`: HTML of ours, after the message. */

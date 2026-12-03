@@ -130,6 +130,44 @@ test("a person who is no member reads who they are, and can change the account",
   );
 });
 
+test("a member whom the app's code refuses reads that the app refused them, and is sent to no sign-in", async () => {
+  const auth = {
+    whoIs: async () => ({
+      principal: { actor: "user-1", email: "ada@sender.example" },
+      grant: "grant-1",
+      expiresAt: 0,
+      member: true,
+      method: "email",
+    }),
+  } as unknown as AuthService;
+  const refused = () =>
+    new Response("Sign in\n", {
+      status: 401,
+      headers: { "www-authenticate": 'Bearer realm="iterate"' },
+    });
+  const asked = (accept: string) =>
+    mindHostResponse(
+      new Request("https://dash.mind.example/", {
+        headers: { accept, cookie: "__Host-iterate-session=token" },
+      }),
+      { auth, config, recordFacts: (response) => response },
+      async () => refused(),
+    );
+  const answer = await asked("text/html");
+  expect(answer.status).toBe(401);
+  expect(answer.headers.get("location")).toBeNull();
+  expect(answer.headers.get("www-authenticate")).toBe('Bearer realm="iterate"');
+  expect(answer.headers.get("content-type")).toContain("text/html");
+  const page = await answer.text();
+  expect(page).toContain("This app refused you");
+  expect(page).toContain("You are signed in as ada@sender.example");
+  expect(page).toContain("The code that serves dash.mind.example refused your request");
+  // a fetch of the same member gets the app's answer as it is
+  const fetched = await asked("application/json");
+  expect(fetched.status).toBe(401);
+  expect(await fetched.text()).toBe("Sign in\n");
+});
+
 test("the identity log's path and the stack key's path never reach the mind's own code: the log is the auth Worker's answer for the hostname that was asked, and the key is 404", async () => {
   // the auth Worker answers the log on a hostname that the log's last record lists, else 404
   const askedOfAuth: [string, string | null][] = [];

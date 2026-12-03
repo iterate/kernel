@@ -20,18 +20,20 @@ export function mindHostCallerOf(input: {
 }
 
 // Only `Bearer realm="iterate"` is the platform's challenge. A 401 for a signed-in person at a
-// page that asks for anyone signed in passes, and a member's too: a sign-in would bring the same
-// session back. `sign-in`: the mind's own sign-in, on this host.
+// page that asks for anyone signed in passes. A member's starts no sign-in either: it would bring
+// the same session back. Their page load gets `app-refused`, a page that says the app's code
+// refused them; any other request of theirs gets the app's answer. `sign-in`: the mind's own
+// sign-in, on this host.
 export function mindHostSignInAnswerOf(input: {
   answer: Pick<Response, "status" | "headers">;
   request: RequestShape;
   caller: MindHostCaller;
-}): "sign-in" | "not-a-member" | Response | null {
+}): "sign-in" | "not-a-member" | "app-refused" | Response | null {
   const { answer, request, caller } = input;
   if (answer.status !== 401) return null;
   const challenge = iterateSignInChallengeOf(answer.headers.get("www-authenticate"));
   if (!challenge) return null;
-  if (caller === "member") return null;
+  if (caller === "member") return isDocumentNavigation(request) ? "app-refused" : null;
   if (challenge.scope === "identity" && caller === "non-member") return null;
   if (isDocumentNavigation(request)) return caller === "non-member" ? "not-a-member" : "sign-in";
   // 403, not 401: a 401 would send an OAuth client to authorize again, for the same token.

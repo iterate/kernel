@@ -38,7 +38,25 @@ test.for<{
     caller: "non-member",
     answer: null,
   },
-  { name: "a member whom the app refuses", challenge: MEMBERS, caller: "member", answer: null },
+  {
+    name: "a member whom the app refuses",
+    challenge: MEMBERS,
+    caller: "member",
+    answer: "app-refused",
+  },
+  {
+    name: "a member whom a page for anyone signed in refuses",
+    challenge: ANYONE_SIGNED_IN,
+    caller: "member",
+    answer: "app-refused",
+  },
+  {
+    name: "a fetch by a member whom the app refuses",
+    challenge: MEMBERS,
+    caller: "member",
+    navigation: false,
+    answer: null,
+  },
   {
     name: "a fetch by someone signed out",
     challenge: MEMBERS,
