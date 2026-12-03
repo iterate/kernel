@@ -133,6 +133,16 @@ mind at that domain names them.
   a statement's place, and each refusal.
 - `core/auth-worker/src/minds-page.test.ts`: a simple mind on `/minds/published`.
 
+## What a simple mind takes from a mind with a key
+
+**A signed request** (`iterate-auth-statement` on a fetch to one of its hosts): its auth Worker
+reads the signer's log and checks the signature, as any mind's does, and the boundary stamps the
+mind in `x-itx-mind` (`core/auth-worker/src/mind-fetch.ts`, `mindSignerOf` with `simpleToo`). It
+needs no key of its own for that. What the mind gets is the answering code's rule: so a host of a
+shared channel tells a simple mind that the channel has more (/repos/connect `nudge`), with no
+poll. **Every other statement of a mind** (events that a `mind_melds` rule lets it add, a vouch)
+is refused as before.
+
 ## What a simple mind does not do
 
 - **`itx.minds.get(hostname).deliverEvents`** throws on a simple mind: the delivery is signed. A

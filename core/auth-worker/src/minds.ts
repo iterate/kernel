@@ -21,7 +21,7 @@ import { type PublishedMind, publishedMindOf } from "iterate/mind-identity-log";
 import type { MindConfig } from "iterate/mind-config";
 import { type Envelope, isMindControlPlaneHostname, isMindId, statementOf } from "iterate/signed";
 import { z } from "zod";
-import type { Env } from "./env.ts";
+import { configOf, type Env } from "./env.ts";
 import { canonicalPath } from "./key-rules.ts";
 import type { KnownKey } from "./keys.ts";
 import { stackKeyIsListed } from "./stack-key.ts";
@@ -47,14 +47,21 @@ export const isForThisMind = (
  *  `hostname`, as ./keys.ts `verifiedStatement` does, and decide itself what the mind may do
  *  here. It fetches, so a caller asks it only for a mind it has a reason to read. No mind's
  *  statement is taken before this mind's own identity lists its stack's key (./stack-key.ts):
- *  a mind that cannot sign as itself yet is in no exchange with another. */
+ *  a mind that cannot sign as itself yet is in no exchange with another.
+ *
+ *  `simpleToo`: A MIND WITH NO KEY (config `identity: "simple"`) never lists one, and reads the
+ *  signer all the same. Only ./mind-fetch.ts asks so: a signed request names who asks, and what
+ *  that mind gets is the answering code's rule. Without it a mind that hosts a shared channel
+ *  could tell a simple mind nothing (every nudge of /repos/connect was answered 401). */
 export async function mindSignerOf(
   env: Env,
   envelope: Envelope,
+  { simpleToo = false } = {},
 ): Promise<Signer | { refused: string } | null> {
   const sender = senderOf(envelope);
   if (!sender || "refused" in sender) return sender;
-  if (!(await stackKeyIsListed(env))) return NOT_LISTED;
+  if (!(simpleToo && configOf(env).identity === "simple") && !(await stackKeyIsListed(env)))
+    return NOT_LISTED;
   const fetchOf = (request: Request) => fetch(request);
   let published = await publishedMindOf(
     sender.host,

@@ -98,7 +98,8 @@ async function checked(
     );
   if (envelope.signature.key === (await stackKeyOf(env)).key)
     return refused("the stack's own key signs for others, not for this stack");
-  const signer = await mindSignerOf(env, envelope);
+  // a mind with no key is asked too: it signs nothing, and still reads who asks
+  const signer = await mindSignerOf(env, envelope, { simpleToo: true });
   if (!signer) return refused("the statement names no mind as `from`");
   if ("refused" in signer) return { answer: signer, hostname };
   if (signer.mind === configOf(env).mindId)

@@ -4,6 +4,7 @@
 // The global `fetch` is each mind's own Worker at its hostname, so each reads the other's document
 // and exchanges the other's code as it does live.
 import { calculatePKCECodeChallenge, generateRandomCodeVerifier } from "oauth4webapi";
+import { MIND_FETCH_STATEMENT_TYPE, statementHeaderOf } from "iterate/signed";
 import { simpleMindIdOf } from "iterate/simple-identity";
 import { expect, test, vi } from "vitest";
 import { z } from "zod";
@@ -11,9 +12,11 @@ import { newIdentityLog } from "../../lib/src/test-support/identity-log.ts";
 import { sessionCookie } from "./cookies.ts";
 import { authResponse } from "./http.ts";
 import { identityIntakeResponse } from "./identity.ts";
+import { mindOfSignedRequest } from "./mind-fetch.ts";
+import { mindSignerOf } from "./minds.ts";
 import { memberOfToken, mindOfToken, oauthHelpers, tokenIdentity } from "./oauth.ts";
 import { Melds } from "./rpc.ts";
-import { stackKeyResponse } from "./stack-key.ts";
+import { signedByStack, stackKeyResponse } from "./stack-key.ts";
 import { sqliteStack } from "./test-support.ts";
 import { userOf } from "./users.ts";
 
@@ -282,6 +285,35 @@ test("a simple mind answers one unsigned document, takes no record, and a mind w
   });
   // A's log is as it was
   expect(await (await a.get("/.well-known/iterate")).json()).not.toHaveProperty("version", 2);
+});
+
+test("a mind with no key reads who signed a request to it, and still takes no other statement of a mind", async () => {
+  const { a, n } = await twoMinds();
+  const url = `https://dash.${n.hostname.replace("iterate.", "")}/minds/nudge`;
+  const signed = await signedByStack(a.env, {
+    mind: n.mindId,
+    path: "/",
+    type: MIND_FETCH_STATEMENT_TYPE,
+    payload: { method: "POST", url },
+    expiresInSeconds: 300,
+  });
+  expect(
+    await mindOfSignedRequest(n.env, { statement: statementHeaderOf(signed), method: "POST", url }),
+  ).toMatchObject({ principal: { actor: a.mindId, kind: "mind", hostname: a.hostname } });
+  // a changed statement is nobody's
+  const forged = { ...signed, statement: signed.statement.replace("/minds/nudge", "/minds/x") };
+  expect(
+    await mindOfSignedRequest(n.env, {
+      statement: statementHeaderOf(forged),
+      method: "POST",
+      url: url.replace("nudge", "x"),
+    }),
+  ).toEqual({ refused: "the signature is not this key's" });
+  // the gate for every other statement of a mind stays: no rule of N lets a mind add events
+  expect(await mindSignerOf(n.env, signed)).toEqual({
+    refused:
+      "this mind's identity lists no working key of its stack yet, so it takes no statement from another mind",
+  });
 });
 
 test("two minds with no key meld the same way", async () => {
