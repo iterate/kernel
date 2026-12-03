@@ -3,6 +3,7 @@ import { unavailableError } from "core-itx";
 import type { ItxExpression } from "iterate/expression";
 import { failureKind } from "iterate/platform-retry";
 import { beforeEach, expect, test, vi } from "vitest";
+import { LOADED_WORKER_MODULE } from "../context/module-resolution.ts";
 import { moduleIdentityOf, prepareConfinedWorker } from "../context/worker-loader.ts";
 import { probedConfig } from "./publication.ts";
 import {
@@ -266,7 +267,6 @@ test("a module's graph is kept where its load reads it, and one that is kept for
 test("loads that are prepared at once in a new isolate serialise the platform's modules once: a context's birth starts every facet at once", async () => {
   vi.resetModules();
   const fresh = await import("../context/worker-loader.ts");
-  const { default: platform } = await import("../generated/platform-modules.js");
   const serialised = vi.spyOn(JSON, "stringify");
   try {
     const prepared = await Promise.all(
@@ -281,8 +281,11 @@ test("loads that are prepared at once in a new isolate serialise the platform's 
       ),
     );
     expect(new Set(prepared.map(({ loaderId }) => loaderId)).size).toBe(1);
+    // by a name of theirs: git holds no built platform modules for this test to import (above)
+    const areTheModules = (value: unknown) =>
+      typeof value === "object" && value !== null && Object.hasOwn(value, LOADED_WORKER_MODULE);
     const holdsTheModules = (value: unknown) =>
-      value === platform.modules || (Array.isArray(value) && value.includes(platform.modules));
+      areTheModules(value) || (Array.isArray(value) && value.some(areTheModules));
     expect(serialised.mock.calls.filter(([value]) => holdsTheModules(value))).toHaveLength(1);
   } finally {
     serialised.mockRestore();
