@@ -1141,9 +1141,7 @@ export class LiveStateTable {
     const baseRev = Number(parts[0]!.rev);
     const base: unknown = JSON.parse(parts.map((part) => String(part.body)).join(""));
     const patches = this.#patchesAfter(key, baseRev);
-    const rev = baseRev + patches.length;
-    // each `set` moves the revision by one: a row missing is a chain that was not kept whole
-    if (patches.some((row, i) => Number(row.rev) !== baseRev + 1 + i)) return undefined;
+    const rev = patches.length ? Number(patches.at(-1)!.rev) : baseRev;
     this.#charsPastBase.set(
       key,
       patches.reduce((chars, row) => chars + Number(row.chars), 0),
@@ -1186,8 +1184,18 @@ export class LiveStateTable {
    *  are over what one delta may carry. */
   since(key: string, rev: number, to: number): PatchOp[] | undefined {
     if (!(rev < to)) return undefined;
+    // A revision is not always one past the last (a reborn holder moves to a fresh epoch), so
+    // `rev` is known by its own row. The rows kept are the chain's newest, with none missing.
+    const known = this.#sql
+      .exec(
+        `SELECT 1 FROM live_state_patches WHERE key = ?1 AND rev = ?2
+         UNION ALL SELECT 1 FROM live_state_base WHERE key = ?1 AND rev = ?2 AND part = 0`,
+        key,
+        rev,
+      )
+      .toArray();
     const patches = this.#patchesAfter(key, rev);
-    if (patches.length !== to - rev) return undefined;
+    if (!known.length || Number(patches.at(-1)?.rev) !== to) return undefined;
     let chars = 0;
     for (const row of patches) chars += Number(row.chars);
     if (chars > LIVE_STATE_PATCH_MAX_CHARS) return undefined;
@@ -1287,6 +1295,11 @@ export class LiveState<S> {
       this.#state = kept.state as S;
       this.#lastSerializedState = kept.state as S;
       this.#liveStateRev = kept.rev;
+      // FIRST A MOVE TO A FRESH EPOCH, with no change. An incarnation that did not keep the chain
+      // (code from before it was kept, after a rollback; one whose write failed) handed out an
+      // epoch above `kept.rev`, and a watcher drops a seed below the revision it holds: without
+      // the move it would hold that incarnation's value until its page reloads.
+      this.#move(Math.max(newEpoch(), kept.rev + 1), [], kept.state as S);
       this.set(initial);
       return;
     }
@@ -1371,9 +1384,12 @@ export class LiveState<S> {
     }
     this.#state = next;
     this.#lastSerializedState = next;
-    if (!patch) return;
-    const from = this.#liveStateRev;
-    const to = from + 1; // a LOCAL: a later set's rev must not be read into this delta's payload
+    if (patch) this.#move(this.#liveStateRev + 1, patch, next);
+  }
+
+  /** The revision moves to `to` by `patch`, which leads to `next`: kept, then sent. */
+  #move(to: number, patch: PatchOp[], next: S): void {
+    const from = this.#liveStateRev; // LOCALS: a later set's rev must not be read into this delta
     this.#liveStateRev = to;
     const patchJson = JSON.stringify(patch);
     const wirePatch = patchJson.length > LIVE_STATE_PATCH_MAX_CHARS ? null : patch;

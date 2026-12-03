@@ -9,6 +9,7 @@
 import { expect, test, vi } from "vitest";
 import { z } from "zod";
 import { applyPatch, codedError, errorCode, type PatchOp } from "../lib.ts";
+import { createLiveStateStore } from "../client/live-state.ts";
 import {
   defineProcessorContract,
   type StreamEvent,
@@ -1905,15 +1906,58 @@ test("a kept chain: a reborn holder goes on from the last one's revision, and it
     new LiveStateTable(sql),
   );
   await settle(0);
-  expect(second.snapshot().rev).toBe(seed.rev + 3);
+  // two deltas: the move to this incarnation's epoch, which changes nothing, and its change
+  expect(sink.deltas.map((delta) => delta.patch!.length)).toEqual([0, 1]);
+  expect(second.snapshot().rev).toBeGreaterThan(seed.rev + 3);
   follow();
+  expect(watchedRev).toBe(second.snapshot().rev);
   expect(watched).toEqual(second.snapshot().state);
 
-  // … and one that starts from the same value moves nothing
+  // … and one that starts from the same value sends its move alone
   const third = new LiveState<Rows>(sink, "rows", second.get(), new LiveStateTable(sql));
   await settle(0);
-  expect(third.snapshot()).toEqual({ rev: seed.rev + 3, state: second.get() });
-  expect(sink.deltas).toHaveLength(0);
+  expect(third.get()).toEqual(second.get());
+  expect(sink.deltas.map((delta) => delta.patch)).toEqual([[]]);
+  follow();
+  expect(watchedRev).toBe(third.snapshot().rev);
+});
+
+test("a kept chain after an incarnation that kept none (older code, after a rollback): the next revision is above that one's epoch, so its watchers take the seed", async () => {
+  const { sql } = nodeSqliteDurableObjectStorage();
+  const sink = deltaSink();
+  const kept = new LiveState<Rows>(
+    sink,
+    "rows",
+    { a: { title: "a", n: 3 } },
+    new LiveStateTable(sql),
+  );
+  const keptRev = kept.snapshot().rev;
+  await new Promise((done) => setTimeout(done, 2));
+  // older code: a fresh epoch, and nothing written
+  const unkept = new LiveState<Rows>(sink, "rows", { a: { title: "a", n: 3 } });
+  unkept.set({ a: { title: "a", n: 4 } });
+  const watcher = createLiveStateStore<Rows>();
+  watcher.seed(unkept.snapshot());
+  expect(watcher.rev()).toBeGreaterThan(keptRev);
+  await new Promise((done) => setTimeout(done, 2));
+
+  const again = new LiveState<Rows>(
+    sink,
+    "rows",
+    { a: { title: "a", n: 4 } },
+    new LiveStateTable(sql),
+  );
+  expect(again.snapshot().rev).toBeGreaterThan(watcher.rev()!);
+  again.set({ a: { title: "a", n: 5 } });
+  // the watcher's revision is of no chain here: it reads the seed, and takes it
+  expect(watcher.catchUp(again.changesSince(watcher.rev()!))).toBe(true);
+  expect(watcher.get()).toEqual({ a: { title: "a", n: 5 } });
+  // a watcher of the first incarnation reads the patches across both
+  const patches = again.changesSince(keptRev);
+  expect("patch" in patches && patches.patch).toEqual([
+    { op: "replace", path: "/a/n", value: 4 },
+    { op: "replace", path: "/a/n", value: 5 },
+  ]);
 });
 
 test("changesSince: the patches a watcher missed, as one; the seed when the chain does not reach its revision", async () => {
@@ -1943,10 +1987,11 @@ test("changesSince: the patches a watcher missed, as one; the seed when the chai
   );
   const later = reborn.changesSince(held.rev + 1);
   if (!("patch" in later)) throw new Error("the patch was expected");
-  expect(later.rev).toBe(held.rev + 4);
+  expect(later.rev).toBe(reborn.snapshot().rev);
+  expect(later.rev).toBeGreaterThan(held.rev + 4);
   expect(applyPatch({ a: { title: "a", n: 1 } }, later.patch)).toEqual({ b: { title: "b", n: 3 } });
   // a revision of no chain here: before it, past it, of another epoch
-  for (const rev of [held.rev - 1, held.rev + 5, 7, Number.NaN])
+  for (const rev of [held.rev - 1, held.rev + 5, later.rev + 1, 7, Number.NaN])
     expect(reborn.changesSince(rev)).toEqual(reborn.snapshot());
   // no kept chain: the seed, always
   const unkept = new LiveState<Rows>(sink, "rows", {});
@@ -2000,9 +2045,10 @@ test("a kept chain of a large value: the value is written in parts and again onl
   const near = live.changesSince(end - 5);
   expect("patch" in near && near.patch.length).toBe(10); // a title and an n each
   expect(live.changesSince(start)).toEqual(live.snapshot());
-  // the next incarnation holds the same value at the same revision
+  // the next incarnation holds the same value, one move past that revision
   const reborn = new LiveState<Rows>(sink, "rows", value, new LiveStateTable(sql));
-  expect(reborn.snapshot()).toEqual({ rev: end, state: value });
+  expect(reborn.get()).toEqual(value);
+  expect(reborn.changesSince(end)).toEqual({ rev: reborn.snapshot().rev, from: end, patch: [] });
 });
 
 test("a kept chain ends where no patch was sent: a patch too large to send, a value that is no JSON", async () => {
@@ -2054,14 +2100,32 @@ test("a processor that is started again sends its watchers no seed: its first de
     liveStateChain: new LiveStateTable(sql),
   });
   mem.engines.push(second);
-  expect(await second.liveSnapshot()).toEqual({ rev: seed.rev + 2, state: { count: 2 } });
+  const reborn = await second.liveSnapshot();
+  expect(reborn.state).toEqual({ count: 2 });
+  expect(reborn.rev).toBeGreaterThan(seed.rev + 2); // its own epoch, reached by a delta
   mem.stream.append({ type: "tick" });
   await settle();
   const deltas = changes(mem).map((e) => e.payload as { from: number; to: number });
-  expect(deltas.map((delta) => delta.from)).toEqual([seed.rev, seed.rev + 1, seed.rev + 2]);
+  expect(deltas.map((delta) => delta.from)).toEqual([
+    seed.rev,
+    seed.rev + 1,
+    seed.rev + 2,
+    reborn.rev,
+  ]);
+  expect(deltas.map((delta) => delta.to)).toEqual([
+    seed.rev + 1,
+    seed.rev + 2,
+    reborn.rev,
+    reborn.rev + 1,
+  ]);
   // a watcher that was away since the first seed reads three changes, not the state
-  expect(await second.liveChangesSince(seed.rev)).toMatchObject({
-    rev: seed.rev + 3,
+  expect(await second.liveChangesSince(seed.rev)).toEqual({
+    rev: reborn.rev + 1,
     from: seed.rev,
+    patch: [
+      { op: "replace", path: "/count", value: 1 },
+      { op: "replace", path: "/count", value: 2 },
+      { op: "replace", path: "/count", value: 3 },
+    ],
   });
 });
