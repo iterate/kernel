@@ -60,6 +60,7 @@ type HostingFacetSpec = {
   className: string;
   cacheKey?: string;
   mainModule?: string;
+  shared?: boolean;
 };
 
 // Only a target resolved to the fixed point carries the spec, and only in the raw log event: the
@@ -78,13 +79,20 @@ export function facetSpecFromHostingTarget(
   return undefined;
 }
 
-export const facetSpecOf = ({ source, cacheKey, className, mainModule }: FacetSpec): FacetSpec => ({
+export const facetSpecOf = ({
+  source,
+  cacheKey,
+  className,
+  mainModule,
+  shared,
+}: FacetSpec): FacetSpec => ({
   source,
   // oxlint-disable-next-line iterate/simple-truthiness-check -- the kv memo, the hosting event and JSON.stringify compares all see this shape: an absent cacheKey must stay absent
   ...(cacheKey !== undefined && { cacheKey }),
   className,
   // oxlint-disable-next-line iterate/simple-truthiness-check -- as cacheKey: an absent mainModule stays absent in the canonical shape
   ...(mainModule !== undefined && { mainModule }),
+  ...(shared === true && { shared: true }),
 });
 
 // The spec less its source, so a 100 KB processor does not ride the checkpoint. A worker's name is
@@ -247,6 +255,7 @@ export type Subscription = {
     cacheKey?: string;
     mainModule?: string;
     source?: unknown;
+    shared?: boolean;
   };
   halted?: { afterOffset: number; attempts: number; error?: string };
   resumed?: { afterOffset?: number; offset?: number; atOffset: number };

@@ -21,6 +21,12 @@ import type { StreamEventInput } from "iterate/stream/processor";
  * The key alone says that a context has had an event: a host that changes an event's payload
  * under the same key reaches no context that has it. A new payload needs a new key.
  */
+/** Prefix for a wake event that explicitly replaces an existing subscription of the same name once
+ *  (e.g. upgrading a context's legacy `config` fan-out row to a shared context facet). Still
+ *  guarded by `hasKey(idempotencyKey)`, so it lands at most once per context and an owner's later
+ *  removal stays removed. */
+export const CONTEXT_FACET_REPLACE_KEY_PREFIX = "itx/context-facet-replace:";
+
 export function eventsOwedAtWake(
   events: readonly StreamEventInput[],
   hasKey: (idempotencyKey: string) => boolean,
@@ -34,6 +40,7 @@ export function eventsOwedAtWake(
         `a wake event needs an idempotencyKey, or every wake appends it: ${event.type}`,
       );
     if (hasKey(event.idempotencyKey)) return false;
+    if (event.idempotencyKey.startsWith(CONTEXT_FACET_REPLACE_KEY_PREFIX)) return true;
     const name = Object(event.payload).name;
     return !(
       event.type === "events.iterate.com/itx/subscription-configured" &&

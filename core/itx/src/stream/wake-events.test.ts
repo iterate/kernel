@@ -70,6 +70,39 @@ test("a wake event with no key is refused: it would be appended at every wake", 
   );
 });
 
+test("a context-facet-replace wake event replaces an existing subscription once, and stays spent if later removed", () => {
+  const existing = context();
+  existing.subscriptions.add("config");
+  const replaceRow: StreamEventInput = {
+    type: "events.iterate.com/itx/subscription-configured",
+    idempotencyKey: "itx/context-facet-replace:config:config/process-event.ts:ProcessEventFacet",
+    payload: {
+      name: "config",
+      target: [
+        "itx",
+        "builtins",
+        "facets",
+        [
+          "get",
+          "config",
+          {
+            source: ["itx", ["cd", "/"], "config"],
+            mainModule: "config/process-event.ts",
+            className: "ProcessEventFacet",
+            shared: true,
+          },
+        ],
+        "processEventBatch",
+      ],
+    },
+  };
+  expect(existing.wake([replaceRow])).toEqual([replaceRow]);
+  expect(existing.wake([replaceRow])).toEqual([]);
+  // if the owner removes the row later, the spent key keeps it removed
+  existing.subscriptions.delete("config");
+  expect(existing.wake([replaceRow])).toEqual([]);
+});
+
 /** A context's log, as far as a wake reads it: the keys it holds and the subscriptions that stand. */
 function context() {
   const keys = new Set<string>();

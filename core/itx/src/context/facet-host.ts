@@ -117,7 +117,7 @@ type FacetHostDeps = {
   deployId: string;
   iterateContextName: string;
   path: string;
-  itxEntrypoint: () => Fetcher;
+  itxEntrypoint: (config?: boolean) => Fetcher;
   invoke: (call: ItxExpressionInput) => Promise<unknown>;
   namedWorker: (source: ItxExpressionInput) => Promise<NamedWorker>;
   resolveItxExpression: (expression: ItxExpressionInput) => ItxExpression[];
@@ -148,12 +148,14 @@ type NamedWorkerStarted = {
   source: WorkerSource;
   cacheKey?: string;
   moduleIdentity?: string;
+  vouched?: boolean;
 };
 
 type FacetWorker = {
   source: WorkerSource;
   cacheKey?: string;
   moduleIdentity?: string;
+  vouched?: boolean;
   invoke: (call: ItxExpression) => Promise<unknown>;
   started?: NamedWorkerStarted;
 };
@@ -928,11 +930,13 @@ export class FacetHost {
   ): Promise<MaterializedFacet> {
     // `fedByPushes` is read as the class is minted, and never taken back while the facet runs.
     let codeId = this.#deps.deployId;
+    let sharedFacet = false;
     const propsAtStart = () =>
       ({
         iterateContextName: this.#deps.iterateContextName,
         name,
         codeId,
+        ...(sharedFacet && { path: this.#deps.path, shared: true as const }),
         ...(rowsPushingFacet(this.#deps.stream.coreReducedState, name).length > 0 && {
           fedByPushes: true,
         }),
@@ -968,15 +972,19 @@ export class FacetHost {
       } else {
         const { worker } = resolved;
         const version = this.#deps.stream.coreReducedState.version ?? 1;
+        sharedFacet = memo.shared === true && worker.vouched === true;
         let preparedLoaderId: string | undefined;
         const { loaderId, load, retire } = await itxLoader(`facet "${name}"`).prepareConfinedWorker(
           {
-            itxEntrypoint: this.#deps.itxEntrypoint(),
+            itxEntrypoint: this.#deps.itxEntrypoint(sharedFacet),
             kind: "facet",
-            // A later version's facets load in an isolate of their own: what the earlier
-            // version's code kept in module scope is not theirs.
-            owner:
-              version > 1
+            // A vouched shared config facet uses one mind-scoped owner (`["/", className]`) so
+            // every context shares a single Dynamic Worker loaderId and isolate (context identity
+            // travels in `ctx.props`). Otherwise a context gets its own owner, and a later
+            // version's facets load in an isolate of their own.
+            owner: sharedFacet
+              ? ["/", memo.className]
+              : version > 1
                 ? [this.#deps.iterateContextName, memo.className, version]
                 : [this.#deps.iterateContextName, memo.className],
             source: worker.source,
@@ -1087,13 +1095,16 @@ export class FacetHost {
       `facet "${name}"`,
       memo.className,
     );
-    if (generation === undefined) return { source, cacheKey, invoke: named.invoke };
+    if (generation === undefined)
+      return { source, cacheKey, vouched: named.vouched, invoke: named.invoke };
     const started = this.#namedWorkerStarted(name, memo);
-    if (started && started.generation > generation) return { ...started, invoke: named.invoke };
+    if (started && started.generation > generation)
+      return { ...started, vouched: started.vouched ?? named.vouched, invoke: named.invoke };
     return {
       source,
       cacheKey,
       moduleIdentity,
+      vouched: named.vouched,
       invoke: named.invoke,
       started: {
         name: memo.source,
@@ -1102,6 +1113,7 @@ export class FacetHost {
         source,
         cacheKey,
         moduleIdentity,
+        vouched: named.vouched,
       },
     };
   }

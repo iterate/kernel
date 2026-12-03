@@ -529,6 +529,7 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
             ...sharedConfigOf(config),
             repos: config.repos,
             entry: config.entry,
+            ...(config.contextFacets && { contextFacets: config.contextFacets }),
             kernel: kernelCommit(),
           }),
           ITERATE__SIGNING_KEY: yield* Alchemy.makeRandom("MindSigningKey", KEY),

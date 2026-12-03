@@ -98,6 +98,13 @@ export { serveAppDescription, type AppDescription } from "../app-description.ts"
 export type FacetProps = {
   iterateContextName: string;
   name: string;
+  /** The context's path (`/` or `/foo/bar`), passed for shared facets whose `env.ITX` is `/` so
+   *  the facet knows which context it runs in. */
+  path?: string;
+  /** Set when this facet shares one Dynamic Worker `loaderId` across every context of the mind
+   *  (vouched config facets): `this.env.ITX` is `/` and `StreamProcessorDurableObject` scopes its
+   *  own log reads, alarm claims and fallback appends to `itx.cd(this.ctx.props.path)`. */
+  shared?: true;
   /** Set when, as this facet started, a subscription row of its context pushed it every commit it
    *  consumes (`processEventBatch`, the delivery loop's push): a processor's engine then trusts the
    *  head a catch-up read until the next push (stream/processor.ts, the read verbs). Absent, only a
@@ -354,20 +361,30 @@ export abstract class StreamProcessorDurableObject<
       // loaded worker's word.
       stream: {
         // A stub scope's answers are pipelined shapes by type and plain data on the wire (the
-        // engine awaits them): the engine's own types, asserted.
+        // engine awaits them): the engine's own types, asserted. For a shared facet (`env.ITX` is
+        // `/`), scope log reads, claims and fallback appends to the facet's own context path.
         append: async (...events) => {
           const appended = await this.#directAppend.append(currentCause(), events);
           if (appended) return appended;
           using itx = this.getItx();
-          return (await itx.append(...events)) as StreamEvent[];
+          const own = this.ctx.props.shared && this.ctx.props.path ? itx.cd(this.ctx.props.path) : itx;
+          return (await own.append(...events)) as StreamEvent[];
         },
         read: async (after, limit) => {
           using itx = this.getItx();
-          return (await itx.readEvents(after, limit)) as StreamPage;
+          const own =
+            this.ctx.props.shared && this.ctx.props.path
+              ? (itx.cd(this.ctx.props.path) as unknown as ProcessorScope)
+              : itx;
+          return (await own.readEvents(after, limit)) as StreamPage;
         },
         claim: async (at) => {
           using itx = this.getItx();
-          return await itx.processors.claim(this.ctx.props.name, at);
+          const own =
+            this.ctx.props.shared && this.ctx.props.path
+              ? (itx.cd(this.ctx.props.path) as unknown as ProcessorScope)
+              : itx;
+          return await own.processors.claim(this.ctx.props.name, at);
         },
       },
       storage: new ReduceCheckpointTable(this.ctx.storage.sql),

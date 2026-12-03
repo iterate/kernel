@@ -1163,7 +1163,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     deployId: deployId(),
     iterateContextName: this.#durableObjectAddress.name,
     path: this.#durableObjectAddress.path,
-    itxEntrypoint: () => this.#itxEntrypoint,
+    itxEntrypoint: (config) =>
+      config
+        ? itxEntrypointFor(this.ctx, DurableObjectNameCodec.stringify("/"), true)
+        : this.#itxEntrypoint,
     invoke: (call) => this.#invokeAsLoadedCode(call),
     namedWorker: (source) => this.#namedWorker(source),
     resolveItxExpression: (expression) => this.#itxExpressionResolver.resolve(expression),

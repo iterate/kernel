@@ -172,6 +172,10 @@ export type FacetSpec = {
   cacheKey?: string;
   className: string;
   mainModule?: string;
+  /** Share one Dynamic Worker `loaderId` across every context of the mind. Honored only when
+   *  `source` resolves to the platform's vouched config (`itx.config`): its `env.ITX` is the
+   *  mind's root config entrypoint, and per-context identity travels in `ctx.props`. */
+  shared?: boolean;
 };
 
 /** What `schedules.set` answers: the definition's identity, to cancel exactly it. */

@@ -73,6 +73,18 @@ export const MindConfig = z
     /** THE MIND'S CODE: `module` of the repo `repo`, one of `repos`, answers every request, mail
      *  and event. It names a file of another repo as `@repos/<repo>/<path>`. */
     entry: z.strictObject({ repo: repoPath, module: z.string().min(1) }),
+    /** Facets attached to every context of the mind as shared-loaderId facets of `itx.config`. */
+    contextFacets: z
+      .array(
+        z.strictObject({
+          name: z.string().regex(/^[A-Za-z0-9_-]+$/),
+          mainModule: z.string().min(1),
+          className: z.string().min(1),
+          consumes: z.array(z.string().min(1)).optional(),
+          replace: z.boolean().optional(),
+        }),
+      )
+      .optional(),
     alchemy: z.strictObject({
       /** The Alchemy stage, and the middle of every resource's name: `iterate-<stageName>-auth`.
        *  `iterate deploy` infers it from the first zone. At most 32 characters: the state store's

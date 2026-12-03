@@ -38,7 +38,8 @@ import {
 import { ItxAi } from "./itx-ai.ts";
 import { libraryRoots } from "./library.ts";
 import {
-  MIND_CONTEXT_BIRTH_EVENTS,
+  contextFacetWakeEvents,
+  mindContextBirthEvents,
   rootBirthEvents,
 } from "./mind/context-birth-events.ts";
 import { MindContract } from "./mind/contract.ts";
@@ -91,10 +92,10 @@ defineItxHost({
     },
   },
   birthEvents: (path) => [
-    ...MIND_CONTEXT_BIRTH_EVENTS,
+    ...mindContextBirthEvents(config().contextFacets),
     ...(path === "/" ? rootBirthEvents() : integrationBirthEvents(path)),
   ],
-  wakeEvents: () => [...PLATFORM_WAKE_EVENTS],
+  wakeEvents: () => [...PLATFORM_WAKE_EVENTS, ...contextFacetWakeEvents(config().contextFacets)],
   get metrics() {
     return env.TELEMETRY_METRICS;
   },
