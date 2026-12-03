@@ -93,9 +93,9 @@ defineItxHost({
   loader: {
     // Only what `itx.run` hands over: a script's module, `worker.js` (core-itx
     // `runScriptModule`).
-    prepareConfinedWorker: async ({ itxEntrypoint, source, owner }) => {
+    prepareConfinedWorker: async ({ source }) => {
       const { "worker.js": worker } = z.object({ "worker.js": z.string() }).parse(source);
-      const loaderId = JSON.stringify([owner, await sha256Hex(worker)]);
+      const loaderId = JSON.stringify([await sha256Hex(worker)]);
       // the cast: the bindings of this fixture's Worker, which the test's Miniflare config gives
       const { LOADER, LOADED_WORKER, COMPATIBILITY_DATE } = env as unknown as Env;
       return {
@@ -106,11 +106,13 @@ defineItxHost({
             compatibilityFlags: ["nodejs_als", "allow_irrevocable_stub_storage"],
             mainModule: "main.js",
             modules: {
-              "main.js": 'import "./loaded-worker.js";\nexport { default } from "./worker.js";',
+              "main.js":
+                'import { hosts } from "./loaded-worker.js";\nimport * as code from "./worker.js";\nconst { Stateless, Stateful } = hosts(code);\nexport { Stateful };\nexport default Stateless;\n',
               "loaded-worker.js": LOADED_WORKER,
               "worker.js": worker,
             },
-            env: { ITX: itxEntrypoint },
+            env: {},
+            globalOutbound: null,
           })),
         retire: () => {},
       };

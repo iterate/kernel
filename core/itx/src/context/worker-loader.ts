@@ -124,7 +124,7 @@ export function contentHashOfWorkerModules(modules: WorkerModules): string {
 }
 
 // The parts of a loader id, in order (the host's `prepareConfinedWorker` spells it).
-const LOADER_ID_PARTS = ["kind", "platform", "owner", "source", "mainModule"];
+const LOADER_ID_PARTS = ["platform", "source", "mainModule"];
 export function loadedIdentityChanges(previous: string, next: string): string[] {
   const split = (id: string) => {
     const end = id.lastIndexOf("]") + 1;
@@ -153,11 +153,10 @@ export type KeptModules = {
 };
 
 export type PrepareConfinedWorkerOptions = {
-  // the loopback minted for the owning context: the loaded worker's `env.ITX` and `globalOutbound`
-  itxEntrypoint: Fetcher;
-  kind: "worker" | "facet";
-  // one element of the JSON-array loader id, so a ":" in either half cannot alias another owner
-  owner: string | readonly [iterateContextName: string, className: string, version?: number];
+  // owning context name — only used to scope caller-chosen `cacheKey`s (never in content/module/vouched ids) and for logging
+  iterateContextName: string;
+  // true when `cacheKey` came from a platform-vouched rule (e.g. published config pointer)
+  vouched?: boolean;
   source: WorkerSource;
   cacheKey?: string;
   mainModule?: string;

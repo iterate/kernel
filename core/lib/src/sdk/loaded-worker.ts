@@ -1,25 +1,94 @@
-// sdk/loaded-worker.ts — what every LOADED worker evaluates before its own main module, and the
-// platform's own isolate never does (core/mind-worker/src/context/module-resolution.ts `enteredThroughPlatform`).
-// Its outbound `fetch` carries the cause it runs under (../cause.ts), and every `WorkerEntrypoint`
-// it exports, an SDK host or not, gets:
-//   callWithCause(cause, steps, callerPath)
-//                               — the walk the platform makes every call but `fetch` through
-//                                 (call-with-cause.ts), so a method runs under its own call's cause
-//                                 and knows which context the call came from;
-//   getItx()                    — `using itx = this.getItx()`: `env.ITX`'s scope, released when the
-//                                 block ends (itx-scope.ts).
-// Workers RPC reaches anything on the prototype, `getItx` included, so the platform refuses a
-// caller's step by that name (`walkUnderCause`, core/itx/src/context/built-ins.ts `workers`).
-// Small, and imports no host: every loaded isolate's cold start evaluates it.
+// sdk/loaded-worker.ts — THE PLATFORM HOST FOR EVERY LOADED MODULE.
+// `enteredThroughPlatform` (core/mind-worker/src/context/module-resolution.ts) generates
+// `node_modules/.platform/entry.js`, which imports `hosts(code)` from here and exports:
+//   - `default` (`Stateless`, a `WorkerEntrypoint`) for `itx.workers.get` and `itx.run`
+//   - `Stateful` (a `DurableObject`) for `itx.facets.get`
+//
+// Capabilities NEVER travel in `env` (`env: {}`, `globalOutbound: null`):
+//   - `Stateless` receives `{ itx, export, props }` in `this.ctx.props`.
+//   - `Stateful` receives plain-JSON identity in `this.ctx.props` and `{ itx, root? }` via
+//     `open(itx, root?)` (Cloudflare's edge refuses Fetchers inside DO facet `props`).
+//
+// Author modules export either:
+//   - a pure `RpcTarget` class `new Export(capabilities)`
+//   - a factory function `(capabilities) => target`
+// (During K1's zero-downtime migration window, old `WorkerEntrypoint` / `DurableObject` classes
+// and plain `{ fetch }` objects are also accepted and logged as `loaded.old-form`.)
 
-import { WorkerEntrypoint } from "cloudflare:workers";
-import { carryCauseOnFetch } from "../cause.ts";
-import { walkUnderCause, type RpcSteps } from "./call-with-cause.ts";
+import { DurableObject, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
+// @ts-ignore -- workerd hands node:async_hooks under nodejs_als; SDK is typed without @types/node
+import { AsyncLocalStorage as NodeAsyncLocalStorage } from "node:async_hooks";
+import { carryCauseOnFetch, causeMarkOf, causeOfRequest, currentCause, runCausedBy } from "../cause.ts";
+import { errorCode, ITERATE_CAUSE_HEADER, loopLimitOf, reportIssue } from "../lib.ts";
+import type { ScannedRange, StreamEvent, StreamEventInput } from "../stream/processor.ts";
+import { walkUnderCause, type OnBehalfOf, type RpcSteps } from "./call-with-cause.ts";
+import { codeFailedFact, scrubbedError, type CodeFailedWhere } from "./code-failed.ts";
 import { itxScope } from "./itx-scope.ts";
+import { callMcpTarget } from "./mcp.ts";
+import type {
+  ItxEntrypointService,
+  StatefulCapabilities,
+  StatelessCapabilities,
+} from "./index.ts";
+
+export type StatelessHostProps = {
+  itx: ItxEntrypointService;
+  export?: string;
+  props?: unknown;
+};
+
+export type StatefulHostProps = {
+  iterateContextName: string;
+  name: string;
+  path: string;
+  export: string;
+  codeId?: string;
+  fedByPushes?: true;
+  shared?: true;
+};
+
+const AsyncLocalStorage = NodeAsyncLocalStorage as new <T>() => {
+  run<R>(store: T, code: () => R): R;
+  getStore(): T | undefined;
+};
+
+// THE CALL IN PROGRESS: whose egress an ambient `fetch()` routes through (since `globalOutbound` is
+// `null`). Outside a call, ambient `fetch()` throws — use the `fetch` capability or `itx.fetch`.
+const callInProgress = new AsyncLocalStorage<{ itx: ItxEntrypointService }>();
+
+let fetchPatched = false;
+function installAmbientFetchPatch(): void {
+  if (fetchPatched) return;
+  fetchPatched = true;
+  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const call = callInProgress.getStore();
+    if (!call)
+      throw new Error(
+        "fetch() outside a call: use the `fetch` capability, or `itx.fetch` of a scope",
+      );
+    return fetchWithCause(call.itx, input, init);
+  };
+}
+
+async function fetchWithCause(
+  itx: ItxEntrypointService,
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<Response> {
+  const request = new Request(input, init);
+  const mark = causeMarkOf(currentCause());
+  if (mark) request.headers.set(ITERATE_CAUSE_HEADER, mark);
+  const answer = await itx.fetch(request);
+  const refused = await loopLimitOf(answer);
+  if (refused) throw refused;
+  return answer;
+}
 
 carryCauseOnFetch();
+installAmbientFetchPatch();
 
-// Non-enumerable data properties (defineProperties' default); an SDK host's own shadow them.
+// K1 compatibility: old-form `WorkerEntrypoint` subclasses (and raw tests) still call `this.getItx()`
+// and `this.callWithCause(...)` on the prototype. Deleted in K2.
 Object.defineProperties(WorkerEntrypoint.prototype, {
   callWithCause: {
     value(this: WorkerEntrypoint, cause: unknown, steps: RpcSteps, callerPath?: string) {
@@ -29,10 +98,390 @@ Object.defineProperties(WorkerEntrypoint.prototype, {
     configurable: true,
   },
   getItx: {
-    value(this: { env: { ITX: { get(): unknown } } }) {
+    value(this: { env: { ITX: ItxEntrypointService } }) {
       return itxScope(this.env.ITX);
     },
     writable: true,
     configurable: true,
   },
 });
+
+const loggedOldForm = new Set<string>();
+function noteOldForm(kind: string, exportName: string): void {
+  const key = `${kind}:${exportName}`;
+  if (loggedOldForm.has(key)) return;
+  loggedOldForm.add(key);
+  console.info({ event: "loaded.old-form", kind, export: exportName });
+}
+
+function ctxWithProps(ctx: ExecutionContext, props: unknown): ExecutionContext {
+  const hold = ctx.waitUntil.bind(ctx);
+  return Object.create(ctx, {
+    props: { value: props, enumerable: true, configurable: true },
+    waitUntil: { value: (p: Promise<unknown>) => hold(p), writable: true, configurable: true },
+    passThroughOnException: {
+      value: () => ctx.passThroughOnException(),
+      writable: true,
+      configurable: true,
+    },
+  });
+}
+
+function recordCodeFailed(
+  itx: ItxEntrypointService,
+  hold: (p: Promise<unknown>) => void,
+  where: CodeFailedWhere,
+  caught: unknown,
+  request?: Request,
+): void {
+  try {
+    const fact = codeFailedFact(where, caught, request);
+    if (!fact) return;
+    hold(
+      (async () => {
+        try {
+          using scope = itxScope(itx);
+          await scope.append(fact);
+        } catch (error) {
+          if (errorCode(error) !== "IDEMPOTENCY_CONFLICT") reportIssue("config.code-failed", error);
+        }
+      })(),
+    );
+  } catch (error) {
+    reportIssue("config.code-failed", error);
+  }
+}
+
+const STATELESS_PLATFORM_METHODS = new Set([
+  "fetch",
+  "deliverEvent",
+  "processEvent",
+  "processMindEvent",
+  "callWithCause",
+  "mcpCall",
+  "listPublicMethods",
+  "listPersonMethods",
+]);
+
+function assertValidMethodLists(
+  name: string,
+  publicMethods: readonly string[],
+  personMethods: readonly string[],
+): void {
+  const notPublic = personMethods.filter((method) => !publicMethods.includes(method));
+  if (notPublic.length > 0)
+    throw new Error(
+      `${name}: static personMethods lists ${notPublic.join(", ")}, which static publicMethods does not list. A person may call only what a member's session may call: list it in both`,
+    );
+  if (personMethods.includes("fetch"))
+    throw new Error(
+      `${name}: static personMethods lists fetch. A person's view calls a method, never fetch: a Request names nobody`,
+    );
+}
+
+export function hosts(code: Record<string, unknown>) {
+  class Stateless extends WorkerEntrypoint<Record<string, never>, StatelessHostProps> {
+    #resolveExport(): { exported: unknown; exportName: string } {
+      const exportName = this.ctx.props.export || "default";
+      const exported = code[exportName];
+      if (exported === undefined)
+        throw new Error(`this module exports no ${JSON.stringify(exportName)}`);
+      return { exported, exportName };
+    }
+
+    #makeTarget(): { target: Record<string, unknown>; isOldEntrypoint: boolean } {
+      const { itx, props } = this.ctx.props;
+      const { exported, exportName } = this.#resolveExport();
+      const hold = this.ctx.waitUntil.bind(this.ctx);
+      const waitUntil = (promise: Promise<unknown>) =>
+        hold(
+          promise.catch((error: unknown) => {
+            reportIssue("config.wait-until", scrubbedError(error));
+            recordCodeFailed(itx, hold, "waitUntil", error);
+          }),
+        );
+
+      // Plain `{ fetch(request, env, ctx) }` object (K1 adapter).
+      if (
+        typeof exported === "object" &&
+        exported !== null &&
+        typeof (exported as { fetch?: unknown }).fetch === "function"
+      ) {
+        noteOldForm("plain-fetch-object", exportName);
+        const obj = exported as { fetch(req: Request, env: unknown, ctx: ExecutionContext): Promise<Response> };
+        return {
+          target: {
+            fetch: (request: Request) => obj.fetch(request, { ITX: itx }, ctxWithProps(this.ctx, props)),
+          },
+          isOldEntrypoint: false,
+        };
+      }
+
+      if (typeof exported !== "function")
+        throw new Error(`this module's export ${JSON.stringify(exportName)} is not a class or function`);
+
+      // Old-form `WorkerEntrypoint` subclass (K1 adapter).
+      if (exported.prototype instanceof WorkerEntrypoint) {
+        noteOldForm("worker-entrypoint", exportName);
+        const Ctor = exported as new (ctx: ExecutionContext, env: { ITX: ItxEntrypointService }) => Record<string, unknown>;
+        return {
+          target: new Ctor(ctxWithProps(this.ctx, props), { ITX: itx }),
+          isOldEntrypoint: true,
+        };
+      }
+
+      const capabilities: StatelessCapabilities = {
+        getItx: () => itxScope(itx),
+        fetch: (input, init) => fetchWithCause(itx, input, init),
+        props,
+        waitUntil,
+      };
+
+      // Pure `RpcTarget` class or factory function `(capabilities) => target`.
+      if (exported.prototype instanceof RpcTarget) {
+        const Ctor = exported as new (caps: StatelessCapabilities) => Record<string, unknown>;
+        return { target: new Ctor(capabilities), isOldEntrypoint: false };
+      }
+      const factory = exported as (caps: StatelessCapabilities) => Record<string, unknown>;
+      return { target: factory(capabilities) ?? {}, isOldEntrypoint: false };
+    }
+
+    override async fetch(request: Request): Promise<Response> {
+      const { itx } = this.ctx.props;
+      const hold = this.ctx.waitUntil.bind(this.ctx);
+      return await callInProgress.run({ itx }, async () => {
+        const { target, isOldEntrypoint } = this.#makeTarget();
+        const serve = target.fetch;
+        if (typeof serve !== "function")
+          return new Response("This mind's config has no fetch method, so it serves no page.\n", {
+            status: 501,
+            headers: { "content-type": "text/plain; charset=utf-8" },
+          });
+        if (isOldEntrypoint) {
+          // Old IterateConfigEntrypoint wraps its own fetch with cause + code-failed.
+          return await (serve as (req: Request) => Promise<Response>).call(target, request);
+        }
+        return await runCausedBy(
+          causeOfRequest(request),
+          async () => {
+            try {
+              return await (serve as (req: Request) => Promise<Response>).call(target, request);
+            } catch (error) {
+              recordCodeFailed(itx, hold, "fetch", error, request);
+              throw error;
+            }
+          },
+          "clear",
+        );
+      });
+    }
+
+    callWithCause(cause: unknown, steps: RpcSteps, callerPath?: string): Promise<unknown> {
+      const { itx } = this.ctx.props;
+      return callInProgress.run({ itx }, () => {
+        const { target, isOldEntrypoint } = this.#makeTarget();
+        const first = steps[0];
+        // Platform-owned `deliverEvent` and `mcpCall` dispatch on new-form targets.
+        if (!isOldEntrypoint && steps.length === 1 && Array.isArray(first)) {
+          if (first[0] === "deliverEvent") {
+            return runCausedBy(cause, async () => {
+              const event = first[1] as StreamEvent;
+              using scope = itxScope(itx);
+              const signer = event.source.signer?.principal;
+              if (signer?.kind === "mind") {
+                if (typeof target.processMindEvent === "function")
+                  await (target.processMindEvent as (arg: unknown) => Promise<void>)({
+                    event,
+                    mind: signer.actor,
+                    hostname: signer.hostname,
+                    itx: scope,
+                  });
+              } else if (typeof target.processEvent === "function") {
+                await (target.processEvent as (arg: unknown) => Promise<void>)({
+                  event,
+                  itx: scope,
+                });
+              }
+            });
+          }
+          if (first[0] === "mcpCall") {
+            const [, targetMethod, targetArgs, method, args] = first as [
+              string,
+              string,
+              unknown[],
+              string,
+              unknown[],
+            ];
+            if (STATELESS_PLATFORM_METHODS.has(targetMethod))
+              throw new Error(
+                `${targetMethod} is the platform's method, and answers no MCP server`,
+              );
+            return runCausedBy(cause, () =>
+              callMcpTarget(
+                target,
+                RpcTarget.prototype,
+                targetMethod,
+                targetArgs,
+                method,
+                args,
+              ),
+            );
+          }
+        }
+        return walkUnderCause(target, cause, steps, callerPath);
+      });
+    }
+  }
+
+  class Stateful extends DurableObject<Record<string, never>, StatefulHostProps> {
+    #itx?: ItxEntrypointService;
+    #root?: ItxEntrypointService;
+    #made?: Record<string, unknown>;
+    #isOldDurableObject = false;
+
+    #resolveExport(): { exported: unknown; exportName: string } {
+      const exportName = this.ctx.props.export;
+      const exported = code[exportName];
+      if (typeof exported !== "function")
+        throw new Error(`this module exports no class or function ${JSON.stringify(exportName)}`);
+      return { exported, exportName };
+    }
+
+    open(itx: ItxEntrypointService, root?: ItxEntrypointService): void {
+      this.#itx = itx;
+      this.#root = root;
+    }
+
+    #requireOpen(): ItxEntrypointService {
+      if (!this.#itx)
+        throw new Error("FACET_NOT_OPENED: facet has not been opened with capabilities");
+      return this.#itx;
+    }
+
+    #target(): Record<string, unknown> {
+      const itx = this.#requireOpen();
+      if (this.#made) return this.#made;
+      const { exported, exportName } = this.#resolveExport();
+      const fn = exported as {
+        prototype?: unknown;
+        publicMethods?: readonly string[];
+        personMethods?: readonly string[];
+      };
+
+      // Old-form `DurableObject` subclass (K1 adapter).
+      if (fn.prototype instanceof DurableObject) {
+        noteOldForm("durable-object", exportName);
+        this.#isOldDurableObject = true;
+        const Ctor = exported as new (
+          ctx: DurableObjectState,
+          env: { ITX: ItxEntrypointService },
+        ) => Record<string, unknown>;
+        this.#made = new Ctor(this.ctx, { ITX: this.#root ?? itx });
+        return this.#made;
+      }
+
+      const publicMethods = Array.isArray(fn.publicMethods) ? fn.publicMethods : [];
+      const personMethods = Array.isArray(fn.personMethods) ? fn.personMethods : [];
+      assertValidMethodLists(exportName, publicMethods, personMethods);
+
+      const { iterateContextName, name, path, fedByPushes, codeId } = this.ctx.props;
+      const root = this.#root;
+      const capabilities: StatefulCapabilities = {
+        getItx: () => itxScope(itx),
+        ...(root && { getRootItx: () => itxScope(root) }),
+        fetch: (input, init) => fetchWithCause(itx, input, init),
+        iterateContextName,
+        name,
+        path,
+        storage: this.ctx.storage,
+        sql: this.ctx.storage.sql,
+        kv: this.ctx.storage.kv,
+        ...(fedByPushes && { fedByPushes }),
+        ...(codeId !== undefined && { codeId }),
+      };
+
+      if (fn.prototype instanceof RpcTarget) {
+        const Ctor = exported as new (caps: StatefulCapabilities) => Record<string, unknown>;
+        this.#made = new Ctor(capabilities);
+      } else {
+        const factory = exported as (caps: StatefulCapabilities) => Record<string, unknown>;
+        this.#made = factory(capabilities) ?? {};
+      }
+      return this.#made;
+    }
+
+    listPublicMethods(): readonly string[] {
+      const { exported } = this.#resolveExport();
+      const list = (exported as { publicMethods?: unknown }).publicMethods;
+      return Array.isArray(list) ? (list as readonly string[]) : [];
+    }
+
+    listPersonMethods(): readonly string[] {
+      const { exported } = this.#resolveExport();
+      const list = (exported as { personMethods?: unknown }).personMethods;
+      return Array.isArray(list) ? (list as readonly string[]) : [];
+    }
+
+    override async fetch(request: Request): Promise<Response> {
+      const itx = this.#requireOpen();
+      return await callInProgress.run({ itx }, async () => {
+        const target = this.#target();
+        const serve = target.fetch;
+        if (typeof serve !== "function")
+          throw new Error(`facet ${JSON.stringify(this.ctx.props.name)} has no fetch method`);
+        if (this.#isOldDurableObject) {
+          return await (serve as (req: Request) => Promise<Response>).call(target, request);
+        }
+        return await runCausedBy(
+          causeOfRequest(request),
+          () => (serve as (req: Request) => Promise<Response>).call(target, request),
+          "clear",
+        );
+      });
+    }
+
+    callWithCause(cause: unknown, steps: RpcSteps, onBehalfOf?: OnBehalfOf): Promise<unknown> {
+      const itx = this.#requireOpen();
+      return callInProgress.run({ itx }, () => {
+        const target = this.#target();
+        return walkUnderCause(target, cause, steps, undefined, onBehalfOf);
+      });
+    }
+
+    processEventBatch(
+      events: StreamEvent[],
+      range: ScannedRange,
+      directAppend?: (event: StreamEventInput) => Promise<unknown>,
+    ): Promise<void> {
+      const itx = this.#requireOpen();
+      return callInProgress.run({ itx }, () => {
+        const target = this.#target();
+        return (
+          target.processEventBatch as (
+            e: StreamEvent[],
+            r: ScannedRange,
+            d?: (event: StreamEventInput) => Promise<unknown>,
+          ) => Promise<void>
+        )(events, range, directAppend);
+      });
+    }
+
+    catchUpFromLog(): Promise<void> {
+      const itx = this.#requireOpen();
+      return callInProgress.run({ itx }, () => {
+        const target = this.#target();
+        return (target.catchUpFromLog as () => Promise<void>)();
+      });
+    }
+
+    revive(): Promise<void> {
+      const itx = this.#requireOpen();
+      return callInProgress.run({ itx }, () => {
+        const target = this.#target();
+        return (target.revive as () => Promise<void>)();
+      });
+    }
+  }
+
+  return { Stateless, Stateful };
+}

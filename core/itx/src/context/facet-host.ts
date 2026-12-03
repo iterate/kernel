@@ -167,12 +167,15 @@ type MaterializedFacet = {
   generation: FacetGeneration;
   recordLoadedIdentity?: () => void;
   loaderId?: string;
+  openCapabilities?: () => Promise<void>;
 };
 
 export class FacetHost {
   readonly #deps: FacetHostDeps;
   // in memory on purpose: a facet this incarnation did not start is not its to count
   readonly #liveFacetNames = new Set<string>();
+  // loaded facet generations that have had `open(itx, root?)` called in this incarnation
+  readonly #openedGenerations = new WeakSet<FacetGeneration>();
   // read once per incarnation: the loader's identity-keyed content hash then runs once per source
   readonly #facetStartupMemoByName = new Map<string, FacetSpec>();
   readonly #facetGenerationByName = new Map<string, FacetGeneration>();
@@ -935,8 +938,9 @@ export class FacetHost {
       ({
         iterateContextName: this.#deps.iterateContextName,
         name,
+        path: this.#deps.path,
         codeId,
-        ...(sharedFacet && { path: this.#deps.path, shared: true as const }),
+        ...(sharedFacet && { shared: true as const }),
         ...(rowsPushingFacet(this.#deps.stream.coreReducedState, name).length > 0 && {
           fedByPushes: true,
         }),
@@ -971,26 +975,12 @@ export class FacetHost {
         };
       } else {
         const { worker } = resolved;
-        const version = this.#deps.stream.coreReducedState.version ?? 1;
         sharedFacet = memo.shared === true && worker.vouched === true;
         let preparedLoaderId: string | undefined;
         const { loaderId, load, retire } = await itxLoader(`facet "${name}"`).prepareConfinedWorker(
           {
-            itxEntrypoint: this.#deps.itxEntrypoint(sharedFacet),
-            kind: "facet",
-            // A vouched shared config facet uses one mind-scoped owner (`["/", className]`) so
-            // every context shares a single Dynamic Worker loaderId: one Dynamic Worker on the
-            // bill (context identity travels in `ctx.props`). It is NOT one isolate: at the edge
-            // the loader keeps an isolate for each isolate of the host, and most contexts have
-            // their own (200 contexts under one id: 170 isolates, measured 3 Dec 2026). Contexts
-            // that do land together share module scope, one memory limit and one crash, so a
-            // shared class keeps nothing a context owns in module scope. Otherwise a context
-            // gets its own owner, and a later version's facets load in an isolate of their own.
-            owner: sharedFacet
-              ? ["/", memo.className]
-              : version > 1
-                ? [this.#deps.iterateContextName, memo.className, version]
-                : [this.#deps.iterateContextName, memo.className],
+            iterateContextName: this.#deps.iterateContextName,
+            vouched: worker.vouched,
             source: worker.source,
             cacheKey: worker.cacheKey,
             mainModule: memo.mainModule,
@@ -1055,7 +1045,10 @@ export class FacetHost {
           recordLoadedIdentity = undefined;
         }
         materializedLoaderId = loaderId;
-        mintClass = () => load().getDurableObjectClass(memo.className, { props: propsAtStart() });
+        mintClass = () =>
+          load().getDurableObjectClass("Stateful", {
+            props: { ...propsAtStart(), export: memo.className },
+          });
         retireLoadedIdentity = retire;
       }
     }
@@ -1077,6 +1070,17 @@ export class FacetHost {
     });
     this.#liveFacetNames.add(name);
     if (!firstPartyClassName && !platformStart) this.#deps.loadedFacetMaterialized();
+    const openCapabilities = firstPartyClassName
+      ? undefined
+      : async () => {
+          const opener = facet as unknown as {
+            open(itx: Fetcher, root?: Fetcher): Promise<void>;
+          };
+          await opener.open(
+            this.#deps.itxEntrypoint(false),
+            ...(sharedFacet ? [this.#deps.itxEntrypoint(true)] : []),
+          );
+        };
     return {
       facet,
       retireLoadedIdentity,
@@ -1084,6 +1088,7 @@ export class FacetHost {
       generation: this.#facetGeneration(name),
       recordLoadedIdentity,
       loaderId: materializedLoaderId,
+      openCapabilities,
     };
   }
 
@@ -1134,48 +1139,76 @@ export class FacetHost {
   }
 
   async #call(
-    { facet, startupFailed, generation }: MaterializedFacet,
+    { facet, startupFailed, generation, openCapabilities }: MaterializedFacet,
     name: string,
     itxExpressionSteps: ItxExpression,
     { watchdogMs, onTimeout }: FacetCallWatchdog,
   ): Promise<unknown> {
-    // Every step the walk went past holds a session onto the facet, and so this actor, until disposed.
-    const rpcSessionsSteppedPast: unknown[] = [];
-    const call = walkSteps(
-      { value: facet, receiver: undefined },
-      itxExpressionSteps,
-      rpcSessionsSteppedPast,
-    ).then((walked) => awaitAnswerReleasedIfRejected(walked.value));
+    const firstStep = itxExpressionStepName(itxExpressionSteps[0]);
+    const needsOpen =
+      openCapabilities !== undefined &&
+      firstStep !== "listPublicMethods" &&
+      firstStep !== "listPersonMethods";
+    if (needsOpen && !this.#openedGenerations.has(generation)) {
+      await openCapabilities();
+      this.#openedGenerations.add(generation);
+    }
+    const invokeOnce = async (): Promise<unknown> => {
+      // Every step the walk went past holds a session onto the facet, and so this actor, until disposed.
+      const rpcSessionsSteppedPast: unknown[] = [];
+      const call = walkSteps(
+        { value: facet, receiver: undefined },
+        itxExpressionSteps,
+        rpcSessionsSteppedPast,
+      ).then((walked) => awaitAnswerReleasedIfRejected(walked.value));
+      try {
+        // the label is built lazily: it prints the whole pushed batch
+        return await withTimeout(
+          call,
+          watchdogMs,
+          // secret calls can carry material or operator credentials: never in a timeout message
+          () =>
+            name === "secret" ? 'facet "secret"' : `facet "${name}" ${print(itxExpressionSteps)}`,
+        );
+      } catch (error) {
+        if (errorCode(error) === "TIMEOUT") {
+          if (onTimeout === "leave")
+            // a late answer's disposer references the facet, so it is disposed when it comes
+            void call.then(
+              (answer) => (answer as Partial<Disposable> | undefined)?.[Symbol.dispose]?.(),
+              () => {},
+            );
+          else if (this.#facetGeneration(name) === generation)
+            await this.#restart(name, "call timed out", () =>
+              this.#abortForRestart(name, "call timed out", generation),
+            );
+        } else if (startupFailed())
+          this.#abortFacetIfRunning(name, "startup failed", undefined, generation);
+        const { endedBy } = generation;
+        if (endedBy && isRejectionByEndOfRun(endedBy.code, error))
+          throw codedError(endedBy.code, endedBy.message);
+        throw error;
+      } finally {
+        releaseRpcSessions(rpcSessionsSteppedPast);
+      }
+    };
     let result: unknown;
     try {
-      // the label is built lazily: it prints the whole pushed batch
-      result = await withTimeout(
-        call,
-        watchdogMs,
-        // secret calls can carry material or operator credentials: never in a timeout message
-        () =>
-          name === "secret" ? 'facet "secret"' : `facet "${name}" ${print(itxExpressionSteps)}`,
-      );
+      result = await invokeOnce();
     } catch (error) {
-      if (errorCode(error) === "TIMEOUT") {
-        if (onTimeout === "leave")
-          // a late answer's disposer references the facet, so it is disposed when it comes
-          void call.then(
-            (answer) => (answer as Partial<Disposable> | undefined)?.[Symbol.dispose]?.(),
-            () => {},
-          );
-        else if (this.#facetGeneration(name) === generation)
-          await this.#restart(name, "call timed out", () =>
-            this.#abortForRestart(name, "call timed out", generation),
-          );
-      } else if (startupFailed())
-        this.#abortFacetIfRunning(name, "startup failed", undefined, generation);
-      const { endedBy } = generation;
-      if (endedBy && isRejectionByEndOfRun(endedBy.code, error))
-        throw codedError(endedBy.code, endedBy.message);
-      throw error;
-    } finally {
-      releaseRpcSessions(rpcSessionsSteppedPast);
+      // If Cloudflare evicted and restarted the facet container underneath this generation,
+      // re-open with capabilities once and retry the call.
+      if (
+        needsOpen &&
+        error instanceof Error &&
+        error.message.includes("FACET_NOT_OPENED")
+      ) {
+        await openCapabilities();
+        this.#openedGenerations.add(generation);
+        result = await invokeOnce();
+      } else {
+        throw error;
+      }
     }
     // A Workers-RPC result's disposer references the facet until disposed or GC'd, and GC is too
     // late: this actor could not be evicted. So the data is copied out and the result released.
