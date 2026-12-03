@@ -157,6 +157,8 @@ export type PrepareConfinedWorkerOptions = {
   iterateContextName: string;
   // true when `cacheKey` came from a platform-vouched rule (e.g. published config pointer)
   vouched?: boolean;
+  // per-DO identity object so dead-id recovery is never shared across unrelated Durable Objects
+  recoveryOwner?: object;
   source: WorkerSource;
   cacheKey?: string;
   mainModule?: string;

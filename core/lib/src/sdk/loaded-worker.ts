@@ -84,6 +84,8 @@ async function fetchWithCause(
   return answer;
 }
 
+// Call `carryCauseOnFetch()` first so `cause.ts` sets `loaded = true` (newest-cause tracking),
+// then replace `globalThis.fetch` with our per-call `AsyncLocalStorage` egress patch.
 carryCauseOnFetch();
 installAmbientFetchPatch();
 
@@ -107,11 +109,11 @@ Object.defineProperties(WorkerEntrypoint.prototype, {
 });
 
 const loggedOldForm = new Set<string>();
-function noteOldForm(kind: string, exportName: string): void {
-  const key = `${kind}:${exportName}`;
+function noteOldForm(kind: string, moduleName: string | undefined, exportName: string): void {
+  const key = `${kind}:${moduleName ?? ""}:${exportName}`;
   if (loggedOldForm.has(key)) return;
   loggedOldForm.add(key);
-  console.info({ event: "loaded.old-form", kind, export: exportName });
+  console.info({ event: "loaded.old-form", kind, module: moduleName, export: exportName });
 }
 
 function ctxWithProps(ctx: ExecutionContext, props: unknown): ExecutionContext {
@@ -163,11 +165,24 @@ const STATELESS_PLATFORM_METHODS = new Set([
   "listPersonMethods",
 ]);
 
+const HOST_RESERVED_METHODS = new Set([
+  "open",
+  "callWithCause",
+  "getItx",
+  "listPublicMethods",
+  "listPersonMethods",
+]);
+
 function assertValidMethodLists(
   name: string,
   publicMethods: readonly string[],
   personMethods: readonly string[],
 ): void {
+  const reserved = publicMethods.filter((method) => HOST_RESERVED_METHODS.has(method));
+  if (reserved.length > 0)
+    throw new Error(
+      `${name}: static publicMethods lists reserved platform method(s): ${reserved.join(", ")}`,
+    );
   const notPublic = personMethods.filter((method) => !publicMethods.includes(method));
   if (notPublic.length > 0)
     throw new Error(
@@ -179,7 +194,7 @@ function assertValidMethodLists(
     );
 }
 
-export function hosts(code: Record<string, unknown>) {
+export function hosts(code: Record<string, unknown>, moduleName?: string) {
   class Stateless extends WorkerEntrypoint<Record<string, never>, StatelessHostProps> {
     #resolveExport(): { exported: unknown; exportName: string } {
       const exportName = this.ctx.props.export || "default";
@@ -207,7 +222,7 @@ export function hosts(code: Record<string, unknown>) {
         exported !== null &&
         typeof (exported as { fetch?: unknown }).fetch === "function"
       ) {
-        noteOldForm("plain-fetch-object", exportName);
+        noteOldForm("plain-fetch-object", moduleName, exportName);
         const obj = exported as { fetch(req: Request, env: unknown, ctx: ExecutionContext): Promise<Response> };
         return {
           target: {
@@ -222,7 +237,7 @@ export function hosts(code: Record<string, unknown>) {
 
       // Old-form `WorkerEntrypoint` subclass (K1 adapter).
       if (exported.prototype instanceof WorkerEntrypoint) {
-        noteOldForm("worker-entrypoint", exportName);
+        noteOldForm("worker-entrypoint", moduleName, exportName);
         const Ctor = exported as new (ctx: ExecutionContext, env: { ITX: ItxEntrypointService }) => Record<string, unknown>;
         return {
           target: new Ctor(ctxWithProps(this.ctx, props), { ITX: itx }),
@@ -281,28 +296,36 @@ export function hosts(code: Record<string, unknown>) {
       return callInProgress.run({ itx }, () => {
         const { target, isOldEntrypoint } = this.#makeTarget();
         const first = steps[0];
-        // Platform-owned `deliverEvent` and `mcpCall` dispatch on new-form targets.
+        // Platform-owned `deliverEvent` and `mcpCall` dispatch on new-form targets, wrapped in
+        // `walkUnderCause` so `callerPath()` and `currentCause()` work inside them.
         if (!isOldEntrypoint && steps.length === 1 && Array.isArray(first)) {
           if (first[0] === "deliverEvent") {
-            return runCausedBy(cause, async () => {
-              const event = first[1] as StreamEvent;
-              using scope = itxScope(itx);
-              const signer = event.source.signer?.principal;
-              if (signer?.kind === "mind") {
-                if (typeof target.processMindEvent === "function")
-                  await (target.processMindEvent as (arg: unknown) => Promise<void>)({
-                    event,
-                    mind: signer.actor,
-                    hostname: signer.hostname,
-                    itx: scope,
-                  });
-              } else if (typeof target.processEvent === "function") {
-                await (target.processEvent as (arg: unknown) => Promise<void>)({
-                  event,
-                  itx: scope,
-                });
-              }
-            });
+            const event = first[1] as StreamEvent;
+            return walkUnderCause(
+              {
+                async deliver() {
+                  using scope = itxScope(itx);
+                  const signer = event.source.signer?.principal;
+                  if (signer?.kind === "mind") {
+                    if (typeof target.processMindEvent === "function")
+                      await (target.processMindEvent as (arg: unknown) => Promise<void>)({
+                        event,
+                        mind: signer.actor,
+                        hostname: signer.hostname,
+                        itx: scope,
+                      });
+                  } else if (typeof target.processEvent === "function") {
+                    await (target.processEvent as (arg: unknown) => Promise<void>)({
+                      event,
+                      itx: scope,
+                    });
+                  }
+                },
+              },
+              cause,
+              [["deliver"]],
+              callerPath,
+            );
           }
           if (first[0] === "mcpCall") {
             const [, targetMethod, targetArgs, method, args] = first as [
@@ -316,15 +339,22 @@ export function hosts(code: Record<string, unknown>) {
               throw new Error(
                 `${targetMethod} is the platform's method, and answers no MCP server`,
               );
-            return runCausedBy(cause, () =>
-              callMcpTarget(
-                target,
-                RpcTarget.prototype,
-                targetMethod,
-                targetArgs,
-                method,
-                args,
-              ),
+            return walkUnderCause(
+              {
+                mcp() {
+                  return callMcpTarget(
+                    target,
+                    RpcTarget.prototype,
+                    targetMethod,
+                    targetArgs,
+                    method,
+                    args,
+                  );
+                },
+              },
+              cause,
+              [["mcp"]],
+              callerPath,
             );
           }
         }
@@ -350,6 +380,10 @@ export function hosts(code: Record<string, unknown>) {
     open(itx: ItxEntrypointService, root?: ItxEntrypointService): void {
       this.#itx = itx;
       this.#root = root;
+      // Construct the author's target here inside `open()` so any `blockConcurrencyWhile(...)`
+      // gate started by the constructor holds the very next RPC call (just as when workerd
+      // constructed the class directly).
+      callInProgress.run({ itx }, () => this.#target());
     }
 
     #requireOpen(): ItxEntrypointService {
@@ -370,7 +404,7 @@ export function hosts(code: Record<string, unknown>) {
 
       // Old-form `DurableObject` subclass (K1 adapter).
       if (fn.prototype instanceof DurableObject) {
-        noteOldForm("durable-object", exportName);
+        noteOldForm("durable-object", moduleName, exportName);
         this.#isOldDurableObject = true;
         const Ctor = exported as new (
           ctx: DurableObjectState,
@@ -385,17 +419,17 @@ export function hosts(code: Record<string, unknown>) {
       assertValidMethodLists(exportName, publicMethods, personMethods);
 
       const { iterateContextName, name, path, fedByPushes, codeId } = this.ctx.props;
-      const root = this.#root;
       const capabilities: StatefulCapabilities = {
-        getItx: () => itxScope(itx),
-        ...(root && { getRootItx: () => itxScope(root) }),
-        fetch: (input, init) => fetchWithCause(itx, input, init),
+        getItx: () => itxScope(this.#requireOpen()),
+        ...(this.#root && { getRootItx: () => itxScope(this.#root!) }),
+        fetch: (input, init) => fetchWithCause(this.#requireOpen(), input, init),
         iterateContextName,
         name,
         path,
         storage: this.ctx.storage,
         sql: this.ctx.storage.sql,
         kv: this.ctx.storage.kv,
+        blockConcurrencyWhile: (callback) => this.ctx.blockConcurrencyWhile(callback),
         ...(fedByPushes && { fedByPushes }),
         ...(codeId !== undefined && { codeId }),
       };

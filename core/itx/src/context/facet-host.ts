@@ -818,11 +818,9 @@ export class FacetHost {
         );
       else assertFacetMethodIsPublic(name, publicMethods, itxExpressionSteps);
     }
-    const withCause =
-      cause &&
-      itxExpressionStepName(itxExpressionSteps[0]) !== "fetch" &&
-      (!materialized.loaderId ||
-        (await this.#listedMethodsOf(materialized, name, "listPublicMethods")).length > 0);
+    const withCause = Boolean(
+      cause && itxExpressionStepName(itxExpressionSteps[0]) !== "fetch",
+    );
     return await this.#call(
       materialized,
       name,
@@ -981,6 +979,7 @@ export class FacetHost {
           {
             iterateContextName: this.#deps.iterateContextName,
             vouched: worker.vouched,
+            recoveryOwner: this.#deps.itxEntrypoint(false),
             source: worker.source,
             cacheKey: worker.cacheKey,
             mainModule: memo.mainModule,
@@ -1144,23 +1143,20 @@ export class FacetHost {
     itxExpressionSteps: ItxExpression,
     { watchdogMs, onTimeout }: FacetCallWatchdog,
   ): Promise<unknown> {
-    const firstStep = itxExpressionStepName(itxExpressionSteps[0]);
-    const needsOpen =
-      openCapabilities !== undefined &&
-      firstStep !== "listPublicMethods" &&
-      firstStep !== "listPersonMethods";
-    if (needsOpen && !this.#openedGenerations.has(generation)) {
-      await openCapabilities();
-      this.#openedGenerations.add(generation);
-    }
     const invokeOnce = async (): Promise<unknown> => {
       // Every step the walk went past holds a session onto the facet, and so this actor, until disposed.
       const rpcSessionsSteppedPast: unknown[] = [];
-      const call = walkSteps(
-        { value: facet, receiver: undefined },
-        itxExpressionSteps,
-        rpcSessionsSteppedPast,
-      ).then((walked) => awaitAnswerReleasedIfRejected(walked.value));
+      const call = (async () => {
+        if (openCapabilities && !this.#openedGenerations.has(generation)) {
+          await openCapabilities();
+          this.#openedGenerations.add(generation);
+        }
+        return await walkSteps(
+          { value: facet, receiver: undefined },
+          itxExpressionSteps,
+          rpcSessionsSteppedPast,
+        );
+      })().then((walked) => awaitAnswerReleasedIfRejected(walked.value));
       try {
         // the label is built lazily: it prints the whole pushed batch
         return await withTimeout(
@@ -1197,14 +1193,13 @@ export class FacetHost {
       result = await invokeOnce();
     } catch (error) {
       // If Cloudflare evicted and restarted the facet container underneath this generation,
-      // re-open with capabilities once and retry the call.
+      // forget the opened flag and retry once so `open()` re-delivers capabilities.
       if (
-        needsOpen &&
+        openCapabilities &&
         error instanceof Error &&
         error.message.includes("FACET_NOT_OPENED")
       ) {
-        await openCapabilities();
-        this.#openedGenerations.add(generation);
+        this.#openedGenerations.delete(generation);
         result = await invokeOnce();
       } else {
         throw error;

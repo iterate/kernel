@@ -82,6 +82,21 @@ export class PureStatefulFacet extends RpcTarget {
     return await root.whoami();
   }
 }
+
+export class GatedStatefulFacet extends RpcTarget {
+  static publicMethods = ["read"];
+  #loaded = "not-ready";
+  constructor(caps) {
+    super();
+    caps.blockConcurrencyWhile(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+      this.#loaded = "hydrated:" + caps.path;
+    });
+  }
+  read() {
+    return this.#loaded;
+  }
+}
 `;
 
 const HOST_SCRIPT = `
@@ -132,6 +147,22 @@ export class ContextDO extends DurableObject {
     return { publicMethods, added, list, rootWho };
   }
 
+  async runGatedFacet(who) {
+    const itx = this.ctx.exports.ItxEntrypoint({ props: { who } });
+    const worker = this.#load();
+    const cls = worker.getDurableObjectClass("Stateful", {
+      props: {
+        iterateContextName: "ctx:" + who,
+        name: "gated",
+        path: who,
+        export: "GatedStatefulFacet",
+      },
+    });
+    const facet = this.ctx.facets.get("gated", () => ({ class: cls }));
+    await facet.open(itx);
+    return await facet.callWithCause({ chain: "c", depth: 0 }, [["read"]]);
+  }
+
   #load() {
     return this.env.LOADER.get("shared-content-id", async () => ({
       compatibilityDate: this.env.COMPATIBILITY_DATE,
@@ -164,6 +195,9 @@ export default {
       }
       if (action === "facet") {
         return Response.json({ ok: true, value: await stub.runFacet(who, withRoot, text) });
+      }
+      if (action === "gated") {
+        return Response.json({ ok: true, value: await stub.runGatedFacet(who) });
       }
       return Response.json({ ok: false, error: "unknown action" }, { status: 400 });
     } catch (e) {
@@ -288,6 +322,10 @@ test(
           rootWho: null,
         },
       });
+
+      // 4. Constructor blockConcurrencyWhile gate holds the first call (B1 invariant)
+      const gated = await call({ action: "gated", doName: "a", who: "/ctx/a" });
+      expect(gated).toEqual({ ok: true, value: "hydrated:/ctx/a" });
     } finally {
       await mf.dispose();
     }

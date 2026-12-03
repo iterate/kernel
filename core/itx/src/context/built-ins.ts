@@ -766,6 +766,7 @@ export function workersRoot(deps: {
           const prepared = await loader.prepareConfinedWorker({
             iterateContextName,
             vouched: named?.vouched,
+            recoveryOwner: deps.itxEntrypoint(false),
             source: worker.source,
             cacheKey: worker.cacheKey,
             mainModule: spec.mainModule,

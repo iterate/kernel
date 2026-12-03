@@ -97,6 +97,7 @@ export type StatefulCapabilities<Scope = IterateContextApi> = Capabilities<Scope
   storage: DurableObjectStorage;
   sql: SqlStorage;
   kv: SyncKvStorage;
+  blockConcurrencyWhile<T>(callback: () => Promise<T>): Promise<T>;
   fedByPushes?: true;
   codeId?: string;
   /** Only a vouched context facet of the published config: the mind root, as the config. */

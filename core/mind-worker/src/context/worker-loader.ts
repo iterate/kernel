@@ -65,9 +65,18 @@ const loaderIdGenerations = new Map<
   {
     generation: number;
     dead: boolean;
-    recovery?: Promise<ProducedWorker>;
+    recovery?: { owner: object | undefined; modules: Promise<ProducedWorker> };
   }
 >();
+
+const contentShaByModules = new WeakMap<WorkerModules, string>();
+async function contentShaOf(modules: WorkerModules): Promise<string> {
+  const cached = contentShaByModules.get(modules);
+  if (cached) return cached;
+  const sha = await sha256Hex(JSON.stringify(modules));
+  contentShaByModules.set(modules, sha);
+  return sha;
+}
 
 // a Worker may not make random values in global scope
 let retiredGenerationSalt: string | undefined;
@@ -136,14 +145,15 @@ export async function prepareConfinedWorker(
     return files;
   };
   // Tagged, so no cacheKey takes the id a module identity names. A caller-chosen `cacheKey`
-  // (not platform-vouched) stays scoped to `opts.iterateContextName` so a jailed context cannot
-  // plant code under a key another context later runs.
+  // (not platform-vouched) stays scoped to `[iterateContextName, cacheKey]` as JSON (never a
+  // `:`-joined string, since a context path may contain `:`) so a jailed context cannot plant
+  // code under a key another context later runs.
   const named = opts.moduleIdentity
     ? `module:${opts.moduleIdentity}`
     : cacheKey
       ? opts.vouched
         ? `key:${cacheKey}`
-        : `key:${opts.iterateContextName}:${cacheKey}`
+        : `ckey:${JSON.stringify([opts.iterateContextName, cacheKey])}`
       : undefined;
   let sourceVersion: string;
   let getModules: () => Promise<ObtainedModules> | ObtainedModules;
@@ -156,9 +166,10 @@ export async function prepareConfinedWorker(
       readPackage(modules, where);
       packageReadOf.add(modules);
     }
-    sourceVersion = named || `content:${contentHashOfWorkerModules(modules)}`;
+    const sha = named ? undefined : await contentShaOf(modules);
+    sourceVersion = named || `content:${sha}`;
     getModules = () => ({ files: modules, expiresAt: aDayFromNow() });
-    sourceKey = async () => `content:${await sha256Hex(JSON.stringify(modules))}`;
+    sourceKey = async () => `content:${sha ?? (await contentShaOf(modules))}`;
   } else {
     if (!named)
       throw new Error(
@@ -327,7 +338,10 @@ export async function prepareConfinedWorker(
   };
   let workerForCode = produce;
   if (state.dead) {
-    let recovery = state.recovery;
+    let recovery =
+      state.recovery && state.recovery.owner === opts.recoveryOwner
+        ? state.recovery.modules
+        : undefined;
     if (!recovery) {
       const deadGeneration = generation;
       const started = Promise.resolve().then(produce);
@@ -335,10 +349,10 @@ export async function prepareConfinedWorker(
       loaderIdGenerations.set(loaderIdBase, {
         generation,
         dead: true,
-        recovery: started,
+        recovery: { owner: opts.recoveryOwner, modules: started },
       });
       const settle = (next: { generation: number; dead: boolean }) => {
-        if (loaderIdGenerations.get(loaderIdBase)?.recovery === started)
+        if (loaderIdGenerations.get(loaderIdBase)?.recovery?.modules === started)
           loaderIdGenerations.set(loaderIdBase, next);
       };
       started.then(
