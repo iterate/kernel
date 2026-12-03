@@ -358,12 +358,13 @@ async function mindGrantOf(env: Env, token: string, purpose: "meld" | "sign-in")
 export async function mindOfToken(env: Env, token: string) {
   const found = await mindGrantOf(env, token, "meld");
   if (!found) return null;
-  // a token names a mind with no key alone, whose id is its hostname's: a mind with a signed log
-  // is named by its signature (./authorize.ts makes no other grant; this reads none either)
-  if (found.clientMind.id !== (await simpleMindIdOf(found.clientMind.hostname))) return null;
+  // A MELD'S TOKEN NAMES THE ID THAT IS THE HOSTNAME'S, for every mind: the hostname, read over
+  // TLS as the grant was made (./authorize.ts), is all that a meld proves. A mind with a signed
+  // log has another id, which its key proves and a token never names: whoever holds its hostname
+  // can serve its log's public bytes again, and would be given that id here with no key.
   return {
     principal: {
-      actor: found.clientMind.id,
+      actor: await simpleMindIdOf(found.clientMind.hostname),
       kind: "mind" as const,
       hostname: found.clientMind.hostname,
     },

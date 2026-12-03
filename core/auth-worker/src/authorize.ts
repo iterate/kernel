@@ -130,18 +130,12 @@ async function describe(env: Env, request: Request, choice?: Choice) {
       ),
       302,
     );
-  // A MELD'S TOKEN NAMES A MIND WITH NO KEY ALONE. Its id is its hostname's, so the hostname
-  // proves it. A mind with a signed log is proven by its key: whoever holds its hostname can
-  // serve its log's public bytes again, and would get that mind's id here with no key.
-  if (mindScope === "meld" && !clientMind?.simple)
-    return Response.redirect(
-      authorizationErrorRedirect(
-        parsed,
-        "unauthorized_client",
-        "A mind with a signed log gets no meld's token: it signs its requests with its key.",
-      ),
-      302,
-    );
+  // A MELD'S TOKEN NAMES THE MIND WHOSE DOCUMENTS ANSWERED AT ITS HOSTNAME, over TLS, as the grant
+  // is made: a mind with no key, or one with a signed log. The hostname is the proof, so the
+  // token names the hostname and the id that is the hostname's (./oauth.ts `mindOfToken`), never
+  // the id that a signed log's key proves: whoever holds the hostname as the grant is made can
+  // serve the log's public bytes again. A meld is let in by a member's press, here or at the
+  // client mind (docs/simple-identity.md).
   const authRequest = { ...parsed, scope };
   const { prompt, here } = promptOf(new URL(request.url));
   // a hostname's own sign-in: the code goes to ingress on that host alone, and is not a consent
@@ -580,8 +574,6 @@ async function complete(
   const clientMind = mindScope ? await mindOfClient(authRequest.clientId) : null;
   if (mindScope && !clientMind)
     throw new Error("the client of a mind's scope is a mind: its document did not answer now");
-  if (mindScope === "meld" && !clientMind?.simple)
-    throw new Error("a mind with a signed log gets no meld's token");
   const props: GrantProps = {
     ...(clientMind &&
       mindScope && {

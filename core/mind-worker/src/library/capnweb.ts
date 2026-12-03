@@ -9,15 +9,21 @@ import { refuseUnlessOk, responseRefusal } from "./connection.ts";
 type RemoteMain = RpcStub<any>;
 
 /** The batch transport opens one session per chain: a capnweb batch is one POST and dies with it. */
+/** `spelledOn`: the context the call was spelled on, when it is not the caller's own: its egress
+ *  sends the session's requests (`itx.cd(path).fetch`). */
 export async function connectToCapnweb(
   itx: LibraryItx,
   url: string,
   options: CapnwebConnectOptions = {},
+  spelledOn?: string,
 ): Promise<CapnwebConnection> {
   const headers = options.headers || {};
+  const send: Egress = spelledOn
+    ? async (request) => (await itx.cd(spelledOn)).invoke([["fetch", request]]) as Promise<Response>
+    : (request) => itx.fetch(request);
   if (options.transport === "batch")
     return new CapnwebConnection(
-      () => batchSessionOverEgress(itx, url, headers),
+      () => batchSessionOverEgress(send, url, headers),
       () => undefined,
     );
   // A session gone (disposed or broken) reopens on the next call, so a held connection is never a
@@ -31,7 +37,7 @@ export async function connectToCapnweb(
   const dispose = (stub: SessionStub | undefined) =>
     (stub as unknown as { [Symbol.dispose]?: () => void } | undefined)?.[Symbol.dispose]?.();
   const open = async (): Promise<SessionStub> => {
-    const stub = (await webSocketSessionOverEgress(itx, url, headers)) as SessionStub;
+    const stub = (await webSocketSessionOverEgress(send, url, headers)) as SessionStub;
     stub.onRpcBroken?.(() => {
       if (session === stub) session = undefined;
     });
@@ -86,13 +92,15 @@ export class CapnwebConnection extends InvokeHandle {
   }
 }
 
+type Egress = (request: Request) => Promise<Response>;
+
 async function webSocketSessionOverEgress(
-  itx: LibraryItx,
+  send: Egress,
   url: string,
   headers: Record<string, string>,
 ): Promise<RemoteMain> {
   const httpUrl = url.replace(/^ws(s?):/i, "http$1:");
-  const response = await itx.fetch(
+  const response = await send(
     new Request(httpUrl, { headers: { ...headers, upgrade: "websocket" } }),
   );
   const webSocket = response.webSocket;
@@ -103,12 +111,12 @@ async function webSocketSessionOverEgress(
 }
 
 function batchSessionOverEgress(
-  itx: LibraryItx,
+  send: Egress,
   url: string,
   headers: Record<string, string>,
 ): RemoteMain {
   const transport = new EgressBatchTransport(async (batch) => {
-    const response = await itx.fetch(
+    const response = await send(
       new Request(url, { method: "POST", headers, body: batch.join("\n") }),
     );
     await refuseUnlessOk(response, `connectToCapnweb: batch to ${url}`);

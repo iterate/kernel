@@ -29,8 +29,9 @@
 //
 // A MIND WITH A SIGNED LOG is an OAuth client too: its log is too large to be a client document,
 // so it answers its client metadata alone at `MIND_CLIENT_PATH`, and its id is what its log
-// proves (`mindOfClient`). It is a client of the sign-in alone: it gets no meld's token, since
-// its hostname alone must not name an id that its key proves.
+// proves (`mindOfClient`). It is a client of the sign-in and of a meld. A meld's token names the
+// hostname and the id that is the hostname's (`simpleMindIdOf`) for every mind, since a hostname
+// alone must not name an id that a key proves.
 //
 // THE MELD (`MELD_SCOPE`): mind N holds a token of mind A's OAuth server, in N's vault, and a
 // request with it is N's at A. N's vault is the OAuth client (`meldOAuthOptions`), so no code of

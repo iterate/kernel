@@ -64,11 +64,14 @@ export const libraryRoots = {
   },
   connectToCapnweb: {
     description: "a live capnweb handle: `itx.connectToCapnweb(url)`, dotted calls pipelined",
-    build: ({ itx, connections }) =>
+    // The session goes out through the egress of the context it was spelled on: a facet's
+    // `itx.cd("/").connectToCapnweb(url)` sends as `itx.cd("/").fetch` does, and not by the
+    // caller's own fetch, which a facet's context does not have.
+    build: ({ itx, path, caller, connections }) =>
       connections &&
       (((url, options) =>
         connections.memoized(["capnweb", url, options], options?.transport !== "batch", () =>
-          connectToCapnweb(itx, url, options),
+          connectToCapnweb(itx, url, options, caller().path === path ? undefined : path),
         )) satisfies IterateContextApi["connectToCapnweb"]),
   },
   connectToMcp: {

@@ -220,43 +220,37 @@ test("a mind's scope is for a mind alone: another client, and the mind itself, g
       "unauthorized_client",
     );
   }
-  // A MIND WITH A SIGNED LOG GETS NO MELD'S TOKEN: its log is public bytes, so its hostname
-  // alone would name its id with no key. It is a client for the sign-in alone.
+  // A MIND WITH A SIGNED LOG GETS A MELD TOO, by its client document: the token names the
+  // hostname that its documents answered at over TLS as the grant was made, and the id that is
+  // the hostname's. Never the id that its key proves: its log is public bytes, so the hostname
+  // alone would name that id with no key.
   const keyed = await meldRequest(a.hostname, n.hostname, {
     client_id: `https://${a.hostname}/.well-known/iterate-client`,
   });
-  const noMeld = await n.get(keyed.path, await n.ownerCookie());
-  expect(noMeld.status).toBe(302);
-  expect(Object.fromEntries(new URL(noMeld.headers.get("location")!).searchParams)).toMatchObject({
-    error: "unauthorized_client",
-    error_description:
-      "A mind with a signed log gets no meld's token: it signs its requests with its key.",
+  const owner = await n.ownerCookie();
+  const consent = await n.get(keyed.path, owner);
+  expect(consent.status).toBe(200);
+  const page = await consent.text();
+  expect(page).toContain(`Let the mind at ${a.hostname} in?`);
+  const allowed = await n.allow(page, [owner, cookiesOf(consent)].join("; "));
+  expect(allowed.status).toBe(302);
+  const code = new URL(allowed.headers.get("location")!);
+  expect([code.origin, code.pathname]).toEqual([`https://${a.hostname}`, "/secrets/oauth/callback"]);
+  const tokens = await keyed.exchange(n, code.searchParams.get("code")!);
+  expect(await mindOfToken(n.env, tokens.access_token)).toEqual({
+    principal: { actor: await simpleMindIdOf(a.hostname), kind: "mind", hostname: a.hostname },
+    expiresAt: expect.any(Number),
   });
-  // and a grant that names one, however it was made, is no mind's token
-  const owner = await userOf(n.env.DB, OWNER);
-  await n.passkeyOf(owner.id);
-  const grantOf = (id: string) =>
-    n.grant({
-      userId: owner.id,
-      scope: ["meld"],
-      clientId: `https://${a.hostname}/.well-known/iterate-client`,
-      props: {
-        userId: owner.id,
-        email: OWNER,
-        method: "passkey",
-        clientMind: { id, hostname: a.hostname, for: "meld" },
-      },
-    });
-  // (the same grant with the id that is the hostname's own is one)
-  expect(
-    await mindOfToken(n.env, await grantOf(await simpleMindIdOf(a.hostname))),
-  ).toMatchObject({ principal: { hostname: a.hostname } });
-  const token = await grantOf(a.mindId);
-  expect(await mindOfToken(n.env, token)).toBeNull();
+  expect(await simpleMindIdOf(a.hostname)).not.toBe(a.mindId);
+  // a keyed mind is a client by its own client document alone: by the simple one's address, none
+  const wrongDocument = await meldRequest(a.hostname, n.hostname);
+  const refused = await n.get(wrongDocument.path, owner);
+  expect(refused.status).toBeGreaterThanOrEqual(300);
+  expect(await refused.text()).not.toContain("Let the mind at");
   // a mind's scope with the scope of a person's sign-in is the person's sign-in alone
   const mixed = await meldRequest(n.hostname, a.hostname, { scope: "meld iterate" });
-  const page = await (await a.get(mixed.path, await a.ownerCookie())).text();
-  expect(page).not.toContain("Let the mind at");
+  const mixedPage = await (await a.get(mixed.path, await a.ownerCookie())).text();
+  expect(mixedPage).not.toContain("Let the mind at");
 });
 
 test("a simple mind answers one unsigned document, takes no record, and a mind with a log answers its client document", async () => {

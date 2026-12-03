@@ -41,10 +41,12 @@ as `client_id`.
 
 The document is also the mind's OAuth client metadata document. A mind with a signed log answers
 its client metadata at `/.well-known/iterate-client`, so it is a client too: of the sign-in with
-a mind alone. It gets no meld's token. Its log is public bytes, so whoever holds its hostname
-could serve the log again and be given its id with no key; it proves itself with its key, as
-before. A meld's token names a simple mind alone, whose id is its hostname's
-(`core/auth-worker/src/authorize.ts`, `oauth.ts` `mindOfToken`).
+a mind, and of a meld. A meld's token names, for every mind, the hostname that its documents
+answered at over TLS as the grant was made, and the id that is that hostname's
+(`core/auth-worker/src/authorize.ts`, `oauth.ts` `mindOfToken`). It never names the id that a
+signed log's key proves: the log is public bytes, so whoever holds the hostname as a meld is
+granted could serve it again. A request that such a mind signs with its key proves that id, as
+before.
 
 ## The meld is an OAuth grant
 

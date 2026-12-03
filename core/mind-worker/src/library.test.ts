@@ -51,3 +51,51 @@ test.for([AGENT, "/agents/a", "/"])(
     expect(calls).toEqual([]);
   },
 );
+
+/** `connectToCapnweb` built at the context `spelledOn`, called by a caller at `callerPath`: each
+ *  request that left, and by which egress. */
+async function capnwebFrom(spelledOn: string, callerPath: string) {
+  const sent: { via: string; method: string; url: string; authorization: string | null }[] = [];
+  const answer = () => new Response("refused", { status: 503 });
+  const note = (via: string, request: Request) =>
+    sent.push({ via, method: request.method, url: request.url, authorization: request.headers.get("authorization") });
+  const itx = {
+    fetch: async (request: Request) => (note("own fetch", request), answer()),
+    cd: async (path: string) => ({
+      invoke: async ([[verb, request]]: [[string, Request]]) => {
+        expect(verb).toBe("fetch");
+        note(`itx.cd(${path}).fetch`, request);
+        return answer();
+      },
+    }),
+  };
+  const connections = { memoized: (_key: unknown, _held: boolean, make: () => unknown) => make() };
+  const scope = { itx, path: spelledOn, caller: () => ({ path: callerPath }), connections };
+  const connect = libraryRoots.connectToCapnweb.build(scope as never) as unknown as (
+    url: string,
+    options: object,
+  ) => Promise<{ append(...args: unknown[]): Promise<unknown> }>;
+  const remote = await connect("https://dash.example.com/meld", {
+    transport: "batch",
+    headers: { authorization: 'Bearer getSecret("/secrets/meld.iterate.example.com", { field: "accessToken" })' },
+  });
+  await expect(remote.append("/room", [])).rejects.toThrow(/503/);
+  return sent;
+}
+
+test("connectToCapnweb spelled on another context sends through that context's fetch, with the caller's headers", async () => {
+  const sent = await capnwebFrom("/", "/meld-proof/room");
+  expect(sent).toEqual([
+    {
+      via: "itx.cd(/).fetch",
+      method: "POST",
+      url: "https://dash.example.com/meld",
+      authorization: 'Bearer getSecret("/secrets/meld.iterate.example.com", { field: "accessToken" })',
+    },
+  ]);
+});
+
+test("connectToCapnweb on the caller's own context sends through its own fetch, as before", async () => {
+  const sent = await capnwebFrom("/meld-proof/room", "/meld-proof/room");
+  expect(sent.map((each) => each.via)).toEqual(["own fetch"]);
+});
