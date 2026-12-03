@@ -2106,9 +2106,10 @@ export type CatalogWatches = {
  *  `list()` the mind catalog, `create(path)` the creation saga on that path (the parent link the
  *  caller's context writes first, then the processor row, the request, the terminal fact — created,
  *  or create-failed thrown), `delete(path)` the deletion saga (the request, `deleted` cross-posted to
- *  `/`, the row disabled). A relative `path` means the caller's. `get` and `list` reach the whole
- *  mind; `create` and `delete` only paths strictly beneath the caller's context (FORBIDDEN). An
- *  entity whose creation has not landed refuses its handle's verbs and `delete` (NOT_CREATED). */
+ *  `/`, the row disabled). A relative `path` means the caller's. Every verb reaches the whole mind:
+ *  an agent creates `/repos/x`. `create` refuses only the caller's own path and its ancestors
+ *  (FORBIDDEN): the new context's parent link would point beneath itself. An entity whose
+ *  creation has not landed refuses its handle's verbs and `delete` (NOT_CREATED). */
 export type EntityCollectionApi<Handle> = {
   get(path: string): Handle;
   list(): Promise<{ path: string; createdAt: string }[]>;

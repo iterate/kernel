@@ -170,36 +170,33 @@ function entityRoot<Handle>(
   collection: "repos" | "workspaces" | "sandboxes",
   contract: EntityContract,
 ): EntityRoot<Handle> {
-  // Creating and deleting reach only strictly beneath the caller's origin, stamped by the platform:
-  // this is what bounds a jail granted the collection. `get` and `list` stay mind-wide.
-  const beneathTheOrigin = (verb: "create" | "delete", path: string) => {
+  // Creating and deleting reach the whole mind, as `get` and `list` do: an agent makes `/repos/x`.
+  const absoluteOf = (path: string) => {
     const origin = originOf(deps.caller(), deps.path);
-    const absolute = resolveContextPath(origin, path);
-    if (!isStrictlyBeneath(origin, absolute))
-      throw codedError(
-        "FORBIDDEN",
-        `${collection}.${verb}(${JSON.stringify(path)}) from ${JSON.stringify(origin)}: a context creates and deletes only beneath itself`,
-      );
-    return { origin, absolute };
+    return { origin, absolute: resolveContextPath(origin, path) };
   };
   return {
     get: (path) =>
       entityHandle(itx, path, name, contract, deps.caller(), deps.path) as InvokeHandle & Handle,
     list: () =>
       mindFacet(itx, [[collection], ["list"]]) as Promise<{ path: string; createdAt: string }[]>,
-    // The saga writes the parent link `itx ⇒ itx.builtins.cd(creator)` on the new context; it points
-    // up, so it closes no cycle.
+    // The saga writes the parent link `itx ⇒ itx.builtins.cd(creator)` on the new context. A link
+    // from a context to itself or to one beneath it would close a cycle, so that alone is refused.
     create: async (path) => {
-      const { origin, absolute } = beneathTheOrigin("create", path);
+      const { origin, absolute } = absoluteOf(path);
+      if (absolute === origin || isStrictlyBeneath(absolute, origin))
+        throw codedError(
+          "FORBIDDEN",
+          `${collection}.create(${JSON.stringify(path)}) from ${JSON.stringify(origin)}: a context creates neither itself nor its own ancestor`,
+        );
       return mindFacet(itx, [[collection], ["create", absolute, { creator: origin }]]) as Promise<{
         path: string;
       }>;
     },
     delete: async (path) =>
-      mindFacet(itx, [
-        [collection],
-        ["delete", beneathTheOrigin("delete", path).absolute],
-      ]) as Promise<{ path: string }>,
+      mindFacet(itx, [[collection], ["delete", absoluteOf(path).absolute]]) as Promise<{
+        path: string;
+      }>,
   };
 }
 
