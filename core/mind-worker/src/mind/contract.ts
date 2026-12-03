@@ -192,6 +192,8 @@ export const MindContract = defineProcessorContract({
     "events.iterate.com/mind/identity-record-refused",
     "events.iterate.com/repo/created",
     "events.iterate.com/repo/deleted",
+    "events.iterate.com/repo/archived",
+    "events.iterate.com/repo/restored",
     "events.iterate.com/workspace/created",
     "events.iterate.com/workspace/deleted",
     "events.iterate.com/sandbox/created",

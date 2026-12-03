@@ -53,9 +53,66 @@ test("a create after a failed one is a new attempt, not the failed request again
   });
 });
 
-function collectionOver(context: object) {
+test("deleting a repo archives it, creating it again restores it, and nothing is torn down", async () => {
+  const REPO = "/repos/x";
+  const own = memoryStream(REPO);
+  const root = memoryStream("/");
+  let state: object = { creation: { status: "created", offset: 1 }, deletion: null };
+  const disable = vi.fn();
+  const context = {
+    invoke: async () => ({ state }),
+    processors: { enable: async () => {}, disable, list: async () => [{ name: "repo" }] },
+    append: async (...inputs: StreamEventInput[]) => own.stream.append(...inputs),
+  };
+  const repos = new EntityCollectionRpcTarget(
+    "repo",
+    () =>
+      ({
+        cd: (path: string) => (path === "/" ? { append: root.stream.append } : context),
+        [Symbol.dispose]() {},
+      }) as never,
+    async () => ({}) as never,
+  );
+  const facts = (events: StreamEvent[]) =>
+    events.map(({ type, payload, idempotencyKey }) => ({ type, payload, idempotencyKey }));
+  const archived = {
+    type: "events.iterate.com/repo/archived",
+    payload: { path: REPO },
+    idempotencyKey: `repo/archived:${REPO}:0`,
+  };
+  expect(await repos.delete(REPO)).toEqual({ path: REPO });
+  // a call that lost its answer, made again before the state moved: the same keyed facts
+  expect(await repos.delete(REPO)).toEqual({ path: REPO });
+  expect(facts(own.events)).toEqual([archived]);
+  expect(facts(root.events)).toEqual([archived]);
+  expect(disable).not.toHaveBeenCalled();
+
+  state = { ...state, archived: { offset: 2 } };
+  await repos.delete(REPO);
+  expect(own.events).toHaveLength(1);
+  const restored = {
+    type: "events.iterate.com/repo/restored",
+    payload: { path: REPO },
+    idempotencyKey: `repo/restored:${REPO}:2`,
+  };
+  expect(await repos.create(REPO, { creator: "/" })).toEqual({ path: REPO });
+  expect(facts(own.events)).toEqual([archived, restored]);
+  expect(facts(root.events)).toEqual([archived, restored]);
+
+  // archived again after the restoring: a new fact, keyed by the restoring
+  state = { ...state, archived: null, restoredAt: 3 };
+  await repos.delete(REPO);
+  expect(facts(own.events).at(-1)?.idempotencyKey).toBe(`repo/archived:${REPO}:3`);
+});
+
+test("a repo that was never made is not archived", async () => {
+  const repos = collectionOver({ invoke: async () => ({ state: { creation: null } }) }, "repo");
+  await expect(repos.delete("/repos/x")).rejects.toMatchObject({ code: "NOT_CREATED" });
+});
+
+function collectionOver(context: object, slug: "workspace" | "repo" = "workspace") {
   return new EntityCollectionRpcTarget(
-    "workspace",
+    slug,
     () => ({ cd: () => context, [Symbol.dispose]() {} }) as never,
     async () => ({}) as never,
   );

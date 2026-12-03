@@ -15,7 +15,6 @@ export interface ArtifactsNamespace {
   create(name: string, options?: { setDefaultBranch?: string }): Promise<ArtifactCreateResult>;
   get(name: string): Promise<ArtifactRepoHandle>;
   list(options?: { limit?: number; cursor?: string }): Promise<ArtifactListResult>;
-  delete(name: string): Promise<boolean>;
 }
 interface ArtifactCreateResult {
   token: string;
@@ -270,16 +269,11 @@ export function mindScopedArtifacts(input: { namespace: ArtifactsNamespace }): C
         ...(page.cursor !== undefined && { cursor: page.cursor }),
       };
     },
+    // No code of a mind deletes an Artifacts repo: a wrong call would lose it for good.
     delete: async (path) => {
-      const name = repoArtifactName(path);
-      try {
-        return await retryingOnePlatformFailure("delete", name, () =>
-          answeredInTime(`delete(${name})`, input.namespace.delete(name)),
-        );
-      } catch (error) {
-        if (!isRepoNotFound(error)) throw error;
-        return false;
-      }
+      throw refusal(
+        `delete(${JSON.stringify(path)}) is not implemented: itx.repos.delete(path) archives a repo and deletes nothing, and whoever owns the Cloudflare account deletes an Artifacts repo with Cloudflare's own API`,
+      );
     },
   };
 }

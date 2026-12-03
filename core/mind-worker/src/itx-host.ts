@@ -60,7 +60,7 @@ defineItxHost({
   get mindId() {
     return config().mindId;
   },
-  // The repo's row is unfiltered: its at-head pass retries a failed teardown.
+  // The repo's row is unfiltered: its at-head pass lands a push that is owed.
   firstPartyFacets: {
     mind: {
       className: "MindFacet",

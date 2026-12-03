@@ -151,6 +151,17 @@ class RepoProcessor extends EntityLifecycleProcessor<RepoState> {
       if (ref !== REF || !after || after === ZERO_OID) return undefined;
       return { ...args.state, mainPushedTo: after, mainPushedAt: args.event.offset };
     }
+    // Archiving is the repo's whole delete: a request to delete does nothing, so nothing is torn
+    // down. A log from before holds its `repo/deleted`, which stays a death.
+    if (args.event.type === "events.iterate.com/repo/delete-requested") return undefined;
+    if (args.event.type === "events.iterate.com/repo/archived")
+      return args.state.creation?.status !== "created" || args.state.deletion || args.state.archived
+        ? undefined
+        : { ...args.state, archived: { offset: args.event.offset } };
+    if (args.event.type === "events.iterate.com/repo/restored")
+      return args.state.archived
+        ? { ...args.state, archived: null, restoredAt: args.event.offset }
+        : undefined;
     if (args.event.type !== "events.iterate.com/repo/origin-set") return super.reduce(args);
     const { origin } = OriginSet.parse(args.event.payload);
     // a fact appended around `setOrigin` is held to its rules
@@ -171,7 +182,14 @@ class RepoProcessor extends EntityLifecycleProcessor<RepoState> {
   override processEvent(args: ProcessEventArgs<RepoState>): undefined {
     super.processEvent(args);
     const { state, delivery, runInBackground } = args;
-    if (!delivery.caughtUp || state.creation?.status !== "created" || state.deletion) return;
+    // an archived repo lands no push: the push stays owed, and lands when the repo is restored
+    if (
+      !delivery.caughtUp ||
+      state.creation?.status !== "created" ||
+      state.deletion ||
+      state.archived
+    )
+      return;
     this.#pushedTo =
       state.mainPushedTo && state.mainPushedAt !== null
         ? { oid: state.mainPushedTo, at: state.mainPushedAt }
@@ -255,13 +273,10 @@ export class RepoFacet extends StreamProcessorDurableObject<
     () => this.getItx(),
     () => this.#path,
     {
+      // No teardown: a repo is archived, never deleted (the contract's `repo/archived`).
       provision: async (path) => {
         using itx = this.getItx();
         return await itx.builtins.cfArtifacts.create(path);
-      },
-      teardown: async (path) => {
-        using itx = this.getItx();
-        return await itx.builtins.cfArtifacts.delete(path);
       },
     },
   );
@@ -415,6 +430,18 @@ export class RepoFacet extends StreamProcessorDurableObject<
     return path;
   }
 
+  /** Before a write: an archived repo is read, and not written. */
+  async #writable(): Promise<string> {
+    const path = this.#path;
+    const { state } = await this.snapshot();
+    assertCreated("repo", path, state);
+    if (state.archived)
+      throw new Error(
+        `repo ${path}: archived — itx.repos.create(${JSON.stringify(path)}) restores it`,
+      );
+    return path;
+  }
+
   async tip(): Promise<string | null> {
     await this.#created();
     return (await this.#fresh()).tip;
@@ -424,7 +451,7 @@ export class RepoFacet extends StreamProcessorDurableObject<
   // it, and its commits have no fact on a new mind's log.
   announceTip(): Promise<string | null> {
     return this.#serialized(async () => {
-      const path = await this.#created();
+      const path = await this.#writable();
       const [newest] = await this.log({ limit: 1 });
       if (!newest) return null;
       await this.#tipFact(path, newest);
@@ -615,7 +642,7 @@ export class RepoFacet extends StreamProcessorDurableObject<
     author?: { name: string; email: string };
     parent?: string | null;
   }): Promise<{ commitOid: string | null; changedPaths: string[] }> {
-    const path = await this.#created();
+    const path = await this.#writable();
     if (input.changes.length === 0) throw new Error("repo.commitFiles: changes must name a file");
     const parent = z
       .string()
@@ -780,7 +807,7 @@ export class RepoFacet extends StreamProcessorDurableObject<
   }
 
   async setOrigin(url: string | null): Promise<{ origin: string | null }> {
-    const path = await this.#created();
+    const path = await this.#writable();
     const origin = z.string().min(1).nullable().parse(url);
     const refused = origin && originRefusal(origin);
     if (refused) throw codedError("INVALID_INPUT", `repo ${path}: ${refused}`);
@@ -808,7 +835,7 @@ export class RepoFacet extends StreamProcessorDurableObject<
     return this.#serialized(() => this.#pull(options, egress));
   }
   async #pull(options: unknown, egress: Egress | undefined): Promise<RepoSyncResult> {
-    const path = await this.#created();
+    const path = await this.#writable();
     const { remote, force, overLeftover, ref = REF } = await this.#syncOptions(options, egress);
     const artifacts = await this.#transport("write");
     const [ours = null, theirs = null] = await Promise.all([
@@ -916,7 +943,7 @@ export class RepoFacet extends StreamProcessorDurableObject<
     options?: { remote?: string; force?: boolean },
     egress?: Egress,
   ): Promise<RepoSyncResult> {
-    const path = await this.#created();
+    const path = await this.#writable();
     const { remote, force, ref, overLeftover } = await this.#syncOptions(options, egress);
     if (ref) throw codedError("INVALID_INPUT", `repo ${path}: a push sends main, and takes no ref`);
     if (overLeftover)

@@ -4,6 +4,7 @@ import { codedError, errorCode, resolveContextPath } from "iterate/lib";
 import type { StreamEvent } from "iterate/stream/processor";
 import type { ItxEntrypointScope } from "core-itx";
 import type { MindState } from "./contract.ts";
+import type { RepoState } from "../repo/contract.ts";
 import {
   entityPlural,
   type EntityCreationAndDeletionState,
@@ -34,7 +35,28 @@ export class EntityCollectionRpcTarget extends RpcTarget {
 
   async #state(context: { invoke(steps: (string | unknown[])[]): unknown }) {
     const snapshot = await context.invoke(["itx", "facets", ["get", this.slug], ["snapshot"]]);
-    return (snapshot as { state: EntityCreationAndDeletionState }).state;
+    // a repo's state says whether it is archived; a state from before the field has no such key
+    return (snapshot as { state: EntityCreationAndDeletionState & Partial<RepoState> }).state;
+  }
+
+  /** A REPO IS ARCHIVED, NEVER DELETED: `repo/archived` and `repo/restored` are facts that this
+   *  collection writes, with no request and nothing to tear down. `/` first, for the catalog, and
+   *  then the repo's own log, which closes the obligation: a call that lost its answer between the
+   *  two appends the same keyed facts again. */
+  async #certifyRepo(
+    context: { append(...events: object[]): unknown },
+    fact: "archived" | "restored",
+    path: string,
+    after: number,
+  ): Promise<void> {
+    const certificate = {
+      type: `events.iterate.com/repo/${fact}`,
+      payload: { path },
+      idempotencyKey: `repo/${fact}:${path}:${after}`,
+    };
+    using itx = this.getItx();
+    await itx.cd("/").append(certificate);
+    await context.append(certificate);
   }
 
   // A wake record found after a slice timed out is an incarnation the timed-out wait never saw.
@@ -110,7 +132,11 @@ export class EntityCollectionRpcTarget extends RpcTarget {
     const context = itx.cd(path);
     const state = await this.#state(context);
     if (state.deletion) throw new Error(`${this.slug} ${path}: deleted — not re-creatable`);
-    if (state.creation?.status === "created") return { path };
+    if (state.creation?.status === "created") {
+      // creating an archived repo restores it
+      if (state.archived) await this.#certifyRepo(context, "restored", path, state.archived.offset);
+      return { path };
+    }
     let requestedAtOffset: number;
     if (state.creation?.status === "requested") requestedAtOffset = state.creation.offset;
     else {
@@ -153,6 +179,13 @@ export class EntityCollectionRpcTarget extends RpcTarget {
     using itx = this.getItx();
     const context = itx.cd(path);
     const state = await this.#state(context);
+    if (this.slug === "repo" && !state.deletion) {
+      if (state.creation?.status !== "created")
+        throw codedError("NOT_CREATED", `repo ${path}: not created — nothing to archive`, { path });
+      // The row stays: the archived repo is read, and restored by `create`.
+      if (!state.archived) await this.#certifyRepo(context, "archived", path, state.restoredAt ?? 0);
+      return { path };
+    }
     if (state.deletion?.status !== "deleted") {
       if (state.creation?.status !== "created")
         throw codedError("NOT_CREATED", `${this.slug} ${path}: not created — nothing to delete`, {

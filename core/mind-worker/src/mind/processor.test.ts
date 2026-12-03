@@ -1388,6 +1388,27 @@ function configuredEvent(changed: object) {
   };
 }
 
+test("an archived repo leaves the mind's catalog, and a restored one is listed again", () => {
+  const processor = reducingProcessor();
+  const after = (state: MindState, fact: string, offset: number) =>
+    processor.reduce({
+      event: {
+        type: `events.iterate.com/repo/${fact}`,
+        offset,
+        payload: { path: "/repos/x" },
+        createdAt: `2026-12-0${offset}T00:00:00.000Z`,
+      },
+      state,
+    } as unknown as Parameters<MindProcessor["reduce"]>[0]) as MindState;
+  const born = after(MindContract.initialState(), "created", 1);
+  expect(born.repos).toEqual({ "/repos/x": { createdAt: "2026-12-01T00:00:00.000Z" } });
+  const archived = after(born, "archived", 2);
+  expect(archived.repos).toEqual({});
+  expect(after(archived, "restored", 3).repos).toEqual({
+    "/repos/x": { createdAt: "2026-12-03T00:00:00.000Z" },
+  });
+});
+
 /** A processor that only reduces: it reaches no context and no publisher. */
 const reducingProcessor = () =>
   new MindProcessor(

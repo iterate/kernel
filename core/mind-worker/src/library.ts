@@ -85,7 +85,7 @@ export const libraryRoots = {
   },
   repos: {
     description:
-      "git on Artifacts; `/repos/config` is the mind's code: `repos.get(path).readFile(f)` · `commitFiles({ message, changes, parent? })` with whole files (edit the text in your script: `replace`, a regex) · `repos.list()`",
+      "git on Artifacts; `/repos/config` is the mind's code: `repos.get(path).readFile(f)` · `commitFiles({ message, changes, parent? })` with whole files (edit the text in your script: `replace`, a regex) · `repos.list()` · `repos.delete(path)` ARCHIVES the repo and deletes nothing: it leaves the list, is still read and takes no write, and `repos.create(path)` restores it",
     build: (
       scope,
     ): EntityRoot<EntityHandle<RepoFacet, (typeof repoVerbs)[number], typeof RepoContract>> =>

@@ -179,12 +179,16 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
               ...state,
               creation: { status: "failed", offset: event.offset, error: event.payload.error },
             };
+      // a restored repo is listed again, from the day of its restoring
+      case "events.iterate.com/repo/restored":
       case "events.iterate.com/repo/created":
         if (state.repos[event.payload.path]) return undefined;
         return {
           ...state,
           repos: { ...state.repos, [event.payload.path]: { createdAt: event.createdAt } },
         };
+      // an archived repo leaves the catalog, as one deleted before 3 Dec 2026 did
+      case "events.iterate.com/repo/archived":
       case "events.iterate.com/repo/deleted": {
         if (!state.repos[event.payload.path]) return undefined;
         const { [event.payload.path]: _gone, ...repos } = state.repos;

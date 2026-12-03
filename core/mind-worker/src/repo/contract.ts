@@ -51,24 +51,42 @@ export const RepoState = EntityCreationAndDeletionState.extend({
   /** The offset of that `repo/pushed` on the repo's log: each push is owed on its own, so a force
    *  push back to a commit pushed before is owed again. */
   mainPushedAt: z.number().nullable().default(null),
+  /** Set by `repo/archived` and cleared by `repo/restored`: an archived repo is read and not
+   *  written. A state reduced before the field existed has no such key. */
+  archived: z.object({ offset: z.number().int().positive() }).nullable().default(null),
+  /** The offset of the newest `repo/restored`: the next archiving is keyed by it. */
+  restoredAt: z.number().nullable().default(null),
 });
 export type RepoState = z.infer<typeof RepoState>;
 
 const lifecycle = entityLifecycle("repo");
+const PathPayload = z.object({ path: z.string().min(1) });
 
 export const RepoContract = defineProcessorContract({
   ...lifecycle,
   stateSchema: RepoState,
   consumes: [
     ...lifecycle.consumes,
+    "events.iterate.com/repo/archived",
+    "events.iterate.com/repo/restored",
     "events.iterate.com/repo/origin-set",
     "events.iterate.com/repo/pushed",
   ],
   version: "3",
   description:
-    "A repo: its creation and deletion, the commits that landed through it, and its origin.",
+    "A repo: its creation, whether it is archived, the commits that landed through it, and its origin.",
   events: {
     ...lifecycle.events,
+    "events.iterate.com/repo/archived": {
+      description:
+        "The repo was archived (`itx.repos.delete(path)`): on the repo's path, and cross-posted to / for the mind catalog, which drops the entry, hence it names the path. NOTHING IS DELETED: the Artifacts repo, its commits and this log stay. An archived repo is read (`readFile`, `files`, `log`) and not written, and `itx.repos.create(path)` restores it. A repo is never deleted through itx: `repo/delete-requested` does nothing since 3 Dec 2026, and whoever owns the Cloudflare account deletes an Artifacts repo with Cloudflare's own API.",
+      payloadSchema: PathPayload,
+    },
+    "events.iterate.com/repo/restored": {
+      description:
+        "An archived repo was restored (`itx.repos.create(path)`): on the repo's path, and cross-posted to / for the mind catalog, which lists it again, hence it names the path.",
+      payloadSchema: PathPayload,
+    },
     "events.iterate.com/repo/origin-set": {
       description:
         "The remote the repo remembers as origin (`repo.setOrigin(url)`), which `pull()` and `push()` default to; null forgets it. A git URL whose userinfo may hold a secret placeholder, never a token.",

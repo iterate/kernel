@@ -1183,8 +1183,10 @@ export interface CfArtifactsApi {
     repos: { path: string }[];
     cursor?: string;
   }>;
-  /** True when the repo existed; false when it was already gone. */
-  delete(path: string): Promise<boolean>;
+  /** NOT IMPLEMENTED: it throws. No code of a mind deletes an Artifacts repo;
+   *  `itx.repos.delete(path)` archives one, and whoever owns the Cloudflare account deletes an
+   *  Artifacts repo with Cloudflare's own API. */
+  delete(path: string): Promise<never>;
 }
 
 /** `connectToMcp`'s options: headers every request carries (`getSecret(…)` placeholders substitute
@@ -2109,7 +2111,10 @@ export type CatalogWatches = {
  *  `/`, the row disabled). A relative `path` means the caller's. Every verb reaches the whole mind:
  *  an agent creates `/repos/x`. `create` refuses only the caller's own path and its ancestors
  *  (FORBIDDEN): the new context's parent link would point beneath itself. An entity whose
- *  creation has not landed refuses its handle's verbs and `delete` (NOT_CREATED). */
+ *  creation has not landed refuses its handle's verbs and `delete` (NOT_CREATED).
+ *  A REPO IS ARCHIVED, NEVER DELETED: `repos.delete(path)` writes `repo/archived` and deletes
+ *  nothing. The archived repo leaves `list()`, is still read (`readFile`, `files`, `log`) and
+ *  refuses each write, and `repos.create(path)` restores it. */
 export type EntityCollectionApi<Handle> = {
   get(path: string): Handle;
   list(): Promise<{ path: string; createdAt: string }[]>;

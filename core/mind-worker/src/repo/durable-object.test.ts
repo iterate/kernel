@@ -454,6 +454,7 @@ function repoWith(oids: string[]) {
   own.stream.append({ type: "events.iterate.com/repo/created", payload: { path: PATH } });
   const repo = {
     facet: host(),
+    own,
     storage,
     set gitLogError(words: string) {
       state.gitLogError = words;
@@ -648,3 +649,38 @@ function pktBytes(payload: Uint8Array): Uint8Array {
   const length = new TextEncoder().encode((payload.length + 4).toString(16).padStart(4, "0"));
   return Uint8Array.of(...length, ...payload);
 }
+
+// ── a repo is archived, never deleted ──
+
+test("a repo is archived and restored by its facts, and a request to delete it does nothing", () => {
+  const { processor } = repoWith([TIP]).facet;
+  const after = (state: ReturnType<typeof RepoContract.initialState>, offset: number, fact: string) =>
+    processor.reduce({
+      event: committedEvent(offset, `events.iterate.com/repo/${fact}`, { path: PATH }),
+      state,
+    });
+  const born = after(RepoContract.initialState(), 1, "created")!;
+  expect(after(born, 2, "delete-requested")).toBeUndefined();
+  const archived = after(born, 2, "archived")!;
+  expect(archived).toMatchObject({ archived: { offset: 2 }, deletion: null });
+  expect(after(archived, 3, "archived")).toBeUndefined();
+  expect(after(archived, 3, "restored")).toMatchObject({ archived: null, restoredAt: 3 });
+  // a repo that was never made, and one that is not archived
+  expect(after(RepoContract.initialState(), 1, "archived")).toBeUndefined();
+  expect(after(born, 2, "restored")).toBeUndefined();
+});
+
+test("an archived repo is read and not written, and a restored one is written again", async () => {
+  const repo = repoWith([TIP]);
+  await repo.facet.setOrigin("https://example.com/a.git");
+  repo.own.stream.append({ type: "events.iterate.com/repo/archived", payload: { path: PATH } });
+  expect(await repo.facet.origin()).toBe("https://example.com/a.git");
+  await expect(repo.facet.setOrigin(null)).rejects.toThrow(
+    'repo /repos/config: archived — itx.repos.create("/repos/config") restores it',
+  );
+  await expect(
+    repo.facet.commitFiles({ message: "m", changes: [{ path: "a", content: "a" }] }),
+  ).rejects.toThrow(/archived/);
+  repo.own.stream.append({ type: "events.iterate.com/repo/restored", payload: { path: PATH } });
+  expect(await repo.facet.setOrigin(null)).toEqual({ origin: null });
+});
