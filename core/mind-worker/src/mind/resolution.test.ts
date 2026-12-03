@@ -262,3 +262,29 @@ test("a module's graph is kept where its load reads it, and one that is kept for
   await tree.keepModules("config/worker.ts", "config/words.ts");
   expect(puts.filter((key) => key.startsWith("produced-modules-2/"))).toEqual([...kept, kept[0]]);
 });
+
+test("loads that are prepared at once in a new isolate serialise the platform's modules once: a context's birth starts every facet at once", async () => {
+  vi.resetModules();
+  const fresh = await import("../context/worker-loader.ts");
+  const { default: platform } = await import("../generated/platform-modules.js");
+  const serialised = vi.spyOn(JSON, "stringify");
+  try {
+    const prepared = await Promise.all(
+      Array.from({ length: 250 }, () =>
+        fresh.prepareConfinedWorker({
+          kind: "facet",
+          owner: "/",
+          where: "facets.get",
+          source: FILES,
+          cacheKey: "one",
+        } as unknown as Parameters<typeof prepareConfinedWorker>[0]),
+      ),
+    );
+    expect(new Set(prepared.map(({ loaderId }) => loaderId)).size).toBe(1);
+    const holdsTheModules = (value: unknown) =>
+      value === platform.modules || (Array.isArray(value) && value.includes(platform.modules));
+    expect(serialised.mock.calls.filter(([value]) => holdsTheModules(value))).toHaveLength(1);
+  } finally {
+    serialised.mockRestore();
+  }
+});

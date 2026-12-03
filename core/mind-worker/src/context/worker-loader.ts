@@ -109,7 +109,9 @@ const LOADED_CODE_FORMAT = 4;
 // (iterate/mind-identity-log `published`).
 let platformIdentity: string | undefined;
 // Never the deploy: a deploy that changes none of these keeps every loaded identity, so no facet
-// restarts for it.
+// restarts for it. The platform's modules (0.7 MB) go in as their content hash, which is made once
+// and synchronously: a context's birth starts every facet at once in an isolate that may be new,
+// and 250 hashings under way, each holding its own copy of the modules, exceed the isolate's memory.
 const platformCodeIdentity = async () =>
   (platformIdentity ||= await sha256Hex(
     JSON.stringify([
@@ -117,7 +119,7 @@ const platformCodeIdentity = async () =>
       COMPATIBILITY_DATE,
       SDK_REQUIRED_COMPATIBILITY_FLAGS,
       DEFAULT_BASE_COMPATIBILITY_FLAGS,
-      PLATFORM_MODULES.modules,
+      contentHashOfWorkerModules(PLATFORM_MODULES.modules),
     ]),
   ));
 
