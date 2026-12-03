@@ -501,6 +501,8 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
       for (const { path } of config.repos) {
         const name = path.slice("/repos/".length);
         yield* ArtifactsRepoSubscription(`RepoEvents-${name}`, {
+          // a new logical id takes a new name with it: by the name the delete of the old row
+          // sees that the subscription was taken over (./artifacts-repo-subscription.ts)
           name: `${names.cloudflareEvents}-repo-${name}`,
           namespace: repos.namespace,
           // the repo's name in Artifacts (core/mind-worker src/context/cf-artifacts.ts)

@@ -105,10 +105,34 @@ export const ArtifactsRepoSubscriptionProvider = () =>
         yield* queues.patchSubscription({ ...wanted, accountId, subscriptionId: observed.id });
       return { subscriptionId: observed.id };
     }),
-    delete: Effect.fn(function* ({ output }) {
+    delete: Effect.fn(function* ({ olds, output }) {
       const { accountId } = yield* yield* Cloudflare.CloudflareEnvironment;
-      yield* queues
-        .deleteSubscription({ accountId, subscriptionId: output.subscriptionId })
-        .pipe(Effect.catchTag("SubscriptionNotFound", () => Effect.void));
+      yield* subscriptionDropped({ accountId, olds, output });
     }),
   });
+
+/** The delete. A RESOURCE THAT ANOTHER ONE TOOK OVER DELETES NOTHING. Cloudflare takes one
+ *  subscription for a repo, so a resource that is declared under a new id for the same repo and
+ *  queue (`ConfigRepoEvents` became `RepoEvents-config`) adopts the subscription of the old one
+ *  in its reconcile, and gives it its own name. Alchemy deletes the old row after that: the
+ *  subscription then no longer has the old row's name, and it stays. So a resource that gets a
+ *  new id gets a new name with it (./stack.ts). */
+export const subscriptionDropped = Effect.fn(function* (input: {
+  accountId: string;
+  olds: { name: string };
+  output: { subscriptionId: string };
+}) {
+  const { accountId, olds } = input;
+  const { subscriptionId } = input.output;
+  const live = yield* queues
+    .getSubscription({ accountId, subscriptionId })
+    .pipe(Effect.catchTag("SubscriptionNotFound", () => Effect.undefined));
+  if (!live) return;
+  if (live.name !== olds.name)
+    return yield* Effect.logWarning(
+      `The event subscription ${subscriptionId} is now named ${live.name}, not ${olds.name}: another resource of the stack took it over, so it is not deleted.`,
+    );
+  yield* queues
+    .deleteSubscription({ accountId, subscriptionId })
+    .pipe(Effect.catchTag("SubscriptionNotFound", () => Effect.void));
+});
