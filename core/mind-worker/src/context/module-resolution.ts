@@ -562,8 +562,11 @@ export function loaderModules(modules: ModuleMap): WorkerLoaderWorkerCode["modul
 }
 
 export const LOADED_WORKER_MODULE = "node_modules/.platform/loaded-worker.js";
+export const LOADED_ENTRY_MODULE = "node_modules/.platform/entry.js";
 
-// on the main module's first line, so its lines keep their numbers
+// Wraps every loaded worker's main module in a generated platform entry that exports `default`
+// (`Stateless`, a `WorkerEntrypoint`) and `Stateful` (a `DurableObject`), keeping the author's
+// main module untouched (so its line numbers never shift).
 export function enteredThroughPlatform(
   resolved: { mainModule: string; modules: ModuleMap; compatibilityFlags?: string[] },
   platform: PlatformModules,
@@ -571,11 +574,22 @@ export function enteredThroughPlatform(
   const modules = { ...resolved.modules };
   addPlatformModules(modules, [LOADED_WORKER_MODULE], platform);
   const { mainModule } = resolved;
-  const platformFirst = JSON.stringify(relativeSpecifier(mainModule, LOADED_WORKER_MODULE));
   const main = modules[mainModule];
   if (typeof main !== "string") throw new Error(`the main module ${mainModule} is not code`);
-  modules[mainModule] = `import ${platformFirst}; ${main}`;
-  return { mainModule, modules, compatibilityFlags: resolved.compatibilityFlags };
+  const authorSpecifier = JSON.stringify(relativeSpecifier(LOADED_ENTRY_MODULE, mainModule));
+  modules[LOADED_ENTRY_MODULE] = [
+    'import { hosts } from "./loaded-worker.js";',
+    `import * as code from ${authorSpecifier};`,
+    `const { Stateless, Stateful } = hosts(code, ${JSON.stringify(mainModule)});`,
+    "export { Stateful };",
+    "export default Stateless;",
+    "",
+  ].join("\n");
+  return {
+    mainModule: LOADED_ENTRY_MODULE,
+    modules,
+    compatibilityFlags: resolved.compatibilityFlags,
+  };
 }
 
 type DependencyGraph = { modules: CodeModules; platformModules: string[] };

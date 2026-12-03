@@ -90,8 +90,14 @@ export async function callMcpTarget(
 /** The method `name` that the class of `value` declares, below `Object`, `RpcTarget` and
  *  `base` (a class's prototype). */
 function declaredMethod(value: object, name: string, base?: object) {
+  const proto = Object.getPrototypeOf(value);
+  if (proto === Object.prototype || proto === null) {
+    if (!Object.hasOwn(value, name)) return undefined;
+    const member = Object.getOwnPropertyDescriptor(value, name)?.value as unknown;
+    return typeof member === "function" ? (member as (...args: unknown[]) => unknown) : undefined;
+  }
   for (
-    let prototype: unknown = Object.getPrototypeOf(value);
+    let prototype: unknown = proto;
     prototype &&
     prototype !== Object.prototype &&
     prototype !== RpcTarget.prototype &&

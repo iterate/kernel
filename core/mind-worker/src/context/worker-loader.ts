@@ -65,9 +65,18 @@ const loaderIdGenerations = new Map<
   {
     generation: number;
     dead: boolean;
-    recovery?: { itxEntrypoint: Fetcher; modules: Promise<ProducedWorker> };
+    recovery?: { owner: object | undefined; modules: Promise<ProducedWorker> };
   }
 >();
+
+const contentShaByModules = new WeakMap<WorkerModules, string>();
+async function contentShaOf(modules: WorkerModules): Promise<string> {
+  const cached = contentShaByModules.get(modules);
+  if (cached) return cached;
+  const sha = await sha256Hex(JSON.stringify(modules));
+  contentShaByModules.set(modules, sha);
+  return sha;
+}
 
 // a Worker may not make random values in global scope
 let retiredGenerationSalt: string | undefined;
@@ -85,8 +94,8 @@ const packageReadOf = new WeakSet<WorkerModules>();
 // KV takes one write per key per second
 const keepsInFlight = new Set<string>();
 
-// `nodejs_als` carries a call's cause; `allow_irrevocable_stub_storage` lets loaded code persist its
-// `env.ITX` stub.
+// `nodejs_als` carries a call's cause and ambient fetch egress; `allow_irrevocable_stub_storage`
+// lets `Stateful` facets hold the `itx` loopback stub handed to `open(itx, root?)`.
 const SDK_REQUIRED_COMPATIBILITY_FLAGS = ["nodejs_als", "allow_irrevocable_stub_storage"] as const;
 // Node compat stays off by default: this compat date would turn v2 on, and it adds ~0.7 ms to every
 // cold load. A declaring worker replaces this base with its own list.
@@ -104,7 +113,7 @@ function applySdkCompatibilityFlags(declared: string[] | undefined, where: strin
 
 // Bump when a change here, in module-resolution.ts, or to sucrase or es-module-lexer, changes what a
 // source produces or which files a resolution reads: memos are kept under this format.
-const LOADED_CODE_FORMAT = 4;
+const LOADED_CODE_FORMAT = 5;
 // The hash is kept, never the hashing under way: a promise belongs to the request that made it
 // (iterate/mind-identity-log `published`).
 let platformIdentity: string | undefined;
@@ -135,11 +144,16 @@ export async function prepareConfinedWorker(
     if (!isWorkerModules(files)) throw new Error(`${where}: a source is its files, path → code`);
     return files;
   };
-  // tagged, so no cacheKey takes the id a module identity names
+  // Tagged, so no cacheKey takes the id a module identity names. A caller-chosen `cacheKey`
+  // (not platform-vouched) stays scoped to `[iterateContextName, cacheKey]` as JSON (never a
+  // `:`-joined string, since a context path may contain `:`) so a jailed context cannot plant
+  // code under a key another context later runs.
   const named = opts.moduleIdentity
     ? `module:${opts.moduleIdentity}`
     : cacheKey
-      ? `key:${cacheKey}`
+      ? opts.vouched
+        ? `key:${cacheKey}`
+        : `ckey:${JSON.stringify([opts.iterateContextName, cacheKey])}`
       : undefined;
   let sourceVersion: string;
   let getModules: () => Promise<ObtainedModules> | ObtainedModules;
@@ -152,9 +166,10 @@ export async function prepareConfinedWorker(
       readPackage(modules, where);
       packageReadOf.add(modules);
     }
-    sourceVersion = named || `content:${contentHashOfWorkerModules(modules)}`;
+    const sha = named ? undefined : await contentShaOf(modules);
+    sourceVersion = named || `content:${sha}`;
     getModules = () => ({ files: modules, expiresAt: aDayFromNow() });
-    sourceKey = async () => `content:${await sha256Hex(JSON.stringify(modules))}`;
+    sourceKey = async () => `content:${sha ?? (await contentShaOf(modules))}`;
   } else {
     if (!named)
       throw new Error(
@@ -200,9 +215,9 @@ export async function prepareConfinedWorker(
     sourceKey = () =>
       (producedKey ||= opts.moduleIdentity
         ? keptModulesKey(opts.moduleIdentity, mainModule)
-        : sha256Hex(JSON.stringify([opts.owner, named, producer])).then(
-            (hash) => `produced-modules-2/${hash}`,
-          ));
+        : sha256Hex(
+            JSON.stringify([opts.vouched ? "" : opts.iterateContextName, named, producer]),
+          ).then((hash) => `produced-modules-2/${hash}`));
     getModules = async () => {
       const kvKey = await sourceKey();
       const own = kept?.get(kvKey);
@@ -218,14 +233,19 @@ export async function prepareConfinedWorker(
           keep: () => keepCopy(kvKey, files, async () => true),
         };
       }
-      console.info({ event: "worker-loader.produced", name: opts.owner, where, source: named });
+      console.info({
+        event: "worker-loader.produced",
+        name: opts.iterateContextName,
+        where,
+        source: named,
+      });
       // The producer is a read the cacheKey names, so running it twice is running it once.
       const produced = await retryPlatformFailures(() => opts.invoke(producer), {
         area: "worker-loader",
         schedule: ONCE_NOW,
         idempotent: true,
         kind: failureKind,
-        describe: () => ({ name: opts.owner, where }),
+        describe: () => ({ name: opts.iterateContextName, where }),
       });
       // a copy: what is kept is what the producer answered now, whatever it does with its map after
       const files = {
@@ -258,12 +278,11 @@ export async function prepareConfinedWorker(
       })().catch(moduleCacheFailed(opts, "get"));
     };
   }
-  // A JSON array, never `a:b:c`: an owner or a cacheKey may contain ":", and a joined string would
-  // let two owners name one isolate, whose whole world is the host stub baked in at first load.
+  // Content-addressed across the whole mind: `env` is `{}` and `globalOutbound` is `null`, so
+  // one Dynamic Worker serves both stateless and stateful hosts for every context that runs this
+  // code. (Unvouched caller-chosen `cacheKey`s include `iterateContextName` inside `sourceVersion`.)
   const loaderIdBase = JSON.stringify([
-    opts.kind,
     await platformCodeIdentity(),
-    opts.owner,
     sourceVersion,
     ...(mainModule ? [mainModule] : []),
   ]);
@@ -309,7 +328,7 @@ export async function prepareConfinedWorker(
     if (identity === opts.moduleIdentity) return true;
     console.warn({
       event: "worker-loader.module-identity-mismatch",
-      name: opts.owner,
+      name: opts.iterateContextName,
       where,
       mainModule,
       expected: opts.moduleIdentity,
@@ -320,7 +339,9 @@ export async function prepareConfinedWorker(
   let workerForCode = produce;
   if (state.dead) {
     let recovery =
-      state.recovery?.itxEntrypoint === opts.itxEntrypoint ? state.recovery.modules : undefined;
+      state.recovery && state.recovery.owner === opts.recoveryOwner
+        ? state.recovery.modules
+        : undefined;
     if (!recovery) {
       const deadGeneration = generation;
       const started = Promise.resolve().then(produce);
@@ -328,7 +349,7 @@ export async function prepareConfinedWorker(
       loaderIdGenerations.set(loaderIdBase, {
         generation,
         dead: true,
-        recovery: { itxEntrypoint: opts.itxEntrypoint, modules: started },
+        recovery: { owner: opts.recoveryOwner, modules: started },
       });
       const settle = (next: { generation: number; dead: boolean }) => {
         if (loaderIdGenerations.get(loaderIdBase)?.recovery?.modules === started)
@@ -356,7 +377,7 @@ export async function prepareConfinedWorker(
       // `resolveMs` is by the Workers clock, which moves with I/O
       console.info({
         event: "worker-loader.built",
-        name: opts.owner,
+        name: opts.iterateContextName,
         where,
         loaderId,
         modules: resolved.modules,
@@ -372,8 +393,8 @@ export async function prepareConfinedWorker(
         limits: { subRequests: 1_000_000 },
         mainModule: worker.mainModule,
         modules: loaderModules(worker.modules),
-        env: { ITX: opts.itxEntrypoint },
-        globalOutbound: opts.itxEntrypoint,
+        env: {},
+        globalOutbound: null,
       };
     });
   return {
@@ -389,12 +410,12 @@ export async function prepareConfinedWorker(
 }
 
 const moduleCacheFailed =
-  (opts: Pick<PrepareConfinedWorkerOptions, "owner" | "where">, action: "get" | "put") =>
+  (opts: Pick<PrepareConfinedWorkerOptions, "iterateContextName" | "where">, action: "get" | "put") =>
   (error: unknown) => {
     console.warn({
       event: "worker-loader.platform-failure-module-cache",
       action,
-      name: opts.owner,
+      name: opts.iterateContextName,
       where: opts.where,
       message: error instanceof Error ? error.message : String(error),
     });
@@ -403,7 +424,7 @@ const moduleCacheFailed =
 // Not awaited by the load: a whole tree's write lasts as long as a cold build. `expiresAt` is also
 // written as the metadata, so a memo made from it can expire with it.
 function keepInKv(
-  opts: Pick<PrepareConfinedWorkerOptions, "owner" | "where">,
+  opts: Pick<PrepareConfinedWorkerOptions, "iterateContextName" | "where">,
   kvKey: string,
   make: () => Promise<string | undefined>,
   expiresAt: number,
@@ -425,7 +446,7 @@ function keepInKv(
 
 // Never throws: a failed write is logged, and a load that finds nothing calls its producer.
 async function putKept(
-  opts: Pick<PrepareConfinedWorkerOptions, "owner" | "where">,
+  opts: Pick<PrepareConfinedWorkerOptions, "iterateContextName" | "where">,
   kvKey: string,
   make: () => Promise<string | undefined>,
   expiresAt: number,
@@ -437,7 +458,7 @@ async function putKept(
     if (bytes > KV_VALUE_MAX_BYTES) {
       console.info({
         event: "worker-loader.module-cache-too-large",
-        name: opts.owner,
+        name: opts.iterateContextName,
         where: opts.where,
         key: kvKey.slice(0, kvKey.indexOf("/")),
         bytes,
@@ -455,7 +476,7 @@ async function putKept(
     if (/KV PUT failed: 429\b/.test(error instanceof Error ? error.message : String(error)))
       console.info({
         event: "worker-loader.module-cache-kept-elsewhere",
-        name: opts.owner,
+        name: opts.iterateContextName,
         where: opts.where,
       });
     else moduleCacheFailed(opts, "put")(error);
@@ -513,7 +534,7 @@ async function resolvedMemoKey(source: string, mainModule: string | undefined): 
 }
 
 async function readResolvedMemo(
-  opts: Pick<PrepareConfinedWorkerOptions, "owner" | "where">,
+  opts: Pick<PrepareConfinedWorkerOptions, "iterateContextName" | "where">,
   kvKey: string,
 ): Promise<StartedWorker | undefined> {
   const text = await env.MIND_KV.get(kvKey).catch(moduleCacheFailed(opts, "get"));
@@ -521,7 +542,7 @@ async function readResolvedMemo(
   const rejected = (reason: "integrity" | "shape" | "lock") => {
     console.info({
       event: "worker-loader.resolved-memo-rejected",
-      name: opts.owner,
+      name: opts.iterateContextName,
       where: opts.where,
       reason,
     });
@@ -610,7 +631,7 @@ export async function keepModulesOfIdentity(
   const kept = (async () => {
     for (const mainModule of mainModules) {
       // owner "/": the mind's root context publishes
-      const publisher = { owner: "/", where: whereOf(mainModule) };
+      const publisher = { iterateContextName: "/", where: whereOf(mainModule) };
       try {
         const { store, locks, wroteLock } = lockReadingStore();
         const resolved = await resolveModules(files, {
@@ -670,7 +691,7 @@ export async function keepResolvedMemoOf(
   where: string,
   cache?: ResolutionCache,
 ): Promise<void> {
-  const publisher = { owner: "/", where };
+  const publisher = { iterateContextName: "/", where };
   try {
     const { store, locks, wroteLock } = lockReadingStore();
     const resolved = await resolveModules(files, {

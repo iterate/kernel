@@ -15,7 +15,7 @@
 //   import { StreamProcessor, defineProcessorContract } from "iterate/stream/processor";
 //   import { z } from "zod";
 
-import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+import { DurableObject, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 import type {
   InstalledAppRoots,
   IterateContextApi,
@@ -58,7 +58,144 @@ import { DirectAppendHolder, type DirectAppend } from "./direct-append.ts";
 export { newHttpBatchRpcSession, newWebSocketRpcSession, newWorkersRpcResponse } from "capnweb";
 export { serveFiles, type FileContent } from "./files.ts";
 export type { McpClient, McpServerTarget, McpToolDescription } from "./mcp.ts";
+export { auth };
 export type { OnBehalfOf };
+
+/** THE CONTEXT A METHOD WAS CALLED FROM, inside a method other than `fetch`: the context whose
+ *  code or session made the call, as the platform stamps it (core/itx/src/caller.ts `Caller.path`). */
+export function callerPath(): string {
+  const path = currentCallerPath();
+  if (!path)
+    throw new Error("callerPath() is known only inside a method the platform called, not fetch");
+  return path;
+}
+
+/** WHO ASKED, never what they may do: the person whose own call is running this method. */
+export function onBehalfOf(): OnBehalfOf | undefined {
+  return currentOnBehalfOf();
+}
+
+/** Capabilities handed to every loaded worker or facet target in its constructor or factory. */
+export type Capabilities<Scope = IterateContextApi> = {
+  /** `using itx = getItx()`: one scope of this code's context, released when the block ends. */
+  getItx(): Scope & Disposable;
+  /** The context's egress as a native fetch (streams and WebSockets pass; same table as `itx.fetch`). */
+  fetch(input: Request | string | URL, init?: RequestInit): Promise<Response>;
+};
+
+export type StatelessCapabilities<Scope = IterateContextApi> = Capabilities<Scope> & {
+  /** What the caller passed: `itx.workers.get({ props })`. */
+  props?: unknown;
+  /** Keep background work alive past a `fetch` response; rejections record `mind/code-failed`. */
+  waitUntil(promise: Promise<unknown>): void;
+};
+
+export type StatefulCapabilities<Scope = IterateContextApi> = Capabilities<Scope> & {
+  iterateContextName: string;
+  name: string;
+  path: string;
+  storage: DurableObjectStorage;
+  sql: SqlStorage;
+  kv: SyncKvStorage;
+  blockConcurrencyWhile<T>(callback: () => Promise<T>): Promise<T>;
+  fedByPushes?: true;
+  codeId?: string;
+  /** Only a vouched context facet of the published config: the mind root, as the config. */
+  getRootItx?(): IterateContextApi & Disposable;
+};
+
+/** Pure `RpcTarget` host for a `StreamProcessor` — the no-`env.ITX` replacement for
+ *  `StreamProcessorDurableObject`. Hosted inside the platform's `Stateful` DurableObject. */
+export abstract class StreamProcessorTarget<
+  State = unknown,
+  Scope extends ProcessorScope = IterateContextApi,
+> extends RpcTarget {
+  static publicMethods: readonly string[] = [
+    "fetch",
+    "snapshot",
+    "liveSnapshot",
+    "liveChangesSince",
+    "waitUntilProcessed",
+  ];
+  static personMethods: readonly string[] = [];
+
+  protected readonly caps: StatefulCapabilities<Scope>;
+  protected readonly getItx: () => Scope & Disposable;
+
+  constructor(caps: StatefulCapabilities<Scope>) {
+    super();
+    this.caps = caps;
+    this.getItx = caps.getItx;
+  }
+
+  abstract readonly processor: StreamProcessor<State>;
+
+  protected publishLiveState(): void {
+    this.#engine.publishLiveState();
+  }
+
+  processEventBatch(
+    events: StreamEvent[],
+    range: ScannedRange,
+    directAppend?: DirectAppend,
+  ): Promise<void> {
+    if (directAppend) this.#directAppend.hold(directAppend);
+    return this.#engine.processEventBatch(events, range);
+  }
+
+  readonly #directAppend = new DirectAppendHolder();
+
+  catchUpFromLog(): Promise<void> {
+    return this.#engine.catchUpFromLog();
+  }
+
+  revive(): Promise<void> {
+    return this.#engine.revive();
+  }
+
+  snapshot(): Promise<{ offset: number; state: State }> {
+    return this.#engine.snapshot();
+  }
+
+  liveSnapshot(): Promise<{ rev: number; state: unknown }> {
+    return this.#engine.liveSnapshot();
+  }
+
+  liveChangesSince(rev: number): Promise<LiveStateChanges<unknown>> {
+    return this.#engine.liveChangesSince(rev);
+  }
+
+  waitUntilProcessed(input: { offset: number; timeoutMs?: number }): Promise<void> {
+    return this.#engine.waitUntilProcessed(input);
+  }
+
+  #engineBuiltOnFirstUse?: ProcessorEngine<State>;
+  get #engine(): ProcessorEngine<State> {
+    return (this.#engineBuiltOnFirstUse ??= new ProcessorEngine(this.processor, {
+      stream: {
+        append: async (...events) => {
+          const appended = await this.#directAppend.append(currentCause(), events);
+          if (appended) return appended;
+          using itx = this.getItx();
+          return (await itx.append(...events)) as StreamEvent[];
+        },
+        read: async (after, limit) => {
+          using itx = this.getItx();
+          return (await itx.readEvents(after, limit)) as StreamPage;
+        },
+        claim: async (at) => {
+          using itx = this.getItx();
+          return await itx.processors.claim(this.caps.name, at);
+        },
+      },
+      storage: new ReduceCheckpointTable(this.caps.sql),
+      liveStateChain: new LiveStateTable(this.caps.sql),
+      fedByPushes: this.caps.fedByPushes === true,
+      kv: this.caps.kv,
+      codeId: this.caps.codeId,
+    }));
+  }
+}
 // What an app says of itself to the mind's issuer: the typed object, and the answer that serves it.
 export { serveAppDescription, type AppDescription } from "../app-description.ts";
 // ── StreamProcessorDurableObject ── THE SDK HOST: the `DurableObject` shell that hosts ONE

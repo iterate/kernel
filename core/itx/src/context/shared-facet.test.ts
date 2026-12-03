@@ -6,6 +6,7 @@ import { CoreContract } from "../stream/core-processor.ts";
 import { FacetHost } from "./facet-host.ts";
 
 const preparedCalls: PrepareConfinedWorkerOptions[] = [];
+const mintedClassNames: string[] = [];
 const mintedProps: unknown[] = [];
 
 defineItxHost({
@@ -13,12 +14,13 @@ defineItxHost({
   loader: {
     prepareConfinedWorker: async (opts) => {
       preparedCalls.push(opts);
-      const loaderId = JSON.stringify([opts.kind, opts.owner, opts.moduleIdentity, opts.mainModule]);
+      const loaderId = JSON.stringify([opts.moduleIdentity, opts.mainModule]);
       return {
         loaderId,
         load: () =>
           ({
-            getDurableObjectClass: (_className: string, options?: { props?: unknown }) => {
+            getDurableObjectClass: (className: string, options?: { props?: unknown }) => {
+              mintedClassNames.push(className);
               mintedProps.push(options?.props);
               return class FakeFacet {};
             },
@@ -33,6 +35,7 @@ function makeHost(path: string, vouched: boolean) {
   const kv = new Map<string, unknown>();
   const configStub = { kind: "config-root-itx" } as unknown as Fetcher;
   const localStub = { kind: `local-itx:${path}` } as unknown as Fetcher;
+  const openCalls: unknown[][] = [];
   const facets = new Map<string, unknown>();
   const host = new FacetHost({
     ctx: {
@@ -41,6 +44,9 @@ function makeHost(path: string, vouched: boolean) {
           if (!facets.has(name)) {
             init();
             facets.set(name, {
+              open: vi.fn(async (...args: unknown[]) => {
+                openCalls.push(args);
+              }),
               processEventBatch: vi.fn(async () => undefined),
               callWithCause: vi.fn(async () => undefined),
             });
@@ -88,11 +94,12 @@ function makeHost(path: string, vouched: boolean) {
     caller: () => ({ principal: null }),
     causeOfCall: () => undefined,
   });
-  return { host, configStub, localStub };
+  return { host, configStub, localStub, openCalls };
 }
 
-test("shared: true on a vouched config facet shares one mind-scoped owner and config itxEntrypoint across contexts", async () => {
+test("vouched shared facet mounts Stateful with plain props and opens with local itx + root config stub", async () => {
   preparedCalls.length = 0;
+  mintedClassNames.length = 0;
   mintedProps.length = 0;
   const a = makeHost("/agents/one", true);
   const b = makeHost("/agents/two", true);
@@ -110,16 +117,26 @@ test("shared: true on a vouched config facet shares one mind-scoped owner and co
   ]);
 
   expect(preparedCalls).toHaveLength(2);
-  expect(preparedCalls[0]!.owner).toEqual(["/", "ProcessEventFacet"]);
-  expect(preparedCalls[1]!.owner).toEqual(["/", "ProcessEventFacet"]);
-  expect(preparedCalls[0]!.itxEntrypoint).toBe(a.configStub);
-  expect(preparedCalls[1]!.itxEntrypoint).toBe(b.configStub);
-  expect(mintedProps[0]).toMatchObject({ path: "/agents/one", shared: true, name: "config" });
-  expect(mintedProps[1]).toMatchObject({ path: "/agents/two", shared: true, name: "config" });
+  expect(mintedClassNames).toEqual(["Stateful", "Stateful"]);
+  expect(mintedProps[0]).toMatchObject({
+    path: "/agents/one",
+    export: "ProcessEventFacet",
+    shared: true,
+    name: "config",
+  });
+  expect(mintedProps[1]).toMatchObject({
+    path: "/agents/two",
+    export: "ProcessEventFacet",
+    shared: true,
+    name: "config",
+  });
+  expect(a.openCalls).toEqual([[a.localStub, a.configStub]]);
+  expect(b.openCalls).toEqual([[b.localStub, b.configStub]]);
 });
 
-test("shared: true on an unvouched worker is ignored: each context keeps its own owner and local itxEntrypoint", async () => {
+test("unvouched facet never receives root config stub even if shared: true is set", async () => {
   preparedCalls.length = 0;
+  mintedClassNames.length = 0;
   mintedProps.length = 0;
   const a = makeHost("/agents/untrusted", false);
   const spec: FacetSpec = {
@@ -133,7 +150,7 @@ test("shared: true on an unvouched worker is ignored: each context keeps its own
   ]);
 
   expect(preparedCalls).toHaveLength(1);
-  expect(preparedCalls[0]!.owner).toEqual(["ctx:/agents/untrusted", "ProcessEventFacet"]);
-  expect(preparedCalls[0]!.itxEntrypoint).toBe(a.localStub);
+  expect(mintedClassNames).toEqual(["Stateful"]);
   expect(mintedProps[0]).not.toHaveProperty("shared");
+  expect(a.openCalls).toEqual([[a.localStub]]);
 });

@@ -764,11 +764,9 @@ export function workersRoot(deps: {
         let loaderId: string | undefined;
         const attempt = async () => {
           const prepared = await loader.prepareConfinedWorker({
-            // The published config's own calls are the config's, whoever asked for its method: one
-            // loader id, so every load of that code gets one `env.ITX`.
-            itxEntrypoint: deps.itxEntrypoint(named?.vouched),
-            kind: "worker",
-            owner: iterateContextName,
+            iterateContextName,
+            vouched: named?.vouched,
+            recoveryOwner: deps.itxEntrypoint(false),
             source: worker.source,
             cacheKey: worker.cacheKey,
             mainModule: spec.mainModule,
@@ -779,17 +777,19 @@ export function workersRoot(deps: {
           const { load, retire } = prepared;
           loaderId = prepared.loaderId;
           try {
-            const entrypoint = load().getEntrypoint(
-              spec.className,
-              spec.props === undefined ? undefined : { props: spec.props },
-            ) as Fetcher & Record<string, (...a: unknown[]) => Promise<unknown>>;
-            const fn = entrypoint[method];
-            if (typeof fn !== "function")
-              throw new Error(`workers.get(spec): the entrypoint has no method "${method}"`);
+            const entrypoint = load().getEntrypoint(undefined, {
+              props: {
+                itx: deps.itxEntrypoint(named?.vouched),
+                ...(spec.className && { export: spec.className }),
+                ...(spec.props !== undefined && { props: spec.props }),
+              },
+            }) as Fetcher & {
+              callWithCause(cause: unknown, steps: unknown[], callerPath?: string): Promise<unknown>;
+            };
             const called =
               method === "fetch"
-                ? Reflect.apply(fn, entrypoint, args)
-                : entrypoint.callWithCause!(cause, [[method, ...args]], callerPath);
+                ? Reflect.apply(entrypoint.fetch, entrypoint, args)
+                : entrypoint.callWithCause(cause, [[method, ...args]], callerPath);
             if (method !== "deliverEvent") return await called;
             // A handler's own refusal is its event's failure, retried on that event's ladder, never
             // the row's, which those codes dangle or halt.
