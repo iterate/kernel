@@ -66,6 +66,10 @@ export type ItxHostRoot = {
   build(scope: ItxHostRootContext): unknown;
   /** Otherwise implicit at `/` alone. */
   everyContext?: boolean;
+  /** It answers by the context it is spelled on (what that context keeps, what its table lets
+   *  out), so it is no portable root: a call of it through a `cd` is sent to that context, and
+   *  the caller's own resolver never walks it. */
+  ofItsContext?: boolean;
 };
 
 export type ItxHostRootContext = Pick<

@@ -71,6 +71,16 @@ test("the parent's bare `itx => null` binds no root of every context either: the
   }
 });
 
+test("a host's root that answers by its context (itx.connectToCapnweb) is no portable root: through a `cd` it runs at the context it is spelled on, for a caller named by the context it came from", async () => {
+  const mind = mindWith({});
+  for (const entry of [mind.live, mind.loaded]) {
+    expect(await entry("/box/child", "itx.cd('/').connectToCapnweb('u')")).toBe(
+      '/ for /box/child: connectToCapnweb("u")',
+    );
+    expect(await entry("/", "itx.connectToCapnweb('u')")).toBe('/: connectToCapnweb("u")');
+  }
+});
+
 test("`cd` is a root of every context: where the parent masks `itx.cd`, a child still crosses to any context, the root too", async () => {
   const mind = mindWith({ "/box": [mask("itx.cd"), linkTo("/")] });
   expect(await mind.live("/box", "itx.cd('/').secrets.list()")).toBe(REFUSED);
@@ -220,14 +230,24 @@ function row(match: string, target: string | null): ItxExpressionRewriteRule {
 // As core/mind-worker/src/itx-host.ts registers them: `secrets` and `kv` at the root alone, and
 // `url`, `webhooks` and `minds` at every context. The harness below builds what each answers.
 const HOST_ROOTS = { secrets: false, kv: false, url: true, webhooks: true, minds: true };
+// core/mind-worker/src/library.ts: a root that only a context's object builds
+const ROOTS_OF_THEIR_CONTEXT = ["connectToCapnweb"];
 defineItxHost({
   firstPartyFacets: {},
-  roots: Object.fromEntries(
-    Object.entries(HOST_ROOTS).map(([name, everyContext]) => [
-      name,
-      { description: name, build: () => ({}), everyContext },
-    ]),
-  ),
+  roots: {
+    ...Object.fromEntries(
+      Object.entries(HOST_ROOTS).map(([name, everyContext]) => [
+        name,
+        { description: name, build: () => ({}), everyContext },
+      ]),
+    ),
+    ...Object.fromEntries(
+      ROOTS_OF_THEIR_CONTEXT.map((name) => [
+        name,
+        { description: name, build: () => ({}), ofItsContext: true },
+      ]),
+    ),
+  },
 });
 
 const KERNEL_ROOTS = [
@@ -274,8 +294,13 @@ function mindWith(given: Record<string, ItxExpressionRewriteRule[]>) {
     });
   const resolverAt = (path: string, caller: Caller, stateless: boolean): ItxExpressionResolver => {
     const names = stateless ? PORTABLE : [...KERNEL_ROOTS, ...PORTABLE];
+    const cameFrom = caller.path && caller.path !== path ? ` for ${caller.path}` : "";
     const builtIns: Record<string, unknown> = {
       ...Object.fromEntries(names.map((name) => [name, recorder(`${path}: ${name}`)])),
+      ...(!stateless &&
+        Object.fromEntries(
+          ROOTS_OF_THEIR_CONTEXT.map((name) => [name, recorder(`${path}${cameFrom}: ${name}`)]),
+        )),
       // ./built-ins.ts `buildPortableBuiltIns`: the handle of a bare `itx.cd(path)`
       cd: (there: string) =>
         new InvokeHandle((steps) =>

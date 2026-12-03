@@ -121,7 +121,10 @@ function roots() {
       ...CONTEXT_ROOTS,
       ...hostRootNames.filter((name) => hostRoots[name]!.everyContext),
     ]),
-    portable: new Set<string>([...PORTABLE_ROOTS, ...hostRootNames]),
+    portable: new Set<string>([
+      ...PORTABLE_ROOTS,
+      ...hostRootNames.filter((name) => !hostRoots[name]!.ofItsContext),
+    ]),
   };
   return known;
 }

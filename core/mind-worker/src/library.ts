@@ -70,6 +70,9 @@ export const libraryRoots = {
     // Which of the two is part of the kept connection's key: a connection is kept for every later
     // caller, so one made for a caller here must not serve a caller from another context, whose
     // call by this context's own fetch has no rule.
+    // `ofItsContext`: as a portable root it was walked in the caller's own context, whatever `cd`
+    // it was spelled through, and sent by that context's table.
+    ofItsContext: true,
     build: ({ itx, path, caller, connections }) =>
       connections &&
       (((url, options) => {
