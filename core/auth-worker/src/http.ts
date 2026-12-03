@@ -26,7 +26,11 @@ import { mindSignInResponse } from "./mind-sign-in.ts";
 import { vouchResponse } from "./vouch.ts";
 import { firstPasskeyResponse } from "./enrolment.ts";
 import { configOf, dashOf, type Env, issuerOf } from "./env.ts";
-import { identityIntakeResponse, identityLogResponse, identityOf } from "./identity.ts";
+import {
+  identityIntakeResponse,
+  identityLogResponse,
+  identityOf,
+} from "./identity.ts";
 import {
   OWNER_PROOF_PATH,
   mindClientResponse,
@@ -56,9 +60,14 @@ import {
   takesNoTag,
   withoutTag,
 } from "./pages.ts";
-import { outsideReserved, pageEventsResponse, senderOf } from "./page-events.ts";
+import {
+  outsideReserved,
+  pageEventsResponse,
+  senderOf,
+} from "./page-events.ts";
 import { passkeySignInResponse } from "./passkey-sign-in.ts";
 import { selfTestResponse } from "./self-test.ts";
+import { INSTALLER_END_PATH, installerEndResponse } from "./installer.ts";
 import { SESSIONS_PATH, sessionsResponse } from "./sessions-page.ts";
 import { mindMarkOf } from "./mind-mark.ts";
 import { AFTER_SIGN_OUT, SIGN_IN_PATH, signOutResponse } from "./sign-in.ts";
@@ -69,7 +78,11 @@ import { whoIs } from "./who-is.ts";
 /** THE ANSWER, with core's page tag taken out of it where a person signs in, grants access,
  *  signs a statement or adds a key (./pages.ts `takesNoTag`): one rule by the request's path,
  *  whatever page builder made the answer, an error or a refusal too. */
-export async function authResponse(asked: Request, env: Env, ctx: ExecutionContext) {
+export async function authResponse(
+  asked: Request,
+  env: Env,
+  ctx: ExecutionContext,
+) {
   const answer = await answerOf(asked, env, ctx);
   return takesNoTag(new URL(asked.url).pathname) ? withoutTag(answer) : answer;
 }
@@ -77,7 +90,8 @@ export async function authResponse(asked: Request, env: Env, ctx: ExecutionConte
 async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
   const url = new URL(asked.url);
   // the cookies and the metadata name the issuer's origin alone
-  if (url.origin !== issuerOf(env)) return new Response("Not found", { status: 404 });
+  if (url.origin !== issuerOf(env))
+    return new Response("Not found", { status: 404 });
   const { pathname } = url;
   const request =
     pathname === AUTHORIZE_ENDPOINT || pathname === TOKEN_ENDPOINT
@@ -98,7 +112,10 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
       (await hostTokenResponse(env, request)) ||
       tokenEndpointResponse(env, request, ctx)
     );
-  if (pathname === "/.well-known/oauth-authorization-server" && request.method === "GET")
+  if (
+    pathname === "/.well-known/oauth-authorization-server" &&
+    request.method === "GET"
+  )
     return metadataResponse(env, request, ctx);
   if (pathname === CLIENT_REGISTRATION_ENDPOINT && request.method === "POST") {
     const registered = await deviceRegistrationResponse(env, request, ctx);
@@ -108,7 +125,8 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
     return deviceAuthorizationResponse(env, request);
   if (pathname === VERIFICATION_PATH && (get || request.method === "POST"))
     return devicePageResponse(env, request);
-  if (pathname === DEVICE_CALLBACK_PATH && get) return deviceCallbackResponse(env, request);
+  if (pathname === DEVICE_CALLBACK_PATH && get)
+    return deviceCallbackResponse(env, request);
   // THE MIND'S IDENTITY (./identity.ts): its log of signed records to read, and the next record
   // to post. Neither asks who sends: a record proves itself.
   // A MIND WITH NO KEY (./simple-identity.ts, config `identity: "simple"`) answers one unsigned
@@ -118,11 +136,15 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
   if (pathname === MIND_IDENTITY_PATH && configOf(env).identity === "simple")
     return get
       ? simpleIdentityResponse(env, url.hostname)
-      : new Response("This mind has no log of signed records.\n", { status: 405 });
-  if (pathname === MIND_CLIENT_PATH && get) return mindClientResponse(env, url.hostname);
+      : new Response("This mind has no log of signed records.\n", {
+          status: 405,
+        });
+  if (pathname === MIND_CLIENT_PATH && get)
+    return mindClientResponse(env, url.hostname);
   if (pathname === MIND_MEMBER_PATH && request.method === "POST")
     return mindMemberResponse(env, request);
-  if (pathname === OWNER_PROOF_PATH && get) return ownerProofResponse(env, request);
+  if (pathname === OWNER_PROOF_PATH && get)
+    return ownerProofResponse(env, request);
   if (pathname === MIND_IDENTITY_PATH && get)
     return identityLogResponse(env, {
       hostname: url.hostname,
@@ -136,7 +158,10 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
   if (pathname === "/" && get) {
     const session = await personSessionOf(env, request);
     if (session && !(await isMemberSession(env, session)))
-      return notMemberPage({ mind: configOf(env).controlPlaneHostname, email: session.email });
+      return notMemberPage({
+        mind: configOf(env).controlPlaneHostname,
+        email: session.email,
+      });
     // A control plane at `dash.<zone>` is the Dash's own address: a redirect there would
     // come back here for ever, so this address shows where the person is signed in.
     const dash = dashOf(env);
@@ -161,7 +186,8 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
     const methods = signIn.app
       ? signIn.methods
       : signIn.methods.filter((m) => m !== "guest" && m !== "mind");
-    if (methods[0] === "guest") return Response.redirect(guestFormHref(env, next), 302);
+    if (methods[0] === "guest")
+      return Response.redirect(guestFormHref(env, next), 302);
     // a member of another mind comes in by an app's own sign-in alone (./mind-sign-in.ts)
     if (methods[0] === "mind")
       return Response.redirect(
@@ -200,11 +226,14 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
   if (accessSignIn) return accessSignIn;
   const passkeySignIn = await passkeySignInResponse(env, request);
   if (passkeySignIn) return passkeySignIn;
-  if (pathname === SIGN_OUT_PATH && request.method === "POST") return signOutResponse(env, request);
+  if (pathname === SIGN_OUT_PATH && request.method === "POST")
+    return signOutResponse(env, request);
   const firstPasskey = await firstPasskeyResponse(env, request);
   if (firstPasskey) return firstPasskey;
   if (pathname === KEY_TOKEN_PATH && request.method === "POST")
     return keyTokenResponse(env, request);
+  if (pathname === INSTALLER_END_PATH && request.method === "POST")
+    return installerEndResponse(env, request);
   const sessions = await sessionsResponse(env, request);
   if (sessions) return sessions;
   const minds = await mindsPageResponse(env, request);

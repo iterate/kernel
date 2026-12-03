@@ -59,17 +59,33 @@ import {
   personIsThere,
   writeGitConfig,
 } from "./git.ts";
-import { IDENTITIES, type IdentityIo, postIdentity, shownIdentity } from "./identity.ts";
+import {
+  IDENTITIES,
+  type IdentityIo,
+  postIdentity,
+  shownIdentity,
+} from "./identity.ts";
+import { installerAccess } from "./installer.ts";
 import { recoverOwner } from "./recover.ts";
 import { runFs } from "./fs.ts";
 import { loginFlowFor, unexpectedUser } from "./device-login/flow.ts";
 import { revokeSession } from "./oauth.ts";
 import { bridgeAppend, bridgeKeyOf, bridgeToken } from "./bridge-key.ts";
-import { importProvidedFile, nameOfFile, type ProvidedFile, runProvide } from "./provide.ts";
+import {
+  importProvidedFile,
+  nameOfFile,
+  type ProvidedFile,
+  runProvide,
+} from "./provide.ts";
 import { finalStateOf, type ProvideState } from "./provide-state.ts";
 import { runTunnel } from "./tunnel.ts";
 import { startDaemon } from "./daemon.ts";
-import { connectDaemon, DAEMON_FILE, readDaemonFile, runningDaemon } from "./daemon-client.ts";
+import {
+  connectDaemon,
+  DAEMON_FILE,
+  readDaemonFile,
+  runningDaemon,
+} from "./daemon-client.ts";
 import { shareMyComputer } from "./share-my-computer.ts";
 import {
   CONFIG_DIR,
@@ -90,7 +106,8 @@ const consumeCliStringFlag = (flagName: string): string | undefined => {
   const flagIndex = args.indexOf(flagName);
   if (flagIndex === -1) return undefined;
   const value = args[flagIndex + 1];
-  if (!value || value.startsWith("-")) throw new Error(`${flagName} requires a value`);
+  if (!value || value.startsWith("-"))
+    throw new Error(`${flagName} requires a value`);
   process.argv.splice(flagIndex + 2, 2);
   return value;
 };
@@ -103,17 +120,22 @@ const resolveConfigName = (workspacePath: string): string => {
   const configFile = readConfigFile();
   const known = (name: string) =>
     name === DEFAULT_CONFIG_NAME || Boolean(configFile.configs?.[name]);
-  const available = () => Object.keys(configFile.configs || {}).join(", ") || "(none)";
+  const available = () =>
+    Object.keys(configFile.configs || {}).join(", ") || "(none)";
   if (configFlagOverride) {
     if (!known(configFlagOverride))
-      throw new Error(`Profile "${configFlagOverride}" not found. Available: ${available()}`);
+      throw new Error(
+        `Profile "${configFlagOverride}" not found. Available: ${available()}`,
+      );
     return configFlagOverride;
   }
   for (let dir = workspacePath; dir && dir !== "/"; dir = dirname(dir)) {
     const match = configFile.workspaces?.[dir];
     if (!match) continue;
     if (!known(match))
-      throw new Error(`Workspace "${dir}" maps to profile "${match}", which doesn't exist.`);
+      throw new Error(
+        `Workspace "${dir}" maps to profile "${match}", which doesn't exist.`,
+      );
     return match;
   }
   if (configFile.default) {
@@ -135,7 +157,8 @@ const resolveMind = async (given?: string): Promise<string> => {
   if (given) return (await discoveredMind(addressOf(given))).address;
   // In a sandbox the platform names the mind (iterate/mind-api `sandboxVariablesOf`): no profile
   // is needed there. `--config` still picks a profile.
-  const told = process.env.ITERATE_SANDBOX?.trim() && process.env.ITERATE_MIND?.trim();
+  const told =
+    process.env.ITERATE_SANDBOX?.trim() && process.env.ITERATE_MIND?.trim();
   if (told && !configFlagOverride) return addressOf(told);
   const name = resolveConfigName(process.cwd());
   const config = readConfig(name);
@@ -191,7 +214,15 @@ async function provideWith(input: {
   const seconds = Number(process.env.ITERATE_KEY_TOKEN_SECONDS) || undefined;
   let tokenEndsAt = 0;
   const connectWithKey = async (wait?: (line: string) => void) => {
-    const token = await bridgeToken({ address, name, key, paths, seconds, wait, report });
+    const token = await bridgeToken({
+      address,
+      name,
+      key,
+      paths,
+      seconds,
+      wait,
+      report,
+    });
     // a key's token lives the hour, or the seconds asked for
     tokenEndsAt = Date.now() + (seconds || 3600) * 1000;
     return connectMind({ address, token, signIn: false });
@@ -210,14 +241,20 @@ async function provideWith(input: {
 
 /** What `iterate login` takes. */
 export const LoginInput = z.object({
-  address: z.string().meta({ positional: true }).describe("The mind's address, e.g. example.com"),
+  address: z
+    .string()
+    .meta({ positional: true })
+    .describe("The mind's address, e.g. example.com"),
   device: z
     .boolean()
     .optional()
     .describe(
       "Approve from a browser on any device, when the mind's issuer offers it: the default over SSH, on Linux with no display, and under a coding agent",
     ),
-  expectUser: z.string().optional().describe("Refuse and end a session for anyone but this email"),
+  expectUser: z
+    .string()
+    .optional()
+    .describe("Refuse and end a session for anyone but this email"),
 });
 
 /** `--device` takes an optional `true` or `false`, so the parser reads the word after it as its
@@ -235,13 +272,24 @@ export const loginArgvOf = (argv: string[]): string[] =>
 /** `iterate login`: sign in to the mind at `address` (as `addressOf` read it from what a person
  *  typed), check who that is, and make it the profile's mind. `chatgpt connect` signs in by this
  *  too. */
-const login = async (input: { address: string; device?: boolean; expectUser?: string }) => {
+const login = async (input: {
+  address: string;
+  device?: boolean;
+  expectUser?: string;
+}) => {
   const mind = await discoveredMind(input.address);
   const resource = mindApiUrlOf(mind.address);
   const session = await signInToMind(mind, resource, {
-    flow: loginFlowFor({ device: input.device, env: process.env, platform: process.platform }),
+    flow: loginFlowFor({
+      device: input.device,
+      env: process.env,
+      platform: process.platform,
+    }),
   });
-  using connection = await connectMind({ address: mind.address, token: session.token });
+  using connection = await connectMind({
+    address: mind.address,
+    token: session.token,
+  });
   const who = await connection.itx.whoami();
   const unexpected = unexpectedUser(who.principal?.email, input.expectUser);
   if (unexpected) {
@@ -274,7 +322,12 @@ const gitCredentialIo = (address: string): GitCredentialIo => ({
     if (stored?.token === token) return stored;
     // a token from the environment (ITERATE_MIND_TOKEN): the issuer is found by discovery
     const mind = await discoveredMind(address);
-    return { issuer: mind.issuer, tokenEndpoint: mind.endpoints.token, clientId: "", token };
+    return {
+      issuer: mind.issuer,
+      tokenEndpoint: mind.endpoints.token,
+      clientId: "",
+      token,
+    };
   },
   // in a sandbox of this mind: the mind's own token for the repo, by the sandbox's own session
   ...(ownSandboxOf(process.env, address) && {
@@ -282,8 +335,12 @@ const gitCredentialIo = (address: string): GitCredentialIo => ({
       using connection = await connectMind({ address });
       const mindUrl = await connection.itx.url();
       if (!isHostOfMind(host, mindUrl))
-        throw new Error(`${host} is no host of this mind (${mindUrl}), so it gets no token`);
-      const token = await connection.itx.cfArtifacts.get(repo).createToken("write", 300);
+        throw new Error(
+          `${host} is no host of this mind (${mindUrl}), so it gets no token`,
+        );
+      const token = await connection.itx.cfArtifacts
+        .get(repo)
+        .createToken("write", 300);
       return token.plaintext;
     },
   }),
@@ -305,7 +362,9 @@ const gitHelperCommandOf = (address: string) => {
 const runGitCredential = async (args: string[]): Promise<number> => {
   const at = args.indexOf("--mind");
   const address = at >= 0 ? args[at + 1] : undefined;
-  const operation = args.filter((_arg, index) => at < 0 || (index !== at && index !== at + 1))[0];
+  const operation = args.filter(
+    (_arg, index) => at < 0 || (index !== at && index !== at + 1),
+  )[0];
   if (!address || !operation) {
     console.error(
       "iterate git-credential is git's own helper: `iterate git setup <host>` tells git how to run it.",
@@ -339,14 +398,20 @@ const mcpCommand = (client: McpClient) =>
     .input(
       z.object({
         mind: mindOption,
-        exec: z.boolean().optional().describe("Run the command instead of printing it"),
+        exec: z
+          .boolean()
+          .optional()
+          .describe("Run the command instead of printing it"),
       }),
     )
     .meta({
       description: `The command that adds the mind's MCP server to ${MCP_CLIENTS[client].title}, for all your folders: printed, or run with --exec. ${MCP_CLIENTS[client].title} then signs in with the mind's issuer`,
     })
     .handler(async ({ input }) => {
-      const [command, ...args] = mcpAddArgvOf(client, mindMcpUrlOf(await resolveMind(input.mind)));
+      const [command, ...args] = mcpAddArgvOf(
+        client,
+        mindMcpUrlOf(await resolveMind(input.mind)),
+      );
       if (!input.exec) {
         // stdout carries the command alone, so `eval "$(iterate mcp claude)"` runs it
         console.log(shellCommand([command!, ...args]));
@@ -354,13 +419,16 @@ const mcpCommand = (client: McpClient) =>
       }
       const run = spawnSync(command!, args, { stdio: "inherit" });
       if (run.error)
-        throw new Error(`Could not start ${command}: ${run.error.message}`, { cause: run.error });
+        throw new Error(`Could not start ${command}: ${run.error.message}`, {
+          cause: run.error,
+        });
       process.exit(run.status ?? 1);
     });
 
 /** THE ADDRESS THAT THE TWO `identity` COMMANDS ASK: `--mind` as a person typed it, read here
  *  alone, with no discovery (no other host is asked first), else the profile's. */
-const identityAddressOf = async (given?: string) => (given ? addressOf(given) : resolveMind());
+const identityAddressOf = async (given?: string) =>
+  given ? addressOf(given) : resolveMind();
 
 /** How the two `identity` commands talk with the mind (identity.ts). */
 const identityIo: IdentityIo = {
@@ -377,9 +445,17 @@ const launcherProcedures = {
         domain: z
           .string()
           .optional()
-          .describe("The mind's domain: a zone of the account, or one to buy or bring"),
-        account: z.string().optional().describe("The Cloudflare account, by id or name"),
-        newAccount: z.boolean().optional().describe("Make a new Cloudflare account for the mind"),
+          .describe(
+            "The mind's domain: a zone of the account, or one to buy or bring",
+          ),
+        account: z
+          .string()
+          .optional()
+          .describe("The Cloudflare account, by id or name"),
+        newAccount: z
+          .boolean()
+          .optional()
+          .describe("Make a new Cloudflare account for the mind"),
         newSignIn: z
           .boolean()
           .optional()
@@ -519,9 +595,17 @@ const launcherProcedures = {
     .input(
       z.object({
         domain: z.string().describe("A domain of the mind"),
-        account: z.string().optional().describe("The Cloudflare account, by id"),
-        owner: z.string().describe("The email address of the owner who has no passkey left"),
-        yes: z.boolean().optional().describe("Revoke and make the link without a question"),
+        account: z
+          .string()
+          .optional()
+          .describe("The Cloudflare account, by id"),
+        owner: z
+          .string()
+          .describe("The email address of the owner who has no passkey left"),
+        yes: z
+          .boolean()
+          .optional()
+          .describe("Revoke and make the link without a question"),
       }),
     )
     .meta({
@@ -529,6 +613,37 @@ const launcherProcedures = {
         "For an owner with no passkey left, run by whoever holds the mind's Cloudflare account: sign in at Cloudflare, revoke that owner's passkeys, and print a link that signs the owner in once to add a new one",
     })
     .handler(async ({ input }) => recoverOwner(input)),
+  installer: os
+    .input(
+      z.object({
+        domain: z.string().describe("A domain of the mind"),
+        account: z
+          .string()
+          .optional()
+          .describe("The Cloudflare account, by id"),
+        minutes: z
+          .number()
+          .optional()
+          .describe("How long the way in lasts (default 30, at most 120)"),
+        out: z
+          .string()
+          .optional()
+          .describe("The file that gets the token, for its owner alone"),
+        by: z
+          .string()
+          .optional()
+          .describe("Who installs, as the mind's /sessions page shows it"),
+        end: z
+          .boolean()
+          .optional()
+          .describe("End every installer's way into the mind now"),
+      }),
+    )
+    .meta({
+      description:
+        "For whoever installs a mind and holds its Cloudflare account: make a token that acts in the mind as a member for some minutes (ITERATE_MIND_TOKEN, a bearer for the API and MCP), or end it",
+    })
+    .handler(async ({ input }) => installerAccess(input)),
   // A KEPT SIGN-IN AT CLOUDFLARE (cloudflare-access.ts): `iterate deploy` with nobody at
   // Cloudflare's page, by the same sign-in as a person's. The sign-in goes to a file or to a secret
   // store through a pipe, never through a flag's value, which stays in the shell's history.
@@ -536,7 +651,10 @@ const launcherProcedures = {
     signIn: os
       .input(
         z.object({
-          file: z.string().optional().describe("Keep the sign-in in this new file, mode 600"),
+          file: z
+            .string()
+            .optional()
+            .describe("Keep the sign-in in this new file, mode 600"),
           print: z
             .boolean()
             .optional()
@@ -550,7 +668,9 @@ const launcherProcedures = {
       })
       .handler(async ({ input }) => {
         if (Boolean(input.file) === Boolean(input.print))
-          throw new Error("Say where the sign-in goes: --file <path>, or --print.");
+          throw new Error(
+            "Say where the sign-in goes: --file <path>, or --print.",
+          );
         if (input.print && process.stdout.isTTY)
           throw new Error(
             "--print writes the sign-in's tokens to standard output: pipe it into a secret store, or use --file.",
@@ -598,7 +718,9 @@ const launcherProcedures = {
       })
       .handler(async ({ input }) => {
         if (!input.file && process.stdin.isTTY)
-          throw new Error("Name the sign-in: --file <path>, or its JSON on standard input.");
+          throw new Error(
+            "Name the sign-in: --file <path>, or its JSON on standard input.",
+          );
         // a deploy that renews the sign-in while it is revoked would keep a live one in the file
         if (input.file) lockKept(input.file);
         const text = input.file
@@ -634,7 +756,9 @@ const launcherProcedures = {
         description:
           "The mind's id, the hostnames of its last identity record, how many records are on this computer and how many of them the mind publishes, and where its identity key is",
       })
-      .handler(async ({ input }) => shownIdentity(await identityAddressOf(input.mind), identityIo)),
+      .handler(async ({ input }) =>
+        shownIdentity(await identityAddressOf(input.mind), identityIo),
+      ),
     post: os
       .input(z.object({ mind: mindArgument }))
       .meta({
@@ -643,7 +767,10 @@ const launcherProcedures = {
       })
       .handler(async ({ input }) => {
         const address = await identityAddressOf(input.mind);
-        const done = await postIdentity({ controlPlaneHostname: address }, identityIo);
+        const done = await postIdentity(
+          { controlPlaneHostname: address },
+          identityIo,
+        );
         if (!done)
           return {
             message: `This computer holds no identity records of the mind at ${address}: the computer that first deployed it does.`,
@@ -675,11 +802,15 @@ const launcherProcedures = {
           host: z
             .string()
             .meta({ positional: true })
-            .describe("The host that serves the mind's repos, e.g. git.example.com"),
+            .describe(
+              "The host that serves the mind's repos, e.g. git.example.com",
+            ),
           mind: z
             .string()
             .optional()
-            .describe("The mind's address (default: the host without its first label)"),
+            .describe(
+              "The mind's address (default: the host without its first label)",
+            ),
         }),
       )
       .meta({
@@ -697,14 +828,21 @@ const launcherProcedures = {
             throw new Error(
               `${host} is no host of this sandbox's mind (${mindUrl}): a sandbox's git is set up for its own mind's host alone.`,
             );
-          writeGitConfig({ host, helper: gitHelperCommandOf(told), namesRepo: true });
+          writeGitConfig({
+            host,
+            helper: gitHelperCommandOf(told),
+            namesRepo: true,
+          });
           return {
             message: `Git is set up for https://${host} in this sandbox, with no sign-in: it asks ${told} for each repo's token.`,
           };
         }
-        const mind = await discoveredMind(addressOf(input.mind || mindOfGitHost(host)));
+        const mind = await discoveredMind(
+          addressOf(input.mind || mindOfGitHost(host)),
+        );
         const signedIn =
-          readSession(mindApiUrlOf(mind.address)) || process.env.ITERATE_MIND_TOKEN?.trim()
+          readSession(mindApiUrlOf(mind.address)) ||
+          process.env.ITERATE_MIND_TOKEN?.trim()
             ? undefined
             : (await login({ address: mind.address })).message;
         writeGitConfig({ host, helper: gitHelperCommandOf(mind.address) });
@@ -716,7 +854,10 @@ const launcherProcedures = {
           asked: `protocol=https\nhost=${host}\n\n`,
           address: mind.address,
           interactive: true,
-          io: { ...gitCredentialIo(mind.address), say: (line) => said.push(line) },
+          io: {
+            ...gitCredentialIo(mind.address),
+            say: (line) => said.push(line),
+          },
         });
         if (!credential.startsWith("username="))
           throw new Error(
@@ -730,7 +871,9 @@ const launcherProcedures = {
   login: os
     .input(LoginInput)
     .meta({ description: "Sign in to a mind and make it the profile's mind" })
-    .handler(async ({ input }) => login({ ...input, address: addressOf(input.address) })),
+    .handler(async ({ input }) =>
+      login({ ...input, address: addressOf(input.address) }),
+    ),
   logout: os
     .input(z.object({ mind: mindOption }))
     .meta({
@@ -740,7 +883,10 @@ const launcherProcedures = {
     .handler(async ({ input }) => {
       const address = await resolveMind(input.mind);
       const ended: string[] = [];
-      for (const resource of [mindApiUrlOf(address), mindProvideConnectResourceOf(address)]) {
+      for (const resource of [
+        mindApiUrlOf(address),
+        mindProvideConnectResourceOf(address),
+      ]) {
         const session = readSession(resource);
         if (!session) continue;
         await revokeSession(session).catch((error: unknown) => {
@@ -751,7 +897,11 @@ const launcherProcedures = {
         removeSession(resource);
         ended.push(resource);
       }
-      return { message: ended.length ? `Signed out of ${address}` : `Not signed in to ${address}` };
+      return {
+        message: ended.length
+          ? `Signed out of ${address}`
+          : `Not signed in to ${address}`,
+      };
     }),
   whoami: os
     .input(z.object({ mind: mindOption }))
@@ -764,10 +914,15 @@ const launcherProcedures = {
     .input(
       z.object({
         mind: mindOption,
-        context: z.string().default("/").describe("Context path within the mind"),
+        context: z
+          .string()
+          .default("/")
+          .describe("Context path within the mind"),
       }),
     )
-    .meta({ description: "Open a local Node REPL with itx and RpcTarget in scope" })
+    .meta({
+      description: "Open a local Node REPL with itx and RpcTarget in scope",
+    })
     .handler(async ({ input }) => {
       using connection = await connect(await resolveMind(input.mind));
       using context = await connection.itx.cd(input.context);
@@ -785,7 +940,9 @@ const launcherProcedures = {
       server.on("reset", initialize);
       try {
         const outcome = await Promise.race([
-          new Promise<"exit">((resolve) => server.once("exit", () => resolve("exit"))),
+          new Promise<"exit">((resolve) =>
+            server.once("exit", () => resolve("exit")),
+          ),
           connection.closed,
         ]);
         if (outcome !== "exit") {
@@ -803,11 +960,16 @@ const launcherProcedures = {
         z
           .object({
             mind: mindOption,
-            context: z.string().default("/").describe("Context path within the mind"),
+            context: z
+              .string()
+              .default("/")
+              .describe("Context path within the mind"),
             eval: z
               .string()
               .optional()
-              .describe("Script body with itx in scope; use return for the result"),
+              .describe(
+                "Script body with itx in scope; use return for the result",
+              ),
             file: z
               .string()
               .optional()
@@ -823,7 +985,8 @@ const launcherProcedures = {
         let script = input.eval;
         if (input.file === "-") {
           const chunks: Buffer[] = [];
-          for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
+          for await (const chunk of process.stdin)
+            chunks.push(Buffer.from(chunk));
           script = Buffer.concat(chunks).toString("utf8");
         } else if (input.file) script = await readFile(input.file, "utf8");
         using connection = await connect(await resolveMind(input.mind));
@@ -845,12 +1008,16 @@ const launcherProcedures = {
             .string()
             .optional()
             .meta({ positional: true })
-            .describe("The mind's address, e.g. example.com (default: the profile's)"),
+            .describe(
+              "The mind's address, e.g. example.com (default: the profile's)",
+            ),
           test: z
             .boolean()
             .default(true)
             .meta({ negatable: true })
-            .describe("Send one Responses request on the plan after the sign-in"),
+            .describe(
+              "Send one Responses request on the plan after the sign-in",
+            ),
         }),
       )
       .meta({
@@ -860,7 +1027,10 @@ const launcherProcedures = {
       .handler(async ({ input }) => {
         const address = await resolveMind(input.address);
         // a first-time user runs this one command: no sign-in here is `iterate login` first
-        if (!process.env.ITERATE_MIND_TOKEN?.trim() && !readSession(mindApiUrlOf(address)))
+        if (
+          !process.env.ITERATE_MIND_TOKEN?.trim() &&
+          !readSession(mindApiUrlOf(address))
+        )
           console.error((await login({ address })).message);
         using connection = await connect(address);
         return await connectChatgpt({
@@ -868,7 +1038,8 @@ const launcherProcedures = {
           address: connection.address,
           test: input.test,
           print: (line) => console.error(line),
-          openBrowser: (url) => openForSignIn(url, (line) => console.error(line)),
+          openBrowser: (url) =>
+            openForSignIn(url, (line) => console.error(line)),
         });
       }),
   },
@@ -927,7 +1098,8 @@ const launcherProcedures = {
       }),
     )
     .meta({
-      description: "Serve a local port on a mind host until Ctrl-C, WebSockets included",
+      description:
+        "Serve a local port on a mind host until Ctrl-C, WebSockets included",
     })
     .handler(async ({ input }) => {
       const address = await resolveMind(input.mind);
@@ -990,7 +1162,8 @@ const launcherProcedures = {
     .handler(async ({ input }) => {
       // --json: one state per line on stdout (provide-state.ts), the last one as it ends
       const report = input.json
-        ? (state: ProvideState) => process.stdout.write(`${JSON.stringify(state)}\n`)
+        ? (state: ProvideState) =>
+            process.stdout.write(`${JSON.stringify(state)}\n`)
         : undefined;
       try {
         // the file first: a missing dependency is the answer before any sign-in
@@ -1023,7 +1196,9 @@ const launcherProcedures = {
             .min(0)
             .max(65535)
             .optional()
-            .describe("The localhost port to listen on (default: any free one)"),
+            .describe(
+              "The localhost port to listen on (default: any free one)",
+            ),
           mind: mindOption,
         }),
       )
@@ -1048,7 +1223,12 @@ const launcherProcedures = {
         process.exit(0);
       }),
     start: os
-      .input(z.object({ port: z.number().int().min(0).max(65535).optional(), mind: mindOption }))
+      .input(
+        z.object({
+          port: z.number().int().min(0).max(65535).optional(),
+          mind: mindOption,
+        }),
+      )
       .meta({
         description:
           "Start the daemon in the background, with its output in daemon.log of the CLI's config folder; the same on Linux and macOS",
@@ -1056,7 +1236,12 @@ const launcherProcedures = {
       .handler(async ({ input }) => {
         const running = await runningDaemon();
         if (running)
-          return { already: true, pid: running.pid, port: running.port, mind: running.mind };
+          return {
+            already: true,
+            pid: running.pid,
+            port: running.port,
+            mind: running.mind,
+          };
         // the mind is read here, where a person sees the error of a profile that names none
         const mind = await resolveMind(input.mind);
         const log = join(CONFIG_DIR, "daemon.log");
@@ -1076,9 +1261,14 @@ const launcherProcedures = {
           { detached: true, stdio: ["ignore", out, out] },
         );
         child.unref();
-        for (const giveUpAt = Date.now() + 15_000; Date.now() < giveUpAt; await sleep(100)) {
+        for (
+          const giveUpAt = Date.now() + 15_000;
+          Date.now() < giveUpAt;
+          await sleep(100)
+        ) {
           const file = readDaemonFile();
-          if (file && file.pid === child.pid) return { pid: file.pid, port: file.port, mind, log };
+          if (file && file.pid === child.pid)
+            return { pid: file.pid, port: file.port, mind, log };
           if (child.exitCode !== null) break;
         }
         throw new Error(`The daemon did not start: read ${log}.`);
@@ -1091,18 +1281,26 @@ const launcherProcedures = {
         const running = await runningDaemon();
         if (!running) return { running: false };
         process.kill(running.pid, "SIGTERM");
-        for (const giveUpAt = Date.now() + 10_000; Date.now() < giveUpAt; await sleep(100))
+        for (
+          const giveUpAt = Date.now() + 10_000;
+          Date.now() < giveUpAt;
+          await sleep(100)
+        )
           if (!(await runningDaemon())) return { stopped: running.pid };
-        throw new Error(`The daemon (pid ${running.pid}) did not stop in 10 s.`);
+        throw new Error(
+          `The daemon (pid ${running.pid}) did not stop in 10 s.`,
+        );
       }),
     status: os
       .input(z.object({}))
       .meta({
         default: true,
-        description: "The daemon's minds and their connections, the local programs and their lends",
+        description:
+          "The daemon's minds and their connections, the local programs and their lends",
       })
       .handler(async () => {
-        if (!(await runningDaemon())) return { running: false, file: DAEMON_FILE };
+        if (!(await runningDaemon()))
+          return { running: false, file: DAEMON_FILE };
         using daemon = await connectDaemon({ name: "iterate daemon status" });
         return await daemon.status();
       }),
@@ -1110,17 +1308,25 @@ const launcherProcedures = {
   config: {
     get: os
       .input(z.object({}))
-      .meta({ default: true, description: "Show the profile in use, its mind and its sign-in" })
+      .meta({
+        default: true,
+        description: "Show the profile in use, its mind and its sign-in",
+      })
       .handler(async () => {
         const name = resolveConfigName(process.cwd());
         const config = readConfig(name);
-        if (config instanceof Error) return { configPath: CONFIG_PATH, error: config.message };
-        const session = config.mind ? readSession(mindApiUrlOf(config.mind)) : null;
+        if (config instanceof Error)
+          return { configPath: CONFIG_PATH, error: config.message };
+        const session = config.mind
+          ? readSession(mindApiUrlOf(config.mind))
+          : null;
         return {
           configPath: CONFIG_PATH,
           profile: name,
           mind: config.mind,
-          signedIn: session ? { issuer: session.issuer, expiresAt: session.expiresAt } : false,
+          signedIn: session
+            ? { issuer: session.issuer, expiresAt: session.expiresAt }
+            : false,
         };
       }),
     list: os
@@ -1133,7 +1339,10 @@ const launcherProcedures = {
           profiles: Object.fromEntries(
             Object.entries(configFile.configs || {}).map(([name, config]) => [
               name,
-              { mind: config.mind, active: name === current ? true : undefined },
+              {
+                mind: config.mind,
+                active: name === current ? true : undefined,
+              },
             ]),
           ),
           default: configFile.default,
@@ -1143,9 +1352,18 @@ const launcherProcedures = {
       .input(
         z.object({
           name: z.string().describe("Profile name"),
-          mind: z.string().optional().describe("The mind's address, e.g. example.com"),
-          setDefault: z.boolean().optional().describe("Make it the default profile"),
-          setWorkspace: z.boolean().optional().describe("Map the current folder to this profile"),
+          mind: z
+            .string()
+            .optional()
+            .describe("The mind's address, e.g. example.com"),
+          setDefault: z
+            .boolean()
+            .optional()
+            .describe("Make it the default profile"),
+          setWorkspace: z
+            .boolean()
+            .optional()
+            .describe("Map the current folder to this profile"),
         }),
       )
       .meta({ description: "Create or change a profile" })
@@ -1153,25 +1371,35 @@ const launcherProcedures = {
         const configFile = readConfigFile();
         configFile.configs ||= {};
         configFile.configs[input.name] ||= {};
-        if (input.mind) configFile.configs[input.name]!.mind = addressOf(input.mind);
+        if (input.mind)
+          configFile.configs[input.name]!.mind = addressOf(input.mind);
         if (input.setDefault) configFile.default = input.name;
         if (input.setWorkspace) {
           configFile.workspaces ||= {};
           configFile.workspaces[process.cwd()] = input.name;
         }
         writeConfigFile(configFile);
-        return { configPath: CONFIG_PATH, profile: configFile.configs[input.name] };
+        return {
+          configPath: CONFIG_PATH,
+          profile: configFile.configs[input.name],
+        };
       }),
     use: os
       .input(
         z.object({
-          name: z.string().meta({ positional: true }).describe("Profile to make the default"),
+          name: z
+            .string()
+            .meta({ positional: true })
+            .describe("Profile to make the default"),
         }),
       )
       .meta({ description: "Set the default profile" })
       .handler(async ({ input }) => {
         const configFile = readConfigFile();
-        if (input.name !== DEFAULT_CONFIG_NAME && !configFile.configs?.[input.name])
+        if (
+          input.name !== DEFAULT_CONFIG_NAME &&
+          !configFile.configs?.[input.name]
+        )
           throw new Error(`Profile "${input.name}" not found.`);
         configFile.default = input.name;
         writeConfigFile(configFile);
@@ -1188,7 +1416,9 @@ export function packageVersionOf(fromUrl: string = import.meta.url): string {
   for (let dir = dirname(fileURLToPath(fromUrl)); ; dir = dirname(dir)) {
     const manifest = join(dir, "package.json");
     if (existsSync(manifest)) {
-      const parsed = PackageVersion.safeParse(JSON.parse(readFileSync(manifest, "utf8")));
+      const parsed = PackageVersion.safeParse(
+        JSON.parse(readFileSync(manifest, "utf8")),
+      );
       if (parsed.success) return parsed.data.version;
     }
     const parent = dirname(dir);
@@ -1210,7 +1440,8 @@ export const runCli = async () => {
   configFlagOverride = consumeCliStringFlag("--config");
   process.argv.splice(2, Infinity, ...loginArgvOf(process.argv.slice(2)));
   if (process.argv.length === 2) process.argv.push("--help");
-  if (process.argv.length === 3 && process.argv[2] === "-v") process.argv[2] = "--version";
+  if (process.argv.length === 3 && process.argv[2] === "-v")
+    process.argv[2] = "--version";
   const cli = createCli({
     router: launcherProcedures,
     name: "iterate",
@@ -1228,5 +1459,7 @@ export const runCli = async () => {
 /** POSIX-shell-quoted: plain words bare, anything else single-quoted with `'` spelled `'\''`. */
 export const shellCommand = (argv: string[]) =>
   argv
-    .map((arg) => (/^[\w./:@%+=,-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`))
+    .map((arg) =>
+      /^[\w./:@%+=,-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`,
+    )
     .join(" ");
