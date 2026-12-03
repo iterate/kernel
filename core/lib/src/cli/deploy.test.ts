@@ -1640,6 +1640,9 @@ test("a deploy over a mind keeps every field of the config that the mind was dep
       { path: "/repos/stdlib", origin: "https://git.ada-labs.com/repos/stdlib" },
     ],
     entry: { repo: "/repos/config", module: "worker.ts" },
+    contextFacets: [
+      { name: "interests", mainModule: "config/interest-facet.ts", className: "InterestsFacet" },
+    ],
     alchemy: { stageName: "ada-labs-com" },
     cloudflare: {
       accountId,

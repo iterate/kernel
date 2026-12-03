@@ -979,9 +979,13 @@ export class FacetHost {
             itxEntrypoint: this.#deps.itxEntrypoint(sharedFacet),
             kind: "facet",
             // A vouched shared config facet uses one mind-scoped owner (`["/", className]`) so
-            // every context shares a single Dynamic Worker loaderId and isolate (context identity
-            // travels in `ctx.props`). Otherwise a context gets its own owner, and a later
-            // version's facets load in an isolate of their own.
+            // every context shares a single Dynamic Worker loaderId: one Dynamic Worker on the
+            // bill (context identity travels in `ctx.props`). It is NOT one isolate: at the edge
+            // the loader keeps an isolate for each isolate of the host, and most contexts have
+            // their own (200 contexts under one id: 170 isolates, measured 3 Dec 2026). Contexts
+            // that do land together share module scope, one memory limit and one crash, so a
+            // shared class keeps nothing a context owns in module scope. Otherwise a context
+            // gets its own owner, and a later version's facets load in an isolate of their own.
             owner: sharedFacet
               ? ["/", memo.className]
               : version > 1
