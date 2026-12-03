@@ -27,6 +27,8 @@ import {
   type ScannedRange,
   type StreamProcessor,
   ReduceCheckpointTable,
+  LiveStateTable,
+  type LiveStateChanges,
   type StreamEvent,
   type StreamEventInput,
 } from "../stream/processor.ts";
@@ -272,12 +274,13 @@ export abstract class StreamProcessorDurableObject<
   Scope extends ProcessorScope = IterateContextApi,
 > extends FacetDurableObject<Env, Scope> {
   /** The reads a caller reaches on every processor: `fetch`, and the state caught up through the log
-   *  (`snapshot`, `liveSnapshot`) or awaited (`waitUntilProcessed`). What feeds the processor —
+   *  (`snapshot`, `liveSnapshot`, `liveChangesSince`) or awaited (`waitUntilProcessed`). What feeds the processor —
    *  `processEventBatch`, `catchUpFromLog`, `revive` — is the platform's, never a caller's. */
   static override publicMethods = [
     ...super.publicMethods,
     "snapshot",
     "liveSnapshot",
+    "liveChangesSince",
     "waitUntilProcessed",
   ];
 
@@ -327,6 +330,13 @@ export abstract class StreamProcessorDurableObject<
   liveSnapshot(): Promise<{ rev: number; state: unknown }> {
     return this.#engine.liveSnapshot();
   }
+  /** What a watcher that holds the live state of revision `rev` missed: `{ rev, from, patch }`,
+   *  the patch from `from` (its `rev`) to revision `rev`, or the seed `{ rev, state }` when the
+   *  kept chain does not reach back to it. A watcher calls it after a gap in its deltas and after
+   *  a socket that was away, in place of `liveSnapshot()`. */
+  liveChangesSince(rev: number): Promise<LiveStateChanges<unknown>> {
+    return this.#engine.liveChangesSince(rev);
+  }
   /** The barrier: resolves once processed at least through `offset` (default timeout 10s). */
   waitUntilProcessed(input: { offset: number; timeoutMs?: number }): Promise<void> {
     return this.#engine.waitUntilProcessed(input);
@@ -361,6 +371,7 @@ export abstract class StreamProcessorDurableObject<
         },
       },
       storage: new ReduceCheckpointTable(this.ctx.storage.sql),
+      liveStateChain: new LiveStateTable(this.ctx.storage.sql),
       fedByPushes: this.ctx.props.fedByPushes === true,
       kv: this.ctx.storage.kv,
       codeId: this.ctx.props.codeId,

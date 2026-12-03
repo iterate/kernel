@@ -12,6 +12,9 @@ import { retryWhileUnavailable, STARTED_OVER_TYPES, versionStartedBy } from "./n
 //
 //   • SEED from the producer — `{rev, state}` read via an RPC method (a processor's
 //     `liveSnapshot()`, a mini-app's `state()`).
+//   • CATCH UP after a gap, or after a socket that was away, from what the producer says changed
+//     since the held rev (`readChanges`: a processor's `liveChangesSince(rev)`): the patches it
+//     missed, or the seed when the producer's kept chain does not reach back to that rev.
 //   • APPLY each `{key, from, to, patch}` delta the subscription delivers: a patch lands only when
 //     its `from` matches the held rev; a mismatch means a missed delta (or a reborn producer's fresh
 //     epoch) — resync by re-reading the seed.
@@ -25,6 +28,13 @@ import { retryWhileUnavailable, STARTED_OVER_TYPES, versionStartedBy } from "./n
  *  send — the rev moved, re-read the seed. */
 export type LiveStateDelta = { key: string; from: number; to: number; patch: PatchOp[] | null };
 
+const LiveStatePatch = z.array(
+  z.union([
+    z.object({ op: z.literal("add"), path: z.string(), value: z.unknown() }),
+    z.object({ op: z.literal("replace"), path: z.string(), value: z.unknown() }),
+    z.object({ op: z.literal("remove"), path: z.string() }),
+  ]),
+);
 /** The delta as it arrives over the wire — PARSED, never cast: `from`/`to` MUST be real numbers (a
  *  non-numeric rev would poison the held revision and silently wedge every later frame), and each
  *  patch op is a known RFC-6902-subset shape. A frame that fails this heals by re-reading the seed
@@ -33,19 +43,23 @@ const LiveStateDeltaMessage: z.ZodType<LiveStateDelta> = z.object({
   key: z.string(),
   from: z.number(),
   to: z.number(),
-  patch: z
-    .array(
-      z.union([
-        z.object({ op: z.literal("add"), path: z.string(), value: z.unknown() }),
-        z.object({ op: z.literal("replace"), path: z.string(), value: z.unknown() }),
-        z.object({ op: z.literal("remove"), path: z.string() }),
-      ]),
-    )
-    .nullable(),
+  patch: LiveStatePatch.nullable(),
 });
 
 /** What the producer's seed read returns: the current revision paired with the current value. */
 export type LiveStateSeed<S> = { rev: number; state: S };
+
+/** What the producer answers to "what changed since rev `from`" (a processor's
+ *  `liveChangesSince(rev)`): the patch from `from` to its revision `rev`, or the seed. */
+export type LiveStateChanges<S> =
+  { rev: number; from: number; patch: PatchOp[] } | LiveStateSeed<S>;
+
+/** The patch form of `LiveStateChanges` as it arrives over the wire: parsed, as a delta is. */
+const LiveStateChangesPatch = z.object({
+  rev: z.number(),
+  from: z.number(),
+  patch: LiveStatePatch,
+});
 
 export type LiveStateStore<S> = {
   /** The current value, or undefined until the first seed lands. */
@@ -59,6 +73,10 @@ export type LiveStateStore<S> = {
   /** Hold nothing again (`rev` null, value undefined): the producer whose state it held is gone
    *  (a new version of its context, or its facet no longer hosted). Any seed is taken next. */
   clear(): void;
+  /** Take what the producer says changed since a revision. A seed is taken as `seed` takes it. A
+   *  patch lands when its `from` is the held rev. False when it does not reach the store's value:
+   *  its `from` is not the held rev and its `rev` is past it, so read again. */
+  catchUp(changes: LiveStateChanges<S>): boolean;
   /** Reduce one delta in; on a revision gap call `resync` and hold the value until a fresh seed. */
   apply(delta: LiveStateDelta, resync: () => void): void;
 };
@@ -68,6 +86,14 @@ export function createLiveStateStore<S>(): LiveStateStore<S> {
   let held: { rev: number | null; state: S | undefined } = { rev: null, state: undefined };
   const listeners = new Set<() => void>();
   const notify = () => listeners.forEach((l) => l());
+  const seed = (seed: LiveStateSeed<S>) => {
+    // MONOTONIC: a late-resolving OLDER seed read must never move the store backwards past state
+    // deltas have already advanced (a delta-triggered resync can race the initial seed). Revisions
+    // are time-seeded epochs plus increments, so "newer" is numeric.
+    if (held.rev !== null && seed.rev < held.rev) return;
+    held = { rev: seed.rev, state: seed.state };
+    notify();
+  };
   return {
     get: () => held.state,
     rev: () => held.rev,
@@ -75,13 +101,17 @@ export function createLiveStateStore<S>(): LiveStateStore<S> {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    seed: (seed) => {
-      // MONOTONIC: a late-resolving OLDER seed read must never move the store backwards past state
-      // deltas have already advanced (a delta-triggered resync can race the initial seed). Revisions
-      // are time-seeded epochs plus increments, so "newer" is numeric.
-      if (held.rev !== null && seed.rev < held.rev) return;
-      held = { rev: seed.rev, state: seed.state };
+    seed,
+    catchUp: (changes) => {
+      if ("state" in changes) {
+        seed(changes);
+        return true;
+      }
+      if (held.rev !== null && changes.rev <= held.rev) return true; // deltas brought it there
+      if (changes.from !== held.rev) return false;
+      held = { rev: changes.rev, state: applyPatch(held.state as S, changes.patch) };
       notify();
+      return true;
     },
     clear: () => {
       held = { rev: null, state: undefined };
@@ -148,6 +178,15 @@ export type LiveStateConnection<S> = {
  *  producer's seed. A seed read that fails with code `NO_FACET` clears the store too: the facet
  *  whose state it held is not hosted now.
  *
+ *  WHAT A HEAL READS. With `readChanges`, a store that holds a revision asks the producer what
+ *  changed since it, and applies the patch that answers: the rows that changed, not the whole
+ *  value. The seed is read when the store holds nothing, when `readChanges` fails (a producer
+ *  that does not offer it), and when its answer does not fit what the store holds. `held` is
+ *  what an earlier connection to the SAME producer held (its store's `rev()` and `get()`, or a
+ *  seed a loader read): the store starts from it, and the first read is then of the changes
+ *  since. Never pass what another producer's connection held: two producers' revisions are not
+ *  told apart.
+ *
  *  A facet that is not hosted YET is waited for (a new agent's facet is there about a second
  *  after the agent is asked for). A first seed read that fails with `NO_FACET` keeps the row and
  *  resolves with a store that holds nothing, and the seed is read again after each of
@@ -159,6 +198,11 @@ export async function connectLiveState<S>(
     key: string;
     name?: string;
     readSeed: () => Promise<LiveStateSeed<S>>;
+    /** What changed since `rev`, as the producer answers it (a processor's
+     *  `liveChangesSince(rev)`). Read in place of the seed while the store holds a revision. */
+    readChanges?: (rev: number) => Promise<LiveStateChanges<S>>;
+    /** What an earlier connection to the same producer held: the store starts from it. */
+    held?: LiveStateSeed<S>;
     /** Called after each gap heal attempt: "healed" on a fresh seed, the error when the seed read
      *  failed (the store keeps its last value, or holds nothing after `NO_FACET`; the next delta
      *  retries), or when the subscribe of a new version failed. A `NO_FACET` of a store that
@@ -205,6 +249,26 @@ export async function connectLiveState<S>(
     if (held || facetRetry === undefined)
       opts.onResync?.(error instanceof Error ? error : new Error(String(error)));
   };
+  /** One read of what the store lacks: the changes since the revision it holds, when the producer
+   *  says them and they fit; else the seed. Resolves once the store has taken it. */
+  const readIntoStore = async (of: number) => {
+    const rev = store.rev();
+    if (opts.readChanges && rev !== null) {
+      try {
+        const answer: unknown = await opts.readChanges(rev);
+        const patch = LiveStateChangesPatch.safeParse(answer);
+        const changes = patch.success ? patch.data : LiveStateSeedMessage.parse(answer);
+        if (disposed || versions !== of) return;
+        if (store.catchUp(changes as LiveStateChanges<S>)) return;
+      } catch {
+        // a producer that does not offer it, an answer that is neither form, a patch that does
+        // not apply: the seed, below
+        if (disposed || versions !== of) return;
+      }
+    }
+    const seed = await opts.readSeed();
+    if (!disposed && versions === of) store.seed(seed);
+  };
   const reseed = () => {
     if (disposed) return;
     if (healing) {
@@ -219,11 +283,10 @@ export async function connectLiveState<S>(
       healWantedAgain = false;
       reseed();
     };
-    void opts.readSeed().then(
-      (s) => {
+    void readIntoStore(of).then(
+      () => {
         if (!disposed && versions === of) {
           facetIsThere();
-          store.seed(s);
           opts.onResync?.("healed");
         }
         settled();
@@ -312,9 +375,11 @@ export async function connectLiveState<S>(
       (e: unknown) => !disposed && opts.onResync?.(e instanceof Error ? e : new Error(String(e))),
     );
   };
+  if (opts.held) store.seed(opts.held);
   await subscribeRow();
   try {
-    const seed = opts.readSeed();
+    // a new version that started while the first seed was read reads its own seed
+    const seed = readIntoStore(0);
     const { signal } = opts;
     const aborted =
       signal &&
@@ -328,9 +393,7 @@ export async function connectLiveState<S>(
         else signal.addEventListener("abort", abort, { once: true });
       });
     if (aborted) seed.catch(() => undefined); // the seed read may still settle after the abort — quietly
-    const first = await (aborted ? Promise.race([seed, aborted]) : seed);
-    // a new version that started while the first seed was read reads its own seed
-    if (versions === 0) store.seed(first);
+    await (aborted ? Promise.race([seed, aborted]) : seed);
   } catch (error) {
     if (errorCode(error) === "NO_FACET" && !opts.signal?.aborted) {
       // The facet is not hosted yet: the row stays, and the seed is read again. A new version
@@ -359,6 +422,9 @@ export async function connectLiveState<S>(
 export const FACET_RETRY_DELAYS_MS: readonly number[] = [
   250, 500, 1000, 2000, 4000, 8000, 15000, 30000,
 ];
+
+/** A seed as it answers a read of the changes: a revision and a value. */
+const LiveStateSeedMessage = z.object({ rev: z.number(), state: z.unknown() });
 
 /** The delta event as the subscription delivers it. */
 const LiveStateDeltaEvent = z.object({ payload: LiveStateDeltaMessage });

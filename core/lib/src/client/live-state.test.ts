@@ -406,3 +406,86 @@ function harness() {
 const settle = async () => {
   for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
 };
+
+// ── what a heal reads ── `readChanges`: the patches since the held revision, in place of the seed.
+
+test("a gap heals from what changed since the held revision: the patch lands, and no seed is read", async () => {
+  const h = harness();
+  const asked: number[] = [];
+  const connecting = connectLiveState(h.itx, {
+    key: "k",
+    readSeed: h.readSeed,
+    readChanges: async (rev) => {
+      asked.push(rev);
+      return { rev: 9, from: rev, patch: [{ op: "replace", path: "/n", value: 9 }] };
+    },
+  });
+  await settle();
+  h.seedReads[0]({ rev: 5, state: { n: 5 } }); // a store that holds nothing reads the seed
+  const connection = await connecting;
+  expect(asked).toEqual([]);
+
+  h.deliverDelta({ key: "k", from: 8, to: 9, patch: [{ op: "replace", path: "/n", value: 9 }] });
+  await settle();
+  expect(asked).toEqual([5]);
+  expect(h.seedReads).toHaveLength(1);
+  expect(connection.store.rev()).toBe(9);
+  expect(connection.store.get()).toEqual({ n: 9 });
+  await connection.dispose();
+});
+
+test("a producer that does not say what changed, or says what does not fit, costs one seed read", async () => {
+  const h = harness();
+  const answers: (() => Promise<unknown>)[] = [
+    () =>
+      Promise.reject(codedError("FORBIDDEN", "liveChangesSince is not one of its public methods")),
+    async () => ({ rev: 12, from: 3, patch: [] }), // from a revision the store does not hold
+    async () => ({ rev: 14, from: 12, patch: [{ op: "replace", path: "/missing/n", value: 1 }] }),
+    async () => ({ rev: 20, state: { n: 20 } }), // the chain did not reach back: the seed itself
+  ];
+  const connecting = connectLiveState(h.itx, {
+    key: "k",
+    readSeed: h.readSeed,
+    readChanges: () => answers.shift()!() as Promise<Seed>,
+  });
+  await settle();
+  h.seedReads[0]({ rev: 5, state: { n: 5 } });
+  const connection = await connecting;
+  for (const [i, rev] of [8, 12, 14].entries()) {
+    h.deliverDelta({ key: "k", from: rev - 1, to: rev, patch: [] });
+    await settle();
+    expect(h.seedReads).toHaveLength(i + 2);
+    h.seedReads[i + 1]({ rev, state: { n: rev } });
+    await settle();
+    expect(connection.store.get()).toEqual({ n: rev });
+  }
+  h.deliverDelta({ key: "k", from: 19, to: 20, patch: [] });
+  await settle();
+  expect(h.seedReads).toHaveLength(4);
+  expect(connection.store.get()).toEqual({ n: 20 });
+  expect(connection.store.rev()).toBe(20);
+  await connection.dispose();
+});
+
+test("a connection that starts from what an earlier one held reads the changes since, not the seed", async () => {
+  const h = harness();
+  const asked: number[] = [];
+  const connection = await connectLiveState(h.itx, {
+    key: "k",
+    readSeed: h.readSeed,
+    held: { rev: 5, state: { n: 5 } },
+    readChanges: async (rev) => {
+      asked.push(rev);
+      return { rev: 7, from: rev, patch: [{ op: "replace", path: "/n", value: 7 }] };
+    },
+  });
+  expect(asked).toEqual([5]);
+  expect(h.seedReads).toHaveLength(0);
+  expect(connection.store.rev()).toBe(7);
+  expect(connection.store.get()).toEqual({ n: 7 });
+  // the chain goes on from there
+  h.deliverDelta({ key: "k", from: 7, to: 8, patch: [{ op: "replace", path: "/n", value: 8 }] });
+  expect(connection.store.get()).toEqual({ n: 8 });
+  expect(asked).toEqual([5]);
+  await connection.dispose();
+});

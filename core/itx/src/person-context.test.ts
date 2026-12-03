@@ -56,6 +56,7 @@ test("the chat's reads reach that context, spelled at the platform's fixed point
   await target.rpcStubs.list();
   await target.invoke("itx.facets.get('agent').liveSnapshot()");
   await target.invoke("itx.facets.get('agent').snapshot()");
+  await target.invoke("itx.facets.get('agent').liveChangesSince(4096012)");
   await target.files.get(`${PATH}/1234abcd-photo.png`).url();
   expect(context.invoke.mock.calls.map(([expression]) => expression)).toEqual([
     ["itx", "builtins", ["readEvents", 0, 100]],
@@ -64,6 +65,7 @@ test("the chat's reads reach that context, spelled at the platform's fixed point
     ["itx", "builtins", "rpcStubs", ["list"]],
     ["itx", "builtins", "facets", ["get", "agent"], ["liveSnapshot"]],
     ["itx", "builtins", "facets", ["get", "agent"], ["snapshot"]],
+    ["itx", "builtins", "facets", ["get", "agent"], ["liveChangesSince", 4096012]],
     ["itx", "builtins", "files", ["get", `${PATH}/1234abcd-photo.png`], ["url"]],
   ]);
   expect(target.cd(PATH)).toBe(target);

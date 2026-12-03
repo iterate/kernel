@@ -85,8 +85,10 @@ const PERSON_BLOCKED = "events.iterate.com/account/person-blocked";
 const PERSON_UNBLOCKED = "events.iterate.com/account/person-unblocked";
 const ACCESS_ENDED = "your access to this context ended";
 const FACET_NAME = /^[A-Za-z0-9_.-]+$/;
-// The only `invoke` texts: the seed of a live state, and a facet's state, for the chat's views.
-const SNAPSHOT_TEXT = /^itx\.facets\.get\('([A-Za-z0-9_.-]+)'\)\.(liveSnapshot|snapshot)\(\)$/;
+// The only `invoke` texts: the seed of a live state, what changed in it since a revision, and a
+// facet's state, for the chat's views.
+const SNAPSHOT_TEXT =
+  /^itx\.facets\.get\('([A-Za-z0-9_.-]+)'\)\.(?:(liveSnapshot|snapshot)\(\)|(liveChangesSince)\((\d{1,16})\))$/;
 // The only `invoke` expression: one call of one method of a facet of this context. Whether the
 // facet offers the method to a person is the kernel's to say.
 const PersonMethodCall = z.tuple([
@@ -259,21 +261,28 @@ export class PersonContextRpcTarget extends RpcTarget {
     return new ListRpcTarget(() => this.#context.invoke(["itx", "builtins", "rpcStubs", ["list"]]));
   }
 
-  /** `itx.facets.get('<name>').liveSnapshot()` or `….snapshot()`, as that exact text; or one
+  /** `itx.facets.get('<name>').liveSnapshot()`, `….liveChangesSince(<rev>)` or `….snapshot()`, as
+   *  that exact text; or one
    *  person method of a facet, as `["itx", "facets", ["get", name], [method, ...args]]`
    *  (A PERSON METHOD, above). */
   invoke(call: unknown, ...args: unknown[]): Promise<unknown> {
     const match = typeof call === "string" && args.length === 0 && SNAPSHOT_TEXT.exec(call);
     if (match) {
-      const [, facet, method] = match;
-      return this.#context.invoke(["itx", "builtins", "facets", ["get", facet], [method]]);
+      const [, facet, read, changes, rev] = match;
+      return this.#context.invoke([
+        "itx",
+        "builtins",
+        "facets",
+        ["get", facet],
+        changes ? [changes, Number(rev)] : [read],
+      ]);
     }
     this.#personCalls.count("this socket", this.#path);
     const personMethod = args.length === 0 ? PersonMethodCall.safeParse(call) : undefined;
     if (!personMethod?.success)
       throw codedError(
         "FORBIDDEN",
-        'invoke on a person\'s view takes `itx.facets.get(\'<name>\').liveSnapshot()` or `….snapshot()` as text, or one method that a facet offers a person, as ["itx", "facets", ["get", name], [method, ...args]]',
+        'invoke on a person\'s view takes `itx.facets.get(\'<name>\').liveSnapshot()`, `….liveChangesSince(<rev>)` or `….snapshot()` as text, or one method that a facet offers a person, as ["itx", "facets", ["get", name], [method, ...args]]',
       );
     const [, , [, facet], [method, ...methodArgs]] = personMethod.data;
     const json = jsonOf(methodArgs);

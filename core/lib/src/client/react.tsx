@@ -27,6 +27,7 @@ import {
 } from "./event-log.ts";
 import {
   connectLiveState,
+  type LiveStateChanges,
   type LiveStateItx,
   type LiveStateSeed,
   type LiveStateStore,
@@ -56,6 +57,15 @@ export function useLiveState<S>(
     key: string;
     name?: string;
     readSeed: () => Promise<LiveStateSeed<S>>;
+    /** What changed since a revision, as the producer answers it (a processor's
+     *  `liveChangesSince(rev)`): read in place of the seed by a subscription that holds a
+     *  revision (`connectLiveState`). With it, `initial` is where the subscription starts from. */
+    readChanges?: (rev: number) => Promise<LiveStateChanges<S>>;
+    /** A name of the producer that is the same in each session with it: its context's path.
+     *  With it, a new `itx` (a socket that was dialed again) goes on from the value and revision
+     *  that the last subscription of the same `resume` and `key` held, and shows that value
+     *  meanwhile. Leave it out when `itx` may be a session with another context. */
+    resume?: string;
     /** A seed read before `itx` is held — a route loader's `read` — shown until the subscription
      *  has its own: the page has its data while its socket is still being upgraded. `status` stays
      *  `connecting` meanwhile, and the page shows it (a `Spinner` by its heading): what an action
@@ -71,6 +81,18 @@ export function useLiveState<S>(
   // read a NEWER key's seed (cross-key contamination after a key/session switch).
   const readSeedRef = useRef(opts.readSeed);
   readSeedRef.current = opts.readSeed;
+  const readChangesRef = useRef(opts.readChanges);
+  readChangesRef.current = opts.readChanges;
+  const initialRef = useRef(opts.initial);
+  initialRef.current = opts.initial;
+  /** What the last subscription held when it ended, for the next one of the same producer. */
+  const resumedRef = useRef<{ resume: string; key: string; seed: LiveStateSeed<S> }>(undefined);
+  const resumed =
+    opts.resume !== undefined &&
+    resumedRef.current?.resume === opts.resume &&
+    resumedRef.current.key === opts.key
+      ? resumedRef.current.seed
+      : undefined;
 
   useEffect(() => {
     setStore(undefined);
@@ -78,6 +100,14 @@ export function useLiveState<S>(
     setError(undefined);
     if (!itx) return;
     const readSeed = readSeedRef.current; // pinned to THIS key/session for the connection's whole life
+    const readChanges = readChangesRef.current;
+    const { resume, key } = opts;
+    const kept = resumedRef.current;
+    const held =
+      resume !== undefined && kept?.resume === resume && kept.key === key
+        ? kept.seed
+        : initialRef.current;
+    let store: LiveStateStore<S> | undefined;
     let disposed = false;
     let dispose: (() => Promise<void>) | undefined;
     const unmounted = new AbortController(); // an unmount while the first seed is pending recalls the row
@@ -85,6 +115,8 @@ export function useLiveState<S>(
       key: opts.key,
       name: opts.name,
       readSeed,
+      readChanges,
+      held: readChanges ? held : undefined,
       signal: unmounted.signal,
       onResync: (r) => {
         if (disposed) return;
@@ -104,6 +136,7 @@ export function useLiveState<S>(
           void conn.dispose(); // unmounted while connecting — still tear the mount down
           return;
         }
+        store = conn.store;
         setStore(conn.store);
         setStatus("live");
       },
@@ -115,10 +148,13 @@ export function useLiveState<S>(
     );
     return () => {
       disposed = true;
+      const rev = store?.rev();
+      if (resume !== undefined && store && typeof rev === "number")
+        resumedRef.current = { resume, key, seed: { rev, state: store.get() as S } };
       unmounted.abort();
       void dispose?.();
     };
-  }, [itx, opts.key, opts.name]);
+  }, [itx, opts.key, opts.name, opts.resume]);
 
   const subscribe = useCallback(
     (cb: () => void) => (store ? store.subscribe(cb) : () => {}),
@@ -129,8 +165,8 @@ export function useLiveState<S>(
     () => store?.get(),
     () => undefined,
   );
-  if (!store && opts.initial)
-    return { value: opts.initial.state, rev: opts.initial.rev, status, error };
+  const shown = resumed ?? opts.initial;
+  if (!store && shown) return { value: shown.state, rev: shown.rev, status, error };
   const rev = store?.rev() ?? null;
   // a live store that holds nothing was cleared (a new version of the context) or waits for a
   // facet that is not hosted yet: it waits for the producer's first seed, as a store does before
@@ -147,11 +183,21 @@ export function useFacetLiveState(
   /** The facet's `liveSnapshot()` as a route loader read it (`facetSnapshotOf`), shown until the
    *  subscription is live. */
   initial?: FacetLiveSnapshot,
+  /** `resume`: the facet's context, by its path, when `itx` is always a session with that one
+   *  context: a new `itx` then reads what changed since the last one's revision, not the whole
+   *  state (`useLiveState`). */
+  options: { resume?: string } = {},
 ): LiveStateResult<unknown> {
   return useLiveState<unknown>(itx, {
     key: facet,
     readSeed: async () => FacetLiveSnapshot.parse(await itx!.invoke(facetSnapshotCall(facet))),
+    // a facet that is no processor refuses the call, and the seed is read (`connectLiveState`)
+    readChanges: async (rev) =>
+      (await itx!.invoke(
+        `itx.facets.get('${facet}').liveChangesSince(${rev})`,
+      )) as LiveStateChanges<unknown>,
     initial,
+    resume: options.resume,
   });
 }
 
@@ -418,6 +464,10 @@ export function useIterateContext(
         readSeed: async () =>
           // the engine's own `{ rev, state }` seed, as `liveSnapshot()` answers it
           (await itx.invoke(`itx.facets.get('${name}').liveSnapshot()`)) as LiveStateSeed<unknown>,
+        readChanges: async (rev) =>
+          (await itx.invoke(
+            `itx.facets.get('${name}').liveChangesSince(${rev})`,
+          )) as LiveStateChanges<unknown>,
         signal: unmounted.signal,
         onResync: (result) => {
           if (disposed) return;

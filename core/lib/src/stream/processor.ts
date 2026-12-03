@@ -50,7 +50,16 @@
 // over durable rows only, which is why durable product truth must never derive from an ephemeral.
 
 import type { SqlStorageValue } from "@cloudflare/workers-types";
-import { codedError, diff, errorCode, jsonEqual, oneStepDeeper, reportIssue } from "../lib.ts";
+import {
+  applyPatch,
+  codedError,
+  diff,
+  errorCode,
+  jsonEqual,
+  oneStepDeeper,
+  reportIssue,
+  type PatchOp,
+} from "../lib.ts";
 import { runCausedBy } from "../cause.ts";
 import { failureKind } from "../platform-retry.ts";
 import type { Principal } from "../principal.ts";
@@ -249,6 +258,11 @@ export class ProcessorEngine<State> {
     deps: {
       stream: ProcessorStream;
       storage: ReduceCheckpointTable;
+      /** Where the live state's revision chain is kept (`LiveStateTable`), so the next incarnation
+       *  goes on from this one's revision and a watcher reads what changed since the revision it
+       *  holds (`liveChangesSince`). Absent: each incarnation starts a chain of its own, and a
+       *  watcher behind it reads the whole seed. */
+      liveStateChain?: LiveStateTable;
       /** The host's word that a subscription row pushes this processor every commit it consumes
        *  (`processEventBatch`). The read verbs then trust the head a catch-up read until a push shows
        *  a later one; absent, only a push's head is trusted, so an unpushed processor reads each time. */
@@ -297,13 +311,21 @@ export class ProcessorEngine<State> {
       reportIssue("processor.live-state", error, { slug });
       seed = undefined;
     }
-    this.#liveState = new LiveState(this.#stream, slug, seed);
+    this.#liveState = new LiveState(this.#stream, slug, seed, deps.liveStateChain);
   }
 
   /** THE SEED READ for live-state clients (LiveState.snapshot), caught up first. */
   async liveSnapshot(): Promise<{ rev: number; state: unknown }> {
     if (!this.#reducedThroughPushedHead()) await this.catchUpFromLog();
     return this.#liveState.snapshot();
+  }
+
+  /** WHAT A WATCHER THAT HOLDS REVISION `rev` MISSED, caught up first (LiveState.changesSince):
+   *  the patch from that revision to this one, or the whole seed when the chain no longer reaches
+   *  back to it. */
+  async liveChangesSince(rev: number): Promise<LiveStateChanges<unknown>> {
+    if (!this.#reducedThroughPushedHead()) await this.catchUpFromLog();
+    return this.#liveState.changesSince(rev);
   }
 
   /** Emit a delta for the CURRENT projection (reduced + any runtime fields) if it changed. The engine
@@ -1036,6 +1058,12 @@ export class ReduceCheckpointTable {
 // diverged base. Lossy by contract — a dropped delta append is a chain gap the client heals, never
 // state loss. HARD RULE: no processor can ever REDUCE the delta (processor.ts `reducesEvent`), so a
 // state-change notification can never feed a reduce; a SUBSCRIPTION may name the type to watch it.
+//
+// A KEPT CHAIN (`LiveStateTable`, what a processor's host passes): the value at one revision and
+// every patch since are in the holder's own storage. A reborn holder then starts from the LAST
+// incarnation's value and revision, and its first `set` is one more delta of the same chain, so a
+// watcher re-reads nothing; and a watcher that missed deltas (a socket that was away) asks for
+// `changesSince(rev)` and gets the patches it missed in place of the whole value.
 
 /** A delta whose patch is over this many chars is not sent: a whole-array replace of a large
  *  projection would cost every watcher the projection per set, and past the event ceiling the append
@@ -1050,6 +1078,177 @@ const LIVE_STATE_PATCH_MAX_CHARS = 1024 * 1024;
 export type LiveStateSink = {
   append(event: { type: string; ephemeral?: true; payload?: Record<string, unknown> }): unknown;
 };
+
+/** What `LiveState.changesSince(rev)` answers: the patch from the asked revision `from` to `rev`,
+ *  or the whole seed. */
+export type LiveStateChanges<S> =
+  { rev: number; from: number; patch: PatchOp[] } | { rev: number; state: S };
+
+/** A fresh chain's first revision: the clock, so it is above every revision an earlier chain of
+ *  the key handed out. */
+const newEpoch = () => Date.now() * 4096 + Math.floor(Math.random() * 4096);
+
+/** The patches kept past the base are folded into a new base when they are over this many chars,
+ *  and as many chars of older patches stay for `since`. */
+const LIVE_STATE_CHAIN_MAX_CHARS = 512 * 1024;
+/** One part of a kept value: under the 2 MB cell at three bytes a char. */
+const LIVE_STATE_BASE_PART_CHARS = 512 * 1024;
+
+/** A LIVE STATE'S KEPT CHAIN, in its holder's own SQLite (a Durable Object's `ctx.storage.sql`):
+ *  the value at one revision (`live_state_base`, in parts: a value may be over one cell) and the
+ *  patch that led to each revision after it (`live_state_patches`). The value now is the base with
+ *  the patches past it applied — what `read` hands a reborn holder — so a `set` writes its patch
+ *  alone, never the value, until the patches past the base are over `LIVE_STATE_CHAIN_MAX_CHARS`:
+ *  then the value is written as the new base. Patches at or before the base stay, newest first up
+ *  to the same size, for `since`. A holder's writes of one turn are stored together or not at all. */
+export class LiveStateTable {
+  readonly #sql: SqlStorageHandle;
+  /** The chars of the patches past each key's base, counted here so that a `set` reads no row:
+   *  `read` counts them, and a key that was not read has no base that this incarnation trusts. */
+  readonly #charsPastBase = new Map<string, number>();
+
+  constructor(sql: SqlStorageHandle) {
+    this.#sql = sql;
+    sql.exec(
+      `CREATE TABLE IF NOT EXISTS live_state_base (
+         key TEXT NOT NULL,
+         part INTEGER NOT NULL,
+         rev INTEGER NOT NULL,
+         body TEXT NOT NULL,
+         PRIMARY KEY (key, part)
+       )`,
+    );
+    sql.exec(
+      `CREATE TABLE IF NOT EXISTS live_state_patches (
+         key TEXT NOT NULL,
+         rev INTEGER NOT NULL,
+         chars INTEGER NOT NULL,
+         patch TEXT NOT NULL,
+         PRIMARY KEY (key, rev)
+       )`,
+    );
+  }
+
+  /** The value and revision that the chain ends at, or undefined when none is kept whole. */
+  read(key: string): { rev: number; state: unknown } | undefined {
+    const parts = this.#sql
+      .exec<{ rev: number; body: string }>(
+        "SELECT rev, body FROM live_state_base WHERE key = ? ORDER BY part",
+        key,
+      )
+      .toArray();
+    if (!parts.length) return undefined;
+    const baseRev = Number(parts[0]!.rev);
+    const base: unknown = JSON.parse(parts.map((part) => String(part.body)).join(""));
+    const patches = this.#patchesAfter(key, baseRev);
+    const rev = baseRev + patches.length;
+    // each `set` moves the revision by one: a row missing is a chain that was not kept whole
+    if (patches.some((row, i) => Number(row.rev) !== baseRev + 1 + i)) return undefined;
+    this.#charsPastBase.set(
+      key,
+      patches.reduce((chars, row) => chars + Number(row.chars), 0),
+    );
+    // ONE applyPatch (it clones the value once), not one for each revision
+    const ops = patches.flatMap((row) => JSON.parse(String(row.patch)) as PatchOp[]);
+    return { rev, state: ops.length ? applyPatch(base, ops) : base };
+  }
+
+  /** The patch that led to revision `rev`, one past the last kept. `state` is the value at `rev`:
+   *  it becomes the base when the patches past the base are over their size. */
+  append(key: string, rev: number, patchJson: string, state: unknown): void {
+    this.#sql.exec(
+      "INSERT OR REPLACE INTO live_state_patches (key, rev, chars, patch) VALUES (?, ?, ?, ?)",
+      key,
+      rev,
+      patchJson.length,
+      patchJson,
+    );
+    const pastBase = this.#charsPastBase.get(key);
+    // no base (the last value was no JSON): this one is
+    if (pastBase === undefined || pastBase + patchJson.length > LIVE_STATE_CHAIN_MAX_CHARS)
+      this.#writeBase(key, rev, state);
+    else this.#charsPastBase.set(key, pastBase + patchJson.length);
+  }
+
+  /** The chain starts again: `state` at `rev` is the base, and no patch leads to it. */
+  rebase(key: string, rev: number, state: unknown): void {
+    this.#sql.exec("DELETE FROM live_state_patches WHERE key = ?", key);
+    this.#writeBase(key, rev, state);
+  }
+
+  clear(key: string): void {
+    this.#charsPastBase.delete(key);
+    this.#sql.exec("DELETE FROM live_state_patches WHERE key = ?", key);
+    this.#sql.exec("DELETE FROM live_state_base WHERE key = ?", key);
+  }
+
+  /** The patches from revision `rev` to `to` as one, or undefined when they are not all kept or
+   *  are over what one delta may carry. */
+  since(key: string, rev: number, to: number): PatchOp[] | undefined {
+    if (!(rev < to)) return undefined;
+    const patches = this.#patchesAfter(key, rev);
+    if (patches.length !== to - rev) return undefined;
+    let chars = 0;
+    for (const row of patches) chars += Number(row.chars);
+    if (chars > LIVE_STATE_PATCH_MAX_CHARS) return undefined;
+    return patches.flatMap((row) => JSON.parse(String(row.patch)) as PatchOp[]);
+  }
+
+  #patchesAfter(key: string, rev: number) {
+    return this.#sql
+      .exec<{ rev: number; chars: number; patch: string }>(
+        "SELECT rev, chars, patch FROM live_state_patches WHERE key = ? AND rev > ? ORDER BY rev",
+        key,
+        rev,
+      )
+      .toArray();
+  }
+
+  /** `state` at `rev` as the base. A value that is no JSON is not kept: the next incarnation
+   *  starts a chain of its own. */
+  #writeBase(key: string, rev: number, state: unknown): void {
+    let json: string | undefined;
+    try {
+      json = JSON.stringify(state);
+    } catch {
+      json = undefined;
+    }
+    this.#sql.exec("DELETE FROM live_state_base WHERE key = ?", key);
+    this.#charsPastBase.delete(key);
+    if (json === undefined) {
+      this.#sql.exec("DELETE FROM live_state_patches WHERE key = ?", key);
+      return;
+    }
+    for (let at = 0, part = 0; at < json.length || part === 0; part++) {
+      let end = Math.min(at + LIVE_STATE_BASE_PART_CHARS, json.length);
+      // never between the halves of a surrogate pair: SQLite stores UTF-8
+      const last = json.charCodeAt(end - 1);
+      if (end < json.length && last >= 0xd800 && last <= 0xdbff) end -= 1;
+      this.#sql.exec(
+        "INSERT INTO live_state_base (key, part, rev, body) VALUES (?, ?, ?, ?)",
+        key,
+        part,
+        rev,
+        json.slice(at, end),
+      );
+      at = end;
+    }
+    this.#charsPastBase.set(key, 0);
+    // the patches at or before the base stay for `since`, newest first, up to their size
+    let chars = 0;
+    for (const row of this.#sql
+      .exec<{ rev: number; chars: number }>(
+        "SELECT rev, chars FROM live_state_patches WHERE key = ? ORDER BY rev DESC",
+        key,
+      )
+      .toArray()) {
+      chars += Number(row.chars);
+      if (chars <= LIVE_STATE_CHAIN_MAX_CHARS) continue;
+      this.#sql.exec("DELETE FROM live_state_patches WHERE key = ? AND rev <= ?", key, row.rev);
+      break;
+    }
+  }
+}
 
 export class LiveState<S> {
   readonly #liveStateSink: LiveStateSink;
@@ -1069,12 +1268,52 @@ export class LiveState<S> {
    *  on this. */
   #liveStateDeltaAppendChain: Promise<unknown> = Promise.resolve();
 
-  constructor(sink: LiveStateSink, key: string, initial: S) {
+  /** The kept chain, while it holds this value's revision (see `#keep`). */
+  #chain: LiveStateTable | undefined;
+
+  constructor(sink: LiveStateSink, key: string, initial: S, chain?: LiveStateTable) {
     this.#liveStateSink = sink;
     this.#liveStateKey = key;
+    this.#chain = chain;
+    let kept: { rev: number; state: unknown } | undefined;
+    try {
+      kept = chain?.read(key);
+    } catch (error) {
+      reportIssue("processor.live-state", error, { slug: key });
+    }
+    if (kept) {
+      // The last incarnation's value at its revision: what its watchers hold. `initial` is then
+      // one more change of the same chain.
+      this.#state = kept.state as S;
+      this.#lastSerializedState = kept.state as S;
+      this.#liveStateRev = kept.rev;
+      this.set(initial);
+      return;
+    }
     this.#state = initial;
     this.#lastSerializedState = initial;
-    this.#liveStateRev = Date.now() * 4096 + Math.floor(Math.random() * 4096);
+    this.#liveStateRev = newEpoch();
+    this.#keep((kept) => kept.rebase(key, this.#liveStateRev, initial));
+  }
+
+  /** Write to the kept chain. A write that fails ends the chain for this incarnation, under a
+   *  fresh epoch: storage may hold less than a watcher was sent, and the next incarnation must
+   *  not answer from that as if it were the watcher's base. */
+  #keep(write: (chain: LiveStateTable) => void): void {
+    if (!this.#chain) return;
+    try {
+      write(this.#chain);
+    } catch (error) {
+      reportIssue("processor.live-state", error, { slug: this.#liveStateKey });
+      const chain = this.#chain;
+      this.#chain = undefined;
+      this.#liveStateRev = Math.max(newEpoch(), this.#liveStateRev + 1);
+      try {
+        chain.clear(this.#liveStateKey);
+      } catch {
+        // nothing more to do here: the epoch above already parts this incarnation's watchers
+      }
+    }
   }
 
   /** The current value (reflects every `set`). */
@@ -1086,6 +1325,23 @@ export class LiveState<S> {
    *  a client chain patches exactly instead of guessing which changes its snapshot already contains. */
   snapshot(): { rev: number; state: S } {
     return { rev: this.#liveStateRev, state: this.#state };
+  }
+
+  /** WHAT CHANGED SINCE `rev`, for a watcher that holds the value of that revision: `{ rev, from,
+   *  patch }`, the kept patches from `from` (its `rev`) to this revision as one patch (empty when
+   *  it missed nothing). `{ rev, state }`, the whole seed, when the chain does not reach back to
+   *  `rev` (none is kept, it was cut since, `rev` is of another epoch) or the patches are over
+   *  what one delta may carry. Read together with the value, as `snapshot()` is. */
+  changesSince(rev: number): LiveStateChanges<S> {
+    const to = this.#liveStateRev;
+    if (rev === to) return { rev: to, from: rev, patch: [] };
+    let patch: PatchOp[] | undefined;
+    try {
+      patch = this.#chain?.since(this.#liveStateKey, rev, to);
+    } catch (error) {
+      reportIssue("processor.live-state", error, { slug: this.#liveStateKey });
+    }
+    return patch ? { rev: to, from: rev, patch } : this.snapshot();
   }
 
   /** Replace the value: diff the last serialized base → next; on a real change bump the revision
@@ -1108,6 +1364,9 @@ export class LiveState<S> {
     } catch {
       this.#state = next;
       this.#liveStateRev += 1;
+      // no patch leads to this revision: the kept chain starts again at it, from the base
+      const base = this.#lastSerializedState;
+      this.#keep((kept) => kept.rebase(this.#liveStateKey, this.#liveStateRev, base));
       return;
     }
     this.#state = next;
@@ -1116,7 +1375,16 @@ export class LiveState<S> {
     const from = this.#liveStateRev;
     const to = from + 1; // a LOCAL: a later set's rev must not be read into this delta's payload
     this.#liveStateRev = to;
-    const wirePatch = JSON.stringify(patch).length > LIVE_STATE_PATCH_MAX_CHARS ? null : patch;
+    const patchJson = JSON.stringify(patch);
+    const wirePatch = patchJson.length > LIVE_STATE_PATCH_MAX_CHARS ? null : patch;
+    // KEPT BEFORE IT IS SENT (a Durable Object holds what it sends until its writes are stored):
+    // no watcher holds a revision that the next incarnation does not know. A patch too large to
+    // send, or for one cell of storage, is not kept: the chain starts again at the new value.
+    this.#keep((kept) =>
+      patchJson.length <= LIVE_STATE_BASE_PART_CHARS
+        ? kept.append(this.#liveStateKey, to, patchJson, next)
+        : kept.rebase(this.#liveStateKey, to, next),
+    );
     const emitDelta = () =>
       this.#liveStateSink.append({
         type: "events.iterate.com/itx/live-state-changed",

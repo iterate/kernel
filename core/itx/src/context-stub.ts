@@ -222,6 +222,7 @@ const IDEMPOTENT_CALLS: ReadonlySet<string> = new Set([
     [
       "snapshot",
       "liveSnapshot",
+      "liveChangesSince",
       "waitUntilProcessed",
     ] satisfies (keyof StreamProcessorDurableObject)[]
   ).map((read) => `facets.get.${read}`),

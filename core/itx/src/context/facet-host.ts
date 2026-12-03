@@ -138,6 +138,7 @@ type FacetHostDeps = {
 const PROCESSOR_READS: ReadonlySet<string> = new Set([
   "snapshot",
   "liveSnapshot",
+  "liveChangesSince",
 ] satisfies (keyof StreamProcessorDurableObject)[]);
 
 type NamedWorkerStarted = {

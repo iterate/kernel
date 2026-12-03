@@ -19,10 +19,17 @@ import {
   type ReduceArgs,
   sameIdempotentEvent,
   LiveState,
+  LiveStateTable,
   type ScannedRange,
   type StreamEventInput,
 } from "./processor.ts";
-import { committedEvent, memoryStorage, memoryStream, settle } from "./test-support.ts";
+import {
+  committedEvent,
+  memoryStorage,
+  memoryStream,
+  nodeSqliteDurableObjectStorage,
+  settle,
+} from "./test-support.ts";
 
 // ── contract ──
 
@@ -1847,3 +1854,214 @@ class AttemptsProcessor extends StreamProcessor<object> {
 function commit(mem: ReturnType<typeof memoryStream>, ...events: StreamEventInput[]) {
   return mem.stream.append(...events) as StreamEvent[];
 }
+
+// ── the kept chain ── `LiveStateTable`: a reborn holder goes on from the last one's revision,
+// and a watcher reads what changed since the revision it holds.
+
+type Rows = Record<string, { title: string; n: number }>;
+
+/** A sink that keeps each delta, and a watcher's value: the seed with every delta applied. */
+function deltaSink() {
+  const deltas: { from: number; to: number; patch: PatchOp[] | null }[] = [];
+  return {
+    deltas,
+    append(event: { payload?: Record<string, unknown> }) {
+      deltas.push(event.payload as (typeof deltas)[number]);
+    },
+  };
+}
+
+test("a kept chain: a reborn holder goes on from the last one's revision, and its watchers get one delta, no seed", async () => {
+  const { sql } = nodeSqliteDurableObjectStorage();
+  const sink = deltaSink();
+  const first = new LiveState<Rows>(
+    sink,
+    "rows",
+    { a: { title: "a", n: 0 } },
+    new LiveStateTable(sql),
+  );
+  const seed = first.snapshot();
+  first.set({ a: { title: "a", n: 1 } });
+  first.set({ a: { title: "a", n: 1 }, b: { title: "b", n: 0 } });
+  await settle(0);
+  // what a watcher holds when the first incarnation ends
+  let watched = seed.state;
+  let watchedRev = seed.rev;
+  const follow = () => {
+    for (const delta of sink.deltas.splice(0)) {
+      expect(delta.from).toBe(watchedRev); // never a gap
+      watched = applyPatch(watched, delta.patch!);
+      watchedRev = delta.to;
+    }
+  };
+  follow();
+  expect(watchedRev).toBe(seed.rev + 2);
+
+  // the next incarnation starts from another value (a runtime field that went with the host)
+  const second = new LiveState<Rows>(
+    sink,
+    "rows",
+    { a: { title: "a", n: 0 }, b: { title: "b", n: 0 } },
+    new LiveStateTable(sql),
+  );
+  await settle(0);
+  expect(second.snapshot().rev).toBe(seed.rev + 3);
+  follow();
+  expect(watched).toEqual(second.snapshot().state);
+
+  // … and one that starts from the same value moves nothing
+  const third = new LiveState<Rows>(sink, "rows", second.get(), new LiveStateTable(sql));
+  await settle(0);
+  expect(third.snapshot()).toEqual({ rev: seed.rev + 3, state: second.get() });
+  expect(sink.deltas).toHaveLength(0);
+});
+
+test("changesSince: the patches a watcher missed, as one; the seed when the chain does not reach its revision", async () => {
+  const { sql } = nodeSqliteDurableObjectStorage();
+  const sink = deltaSink();
+  const live = new LiveState<Rows>(
+    sink,
+    "rows",
+    { a: { title: "a", n: 0 } },
+    new LiveStateTable(sql),
+  );
+  const held = live.snapshot();
+  expect(live.changesSince(held.rev)).toEqual({ rev: held.rev, from: held.rev, patch: [] });
+  live.set({ a: { title: "a", n: 1 } });
+  live.set({ a: { title: "a", n: 1 }, b: { title: "b", n: 0 } });
+  live.set({ b: { title: "b", n: 2 } });
+  const changes = live.changesSince(held.rev);
+  expect(changes).toMatchObject({ rev: held.rev + 3, from: held.rev });
+  if (!("patch" in changes)) throw new Error("the patch was expected");
+  expect(applyPatch(held.state, changes.patch)).toEqual({ b: { title: "b", n: 2 } });
+  // the same from the next incarnation, which adds its own change
+  const reborn = new LiveState<Rows>(
+    sink,
+    "rows",
+    { b: { title: "b", n: 3 } },
+    new LiveStateTable(sql),
+  );
+  const later = reborn.changesSince(held.rev + 1);
+  if (!("patch" in later)) throw new Error("the patch was expected");
+  expect(later.rev).toBe(held.rev + 4);
+  expect(applyPatch({ a: { title: "a", n: 1 } }, later.patch)).toEqual({ b: { title: "b", n: 3 } });
+  // a revision of no chain here: before it, past it, of another epoch
+  for (const rev of [held.rev - 1, held.rev + 5, 7, Number.NaN])
+    expect(reborn.changesSince(rev)).toEqual(reborn.snapshot());
+  // no kept chain: the seed, always
+  const unkept = new LiveState<Rows>(sink, "rows", {});
+  const before = unkept.snapshot().rev;
+  unkept.set({ a: { title: "a", n: 1 } });
+  expect(unkept.changesSince(before)).toEqual(unkept.snapshot());
+});
+
+test("a kept chain of a large value: the value is written in parts and again only when its patches outgrow their size, and a watcher far behind reads the seed", async () => {
+  const { sql } = nodeSqliteDurableObjectStorage();
+  const count = (table: string) =>
+    Number(sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`).toArray()[0]!.n);
+  const baseRev = () =>
+    Number(
+      sql.exec<{ rev: number }>("SELECT MIN(rev) AS rev FROM live_state_base").toArray()[0]!.rev,
+    );
+  const sink = deltaSink();
+  // a pair of surrogates at every place a part may end: a part never ends between its halves
+  const rows: Rows = {};
+  for (let i = 0; i < 5000; i++) rows[`/agents/${i}`] = { title: "😀".repeat(100 + (i % 7)), n: 0 };
+  expect(JSON.stringify(rows).length).toBeGreaterThan(2 * 512 * 1024);
+  const live = new LiveState<Rows>(sink, "rows", rows, new LiveStateTable(sql));
+  const start = live.snapshot().rev;
+  expect(count("live_state_base")).toBeGreaterThan(2);
+  expect(baseRev()).toBe(start);
+
+  let value = rows;
+  const bump = (i: number) => {
+    const key = `/agents/${i}`;
+    value = { ...value, [key]: { ...value[key]!, n: value[key]!.n + 1 } };
+    live.set(value);
+  };
+  for (let i = 0; i < 50; i++) bump(i);
+  expect(baseRev()).toBe(start); // 50 small patches: the value was not written again
+  expect(count("live_state_patches")).toBe(50);
+  expect(new LiveStateTable(sql).read("rows")).toEqual({ rev: start + 50, state: value });
+
+  // a long title each time: about 10,000 chars a patch, so 60 of them outgrow 512 KiB
+  for (let i = 0; i < 60; i++) {
+    const key = `/agents/${i}`;
+    value = { ...value, [key]: { title: "😀".repeat(5000), n: i } };
+    live.set(value);
+  }
+  const end = live.snapshot().rev;
+  expect(end).toBe(start + 110);
+  expect(baseRev()).toBeGreaterThan(start);
+  expect(baseRev()).toBeLessThan(end);
+  expect(count("live_state_patches")).toBeLessThan(110); // the oldest went
+  expect(new LiveStateTable(sql).read("rows")).toEqual({ rev: end, state: value });
+  // near: the patches. far: the seed
+  const near = live.changesSince(end - 5);
+  expect("patch" in near && near.patch.length).toBe(10); // a title and an n each
+  expect(live.changesSince(start)).toEqual(live.snapshot());
+  // the next incarnation holds the same value at the same revision
+  const reborn = new LiveState<Rows>(sink, "rows", value, new LiveStateTable(sql));
+  expect(reborn.snapshot()).toEqual({ rev: end, state: value });
+});
+
+test("a kept chain ends where no patch was sent: a patch too large to send, a value that is no JSON", async () => {
+  const { sql } = nodeSqliteDurableObjectStorage();
+  const sink = deltaSink();
+  const live = new LiveState<unknown>(sink, "k", { n: 0 }, new LiveStateTable(sql));
+  const start = live.snapshot().rev;
+  live.set({ n: 1 });
+  live.set({ n: 1, big: "x".repeat(1024 * 1024 + 1) }); // sent with `patch: null`
+  expect(live.changesSince(start)).toEqual(live.snapshot());
+  live.set({ n: 2 });
+  expect(live.changesSince(start + 2)).toMatchObject({ from: start + 2, rev: start + 3 });
+  expect(new LiveStateTable(sql).read("k")).toEqual({ rev: start + 3, state: { n: 2 } });
+  live.set({ n: 2n }); // no JSON: the revision moves, and no patch leads to it
+  expect(live.changesSince(start + 3)).toEqual(live.snapshot());
+  // the next incarnation starts from the last value that was JSON, at the revision after it
+  expect(new LiveStateTable(sql).read("k")).toEqual({ rev: start + 4, state: { n: 2 } });
+});
+
+test("a processor that is started again sends its watchers no seed: its first delta chains from the last incarnation's revision", async () => {
+  const mem = memoryStream();
+  const storage = memoryStorage();
+  const { sql } = nodeSqliteDurableObjectStorage();
+  const first = new ProcessorEngine(new TallyProcessor(), {
+    stream: mem.stream,
+    storage,
+    liveStateChain: new LiveStateTable(sql),
+  });
+  mem.engines.push(first);
+  const seed = await first.liveSnapshot();
+  mem.stream.append({ type: "tick" });
+  await settle();
+  mem.stream.append({ type: "tick" });
+  await settle();
+  expect(await first.liveChangesSince(seed.rev)).toEqual({
+    rev: seed.rev + 2,
+    from: seed.rev,
+    patch: [
+      { op: "replace", path: "/count", value: 1 },
+      { op: "replace", path: "/count", value: 2 },
+    ],
+  });
+
+  // the host is gone; the next one has the same storage
+  mem.engines.length = 0;
+  const second = new ProcessorEngine(new TallyProcessor(), {
+    stream: mem.stream,
+    storage,
+    liveStateChain: new LiveStateTable(sql),
+  });
+  mem.engines.push(second);
+  expect(await second.liveSnapshot()).toEqual({ rev: seed.rev + 2, state: { count: 2 } });
+  mem.stream.append({ type: "tick" });
+  await settle();
+  const deltas = changes(mem).map((e) => e.payload as { from: number; to: number });
+  expect(deltas.map((delta) => delta.from)).toEqual([seed.rev, seed.rev + 1, seed.rev + 2]);
+  // a watcher that was away since the first seed reads three changes, not the state
+  expect(await second.liveChangesSince(seed.rev)).toMatchObject({
+    rev: seed.rev + 3,
+    from: seed.rev,
+  });
+});
