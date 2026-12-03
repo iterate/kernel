@@ -2,7 +2,13 @@
 
 import { expect, test } from "vitest";
 import { codedError } from "../lib.ts";
-import { connectLiveState, type LiveStateDelta, type LiveStateSeed } from "./live-state.ts";
+import {
+  connectLiveState,
+  heldLiveState,
+  liveStatesHeld,
+  type LiveStateDelta,
+  type LiveStateSeed,
+} from "./live-state.ts";
 
 // ── live state client ── `connectLiveState` (client/live-state.ts) over a fake
 // itx session and a `readSeed` whose reads the test resolves BY HAND, so the heal window is a thing the
@@ -488,4 +494,83 @@ test("a connection that starts from what an earlier one held reads the changes s
   expect(connection.store.get()).toEqual({ n: 8 });
   expect(asked).toEqual([5]);
   await connection.dispose();
+});
+
+// ── many live states of one context ── what `useIterateContext` keeps over a new session.
+test("the live states of a context start a new session from what the last one held, each by its name", async () => {
+  const h = harness();
+  const first = await connectLiveState(h.itx, {
+    key: "agent",
+    readSeed: h.readSeed,
+    held: { rev: 5, state: { n: 5 } },
+    readChanges: async (rev) => ({
+      rev: 6,
+      from: rev,
+      patch: [{ op: "replace", path: "/n", value: 6 }],
+    }),
+  });
+  const kept = liveStatesHeld(undefined, "/agents/one", { agent: first.store });
+  await first.dispose();
+  expect(heldLiveState(kept, "/agents/one", "agent")).toEqual({
+    rev: 6,
+    state: { n: 6 },
+  });
+  expect(heldLiveState(kept, "/agents/one", "call")).toBeUndefined();
+  // another context never starts from this one's state, and a caller that names none reads the seed
+  expect(heldLiveState(kept, "/agents/two", "agent")).toBeUndefined();
+  expect(heldLiveState(kept, undefined, "agent")).toBeUndefined();
+
+  // the new session asks for what changed since revision 6, and reads no seed
+  const asked: number[] = [];
+  const next = await connectLiveState(h.itx, {
+    key: "agent",
+    readSeed: h.readSeed,
+    held: heldLiveState(kept, "/agents/one", "agent") as Seed,
+    readChanges: async (rev) => {
+      asked.push(rev);
+      return {
+        rev: 8,
+        from: rev,
+        patch: [{ op: "replace", path: "/n", value: 8 }],
+      };
+    },
+  });
+  expect(asked).toEqual([6]);
+  expect(h.seedReads).toHaveLength(0);
+  expect(next.store.get()).toEqual({ n: 8 });
+  await next.dispose();
+});
+
+test("what is held of a context stays over subscriptions that did not open a name, and goes with the context", () => {
+  const store = (rev: number | null, state: unknown) => ({
+    rev: () => rev,
+    get: () => state,
+  });
+  const kept = liveStatesHeld(undefined, "/agents/one", {
+    agent: store(6, "a"),
+    call: store(2, "c"),
+  });
+  // a new session opens no facet until its table is read: the seeds wait
+  const waiting = liveStatesHeld(kept, "/agents/one", {});
+  expect(heldLiveState(waiting, "/agents/one", "agent")).toEqual({
+    rev: 6,
+    state: "a",
+  });
+  // a store that was cleared (its producer was reborn) holds no seed; the others keep theirs
+  const cleared = liveStatesHeld(waiting, "/agents/one", {
+    agent: store(null, undefined),
+  });
+  expect(heldLiveState(cleared, "/agents/one", "agent")).toBeUndefined();
+  expect(heldLiveState(cleared, "/agents/one", "call")).toEqual({
+    rev: 2,
+    state: "c",
+  });
+  // another context's subscriptions end: nothing of the first one is kept
+  const other = liveStatesHeld(cleared, "/agents/two", {
+    agent: store(1, "b"),
+  });
+  expect(other).toEqual({
+    resume: "/agents/two",
+    seeds: { agent: { rev: 1, state: "b" } },
+  });
 });

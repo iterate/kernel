@@ -442,3 +442,41 @@ function disposeRow(row: { [Symbol.dispose](): void } | undefined) {
     // row of an earlier version went with that version
   }
 }
+
+/** WHAT THE LIVE STATES OF ONE PRODUCER HELD when their subscriptions ended, each by its name,
+ *  for a caller that holds many of one context (`useIterateContext`). `resume` is the producer,
+ *  by its path: a new session's subscription to the same one starts from its seed here
+ *  (`connectLiveState`'s `held`), and reads what changed since, not the whole state. */
+export type HeldLiveStates = {
+  resume: string;
+  seeds: Record<string, LiveStateSeed<unknown>>;
+};
+
+/** What is held of `resume` once the subscriptions of `stores` end. A store that holds nothing
+ *  (its producer was reborn) holds no seed. A name that these subscriptions did not open keeps
+ *  the seed it had: the set of names is short for a moment while a new session reads its table.
+ *  What was held of another producer goes. */
+export function liveStatesHeld(
+  kept: HeldLiveStates | undefined,
+  resume: string,
+  stores: Record<string, Pick<LiveStateStore<unknown>, "get" | "rev">>,
+): HeldLiveStates {
+  const seeds = { ...(kept?.resume === resume && kept.seeds) };
+  for (const [name, store] of Object.entries(stores)) {
+    const rev = store.rev();
+    if (rev === null) delete seeds[name];
+    else seeds[name] = { rev, state: store.get() };
+  }
+  return { resume, seeds };
+}
+
+/** The seed that the live state `name` of `resume` starts from: what was held of that same
+ *  producer, never of another one. */
+export function heldLiveState(
+  kept: HeldLiveStates | undefined,
+  resume: string | undefined,
+  name: string,
+): LiveStateSeed<unknown> | undefined {
+  if (resume === undefined || kept?.resume !== resume) return undefined;
+  return Object.hasOwn(kept.seeds, name) ? kept.seeds[name] : undefined;
+}

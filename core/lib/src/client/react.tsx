@@ -27,6 +27,9 @@ import {
 } from "./event-log.ts";
 import {
   connectLiveState,
+  heldLiveState,
+  liveStatesHeld,
+  type HeldLiveStates,
   type LiveStateChanges,
   type LiveStateItx,
   type LiveStateSeed,
@@ -320,6 +323,10 @@ export function useIterateContext(
     liveState?: string[];
     history?: EventLogHistory;
     since?: number;
+    /** The context, by its path, when `itx` is always a session with that one context: a new
+     *  `itx` then reads what changed in each facet's live state since the last one's revision,
+     *  not the whole state, and shows what the last one held until then (`useLiveState`). */
+    resume?: string;
   } = {},
 ): {
   events: StreamEvent[];
@@ -439,10 +446,15 @@ export function useIterateContext(
     key: string;
     entries: Record<string, LiveStateResult>;
   }>();
+  /** What the facets' live states held when their subscriptions ended, for the next session. */
+  const heldLiveStates = useRef<HeldLiveStates>(undefined);
+  const { resume } = opts;
   useEffect(() => {
     if (!itx) return;
     const names = JSON.parse(liveStateKey) as string[];
     if (names.length === 0) return;
+    const kept = heldLiveStates.current;
+    const stores: Record<string, LiveStateStore<unknown>> = {};
     let disposed = false;
     const unmounted = new AbortController(); // an unmount while a first seed is pending recalls that row
     const disposers: Array<() => void | Promise<void>> = [];
@@ -455,12 +467,20 @@ export function useIterateContext(
     setLiveStates({
       itx,
       key: liveStateKey,
-      entries: Object.fromEntries(names.map((name) => [name, LIVE_STATE_CONNECTING])),
+      entries: Object.fromEntries(
+        names.map((name) => {
+          // what the last session held is shown until this one's subscription is live
+          const held = name === "core" ? undefined : heldLiveState(kept, resume, name);
+          const entry = held && { ...LIVE_STATE_CONNECTING, value: held.state, rev: held.rev };
+          return [name, entry || LIVE_STATE_CONNECTING];
+        }),
+      ),
     });
     for (const name of names) {
       if (name === "core") continue; // no live state of its own: read below
       connectLiveState<unknown>(itx, {
         key: name,
+        held: heldLiveState(kept, resume, name),
         readSeed: async () =>
           // the engine's own `{ rev, state }` seed, as `liveSnapshot()` answers it
           (await itx.invoke(`itx.facets.get('${name}').liveSnapshot()`)) as LiveStateSeed<unknown>,
@@ -481,6 +501,7 @@ export function useIterateContext(
             void connection.dispose(); // unmounted while connecting — still tear the row down
             return;
           }
+          stores[name] = connection.store;
           disposers.push(connection.dispose);
           disposers.push(
             connection.store.subscribe(() => {
@@ -509,10 +530,12 @@ export function useIterateContext(
     }
     return () => {
       disposed = true;
+      if (resume !== undefined)
+        heldLiveStates.current = liveStatesHeld(heldLiveStates.current, resume, stores);
       unmounted.abort();
       for (const dispose of disposers) void dispose();
     };
-  }, [itx, liveStateKey]);
+  }, [itx, liveStateKey, resume]);
   // THE CORE REDUCE has no live state (a delta per commit on every context, for one panel): its `snapshot()` — `{ offset, state }` — is read once caught up and again as the
   // head moves (at most once a second), one read in flight; a head that moves during a read is
   // read once more after it. A read remembers the version of the log it was made in: an earlier
