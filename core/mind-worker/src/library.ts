@@ -67,12 +67,19 @@ export const libraryRoots = {
     // The session goes out through the egress of the context it was spelled on: a facet's
     // `itx.cd("/").connectToCapnweb(url)` sends as `itx.cd("/").fetch` does, and not by the
     // caller's own fetch, which a facet's context does not have.
+    // Which of the two is part of the kept connection's key: a connection is kept for every later
+    // caller, so one made for a caller here must not serve a caller from another context, whose
+    // call by this context's own fetch has no rule.
     build: ({ itx, path, caller, connections }) =>
       connections &&
-      (((url, options) =>
-        connections.memoized(["capnweb", url, options], options?.transport !== "batch", () =>
-          connectToCapnweb(itx, url, options, caller().path === path ? undefined : path),
-        )) satisfies IterateContextApi["connectToCapnweb"]),
+      (((url, options) => {
+        const spelledOn = caller().path === path ? null : path;
+        return connections.memoized(
+          ["capnweb", url, options, spelledOn],
+          options?.transport !== "batch",
+          () => connectToCapnweb(itx, url, options, spelledOn ?? undefined),
+        );
+      }) satisfies IterateContextApi["connectToCapnweb"]),
   },
   connectToMcp: {
     description:

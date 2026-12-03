@@ -99,3 +99,40 @@ test("connectToCapnweb on the caller's own context sends through its own fetch, 
   const sent = await capnwebFrom("/meld-proof/room", "/meld-proof/room");
   expect(sent.map((each) => each.via)).toEqual(["own fetch"]);
 });
+
+test("a connection kept for a caller at the context itself is not the one a caller from another context gets", async () => {
+  const sent: string[] = [];
+  const answer = () => new Response("refused", { status: 503 });
+  const itx = {
+    fetch: async () => (sent.push("own fetch"), answer()),
+    cd: async (path: string) => ({
+      invoke: async () => (sent.push(`itx.cd(${path}).fetch`), answer()),
+    }),
+  };
+  // the context's table, as core/itx keeps it: one connection for each key, for every later caller
+  const kept = new Map<string, unknown>();
+  const connections = {
+    memoized: (key: unknown, _held: boolean, make: () => unknown) => {
+      const memoKey = JSON.stringify(key);
+      if (!kept.has(memoKey)) kept.set(memoKey, make());
+      return kept.get(memoKey);
+    },
+  };
+  let callerPath = "/";
+  const scope = { itx, path: "/", caller: () => ({ path: callerPath }), connections };
+  const connect = libraryRoots.connectToCapnweb.build(scope as never) as unknown as (
+    url: string,
+    options: object,
+  ) => Promise<{ append(...args: unknown[]): Promise<unknown> }>;
+  const call = async (from: string) => {
+    callerPath = from;
+    const remote = await connect("https://dash.example.com/meld", { transport: "batch" });
+    await expect(remote.append("/room", [])).rejects.toThrow(/503/);
+  };
+  await call("/");
+  await call("/meld-proof/room");
+  await call("/");
+  await call("/meld-proof/other");
+  expect(sent).toEqual(["own fetch", "itx.cd(/).fetch", "own fetch", "itx.cd(/).fetch"]);
+  expect(kept.size).toBe(2);
+});
