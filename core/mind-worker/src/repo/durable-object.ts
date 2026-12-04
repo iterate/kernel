@@ -64,6 +64,11 @@ const LANDED_KEY = "commit-fact-landed";
 /** The offset of the push to main whose fact is settled: landed for it, or for a newer tip
  *  (`#landPushedTip`). A push is its offset, so a push again of the same commit is owed again. */
 const SETTLED_PUSH_KEY = "push-settled";
+/** Main's tip as the facet last read or wrote it (`#noteTip`): `{ oid }`, null for an unborn main. */
+const MAIN_TIP_KEY = "main-tip";
+/** `tip()` answers the tip it knows at once. One that was read longer ago than this is also read
+ *  again behind the answer, which is what covers a push that the facet never hears of. */
+const TIP_READ_AGAIN_AFTER_MS = 2_000;
 const TOKEN_TTL_SECONDS = 300;
 /** An operation must not outlive its token. */
 const TOKEN_REUSE_MARGIN_MS = 60_000;
@@ -134,6 +139,8 @@ export const repoVerbs = [
 /** A push to main: its commit, and its offset on the repo's log, which makes each push its own. */
 type Push = { oid: string; at: number };
 type PushLanding = {
+  /** A `repo/pushed` of main arrived: main is at `after`, or at no commit (null). */
+  moved: (after: string | null) => void;
   land: (pushed: Push) => Promise<void>;
   notPublished: (pushed: string, error: unknown) => Promise<void>;
   retryWaitsMs: () => readonly number[];
@@ -188,7 +195,14 @@ class RepoProcessor extends EntityLifecycleProcessor<RepoState> {
   // it adds no event and no further pass.
   override processEvent(args: ProcessEventArgs<RepoState>): undefined {
     super.processEvent(args);
-    const { state, delivery, runInBackground } = args;
+    const { event, state, delivery, runInBackground } = args;
+    if (event?.type === "events.iterate.com/repo/pushed") {
+      const pushed = RepoPushed.safeParse(event.payload);
+      if (pushed.success && pushed.data.ref === REF)
+        this.#push.moved(
+          pushed.data.after && pushed.data.after !== ZERO_OID ? pushed.data.after : null,
+        );
+    }
     // an archived repo lands no push: the push stays owed, and lands when the repo is restored
     if (
       !delivery.caughtUp ||
@@ -270,6 +284,7 @@ export class RepoFacet extends StreamProcessorDurableObject<
 
   processor = new RepoProcessor(
     {
+      moved: (after) => this.#mainMoved(after),
       land: (pushed) => this.#landPushedTip(pushed),
       notPublished: (pushed, error) => this.#pushNotPublished(pushed, error),
       retryWaitsMs: () => this.pushRetryWaitsMs,
@@ -330,6 +345,72 @@ export class RepoFacet extends StreamProcessorDurableObject<
     });
   }
 
+  // MAIN'S TIP IS KEPT, in memory and in storage, so `tip()` asks the remote nothing. The facet
+  // notes it wherever it reads main's ref of the Artifacts remote or moves it (a commit, a pull,
+  // the log that `announceTip` and a push's landing read), and forgets it when Cloudflare says
+  // that a push moved main elsewhere. A PUSH THAT THE FACET NEVER HEARS OF (a push to the
+  // Artifacts remote itself, of a repo with no event subscription or whose event is late or lost;
+  // every push in a home lab that names no `announceTip`) is covered by `tip()` itself: a tip read
+  // more than `TIP_READ_AGAIN_AFTER_MS` ago is read again behind the answer, so the call after
+  // names the new commit.
+  //
+  // `undefined`: storage is not read yet. `null`: not known. `at` is 0 for a tip that an earlier
+  // incarnation stored.
+  #mainTip: { oid: string | null; at: number } | null | undefined;
+  // Each read of the ref takes a number when it starts, and each write when it is noted. What is
+  // noted is never replaced by an older read's answer, which may be from before a push.
+  #tipClock = 0;
+  #tipNotedAt = 0;
+  #tipRead?: Promise<string | null>;
+
+  async #tipOf(transport: Transport): Promise<string | null> {
+    const started = (this.#tipClock += 1);
+    const oid = (await transport.tipOf(REF)) || null;
+    this.#noteTip(oid, started);
+    return oid;
+  }
+
+  #noteTip(oid: string | null, started: number = (this.#tipClock += 1)): void {
+    if (started < this.#tipNotedAt) return;
+    this.#tipNotedAt = started;
+    const changed = this.#mainTip?.oid !== oid;
+    this.#mainTip = { oid, at: Date.now() };
+    // an earlier incarnation's tip is in storage until this one stores its own, hence `undefined`
+    // and `null` both write
+    if (changed) this.#storeTip(this.ctx.storage.put(MAIN_TIP_KEY, { oid }));
+  }
+
+  #forgetTip(): void {
+    this.#tipNotedAt = this.#tipClock += 1;
+    this.#mainTip = null;
+    // a read in flight may answer from before the move: the next `tip()` starts its own
+    this.#tipRead = undefined;
+    this.#storeTip(this.ctx.storage.delete(MAIN_TIP_KEY));
+  }
+
+  // not awaited: a Durable Object's writes land in the order they were made
+  #storeTip(write: Promise<unknown>): void {
+    write.catch((error: unknown) =>
+      console.warn("[repo] main's tip was not stored", { path: this.#path, error }),
+    );
+  }
+
+  // A push of the commit that the facet knows main at tells it nothing new: its own commit's, or
+  // one that `announceTip` read already.
+  #mainMoved(after: string | null): void {
+    if (this.#mainTip?.oid !== after) this.#forgetTip();
+  }
+
+  #readTip(): Promise<string | null> {
+    if (this.#tipRead) return this.#tipRead;
+    const read: Promise<string | null> = this.#transport("read")
+      .then((transport) => this.#tipOf(transport))
+      .finally(() => {
+        if (this.#tipRead === read) this.#tipRead = undefined;
+      });
+    return (this.#tipRead = read);
+  }
+
   // One whole-tip fetch at a time: each holds every file of a commit several times over for a
   // moment (the pack, its objects, then the files), and the isolate has one memory limit for all
   // of them. The next fetch chains on this one, whether it fails or not.
@@ -374,7 +455,7 @@ export class RepoFacet extends StreamProcessorDurableObject<
   }
   async #fetchSnapshot(commitOid?: string): Promise<Snapshot> {
     const transport = await this.#transport("read");
-    const tip = commitOid || (await transport.tipOf(REF)) || null;
+    const tip = commitOid || (await this.#tipOf(transport));
     if (this.#snapshotMemo && this.#snapshotMemo.tip === tip) return this.#snapshotMemo;
     // A read of the tip and a read of its commit by oid share one fetch, whichever came first. A
     // tip read that joins does not fetch, so it never waits in the queue in front of the read it
@@ -449,9 +530,24 @@ export class RepoFacet extends StreamProcessorDurableObject<
     return path;
   }
 
+  // Answered from what the facet knows (`#mainTip`), with no request to the remote. Only a tip
+  // that it does not know is read first.
   async tip(): Promise<string | null> {
     await this.#created();
-    return (await this.#fresh()).tip;
+    if (this.#mainTip === undefined) {
+      const stored = await this.ctx.storage.get<{ oid: string | null }>(MAIN_TIP_KEY);
+      // noted or forgotten meanwhile: that is newer than what storage held
+      if (this.#mainTip === undefined) this.#mainTip = stored ? { oid: stored.oid, at: 0 } : null;
+    }
+    const known = this.#mainTip;
+    if (!known) return this.#readTip();
+    if (Date.now() - known.at > TIP_READ_AGAIN_AFTER_MS && !this.#tipRead) {
+      const read = this.#readTip().catch((error: unknown) => {
+        console.warn("[repo] main's tip was not read again", { path: this.#path, error });
+      });
+      this.ctx.waitUntil(read);
+    }
+    return known.oid;
   }
 
   // Lands the tip's fact again under a fresh key: an Artifacts repo outlives the deployment that made
@@ -676,7 +772,7 @@ export class RepoFacet extends StreamProcessorDurableObject<
     // commit, so a `main` born after all refuses it.
     // oxlint-disable-next-line iterate/simple-truthiness-check -- `null` names an unborn main; an absent `parent` commits onto whatever main holds, so it reads the tip
     const unbornNamed = parent === null && !(await this.ctx.storage.get<OwedFact>("commit-fact"));
-    const tip = unbornNamed ? null : (await transport.tipOf(REF)) || null;
+    const tip = unbornNamed ? null : await this.#tipOf(transport);
     await this.#settleOwedFact(tip);
     // oxlint-disable-next-line iterate/simple-truthiness-check -- `parent` absent commits onto whatever main holds; `null` names an unborn main, which a born one refuses
     if (parent !== undefined && parent !== tip)
@@ -743,13 +839,16 @@ export class RepoFacet extends StreamProcessorDurableObject<
     // oxlint-disable-next-line iterate/simple-truthiness-check -- push() returns null only on success; an empty-string refusal reason (an `ng <ref>` line with no message) is still a refusal and must throw
     if (refused !== null) {
       await this.ctx.storage.delete("commit-fact");
-      const born = unbornNamed && (await transport.tipOf(REF));
+      // main is not where this commit read it
+      this.#forgetTip();
+      const born = unbornNamed && (await this.#tipOf(transport));
       if (born)
         throw new Error(
           `repo ${path}: the commit was refused: main is at ${born}, not at the parent it names (unborn)`,
         );
       throw new Error(`repo ${path}: the commit was refused: ${refused}`);
     }
+    this.#noteTip(commitOid);
     const pushed = this.#pushedSnapshot(commitOid, manifest, objects, written);
     if (pushed) await this.#remember(pushed);
     else this.#snapshotMemo = null;
@@ -862,8 +961,8 @@ export class RepoFacet extends StreamProcessorDurableObject<
     const path = await this.#writable();
     const { remote, force, overLeftover, ref = REF } = await this.#syncOptions(options, egress);
     const artifacts = await this.#transport("write");
-    const [ours = null, theirs = null] = await Promise.all([
-      artifacts.tipOf(REF),
+    const [ours, theirs = null] = await Promise.all([
+      this.#tipOf(artifacts),
       /^[a-f0-9]{40}$/.test(ref) ? ref : remote.transport.tipOf(ref),
     ]);
     await this.#settleOwedFact(ours);
@@ -920,8 +1019,10 @@ export class RepoFacet extends StreamProcessorDurableObject<
     // oxlint-disable-next-line iterate/simple-truthiness-check -- push() returns null only on success; an empty-string refusal is still a refusal
     if (refused !== null) {
       await this.ctx.storage.delete("commit-fact");
+      this.#forgetTip();
       throw new Error(`repo ${path}: the pull was refused: ${refused}`);
     }
+    this.#noteTip(theirs);
     await this.#commitFact(committed);
     return { status: "updated", commitOid: theirs, previousOid: ours, ...(keptAs && { keptAs }) };
   }
@@ -976,8 +1077,8 @@ export class RepoFacet extends StreamProcessorDurableObject<
     if (overLeftover)
       throw codedError("INVALID_INPUT", `repo ${path}: overLeftover is a pull's, never a push's`);
     const artifacts = await this.#transport("read");
-    const [ours = null, theirs = null] = await Promise.all([
-      artifacts.tipOf(REF),
+    const [ours, theirs = null] = await Promise.all([
+      this.#tipOf(artifacts),
       remote.transport.tipOf(REF),
     ]);
     if (!ours) throw new Error(`repo ${path}: main has no commit to push`);
@@ -1051,7 +1152,10 @@ export class RepoFacet extends StreamProcessorDurableObject<
     await this.#created();
     const heads = "refs/heads/";
     const transport = await this.#transport("read");
-    return (await transport.refsUnder(heads))
+    const started = (this.#tipClock += 1);
+    const refs = await transport.refsUnder(heads);
+    this.#noteTip(refs.find(({ name }) => name === REF)?.oid || null, started);
+    return refs
       .map(({ name, oid }) => ({ name: name.slice(heads.length), commitOid: oid }))
       .sort((a, b) => (a.name < b.name ? -1 : 1));
   }
@@ -1069,7 +1173,7 @@ export class RepoFacet extends StreamProcessorDurableObject<
       .optional()
       .parse(options.from);
     const transport = await this.#transport("read");
-    const tip = from || (await transport.tipOf(REF));
+    const tip = from || (await this.#tipOf(transport));
     if (!tip) return [];
     return (await readLog(transport, tip, limit)).map(
       ({ oid, message, author, committer, timestamp, parents }) => ({

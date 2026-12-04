@@ -1595,6 +1595,13 @@ export type RepoSyncResult = {
 /** `itx.repos.get(path)`: the repo's verbs, branch `main` only (core/mind-worker/src/repo). A
  *  `commitOid` pins a read to that commit; without one, a read is of the tip. */
 export type RepoHandle = InvokeHandle & {
+  /** Main's newest commit, null for a main with none. The repo answers the tip that it knows,
+   *  and asks its git remote nothing: it knows of a commit, a pull and a push that it was told of
+   *  (Cloudflare's `repo/pushed`, `announceTip()`) at once. A push to the git remote itself that
+   *  nothing told it of is named by the call after the first one that is made two seconds or
+   *  more after the tip was last read. So the tip may be as old as the repo's last read of it:
+   *  hours, after a repo that slept while pushes went to the remote itself.
+   *  `log({ limit: 1 })` reads the remote now. */
   tip(): Promise<string | null>;
   /** A text file's text; null when the repo has no such file. A file that is not text is refused:
    *  `readBytes` reads any file. */

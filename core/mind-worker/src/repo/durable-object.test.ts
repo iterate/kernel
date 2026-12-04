@@ -311,6 +311,148 @@ test("a repo lists its branches, each with its newest commit, and reads the hist
   expect(await gitLog(repo.facet, { limit: 1 })).toMatchObject([{ oid: newest!.oid }]);
 });
 
+// ── main's tip is kept: `tip()` asks the remote nothing ──
+
+test("a tip is read from the remote once: each call after, and a new incarnation's, is answered with no request", async () => {
+  const [newest] = await commitsOf(["one"]);
+  const repo = repoWith([]);
+  const git = serveGit(repo.storage, [newest!], { artifacts: newest!.oid });
+  expect(await repo.facet.tip()).toBe(newest!.oid);
+  expect(await repo.facet.tip()).toBe(newest!.oid);
+  expect(await Promise.all([repo.facet.tip(), repo.facet.tip()])).toEqual([
+    newest!.oid,
+    newest!.oid,
+  ]);
+  expect(git).toMatchObject({ lsRefs: 1 });
+  // a new incarnation answers what the last one stored, and reads the remote behind its answer
+  await repo.restarted();
+  git.down = true;
+  const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+  expect(await repo.facet.tip()).toBe(newest!.oid);
+  await repo.behindAnswers();
+  // the transport says each failed try too
+  expect(warned.mock.calls.map(([words]) => words)).toContain(
+    "[repo] main's tip was not read again",
+  );
+  warned.mockRestore();
+});
+
+test("two first calls made at once share one read, and an unborn main is a tip that is known too", async () => {
+  const repo = repoWith([]);
+  const tips = { artifacts: "" };
+  const git = serveGit(repo.storage, [], tips);
+  expect(await Promise.all([repo.facet.tip(), repo.facet.tip()])).toEqual([null, null]);
+  expect(await repo.facet.tip()).toBeNull();
+  expect(git).toMatchObject({ lsRefs: 1 });
+});
+
+test("a commit and a pull through the facet move the tip that it answers, with no read of the remote", async () => {
+  const [theirs, ours] = await commitsOf(["two", "one"]);
+  const repo = repoWith([]);
+  // the served remote's main stays where the test put it, so a tip past it is the facet's own word
+  const git = serveGit(repo.storage, [theirs!, ours!], {
+    artifacts: ours!.oid,
+    origin: theirs!.oid,
+  });
+  expect(await repo.facet.tip()).toBe(ours!.oid);
+  await repo.facet.pull({ remote: "https://origin.example/config.git" }, git.fetch);
+  const read = git.lsRefs;
+  expect(await repo.facet.tip()).toBe(theirs!.oid);
+  const { commitOid } = await repo.facet.commitFiles({
+    message: "three",
+    changes: [{ path: "more.md", content: "three" }],
+  });
+  // the commit read main itself, and found it where the served remote keeps it
+  expect(git.pushes.at(-1)).toMatchObject({ oldOid: ours!.oid, newOid: commitOid });
+  const afterCommit = git.lsRefs;
+  expect(afterCommit).toBe(read + 1);
+  expect(await repo.facet.tip()).toBe(commitOid);
+  expect(git).toMatchObject({ lsRefs: afterCommit });
+  // the facts name the tip that the facet answers
+  expect(repo.factsOn(PATH).map((fact) => fact?.commitOid)).toEqual([theirs!.oid, commitOid]);
+});
+
+test("a push that Cloudflare tells the facet of is read by the next call, and a push of the commit it knows is not", async () => {
+  const [pushed, first] = await commitsOf(["two", "one"]);
+  const repo = repoWith([]);
+  const tips = { artifacts: first!.oid };
+  const git = serveGit(repo.storage, [pushed!, first!], tips);
+  expect(await repo.facet.tip()).toBe(first!.oid);
+  tips.artifacts = pushed!.oid;
+  // the facet has not heard of it yet
+  expect(await repo.facet.tip()).toBe(first!.oid);
+  await repo.pushed({ ref: "refs/heads/proposal", after: pushed!.oid });
+  expect(await repo.facet.tip()).toBe(first!.oid);
+  expect(git).toMatchObject({ lsRefs: 1 });
+  await repo.pushed({ ref: "refs/heads/main", after: pushed!.oid });
+  expect(await repo.facet.tip()).toBe(pushed!.oid);
+  expect(git).toMatchObject({ lsRefs: 2 });
+  // the same push told again, and a delete of main
+  await repo.pushed({ ref: "refs/heads/main", after: pushed!.oid });
+  expect(await repo.facet.tip()).toBe(pushed!.oid);
+  expect(git).toMatchObject({ lsRefs: 2 });
+  tips.artifacts = "";
+  await repo.pushed({ ref: "refs/heads/main", after: ZERO });
+  expect(await repo.facet.tip()).toBeNull();
+  expect(git).toMatchObject({ lsRefs: 3 });
+});
+
+test("a push that nothing told the facet of is named by the call after the first one made two seconds later", async () => {
+  const [pushed, first] = await commitsOf(["two", "one"]);
+  const repo = repoWith([]);
+  const tips = { artifacts: first!.oid };
+  const git = serveGit(repo.storage, [pushed!, first!], tips);
+  expect(await repo.facet.tip()).toBe(first!.oid);
+  tips.artifacts = pushed!.oid;
+  const read = Date.now();
+  const now = vi.spyOn(Date, "now");
+  try {
+    now.mockReturnValue(read + 1_000);
+    expect(await repo.facet.tip()).toBe(first!.oid);
+    await repo.behindAnswers();
+    expect(git).toMatchObject({ lsRefs: 1 });
+    now.mockReturnValue(read + 3_000);
+    // answered at once with what it knows, and read behind the answer
+    expect(await Promise.all([repo.facet.tip(), repo.facet.tip()])).toEqual([
+      first!.oid,
+      first!.oid,
+    ]);
+    await repo.behindAnswers();
+    expect(git).toMatchObject({ lsRefs: 2 });
+    expect(await repo.facet.tip()).toBe(pushed!.oid);
+    expect(git).toMatchObject({ lsRefs: 2 });
+    // a read of the branches or of the log is a read of main too
+    tips.artifacts = first!.oid;
+    await repo.facet.branches();
+    expect(await repo.facet.tip()).toBe(first!.oid);
+    tips.artifacts = pushed!.oid;
+    await gitLog(repo.facet, { limit: 1 });
+    expect(await repo.facet.tip()).toBe(pushed!.oid);
+    expect(git).toMatchObject({ lsRefs: 4 });
+  } finally {
+    now.mockRestore();
+  }
+});
+
+test("a read of the remote that began before a push never replaces what the push told", async () => {
+  const [pushed, first] = await commitsOf(["two", "one"]);
+  const repo = repoWith([]);
+  const tips = { artifacts: first!.oid };
+  const git = serveGit(repo.storage, [pushed!, first!], tips);
+  // the first read has its answer, the old tip, and is held on its way back
+  const release = git.holdRefs();
+  const early = repo.facet.tip();
+  await vi.waitFor(() => expect(git).toMatchObject({ lsRefs: 1 }));
+  tips.artifacts = pushed!.oid;
+  await repo.pushed({ ref: "refs/heads/main", after: pushed!.oid });
+  const late = repo.facet.tip();
+  release();
+  expect(await early).toBe(first!.oid);
+  expect(await late).toBe(pushed!.oid);
+  expect(await repo.facet.tip()).toBe(pushed!.oid);
+  expect(git).toMatchObject({ lsRefs: 2 });
+});
+
 test("a pull's merge fetches its two tips one after the other", async () => {
   const [theirs, ours] = await commitsOf(["two", "one"]);
   const repo = repoWith([]);
@@ -486,6 +628,8 @@ function repoWith(oids: string[]) {
   const storage = facetStorage();
   const state = { gitLogFailures: 0, gitLogError: "Artifacts did not answer", logReads: 0 };
   let pushes = 0;
+  // what the facet handed its `waitUntil`
+  const behind: Promise<unknown>[] = [];
   // what the mind's facet on `/` was told (`commitLanded`), each by its key: a debt tells again
   const told = new Map<string, string>();
   const scope = {
@@ -526,7 +670,11 @@ function repoWith(oids: string[]) {
   const host = () => {
     // The casts: the Durable Object state and the env, as far as the facet reads them.
     const facet = new Repo(
-      { props: { iterateContextName: PATH }, storage } as unknown as DurableObjectState,
+      {
+        props: { iterateContextName: PATH },
+        storage,
+        waitUntil: (work: Promise<unknown>) => void behind.push(work),
+      } as unknown as DurableObjectState,
       { ITX: { get: () => scope } } as never,
     );
     own.engines.splice(0, own.engines.length, facet as never);
@@ -577,6 +725,10 @@ function repoWith(oids: string[]) {
      *  settles. Not a fixed time, which a slow runner can outlast. */
     async settled() {
       await vi.waitFor(() => expect(storage.kv.get("processor-work-started")).toBeUndefined());
+    },
+    /** Waits for what the facet does behind an answer (`ctx.waitUntil`). */
+    async behindAnswers() {
+      await Promise.all(behind.splice(0));
     },
     notPublished() {
       return own.events
@@ -669,12 +821,15 @@ function serveGit(
   void storage.put("git-token:read", { token: "read-token", until });
   void storage.put("git-token:write", { token: "write-token", until });
   let held = Promise.resolve();
+  let heldRefs = Promise.resolve();
   const git = {
     lsRefs: 0,
     packs: 0,
     packsInFlight: 0,
     mostPacksInFlight: 0,
     failPacks: 0,
+    /** The Artifacts remote answers nothing. */
+    down: false,
     /** Each push that the Artifacts remote took, in order. The served tips stay where the test
      *  put them. */
     pushes: [] as { ref: string; oldOid: string; newOid: string }[],
@@ -683,8 +838,19 @@ function serveGit(
       held = new Promise((resolve) => (release = resolve));
       return release;
     },
+    /** Holds each answer to an ls-refs that was asked before the release: what it names is read
+     *  when it is asked. */
+    holdRefs() {
+      let release!: () => void;
+      heldRefs = new Promise((resolve) => (release = resolve));
+      return () => {
+        heldRefs = Promise.resolve();
+        release();
+      };
+    },
     async fetch(request: Request): Promise<Response> {
       const body = new TextDecoder().decode(await request.arrayBuffer());
+      if (git.down) return new Response("no answer", { status: 503 });
       if (request.url.endsWith("/git-receive-pack")) {
         // the first line of a push: the ref's old commit, its new one, and the ref
         const [, oldOid, newOid, ref] = /([0-9a-f]{40}) ([0-9a-f]{40}) (refs\/[^\0\n]+)/.exec(body)!;
@@ -697,7 +863,9 @@ function serveGit(
         const others = Object.entries(tips.branches || {}).map(([name, oid]) =>
           pktLine(`${oid} refs/heads/${name}`),
         );
-        return gitAnswer([pktLine(`${tip} refs/heads/main`), ...others]);
+        const main = tip ? [pktLine(`${tip} refs/heads/main`)] : [];
+        await heldRefs;
+        return gitAnswer([...main, ...others]);
       }
       const want = history.findIndex(({ oid }) => body.includes(`want ${oid}`));
       if (body.includes("deepen 1\n")) {
