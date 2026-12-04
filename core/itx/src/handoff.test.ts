@@ -6,8 +6,10 @@ import {
   getHandoff,
   mergeWireContextIntoCaller,
   parseTraceparent,
+  requestWithTraceparent,
   sanitizeRemoteFrames,
   sanitizeWireContext,
+  unwrapRemoteFrames,
   withHandoff,
 } from "./handoff.ts";
 
@@ -148,4 +150,48 @@ test("isolates concurrent invocations via AsyncLocalStorage", async () => {
   expect(a).toBe("esp32-a");
   expect(b).toBe("iframe-b");
   expect(getHandoff()).toBeUndefined();
+});
+
+test("unwrapRemoteFrames ignores Proxies, class instances, and non-plain objects without triggering traps", () => {
+  const explodingProxy = new Proxy(
+    {},
+    {
+      get() {
+        throw new Error("get trap must not run");
+      },
+      has() {
+        throw new Error("has trap must not run");
+      },
+      getPrototypeOf() {
+        return Function.prototype;
+      },
+    },
+  );
+  expect(unwrapRemoteFrames(explodingProxy)).toBeUndefined();
+  expect(unwrapRemoteFrames(new Response("ok"))).toBeUndefined();
+  expect(unwrapRemoteFrames({ plain: 1 })).toBeUndefined();
+  expect(
+    unwrapRemoteFrames({
+      __iterateRemoteFrames: [{ name: "render", startOffsetMs: 0, durationMs: 2 }],
+      result: { ok: true },
+    }),
+  ).toEqual({
+    frames: [{ name: "render", startOffsetMs: 0, durationMs: 2 }],
+    result: { ok: true },
+  });
+});
+
+test("requestWithTraceparent preserves Upgrade requests and existing traceparent headers", () => {
+  const wsReq = new Request("https://example.com/ws", { headers: { upgrade: "websocket" } });
+  expect(requestWithTraceparent(wsReq, VALID_TRACEPARENT)).toBe(wsReq);
+
+  const existing = new Request("https://example.com/", {
+    headers: { traceparent: VALID_TRACEPARENT },
+  });
+  expect(requestWithTraceparent(existing, VALID_TRACEPARENT)).toBe(existing);
+
+  const plain = new Request("https://example.com/");
+  const stamped = requestWithTraceparent(plain, VALID_TRACEPARENT);
+  expect(stamped).not.toBe(plain);
+  expect(stamped.headers.get("traceparent")).toBe(VALID_TRACEPARENT);
 });

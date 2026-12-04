@@ -6,7 +6,12 @@ import { failureKind, RELAY_BURST, retryPlatformFailures } from "iterate/platfor
 import { codedError, errorCode } from "iterate/lib";
 import type { StreamEventInput } from "iterate/stream/processor";
 import { itxExpressionStepName, type ItxExpression, walkStepsOnRpcStub } from "iterate/expression";
-import { formatTraceparent, sanitizeRemoteFrames } from "../handoff.ts";
+import {
+  formatTraceparent,
+  requestWithTraceparent,
+  sanitizeRemoteFrames,
+  unwrapRemoteFrames,
+} from "../handoff.ts";
 import type { IterateContextDurableObject } from "../iterate-context-durable-object.ts";
 import { dialRpcStubFetch, type LentFetchHolder } from "./fetch-upgrade.ts";
 import { redial } from "./redial.ts";
@@ -71,16 +76,7 @@ class LentRpcStub extends WorkersRpcTarget {
       itxExpressionSteps,
       async (spanTraceparent) => {
         try {
-          const forwardedRequest =
-            spanTraceparent && !request.headers.has("traceparent")
-              ? new Request(request, {
-                  headers: (() => {
-                    const h = new Headers(request.headers);
-                    h.set("traceparent", spanTraceparent);
-                    return h;
-                  })(),
-                })
-              : request;
+          const forwardedRequest = requestWithTraceparent(request, spanTraceparent);
           return await whileClientAnswers(this.#clientRpcStub, this.#rpcStubKey, async () => {
             const through = this.#throughHolder;
             if (through)
@@ -117,14 +113,9 @@ class LentRpcStub extends WorkersRpcTarget {
         const raw = await whileClientAnswers(this.#clientRpcStub, this.#rpcStubKey, () =>
           walkStepsOnRpcStub(this.#clientRpcStub, itxExpressionSteps),
         );
-        if (
-          Boolean(raw) &&
-          typeof raw === "object" &&
-          "__iterateRemoteFrames" in (raw as object) &&
-          Array.isArray((raw as { __iterateRemoteFrames?: unknown }).__iterateRemoteFrames)
-        ) {
-          const envelope = raw as { __iterateRemoteFrames: unknown; result?: unknown };
-          const summary = sanitizeRemoteFrames(envelope.__iterateRemoteFrames);
+        const envelope = unwrapRemoteFrames(raw);
+        if (envelope) {
+          const summary = sanitizeRemoteFrames(envelope.frames);
           span?.setAttributes({
             "remote.frames": summary.frames.length,
             "remote.busy_ms": summary.busyMs,

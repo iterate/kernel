@@ -24,7 +24,12 @@ import {
   registerRpcSessionBrand,
 } from "./context/dispatch.ts";
 import type { Caller } from "./caller.ts";
-import { activeTraceparent, mergeWireContextIntoCaller, stampActiveSpan } from "./handoff.ts";
+import {
+  activeTraceparent,
+  mergeWireContextIntoCaller,
+  requestWithTraceparent,
+  stampActiveSpan,
+} from "./handoff.ts";
 import type { IterateContextDurableObject, Env } from "./iterate-context-durable-object.ts";
 import { contexts } from "./host.ts";
 import {
@@ -726,17 +731,7 @@ export class ItxEntrypoint extends cloudflareWorkers.WorkerEntrypoint<
       request.headers.get(ITX_EXPRESSION_FETCH_HEADER) ??
       (caller.app ? "itx.fetch" : "itx.builtins.fetch");
     // Propagate active Cloudflare Workers traceparent on outbound fetches when not already set.
-    const traceparent = activeTraceparent();
-    const forwardedRequest =
-      traceparent && !request.headers.has("traceparent")
-        ? new Request(request, {
-            headers: (() => {
-              const h = new Headers(request.headers);
-              h.set("traceparent", traceparent);
-              return h;
-            })(),
-          })
-        : request;
+    const forwardedRequest = requestWithTraceparent(request, activeTraceparent());
     return statelessExpressionFetch(
       statelessResolverFor({
         namespace: contexts(),

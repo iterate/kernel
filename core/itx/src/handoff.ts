@@ -227,6 +227,29 @@ export function sanitizeRemoteFrames(raw: unknown): SanitizedRemoteFrames {
   return { frames, dropped, busyMs: Math.round(busyMs * 1000) / 1000 };
 }
 
+/** Unwraps `{ __iterateRemoteFrames, result }` ONLY from plain JSON objects.
+ *  Never triggers Proxy traps (`in` / `get`) on Cap'n Web stubs, Workers RPC stubs, or host objects. */
+export function unwrapRemoteFrames(
+  raw: unknown,
+): { frames: unknown[]; result: unknown } | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  if (Object.getPrototypeOf(raw) !== Object.prototype) return undefined;
+  if (!Object.hasOwn(raw, "__iterateRemoteFrames")) return undefined;
+  const envelope = raw as { __iterateRemoteFrames?: unknown; result?: unknown };
+  if (!Array.isArray(envelope.__iterateRemoteFrames)) return undefined;
+  return { frames: envelope.__iterateRemoteFrames, result: envelope.result };
+}
+
+/** Attaches W3C `traceparent` to an outbound Request unless already set or a WebSocket upgrade. */
+export function requestWithTraceparent(request: Request, traceparent: string | undefined): Request {
+  if (!traceparent || request.headers.has("traceparent") || request.headers.has("upgrade")) {
+    return request;
+  }
+  const headers = new Headers(request.headers);
+  headers.set("traceparent", traceparent);
+  return new Request(request, { headers });
+}
+
 /** Stamps non-PII handoff metadata onto the currently active Cloudflare Workers span. */
 export function stampActiveSpan(path: string, caller?: Caller): void {
   const span = cloudflareWorkers.tracing?.getActiveSpan?.();
