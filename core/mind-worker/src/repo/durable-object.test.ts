@@ -438,6 +438,38 @@ test("a commit and a pull through the facet move the tip that it answers, with n
   expect(repo.factsOn(PATH).map((fact) => fact?.commitOid)).toEqual([theirs!.oid, commitOid]);
 });
 
+test("a commit moves the tip in the repo's live state: its oid, message, changed paths and the fact's offset", async () => {
+  const [first] = await commitsOf(["one"]);
+  const repo = repoWith([]);
+  serveGit(repo.storage, [first!], { artifacts: first!.oid });
+  expect(await repo.facet.liveSnapshot()).toMatchObject({ state: { tip: null } });
+  const tips = [];
+  for (const [path, message] of [
+    ["more.md", "two"],
+    ["last.md", "three"],
+  ]) {
+    const { commitOid } = await repo.facet.commitFiles({
+      message: message!,
+      changes: [{ path: path!, content: message! }],
+    });
+    const fact = repo.own.events.findLast(
+      (event) => event.type === "events.iterate.com/repo/commit-completed",
+    )!;
+    const tip = { commitOid, message, changedPaths: [path], offset: fact.offset };
+    expect(fact.payload).toMatchObject({ commitOid });
+    expect(await repo.facet.liveSnapshot()).toMatchObject({ state: { tip } });
+    tips.push(tip);
+  }
+  expect(tips[1]!.offset).toBeGreaterThan(tips[0]!.offset);
+  // a fact whose payload does not parse moves nothing
+  expect(
+    repo.facet.processor.reduce({
+      event: committedEvent(9, "events.iterate.com/repo/commit-completed", { path: PATH } as never),
+      state: RepoContract.initialState(),
+    }),
+  ).toBeUndefined();
+});
+
 test("a push that Cloudflare tells the facet of is read by the next call, and a push of the commit it knows is not", async () => {
   const [pushed, first] = await commitsOf(["two", "one"]);
   const repo = repoWith([]);

@@ -56,6 +56,11 @@ export const RepoState = EntityCreationAndDeletionState.extend({
   archived: z.object({ offset: z.number().int().positive() }).nullable().default(null),
   /** The offset of the newest `repo/restored`: the next archiving is keyed by it. */
   restoredAt: z.number().nullable().default(null),
+  /** Main's newest `repo/commit-completed`, with its offset on the repo's log. */
+  tip: CommitCompleted.omit({ path: true })
+    .extend({ offset: z.number().int().positive() })
+    .nullable()
+    .default(null),
 });
 export type RepoState = z.infer<typeof RepoState>;
 
@@ -71,8 +76,9 @@ export const RepoContract = defineProcessorContract({
     "events.iterate.com/repo/restored",
     "events.iterate.com/repo/origin-set",
     "events.iterate.com/repo/pushed",
+    "events.iterate.com/repo/commit-completed",
   ],
-  version: "3",
+  version: "4",
   description:
     "A repo: its creation, whether it is archived, the commits that landed through it, and its origin.",
   events: {

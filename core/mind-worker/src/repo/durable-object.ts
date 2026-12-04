@@ -47,10 +47,10 @@ import {
   type RepoManifest,
 } from "./git-wire.ts";
 import {
+  CommitCompleted,
   OriginSet,
   RepoContract,
   RepoPushed,
-  type CommitCompleted,
   type RepoState,
   PLATFORM_AUTHOR,
 } from "./contract.ts";
@@ -164,6 +164,12 @@ class RepoProcessor extends EntityLifecycleProcessor<RepoState> {
       // a push to another branch, or a delete of main, publishes nothing
       if (ref !== REF || !after || after === ZERO_OID) return undefined;
       return { ...args.state, mainPushedTo: after, mainPushedAt: args.event.offset };
+    }
+    if (args.event.type === "events.iterate.com/repo/commit-completed") {
+      const commit = CommitCompleted.safeParse(args.event.payload);
+      if (!commit.success) return undefined;
+      const { path: _, ...tip } = commit.data;
+      return { ...args.state, tip: { ...tip, offset: args.event.offset } };
     }
     // Archiving is the repo's whole delete: a request to delete does nothing, so nothing is torn
     // down. A log from before holds its `repo/deleted`, which stays a death.
