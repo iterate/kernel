@@ -160,7 +160,7 @@ const STORE_REFUSALS: [RegExp, string][] = [
     /\bMIN is not supported on sampled datasets/i,
     "MIN is not supported on a sampled dataset: use APPROX_MIN",
   ],
-  [/unknown column/i, "a column that the dataset does not have (docs/telemetry.md lists them)"],
+  [/unknown column/i, "a column that the dataset does not have"],
   [/function .* is not supported/i, "a function that Cloudflare's Analytics SQL does not support"],
   [
     /time range exceeds the maximum duration/i,
@@ -205,7 +205,8 @@ function storeError(error: unknown): Error {
 
 /** The refusals of R2 SQL, each said in a fixed sentence of our own. The words are those of
  *  Cloudflare's troubleshooting page (https://developers.cloudflare.com/r2-sql/troubleshooting/)
- *  and of Apache DataFusion, R2 SQL's engine. The first that R2 SQL's answer holds is said. */
+ *  and of Apache DataFusion, R2 SQL's engine; an unknown function, a failed cast and a column
+ *  outside the GROUP BY were met live (4 Dec 2026). The first that R2 SQL's answer holds is said. */
 const TABLES_REFUSALS: [RegExp, string][] = [
   [
     /no field named|unknown column|column\b.{0,200}\b(not found|does not exist)/i,
@@ -222,7 +223,7 @@ const TABLES_REFUSALS: [RegExp, string][] = [
   [/exactly 1 table in FROM/i, "a FROM that R2 SQL does not take: it reads one table"],
   [
     /cannot coerce|coercion|cannot (be )?cast|type mismatch|incompatible types/i,
-    "a value of a type that does not fit there: CAST it",
+    "a value whose type does not fit there, or a CAST that a row's value does not take",
   ],
   [
     /not (yet )?implemented|not (yet )?supported|unsupported/i,
@@ -290,7 +291,8 @@ const MetricPoints = z.array(
 );
 
 const BasinAnswer = z.object({
-  result: z.object({ rows: z.array(z.record(z.string(), z.unknown())) }).optional(),
+  // a refusal answers `"result": null` (met live, 4 Dec 2026)
+  result: z.object({ rows: z.array(z.record(z.string(), z.unknown())) }).nullish(),
   errors: z
     .array(
       z.object({

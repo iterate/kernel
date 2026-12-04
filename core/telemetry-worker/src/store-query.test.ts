@@ -300,7 +300,7 @@ void test("Telemetry.query reads `metrics` on the binding with no token, and say
       ],
       [
         "Input was invalid: unknown column `someone_elses`",
-        /: a column that the dataset does not have \(docs\/telemetry\.md lists them\)$/,
+        /: a column that the dataset does not have$/,
       ],
       [
         "Input was invalid: function `path` is not supported",
@@ -352,7 +352,7 @@ void test("Telemetry.query reads `metrics` on the binding with no token, and say
       [
         false,
         "Input was invalid: unknown column `blob99`",
-        "itx.telemetry.query: a column that the dataset does not have (docs/telemetry.md lists them). Cloudflare's Analytics SQL said: Input was invalid: unknown column `blob99` (docs/telemetry.md)",
+        "itx.telemetry.query: a column that the dataset does not have. Cloudflare's Analytics SQL said: Input was invalid: unknown column `blob99` (docs/telemetry.md)",
       ],
       [
         false,
@@ -454,6 +454,32 @@ void test("Telemetry.query over the tables says why R2 SQL refused, in a sentenc
       [
         { messages: ["Column iterate-other-com-mind must appear in the GROUP BY clause"] },
         `a selected column that is neither in the GROUP BY nor inside an aggregate (HTTP 400). R2 SQL said: {"success":false,"messages":["Column iterate-other-com-mind must appear in the GROUP BY clause"]}`,
+      ],
+      [
+        // the shape that R2 SQL answered live on 4 Dec 2026: a null result, the message twice
+        {
+          result: null,
+          errors: [
+            {
+              code: 40004,
+              message: "invalid query: Invalid function 'nosuchfn'.\nDid you mean 'cosh'?",
+            },
+          ],
+          messages: ["[40004] invalid query: Invalid function 'nosuchfn'.\nDid you mean 'cosh'?"],
+        },
+        "a function that R2 SQL does not have (HTTP 400, Cloudflare's code 40004). R2 SQL said: invalid query: Invalid function 'nosuchfn'. Did you mean 'cosh'?",
+      ],
+      [
+        {
+          result: null,
+          errors: [
+            {
+              code: 40004,
+              message: "invalid query: Cannot cast string '{}' to value of Int32 type",
+            },
+          ],
+        },
+        "a value whose type does not fit there, or a CAST that a row's value does not take (HTTP 400, Cloudflare's code 40004). R2 SQL said: invalid query: Cannot cast string '{}' to value of Int32 type",
       ],
       [
         { errors: [{ message: "expected exactly 1 table in FROM clause" }] },
