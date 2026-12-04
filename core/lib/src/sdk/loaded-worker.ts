@@ -15,11 +15,11 @@
 // (During K1's zero-downtime migration window, old `WorkerEntrypoint` / `DurableObject` classes
 // and plain `{ fetch }` objects are also accepted and logged as `loaded.old-form`.)
 
-import { DurableObject, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
+import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 // @ts-ignore -- workerd hands node:async_hooks under nodejs_als; SDK is typed without @types/node
 import { AsyncLocalStorage as NodeAsyncLocalStorage } from "node:async_hooks";
 import { carryCauseOnFetch, causeMarkOf, causeOfRequest, currentCause, runCausedBy } from "../cause.ts";
-import { errorCode, ITERATE_CAUSE_HEADER, loopLimitOf, reportIssue } from "../lib.ts";
+import { codedError, errorCode, ITERATE_CAUSE_HEADER, loopLimitOf, reportIssue } from "../lib.ts";
 import type { ScannedRange, StreamEvent, StreamEventInput } from "../stream/processor.ts";
 import { walkUnderCause, type OnBehalfOf, type RpcSteps } from "./call-with-cause.ts";
 import { codeFailedFact, scrubbedError, type CodeFailedWhere } from "./code-failed.ts";
@@ -161,38 +161,23 @@ const STATELESS_PLATFORM_METHODS = new Set([
   "processMindEvent",
   "callWithCause",
   "mcpCall",
-  "listPublicMethods",
-  "listPersonMethods",
 ]);
 
-const HOST_RESERVED_METHODS = new Set([
-  "open",
+/** Platform-internal hooks that live on a facet's target or host shell and must never be reached
+ *  directly by a caller's `callWithCause` walk. Note: `"open"` is intentionally NOT here because
+ *  `Stateful.open` lives on the host shell, not the target, and user facets (e.g. canvas) may have
+ *  their own `open(...)` method. */
+const FACET_INTERNAL_METHODS = new Set([
   "callWithCause",
+  "openAndCall",
+  "callAsPerson",
+  "openAndCallAsPerson",
+  "processEventBatch",
+  "catchUpFromLog",
+  "revive",
+  "forPerson",
   "getItx",
-  "listPublicMethods",
-  "listPersonMethods",
 ]);
-
-function assertValidMethodLists(
-  name: string,
-  publicMethods: readonly string[],
-  personMethods: readonly string[],
-): void {
-  const reserved = publicMethods.filter((method) => HOST_RESERVED_METHODS.has(method));
-  if (reserved.length > 0)
-    throw new Error(
-      `${name}: static publicMethods lists reserved platform method(s): ${reserved.join(", ")}`,
-    );
-  const notPublic = personMethods.filter((method) => !publicMethods.includes(method));
-  if (notPublic.length > 0)
-    throw new Error(
-      `${name}: static personMethods lists ${notPublic.join(", ")}, which static publicMethods does not list. A person may call only what a member's session may call: list it in both`,
-    );
-  if (personMethods.includes("fetch"))
-    throw new Error(
-      `${name}: static personMethods lists fetch. A person's view calls a method, never fetch: a Request names nobody`,
-    );
-}
 
 export function hosts(code: Record<string, unknown>, moduleName?: string) {
   class Stateless extends WorkerEntrypoint<Record<string, never>, StatelessHostProps> {
@@ -402,6 +387,21 @@ export function hosts(code: Record<string, unknown>, moduleName?: string) {
       return await this.callWithCause(cause, steps, onBehalfOf);
     }
 
+    async openAndCallAsPerson(
+      itx: ItxEntrypointService,
+      root: ItxEntrypointService | undefined,
+      cause: unknown,
+      onBehalfOf: OnBehalfOf,
+      steps: RpcSteps,
+    ): Promise<unknown> {
+      if (!this.#itx) this.open(itx, root);
+      if (this.#initGates.length > 0) {
+        const gates = this.#initGates.splice(0);
+        await Promise.all(gates);
+      }
+      return await this.callAsPerson(cause, onBehalfOf, steps);
+    }
+
     #requireOpen(): ItxEntrypointService {
       if (!this.#itx)
         throw new Error("FACET_NOT_OPENED: facet has not been opened with capabilities");
@@ -429,10 +429,6 @@ export function hosts(code: Record<string, unknown>, moduleName?: string) {
         this.#made = new Ctor(this.ctx, { ITX: this.#root ?? itx });
         return this.#made;
       }
-
-      const publicMethods = Array.isArray(fn.publicMethods) ? fn.publicMethods : [];
-      const personMethods = Array.isArray(fn.personMethods) ? fn.personMethods : [];
-      assertValidMethodLists(exportName, publicMethods, personMethods);
 
       const { iterateContextName, name, path, fedByPushes, codeId } = this.ctx.props;
       const capabilities: StatefulCapabilities = {
@@ -464,18 +460,6 @@ export function hosts(code: Record<string, unknown>, moduleName?: string) {
       return this.#made;
     }
 
-    listPublicMethods(): readonly string[] {
-      const { exported } = this.#resolveExport();
-      const list = (exported as { publicMethods?: unknown }).publicMethods;
-      return Array.isArray(list) ? (list as readonly string[]) : [];
-    }
-
-    listPersonMethods(): readonly string[] {
-      const { exported } = this.#resolveExport();
-      const list = (exported as { personMethods?: unknown }).personMethods;
-      return Array.isArray(list) ? (list as readonly string[]) : [];
-    }
-
     override async fetch(request: Request): Promise<Response> {
       const itx = this.#requireOpen();
       return await callInProgress.run({ itx }, async () => {
@@ -496,9 +480,70 @@ export function hosts(code: Record<string, unknown>, moduleName?: string) {
 
     callWithCause(cause: unknown, steps: RpcSteps, onBehalfOf?: OnBehalfOf): Promise<unknown> {
       const itx = this.#requireOpen();
+      const first = steps[0];
+      const firstName = typeof first === "string" ? first : Array.isArray(first) ? first[0] : "";
+      if (FACET_INTERNAL_METHODS.has(firstName)) {
+        return Promise.reject(
+          codedError(
+            "FORBIDDEN",
+            `facet ${JSON.stringify(this.ctx.props.name)}: ${JSON.stringify(firstName)} is a platform-internal hook`,
+          ),
+        );
+      }
       return callInProgress.run({ itx }, () => {
         const target = this.#target();
         return walkUnderCause(target, cause, steps, undefined, onBehalfOf);
+      });
+    }
+
+    async callAsPerson(
+      cause: unknown,
+      onBehalfOf: OnBehalfOf,
+      steps: RpcSteps,
+    ): Promise<unknown> {
+      const itx = this.#requireOpen();
+      const [step] = steps;
+      const method = Array.isArray(step) ? step[0] : "";
+      if (steps.length !== 1 || !Array.isArray(step) || !method || method === "fetch") {
+        throw codedError(
+          "FORBIDDEN",
+          `facet ${JSON.stringify(this.ctx.props.name)}: a person's view may invoke one method call alone (never fetch)`,
+        );
+      }
+      return await callInProgress.run({ itx }, async () => {
+        const target = this.#target();
+        const forPerson = target.forPerson;
+        if (typeof forPerson !== "function") {
+          throw codedError(
+            "FORBIDDEN",
+            `facet ${JSON.stringify(this.ctx.props.name)}: does not offer a person view (no forPerson method)`,
+          );
+        }
+        const view = await runCausedBy(cause, () =>
+          (forPerson as (asked: OnBehalfOf) => unknown).call(target, onBehalfOf),
+        );
+        if (
+          !view ||
+          typeof view !== "object" ||
+          view === target ||
+          view instanceof (RpcStub as unknown as new () => object)
+        ) {
+          throw codedError(
+            "FORBIDDEN",
+            `facet ${JSON.stringify(this.ctx.props.name)}: forPerson() must return a scoped capability object, never the facet itself or a stub`,
+          );
+        }
+        try {
+          return await walkUnderCause(view, cause, steps, undefined, onBehalfOf);
+        } catch (error) {
+          if (errorCode(error) === "NOT_A_METHOD") {
+            throw codedError(
+              "FORBIDDEN",
+              `facet ${JSON.stringify(this.ctx.props.name)}: ${JSON.stringify(method)} is not offered to a person`,
+            );
+          }
+          throw error;
+        }
       });
     }
 

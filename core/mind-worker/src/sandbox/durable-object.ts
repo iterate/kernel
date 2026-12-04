@@ -122,8 +122,6 @@ export class SandboxFacet extends StreamProcessorDurableObject<
   { ITX?: ItxEntrypointService },
   SandboxScope
 > {
-  static override publicMethods = [...super.publicMethods, ...sandboxVerbs];
-
   processor = new SandboxProcessor(
     SandboxContract,
     () => this.getItx(),

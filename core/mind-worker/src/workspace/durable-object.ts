@@ -60,8 +60,6 @@ export class WorkspaceFacet extends StreamProcessorDurableObject<
   { ITX?: ItxEntrypointService },
   WorkspaceScope
 > {
-  static override publicMethods = [...super.publicMethods, ...workspaceVerbs];
-
   processor = new EntityLifecycleProcessor(
     WorkspaceContract,
     () => this.getItx(),

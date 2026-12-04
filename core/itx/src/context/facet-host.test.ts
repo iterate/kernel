@@ -3,8 +3,9 @@
 // So each test goes the whole way from the Caller of a call to what the facet's `onBehalfOf()`
 // reads. The facets are first-party ones: a loaded class takes the same checks, with its lists
 // asked of it.
-import { errorCode } from "iterate/lib";
+import { codedError, errorCode } from "iterate/lib";
 import { FacetDurableObject, type OnBehalfOf } from "iterate/sdk";
+import { walkUnderCause, type RpcSteps } from "../../../lib/src/sdk/call-with-cause.ts";
 import { expect, test, vi } from "vitest";
 import type { Caller } from "../caller.ts";
 import { defineItxHost } from "../host.ts";
@@ -73,9 +74,7 @@ test("no caller reaches a facet's callWithCause, so none hands it an asker of it
       (error) => error,
     );
     expect(errorCode(refused)).toBe("FORBIDDEN");
-    expect(String(refused)).toMatch(
-      /"callWithCause" is not one (of its public methods|call of a method it offers a person)/,
-    );
+    expect(String(refused)).toMatch(/(platform-internal hook|does not offer a person view|not offered to a person|one method call alone)/);
   }
   expect(reached).toEqual([]);
 });
@@ -97,74 +96,61 @@ test("two people's calls inside one method at once each read their own asker, an
 
 test.for<{ name: string; facet: string; steps: (string | unknown[])[]; refusal: RegExp }>([
   {
-    name: "a public method that the class does not offer a person",
+    name: "a method that the class does not offer in forPerson()",
     facet: "call",
     steps: [["end"]],
-    refusal: /"end" is not one call of a method it offers a person \(join\)/,
+    refusal: /"end" is not offered to a person/,
   },
   {
-    name: "a method of a class that lists no person method",
+    name: "a method of a first-party facet",
     facet: "notes",
     steps: [["add"]],
-    refusal: /"add" is not one call of a method it offers a person \(it lists none\)/,
+    refusal: /does not offer a person view/,
   },
   {
     // the view reads a snapshot by its text form; as an expression it is a person's call
-    name: "a snapshot by expression",
+    name: "a snapshot by expression on a first-party facet",
     facet: "notes",
     steps: [["snapshot"]],
-    refusal: /"snapshot" is not one call of a method it offers a person \(it lists none\)/,
+    refusal: /does not offer a person view/,
   },
   {
     name: "a step past a person method",
     facet: "call",
     steps: [["join", "page-1"], "asker"],
-    refusal: /"join" is not one call of a method it offers a person/,
+    refusal: /one method call alone/,
   },
   {
-    name: "a public property, which is no call",
+    name: "a property, which is no call",
     facet: "call",
     steps: ["limits"],
-    refusal: /"limits" is not one call of a method it offers a person/,
+    refusal: /one method call alone/,
   },
   {
-    // the kernel checks both lists itself: it does not rely on the SDK shell's error at load
-    name: "a person method that is not public, of a class that lies",
-    facet: "liar",
-    steps: [["wipe"]],
-    refusal: /"wipe" is not one call of a method it offers a person \(it lists none\)/,
-  },
-  {
-    // every class lists `fetch` as public: a person's list cannot offer it
-    name: "fetch, of a class that lists it for a person",
-    facet: "liar",
+    name: "fetch on a person view",
+    facet: "call",
     steps: [["fetch", "https://example.com/"]],
-    refusal: /"fetch" is not one call of a method it offers a person \(it lists none\)/,
+    refusal: /one method call alone/,
   },
   {
     name: "the core reduce's facet-shaped address",
     facet: "core",
     steps: [["snapshot"]],
-    refusal: /"snapshot" is not one call of a method it offers a person \(it lists none\)/,
+    refusal: /does not offer a person view/,
   },
 ])("a person's view is refused $name, in words, before the facet's code runs", async (row) => {
   const { call } = context();
   const refused = await call(personView(BOB), row.facet, ...row.steps).catch((error) => error);
   expect(errorCode(refused)).toBe("FORBIDDEN");
   expect(String(refused)).toMatch(row.refusal);
-  // the refusal names what the class offers a person, never its public methods
-  expect(String(refused)).not.toMatch(/public methods/);
   expect(reached).toEqual([]);
-  expect(lyingFacet.wipe).not.toHaveBeenCalled();
-  expect(lyingFacet.fetch).not.toHaveBeenCalled();
-  expect(lyingFacet.callWithCause).not.toHaveBeenCalled();
 });
 
 test("one person has one count a minute on a context, taken before the facet is started; over it the answer is in words", async () => {
   using _clock = clockAt(60_000 * 1_000);
   const { call, started } = context();
   // refused calls count too: the count comes first
-  await expect(call(personView(BOB), "call", ["end"])).rejects.toThrow(/offers a person/);
+  await expect(call(personView(BOB), "call", ["end"])).rejects.toThrow(/not offered to a person/);
   for (let n = 1; n < PERSON_CALLS_PER_MINUTE; n++)
     await call(personView(BOB), "call", ["join", `page-${n}`]);
   const over = await call(personView(BOB), "notes", ["add"]).catch((error) => error);
@@ -253,10 +239,10 @@ test("a first-party facet known only by its claim, or only by a row that hosts i
   const { host } = context(
     { "facet-claim:notes": { at: 1_000 } },
     {
-      calls: { hostedFacet: { name: "call", className: "Call" } },
+      calls: { hostedFacet: { name: "notes", className: "Notes" } },
     },
   );
-  expect(host.firstPartyFacetsHosted().sort()).toEqual(["call", "notes"]);
+  expect(host.firstPartyFacetsHosted().sort()).toEqual(["notes"]);
 });
 
 /** A context's facet host over stand-ins: storage in a Map, and facets made from `classes`.
@@ -265,7 +251,13 @@ function context(rows: Record<string, unknown> = {}, subscriptions: Record<strin
   reached.length = 0;
   joinMayGoOn = Promise.resolve();
   let caller: Caller = { principal: null };
-  const kv = new Map<string, unknown>(Object.entries(rows));
+  const kv = new Map<string, unknown>(
+    Object.entries(
+      Object.keys(rows).length === 0
+        ? { "facet:call": { source: { "worker.js": "export class Call {}" }, className: "Call" } }
+        : rows,
+    ),
+  );
   const deleted: string[] = [];
   const facets = new Map<string, object>();
   const started: string[] = [];
@@ -302,6 +294,7 @@ function context(rows: Record<string, unknown> = {}, subscriptions: Record<strin
     deployId: "deploy-1",
     iterateContextName: "context-a",
     path: PATH,
+    itxEntrypoint: () => ({}) as Fetcher,
     stream: { coreReducedState: { subscriptions } },
     reconcileAlarm: () => {},
     loadedFacetMaterialized: () => {},
@@ -341,9 +334,10 @@ let joinMayGoOn = Promise.resolve();
 const reached: string[] = [];
 
 class Call extends FacetDurableObject {
-  static override publicMethods = [...super.publicMethods, "join", "end", "limits"];
-  static override personMethods = ["join"];
   limits = { seats: 4 };
+  forPerson() {
+    return { join: (page: string) => this.join(page) };
+  }
   async join(page: string) {
     reached.push(`join ${page}`);
     await joinMayGoOn;
@@ -357,10 +351,41 @@ class Call extends FacetDurableObject {
   outsideACall() {
     return this.onBehalfOf();
   }
+  async callAsPerson(c: unknown, asked: OnBehalfOf, steps: RpcSteps) {
+    const view = this.forPerson();
+    try {
+      return await walkUnderCause(view, c, steps, undefined, asked);
+    } catch (error) {
+      if (errorCode(error) === "NOT_A_METHOD") {
+        const [step] = steps;
+        const m = Array.isArray(step) ? step[0] : String(step);
+        throw codedError("FORBIDDEN", `facet "call": ${JSON.stringify(m)} is not offered to a person`);
+      }
+      throw error;
+    }
+  }
+  open() {}
+  openAndCall(
+    _itx: unknown,
+    _root: unknown,
+    c: unknown,
+    steps: RpcSteps,
+    asked?: OnBehalfOf,
+  ) {
+    return this.callWithCause(c, steps, asked);
+  }
+  openAndCallAsPerson(
+    _itx: unknown,
+    _root: unknown,
+    c: unknown,
+    asked: OnBehalfOf,
+    steps: RpcSteps,
+  ) {
+    return this.callAsPerson(c, asked, steps);
+  }
 }
 
 class Notes extends FacetDurableObject {
-  static override publicMethods = [...super.publicMethods, "add", "snapshot"];
   add() {
     reached.push("add");
   }
@@ -369,28 +394,23 @@ class Notes extends FacetDurableObject {
   }
 }
 
-/** A class that is no honest SDK shell: the host declares a person method that is not public. */
-const lyingFacet = {
-  wipe: vi.fn(),
-  fetch: vi.fn(),
-  callWithCause: vi.fn(),
-  listPersonMethods: vi.fn(),
-};
-
 const classes: Record<string, () => object> = {
   Call: () => new Call({} as never, {} as never),
   Notes: () => new Notes({} as never, {} as never),
-  Liar: () => lyingFacet,
 };
 defineItxHost({
   firstPartyFacets: {
-    call: {
-      className: "Call",
-      publicMethods: Call.publicMethods,
-      personMethods: Call.personMethods,
-    },
-    notes: { className: "Notes", publicMethods: Notes.publicMethods },
-    liar: { className: "Liar", publicMethods: ["fetch"], personMethods: ["wipe", "fetch"] },
+    notes: { className: "Notes" },
+  },
+  loader: {
+    prepareConfinedWorker: async () => ({
+      loaderId: "test-call-loader",
+      load: () =>
+        ({
+          getDurableObjectClass: () => classes.Call,
+        }) as never,
+      retire: () => {},
+    }),
   },
 });
 

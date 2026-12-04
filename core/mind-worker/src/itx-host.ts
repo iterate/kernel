@@ -65,16 +65,14 @@ defineItxHost({
   firstPartyFacets: {
     mind: {
       className: "MindFacet",
-      publicMethods: MindFacet.publicMethods,
       placement: { where: 'the root, "/"', mayBeHostedOn: (path) => path === "/" },
       consumes: MindContract.consumes,
     },
-    repo: { className: "RepoFacet", publicMethods: RepoFacet.publicMethods },
-    workspace: { className: "WorkspaceFacet", publicMethods: WorkspaceFacet.publicMethods },
-    sandbox: { className: "SandboxFacet", publicMethods: SandboxFacet.publicMethods },
+    repo: { className: "RepoFacet" },
+    workspace: { className: "WorkspaceFacet" },
+    sandbox: { className: "SandboxFacet" },
     email: {
       className: "EmailFacet",
-      publicMethods: EmailFacet.publicMethods,
       placement: {
         where: `the mind's ${EMAIL_PATH}`,
         mayBeHostedOn: (path) => path === EMAIL_PATH,
@@ -83,7 +81,6 @@ defineItxHost({
     },
     integration: {
       className: "IntegrationFacet",
-      publicMethods: IntegrationFacet.publicMethods,
       placement: {
         where: `the mind's ${INTEGRATIONS_PATH}`,
         mayBeHostedOn: (path) => path === INTEGRATIONS_PATH,

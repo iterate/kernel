@@ -29,17 +29,6 @@ export class MindFacet extends StreamProcessorDurableObject<
   { ITX?: ItxEntrypointService },
   ItxEntrypointScope
 > {
-  static override publicMethods = [
-    ...super.publicMethods,
-    "repos",
-    "workspaces",
-    "sandboxes",
-    "sandboxImage",
-    "birthFailure",
-    "tree",
-    "commitLanded",
-  ];
-
   processor = new MindProcessor(
     () => this.getItx(),
     () => this.#publisher(),

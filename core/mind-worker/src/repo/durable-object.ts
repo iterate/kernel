@@ -258,8 +258,6 @@ export class RepoFacet extends StreamProcessorDurableObject<
   { ITX?: ItxEntrypointService },
   RepoScope
 > {
-  static override publicMethods = [...super.publicMethods, ...repoVerbs];
-
   /** The waits between the three tries of a push's fact. */
   protected readonly pushRetryWaitsMs: readonly number[] = [2_000, 10_000];
 

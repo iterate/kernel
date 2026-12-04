@@ -151,26 +151,6 @@ test("work that a call started and nobody awaited reads that call's asker after 
   expect(await call.join()).toBeUndefined();
 });
 
-test("a person method that is not a public method is an error as the class loads, in words", () => {
-  class Mistaken extends FacetDurableObject {
-    static override publicMethods = [...super.publicMethods, "join"];
-    static override personMethods = ["join", "end", "wipe"];
-  }
-  expect(() => facet(Mistaken)).toThrow(
-    "Mistaken: static personMethods lists end, wipe, which static publicMethods does not list. A person may call only what a member's session may call: list it in both",
-  );
-  // every class lists `fetch` as public; a person's list may not
-  class Fetched extends FacetDurableObject {
-    static override personMethods = ["fetch"];
-  }
-  expect(() => facet(Fetched)).toThrow(
-    "Fetched: static personMethods lists fetch. A person's view calls a method, never fetch: a Request names nobody",
-  );
-  expect(facet(Call).listPersonMethods()).toEqual(["join"]);
-  // a class that names none offers a person nothing
-  expect(facet(class extends FacetDurableObject {}).listPersonMethods()).toEqual([]);
-});
-
 test("a throw of the config's fetch reaches the caller unchanged, and one mind/code-failed on / is appended after the answer, with the request's method and path alone", async () => {
   minute(29_000_000);
   const thrown = new TypeError("the page broke\nsecond line");
@@ -476,8 +456,6 @@ function configEntrypoint(
 
 /** A facet with one person method, which answers who asked for its call. */
 class Call extends FacetDurableObject {
-  static override publicMethods = [...super.publicMethods, "join", "joinLater"];
-  static override personMethods = ["join"];
   /** What a timer of `joinLater` read, after its call ended. */
   later?: Promise<OnBehalfOf | undefined>;
   async join() {

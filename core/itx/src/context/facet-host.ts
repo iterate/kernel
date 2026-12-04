@@ -33,8 +33,6 @@ import {
 import {
   assertFacetPlacement,
   firstPartyFacetClassOf,
-  firstPartyFacetPersonMethodsOf,
-  firstPartyFacetPublicMethodsOf,
 } from "../first-party-facets.ts";
 import { itxLoader } from "../host.ts";
 import type { Stream } from "../stream/stream.ts";
@@ -45,11 +43,7 @@ import {
   FacetHandle,
   isMissingRpcMethod,
 } from "./dispatch.ts";
-import {
-  assertFacetMethodIsAPersons,
-  assertFacetMethodIsPublic,
-  PersonCallCount,
-} from "./facet-public-methods.ts";
+import { PersonCallCount } from "./facet-public-methods.ts";
 import {
   assertFacetSourceWithinCeiling,
   loadedIdentityChanges,
@@ -167,15 +161,27 @@ type MaterializedFacet = {
   generation: FacetGeneration;
   recordLoadedIdentity?: () => void;
   loaderId?: string;
-  exportName?: string;
   openCapabilities?: () => Promise<void>;
   openAndCall?: (cause: unknown, steps: ItxExpression, onBehalfOf?: OnBehalfOf) => Promise<unknown>;
+  openAndCallAsPerson?: (
+    cause: unknown,
+    onBehalfOf: OnBehalfOf,
+    steps: ItxExpression,
+  ) => Promise<unknown>;
 };
 
-// `static publicMethods` / `personMethods` are compile-time static properties of `(loaderId, exportName)`,
-// so caching at isolate scope avoids a redundant `listPublicMethods` RPC on every cold context DO.
-const LISTED_METHODS_CACHE_MAX = 500;
-const listedMethodsByLoaderId = new Map<string, readonly string[]>();
+/** Platform-internal hooks that must never be invoked by caller `itx` expressions on a facet. */
+const FACET_INTERNAL_METHODS: ReadonlySet<string> = new Set([
+  "callWithCause",
+  "openAndCall",
+  "callAsPerson",
+  "openAndCallAsPerson",
+  "processEventBatch",
+  "catchUpFromLog",
+  "revive",
+  "forPerson",
+  "getItx",
+]);
 
 export class FacetHost {
   readonly #deps: FacetHostDeps;
@@ -442,10 +448,10 @@ export class FacetHost {
     deadline: Promise<void>,
   ): Promise<boolean> {
     const startedAt = Date.now();
-    const steps: ItxExpression = [["listPublicMethods"]];
+    const steps: ItxExpression = [["ping"]];
     const watchdog: FacetCallWatchdog = { watchdogMs: FACET_START_WATCHDOG_MS, onTimeout: "leave" };
     const startedIfRefused = (error: unknown) => {
-      if (!isMissingRpcMethod(error, "listPublicMethods")) throw error;
+      if (!isMissingRpcMethod(error, "ping")) throw error;
     };
     const start = async () => {
       const firstPartyClassName = firstPartyFacetClassOf(name);
@@ -456,7 +462,17 @@ export class FacetHost {
         platformStart: true,
       });
       try {
-        await this.#call(started, name, steps, watchdog).catch(startedIfRefused);
+        if (started.openCapabilities) {
+          await withTimeout(
+            started.openCapabilities().then(() => {
+              this.#openedGenerations.add(started.generation);
+            }),
+            watchdog.watchdogMs,
+            () => `facet "${name}" open()`,
+          );
+        } else {
+          await this.#call(started, name, steps, watchdog).catch(startedIfRefused);
+        }
         if (started.recordLoadedIdentity) owed.push(started.recordLoadedIdentity);
       } catch (error) {
         // Not queued behind a call's recovery of the same facet: this start holds
@@ -707,7 +723,8 @@ export class FacetHost {
     // the core reduce answers at its facet-shaped address with a synthesized view: it is no facet
     if (name === CoreContract.slug) {
       if (spec) throw new Error(`"${name}" is the core reduce — never a facet name`);
-      if (byPerson) assertFacetMethodIsAPersons(name, [], [], itxExpressionSteps);
+      if (byPerson)
+        throw codedError("FORBIDDEN", `facet "${name}": does not offer a person view`);
       return (
         await walkSteps(
           {
@@ -720,7 +737,8 @@ export class FacetHost {
     }
     if (name === CONTEXT_ACTIVITIES_FACET) {
       if (spec) throw new Error(`"${name}" is the context activity stack — never a facet name`);
-      if (byPerson) assertFacetMethodIsAPersons(name, [], [], itxExpressionSteps);
+      if (byPerson)
+        throw codedError("FORBIDDEN", `facet "${name}": does not offer a person view`);
       return (
         await walkSteps(
           {
@@ -739,6 +757,9 @@ export class FacetHost {
       throw new Error(
         `facet "${name}" is first-party — hosted from this worker's own ${firstPartyClassName}, never a loaded source; call itx.facets.get("${name}") without a spec`,
       );
+    // First-party facets never offer a person view — refuse before starting the facet.
+    if (firstPartyClassName && byPerson)
+      throw codedError("FORBIDDEN", `facet "${name}": does not offer a person view`);
     // a first-party class runs with the Worker's real env, so only where the host places it
     assertFacetPlacement(name, this.#deps.path);
     const facetStartupMemo = firstPartyClassName
@@ -798,8 +819,6 @@ export class FacetHost {
     }
   }
 
-  // Public methods are read off the identity materialized, so a publication that makes a method
-  // private refuses it on the very call that runs the new code.
   async #callOn(
     materialized: MaterializedFacet,
     name: string,
@@ -807,25 +826,32 @@ export class FacetHost {
     watchdog: FacetCallWatchdog,
     { byItxExpression = false, cause, onBehalfOf, byPerson }: FacetCallOptions,
   ): Promise<unknown> {
-    if (byItxExpression || byPerson) {
-      const publicMethods = materialized.loaderId
-        ? await this.#listedMethodsOf(materialized, name, "listPublicMethods")
-        : firstPartyFacetPublicMethodsOf(name);
-      // a person's call takes the person's check alone, which holds the public one
-      if (byPerson)
-        assertFacetMethodIsAPersons(
-          name,
-          publicMethods,
-          materialized.loaderId
-            ? await this.#listedMethodsOf(materialized, name, "listPersonMethods")
-            : firstPartyFacetPersonMethodsOf(name),
-          itxExpressionSteps,
+    const firstName = itxExpressionStepName(itxExpressionSteps[0]) ?? "";
+    if (byPerson) {
+      const [step] = itxExpressionSteps;
+      if (
+        itxExpressionSteps.length !== 1 ||
+        !Array.isArray(step) ||
+        !firstName ||
+        firstName === "fetch"
+      )
+        throw codedError(
+          "FORBIDDEN",
+          `facet "${name}": a person's view may invoke one method call alone (never fetch)`,
         );
-      else assertFacetMethodIsPublic(name, publicMethods, itxExpressionSteps);
+      return await this.#call(
+        materialized,
+        name,
+        [["callAsPerson", cause, onBehalfOf, itxExpressionSteps]],
+        watchdog,
+      );
     }
-    const withCause = Boolean(
-      cause && itxExpressionStepName(itxExpressionSteps[0]) !== "fetch",
-    );
+    if (byItxExpression && FACET_INTERNAL_METHODS.has(firstName))
+      throw codedError(
+        "FORBIDDEN",
+        `facet "${name}": ${JSON.stringify(firstName)} is a platform-internal hook`,
+      );
+    const withCause = Boolean(cause && firstName !== "fetch");
     return await this.#call(
       materialized,
       name,
@@ -834,28 +860,6 @@ export class FacetHost {
         : itxExpressionSteps,
       watchdog,
     );
-  }
-
-  // Asked of the facet: a static does not cross the isolate. A class that is no SDK shell lists nothing.
-  async #listedMethodsOf(
-    materialized: MaterializedFacet,
-    name: string,
-    list: "listPublicMethods" | "listPersonMethods",
-  ) {
-    const key = `${list} ${materialized.loaderId!} ${materialized.exportName ?? ""}`;
-    let methods = listedMethodsByLoaderId.get(key);
-    if (methods) return methods;
-    try {
-      methods = z
-        .array(z.string())
-        .parse(await this.#call(materialized, name, [[list]], FACET_CALL_WATCHDOG));
-    } catch (error) {
-      if (!isMissingRpcMethod(error, list)) throw error;
-      methods = [];
-    }
-    if (listedMethodsByLoaderId.size >= LISTED_METHODS_CACHE_MAX) listedMethodsByLoaderId.clear();
-    listedMethodsByLoaderId.set(key, methods);
-    return methods;
   }
 
   // At most one retry on a replacement a peer put in place, and one restart for this call, so a
@@ -1116,6 +1120,38 @@ export class FacetHost {
             }
           ).callWithCause(cause, steps, ...(onBehalfOf ? [onBehalfOf] : []));
         };
+    const openAndCallAsPerson = firstPartyClassName
+      ? undefined
+      : async (cause: unknown, onBehalfOf: OnBehalfOf, steps: ItxExpression) => {
+          const opener = facet as unknown as {
+            openAndCallAsPerson?: (
+              itx: Fetcher,
+              root: Fetcher | undefined,
+              cause: unknown,
+              onBehalfOf: OnBehalfOf,
+              steps: ItxExpression,
+            ) => Promise<unknown>;
+          };
+          if (typeof opener.openAndCallAsPerson === "function") {
+            return await opener.openAndCallAsPerson(
+              this.#deps.itxEntrypoint(false),
+              sharedFacet ? this.#deps.itxEntrypoint(true) : undefined,
+              cause,
+              onBehalfOf,
+              steps,
+            );
+          }
+          await openCapabilities!();
+          return await (
+            facet as unknown as {
+              callAsPerson(
+                cause: unknown,
+                onBehalfOf: OnBehalfOf,
+                steps: ItxExpression,
+              ): Promise<unknown>;
+            }
+          ).callAsPerson(cause, onBehalfOf, steps);
+        };
     return {
       facet,
       retireLoadedIdentity,
@@ -1123,9 +1159,9 @@ export class FacetHost {
       generation: this.#facetGeneration(name),
       recordLoadedIdentity,
       loaderId: materializedLoaderId,
-      exportName: facetStartupMemo?.className,
       openCapabilities,
       openAndCall,
+      openAndCallAsPerson,
     };
   }
 
@@ -1176,21 +1212,24 @@ export class FacetHost {
   }
 
   async #call(
-    { facet, startupFailed, generation, openCapabilities, openAndCall }: MaterializedFacet,
+    {
+      facet,
+      startupFailed,
+      generation,
+      openCapabilities,
+      openAndCall,
+      openAndCallAsPerson,
+    }: MaterializedFacet,
     name: string,
     itxExpressionSteps: ItxExpression,
     { watchdogMs, onTimeout }: FacetCallWatchdog,
   ): Promise<unknown> {
-    const firstStep = itxExpressionStepName(itxExpressionSteps[0]);
-    const isMethodListQuery =
-      itxExpressionSteps.length === 1 &&
-      (firstStep === "listPublicMethods" || firstStep === "listPersonMethods");
     const invokeOnce = async (): Promise<unknown> => {
       // Every step the walk went past holds a session onto the facet, and so this actor, until disposed.
       const rpcSessionsSteppedPast: unknown[] = [];
       const call = (async () => {
-        if (!isMethodListQuery && openCapabilities && !this.#openedGenerations.has(generation)) {
-          // Fast path: collapse `open(itx, root?)` + `callWithCause(...)` into a single DO RPC.
+        if (openCapabilities && !this.#openedGenerations.has(generation)) {
+          // Fast path: collapse `open(itx, root?)` + `callWithCause`/`callAsPerson` into a single DO RPC.
           if (
             openAndCall &&
             itxExpressionSteps.length === 1 &&
@@ -1204,6 +1243,22 @@ export class FacetHost {
               OnBehalfOf?,
             ];
             const value = await openAndCall(cause, innerSteps, onBehalfOf);
+            this.#openedGenerations.add(generation);
+            return { value };
+          }
+          if (
+            openAndCallAsPerson &&
+            itxExpressionSteps.length === 1 &&
+            Array.isArray(itxExpressionSteps[0]) &&
+            itxExpressionSteps[0][0] === "callAsPerson"
+          ) {
+            const [, cause, onBehalfOf, innerSteps] = itxExpressionSteps[0] as [
+              "callAsPerson",
+              unknown,
+              OnBehalfOf,
+              ItxExpression,
+            ];
+            const value = await openAndCallAsPerson(cause, onBehalfOf, innerSteps);
             this.#openedGenerations.add(generation);
             return { value };
           }

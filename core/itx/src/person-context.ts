@@ -39,7 +39,7 @@
 // not words: an address that somebody wrote into a message stays in the message.
 import { RpcTarget } from "capnweb";
 import { type ItxExpression } from "iterate/expression";
-import { codedError, releaseRpcSessions, resolveContextPath } from "iterate/lib";
+import { codedError, errorCode, releaseRpcSessions, resolveContextPath } from "iterate/lib";
 import {
   nameInEmail,
   stampedCallerOf,
@@ -694,7 +694,7 @@ export function admissionOf(args: {
     if (!facet) return true;
     const asked = await args.ask(facet).then(
       (answer) => ({ answer }),
-      () => undefined,
+      (error: unknown) => (errorCode(error) === "FORBIDDEN" ? { answer: false } : undefined),
     );
     // a no only ever sets it: an answer that comes later, from a check that started earlier,
     // never clears it

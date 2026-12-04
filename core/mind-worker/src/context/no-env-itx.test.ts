@@ -155,16 +155,14 @@ export class ContextDO extends DurableObject {
       },
     });
     const facet = this.ctx.facets.get("todos", () => ({ class: cls }));
-    const publicMethods = await facet.listPublicMethods();
-    await facet.open(itx, ...(root ? [root] : []));
-    const added = await facet.callWithCause({ chain: "c", depth: 0 }, [["add", text]]);
+    const added = await facet.openAndCall(itx, root, { chain: "c", depth: 0 }, [["add", text]]);
     const list = await facet.callWithCause({ chain: "c", depth: 0 }, [["list"]]);
     const rootWho = await facet.callWithCause({ chain: "c", depth: 0 }, [["checkRoot"]]);
     await facet.processEventBatch([], { fromOffset: 1, throughOffset: 42 });
     await facet.catchUpFromLog();
     await facet.revive();
     const batchMeta = await facet.callWithCause({ chain: "c", depth: 0 }, [["batchMeta"]]);
-    return { publicMethods, added, list, rootWho, batchMeta };
+    return { added, list, rootWho, batchMeta };
   }
 
   async runGatedFacet(who) {
@@ -179,8 +177,7 @@ export class ContextDO extends DurableObject {
       },
     });
     const facet = this.ctx.facets.get("gated", () => ({ class: cls }));
-    await facet.open(itx);
-    return await facet.callWithCause({ chain: "c", depth: 0 }, [["read"]]);
+    return await facet.openAndCall(itx, undefined, { chain: "c", depth: 0 }, [["read"]]);
   }
 
   #load() {
@@ -327,7 +324,6 @@ test(
       expect(fa).toEqual({
         ok: true,
         value: {
-          publicMethods: ["add", "list", "checkRoot", "batchMeta"],
           added: { who: { path: "/ctx/a" }, path: "/ctx/a", last: "buy milk" },
           list: [{ text: "buy milk" }],
           rootWho: { path: "/" },
@@ -337,7 +333,6 @@ test(
       expect(fb).toEqual({
         ok: true,
         value: {
-          publicMethods: ["add", "list", "checkRoot", "batchMeta"],
           added: { who: { path: "/ctx/b" }, path: "/ctx/b", last: "walk dog" },
           list: [{ text: "walk dog" }],
           rootWho: null,

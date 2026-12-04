@@ -50,6 +50,8 @@ export function walkUnderCause(
         if (name === "callWithCause")
           throw codedError("NOT_A_METHOD", "callWithCause is the platform's alone");
         if (name === "getItx") throw codedError("NOT_A_METHOD", "getItx is the code's own");
+        if (name === "forPerson")
+          throw codedError("NOT_A_METHOD", "forPerson is the platform's alone");
         const member = memberRpcReaches(value, name);
         value =
           typeof step === "string"

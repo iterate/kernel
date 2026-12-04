@@ -110,15 +110,6 @@ export abstract class StreamProcessorTarget<
   State = unknown,
   Scope extends ProcessorScope = IterateContextApi,
 > extends RpcTarget {
-  static publicMethods: readonly string[] = [
-    "fetch",
-    "snapshot",
-    "liveSnapshot",
-    "liveChangesSince",
-    "waitUntilProcessed",
-  ];
-  static personMethods: readonly string[] = [];
-
   protected readonly caps: StatefulCapabilities<Scope>;
   protected readonly getItx: () => Scope & Disposable;
 
@@ -266,42 +257,8 @@ export abstract class FacetDurableObject<
   Env extends { ITX?: ItxEntrypointService } = { ITX: ItxEntrypointService },
   Scope = IterateContextApi,
 > extends DurableObject<Env, FacetProps> {
-  /** What a caller may reach by itx expression: the FIRST step of `itx.facets.get(name).<step>…`, a
-   *  method or a property of this class. A subclass lists its own on top of its parent's:
-   *  `static override publicMethods = [...super.publicMethods, "send"]`. */
-  static publicMethods: readonly string[] = ["fetch"];
-
-  /** What a PERSON may call through their one-context view of this facet's context
-   *  (`auth.personItx`): a signed-in person who need not be a member, a guest among them. Each is
-   *  one of `publicMethods`, and never `fetch`: `static override personMethods = ["join", "leave"]`.
-   *  With none, as here, no person reaches the facet's methods. A person's page calls one as
-   *  `invoke(["itx", "facets", ["get", name], [method, ...args]])`. What to know of such a call:
-   *  - WHO ASKED is `this.onBehalfOf()`. Decide by it and by this facet's own records: the list
-   *    lets every person with a view of the context in, and a guest is one. A member has
-   *    `member: true`; test that, never the absence of `kind`.
-   *  - THE ARGUMENTS are JSON, of any shape: check them. The answer must be JSON too: a stub, a
-   *    stream or a function in it is refused, and the Worker's log says so.
-   *  - THE ANSWER is yours to keep free of other people's addresses. The view reads events, rows
-   *    and states as a person reads them, and in an answer only what has the platform's shape of
-   *    a person (an object with `actor`): an address in a string stays in it.
-   *  - THE COUNT: a person's calls are counted by the minute on one context, for all its facets
-   *    together, and arguments and answer have one size bound
-   *    (core/itx/src/context/facet-public-methods.ts has both numbers). */
-  static personMethods: readonly string[] = [];
-
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    // `this.constructor` is the concrete facet class (as in `listPublicMethods`, below).
-    const { name, publicMethods, personMethods } = this.constructor as typeof FacetDurableObject;
-    const notPublic = personMethods.filter((method) => !publicMethods.includes(method));
-    if (notPublic.length > 0)
-      throw new Error(
-        `${name}: static personMethods lists ${notPublic.join(", ")}, which static publicMethods does not list. A person may call only what a member's session may call: list it in both`,
-      );
-    if (personMethods.includes("fetch"))
-      throw new Error(
-        `${name}: static personMethods lists fetch. A person's view calls a method, never fetch: a Request names nobody`,
-      );
     // A Request the facet serves runs under the cause it carries (../cause.ts).
     const serve = (this as { fetch?: (request: Request) => unknown }).fetch;
     if (serve)
@@ -319,20 +276,6 @@ export abstract class FacetDurableObject<
    *  alarm's revive. On no list: only the platform calls it (core/itx/src/context/facet-host.ts). */
   callWithCause(cause: unknown, steps: RpcSteps, onBehalfOf?: OnBehalfOf): Promise<unknown> {
     return walkUnderCause(this, cause, steps, undefined, onBehalfOf);
-  }
-
-  /** This class's `publicMethods`, for the context that loaded it — a static does not cross the
-   *  isolate. On no list: only the context asks it. */
-  listPublicMethods(): readonly string[] {
-    // `this.constructor` is the concrete facet class, a subclass of this one; TypeScript types it as
-    // `Function`, which has no `publicMethods`.
-    return (this.constructor as typeof FacetDurableObject).publicMethods;
-  }
-
-  /** This class's `personMethods`, for the context, which asks when a person's view calls. On no
-   *  list, as `listPublicMethods`. */
-  listPersonMethods(): readonly string[] {
-    return (this.constructor as typeof FacetDurableObject).personMethods;
   }
 
   /** WHO ASKED, never what they may do: the person whose own call is running this method. A
@@ -417,17 +360,6 @@ export abstract class StreamProcessorDurableObject<
   Env extends { ITX?: ItxEntrypointService } = { ITX: ItxEntrypointService },
   Scope extends ProcessorScope = IterateContextApi,
 > extends FacetDurableObject<Env, Scope> {
-  /** The reads a caller reaches on every processor: `fetch`, and the state caught up through the log
-   *  (`snapshot`, `liveSnapshot`, `liveChangesSince`) or awaited (`waitUntilProcessed`). What feeds the processor —
-   *  `processEventBatch`, `catchUpFromLog`, `revive` — is the platform's, never a caller's. */
-  static override publicMethods = [
-    ...super.publicMethods,
-    "snapshot",
-    "liveSnapshot",
-    "liveChangesSince",
-    "waitUntilProcessed",
-  ];
-
   /** The processor this object hosts — `processor = new PresenceProcessor()` at the top of the subclass. */
   abstract readonly processor: StreamProcessor<State>;
 

@@ -1,20 +1,5 @@
-// Only the walk's first step is checked: later steps walk what that public member answered.
-// The platform's own calls into a facet (delivery, revive, secrets, egress) take entries no walk reaches.
+// Rate limit & payload size bounds for calls made by a signed-in person through their one-context view.
 import { codedError } from "iterate/lib";
-import { itxExpressionStepName, type ItxExpression } from "iterate/expression";
-
-export function assertFacetMethodIsPublic(
-  facetName: string,
-  publicMethods: readonly string[],
-  itxExpressionSteps: ItxExpression,
-): void {
-  const method = itxExpressionStepName(itxExpressionSteps[0]) ?? "";
-  if (publicMethods.includes(method)) return;
-  throw codedError(
-    "FORBIDDEN",
-    `facet "${facetName}": ${JSON.stringify(method)} is not one of its public methods (${publicMethods.join(", ") || "it lists none"}) — a facet's class lists what a caller reaches by itx expression in static publicMethods`,
-  );
-}
 
 // WHAT ONE PERSON CAN ASK OF A CONTEXT THROUGH THEIR VIEW (../person-context.ts), the two numbers
 // together: 1,200 calls of a person method a minute, each with arguments of at most 8 MiB of JSON
@@ -52,27 +37,4 @@ export class PersonCallCount {
         `more than ${PERSON_CALLS_PER_MINUTE} calls of a person's methods on ${path} in one minute: ask again in the next minute`,
       );
   }
-}
-
-/** A PERSON'S CALL (a caller with no principal that names a person: ../on-behalf-of.ts `askerOf`)
- *  reaches one method call that the class lists in `static personMethods` and in
- *  `static publicMethods`, and nothing past it: a person never reaches what a member's session
- *  could not, whatever the class lists. Never `fetch`, which every class lists as public: a
- *  Request names nobody, and the kernel would build it from the person's arguments. This is the
- *  one check of a person's call, in place of `assertFacetMethodIsPublic`, so its refusal names
- *  only what the class offers a person. A class that lists none stays out of a person's reach. */
-export function assertFacetMethodIsAPersons(
-  facetName: string,
-  publicMethods: readonly string[],
-  personMethods: readonly string[],
-  itxExpressionSteps: ItxExpression,
-): void {
-  const offered = personMethods.filter((name) => name !== "fetch" && publicMethods.includes(name));
-  const [step] = itxExpressionSteps;
-  const method = itxExpressionStepName(step) ?? "";
-  if (itxExpressionSteps.length === 1 && Array.isArray(step) && offered.includes(method)) return;
-  throw codedError(
-    "FORBIDDEN",
-    `facet "${facetName}": ${JSON.stringify(method)} is not one call of a method it offers a person (${offered.join(", ") || "it lists none"}) — a facet's class lists what a person's view of its context may call in static personMethods`,
-  );
 }

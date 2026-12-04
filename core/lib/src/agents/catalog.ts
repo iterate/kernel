@@ -414,8 +414,6 @@ export class AgentCollectionDurableObject
   extends StreamProcessorTarget<AgentCatalogState>
   implements AgentsRootApi
 {
-  /** The processor's reads, and `itx.agents`: the collection's verbs and `at(base)` (collection.ts). */
-  static override publicMethods = [...super.publicMethods, "list", "get", "create", "delete", "at"];
   /** THE MIND'S OWN AGENT, whose code is in the mind's config repo: the kind its start writes on
    *  `/agents`, and the facts that make a context run it (collection.ts `OwnAgent`). A config sets
    *  it beside the export, and `create` appends those facts. None: `create` refuses, because the
