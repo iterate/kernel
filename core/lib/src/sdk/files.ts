@@ -85,12 +85,17 @@ function rewriteIndexAssets(
   html: string,
   files: Record<string, FileContent>,
   bundleTag: string,
+  immutablePrefix: boolean,
 ): string {
-  const cacheKey = `${bundleTag}:${unquotedTag(html)}`;
+  const cacheKey = `${immutablePrefix ? "p" : "q"}:${bundleTag}:${unquotedTag(html)}`;
   const cached = rewrittenIndexCache.get(cacheKey);
   if (cached) return cached;
   // Rewrite root-relative `href="/file"` and `src="/file"` for files present in `app.files`
-  // (excluding sw.js / manifest / icon) to `/_v/<bundleTag>/file` so browsers cache them immutably.
+  // (excluding sw.js / manifest / icon) so browsers cache them immutably:
+  // - Default (`?v=<bundleTag>`): preserves the single-segment pathname for apps whose routers
+  //   only forward `/<file>.<ext>` to `serveFiles` (e.g. Meet).
+  // - `immutablePrefix: true` (`/_v/<bundleTag>/<file>`): for apps that forward all paths to
+  //   `serveFiles` (e.g. Dash), so relative ES module imports (`./foo.js`) also inherit the prefix.
   const rewritten = html.replace(
     /\b(href|src)="\/([^"?#]+)"/g,
     (match, attr: string, file: string) => {
@@ -101,7 +106,9 @@ function rewriteIndexAssets(
         !Object.hasOwn(files, file)
       )
         return match;
-      return `${attr}="/${VERSIONED_PREFIX}${bundleTag}/${file}"`;
+      return immutablePrefix
+        ? `${attr}="/${VERSIONED_PREFIX}${bundleTag}/${file}"`
+        : `${attr}="/${file}?v=${bundleTag}"`;
     },
   );
   if (rewrittenIndexCache.size > 100) rewrittenIndexCache.clear();
@@ -110,20 +117,20 @@ function rewriteIndexAssets(
 }
 
 /** THE ANSWER TO A REQUEST FOR ONE OF AN APP'S FILES. A path that names a file of `files` gets that
- *  file, typed by its extension. Versioned paths (`/_v/<bundleTag>/<file>`) carry
- *  `private, max-age=31536000, immutable` when `<bundleTag>` matches the current bundle, so repeat
- *  loads hit disk cache with zero network requests and relative ES module imports inherit the same
- *  immutable prefix. A page navigation to any other path gets `index` (with asset links versioned
- *  and `cache-control: no-cache` so deploys show on the next load). */
+ *  file, typed by its extension. Versioned requests (`?v=<bundleTag>` or `/_v/<bundleTag>/<file>`)
+ *  carry `private, max-age=31536000, immutable` when `<bundleTag>` matches the current bundle, so
+ *  repeat loads hit disk cache with zero network requests. Set `immutablePrefix: true` when the
+ *  caller forwards all paths to `serveFiles` so relative ES module imports also inherit the prefix. */
 export function serveFiles(
   request: Request,
-  app: { index?: string; files?: Record<string, FileContent> },
+  app: { index?: string; files?: Record<string, FileContent>; immutablePrefix?: boolean },
 ): Response {
   if (request.method !== "GET" && request.method !== "HEAD")
     return new Response("Method not allowed\n", { status: 405, headers: { allow: "GET, HEAD" } });
+  const url = new URL(request.url);
   let path: string;
   try {
-    path = decodeURIComponent(new URL(request.url).pathname).slice(1);
+    path = decodeURIComponent(url.pathname).slice(1);
   } catch {
     return new Response("Not found\n", { status: 404 });
   }
@@ -142,6 +149,10 @@ export function serveFiles(
     }
   }
   const named = Boolean(app.files && Object.hasOwn(app.files, path));
+  if (named && !immutable) {
+    const v = url.searchParams.get("v");
+    if (v && (v === bundleTag || v === unquotedTag(app.files![path]!))) immutable = true;
+  }
   const navigation =
     request.headers.get("sec-fetch-mode") === "navigate" ||
     (request.headers.get("accept") || "").includes("text/html");
@@ -151,7 +162,7 @@ export function serveFiles(
     return new Response("Not found\n", { status: 404 });
   const content =
     !named && typeof rawContent === "string" && app.files && bundleTag
-      ? rewriteIndexAssets(rawContent, app.files, bundleTag)
+      ? rewriteIndexAssets(rawContent, app.files, bundleTag, app.immutablePrefix === true)
       : rawContent;
   const extension = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
   const headers = {
