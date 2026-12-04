@@ -1,4 +1,4 @@
-// sdk/auth.ts — WHO IS ASKING, for a mind's config worker: `this.auth` on `IterateConfigEntrypoint`
+// sdk/auth.ts — WHO IS ASKING, for a mind's config worker: `auth` of `iterate/sdk`
 // (./index.ts). It reads the stamps ingress puts on a request for one of the mind's hostnames,
 // and answers the challenge that makes ingress sign a person in. The guards are below.
 import { isSameOriginBrowserRequest } from "../lib.ts";
@@ -70,18 +70,18 @@ import {
  *  person to their mind from a link that names it, answer `auth.mindSignIn`.
  *
  *  ```js
- *  const refused = this.auth.requirePerson(request); // a person who proved an address
+ *  const refused = auth.requirePerson(request); // a person who proved an address
  *  if (refused) return refused;
- *  const person = this.auth.person(request);
+ *  const person = auth.person(request);
  *
- *  const refused = this.auth.requirePerson(request, { guests: true }); // a guest too
+ *  const refused = auth.requirePerson(request, { guests: true }); // a guest too
  *  if (refused) return refused;
- *  const visitor = this.auth.person(request, { guests: true }); // visitor.method === "guest"?
+ *  const visitor = auth.person(request, { guests: true }); // visitor.method === "guest"?
  *
- *  const visitor = this.auth.person(request, { minds: true }); // a member of another mind too
+ *  const visitor = auth.person(request, { minds: true }); // a member of another mind too
  *  if (!visitor) {
  *    const mind = new URL(request.url).searchParams.get("mind");
- *    return mind ? this.auth.mindSignIn(request, mind) : this.auth.requirePerson(request, { minds: true });
+ *    return mind ? auth.mindSignIn(request, mind) : auth.requirePerson(request, { minds: true });
  *  }
  *  ```
  *
@@ -94,11 +94,11 @@ import {
  *  for a member so:
  *
  *  ```js
- *  const refused = this.auth.require(request);
+ *  const refused = auth.require(request);
  *  if (refused) return refused;
  *  ```
  *
- *  Read who asks through `this.auth`, never from a header by hand: the platform names a member and
+ *  Read who asks through `auth`, never from a header by hand: the platform names a member and
  *  another mind in headers of their own, and `auth.principal` reads both.
  *
  *  A write or a WebSocket upgrade must also come from this origin (or carry no Origin, a non-browser
@@ -195,7 +195,7 @@ export const auth = {
    *
    *  ```js
    *  if (call.method === "tools/call" && call.params?.name === "run")
-   *    return this.auth.mcpRun(request, { jsonrpc: "2.0", id: call.id, method: "tools/call",
+   *    return auth.mcpRun(request, { jsonrpc: "2.0", id: call.id, method: "tools/call",
    *      params: { name: "run", arguments: { script: call.params.arguments.script },
    *        _meta: call.params._meta } });
    *  ``` */
@@ -212,9 +212,9 @@ export const auth = {
    *  signed in on this host (a member is a person too), on a WebSocket upgrade from this origin.
    *
    *  ```js
-   *  const person = this.auth.person(request);
+   *  const person = auth.person(request);
    *  if (person && !(await mayChat(person, path))) return new Response("Not yours\n", { status: 403 });
-   *  return this.auth.personItx(request, path);
+   *  return auth.personItx(request, path);
    *  ```
    *
    *  The socket is no `itx`: it reads that context's log and live state, names the person on the
@@ -244,7 +244,7 @@ export const auth = {
    *
    *  ```js
    *  // in fetch, for the app's host
-   *  const mcp = this.auth.mcpServer(request, { target: "guestbookMcp", for: "people" });
+   *  const mcp = auth.mcpServer(request, { target: "guestbookMcp", for: "people" });
    *  if (mcp) return mcp;
    *  // a method of the config's class
    *  guestbookMcp(client) { return new GuestbookMcp(client.person); }

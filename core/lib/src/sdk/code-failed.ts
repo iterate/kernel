@@ -1,6 +1,6 @@
 // sdk/code-failed.ts — WHAT A CONFIG'S OWN CODE THREW, AS ONE FACT ON `/`
 // (`events.iterate.com/mind/code-failed`): a throw or rejection of its `fetch`, and a rejection of
-// a promise that it handed `this.ctx.waitUntil`. index.ts `IterateConfigEntrypoint` catches both
+// a promise that it handed its `waitUntil` capability. loaded-worker.ts `Stateless` catches both
 // in the config's own isolate and appends the fact through the config's own `getItx()`. A loaded
 // isolate's console never reaches Workers Logs, so this fact is the one record of either. It is
 // the config's code that appends it, not the platform: its text is data.

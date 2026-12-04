@@ -1,53 +1,45 @@
-// sdk/loaded-worker.test.ts — what every loaded worker evaluates first, on the `cloudflare:workers`
-// shim's base class.
-import "./loaded-worker.ts";
-import { WorkerEntrypoint } from "cloudflare:workers";
+// sdk/loaded-worker.test.ts — the platform's host of a loaded module, on the `cloudflare:workers`
+// shim's base classes.
+import { DurableObject, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 import { expect, test } from "vitest";
 import { currentCause } from "../cause.ts";
 import { ITERATE_CAUSE_HEADER } from "../lib.ts";
-import { IterateConfigEntrypoint } from "./index.ts";
+import type { StatelessCapabilities } from "./index.ts";
+import { hosts } from "./loaded-worker.ts";
 
-test("every WorkerEntrypoint gets callWithCause and getItx, never enumerable: the walk runs a method under its call's cause, `using this.getItx()` releases, and a caller naming either is refused", async () => {
+test("a method runs under its call's cause, `using getItx()` releases, and no caller reaches a capability", async () => {
   const log: unknown[] = [];
-  const env = {
-    ITX: {
-      get: (cause: unknown) => {
-        log.push({ get: cause });
-        return { append: () => log.push("append"), [Symbol.dispose]: () => log.push("dispose") };
-      },
+  const itx = {
+    get: (cause: unknown) => {
+      log.push({ get: cause });
+      return { append: () => log.push("append"), [Symbol.dispose]: () => log.push("dispose") };
     },
   };
-  const entrypoint = new Plain({} as never, env);
-  // the shim's base class keeps no constructor arguments; the runtime's sets `env` from them
-  Object.assign(entrypoint, { env });
+  const host = statelessOf({ default: Plain }, itx);
   expect(Object.keys(WorkerEntrypoint.prototype)).toEqual([]);
   const cause = { chain: "a test's chain", depth: 1 };
-  expect(await entrypoint.callWithCause(cause, [["act"]])).toBe(cause);
+  expect(await host.callWithCause(cause, [["act"]])).toBe(cause);
   expect(log).toEqual([{ get: cause }, "append", "dispose"]);
-  for (const name of ["callWithCause", "getItx"])
-    await expect(entrypoint.callWithCause(cause, [[name]])).rejects.toMatchObject({
+  for (const name of ["callWithCause", "getItx", "capabilities"])
+    await expect(host.callWithCause(cause, [[name]])).rejects.toMatchObject({
       code: "NOT_A_METHOD",
     });
 });
 
 test("code outside any call runs under the newest cause its isolate saw, parent and all, never what only a call needs", async () => {
-  const env = { ITX: { get: () => ({ append() {}, [Symbol.dispose]() {} }) } };
-  const entrypoint = Object.assign(new Plain({} as never, env), { env });
+  const host = statelessOf({ default: Plain }, { get: () => ({ append() {}, [Symbol.dispose]() {} }) });
   const cause = { chain: "a test's chain", depth: 2, parent: "/x@4", hops: 3, writeKey: "k" };
-  await entrypoint.callWithCause(cause, [["act"]]);
+  await host.callWithCause(cause, [["act"]]);
   expect(currentCause()).toEqual({ chain: "a test's chain", depth: 2, parent: "/x@4" });
 });
 
-test("a request's fetch on the SDK's entrypoint leaves no newest cause behind, the mind's own deep one as a visitor's", async () => {
-  const env = { ITX: { get: () => ({ append() {}, [Symbol.dispose]() {} }) } };
-  const plain = Object.assign(new Plain({} as never, env), { env });
-  const app = new (class extends IterateConfigEntrypoint {
-    override async email() {}
-    override async processEvent() {}
-    override async fetch(_request: Request) {
-      return new Response(JSON.stringify(currentCause()));
-    }
-  })({} as never, {} as never);
+test("a request's fetch leaves no newest cause behind, the mind's own deep one as a visitor's", async () => {
+  const itx = { get: () => ({ append() {}, [Symbol.dispose]() {} }) };
+  const plain = statelessOf({ default: Plain }, itx);
+  const app = statelessOf(
+    { default: () => ({ fetch: () => new Response(JSON.stringify(currentCause())) }) },
+    itx,
+  );
   const deep = { chain: "an own chain", depth: 17, at: 1 };
   const own = new Request("https://app.example.org/", {
     headers: { [ITERATE_CAUSE_HEADER]: JSON.stringify(deep) },
@@ -64,13 +56,60 @@ test("a request's fetch on the SDK's entrypoint leaves no newest cause behind, t
   });
 });
 
-/** A WorkerEntrypoint that is no SDK host: `act` reaches its context through `getItx`. */
-class Plain extends WorkerEntrypoint<{ ITX: object }> {
-  // what loaded-worker.ts puts on every WorkerEntrypoint, typed for this test
-  declare callWithCause: (cause: unknown, steps: [string][]) => Promise<unknown>;
-  declare getItx: () => { append(): void } & Disposable;
+const AS_FUNCTION = "export default () => ({ fetch(request) { … } })";
+const AS_CLASS = "export default class extends RpcTarget { constructor(caps) { super(); … } }";
+
+// The forms from before capabilities read `env` and `ctx`, which a loaded class no longer has.
+test.for([
+  ["a WorkerEntrypoint", class extends WorkerEntrypoint {}, "extends WorkerEntrypoint", AS_CLASS],
+  ["a DurableObject", class extends DurableObject {}, "extends DurableObject", AS_CLASS],
+  ["a plain { fetch } object", { fetch: () => new Response("served") }, "is a plain object", AS_FUNCTION],
+  ["a value that is no function", 7, "is not a class or function", `${AS_FUNCTION}, or ${AS_CLASS}`],
+] as const)("%s is refused by name with what to write, as a worker and as a facet", async ([, exported, why, write]) => {
+  const refusal = {
+    code: "INVALID_INPUT",
+    message: `this module's export "Old" ${why}: a loaded export is an RpcTarget class that is made with its capabilities, or a function of them (iterate/sdk). Write: ${write}`,
+  };
+  const itx = { get: () => ({ [Symbol.dispose]() {} }) };
+  const worker = statelessOf({ Old: exported }, itx, "Old");
+  await expect(worker.fetch(new Request("https://app.example.org/"))).rejects.toMatchObject(refusal);
+  expect(() => worker.callWithCause(undefined, [["act"]])).toThrow(expect.objectContaining(refusal));
+  const { Stateful } = hosts({ Old: exported });
+  const facet = new Stateful(
+    { props: { iterateContextName: "ctx", name: "old", path: "/", export: "Old" } } as never,
+    {} as never,
+  );
+  expect(() => facet.open(itx as never)).toThrow(expect.objectContaining(refusal));
+});
+
+test("a facet's export that the module lacks is named as missing", () => {
+  const { Stateful } = hosts({});
+  const facet = new Stateful(
+    { props: { iterateContextName: "ctx", name: "gone", path: "/", export: "Gone" } } as never,
+    {} as never,
+  );
+  expect(() => facet.open({ get: () => ({}) } as never)).toThrow(
+    'this module exports no class or function "Gone"',
+  );
+});
+
+/** The platform's host of `code`'s export, over the loopback `itx`. The shim's base class keeps no
+ *  constructor arguments; the runtime's sets `ctx` from them. */
+function statelessOf(code: Record<string, unknown>, itx: object, exportName?: string) {
+  const { Stateless } = hosts(code);
+  const host = new (Stateless as unknown as new () => InstanceType<typeof Stateless>)();
+  return Object.assign(host, { ctx: { props: { itx, export: exportName }, waitUntil() {} } });
+}
+
+/** A loaded class: `act` reaches its context through the `getItx` capability. */
+class Plain extends RpcTarget {
+  readonly capabilities: StatelessCapabilities<{ append(): void }>;
+  constructor(capabilities: StatelessCapabilities<{ append(): void }>) {
+    super();
+    this.capabilities = capabilities;
+  }
   act() {
-    using itx = this.getItx();
+    using itx = this.capabilities.getItx();
     itx.append();
     return currentCause();
   }

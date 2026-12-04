@@ -1,5 +1,5 @@
 // sdk/call-with-cause.ts — `walkUnderCause`, the walk behind every `callWithCause`: the SDK hosts'
-// (index.ts), and the one every loaded `WorkerEntrypoint` gets (loaded-worker.ts). Its own module,
+// (index.ts), and the one of every loaded class's host (loaded-worker.ts). Its own module,
 // so a loaded isolate that never imports the SDK's hosts never evaluates them.
 
 // Typed against the Cloudflare types, never Node's, as ../cause.ts is, which says why.

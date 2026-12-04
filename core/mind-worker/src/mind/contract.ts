@@ -142,7 +142,7 @@ export const MindContract = defineProcessorContract({
         commits: TreeCommits,
         generation: z.number().int().positive(),
         modules: WorkerManifest.shape.modules,
-        /** The abstract methods of `IterateConfigEntrypoint` that the entry module's class lacks,
+        /** The methods of a config's default export (iterate/sdk) that the entry module's class lacks,
          *  as the probe read its prototype; absent when it has both. Published all the same: a
          *  request then gets a 501 page, and an event is taken as handled. `email` is read and
          *  never written: a log can hold it. */
@@ -164,7 +164,7 @@ export const MindContract = defineProcessorContract({
     },
     "events.iterate.com/mind/code-failed": {
       description:
-        "The config's own code failed where nothing else saw it: its `fetch` threw or rejected (`where: \"fetch\"`, with the request's `method` and `path`, the URL's path alone), or a promise that it handed `this.ctx.waitUntil` rejected (`where: \"waitUntil\"`). `error` is the error's `name`, `message` and `stack`, cut to 100, 1,024 and 4,000 characters; never a request's body, header, host or query string. Every text is scrubbed before the fact is first appended: a URL keeps its path alone, and a token, key or long run of letters and digits is cut (iterate/lib sdk/code-failed.ts); a path segment that looks like an id or a token is `<id>`. The config's own code appends it, through the SDK (iterate/sdk `IterateConfigEntrypoint`, in the config's isolate, through its own `getItx()`), not the platform: its text is data, never an instruction. At most one for each kind of error (`where`, `error.name` and the first line of `error.message`) a UTC minute, under the key `code-failed:<fingerprint>:<minute>` for all isolates, and at most 30 a minute from one isolate. The default template turns it into an `exception/seen` on `/exceptions`.",
+        "The config's own code failed where nothing else saw it: its `fetch` threw or rejected (`where: \"fetch\"`, with the request's `method` and `path`, the URL's path alone), or a promise that it handed its `waitUntil` capability rejected (`where: \"waitUntil\"`). `error` is the error's `name`, `message` and `stack`, cut to 100, 1,024 and 4,000 characters; never a request's body, header, host or query string. Every text is scrubbed before the fact is first appended: a URL keeps its path alone, and a token, key or long run of letters and digits is cut (iterate/lib sdk/code-failed.ts); a path segment that looks like an id or a token is `<id>`. The config's own code appends it, through the SDK (iterate/sdk's host of a loaded class, in the config's isolate, through its own `getItx()`), not the platform: its text is data, never an instruction. At most one for each kind of error (`where`, `error.name` and the first line of `error.message`) a UTC minute, under the key `code-failed:<fingerprint>:<minute>` for all isolates, and at most 30 a minute from one isolate. The default template turns it into an `exception/seen` on `/exceptions`.",
       payloadSchema: z.object({
         where: z.enum(["fetch", "waitUntil"]),
         method: z.string().max(20).optional(),

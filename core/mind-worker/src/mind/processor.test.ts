@@ -1378,7 +1378,7 @@ function mindOf({
 
 type ItxScope = ConstructorParameters<typeof MindProcessor>[0];
 
-// what the probe answers of a config whose entry is an IterateConfigEntrypoint that constructs
+// what the probe answers of a config whose entry is an RpcTarget class that constructs
 const aConfig = { configEntrypoint: true, constructError: null, classes: {} };
 
 // the refusal of a commit that a newer commit superseded

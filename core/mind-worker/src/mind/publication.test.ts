@@ -1,5 +1,4 @@
 import { DurableObject, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
-import { IterateConfigEntrypoint } from "iterate/sdk";
 import { expect, test, vi } from "vitest";
 import { probedConfig, type ModuleIdentities } from "./publication.ts";
 
@@ -100,7 +99,7 @@ test("a module that throws at load is published with no class and with what it t
     "config/broken.ts": { identity: "id:broken" },
   });
   // the probe's own code runs, over modules that load as these do
-  class Facet extends DurableObject {}
+  class Facet extends RpcTarget {}
   publisher.probe = async (files) =>
     await probeRun(String(files[".iterate-publication-probe.js"]), {
       "./config/worker.ts": () => ({ default: class extends RpcTarget {} }),
@@ -133,19 +132,40 @@ test("a module that throws at load is published with no class and with what it t
   );
 });
 
+test("the probe refuses a default export in a form from before capabilities, and lists no DurableObject as a facet's class", async () => {
+  const { publisher } = publisherOf({ "config/worker.ts": { identity: "id:worker" } });
+  class Facet extends RpcTarget {}
+  class OldFacet extends DurableObject {}
+  for (const entry of [class extends WorkerEntrypoint {}, class extends DurableObject {}, { fetch() {} }]) {
+    publisher.probe = async (files) =>
+      await probeRun(String(files[".iterate-publication-probe.js"]), {
+        "./config/worker.ts": () => ({ default: entry, Facet, OldFacet }),
+      });
+    await expect(probedConfig({ ...FILES, "config/facets.ts": "", "config/laptop-script.ts": "" }, publisher)).rejects.toThrow(
+      "config/worker.ts's default export is not an RpcTarget class or a function of its capabilities (iterate/sdk): every context's events are delivered to its processEvent. Write: export default class extends RpcTarget { constructor(caps) { super(); … } }, or export default (caps) =>",
+    );
+  }
+  publisher.probe = async (files) =>
+    await probeRun(String(files[".iterate-publication-probe.js"]), {
+      "./config/worker.ts": () => ({ default: () => ({ fetch() {}, processEvent() {} }), Facet, OldFacet }),
+    });
+  const config = await probedConfig({ ...FILES, "config/facets.ts": "", "config/laptop-script.ts": "" }, publisher);
+  expect(config.modules).toEqual({
+    "config/worker.ts": { identity: "id:worker", classes: ["Facet"] },
+  });
+});
+
 /** Runs the probe module's source where no module loader is: its static imports are given, and
  *  each module of the mind loads as `modules` says. */
 async function probeRun(source: string, modules: Record<string, () => object>): Promise<unknown> {
   const body = source
     .replace(/^import \{ ([^}]+) \} from "cloudflare:workers";$/m, "const { $1 } = workers;")
-    .replace(/^import \{ ([^}]+) \} from "iterate\/sdk";$/m, "const { $1 } = sdk;")
     .replace(/^import \* as main from (".+");$/m, "const main = load($1);")
     .replaceAll("await import(", "load(")
     .replace("export default ", "return ");
   expect(body).not.toMatch(/^import |\bimport\(/m);
-  const probeOf = new Function("workers", "sdk", "load", body)(
+  const probeOf = new Function("workers", "load", body)(
     { DurableObject, RpcTarget, WorkerEntrypoint },
-    { IterateConfigEntrypoint },
     (module: string) => modules[module]!(),
   );
   return await probeOf({ getItx() {}, fetch() {}, waitUntil() {} }).probe();

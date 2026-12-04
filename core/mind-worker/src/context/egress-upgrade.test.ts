@@ -158,14 +158,20 @@ async function bundled(input: Pick<BuildOptions, "entryPoints" | "stdin">): Prom
   return result.outputFiles[0]!.text;
 }
 
-// the code a mind loads: an SDK entrypoint whose `fetch` opens the upgrade through `getItx()`
+// the code a mind loads: a class under the platform's host, whose `fetch` opens the upgrade
+// through its `getItx` capability
 const loadedCode = [
-  'import { IterateConfigEntrypoint } from "iterate/sdk";',
-  "export default class Loaded extends IterateConfigEntrypoint {",
+  'import { RpcTarget } from "cloudflare:workers";',
+  'import { hosts } from "../../../lib/src/sdk/loaded-worker.ts";',
+  "class Loaded extends RpcTarget {",
+  "  #getItx;",
+  "  constructor({ getItx }) {",
+  "    super();",
+  "    this.#getItx = getItx;",
+  "  }",
   "  processEvent() {}",
-  "  async email() {}",
   "  async fetch() {",
-  "    const itx = this.getItx();",
+  "    const itx = this.#getItx();",
   "    try {",
   '      const answer = await itx.fetch(new Request("https://upstream.example/loaded", { headers: { Upgrade: "websocket" } }));',
   "      const socket = answer.webSocket;",
@@ -187,6 +193,7 @@ const loadedCode = [
   "    }",
   "  }",
   "}",
+  "export default hosts({ default: Loaded }).Stateless;",
 ].join("\n");
 
 async function egressPath() {

@@ -1,15 +1,19 @@
-// sdk/index.test.ts — `IterateConfigEntrypoint` in Node, on the `cloudflare:workers` shim's base class.
+// sdk/index.test.ts — a config's class under the platform's host (loaded-worker.ts) and the SDK's
+// facet shells, in Node, on the `cloudflare:workers` shim's base classes.
+import { RpcTarget } from "cloudflare:workers";
 import { expect, test, vi } from "vitest";
 import { codedError } from "../lib.ts";
 import type { StreamEvent, StreamEventInput } from "../stream/processor.ts";
 import {
+  callerPath,
   FacetDurableObject,
-  IterateConfigEntrypoint,
   type IterateConfigProcessEventArgs,
   type OnBehalfOf,
+  type StatelessCapabilities,
   StreamProcessorDurableObject,
   StreamProcessorTarget,
 } from "./index.ts";
+import { hosts } from "./loaded-worker.ts";
 
 const event = {
   type: "events.iterate.com/test/ping-sent",
@@ -28,7 +32,9 @@ test("deliverEvent hands processEvent the event and the root in one round trip, 
     expect(log).toEqual(["get", `cd(${event.path}).append`]); // nothing released mid-handler
     throw new Error("the handler failed");
   });
-  await expect(entrypoint.deliverEvent(event)).rejects.toThrow("the handler failed");
+  await expect(entrypoint.callWithCause(undefined, [["deliverEvent", event]])).rejects.toThrow(
+    "the handler failed",
+  );
   expect(handled).toEqual(["/child@7"]);
   expect(log).toEqual([
     "get",
@@ -39,22 +45,16 @@ test("deliverEvent hands processEvent the event and the root in one round trip, 
   ]);
 });
 
-test("a config that lacks the three abstract methods, as the loader never type-checks: an event is taken as handled without opening its context, each request gets a page that says so, and a mail answers missing", async () => {
-  // the casts: the type system refuses such a class, and the loader is what lets one through
-  abstract class Lacking extends IterateConfigEntrypoint {}
+test("a config that lacks both methods, as the loader never type-checks: an event is taken as handled without opening its context, and each request gets a page that says so", async () => {
   const log: string[] = [];
-  const entrypoint = new (Lacking as unknown as new (ctx: never, env: never) => Lacking)(
-    {} as never,
-    {} as never,
-  );
   const ITX = {
     get: () => {
       log.push("get");
       return {};
     },
   };
-  Object.assign(entrypoint, { env: { ITX } });
-  await entrypoint.deliverEvent(event);
+  const entrypoint = hostOf(class Lacking extends RpcTarget {}, ITX);
+  await entrypoint.callWithCause(undefined, [["deliverEvent", event]]);
   expect(log).toEqual([]);
   const page = await entrypoint.fetch(new Request("https://mind.example/"));
   expect({ status: page.status, text: await page.text() }).toEqual({
@@ -65,23 +65,25 @@ test("a config that lacks the three abstract methods, as the loader never type-c
 
 test("an event another mind signed reaches processMindEvent alone, with that mind's domain", async () => {
   const seen: string[] = [];
-  const entrypoint = new (class extends IterateConfigEntrypoint {
-    override processEvent({ event }: IterateConfigProcessEventArgs) {
-      seen.push(`processEvent ${event.path}`);
-    }
-    override async email() {}
-    override fetch() {
-      return new Response("Not found\n", { status: 404 });
-    }
-    override processMindEvent({ event, mind }: IterateConfigProcessEventArgs & { mind: string }) {
-      seen.push(`processMindEvent ${mind} ${event.path}`);
-    }
-  })({} as never, {} as never);
-  Object.assign(entrypoint, { env: { ITX: { get: () => ({ [Symbol.dispose]: () => {} }) } } });
+  const entrypoint = hostOf(
+    class extends RpcTarget {
+      processEvent({ event }: IterateConfigProcessEventArgs) {
+        seen.push(`processEvent ${event.path}`);
+      }
+      fetch() {
+        return new Response("Not found\n", { status: 404 });
+      }
+      processMindEvent({ event, mind }: IterateConfigProcessEventArgs & { mind: string }) {
+        seen.push(`processMindEvent ${mind} ${event.path}`);
+      }
+    },
+    { get: () => ({ [Symbol.dispose]: () => {} }) },
+  );
   const signedBy = (principal: { actor: string; kind?: "mind" }) =>
     ({ ...event, source: { origin: "x", signer: { principal, key: "k" } } }) as StreamEvent;
-  await entrypoint.deliverEvent(signedBy({ actor: "peer.net", kind: "mind" }));
-  await entrypoint.deliverEvent(signedBy({ actor: "bridge" }));
+  const deliver = (event: StreamEvent) => entrypoint.callWithCause(undefined, [["deliverEvent", event]]);
+  await deliver(signedBy({ actor: "peer.net", kind: "mind" }));
+  await deliver(signedBy({ actor: "bridge" }));
   expect(seen).toEqual(["processMindEvent peer.net /child", "processEvent /child"]);
 });
 
@@ -97,7 +99,7 @@ test("a class that spreads super.publicMethods, as the builds that processor row
 
 test("`using itx = this.getItx()` releases the scope and every call made through it as its block ends", async () => {
   const log: string[] = [];
-  await configEntrypoint(log).appendThroughGetItx("/child");
+  await configEntrypoint(log).callWithCause(undefined, [["appendThroughGetItx", "/child"]]);
   expect(log).toEqual([
     "get",
     "cd(/child).append",
@@ -107,12 +109,6 @@ test("`using itx = this.getItx()` releases the scope and every call made through
   ]);
 });
 
-test("callWithCause refuses getItx: no caller gets the scope", async () => {
-  await expect(configEntrypoint([]).callWithCause(undefined, [["getItx"]])).rejects.toMatchObject({
-    code: "NOT_A_METHOD",
-  });
-});
-
 test("callerPath() names the context the platform handed callWithCause, for that call alone, and is unknown outside one", async () => {
   const entrypoint = configEntrypoint([]);
   const [child, root] = await Promise.all([
@@ -120,7 +116,6 @@ test("callerPath() names the context the platform handed callWithCause, for that
     entrypoint.callWithCause(undefined, [["whoAsked"]], "/"),
   ]);
   expect({ child, root }).toEqual({ child: "/child", root: "/" });
-  await expect(entrypoint.whoAsked()).rejects.toThrow(/only inside a method the platform called/);
   await expect(entrypoint.callWithCause(undefined, [["whoAsked"]])).rejects.toThrow(
     /only inside a method the platform called/,
   );
@@ -245,14 +240,14 @@ test("the fact is scrubbed before its first append: a URL keeps its path alone, 
   ]);
 });
 
-test("a rejection of a promise handed to this.ctx.waitUntil is caught, reported and recorded; a promise that resolves is held as it is", async () => {
+test("a rejection of a promise handed to the waitUntil capability is caught, reported and recorded; a promise that resolves is held as it is", async () => {
   minute(29_000_001);
   const errors = vi.spyOn(console, "error").mockImplementation(() => {});
   const config = failingConfig(() => new Response("ok"));
-  config.entrypoint.later(Promise.resolve("done"));
-  config.entrypoint.later(Promise.reject(new Error("rejected in waitUntil")));
-  config.entrypoint.later(Promise.reject("a string"));
-  config.entrypoint.later(
+  config.later(Promise.resolve("done"));
+  config.later(Promise.reject(new Error("rejected in waitUntil")));
+  config.later(Promise.reject("a string"));
+  config.later(
     Promise.reject(codedError("INVALID_INPUT", "GET https://x.example/a?token=SECRET failed")),
   );
   expect(await Promise.all(config.held)).toEqual(["done", undefined, undefined, undefined]);
@@ -297,12 +292,12 @@ test("a rejection that cannot be read is still logged and recorded, and its code
       throw new Error("the code getter threw");
     },
   });
-  config.entrypoint.later(Promise.reject(unreadable));
-  config.entrypoint.later(
+  config.later(Promise.reject(unreadable));
+  config.later(
     Promise.reject(Object.assign(new Error("odd code"), { code: { response: "SECRET" } })),
   );
-  config.entrypoint.later(Promise.reject(Object.assign(new Error("caps"), { code: "SECRET_X" })));
-  config.entrypoint.later(Promise.reject(codeThrows));
+  config.later(Promise.reject(Object.assign(new Error("caps"), { code: "SECRET_X" })));
+  config.later(Promise.reject(codeThrows));
   // the wrapper's promises resolve: nothing of the diagnostic throws out of the handler
   expect(await Promise.all(config.held)).toEqual([undefined, undefined, undefined, undefined]);
   await Promise.all(config.held);
@@ -372,10 +367,10 @@ test("an append that fails is reported once and dropped; a key another isolate w
 /** The minute that `Date.now` answers, for the bounds of ./code-failed.ts. */
 const minute = (at: number) => vi.spyOn(Date, "now").mockReturnValue(at * 60_000);
 
-/** A config whose `fetch` is `serve` and whose `later` hands a promise to `this.ctx.waitUntil`,
- *  over a ctx that keeps what it holds and a root that keeps what is appended: once `ready`
- *  settles, and refused with `refuse` when it is set. `answerOf` is its answer to a request, or
- *  what its `fetch` threw. */
+/** A config whose `fetch` is `serve`, under the platform's host, over a ctx that keeps what it
+ *  holds and a root that keeps what is appended: once `ready` settles, and refused with `refuse`
+ *  when it is set. `later` hands a promise to the config's `waitUntil` capability. `answerOf` is
+ *  its answer to a request, or what its `fetch` threw. */
 function failingConfig(serve: (request: Request) => Response | Promise<Response>) {
   const held: Promise<unknown>[] = [];
   const appended: StreamEventInput[] = [];
@@ -388,24 +383,18 @@ function failingConfig(serve: (request: Request) => Response | Promise<Response>
     },
     [Symbol.dispose]: () => {},
   };
-  const ctx = {
-    waitUntil: (promise: Promise<unknown>) => {
-      held.push(promise);
+  let capabilities!: StatelessCapabilities;
+  const entrypoint = hostOf(
+    (given: StatelessCapabilities) => {
+      capabilities = given;
+      return { fetch: serve, made() {} };
     },
-  };
-  const env = { ITX: { get: () => root } };
-  const entrypoint = new (class extends IterateConfigEntrypoint {
-    override processEvent() {}
-    override async email() {}
-    override fetch(request: Request) {
-      return serve(request);
-    }
-    later(promise: Promise<unknown>) {
-      this.ctx.waitUntil(promise);
-    }
-  })(ctx as never, env as never);
-  // the shim's base class keeps no constructor arguments; the runtime's sets both from them
-  Object.assign(entrypoint, { env, ctx });
+    { get: () => root },
+    (promise) => void held.push(promise),
+  );
+  // the host makes the config's object for each call, before the call's first await
+  void entrypoint.callWithCause(undefined, [["made"]]);
+  const later = (promise: Promise<unknown>) => capabilities.waitUntil(promise);
   const answerOf = async (request: Request): Promise<unknown> => {
     try {
       return await entrypoint.fetch(request);
@@ -413,11 +402,11 @@ function failingConfig(serve: (request: Request) => Response | Promise<Response>
       return error;
     }
   };
-  return Object.assign(control, { held, appended, entrypoint, answerOf });
+  return Object.assign(control, { held, appended, entrypoint, later, answerOf });
 }
 
-/** A config entrypoint over a fake `env.ITX` whose root logs each call and each release; `handler`
- *  overrides `processEvent` when given. */
+/** A config's class under the platform's host, over a fake loopback whose root logs each call and
+ *  each release; `handler` is its `processEvent` when given. */
 function configEntrypoint(
   log: string[],
   handler?: (args: IterateConfigProcessEventArgs) => Promise<void>,
@@ -437,33 +426,48 @@ function configEntrypoint(
     cd: (path: string) => step(`cd(${path})`),
     [Symbol.dispose]: () => log.push("dispose root"),
   };
-  const env = {
-    ITX: {
-      get: () => {
-        log.push("get");
-        return root;
-      },
+  const ITX = {
+    get: () => {
+      log.push("get");
+      return root;
     },
   };
-  const entrypoint = new (class extends IterateConfigEntrypoint {
-    override processEvent(args: IterateConfigProcessEventArgs) {
-      return handler?.(args);
-    }
-    override fetch() {
-      return new Response("Not found\n", { status: 404 });
-    }
-    async appendThroughGetItx(path: string) {
-      using itx = this.getItx();
-      await itx.cd(path).append({ type: "events.iterate.com/test/pong-sent" });
-    }
-    async whoAsked() {
-      await Promise.resolve(); // across an await, as a method that calls out first reads it
-      return this.callerPath();
-    }
-  })({} as never, env as never);
-  // the shim's base class keeps no constructor arguments; the runtime's sets `env` from them
-  Object.assign(entrypoint, { env });
-  return entrypoint;
+  return hostOf(
+    class extends RpcTarget {
+      readonly #capabilities: StatelessCapabilities;
+      constructor(capabilities: StatelessCapabilities) {
+        super();
+        this.#capabilities = capabilities;
+      }
+      processEvent(args: IterateConfigProcessEventArgs) {
+        return handler?.(args);
+      }
+      fetch() {
+        return new Response("Not found\n", { status: 404 });
+      }
+      async appendThroughGetItx(path: string) {
+        using itx = this.#capabilities.getItx();
+        await itx.cd(path).append({ type: "events.iterate.com/test/pong-sent" });
+      }
+      async whoAsked() {
+        await Promise.resolve(); // across an await, as a method that calls out first reads it
+        return callerPath();
+      }
+    },
+    ITX,
+  );
+}
+
+/** The platform's host of a module whose default export is `exported`, over the loopback `itx`.
+ *  The shim's base class keeps no constructor arguments; the runtime's sets `ctx` from them. */
+function hostOf(
+  exported: unknown,
+  itx: object,
+  waitUntil: (promise: Promise<unknown>) => void = () => {},
+) {
+  const { Stateless } = hosts({ default: exported });
+  const host = new (Stateless as unknown as new () => InstanceType<typeof Stateless>)();
+  return Object.assign(host, { ctx: { props: { itx }, waitUntil } });
 }
 
 /** A facet with one person method, which answers who asked for its call. */

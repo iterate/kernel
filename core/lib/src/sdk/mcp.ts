@@ -19,7 +19,7 @@
 //     (`mcpTarget`, iterate/mind-config) that answers the class for a client; what the class says
 //     is added to the platform's defaults. When a part of it fails, the default answers for that
 //     part, and the server tells the client which part failed.
-//   - ANY HOST OF THE MIND, from the config's `fetch`: `this.auth.mcpServer(request, { target })`
+//   - ANY HOST OF THE MIND, from the config's `fetch`: `auth.mcpServer(request, { target })`
 //     (./auth.ts) answers for `/mcp` and names the method that answers the class.
 import { RpcTarget } from "cloudflare:workers";
 import type { Person, Principal } from "../principal.ts";
@@ -58,7 +58,7 @@ export type McpServerTarget = {
   skills?(): Record<string, string | Uint8Array> | Promise<Record<string, string | Uint8Array>>;
 };
 
-/** ONE CALL OF A CLASS, for the platform (`IterateConfigEntrypoint.mcpCall`): `host[target]` is
+/** ONE CALL OF A CLASS, for the platform (loaded-worker.ts `mcpCall`): `host[target]` is
  *  called with `targetArgs` and answers the class; `method` is called on it with `args`. It
  *  reaches a method that the class declares, never a field and never `Object`'s own. A class
  *  that lacks the method answers undefined: the platform's default then stands.

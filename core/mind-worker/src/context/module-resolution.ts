@@ -580,7 +580,7 @@ export function enteredThroughPlatform(
   modules[LOADED_ENTRY_MODULE] = [
     'import { hosts } from "./loaded-worker.js";',
     `import * as code from ${authorSpecifier};`,
-    `const { Stateless, Stateful } = hosts(code, ${JSON.stringify(mainModule)});`,
+    "const { Stateless, Stateful } = hosts(code);",
     "export { Stateful };",
     "export default Stateless;",
     "",

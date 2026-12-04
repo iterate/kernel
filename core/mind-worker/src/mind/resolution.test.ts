@@ -14,13 +14,13 @@ import {
 } from "./resolution.ts";
 
 // Git holds no built platform modules (scripts/build.ts writes them), and a clean clone runs this
-// test: the module that every loaded worker enters through, and the one that the probe imports,
+// test: the module that every loaded worker enters through, and the SDK that a module of a mind imports,
 // stand for them.
 vi.mock("../generated/platform-modules.js", () => ({
   default: {
     modules: {
       "node_modules/.platform/loaded-worker.js": "export {};",
-      "node_modules/iterate/sdk.js": "export class IterateConfigEntrypoint {}",
+      "node_modules/iterate/sdk.js": "export class StreamProcessorTarget {}",
     },
     imports: {},
   },

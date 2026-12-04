@@ -12,8 +12,8 @@
 // Author modules export either:
 //   - a pure `RpcTarget` class `new Export(capabilities)`
 //   - a factory function `(capabilities) => target`
-// (During K1's zero-downtime migration window, old `WorkerEntrypoint` / `DurableObject` classes
-// and plain `{ fetch }` objects are also accepted and logged as `loaded.old-form`.)
+// Anything else is refused by name: a `WorkerEntrypoint` or `DurableObject` subclass (the forms
+// before capabilities, which read `env` and `ctx`) and a plain `{ fetch }` object.
 
 import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 // @ts-ignore -- workerd hands node:async_hooks under nodejs_als; SDK is typed without @types/node
@@ -89,44 +89,23 @@ async function fetchWithCause(
 carryCauseOnFetch();
 installAmbientFetchPatch();
 
-// K1 compatibility: old-form `WorkerEntrypoint` subclasses (and raw tests) still call `this.getItx()`
-// and `this.callWithCause(...)` on the prototype. Deleted in K2.
-Object.defineProperties(WorkerEntrypoint.prototype, {
-  callWithCause: {
-    value(this: WorkerEntrypoint, cause: unknown, steps: RpcSteps, callerPath?: string) {
-      return walkUnderCause(this, cause, steps, callerPath);
-    },
-    writable: true,
-    configurable: true,
-  },
-  getItx: {
-    value(this: { env: { ITX: ItxEntrypointService } }) {
-      return itxScope(this.env.ITX);
-    },
-    writable: true,
-    configurable: true,
-  },
-});
-
-const loggedOldForm = new Set<string>();
-function noteOldForm(kind: string, moduleName: string | undefined, exportName: string): void {
-  const key = `${kind}:${moduleName ?? ""}:${exportName}`;
-  if (loggedOldForm.has(key)) return;
-  loggedOldForm.add(key);
-  console.info({ event: "loaded.old-form", kind, module: moduleName, export: exportName });
-}
-
-function ctxWithProps(ctx: ExecutionContext, props: unknown): ExecutionContext {
-  const hold = ctx.waitUntil.bind(ctx);
-  return Object.create(ctx, {
-    props: { value: props, enumerable: true, configurable: true },
-    waitUntil: { value: (p: Promise<unknown>) => hold(p), writable: true, configurable: true },
-    passThroughOnException: {
-      value: () => ctx.passThroughOnException(),
-      writable: true,
-      configurable: true,
-    },
-  });
+/** The refusal of an export in a form from before capabilities, or undefined for one that loads. */
+function refusalOf(exported: unknown, exportName: string): Error | undefined {
+  const asFunction = "export default () => ({ fetch(request) { … } })";
+  const asClass = "export default class extends RpcTarget { constructor(caps) { super(); … } }";
+  const refuse = (what: string, write: string) =>
+    codedError(
+      "INVALID_INPUT",
+      `this module's export ${JSON.stringify(exportName)} ${what}: a loaded export is an RpcTarget class that is made with its capabilities, or a function of them (iterate/sdk). Write: ${write}`,
+    );
+  if (typeof exported !== "function")
+    return typeof exported === "object" && exported !== null
+      ? refuse("is a plain object", asFunction)
+      : refuse("is not a class or function", `${asFunction}, or ${asClass}`);
+  if (exported.prototype instanceof WorkerEntrypoint)
+    return refuse("extends WorkerEntrypoint", asClass);
+  if (exported.prototype instanceof DurableObject) return refuse("extends DurableObject", asClass);
+  return undefined;
 }
 
 function recordCodeFailed(
@@ -163,7 +142,7 @@ const STATELESS_PLATFORM_METHODS = new Set([
   "mcpCall",
 ]);
 
-export function hosts(code: Record<string, unknown>, moduleName?: string) {
+export function hosts(code: Record<string, unknown>) {
   class Stateless extends WorkerEntrypoint<Record<string, never>, StatelessHostProps> {
     #resolveExport(): { exported: unknown; exportName: string } {
       const exportName = this.ctx.props.export || "default";
@@ -173,7 +152,7 @@ export function hosts(code: Record<string, unknown>, moduleName?: string) {
       return { exported, exportName };
     }
 
-    #makeTarget(): { target: Record<string, unknown>; isOldEntrypoint: boolean } {
+    #makeTarget(): Record<string, unknown> {
       const { itx, props } = this.ctx.props;
       const { exported, exportName } = this.#resolveExport();
       const hold = this.ctx.waitUntil.bind(this.ctx);
@@ -185,34 +164,10 @@ export function hosts(code: Record<string, unknown>, moduleName?: string) {
           }),
         );
 
-      // Plain `{ fetch(request, env, ctx) }` object (K1 adapter).
-      if (
-        typeof exported === "object" &&
-        exported !== null &&
-        typeof (exported as { fetch?: unknown }).fetch === "function"
-      ) {
-        noteOldForm("plain-fetch-object", moduleName, exportName);
-        const obj = exported as { fetch(req: Request, env: unknown, ctx: ExecutionContext): Promise<Response> };
-        return {
-          target: {
-            fetch: (request: Request) => obj.fetch(request, { ITX: itx }, ctxWithProps(this.ctx, props)),
-          },
-          isOldEntrypoint: false,
-        };
-      }
-
-      if (typeof exported !== "function")
-        throw new Error(`this module's export ${JSON.stringify(exportName)} is not a class or function`);
-
-      // Old-form `WorkerEntrypoint` subclass (K1 adapter).
-      if (exported.prototype instanceof WorkerEntrypoint) {
-        noteOldForm("worker-entrypoint", moduleName, exportName);
-        const Ctor = exported as new (ctx: ExecutionContext, env: { ITX: ItxEntrypointService }) => Record<string, unknown>;
-        return {
-          target: new Ctor(ctxWithProps(this.ctx, props), { ITX: itx }),
-          isOldEntrypoint: true,
-        };
-      }
+      const refusal = refusalOf(exported, exportName);
+      if (refusal) throw refusal;
+      // the cast: `refusalOf` let it through, so it is a function
+      const made = exported as { prototype?: unknown };
 
       const capabilities: StatelessCapabilities = {
         getItx: () => itxScope(itx),
@@ -222,29 +177,25 @@ export function hosts(code: Record<string, unknown>, moduleName?: string) {
       };
 
       // Pure `RpcTarget` class or factory function `(capabilities) => target`.
-      if (exported.prototype instanceof RpcTarget) {
+      if (made.prototype instanceof RpcTarget) {
         const Ctor = exported as new (caps: StatelessCapabilities) => Record<string, unknown>;
-        return { target: new Ctor(capabilities), isOldEntrypoint: false };
+        return new Ctor(capabilities);
       }
       const factory = exported as (caps: StatelessCapabilities) => Record<string, unknown>;
-      return { target: factory(capabilities) ?? {}, isOldEntrypoint: false };
+      return factory(capabilities) ?? {};
     }
 
     override async fetch(request: Request): Promise<Response> {
       const { itx } = this.ctx.props;
       const hold = this.ctx.waitUntil.bind(this.ctx);
       return await callInProgress.run({ itx }, async () => {
-        const { target, isOldEntrypoint } = this.#makeTarget();
+        const target = this.#makeTarget();
         const serve = target.fetch;
         if (typeof serve !== "function")
           return new Response("This mind's config has no fetch method, so it serves no page.\n", {
             status: 501,
             headers: { "content-type": "text/plain; charset=utf-8" },
           });
-        if (isOldEntrypoint) {
-          // Old IterateConfigEntrypoint wraps its own fetch with cause + code-failed.
-          return await (serve as (req: Request) => Promise<Response>).call(target, request);
-        }
         return await runCausedBy(
           causeOfRequest(request),
           async () => {
@@ -263,11 +214,11 @@ export function hosts(code: Record<string, unknown>, moduleName?: string) {
     callWithCause(cause: unknown, steps: RpcSteps, callerPath?: string): Promise<unknown> {
       const { itx } = this.ctx.props;
       return callInProgress.run({ itx }, () => {
-        const { target, isOldEntrypoint } = this.#makeTarget();
+        const target = this.#makeTarget();
         const first = steps[0];
-        // Platform-owned `deliverEvent` and `mcpCall` dispatch on new-form targets, wrapped in
+        // Platform-owned `deliverEvent` and `mcpCall` dispatch on the target, wrapped in
         // `walkUnderCause` so `callerPath()` and `currentCause()` work inside them.
-        if (!isOldEntrypoint && steps.length === 1 && Array.isArray(first)) {
+        if (steps.length === 1 && Array.isArray(first)) {
           if (first[0] === "deliverEvent") {
             const event = first[1] as StreamEvent;
             return walkUnderCause(
@@ -336,14 +287,15 @@ export function hosts(code: Record<string, unknown>, moduleName?: string) {
     #itx?: ItxEntrypointService;
     #root?: ItxEntrypointService;
     #made?: Record<string, unknown>;
-    #isOldDurableObject = false;
     #initGates: Promise<unknown>[] = [];
 
     #resolveExport(): { exported: unknown; exportName: string } {
       const exportName = this.ctx.props.export;
       const exported = code[exportName];
-      if (typeof exported !== "function")
+      if (exported === undefined)
         throw new Error(`this module exports no class or function ${JSON.stringify(exportName)}`);
+      const refusal = refusalOf(exported, exportName);
+      if (refusal) throw refusal;
       return { exported, exportName };
     }
 
@@ -402,20 +354,8 @@ export function hosts(code: Record<string, unknown>, moduleName?: string) {
     #target(): Record<string, unknown> {
       const itx = this.#requireOpen();
       if (this.#made) return this.#made;
-      const { exported, exportName } = this.#resolveExport();
+      const { exported } = this.#resolveExport();
       const fn = exported as { prototype?: unknown };
-
-      // Old-form `DurableObject` subclass (K1 adapter).
-      if (fn.prototype instanceof DurableObject) {
-        noteOldForm("durable-object", moduleName, exportName);
-        this.#isOldDurableObject = true;
-        const Ctor = exported as new (
-          ctx: DurableObjectState,
-          env: { ITX: ItxEntrypointService },
-        ) => Record<string, unknown>;
-        this.#made = new Ctor(this.ctx, { ITX: this.#root ?? itx });
-        return this.#made;
-      }
 
       const { iterateContextName, name, path, fedByPushes, codeId } = this.ctx.props;
       const capabilities: StatefulCapabilities = {
@@ -464,9 +404,6 @@ export function hosts(code: Record<string, unknown>, moduleName?: string) {
         const serve = target.fetch;
         if (typeof serve !== "function")
           throw new Error(`facet ${JSON.stringify(this.ctx.props.name)} has no fetch method`);
-        if (this.#isOldDurableObject) {
-          return await (serve as (req: Request) => Promise<Response>).call(target, request);
-        }
         return await runCausedBy(
           causeOfRequest(request),
           () => (serve as (req: Request) => Promise<Response>).call(target, request),

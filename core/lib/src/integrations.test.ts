@@ -11,7 +11,7 @@ import {
   IntegrationCard,
   IntegrationConnection,
 } from "./integrations.ts";
-import { IterateConfigEntrypoint } from "./sdk/index.ts";
+import { hosts } from "./sdk/loaded-worker.ts";
 
 test("a call button names one config function by an identifier, with JSON arguments", () => {
   expect(cardWith({ label: "Connect", call: { name: "cloudflareConnect" } })).toBe(true);
@@ -64,7 +64,7 @@ test("a row with a url alone is read as before", () => {
   expect(cardWith({ label: "Open", url: "javascript:alert(1)" })).toBe(false);
 });
 
-test("every member that the platform's handle on the config or the entrypoint's base class declares, and every name a stub answers itself, is refused", () => {
+test("every member that the platform's handle on the config or its host of the config's class declares, and every name a stub answers itself, is refused", () => {
   // walked, not listed: a member added to either later fails here until someone decides
   const declared = new Set<string>(RESERVED_SEGMENT_NAMES);
   const walk = (from: object | null) => {
@@ -72,21 +72,14 @@ test("every member that the platform's handle on the config or the entrypoint's 
       for (const name of Object.getOwnPropertyNames(at)) declared.add(name);
   };
   walk(new InvokeHandle(() => null));
-  // an entrypoint with no methods of its own: its fields (`auth`, `getItx`, …) and its classes'
-  walk(
-    new (class extends IterateConfigEntrypoint {
-      override async email() {}
-      override async processEvent() {}
-      override fetch() {
-        return new Response("Not found\n", { status: 404 });
-      }
-    })({} as never, {} as never),
-  );
+  // the host that the platform enters every config through (./sdk/loaded-worker.ts): its
+  // members and its classes'. The cast: the shim's base class takes no constructor arguments
+  walk(new (hosts({}).Stateless as unknown as new () => object)());
   const callable = [...declared].filter((name) => IntegrationCall.safeParse({ name }).success);
   expect(callable).toEqual([]);
   // the walk found the members that matter
   expect([...declared]).toEqual(
-    expect.arrayContaining(["invoke", "applyRoot", "fetch", "getItx", "auth", "catch", "dup"]),
+    expect.arrayContaining(["invoke", "applyRoot", "fetch", "callWithCause", "catch", "dup"]),
   );
 });
 

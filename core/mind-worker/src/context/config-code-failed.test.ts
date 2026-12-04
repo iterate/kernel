@@ -1,9 +1,9 @@
-// config-code-failed.test.ts — the SDK's `IterateConfigEntrypoint` (core/lib/src/sdk/index.ts) as a
-// mind loads a config: in workerd, bundled, in an isolate of a worker loader, its `env.ITX` a stub
-// of the host's. What a config's code throws in `fetch`, or rejects in `this.ctx.waitUntil`, is one
-// `mind/code-failed` on its root, and the throw reaches the caller unchanged. The SDK gives the
-// runtime's `ctx` an own `waitUntil`, which only workerd can say it allows: the Node shim has no
-// runtime `ctx`.
+// config-code-failed.test.ts — the platform's host of a loaded class (core/lib/src/sdk/loaded-worker.ts)
+// as a mind loads a config: in workerd, bundled, in an isolate of a worker loader with no `env`, its
+// `itx` a stub of the host's in `ctx.props`. What a config's code throws in `fetch`, or rejects in
+// its `waitUntil` capability, is one `mind/code-failed` on its root, and the throw reaches the
+// caller unchanged. The host holds each promise with the runtime's own `ctx.waitUntil`, which the
+// Node shim has not got.
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { Miniflare } from "miniflare";
@@ -66,22 +66,29 @@ async function appendedOnce(runtime: Miniflare, count: number): Promise<unknown[
   }
 }
 
-// "host" loads the config with the SDK's flags (worker-loader.ts) and hands it `env.ITX`, whose root
-// keeps what is appended; the config is the SDK and a class of it, bundled as one module
+// "host" loads the config with the SDK's flags (worker-loader.ts) and hands it `itx` in its props,
+// whose root keeps what is appended; the config is a class under the platform's host, bundled as
+// one module
 async function loaderWorkers() {
   const config = await build({
     stdin: {
       contents: [
-        'import { IterateConfigEntrypoint } from "iterate/sdk";',
-        "export default class Config extends IterateConfigEntrypoint {",
+        'import { RpcTarget } from "cloudflare:workers";',
+        'import { hosts } from "../../../lib/src/sdk/loaded-worker.ts";',
+        "class Config extends RpcTarget {",
+        "  #waitUntil;",
+        "  constructor({ waitUntil }) {",
+        "    super();",
+        "    this.#waitUntil = waitUntil;",
+        "  }",
         "  processEvent() {}",
-        "  async email() {}",
         "  async fetch(request) {",
         '    if (new URL(request.url).pathname === "/throw") throw new TypeError("the page broke");',
-        '    this.ctx.waitUntil(Promise.reject(new Error("rejected in waitUntil")));',
+        '    this.#waitUntil(Promise.reject(new Error("rejected in waitUntil")));',
         '    return new Response("answered");',
         "  }",
         "}",
+        "export default hosts({ default: Config }).Stateless;",
       ].join("\n"),
       resolveDir: fileURLToPath(new URL(".", import.meta.url).href),
       loader: "js",
@@ -112,10 +119,12 @@ async function loaderWorkers() {
     '      compatibilityFlags: ["nodejs_als", "allow_irrevocable_stub_storage"],',
     '      mainModule: "config.js",',
     `      modules: { "config.js": ${JSON.stringify(config.outputFiles[0]!.text)} },`,
-    "      env: { ITX: ctx.exports.Itx({ props: {} }) },",
+    "      env: {},",
+    "      globalOutbound: null,",
     "    }));",
     "    try {",
-    "      return await worker.getEntrypoint().fetch(request);",
+    "      const itx = ctx.exports.Itx({ props: {} });",
+    "      return await worker.getEntrypoint(undefined, { props: { itx } }).fetch(request);",
     "    } catch (error) {",
     "      return Response.json({ name: error.name, message: error.message }, { status: 500 });",
     "    }",

@@ -65,9 +65,9 @@ A loaded class is a pure `RpcTarget` that is made with its capabilities, `new Ex
 reads no `env` and no `ctx` (`src/sdk/loaded-worker.ts`). A class with no state is given
 `StatelessCapabilities` (`getItx`, `fetch`, `props`, `waitUntil`); a facet is given
 `StatefulCapabilities` (those and `storage`, `sql`, `kv`, `iterateContextName`, `name`, `path`,
-`blockConcurrencyWhile`), and a `StreamProcessorTarget` keeps them as `this.caps`. The old forms
-(`IterateConfigEntrypoint`, `FacetDurableObject`, `StreamProcessorDurableObject`, a
-`WorkerEntrypoint`, a plain `{ fetch }`) still load and log `loaded.old-form`: write no new one.
+`blockConcurrencyWhile`), and a `StreamProcessorTarget` keeps them as `this.caps`. The forms from
+before capabilities (a `WorkerEntrypoint`, a `DurableObject`, a plain `{ fetch }`) are refused by
+name, at publication and at load.
 
 ## Reaching the context from loaded code
 

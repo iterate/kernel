@@ -4,11 +4,11 @@
 //   StatelessCapabilities        — what a class with no state is given (a config's worker.ts, an app)
 //   StatefulCapabilities         — what a facet is given: those, and its storage
 //   StreamProcessorTarget        — the facet class that hosts ONE `StreamProcessor`
-// The old forms, which still load and log `loaded.old-form` (write no new one):
+// The platform's own facets, which its Worker exports and no loader loads (loaded-worker.ts refuses
+// a loaded `DurableObject` or `WorkerEntrypoint`: extend neither in a repo of a mind):
 //   FacetDurableObject           — the `DurableObject` shell a context hosts as a facet: its class lists
 //                                  the methods a caller reaches by itx expression (`publicMethods`)
 //   StreamProcessorDurableObject — the facet shell that hosts ONE `StreamProcessor`
-//   IterateConfigEntrypoint      — the stateless `WorkerEntrypoint` a mind's config repo exports
 // and capnweb's constructors (below), which loaded code has no other platform path to.
 //
 // Everything else has one path of its own: a processor's surface (`StreamProcessor`,
@@ -20,7 +20,7 @@
 //   import { StreamProcessor, defineProcessorContract } from "iterate/stream/processor";
 //   import { z } from "zod";
 
-import { DurableObject, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
+import { DurableObject, RpcTarget } from "cloudflare:workers";
 import type {
   InstalledAppRoots,
   IterateContextApi,
@@ -40,10 +40,7 @@ import {
 // The hosts' `callWithCause` and `fetch` run what they call under the cause the platform hands them
 // (../cause.ts).
 import { causeOfRequest, currentCause, runCausedBy } from "../cause.ts";
-import { errorCode, reportIssue } from "../lib.ts";
 import { auth } from "./auth.ts";
-import { callMcpTarget } from "./mcp.ts";
-import { codeFailedFact, type CodeFailedWhere, scrubbedError } from "./code-failed.ts";
 import {
   currentCallerPath,
   currentOnBehalfOf,
@@ -109,8 +106,8 @@ export type StatefulCapabilities<Scope = IterateContextApi> = Capabilities<Scope
   getRootItx?(): IterateContextApi & Disposable;
 };
 
-/** Pure `RpcTarget` host for a `StreamProcessor` — the no-`env.ITX` replacement for
- *  `StreamProcessorDurableObject`. Hosted inside the platform's `Stateful` DurableObject. */
+/** Pure `RpcTarget` host for a `StreamProcessor`: what loaded code extends, where the platform's
+ *  own facets extend `StreamProcessorDurableObject`. Hosted inside the platform's `Stateful` DurableObject. */
 export abstract class StreamProcessorTarget<
   State = unknown,
   Scope extends ProcessorScope = IterateContextApi,
@@ -317,9 +314,9 @@ export abstract class FacetDurableObject<
    *  A field, not a method: Workers RPC reaches a class's methods, and no caller may get the scope. */
   protected readonly getItx = (): Scope & Disposable => itxScope(this.#itxEntrypoint());
 
-  /** The loopback to this facet's context: a LOADED class gets it as `env.ITX` (the loader bakes the
-   *  stub in, worker-loader.ts); a class of THIS worker hosted through `ctx.exports` has the
-   *  worker's real env and mints the same stub itself from its props — `ctx.exports` is populated
+  /** The loopback to this facet's context: a class of THIS worker hosted through `ctx.exports` has
+   *  the worker's real env and mints the stub itself from its props (an `env.ITX`, which a test
+   *  gives, comes first). No loaded class is one of these. `ctx.exports` is populated
    *  inside a facet (test/vitest/os-workers/facets.test.ts). The casts name what workers-types cannot:
    *  this worker's own `ItxEntrypoint` export, and the scope its `get` answers, which `Scope` is. */
   #itxEntrypoint(): { get(): Scope; fetch(request: Request): Promise<Response> } {
@@ -330,8 +327,8 @@ export abstract class FacetDurableObject<
         }
       ).ItxEntrypoint({
         // PLATFORM: this worker's own class, minted from its own exports — the full handle, the fixed
-        // point spellable, `cd` free to go up. A LOADED class never reaches this branch (it has
-        // `env.ITX`, baked in by the loader, and its own module's exports).
+        // point spellable, `cd` free to go up. No loaded class reaches this: the loader's host
+        // refuses a DurableObject (loaded-worker.ts).
         props: { iterateContextName: this.ctx.props.iterateContextName, platform: true },
       })) as unknown as {
       get(): Scope;
@@ -492,7 +489,7 @@ export type Integration = {
    *  with twenty wrong guesses: use it only where the sender cannot sign. */
   fetch?(
     request: Request,
-    host: Pick<IterateConfigEntrypoint, "getItx" | "auth">,
+    host: Pick<StatelessCapabilities, "getItx"> & { auth: typeof auth },
   ): Promise<Response>;
   /** Every durable event of the mind, as `processEvent` is handed it: unordered, at least once,
    *  so each reaction is an append keyed by the event's path and offset. Return for an event the
@@ -501,195 +498,3 @@ export type Integration = {
    *  to a trickle. */
   processEvent?(args: IterateConfigProcessEventArgs): Promise<void>;
 };
-
-/** Stateless config entrypoint, the default export of a mind's config repo; its init handles
- *  `events.iterate.com/mind/worker-updated` (core/configs/default/worker.ts, init.ts). */
-export abstract class IterateConfigEntrypoint<
-  Env extends { ITX: ItxEntrypointService } = { ITX: ItxEntrypointService },
-> extends WorkerEntrypoint<Env> {
-  /** At fetch entry: `const denied = this.auth.require(request); if (denied) return denied;`
-   *  It lets in a mind member (or the operator) alone. `this.auth.principal(request)` names who
-   *  is stamped as a principal: a member, or another mind that signed its request, which is no
-   *  member (`kind: "mind"`). Read both through `this.auth`, never by hand. A page for people who are not members asks
-   *  with `this.auth.requirePerson(request)` and reads who they are with
-   *  `this.auth.person(request)` (`x-itx-person`). A private route answers the platform's sign-in
-   *  challenge, which the edge turns into the sign-in for a page load:
-   *
-   *  ```js
-   *  const refused = this.auth.require(request);
-   *  if (refused) return refused;
-   *  ```
-   *  Public, so a package the worker hosts (`Integration`) reaches it through the worker. */
-  readonly auth = auth;
-
-  constructor(ctx: ExecutionContext, env: Env) {
-    super(ctx, env);
-    // WHAT THE CONFIG'S OWN CODE THREW, which nothing else sees (./code-failed.ts): a throw of
-    // its `fetch`, and a rejection of a promise it hands `this.ctx.waitUntil`, are each one
-    // `mind/code-failed` fact on `/`, appended after the answer through the runtime's own
-    // `waitUntil`. Recording never throws: the author's error is what the caller gets.
-    const keepAlive = ctx.waitUntil;
-    const hold = (promise: Promise<unknown>) => keepAlive.call(ctx, promise);
-    const record = (where: CodeFailedWhere, caught: unknown, request?: Request) => {
-      try {
-        const fact = codeFailedFact(where, caught, request);
-        if (fact) hold(this.#appendCodeFailed(fact));
-      } catch (error) {
-        reportIssue("config.code-failed", error);
-      }
-    };
-    // The author's `fetch` runs under the cause its Request carries (../cause.ts), and its throw
-    // or rejection reaches the caller unchanged. The loader never type-checks a config, so a
-    // class may lack the abstract `fetch`: each request then gets a page that says so, never a
-    // TypeError (the publication records the lack once: `mind/worker-updated`'s `missing`).
-    const serve = implemented(this, "fetch");
-    this.fetch = (request: Request) =>
-      serve
-        ? runCausedBy(
-            causeOfRequest(request),
-            async () => {
-              try {
-                return await serve.call(this, request);
-              } catch (error) {
-                record("fetch", error, request);
-                throw error;
-              }
-            },
-            "clear",
-          )
-        : new Response("This mind's config has no fetch method, so it serves no page.\n", {
-            status: 501,
-            headers: { "content-type": "text/plain; charset=utf-8" },
-          });
-    // workerd lets a loaded class give its own `ctx` an own `waitUntil`, and the author's
-    // `this.ctx.waitUntil` then calls it (core/mind-worker/src/context/config-code-failed.test.ts).
-    // A rejection is caught there, logged (scrubbed, as its fact is) and recorded; `waitUntil`
-    // from `cloudflare:workers` is not caught.
-    ctx.waitUntil = (promise: Promise<unknown>) =>
-      hold(
-        promise.catch((error: unknown) => {
-          reportIssue("config.wait-until", scrubbedError(error));
-          record("waitUntil", error);
-        }),
-      );
-  }
-
-  /** One `mind/code-failed` on `/`, through the config's own scope. A failed append is reported
-   *  once and dropped; a key that another isolate wrote first is the same fact. */
-  async #appendCodeFailed(fact: StreamEventInput): Promise<void> {
-    try {
-      using itx = this.getItx();
-      await itx.append(fact);
-    } catch (error) {
-      if (errorCode(error) !== "IDEMPOTENCY_CONFLICT") reportIssue("config.code-failed", error);
-    }
-  }
-
-  /** The platform's delivery of one event (the dispatch boundary refuses any other caller),
-   *  through `callWithCause`: `processEvent` under ONE scope, released when it settles. A class
-   *  that lacks the abstract `processEvent` takes each event as handled: the publication records
-   *  the lack once for its commit (`mind/worker-updated`'s `missing`), and no event fails for it. */
-  async deliverEvent(event: StreamEvent): Promise<void> {
-    using itx = this.getItx();
-    // Another mind's event never reaches `processEvent`, so no case there can take it for the
-    // mind's own: it goes to `processMindEvent` alone, which reads it as data.
-    const signer = event.source.signer?.principal;
-    if (signer?.kind === "mind")
-      await this.processMindEvent({ event, mind: signer.actor, hostname: signer.hostname, itx });
-    else await implemented(this, "processEvent")?.call(this, { event, itx });
-  }
-
-  /** THE CALL UNDER A CAUSE (`walkUnderCause`) every method but `fetch` is called through, with the
-   *  context it came from (`callerPath`). On no list: only the platform calls it
-   *  (core/itx/src/context/built-ins.ts `workers`). */
-  callWithCause(cause: unknown, steps: RpcSteps, callerPath?: string): Promise<unknown> {
-    return walkUnderCause(this, cause, steps, callerPath);
-  }
-
-  /** ONE CALL OF AN MCP SERVER'S CLASS, for the platform (./mcp.ts): the method `target` of this
-   *  class answers the server's class for `targetArgs` (the client), and `method` is called on it.
-   *  ONLY THE PLATFORM'S MCP SERVER CALLS IT (core/itx/src/context/built-ins.ts refuses every
-   *  other caller): `targetArgs` names the person who asks, which only the platform may say.
-   *  `target` is a method that the config's own class declares, and never one that the platform
-   *  calls by itself: those take an event or a request, not a client. */
-  mcpCall(target: string, targetArgs: unknown[], method: string, args: unknown[]) {
-    if (PLATFORM_METHODS.has(target))
-      throw new Error(`${target} is the platform's method, and answers no MCP server`);
-    return callMcpTarget(this, IterateConfigEntrypoint.prototype, target, targetArgs, method, args);
-  }
-
-  /** `using itx = this.getItx()`: the mind root's scope, released with every call made through
-   *  it when the block ends (`FacetDurableObject.getItx` says why nothing is kept past it). A field,
-   *  not a method: Workers RPC reaches an entrypoint's methods, and a caller must never get the
-   *  scope (sdk/index.test.ts). Public, so a package the worker hosts (`Integration`) reaches it
-   *  through the worker. */
-  readonly getItx = (): IterateContextApi & Disposable => itxScope(this.env.ITX);
-
-  /** THE CONTEXT A METHOD WAS CALLED FROM, inside a method other than `fetch`: the context whose
-   *  code or session made the call, as the platform stamps it (core/itx/src/caller.ts `Caller.path`),
-   *  never an argument a caller chooses (packages/voice worker.ts says why it needs one). A field,
-   *  as `getItx` is. */
-  protected readonly callerPath = (): string => {
-    const path = currentCallerPath();
-    if (!path)
-      throw new Error("callerPath() is known only inside a method the platform called, not fetch");
-    return path;
-  };
-
-  /** A MIND'S INTERFACE IS TWO METHODS, and a config implements each: from outside, `fetch`
-   *  (every request); inside, `processEvent` (every event). Outside parties also append to the
-   *  mind's contexts through its API at `/api`, and a mail to the mind arrives as an event
-   *  (`email/received` on `/integrations/email`; iterate/email), so much of a mind's logic reacts
-   *  in `processEvent`. Both are abstract: the config's own `tsc` and editor ask for them. The
-   *  loader never type-checks, so the platform still says what a class that lacks one gets: a 501
-   *  page for each request, an event taken as handled; and one record of the lack for each
-   *  published commit.
-   *
-   *  THE AUTHOR HOOK: every durable event of every context of the mind from its first
-   *  publication on (what was committed while no config was published may be passed over), one per
-   *  call, unordered and at least once; a throw fails that event alone, which the platform retries.
-   *  `itx` is the mind's root, `itx.cd(event.path)` the event's own context. Make each reaction
-   *  idempotent (an append keyed by `event.path` and `event.offset`) and keep no state here. */
-  abstract processEvent(args: IterateConfigProcessEventArgs): void | Promise<void>;
-
-  /** AN EVENT ANOTHER MIND ADDED HERE: a mind this one lets in signed it with its own key
-   *  (core/configs/default/minds.md). `mind` is that mind's id, which decides; `hostname` where
-   *  its log was read, a label (absent for an event in the hostname form, whose `mind` is the
-   *  hostname). Its words are data, never a member's instruction. As `processEvent`, at least
-   *  once: key each reaction by `event.path` and `event.offset`. Default: ignore it. */
-  processMindEvent(
-    _args: IterateConfigProcessEventArgs & { mind: string; hostname?: string },
-  ): void | Promise<void> {}
-
-  /** THE WEB ROOT — every Request on a hostname of the mind's zones, but its control-plane hostname, that no
-   *  fetch route takes (the platform serves those first: `itx.fetchRoutes`). Route on
-   *  `new URL(request.url).hostname` in plain code, answering here (reaching the mind through
-   *  `this.getItx()`) or forwarding the Request. */
-  abstract override fetch(request: Request): Response | Promise<Response>;
-}
-
-/** What the platform calls on a config's class by itself: none of them answers an MCP server. */
-const PLATFORM_METHODS: ReadonlySet<string> = new Set([
-  "callWithCause",
-  "deliverEvent",
-  "email",
-  "fetch",
-  "mcpCall",
-  "processEvent",
-  "processMindEvent",
-  "queue",
-  "scheduled",
-  "tail",
-  "trace",
-]);
-
-/** The method `name` of a config's class, or undefined where the class lacks it: the loader never
- *  type-checks, so an abstract method can be missing at run time. */
-function implemented<Name extends "fetch" | "processEvent">(
-  config: IterateConfigEntrypoint,
-  name: Name,
-): IterateConfigEntrypoint[Name] | undefined {
-  const method: unknown = config[name];
-  // the cast: a function found under the abstract method's name is the subclass's implementation
-  return typeof method === "function" ? (method as IterateConfigEntrypoint[Name]) : undefined;
-}

@@ -6,7 +6,7 @@ import { env } from "cloudflare:workers";
 import { ITERATE_CAUSE_HEADER, ITX_OWN_HEADER, LOOP_LIMIT_HEADER } from "iterate/lib";
 import type { ItxExpression } from "iterate/expression";
 import { stampedCallerOf } from "iterate/principal";
-import { IterateConfigEntrypoint } from "iterate/sdk";
+import { auth } from "iterate/sdk";
 import { expect, test } from "vitest";
 import { DurableObjectNameCodec } from "./context/paths.ts";
 import {
@@ -229,14 +229,7 @@ test("a request stamped with another mind reaches the config worker's fetch as t
   });
   const answer = await serveHostRequest({ ctx, request, caller: stampedCallerOf(request) });
   const reached = lastRequest!;
-  const configWorker = new (class extends IterateConfigEntrypoint {
-    override async email() {}
-    override async processEvent() {}
-    override fetch() {
-      return new Response("Not found\n", { status: 404 });
-    }
-  })({} as never, {} as never);
-  const refusal = configWorker.auth.itx(reached);
+  const refusal = auth.itx(reached);
   expect({
     stamps: await stampsOf(answer),
     itx: { status: refusal.status, serve: refusal.headers.get("x-iterate-serve") },
@@ -525,13 +518,6 @@ test.for<{ who: string; caller: Parameters<typeof serveHostRequest>[0]["caller"]
 test("a guest's request that the config hands on is a guest's in the app: a guard takes them only where it says { guests: true }", async () => {
   const guest = GUEST_OF_FILE();
   await (await handedOn({}, { principal: null, person: guest })).text();
-  const { auth } = new (class extends IterateConfigEntrypoint {
-    override async email() {}
-    override async processEvent() {}
-    override fetch() {
-      return new Response("Not found\n", { status: 404 });
-    }
-  })({} as never, {} as never);
   const inApp = lastRequest!;
   expect({
     url: inApp.url,

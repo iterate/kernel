@@ -1,5 +1,5 @@
 // The probe admits a tree of the mind's repos (tree.ts): its entry module's default export is an
-// `IterateConfigEntrypoint` that constructs. Only the platform writes the pointer, `itx.config`
+// `RpcTarget` class, or a function of its capabilities, that constructs. Only the platform writes the pointer, `itx.config`
 // (caller.ts `refuseNonPlatformWrites`).
 import type { ItxExpression } from "iterate/expression";
 import type { StreamEventInput } from "iterate/stream/processor";
@@ -129,7 +129,7 @@ export async function probedConfig(
   );
   if (!answer.configEntrypoint)
     throw new Error(
-      `${entry}'s default export is not an IterateConfigEntrypoint (iterate/sdk): every context's events are delivered to its deliverEvent`,
+      `${entry}'s default export is not an RpcTarget class or a function of its capabilities (iterate/sdk): every context's events are delivered to its processEvent. Write: export default class extends RpcTarget { constructor(caps) { super(); … } }, or export default (caps) => ({ fetch(request) { … }, processEvent({ event, itx }) { … } })`,
     );
   if (answer.constructError)
     throw new Error(
@@ -237,7 +237,7 @@ export function configPointer(
 
 const PROBE_MODULE = ".iterate-publication-probe.js";
 
-/** The abstract methods of `IterateConfigEntrypoint` (iterate/sdk). The loader never type-checks,
+/** The two methods of a config's default export (iterate/sdk). The loader never type-checks,
  *  so a commit may lack one: it is published, and `mind/worker-updated` names what it lacks, once
  *  for the commit. */
 const ConfigMethod = z.enum(["fetch", "processEvent"]);
@@ -275,33 +275,29 @@ function probeModule(entry: string, modules: string[]): string {
   );
   return [
     `import { DurableObject, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";`,
-    `import { IterateConfigEntrypoint } from "iterate/sdk";`,
     `import * as main from ${JSON.stringify(`./${entry}`)};`,
     `const classesOf = (module) => Object.keys(module).filter((key) => {`,
     `  const value = module[key];`,
-    `  return typeof value === "function" && (value.prototype instanceof RpcTarget || value.prototype instanceof DurableObject);`,
+    `  return typeof value === "function" && value.prototype instanceof RpcTarget;`,
     `});`,
     `const messageOf = (error) => (error instanceof Error ? error.message : String(error));`,
     `const thrownOf = (error) => (error instanceof Error ? error.name + ": " + error.message : String(error)).slice(0, ${LOAD_ERROR_LENGTH});`,
     `export default ({ getItx, fetch, waitUntil }) => ({`,
     `  async probe() {`,
     `    const Entry = main.default;`,
-    `    const isOld = typeof Entry === "function" && Entry.prototype instanceof IterateConfigEntrypoint;`,
-    `    const isNewClass = typeof Entry === "function" && Entry.prototype instanceof RpcTarget;`,
-    `    const isNewFactory = typeof Entry === "function" && !isOld && !isNewClass && !(Entry.prototype instanceof WorkerEntrypoint) && !(Entry.prototype instanceof DurableObject);`,
-    `    const configEntrypoint = isOld || isNewClass || isNewFactory;`,
+    `    const isClass = typeof Entry === "function" && Entry.prototype instanceof RpcTarget;`,
+    `    const isFactory = typeof Entry === "function" && !isClass && !(Entry.prototype instanceof WorkerEntrypoint) && !(Entry.prototype instanceof DurableObject);`,
+    `    const configEntrypoint = isClass || isFactory;`,
     `    let constructError = null;`,
     `    let instance = null;`,
     `    const inertCaps = { getItx, fetch, props: undefined, waitUntil };`,
-    `    if (isOld) {`,
-    `      try { instance = new Entry({ waitUntil() {}, passThroughOnException() {}, props: undefined }, { ITX: { get() { throw new Error("probe"); }, fetch() { throw new Error("probe"); } } }); } catch (error) { constructError = messageOf(error); }`,
-    `    } else if (isNewClass) {`,
+    `    if (isClass) {`,
     `      try { instance = new Entry(inertCaps); } catch (error) { constructError = messageOf(error); }`,
-    `    } else if (isNewFactory) {`,
+    `    } else if (isFactory) {`,
     `      try { instance = Entry(inertCaps); } catch (error) { constructError = messageOf(error); }`,
     `    }`,
     `    const classes = { ${JSON.stringify(entry)}: classesOf(main) };`,
-    `    const missing = !configEntrypoint ? [] : isOld || isNewClass`,
+    `    const missing = !configEntrypoint ? [] : isClass`,
     `      ? ${JSON.stringify(ConfigMethod.options)}.filter((name) => typeof Entry.prototype[name] !== "function")`,
     `      : instance && typeof instance === "object"`,
     `        ? ${JSON.stringify(ConfigMethod.options)}.filter((name) => typeof instance[name] !== "function")`,

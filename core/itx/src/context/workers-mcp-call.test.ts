@@ -1,5 +1,5 @@
 // workers-mcp-call.test.ts — `mcpCall` of a loaded worker (iterate/sdk
-// `IterateConfigEntrypoint.mcpCall`) names the client and the person who asks in its arguments.
+// loaded-worker.ts `mcpCall`) names the client and the person who asks in its arguments.
 // So only the platform's own MCP server reaches it (`Caller.mcpServer`): a member's script, a
 // page's session and loaded code are refused before any code loads.
 import type { InvokeHandle } from "iterate/expression";

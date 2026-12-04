@@ -72,10 +72,11 @@ export const IntegrationCallsOffered = z.array(z.string().max(64)).max(64);
 
 /** The names a `call` may never name, whatever a config offers: what the platform's handle on the
  *  config answers itself (`InvokeHandle`'s `invoke` and `applyRoot`, which hand any steps on,
- *  `fetch` among them), the config entrypoint's base class's own members, the names that a capnweb
- *  stub or a JavaScript object answers itself (`RESERVED_SEGMENT_NAMES`), and the offer itself.
- *  integrations.test.ts walks the declared members of `InvokeHandle` and of the entrypoint's base
- *  class, so that a member added there later is refused here until someone decides. */
+ *  `fetch` among them), the members of the platform's host of the config's class and the hooks
+ *  that it calls on that class, the names that a capnweb stub or a JavaScript object answers itself
+ *  (`RESERVED_SEGMENT_NAMES`), and the offer itself. integrations.test.ts walks the declared
+ *  members of `InvokeHandle` and of that host, so that a member added there later is refused here
+ *  until someone decides. */
 const NOT_CALLABLE: ReadonlySet<string> = new Set([
   ...RESERVED_SEGMENT_NAMES,
   INTEGRATION_CALLS,

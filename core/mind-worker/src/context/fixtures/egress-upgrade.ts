@@ -84,9 +84,14 @@ export class Mind extends WorkerEntrypoint<Env> {
       compatibilityFlags: ["nodejs_als", "allow_irrevocable_stub_storage"],
       mainModule: "loaded.js",
       modules: { "loaded.js": this.env.LOADED_CODE },
-      env: { ITX },
+      env: {},
+      globalOutbound: null,
     }));
-    return worker.getEntrypoint().fetch(request);
+    // the cast: the loaded host is known here by its props alone
+    const entrypoint = (
+      worker.getEntrypoint as unknown as (name: undefined, options: { props: object }) => Fetcher
+    ).call(worker, undefined, { props: { itx: ITX } });
+    return entrypoint.fetch(request);
   }
 
   api() {
