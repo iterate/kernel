@@ -260,7 +260,7 @@ function probeModule(entry: string, modules: string[]): string {
     `import * as main from ${JSON.stringify(`./${entry}`)};`,
     `const classesOf = (module) => Object.keys(module).filter((key) => {`,
     `  const value = module[key];`,
-    `  return typeof value === "function" && (value.prototype instanceof RpcTarget || value.prototype instanceof DurableObject || Array.isArray(value.publicMethods));`,
+    `  return typeof value === "function" && (value.prototype instanceof RpcTarget || value.prototype instanceof DurableObject);`,
     `});`,
     `const messageOf = (error) => (error instanceof Error ? error.message : String(error));`,
     `export default ({ getItx, fetch, waitUntil }) => ({`,

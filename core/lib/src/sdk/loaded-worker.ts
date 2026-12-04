@@ -403,11 +403,7 @@ export function hosts(code: Record<string, unknown>, moduleName?: string) {
       const itx = this.#requireOpen();
       if (this.#made) return this.#made;
       const { exported, exportName } = this.#resolveExport();
-      const fn = exported as {
-        prototype?: unknown;
-        publicMethods?: readonly string[];
-        personMethods?: readonly string[];
-      };
+      const fn = exported as { prototype?: unknown };
 
       // Old-form `DurableObject` subclass (K1 adapter).
       if (fn.prototype instanceof DurableObject) {

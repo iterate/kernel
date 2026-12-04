@@ -110,9 +110,6 @@ export abstract class StreamProcessorTarget<
   State = unknown,
   Scope extends ProcessorScope = IterateContextApi,
 > extends RpcTarget {
-  /** @deprecated No-op: all facet methods are callable directly; kept as `[]` so older subclasses
-   *  that spread `[...super.publicMethods, ...]` do not throw `TypeError` at module load. */
-  static publicMethods: readonly string[] = [];
   protected readonly caps: StatefulCapabilities<Scope>;
   protected readonly getItx: () => Scope & Disposable;
 
@@ -248,21 +245,13 @@ export type FacetProps = {
 };
 
 /** THE FACET SHELL: a `DurableObject` a context hosts as a facet — `itx.facets.get(name, { source,
- *  className })`, a rule naming it, or a processor's row. A caller reaches a facet by itx expression
- *  (`itx.facets.get(name).<method>(…)`) only through what its class lists in `publicMethods`: the
- *  context refuses any other first step FORBIDDEN before the call reaches the facet
- *  (core/itx/src/context/facet-public-methods.ts). A person who is no member (a guest among them)
- *  reaches, through their one-context view, only what it also lists in `personMethods`. The
- *  platform's own calls — the delivery loop's push
- *  and catch-up, the alarm's revive — never go through the list. A loaded class that does not
- *  extend this shell lists nothing, so no caller reaches it by expression. */
+ *  className })`, a rule naming it, or a processor's row. Callers reach the class's prototype
+ *  methods via Workers RPC reachability; a person who is no member (a guest among them) reaches
+ *  only the scoped capability object returned by `forPerson(asked)`. */
 export abstract class FacetDurableObject<
   Env extends { ITX?: ItxEntrypointService } = { ITX: ItxEntrypointService },
   Scope = IterateContextApi,
 > extends DurableObject<Env, FacetProps> {
-  /** @deprecated No-op: all facet methods are callable directly; kept as `[]` so older subclasses
-   *  that spread `[...super.publicMethods, ...]` do not throw `TypeError` at module load. */
-  static publicMethods: readonly string[] = [];
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     // A Request the facet serves runs under the cause it carries (../cause.ts).
