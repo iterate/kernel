@@ -76,8 +76,10 @@ as `NOW() - INTERVAL '10' MINUTE`; `toDateTime('…')` is refused (measured 22 N
 the key; `IS NULL` on one is refused. Every row of the logs carries the full URL with its query
 string, in `url`, `message` and `error`.
 
-**Errors.** Cloudflare's own words never come back and are never logged: they could name what the
-cut keeps out. A refused query throws `INVALID_INPUT` with a fixed sentence: `MAX` or `MIN` on a
+**Errors.** Over `metrics`, where every row is the mind's, Cloudflare's own words follow ours:
+"… Cloudflare's Analytics SQL said: …". Over the other datasets Cloudflare's own words never come
+back: the binding reads the whole account, and they could name what the cut keeps out. They are
+never logged. A refused query throws `INVALID_INPUT` with a fixed sentence: `MAX` or `MIN` on a
 sampled dataset (use `APPROX_MAX` or `APPROX_MIN`), a column that the dataset does not have, a
 function that Analytics SQL does not support, a time range over what one query reads, or a
 subquery. Any other refusal says "refused the query", with Cloudflare's numeric code when it has
@@ -187,7 +189,10 @@ no `createdAt`. A query that R2 SQL itself refuses (HTTP 400) throws `INVALID_IN
 sentence of our own that says why, when R2 SQL's answer holds a refusal that the Telemetry Worker
 knows (`TABLES_REFUSALS` in `rpc.ts`): a column or a function that is not there, a selected column
 outside the GROUP BY, a type that does not fit, SQL that R2 SQL does not support or does not read.
-Any other refusal says "refused the query" with the status alone. None of R2 SQL's words go on.
+Any other refusal says "refused the query" with the status alone. After our sentence come R2 SQL's
+own words, "… R2 SQL said: …", on one line and at most 2,000 characters, for a failure that is
+not the query's own too: the tables are the stack's own, so the words name nothing that the mind
+may not read. They are never logged.
 
 Until 25 Nov 2026 a mind could turn its tables on with a member's token. Such a mind can no longer
 read its tables: `itx.config.telemetryQuery` and `itx.telemetry.cut` are gone, and

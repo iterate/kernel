@@ -5,7 +5,7 @@
 // tables (./query.ts) needs the stack's token.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { z } from "zod";
-import { isTelemetryDatasetQuery } from "iterate/api";
+import { isTelemetryDatasetQuery, type TelemetryDataset } from "iterate/api";
 import { codedError, errorCode } from "iterate/lib";
 import type { TelemetryService } from "iterate/workers";
 import { readBounded, ROW_MAX_BYTES, sends, sized } from "./bounds.ts";
@@ -55,7 +55,7 @@ export class Telemetry extends WorkerEntrypoint<Env> implements TelemetryService
       outcome = rows.length;
       return { rows, sql: run.sql, ...(rows.length >= MAX_ROWS && { truncated: true as const }) };
     } catch (error) {
-      // the code alone: an error's text may hold Cloudflare's words
+      // the code alone: an error's text may hold Cloudflare's words, which are never logged
       outcome = errorCode(error) ?? "failed";
       cloudflareCode = (error as { cloudflareCode?: number }).cloudflareCode;
       throw error;
@@ -102,11 +102,12 @@ export class Telemetry extends WorkerEntrypoint<Env> implements TelemetryService
   }
 
   /** The binding reads the whole account: `run` holds the cut to the mind's own rows. Cloudflare's
-   *  own words never go on (`storeError`), and the answer is held to ANSWER_MAX_BYTES of JSON. */
+   *  own words go on for `metrics` alone (`storeError`), and the answer is held to
+   *  ANSWER_MAX_BYTES of JSON. */
   async #storeRows(run: StoreRun): Promise<Record<string, unknown>[]> {
     const answer = await this.env.ANALYTICS.query({ query: run.query, params: run.params }).catch(
       (error: unknown) => {
-        throw storeError(error);
+        throw storeError(error, run.dataset);
       },
     );
     const rows = answer.data.slice(0, MAX_ROWS);
@@ -168,15 +169,18 @@ const STORE_REFUSALS: [RegExp, string][] = [
   [/subquer/i, "a subquery is not supported"],
 ];
 
-/** The Analytics SQL binding's error as ours, with none of Cloudflare's words: they may name what
- *  the cut keeps out. A refusal, which fails the same asked again (`retryable: false`,
+/** The Analytics SQL binding's error as ours. Cloudflare's own words go on after ours for
+ *  `metrics`, the stack's own dataset, where every row is the mind's. For every other dataset they
+ *  do not: the binding reads the whole account, and the words may name what the cut keeps out, a
+ *  value of another mind's row among it. A refusal, which fails the same asked again (`retryable: false`,
  *  https://developers.cloudflare.com/workers/runtime-apis/bindings/analytics-sql/#errors), is
  *  INVALID_INPUT; a failure that may pass asked again keeps workerd's `retryable` stamp, so the
  *  hop reads it as the platform's (iterate/lib `failureKind`). */
-function storeError(error: unknown): Error {
+function storeError(error: unknown, dataset: TelemetryDataset): Error {
   const { retryable, message } = StoreError.parse(error instanceof Object ? error : {});
   const code = cloudflareCodeOf(error);
   const coded = code === undefined ? "" : ` (Cloudflare's code ${code})`;
+  const said = dataset === "metrics" ? saidBy("Cloudflare's Analytics SQL", message || "") : "";
   const withCode = <T extends Error>(ours: T) =>
     code === undefined ? ours : Object.assign(ours, { cloudflareCode: code });
   if (retryable === false) {
@@ -185,14 +189,14 @@ function storeError(error: unknown): Error {
       codedError(
         "INVALID_INPUT",
         known
-          ? `itx.telemetry.query: ${known[1]} (docs/telemetry.md)`
-          : `itx.telemetry.query: Cloudflare's Analytics SQL refused the query${coded} (docs/telemetry.md)`,
+          ? `itx.telemetry.query: ${known[1]}${said} (docs/telemetry.md)`
+          : `itx.telemetry.query: Cloudflare's Analytics SQL refused the query${coded}${said} (docs/telemetry.md)`,
       ),
     );
   }
   return withCode(
     Object.assign(
-      new Error(`itx.telemetry.query: Cloudflare's Analytics SQL did not answer${coded}`),
+      new Error(`itx.telemetry.query: Cloudflare's Analytics SQL did not answer${coded}${said}`),
       retryable === true && { retryable: true },
     ),
   );
@@ -226,21 +230,42 @@ const TABLES_REFUSALS: [RegExp, string][] = [
   [/parser ?error|syntax error|sql error/i, "SQL that R2 SQL does not read"],
 ];
 
-/** R2 SQL's error as ours, in a fixed sentence with its HTTP status and Cloudflare's numeric code:
- *  none of its words go on, as none of the Analytics SQL's do (`storeError`). A 400 is the query's
- *  own (R2 SQL's `invalid query`): it fails the same asked again, and the sentence says why when
- *  its answer (`text`, the whole body: its shape is not written down) holds a known refusal. */
+/** R2 SQL's error as ours: a fixed sentence with its HTTP status and Cloudflare's numeric code,
+ *  then R2 SQL's own words (`tablesWords`). They go on because the tables are the stack's own:
+ *  every row is the mind's, and what the cut keeps of a span of the stack's other Workers is
+ *  null before the caller's SQL reads it (./query.ts). A 400 is the query's own (R2 SQL's
+ *  `invalid query`): it fails the same asked again, and the sentence says why when its answer
+ *  (`text`, the whole body: its shape is not written down) holds a known refusal. */
 function tablesError(status: number, code: number | undefined, text = ""): Error {
   const coded = `(HTTP ${status}${code === undefined ? "" : `, Cloudflare's code ${code}`})`;
   const known = TABLES_REFUSALS.find(([words]) => words.test(text));
+  const said = saidBy("R2 SQL", tablesWords(text));
   const error =
     status === 400
       ? codedError(
           "INVALID_INPUT",
-          `itx.telemetry.query: R2 SQL refused the query${known ? `: ${known[1]}` : ""} ${coded} (docs/telemetry.md)`,
+          `itx.telemetry.query: R2 SQL refused the query${known ? `: ${known[1]}` : ""} ${coded}${said} (docs/telemetry.md)`,
         )
-      : new Error(`itx.telemetry.query: R2 SQL did not answer ${coded}`);
+      : new Error(`itx.telemetry.query: R2 SQL did not answer ${coded}${said}`);
   return code === undefined ? error : Object.assign(error, { cloudflareCode: code });
+}
+
+/** The messages of R2 SQL's answer when it is JSON with `errors` that hold one each, else the
+ *  whole body as it came. */
+function tablesWords(text: string): string {
+  const body = BasinAnswer.safeParse(jsonOrUndefined(text));
+  const messages = (body.data?.errors || []).flatMap(({ message }) => (message ? [message] : []));
+  return messages.length > 0 ? messages.join("; ") : text;
+}
+
+const SAID_MAX_CHARS = 2_000;
+
+/** Cloudflare's own words as the end of our sentence, on one line and at most SAID_MAX_CHARS. */
+function saidBy(who: string, words: string): string {
+  const line = words.replace(/\s+/g, " ").trim();
+  if (!line) return "";
+  const cut = line.length > SAID_MAX_CHARS ? `${line.slice(0, SAID_MAX_CHARS)}…` : line;
+  return `. ${who} said: ${cut}`;
 }
 
 const StoreError = z.object({
@@ -265,7 +290,14 @@ const MetricPoints = z.array(
 
 const BasinAnswer = z.object({
   result: z.object({ rows: z.array(z.record(z.string(), z.unknown())) }).optional(),
-  errors: z.array(z.object({ code: z.number().optional().catch(undefined) })).optional(),
+  errors: z
+    .array(
+      z.object({
+        code: z.number().optional().catch(undefined),
+        message: z.string().optional().catch(undefined),
+      }),
+    )
+    .optional(),
 });
 
 function jsonOrUndefined(text: string): unknown {

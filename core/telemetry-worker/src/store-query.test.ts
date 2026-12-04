@@ -344,6 +344,33 @@ void test("Telemetry.query reads `metrics` on the binding with no token, and say
         (error as Error).message ===
           "itx.telemetry.query: Cloudflare's Analytics SQL did not answer (Cloudflare's code 5678)",
     );
+    // over `metrics`, where every row is the mind's, Cloudflare's own words follow ours
+    for (const [retryable, words, ours] of [
+      [
+        false,
+        "Input was invalid: unknown column `blob99`",
+        "itx.telemetry.query: a column that the dataset does not have (docs/telemetry.md lists them). Cloudflare's Analytics SQL said: Input was invalid: unknown column `blob99` (docs/telemetry.md)",
+      ],
+      [
+        false,
+        "Input was invalid:\n  a   thing",
+        "itx.telemetry.query: Cloudflare's Analytics SQL refused the query (Cloudflare's code 1234). Cloudflare's Analytics SQL said: Input was invalid: a thing (docs/telemetry.md)",
+      ],
+      [
+        true,
+        "upstream is slow",
+        "itx.telemetry.query: Cloudflare's Analytics SQL did not answer (Cloudflare's code 1234). Cloudflare's Analytics SQL said: upstream is slow",
+      ],
+    ] as const) {
+      answer = async () => {
+        throw Object.assign(new Error(words), { retryable, code: 1234 });
+      };
+      await assert.rejects(telemetry.query("SELECT 1 FROM metrics"), (error: unknown) => {
+        assert.equal((error as Error).message, ours);
+        return true;
+      });
+    }
+    logged.splice(-3);
   } finally {
     console.log = log;
   }
@@ -362,10 +389,10 @@ void test("Telemetry.query reads `metrics` on the binding with no token, and say
   );
 });
 
-void test("Telemetry.query over the tables says R2 SQL's refusal in a fixed sentence: its status and code, none of its words", async () => {
+void test("Telemetry.query over the tables says R2 SQL's refusal in a fixed sentence with its status and code, then R2 SQL's own words, which are not logged", async () => {
   const env = { ...stackVariables(), ITERATE__CATALOG_TOKEN: "the-catalog-token" };
   const telemetry = new (Telemetry as any)({}, env);
-  const words = "invalid query near iterate-other-com-mind";
+  const words = "invalid query near the-mind's-own-word";
   const fetched = globalThis.fetch;
   const logged: unknown[] = [];
   const log = console.log;
@@ -374,12 +401,12 @@ void test("Telemetry.query over the tables says R2 SQL's refusal in a fixed sent
     for (const [status, ours, code] of [
       [
         400,
-        /^itx\.telemetry\.query: R2 SQL refused the query \(HTTP 400, Cloudflare's code 40001\)/,
+        "itx.telemetry.query: R2 SQL refused the query (HTTP 400, Cloudflare's code 40001). R2 SQL said: invalid query near the-mind's-own-word (docs/telemetry.md)",
         "INVALID_INPUT",
       ],
       [
         503,
-        /^itx\.telemetry\.query: R2 SQL did not answer \(HTTP 503, Cloudflare's code 40001\)$/,
+        "itx.telemetry.query: R2 SQL did not answer (HTTP 503, Cloudflare's code 40001). R2 SQL said: invalid query near the-mind's-own-word",
         undefined,
       ],
     ] as const) {
@@ -387,17 +414,14 @@ void test("Telemetry.query over the tables says R2 SQL's refusal in a fixed sent
         Response.json({ success: false, errors: [{ code: 40001, message: words }] }, { status });
       await assert.rejects(
         telemetry.query("SELECT count(*) FROM events", 1),
-        (error: unknown) =>
-          errorCode(error) === code &&
-          ours.test((error as Error).message) &&
-          !(error as Error).message.includes("iterate-other-com-mind"),
+        (error: unknown) => errorCode(error) === code && (error as Error).message === ours,
       );
     }
   } finally {
     globalThis.fetch = fetched;
     console.log = log;
   }
-  assert.ok(!JSON.stringify(logged).includes("iterate-other-com-mind"));
+  assert.ok(!JSON.stringify(logged).includes("the-mind's-own-word"));
   assert.deepEqual(
     logged.map((line) => (line as { cloudflareCode?: unknown }).cloudflareCode),
     [40001, 40001],
@@ -418,27 +442,27 @@ void test("Telemetry.query over the tables says why R2 SQL refused, in a sentenc
             { code: 40001, message: "Schema error: No field named iterate-other-com-mind." },
           ],
         },
-        "a column that the table does not have (HTTP 400, Cloudflare's code 40001)",
+        "a column that the table does not have (HTTP 400, Cloudflare's code 40001). R2 SQL said: Schema error: No field named iterate-other-com-mind.",
       ],
       [
         { error: "Error during planning: Invalid function 'iterate-other-com-mind'" },
-        "a function that R2 SQL does not have (HTTP 400)",
+        `a function that R2 SQL does not have (HTTP 400). R2 SQL said: {"success":false,"error":"Error during planning: Invalid function 'iterate-other-com-mind'"}`,
       ],
       [
         { messages: ["Column iterate-other-com-mind must appear in the GROUP BY clause"] },
-        "a selected column that is neither in the GROUP BY nor inside an aggregate (HTTP 400)",
+        `a selected column that is neither in the GROUP BY nor inside an aggregate (HTTP 400). R2 SQL said: {"success":false,"messages":["Column iterate-other-com-mind must appear in the GROUP BY clause"]}`,
       ],
       [
         { errors: [{ message: "expected exactly 1 table in FROM clause" }] },
-        "a FROM that R2 SQL does not take: it reads one table (HTTP 400)",
+        "a FROM that R2 SQL does not take: it reads one table (HTTP 400). R2 SQL said: expected exactly 1 table in FROM clause",
       ],
       [
         { errors: [{ message: "This feature is not implemented: iterate-other-com-mind" }] },
-        "SQL that R2 SQL does not support yet (HTTP 400)",
+        "SQL that R2 SQL does not support yet (HTTP 400). R2 SQL said: This feature is not implemented: iterate-other-com-mind",
       ],
       [
         { errors: [{ message: "SQL error: ParserError(iterate-other-com-mind)" }] },
-        "SQL that R2 SQL does not read (HTTP 400)",
+        "SQL that R2 SQL does not read (HTTP 400). R2 SQL said: SQL error: ParserError(iterate-other-com-mind)",
       ],
     ] as const) {
       globalThis.fetch = async () => Response.json({ success: false, ...body }, { status: 400 });
@@ -451,12 +475,31 @@ void test("Telemetry.query over the tables says why R2 SQL refused, in a sentenc
         return true;
       });
     }
-    // a failure that is not the query's own says no reason, whatever its words
+    // a failure that is not the query's own says no reason of ours, and R2 SQL's words; a body
+    // that is no JSON goes on as it came, on one line and at most 2,000 characters
     globalThis.fetch = async () =>
       Response.json({ errors: [{ message: "No field named x" }] }, { status: 503 });
     await assert.rejects(
       telemetry.query("SELECT count(*) FROM events", 1),
-      /^Error: itx\.telemetry\.query: R2 SQL did not answer \(HTTP 503\)$/,
+      /^Error: itx\.telemetry\.query: R2 SQL did not answer \(HTTP 503\)\. R2 SQL said: No field named x$/,
+    );
+    globalThis.fetch = async () =>
+      new Response(`<html>\n  bad gateway ${"x".repeat(3000)}`, { status: 502 });
+    await assert.rejects(telemetry.query("SELECT count(*) FROM events", 1), (error: unknown) => {
+      const text = (error as Error).message;
+      assert.ok(
+        text.startsWith(
+          "itx.telemetry.query: R2 SQL did not answer (HTTP 502). R2 SQL said: <html> bad gateway xxx",
+        ),
+      );
+      assert.ok(text.endsWith("x…") && text.length < 2_100);
+      return true;
+    });
+    // an empty body adds nothing
+    globalThis.fetch = async () => new Response("", { status: 400 });
+    await assert.rejects(
+      telemetry.query("SELECT count(*) FROM events", 1),
+      /^Error: itx\.telemetry\.query: R2 SQL refused the query \(HTTP 400\) \(docs\/telemetry\.md\)$/,
     );
   } finally {
     globalThis.fetch = fetched;
