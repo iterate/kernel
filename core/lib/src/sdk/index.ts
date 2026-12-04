@@ -498,30 +498,20 @@ export abstract class StreamProcessorDurableObject<
       // loaded worker's word.
       stream: {
         // A stub scope's answers are pipelined shapes by type and plain data on the wire (the
-        // engine awaits them): the engine's own types, asserted. For a shared facet (`env.ITX` is
-        // `/`), scope log reads, claims and fallback appends to the facet's own context path.
+        // engine awaits them): the engine's own types, asserted.
         append: async (...events) => {
           const appended = await this.#directAppend.append(currentCause(), events);
           if (appended) return appended;
           using itx = this.getItx();
-          const own = this.ctx.props.shared && this.ctx.props.path ? itx.cd(this.ctx.props.path) : itx;
-          return (await own.append(...events)) as StreamEvent[];
+          return (await itx.append(...events)) as StreamEvent[];
         },
         read: async (after, limit) => {
           using itx = this.getItx();
-          const own =
-            this.ctx.props.shared && this.ctx.props.path
-              ? (itx.cd(this.ctx.props.path) as unknown as ProcessorScope)
-              : itx;
-          return (await own.readEvents(after, limit)) as StreamPage;
+          return (await itx.readEvents(after, limit)) as StreamPage;
         },
         claim: async (at) => {
           using itx = this.getItx();
-          const own =
-            this.ctx.props.shared && this.ctx.props.path
-              ? (itx.cd(this.ctx.props.path) as unknown as ProcessorScope)
-              : itx;
-          return await own.processors.claim(this.ctx.props.name, at);
+          return await itx.processors.claim(this.ctx.props.name, at);
         },
       },
       storage: new ReduceCheckpointTable(this.ctx.storage.sql),
