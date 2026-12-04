@@ -254,7 +254,7 @@
   ],
   "scripts": {
     "build": "tsdown",
-    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.node.json && tsc -p tsconfig.cli.json",
+    "typecheck": "tsc -p tsconfig.json --declaration && tsc -p tsconfig.node.json && tsc -p tsconfig.cli.json",
     "test": "vitest run",
     "prepack": "pnpm build"
   },

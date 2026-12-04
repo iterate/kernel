@@ -142,7 +142,46 @@ const STATELESS_PLATFORM_METHODS = new Set([
   "mcpCall",
 ]);
 
-export function hosts(code: Record<string, unknown>) {
+/** What `hosts(code)` answers, written out: the two classes have private members, and a class
+ *  with them cannot be an inferred type in the package's declarations (TS4094 fails the build of
+ *  `dist`, which `tsc` without `--declaration` does not see). */
+export type StatelessHost = WorkerEntrypoint<Record<string, never>, StatelessHostProps> & {
+  fetch(request: Request): Promise<Response>;
+  callWithCause(cause: unknown, steps: RpcSteps, callerPath?: string): Promise<unknown>;
+};
+export type StatefulHost = DurableObject<Record<string, never>, StatefulHostProps> & {
+  open(itx: ItxEntrypointService, root?: ItxEntrypointService): void;
+  openAndCall(
+    itx: ItxEntrypointService,
+    root: ItxEntrypointService | undefined,
+    cause: unknown,
+    steps: RpcSteps,
+    onBehalfOf?: OnBehalfOf,
+  ): Promise<unknown>;
+  openAndCallAsPerson(
+    itx: ItxEntrypointService,
+    root: ItxEntrypointService | undefined,
+    cause: unknown,
+    onBehalfOf: OnBehalfOf,
+    steps: RpcSteps,
+  ): Promise<unknown>;
+  fetch(request: Request): Promise<Response>;
+  callWithCause(cause: unknown, steps: RpcSteps, onBehalfOf?: OnBehalfOf): Promise<unknown>;
+  callAsPerson(cause: unknown, onBehalfOf: OnBehalfOf, steps: RpcSteps): Promise<unknown>;
+  catchUpFromLog(): Promise<void>;
+  revive(): Promise<void>;
+};
+
+export function hosts(code: Record<string, unknown>): {
+  Stateless: new (
+    ...args: ConstructorParameters<
+      typeof WorkerEntrypoint<Record<string, never>, StatelessHostProps>
+    >
+  ) => StatelessHost;
+  Stateful: new (
+    ...args: ConstructorParameters<typeof DurableObject<Record<string, never>, StatefulHostProps>>
+  ) => StatefulHost;
+} {
   class Stateless extends WorkerEntrypoint<Record<string, never>, StatelessHostProps> {
     #resolveExport(): { exported: unknown; exportName: string } {
       const exportName = this.ctx.props.export || "default";
