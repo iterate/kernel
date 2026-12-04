@@ -54,7 +54,7 @@ import {
   type RepoState,
   PLATFORM_AUTHOR,
 } from "./contract.ts";
-import { blobOf, filePath } from "./remote-commit.ts";
+import { blobOf, filePath, modeOf } from "./remote-commit.ts";
 
 const REF = "refs/heads/main";
 /** What a pull may name of its remote: a branch as its ref, or one commit by its whole id. */
@@ -76,10 +76,16 @@ type FileContent = string | Uint8Array;
 // A commit's files are held as their blobs' bytes, the very arrays the pack gave, and a read
 // decodes the file it answers. Decoded, a whole tip was held a second time, at two bytes a
 // character for any file with one character outside Latin-1: 26 MiB for a tip of 11 MiB.
-type Snapshot = { tip: string | null; files: Record<string, Uint8Array> };
-// "snapshot" held every file decoded as text, a binary one mangled; "snapshot-2" held text as text.
-const KEPT_SNAPSHOT = "snapshot-3";
-const OLDER_KEPT_SNAPSHOTS = ["snapshot", "snapshot-2"];
+// `modes` names each file that is not plain (executable, a symlink): a path it leaves out is 100644.
+type Snapshot = {
+  tip: string | null;
+  files: Record<string, Uint8Array>;
+  modes: Record<string, string>;
+};
+// "snapshot" held every file decoded as text, a binary one mangled; "snapshot-2" held text as text;
+// "snapshot-3" held no modes.
+const KEPT_SNAPSHOT = "snapshot-4";
+const OLDER_KEPT_SNAPSHOTS = ["snapshot", "snapshot-2", "snapshot-3"];
 const strictTextDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
 
 // Git's own test first (a NUL byte), then whether the bytes are UTF-8 at all.
@@ -100,6 +106,7 @@ function base64Of(bytes: Uint8Array): string {
 }
 // a submodule pointer has no text
 const SUBMODULE_MODE = "160000";
+const PLAIN_MODE = "100644";
 type Egress = (request: Request) => Promise<Response>;
 // Owed from the moment its push is sent until both appends have landed, under the key of that one
 // update of main: main can return to a commit published before, and each update is published again.
@@ -387,6 +394,7 @@ export class RepoFacet extends StreamProcessorDurableObject<
     const kept = tip ? await this.ctx.storage.get<Snapshot>(KEPT_SNAPSHOT) : undefined;
     if (kept?.tip === tip) return (this.#snapshotMemo = kept);
     const files: Snapshot["files"] = {};
+    const modes: Snapshot["modes"] = {};
     if (tip) {
       // the whole-tip fetch in flight may bring this very commit
       await this.#tipFetches;
@@ -398,9 +406,10 @@ export class RepoFacet extends StreamProcessorDurableObject<
         if (blob?.type !== "blob")
           throw new Error(`repo: the pack omitted the blob of ${file} (${entry.oid})`);
         files[file] = blob.payload;
+        if (entry.mode !== PLAIN_MODE) modes[file] = entry.mode;
       }
     }
-    return this.#remember({ tip, files });
+    return this.#remember({ tip, files, modes });
   }
 
   // The stored copy lets the next incarnation answer a read with one ls-refs instead of a fetch of
@@ -587,10 +596,23 @@ export class RepoFacet extends StreamProcessorDurableObject<
     }
     return out;
   }
-  async listFiles(): Promise<{ commitOid: string | null; paths: string[] }> {
+  async listFiles(options?: {
+    commitOid?: string;
+  }): Promise<{ commitOid: string | null; paths: string[]; modes: Record<string, string> }> {
     await this.#created();
-    const { tip, files } = await this.#fresh();
-    return { commitOid: tip, paths: Object.keys(files).sort() };
+    const { commitOid } =
+      z
+        .object({
+          commitOid: z
+            .string()
+            .regex(/^[a-f0-9]{40}$/)
+            .optional(),
+        })
+        .strict()
+        .optional()
+        .parse(options) ?? {};
+    const { tip, files, modes } = await this.#fresh(commitOid);
+    return { commitOid: tip, paths: Object.keys(files).sort(), modes };
   }
 
   // `parent` names the tip the caller decided on (`null`: an unborn `main`), so a decision made on an
@@ -683,8 +705,9 @@ export class RepoFacet extends StreamProcessorDurableObject<
       const oid = await hashObject("blob", blob);
       written.set(oid, blob);
       const current = manifest.get(file);
-      if (current?.oid === oid) continue;
-      manifest.set(file, { oid, mode: current ? current.mode : "100644" });
+      const mode = modeOf(change, current);
+      if (current?.oid === oid && current.mode === mode) continue;
+      manifest.set(file, { oid, mode });
       if (!objects.has(oid)) toPush.push({ payload: blob, type: "blob" });
       changedPaths.push(file);
     }
@@ -740,16 +763,18 @@ export class RepoFacet extends StreamProcessorDurableObject<
     manifest: RepoManifest,
     objects: Map<string, RawGitObject>,
     written: Map<string, Uint8Array>,
-  ): { tip: string; files: Snapshot["files"] } | null {
+  ): (Snapshot & { tip: string }) | null {
     const files: Snapshot["files"] = {};
+    const modes: Snapshot["modes"] = {};
     for (const [file, entry] of manifest) {
       if (entry.mode === SUBMODULE_MODE) continue;
       const blob = objects.get(entry.oid);
       if (written.has(entry.oid)) files[file] = written.get(entry.oid)!;
       else if (blob?.type === "blob") files[file] = blob.payload;
       else return null;
+      if (entry.mode !== PLAIN_MODE) modes[file] = entry.mode;
     }
-    return { tip: commitOid, files };
+    return { tip: commitOid, files, modes };
   }
 
   // The root is told first, and writes its own request for a publication when the commit asks

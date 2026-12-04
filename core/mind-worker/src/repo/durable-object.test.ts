@@ -210,7 +210,7 @@ test("a commit's files are held as their bytes: a read decodes its file, and the
   await repo.storage.put("snapshot-2", { tip: "c".repeat(40), files: { "notes.md": "old" } });
   const git = serveGit(repo.storage, [commit!], { artifacts: commit!.oid });
   expect(await repo.facet.readFile("notes.md")).toBe("žluťoučký — one");
-  const kept = (await repo.storage.get("snapshot-3")) as { files: Record<string, unknown> };
+  const kept = (await repo.storage.get("snapshot-4")) as { files: Record<string, unknown> };
   expect(kept.files["notes.md"]).toEqual(new TextEncoder().encode("žluťoučký — one"));
   expect(await repo.storage.get("snapshot-2")).toBeUndefined();
   // a commit of a file that is not text, and of one that is: both read back with no fetch
@@ -239,6 +239,55 @@ test("a commit's files are held as their bytes: a read decodes its file, and the
   expect(new Uint8Array(await new Response(bytes!.data).arrayBuffer())).toEqual(png);
   expect(bytes).toMatchObject({ size: png.byteLength });
   expect(git).toMatchObject({ packs });
+});
+
+test("a commit sets a file's mode, a change of the mode alone is a commit, and the list names each file that is not plain", async () => {
+  const [commit] = await commitsOf(["echo one"]);
+  const repo = repoWith([]);
+  // a copy kept before modes were held is not answered from: it would call every file plain
+  await repo.storage.put("snapshot-3", { tip: commit!.oid, files: {} });
+  const git = serveGit(repo.storage, [commit!], { artifacts: commit!.oid });
+  expect(await repo.facet.listFiles()).toEqual({
+    commitOid: commit!.oid,
+    paths: ["notes.md"],
+    modes: {},
+  });
+  expect(await repo.storage.get("snapshot-3")).toBeUndefined();
+  const { commitOid, changedPaths } = await repo.facet.commitFiles({
+    message: "a script, a link, and the notes made executable",
+    changes: [
+      // its text is as it was: the mode alone changes
+      { path: "notes.md", content: "echo one", mode: "100755" },
+      { path: "bin/run.sh", content: "#!/bin/sh\n", mode: "100755" },
+      { path: "latest", content: "bin/run.sh", mode: "120000" },
+      { path: "plain.md", content: "plain\n" },
+    ],
+  });
+  expect(changedPaths).toEqual(["notes.md", "bin/run.sh", "latest", "plain.md"]);
+  expect(git.pushes).toMatchObject([{ oldOid: commit!.oid, newOid: commitOid }]);
+  expect(await repo.facet.listFiles({ commitOid: commitOid! })).toEqual({
+    commitOid,
+    paths: ["bin/run.sh", "latest", "notes.md", "plain.md"],
+    modes: { "bin/run.sh": "100755", latest: "120000", "notes.md": "100755" },
+  });
+  // the kept copy holds the modes: the next incarnation answers them with no fetch
+  expect(await repo.storage.get("snapshot-4")).toMatchObject({
+    tip: commitOid,
+    modes: { "bin/run.sh": "100755", latest: "120000", "notes.md": "100755" },
+  });
+  // with no mode a file keeps its own, and the same mode again changes nothing
+  expect(
+    await repo.facet.commitFiles({
+      message: "nothing new",
+      changes: [{ path: "notes.md", content: "echo one" }],
+    }),
+  ).toEqual({ commitOid: commit!.oid, changedPaths: [] });
+  await expect(
+    repo.facet.commitFiles({
+      message: "a folder's mode",
+      changes: [{ path: "a.md", content: "a", mode: "40000" as never }],
+    }),
+  ).rejects.toThrow(/has the mode "40000"/);
 });
 
 test("a repo lists its branches, each with its newest commit, and reads the history of any of them", async () => {

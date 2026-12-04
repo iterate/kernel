@@ -47,6 +47,23 @@ export function blobOf(change: Exclude<RepoFileChange, { delete: true }>): Uint8
   );
 }
 
+const FILE_MODES = ["100644", "100755", "120000"];
+
+/** The mode a change writes its file with: the one it names, else the file's own, and plain for a
+ *  new file. */
+export function modeOf(
+  change: Exclude<RepoFileChange, { delete: true }>,
+  current: { mode: string } | undefined,
+): string {
+  // oxlint-disable-next-line iterate/simple-truthiness-check -- runtime validation of a wire-fed argument: an absent mode keeps the file's own
+  if (change.mode === undefined || change.mode === null) return current ? current.mode : "100644";
+  if (!FILE_MODES.includes(change.mode))
+    throw new Error(
+      `repo.commitFiles: ${JSON.stringify(change.path)} has the mode ${JSON.stringify(change.mode)}: a file is "100644", "100755" (executable) or "120000" (a symlink)`,
+    );
+  return change.mode;
+}
+
 /** Reads the tip of `remote`'s `main`, applies `changes` to its files, and pushes the commit.
  *  Answers the new commit, its parent and the paths that changed; with no path changed, nothing is
  *  pushed and `commitOid` is the tip. `fetch` sends each request: the caller's own egress, so a
@@ -97,8 +114,9 @@ export async function commitFilesToRemote(input: {
     const blob = blobOf(change);
     const oid = await hashObject("blob", blob);
     const current = manifest.get(file);
-    if (current?.oid === oid) continue;
-    manifest.set(file, { oid, mode: current ? current.mode : "100644" });
+    const mode = modeOf(change, current);
+    if (current?.oid === oid && current.mode === mode) continue;
+    manifest.set(file, { oid, mode });
     if (!objects.has(oid)) toPush.push({ payload: blob, type: "blob" });
     changedPaths.push(file);
   }

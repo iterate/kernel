@@ -1553,10 +1553,15 @@ export type FetchRouteEntry = {
   configuredOffset: number;
 };
 
-/** One change a repo commit applies: a file's new content, as text or as bytes, or its deletion. */
+/** How git holds a file: plain, executable (`chmod +x`), or a symlink, whose content is where it
+ *  points. */
+export type RepoFileMode = "100644" | "100755" | "120000";
+/** One change a repo commit applies: a file's new content, as text or as bytes, or its deletion.
+ *  `mode` sets the file's mode, and a change of the mode alone is a change. With none a file that
+ *  is there keeps its mode, and a new one is plain. */
 export type RepoFileChange =
-  | { path: string; content: string }
-  | { path: string; bytes: Uint8Array | ArrayBuffer }
+  | { path: string; content: string; mode?: RepoFileMode }
+  | { path: string; bytes: Uint8Array | ArrayBuffer; mode?: RepoFileMode }
   | { path: string; delete: true };
 /** One commit as `log` lists it, newest first (`timestamp` is epoch milliseconds). */
 export type RepoLogEntry = {
@@ -1611,7 +1616,11 @@ export type RepoHandle = InvokeHandle & {
     commitOid?: string;
     dir?: string;
   }): Promise<Record<string, string | { base64: string }>>;
-  listFiles(): Promise<{ commitOid: string | null; paths: string[] }>;
+  /** The paths of main's tip, or of `commitOid`. `modes` names each file that is not plain
+   *  (`100755` executable, `120000` a symlink): a path that it leaves out is `100644`. */
+  listFiles(options?: {
+    commitOid?: string;
+  }): Promise<{ commitOid: string | null; paths: string[]; modes: Record<string, string> }>;
   commitFiles(input: {
     message: string;
     changes: RepoFileChange[];

@@ -62,6 +62,37 @@ test("a file that is as it was makes no commit and no push", async () => {
   expect(remote).toMatchObject({ pushes: 0 });
 });
 
+test("a change's mode is the file's mode in the commit: a file with none keeps its own, and a new one is plain", async () => {
+  const remote = await remoteWith({ "run.sh": "#!/bin/sh\n", "notes.md": "one\n" });
+  const commit = (changes: Parameters<typeof commitFilesToRemote>[0]["changes"]) =>
+    commitFilesToRemote({ remote: REMOTE, message: "Modes", changes, fetch: remote.fetch });
+  // the script's text is as it was: the mode alone is the change
+  expect(
+    await commit([
+      { path: "run.sh", content: "#!/bin/sh\n", mode: "100755" },
+      { path: "bin/new.sh", content: "#!/bin/sh\n", mode: "100755" },
+      { path: "latest", content: "run.sh", mode: "120000" },
+      { path: "added.md", content: "x\n" },
+    ]),
+  ).toMatchObject({ changedPaths: ["run.sh", "bin/new.sh", "latest", "added.md"] });
+  const modes = {
+    "added.md": "100644",
+    "bin/new.sh": "100755",
+    latest: "120000",
+    "notes.md": "100644",
+    "run.sh": "100755",
+  };
+  expect(await remote.modes()).toEqual(modes);
+  // new text with no mode: the script stays executable
+  await commit([{ path: "run.sh", content: "#!/bin/sh\necho two\n" }]);
+  expect(await remote.modes()).toEqual(modes);
+  await commit([{ path: "run.sh", content: "#!/bin/sh\necho two\n", mode: "100644" }]);
+  expect(await remote.modes()).toEqual({ ...modes, "run.sh": "100644" });
+  await expect(commit([{ path: "a.md", content: "a", mode: "160000" as never }])).rejects.toThrow(
+    /has the mode "160000"/,
+  );
+});
+
 test("a commit that landed after the tip was read refuses the push, and nothing is forced", async () => {
   const remote = await remoteWith({ "notes.md": "one\n" });
   remote.moveBeforePush({ "notes.md": "two\n" });
@@ -135,6 +166,16 @@ async function remoteWith(files: Record<string, string> | null) {
       for (const [path, entry] of [...manifestOf(parseTree(tree.payload), all)].sort())
         texts[path] = new TextDecoder().decode(all.get(entry.oid)!.payload);
       return texts;
+    },
+    /** Each file's mode at the tip. */
+    async modes() {
+      const all = new Map<string, RawGitObject>(
+        [...objects].map(([oid, object]) => [oid, { oid, ...object }]),
+      );
+      const tree = all.get(parseCommit(all.get(tip!)!.payload).tree)!;
+      const modes: Record<string, string> = {};
+      for (const [path, entry] of manifestOf(parseTree(tree.payload), all)) modes[path] = entry.mode;
+      return modes;
     },
     async fetch(request: Request): Promise<Response> {
       remote.asked.push({ url: request.url, authorization: request.headers.get("authorization") });
