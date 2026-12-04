@@ -426,6 +426,26 @@ test.for([
     attached: { principal: null, onBehalfOf: { principal: { ...person, name: "Bob" } } },
   },
   {
+    // a person's view lends as the person (../person-context.ts `lenderOf`)
+    name: "a guest's stamp with the lender's id of a person's view",
+    lenderStamp: {
+      principal: null,
+      grant: "person:user_9",
+      onBehalfOf: {
+        principal: { actor: "user_9", name: "Bob", kind: "guest" },
+        via: { appPage: "meet.example.com" },
+      },
+    },
+    attached: {
+      principal: null,
+      grant: "person:user_9",
+      onBehalfOf: {
+        principal: { actor: "user_9", name: "Bob", kind: "guest" },
+        via: { appPage: "meet.example.com" },
+      },
+    },
+  },
+  {
     name: "a stamp with what gives a caller power",
     lenderStamp: {
       principal: member,

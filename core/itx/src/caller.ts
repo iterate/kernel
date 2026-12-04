@@ -17,6 +17,8 @@ export type Caller = {
   // A member, or null. Never another mind: that rides `mind`, so no check that reads this field
   // can take a mind for a member. The two types differ, so a swapped assignment does not compile.
   principal: MemberPrincipal | null;
+  // The session's own id: an OAuth grant's, a key's (`key:…`), or a person's on the caller that
+  // lends for a person's view (`person:…`, ./person-context.ts `lenderOf`). A lend's `lentBy`.
   grant?: string;
   // The signed-in person of a visitor, member or not, as the boundary stamped them on the request
   // that this call serves (iterate/principal `stampedCallerOf`). Read there alone: a Request that

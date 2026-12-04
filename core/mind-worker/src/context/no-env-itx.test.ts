@@ -61,6 +61,7 @@ export class PureStatelessClass extends RpcTarget {
 export class PureStatefulFacet extends RpcTarget {
   static publicMethods = ["add", "list", "checkRoot", "batchMeta"];
   #caps;
+  #kept = {};
   constructor(caps) {
     super();
     this.#caps = caps;
@@ -98,6 +99,7 @@ export class PureStatefulFacet extends RpcTarget {
     };
   }
   forPerson(asked) {
+    const kept = this.#kept;
     if (asked?.person === "return-self") return this;
     if (asked?.person === "return-stub") return this.#caps.getItx();
     return {
@@ -106,6 +108,12 @@ export class PureStatefulFacet extends RpcTarget {
         await new Promise((r) => setTimeout(r, delayMs));
         return { who: asked?.person ?? null, path: this.#caps.path };
       },
+      // a function of the person's page: called in the call, and kept past it with dup()
+      tell: async (to, word) => {
+        kept.to = to.dup();
+        return { who: asked?.person ?? null, said: await to(word) };
+      },
+      tellAgain: async (word) => ({ said: await kept.to(word) }),
       innerNotAMethod: () => {
         const err = new Error("downstream missing method");
         err.code = "NOT_A_METHOD";
@@ -207,6 +215,34 @@ export class ContextDO extends DurableObject {
       { person, member: true },
       [[method]],
     );
+  }
+
+  async runPersonFunction(who, person) {
+    const itx = this.ctx.exports.ItxEntrypoint({ props: { who } });
+    const worker = this.#load();
+    const cls = worker.getDurableObjectClass("Stateful", {
+      props: {
+        iterateContextName: "ctx:" + who,
+        name: "todos-person",
+        path: who,
+        export: "PureStatefulFacet",
+      },
+    });
+    const facet = this.ctx.facets.get("todos-person", () => ({ class: cls }));
+    const heard = [];
+    const toThePage = (word) => {
+      heard.push(word);
+      return "heard " + word;
+    };
+    const asked = { person, member: false };
+    const cause = { chain: "c", depth: 0 };
+    const first = await facet.openAndCallAsPerson(itx, undefined, cause, asked, [
+      ["tell", toThePage, "one"],
+    ]);
+    const second = await facet.openAndCallAsPerson(itx, undefined, cause, asked, [
+      ["tellAgain", "two"],
+    ]);
+    return { first, second, heard };
   }
 
   async runOpenNull(who) {
@@ -370,6 +406,9 @@ export default {
       }
       if (action === "person") {
         return Response.json({ ok: true, value: await stub.runPersonFacet(who, args[0], method) });
+      }
+      if (action === "person-function") {
+        return Response.json({ ok: true, value: await stub.runPersonFunction(who, args[0]) });
       }
       if (action === "open-null") {
         await stub.runOpenNull(who);
@@ -572,6 +611,23 @@ test(
       });
       expect(stubLeak.ok).toBe(false);
       expect(stubLeak.error).toContain("scoped capability object");
+
+      // A person's call may carry a function of their page (core/itx/src/person-context.ts
+      // `personArgumentsOf`): the facet calls it in the call, and after it when it kept a dup
+      const told = await call({
+        action: "person-function",
+        doName: "a",
+        who: "/ctx/a",
+        args: ["bob"],
+      });
+      expect(told).toEqual({
+        ok: true,
+        value: {
+          first: { who: "bob", said: "heard one" },
+          second: { said: "heard two" },
+          heard: ["one", "two"],
+        },
+      });
 
       // open(null) cannot un-open a facet
       const openNull = await call({ action: "open-null", doName: "a", who: "/ctx/a" });

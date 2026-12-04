@@ -219,8 +219,15 @@ export const auth = {
    *
    *  The socket is no `itx`: it reads that context's log and live state, names the person on the
    *  words they send its agent and on the stop of an answer, and signs a URL for a file under its
-   *  path. Nothing else (core/configs/default/people.md, "A live view of one context"). The
-   *  session ends when the sign-in does.
+   *  path. It answers `whoami()` with the person (`{ path, principal, pageName }`; a guest is
+   *  `{ kind: "guest", actor, name }`). It calls what a facet of the context offers a person
+   *  (`forPerson(asked)`): the arguments are JSON and functions of the page, which the facet may
+   *  call and keep with `dup()`; the answer is JSON. No count is kept of such calls. And
+   *  `cd(path).provide(name, target, { onlyFromItself: true })` lends a live stub of the page
+   *  to the context under the person's own page name alone, `<whoami().pageName>.<tab>`
+   *  (`itx.page.<person>`; a guest's person is `guest_<id>`), so the context's agent reaches a guest's page as it
+   *  reaches a member's. Nothing else (core/configs/default/people.md, "A live view of one
+   *  context"). The session ends when the sign-in does.
    *
    *  `admits` names a facet of that context whose person method `admits()` says whether the
    *  person still reaches it. For a person who is no member, the platform asks it before each

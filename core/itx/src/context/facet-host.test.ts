@@ -11,7 +11,6 @@ import type { Caller } from "../caller.ts";
 import { defineItxHost } from "../host.ts";
 import { mintOnBehalfOf } from "../on-behalf-of.ts";
 import { FacetHost } from "./facet-host.ts";
-import { PERSON_CALLS_PER_MINUTE } from "./facet-public-methods.ts";
 
 const PATH = "/agents/a";
 const via = { appPage: "dash.example.com" };
@@ -146,35 +145,17 @@ test.for<{ name: string; facet: string; steps: (string | unknown[])[]; refusal: 
   expect(reached).toEqual([]);
 });
 
-test("one person has one count a minute on a context, taken before the facet is started; over it the answer is in words", async () => {
+// There was a count by person and minute here until 4 Dec 2026 (./facet-public-methods.ts).
+test("a person's calls of a person method are not counted: a guest calls as often as a member does", async () => {
   using _clock = clockAt(60_000 * 1_000);
-  const { call, started } = context();
-  // refused calls count too: the count comes first
-  await expect(call(personView(BOB), "call", ["end"])).rejects.toThrow(/not offered to a person/);
-  for (let n = 1; n < PERSON_CALLS_PER_MINUTE; n++)
-    await call(personView(BOB), "call", ["join", `page-${n}`]);
-  const over = await call(personView(BOB), "notes", ["add"]).catch((error) => error);
-  expect(errorCode(over)).toBe("PERSON_CALL_LIMIT");
-  expect(String(over)).toMatch(
-    /more than 1200 calls of a person's methods on \/agents\/a in one minute: ask again in the next minute/,
-  );
-  // `notes` was never started: the count refused the call before anything was asked of a facet
-  expect(started).toEqual(["call"]);
-  // another person, and a member, have their own
-  await expect(call(personView(EVE), "call", ["join", "eves"])).resolves.toBeDefined();
-  await expect(call(member, "call", ["end"])).resolves.toBeDefined();
-  vi.setSystemTime(60_000 * 1_001);
-  await expect(call(personView(BOB), "call", ["join", "again"])).resolves.toBeDefined();
-});
-
-// No new await or count on a path that is no person's: the lists of a first-party facet are read
-// in memory, and a member's or loaded code's call asks the facet nothing but the call itself.
-test("a member's call and loaded code's call are not counted and not held to person methods", async () => {
-  using _clock = clockAt(60_000 * 2_000);
   const { call } = context();
-  for (const caller of [member, { principal: null, app: true as const, cause }])
-    for (let n = 0; n < PERSON_CALLS_PER_MINUTE + 5; n++)
-      await expect(call(caller, "call", ["end"])).resolves.toBeDefined();
+  for (let n = 0; n < 1_500; n++)
+    await expect(call(personView(BOB), "call", ["join", `page-${n}`])).resolves.toBeDefined();
+  // and a function of the guest's page among the arguments reaches the facet's method as it is
+  const toThePage = () => {};
+  expect(await call(personView(BOB), "call", ["join", toThePage])).toMatchObject({
+    page: toThePage,
+  });
 });
 
 test("a new version's deletion takes every facet that ran, and its rows", async () => {

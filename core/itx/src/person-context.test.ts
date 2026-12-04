@@ -3,7 +3,7 @@
 // exact expression the view would send.
 import { errorCode } from "iterate/lib";
 import { expect, test, vi } from "vitest";
-import { PERSON_CALLS_PER_MINUTE, PERSON_METHOD_MAX_CHARS } from "./context/facet-public-methods.ts";
+import { PERSON_METHOD_MAX_CHARS } from "./context/facet-public-methods.ts";
 import {
   ADMITS_EVERY_MS,
   ADMITS_RETRY_MAX_MS,
@@ -16,6 +16,8 @@ import {
   PersonContextRpcTarget,
   personItxSession,
   guestOnFrame,
+  lenderOf,
+  pageNameOf,
   socketEndOf,
   principalOf,
   readsOf,
@@ -28,7 +30,7 @@ const ADA = { actor: "user_1", email: "ada@example.com" };
 /** The viewer: a person with an address who is no member. */
 const EVE = { actor: "user_2", email: "eve@example.net", name: "eve" };
 /** Another viewer: a guest. */
-const BOB = { actor: "user_9", name: "Bob", kind: "guest" };
+const BOB = { actor: "user_9", name: "Bob", kind: "guest" as const };
 /** A member's message as a member reads it, and as a person who is no member reads it. */
 const ADAS_EVENT = {
   type: "events.iterate.com/agent/message-received",
@@ -202,22 +204,218 @@ test("a facet is told of a non-member their id and name alone, of a guest that t
   });
 });
 
-// The context's own count is by person and exact (context/facet-host.test.ts). This one is the
-// socket's, taken before the view reads a call's arguments.
-test("one socket has one count a minute of calls of a person method, taken before the arguments are read; a read takes none", async () => {
+// There was a count by socket and minute here until 4 Dec 2026 (context/facet-public-methods.ts).
+test("a socket's calls of a person method are not counted", async () => {
   using _clock = clockAt(60_000 * 3_000);
-  const { target, asPerson, context } = view();
+  const { target, asPerson } = view();
   const join = ["itx", "facets", ["get", "call"], ["join", "page-1"]];
-  for (let n = 0; n < PERSON_CALLS_PER_MINUTE; n++) await target.invoke(join);
-  const overTheBound = ["itx", "facets", ["get", "call"], ["join", { onTrack: () => {} }]];
-  for (const call of [join, overTheBound, "itx.kv.get('k')"])
-    expect(refusalOf(() => target.invoke(call))).toBe("PERSON_CALL_LIMIT");
-  expect(asPerson).toHaveBeenCalledTimes(PERSON_CALLS_PER_MINUTE);
-  await target.invoke("itx.facets.get('agent').liveSnapshot()");
-  expect(context.invoke).toHaveBeenCalledTimes(1);
-  vi.setSystemTime(60_000 * 3_001);
-  await target.invoke(join);
-  expect(asPerson).toHaveBeenCalledTimes(PERSON_CALLS_PER_MINUTE + 1);
+  for (let n = 0; n < 1_500; n++) await target.invoke(join);
+  expect(asPerson).toHaveBeenCalledTimes(1_500);
+});
+
+test("a person method's arguments are the view's own copy of the JSON, with each function of the page in its place", async () => {
+  const { target, asPerson } = view();
+  // a stub of capnweb answers a stub for any name: reading one would call the page
+  const read = vi.fn();
+  const stub = (fn: () => void) =>
+    new Proxy(fn, { get: (_fn, name) => (read(name), () => {}) }) as () => void;
+  const [to, onTrack, last] = [stub(() => {}), stub(() => {}), stub(() => {})];
+  const options = { onTrack, seats: 4, note: undefined, tracks: [undefined, { id: "t1" }] };
+  await target.invoke(["itx", "facets", ["get", "call"], ["open", "tab-1", to, options, [last]]]);
+  const [[expression, call, personMethod]] = asPerson.mock.calls as [[unknown[], string, true]];
+  expect({ call, personMethod }).toEqual({ call: `${PATH}#call.open`, personMethod: true });
+  expect(expression).toEqual([
+    "itx",
+    "builtins",
+    "facets",
+    ["get", "call"],
+    ["open", "tab-1", to, { onTrack, seats: 4, tracks: [null, { id: "t1" }] }, [last]],
+  ]);
+  const [, , sentTo, sentOptions, [sentLast]] = expression[4] as [
+    string,
+    string,
+    unknown,
+    { onTrack: unknown },
+    [unknown],
+  ];
+  // the page's own functions, not copies or wrappers: the facet's `dup()` keeps the page's stub
+  expect([sentTo === to, sentOptions.onTrack === onTrack, sentLast === last]).toEqual([
+    true,
+    true,
+    true,
+  ]);
+  expect(sentOptions).not.toBe(options);
+  expect(read).not.toHaveBeenCalled();
+});
+
+test("a function among the arguments counts as a null against the bound", async () => {
+  const { target, asPerson } = view();
+  // ["x…x",null] is the text, two quotes, a comma, a null and two brackets
+  const fits = "x".repeat(PERSON_METHOD_MAX_CHARS - 9);
+  await target.invoke(["itx", "facets", ["get", "call"], ["open", fits, () => {}]]);
+  expect(asPerson).toHaveBeenCalledOnce();
+  expect(
+    refusalOf(() =>
+      target.invoke(["itx", "facets", ["get", "call"], ["open", `${fits}x`, () => {}]]),
+    ),
+  ).toBe("INVALID_INPUT");
+});
+
+test("whoami answers the person as the socket knows them, and the one context", () => {
+  expect(view(BOB.actor, undefined, BOB).target.whoami()).toStrictEqual({
+    path: PATH,
+    principal: { actor: "user_9", name: "Bob", kind: "guest" },
+    pageName: "itx.page.guest_user_9",
+  });
+  expect(view(EVE.actor, undefined, EVE).target.whoami()).toStrictEqual({
+    path: PATH,
+    principal: EVE,
+    pageName: "itx.page.eve_example_net",
+  });
+});
+
+// @iterate-com/stdlib's own making of the name, as its ui/start/index.js has it (4 Dec 2026): the
+// other of the pair that `pageNameOf` is one of. A page that reads no `whoami().pageName` lends
+// under this, and a lend under any other name than the view's is refused.
+function stdlibPageNameOf(who: { principal: Record<string, unknown> }): string {
+  const reserved = new Set(["constructor", "prototype", "__proto__"]);
+  const segment = (raw: unknown, fallback: string) => {
+    const lower = String(raw || "")
+      .trim()
+      .toLowerCase();
+    if (reserved.has(lower)) return fallback;
+    const cleaned = lower.replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "");
+    if (!cleaned || reserved.has(cleaned)) return fallback;
+    return /^[0-9]/.test(cleaned) ? `_${cleaned}` : cleaned;
+  };
+  const person = (() => {
+    const principal = who.principal;
+    if (principal.kind === "guest") {
+      const id = principal.actor || principal.name;
+      return id ? `guest_${segment(id, "anon")}` : "guest";
+    }
+    if (principal.kind === "mind") {
+      const host = principal.hostname || principal.actor || principal.name;
+      return host ? `mind_${segment(host, "peer")}` : "mind";
+    }
+    const email = typeof principal.email === "string" ? principal.email.trim() : "";
+    if (email) return segment(email, "member");
+    const actor = typeof principal.actor === "string" ? principal.actor.trim() : "";
+    if (actor) return `guest_${segment(actor, "anon")}`;
+    return "guest";
+  })();
+  return `itx.page.${person}`;
+}
+
+test.for([
+  { userId: "user_1", email: " Ada.L+x@Example.com ", name: "ada.l", method: "email" as const },
+  { userId: "user_2", email: "9lives@example.com", name: "9lives", method: "passkey" as const },
+  { userId: "user_9", email: "" as const, name: "Bob", method: "guest" as const },
+  { userId: "__proto__", email: "" as const, name: "constructor", method: "guest" as const },
+  // a member of another mind: on a person's view their principal has no kind and no hostname
+  {
+    userId: "mind:Other.Example:user_4",
+    email: "" as const,
+    name: "other.example",
+    method: "mind" as const,
+    mind: { id: "mind_7", hostname: "other.example", userId: "user_4" },
+  },
+])(
+  "a person who signed in by $method lends under one name, by the view's making and by stdlib's ($userId)",
+  (person) => {
+    const principal = principalOf(person);
+    const { pageName } = view(principal.actor, undefined, principal).target.whoami();
+    expect(pageName).toBe(stdlibPageNameOf({ principal }));
+  },
+);
+
+test.for([
+  { who: BOB, own: "itx.page.guest_user_9" },
+  { who: EVE, own: "itx.page.eve_example_net" },
+  // a member of another mind has no address: named as a guest is, by their id
+  { who: { actor: "mind:Other.Example", name: "other.example" }, own: "itx.page.guest_mind_other_example" },
+  { who: { actor: "9-lives", name: "Nine" }, own: "itx.page.guest__9_lives" },
+  { who: { actor: "__proto__", name: "P" }, own: "itx.page.guest_anon" },
+  { who: { actor: "user_3", email: " Ada.L+x@Example.com " }, own: "itx.page.ada_l_x_example_com" },
+])("a person's own page name is $own", ({ who, own }) => {
+  expect(pageNameOf(who)).toBe(own);
+});
+
+test("a person lends a live stub of their page under their own page name, only from itself, after the gate", async () => {
+  const said: string[] = [];
+  const gate = async () => void said.push("asked");
+  const { target, context } = view(BOB.actor, gate, BOB);
+  context.provide.mockImplementation(async () => (said.push("lent"), "handle"));
+  const page = () => {};
+  expect(
+    await target
+      .cd(PATH)
+      .provide("itx.page.guest_user_9.tab_1", page, { onlyFromItself: true, description: "Bob's tab" }),
+  ).toBe("handle");
+  // as steps, with no options, and deeper under the name
+  await target.provide(["itx", "page", "guest_user_9", "tab_2", "canvas"], page);
+  expect(said).toEqual(["asked", "lent", "asked", "lent"]);
+  expect(context.provide.mock.calls).toEqual([
+    ["itx.page.guest_user_9.tab_1", page, { description: "Bob's tab", onlyFromItself: true }],
+    ["itx.page.guest_user_9.tab_2.canvas", page, { onlyFromItself: true }],
+  ]);
+  expect(context.provide.mock.calls[0]![1]).toBe(page);
+});
+
+test("a lend is refused when the person no longer reaches the context", async () => {
+  const gate = async () => {
+    throw Object.assign(new Error("your access to this context ended"), { code: "FORBIDDEN" });
+  };
+  const { target, context } = view(BOB.actor, gate, BOB);
+  await expect(target.provide("itx.page.guest_user_9.tab_1", () => {})).rejects.toThrow(
+    "your access to this context ended",
+  );
+  expect(context.provide).not.toHaveBeenCalled();
+});
+
+test.for<{ name: string; lend: unknown[]; code: string; says?: RegExp }>([
+  {
+    name: "a member's page name",
+    lend: ["itx.page.ada_example_com.tab_1", () => {}],
+    code: "FORBIDDEN",
+    says: /lends under the person's own page name alone: itx\.page\.guest_user_9\.<tab>/,
+  },
+  { name: "another guest's page name", lend: ["itx.page.guest_user_8.tab_1", () => {}], code: "FORBIDDEN" },
+  { name: "a name that starts as their own", lend: ["itx.page.guest_user_90.tab_1", () => {}], code: "FORBIDDEN" },
+  { name: "their page name itself, with no tab", lend: ["itx.page.guest_user_9", () => {}], code: "FORBIDDEN" },
+  { name: "a name the context's code calls", lend: ["itx.slack", () => {}], code: "FORBIDDEN" },
+  { name: "a name of the platform's", lend: ["itx.secrets", () => {}], code: "FORBIDDEN" },
+  { name: "a call step under their own name", lend: ["itx.page.guest_user_9.get('tab_1')", () => {}], code: "FORBIDDEN" },
+  { name: "what is no name", lend: [{ match: "itx.page.guest_user_9.tab_1" }, () => {}], code: "FORBIDDEN" },
+  { name: "text that is no expression", lend: ["itx.page.guest_user_9.", () => {}], code: "FORBIDDEN" },
+  { name: "a row with an expression target", lend: ["itx.page.guest_user_9.tab_1", "itx.cd('/')"], code: "FORBIDDEN", says: /a live stub alone/ },
+  { name: "a row with a target in steps", lend: ["itx.page.guest_user_9.tab_1", ["itx", "kv"]], code: "FORBIDDEN" },
+  { name: "the null that removes a row", lend: ["itx.page.guest_user_9.tab_1", null], code: "FORBIDDEN" },
+  { name: "a fetch route", lend: ["itx.page.guest_user_9.tab_1", () => {}, { fetchRoute: { fetchRouteName: "r" } }], code: "INVALID_INPUT" },
+  { name: "onlyFromItself unsaid", lend: ["itx.page.guest_user_9.tab_1", () => {}, { onlyFromItself: false }], code: "INVALID_INPUT" },
+  { name: "a description over 500 characters", lend: ["itx.page.guest_user_9.tab_1", () => {}, { description: "d".repeat(501) }], code: "INVALID_INPUT" },
+])("a lend of $name is refused", ({ lend, code, says }) => {
+  const { target, context } = view(BOB.actor, undefined, BOB);
+  const [name, stub, options] = lend;
+  const refused = (() => {
+    try {
+      void target.provide(name, stub, options);
+    } catch (error) {
+      return error;
+    }
+  })();
+  expect(errorCode(refused)).toBe(code);
+  if (says) expect(String(refused)).toMatch(says);
+  expect(context.provide).not.toHaveBeenCalled();
+});
+
+test("who lends a person's lend is the person: no principal, their own lender's id, and their name beside it", () => {
+  const onBehalfOf = { principal: BOB, via };
+  expect(lenderOf(onBehalfOf)).toStrictEqual({
+    principal: null,
+    grant: "person:user_9",
+    onBehalfOf,
+  });
 });
 
 test("a subscription takes the page's live callback under a name the kernel mints", async () => {
@@ -544,8 +742,28 @@ test.for<{ name: string; act: (target: PersonContextRpcTarget) => unknown; code:
     code: "FORBIDDEN",
   },
   {
-    name: "invoke of a person method with a callback of the page's",
-    act: (t) => t.invoke(["itx", "facets", ["get", "call"], ["join", { onTrack: () => {} }]]),
+    name: "invoke of a person method with an instance of a class",
+    act: (t) => t.invoke(["itx", "facets", ["get", "call"], ["join", { at: new Date(0) }]]),
+    code: "INVALID_INPUT",
+  },
+  {
+    name: "invoke of a person method with a stream beside a function",
+    act: (t) =>
+      t.invoke(["itx", "facets", ["get", "call"], ["join", () => {}, new ReadableStream()]]),
+    code: "INVALID_INPUT",
+  },
+  {
+    name: "invoke of a person method with a number that JSON has not",
+    act: (t) => t.invoke(["itx", "facets", ["get", "call"], ["join", { ttlS: Infinity }]]),
+    code: "INVALID_INPUT",
+  },
+  {
+    name: "invoke of a person method with a cycle",
+    act: (t) => {
+      const page: Record<string, unknown> = {};
+      page.self = page;
+      return t.invoke(["itx", "facets", ["get", "call"], ["join", page]]);
+    },
     code: "INVALID_INPUT",
   },
   {
@@ -690,6 +908,7 @@ test.for<{ name: string; act: (target: PersonContextRpcTarget) => unknown; code:
   expect(refusalOf(() => act(target))).toBe(code);
   expect(context.invoke).not.toHaveBeenCalled();
   expect(context.subscribe).not.toHaveBeenCalled();
+  expect(context.provide).not.toHaveBeenCalled();
   expect(asPerson).not.toHaveBeenCalled();
 });
 
@@ -1160,10 +1379,15 @@ test("a guest is named as who asked by their id and the name they typed, marked 
 
 /** The view over stand-ins for the context. `viewer`: the id of a person who is no member, who
  *  reads as one; with none, the view hands on every value as it is, as for a member. */
-function view(viewer?: string, gate?: () => Promise<void>) {
+function view(
+  viewer?: string,
+  gate?: () => Promise<void>,
+  who: ConstructorParameters<typeof PersonContextRpcTarget>[1] = EVE,
+) {
   const context = {
     invoke: vi.fn(async (..._args: unknown[]): Promise<unknown> => "answer"),
     subscribe: vi.fn(async (..._args: unknown[]) => "handle"),
+    provide: vi.fn(async (..._args: unknown[]): Promise<unknown> => "handle"),
   };
   const asPerson = vi.fn(async (..._args: unknown[]): Promise<unknown> => "as the person");
   return {
@@ -1171,7 +1395,8 @@ function view(viewer?: string, gate?: () => Promise<void>) {
     asPerson,
     target: new PersonContextRpcTarget(
       PATH,
-      context as unknown as ConstructorParameters<typeof PersonContextRpcTarget>[1],
+      who,
+      context as unknown as ConstructorParameters<typeof PersonContextRpcTarget>[2],
       asPerson,
       viewer ? (value) => asAPersonReads(value, viewer) : (value) => value,
       gate,

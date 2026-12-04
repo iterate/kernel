@@ -14,15 +14,32 @@
 // a token on the call's cause that names them (on-behalf-of.ts), which every append it makes
 // verifies and stamps as `source.onBehalfOf`. Each says who asked or holds, never what they may do.
 //
-// A PERSON METHOD. A facet's class may name methods that a person may call (iterate/sdk
-// `FacetDurableObject.personMethods`). The view takes one such call as an expression and sends it
-// as the person, who is then named twice: on the kernel's own record of the call (`Caller.
-// onBehalfOf`), which holds the call to the class's person methods, counts it, and is what the
+// A PERSON METHOD. A facet may offer a person some methods: those of the object that its
+// `forPerson(asked)` answers (iterate/sdk). The view takes one such call as an expression and
+// sends it as the person, who is then named twice: on the kernel's own record of the call
+// (`Caller.onBehalfOf`), which holds the call to what the facet offers a person and is what the
 // facet's `onBehalfOf()` answers (./context/facet-host.ts `handle`); and on the token, for the
 // stamp of what the facet appends. A person who is no member is named there by what another
 // person's view reads of them (`asAFacetIsTold`), so no address of theirs reaches a facet's code.
-// The arguments and the answer are JSON within one bound (`PERSON_METHOD_MAX_CHARS`), so no stub
-// crosses either way. The view decides nothing else of such a call: the facet does.
+// The arguments are JSON within one bound (`PERSON_METHOD_MAX_CHARS`), and functions of the page
+// among them, each a live stub that the facet may call and keep (`personArgumentsOf`): a canvas
+// pushes to a guest's tab as it does to a member's. What the facet says to such a function is
+// the facet's own word, and is not read as the view's answers are (`asAPersonReads`). The answer
+// is JSON within the same bound: no stub of the facet crosses to the page. NO COUNT is kept of a
+// person's calls since 4 Dec 2026 (Jonas, of guests: "guests should be super privileged"): whom
+// the app's answer let onto the context calls as often as a member does. The view decides nothing
+// else of such a call: the facet does.
+//
+// WHO THE PERSON IS, AND WHAT THEY LEND. `whoami()` answers the person as this socket knows them
+// (`{ path, principal, pageName }`; a guest is `{ kind: "guest", actor, name }`). `provide` lends a live
+// stub of the page to the context, as a member's page lends its tab, so that the context's agent
+// reaches the page (@iterate-com/stdlib `startPage`: `itx.page.<person>.<tab>`). Two things hold
+// it to what is the person's own. THE NAME is under the person's own page name alone
+// (`pageNameOf`): never a name that the context's code calls, where a lent stub would get the
+// calls and their arguments, and never another person's page. THE LEND takes the name only from
+// itself: its lender is the person (`lenderOf`), so a lend never replaces one that another
+// lender holds. It ends with the session, and the view asks whether the person still reaches the
+// context before it lends (`admissionOf`).
 //
 // WHAT THE VIEW APPENDS. Two events alone, each rebuilt from the fields it parsed, so nothing else
 // the page wrote (a key, a `source`, another field) lands: the stop of an answer, in the
@@ -38,7 +55,7 @@
 // what a member reads anywhere. It covers what the platform stamps and the states made from it,
 // not words: an address that somebody wrote into a message stays in the message.
 import { RpcTarget } from "capnweb";
-import { type ItxExpression } from "iterate/expression";
+import { type ItxExpression, parseItxExpressionPrefix } from "iterate/expression";
 import { codedError, errorCode, releaseRpcSessions, resolveContextPath } from "iterate/lib";
 import {
   nameInEmail,
@@ -51,7 +68,7 @@ import {
 import { z } from "zod";
 import type { Caller } from "./caller.ts";
 import { newChain } from "./cause.ts";
-import { PERSON_METHOD_MAX_CHARS, PersonCallCount } from "./context/facet-public-methods.ts";
+import { PERSON_METHOD_MAX_CHARS } from "./context/facet-public-methods.ts";
 import { DurableObjectNameCodec } from "./context/paths.ts";
 import { contexts, itxHost } from "./host.ts";
 import { IterateContextRpcTarget } from "./iterate-context.ts";
@@ -59,9 +76,16 @@ import { mintOnBehalfOf } from "./on-behalf-of.ts";
 import { SessionTeardown, serveSession } from "./session.ts";
 import { unavailableError } from "./unavailable.ts";
 
-/** What the view reaches of its context: reads as the session's caller, which names nobody, and a
- *  subscription as that caller with the person beside it (WHO CALLS, above). */
-type ContextReach = Pick<IterateContextRpcTarget, "invoke" | "subscribe">;
+/** What the view reaches of its context: reads as the session's caller, which names nobody, a
+ *  subscription as that caller with the person beside it (WHO CALLS, above), and a lend whose
+ *  lender is the person (`lenderOf`). */
+type ContextReach = Pick<IterateContextRpcTarget, "invoke" | "subscribe"> & {
+  provide(
+    name: string,
+    target: Parameters<IterateContextRpcTarget["provide"]>[1],
+    options: { description?: string; onlyFromItself: true },
+  ): Promise<unknown>;
+};
 /** One call at the context that names the person as who asked; `call` names a facet call.
  *  `personMethod`: the call is one of a facet's person methods (A PERSON METHOD, above). */
 type CallAsPerson = (
@@ -97,6 +121,16 @@ const PersonMethodCall = z.tuple([
   z.tuple([z.literal("get"), z.string().regex(/^[A-Za-z0-9_.-]+$/)]),
   z.tuple([z.string().min(1).max(100)], z.unknown()),
 ]);
+
+// A lend's options on a person's view. `onlyFromItself` is how every lend of the view is made:
+// a page may say it, and cannot unsay it.
+const ProvideOptions = z
+  .object({
+    onlyFromItself: z.literal(true).optional(),
+    description: z.string().max(500).optional(),
+  })
+  .strict()
+  .optional();
 
 const ReadEventsArgs = z.tuple([
   z.number().optional(),
@@ -164,8 +198,8 @@ const STOP_OF_AN_ANSWER = {
 /** A value as the view's person reads it: `asAPersonReads` for them, or as it is for a member. */
 type Reads = (value: unknown) => unknown;
 
-/** Before the view's own writes (a message to the agent, the stop of an answer): throws when the
- *  person no longer reaches the context (`admissionOf`). A facet's person method
+/** Before the view's own writes (a message to the agent, the stop of an answer, a lend): throws
+ *  when the person no longer reaches the context (`admissionOf`). A facet's person method
  *  is the facet's own to refuse, and a presence status writes nothing to the log. */
 type Admitted = () => Promise<void>;
 
@@ -180,17 +214,18 @@ type LiveCallback = ((events: unknown, range: unknown) => unknown) & {
 
 export class PersonContextRpcTarget extends RpcTarget {
   readonly #path: string;
+  readonly #who: Principal;
   readonly #context: ContextReach;
   readonly #asPerson: CallAsPerson;
-  // this socket's calls of a person method, counted before their arguments are read
-  readonly #personCalls = new PersonCallCount();
   readonly #admitted: Admitted;
 
-  /** `reads`: how the person reads each answer and each batch of events (WHAT THE PERSON READS
+  /** `who`: the person, as `whoami()` answers them and as their page name is made.
+   *  `reads`: how the person reads each answer and each batch of events (WHAT THE PERSON READS
    *  OF OTHER PEOPLE, above). It wraps each call into the context here, so no method below
    *  can leave it out. */
   constructor(
     path: string,
+    who: Principal,
     context: ContextReach,
     asPerson: CallAsPerson,
     reads: Reads,
@@ -198,9 +233,12 @@ export class PersonContextRpcTarget extends RpcTarget {
   ) {
     super();
     this.#path = path;
+    this.#who = who;
     this.#admitted = admitted;
     this.#context = {
       invoke: async (call, ...args) => reads(await context.invoke(call, ...args)),
+      // what the context's callers say to the page's stub is theirs to say, as to a member's page
+      provide: (...lend) => context.provide(...lend),
       subscribe: (input) =>
         context.subscribe({
           ...input,
@@ -220,6 +258,45 @@ export class PersonContextRpcTarget extends RpcTarget {
   cd(path: unknown): PersonContextRpcTarget {
     this.#ownPath(path, "cd");
     return this;
+  }
+
+  /** Who this socket's person is, the one context it reaches, and the name under which they lend
+   *  (WHO THE PERSON IS, above). `pageName` is the one source of that name: a page lends under
+   *  what it reads here, so no copy of `pageNameOf` in a page's code can come to disagree with
+   *  it and have every lend refused. */
+  whoami(): { path: string; principal: Principal; pageName: string } {
+    return { path: this.#path, principal: this.#who, pageName: pageNameOf(this.#who) };
+  }
+
+  /** Lends a live stub of the page under the person's own page name
+   *  (`itx.page.<person>.<tab>`, `pageNameOf`), until the handle is disposed of or the session
+   *  ends. The lend takes the name only from itself, said or not (WHAT THEY LEND, above). */
+  provide(name: unknown, target: unknown, options?: unknown): Promise<unknown> {
+    const { description } =
+      wireInput(
+        ProvideOptions,
+        options,
+        "provide(name, target, { onlyFromItself?, description? })",
+      ) ?? {};
+    const own = pageNameOf(this.#who);
+    const lent = nameUnder(name, own);
+    if (!lent)
+      throw codedError(
+        "FORBIDDEN",
+        `provide on a person's view lends under the person's own page name alone: ${own}.<tab>`,
+      );
+    // a row (an expression, or the null that removes one) is the context's own to write
+    const isLiveStub = !!target && typeof target !== "string" && !Array.isArray(target);
+    if (!isLiveStub)
+      throw codedError("FORBIDDEN", "provide on a person's view lends a live stub alone");
+    return this.#admitted().then(() =>
+      // The cast: the check above left an object or a function, which is what capnweb hands
+      // over for a stub, and the kernel's lend refuses anything else.
+      this.#context.provide(lent, target as Parameters<ContextReach["provide"]>[1], {
+        ...(description && { description }),
+        onlyFromItself: true,
+      }),
+    );
   }
 
   readEvents(...args: unknown[]): Promise<unknown> {
@@ -263,8 +340,8 @@ export class PersonContextRpcTarget extends RpcTarget {
 
   /** `itx.facets.get('<name>').liveSnapshot()`, `….liveChangesSince(<rev>)` or `….snapshot()`, as
    *  that exact text; or one
-   *  person method of a facet, as `["itx", "facets", ["get", name], [method, ...args]]`
-   *  (A PERSON METHOD, above). */
+   *  person method of a facet, as `["itx", "facets", ["get", name], [method, ...args]]`, whose
+   *  arguments are JSON and functions of the page (A PERSON METHOD, above). */
   invoke(call: unknown, ...args: unknown[]): Promise<unknown> {
     const match = typeof call === "string" && args.length === 0 && SNAPSHOT_TEXT.exec(call);
     if (match) {
@@ -277,7 +354,6 @@ export class PersonContextRpcTarget extends RpcTarget {
         changes ? [changes, Number(rev)] : [read],
       ]);
     }
-    this.#personCalls.count("this socket", this.#path);
     const personMethod = args.length === 0 ? PersonMethodCall.safeParse(call) : undefined;
     if (!personMethod?.success)
       throw codedError(
@@ -285,17 +361,17 @@ export class PersonContextRpcTarget extends RpcTarget {
         'invoke on a person\'s view takes `itx.facets.get(\'<name>\').liveSnapshot()`, `….liveChangesSince(<rev>)` or `….snapshot()` as text, or one method that a facet offers a person, as ["itx", "facets", ["get", name], [method, ...args]]',
       );
     const [, , [, facet], [method, ...methodArgs]] = personMethod.data;
-    const json = jsonOf(methodArgs);
-    if (!json || json.length > PERSON_METHOD_MAX_CHARS)
+    const sent = personArgumentsOf(methodArgs);
+    if (!sent || sent.chars > PERSON_METHOD_MAX_CHARS)
       throw codedError(
         "INVALID_INPUT",
-        json
-          ? `the arguments of ${facet}.${method} are ${json.length} characters of JSON, over the ${PERSON_METHOD_MAX_CHARS} that a person's call may carry`
-          : `the arguments of ${facet}.${method} are not JSON: a person's call carries plain data, never a callback or a stub`,
+        sent
+          ? `the arguments of ${facet}.${method} are ${sent.chars} characters of JSON, over the ${PERSON_METHOD_MAX_CHARS} that a person's call may carry`
+          : `the arguments of ${facet}.${method} are not JSON and functions: a person's call carries plain data and the page's own functions, never bytes, a stream or another object`,
       );
     return this.#asPerson(
-      // the arguments as their JSON says them: what was measured is what the facet gets
-      ["itx", "builtins", "facets", ["get", facet], [method, ...JSON.parse(json)]],
+      // the view's own copy of the arguments: what was measured is what the facet gets
+      ["itx", "builtins", "facets", ["get", facet], [method, ...sent.args]],
       `${this.#path}#${facet}.${method}`,
       true,
     );
@@ -538,11 +614,21 @@ export async function personItxSession(args: {
         (promise) => ctx.waitUntil(promise),
         { principal: null, onBehalfOf },
       );
+      // the person's lends: who lends is the person, and a lend ends with this session
+      const lender = new IterateContextRpcTarget(
+        contexts(),
+        DurableObjectNameCodec.address(path),
+        teardown,
+        (promise) => ctx.waitUntil(promise),
+        lenderOf(onBehalfOf),
+      );
       return new PersonContextRpcTarget(
         path,
+        onBehalfOf.principal,
         {
           invoke: (call, ...callArgs) => reads.invoke(call, ...callArgs),
           subscribe: (input) => holder.subscribe(input),
+          provide: (name, target, options) => lender.provide(name, target, options),
         },
         asPerson,
         asThePersonReads,
@@ -852,6 +938,69 @@ function jsonOf(value: unknown): string {
   }
 }
 
+/** A function among a person method's arguments, while the rest is measured as JSON. */
+class FunctionOfThePage {
+  readonly sent: unknown;
+  constructor(sent: unknown) {
+    this.sent = sent;
+  }
+}
+
+/** A PERSON METHOD'S ARGUMENTS, AS THE FACET GETS THEM: the view's own copy of what JSON holds
+ *  (`isJsonNode`), with each function of the page in its place, and the characters of its JSON,
+ *  in which a function counts as a null. Nothing when a value is anything else (bytes, a stream,
+ *  an instance of a class), or has a cycle or a depth that the runtime cannot walk. As JSON has
+ *  it, an absent value is left out of an object and is null in an array.
+ *  A function is what capnweb hands over for a callback or a target of the page: a callable stub.
+ *  It is never read here, not even by `JSON.stringify`, which asks every object for a `toJSON`
+ *  and so would call the page. It goes to the facet as a member's goes, and lasts as long: the
+ *  session lets it go when the call returns, unless the facet kept it (`dup()`). */
+function personArgumentsOf(methodArgs: unknown[]): { args: unknown[]; chars: number } | undefined {
+  const above = new Set<unknown>();
+  let functions = 0;
+  const copyOf = (value: unknown, inArray: boolean): unknown => {
+    if (typeof value === "function") {
+      functions += 1;
+      return new FunctionOfThePage(value);
+    }
+    if (!isJsonNode(value)) throw new TypeError("not JSON");
+    if (value === undefined) return inArray ? null : undefined;
+    if (typeof value !== "object" || !value) return value;
+    if (above.has(value)) throw new TypeError("a cycle");
+    above.add(value);
+    const copy = Array.isArray(value)
+      ? Array.from(value, (item) => copyOf(item, true))
+      : Object.fromEntries(
+          Object.entries(value)
+            .map(([key, field]) => [key, copyOf(field, false)])
+            .filter(([, field]) => field !== undefined),
+        );
+    above.delete(value);
+    return copy;
+  };
+  /** Each function back in its place, in the copy itself. */
+  const withFunctions = (value: unknown): unknown => {
+    if (value instanceof FunctionOfThePage) return value.sent;
+    if (Array.isArray(value)) return value.map(withFunctions);
+    if (!isJsonObject(value)) return value;
+    for (const [key, field] of Object.entries(value)) value[key] = withFunctions(field);
+    return value;
+  };
+  try {
+    // the cast: `copyOf` of an array answers an array
+    const copy = copyOf(methodArgs, true) as unknown[];
+    const json = JSON.stringify(copy, (_key, item: unknown) =>
+      item instanceof FunctionOfThePage ? null : item,
+    );
+    // With no function, the arguments as their JSON says them, as before functions crossed.
+    if (!functions) return { args: JSON.parse(json), chars: json.length };
+    return { args: copy.map(withFunctions), chars: json.length };
+  } catch {
+    // not what a person's call carries, a cycle, or too deep a value for the runtime's stack
+    return undefined;
+  }
+}
+
 /** A PERSON METHOD'S ANSWER, AS THE PAGE GETS IT: the JSON it is, within the bound of the
  *  arguments. Anything else (a stub, a stream, a function, a cycle) is refused in words and logged
  *  for the facet's author, who alone can change it: a stub would be a reach into the facet that
@@ -913,6 +1062,58 @@ function canonicalPathOf(path: string | null): string | null {
     return DurableObjectNameCodec.parse(path).path;
   } catch {
     return null;
+  }
+}
+
+/** WHO LENDS WHAT A PERSON'S VIEW LENDS: nobody the context knows as a member (no principal), the
+ *  person beside it, and a lender's id that is the person's, where a member's lend has their
+ *  OAuth grant and a key's its key. The id is what the rule's `lentBy` holds, and what a lend
+ *  that takes its name only from itself is compared by (./context/rpc-stubs.ts
+ *  `appendAtAttach`): the same person lends again from a new socket, and nobody else takes the
+ *  name while that lend holds. It stamps nothing: a grant is stamped beside a principal alone
+ *  (./caller.ts `stampCaller`). */
+export function lenderOf(onBehalfOf: { principal: Principal; via: { appPage: string } }): Caller {
+  return { principal: null, grant: `person:${onBehalfOf.principal.actor}`, onBehalfOf };
+}
+
+/** A PERSON'S OWN PAGE NAME, under which their view lends: `itx.page.<person>`, where the person
+ *  is as @iterate-com/stdlib's `startPage` names them from `whoami()` (ui/start/index.js
+ *  `personFromWhoami`): their address with every character but a letter, a digit and "_" made
+ *  "_", or, with no address (a guest, a member of another mind), `guest_<id>`. So a guest's name
+ *  is never a member's. Two addresses may make one name: then the first lend holds it, since each
+ *  takes the name only from itself.
+ *  A PAIR WITH STDLIB'S COPY, which serves a member's own itx. For every principal that a
+ *  person's view has (`principalOf`) the two agree: stdlib's `mind_<hostname>` is for a principal
+ *  of kind "mind", which the view never has (a member of another mind is `{ actor, name }` here).
+ *  A page reads the name from `whoami().pageName` instead of making it, so a change of either
+ *  copy refuses no lend. */
+export function pageNameOf(who: Principal): string {
+  const reserved = ["constructor", "prototype", "__proto__"];
+  const segment = (text: string, otherwise: string) => {
+    const lower = text.trim().toLowerCase();
+    const cleaned = lower.replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "");
+    if (!cleaned || reserved.includes(lower) || reserved.includes(cleaned)) return otherwise;
+    return /^[0-9]/.test(cleaned) ? `_${cleaned}` : cleaned;
+  };
+  const email = who.email?.trim();
+  return `itx.page.${email ? segment(email, "member") : `guest_${segment(who.actor, "anon")}`}`;
+}
+
+/** `name`, given as text or as steps, as one dotted name when it is under `own` (`<own>.<a
+ *  name>`, and any names after it); else nothing. A step that is a call (`get('x')`) is no name. */
+function nameUnder(name: unknown, own: string): string | undefined {
+  if (typeof name !== "string" && !Array.isArray(name)) return undefined;
+  try {
+    // the cast: the parse throws for what is no expression
+    const steps = parseItxExpressionPrefix(name as ItxExpression);
+    const ownSteps = own.split(".");
+    const under =
+      steps.length > ownSteps.length &&
+      steps.every((step) => typeof step === "string") &&
+      ownSteps.every((step, index) => steps[index] === step);
+    return under ? steps.join(".") : undefined;
+  } catch {
+    return undefined;
   }
 }
 

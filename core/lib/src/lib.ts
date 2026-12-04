@@ -31,7 +31,6 @@
 type ErrorCode =
   | "SCHEDULE_LIMIT" // bounded pending/failed scheduled batches per context
   | "WATCH_LIMIT" // itx.contexts.watch: the session holds its 64 watches, or the mind's catalog its 512 different live queries (core/itx/src/context/reactive-catalog.ts `CATALOG_LIMITS`): dispose a watch first
-  | "PERSON_CALL_LIMIT" // one person's calls of person methods on one context, over the count for a minute (core/itx/src/context/facet-public-methods.ts): ask again in the next minute
   | "INVALID_INPUT"
   | "IDENTITY_CONFLICT" // verified login cannot replace another linked identity
   | "GRANT_NOT_FOUND" // a caller may revoke only a grant in their own inventory

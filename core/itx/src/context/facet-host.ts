@@ -43,7 +43,6 @@ import {
   FacetHandle,
   isMissingRpcMethod,
 } from "./dispatch.ts";
-import { PersonCallCount } from "./facet-public-methods.ts";
 import {
   assertFacetSourceWithinCeiling,
   loadedIdentityChanges,
@@ -644,11 +643,10 @@ export class FacetHost {
   handle(name: string, spec?: FacetSpec): FacetHandle {
     const facetHandle = new FacetHandle((called) => {
       // A person's view asks as a caller with no principal that names a person. Its call is
-      // counted first, before anything is made of its arguments or asked of a facet, and is held
-      // to the facet's person methods (`#callOn`).
+      // held to the facet's person methods (`#callOn`), and is not counted
+      // (./facet-public-methods.ts).
       const caller = this.#deps.caller();
       const person = caller.principal ? undefined : caller.onBehalfOf?.principal;
-      if (person) this.#personCalls.count(person.actor, this.#deps.path);
       // A first-party facet is the Worker's own code. Loaded code's `fetch` is told who asks by
       // the call's caller, never by the Request that the calling code built.
       const itxExpressionSteps = firstPartyFacetClassOf(name)
@@ -686,9 +684,6 @@ export class FacetHost {
     this.#facetAddressByFacetHandle.set(facetHandle, { name, spec });
     return facetHandle;
   }
-
-  // by person, for all the person methods of this context together (`PersonCallCount`)
-  readonly #personCalls = new PersonCallCount();
 
   hostsLoadedCode(facetHandle: FacetHandle): boolean {
     const facetAddress = this.#facetAddressByFacetHandle.get(facetHandle);

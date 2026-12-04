@@ -5,6 +5,7 @@ import { expect, test } from "vitest";
 import type { Caller } from "./caller.ts";
 import { DurableObjectNameCodec } from "./context/paths.ts";
 import { RPC_STUB_PAGER_WEBSOCKET_HEADER } from "./context/rpc-stubs.ts";
+import { lenderOf } from "./person-context.ts";
 import { defineItxHost } from "./host.ts";
 import { IterateContextRpcTarget, type IterateContextNamespace } from "./iterate-context.ts";
 import { SessionTeardown } from "./session.ts";
@@ -89,6 +90,42 @@ test("a lend that takes the name only from itself sends its lender in the attach
   });
 });
 
+// A person's view lends as the person (./person-context.ts `lenderOf`): a guest's page is lent to
+// the context's agent as a member's is.
+test("a person's lend takes its name only from itself by the person's own lender's id, and its rows are stamped with the person", async () => {
+  const bob = { actor: "user_9", name: "Bob", kind: "guest" as const };
+  const onBehalfOf = { principal: bob, via: { appPage: "meet.example.com" } };
+  const guest = loadedCodeAt("/agents/a", undefined, lenderOf(onBehalfOf));
+
+  await expect(
+    guest.itx.provide("itx.page.guest_user_9.tab_1", liveCallback() as never, {
+      onlyFromItself: true,
+    }),
+  ).rejects.toThrow("pager refused in test");
+
+  expect(guest).toMatchObject({
+    walked: [],
+    lends: [
+      {
+        at: "/agents/a",
+        rpcStubKey: "itx.page.guest_user_9.tab_1",
+        onlyFrom: "person:user_9",
+        lenderStamp: { principal: null, grant: "person:user_9", onBehalfOf },
+        appendEvents: [
+          {
+            type: "events.iterate.com/itx/rewrite-rule-configured",
+            payload: {
+              match: "itx.page.guest_user_9.tab_1",
+              target: ["itx", "builtins", "rpcStubs", ["get", "itx.page.guest_user_9.tab_1"]],
+              lentBy: "person:user_9",
+            },
+          },
+        ],
+      },
+    ],
+  });
+});
+
 test.for([
   { who: "loaded code", caller: { principal: null, app: true } },
   { who: "a caller with no grant", caller: { principal: { actor: "bridge" } } },
@@ -116,18 +153,26 @@ function loadedCodeAt(
     rpcStubKey: string;
     appendEvents: unknown[];
     onlyFrom?: string;
+    lenderStamp?: unknown;
   }[] = [];
   const namespace = {
     getByName: (name: string) => ({
       fetch: async (_url: string, init: { headers: Record<string, string> }) => {
         const attach = JSON.parse(
           decodeURIComponent(init.headers[RPC_STUB_PAGER_WEBSOCKET_HEADER]!),
-        ) as { rpcStubKey: string; appendEvents: unknown[]; onlyFrom?: string };
+        ) as {
+          rpcStubKey: string;
+          appendEvents: unknown[];
+          onlyFrom?: string;
+          lenderStamp?: { onBehalfOf?: unknown };
+        };
         lends.push({
           at: name,
           rpcStubKey: attach.rpcStubKey,
           appendEvents: attach.appendEvents,
           onlyFrom: attach.onlyFrom,
+          // named only for a lend that names somebody
+          ...(attach.lenderStamp?.onBehalfOf ? { lenderStamp: attach.lenderStamp } : {}),
         });
         return Response.json({ code: "TEST", message: "pager refused in test" }, { status: 409 });
       },
