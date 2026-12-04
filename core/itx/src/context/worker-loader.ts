@@ -97,7 +97,11 @@ function parseNamedWorkerLoad(
     );
   if (className && !published.classes.includes(className))
     throw new Error(
-      `${where}: the worker its source names publishes no Durable Object class ${JSON.stringify(className)} in ${JSON.stringify(mainModule)}`,
+      `${where}: the worker its source names publishes no Durable Object class ${JSON.stringify(className)} in ${JSON.stringify(mainModule)}${
+        published.loadError
+          ? `: that module threw at load when it was published: ${published.loadError}`
+          : ""
+      }`,
     );
   return { source, cacheKey, moduleIdentity: published.identity, generation: manifest.generation };
 }

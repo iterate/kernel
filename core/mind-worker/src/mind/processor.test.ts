@@ -494,6 +494,35 @@ test("a commit whose class lacks an abstract method is published, and its worker
   expect(whole.platformFacts.at(-1)!.payload).not.toHaveProperty("missing");
 });
 
+test("a module that threw at load is published, and worker-updated and the pointer's manifest say what it threw", async () => {
+  const mind = mindOf({
+    owes: true,
+    head: "seed",
+    repos: {
+      "/repos/config": { "worker.ts": "export default class {}\n", "broken.ts": "process.env;\n" },
+    },
+    probed: { ...aConfig, threw: { "config/broken.ts": "ReferenceError: process is not defined" } },
+  });
+  mind.deliver(mind.state);
+  await mind.settled();
+  const broken = { classes: [], loadError: "ReferenceError: process is not defined" };
+  expect(mind.platformFacts.at(-1)).toMatchObject({
+    type: "events.iterate.com/mind/worker-updated",
+    payload: { modules: { "config/worker.ts": { classes: [] }, "config/broken.ts": broken } },
+  });
+  expect(mind.platformFacts.at(-2)).toMatchObject({
+    payload: {
+      match: "itx.config",
+      target: [
+        "itx",
+        "builtins",
+        "workers",
+        ["get", { manifest: { modules: { "config/broken.ts": broken } } }],
+      ],
+    },
+  });
+});
+
 test("a publication whose probe is refused keeps nothing", async () => {
   const mind = mindOf({
     owes: true,

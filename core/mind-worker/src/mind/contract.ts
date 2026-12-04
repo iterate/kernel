@@ -136,7 +136,7 @@ export const MindContract = defineProcessorContract({
     },
     "events.iterate.com/mind/worker-updated": {
       description:
-        "The platform published the mind's code as publication `generation`, the offset on `/` of the fact that asked for it (`trigger`): a `mind/publication-requested`, or on an older log the commit's own fact. `commits` is the tree that now runs: the commit of the entry repo and of each repo that its imports reach, by the repo's path. `itx.config` on `/` points at that tree from the same batch of events. `modules` are the tree's modules that a facet's class may live in, each with its identity and its Durable Object classes. Only the platform appends it.",
+        "The platform published the mind's code as publication `generation`, the offset on `/` of the fact that asked for it (`trigger`): a `mind/publication-requested`, or on an older log the commit's own fact. `commits` is the tree that now runs: the commit of the entry repo and of each repo that its imports reach, by the repo's path. `itx.config` on `/` points at that tree from the same batch of events. `modules` are the tree's modules that a facet's class may live in, each with its identity and its Durable Object classes; a module that threw when the publication loaded it has no class and says what it threw (`loadError`). Only the platform appends it.",
       payloadSchema: z.object({
         trigger: PublicationTrigger,
         commits: TreeCommits,

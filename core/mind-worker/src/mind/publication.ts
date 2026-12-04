@@ -135,6 +135,16 @@ export async function probedConfig(
     throw new Error(
       `${entry}'s default export does not construct: ${answer.constructError} — every delivery and every request constructs it`,
     );
+  // A module that threw at load has no class that the probe could read. It is published all the
+  // same, and its row says why: a facet whose class lives in it is refused with these words.
+  for (const [module, error] of Object.entries(answer.threw))
+    console.warn({
+      event: "mind.module-threw-at-load",
+      namespace: "mind",
+      message: "a module of the mind threw when the publication's probe loaded it, so it is published with no class",
+      module,
+      error,
+    });
   // Before the pointer is appended, so the isolates that load the new code read its files from KV
   // and do not each ask `/` for the whole tree: the entry first, then each module that a facet's
   // class lives in. A commit the probe refused keeps nothing.
@@ -149,7 +159,11 @@ export async function probedConfig(
     modules: Object.fromEntries(
       identities.map(([module, identity]) => [
         module,
-        { identity, classes: answer.classes[module] ?? [] },
+        {
+          identity,
+          classes: answer.classes[module] ?? [],
+          ...(Object.hasOwn(answer.threw, module) && { loadError: answer.threw[module] }),
+        },
       ]),
     ),
   };
@@ -229,11 +243,16 @@ const PROBE_MODULE = ".iterate-publication-probe.js";
 const ConfigMethod = z.enum(["fetch", "processEvent"]);
 type ConfigMethod = z.infer<typeof ConfigMethod>;
 
+// what a manifest's row keeps of a thrown error: every load of a facet reads the manifest
+const LOAD_ERROR_LENGTH = 500;
+
 const ProbeAnswer = z.object({
   configEntrypoint: z.boolean(),
   constructError: z.string().nullable(),
   classes: z.record(z.string(), z.array(z.string())),
   missing: z.array(ConfigMethod).default([]),
+  /** Each module but the entry that threw when the probe imported it, with what it threw. */
+  threw: z.record(z.string(), z.string()).default({}),
 });
 
 // The modules a facet's class may live in: those at the root of each repo of the tree
@@ -252,7 +271,7 @@ function probeModule(entry: string, modules: string[]): string {
   const others = modules.filter((module) => module !== entry);
   const guarded = others.map(
     (module) =>
-      `  try { classes[${JSON.stringify(module)}] = classesOf(await import(${JSON.stringify(`./${module}`)})); } catch {}`,
+      `  try { classes[${JSON.stringify(module)}] = classesOf(await import(${JSON.stringify(`./${module}`)})); } catch (error) { threw[${JSON.stringify(module)}] = thrownOf(error); }`,
   );
   return [
     `import { DurableObject, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";`,
@@ -263,6 +282,7 @@ function probeModule(entry: string, modules: string[]): string {
     `  return typeof value === "function" && (value.prototype instanceof RpcTarget || value.prototype instanceof DurableObject);`,
     `});`,
     `const messageOf = (error) => (error instanceof Error ? error.message : String(error));`,
+    `const thrownOf = (error) => (error instanceof Error ? error.name + ": " + error.message : String(error)).slice(0, ${LOAD_ERROR_LENGTH});`,
     `export default ({ getItx, fetch, waitUntil }) => ({`,
     `  async probe() {`,
     `    const Entry = main.default;`,
@@ -286,8 +306,9 @@ function probeModule(entry: string, modules: string[]): string {
     `      : instance && typeof instance === "object"`,
     `        ? ${JSON.stringify(ConfigMethod.options)}.filter((name) => typeof instance[name] !== "function")`,
     `        : [];`,
+    `    const threw = {};`,
     ...guarded,
-    `    return { configEntrypoint, constructError, classes, missing };`,
+    `    return { configEntrypoint, constructError, classes, missing, threw };`,
     `  },`,
     `});`,
     ``,
