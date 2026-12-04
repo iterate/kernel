@@ -212,7 +212,12 @@ async function edgeCachedPublicImmutable(
   const answer = await fetchOrigin();
   if (answer.status === 200 && !answer.headers.has("set-cookie")) {
     const cc = (answer.headers.get("cache-control") ?? "").toLowerCase();
+    const vary = (answer.headers.get("vary") ?? "")
+      .split(",")
+      .map((h) => h.trim().toLowerCase())
+      .filter((h) => h.length > 0 && h !== "accept-encoding");
     if (
+      vary.length === 0 &&
       /\bpublic\b/.test(cc) &&
       /\bimmutable\b/.test(cc) &&
       !/\b(?:private|no-store)\b/.test(cc)
