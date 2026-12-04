@@ -496,7 +496,7 @@ export function hosts(code: Record<string, unknown>, moduleName?: string) {
             r: ScannedRange,
             d?: (event: StreamEventInput) => Promise<unknown>,
           ) => Promise<void>
-        )(events, range, directAppend);
+        ).call(target, events, range, directAppend);
       });
     }
 
@@ -504,7 +504,7 @@ export function hosts(code: Record<string, unknown>, moduleName?: string) {
       const itx = this.#requireOpen();
       return callInProgress.run({ itx }, () => {
         const target = this.#target();
-        return (target.catchUpFromLog as () => Promise<void>)();
+        return (target.catchUpFromLog as () => Promise<void>).call(target);
       });
     }
 
@@ -512,7 +512,7 @@ export function hosts(code: Record<string, unknown>, moduleName?: string) {
       const itx = this.#requireOpen();
       return callInProgress.run({ itx }, () => {
         const target = this.#target();
-        return (target.revive as () => Promise<void>)();
+        return (target.revive as () => Promise<void>).call(target);
       });
     }
   }

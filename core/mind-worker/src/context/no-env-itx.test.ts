@@ -59,7 +59,7 @@ export class PureStatelessClass extends RpcTarget {
 }
 
 export class PureStatefulFacet extends RpcTarget {
-  static publicMethods = ["add", "list", "checkRoot"];
+  static publicMethods = ["add", "list", "checkRoot", "batchMeta"];
   #caps;
   constructor(caps) {
     super();
@@ -80,6 +80,22 @@ export class PureStatefulFacet extends RpcTarget {
     if (!this.#caps.getRootItx) return null;
     using root = this.#caps.getRootItx();
     return await root.whoami();
+  }
+  async processEventBatch(events, range) {
+    this.#caps.kv.put("batch-through", range.throughOffset);
+  }
+  async catchUpFromLog() {
+    this.#caps.kv.put("caught-up", true);
+  }
+  async revive() {
+    this.#caps.kv.put("revived", true);
+  }
+  batchMeta() {
+    return {
+      through: this.#caps.kv.get("batch-through"),
+      caughtUp: this.#caps.kv.get("caught-up"),
+      revived: this.#caps.kv.get("revived"),
+    };
   }
 }
 
@@ -144,7 +160,11 @@ export class ContextDO extends DurableObject {
     const added = await facet.callWithCause({ chain: "c", depth: 0 }, [["add", text]]);
     const list = await facet.callWithCause({ chain: "c", depth: 0 }, [["list"]]);
     const rootWho = await facet.callWithCause({ chain: "c", depth: 0 }, [["checkRoot"]]);
-    return { publicMethods, added, list, rootWho };
+    await facet.processEventBatch([], { fromOffset: 1, throughOffset: 42 });
+    await facet.catchUpFromLog();
+    await facet.revive();
+    const batchMeta = await facet.callWithCause({ chain: "c", depth: 0 }, [["batchMeta"]]);
+    return { publicMethods, added, list, rootWho, batchMeta };
   }
 
   async runGatedFacet(who) {
@@ -307,19 +327,21 @@ test(
       expect(fa).toEqual({
         ok: true,
         value: {
-          publicMethods: ["add", "list", "checkRoot"],
+          publicMethods: ["add", "list", "checkRoot", "batchMeta"],
           added: { who: { path: "/ctx/a" }, path: "/ctx/a", last: "buy milk" },
           list: [{ text: "buy milk" }],
           rootWho: { path: "/" },
+          batchMeta: { through: 42, caughtUp: true, revived: true },
         },
       });
       expect(fb).toEqual({
         ok: true,
         value: {
-          publicMethods: ["add", "list", "checkRoot"],
+          publicMethods: ["add", "list", "checkRoot", "batchMeta"],
           added: { who: { path: "/ctx/b" }, path: "/ctx/b", last: "walk dog" },
           list: [{ text: "walk dog" }],
           rootWho: null,
+          batchMeta: { through: 42, caughtUp: true, revived: true },
         },
       });
 
