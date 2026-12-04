@@ -365,7 +365,7 @@ void test("Telemetry.query reads `metrics` on the binding with no token, and say
 void test("Telemetry.query over the tables says R2 SQL's refusal in a fixed sentence: its status and code, none of its words", async () => {
   const env = { ...stackVariables(), ITERATE__CATALOG_TOKEN: "the-catalog-token" };
   const telemetry = new (Telemetry as any)({}, env);
-  const words = "invalid query: column iterate-other-com-mind not found";
+  const words = "invalid query near iterate-other-com-mind";
   const fetched = globalThis.fetch;
   const logged: unknown[] = [];
   const log = console.log;
@@ -402,6 +402,66 @@ void test("Telemetry.query over the tables says R2 SQL's refusal in a fixed sent
     logged.map((line) => (line as { cloudflareCode?: unknown }).cloudflareCode),
     [40001, 40001],
   );
+});
+
+void test("Telemetry.query over the tables says why R2 SQL refused, in a sentence of our own, wherever its answer holds the words", async () => {
+  const env = { ...stackVariables(), ITERATE__CATALOG_TOKEN: "the-catalog-token" };
+  const telemetry = new (Telemetry as any)({}, env);
+  const fetched = globalThis.fetch;
+  const log = console.log;
+  console.log = () => {};
+  try {
+    for (const [body, why] of [
+      [
+        {
+          errors: [
+            { code: 40001, message: "Schema error: No field named iterate-other-com-mind." },
+          ],
+        },
+        "a column that the table does not have (HTTP 400, Cloudflare's code 40001)",
+      ],
+      [
+        { error: "Error during planning: Invalid function 'iterate-other-com-mind'" },
+        "a function that R2 SQL does not have (HTTP 400)",
+      ],
+      [
+        { messages: ["Column iterate-other-com-mind must appear in the GROUP BY clause"] },
+        "a selected column that is neither in the GROUP BY nor inside an aggregate (HTTP 400)",
+      ],
+      [
+        { errors: [{ message: "expected exactly 1 table in FROM clause" }] },
+        "a FROM that R2 SQL does not take: it reads one table (HTTP 400)",
+      ],
+      [
+        { errors: [{ message: "This feature is not implemented: iterate-other-com-mind" }] },
+        "SQL that R2 SQL does not support yet (HTTP 400)",
+      ],
+      [
+        { errors: [{ message: "SQL error: ParserError(iterate-other-com-mind)" }] },
+        "SQL that R2 SQL does not read (HTTP 400)",
+      ],
+    ] as const) {
+      globalThis.fetch = async () => Response.json({ success: false, ...body }, { status: 400 });
+      await assert.rejects(telemetry.query("SELECT count(*) FROM events", 1), (error: unknown) => {
+        assert.equal(errorCode(error), "INVALID_INPUT");
+        assert.equal(
+          (error as Error).message,
+          `itx.telemetry.query: R2 SQL refused the query: ${why} (docs/telemetry.md)`,
+        );
+        return true;
+      });
+    }
+    // a failure that is not the query's own says no reason, whatever its words
+    globalThis.fetch = async () =>
+      Response.json({ errors: [{ message: "No field named x" }] }, { status: 503 });
+    await assert.rejects(
+      telemetry.query("SELECT count(*) FROM events", 1),
+      /^Error: itx\.telemetry\.query: R2 SQL did not answer \(HTTP 503\)$/,
+    );
+  } finally {
+    globalThis.fetch = fetched;
+    console.log = log;
+  }
 });
 
 function stackVariables() {

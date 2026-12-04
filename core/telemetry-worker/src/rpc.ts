@@ -129,7 +129,7 @@ export class Telemetry extends WorkerEntrypoint<Env> implements TelemetryService
     const text = await boundedText(response);
     const body = BasinAnswer.safeParse(jsonOrUndefined(text));
     if (response.ok && body.data?.result) return body.data.result.rows;
-    throw tablesError(response.status, body.data?.errors?.[0]?.code);
+    throw tablesError(response.status, body.data?.errors?.[0]?.code, text);
   }
 }
 
@@ -198,16 +198,46 @@ function storeError(error: unknown): Error {
   );
 }
 
+/** The refusals of R2 SQL, each said in a fixed sentence of our own. The words are those of
+ *  Cloudflare's troubleshooting page (https://developers.cloudflare.com/r2-sql/troubleshooting/)
+ *  and of Apache DataFusion, R2 SQL's engine. The first that R2 SQL's answer holds is said. */
+const TABLES_REFUSALS: [RegExp, string][] = [
+  [
+    /no field named|unknown column|column\b.{0,200}\b(not found|does not exist)/i,
+    "a column that the table does not have",
+  ],
+  [
+    /invalid function|unknown function|function\b.{0,200}\b(not found|does not exist|is not supported)/i,
+    "a function that R2 SQL does not have",
+  ],
+  [
+    /must appear in the GROUP BY|non-aggregate values/i,
+    "a selected column that is neither in the GROUP BY nor inside an aggregate",
+  ],
+  [/exactly 1 table in FROM/i, "a FROM that R2 SQL does not take: it reads one table"],
+  [
+    /cannot coerce|coercion|cannot (be )?cast|type mismatch|incompatible types/i,
+    "a value of a type that does not fit there: CAST it",
+  ],
+  [
+    /not (yet )?implemented|not (yet )?supported|unsupported/i,
+    "SQL that R2 SQL does not support yet",
+  ],
+  [/parser ?error|syntax error|sql error/i, "SQL that R2 SQL does not read"],
+];
+
 /** R2 SQL's error as ours, in a fixed sentence with its HTTP status and Cloudflare's numeric code:
  *  none of its words go on, as none of the Analytics SQL's do (`storeError`). A 400 is the query's
- *  own (R2 SQL's `invalid query`): it fails the same asked again. */
-function tablesError(status: number, code: number | undefined): Error {
+ *  own (R2 SQL's `invalid query`): it fails the same asked again, and the sentence says why when
+ *  its answer (`text`, the whole body: its shape is not written down) holds a known refusal. */
+function tablesError(status: number, code: number | undefined, text = ""): Error {
   const coded = `(HTTP ${status}${code === undefined ? "" : `, Cloudflare's code ${code}`})`;
+  const known = TABLES_REFUSALS.find(([words]) => words.test(text));
   const error =
     status === 400
       ? codedError(
           "INVALID_INPUT",
-          `itx.telemetry.query: R2 SQL refused the query ${coded} (docs/telemetry.md)`,
+          `itx.telemetry.query: R2 SQL refused the query${known ? `: ${known[1]}` : ""} ${coded} (docs/telemetry.md)`,
         )
       : new Error(`itx.telemetry.query: R2 SQL did not answer ${coded}`);
   return code === undefined ? error : Object.assign(error, { cloudflareCode: code });

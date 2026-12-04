@@ -181,6 +181,14 @@ no export: a query over the tables answers `{ rows: [], sql, notice }`, and the 
 Cloudflare's own datasets, which every mind reads with no token. Its events are still counted in
 `metrics`.
 
+A query that names a column that none of its tables has is refused before it is sent, and the
+sentence lists the columns that they have (`COLUMNS` in `query.ts`): `events` has `timestamp`, and
+no `createdAt`. A query that R2 SQL itself refuses (HTTP 400) throws `INVALID_INPUT` with a fixed
+sentence of our own that says why, when R2 SQL's answer holds a refusal that the Telemetry Worker
+knows (`TABLES_REFUSALS` in `rpc.ts`): a column or a function that is not there, a selected column
+outside the GROUP BY, a type that does not fit, SQL that R2 SQL does not support or does not read.
+Any other refusal says "refused the query" with the status alone. None of R2 SQL's words go on.
+
 Until 25 Nov 2026 a mind could turn its tables on with a member's token. Such a mind can no longer
 read its tables: `itx.config.telemetryQuery` and `itx.telemetry.cut` are gone, and
 `itx.telemetry.query` answers the notice. The template's publish hook still removes the rewrite

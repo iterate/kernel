@@ -78,6 +78,42 @@ const SPAN_SHAPE = [
 ];
 const SPAN_DETAIL = ["status_message", "url_path", "exception", "attributes", "attributes_bytes"];
 
+/** The columns that a query reads of each table: the table's schema (../schemas), and of `events`
+ *  and `logs`, whose cut is a `SELECT *`, the partition too. */
+export const COLUMNS: Record<string, readonly string[]> = {
+  events: [
+    "__ingest_ts",
+    "timestamp",
+    "worker",
+    "path",
+    "offset",
+    "type",
+    "actor",
+    "cause_chain",
+    "cause_depth",
+    "cause_parent",
+    "payload",
+    "payload_bytes",
+  ],
+  logs: [
+    "__ingest_ts",
+    "timestamp",
+    "worker",
+    "path",
+    "version_id",
+    "level",
+    "trace_id",
+    "span_id",
+    "seq",
+    "event_name",
+    "body",
+    "body_bytes",
+    "exception",
+    "stack",
+  ],
+  spans: [...SPAN_SHAPE, ...SPAN_DETAIL],
+};
+
 const BASIN: Record<string, (names: { own: string; logs: string }, since: string) => string> = {
   events: (_names, since) => `SELECT * FROM telemetry.events WHERE __ingest_ts > ${since}`,
   spans: ({ own }, since) =>
@@ -128,6 +164,7 @@ export function scoped(
     return { type: "statement", statement: inner[table], alias: alias || name, columnNames, join };
   };
   const select = walk(statement) as Statement & { type: "select" };
+  knownColumns(statement, sql);
   const limit = select.limit?.limit;
   const rows = limit?.type === "integer" ? Math.min(limit.value, MAX_ROWS) : MAX_ROWS;
   select.limit = { ...select.limit, limit: { type: "integer", value: rows } };
@@ -152,6 +189,39 @@ export function scoped(
   const read = tablesOutside(again, cuts);
   if (read.length > 0) throw refused(`cannot scope ${read.join(", ")}`);
   return { engine: "basin" as const, sql: printed };
+}
+
+/** R2 SQL answers a column that no table has with a bare 400, so it is refused here, with the
+ *  columns that the query's tables do have. A name passes when any table of the query has it, or
+ *  when the query makes it itself (an alias, at any depth): a check that refuses no query that
+ *  R2 SQL would take. The parser reads an unquoted name in lower case: the sentence says it as the
+ *  caller wrote it. */
+function knownColumns(statement: Statement, sql: string) {
+  const tables = new Set<string>();
+  const made = new Set<string>();
+  const refs: string[] = [];
+  const read = (node: unknown): void => {
+    if (Array.isArray(node)) return node.forEach(read);
+    if (!(node instanceof Object)) return;
+    const { type, name, alias, columnNames } = node as Record<string, unknown>;
+    if (type === "table") tables.add((name as QNameMapped).name);
+    else if (type === "ref" && name !== "*") refs.push(name as string);
+    const aliased = (alias as { name?: unknown } | undefined)?.name;
+    if (typeof aliased === "string") made.add(aliased);
+    for (const column of (columnNames as { name: string }[] | undefined) || [])
+      made.add(column.name);
+    Object.values(node).forEach(read);
+  };
+  read(statement);
+  const known = new Set([...tables].flatMap((table) => COLUMNS[table] || []));
+  const missing = refs.find((ref) => !known.has(ref) && !made.has(ref));
+  if (missing === undefined) return;
+  const word = new RegExp(`\\b${missing.replace(/\W/g, "\\$&")}\\b`, "i");
+  const written = word.exec(sql)?.[0] ?? missing;
+  const names = [...tables];
+  throw refused(
+    `no column ${written} in ${names.join(" or ")}: ${names.map((table) => `${table} has ${COLUMNS[table]!.join(", ")}`).join("; ")}`,
+  );
 }
 
 const sameTree = (tree: unknown) =>
