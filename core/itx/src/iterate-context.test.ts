@@ -300,3 +300,56 @@ test("rpcResponseOf does not wait for EOF on text/event-stream responses", async
   controller.close();
   expect((await reader.read()).done).toBe(true);
 });
+
+// A page that sends its head before its slow part: with the header it crosses as it comes, and
+// without it an HTML answer is held whole, as before.
+function pageInTwoPieces(headers: Record<string, string>) {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  let cancelled: unknown;
+  const body = new ReadableStream<Uint8Array>({
+    start(c) {
+      controller = c;
+      c.enqueue(new TextEncoder().encode("<head></head>"));
+    },
+    cancel(reason) {
+      cancelled = reason ?? "cancelled";
+    },
+  });
+  const answer = new Response(body, { headers: { "content-type": "text/html; charset=utf-8", ...headers } });
+  const rest = () => {
+    controller.enqueue(new TextEncoder().encode("<body></body>"));
+    controller.close();
+  };
+  return { answer, rest, cancelled: () => cancelled };
+}
+
+test("rpcResponseOf passes an HTML answer with x-iterate-stream: 1 on in its pieces, the first before the second is made", async () => {
+  const page = pageInTwoPieces({ "x-iterate-stream": "1" });
+  const response = await rpcResponseOf(page.answer);
+  const reader = response.body!.getReader();
+  expect(new TextDecoder().decode((await reader.read()).value)).toBe("<head></head>");
+  page.rest();
+  expect(new TextDecoder().decode((await reader.read()).value)).toBe("<body></body>");
+  expect((await reader.read()).done).toBe(true);
+});
+
+test("rpcResponseOf holds an HTML answer without the header until its end, in one piece", async () => {
+  const page = pageInTwoPieces({});
+  let answered = false;
+  const pending = rpcResponseOf(page.answer).then((response) => ((answered = true), response));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(answered).toBe(false);
+  page.rest();
+  const reader = (await pending).body!.getReader();
+  expect(new TextDecoder().decode((await reader.read()).value)).toBe("<head></head><body></body>");
+  expect((await reader.read()).done).toBe(true);
+});
+
+test("a reader that leaves a streamed page in its middle ends the app's stream, and nothing rejects", async () => {
+  const page = pageInTwoPieces({ "x-iterate-stream": "1" });
+  const response = await rpcResponseOf(page.answer);
+  const reader = response.body!.getReader();
+  await reader.read();
+  await expect(reader.cancel("the page was closed")).resolves.toBeUndefined();
+  expect(page.cancelled()).toBe("the page was closed");
+});

@@ -816,7 +816,18 @@ function fetchRouteEventTo(
 
 const RPC_RESPONSE_BUFFER_MAX = 64 * 1024;
 
+/** AN ANSWER THAT SAYS SO IS NEVER READ WHOLE: `x-iterate-stream: 1` on a Response. For a page
+ *  that sends its head before its slow part (a boot state that waits for a read): held whole, the
+ *  browser gets head and rest in one piece and starts on nothing meanwhile. Such an answer takes
+ *  the same road as an event stream and as any answer over 64 KiB: the pull-based stream below,
+ *  which is the half of the workaround that keeps the chunks in order. What the header gives up
+ *  is the other half alone: a stream then crosses RPC, so the answer stays open until its reader
+ *  read it to the end or dropped it, as an event stream's does. Say it only for an answer whose
+ *  pieces are worth having apart. */
+export const STREAMED_ANSWER_HEADER = "x-iterate-stream";
+
 function isBufferableRpcResponse(answer: Response): boolean {
+  if (answer.headers.get(STREAMED_ANSWER_HEADER) === "1") return false;
   const type = (answer.headers.get("content-type") ?? "").toLowerCase();
   if (type.includes("text/event-stream") || type.includes("ndjson")) return false;
   const length = answer.headers.get("content-length");
@@ -838,7 +849,8 @@ function isBufferableRpcResponse(answer: Response): boolean {
  *  (`pipeThrough`) left open across Workers RPC also triggers workerd's hang detector once the
  *  upstream subrequest closes before the RPC consumer drains or drops the stream.
  *  Small non-streaming responses (<= 64 KiB) are drained into a static byte buffer so no stream
- *  crosses RPC at all; larger or streaming responses use a pull-based ReadableStream. */
+ *  crosses RPC at all; larger or streaming responses use a pull-based ReadableStream, and so does
+ *  an answer that asks for it (`STREAMED_ANSWER_HEADER`). */
 export async function rpcResponseOf(answer: Response): Promise<Response> {
   if (!answer.body) return answer;
   const reader = answer.body.getReader();
