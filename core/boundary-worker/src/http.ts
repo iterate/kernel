@@ -182,9 +182,25 @@ function ownStamped(forwarded: Request, own: Request): Request {
   return new Request(forwarded, { headers });
 }
 
+function isPublicImmutableCacheable(response: Response): boolean {
+  if (response.status !== 200 || response.headers.has("set-cookie")) return false;
+  const cc = (response.headers.get("cache-control") ?? "").toLowerCase();
+  if (!/\bpublic\b/.test(cc) || !/\bimmutable\b/.test(cc) || /\b(?:private|no-store)\b/.test(cc))
+    return false;
+  const vary = (response.headers.get("vary") ?? "")
+    .split(",")
+    .map((h) => h.trim().toLowerCase())
+    .filter((h) => h.length > 0 && h !== "accept-encoding");
+  return vary.length === 0;
+}
+
 /** Edge-cache responses that explicitly declare BOTH `public` AND `immutable` (e.g. `esm.iterate.com`
  *  pinned modules and content-hashed public assets). Served straight from Cloudflare's PoP cache
- *  without touching `env.AUTH`, DOs, or dynamic workers. */
+ *  without touching `env.AUTH`, DOs, or dynamic workers.
+ *
+ *  Trust boundary: only unauthenticated `GET` requests (no `Cookie` or `Authorization`) may populate
+ *  the shared PoP cache, and any cached entry that fails the `public` + `immutable` + `Vary` check
+ *  (e.g. stale pre-fix entries) is evicted on hit and fetched fresh from origin. */
 async function edgeCachedPublicImmutable(
   request: Request,
   ctx: ExecutionContext,
@@ -201,29 +217,29 @@ async function edgeCachedPublicImmutable(
   const url = new URL(request.url);
   if (url.pathname.startsWith("/.iterate/") || url.pathname.startsWith("/.well-known/"))
     return fetchOrigin();
-  const cacheKey = new Request(url.href, { method: request.method });
+  // Cloudflare's Cache API only stores GET entries; HEAD requests share the GET cache key.
+  const cacheKey = new Request(url.href, { method: "GET" });
   const hit = await cache.match(cacheKey).catch(() => undefined);
   if (hit) {
-    const etag = hit.headers.get("etag");
-    if (etag && request.headers.get("if-none-match") === etag)
-      return new Response(null, { status: 304, headers: hit.headers });
-    return hit;
+    if (!isPublicImmutableCacheable(hit)) {
+      ctx.waitUntil(cache.delete(cacheKey).catch(() => undefined));
+    } else {
+      const etag = hit.headers.get("etag");
+      if (etag && request.headers.get("if-none-match") === etag)
+        return new Response(null, { status: 304, headers: hit.headers });
+      if (request.method === "HEAD")
+        return new Response(null, { status: hit.status, headers: hit.headers });
+      return hit;
+    }
   }
   const answer = await fetchOrigin();
-  if (answer.status === 200 && !answer.headers.has("set-cookie")) {
-    const cc = (answer.headers.get("cache-control") ?? "").toLowerCase();
-    const vary = (answer.headers.get("vary") ?? "")
-      .split(",")
-      .map((h) => h.trim().toLowerCase())
-      .filter((h) => h.length > 0 && h !== "accept-encoding");
-    if (
-      vary.length === 0 &&
-      /\bpublic\b/.test(cc) &&
-      /\bimmutable\b/.test(cc) &&
-      !/\b(?:private|no-store)\b/.test(cc)
-    ) {
-      ctx.waitUntil(cache.put(cacheKey, answer.clone()).catch(() => undefined));
-    }
+  if (
+    request.method === "GET" &&
+    !request.headers.has("cookie") &&
+    !request.headers.has("authorization") &&
+    isPublicImmutableCacheable(answer)
+  ) {
+    ctx.waitUntil(cache.put(cacheKey, answer.clone()).catch(() => undefined));
   }
   return answer;
 }

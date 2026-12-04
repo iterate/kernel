@@ -72,6 +72,15 @@ export const currentCallerPath = (): string | undefined => walkCaller.getStore()
  *  walk, or in one that the platform named nobody for. */
 export const currentOnBehalfOf = (): OnBehalfOf | undefined => walkCaller.getStore()?.onBehalfOf;
 
+export function hasRpcReachableMethod(value: unknown, name: string): boolean {
+  if (name === "callWithCause" || name === "getItx" || name === "forPerson") return false;
+  try {
+    return typeof memberRpcReaches(value, name) === "function";
+  } catch {
+    return false;
+  }
+}
+
 function memberRpcReaches(value: unknown, name: string): unknown {
   // (RpcStub's own type is generic past what TypeScript will narrow)
   if (value instanceof (RpcStub as unknown as new () => object))

@@ -292,3 +292,160 @@ function stackOf({ link = false, gateway = false } = {}) {
     providerDials,
   };
 }
+
+function withFakeEdgeCache(
+  run: (cache: {
+    store: Map<string, Response>;
+    puts: string[];
+    deletes: string[];
+    runWithMind: (
+      mindFetch: (req: Request) => Promise<Response>,
+      req: Request,
+    ) => Promise<Response>;
+  }) => Promise<void>,
+) {
+  return async () => {
+    const store = new Map<string, Response>();
+    const puts: string[] = [];
+    const deletes: string[] = [];
+    const fakeCache = {
+      async match(req: Request | string) {
+        const key = typeof req === "string" ? req : `${req.method} ${req.url}`;
+        const hit = store.get(key);
+        return hit ? hit.clone() : undefined;
+      },
+      async put(req: Request | string, res: Response) {
+        const key = typeof req === "string" ? req : `${req.method} ${req.url}`;
+        if (typeof req !== "string" && req.method !== "GET") {
+          throw new TypeError("Cache API only accepts GET requests");
+        }
+        puts.push(key);
+        store.set(key, res.clone());
+      },
+      async delete(req: Request | string) {
+        const key = typeof req === "string" ? req : `${req.method} ${req.url}`;
+        deletes.push(key);
+        return store.delete(key);
+      },
+    };
+    const prev = (globalThis as { caches?: unknown }).caches;
+    (globalThis as { caches?: unknown }).caches = { default: fakeCache };
+    const pending: Promise<unknown>[] = [];
+    const env = {
+      ITERATE: JSON.stringify(CONFIG),
+      AUTH: { fetch: async () => new Response("auth"), whoIs: async () => null } as Partial<AuthService>,
+    } as Parameters<typeof boundaryResponse>[1];
+    const ctx = {
+      waitUntil(p: Promise<unknown>) {
+        pending.push(p);
+      },
+      passThroughOnException() {},
+    } as unknown as ExecutionContext;
+    try {
+      await run({
+        store,
+        puts,
+        deletes,
+        async runWithMind(mindFetch, req) {
+          const mind = { fetch: mindFetch, append: async () => {} } as Partial<MindTransport> as MindTransport;
+          const res = await boundaryResponse(req, env, ctx, mind);
+          await Promise.all(pending.splice(0));
+          return res;
+        },
+      });
+    } finally {
+      (globalThis as { caches?: unknown }).caches = prev;
+    }
+  };
+}
+
+test(
+  "edge cache: caches unauthenticated public immutable GET, serves HEAD from GET entry, never caches authenticated writes, and evicts stale Vary hits",
+  withFakeEdgeCache(async ({ store, puts, deletes, runWithMind }) => {
+    let originHits = 0;
+    const publicImmutable = async () => {
+      originHits++;
+      return new Response(`body-${originHits}`, {
+        status: 200,
+        headers: {
+          "cache-control": "public, max-age=31536000, immutable",
+          etag: '"v1"',
+        },
+      });
+    };
+
+    // 1. Authenticated GET must NOT populate public edge cache
+    const authed = await runWithMind(
+      publicImmutable,
+      new Request("https://esm.example.com/mod.js", { headers: { cookie: "sess=secret" } }),
+    );
+    expect(await authed.text()).toBe("body-1");
+    expect(puts).toEqual([]);
+
+    const bearerAuthed = await runWithMind(
+      publicImmutable,
+      new Request("https://esm.example.com/mod.js", { headers: { authorization: "Bearer tok" } }),
+    );
+    expect(await bearerAuthed.text()).toBe("body-2");
+    expect(puts).toEqual([]);
+
+    // 2. Cold HEAD must NOT call cache.put
+    const coldHead = await runWithMind(
+      publicImmutable,
+      new Request("https://esm.example.com/mod.js", { method: "HEAD" }),
+    );
+    expect(coldHead.status).toBe(200);
+    expect(puts).toEqual([]);
+
+    // 3. Unauthenticated GET populates cache; second GET and HEAD hit cache with 0 origin calls
+    const firstGet = await runWithMind(publicImmutable, new Request("https://esm.example.com/mod.js"));
+    expect(await firstGet.text()).toBe("body-4");
+    expect(puts).toEqual(["GET https://esm.example.com/mod.js"]);
+
+    const secondGet = await runWithMind(publicImmutable, new Request("https://esm.example.com/mod.js"));
+    expect(await secondGet.text()).toBe("body-4");
+    expect(originHits).toBe(4);
+
+    const warmHead = await runWithMind(
+      publicImmutable,
+      new Request("https://esm.example.com/mod.js", { method: "HEAD" }),
+    );
+    expect(warmHead.status).toBe(200);
+    expect(await warmHead.text()).toBe("");
+    expect(originHits).toBe(4);
+
+    const notModified = await runWithMind(
+      publicImmutable,
+      new Request("https://esm.example.com/mod.js", { headers: { "if-none-match": '"v1"' } }),
+    );
+    expect(notModified.status).toBe(304);
+    expect(originHits).toBe(4);
+
+    // 4. Vary: User-Agent is never written AND a pre-existing stale Vary entry is evicted on HIT
+    const varyUrl = "https://esm.example.com/ua-specific.js";
+    store.set(
+      `GET ${varyUrl}`,
+      new Response("stale-chrome-bundle", {
+        status: 200,
+        headers: {
+          "cache-control": "public, max-age=31536000, immutable",
+          vary: "User-Agent",
+        },
+      }),
+    );
+    const freshAfterEvict = await runWithMind(
+      async () =>
+        new Response("fresh-safari-bundle", {
+          status: 200,
+          headers: {
+            "cache-control": "public, max-age=31536000, immutable",
+            vary: "User-Agent",
+          },
+        }),
+      new Request(varyUrl),
+    );
+    expect(await freshAfterEvict.text()).toBe("fresh-safari-bundle");
+    expect(deletes).toContain(`GET ${varyUrl}`);
+    expect(store.has(`GET ${varyUrl}`)).toBe(false);
+  }),
+);

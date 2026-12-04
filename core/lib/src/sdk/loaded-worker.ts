@@ -21,7 +21,7 @@ import { AsyncLocalStorage as NodeAsyncLocalStorage } from "node:async_hooks";
 import { carryCauseOnFetch, causeMarkOf, causeOfRequest, currentCause, runCausedBy } from "../cause.ts";
 import { codedError, errorCode, ITERATE_CAUSE_HEADER, loopLimitOf, reportIssue } from "../lib.ts";
 import type { ScannedRange, StreamEvent, StreamEventInput } from "../stream/processor.ts";
-import { walkUnderCause, type OnBehalfOf, type RpcSteps } from "./call-with-cause.ts";
+import { hasRpcReachableMethod, walkUnderCause, type OnBehalfOf, type RpcSteps } from "./call-with-cause.ts";
 import { codeFailedFact, scrubbedError, type CodeFailedWhere } from "./code-failed.ts";
 import { itxScope } from "./itx-scope.ts";
 import { callMcpTarget } from "./mcp.ts";
@@ -348,12 +348,25 @@ export function hosts(code: Record<string, unknown>, moduleName?: string) {
     }
 
     open(itx: ItxEntrypointService, root?: ItxEntrypointService): void {
+      if (!itx)
+        throw codedError("INVALID_INPUT", "open requires an ItxEntrypoint");
       this.#itx = itx;
       this.#root = root;
       // Construct the author's target here inside `open()` so any `blockConcurrencyWhile(...)`
       // gate started by the constructor holds the very next RPC call (just as when workerd
       // constructed the class directly).
       callInProgress.run({ itx }, () => this.#target());
+    }
+
+    async #awaitInitGates(): Promise<void> {
+      while (this.#initGates.length > 0) {
+        const snapshot = [...this.#initGates];
+        await Promise.all(snapshot);
+        for (const gate of snapshot) {
+          const idx = this.#initGates.indexOf(gate);
+          if (idx >= 0) this.#initGates.splice(idx, 1);
+        }
+      }
     }
 
     async openAndCall(
@@ -364,10 +377,7 @@ export function hosts(code: Record<string, unknown>, moduleName?: string) {
       onBehalfOf?: OnBehalfOf,
     ): Promise<unknown> {
       if (!this.#itx) this.open(itx, root);
-      if (this.#initGates.length > 0) {
-        const gates = this.#initGates.splice(0);
-        await Promise.all(gates);
-      }
+      await this.#awaitInitGates();
       return await this.callWithCause(cause, steps, onBehalfOf);
     }
 
@@ -379,10 +389,7 @@ export function hosts(code: Record<string, unknown>, moduleName?: string) {
       steps: RpcSteps,
     ): Promise<unknown> {
       if (!this.#itx) this.open(itx, root);
-      if (this.#initGates.length > 0) {
-        const gates = this.#initGates.splice(0);
-        await Promise.all(gates);
-      }
+      await this.#awaitInitGates();
       return await this.callAsPerson(cause, onBehalfOf, steps);
     }
 
@@ -428,6 +435,16 @@ export function hosts(code: Record<string, unknown>, moduleName?: string) {
         blockConcurrencyWhile: (callback) => {
           const gate = this.ctx.blockConcurrencyWhile(callback);
           this.#initGates.push(gate);
+          gate.then(
+            () => {
+              const idx = this.#initGates.indexOf(gate);
+              if (idx >= 0) this.#initGates.splice(idx, 1);
+            },
+            () => {
+              const idx = this.#initGates.indexOf(gate);
+              if (idx >= 0) this.#initGates.splice(idx, 1);
+            },
+          );
           return gate;
         },
         ...(fedByPushes && { fedByPushes }),
@@ -510,17 +527,13 @@ export function hosts(code: Record<string, unknown>, moduleName?: string) {
             `facet ${JSON.stringify(this.ctx.props.name)}: forPerson() must return a scoped capability object, never the facet itself or a stub`,
           );
         }
-        try {
-          return await walkUnderCause(view, cause, steps, undefined, onBehalfOf);
-        } catch (error) {
-          if (errorCode(error) === "NOT_A_METHOD") {
-            throw codedError(
-              "FORBIDDEN",
-              `facet ${JSON.stringify(this.ctx.props.name)}: ${JSON.stringify(method)} is not offered to a person`,
-            );
-          }
-          throw error;
+        if (!hasRpcReachableMethod(view, method)) {
+          throw codedError(
+            "FORBIDDEN",
+            `facet ${JSON.stringify(this.ctx.props.name)}: ${JSON.stringify(method)} is not offered to a person`,
+          );
         }
+        return await walkUnderCause(view, cause, steps, undefined, onBehalfOf);
       });
     }
 

@@ -108,7 +108,7 @@ function rewriteIndexAssets(
         return match;
       return immutablePrefix
         ? `${attr}="/${VERSIONED_PREFIX}${bundleTag}/${file}"`
-        : `${attr}="/${file}?v=${bundleTag}"`;
+        : `${attr}="/${file}?v=${unquotedTag(files[file]!)}"`;
     },
   );
   if (rewrittenIndexCache.size > 100) rewrittenIndexCache.clear();

@@ -97,6 +97,22 @@ export class PureStatefulFacet extends RpcTarget {
       revived: this.#caps.kv.get("revived"),
     };
   }
+  forPerson(asked) {
+    if (asked?.person === "return-self") return this;
+    if (asked?.person === "return-stub") return this.#caps.getItx();
+    return {
+      greet: () => ({ who: asked?.person ?? null, path: this.#caps.path }),
+      slowGreet: async (delayMs) => {
+        await new Promise((r) => setTimeout(r, delayMs));
+        return { who: asked?.person ?? null, path: this.#caps.path };
+      },
+      innerNotAMethod: () => {
+        const err = new Error("downstream missing method");
+        err.code = "NOT_A_METHOD";
+        throw err;
+      },
+    };
+  }
 }
 
 export class GatedStatefulFacet extends RpcTarget {
@@ -159,8 +175,9 @@ export class ContextDO extends DurableObject {
     const list = await facet.callWithCause({ chain: "c", depth: 0 }, [["list"]]);
     const rootWho = await facet.callWithCause({ chain: "c", depth: 0 }, [["checkRoot"]]);
     await facet.processEventBatch([], { fromOffset: 1, throughOffset: 42 });
-    await facet.catchUpFromLog();
-    await facet.revive();
+    // Platform calls catchUpFromLog and revive through callWithCause (regression for c061ac9)
+    await facet.callWithCause({ chain: "c", depth: 0 }, [["catchUpFromLog"]]);
+    await facet.callWithCause({ chain: "c", depth: 0 }, [["revive"]]);
     const batchMeta = await facet.callWithCause({ chain: "c", depth: 0 }, [["batchMeta"]]);
     // The context's own call of a hook carries a cause when it has one (facet-host.ts #callOn wraps
     // it as callWithCause): the host must not refuse it.
@@ -169,6 +186,43 @@ export class ContextDO extends DurableObject {
     await facet.callWithCause({ chain: "c", depth: 0 }, [["processEventBatch", [], { fromOffset: 43, throughOffset: 43 }]]);
     const causedMeta = await facet.callWithCause({ chain: "c", depth: 0 }, [["batchMeta"]]);
     return { added, list, rootWho, batchMeta, causedMeta };
+  }
+
+  async runPersonFacet(who, person, method) {
+    const itx = this.ctx.exports.ItxEntrypoint({ props: { who } });
+    const worker = this.#load();
+    const cls = worker.getDurableObjectClass("Stateful", {
+      props: {
+        iterateContextName: "ctx:" + who,
+        name: "todos-person",
+        path: who,
+        export: "PureStatefulFacet",
+      },
+    });
+    const facet = this.ctx.facets.get("todos-person", () => ({ class: cls }));
+    return await facet.openAndCallAsPerson(
+      itx,
+      undefined,
+      { chain: "c", depth: 0 },
+      { person, member: true },
+      [[method]],
+    );
+  }
+
+  async runOpenNull(who) {
+    const itx = this.ctx.exports.ItxEntrypoint({ props: { who } });
+    const worker = this.#load();
+    const cls = worker.getDurableObjectClass("Stateful", {
+      props: {
+        iterateContextName: "ctx:" + who,
+        name: "open-null",
+        path: who,
+        export: "PureStatefulFacet",
+      },
+    });
+    const facet = this.ctx.facets.get("open-null", () => ({ class: cls }));
+    await facet.open(itx);
+    await facet.open(null);
   }
 
   async runGatedFacet(who) {
@@ -183,7 +237,99 @@ export class ContextDO extends DurableObject {
       },
     });
     const facet = this.ctx.facets.get("gated", () => ({ class: cls }));
-    return await facet.openAndCall(itx, undefined, { chain: "c", depth: 0 }, [["read"]]);
+    // Two concurrent openAndCall calls must BOTH wait for constructor blockConcurrencyWhile
+    const [first, second] = await Promise.all([
+      facet.openAndCall(itx, undefined, { chain: "c", depth: 0 }, [["read"]]),
+      facet.openAndCall(itx, undefined, { chain: "c", depth: 0 }, [["read"]]),
+    ]);
+    return { first, second };
+  }
+
+  async runInterleavedPersons(who) {
+    const itx = this.ctx.exports.ItxEntrypoint({ props: { who } });
+    const worker = this.#load();
+    const cls = worker.getDurableObjectClass("Stateful", {
+      props: {
+        iterateContextName: "ctx:" + who,
+        name: "todos-interleaved",
+        path: who,
+        export: "PureStatefulFacet",
+      },
+    });
+    const facet = this.ctx.facets.get("todos-interleaved", () => ({ class: cls }));
+    const [alice, bob] = await Promise.all([
+      facet.openAndCallAsPerson(
+        itx,
+        undefined,
+        { chain: "c-alice", depth: 0 },
+        { person: "alice", member: true },
+        [["slowGreet", 25]],
+      ),
+      facet.openAndCallAsPerson(
+        itx,
+        undefined,
+        { chain: "c-bob", depth: 0 },
+        { person: "bob", member: false },
+        [["slowGreet", 5]],
+      ),
+    ]);
+    return { alice, bob };
+  }
+
+  async runMidFlightCodeChange(who) {
+    const itx = this.ctx.exports.ItxEntrypoint({ props: { who } });
+    const v1 = this.#loadVersion("v1", "export default () => ({ async ver() { await new Promise((r) => setTimeout(r, 25)); return 'v1'; } });");
+    const v2 = this.#loadVersion("v2", "export default () => ({ async ver() { return 'v2'; } });");
+    const ep1 = v1.getEntrypoint(undefined, { props: { itx } });
+    const ep2 = v2.getEntrypoint(undefined, { props: { itx } });
+    // Start v1 in-flight, immediately call v2 while v1 is still running
+    const p1 = ep1.callWithCause({ chain: "c1", depth: 0 }, [["ver"]], who);
+    const r2 = await ep2.callWithCause({ chain: "c2", depth: 0 }, [["ver"]], who);
+    const r1 = await p1;
+    return { r1, r2 };
+  }
+
+  async runFacetNotOpenedRecovery(who) {
+    const itx = this.ctx.exports.ItxEntrypoint({ props: { who } });
+    const worker = this.#load();
+    const cls = worker.getDurableObjectClass("Stateful", {
+      props: {
+        iterateContextName: "ctx:" + who,
+        name: "unopened-recovery",
+        path: who,
+        export: "GatedStatefulFacet",
+      },
+    });
+    const facet = this.ctx.facets.get("unopened-recovery", () => ({ class: cls }));
+    let firstError = null;
+    try {
+      await facet.callWithCause({ chain: "c", depth: 0 }, [["read"]]);
+    } catch (e) {
+      firstError = e instanceof Error ? e.message : String(e);
+    }
+    const recovered = await facet.openAndCall(itx, undefined, { chain: "c", depth: 0 }, [["read"]]);
+    return { firstError, recovered };
+  }
+
+  #loadVersion(versionId, authorSource) {
+    return this.env.LOADER.get("version-" + versionId, async () => ({
+      compatibilityDate: this.env.COMPATIBILITY_DATE,
+      compatibilityFlags: ["nodejs_als", "allow_irrevocable_stub_storage"],
+      mainModule: "node_modules/.platform/entry.js",
+      modules: {
+        "node_modules/.platform/entry.js": [
+          'import { hosts } from "./loaded-worker.js";',
+          'import * as code from "../../author.js";',
+          'const { Stateless, Stateful } = hosts(code);',
+          'export { Stateful };',
+          'export default Stateless;',
+        ].join("\\n"),
+        "node_modules/.platform/loaded-worker.js": this.env.LOADED_WORKER,
+        "author.js": authorSource,
+      },
+      env: {},
+      globalOutbound: null,
+    }));
   }
 
   #load() {
@@ -222,9 +368,28 @@ export default {
       if (action === "gated") {
         return Response.json({ ok: true, value: await stub.runGatedFacet(who) });
       }
+      if (action === "person") {
+        return Response.json({ ok: true, value: await stub.runPersonFacet(who, args[0], method) });
+      }
+      if (action === "open-null") {
+        await stub.runOpenNull(who);
+        return Response.json({ ok: true });
+      }
+      if (action === "interleaved-persons") {
+        return Response.json({ ok: true, value: await stub.runInterleavedPersons(who) });
+      }
+      if (action === "mid-flight-code-change") {
+        return Response.json({ ok: true, value: await stub.runMidFlightCodeChange(who) });
+      }
+      if (action === "facet-not-opened-recovery") {
+        return Response.json({ ok: true, value: await stub.runFacetNotOpenedRecovery(who) });
+      }
       return Response.json({ ok: false, error: "unknown action" }, { status: 400 });
     } catch (e) {
-      return Response.json({ ok: false, error: e instanceof Error ? e.message : String(e) }, { status: 500 });
+      return Response.json(
+        { ok: false, error: e instanceof Error ? e.message : String(e), code: e?.code },
+        { status: 500 },
+      );
     }
   },
 };
@@ -348,9 +513,90 @@ test(
         },
       });
 
-      // 4. Constructor blockConcurrencyWhile gate holds the first call (B1 invariant)
+      // 4. Constructor blockConcurrencyWhile gate holds ALL concurrent openAndCall calls (Carbon race fix)
       const gated = await call({ action: "gated", doName: "a", who: "/ctx/a" });
-      expect(gated).toEqual({ ok: true, value: "hydrated:/ctx/a" });
+      expect(gated).toEqual({
+        ok: true,
+        value: { first: "hydrated:/ctx/a", second: "hydrated:/ctx/a" },
+      });
+
+      // 5. callAsPerson / openAndCallAsPerson security & error classification
+      const greeted = await call({
+        action: "person",
+        doName: "a",
+        who: "/ctx/a",
+        args: ["alice"],
+        method: "greet",
+      });
+      expect(greeted).toEqual({ ok: true, value: { who: "alice", path: "/ctx/a" } });
+
+      const unoffered = await call({
+        action: "person",
+        doName: "a",
+        who: "/ctx/a",
+        args: ["alice"],
+        method: "add",
+      });
+      expect(unoffered.ok).toBe(false);
+      expect(unoffered.error).toContain("is not offered to a person");
+
+      // Inner NOT_A_METHOD thrown inside a person method must NOT be rewritten to FORBIDDEN
+      const innerErr = await call({
+        action: "person",
+        doName: "a",
+        who: "/ctx/a",
+        args: ["alice"],
+        method: "innerNotAMethod",
+      });
+      expect(innerErr.ok).toBe(false);
+      expect(innerErr.error).toContain("downstream missing method");
+      expect(innerErr.error).not.toContain("not offered to a person");
+
+      // Returning `this` or an RpcStub from forPerson() is refused
+      const selfLeak = await call({
+        action: "person",
+        doName: "a",
+        who: "/ctx/a",
+        args: ["return-self"],
+        method: "add",
+      });
+      expect(selfLeak.ok).toBe(false);
+      expect(selfLeak.error).toContain("scoped capability object");
+
+      const stubLeak = await call({
+        action: "person",
+        doName: "a",
+        who: "/ctx/a",
+        args: ["return-stub"],
+        method: "whoami",
+      });
+      expect(stubLeak.ok).toBe(false);
+      expect(stubLeak.error).toContain("scoped capability object");
+
+      // open(null) cannot un-open a facet
+      const openNull = await call({ action: "open-null", doName: "a", who: "/ctx/a" });
+      expect(openNull.ok).toBe(false);
+      expect(openNull.error).toContain("open requires an ItxEntrypoint");
+
+      // 6. Interleaved async forPerson() callers on the same warm facet keep isolated principals
+      const interleaved = await call({ action: "interleaved-persons", doName: "a", who: "/ctx/a" });
+      expect(interleaved).toEqual({
+        ok: true,
+        value: {
+          alice: { who: "alice", path: "/ctx/a" },
+          bob: { who: "bob", path: "/ctx/a" },
+        },
+      });
+
+      // 7. Mid-flight code publish (v1 in flight while v2 starts) finishes both cleanly
+      const midFlight = await call({ action: "mid-flight-code-change", doName: "a", who: "/ctx/a" });
+      expect(midFlight).toEqual({ ok: true, value: { r1: "v1", r2: "v2" } });
+
+      // 8. Unopened facet throws FACET_NOT_OPENED, then openAndCall recovers cleanly with init gate
+      const recovery = await call({ action: "facet-not-opened-recovery", doName: "a", who: "/ctx/a" });
+      expect(recovery.ok).toBe(true);
+      expect(recovery.value.firstError).toContain("FACET_NOT_OPENED");
+      expect(recovery.value.recovered).toBe("hydrated:/ctx/a");
     } finally {
       await mf.dispose();
     }
