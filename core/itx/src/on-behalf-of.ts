@@ -84,3 +84,32 @@ export function askerOf(caller: Caller, call: string): OnBehalfOf | undefined {
   const { principal: person, via: page, member } = onBehalfOf;
   return { principal: person, via: page, call, member };
 }
+
+/** WHO ASKED FOR A METHOD CALL OF A LOADED WORKER (`workers.get(spec).<method>()`, so `itx.<app>`
+ *  too), which the worker's `onBehalfOf()` answers (iterate/sdk). Two sources, and the answer
+ *  says which:
+ *  - THE KERNEL'S OWN RECORD (`askerOf`): a member's own session or page made this very call, or
+ *    a person's view did. It has `call`, `<path>#workers.<method>`, and `member: true` for a
+ *    member. Nothing else has that mark.
+ *  - THE CALL'S CAUSE, when code made the call (a script, a facet, another worker): the person
+ *    whom the platform's signed token on the cause names, as an event that this code appends is
+ *    stamped (`source.onBehalfOf`). It has the token's own `run` or `call` (the script's request,
+ *    the facet's call), and NEVER `member`: the token is the platform's word that this person
+ *    asked for that run or call, and code that got it in a cause can hand it on while it lasts.
+ *    So it says for whom the code says it works, and is no proof that the person asked for this.
+ *  Nobody: code whose cause names nobody (an agent's turn that a delivery began, a schedule), a
+ *  forged or ended token, and the target of a stored row (`Caller.runsRow`: a delivery, the
+ *  ingress row), whose call the row chose, not the person. */
+export async function askerOfWorkerCall(
+  caller: Caller,
+  call: string,
+  signingSecret: (() => Promise<string>) | undefined,
+  now: number,
+): Promise<OnBehalfOf | undefined> {
+  if (caller.runsRow) return undefined;
+  const known = askerOf(caller, call);
+  if (known) return known;
+  const token = caller.cause?.onBehalfOf;
+  if (!token || !signingSecret) return undefined;
+  return verifyOnBehalfOf(token, await signingSecret(), now);
+}

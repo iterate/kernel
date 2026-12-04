@@ -72,7 +72,34 @@ export function callerPath(): string {
   return path;
 }
 
-/** WHO ASKED, never what they may do: the person whose own call is running this method. */
+/** WHO ASKED, never what they may do, inside a method of a loaded worker other than `fetch`
+ *  (which reads its Request). The context says it beside the call, from its own record of who
+ *  called (core/itx/src/on-behalf-of.ts `askerOfWorkerCall`): no argument, header or step of the
+ *  caller sets it. It is this call's alone: one loaded worker answers many callers at once, and
+ *  each call reads its own asker, after an await too.
+ *
+ *  `member: true` is the only mark of a member, and it is there only when a member's own session
+ *  made this call. When code made the call, the person named is whoever the platform says that
+ *  code runs for, and is never marked: code can repeat that word for as long as its run lasts.
+ *  So `onBehalfOf()?.member !== true` refuses every caller but a member's own session: the
+ *  member's script and the mind's agent too. `onBehalfOf()?.principal.kind === "guest"` refuses
+ *  a call that names a guest and lets the mind's own code through. Either is the app's choice:
+ *  the platform has no such gate of its own.
+ *
+ *  WHAT EACH CALLER IS TOLD (core/mind-worker/src/context/worker-asker.test.ts shows each):
+ *
+ *  | who calls `itx.<app>.<method>()`                        | `onBehalfOf()`                                                          |
+ *  | ------------------------------------------------------- | ----------------------------------------------------------------------- |
+ *  | a member's page or session                              | the member: `principal`, `grant`, `via`, `call`, and `member: true`       |
+ *  | a key's session                                         | the service that the key speaks for; no `member`                        |
+ *  | a guest's page, through a facet's person method         | the guest (`kind: "guest"`, `actor`, `name`; no address); no `member`    |
+ *  | a member's script (the MCP `run` tool, the CLI's `run`) | the member, with `run: "<path>@<offset>"`; no `member`                  |
+ *  | a facet's method that a member's session called         | the member, with the facet's `call`; no `member`                        |
+ *  | an agent's script or tool, in a turn that an event began | undefined, whoever wrote the event (a member, a guest): a delivery names nobody. The event's `source.onBehalfOf` says who wrote it |
+ *  | another loaded app                                      | whoever that app's own call names by the rows above when a script or a facet's method called it. Undefined when a session called that app directly, the member's too: a known gap, not a rule (a session's call puts no token on the cause), which never names anybody wrongly |
+ *  | the platform: a subscription's target (`processEvent`), a schedule's, a fetch route's, `mcpCall` | undefined: a stored row chose the call, not a person |
+ *
+ *  `callerPath()` says from which context the call came for every one of them. */
 export function onBehalfOf(): OnBehalfOf | undefined {
   return currentOnBehalfOf();
 }

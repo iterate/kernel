@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { stampCaller } from "./caller.ts";
-import { askerOf, mintOnBehalfOf, verifyOnBehalfOf } from "./on-behalf-of.ts";
+import { askerOf, askerOfWorkerCall, mintOnBehalfOf, verifyOnBehalfOf } from "./on-behalf-of.ts";
 
 const SECRET = "test-signing-secret";
 
@@ -99,4 +99,70 @@ test("what a facet appends in a guest's call is stamped with the guest, and with
   expect(
     stampCaller(event, { principal: null, app: true, cause, onBehalfOf }, "/agents/a"),
   ).toEqual({ ...event, source: { origin: "/agents/a", cause, onBehalfOf: asked } });
+});
+
+// WHO ASKED FOR A LOADED WORKER'S METHOD (`askerOfWorkerCall`): the kernel's own record first, and
+// for a call that code made, the person whom the platform's token on its cause names, unmarked.
+test("a loaded worker's method call names a member with the mark, a guest and a script's person with none, and nobody for a forged token, a delivery or a row", async () => {
+  const secret = async () => SECRET;
+  const via = { appPage: "meet.example.com" };
+  const ada = { actor: "user_1", email: "ada@example.com" };
+  const bob = { actor: "user_9", name: "Bob", kind: "guest" as const };
+  const call = "/#workers.runTool";
+  const asked = (caller: Parameters<typeof askerOfWorkerCall>[0]) =>
+    askerOfWorkerCall(caller, call, secret, 1000);
+  // a member's own session, and their page
+  expect(await asked({ principal: ada, grant: "grant:ada" })).toStrictEqual({
+    principal: ada,
+    grant: "grant:ada",
+    via: undefined,
+    call,
+    member: true,
+  });
+  expect(await asked({ principal: ada, via })).toMatchObject({ principal: ada, via, member: true });
+  // a key's session: the service that the key speaks for, and no member
+  expect(await asked({ principal: { actor: "bridge" }, grant: "key:k1" })).not.toHaveProperty(
+    "member",
+    true,
+  );
+  // a person's view, by the kernel's own record: the guest, and no member
+  const guest = await asked({ principal: null, onBehalfOf: { principal: bob, via } });
+  expect(guest).toMatchObject({ principal: bob, via, call });
+  expect(guest?.member).toBeUndefined();
+
+  // CODE MADE THE CALL: the token on its cause names the person, as it is, and never a member
+  const ofScript = { principal: ada, grant: "grant:ada", run: "/agents/a@12" };
+  const script = await mintOnBehalfOf({ ...ofScript, member: true }, SECRET, 1000);
+  const loaded = (token: string | undefined) => ({
+    principal: null,
+    app: true as const,
+    path: "/agents/a",
+    cause: { chain: "c", depth: 1, onBehalfOf: token },
+  });
+  expect(await asked(loaded(script))).toStrictEqual(ofScript);
+  // a facet's code in a guest's call (person-context.ts): the guest, with the facet's call
+  const ofFacet = { principal: bob, via, call: "/rooms/a#room.ask" };
+  expect(await asked(loaded(await mintOnBehalfOf(ofFacet, SECRET, 1000)))).toStrictEqual(ofFacet);
+
+  // NOBODY: code whose cause names nobody (an agent's turn that a delivery began), a token that
+  // code wrote, one of another key, one that has ended, and a host that signs none
+  expect(await asked(loaded(undefined))).toBeUndefined();
+  expect(await asked(loaded(JSON.stringify({ principal: ada, member: true })))).toBeUndefined();
+  expect(
+    await asked(loaded(await mintOnBehalfOf(ofScript, "another-secret", 1000))),
+  ).toBeUndefined();
+  expect(
+    await askerOfWorkerCall(loaded(script), call, secret, 1000 + 365 * 86_400_000),
+  ).toBeUndefined();
+  expect(await askerOfWorkerCall(loaded(script), call, undefined, 1000)).toBeUndefined();
+  // the platform's own calls and a delivery
+  expect(await asked({ principal: null, platform: true })).toBeUndefined();
+  expect(await asked({ principal: null, runsRow: true, cause: { chain: "c", depth: 1 } })).toBe(
+    undefined,
+  );
+  // A STORED ROW'S TARGET: the row chose the call, so not even the member whose request ran it
+  expect(await asked({ principal: ada, runsRow: true })).toBeUndefined();
+  expect(
+    await asked({ principal: null, runsRow: true, cause: loaded(script).cause }),
+  ).toBeUndefined();
 });

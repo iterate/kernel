@@ -7,6 +7,7 @@ import type { StreamEvent, StreamEventInput } from "../stream/processor.ts";
 import {
   callerPath,
   FacetDurableObject,
+  onBehalfOf,
   type IterateConfigProcessEventArgs,
   type OnBehalfOf,
   type StatelessCapabilities,
@@ -146,6 +147,48 @@ test("onBehalfOf() answers who the platform named for the call, for that call al
   // the reader is a field: no step of a caller's walk reaches it
   await expect(
     call.callWithCause(undefined, [["onBehalfOf"]], asked("user_1")),
+  ).rejects.toMatchObject({ code: "NOT_A_METHOD" });
+});
+
+// ONE INSTANCE ANSWERS MANY CALLERS (a loaded worker is shared by its loader id), so the asker is
+// the call's, never the instance's: a field would hand the guest the member's mark here.
+test("a loaded worker's method reads its own call's asker after an await, while another caller's call of the same instance runs", async () => {
+  const entrypoint = configEntrypoint([]);
+  const member: OnBehalfOf = {
+    principal: { actor: "user_1", email: "ada@example.com" },
+    call: "/#workers.askerAfter",
+    member: true,
+  };
+  const guest: OnBehalfOf = {
+    principal: { actor: "user_9", name: "Bob", kind: "guest" },
+    call: "/rooms/a#room.ask",
+  };
+  // the member's call begins first and ends last: the guest's whole call is inside it
+  const [first, second, third] = await Promise.all([
+    entrypoint.callWithCause(undefined, [["askerAfter", 30]], "/", member),
+    entrypoint.callWithCause(undefined, [["askerAfter", 5]], "/rooms/a", guest),
+    entrypoint.callWithCause(undefined, [["askerAfter", 15]], "/agents/a"),
+  ]);
+  expect({ first, second, third }).toEqual({
+    first: { asker: member, from: "/" },
+    second: { asker: guest, from: "/rooms/a" },
+    third: { asker: undefined, from: "/agents/a" },
+  });
+  // what a caller sends is the method's arguments, and names nobody
+  expect(
+    await entrypoint.callWithCause(
+      undefined,
+      [["askerAfter", 0, member, { onBehalfOf: member }]],
+      "/agents/a",
+    ),
+  ).toEqual({ asker: undefined, from: "/agents/a" });
+  // a step cannot be `callWithCause` itself, with an asker of the caller's own making
+  await expect(
+    entrypoint.callWithCause(
+      undefined,
+      [["callWithCause", undefined, [["askerAfter", 0]], "/", member]],
+      "/agents/a",
+    ),
   ).rejects.toMatchObject({ code: "NOT_A_METHOD" });
 });
 
@@ -452,6 +495,14 @@ function configEntrypoint(
       async whoAsked() {
         await Promise.resolve(); // across an await, as a method that calls out first reads it
         return callerPath();
+      }
+      /** Who asked for this call and from where, read after `ms`: another call runs meanwhile. */
+      async askerAfter(ms: number, ..._sent: unknown[]) {
+        await new Promise((resolve) => setTimeout(resolve, ms));
+        return { asker: onBehalfOf(), from: callerPath() };
+      }
+      askerOfEvent() {
+        return handler?.({ asker: onBehalfOf() } as never);
       }
     },
     ITX,

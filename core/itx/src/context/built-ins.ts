@@ -14,7 +14,7 @@ import type { CatalogWatches, FacetSpec, IterateContextApi } from "iterate/api";
 import { failureKind, ONCE_NOW, retryPlatformFailures } from "iterate/platform-retry";
 import type { Cause } from "../cause.ts";
 import { refusePlatformIdempotencyKeys, sha256Hex, stampCaller, type Caller } from "../caller.ts";
-import { verifyOnBehalfOf } from "../on-behalf-of.ts";
+import { askerOfWorkerCall, verifyOnBehalfOf, type OnBehalfOf } from "../on-behalf-of.ts";
 import { TARGET_FAILURE_CODES } from "../stream/subscription-delivery.ts";
 import {
   assertFacetPlacement,
@@ -748,6 +748,17 @@ export function workersRoot(deps: {
         // stamped here, never what the Request says, which the calling code could write.
         const cause = deps.cause();
         const callerPath = deps.caller().path || path;
+        // Who asked, for the method's `onBehalfOf()`: the kernel's word on this call's caller,
+        // which goes beside the call and is no argument of it. A `fetch` reads its Request.
+        const asker =
+          method === "fetch"
+            ? undefined
+            : await askerOfWorkerCall(
+                deps.caller(),
+                `${path}#workers.${method}`.slice(0, 200),
+                itxHost().signingSecret,
+                Date.now(),
+              );
         const args =
           method === "fetch"
             ? [
@@ -812,12 +823,22 @@ export function workersRoot(deps: {
                 ...(spec.props !== undefined && { props: spec.props }),
               },
             }) as Fetcher & {
-              callWithCause(cause: unknown, steps: unknown[], callerPath?: string): Promise<unknown>;
+              callWithCause(
+                cause: unknown,
+                steps: unknown[],
+                callerPath?: string,
+                onBehalfOf?: OnBehalfOf,
+              ): Promise<unknown>;
             };
             const called =
               method === "fetch"
                 ? Reflect.apply(entrypoint.fetch, entrypoint, args)
-                : entrypoint.callWithCause(cause, [[method, ...args]], callerPath);
+                : entrypoint.callWithCause(
+                    cause,
+                    [[method, ...args]],
+                    callerPath,
+                    ...(asker ? [asker] : []),
+                  );
             if (method !== "deliverEvent") return await called;
             // A handler's own refusal is its event's failure, retried on that event's ladder, never
             // the row's, which those codes dangle or halt.

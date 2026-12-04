@@ -147,7 +147,12 @@ const STATELESS_PLATFORM_METHODS = new Set([
  *  `dist`, which `tsc` without `--declaration` does not see). */
 export type StatelessHost = WorkerEntrypoint<Record<string, never>, StatelessHostProps> & {
   fetch(request: Request): Promise<Response>;
-  callWithCause(cause: unknown, steps: RpcSteps, callerPath?: string): Promise<unknown>;
+  callWithCause(
+    cause: unknown,
+    steps: RpcSteps,
+    callerPath?: string,
+    onBehalfOf?: OnBehalfOf,
+  ): Promise<unknown>;
 };
 export type StatefulHost = DurableObject<Record<string, never>, StatefulHostProps> & {
   open(itx: ItxEntrypointService, root?: ItxEntrypointService): void;
@@ -250,7 +255,15 @@ export function hosts(code: Record<string, unknown>): {
       });
     }
 
-    callWithCause(cause: unknown, steps: RpcSteps, callerPath?: string): Promise<unknown> {
+    // `onBehalfOf`: who asked, as the context says it beside the call (core/itx/src/on-behalf-of.ts
+    // `askerOfWorkerCall`). It lives in the walk of this one call (`walkUnderCause`), never on
+    // this instance or its props: one instance answers many callers at once.
+    callWithCause(
+      cause: unknown,
+      steps: RpcSteps,
+      callerPath?: string,
+      onBehalfOf?: OnBehalfOf,
+    ): Promise<unknown> {
       const { itx } = this.ctx.props;
       return callInProgress.run({ itx }, () => {
         const target = this.#makeTarget();
@@ -284,6 +297,7 @@ export function hosts(code: Record<string, unknown>): {
               cause,
               [["deliver"]],
               callerPath,
+              onBehalfOf,
             );
           }
           if (first[0] === "mcpCall") {
@@ -314,10 +328,11 @@ export function hosts(code: Record<string, unknown>): {
               cause,
               [["mcp"]],
               callerPath,
+              onBehalfOf,
             );
           }
         }
-        return walkUnderCause(target, cause, steps, callerPath);
+        return walkUnderCause(target, cause, steps, callerPath, onBehalfOf);
       });
     }
   }

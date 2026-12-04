@@ -111,6 +111,40 @@ async setupVoiceAgent({ streamPath }) {
 }
 ```
 
+In the same place `onBehalfOf()` (an import of `iterate/sdk`) says who asked, as the context says it
+beside the call: no caller sets it. The platform has no gate of its own on a worker's method:
+whoever reaches the worker may call it, and what a method refuses is the app's own choice.
+
+The ordinary form refuses a guest and lets the mind's own code through, so that what a member can
+do, their script and the mind's agent can do too:
+
+```js
+async moveArm(pose) {
+  if (onBehalfOf()?.principal.kind === "guest") throw new Error("a guest does not move the arm");
+  …
+}
+```
+
+It refuses a call that names a guest: a guest reaches a worker through a facet's method, and is
+named there. It does not refuse an agent's turn that a guest's message began (nobody is named: the
+event's `source.onBehalfOf` says who wrote it), nor a person who signed in with an address and is
+no member (they are named with no `kind`).
+
+The strictest form lets through a member's own session and nothing else. `member: true` is there
+only when a member's own session made the call. So this form also shuts out the member's own
+script (the MCP `run` tool, the CLI: the member is named, with no mark, since code made the call),
+a facet's method, the mind's agent, another app and the platform's deliveries. Use it only where a
+person's own hand is wanted, as for an arm that moves in a room:
+
+```js
+async moveArm(pose) {
+  if (onBehalfOf()?.member !== true) throw new Error("only a member's own session moves the arm");
+  …
+}
+```
+
+The comment at `onBehalfOf` in `src/sdk/index.ts` lists what each caller is told.
+
 ## Who wrote an event
 
 Anyone in a mind can append any event to any context, and every event says where it came from.
