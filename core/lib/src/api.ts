@@ -2365,6 +2365,9 @@ export interface IterateContextApi {
     get(key: string): Promise<string | null>;
     put(key: string, value: string): Promise<{ ok: true }>;
     delete(key: string): Promise<{ ok: true }>;
+    /** Eventually consistent: a prefix listed before may not show a new or deleted key for about
+     *  30 s (measured at the place of the write; another location was not measured, Cloudflare's
+     *  documents say up to 60 s, for `get` too). Read a key by `get`, or keep the truth elsewhere. */
     list(prefix?: string): Promise<{ keys: string[] }>;
   };
   /** The object store: every write and delete lands `itx/file-set` or `itx/file-deleted` on the
