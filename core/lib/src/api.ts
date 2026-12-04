@@ -2899,7 +2899,13 @@ export interface IterateContextApi {
    *  mind's stack, and the spans of the mind's and the boundary's alone. Over the tables `events`, `logs` and `spans` (R2 SQL, at most 720
    *  hours) it needs the stack's telemetry token. A stack with no telemetry tables answers a
    *  notice for a table query, with no rows. `query` is the platform's alone, under this one
-   *  name. */
+   *  name. A FAULT IS PUSHED, NEVER ASKED FOR ON A TIMER: each failed trace of a Worker of the
+   *  stack (an outcome that is a fault, an exception, a request answered 5xx, an `error` line, a
+   *  platform-failure warning) is one `events.iterate.com/runtime/trace-failed` on
+   *  `/exceptions/runtime`, within seconds: { scriptName, entrypoint?, outcome, eventTimestamp,
+   *  method?, url?, status?, rpcMethod?, requestId?, exceptions: [{ name, message }],
+   *  logs: [{ level, message }], omitted }. Subscribe to it there. It is a signal, cut short, and
+   *  at most thirty of one Worker in a minute: the whole is what `query` reads. */
   telemetry: {
     query(sql: string, options?: { hours?: number }): Promise<TelemetryRows>;
   };

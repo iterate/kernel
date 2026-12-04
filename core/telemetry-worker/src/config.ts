@@ -23,6 +23,9 @@ const own = {
   /** What a row of `events` names as its writer, in the column `worker`: the mind Worker's name,
    *  or `external-mind` when the mind runs outside the stack and no Worker writes its events. */
   eventsWriterName: z.string().min(1),
+  /** The name of the stack's queue of Cloudflare events: a trace of its own delivery is never
+   *  sent on it (./tail.ts). */
+  cloudflareEventsQueueName: z.string().min(1),
   /** What Cloudflare's OpenTelemetry export proves itself with. Set by the secret variable
    *  `ITERATE__OTLP_SECRET`, on a stack that has telemetry tables. */
   otlpSecret: redacted(z.string().min(1)).optional(),

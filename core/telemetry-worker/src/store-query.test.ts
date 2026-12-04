@@ -550,6 +550,7 @@ function stackVariables() {
       workerNamesThatQueriesReadWhole: ["iterate-example-com-mind", "iterate-example-com-boundary"],
       workerNamesWhoseLogsQueriesRead: ["iterate-example-com-mind", "iterate-example-com-boundary"],
       eventsWriterName: "iterate-example-com-mind",
+      cloudflareEventsQueueName: "iterate-example-com-cloudflare-events",
     }),
     ITERATE__OTLP_SECRET: "the-otlp-secret",
   };

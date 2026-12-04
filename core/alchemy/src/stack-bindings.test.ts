@@ -105,6 +105,8 @@ type Declared = {
   resources: Record<string, string>;
   texts: Record<string, Record<string, string>>;
   observability: Record<string, any>;
+  /** each Worker's tail consumers, by their logical ids */
+  tails: Record<string, string[]>;
   /** each Access application's name, by its logical id */
   accessNames: Record<string, string>;
   /** whom each Access application's policies include, by its logical id */
@@ -133,10 +135,14 @@ const declaredOf = (config: MindConfig, options?: { telemetryMode?: TelemetryMod
     const texts: Record<string, Record<string, string>> = {};
     /** each Worker's observability settings, as declared */
     const observability: Record<string, any> = {};
+    const tails: Record<string, string[]> = {};
     for (const resource of Object.values(stack.resources).filter(
       (r) => r.Type === "Cloudflare.Worker",
     )) {
       observability[resource.LogicalId] = resource.Props.observability;
+      tails[resource.LogicalId] = (resource.Props.tailConsumers ?? []).map(
+        (consumer: { LogicalId?: string }) => consumer.LogicalId ?? String(consumer),
+      );
       texts[resource.LogicalId] = Object.fromEntries(
         Object.entries<any>(resource.Props.env ?? {}).filter(
           ([, value]) => typeof value === "string",
@@ -173,7 +179,7 @@ const declaredOf = (config: MindConfig, options?: { telemetryMode?: TelemetryMod
           (r.Props.policies as { include: unknown[] }[]).flatMap((policy) => policy.include),
         ]),
     );
-    return { workers, resources, texts, observability, accessNames, accessIncludes };
+    return { workers, resources, texts, observability, tails, accessNames, accessIncludes };
   });
 
 void test("each Worker of the stack holds what stack-bindings.snapshot.json says", async () => {
@@ -351,7 +357,9 @@ void test("telemetry modes: minted keeps its AccountApiToken, given uses Telemet
   // Minted mode declares both AccountApiToken resources and their Worker bindings
   assert.deepEqual(minted.workers.Telemetry, [
     "ANALYTICS:analytics",
+    "CLOUDFLARE_EVENTS:Cloudflare.Queues.Queue CloudflareEvents",
     "EVENTS:Cloudflare.Pipelines.Stream Telemetry_events_stream",
+    "FAILED_TRACES:Cloudflare.RateLimit",
     "ITERATE:plain_text",
     "ITERATE__CATALOG_TOKEN:output of TelemetryCatalogToken.value",
     "ITERATE__OTLP_SECRET:output of TelemetryOtlpSecret.text",
@@ -367,7 +375,9 @@ void test("telemetry modes: minted keeps its AccountApiToken, given uses Telemet
   // Given mode declares TelemetryToken
   assert.deepEqual(given.workers.Telemetry, [
     "ANALYTICS:analytics",
+    "CLOUDFLARE_EVENTS:Cloudflare.Queues.Queue CloudflareEvents",
     "EVENTS:Cloudflare.Pipelines.Stream Telemetry_events_stream",
+    "FAILED_TRACES:Cloudflare.RateLimit",
     "ITERATE:plain_text",
     "ITERATE__CATALOG_TOKEN:output of TelemetryToken.value",
     "ITERATE__OTLP_SECRET:output of TelemetryOtlpSecret.text",
@@ -383,6 +393,8 @@ void test("telemetry modes: minted keeps its AccountApiToken, given uses Telemet
   // nothing of Pipelines or R2 for telemetry, and no export of logs and spans
   assert.deepEqual(off.workers.Telemetry, [
     "ANALYTICS:analytics",
+    "CLOUDFLARE_EVENTS:Cloudflare.Queues.Queue CloudflareEvents",
+    "FAILED_TRACES:Cloudflare.RateLimit",
     "ITERATE:plain_text",
     "METRICS:Cloudflare.AnalyticsEngine.Dataset",
   ]);
@@ -423,6 +435,18 @@ void test("telemetry modes: minted keeps its AccountApiToken, given uses Telemet
   for (const worker of ["Auth", "Secrets", "Mind", "Boundary"] as const) {
     assert.deepEqual(minted.workers[worker], given.workers[worker]);
     assert.deepEqual(off.workers[worker], given.workers[worker]);
+  }
+});
+
+void test("the telemetry Worker is the tail of every other Worker of the stack, and has no tail itself", async () => {
+  for (const name of Object.keys(CASES) as (keyof typeof CASES)[]) {
+    const { tails } = await declared(CASES[name]);
+    const { Telemetry, ...others } = tails;
+    // exact: a tail of the tail would feed itself
+    assert.deepEqual(Telemetry, [], name);
+    assert.ok(Object.keys(others).length >= 3, name);
+    for (const [worker, consumers] of Object.entries(others))
+      assert.deepEqual(consumers, ["Telemetry"], `${name} / ${worker}`);
   }
 });
 

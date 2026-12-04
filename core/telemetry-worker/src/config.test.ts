@@ -60,6 +60,7 @@ function stackVariables() {
         "iterate-example-com-telemetry",
       ],
       eventsWriterName: "iterate-example-com-mind",
+      cloudflareEventsQueueName: "iterate-example-com-cloudflare-events",
     }),
     ITERATE__OTLP_SECRET: "the-otlp-secret",
     ITERATE__CATALOG_TOKEN: "the-catalog-token",

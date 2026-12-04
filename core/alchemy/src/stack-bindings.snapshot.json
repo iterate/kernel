@@ -2,7 +2,9 @@
   "full-cloudflare, mail forward": {
     "Telemetry": [
       "ANALYTICS:analytics",
+      "CLOUDFLARE_EVENTS:Cloudflare.Queues.Queue CloudflareEvents",
       "EVENTS:Cloudflare.Pipelines.Stream Telemetry_events_stream",
+      "FAILED_TRACES:Cloudflare.RateLimit",
       "ITERATE:plain_text",
       "ITERATE__CATALOG_TOKEN:output of TelemetryToken.value",
       "ITERATE__OTLP_SECRET:output of TelemetryOtlpSecret.text",
@@ -58,7 +60,9 @@
   "full-cloudflare, no mail forward": {
     "Telemetry": [
       "ANALYTICS:analytics",
+      "CLOUDFLARE_EVENTS:Cloudflare.Queues.Queue CloudflareEvents",
       "EVENTS:Cloudflare.Pipelines.Stream Telemetry_events_stream",
+      "FAILED_TRACES:Cloudflare.RateLimit",
       "ITERATE:plain_text",
       "ITERATE__CATALOG_TOKEN:output of TelemetryToken.value",
       "ITERATE__OTLP_SECRET:output of TelemetryOtlpSecret.text",
@@ -113,7 +117,9 @@
   "external mind, no mail forward": {
     "Telemetry": [
       "ANALYTICS:analytics",
+      "CLOUDFLARE_EVENTS:Cloudflare.Queues.Queue CloudflareEvents",
       "EVENTS:Cloudflare.Pipelines.Stream Telemetry_events_stream",
+      "FAILED_TRACES:Cloudflare.RateLimit",
       "ITERATE:plain_text",
       "ITERATE__CATALOG_TOKEN:output of TelemetryToken.value",
       "ITERATE__OTLP_SECRET:output of TelemetryOtlpSecret.text",

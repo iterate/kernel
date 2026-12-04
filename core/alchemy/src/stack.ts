@@ -60,6 +60,9 @@ const ML_DSA = "webcrypto_modern_algorithms";
  *  whatever its props say, but plans an update for a change of them; the live minds' keys were
  *  made with these props written out. */
 const KEY = { bytes: 32 };
+/** The rate limit of the tail's failed traces: one namespace for every stack of an account, since
+ *  each counts by its own Worker's name. */
+const FAILED_TRACES_NAMESPACE = 1001;
 /** Every log line and every span, kept in Cloudflare's own Workers Logs. A stack's traces take
  *  their share from its config (`telemetry.traceSampling`, ./config.ts); its log lines are kept
  *  whole. */
@@ -226,6 +229,11 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
         ITERATE__OTLP_SECRET: otlpSecret,
       };
     }
+    // ── the stack's one queue of Cloudflare events: the subscriptions below feed it, and the
+    // telemetry Worker's tail (core/telemetry-worker/src/tail.ts). The boundary consumes it. ──
+    const cloudflareEvents = yield* Cloudflare.Queues.Queue("CloudflareEvents", {
+      name: names.cloudflareEvents,
+    });
     const telemetryMetrics = yield* Cloudflare.AnalyticsEngine.Dataset("TELEMETRY_METRICS", {
       dataset: names.telemetryMetrics,
     });
@@ -260,9 +268,16 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
             names.telemetry,
           ],
           eventsWriterName: mindIsInTheStack ? names.mind : "external-mind",
+          cloudflareEventsQueueName: names.cloudflareEvents,
         }),
         ...tables,
         METRICS: telemetryMetrics,
+        CLOUDFLARE_EVENTS: cloudflareEvents,
+        // a signal and not the store: thirty failed traces of one Worker in a minute
+        FAILED_TRACES: Cloudflare.RateLimit("FAILED_TRACES", {
+          namespaceId: FAILED_TRACES_NAMESPACE,
+          simple: { limit: 30, period: 60 },
+        }),
       },
     });
     // `ANALYTICS`: Cloudflare's own datasets, read with no token and cut to the mind's rows
@@ -293,6 +308,10 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
 
     // ── the settings that the four Workers below share ──
     const sharedWorkerProps = {
+      // THE TAIL: Cloudflare hands each invocation's trace to the telemetry Worker when it ends,
+      // and a failed one becomes an event on the mind's log
+      // (core/telemetry-worker/src/tail.ts). The telemetry Worker itself has no tail consumer.
+      tailConsumers: [telemetry],
       observability: {
         ...KEEP_ALL,
         logs: {
@@ -433,11 +452,6 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
         LOADER: Cloudflare.Workers.WorkerLoader("LOADER"),
         ...egressGatewayBindings,
       },
-    });
-
-    // ── the stack's one queue of Cloudflare events: the subscriptions below feed it ──
-    const cloudflareEvents = yield* Cloudflare.Queues.Queue("CloudflareEvents", {
-      name: names.cloudflareEvents,
     });
 
     // ── the boundary: one build, and one binding to the mind by the topology ──
