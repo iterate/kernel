@@ -59,6 +59,52 @@ test("a name of the context's own table is read there, and the act says so", asy
   });
 });
 
+test("a rule with exceptConfig leaves the published config's own call free, across contexts too, and holds loaded code's", async () => {
+  const mind = mindWith([{ verb: "itx.agents.delete", exceptConfig: true }]);
+
+  await mind
+    .at("/", { principal: null, app: true, config: true })
+    .invoke("itx.agents.delete", "/agents/one");
+  await expect(
+    mind.at("/", { principal: null, app: true }).invoke("itx.agents.delete", "/agents/two"),
+  ).rejects.toThrow("itx.agents.delete: a member rejected this call");
+
+  expect({ ran: mind.ran, held: mind.held() }).toMatchObject({
+    ran: ["/agents: delete /agents/one"],
+    held: [{ act: "itx.agents.delete", args: ["/agents/two"] }],
+  });
+});
+
+test("a rule for a verb of the host's own root holds a script's call of it, and leaves the config's free when it says so", async () => {
+  const mind = mindWith([{ verb: "itx.vault.set", exceptConfig: true }]);
+
+  await expect(
+    mind.at("/", { principal: null, app: true }).invoke("itx.vault.set", "a"),
+  ).rejects.toThrow("itx.vault.set: a member rejected this call");
+  await expect(
+    mind.at("/", { principal: null, path: "/agents/one" }).invoke("itx.builtins.vault.set", "b"),
+  ).rejects.toThrow("itx.vault.set: a member rejected this call");
+  await mind.at("/", { principal: null, app: true, config: true }).invoke("itx.vault.set", "c");
+  await expect(
+    mind
+      .at("/", { principal: null, app: true, config: true, runsRow: true })
+      .invoke("itx.vault.set", "d"),
+  ).rejects.toThrow("itx.vault.set: a member rejected this call");
+
+  expect(mind.ran).toEqual(["/: set c"]);
+});
+
+test("a rule without exceptConfig holds the published config's own call", async () => {
+  const mind = mindWith([{ verb: "itx.agents.delete" }]);
+
+  await expect(
+    mind
+      .at("/", { principal: null, app: true, config: true })
+      .invoke("itx.agents.delete", "/agents/one"),
+  ).rejects.toThrow("itx.agents.delete: a member rejected this call");
+  expect(mind.ran).toEqual([]);
+});
+
 test("a late approval calls the name at the context that read it: the act's own text runs once there, and another text does not", async () => {
   const mind = mindWith([{ verb: "itx.agents.delete" }]);
   await mind
@@ -366,6 +412,8 @@ function rejects(): GateAnswer {
 }
 defineItxHost({
   firstPartyFacets: {},
+  // a root of the host's own, implicit at `/` alone, as the mind Worker's `secrets` is
+  roots: { vault: { description: "a root of the host", build: () => undefined } },
   acts: {
     verbRules: async () => {
       if (now.unread) throw now.unread;
@@ -400,6 +448,7 @@ function mindWith(rules: ActRule[]) {
       rewriteRules: () => rows[path]!,
       builtIns: {
         facets: { get: () => collection },
+        vault: { set: (name: string) => ran.push(`${path}: set ${name}`) },
         rpcStubs: {
           get: () => ({
             send: (...sent: unknown[]) =>

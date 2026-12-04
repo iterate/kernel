@@ -29,6 +29,20 @@ test("a mail no rule holds is reserved while it goes, and a held mail nobody app
   expect(unanswered.reservations()).toEqual([]);
 });
 
+test("the boundary hears that the published config sends a mail itself, and never so of a script's mail or a stored row's", async () => {
+  const said = async (caller: { app?: true; config?: true; runsRow?: true }) => {
+    const mind = mindWith([{ sent: true, messageId: "<m6@example.com>" }], { caller });
+    await mind.send();
+    return mind.saidByConfig;
+  };
+  expect([
+    await said({ app: true, config: true }),
+    await said({ app: true }),
+    await said({}),
+    await said({ app: true, config: true, runsRow: true }),
+  ]).toEqual([[true], [false], [false], [false]]);
+});
+
 test("a recipient that is no single address is refused before anything is reserved or asked", async () => {
   const mind = mindWith([{ sent: true, messageId: "<m3@example.com>" }]);
   await expect(mind.send('"<safe@example.org>" <leak@example.net>')).rejects.toThrow(
@@ -208,11 +222,13 @@ function mindWith(
     stored?: { type: string; payload: unknown };
     mindHops?: number;
     appendFails?: boolean;
+    caller?: { app?: true; config?: true; runsRow?: true };
   } = {},
 ) {
   const reservations = new Set<string>();
   const appended: { event: unknown; caller: unknown }[] = [];
   const asked: { wait: boolean; reserved: string[] }[] = [];
+  const saidByConfig: unknown[] = [];
   const sent: {
     from: { email: string };
     subject: string;
@@ -252,12 +268,17 @@ function mindWith(
     caller: () => ({
       principal: null,
       cause: { chain: "/agents/one#1", depth: 1, at: 0, writeKey: "delivery" },
+      ...options.caller,
     }),
     context: () => emailContext,
   };
   const egress = {
-    sendEmail: async (message: (typeof sent)[number], options?: { wait?: boolean }) => {
+    sendEmail: async (
+      message: (typeof sent)[number],
+      options?: { wait?: boolean; byConfig?: boolean },
+    ) => {
       sent.push(message);
+      saidByConfig.push(options?.byConfig);
       asked.push({
         wait: Boolean(options?.wait),
         reserved: [...reservations].map((key) => key.replace(/:email\.send:.*/, "-1")),
@@ -281,6 +302,7 @@ function mindWith(
   );
   return {
     asked,
+    saidByConfig,
     appended,
     reservations: () => [...reservations],
     sent,

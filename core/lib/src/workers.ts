@@ -108,10 +108,11 @@ export interface Door {
   refreshGrants: SecretsService["refreshGrants"];
   /** A mail that an approval rule names waits in the vault's gate (./acts.ts). The first call
    *  answers `gate.state: "held"` at once; a call with `wait` waits for the member's answer.
-   *  `from` is the caller's claim of where the mail began. */
+   *  `from` is the caller's claim of where the mail began, and `byConfig` its claim that the
+   *  mind's published config sends it itself (./acts.ts `ActRule.exceptConfig`). */
   sendEmail(
     message: OutboundEmail,
-    options?: { wait?: boolean; from?: string },
+    options?: { wait?: boolean; from?: string; byConfig?: boolean },
   ): Promise<EmailOutcome>;
   /** THE GATE FOR ACTS, for the mind's own code (./acts.ts): what it says of a verb's call, the
    *  rules as they are, the rules set while the gate is open, and a rule proposed. A mail is
@@ -444,7 +445,12 @@ export interface SecretsService {
   /** THE GATE FOR ACTS (./acts.ts): what it says of a mail or of a verb's call, by its exact
    *  text. `from` is the caller's claim of where the act began. With `wait`, a held act's answer
    *  comes when a member decided, or after five minutes. */
-  act(input: { text: string; from?: string; wait?: boolean }): Promise<GateAnswer>;
+  act(input: {
+    text: string;
+    from?: string;
+    wait?: boolean;
+    byConfig?: boolean;
+  }): Promise<GateAnswer>;
   /** An act a member approved that is not done yet, by its id: what `runAct` of the mind takes. */
   approvedAct(digest: string): Promise<{ digest: string; text: string; from?: string } | null>;
   /** The boundary's alone, never the mind's: a mail the gate let go (`go`) that the mail service

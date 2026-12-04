@@ -213,6 +213,7 @@ export class Door extends WorkerEntrypoint<Env, DoorProps> implements DoorServic
       text: actText(act),
       from: options?.from,
       wait: options?.wait,
+      byConfig: options?.byConfig,
     });
     if (gate.state !== "free" && gate.state !== "go")
       return {

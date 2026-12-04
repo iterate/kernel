@@ -110,7 +110,12 @@ export class ActsGate extends DurableObject<Env> {
 
   /** WHAT THE GATE SAYS OF AN ACT (iterate/acts `GateAnswer`). The first sight of an act a rule
    *  holds answers `held` at once, so the mind's log hears of it. A call with `wait` then waits. */
-  async act(input: { text: string; from?: string; wait?: boolean }): Promise<GateAnswer> {
+  async act(input: {
+    text: string;
+    from?: string;
+    wait?: boolean;
+    byConfig?: boolean;
+  }): Promise<GateAnswer> {
     const { text, from, wait } = input;
     if (text.length > TEXT_LIMIT)
       throw codedError("INVALID_INPUT", "an act that may wait for approval is 1 MiB at most");
@@ -123,6 +128,10 @@ export class ActsGate extends DurableObject<Env> {
     const digest = await sha256Hex(text);
     const key = `held:${digest}`;
     let row = this.#held().find((held) => held.digest === digest);
+    // The config's own act that no rule holds for it is free, and leaves what waits as it is: the
+    // same text may wait for an agent that sent it.
+    if (input.byConfig && !this.#rules().some((rule) => ruleHolds(rule, act, true)))
+      return { state: "free", facts: [] };
     const ruled = this.#rules().some((rule) => ruleHolds(rule, act));
     // the rules as they are now: a rule taken away frees what waited under it
     if (row?.state === "waiting" && !ruled) {

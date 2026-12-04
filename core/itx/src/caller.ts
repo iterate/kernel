@@ -90,6 +90,12 @@ export type Caller = {
   /** Advisory trace metadata (never an input to authorization). */
   trace?: TraceContext;
 };
+/** Whether the mind's published config makes this call itself: what a rule with `exceptConfig`
+ *  leaves free (iterate/acts `ActRule`). Never a stored row's run: a script may have written the
+ *  row. */
+export const byPublishedConfig = (caller: Pick<Caller, "config" | "runsRow">): boolean =>
+  caller.config === true && !caller.runsRow;
+
 /** WHAT A CALL'S SPAN SAYS OF ITS CALL (./iterate-context-durable-object.ts `invoke`): the call's
  *  name, the kind of its caller, and the context that it came through. A span's own columns say
  *  which context answered and how long it took, and never which call it was: on 1 Dec 2026 the

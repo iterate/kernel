@@ -26,7 +26,7 @@ import {
 import { ACT_DONE, actOfText, type ActRule, actText } from "iterate/acts";
 import type { StreamEventInput } from "iterate/stream/processor";
 import { crossingOneMore, newChain, recordRefusal, type Cause } from "../cause.ts";
-import { isConfigPointerMatch, sha256Hex, type Caller } from "../caller.ts";
+import { byPublishedConfig, isConfigPointerMatch, sha256Hex, type Caller } from "../caller.ts";
 import { ScheduledAppendInput } from "../stream/scheduled-appends.ts";
 import { itxHost } from "../host.ts";
 import { unavailableError } from "../unavailable.ts";
@@ -1285,7 +1285,8 @@ export class ItxExpressionResolver {
 
   // A VERB AN APPROVAL RULE NAMES WAITS FOR A MEMBER'S YES (./held-verbs.ts, the host's `acts`).
   // Asked by both readings of a rule's name (`#heldBy`), so every name for one function meets the
-  // same rule. The platform's own calls are not held. An act that a member
+  // same rule. The platform's own calls are not held, and the published config's own are held only
+  // by a rule without `exceptConfig` (iterate/acts `ActRule`). An act that a member
   // approved after its caller stopped waiting is no platform's call: it comes with the approved
   // text (`invokeApproved`), and runs only when the call is still that act. A CALL THAT COMES WITH
   // AN APPROVED TEXT AND IS NOT HELD NOW IS REFUSED: its name went to a function that no rule
@@ -1305,9 +1306,12 @@ export class ItxExpressionResolver {
         "FORBIDDEN",
         `${name} changed while it waited for a member's approval: call it again`,
       );
-    const verbRules = gate
+    const allVerbRules = gate
       ? await (this.#verbRulesAhead?.() ?? verbRulesAhead ?? gate.verbRules())
       : [];
+    const verbRules = byPublishedConfig(caller)
+      ? allVerbRules.filter((rule) => !rule.exceptConfig)
+      : allVerbRules;
     const by =
       verbRules.length > 0
         ? await this.#heldBy(verbRules, route.fixedPoint, route.extraArgs, route.at, rules)

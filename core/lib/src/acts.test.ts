@@ -136,6 +136,34 @@ test("recipients that are each one address are taken", () => {
   expect(recipientsRefusal(["a@example.org", ""])).toContain("its address alone");
 });
 
+test("a rule with notTo holds a mail with any recipient outside its patterns, a copy too, and no mail that stays inside", async () => {
+  const outside = ActRule.parse({ verb: "email.send", notTo: ["*@example.com", "jo@example.net"] });
+  const held = async (to: string[], cc: string[] = []) =>
+    ruleHolds(outside, await mailActOf(mail({ to, cc })));
+  expect([
+    await held(["a@example.com", "jo@example.net"]),
+    await held(["a@example.com", "jo+bills@example.net"]),
+    await held(["a@example.com", "al@example.net"]),
+    await held(["a@example.com"], ["a@example.org"]),
+    await held(["a@notexample.com"]),
+    ruleHolds(outside, { ...(await mailActOf(mail())), to: ['"<a@example.com>" <b@example.org>'] }),
+  ]).toEqual([false, false, true, true, true, true]);
+});
+
+test("a rule with exceptConfig holds an act for everyone but the published config itself", async () => {
+  const send = await mailActOf(mail());
+  const call = { act: "itx.secrets.set", args: ["/secrets/a", "value"] };
+  const mailRule = ActRule.parse({ verb: "email.send", exceptConfig: true });
+  const verbRule = ActRule.parse({ verb: "itx.secrets.set", exceptConfig: true });
+  expect([
+    ruleHolds(mailRule, send),
+    ruleHolds(mailRule, send, true),
+    ruleHolds(verbRule, call),
+    ruleHolds(verbRule, call, true),
+    ruleHolds(ActRule.parse({ verb: "itx.secrets.set" }), call, true),
+  ]).toEqual([true, false, true, false, true]);
+});
+
 test("a recipient that is no single address is held by every rule for mail, whatever its pattern", async () => {
   // such a mail never leaves the boundary; were one asked about, no pattern would let it by
   const act = { ...(await mailActOf(mail())), to: ['"<safe@example.org>" <leak@example.net>'] };
@@ -254,12 +282,18 @@ test("a rule is a verb, with recipients for a mail alone", () => {
     { verb: "email.send", to: [] },
     { verb: "email.send", to: ["example.net"] },
     { verb: "email.send", extra: true },
+    { verb: "email.send", to: ["*@a.com"], notTo: ["*@b.com"] },
+    { verb: "itx.whatsapp.sendMessage", notTo: ["*@b.com"] },
+    { verb: "email.send", exceptConfig: false },
   ])
     expect(ActRule.safeParse(rule)).toHaveProperty("success", false);
   expect(ActRule.parse({ verb: "email.send", to: ["*@B.com", "a@b.com", "*@b.com"] })).toEqual({
     verb: "email.send",
     to: ["*@b.com", "a@b.com"],
   });
+  expect(
+    ActRule.parse({ verb: "email.send", notTo: ["*@B.com", "*@a.com"], exceptConfig: true }),
+  ).toEqual({ verb: "email.send", notTo: ["*@a.com", "*@b.com"], exceptConfig: true });
 });
 
 test("a held verb's arguments are plain JSON", () => {
@@ -310,6 +344,48 @@ test.for([
     false,
   ],
   ["a verb in place of a prefix", [{ verb: "itx.x.*" }], [{ verb: "itx.x.y" }], false],
+  [
+    "fewer recipients left free",
+    [{ verb: "email.send", notTo: ["*@a.com", "*@b.com"] }],
+    [{ verb: "email.send", notTo: ["*@a.com"] }],
+    true,
+  ],
+  [
+    "more recipients left free",
+    [{ verb: "email.send", notTo: ["*@a.com"] }],
+    [{ verb: "email.send", notTo: ["*@a.com", "*@b.com"] }],
+    false,
+  ],
+  [
+    "every mail in place of mail to outside",
+    [{ verb: "email.send", notTo: ["*@a.com"] }],
+    [{ verb: "email.send" }],
+    true,
+  ],
+  [
+    "mail to outside in place of every mail",
+    [{ verb: "email.send" }],
+    [{ verb: "email.send", notTo: ["*@a.com"] }],
+    false,
+  ],
+  [
+    "mail to outside in place of mail to some",
+    [{ verb: "email.send", to: ["*@b.com"] }],
+    [{ verb: "email.send", notTo: ["*@a.com"] }],
+    false,
+  ],
+  [
+    "the config left free",
+    [{ verb: "itx.x.y" }],
+    [{ verb: "itx.x.y", exceptConfig: true }],
+    false,
+  ],
+  [
+    "the config held too",
+    [{ verb: "itx.x.y", exceptConfig: true }],
+    [{ verb: "itx.x.y" }],
+    true,
+  ],
   // with .* or without, a rule holds its name and every name under it
   ["a name in place of every verb under it", [{ verb: "itx.x.*" }], [{ verb: "itx.x" }], true],
   [

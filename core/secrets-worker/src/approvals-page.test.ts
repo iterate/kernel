@@ -248,6 +248,18 @@ test("a proposed rule for an act says which rule of that verb it takes the place
     "It takes the place of the rule that email.send has now: A mail to ceo@partner.example.",
   );
   expect(tighter).not.toContain("less waits");
+  // mail to anyone outside, and what the config does itself left free: both are in the words
+  const outside = rowOf([], {
+    verb: "email.send",
+    notTo: ["*@example.com"],
+    exceptConfig: true,
+  });
+  expect(outside).toContain(
+    "A mail to anyone but *@example.com, unless this mind's published config does it itself",
+  );
+  expect(rowOf([everyMail], { verb: "email.send", notTo: ["*@example.com"] })).toContain(
+    "After this, less waits than now.",
+  );
   // a rule for a verb that has none replaces nothing
   const added = rowOf([everyMail], { verb: "itx.whatsapp.jonas.sendMessage" });
   expect(added).not.toContain("takes the place");

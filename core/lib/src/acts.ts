@@ -66,10 +66,30 @@ export function runApprovedActs(
 /** The one verb of the platform's own that a rule may name. Every other is `itx.<name>…`. */
 export const EMAIL_SEND = "email.send";
 
+const Recipients = z
+  .array(
+    z
+      .string()
+      .regex(
+        /^(?:\*|(?:\*|[^@\s*]+)@[^@\s*]+)$/,
+        "a recipient is jo@example.com, *@example.com or *",
+      ),
+  )
+  .min(1)
+  .optional();
+const sortedPatterns = (patterns: string[]) =>
+  [...new Set(patterns.map((pattern) => pattern.toLowerCase()))].sort();
+
 /** A RULE names a verb. `email.send` is a mail; with `to`, only a mail to a recipient that matches
- *  one of its patterns (`*@example.com`, `jo@example.com`, `*`). `itx.whatsapp.sendMessage` is a
- *  call of that verb, and `itx.whatsapp.*` of every verb under it. Each holds the calls under its
- *  name too, and a call of the name itself (`heldNameOf`). */
+ *  one of its patterns (`*@example.com`, `jo@example.com`, `*`); with `notTo`, only a mail to a
+ *  recipient that matches none of them ("mail to anyone outside example.com").
+ *  `itx.whatsapp.sendMessage` is a call of that verb, and `itx.whatsapp.*` of every verb under it.
+ *  Each holds the calls under its name too, and a call of the name itself (`heldNameOf`).
+ *
+ *  `exceptConfig` leaves free what the mind's published config does itself: the rule then holds an
+ *  agent's, a script's and a person's call, and not the config's own (core-itx `Caller.config`).
+ *  FOR A MAIL THE MIND'S WORKER SAYS WHO SENDS IT, so such a rule does not hold a mail from a
+ *  mind Worker that is hostile; a rule without it does. */
 export const ActRule = z
   .object({
     verb: z
@@ -78,26 +98,21 @@ export const ActRule = z
         /^(?:email\.send|itx(?:\.[a-zA-Z][a-zA-Z0-9]*)+(?:\.\*)?)$/,
         "a rule names email.send, a verb such as itx.whatsapp.sendMessage, or itx.whatsapp.*",
       ),
-    to: z
-      .array(
-        z
-          .string()
-          .regex(
-            /^(?:\*|(?:\*|[^@\s*]+)@[^@\s*]+)$/,
-            "a recipient is jo@example.com, *@example.com or *",
-          ),
-      )
-      .min(1)
-      .optional(),
+    to: Recipients,
+    notTo: Recipients,
+    exceptConfig: z.literal(true).optional(),
   })
   .strict()
   .refine(
-    (rule) => !rule.to || rule.verb === EMAIL_SEND,
+    (rule) => (!rule.to && !rule.notTo) || rule.verb === EMAIL_SEND,
     "only a rule for email.send names recipients",
   )
-  .transform(({ verb, to }) => ({
+  .refine((rule) => !rule.to || !rule.notTo, "a rule names `to` or `notTo`, not both")
+  .transform(({ verb, to, notTo, exceptConfig }) => ({
     verb,
-    ...(to && { to: [...new Set(to.map((pattern) => pattern.toLowerCase()))].sort() }),
+    ...(to && { to: sortedPatterns(to) }),
+    ...(notTo && { notTo: sortedPatterns(notTo) }),
+    ...(exceptConfig && { exceptConfig }),
   }));
 export type ActRule = z.infer<typeof ActRule>;
 
@@ -290,14 +305,19 @@ const heldNameOf = (rule: ActRule): string =>
 const atOrUnder = (name: string, held: string): boolean =>
   name === held || name.startsWith(`${held}.`);
 
-/** Whether a rule holds the act. */
-export function ruleHolds(rule: ActRule, act: Act): boolean {
+/** Whether a rule holds the act. `byConfig`: the mind's published config does it itself. */
+export function ruleHolds(rule: ActRule, act: Act, byConfig = false): boolean {
+  if (rule.exceptConfig && byConfig) return false;
   if (isMailAct(act)) {
     if (rule.verb !== EMAIL_SEND) return false;
-    if (!rule.to) return true;
-    return [...act.to, ...act.cc].some((address) =>
-      rule.to!.some((pattern) => addressMatches(pattern, address)),
-    );
+    const recipients = [...act.to, ...act.cc];
+    const named = (patterns: string[], address: string) =>
+      patterns.some((pattern) => addressMatches(pattern, address));
+    if (rule.notTo)
+      return recipients.some(
+        (address) => !BARE_ADDRESS.test(address) || !named(rule.notTo!, address),
+      );
+    return !rule.to || recipients.some((address) => named(rule.to!, address));
   }
   return atOrUnder(act.act, heldNameOf(rule));
 }
@@ -312,15 +332,19 @@ function addressMatches(pattern: string, recipient: string): boolean {
   return address === pattern || address.replace(/\+[^@]*@/, "@") === pattern;
 }
 
-/** Whether `after` holds everything `before` held: a change that needs no signature once locked. */
+/** Whether `after` holds everything `before` held: a change that needs no signature once locked.
+ *  Patterns are compared as text: `notTo` holds more when it names fewer. */
 export function rulesTighten(before: readonly ActRule[], after: readonly ActRule[]): boolean {
+  const all = (patterns: string[], within: string[]) =>
+    within.includes("*") || patterns.every((pattern) => within.includes(pattern));
   return before.every((old) =>
     after.some(
       (now) =>
         atOrUnder(heldNameOf(old), heldNameOf(now)) &&
-        (!now.to ||
-          (old.to &&
-            old.to.every((pattern) => now.to!.includes(pattern) || now.to!.includes("*")))),
+        (!now.exceptConfig || old.exceptConfig) &&
+        (now.notTo
+          ? !!old.notTo && all(now.notTo, old.notTo) && !now.notTo.includes("*")
+          : !now.to || now.to.includes("*") || (!!old.to && all(old.to, now.to))),
     ),
   );
 }

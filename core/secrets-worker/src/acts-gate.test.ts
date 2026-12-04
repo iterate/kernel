@@ -296,6 +296,25 @@ test("a member rejects a proposed rule with the session alone: it is gone, and t
   expect(await gate.rejectProposal({ id, by })).toEqual({ facts: [] });
 });
 
+test("a rule with exceptConfig lets the config's own mail go, and the same mail from an agent still waits", async () => {
+  const { gate } = vault();
+  await gate.setRules({
+    rules: [{ verb: "email.send", notTo: ["*@example.com"], exceptConfig: true }],
+    by: member,
+  });
+  expect(await gate.act({ text: MAIL, from: "/agents/a" })).toMatchObject({ state: "held" });
+  expect(await gate.act({ text: MAIL, from: "/", byConfig: true })).toEqual({
+    state: "free",
+    facts: [],
+  });
+  expect((await gate.state()).held).toMatchObject([{ state: "waiting", from: "/agents/a" }]);
+
+  await gate.setRules({ rules: [{ verb: "email.send", notTo: ["*@example.com"] }], by: member });
+  expect(await gate.act({ text: MAIL, from: "/", byConfig: true })).toMatchObject({
+    state: "held",
+  });
+});
+
 test("a rule taken away frees what waited under it", async () => {
   const { gate } = vault();
   await gate.setRules({ rules: [{ verb: "email.send" }], by: member });

@@ -34,14 +34,17 @@ type Gate = {
   held: (HeldAct & { waited: boolean })[];
 };
 
-const ruleInWords = ({ verb, to }: ActRule) =>
-  verb === "email.send"
-    ? to
-      ? `A mail to ${to.join(", ")}`
-      : "Every mail"
+const ruleInWords = ({ verb, to, notTo, exceptConfig }: ActRule) =>
+  (verb === "email.send"
+    ? notTo
+      ? `A mail to anyone but ${notTo.join(", ")}`
+      : to
+        ? `A mail to ${to.join(", ")}`
+        : "Every mail"
     : verb.endsWith(".*")
       ? `Every call under ${verb.slice(0, -2)}`
-      : `A call of ${verb}`;
+      : `A call of ${verb}`) +
+  (exceptConfig ? ", unless this mind's published config does it itself" : "");
 
 /** What a proposed rule for a request with a secret holds, and what stays free, in words. */
 export function secretRuleInWords({
@@ -158,11 +161,13 @@ export function actRules(gate: Gate): string {
 ${lock(gate.locked)}
 <p>Mail and calls that match a rule wait on this page until a member approves them with a passkey. Everything else goes at once. Whoever asked waits five minutes; after that you can still approve for a day, and it is done then.</p>
 ${rules ? `<ul>${rules}</ul>` : `<p><strong>No rules:</strong> every mail and every call goes without approval.</p>`}
-<p class="muted">A rule holds mail whatever sends it, and a call when this mind's agents or its loaded code make it. It holds nothing if the mind's own Worker was changed to skip it, which the owner of a home lab can do.</p>
+<p class="muted">A rule holds mail whatever sends it, and a call when this mind's agents or its loaded code make it. A rule that leaves the published config free trusts this mind's Worker to say what the config sent. A rule holds nothing if the mind's own Worker was changed to skip it, which the owner of a home lab can do.</p>
 <form class="stack" data-act-rule>
 <h3>A new rule</h3>
 <label>What needs approval <input name="verb" value="email.send" size="44" required></label>
 <label>Mail only: to these recipients (empty for all mail) <input name="to" placeholder="*@example.com, jo@example.org" size="44"></label>
+<label>Mail only: to anyone but these recipients <input name="notTo" placeholder="*@example.com" size="44"></label>
+<label><input type="checkbox" name="exceptConfig"> Not what this mind's published config does itself</label>
 <p class="muted">email.send is mail. itx.whatsapp.sendMessage is one call, and itx.whatsapp.* is every call under it.</p>
 <p class="actions"><button type="submit">Add the rule</button></p></form>`;
 }
@@ -287,8 +292,10 @@ async function setActRules(rules) {
 const actRule = document.querySelector("[data-act-rule]");
 actRule.addEventListener("submit", (event) => {
   event.preventDefault();
-  const to = actRule.elements.to.value.split(/[\\s,]+/).filter(Boolean);
-  const rule = { verb: actRule.elements.verb.value.trim(), ...(to.length && { to }) };
+  const listed = (field) => field.value.split(/[\\s,]+/).filter(Boolean);
+  const to = listed(actRule.elements.to);
+  const notTo = listed(actRule.elements.notTo);
+  const rule = { verb: actRule.elements.verb.value.trim(), ...(to.length && { to }), ...(notTo.length && { notTo }), ...(actRule.elements.exceptConfig.checked && { exceptConfig: true }) };
   setActRules([...data.gate.rules.filter((old) => old.verb !== rule.verb), rule]).catch(fail);
 });
 for (const button of document.querySelectorAll("[data-drop-act-rule]"))
