@@ -4,6 +4,7 @@
   "scripts": {
     "build": "node scripts/build.ts",
     "typecheck": "tsc --noEmit",
+    "pretest": "node scripts/build.ts",
     "test": "vitest run"
   },
   "dependencies": {
