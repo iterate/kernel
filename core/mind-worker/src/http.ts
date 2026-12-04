@@ -9,6 +9,7 @@ import {
   contextAt,
   fetchUpgradeLegResponse,
   serveHostRequest,
+  socketAheadResponse,
 } from "core-itx";
 import { ITERATE_CAUSE_HEADER, releasedAnswer } from "iterate/lib";
 import { controlPlaneRouteOf } from "iterate/mind-api";
@@ -26,6 +27,9 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
   // the leg of a lent stub's upgrade, which the boundary dials for a session that ends there
   const leg = fetchUpgradeLegResponse(request);
   if (leg) return leg;
+  // a socket is on its way to one of the mind's hosts: its reads begin now
+  const ahead = socketAheadResponse(request, ctx);
+  if (ahead) return ahead;
   const config = mindWorkerConfigOf(env);
   const url = new URL(request.url);
   /** A signed file URL of this mind, read here: what a `run` shows its caller as images. */

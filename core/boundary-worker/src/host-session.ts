@@ -36,6 +36,9 @@ type HostDeps = {
   auth: AuthService;
   config: MindConfig;
   recordFacts: (response: Response) => Response | Promise<Response>;
+  /** Tells the mind that a socket is on its way to the host at `origin` (./http.ts
+   *  `MindTransport.socketAhead`). Absent where that gains nothing. */
+  socketAhead?: (origin: string) => void;
 };
 
 // Every hostname but the control-plane hostname is the mind's, whose code may be hostile: the session cookie
@@ -65,6 +68,17 @@ export async function mindHostResponse(
     if (!readsTheLog) return new Response("Not found\n", { status: 404 });
     return deps.auth.identityLog(url.hostname, url.searchParams.get("after"));
   }
+  // A SOCKET THAT COMES WITH A CREDENTIAL WAITS FOR THE AUTH WORKER BELOW, AND THE MIND STARTS
+  // MEANWHILE. Cloudflare answers a WebSocket upgrade with a new isolate of each Worker on its
+  // way: on 4 Dec 2026 the auth Worker's answer took 75 to 189 ms of such a request (9 ms of
+  // any other), and the mind Worker's start and its read of the root's table 330 to 720 ms
+  // after it. With no credential nobody is asked, and the request itself is at the mind at once.
+  if (
+    deps.socketAhead &&
+    request.headers.get("upgrade")?.toLowerCase() === "websocket" &&
+    (request.headers.has("cookie") || request.headers.has("authorization"))
+  )
+    deps.socketAhead(url.origin);
   const stamp = await stampedRequest(request, {
     auth: deps.auth,
     route: null,

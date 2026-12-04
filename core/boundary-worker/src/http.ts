@@ -33,6 +33,10 @@ export type MindTransport = Pick<
   | "emailForwardClaim"
   | "api"
 > & {
+  /** Only where the mind is a Worker of the stack: told that a socket is on its way to the host
+   *  at `origin`, so that Worker starts while the auth Worker says who asks (iterate/lib
+   *  `ITX_SOCKET_AHEAD_HEADER`). It answers nothing that anyone reads. */
+  socketAhead?(origin: string): Promise<unknown>;
   /** Only where the mind runs elsewhere: the answer to its dial, a session of the API that ends
    *  in the object which holds the mind's link (./provided-mind.ts). */
   link?(dial: Request): Promise<Response>;
@@ -95,8 +99,18 @@ export async function boundaryResponse(
   };
   if (!isControlPlaneRequest(request, config))
     return edgeCachedPublicImmutable(request, ctx, () =>
-      mindHostResponse(request, { auth: env.AUTH, config, recordFacts }, (forwarded) =>
-        mind.fetch(own ? ownStamped(forwarded, request) : forwarded),
+      mindHostResponse(
+        request,
+        {
+          auth: env.AUTH,
+          config,
+          recordFacts,
+          // never waited for, and a failure of it fails nothing: the socket's own request follows
+          socketAhead:
+            mind.socketAhead &&
+            ((origin) => ctx.waitUntil(mind.socketAhead!(origin).catch(() => undefined))),
+        },
+        (forwarded) => mind.fetch(own ? ownStamped(forwarded, request) : forwarded),
       ),
     );
   const url = new URL(request.url);

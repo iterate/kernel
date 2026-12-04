@@ -124,6 +124,15 @@ export const ITERATE_CAUSE_HEADER = "X-Iterate-Cause";
  *  after it strips every `x-itx-*` header and every mark; with it, our mark for the host that the
  *  code's fetch named resumes its chain. */
 export const ITX_OWN_HEADER = "x-itx-own";
+/** A SOCKET IS ON ITS WAY, as the boundary says it to the mind Worker while the auth Worker says
+ *  who asks: a request with this header carries nothing else, and the mind answers it with
+ *  nothing, after it began the reads that the socket's own request waits for
+ *  (core/itx/src/serve-host.ts `socketAheadResponse`). Cloudflare answers a WebSocket upgrade
+ *  with new isolates of every Worker on its way, one after the other (measured on 4 Dec 2026: 20
+ *  of 23 upgrades of `/itx` began a new isolate of the mind Worker, and 3 in 100 of all other
+ *  requests): with this the mind's isolate starts while the auth Worker's does. Only the
+ *  boundary writes it: it strips every `x-itx-*` header from a request that comes from outside. */
+export const ITX_SOCKET_AHEAD_HEADER = "x-itx-socket-ahead";
 /** OUR MARK AS IT LEAVES THE STACK, in a request to a host that is not the stack's own, or in a
  *  mail: the counts and when the chain began. No stack reads it at its edge today (a request from
  *  outside begins a chain): it leaves for the day one does. What began the chain and the event it

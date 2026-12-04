@@ -226,3 +226,69 @@ test("the identity log's path and the stack key's path never reach the mind's ow
   expect(askedOfAuth).toHaveLength(2);
   expect(reached).toEqual([]);
 });
+
+// why: `mindHostResponse` in ./host-session.ts, at `socketAhead`
+test("a socket that comes with a credential is told to the mind before the auth Worker has answered, and no other request is", async () => {
+  const order: string[] = [];
+  const auth = {
+    whoIs: async () => {
+      order.push("auth asked");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      order.push("auth answered");
+      return {
+        principal: { actor: "user-1", email: "ada@elsewhere.example" },
+        grant: "grant-1",
+        expiresAt: Date.now() + 60_000,
+        member: true,
+        method: "email",
+      };
+    },
+  } as unknown as AuthService;
+  const deps = {
+    auth,
+    config,
+    recordFacts: (response: Response) => response,
+    socketAhead: (origin: string) => void order.push(`mind told of ${origin}`),
+  };
+  const forward = async (forwarded: Request) => {
+    order.push(`forwarded ${new URL(forwarded.url).pathname}`);
+    return new Response("ok");
+  };
+  const socket = { upgrade: "websocket", origin: "https://dash.mind.example" };
+  await mindHostResponse(
+    new Request("https://dash.mind.example/itx", {
+      headers: { ...socket, cookie: "__Host-iterate-session=token" },
+    }),
+    deps,
+    forward,
+  );
+  expect(order).toEqual([
+    "mind told of https://dash.mind.example",
+    "auth asked",
+    "auth answered",
+    "forwarded /itx",
+  ]);
+  order.length = 0;
+  // nobody is asked about a socket with no credential, and a page's GET finds the mind warm
+  await mindHostResponse(
+    new Request("https://dash.mind.example/anyone", { headers: socket }),
+    deps,
+    forward,
+  );
+  await mindHostResponse(
+    new Request("https://dash.mind.example/page", {
+      headers: { cookie: "__Host-iterate-session=token" },
+    }),
+    deps,
+    forward,
+  );
+  // the boundary's own paths never reach the mind
+  await mindHostResponse(
+    new Request("https://dash.mind.example/.iterate/signed-out", {
+      headers: { ...socket, cookie: "__Host-iterate-session=token" },
+    }),
+    deps,
+    forward,
+  );
+  expect(order).toEqual(["forwarded /anyone", "auth asked", "auth answered", "forwarded /page"]);
+});
