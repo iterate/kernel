@@ -532,22 +532,52 @@ export class RepoFacet extends StreamProcessorDurableObject<
 
   // Answered from what the facet knows (`#mainTip`), with no request to the remote. Only a tip
   // that it does not know is read first.
+  //
+  // A TIP THAT AN EARLIER INCARNATION STORED IS ANSWERED BEFORE THE FACET KNOWS THAT THE REPO IS
+  // STILL THERE. Knowing it takes a new incarnation one read of the context's log, 20 ms of a
+  // first call that takes 20 ms warm (4 Dec 2026, iterate.com). The log is read behind the answer,
+  // and then the remote: a repo deleted while its facet rested forgets the tip, so one call names
+  // its last tip and the next is refused.
   async tip(): Promise<string | null> {
-    await this.#created();
     if (this.#mainTip === undefined) {
       const stored = await this.ctx.storage.get<{ oid: string | null }>(MAIN_TIP_KEY);
       // noted or forgotten meanwhile: that is newer than what storage held
       if (this.#mainTip === undefined) this.#mainTip = stored ? { oid: stored.oid, at: 0 } : null;
     }
+    const stored = this.#mainTip;
+    if (stored?.at === 0) {
+      this.#storedTipRead ??= this.#readStoredTipAgain();
+      return stored.oid;
+    }
+    await this.#created();
     const known = this.#mainTip;
     if (!known) return this.#readTip();
-    if (Date.now() - known.at > TIP_READ_AGAIN_AFTER_MS && !this.#tipRead) {
-      const read = this.#readTip().catch((error: unknown) => {
-        console.warn("[repo] main's tip was not read again", { path: this.#path, error });
-      });
-      this.ctx.waitUntil(read);
-    }
+    if (Date.now() - known.at > TIP_READ_AGAIN_AFTER_MS && !this.#tipRead)
+      this.ctx.waitUntil(this.#readTip().catch((error: unknown) => this.#tipNotReadAgain(error)));
     return known.oid;
+  }
+
+  #storedTipRead?: Promise<void>;
+  #readStoredTipAgain(): Promise<void> {
+    const read = (async () => {
+      // a turn later: the engine writes as it is built, and a write holds an answer not yet sent
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      try {
+        await this.#created();
+      } catch (error) {
+        this.#forgetTip();
+        throw error;
+      }
+      await this.#readTip();
+    })()
+      .catch((error: unknown) => this.#tipNotReadAgain(error))
+      .finally(() => (this.#storedTipRead = undefined));
+    this.ctx.waitUntil(read);
+    return read;
+  }
+
+  #tipNotReadAgain(error: unknown): void {
+    console.warn("[repo] main's tip was not read again", { path: this.#path, error });
   }
 
   // Lands the tip's fact again under a fresh key: an Artifacts repo outlives the deployment that made

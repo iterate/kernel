@@ -365,6 +365,44 @@ test("a tip is read from the remote once: each call after, and a new incarnation
   warned.mockRestore();
 });
 
+test("a new incarnation answers the stored tip before it has read the log, and reads the log and the remote behind the answer", async () => {
+  const [pushed, first] = await commitsOf(["two", "one"]);
+  const repo = repoWith([]);
+  const tips = { artifacts: first!.oid };
+  const git = serveGit(repo.storage, [pushed!, first!], tips);
+  expect(await repo.facet.tip()).toBe(first!.oid);
+  tips.artifacts = pushed!.oid;
+  repo.rested();
+  const reads = repo.own.reads;
+  expect(await Promise.all([repo.facet.tip(), repo.facet.tip()])).toEqual([
+    first!.oid,
+    first!.oid,
+  ]);
+  expect(repo.own.reads).toBe(reads);
+  expect(git).toMatchObject({ lsRefs: 1 });
+  await repo.behindAnswers();
+  expect(repo.own.reads).toBeGreaterThan(reads);
+  expect(git).toMatchObject({ lsRefs: 2 });
+  expect(await repo.facet.tip()).toBe(pushed!.oid);
+});
+
+test("a repo deleted while its facet rested is named once more by its stored tip, and the call after is refused", async () => {
+  const [newest] = await commitsOf(["one"]);
+  const repo = repoWith([]);
+  const git = serveGit(repo.storage, [newest!], { artifacts: newest!.oid });
+  expect(await repo.facet.tip()).toBe(newest!.oid);
+  repo.rested();
+  repo.own.events.push(
+    committedEvent(repo.own.events.length + 1, "events.iterate.com/repo/deleted", { path: PATH }),
+  );
+  const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+  expect(await repo.facet.tip()).toBe(newest!.oid);
+  await repo.behindAnswers();
+  warned.mockRestore();
+  await expect(repo.facet.tip()).rejects.toThrow(/deleted/);
+  expect(git).toMatchObject({ lsRefs: 1 });
+});
+
 test("two first calls made at once share one read, and an unborn main is a tip that is known too", async () => {
   const repo = repoWith([]);
   const tips = { artifacts: "" };
@@ -747,6 +785,10 @@ function repoWith(oids: string[]) {
       repo.facet = host();
       await repo.facet.revive();
       await repo.settled();
+    },
+    /** A new incarnation on the same storage that nothing has called yet. */
+    rested() {
+      repo.facet = host();
     },
     /** Waits until the facet's background work (a push's tries, on real timers) is done: the
      *  engine's marker of work in flight is set when the first starts and deleted when the last

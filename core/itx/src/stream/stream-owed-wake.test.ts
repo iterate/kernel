@@ -55,6 +55,15 @@ test("the first entry names the wake: a second call owes nothing new, and an ent
   expect(wakesOf(stream)).toEqual([CALL]);
 });
 
+test("a wake that reset a facet is owed too, and its record names the facet when it is written", () => {
+  const { db, commits } = born();
+  const stream = open(db, { commits, detail: { facetsReset: ["chat"] } });
+  expect(stream.oweWakeRecord(CALL)).toBe(true);
+  expect(commits).toHaveLength(0);
+  stream.settleOwedWakeRecord();
+  expect(wakesOf(stream)).toEqual([{ ...CALL, facetsReset: ["chat"] }]);
+});
+
 test.for([
   ["a birth", (db: DatabaseSync) => open(db)],
   [
@@ -85,13 +94,6 @@ test.for([
           },
         ],
       });
-    },
-  ],
-  [
-    "a facet that was reset at the birth",
-    (db: DatabaseSync) => {
-      bornOn(db);
-      return open(db, { detail: { facetsReset: ["chat"] } });
     },
   ],
   [

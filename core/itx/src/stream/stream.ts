@@ -144,7 +144,7 @@ export class Stream {
           page.events,
           this.#coreReducedState,
         );
-        if (page.scannedThroughOffset <= this.#coreReducedThroughOffset) break; // nothing left
+        if (page.scannedThroughOffset <= this.#coreReducedThroughOffset) break;
         this.#coreReducedThroughOffset = page.scannedThroughOffset;
       }
     }
@@ -301,8 +301,10 @@ export class Stream {
   // served only reads leaves none.
   //
   // Owed only when the record is all that the wake writes. A birth, a version's start, a run to
-  // settle, a host's wake event that the context has not had and a reset facet are written at the
-  // entry as before: the call may read what they change.
+  // settle and a host's wake event that the context has not had are written at the entry as
+  // before: the call may read what they change. A facet that the birth reset is words of the
+  // record alone, so it is owed with them: every wake of a context with a loaded, unclaimed facet
+  // has one (each repo's, 4 Dec 2026: 43 ms of its first call).
   #owedWake: { wake: Wake; cause?: Cause } | undefined;
 
   /** True: the record is owed (or there already). False: the wake writes more than its record, and
@@ -311,7 +313,6 @@ export class Stream {
     if (this.#wakeRecorded || this.#owedWake) return true;
     if (this.#highestDurableOffset === 0 || this.atVersionStart()) return false;
     if (Object.keys(this.#coreReducedState.scriptRuns).length > 0) return false;
-    if (Object.keys(this.#wakeRecordDetail?.() ?? {}).length > 0) return false;
     try {
       const owed = eventsOwedAtWake(
         this.#wakeEvents(),
@@ -445,7 +446,6 @@ export class Stream {
     return this.#highestDurableOffset;
   }
 
-  /** The context's path. */
   get path(): string {
     return this.#path;
   }
