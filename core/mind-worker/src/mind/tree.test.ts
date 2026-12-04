@@ -4,6 +4,7 @@ import { expect, test } from "vitest";
 import { importedTopFolders, readPackage } from "../context/module-resolution.ts";
 import {
   gatheredTree,
+  isTestFile,
   mergedTree,
   oneAtATime,
   originBeside,
@@ -67,6 +68,42 @@ test("the tree's root names the entry module, and takes its npm packages from th
     dependencies: { yjs: "13.6.33" },
   });
   expect(readPackage(tree, "the mind's code").dependencies).toEqual({ yjs: "13.6.33" });
+});
+
+test("a test file is no part of the tree, in the entry repo and in a repo that it imports from: `<name>.test.<extension>` in any folder, and no other file", async () => {
+  const mind = mindWith({
+    "/repos/config": {
+      "worker.ts": `import { init } from "@repos/stdlib/init.ts"; init();`,
+      "worker.test.ts": "test of the worker",
+      "apps/tasks/board.test.mjs": "test of the board",
+      "apps/tasks/board.ts": "export const board = [];",
+      // none of these is named as a test is: each stays
+      "apps/tasks/test/register.mjs": "a helper of the tests",
+      "apps/tasks/latest.ts": "export const latest = 1;",
+      "apps/tasks/contest.test-data.json": "{}",
+      "test.ts": "export const test = 1;",
+    },
+    "/repos/stdlib": {
+      "init.ts": "export const init = () => {};",
+      "init.test.tsx": "test of init",
+    },
+  });
+
+  const tree = await gatheredTree({ entry: CONFIG_WORKER, ...mind.reads });
+
+  expect(Object.keys(tree.files).sort()).toEqual([
+    "config/apps/tasks/board.ts",
+    "config/apps/tasks/contest.test-data.json",
+    "config/apps/tasks/latest.ts",
+    "config/apps/tasks/test/register.mjs",
+    "config/test.ts",
+    "config/worker.ts",
+    "package.json",
+    "stdlib/init.ts",
+  ]);
+  // a folder whose name ends as a test file's does is a folder: the rule reads the file's name
+  expect(isTestFile("apps/x.test.d/page.ts")).toBe(false);
+  expect(isTestFile("apps/x.test.d/page.test.js")).toBe(true);
 });
 
 test("a repo that the code imports from and that has no commit is refused in words that name the file that imports it", async () => {

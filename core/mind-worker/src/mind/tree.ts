@@ -20,8 +20,15 @@ const folderOf = (repoPath: string) => repoPath.slice(REPOS.length);
 export const entryModuleOf = (entry: MindRepos["entry"]) =>
   `${folderOf(entry.repo)}/${entry.module}`;
 
+/** A TEST FILE IS NO PART OF THE MIND'S CODE: a file whose name is `<name>.test.<extension>`
+ *  (`size.test.mjs`, `tree.test.ts`), in any folder. The rule is fixed, and no setting changes it.
+ *  A publication's tree is one value on the wire, and a value has a limit (32 MiB): a mind's
+ *  tests were a fifth of its tree, and nothing loads them. A module that imports such a file does
+ *  not resolve: what the code shares with its test goes in a file of another name. */
+export const isTestFile = (path: string) => /\.test\.[^./]+$/.test(path);
+
 /** ONE TREE OUT OF EACH REPO'S FILES, each repo under its own folder, and a `package.json` at the
- *  root that names the entry module. The loader reads that file for the entry and for npm
+ *  root that names the entry module. A test file (`isTestFile`) is left out. The loader reads that file for the entry and for npm
  *  packages (context/module-resolution.ts `readPackage`): the packages and the compatibility
  *  flags are the entry repo's own, and no other repo's `package.json` counts. A line that names
  *  a repo (`reposNamedIn`) is left out: a repo is no npm package. */
@@ -32,7 +39,7 @@ export function mergedTree(
   const tree: SourceFiles = {};
   for (const [repoPath, files] of Object.entries(filesByRepo))
     for (const [file, content] of Object.entries(files))
-      tree[`${folderOf(repoPath)}/${file}`] = content;
+      if (!isTestFile(file)) tree[`${folderOf(repoPath)}/${file}`] = content;
   const own = filesByRepo[entry.repo]?.["package.json"];
   let manifest: { dependencies?: Record<string, unknown>; compatibilityFlags?: unknown } = {};
   if (typeof own === "string")
