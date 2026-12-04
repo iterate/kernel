@@ -324,7 +324,8 @@ export type Verified =
     }
   | { refused: string };
 
-/** The boundary answers everything under it on a mind hostname; the mind never sees it. */
+/** The boundary answers everything under it on a mind hostname but the page's itx
+ *  (iterate/mind-ingress `ITX_SOCKET_PATH`); the mind's code never sees any of it. */
 export const HOST_SESSION_PREFIX = "/.iterate/";
 
 export type SecretAnswer<T> = { result: T; facts: Facts };

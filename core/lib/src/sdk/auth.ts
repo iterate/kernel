@@ -171,7 +171,10 @@ export const auth = {
    *  refusal, or asks the platform to serve the socket in this answer's place. The platform
    *  decides who the caller is, from the request it holds: a member the boundary signed in on this
    *  host, on a WebSocket upgrade from this origin. What the page then appends is marked
-   *  `source.via.appPage`, this host, and the session ends when the sign-in does. */
+   *  `source.via.appPage`, this host, and the session ends when the sign-in does.
+   *  THE PLATFORM NOW ANSWERS A MEMBER'S UPGRADE OF `/itx` ITSELF, and of `/.iterate/itx` on every
+   *  host that the config serves, before this code is called: a new page dials `/.iterate/itx`.
+   *  This stays for a page that dials another path, until none does. */
   itx(request: Request): Response {
     return (
       auth.require(request) ||

@@ -7,7 +7,8 @@ import { ITERATE_CAUSE_HEADER, ITX_OWN_HEADER, LOOP_LIMIT_HEADER } from "iterate
 import type { ItxExpression } from "iterate/expression";
 import { stampedCallerOf } from "iterate/principal";
 import { auth } from "iterate/sdk";
-import { expect, test } from "vitest";
+import { newWebSocketRpcSession } from "capnweb";
+import { expect, test, vi } from "vitest";
 import { DurableObjectNameCodec } from "./context/paths.ts";
 import {
   fetchStepsForLoadedCode,
@@ -267,6 +268,142 @@ test.for<{ asks: string; path: string; challenge: string }>([
     }).toEqual({ status: 401, challenge });
   },
 );
+
+// THE PAGE'S ITX IS THE PLATFORM'S TO ANSWER: a member's upgrade of `/.iterate/itx`, and of `/itx`
+// until no page dials it, gets its session with no call of the mind's code.
+test.for(["/.iterate/itx", "/itx"])(
+  "a member's same-origin upgrade of %s is a session whose first call answers, and the app is never called for the upgrade",
+  async (path) => {
+    const sockets = socketPairs();
+    lastRequest = undefined;
+    const answer = await askItx(path, { origin: "https://guestbook.example.org" });
+    expect({ status: answer.status, lastRequest }).toEqual({ status: 101, lastRequest: undefined });
+    // the casts: the fake end is a socket to capnweb, whose stub of an untyped peer has no members
+    const client = sockets.at(-1)!.client as unknown as WebSocket;
+    const itx = newWebSocketRpcSession(client) as unknown as {
+      invoke(call: ItxExpression): Promise<Response>;
+    };
+    const seen = await itx.invoke(["itx", "guestbook", ["fetch", "https://app.example.org/seen"]]);
+    expect(((await seen.json()) as { stamps: Record<string, string> }).stamps).toMatchObject({
+      "x-itx-principal": JSON.stringify(MEMBER),
+    });
+  },
+);
+
+test.for(
+  ["/.iterate/itx", "/itx"].flatMap((path) =>
+    [{ origin: "https://evil.example" }, { origin: "null" }, {} as { origin?: string }].map(
+      (headers) => ({ path, headers }),
+    ),
+  ),
+)(
+  "a member's upgrade of $path from $headers.origin is refused, and the app is never called",
+  async ({ path, headers }) => {
+    const sockets = socketPairs();
+    lastRequest = undefined;
+    const answer = await askItx(path, headers.origin ? { origin: headers.origin } : {});
+    expect({ status: answer.status, sockets, lastRequest }).toEqual({
+      status: 403,
+      sockets: [],
+      lastRequest: undefined,
+    });
+  },
+);
+
+test("/.iterate/itx is never the mind's code's: nobody gets 401, a plain GET 426, a route's host and a host with no sessions 404", async () => {
+  lastRequest = undefined;
+  const origin = "https://guestbook.example.org";
+  const ask = async (
+    url: string,
+    headers: Record<string, string>,
+    caller: Parameters<typeof serveHostRequest>[0]["caller"],
+    itxSessions?: true,
+  ) =>
+    (await serveHostRequest({ ctx, request: new Request(url, { headers }), caller, itxSessions }))
+      .status;
+  const upgrade = { upgrade: "websocket", origin, "x-itx-expires": "2000000000" };
+  const here = "https://guestbook.example.org/.iterate/itx";
+  expect({
+    nobody: await ask(here, upgrade, { principal: null }, true),
+    person: await ask(here, upgrade, { principal: null, person: VISITOR }, true),
+    mind: await ask(here, upgrade, { principal: null, mind: MIND_OF_FILE() }, true),
+    get: await ask(here, { "x-itx-expires": "2000000000" }, { principal: MEMBER }, true),
+    noSessions: await ask(here, upgrade, { principal: MEMBER }),
+    routed: await ask(
+      "https://routed.example.org/.iterate/itx",
+      { ...upgrade, origin: "https://routed.example.org" },
+      { principal: MEMBER },
+      true,
+    ),
+    lastRequest,
+  }).toEqual({
+    nobody: 401,
+    person: 401,
+    mind: 401,
+    get: 426,
+    noSessions: 404,
+    routed: 404,
+    lastRequest: undefined,
+  });
+});
+
+// `/itx` stays the app's for everyone else: a person who is no member gets what the app answers
+// there (a person's view, iterate/sdk `auth.personItx`), and so does a member's plain GET, a
+// member on a host that serves no sessions, and a member on a route's host.
+test.for<{
+  who: string;
+  url: string;
+  upgrade: boolean;
+  caller: Parameters<typeof serveHostRequest>[0]["caller"];
+  itxSessions?: true;
+}>([
+  {
+    who: "a person who is no member",
+    url: "https://guestbook.example.org/itx",
+    upgrade: true,
+    caller: { principal: null, person: VISITOR },
+    itxSessions: true,
+  },
+  {
+    who: "a member's plain GET",
+    url: "https://guestbook.example.org/itx",
+    upgrade: false,
+    caller: { principal: MEMBER_OF_FILE() },
+    itxSessions: true,
+  },
+  {
+    who: "a member where the host serves no sessions",
+    url: "https://guestbook.example.org/itx",
+    upgrade: true,
+    caller: { principal: MEMBER_OF_FILE() },
+  },
+  {
+    who: "a member on a route's host",
+    url: "https://routed.example.org/itx",
+    upgrade: true,
+    caller: { principal: MEMBER_OF_FILE() },
+    itxSessions: true,
+  },
+])("/itx of $who goes to the mind's code", async ({ url, upgrade, caller, itxSessions }) => {
+  lastRequest = undefined;
+  const answer = await serveHostRequest({
+    ctx,
+    request: new Request(url, {
+      headers: {
+        "x-itx-expires": "2000000000",
+        ...(upgrade && { upgrade: "websocket", origin: new URL(url).origin }),
+      },
+    }),
+    caller,
+    itxSessions,
+  });
+  // the cast: the assignment above narrowed it, and the app's `fetch` has set it since
+  const got = lastRequest as Request | undefined;
+  expect({ status: answer.status, got: got && new URL(got.url).pathname }).toEqual({
+    status: 200,
+    got: "/itx",
+  });
+});
 
 // AN APP'S OWN MCP SERVER ASKS FOR A RUN (iterate/sdk `auth.mcpRun`). The kernel reads who asks
 // from the request it holds, and hands the mind Worker's handler the message and that caller.
@@ -899,6 +1036,51 @@ function endlessMessage() {
       endlessChunksPulled += 1;
       controller.enqueue(new Uint8Array(64 * 1024).fill(32));
     },
+  });
+}
+
+/** `WebSocketPair` and the answer that holds one end, which Node has not got: each pair made from
+ *  here on, its two ends joined in memory. */
+function socketPairs() {
+  const pairs: { client: EventTarget; server: EventTarget }[] = [];
+  const end = (other: () => EventTarget) =>
+    Object.assign(new EventTarget(), {
+      readyState: 1,
+      accept: () => {},
+      send: (data: string) =>
+        queueMicrotask(() => other().dispatchEvent(new MessageEvent("message", { data }))),
+      close: () => {},
+    });
+  vi.stubGlobal(
+    "WebSocketPair",
+    class {
+      0: EventTarget = end(() => this[1]);
+      1: EventTarget = end(() => this[0]);
+      constructor() {
+        pairs.push({ client: this[0], server: this[1] });
+      }
+    },
+  );
+  const Answer = Response;
+  vi.stubGlobal(
+    "Response",
+    new Proxy(Answer, {
+      construct: (target, [body, init]: [BodyInit | null, ResponseInit]) =>
+        init?.status === 101 ? ({ status: 101 } as Response) : new target(body, init),
+    }),
+  );
+  return pairs;
+}
+
+/** A member's WebSocket upgrade of `path` on the config's host, with `headers` beside it. */
+function askItx(path: string, headers: Record<string, string>) {
+  return serveHostRequest({
+    ctx,
+    request: new Request(`https://guestbook.example.org${path}`, {
+      headers: { upgrade: "websocket", "x-itx-expires": "2000000000", ...headers },
+    }),
+    caller: { principal: MEMBER, grant: "grant_owner", person: OWNER },
+    itxSessions: true,
   });
 }
 

@@ -55,6 +55,11 @@ export const ITERATE_SERVE_ADMITS_HEADER = "x-iterate-serve-admits";
  *  context, `<path>/t/<n>` (iterate/sdk `auth.personItx`, `threads`). */
 export const ITERATE_SERVE_THREADS_HEADER = "x-iterate-serve-threads";
 
+/** THE PAGE'S OWN ITX: the one path of a mind's host that the boundary sends on to the mind
+ *  from under `/.iterate/`, and that the platform answers itself for a member, as a WebSocket
+ *  upgrade from that host's origin. The mind's code never gets it. */
+export const ITX_SOCKET_PATH = "/.iterate/itx";
+
 /** THE BASE PATH an app is served under, when what serves it strips a prefix from the URL the app
  *  sees: an app composes the paths the browser addresses with it (packages/ui
  *  `src/apps/base-path.ts`). Absent on a mind's own hostnames, where each app owns its origin. */

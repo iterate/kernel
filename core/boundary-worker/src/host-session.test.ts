@@ -226,3 +226,49 @@ test("the identity log's path and the stack key's path never reach the mind's ow
   expect(askedOfAuth).toHaveLength(2);
   expect(reached).toEqual([]);
 });
+
+// THE PAGE'S ITX IS THE ONE PATH UNDER `/.iterate/` THAT GOES ON TO THE MIND (iterate/mind-ingress
+// `ITX_SOCKET_PATH`), stamped as any request of the host: the mind Worker answers it. A cookie
+// counts on an upgrade from the host's own origin alone, so one from another origin goes on as
+// nobody's.
+test.for([
+  {
+    origin: "https://dash.mind.example",
+    principal: '{"actor":"user-1","email":"ada@mind.example"}',
+  },
+  { origin: "https://evil.example", principal: null },
+])(
+  "/.iterate/itx from $origin goes on to the mind stamped $principal, and any other path under /.iterate/ does not",
+  async ({ origin, principal }) => {
+    const auth = {
+      whoIs: async () => ({
+        principal: { actor: "user-1", email: "ada@mind.example" },
+        grant: "grant-1",
+        expiresAt: 1_900_000_000,
+        member: true,
+        method: "passkey",
+      }),
+    } as unknown as AuthService;
+    const forwarded: (string | null)[] = [];
+    const ask = (path: string) =>
+      mindHostResponse(
+        new Request(`https://dash.mind.example${path}`, {
+          headers: {
+            upgrade: "websocket",
+            origin,
+            cookie: "__Host-iterate-session=token",
+            "x-itx-principal": '{"actor":"forged"}',
+          },
+        }),
+        { auth, config, recordFacts: (response) => response },
+        async (request) => {
+          forwarded.push(request.headers.get("x-itx-principal"));
+          return new Response("the mind");
+        },
+      );
+    expect(await (await ask("/.iterate/itx")).text()).toBe("the mind");
+    expect((await ask("/.iterate/itx/more")).status).toBe(404);
+    expect((await ask("/.iterate/other")).status).toBe(404);
+    expect(forwarded).toEqual([principal]);
+  },
+);

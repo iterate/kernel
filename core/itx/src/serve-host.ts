@@ -7,6 +7,7 @@ import {
   ITERATE_SERVE_CONTEXT_HEADER,
   ITERATE_SERVE_HEADER,
   ITERATE_SERVE_TOKEN_HEADER,
+  ITX_SOCKET_PATH,
 } from "iterate/mind-ingress";
 import type { Caller } from "./caller.ts";
 import {
@@ -55,8 +56,9 @@ export async function serveHostRequest(args: {
   // What the last failed try of the mind's birth reported, for the page of a mind with no site
   // (`noSitePage`). A read that fails says nothing, and the page is as without it.
   birthFailure?: () => Promise<string | null>;
-  // The host whose own loaded config worker answers: only its answer may ask for a session, a
-  // member's itx (`itxSession`) or a person's view of one context (./person-context.ts).
+  // The host whose own loaded config worker answers: it has the page's itx (`itxSession`), and
+  // only its answer may ask for a session, a member's itx or a person's view of one context
+  // (./person-context.ts).
   itxSessions?: true;
   // Answers one MCP `tools/call` of `run` as `caller` (the mind Worker's own handler). Only with
   // it may the config worker's answer ask for such a run (`mcpRunAnswer`).
@@ -96,6 +98,10 @@ export async function serveHostRequest(args: {
     const reach = contextReach({ namespace, ctx });
     const { routing, rules } = await reach.snapshotOf("/");
     const route = matchFetchRoute(routing.fetchRoutes, request);
+    const { pathname } = new URL(request.url);
+    // A route's target is loaded code that may ask for no session, so its host has no itx.
+    if (pathname === ITX_SOCKET_PATH && (route || !args.itxSessions))
+      return new Response("Not found\n", { status: 404 });
     if (route?.authRequirement && !caller.principal)
       return new Response("Sign in\n", {
         status: 401,
@@ -129,6 +135,18 @@ export async function serveHostRequest(args: {
     const ingress = itxExpressionEndingInFetch(routing.ingressTarget);
     // Refused here, so an unpublished mind costs the root no call per request.
     resolveItxExpression(() => rules, ingress, implicitRootsAt("/"));
+    // THE PAGE'S ITX IS ANSWERED HERE, AND THE MIND'S CODE IS NOT CALLED FOR IT: that call was
+    // most of the time a page waited for its socket. `/itx` is the path that pages dialled before
+    // `ITX_SOCKET_PATH`, and an app may answer it for a person who is no member (a person's
+    // view), so only a member's upgrade of it is taken.
+    if (pathname === ITX_SOCKET_PATH) return await itxSession(args);
+    if (
+      args.itxSessions &&
+      pathname === "/itx" &&
+      caller.principal &&
+      request.headers.get("upgrade")?.toLowerCase() === "websocket"
+    )
+      return await itxSession(args);
     // An MCP server that the config's answer may ask the platform to serve reads the client's own
     // message: a copy of the request, taken only on a path where such a server answers.
     const forMcpServer =
@@ -364,9 +382,12 @@ async function textUpTo(answer: Response, limit: number): Promise<{ text: string
   }
 }
 
-// A MEMBER'S OWN ITX, FOR THE PAGE THEY ARE ON (iterate/sdk `auth.itx`). The config worker's answer
-// asked for it; it named no caller and handed over no Request. The caller is the one the boundary
-// stamped on the Request this invocation was given, so nothing user code built or altered is read.
+// A MEMBER'S OWN ITX, FOR THE PAGE THEY ARE ON: the upgrade of the page's own path
+// (`ITX_SOCKET_PATH`, and `/itx`), or what a config worker's answer asked for (iterate/sdk
+// `auth.itx`); such an answer names no caller and hands over no Request. The caller is the one the
+// boundary stamped on the Request this invocation was given, so nothing user code built or altered
+// is read. EVERY HOST THAT THE CONFIG WORKER SERVES HAS IT, whatever that code would answer: a
+// script of any page of such a host, in a member's browser, can open it.
 // A principal on a mind host is a member: another mind is `caller.mind`, never a principal
 // (iterate/principal `principalStampOf`), so it gets the refusal below. The session is the
 // host's own: a WebSocket upgrade from that origin, ended when the stamp ends, and marked, so what
