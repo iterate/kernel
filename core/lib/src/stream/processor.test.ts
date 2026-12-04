@@ -1978,7 +1978,10 @@ test("changesSince: the patches a watcher missed, as one; the seed when the chai
   expect(changes).toMatchObject({ rev: held.rev + 3, from: held.rev });
   if (!("patch" in changes)) throw new Error("the patch was expected");
   expect(applyPatch(held.state, changes.patch)).toEqual({ b: { title: "b", n: 2 } });
-  // the same from the next incarnation, which adds its own change
+  // the same from the next incarnation, which adds its own change. Its epoch is the clock's: in
+  // the first one's millisecond it may be no higher, and the move is then to the next revision,
+  // so `held.rev + 5` below would be this incarnation's own revision and no gap
+  while (Date.now() * 4096 <= held.rev + 5) await new Promise((done) => setTimeout(done, 1));
   const reborn = new LiveState<Rows>(
     sink,
     "rows",
@@ -1988,9 +1991,10 @@ test("changesSince: the patches a watcher missed, as one; the seed when the chai
   const later = reborn.changesSince(held.rev + 1);
   if (!("patch" in later)) throw new Error("the patch was expected");
   expect(later.rev).toBe(reborn.snapshot().rev);
-  expect(later.rev).toBeGreaterThan(held.rev + 4);
+  expect(later.rev).toBeGreaterThan(held.rev + 5);
   expect(applyPatch({ a: { title: "a", n: 1 } }, later.patch)).toEqual({ b: { title: "b", n: 3 } });
-  // a revision of no chain here: before it, past it, of another epoch
+  // a revision of no chain here: before it, in the gap below the new epoch, past it, of another
+  // epoch
   for (const rev of [held.rev - 1, held.rev + 5, later.rev + 1, 7, Number.NaN])
     expect(reborn.changesSince(rev)).toEqual(reborn.snapshot());
   // no kept chain: the seed, always
@@ -2024,22 +2028,24 @@ test("a kept chain of a large value: the value is written in parts and again onl
     value = { ...value, [key]: { ...value[key]!, n: value[key]!.n + 1 } };
     live.set(value);
   };
-  for (let i = 0; i < 50; i++) bump(i);
-  expect(baseRev()).toBe(start); // 50 small patches: the value was not written again
-  expect(count("live_state_patches")).toBe(50);
-  expect(new LiveStateTable(sql).read("rows")).toEqual({ rev: start + 50, state: value });
+  // FEW SETS: each one diffs the whole value, about 20 ms of a sandbox's processor, and 110 of
+  // them passed the 5 s of a test when the other packages' tests ran beside this one
+  for (let i = 0; i < 10; i++) bump(i);
+  expect(baseRev()).toBe(start); // 10 small patches: the value was not written again
+  expect(count("live_state_patches")).toBe(10);
+  expect(new LiveStateTable(sql).read("rows")).toEqual({ rev: start + 10, state: value });
 
-  // a long title each time: about 10,000 chars a patch, so 60 of them outgrow 512 KiB
-  for (let i = 0; i < 60; i++) {
+  // a long title each time: about 52,000 chars a patch, so 12 of them outgrow 512 KiB
+  for (let i = 0; i < 12; i++) {
     const key = `/agents/${i}`;
-    value = { ...value, [key]: { title: "😀".repeat(5000), n: i } };
+    value = { ...value, [key]: { title: "😀".repeat(26000), n: i } };
     live.set(value);
   }
   const end = live.snapshot().rev;
-  expect(end).toBe(start + 110);
+  expect(end).toBe(start + 22);
   expect(baseRev()).toBeGreaterThan(start);
   expect(baseRev()).toBeLessThan(end);
-  expect(count("live_state_patches")).toBeLessThan(110); // the oldest went
+  expect(count("live_state_patches")).toBeLessThan(22); // the oldest went
   expect(new LiveStateTable(sql).read("rows")).toEqual({ rev: end, state: value });
   // near: the patches. far: the seed
   const near = live.changesSince(end - 5);
