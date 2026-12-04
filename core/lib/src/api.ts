@@ -2651,7 +2651,14 @@ export interface IterateContextApi {
      *  (`facets.get<{ snapshot(): Promise<Snapshot> }>("x").snapshot()`): an UNCHECKED assertion,
      *  like a cast — nothing verifies the hosted class has them, so name the facet's own published
      *  type where there is one. A capnweb `RpcStub` of this interface erases the type parameter:
-     *  there, cast the handle instead. */
+     *  there, cast the handle instead.
+     *
+     *  A call on a name that hosts nothing is refused `NO_FACET`. WHEN A FACET IS HOSTED the
+     *  context says so, by an ephemeral event on its own log:
+     *  `events.iterate.com/itx/facet-hosted { name }`, when a row that hosts it is configured
+     *  and when a class is loaded into it (a new spec, or a changed one). So nobody asks again
+     *  on a timer: `subscribe({ consumes: [that type] })` first, then the call, and the call
+     *  again at the event. */
     get<Facet = unknown>(name: string, spec?: FacetSpec): InvokeHandle & Facet;
     /** RESET one facet of this context, from the context that hosts it — any facet, whether or not
      *  it extends the SDK's host, including one that would never answer a call. Its instance and

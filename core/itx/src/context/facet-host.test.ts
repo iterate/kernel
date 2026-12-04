@@ -228,6 +228,28 @@ test("a first-party facet known only by its claim, or only by a row that hosts i
 
 /** A context's facet host over stand-ins: storage in a Map, and facets made from `classes`.
  *  What the facets recorded for an earlier test is forgotten. */
+// What a reader that got `NO_FACET` waits for (iterate/client `connectLiveState`).
+test("a row that hosts a facet says facet-hosted once after the turn, as an ephemeral event; a row that hosts none says nothing", async () => {
+  const { host, appended } = context(
+    {},
+    { "hosts-notes": { hostedFacet: { name: "notes" } }, plain: {} },
+  );
+  const configured = (name: string) => ({
+    type: "events.iterate.com/itx/subscription-configured",
+    payload: { name, target: "itx.facets.get('notes')" },
+  });
+  host.refreshFacetStartupMemosFromHostingConfigurations([
+    configured("hosts-notes"),
+    configured("plain"),
+    configured("hosts-notes"),
+  ] as never);
+  expect(appended).toEqual([]); // after the turn, when the row is committed
+  await Promise.resolve();
+  expect(appended).toEqual([
+    { type: "events.iterate.com/itx/facet-hosted", ephemeral: true, payload: { name: "notes" } },
+  ]);
+});
+
 function context(rows: Record<string, unknown> = {}, subscriptions: Record<string, object> = {}) {
   reached.length = 0;
   joinMayGoOn = Promise.resolve();
@@ -242,6 +264,7 @@ function context(rows: Record<string, unknown> = {}, subscriptions: Record<strin
   const deleted: string[] = [];
   const facets = new Map<string, object>();
   const started: string[] = [];
+  const appended: unknown[] = [];
   const ctx = {
     storage: {
       kv: {
@@ -276,7 +299,11 @@ function context(rows: Record<string, unknown> = {}, subscriptions: Record<strin
     iterateContextName: "context-a",
     path: PATH,
     itxEntrypoint: () => ({}) as Fetcher,
-    stream: { coreReducedState: { subscriptions } },
+    stream: {
+      coreReducedState: { subscriptions },
+      append: (...events: unknown[]) => void appended.push(...events),
+    },
+    resolveItxExpression: () => [{ name: "notes" }],
     reconcileAlarm: () => {},
     loadedFacetMaterialized: () => {},
     deliveriesQueuedFor: async () => {},
@@ -286,6 +313,7 @@ function context(rows: Record<string, unknown> = {}, subscriptions: Record<strin
   } as unknown as ConstructorParameters<typeof FacetHost>[0]);
   return {
     started,
+    appended,
     host,
     kv,
     deleted,

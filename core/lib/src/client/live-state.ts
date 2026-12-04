@@ -52,7 +52,8 @@ export type LiveStateSeed<S> = { rev: number; state: S };
 /** What the producer answers to "what changed since rev `from`" (a processor's
  *  `liveChangesSince(rev)`): the patch from `from` to its revision `rev`, or the seed. */
 export type LiveStateChanges<S> =
-  { rev: number; from: number; patch: PatchOp[] } | LiveStateSeed<S>;
+  | { rev: number; from: number; patch: PatchOp[] }
+  | LiveStateSeed<S>;
 
 /** The patch form of `LiveStateChanges` as it arrives over the wire: parsed, as a delta is. */
 const LiveStateChangesPatch = z.object({
@@ -189,14 +190,21 @@ export type LiveStateConnection<S> = {
  *
  *  A facet that is not hosted YET is waited for (a new agent's facet is there about a second
  *  after the agent is asked for). A first seed read that fails with `NO_FACET` keeps the row and
- *  resolves with a store that holds nothing, and the seed is read again after each of
- *  `facetRetryDelaysMs`, as it is after any later `NO_FACET`. A facet's hosting appends no delta,
- *  so the wait cannot be for a delta alone. Any other failure of the first seed rejects. */
+ *  resolves with a store that holds nothing. The context says when a facet is hosted
+ *  (`events.iterate.com/itx/facet-hosted`, which the row consumes): the seed is read again then,
+ *  and at the next delta of the key, as it is after any later `NO_FACET`. No clock reads it, so
+ *  a facet that is never hosted is waited for with no end and no report. `readSeed` does not
+ *  say which facet it reads: without `facet`, the seed is read at each hosting of the context,
+ *  whatever its name (about ten reads that answer `NO_FACET` at an agent's birth); with it, at
+ *  the hosting of that name alone. Any other failure of the first seed rejects. */
 export async function connectLiveState<S>(
   itx: LiveStateItx,
   opts: {
     key: string;
     name?: string;
+    /** The name of the facet that `readSeed` reads (`itx.facets.get(<name>)`): a store that waits
+     *  for its facet then reads the seed when that name is hosted, and at no other hosting. */
+    facet?: string;
     readSeed: () => Promise<LiveStateSeed<S>>;
     /** What changed since `rev`, as the producer answers it (a processor's
      *  `liveChangesSince(rev)`). Read in place of the seed while the store holds a revision. */
@@ -206,13 +214,9 @@ export async function connectLiveState<S>(
     /** Called after each gap heal attempt: "healed" on a fresh seed, the error when the seed read
      *  failed (the store keeps its last value, or holds nothing after `NO_FACET`; the next delta
      *  retries), or when the subscribe of a new version failed. A `NO_FACET` of a store that
-     *  holds nothing is reported once, when the last of `facetRetryDelaysMs` has passed: until
-     *  then the facet is waited for. */
+     *  holds nothing is not reported: the facet is waited for, and no error comes after a time
+     *  for a facet that is never hosted. */
     onResync?: (result: "healed" | Error) => void;
-    /** After a seed read that fails with `NO_FACET`, how long to wait before each further read.
-     *  When they are used up, the next delta of the key reads the seed again. A seed that lands
-     *  starts them over. Default: `FACET_RETRY_DELAYS_MS`, a minute in all. */
-    facetRetryDelaysMs?: readonly number[];
     /** Abort while the FIRST seed is still pending (a component unmounting): the row just configured
      *  is recalled and the connect rejects — a seed read that never answers leaves nothing lent. */
     signal?: AbortSignal;
@@ -226,28 +230,16 @@ export async function connectLiveState<S>(
   /** How many later versions of the context the connection has followed: a row's delivery and a
    *  seed read begun in an earlier version answer into nothing. */
   let versions = 0;
-  const facetRetryDelaysMs = opts.facetRetryDelaysMs ?? FACET_RETRY_DELAYS_MS;
-  /** How many of `facetRetryDelaysMs` the wait for the facet has used, and its pending read. */
-  let facetRetries = 0;
-  let facetRetry: ReturnType<typeof setTimeout> | undefined;
-  const facetIsThere = () => {
-    clearTimeout(facetRetry);
-    facetRetry = undefined;
-    facetRetries = 0;
-  };
-  /** A seed read answered `NO_FACET`: hold nothing and read again after the next delay. The
-   *  failure is reported when the store held a state, or when no further read is planned. */
+  /** The first seed read is out, and whether a facet was hosted meanwhile: that read may have
+   *  been answered before the hosting, so its `NO_FACET` is followed by one more read. */
+  let firstSeedPending = false;
+  let hostedMeanwhile = false;
+  /** A seed read answered `NO_FACET`: hold nothing, until the context says that a facet is
+   *  hosted (`take`). The failure is reported when the store held a state. */
   const waitForFacet = (error: unknown) => {
-    const held = store.rev() !== null;
-    if (held) store.clear();
-    if (facetRetry === undefined && facetRetries < facetRetryDelaysMs.length) {
-      facetRetry = setTimeout(() => {
-        facetRetry = undefined;
-        reseed();
-      }, facetRetryDelaysMs[facetRetries++]);
-    }
-    if (held || facetRetry === undefined)
-      opts.onResync?.(error instanceof Error ? error : new Error(String(error)));
+    if (store.rev() === null) return;
+    store.clear();
+    opts.onResync?.(error instanceof Error ? error : new Error(String(error)));
   };
   /** One read of what the store lacks: the changes since the revision it holds, when the producer
    *  says them and they fit; else the seed. Resolves once the store has taken it. */
@@ -285,10 +277,7 @@ export async function connectLiveState<S>(
     };
     void readIntoStore(of).then(
       () => {
-        if (!disposed && versions === of) {
-          facetIsThere();
-          opts.onResync?.("healed");
-        }
+        if (!disposed && versions === of) opts.onResync?.("healed");
         settled();
       },
       (e: unknown) => {
@@ -324,6 +313,15 @@ export async function connectLiveState<S>(
       // `itx/started-over`, which comes first in the kernel's last batch, and a first version's
       // `itx/created`: no delta, and no gap
       if (KernelVersionEvent.safeParse(event).success) continue;
+      // a facet is hosted from now: a store that waits for its facet reads the seed. It names
+      // no key, and a store that holds a state has its facet.
+      const hosted = FacetHostedEvent.safeParse(event);
+      if (hosted.success) {
+        if (opts.facet !== undefined && hosted.data.payload.name !== opts.facet) continue;
+        if (firstSeedPending) hostedMeanwhile = true;
+        else if (store.rev() === null) reseed();
+        continue;
+      }
       const parsed = LiveStateDeltaEvent.safeParse(event);
       if (!parsed.success) {
         reseed();
@@ -349,7 +347,11 @@ export async function connectLiveState<S>(
       () =>
         itx.subscribe({
           name: opts.name,
-          consumes: ["events.iterate.com/itx/live-state-changed", "events.iterate.com/itx/created"],
+          consumes: [
+            "events.iterate.com/itx/live-state-changed",
+            "events.iterate.com/itx/created",
+            "events.iterate.com/itx/facet-hosted",
+          ],
           target: (events: unknown[]) => take(of, events),
         }),
       () => disposed || versions !== of,
@@ -368,7 +370,6 @@ export async function connectLiveState<S>(
     const earlier = subscription;
     subscription = undefined;
     disposeRow(earlier);
-    facetIsThere();
     store.clear();
     void subscribeRow().then(
       (subscribed) => subscribed && reseed(),
@@ -379,7 +380,8 @@ export async function connectLiveState<S>(
   await subscribeRow();
   try {
     // a new version that started while the first seed was read reads its own seed
-    const seed = readIntoStore(0);
+    firstSeedPending = true;
+    const seed = readIntoStore(0).finally(() => void (firstSeedPending = false));
     const { signal } = opts;
     const aborted =
       signal &&
@@ -398,7 +400,10 @@ export async function connectLiveState<S>(
     if (errorCode(error) === "NO_FACET" && !opts.signal?.aborted) {
       // The facet is not hosted yet: the row stays, and the seed is read again. A new version
       // that started meanwhile reads its own seed.
-      if (versions === 0) waitForFacet(error);
+      if (versions === 0) {
+        waitForFacet(error);
+        if (hostedMeanwhile) reseed();
+      }
     } else {
       // The seed failed after the row was configured: recall it, or the server keeps delivering to a
       // callback no one holds (and the session's other rows wait behind it).
@@ -412,16 +417,16 @@ export async function connectLiveState<S>(
     async dispose() {
       if (disposed) return;
       disposed = true;
-      clearTimeout(facetRetry);
       disposeRow(subscription); // the server removes the row and recalls the lent callback
     },
   };
 }
 
-/** The waits between the seed reads of a facet that is not hosted (`NO_FACET`): a minute in all. */
-export const FACET_RETRY_DELAYS_MS: readonly number[] = [
-  250, 500, 1000, 2000, 4000, 8000, 15000, 30000,
-];
+/** The context's word that a facet is hosted from now (core-itx `FacetHost`). */
+const FacetHostedEvent = z.object({
+  type: z.literal("events.iterate.com/itx/facet-hosted"),
+  payload: z.object({ name: z.string() }),
+});
 
 /** A seed as it answers a read of the changes: a revision and a value. */
 const LiveStateSeedMessage = z.object({ rev: z.number(), state: z.unknown() });

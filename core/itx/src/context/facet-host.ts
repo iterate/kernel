@@ -567,7 +567,9 @@ export class FacetHost {
     for (const event of committedEvents) {
       if (event.type !== "events.iterate.com/itx/subscription-configured") continue;
       const { name, target } = event.payload as SubscriptionConfiguredPayload;
-      if (!target || !this.#deps.stream.coreReducedState.subscriptions[name]?.hostedFacet) continue;
+      const hosted = this.#deps.stream.coreReducedState.subscriptions[name]?.hostedFacet;
+      if (!target || !hosted) continue;
+      this.#sayHosted(hosted.name);
       try {
         const spec = facetSpecFromHostingTarget(
           this.#deps.resolveItxExpression(normalizedItxExpression(target)).at(-1)!,
@@ -580,6 +582,32 @@ export class FacetHost {
       }
     }
   }
+
+  /** A FACET IS HOSTED FROM NOW, OR HOSTED ANEW: the context says so, in one ephemeral
+   *  `itx/facet-hosted { name }` for each name of a turn, after the turn. A row that hosts it was
+   *  configured, or a class was loaded into it (`facets.get(name, spec)`, a new spec or a changed
+   *  one). What it is for: a reader whose call answered `NO_FACET` waits for this, and asks
+   *  nothing meanwhile (iterate/client `connectLiveState`). Ephemeral: the rows and the stored
+   *  spec are the record, and this is the moment alone. */
+  #sayHosted(name: string): void {
+    if (this.#hostedToSay.size === 0)
+      queueMicrotask(() => {
+        const names = [...this.#hostedToSay];
+        this.#hostedToSay.clear();
+        for (const hosted of names)
+          try {
+            this.#deps.stream.append({
+              type: "events.iterate.com/itx/facet-hosted",
+              ephemeral: true,
+              payload: { name: hosted },
+            });
+          } catch {
+            // a paused stream, or a version that ended: the reader's next read finds the facet
+          }
+      });
+    this.#hostedToSay.add(name);
+  }
+  readonly #hostedToSay = new Set<string>();
 
   // The first-party facets this context hosts: each keeps resources outside it (a repo, a sandbox).
   firstPartyFacetsHosted(): string[] {
@@ -1351,6 +1379,7 @@ export class FacetHost {
       if (!facetStartupMemo || JSON.stringify(facetStartupMemo) !== JSON.stringify(storedSpec)) {
         this.#deps.ctx.storage.kv.put(`facet:${name}`, storedSpec);
         facetStartupMemo = storedSpec;
+        this.#sayHosted(name);
       }
     }
     if (!facetStartupMemo) {
