@@ -477,6 +477,7 @@ export class IterateContextRpcTarget extends RpcTarget {
       this.#lenderStamp,
       options.onlyFromItself && this.#caller.grant,
       lentFetch && { holder: lentFetch, context: this.#durableObjectAddress.name },
+      () => this.#sessionTeardown.peer,
     );
     // The DO, not this session, un-sets the rule: when the key's last pager closes, or when the
     // grace after its drop ends with no pager (rpc-stubs.ts `rpcStubPagerClosed`).
@@ -537,6 +538,9 @@ export class IterateContextRpcTarget extends RpcTarget {
         this.#caller.app ? [] : [row],
         this.#waitUntil,
         this.#lenderStamp,
+        undefined,
+        undefined,
+        () => this.#sessionTeardown.peer,
       );
       const lease = this.#sessionTeardown.add(sessionTeardownKey, pager);
       return new SubscriptionHandleRpcTarget(name, () => lease.dispose(), pager.lendEnded);

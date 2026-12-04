@@ -1,6 +1,6 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { codedError } from "iterate/lib";
-import { withRemoteSpan } from "./rpc-stub-relay.ts";
+import { type ClientRpcStub, whileClientAnswers, withRemoteSpan } from "./rpc-stub-relay.ts";
 
 // What the relay asks of the runtime's span, kept so a test reads it back.
 function fakeTracing() {
@@ -83,4 +83,53 @@ test("with no tracing in the runtime the call runs as it is", async () => {
   expect(
     await withRemoteSpan("fetch", "k", [], async (tp, span) => [tp, span], undefined),
   ).toEqual([undefined, undefined]);
+});
+
+// A call and a probe that the client never answers, in fake time, with what the relay logged.
+async function unansweredCall(sessionPeer?: Parameters<typeof whileClientAnswers>[3]) {
+  vi.useFakeTimers();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const never = new Promise<never>(() => {});
+    const stub = { itxLivenessProbe: () => never } as unknown as ClientRpcStub;
+    const call = whileClientAnswers(stub, "a stub", () => never, sessionPeer).catch(
+      (error: unknown) => (error as { code?: string }).code,
+    );
+    await vi.advanceTimersByTimeAsync(20_000);
+    return { code: await call, warnings: warn.mock.calls.map(([row]) => row.event) };
+  } finally {
+    warn.mockRestore();
+    vi.useRealTimers();
+  }
+}
+
+test("a call that a silent peer of this Worker's own session left unanswered ends the session and warns of nothing", async () => {
+  // On 4 Dec 2026 each call to a page that its person had left warned (13 and 16 lines for two
+  // sessions on iterate.com): Chrome keeps such a page frozen, with its socket open.
+  const startedAt = Date.now();
+  const ended: string[] = [];
+  const answer = await unansweredCall({
+    heardAt: () => startedAt,
+    endSilent: (rpcStubKey) => void ended.push(rpcStubKey),
+  });
+  expect({ ...answer, ended }).toEqual({
+    code: "RPC_STUB_OFFLINE",
+    warnings: [],
+    ended: ["a stub"],
+  });
+});
+
+test("an unanswered call still warns when the peer's frames come, and when the session ends in another Worker", async () => {
+  const ended: string[] = [];
+  const framesCome = await unansweredCall({
+    heardAt: () => Date.now(),
+    endSilent: (rpcStubKey) => void ended.push(rpcStubKey),
+  });
+  const elsewhere = await unansweredCall();
+  const warned = { code: "RPC_STUB_OFFLINE", warnings: ["rpc-stub-client-unanswered"] };
+  expect({ framesCome, elsewhere, ended }).toEqual({
+    framesCome: warned,
+    elsewhere: warned,
+    ended: [],
+  });
 });

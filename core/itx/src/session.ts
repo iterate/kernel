@@ -58,6 +58,7 @@ export function serveSession(
     itxLivenessProbe(): Promise<unknown>;
   };
   const { endsAt, endReason, onFrame } = session;
+  let heardAt = Date.now();
   let ended = false;
   const end = () => {
     if (ended) return;
@@ -86,20 +87,36 @@ export function serveSession(
       void Promise.resolve()
         .then(() => peer.itxLivenessProbe())
         .then(disposeRpcStub, () => {}),
-    end: (silentMs) => {
-      console.info({
-        event: "session-silent-ended",
-        namespace: "session",
-        message: "a session's peer sent nothing and answered no probe; the session ended",
-        silentMs,
-      });
-      // Not 1008, which a page reads as the end of its sign-in: a page that is still there dials
-      // again.
-      closeAndEnd(4000, "the peer went silent: dial again");
-    },
+    end: (silentMs) => endSilent(silentMs, {}),
   });
+  // One line for a session, whoever saw the silence first: the watch above, or a call on a stub
+  // that the session lent (`SessionPeer`). An everyday end, so never a warning: a browser keeps a
+  // page that its person left in its back/forward cache, or freezes a tab in the background, with
+  // the socket open and no script running (Chrome 156, measured 4 Dec 2026: such a socket stayed
+  // open and answered nothing for the 100 s of the test).
+  const endSilent = (silentMs: number, seenBy: { unansweredRpcStubKey?: string }) => {
+    if (ended) return;
+    console.info({
+      event: "session-silent-ended",
+      namespace: "session",
+      message: "a session's peer sent nothing and answered no probe; the session ended",
+      silentMs,
+      ...seenBy,
+    });
+    // Not 1008, which a page reads as the end of its sign-in: a page that is still there dials
+    // again.
+    closeAndEnd(4000, "the peer went silent: dial again");
+  };
+  teardown.peer = {
+    heardAt: () => heardAt,
+    endSilent: (rpcStubKey) =>
+      endSilent(Date.now() - heardAt, { unansweredRpcStubKey: rpcStubKey }),
+  };
   // capnweb has its own listener: this one only marks the time
-  server.addEventListener("message", () => silence.heard());
+  server.addEventListener("message", () => {
+    heardAt = Date.now();
+    silence.heard();
+  });
   server.addEventListener("close", end, { once: true });
   server.addEventListener("error", end, { once: true });
   return new Response(null, { status: 101, webSocket: client });
@@ -120,6 +137,16 @@ export function endedByFrames(
   });
 }
 
+/** THE PEER OF A SESSION THAT ENDS HERE, for a call on a stub that the session lent
+ *  (./context/rpc-stub-relay.ts `whileClientAnswers`): when its last frame came, and the end of
+ *  the session of a peer that sent none since that call's probe. */
+export type SessionPeer = {
+  heardAt(): number;
+  /** Ends the session as its own watch of the peer's silence does, once. `rpcStubKey`: the stub
+   *  whose call saw it. */
+  endSilent(rpcStubKey: string): void;
+};
+
 // Holds each lend relay so it is not GC'd. Re-adding a key is a reconnect: the incumbent is
 // disposed, and the lease a stale handle holds cannot tear down its replacement.
 //
@@ -129,6 +156,9 @@ export function endedByFrames(
 export class SessionTeardown {
   readonly #undoByKey = new Map<string, { dispose(): void }>();
   #over = false;
+  /** Set by a session that hears its peer's frames itself (`serveSession`). A session that ends
+   *  in another Worker has none: the Worker that holds its socket watches the peer. */
+  peer?: SessionPeer;
   add(key: string, undo: { dispose(): void }): { dispose(): void } {
     if (this.#over) {
       undo.dispose();

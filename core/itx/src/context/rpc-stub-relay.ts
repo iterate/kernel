@@ -13,6 +13,7 @@ import {
   unwrapRemoteFrames,
 } from "../handoff.ts";
 import type { IterateContextDurableObject } from "../iterate-context-durable-object.ts";
+import type { SessionPeer } from "../session.ts";
 import { dialRpcStubFetch, type LentFetchHolder } from "./fetch-upgrade.ts";
 import { redial } from "./redial.ts";
 import {
@@ -43,12 +44,15 @@ class LentRpcStub extends WorkersRpcTarget {
   #durableObjectStub: () => IterateContextDurableObjectStub;
   // Set for a lend whose lender's session ends in another Worker: that Worker makes the fetch.
   #throughHolder: ThroughHolder | undefined;
+  // The lender's session, when it ends in this Worker (`whileClientAnswers`).
+  #sessionPeer: (() => SessionPeer | undefined) | undefined;
   constructor(
     clientRpcStub: ClientRpcStub,
     rpcStubKey: string,
     lendEnded: { reason: string | null },
     durableObjectStub: () => IterateContextDurableObjectStub,
     throughHolder: ThroughHolder | undefined,
+    sessionPeer: (() => SessionPeer | undefined) | undefined,
   ) {
     super();
     this.#clientRpcStub = clientRpcStub;
@@ -56,6 +60,7 @@ class LentRpcStub extends WorkersRpcTarget {
     this.#lendEnded = lendEnded;
     this.#durableObjectStub = durableObjectStub;
     this.#throughHolder = throughHolder;
+    this.#sessionPeer = sessionPeer;
   }
 
   // capnweb throws a raw, uncoded error when the lend ended mid-call: re-coded here, where the break
@@ -78,29 +83,34 @@ class LentRpcStub extends WorkersRpcTarget {
       async (spanTraceparent) => {
         try {
           const forwardedRequest = requestWithTraceparent(request, spanTraceparent);
-          return await whileClientAnswers(this.#clientRpcStub, this.#rpcStubKey, async () => {
-            const through = this.#throughHolder;
-            if (through)
-              return await through.holder.fetch(
-                upgradeId,
+          return await whileClientAnswers(
+            this.#clientRpcStub,
+            this.#rpcStubKey,
+            async () => {
+              const through = this.#throughHolder;
+              if (through)
+                return await through.holder.fetch(
+                  upgradeId,
+                  itxExpressionSteps,
+                  forwardedRequest,
+                  through.context,
+                );
+              // the steps stop short of the terminal `fetch`: the receiver is what serves it
+              const receiver = (await walkStepsOnRpcStub(
+                this.#clientRpcStub,
                 itxExpressionSteps,
+              )) as {
+                fetch(r: Request): Promise<unknown>;
+              };
+              return await dialRpcStubFetch(
+                (r) => receiver.fetch(r),
                 forwardedRequest,
-                through.context,
+                upgradeId,
+                this.#durableObjectStub,
               );
-            // the steps stop short of the terminal `fetch`: the receiver is what serves it
-            const receiver = (await walkStepsOnRpcStub(
-              this.#clientRpcStub,
-              itxExpressionSteps,
-            )) as {
-              fetch(r: Request): Promise<unknown>;
-            };
-            return await dialRpcStubFetch(
-              (r) => receiver.fetch(r),
-              forwardedRequest,
-              upgradeId,
-              this.#durableObjectStub,
-            );
-          });
+            },
+            this.#sessionPeer?.(),
+          );
         } catch (e) {
           this.#recodeIfLendEnded(e, "mid-fetch");
         }
@@ -111,8 +121,11 @@ class LentRpcStub extends WorkersRpcTarget {
   async invoke(itxExpressionSteps: ItxExpression): Promise<unknown> {
     return await withRemoteSpan("rpc", this.#rpcStubKey, itxExpressionSteps, async (_tp, span) => {
       try {
-        const raw = await whileClientAnswers(this.#clientRpcStub, this.#rpcStubKey, () =>
-          walkStepsOnRpcStub(this.#clientRpcStub, itxExpressionSteps),
+        const raw = await whileClientAnswers(
+          this.#clientRpcStub,
+          this.#rpcStubKey,
+          () => walkStepsOnRpcStub(this.#clientRpcStub, itxExpressionSteps),
+          this.#sessionPeer?.(),
         );
         const envelope = unwrapRemoteFrames(raw);
         if (envelope) {
@@ -181,10 +194,18 @@ export async function withRemoteSpan<T>(
 
 // A client whose network vanished without a close would stay open at the edge until TCP gives up
 // (12 to 16 minutes), so an unanswered call is followed by a probe; no answer to it fails the call.
-async function whileClientAnswers(
+//
+// WHO IS AT FAULT. `sessionPeer` is the lender's session, when its socket ends in this Worker. A
+// peer that sent no frame at all since the probe went away: a page that its person left, which
+// the browser keeps frozen with its socket open (./session.ts `endSilent`). Nothing failed, so
+// the session ends with its one info line, and its other calls in flight add none. A peer whose
+// frames still come, with the call and the probe unanswered, is a fault on the way of the call:
+// that stays the warning, as does every call of a session that ends in another Worker.
+export async function whileClientAnswers(
   clientRpcStub: ClientRpcStub,
   rpcStubKey: string,
   makeCall: () => unknown,
+  sessionPeer?: SessionPeer,
 ): Promise<unknown> {
   const call = Promise.resolve().then(makeCall);
   const settled = call.then(
@@ -201,19 +222,22 @@ async function whileClientAnswers(
   const startedAt = Date.now();
   while ((await within(settled, 10_000)) === "silent") {
     // a capnweb stub answers every member name as a remote callable: the rejection is the answer
+    const probedAt = Date.now();
     const probe = Promise.resolve()
       .then(() => (clientRpcStub.itxLivenessProbe as () => Promise<unknown>)())
       .then(disposeRpcStub, () => undefined)
       .then(() => "answered" as const);
     if ((await within(Promise.race([settled, probe]), 10_000)) !== "silent") continue;
-    console.warn({
-      event: "rpc-stub-client-unanswered",
-      namespace: "rpc-stubs",
-      message:
-        "a lent stub's client answered neither a call nor a liveness probe; the call fails RPC_STUB_OFFLINE",
-      rpcStubKey,
-      waitedMs: Date.now() - startedAt,
-    });
+    if (sessionPeer && sessionPeer.heardAt() < probedAt) sessionPeer.endSilent(rpcStubKey);
+    else
+      console.warn({
+        event: "rpc-stub-client-unanswered",
+        namespace: "rpc-stubs",
+        message:
+          "a lent stub's client answered neither a call nor a liveness probe; the call fails RPC_STUB_OFFLINE",
+        rpcStubKey,
+        waitedMs: Date.now() - startedAt,
+      });
     throw codedError(
       "RPC_STUB_OFFLINE",
       `rpc stub ${JSON.stringify(rpcStubKey)}: its client stopped answering`,
@@ -243,6 +267,8 @@ export async function lendRpcStubOverPager(
   onlyFrom?: string,
   // The holder is its caller's for the call alone, as the stub is: the lend keeps a dup of each.
   through?: ThroughHolder,
+  // The lender's session, when it ends in this Worker: read at each call (`whileClientAnswers`).
+  sessionPeer?: () => SessionPeer | undefined,
 ): Promise<{ dispose(): void; lendEnded: Promise<string> }> {
   // dup first: a value that is not a stub fails here, before any socket
   const sessionRpcStub = clientRpcStub.dup();
@@ -311,6 +337,7 @@ export async function lendRpcStubOverPager(
               lendEnded,
               durableObjectStub,
               throughHolder,
+              sessionPeer,
             ),
           });
         },

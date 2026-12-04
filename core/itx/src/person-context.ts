@@ -718,6 +718,8 @@ export async function personItxSession(args: {
           if (held) return held;
           const at = threads.pathOf(anchor);
           const ends = new SessionTeardown();
+          // the thread's lends are the same socket's: a call on one reads the same peer
+          ends.peer = teardown.peer;
           teardown.add(`thread:${anchor}`, { dispose: () => ends.disposeAll() });
           const view = viewOf(at, ends, { entered: threadBornOf(at, listed) });
           open.set(anchor, view);

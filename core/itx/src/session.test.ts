@@ -110,6 +110,63 @@ test("a silent peer's session is torn down once with a 4000 close, and a later c
   expect({ disposals }).toEqual({ disposals: 1 });
 });
 
+test("a lent stub's call that found the peer silent ends the session as the watch does: one line, one close", async () => {
+  using pair = silentSocketPair();
+  const info = vi.spyOn(console, "info").mockImplementation(() => {});
+  let peer: SessionTeardown["peer"];
+  serveSession({ waitUntil: () => {} } as unknown as ExecutionContext, {
+    caller: { principal: null },
+    endsAt: null,
+    endReason: "unused: the session has no end time",
+    root: (context, teardown) => {
+      queueMicrotask(() => (peer = teardown.peer));
+      return context;
+    },
+  });
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(peer?.heardAt()).toBe(Date.now() - 15_000);
+  // two calls in flight see it, and then the watch's own time comes
+  peer?.endSilent("first stub");
+  peer?.endSilent("second stub");
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  const rows = info.mock.calls.map(([row]) => row);
+  info.mockRestore();
+  expect({ rows, closes: pair.server.closes }).toEqual({
+    rows: [
+      {
+        event: "session-silent-ended",
+        namespace: "session",
+        message: "a session's peer sent nothing and answered no probe; the session ended",
+        silentMs: 15_000,
+        unansweredRpcStubKey: "first stub",
+      },
+    ],
+    closes: [{ code: 4000, reason: "the peer went silent: dial again" }],
+  });
+});
+
+test("a frame from the peer moves the time that a lent stub's call reads", async () => {
+  using pair = silentSocketPair();
+  let peer: SessionTeardown["peer"];
+  serveSession({ waitUntil: () => {} } as unknown as ExecutionContext, {
+    caller: { principal: null },
+    endsAt: null,
+    endReason: "unused: the session has no end time",
+    root: (context, teardown) => {
+      queueMicrotask(() => (peer = teardown.peer));
+      return context;
+    },
+  });
+  await vi.advanceTimersByTimeAsync(5_000);
+  // a frame that capnweb reads and that asks nothing new: the peer pulls the session's main
+  pair.server.dispatchEvent(Object.assign(new Event("message"), { data: '["pull",0]' }));
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect({ heardMsAgo: Date.now() - (peer?.heardAt() ?? 0), closes: pair.server.closes }).toEqual({
+    heardMsAgo: 1_000,
+    closes: [],
+  });
+});
+
 /** Workers' `WebSocketPair` and its 101 `Response`, faked in fake time. The server end records
  *  each frame sent and each close, and delivers nothing: the peer sends no frame and answers no probe. Node's
  *  `Response` refuses the status 101, so the fake keeps what it is given. */
