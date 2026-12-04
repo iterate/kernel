@@ -165,6 +165,33 @@ test(
   },
 );
 
+// The UI library's feed of an agent finds the view of the agent's kind by these reads
+// (/repos/stdlib ui/react/agent-kind-view/kinds.ts): a guest's socket answers them by the names that
+// a member's `itx` has, so no page wraps the socket to answer them from a route of its app.
+test(
+  "a guest reads the kinds' table, a kind's file and the view module that it imports, and no other key or file of the mind",
+  { timeout: 60_000 },
+  async () => {
+    await using runtime = await mind();
+    const guest = session<View>(runtime, "/guest").itx;
+    expect(JSON.parse((await guest.kv.get("agent-kinds"))!)).toEqual({
+      agent: "agent-kinds/agent.ts",
+    });
+    await expect(guest.kv.get("a-licence-key")).rejects.toThrow(/reads "agent-kinds" alone/);
+
+    const config = guest.repos.get("/repos/config");
+    const stdlib = guest.repos.get("/repos/stdlib");
+    expect(await config.readFile("agent-kinds/agent.ts")).toContain("agentView");
+    expect(await stdlib.readFile("agent-kinds/agent.view.ts")).toContain("function agentView");
+    await expect(config.readFile("worker.ts")).rejects.toThrow(/not "worker.ts" of "\/repos\/config"/);
+    await expect(stdlib.readFile("agent-kinds/agent.ts")).rejects.toThrow(/a kind's file/);
+    // the same reads from the view that `cd` answers, which is the context's own
+    expect(await guest.cd(ROOM).kv.get("agent-kinds")).toContain("agent-kinds/agent.ts");
+    // the fixture hosts no facet: the read reaches the kernel, whose answer that is
+    await expect(guest.facets.get("widgets").snapshot()).rejects.toThrow(/widgets/);
+  },
+);
+
 // The facet that the app named is one that the context has not got: before a first yes that is a
 // no (core/itx/src/person-context.ts `admissionOf`). What a facet's yes lets through is shown
 // in-process (core/itx/src/person-context.test.ts): this fixture loads no code.
@@ -213,6 +240,9 @@ type View = {
     target: (events: unknown[]) => void;
   }): Promise<unknown>;
   subscriptions: { list(): Promise<unknown> };
+  facets: { get(name: string): { snapshot(): Promise<unknown> } };
+  kv: { get(key: string): Promise<string | null> };
+  repos: { get(repo: string): { readFile(path: string): Promise<string | null> } };
   agents: { get(path: string): { message(input: string): Promise<unknown> } };
 };
 

@@ -19,8 +19,35 @@ const HOST = "https://meet.example";
 // every context of the fixture runs in this isolate
 const born: string[] = [];
 
+// The mind's key-value strings and repos, as the mind's own host has the two roots
+// (core/mind-worker/src/itx-host.ts `kv`, library.ts `repos`): what a person's view reads of them.
+const KV: Record<string, string> = {
+  "agent-kinds": JSON.stringify({ agent: "agent-kinds/agent.ts" }),
+  "a-licence-key": "a key of the fixture's",
+};
+const REPOS: Record<string, Record<string, string>> = {
+  "/repos/config": {
+    "agent-kinds/agent.ts":
+      'import { agentView } from "@repos/stdlib/agent-kinds/agent.view.ts";\nexport default { kind: "agent", view: agentView };\n',
+    "worker.ts": "export default {};\n",
+  },
+  "/repos/stdlib": {
+    "agent-kinds/agent.view.ts": "export function agentView() {}\n",
+    "agent-kinds/agent.ts": "export default {};\n",
+  },
+};
+
 defineItxHost({
   firstPartyFacets: {},
+  roots: {
+    kv: { description: "the mind's strings", build: () => ({ get: (key: string) => KV[key] ?? null }) },
+    repos: {
+      description: "the mind's repos",
+      build: () => ({
+        get: (repo: string) => ({ readFile: (path: string) => REPOS[repo]?.[path] ?? null }),
+      }),
+    },
+  },
   signingSecret: async () => "the secret of a fixture",
   birthEvents: (path) => {
     born.push(path);

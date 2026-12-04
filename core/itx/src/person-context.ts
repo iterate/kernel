@@ -55,6 +55,16 @@
 // what a member reads anywhere. It covers what the platform stamps and the states made from it,
 // not words: an address that somebody wrote into a message stays in the message.
 //
+// WHAT THE CHAT'S VIEW IS DRAWN WITH. The UI library's feed of an agent (/repos/stdlib
+// ui/react/agent-kind-view/kinds.ts) finds the view of the agent's kind by three reads, and the view
+// answers those three and no other, each by the name that a member's `itx` has for it, so a page
+// hands that feed the socket as it is:
+// - `kv.get("agent-kinds")`: which file each kind has, the one key of the mind's that the view reads.
+// - `repos.get("/repos/config").readFile(<a file that this table names>)`: a kind's file.
+// - `repos.get("/repos/<repo>").readFile(<path>.view.ts)`: a view module that one of those kinds'
+//   files imports (`@repos/<repo>/<path>.view.ts`), and no other file of any repo.
+// And `facets.get(name).snapshot()` is the read that `invoke` takes as text, by a member's name.
+//
 // THE THREADS UNDER IT, when the app's answer says `threads`. A thread is the conversation under
 // one message: the context `<path>/t/<offset>` (a mind's threads.ts). `cd` of such a path answers
 // THIS SAME VIEW of the thread, on the same socket: the same fixed calls, the same person beside
@@ -136,6 +146,15 @@ const FACET_NAME = /^[A-Za-z0-9_.-]+$/;
 // facet's state, for the chat's views.
 const SNAPSHOT_TEXT =
   /^itx\.facets\.get\('([A-Za-z0-9_.-]+)'\)\.(?:(liveSnapshot|snapshot)\(\)|(liveChangesSince)\((\d{1,16})\))$/;
+// The mind's key that says which file each kind has, and the repo that holds those files
+// (iterate/agents kinds.ts, which writes the key at every publish).
+const KINDS_KEY = "agent-kinds";
+const CONFIG_REPO = "/repos/config";
+// A kind file's import of a view module: `@repos/<repo>/<path>.view.ts`, of the mind's
+// `/repos/<repo>`; not `import type`, which leaves no import (/repos/stdlib ui/react/agent-kind-view/view-modules.ts,
+// whose matcher this is).
+const VIEW_IMPORT =
+  /^[ \t]*import\s+(?!type\s)[^"';]*?\bfrom\s*["']@repos\/([\w-]+)\/((?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.view\.ts)["']/gm;
 // The only `invoke` expression: one call of one method of a facet of this context. Whether the
 // facet offers the method to a person is the kernel's to say.
 const PersonMethodCall = z.tuple([
@@ -253,6 +272,10 @@ export class PersonContextRpcTarget extends RpcTarget {
   readonly #asPerson: CallAsPerson;
   readonly #admitted: Admitted;
   readonly #thread: Under["thread"];
+  /** The view modules that the kinds' files which this view has read import: `<repo>\n<path>`. */
+  readonly #viewModules = new Set<string>();
+  /** The one read of every kind's file, which each ask for a view module not yet seen awaits. */
+  #kindFilesRead: Promise<void> | undefined;
 
   /** `who`: the person, as `whoami()` answers them and as their page name is made.
    *  `reads`: how the person reads each answer and each batch of events (WHAT THE PERSON READS
@@ -390,6 +413,91 @@ export class PersonContextRpcTarget extends RpcTarget {
     return new ListRpcTarget(() => this.#context.invoke(["itx", "builtins", "rpcStubs", ["list"]]));
   }
 
+  /** `facets.get(name).snapshot()`: a facet's state, as `invoke` reads it by its text. */
+  get facets(): FacetsRpcTarget {
+    return new FacetsRpcTarget((name) => {
+      if (typeof name !== "string" || !FACET_NAME.test(name))
+        throw codedError(
+          "INVALID_INPUT",
+          "facets.get(name) on a person's view takes a facet's name (letters, digits, _ . -), and reads its snapshot() alone",
+        );
+      return this.#context.invoke(["itx", "builtins", "facets", ["get", name], ["snapshot"]]);
+    });
+  }
+
+  /** `kv.get("agent-kinds")` alone (WHAT THE CHAT'S VIEW IS DRAWN WITH, above). */
+  get kv(): KvRpcTarget {
+    return new KvRpcTarget((key) => {
+      if (key !== KINDS_KEY)
+        throw codedError(
+          "FORBIDDEN",
+          `kv on a person's view reads ${JSON.stringify(KINDS_KEY)} alone (which file each kind of agent has), not ${JSON.stringify(key)}`,
+        );
+      return this.#context.invoke(["itx", "builtins", "kv", ["get", KINDS_KEY]]);
+    });
+  }
+
+  /** `repos.get(repo).readFile(path)` of a kind's file, and of a view module that a kind's file
+   *  imports (WHAT THE CHAT'S VIEW IS DRAWN WITH, above). */
+  get repos(): ReposRpcTarget {
+    return new ReposRpcTarget(async (repo, path) => {
+      const read = () =>
+        this.#context.invoke(["itx", "builtins", "repos", ["get", repo], ["readFile", path]]);
+      if (typeof repo === "string" && typeof path === "string") {
+        if (this.#viewModules.has(`${repo}\n${path}`)) return await read();
+        const kindFiles = await this.#kindFiles();
+        if (repo === CONFIG_REPO && kindFiles.includes(path)) return this.#kindFile(path);
+        // A socket that opened after the page read the kind's file (a reconnect) has not seen
+        // its imports: it reads the kinds' files itself, once, before it refuses a view module.
+        // Every such ask awaits the same read. A read that fails is the caller's to hear, in
+        // its own words, and the next ask reads again.
+        if (path.endsWith(".view.ts")) {
+          this.#kindFilesRead ??= Promise.all(kindFiles.map((file) => this.#kindFile(file))).then(
+            () => {},
+            (error: unknown) => {
+              this.#kindFilesRead = undefined;
+              throw error;
+            },
+          );
+          await this.#kindFilesRead;
+          if (this.#viewModules.has(`${repo}\n${path}`)) return await read();
+        }
+      }
+      throw codedError(
+        "FORBIDDEN",
+        `repos on a person's view read a kind's file (one that the mind's ${JSON.stringify(KINDS_KEY)} names, in ${CONFIG_REPO}) and a view module that such a file imports (@repos/<repo>/<path>.view.ts), not ${JSON.stringify(path)} of ${JSON.stringify(repo)}`,
+      );
+    });
+  }
+
+  /** A kind's file, whose imports of view modules this view may read from then on. */
+  async #kindFile(path: string): Promise<unknown> {
+    const text = await this.#context.invoke([
+      "itx",
+      "builtins",
+      "repos",
+      ["get", CONFIG_REPO],
+      ["readFile", path],
+    ]);
+    if (typeof text === "string")
+      for (const [, repo, module] of text.matchAll(VIEW_IMPORT))
+        this.#viewModules.add(`/repos/${repo}\n${module}`);
+    return text;
+  }
+
+  /** The files that the mind's kinds have. No key, or one that is no JSON record: none. */
+  async #kindFiles(): Promise<string[]> {
+    const text = await this.#context.invoke(["itx", "builtins", "kv", ["get", KINDS_KEY]]);
+    try {
+      const kinds: unknown = JSON.parse(typeof text === "string" ? text : "{}");
+      return isJsonObject(kinds)
+        ? Object.values(kinds).filter((file) => typeof file === "string")
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
   /** `itx.facets.get('<name>').liveSnapshot()`, `….liveChangesSince(<rev>)` or `….snapshot()`, as
    *  that exact text; or one
    *  person method of a facet, as `["itx", "facets", ["get", name], [method, ...args]]`, whose
@@ -514,6 +622,64 @@ class ListRpcTarget extends RpcTarget {
   }
   list(): Promise<unknown> {
     return this.#list();
+  }
+}
+
+class FacetsRpcTarget extends RpcTarget {
+  readonly #snapshot: (name: unknown) => Promise<unknown>;
+  constructor(snapshot: (name: unknown) => Promise<unknown>) {
+    super();
+    this.#snapshot = snapshot;
+  }
+  get(name: unknown): FacetSnapshotRpcTarget {
+    return new FacetSnapshotRpcTarget(() => this.#snapshot(name));
+  }
+}
+
+class FacetSnapshotRpcTarget extends RpcTarget {
+  readonly #snapshot: () => Promise<unknown>;
+  constructor(snapshot: () => Promise<unknown>) {
+    super();
+    this.#snapshot = snapshot;
+  }
+  /** `{ offset, state }`, as the facet's own `snapshot()` answers a member. */
+  async snapshot(): Promise<unknown> {
+    return await this.#snapshot();
+  }
+}
+
+class KvRpcTarget extends RpcTarget {
+  readonly #get: (key: unknown) => Promise<unknown>;
+  constructor(get: (key: unknown) => Promise<unknown>) {
+    super();
+    this.#get = get;
+  }
+  /** The key's text, or null while the mind has none. */
+  async get(key: unknown): Promise<unknown> {
+    return await this.#get(key);
+  }
+}
+
+class ReposRpcTarget extends RpcTarget {
+  readonly #readFile: (repo: unknown, path: unknown) => Promise<unknown>;
+  constructor(readFile: (repo: unknown, path: unknown) => Promise<unknown>) {
+    super();
+    this.#readFile = readFile;
+  }
+  get(repo: unknown): RepoRpcTarget {
+    return new RepoRpcTarget((path) => this.#readFile(repo, path));
+  }
+}
+
+class RepoRpcTarget extends RpcTarget {
+  readonly #readFile: (path: unknown) => Promise<unknown>;
+  constructor(readFile: (path: unknown) => Promise<unknown>) {
+    super();
+    this.#readFile = readFile;
+  }
+  /** The file's text, or null for a file that the repo does not have. */
+  readFile(path: unknown): Promise<unknown> {
+    return this.#readFile(path);
   }
 }
 
