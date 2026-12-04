@@ -173,31 +173,42 @@ test("a loaded worker's method call names a member with the mark, a guest and a 
   ).toBeUndefined();
 });
 
-// A TURN is the person's own event that a run acts on: one that their sign-in wrote, in a session
-// of theirs or through a person's view, and never one that a script wrote in their name.
-test("a turn is an event that the person's own sign-in wrote", async () => {
+// A TURN is the person's own event that a run acts on: one that their page wrote for them, or that
+// their sign-in wrote with the mark that they typed it, and never one that a script wrote in
+// their name.
+test("a turn is an event that the person's page wrote, or that their sign-in marks as typed", async () => {
   const ada = { actor: "user_1", email: "ada@example.com" };
   const bob = { actor: "user_9" };
-  const event = (source: object, type = "demo/prompt") => ({
+  const event = (source: object, type = "demo/prompt", payload: Record<string, unknown> = {}) => ({
     type,
+    payload,
     source: { origin: "/", ...source },
   });
-  expect(turnProblem(event({ principal: ada }), ada)).toBeUndefined();
+  const typed = { memberTurn: true };
+  expect(turnProblem(event({ principal: ada }, "demo/prompt", typed), ada)).toBeUndefined();
+  // a bridge writes an agent's notice with the same sign-in, and no mark
+  expect(turnProblem(event({ principal: ada }), ada)).toMatch(/does not say that the person typed/);
+  expect(turnProblem(event({ principal: ada }, "demo/prompt", { memberTurn: "true" }), ada)).toMatch(
+    /does not say that the person typed/,
+  );
   expect(
     turnProblem(event({ onBehalfOf: { principal: ada, call: "/a#agent.message" } }), ada),
   ).toBeUndefined();
-  expect(turnProblem(event({ principal: bob }), ada)).toBe("another person wrote it");
+  expect(turnProblem(event({ principal: bob }, "demo/prompt", typed), ada)).toBe(
+    "another person wrote it",
+  );
   expect(turnProblem(event({ onBehalfOf: { principal: bob } }), ada)).toBe(
     "another person wrote it",
   );
-  expect(turnProblem(event({ onBehalfOf: { principal: ada, run: "/@7" } }), ada)).toBe(
-    "a script wrote it",
-  );
+  // a script's mark is the script's word
+  expect(
+    turnProblem(event({ onBehalfOf: { principal: ada, run: "/@7" } }, "demo/prompt", typed), ada),
+  ).toBe("a script wrote it");
   expect(turnProblem(event({}), ada)).toBe("no person wrote it");
   expect(turnProblem(undefined, ada)).toBe("there is no such event");
   // a run's request is the member's own event, and its words are a script's
   expect(
-    turnProblem(event({ principal: ada }, "events.iterate.com/itx/run-requested"), ada),
+    turnProblem(event({ principal: ada }, "events.iterate.com/itx/run-requested", typed), ada),
   ).toMatch(/a run's request/);
 
   const stamp = { principal: ada, run: "/mcp/runs/user_1@7", turn: "/agents/claude/s@63047" };

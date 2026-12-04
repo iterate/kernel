@@ -557,7 +557,7 @@ function buildServer(
               type: "string",
               pattern: "^/.*@[1-9][0-9]*$",
               description:
-                "The event of the person's own words that this script acts on, `<context path>@<offset>`: for a coding session, the offset of the person's prompt on the session's own log (`/agents/claude/<session id>@63047`). Name it when the script passes those words on (a message to another agent, a card). The run fails unless the caller's own sign-in wrote that event; what the script writes then carries it as `source.onBehalfOf.turn`, so a reader finds the words with one read and asks nobody.",
+                "The event of the person's own words that this script acts on, `<context path>@<offset>`: for a coding session, the offset of the person's prompt on the session's own log (`/agents/claude/<session id>@63047`). Name it when the script passes those words on (a message to another agent, a card). The run fails unless that event holds the person's own words (their page wrote it for them, or the session's bridge wrote it with the mark that they typed it, `payload.memberTurn: true`: an agent's notice in the session has none); what the script writes then carries it as `source.onBehalfOf.turn`, so a reader finds the words with one read and asks nobody.",
             },
           },
         } as Parameters<typeof fromJsonSchema>[0],

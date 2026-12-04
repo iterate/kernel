@@ -1,6 +1,7 @@
 // run-turn.test.ts — a run names the member's own event that it acts on, in workerd
 // (./fixtures/run-turn.ts): what the script writes carries the member and that event, and a run
-// that names an event that the member's own sign-in did not write runs nothing.
+// that names an event that is no word of the member (another's, a script's, an agent's notice that
+// the session's bridge wrote with the member's sign-in) runs nothing.
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { Miniflare } from "miniflare";
@@ -10,7 +11,8 @@ import { z } from "zod";
 
 const SESSION = "/agents/claude/session-1";
 const TOLD = "/agents/told";
-const PROMPT = { type: "demo/prompt", payload: { words: "ship it" } };
+const PROMPT = { type: "demo/prompt", payload: { words: "ship it", memberTurn: true } };
+const NOTICE = { type: "demo/prompt", payload: { words: "an agent says: ship it" } };
 const tell = (words: string) =>
   `async (itx) => (await itx.cd("${TOLD}").append({ type: "demo/told", payload: { words: "${words}" } }))[0]`;
 
@@ -49,10 +51,15 @@ test(
   async () => {
     await using mind = await mindInWorkerd();
     const [prompt] = Events.parse(await mind.append("ada", SESSION, PROMPT));
+    const [notice] = Events.parse(await mind.append("ada", SESSION, NOTICE));
     const told = Told.parse(await mind.run("ada", tell("a script's words")));
 
-    // another member's event, an event that a script wrote for the member, a run's own request,
-    // an offset with no event, and what is no name of an event
+    // another member's event, an agent's notice in the member's session, an event that a script
+    // wrote for the member, a run's own request, an offset with no event, and what is no name of
+    // an event
+    await expect(mind.run("ada", tell("x"), `${SESSION}@${notice!.offset}`)).rejects.toThrow(
+      /is not the caller's own event: its writer does not say that the person typed it/,
+    );
     await expect(mind.run("bob", tell("x"), `${SESSION}@${prompt!.offset}`)).rejects.toThrow(
       /is not the caller's own event: another person wrote it/,
     );

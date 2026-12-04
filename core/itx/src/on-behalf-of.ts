@@ -121,20 +121,26 @@ export async function askerOfWorkerCall(
 }
 
 /** WHY AN EVENT IS NOT A TURN OF `person`, or undefined when it is one: the event a run names as
- *  the turn it acts on (`itx.run(script, { turn })`) must be one that the person's own sign-in
- *  wrote. An event that a script wrote for them (`onBehalfOf.run`) is the script's words, and a
- *  run's request is its script: a session could write either and then name it. What this cannot
- *  say: that a person typed it. A program that holds the person's sign-in (a bridge on their
- *  computer) writes such an event too. */
+ *  the turn it acts on (`itx.run(script, { turn })`) holds words that the person gave. Either
+ *  their page wrote it for them (`onBehalfOf` with no run), or their own sign-in wrote it and
+ *  says in the payload that they typed it (`memberTurn: true`): a bridge on their computer
+ *  writes every record of a session with that sign-in, a notice from an agent among them, and
+ *  only it knows which the person typed. An event that a script wrote for them is the script's
+ *  words, and a run's request is its script: a session could write either and then name it. */
 export function turnProblem(
-  event: Pick<StreamEvent, "type" | "source"> | undefined,
+  event: Pick<StreamEvent, "type" | "source" | "payload"> | undefined,
   person: Principal,
 ): string | undefined {
   if (!event) return "there is no such event";
   if (event.type === "events.iterate.com/itx/run-requested")
     return "it is a run's request, whose words are its script's";
   const { principal, onBehalfOf } = event.source;
-  if (principal) return principal.actor === person.actor ? undefined : "another person wrote it";
+  if (principal) {
+    if (principal.actor !== person.actor) return "another person wrote it";
+    return (event.payload as { memberTurn?: unknown } | undefined)?.memberTurn === true
+      ? undefined
+      : "its writer does not say that the person typed it (payload.memberTurn)";
+  }
   if (!onBehalfOf) return "no person wrote it";
   if (onBehalfOf.run) return "a script wrote it";
   return onBehalfOf.principal.actor === person.actor ? undefined : "another person wrote it";

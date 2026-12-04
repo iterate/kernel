@@ -872,8 +872,9 @@ export type StreamEventInput = {
      *  `run`: `<path>@<offset>`); `call` is their own call into a facet, whose code then wrote this
      *  (`<path>#<facet>.<method>`: `itx.agents.get(path).message()` is one). `turn` is the
      *  person's own event that the run acts on (`<path>@<offset>`, `itx.run(script, { turn })`):
-     *  the platform checked that their sign-in wrote it, and not a script. Read that event for the
-     *  words. Attribution, never authority: gate on `principal`, not this. Stamped by the
+     *  the platform checked that their page wrote it for them, or that their sign-in wrote it
+     *  with the mark that they typed it (`payload.memberTurn`), and not a script. Read that
+     *  event for the words. Attribution, never authority: gate on `principal`, not this. Stamped by the
      *  platform; a writer's own is dropped. Why and how: core/itx/src/on-behalf-of.ts. */
     onBehalfOf?: {
       principal: Principal;

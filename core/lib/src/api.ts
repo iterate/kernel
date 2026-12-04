@@ -2901,8 +2901,10 @@ export interface IterateContextApi {
    *  out); resolves with the result or rejects with the settlement's error. Never re-run. A script
    *  still running ten minutes after it started is settled failed (`failureKind: "deadline"`).
    *  `turn` names the caller's own event that the script acts on, `<path>@<offset>` (a member's
-   *  prompt on their coding session's log): the run fails unless the caller's own sign-in wrote
-   *  that event, and what the script appends then carries it (`source.onBehalfOf.turn`). */
+   *  prompt on their coding session's log): the run fails unless that event holds the caller's
+   *  own words (their page wrote it for them, or their sign-in wrote it with
+   *  `payload.memberTurn: true`, as a bridge does for a prompt typed in the terminal), and what
+   *  the script appends then carries it (`source.onBehalfOf.turn`). */
   run(script: string, options?: { turn?: string }): Promise<unknown>;
   /** The mind's repos and workspaces as domain objects — one shape each: `get(path)` is
    *  the entity's facet on the context at `path` (its verbs, plus the typed `append` on that
