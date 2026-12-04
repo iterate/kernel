@@ -21,6 +21,7 @@ import {
   type RpcStubPagerAttachRequest,
   RPC_STUB_PAGER_KEEPALIVE_REQUEST,
   RPC_STUB_PAGER_WEBSOCKET_HEADER,
+  SUBSCRIPTION_ENDED_CLOSE_REASON,
 } from "./rpc-stubs.ts";
 
 /** All prd pager re-dials were answered within ~6 s; the tenfold headroom keeps a slow deploy's
@@ -387,7 +388,11 @@ export async function lendRpcStubOverPager(
       retired = true;
       // the lender ended it, or the DO replaced it with a newer pager: the lend is over
       if (lendEnded.reason || event.code === 1000) {
-        disposeSessionRpcStub("was returned (its pager closed)");
+        disposeSessionRpcStub(
+          event.reason === SUBSCRIPTION_ENDED_CLOSE_REASON
+            ? "ended at the context (no row of it names this subscription now)"
+            : "was returned (its pager closed)",
+        );
         return;
       }
       waitUntil(redialPager({ code: event.code, reason: event.reason, answeredAt }));

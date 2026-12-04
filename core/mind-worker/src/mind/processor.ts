@@ -115,6 +115,9 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
   #unpublished: MindState["unpublishedCommits"] = [];
   #handledThrough = 0;
   #publishing = false;
+  /** Set while a failed publication waits to be run again: what is owed changed. One slot is
+   *  enough, because `#publishing` lets one loop run, and so one wait. */
+  #owedChanged: (() => void) | undefined;
   #newestState: MindState | null = null;
 
   /** A STATE FROM BEFORE 1 DEC 2026 HOLDS `contexts`: a row for every `itx/child-created` on `/`,
@@ -293,6 +296,7 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
     // A commit is answered as the generation of its fact's offset, so a return to a commit published
     // before is a publication of its own. A state that owes nothing starts no background work.
     this.#unpublished = state.unpublishedCommits;
+    this.#owedChanged?.();
     const publisher = this.publisher();
     // A publication needs the config's entry, which `mind/configured` brings.
     if (state.configured && this.#nextOwed() && !this.#publishing) {
@@ -307,8 +311,17 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
               // a newer commit supersedes this one: its publication could only be refused
               const stop = () => this.#unpublished.some(({ offset }) => offset > commit.offset);
               while (!(await this.#publish(commit, publisher)) && rerunWaits.length > 0) {
-                for (let waited = 0; waited < rerunWaits[0]! && !stop(); waited += 1_000)
-                  await new Promise((resolve) => setTimeout(resolve, 1_000));
+                // one wait, which a newer commit's fact ends (`#owedChanged`): no look each second
+                if (!stop())
+                  await new Promise<void>((resolve) => {
+                    const over = () => {
+                      clearTimeout(waited);
+                      this.#owedChanged = undefined;
+                      resolve();
+                    };
+                    const waited = setTimeout(over, rerunWaits[0]);
+                    this.#owedChanged = () => stop() && over();
+                  });
                 rerunWaits.shift();
                 if (stop()) break;
               }

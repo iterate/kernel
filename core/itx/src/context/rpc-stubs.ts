@@ -48,6 +48,8 @@ import {
 import type { Subscription } from "../stream/core-processor.ts";
 
 export const RPC_STUB_PAGER_WEBSOCKET_HEADER = "x-itx-rpc-stub-pager";
+/** The close reason of a subscription's pager whose row is gone (`endSubscriptionPagersNotNamed`). */
+export const SUBSCRIPTION_ENDED_CLOSE_REASON = "no row of the context names this subscription";
 // `redial`: the lender's session lost its pager and dials again, with the events of its first dial.
 // `onlyFrom`: the lender (a row's `lentBy`) this attach may take the name's lend from, on a lend
 // that takes a lent name only from itself (`appendAtAttach`).
@@ -474,8 +476,9 @@ export class RpcStubDirectory {
       try {
         pair[1].serializeAttachment({ rpcStubKey, liveSubscription } satisfies RpcStubPagerRecord);
       } catch {
-        // Exceeds Cloudflare's 2 KiB attachment ceiling (e.g. a very long `consumes` list);
-        // keep `{ rpcStubKey }` so the subscription still works while resident.
+        // Exceeds the runtime's 16 KiB attachment ceiling (e.g. a very long `consumes` list);
+        // keep `{ rpcStubKey }` so the subscription still works while resident. The context's
+        // next wake ends it (`endSubscriptionPagersNotNamed`).
       }
     }
     // One pager per key, the newest winning, enforced once it is visible (a concurrent provide's is
@@ -516,6 +519,30 @@ export class RpcStubDirectory {
       // already closing
     }
     this.#returnBorrowedRpcStub(this.#rpcStubPagerRecord(ws).rpcStubKey);
+  }
+
+  /** A LIVE SUBSCRIPTION THAT ENDED HERE IS SAID TO ITS LENDER. A pager of a subscription's
+   *  callback (`subscription:<name>`) that no row names delivers nothing, and its lender's
+   *  session would hear nothing of it: the row was un-set by name, or it did not fit the
+   *  socket's attachment and went with the incarnation before. The pager is closed as a lend
+   *  that is over (1000), so the lender's handle answers `ended()` (./rpc-stub-relay.ts).
+   *  `named`: the keys that the context's rows name now. Answers the keys that it ended. */
+  endSubscriptionPagersNotNamed(named: ReadonlySet<string>): string[] {
+    const ended: string[] = [];
+    for (const ws of this.#rpcStubPagerSockets()) {
+      const { rpcStubKey } = this.#rpcStubPagerRecord(ws);
+      if (!rpcStubKey.startsWith("subscription:") || named.has(rpcStubKey)) continue;
+      ended.push(rpcStubKey);
+      this.#closedRpcStubPagerSockets.add(ws); // the key is told of here, not at its close event
+      try {
+        ws.close(1000, SUBSCRIPTION_ENDED_CLOSE_REASON);
+      } catch {
+        // already closing
+      }
+      this.#returnRpcStubAndFailItsPage(rpcStubKey);
+      this.#onPresence("detached", rpcStubKey);
+    }
+    return ended;
   }
 
   listRpcStubKeys(): string[] {

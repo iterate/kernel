@@ -1415,10 +1415,12 @@ export interface McpConnectionApi {
    *  when the server does not answer, the subscription still lapses at its `refreshBefore`. A
    *  renewal that runs at that moment ends what it subscribed, and sets no next renewal. */
   unsubscribe(name: string, args?: Record<string, unknown>): Promise<void>;
-  /** ONE POLL of the event `name` (`events/poll`), for an event that a server offers by poll
-   *  alone: the occurrences after `cursor`, and the cursor to go on from. No cursor starts from
-   *  now and answers no event. `hasMore`: poll again at once. Else wait `nextPollMs`, at least:
-   *  nothing here polls again, so a script that wants more sets a schedule of its own. */
+  /** ONE POLL of the event `name` (`events/poll`). THE FALLBACK, for an event that a server
+   *  offers by poll alone: where the server takes a webhook, `subscribe` it, and the server
+   *  says each occurrence itself. The occurrences after `cursor`, and the cursor to go on from.
+   *  No cursor starts from now and answers no event. `hasMore`: poll again at once. Else wait
+   *  `nextPollMs`, at least: nothing here polls again, so a script that wants more sets a
+   *  schedule of its own. */
   pollEvents(
     name: string,
     args?: Record<string, unknown>,
@@ -2828,7 +2830,13 @@ export interface IterateContextApi {
     ): InvokeHandle & { fetch(request: Request): Promise<Response> };
   };
   /** A subscription: a pure itx expression, or a live callback lent to the registry (what live state
-   *  uses); `null` removes the row. The handle's dispose removes it too. */
+   *  uses); `null` removes the row. The handle's dispose removes it too.
+   *  A LIVE CALLBACK'S SUBSCRIPTION CAN END WHILE THE SESSION LIVES, and its handle says so:
+   *  `lendEnded()` resolves with why. The platform lost its pager and could not dial again, the
+   *  row was un-set by its name, or the context woke without the row (one that does not fit a
+   *  socket's 16 KiB attachment does not outlast the context's sleep). Nothing is delivered after
+   *  it: subscribe again, and read what was missed. No client has to ask on a clock whether its
+   *  subscription still lives. It resolves at the handle's own dispose too. */
   subscribe(input: {
     name?: string;
     target:
@@ -2853,7 +2861,7 @@ export interface IterateContextApi {
      *  events are never copied. Copies can land in any order, so read `copiedFrom` to see when and
      *  where each original happened. */
     filter?: string;
-  }): Promise<{ [Symbol.dispose](): void }>;
+  }): Promise<{ [Symbol.dispose](): void; lendEnded(): Promise<string> }>;
   /** A rewrite rule of this context, session-scoped (the handle's dispose removes it): make `match`
    *  mean `target`, an expression, a live stub, or null to deny. `description` is the one line a
    *  model reads for the name. `fetchRoute` (a live stub, on the mind's root) is a fetch route to

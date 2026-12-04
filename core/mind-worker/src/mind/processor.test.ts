@@ -672,6 +672,36 @@ test("a checkpoint of the older build that holds an owed commit a newer one over
   }).toEqual({ reads: 0, facts: [superseded("seed", 5, "newer")], owed: [] });
 });
 
+test("a failed publication that waits to be run again is ended by a newer commit's fact, at once: no clock looks for it", async () => {
+  vi.useFakeTimers();
+  try {
+    // three reads behind the seed's fact (one run, which fails), then main at the newer commit
+    const mind = mindOf({
+      owes: true,
+      head: ["parent", "parent", "parent", "newer"],
+      probed: aConfig,
+    });
+    mind.deliver(mind.state);
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(mind.headReads).toBe(3); // the run failed, and the 30 s before the next began
+    const newer = { path: "/repos/config", commitOid: "newer", offset: 8 };
+    mind.deliver({
+      ...mind.current,
+      repoTips: { "/repos/config": { commitOid: "newer", offset: 8 } },
+      newestAsking: newer,
+      unpublishedCommits: [...mind.current.unpublishedCommits, newer],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await mind.settled();
+    expect(mind.current).toMatchObject({
+      published: { commits: { "/repos/config": "newer" } },
+      unpublishedCommits: [],
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("a head that stays behind is read on the publication's bounded waits, each give-up is said as unavailable, and the commit stays owed", async () => {
   vi.useFakeTimers();
   try {

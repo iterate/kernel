@@ -387,6 +387,37 @@ test("a facet hosted while a heal's read is out is read once more after it", asy
   await connection.dispose();
 });
 
+test("a row that the context ended is subscribed again, and what was missed is read: no clock asks whether it lives", async () => {
+  const h = harness();
+  const resyncs: ("healed" | Error)[] = [];
+  const connecting = connectLiveState(h.itx, {
+    key: "k",
+    readSeed: h.readSeed,
+    onResync: (result) => resyncs.push(result),
+  });
+  await settle();
+  h.seedReads[0]!({ rev: 1, state: { n: 1 } });
+  const connection = await connecting;
+
+  h.rows[0]!.end("ended at the context (no row of it names this subscription now)");
+  await settle();
+  expect(h.rows.map((row) => row.disposed)).toEqual([true, false]);
+  expect(h.seedReads).toHaveLength(2);
+  h.seedReads[1]!({ rev: 4, state: { n: 4 } });
+  await settle();
+  expect(connection.store.get()).toEqual({ n: 4 });
+  expect(resyncs).toEqual(["healed"]);
+  // the new row delivers
+  h.deliverDelta({ key: "k", from: 4, to: 5, patch: [{ op: "replace", path: "/n", value: 5 }] });
+  expect(connection.store.get()).toEqual({ n: 5 });
+
+  // the connection's own dispose ends the row too, and that subscribes nothing
+  await connection.dispose();
+  h.rows[1]!.end("was recalled by its lender");
+  await settle();
+  expect(h.rows).toHaveLength(2);
+});
+
 test("a connection disposed while it waits for a facet reads no further seed", async () => {
   const h = harness();
   const connecting = connectLiveState(h.itx, { key: "k", readSeed: h.readSeed });
@@ -407,6 +438,8 @@ function harness() {
     consumes: string[] | undefined;
     deliver: (events: unknown[], range: unknown) => void;
     disposed: boolean;
+    /** The context ended the row: what the handle's `lendEnded()` answers. */
+    end: (why: string) => void;
   }[] = [];
   const itx = {
     async subscribe(input: {
@@ -414,12 +447,15 @@ function harness() {
       consumes?: string[];
       target: (events: unknown[], range: unknown) => void;
     }) {
-      const row = { consumes: input.consumes, deliver: input.target, disposed: false };
+      let end!: (why: string) => void;
+      const ended = new Promise<string>((resolve) => (end = resolve));
+      const row = { consumes: input.consumes, deliver: input.target, disposed: false, end };
       rows.push(row);
       return {
         [Symbol.dispose]() {
           row.disposed = true;
         },
+        lendEnded: () => ended,
       };
     },
   };

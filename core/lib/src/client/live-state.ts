@@ -153,8 +153,12 @@ export type LiveStateItx = {
     consumes?: string[];
     target: (events: unknown[], range: unknown) => void;
     // `name`: the subscription row's name. Over RPC the handle is a stub, which answers a property
-    // as a promise.
-  }): Promise<{ [Symbol.dispose](): void; name?: string | PromiseLike<string> }>;
+    // as a promise. `lendEnded`: why the row ended while the session lives (`subscribe`, ../api.ts).
+  }): Promise<{
+    [Symbol.dispose](): void;
+    name?: string | PromiseLike<string>;
+    lendEnded?(): PromiseLike<string>;
+  }>;
 };
 
 /** A connected live-state subscription: the store rendering it, and the dispose that removes the
@@ -196,7 +200,12 @@ export type LiveStateConnection<S> = {
  *  a facet that is never hosted is waited for with no end and no report. `readSeed` does not
  *  say which facet it reads: without `facet`, the seed is read at each hosting of the context,
  *  whatever its name (about ten reads that answer `NO_FACET` at an agent's birth); with it, at
- *  the hosting of that name alone. Any other failure of the first seed rejects. */
+ *  the hosting of that name alone. Any other failure of the first seed rejects.
+ *
+ *  A ROW THAT ENDS ON THE CONTEXT'S SIDE while the session lives (its pager could not be dialed
+ *  again, the row was un-set by name, the context woke without it) is said by the row's handle
+ *  (`lendEnded()`): the connection subscribes again and reads what it missed. A client asks
+ *  nothing on a clock to learn whether its subscription lives. */
 export async function connectLiveState<S>(
   itx: LiveStateItx,
   opts: {
@@ -362,6 +371,23 @@ export async function connectLiveState<S>(
       return false;
     }
     subscription = handle;
+    // The row can end on the context's side while the session lives (the handle says so): the
+    // connection subscribes again and reads what it missed. A handle that does not say, or a
+    // session that broke, leaves it there; the end that this connection made itself is not one.
+    void Promise.resolve()
+      .then(() => handle.lendEnded?.())
+      .then((why) => {
+        if (why === undefined || disposed || subscription !== handle) return;
+        subscription = undefined;
+        disposeRow(handle);
+        return subscribeRow().then((subscribed) => subscribed && reseed());
+      })
+      .catch(
+        (e: unknown) =>
+          !disposed &&
+          subscription === undefined &&
+          opts.onResync?.(e instanceof Error ? e : new Error(String(e))),
+      );
     return true;
   };
   /** The context started a later version: its producer and this connection's row are gone. */

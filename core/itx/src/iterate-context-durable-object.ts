@@ -374,6 +374,28 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     });
   }
 
+  // A live callback's subscription whose row went while its pager stayed would deliver nothing and
+  // tell its lender nothing: the row was un-set by name, or it did not fit the pager's attachment
+  // and went with the incarnation before. Its pager is closed as a lend that is over, which the
+  // lender's handle answers as `ended()`.
+  #endLiveSubscriptionsWithNoRow(committedEvents: StreamEvent[]): void {
+    const mayHaveLostARow = committedEvents.some(
+      (event) =>
+        event.type === "events.iterate.com/itx/woken" ||
+        event.type === "events.iterate.com/itx/resumed" ||
+        (event.type === "events.iterate.com/itx/subscription-configured" &&
+          (event.payload as { target?: unknown } | undefined)?.target === null),
+    );
+    if (!mayHaveLostARow) return;
+    queueMicrotask(() => {
+      const ended = this.#rpcStubs.endSubscriptionPagersNotNamed(
+        new Set(rpcStubKeysNamed(this.#rowsForRpcStubCensus())),
+      );
+      if (ended.length > 0)
+        console.info({ event: "context.live-subscriptions-ended-with-no-row", ended });
+    });
+  }
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     // Answered by the runtime without waking this DO. DO-wide, so it covers eyeball sockets too: the
@@ -439,6 +461,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       if (woken) this.#announceToAncestors(woken.source?.cause);
       this.#measureSize();
       this.#unsetWhatNamesDeadRpcStubs(events);
+      this.#endLiveSubscriptionsWithNoRow(events);
       // A batch of ephemerals that no cursor row delivers and that requests no run moves no deadline.
       if (
         deliveryMayHaveClaimed ||

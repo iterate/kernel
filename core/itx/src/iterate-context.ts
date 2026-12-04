@@ -97,13 +97,23 @@ class RewriteRuleHandleRpcTarget extends RpcTarget {
 class SubscriptionHandleRpcTarget extends RpcTarget {
   readonly #name: string;
   readonly #undo: () => void;
-  constructor(name: string, undo: () => void) {
+  readonly #lendEnded: Promise<string> | undefined;
+  constructor(name: string, undo: () => void, lendEnded?: Promise<string>) {
     super();
     this.#name = name;
     this.#undo = undo;
+    this.#lendEnded = lendEnded;
   }
   get name(): string {
     return this.#name;
+  }
+  lendEnded(): Promise<string> {
+    if (!this.#lendEnded)
+      throw codedError(
+        "INVALID_INPUT",
+        "subscribe lent no callback here: a row with an expression target has no lend to end",
+      );
+    return this.#lendEnded;
   }
   [Symbol.dispose](): void {
     this.#undo();
@@ -529,7 +539,7 @@ export class IterateContextRpcTarget extends RpcTarget {
         this.#lenderStamp,
       );
       const lease = this.#sessionTeardown.add(sessionTeardownKey, pager);
-      return new SubscriptionHandleRpcTarget(name, () => lease.dispose());
+      return new SubscriptionHandleRpcTarget(name, () => lease.dispose(), pager.lendEnded);
     }
     // Appended before the recall, as in `provide`.
     const target = input.target as ItxExpressionInput | EventCopyTarget | null;

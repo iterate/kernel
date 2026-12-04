@@ -9,6 +9,7 @@ import {
   eventsOfARedial,
   RPC_STUB_PAGER_DROP_GRACE_MS,
   RpcStubDirectory,
+  SUBSCRIPTION_ENDED_CLOSE_REASON,
   callerOfStampedRequest,
   stampCallerHeaders,
   unsetByClose,
@@ -610,6 +611,38 @@ test("an ephemeral live-callback subscription redials back when absent (no KV un
   expect(eventsOfARedial([EPHEMERAL_HEARS], rows({}), NOTHING)).toEqual([EPHEMERAL_HEARS]);
   expect(eventsOfARedial([EPHEMERAL_HEARS], rows({ hears: LEND }), NOTHING)).toEqual([]);
   expect(eventsOfARedial([EPHEMERAL_HEARS], rows({ hears: ELSEWHERE }), NOTHING)).toEqual([]);
+});
+
+test("a subscription's pager that no row names is closed as a lend that is over, and its lender is told why; a named one and a rule's stay", () => {
+  const closed: string[] = [];
+  const pagerOf = (rpcStubKey: string) => {
+    const ws = {
+      readyState: WebSocket.OPEN as number,
+      deserializeAttachment: () => ({ rpcStubKey }),
+      close: (code: number, reason: string) => {
+        ws.readyState = WebSocket.CLOSING;
+        closed.push(`${rpcStubKey} ${code} ${reason}`);
+      },
+    };
+    return ws as unknown as WebSocket;
+  };
+  const lost = pagerOf("subscription:lost");
+  const { directory, unset, presence } = directoryWithPagers([
+    lost,
+    pagerOf("subscription:kept"),
+    pagerOf("itx.bridge"),
+  ]);
+  expect(directory.endSubscriptionPagersNotNamed(new Set(["subscription:kept"]))).toEqual([
+    "subscription:lost",
+  ]);
+  expect(closed).toEqual([`subscription:lost 1000 ${SUBSCRIPTION_ENDED_CLOSE_REASON}`]);
+  expect(presence).toEqual(["detached subscription:lost"]);
+  // its close event, which comes later, says nothing twice and un-sets nothing
+  directory.rpcStubPagerClosed(lost, 1000);
+  expect(presence).toEqual(["detached subscription:lost"]);
+  expect(unset).toEqual([]);
+  // nothing more to end
+  expect(directory.endSubscriptionPagersNotNamed(new Set(["subscription:kept"]))).toEqual([]);
 });
 
 test("liveSubscriptions() reads serialized live subscriptions back from hibernatable pager sockets", () => {
