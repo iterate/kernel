@@ -41,6 +41,7 @@ async function mcpCallAs(caller: Caller) {
     delivery: () => undefined,
     cause: () => undefined,
     namedWorker: () => Promise.reject(new Error("no worker is named in this test")),
+    keyScopeOf: async () => undefined,
   });
   const handle = workers.get({
     source: { "worker.js": "export default {}" },

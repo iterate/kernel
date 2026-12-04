@@ -61,7 +61,9 @@ import {
   contentHashOfWorkerModules,
   isLoadedWorkerPlatformFailure,
   isWorkerModules,
+  keyScopeFor,
   namedWorkerLoad,
+  type KeyScopeOf,
   type NamedWorker,
 } from "./worker-loader.ts";
 import type { BuiltInRoot } from "./itx-expression-rewriting.ts";
@@ -144,6 +146,7 @@ export interface BuildBuiltInsDeps {
   // called inside the loader's `getCode`, so only on a cold isolate
   invoke: (call: ItxExpression) => Promise<unknown>;
   namedWorker: (source: ItxExpressionInput) => Promise<NamedWorker>;
+  keyScopeOf: KeyScopeOf;
   context: (path: string) => ReachableContext;
   /** `signFor`: the other mind the host signs the request for, from the built-in `fetch`'s own
    *  argument alone (`signedFetchOptionsOf`): nothing in a Request or a header makes it sign. */
@@ -492,6 +495,7 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
       delivery: () => deps.caller().delivery,
       cause: () => deps.caller().cause,
       namedWorker: deps.namedWorker,
+      keyScopeOf: deps.keyScopeOf,
     }),
   } satisfies Omit<BuiltInScope, "builtins">;
 }
@@ -704,6 +708,7 @@ export function workersRoot(deps: {
   delivery: () => string | undefined;
   cause: () => Cause | undefined;
   namedWorker: (source: ItxExpressionInput) => Promise<NamedWorker>;
+  keyScopeOf: KeyScopeOf;
   // the spec is the config pointer's, which only the platform writes
   vouched?: boolean;
 }): BuiltInScope["workers"] {
@@ -778,6 +783,7 @@ export function workersRoot(deps: {
         const worker = named
           ? { ...namedWorkerLoad(named, spec.mainModule, "workers.get"), invoke: named.invoke }
           : { source: spec.source, cacheKey: spec.cacheKey, invoke: deps.invoke };
+        const keyScope = named ? undefined : await keyScopeFor(spec, deps.keyScopeOf);
         // Workaround for the Worker Loader defect `isLoadedWorkerPlatformFailure` names: the call
         // retires the identity, and is replayed once only when it cannot do anything twice (GET/HEAD).
         const unavailableNow = (failure: Error) =>
@@ -790,6 +796,7 @@ export function workersRoot(deps: {
             recoveryOwner: deps.itxEntrypoint(false),
             source: worker.source,
             cacheKey: worker.cacheKey,
+            keyScope,
             mainModule: spec.mainModule,
             moduleIdentity: worker.moduleIdentity,
             invoke: worker.invoke,

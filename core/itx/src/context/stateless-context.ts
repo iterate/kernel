@@ -94,6 +94,8 @@ export function contextReach(args: {
           const { at, spec, vouched } = await resolverAt(path, cause()).namedWorker(source);
           return { spec, vouched, invoke: (call) => loadedCodeAt(at, cause())(call) };
         },
+        keyScopeOf: async (source) =>
+          (await resolverAt(path, cause()).publishedConfigCall(source)).scope,
         caller: () => caller,
         delivery: () => ambient().delivery,
         cause,

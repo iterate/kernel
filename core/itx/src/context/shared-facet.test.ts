@@ -71,6 +71,7 @@ function makeHost(path: string, vouched: boolean) {
     path,
     itxEntrypoint: (config) => (config ? configStub : localStub),
     invoke: async () => ({}),
+    keyScopeOf: async () => undefined,
     namedWorker: async () => ({
       vouched,
       spec: {

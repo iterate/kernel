@@ -25,6 +25,7 @@ import {
   type ResolutionCache,
   type ResolveOptions,
 } from "./module-resolution.ts";
+import { SharedProductions } from "./shared-productions.ts";
 
 // The expiry bounds a caller's key that does not keep "same key ⇒ same code".
 const PRODUCED_MODULES_TTL_SECONDS = 24 * 60 * 60;
@@ -55,6 +56,20 @@ type ProducedWorker = {
   modules: "resolved-memo" | "transformed";
   resolveMs: number;
 };
+// One production for a source in this isolate, whichever contexts ask (./shared-productions.ts):
+// by the key of its resolved memo, so what is shared is what KV would have answered each of them.
+// A production is the producer's call (under a second) and a resolve (under two): a caller that
+// has waited half a minute waits on a request that ended. The size is in characters of code.
+const productions = new SharedProductions<ProducedWorker>({
+  waitMs: 30_000,
+  keepMs: 90_000,
+  keepSize: 8 * 1024 * 1024,
+});
+const sizeOfWorker = (worker: StartedWorker) =>
+  Object.values(worker.modules).reduce(
+    (size, module) => size + (typeof module === "string" ? module : module.wasm).length,
+    0,
+  );
 // WORKAROUND, LOCAL WORKERD ONLY: local workerd keeps a named isolate whose `getCode` threw for the
 // process's life, replaying the failure on every `LOADER.get(id)`; the edge runs `getCode` again.
 // A producer that threw marks its id dead; the next attempt runs the producer outside the loader
@@ -147,13 +162,17 @@ export async function prepareConfinedWorker(
   // Tagged, so no cacheKey takes the id a module identity names. A caller-chosen `cacheKey`
   // (not platform-vouched) stays scoped to `[iterateContextName, cacheKey]` as JSON (never a
   // `:`-joined string, since a context path may contain `:`) so a jailed context cannot plant
-  // code under a key another context later runs.
+  // code under a key another context later runs. But for a producer that is a call of the
+  // published config (`keyScope`): the files are what the mind's own code answers that call,
+  // whichever context asks, so every context that asks it under one key shares one id.
   const named = opts.moduleIdentity
     ? `module:${opts.moduleIdentity}`
     : cacheKey
       ? opts.vouched
         ? `key:${cacheKey}`
-        : `ckey:${JSON.stringify([opts.iterateContextName, cacheKey])}`
+        : opts.keyScope
+          ? `pkey:${JSON.stringify([opts.keyScope, cacheKey])}`
+          : `ckey:${JSON.stringify([opts.iterateContextName, cacheKey])}`
       : undefined;
   let sourceVersion: string;
   let getModules: () => Promise<ObtainedModules> | ObtainedModules;
@@ -216,7 +235,11 @@ export async function prepareConfinedWorker(
       (producedKey ||= opts.moduleIdentity
         ? keptModulesKey(opts.moduleIdentity, mainModule)
         : sha256Hex(
-            JSON.stringify([opts.vouched ? "" : opts.iterateContextName, named, producer]),
+            JSON.stringify([
+              opts.vouched || opts.keyScope ? "" : opts.iterateContextName,
+              named,
+              producer,
+            ]),
           ).then((hash) => `produced-modules-2/${hash}`));
     getModules = async () => {
       const kvKey = await sourceKey();
@@ -292,6 +315,35 @@ export async function prepareConfinedWorker(
   // that persists mints no billed identity per retry. The resolved memo comes first: `getCode` runs
   // on a Durable Object's one thread, and resolving is 170–700 ms of synchronous CPU.
   const produce = async (): Promise<ProducedWorker> => {
+    const { value, shared, tookOver } = await productions.get(
+      await resolvedMemoKey(await sourceKey(), mainModule),
+      async () => {
+        const { isNamed, ...value } = await produceAlone();
+        // only the code that is named is kept, as in KV
+        const size = async () =>
+          !isNamed || (await isNamed()) ? sizeOfWorker(value.worker) : undefined;
+        return { value, size };
+      },
+    );
+    if (shared)
+      console.info({
+        event: "worker-loader.production-shared",
+        name: opts.iterateContextName,
+        where,
+        source: sourceVersion,
+      });
+    // a production of this isolate was late or failed, and this caller made the code in its place
+    if (tookOver)
+      console.warn({
+        event: "worker-loader.production-taken-over",
+        name: opts.iterateContextName,
+        where,
+        source: sourceVersion,
+        ...tookOver,
+      });
+    return value;
+  };
+  const produceAlone = async (): Promise<ProducedWorker & { isNamed?: () => Promise<boolean> }> => {
     const memoKey = resolvedMemoKey(await sourceKey(), mainModule);
     let started = Date.now();
     const remembered = await readResolvedMemo(opts, await memoKey);
@@ -320,7 +372,7 @@ export async function prepareConfinedWorker(
         async () => ((await isNamed()) ? sealedMemo(snapshot, locks) : undefined),
         expiresAt,
       );
-    return { worker, modules: "transformed", resolveMs };
+    return { worker, modules: "transformed", resolveMs, isNamed };
   };
   const isTheNamedCode = async (resolved: ResolvedWorker): Promise<boolean> => {
     if (!opts.moduleIdentity || isWorkerModules(source)) return true;

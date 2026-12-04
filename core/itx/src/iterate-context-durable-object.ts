@@ -807,6 +807,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     iterateContextName: this.#durableObjectAddress.name,
     invoke: (call) => this.#invokeAsLoadedCode(call),
     namedWorker: (source) => this.#namedWorker(source),
+    keyScopeOf: (source) => this.#keyScopeOf(source),
     context: (p) =>
       p === this.#durableObjectAddress.path ? this.#localContext : this.#reach.contextOf(p),
     egress: (request, options) => this.#egress(request, options),
@@ -1178,6 +1179,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         : this.#itxEntrypoint,
     invoke: (call) => this.#invokeAsLoadedCode(call),
     namedWorker: (source) => this.#namedWorker(source),
+    keyScopeOf: (source) => this.#keyScopeOf(source),
     resolveItxExpression: (expression) => this.#itxExpressionResolver.resolve(expression),
     stream: this.#stream,
     reconcileAlarm: () => this.#alarmCoordinator.reconcile(),
@@ -1799,6 +1801,30 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   readonly #namedWorkers = new Map<
     string,
     { rules: object; at: string; spec: unknown; vouched: boolean; validUntil: number }
+  >();
+
+  // What a producer under its caller's own `cacheKey` is scoped by when it is a call of the
+  // published config (`publishedConfigCall`). Kept as a worker's name is: a facet asks on every
+  // start and `workers.get` on every call.
+  async #keyScopeOf(source: ItxExpressionInput): Promise<string | undefined> {
+    const rules = this.#stream.coreReducedState.itxExpressionRewriteRules;
+    const key = JSON.stringify(source);
+    let known = this.#keyScopes.get(key);
+    if (!known || known.rules !== rules || Date.now() >= known.validUntil) {
+      const resolved = await this.#callerStorage.run(
+        { principal: null, cause: this.#caller.cause },
+        () => this.#itxExpressionResolver.publishedConfigCall(source),
+      );
+      known = { rules, ...resolved };
+      if (this.#keyScopes.size >= 100) this.#keyScopes.clear();
+      this.#keyScopes.set(key, known);
+    }
+    return known.scope;
+  }
+
+  readonly #keyScopes = new Map<
+    string,
+    { rules: object; scope: string | undefined; validUntil: number }
   >();
 
   // WHAT THE NEXT CALL WOULD WAIT FOR IS READ BEFORE THE CALL ASKS (./context/read-ahead.ts). A

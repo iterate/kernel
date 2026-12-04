@@ -1,5 +1,5 @@
 import { codedError, errorCode } from "iterate/lib";
-import type { ItxExpression } from "iterate/expression";
+import type { ItxExpression, ItxExpressionInput } from "iterate/expression";
 import type { FacetSpec, WorkerSource } from "iterate/api";
 import { failureKind } from "iterate/platform-retry";
 import { z } from "zod";
@@ -38,6 +38,14 @@ const NamedWorkerSpec = z.object({
   // read only from a rule the platform wrote (`vouched`)
   manifest: z.unknown().optional(),
 });
+
+// A source EXPRESSION under the caller's own `cacheKey`, when it is a call of the published config.
+export type KeyScopeOf = (source: ItxExpressionInput) => Promise<string | undefined>;
+export const keyScopeFor = (
+  spec: { source: WorkerSource; cacheKey?: string },
+  keyScopeOf: KeyScopeOf,
+): Promise<string | undefined> | undefined =>
+  spec.cacheKey && !isWorkerModules(spec.source) ? keyScopeOf(spec.source) : undefined;
 
 export type NamedWorker = {
   spec: unknown;
@@ -161,6 +169,10 @@ export type PrepareConfinedWorkerOptions = {
   iterateContextName: string;
   // true when `cacheKey` came from a platform-vouched rule (e.g. published config pointer)
   vouched?: boolean;
+  // Names, in place of the context, what a caller-chosen `cacheKey` is scoped by: the call of the
+  // published config that produces the source (`ItxExpressionResolver.publishedConfigCall`). It
+  // widens who shares the code and nothing else: the worker's `itx` is its own context's.
+  keyScope?: string;
   // per-DO identity object so dead-id recovery is never shared across unrelated Durable Objects
   recoveryOwner?: object;
   source: WorkerSource;

@@ -47,7 +47,9 @@ import { PersonCallCount } from "./facet-public-methods.ts";
 import {
   assertFacetSourceWithinCeiling,
   loadedIdentityChanges,
+  keyScopeFor,
   namedWorkerLoad,
+  type KeyScopeOf,
   type KeptModules,
   type NamedWorker,
   type WorkerModules,
@@ -114,6 +116,7 @@ type FacetHostDeps = {
   itxEntrypoint: (config?: boolean) => Fetcher;
   invoke: (call: ItxExpressionInput) => Promise<unknown>;
   namedWorker: (source: ItxExpressionInput) => Promise<NamedWorker>;
+  keyScopeOf: KeyScopeOf;
   resolveItxExpression: (expression: ItxExpressionInput) => ItxExpression[];
   stream: Stream;
   reconcileAlarm: () => void;
@@ -148,6 +151,7 @@ type NamedWorkerStarted = {
 type FacetWorker = {
   source: WorkerSource;
   cacheKey?: string;
+  keyScope?: string;
   moduleIdentity?: string;
   vouched?: boolean;
   invoke: (call: ItxExpression) => Promise<unknown>;
@@ -992,6 +996,7 @@ export class FacetHost {
             recoveryOwner: this.#deps.itxEntrypoint(false),
             source: worker.source,
             cacheKey: worker.cacheKey,
+            keyScope: worker.keyScope,
             mainModule: memo.mainModule,
             moduleIdentity: worker.moduleIdentity,
             invoke: worker.invoke,
@@ -1169,7 +1174,12 @@ export class FacetHost {
   // one it last started under: two readers a publication apart would restart it back and forth.
   async #workerOf(name: string, memo: FacetSpec): Promise<FacetWorker> {
     if (!namesAWorker(memo))
-      return { source: memo.source, cacheKey: memo.cacheKey, invoke: this.#deps.invoke };
+      return {
+        source: memo.source,
+        cacheKey: memo.cacheKey,
+        keyScope: await keyScopeFor(memo, this.#deps.keyScopeOf),
+        invoke: this.#deps.invoke,
+      };
     const named = await this.#deps.namedWorker(memo.source);
     const { source, cacheKey, moduleIdentity, generation } = namedWorkerLoad(
       named,

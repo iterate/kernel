@@ -1116,6 +1116,38 @@ export class ItxExpressionResolver {
     };
   }
 
+  // WHAT A PRODUCER'S FILES ARE NAMED BY WHEN THE PRODUCER IS A CALL OF THE PUBLISHED CONFIG
+  // (`itx.config.appTree({ app })`): the context that holds the config pointer and the call past
+  // it, hashed. Every context whose table routes the producer there gets the same answer, so the
+  // loader scopes the caller's `cacheKey` by this in place of the context
+  // (`PrepareConfinedWorkerOptions.keyScope`), and all of them share one loaded worker. Only the
+  // platform writes a config pointer, so no context's own rule gives a producer this name. The
+  // pointer's spec is no part of it: under a `cacheKey` the caller says when the code changes.
+  // undefined: any other producer, whose key stays its context's own.
+  async publishedConfigCall(
+    call: ItxExpressionInput,
+  ): Promise<{ scope: string | undefined; validUntil: number }> {
+    // a producer that no rule matches is refused when it runs, not here
+    const routed = await this.#route(call, []).catch((error: unknown) => {
+      if (errorCode(error) !== "NO_ITX_EXPRESSION_MATCH") throw error;
+      return undefined;
+    });
+    if (!routed) return { scope: undefined, validUntil: 0 };
+    const { route, rules, validUntil } = routed;
+    if (route.kind !== "walked" || itxExpressionStepName(route.fixedPoint[2]) !== "workers")
+      return { scope: undefined, validUntil };
+    const steps = withoutBuiltIns(route.fixedPoint);
+    const past = rules.flatMap((rule) => {
+      if (!rule.target || !isConfigPointerMatch(rule.match)) return [];
+      const target = withoutBuiltIns(rule.target);
+      return jsonEqual(target, steps.slice(0, target.length)) ? [steps.slice(target.length)] : [];
+    })[0];
+    return {
+      scope: past && (await sha256Hex(JSON.stringify([route.at, past]))),
+      validUntil,
+    };
+  }
+
   // A snapshot may expire while the next is read: the route is resolved again, a bounded number of times.
   // `approved`: the text of the act that this call is said to be (`invokeApproved`).
   async #dispatch(call: ItxExpressionInput, extraArgs: unknown[], approved?: string) {

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { namedWorkerLoad } from "./worker-loader.ts";
+import { keyScopeFor, namedWorkerLoad } from "./worker-loader.ts";
 
 test("a module of the published config is found by its name in the tree and by its name from the entry repo's root", () => {
   const byRootName = namedWorkerLoad(
@@ -68,3 +68,20 @@ function pointer() {
     },
   };
 }
+
+test("only a source expression under the caller's own cacheKey asks what its key is scoped by", async () => {
+  const asked: unknown[] = [];
+  const keyScopeOf = async (source: unknown) => {
+    asked.push(source);
+    return "scope";
+  };
+  expect(await keyScopeFor({ source: "itx.config.appTree", cacheKey: "k" }, keyScopeOf)).toBe(
+    "scope",
+  );
+  // a worker's name, and files, whose identity is their content
+  expect(await keyScopeFor({ source: "itx.config.appTree" }, keyScopeOf)).toBeUndefined();
+  expect(
+    await keyScopeFor({ source: { "worker.js": "export default {}" }, cacheKey: "k" }, keyScopeOf),
+  ).toBeUndefined();
+  expect(asked).toEqual(["itx.config.appTree"]);
+});
