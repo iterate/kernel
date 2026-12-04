@@ -39,6 +39,7 @@ test("a commit of a repo that the mind's code imports from publishes the newest 
     "probe",
     "keep config/worker.ts",
     "append",
+    "append",
   ]);
   const [modules, pointer, updated] = mind.platformFacts;
   const commits = { "/repos/config": "seed", "/repos/stdlib": "stdlib@1" };
@@ -459,6 +460,7 @@ test("a publication keeps the entry module's files after its probe passed and be
       "probe",
       "keep config/worker.ts",
       "append",
+      "append",
     ],
     facts: [
       "events.iterate.com/itx/rewrite-rule-configured",
@@ -466,6 +468,29 @@ test("a publication keeps the entry module's files after its probe passed and be
       "events.iterate.com/mind/worker-updated",
     ],
   });
+});
+
+test("worker-updated lands only once the root answered the pointer's append, so every caller that routes by the root's rules serves the commit", async () => {
+  let fenceEnds!: () => void;
+  const mind = mindOf({
+    owes: true,
+    head: "seed",
+    probed: aConfig,
+    pointerAnswers: new Promise((resolve) => (fenceEnds = resolve)),
+  });
+  mind.deliver(mind.state);
+  while (mind.platformFacts.length === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(mind.platformFacts.map(({ payload }) => (payload as { match?: string }).match)).toEqual([
+    "itx.config.modules",
+    "itx.config",
+  ]);
+  fenceEnds();
+  await mind.settled();
+  expect(mind.platformFacts.map(({ type }) => type).at(-1)).toBe(
+    "events.iterate.com/mind/worker-updated",
+  );
+  expect(mind.current).toMatchObject({ published: { commits: { "/repos/config": "seed" } } });
 });
 
 test("a commit whose class lacks an abstract method is published, and its worker-updated names what it lacks, once for the commit; a commit with all three names nothing", async () => {
@@ -1179,6 +1204,7 @@ function mindOf({
   there = {},
   probed = {},
   repos = { "/repos/config": { "worker.ts": "export default class {}\n" } },
+  pointerAnswers,
 }: {
   owes: boolean;
   /** The files of each repo of the mind. A repo but `/repos/config` has one commit,
@@ -1192,6 +1218,9 @@ function mindOf({
   /** What the root holds already under the daily refresh's key and name. The schedule is the
    *  mind's own, every six hours; `failed`: its last fire failed, so it is parked. */
   there?: { schedule?: true | "failed"; row?: true };
+  /** When the root answers an append that changes its rules: it has committed it at once, and
+   *  answers once every older snapshot of its rules has ended (`/`'s revocation fence). */
+  pointerAnswers?: Promise<void>;
 }) {
   const asked: string[] = [];
   /** What the publication asked of its publisher, in order. */
@@ -1352,6 +1381,8 @@ function mindOf({
             state: reduced,
           } as Parameters<MindProcessor["reduce"]>[0]) || reduced;
       deliver(reduced);
+      if (events.some(({ type }) => type === "events.iterate.com/itx/rewrite-rule-configured"))
+        await pointerAnswers;
     },
   };
   const incarnation = () =>

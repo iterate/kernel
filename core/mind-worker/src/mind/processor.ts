@@ -543,8 +543,10 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
     return this.#unpublished.find(({ offset }) => offset > this.#handledThrough);
   }
 
-  // The pointer and `mind/worker-updated` land in one batch, so no state of `/` holds either
-  // without the other. True once the outcome landed, false after a give-up.
+  // `mind/worker-updated` lands only after the pointer's append answered: `/` answers a write that
+  // changes its rules once every snapshot of them read before it has ended (core/itx
+  // rule-snapshots.ts), so an outcome in the pointer's batch was on the log up to 5 s before the
+  // last caller served the commit. True once the outcome landed, false after a give-up.
   async #publish(commit: OwedCommit, publisher: MindPublisher): Promise<boolean> {
     const trigger = { path: commit.path, commitOid: commit.commitOid };
     const generation = commit.offset;
@@ -615,14 +617,16 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
       };
       // A mind being created gets its ingress in this batch too, so creation waits out one fence.
       // Should its key name another event, the batch is refused whole and lands without it.
+      let pointed = false;
       if (this.#newestState?.creation?.status === "requested")
         try {
-          await publisher.appendAsPlatform(...pointer, ingressToConfig(), outcome);
-          return true;
+          await publisher.appendAsPlatform(...pointer, ingressToConfig());
+          pointed = true;
         } catch (error) {
           if (errorCode(error) !== "IDEMPOTENCY_CONFLICT") throw error;
         }
-      await landOnce(publisher, ...pointer, outcome);
+      if (!pointed) await landOnce(publisher, ...pointer);
+      await landOnce(publisher, outcome);
       return true;
     }
     await publisher.appendAsPlatform({
