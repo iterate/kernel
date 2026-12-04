@@ -14,7 +14,7 @@ import {
   clearMindChoiceCookie,
   clearMindCookie,
   clearMindFreshCookie,
-  clearSessionCookie,
+  clearSessionCookies,
   endThisSession,
   guestCookie,
   guestOf,
@@ -252,20 +252,14 @@ async function describe(env: Env, request: Request, choice?: Choice) {
   if (asked === "login" || (asked && cookieOnly)) {
     const facts = new AccountFacts();
     if (!cookieOnly) await endThisSession(env, request, facts);
-    return facts.on(
-      new Response(null, {
-        status: 302,
-        headers: {
-          location: signIn,
-          "set-cookie": guest
-            ? clearGuestCookie
-            : cookieOnly
-              ? clearMindCookie
-              : clearSessionCookie,
-          "cache-control": "no-store",
-        },
-      }),
-    );
+    const headers = new Headers({ location: signIn, "cache-control": "no-store" });
+    const cleared = guest
+      ? [clearGuestCookie]
+      : cookieOnly
+        ? [clearMindCookie]
+        : clearSessionCookies;
+    for (const one of cleared) headers.append("set-cookie", one);
+    return facts.on(new Response(null, { status: 302, headers }));
   }
   if (asked === "select_account")
     return chooserPage({

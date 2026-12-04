@@ -36,8 +36,17 @@
 // gets one only by a sign-in of its own; but nothing here checks that. That is the price Jonas
 // took, and one more reason for the rethink.
 //
-// Every other cookie is dropped: no session on the issuer of a person, a member or a mind, and no
-// app's cookie.
+// TWO MORE STAY: A MAILED CODE'S. JUST AS GROSS, AND THE SAME RETHINK (Jonas, 4 Dec 2026, on the
+// card "E-mail sign-in loses its challenge in a headless browser in a sandbox": "Code cookie and
+// an e-mail session cookie of its own"). A browser in a sandbox asked for a code and was sent
+// back to the address page: the code's cookie (`__Host-iterate-auth-code`) was dropped here, and
+// after it the session that a right code opens. That session has a cookie of its own for this
+// (core/auth-worker/src/cookies.ts `EMAIL_SESSION_COOKIE`), which is never a member's: a code
+// signs in no member, and the auth Worker takes no passkey's session under that name. So the
+// mind's code can be a person of the mind's apps for any mailbox that it reads, and no more.
+//
+// Every other cookie is dropped: no session on the issuer of a member or a mind, and no app's
+// cookie.
 import { cookieTrimmed } from "iterate/lib";
 import { FLOW_COOKIE, HOST_SESSION_COOKIE } from "./session-cookies.ts";
 
@@ -54,8 +63,16 @@ export const GUEST_COOKIES = [
  *  which is a member's session name there as much as a guest's. Gross: see above. */
 export const HOST_SIGN_IN_COOKIES = [FLOW_COOKIE, HOST_SESSION_COOKIE];
 
+/** The auth Worker's two cookies of a mailed code: the code's own
+ *  (core/auth-worker/src/email-sign-in.ts `COOKIE`), and the session that a right code opens
+ *  (core/auth-worker/src/cookies.ts `EMAIL_SESSION_COOKIE`). Gross: see above. */
+export const MAILED_CODE_COOKIES = [
+  "__Host-iterate-auth-code",
+  "__Host-iterate-auth-email-session",
+];
+
 /** The only cookies that the mind's own request keeps. */
-const KEPT_COOKIES = [...GUEST_COOKIES, ...HOST_SIGN_IN_COOKIES];
+const KEPT_COOKIES = [...GUEST_COOKIES, ...HOST_SIGN_IN_COOKIES, ...MAILED_CODE_COOKIES];
 
 /** A `Cookie` header's kept pairs alone, or "" when it has none. */
 function keptCookiesOf(header: string): string {
@@ -76,7 +93,7 @@ export function ownRequestHeaders(headers: Headers): Headers {
     [...headers].filter(([name]) => name !== "cookie" && !THE_EDGES_WORD.test(name)),
   );
   // gross, and needs a rethink (the head of this file): a guest's two cookies, the two of a
-  // sign-in into an app's host, and no other
+  // sign-in into an app's host, a mailed code's two, and no other
   const cookies = keptCookiesOf(headers.get("cookie") || "");
   if (cookies) kept.set("cookie", cookies);
   kept.set("cf-connecting-ip", OWN_REQUEST_ADDRESS);

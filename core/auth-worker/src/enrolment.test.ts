@@ -67,6 +67,43 @@ test("a mailed code gives a person who is no member a session that is no member'
   );
 });
 
+// A MAILED CODE'S SESSION HAS A COOKIE OF ITS OWN, which the boundary lets the mind's own request
+// carry (core/boundary-worker/src/own-request.ts). So neither name takes the other kind's token,
+// and a sign-out clears both.
+test("a mailed code's session is in its own cookie, a passkey's in the other: neither name takes the other's token, and a sign-out ends and clears both", async () => {
+  const stack = stackOf();
+  const guest = await codeRedeemed(stack, GUEST);
+  const member = await passkeyAdded(stack, MEMBER);
+  const [guestName, guestToken] = guest.cookie.split("=");
+  const [memberName, memberToken] = member.cookie.split("=");
+  expect([guestName, memberName]).toEqual([
+    "__Host-iterate-auth-email-session",
+    "__Host-iterate-auth-session",
+  ]);
+  const methodOf = async (cookie: string) => (await personOf(stack.env, cookie))?.method;
+  expect(await methodOf(guest.cookie)).toBe("email");
+  expect(await methodOf(member.cookie)).toBe("passkey");
+  // a member's token under the name that the mind's own request keeps is nobody's
+  expect(await personOf(stack.env, `${guestName}=${memberToken}`)).toBeNull();
+  expect(await personOf(stack.env, `${memberName}=${guestToken}`)).toBeNull();
+  // a browser that holds both is its passkey's person
+  const both = `${guest.cookie}; ${member.cookie}`;
+  expect(await methodOf(both)).toBe("passkey");
+
+  const out = await ask(stack.env, "/sign-out", {
+    method: "POST",
+    cookie: both,
+    body: new FormData(),
+  });
+  expect(out.status).toBe(303);
+  for (const name of [guestName, memberName])
+    expect(out.headers.getSetCookie()).toContainEqual(
+      expect.stringMatching(new RegExp(`^${name}=; .*Max-Age=0`)),
+    );
+  expect(await personOf(stack.env, guest.cookie)).toBeNull();
+  expect(await personOf(stack.env, member.cookie)).toBeNull();
+});
+
 // A MAILED CODE NEVER OPENS A WAY INTO THE MIND. A member's address is mailed its code as any
 // address is, so the pages tell a stranger nothing; the right code, which proves the mailbox, is
 // answered with what does sign that member in.
@@ -1209,7 +1246,7 @@ async function redeem(env: Env, { cookie, code }: { cookie: string; code: string
   return {
     status: answer.status,
     location: answer.headers.get("location") || "",
-    cookie: cookieOf(answer, "__Host-iterate-auth-session"),
+    cookie: cookieOf(answer, "__Host-iterate-auth-email-session"),
     // the page writes an apostrophe as a numbered entity
     text: (await answer.text()).replaceAll(/&#(\d+);/g, (_all, code) =>
       String.fromCharCode(Number(code)),

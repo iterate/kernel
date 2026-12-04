@@ -2,7 +2,7 @@ import { AccountFacts } from "./account-facts.ts";
 import {
   clearGuestCookie,
   clearMindCookie,
-  clearSessionCookie,
+  clearSessionCookies,
   endThisSession,
 } from "./cookies.ts";
 import { configOf, type Env, issuerOf } from "./env.ts";
@@ -32,9 +32,9 @@ export async function signOutResponse(env: Env, request: Request) {
   await endThisSession(env, request, facts);
   const headers = new Headers({
     location: `${signInHref(next)}&${AFTER_SIGN_OUT}=1`,
-    "set-cookie": clearSessionCookie,
     "cache-control": "no-store",
   });
+  for (const cleared of clearSessionCookies) headers.append("set-cookie", cleared);
   // the guest this browser was ends too (./guest-sign-in.ts)
   headers.append("set-cookie", clearGuestCookie);
   headers.append("set-cookie", clearMindCookie);

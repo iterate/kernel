@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import {
   GUEST_COOKIES,
   HOST_SIGN_IN_COOKIES,
+  MAILED_CODE_COOKIES,
   OWN_REQUEST_ADDRESS,
   ownRequestHeaders,
 } from "./own-request.ts";
@@ -50,13 +51,15 @@ test("every request of the mind's own carries the same address, also one that na
 });
 
 // Gross, and needs a rethink (./own-request.ts): a guest proves nothing, so the mind's code may be
-// one; and Jonas let the two cookies of a sign-in into an app's host through beside them.
-test("the mind's own request keeps a guest's two cookies and the two of a sign-in into an app's host, and no other cookie beside them", () => {
+// one; and Jonas let the two cookies of a sign-in into an app's host through beside them, and
+// then a mailed code's two.
+test("the mind's own request keeps a guest's two cookies, the two of a sign-in into an app's host and a mailed code's two, and no other cookie beside them", () => {
   const cookieOf = (cookie: string) => ownRequestHeaders(new Headers({ cookie })).get("cookie");
   expect(
     cookieOf(
       [
         "__Host-iterate-auth-session=a member's",
+        "__Host-iterate-auth-code=the-code",
         "__Host-iterate-auth-guest-form=the-form",
         "__Host-iterate-auth-mind-session=a mind's",
         "__Secure-iterate-auth-mind-form=a form's",
@@ -64,11 +67,12 @@ test("the mind's own request keeps a guest's two cookies and the two of a sign-i
         " __Host-iterate-auth-guest-session=the-guest ",
         "__Host-iterate-signed-out=1",
         "__Host-iterate-sign-in=%7B%22state%22%3A%22s%22%7D",
+        "__Host-iterate-auth-email-session=a person's",
         "theme=dark",
       ].join(";"),
     ),
   ).toBe(
-    "__Host-iterate-auth-guest-form=the-form; __Host-iterate-session=a host's; __Host-iterate-auth-guest-session=the-guest; __Host-iterate-sign-in=%7B%22state%22%3A%22s%22%7D",
+    "__Host-iterate-auth-code=the-code; __Host-iterate-auth-guest-form=the-form; __Host-iterate-session=a host's; __Host-iterate-auth-guest-session=the-guest; __Host-iterate-sign-in=%7B%22state%22%3A%22s%22%7D; __Host-iterate-auth-email-session=a person's",
   );
   // a name that only begins or ends as a kept one, a value that names one, and no name at all
   expect(
@@ -79,6 +83,11 @@ test("the mind's own request keeps a guest's two cookies and the two of a sign-i
   expect(
     cookieOf(
       "__Host-iterate-session-2=x; x__Host-iterate-sign-in=x; a=__Host-iterate-session=x; __Host-iterate-sign-in; __Secure-iterate-session=x",
+    ),
+  ).toBeNull();
+  expect(
+    cookieOf(
+      "__Host-iterate-auth-code-2=x; x__Host-iterate-auth-email-session=x; a=__Host-iterate-auth-code=x; __Host-iterate-auth-email-session",
     ),
   ).toBeNull();
   expect(cookieOf("__Host-iterate-auth-session=a member's; theme=dark")).toBeNull();
@@ -93,4 +102,17 @@ test("the two names are the auth Worker's own names of a guest's cookies", () =>
   const named = (constant: string) =>
     cookies.match(new RegExp(`const ${constant} = "([^"]+)"`))?.[1];
   expect([named("GUEST_COOKIE"), named("GUEST_FORM_COOKIE")]).toEqual(GUEST_COOKIES);
+});
+
+test("the mailed code's two names are the auth Worker's own: the code's cookie and its session's", () => {
+  const source = (file: string) =>
+    readFileSync(`${import.meta.dirname}/../../auth-worker/src/${file}`, "utf8");
+  const named = (file: string, constant: string) =>
+    source(file).match(new RegExp(`const ${constant} = "([^"]+)"`))?.[1];
+  expect([
+    named("email-sign-in.ts", "COOKIE"),
+    named("cookies.ts", "EMAIL_SESSION_COOKIE"),
+  ]).toEqual(MAILED_CODE_COOKIES);
+  // the name that can be a member's is another, and is not kept
+  expect(MAILED_CODE_COOKIES).not.toContain(named("cookies.ts", "SESSION_COOKIE"));
 });

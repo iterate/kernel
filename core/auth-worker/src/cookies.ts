@@ -24,11 +24,27 @@ import { configOf, type Env, issuerOf } from "./env.ts";
 //   to add a first passkey (./enrolment.ts; its `method` is the proof's, never a sign-in method)
 //                          neither reader here answers it, so no page and no RPC that asks who is
 //                          signed in takes it for a person.
+//
+// A MAILED CODE'S SESSION HAS A COOKIE OF ITS OWN (Jonas, 4 Dec 2026, on the card "E-mail sign-in
+// loses its challenge in a headless browser in a sandbox": "Code cookie and an e-mail session
+// cookie of its own"). The boundary lets the mind's own request carry it
+// (core/boundary-worker/src/own-request.ts), so that a browser in a sandbox can sign a person up
+// to an app; the cookie that can be a member's never rides on such a request. So each name
+// answers its own kind alone, by the token's audience and by the row's method: a passkey's token
+// under the mailed code's name is no session, nor the other way round.
 const SESSION_COOKIE = "__Host-iterate-auth-session";
+const EMAIL_SESSION_COOKIE = "__Host-iterate-auth-email-session";
 const SESSION_SECONDS = 30 * 24 * 3600;
 /** The cookie's token is for this use alone: a token this key signed for another (a key's token,
  *  ./key-tokens.ts) is no session. */
 const AUDIENCE = "session";
+const EMAIL_AUDIENCE = "email-session";
+/** The two session cookies: which name holds a token, and the audience it is signed for. */
+const KINDS = {
+  session: { name: SESSION_COOKIE, audience: AUDIENCE },
+  email: { name: EMAIL_SESSION_COOKIE, audience: EMAIL_AUDIENCE },
+};
+type Kind = keyof typeof KINDS;
 /** `last_seen_at` is written at most this often: a D1 write on every request would cost. */
 const SEEN_EVERY_MS = 10 * 60_000;
 /** A passkey's ended or expired row stays this long, then the user's next sign-in deletes it. */
@@ -99,7 +115,7 @@ export async function emailSessionCookie(
   )
     .bind(session, user.id, userAgentOf(request), now, now + SESSION_SECONDS * 1000)
     .run();
-  return { setCookie: await cookieOf(env, user, session, SESSION_SECONDS), session };
+  return { setCookie: await cookieOf(env, user, session, SESSION_SECONDS, "email"), session };
 }
 
 /** REMOVES THE SESSIONS THAT ARE NO PASSKEY'S AND ARE OVER: ended, or expired. One statement for
@@ -117,36 +133,40 @@ export const newSessionId = () => `session_${crypto.randomUUID().replaceAll("-",
 export const userAgentOf = (request: Request) =>
   (request.headers.get("user-agent") || "").slice(0, 300);
 
-/** The `Set-Cookie` of the session `session` of `user`, which lasts `seconds`. */
+/** The `Set-Cookie` of the session `session` of `user`, which lasts `seconds`. `kind`: "email"
+ *  for a mailed code's session, which has its own cookie. */
 export async function cookieOf(
   env: Env,
   user: { id: string; email: string },
   session: string,
   seconds: number,
+  kind: Kind = "session",
 ) {
   const token = await new SignJWT({ email: user.email, session })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuer(issuerOf(env))
-    .setAudience(AUDIENCE)
+    .setAudience(KINDS[kind].audience)
     .setSubject(user.id)
     .setIssuedAt()
     .setExpirationTime(`${seconds}s`)
     .sign(keyOf(env));
-  return cookie(SESSION_COOKIE, token, seconds);
+  return cookie(KINDS[kind].name, token, seconds);
 }
 
 /** What the request's session cookie says, when this Worker signed it: the row's id and whose it
- *  is. It is no session yet: its row says whether it is live, and of which kind. */
+ *  is. It is no session yet: its row says whether it is live, and of which kind. `kind`: "email"
+ *  reads the cookie of a mailed code's session. */
 export async function cookieClaimsOf(
   env: Env,
   request: Request,
+  kind: Kind = "session",
 ): Promise<{ session: string; userId: string; email: string } | null> {
-  const token = cookieValueOf(request.headers.get("cookie"), SESSION_COOKIE);
+  const token = cookieValueOf(request.headers.get("cookie"), KINDS[kind].name);
   if (!token) return null;
   // every bad cookie is no cookie: why it failed is never said
   const claims = await jwtVerify(token, keyOf(env), {
     issuer: issuerOf(env),
-    audience: AUDIENCE,
+    audience: KINDS[kind].audience,
     algorithms: ["HS256"],
   }).then(
     ({ payload }) => payload,
@@ -160,18 +180,32 @@ export async function cookieClaimsOf(
 
 /** THE BROWSER'S SESSION, OF ANYONE SIGNED IN: its cookie, and a row that is not ended and not
  *  expired, of a passkey whose key is not removed (a lost device holds a passkey and its session:
- *  to remove the one must end the other), or of a person who was no member. One read. For a page
- *  that takes a person who is no member: every other page asks `sessionOf`. */
+ *  to remove the one must end the other), or of a person who was no member. For a page that
+ *  takes a person who is no member: every other page asks `sessionOf`. A BROWSER THAT HOLDS BOTH
+ *  COOKIES IS ITS PASSKEY'S PERSON: the mailed code's cookie is read only when the other holds no
+ *  live session. */
 export async function personSessionOf(env: Env, request: Request): Promise<PersonSession | null> {
-  const claims = await cookieClaimsOf(env, request);
+  return (
+    (await personSessionOfKind(env, request, "session")) ||
+    (await personSessionOfKind(env, request, "email"))
+  );
+}
+
+/** The live session that the cookie of `kind` holds: a row of that cookie's own method alone. */
+async function personSessionOfKind(
+  env: Env,
+  request: Request,
+  kind: Kind,
+): Promise<PersonSession | null> {
+  const claims = await cookieClaimsOf(env, request, kind);
   if (!claims) return null;
   const now = Date.now();
   const row = await env.DB.prepare(
     `select s.method, s.last_seen_at, s.expires_at from browser_sessions s
      where s.id = ?1 and s.user_id = ?2 and s.ended_at is null and s.expires_at > ?3
-       and ${LIVE_PERSON_SESSION}`,
+       and s.method = ?4 and ${LIVE_PERSON_SESSION}`,
   )
-    .bind(claims.session, claims.userId, now)
+    .bind(claims.session, claims.userId, now, kind === "email" ? "email" : "passkey")
     .first<{ method: SignInMethod; last_seen_at: number; expires_at: number }>();
   if (!row) return null;
   if (row.last_seen_at < now - SEEN_EVERY_MS) waitUntil(seen(env, claims.session, now));
@@ -216,14 +250,16 @@ async function seen(env: Env, session: string, now: number) {
 /** Which of a person's sessions to end: one, every one but this browser's, or every one. */
 export type SessionsEnded = { session: string } | { allBut: string } | "all";
 
-/** ENDS THIS BROWSER'S ROW AS ITS COOKIE IS CLEARED: the session the request's cookie holds, of
- *  either kind. Clearing the cookie must not wait on D1: a failure to end the row is logged, and
- *  the caller still answers with the cleared cookie. The row then ends at its own expiry, or on
- *  /sessions. */
+/** ENDS THIS BROWSER'S ROWS AS ITS COOKIES ARE CLEARED: the session that each of the request's
+ *  two session cookies holds, of any kind. Clearing a cookie must not wait on D1: a failure to
+ *  end a row is logged, and the caller still answers with the cleared cookies. The row then ends
+ *  at its own expiry, or on /sessions. */
 export async function endThisSession(env: Env, request: Request, facts: AccountFacts) {
   try {
-    const claims = await cookieClaimsOf(env, request);
-    if (claims) await endSessions(env, claims.userId, "all", { session: claims.session }, facts);
+    for (const kind of ["session", "email"] as const) {
+      const claims = await cookieClaimsOf(env, request, kind);
+      if (claims) await endSessions(env, claims.userId, "all", { session: claims.session }, facts);
+    }
   } catch (error) {
     console.warn({ event: "auth.session-end-failed", message: String(error) });
   }
@@ -291,7 +327,11 @@ export async function liveSessionsOf(
   return results;
 }
 
-export const clearSessionCookie = cookie(SESSION_COOKIE, "", 0);
+/** Both session cookies cleared: a `Set-Cookie` for each. */
+export const clearSessionCookies = [
+  cookie(SESSION_COOKIE, "", 0),
+  cookie(EMAIL_SESSION_COOKIE, "", 0),
+];
 
 // A GUEST'S COOKIE (./guest-sign-in.ts) is kept apart from the session's, and proves nothing: the
 // authorization endpoint alone reads it (./authorize.ts), for a host's own sign-in whose app names
