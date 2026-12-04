@@ -91,8 +91,10 @@ export async function boundaryResponse(
     return answer;
   };
   if (!isControlPlaneRequest(request, config))
-    return mindHostResponse(request, { auth: env.AUTH, config, recordFacts }, (forwarded) =>
-      mind.fetch(own ? ownStamped(forwarded, request) : forwarded),
+    return edgeCachedPublicImmutable(request, ctx, () =>
+      mindHostResponse(request, { auth: env.AUTH, config, recordFacts }, (forwarded) =>
+        mind.fetch(own ? ownStamped(forwarded, request) : forwarded),
+      ),
     );
   const url = new URL(request.url);
   const route = controlPlaneRouteOf(url);
@@ -178,4 +180,45 @@ function ownStamped(forwarded: Request, own: Request): Request {
   const mark = own.headers.get(ITERATE_CAUSE_HEADER);
   if (mark) headers.set(ITERATE_CAUSE_HEADER, mark);
   return new Request(forwarded, { headers });
+}
+
+/** Edge-cache responses that explicitly declare BOTH `public` AND `immutable` (e.g. `esm.iterate.com`
+ *  pinned modules and content-hashed public assets). Served straight from Cloudflare's PoP cache
+ *  without touching `env.AUTH`, DOs, or dynamic workers. */
+async function edgeCachedPublicImmutable(
+  request: Request,
+  ctx: ExecutionContext,
+  fetchOrigin: () => Promise<Response>,
+): Promise<Response> {
+  if (
+    (request.method !== "GET" && request.method !== "HEAD") ||
+    request.headers.has("range") ||
+    isWebSocketUpgrade(request)
+  )
+    return fetchOrigin();
+  const cache = (globalThis as { caches?: { default?: Cache } }).caches?.default;
+  if (!cache) return fetchOrigin();
+  const url = new URL(request.url);
+  if (url.pathname.startsWith("/.iterate/") || url.pathname.startsWith("/.well-known/"))
+    return fetchOrigin();
+  const cacheKey = new Request(url.href, { method: request.method });
+  const hit = await cache.match(cacheKey).catch(() => undefined);
+  if (hit) {
+    const etag = hit.headers.get("etag");
+    if (etag && request.headers.get("if-none-match") === etag)
+      return new Response(null, { status: 304, headers: hit.headers });
+    return hit;
+  }
+  const answer = await fetchOrigin();
+  if (answer.status === 200 && !answer.headers.has("set-cookie")) {
+    const cc = (answer.headers.get("cache-control") ?? "").toLowerCase();
+    if (
+      /\bpublic\b/.test(cc) &&
+      /\bimmutable\b/.test(cc) &&
+      !/\b(?:private|no-store)\b/.test(cc)
+    ) {
+      ctx.waitUntil(cache.put(cacheKey, answer.clone()).catch(() => undefined));
+    }
+  }
+  return answer;
 }

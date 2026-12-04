@@ -57,10 +57,64 @@ function tagOf(content: FileContent): string {
   return tag;
 }
 
+/** One bundle tag per `files` map, so `/_v/<bundleTag>/<path>` serves immutable assets and keeps
+ *  every relative ES module import (`./foo.js`) under the same immutable prefix. */
+const bundleTagCache = new Map<string, string>();
+const rewrittenIndexCache = new Map<string, string>();
+const VERSIONED_PREFIX = "_v/";
+const REWRITABLE_ASSET_EXT = /\.(?:js|mjs|css|woff2?|png|jpe?g|webp|avif)$/i;
+
+function unquotedTag(content: FileContent): string {
+  return tagOf(content).slice(1, -1);
+}
+
+function bundleTagOf(files: Record<string, FileContent>): string {
+  const keys = Object.keys(files).sort();
+  let signature = "";
+  for (const key of keys) signature += `${key}:${unquotedTag(files[key]!)};`;
+  let tag = bundleTagCache.get(signature);
+  if (!tag) {
+    tag = unquotedTag(signature);
+    if (bundleTagCache.size > 100) bundleTagCache.clear();
+    bundleTagCache.set(signature, tag);
+  }
+  return tag;
+}
+
+function rewriteIndexAssets(
+  html: string,
+  files: Record<string, FileContent>,
+  bundleTag: string,
+): string {
+  const cacheKey = `${bundleTag}:${unquotedTag(html)}`;
+  const cached = rewrittenIndexCache.get(cacheKey);
+  if (cached) return cached;
+  // Rewrite root-relative `href="/file"` and `src="/file"` for files present in `app.files`
+  // (excluding sw.js / manifest / icon) to `/_v/<bundleTag>/file` so browsers cache them immutably.
+  const rewritten = html.replace(
+    /\b(href|src)="\/([^"?#]+)"/g,
+    (match, attr: string, file: string) => {
+      if (
+        file === "sw.js" ||
+        file === "service-worker.js" ||
+        !REWRITABLE_ASSET_EXT.test(file) ||
+        !Object.hasOwn(files, file)
+      )
+        return match;
+      return `${attr}="/${VERSIONED_PREFIX}${bundleTag}/${file}"`;
+    },
+  );
+  if (rewrittenIndexCache.size > 100) rewrittenIndexCache.clear();
+  rewrittenIndexCache.set(cacheKey, rewritten);
+  return rewritten;
+}
+
 /** THE ANSWER TO A REQUEST FOR ONE OF AN APP'S FILES. A path that names a file of `files` gets that
- *  file, typed by its extension. A page navigation to any other path gets `index`, so the page's
- *  own script can read the URL. Anything else is a 404. Every answer carries an ETag and asks the
- *  browser to check back, so a commit shows on the next load and an unchanged file costs a 304. */
+ *  file, typed by its extension. Versioned paths (`/_v/<bundleTag>/<file>`) carry
+ *  `private, max-age=31536000, immutable` when `<bundleTag>` matches the current bundle, so repeat
+ *  loads hit disk cache with zero network requests and relative ES module imports inherit the same
+ *  immutable prefix. A page navigation to any other path gets `index` (with asset links versioned
+ *  and `cache-control: no-cache` so deploys show on the next load). */
 export function serveFiles(
   request: Request,
   app: { index?: string; files?: Record<string, FileContent> },
@@ -73,14 +127,32 @@ export function serveFiles(
   } catch {
     return new Response("Not found\n", { status: 404 });
   }
+  const bundleTag = app.files ? bundleTagOf(app.files) : undefined;
+  let immutable = false;
+  if (app.files && path.startsWith(VERSIONED_PREFIX)) {
+    const rest = path.slice(VERSIONED_PREFIX.length);
+    const slash = rest.indexOf("/");
+    if (slash > 0) {
+      const requestedTag = rest.slice(0, slash);
+      const innerPath = rest.slice(slash + 1);
+      if (Object.hasOwn(app.files, innerPath)) {
+        path = innerPath;
+        immutable = requestedTag === bundleTag || requestedTag === unquotedTag(app.files[innerPath]!);
+      }
+    }
+  }
   const named = Boolean(app.files && Object.hasOwn(app.files, path));
   const navigation =
     request.headers.get("sec-fetch-mode") === "navigate" ||
     (request.headers.get("accept") || "").includes("text/html");
-  const content = named ? app.files![path] : navigation || !path ? app.index : undefined;
+  const rawContent = named ? app.files![path] : navigation || !path ? app.index : undefined;
   // an empty file is a file, and an empty page a page
-  if (typeof content !== "string" && !(content instanceof Uint8Array))
+  if (typeof rawContent !== "string" && !(rawContent instanceof Uint8Array))
     return new Response("Not found\n", { status: 404 });
+  const content =
+    !named && typeof rawContent === "string" && app.files && bundleTag
+      ? rewriteIndexAssets(rawContent, app.files, bundleTag)
+      : rawContent;
   const extension = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
   const headers = {
     // `index` answers for a path that names no file, whatever the path's extension
@@ -88,7 +160,7 @@ export function serveFiles(
       ? CONTENT_TYPES[extension] || "application/octet-stream"
       : CONTENT_TYPES.html!,
     etag: tagOf(content),
-    "cache-control": "no-cache",
+    "cache-control": immutable ? "private, max-age=31536000, immutable" : "no-cache",
   };
   if (request.headers.get("if-none-match") === headers.etag)
     return new Response(null, { status: 304, headers });
