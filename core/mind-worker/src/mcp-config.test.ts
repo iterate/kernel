@@ -220,6 +220,11 @@ test("the mind's own server: the class describes run and adds to it; a class tha
   // the answers that are no array are named, so that a script does not chain on one
   for (const shape of ["`{ commitOid, paths }`", "`{ events, scannedThroughOffset, atHead }`"])
     expect(defaultRun!.description).toContain(shape);
+  // a run's `itx` is its session's context under /mcp/runs, and a publication's outcome lands on
+  // `/`: the recipe reads and waits there, and no bare `itx` reads a log in it
+  expect(defaultRun!.description).toContain("const root = itx.cd('/')");
+  expect(defaultRun!.description).toContain("root.waitForEvent(");
+  expect(defaultRun!.description).not.toMatch(/\bitx\.(readEvents|waitForEvent)\(/);
 
   const calls: unknown[][] = [];
   const custom = classOf(
