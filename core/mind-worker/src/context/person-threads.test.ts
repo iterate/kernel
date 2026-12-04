@@ -1,0 +1,214 @@
+// person-threads.test.ts — a guest's socket on a context and its threads, in workerd
+// (./fixtures/person-threads.ts): the real context's class, the catalog's own rows, and a client's
+// capnweb session on `personItxSession`. ONE ADMISSION FOR THE CONTEXT AND ITS THREADS: `cd` to a
+// thread answers the same view on the same socket, a thread that no reply started is refused and
+// NOT MADE, a socket whose app did not say threads refuses a thread with words that say why, and
+// the facet's no ends the socket, the thread's view with it.
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import { Miniflare } from "miniflare";
+import { newWebSocketRpcSession } from "capnweb";
+import { COMPATIBILITY_DATE } from "iterate/compatibility-date";
+import { expect, test } from "vitest";
+
+const CREATED = "events.iterate.com/itx/created";
+const ROOM = "/rooms/a";
+
+test(
+  "a guest reads a born thread of their context on the same socket, and a thread that no reply started is refused and not made",
+  { timeout: 60_000 },
+  async () => {
+    await using runtime = await mind();
+    const member = session<Member>(runtime, "/member").itx;
+    await member.cd(ROOM).append({ type: "demo/said", payload: { n: 1 } });
+    // a first reply is not the view's: here the member's append stands for the app's own
+    await member.cd(`${ROOM}/t/1`).append({ type: "demo/replied", payload: { n: 2 } });
+
+    const guest = session<View>(runtime, "/guest?threads=1").itx;
+    expect(await typesAt(guest.cd(ROOM))).toContain("demo/said");
+    // the catalog hears of the thread up to about a second after its first reply
+    await until(() =>
+      guest
+        .cd(`${ROOM}/t/1`)
+        .readEvents(0, 100)
+        .then(
+          () => true,
+          () => false,
+        ),
+    );
+    expect(await typesAt(guest.cd(`${ROOM}/t/1`))).toContain("demo/replied");
+    // by a path relative to the context too, and the view is the thread's own
+    expect(await typesAt(guest.cd("t/1"))).toContain("demo/replied");
+    expect(await guest.cd(`${ROOM}/t/1`).whoami()).toMatchObject({ path: `${ROOM}/t/1` });
+
+    // A THREAD THAT NO REPLY STARTED: every call is refused, and none makes its context
+    const unborn = guest.cd(`${ROOM}/t/2`);
+    await expect(unborn.readEvents(0, 100)).rejects.toThrow(/no such thread: \/rooms\/a\/t\/2/);
+    await expect(unborn.subscriptions.list()).rejects.toThrow(/no such thread/);
+    await expect(unborn.subscribe({ target: () => {} })).rejects.toThrow(/no such thread/);
+    await expect(guest.agents.get(`${ROOM}/t/2`).message("hi")).rejects.toThrow(/no such thread/);
+    // neither the bare `<path>/t`, which is no thread, nor a thread of a thread is reached
+    await expect(guest.cd(`${ROOM}/t`).readEvents(0, 100)).rejects.toThrow(/alone, not/);
+    await expect(guest.cd(`${ROOM}/t/1/t/3`).readEvents(0, 100)).rejects.toThrow(/alone, not/);
+    // longer than a context's first summary takes to reach the catalog
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    const born = (await get(runtime, "/born")) as string[];
+    expect(born).toContain(`${ROOM}/t/1`);
+    expect(born).not.toContain(`${ROOM}/t/2`);
+    // `<path>/t` is there since the birth of `t/1`: a context's birth is said to the one above it
+    expect(
+      (await member.contexts.list({ under: `${ROOM}/t` })).map((row) => row.path).toSorted(),
+    ).toEqual([`${ROOM}/t`, `${ROOM}/t/1`]);
+
+    // A CONTEXT THAT A READ MADE IS NO THREAD: a member's read of `t/3` is its birth (which the
+    // count above would have seen for `t/2`), and it holds the kernel's own events alone
+    const made = await member.cd(`${ROOM}/t/3`).readEvents(0, 100);
+    expect(made.events.filter(({ type }) => type === CREATED)).toHaveLength(1);
+    expect((await get(runtime, "/born")) as string[]).toContain(`${ROOM}/t/3`);
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    await expect(guest.cd(`${ROOM}/t/3`).readEvents(0, 100)).rejects.toThrow(/no such thread/);
+    // and the guest's refused reads of `t/2` left it with no birth record: this read is its birth
+    const second = await member.cd(`${ROOM}/t/2`).readEvents(0, 100);
+    expect(second.events.filter(({ type }) => type === CREATED)).toHaveLength(1);
+    expect(second.events.every(({ type }) => type.startsWith("events.iterate.com/itx/"))).toBe(
+      true,
+    );
+    expect(
+      ((await get(runtime, "/born")) as string[]).filter((path) => path === `${ROOM}/t/2`),
+    ).toHaveLength(1);
+  },
+);
+
+test(
+  "a socket whose app did not say threads refuses a thread with words that say why",
+  { timeout: 60_000 },
+  async () => {
+    await using runtime = await mind();
+    const member = session<Member>(runtime, "/member").itx;
+    await member.cd(`${ROOM}/t/1`).append({ type: "demo/replied", payload: { n: 2 } });
+    const guest = session<View>(runtime, "/guest").itx;
+    expect(await guest.cd(ROOM).whoami()).toMatchObject({ path: ROOM });
+    await expect(guest.cd(`${ROOM}/t/1`).readEvents(0, 100)).rejects.toThrow(
+      /reaches "\/rooms\/a" alone, not its thread "\/rooms\/a\/t\/1": the app's answer did not say that this socket reaches threads/,
+    );
+    await expect(guest.agents.get(`${ROOM}/t/1`).message("hi")).rejects.toThrow(
+      /did not say that this socket reaches threads/,
+    );
+  },
+);
+
+// The facet that the app named is one that the context has not got: before a first yes that is a
+// no (core/itx/src/person-context.ts `admissionOf`). What a facet's yes lets through is shown
+// in-process (core/itx/src/person-context.test.ts): this fixture loads no code.
+test(
+  "the facet's no ends the guest's socket, the view of a thread with it",
+  { timeout: 60_000 },
+  async () => {
+    await using runtime = await mind();
+    const member = session<Member>(runtime, "/member").itx;
+    await member.cd(`${ROOM}/t/1`).append({ type: "demo/replied", payload: { n: 2 } });
+    const { itx: guest, closed } = session<View>(runtime, "/guest?threads=1&admits=gone");
+    const thread = guest.cd(`${ROOM}/t/1`);
+    await until(() =>
+      thread.readEvents(0, 100).then(
+        () => true,
+        () => false,
+      ),
+    );
+    // a write in the thread asks the context's own facet, as a write in the context does
+    await expect(guest.agents.get(`${ROOM}/t/1`).message("hi")).rejects.toThrow(
+      /your access to this context ended/,
+    );
+    // the socket asks on its traffic, 5 s after it opened at the earliest
+    await new Promise((resolve) => setTimeout(resolve, 5_200));
+    void thread.readEvents(0, 100).catch(() => {});
+    expect(await closed).toEqual({ code: 1008, reason: "your access to this context ended" });
+    await expect(thread.readEvents(0, 100)).rejects.toThrow();
+  },
+);
+
+type Event = { type: string; payload?: unknown };
+type Member = {
+  cd(path: string): Member;
+  append(event: Event): Promise<unknown>;
+  readEvents(afterOffset: number, limit: number): Promise<{ events: Event[] }>;
+  contexts: { list(options: { under: string }): Promise<{ path: string }[]> };
+};
+type View = {
+  cd(path: string): View;
+  whoami(): Promise<{ path: string }>;
+  readEvents(afterOffset: number, limit: number): Promise<{ events: Event[] }>;
+  subscribe(input: { target: (events: unknown[]) => void }): Promise<unknown>;
+  subscriptions: { list(): Promise<unknown> };
+  agents: { get(path: string): { message(input: string): Promise<unknown> } };
+};
+
+async function typesAt(view: View): Promise<string[]> {
+  return (await view.readEvents(0, 100)).events.map(({ type }) => type);
+}
+
+async function until(done: () => boolean | Promise<boolean>): Promise<void> {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    if (await done()) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("it did not come within 10 s");
+}
+
+/** A client's session at `path`, and how its socket closed. */
+function session<Itx>(runtime: Miniflare & { origin: string }, path: string) {
+  const socket = new WebSocket(`${runtime.origin}${path}`);
+  const closed = new Promise<{ code: number; reason: string }>((resolve) =>
+    socket.addEventListener("close", ({ code, reason }) => resolve({ code, reason })),
+  );
+  return { itx: newWebSocketRpcSession<never>(socket) as unknown as Itx, closed };
+}
+
+async function get(runtime: Miniflare, path: string): Promise<unknown> {
+  return (await runtime.dispatchFetch(`http://mind.example${path}`)).json();
+}
+
+async function mind() {
+  const fixture = await build({
+    entryPoints: [fileURLToPath(new URL("./fixtures/person-threads.ts", import.meta.url).href)],
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "neutral",
+    mainFields: ["module", "main"],
+    conditions: ["workerd"],
+    target: "es2022",
+    external: ["cloudflare:*", "node:*"],
+  });
+  const runtime = new Miniflare({
+    workers: [
+      {
+        config: {
+          name: "mind",
+          compatibilityDate: COMPATIBILITY_DATE,
+          compatibilityFlags: ["nodejs_compat", "allow_irrevocable_stub_storage"],
+          manifest: {
+            mainModule: "worker.js",
+            modules: {
+              "worker.js": { type: "esm" as const, contents: fixture.outputFiles[0]!.text },
+            },
+          },
+          env: {
+            CONTEXTS: {
+              type: "durable-object",
+              worker: "mind",
+              exportName: "IterateContextDurableObject",
+            },
+            CF_VERSION_METADATA: { type: "version-metadata" },
+          },
+          exports: {
+            IterateContextDurableObject: { type: "durable-object", storage: "sqlite" },
+            ItxEntrypoint: { type: "worker" },
+          },
+        },
+      },
+    ],
+  });
+  const origin = (await runtime.ready).href.replace(/^http/, "ws").replace(/\/$/, "");
+  return Object.assign(runtime, { origin, [Symbol.asyncDispose]: () => runtime.dispose() });
+}

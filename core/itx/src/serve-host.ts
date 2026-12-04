@@ -3,6 +3,7 @@ import { z } from "zod";
 import { stampedExpiryOf } from "iterate/principal";
 import {
   ITERATE_SERVE_ADMITS_HEADER,
+  ITERATE_SERVE_THREADS_HEADER,
   ITERATE_SERVE_CONTEXT_HEADER,
   ITERATE_SERVE_HEADER,
   ITERATE_SERVE_TOKEN_HEADER,
@@ -193,8 +194,9 @@ export async function serveHostRequest(args: {
     if (serve === "person-itx") {
       const path = answer.headers.get(ITERATE_SERVE_CONTEXT_HEADER);
       const admits = answer.headers.get(ITERATE_SERVE_ADMITS_HEADER);
+      const threads = answer.headers.get(ITERATE_SERVE_THREADS_HEADER) === "1";
       await answer.body?.cancel();
-      return await personItxSession({ ctx, request: args.request, path, admits });
+      return await personItxSession({ ctx, request: args.request, path, admits, threads });
     }
     return withoutServeHeader(held)(answer);
   } catch (error) {
@@ -236,6 +238,7 @@ const SERVE_HEADERS = [
   ITERATE_SERVE_TOKEN_HEADER,
   ITERATE_SERVE_CONTEXT_HEADER,
   ITERATE_SERVE_ADMITS_HEADER,
+  ITERATE_SERVE_THREADS_HEADER,
 ];
 
 // The headers are the platform's to act on: no answer that goes on to a browser keeps them.

@@ -15,6 +15,7 @@ import {
 import {
   ITERATE_CONTROL_PLANE_HOSTNAME_HEADER,
   ITERATE_SERVE_ADMITS_HEADER,
+  ITERATE_SERVE_THREADS_HEADER,
   ITERATE_SERVE_CONTEXT_HEADER,
   ITERATE_SERVE_HEADER,
   ITERATE_SERVE_TOKEN_HEADER,
@@ -240,7 +241,22 @@ export const auth = {
    *  minutes on your host: the facet's answer ends it, and 4 hours at the latest. So a guest stays
    *  in a call while your facet admits them, and your `admits()` is the whole check for an open
    *  socket, but for a block: a guest whom an owner blocks is out of an open socket about a
-   *  minute and a half later, and comes in nowhere again. */
+   *  minute and a half later, and comes in nowhere again.
+   *
+   *  `threads: true` lets the same socket reach the threads of that context too: a thread is the
+   *  conversation under one message, the context `<path>/t/<offset>`, and
+   *  `cd("<path>/t/<offset>")` answers the same view of it, so a thread's pane needs no socket of
+   *  its own. IT IS ONE ADMISSION FOR THE CONTEXT AND ITS THREADS: whom this answer lets onto the
+   *  context reaches every thread of it, and nothing is asked about one thread. The facet that
+   *  `admits` names is asked as without `threads`, and its no ends the socket, the threads with
+   *  it. So say `threads` only where everyone you let onto the context may read all its threads.
+   *  WHAT IT COSTS: an app that wants the threads to end for a person while the context stays
+   *  (a link whose trust falls) names a facet whose `admits()` is the rule for the threads on
+   *  such a socket, and opens the context alone on another.
+   *  The view gives birth to no thread: `cd` to a thread that has no reply yet answers a view
+   *  whose every call is refused (`NOT_CREATED`), and a first reply is still a person method of
+   *  your facet. The platform learns that a thread is born up to about a second after its first
+   *  reply, so a page that opens a thread at once asks again on that refusal. */
   /** AN MCP SERVER OF THIS APP, SERVED BY THE PLATFORM (./mcp.ts). Call it in `fetch` for the
    *  app's host, before the app's own paths: it answers for `/mcp` and for the document that
    *  tells a client where to sign in, and null for every other path. `target` names the method
@@ -274,7 +290,7 @@ export const auth = {
   personItx(
     request: Request,
     path: string,
-    options: PersonOptions & { admits?: string } = {},
+    options: PersonOptions & { admits?: string; threads?: true } = {},
   ): Response {
     return (
       auth.requirePerson(request, options) ||
@@ -285,6 +301,7 @@ export const auth = {
           ...asks(request, "person-itx"),
           [ITERATE_SERVE_CONTEXT_HEADER]: path,
           ...(options.admits && { [ITERATE_SERVE_ADMITS_HEADER]: options.admits }),
+          ...(options.threads && { [ITERATE_SERVE_THREADS_HEADER]: "1" }),
         },
       })
     );

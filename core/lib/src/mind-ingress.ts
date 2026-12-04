@@ -51,6 +51,10 @@ export const ITERATE_SERVE_CONTEXT_HEADER = "x-iterate-serve-context";
  *  `auth.personItx`, `admits`). */
 export const ITERATE_SERVE_ADMITS_HEADER = "x-iterate-serve-admits";
 
+/** "1" when a `person-itx` answer says that the person's socket also reaches the threads of that
+ *  context, `<path>/t/<n>` (iterate/sdk `auth.personItx`, `threads`). */
+export const ITERATE_SERVE_THREADS_HEADER = "x-iterate-serve-threads";
+
 /** THE BASE PATH an app is served under, when what serves it strips a prefix from the URL the app
  *  sees: an app composes the paths the browser addresses with it (packages/ui
  *  `src/apps/base-path.ts`). Absent on a mind's own hostnames, where each app owns its origin. */

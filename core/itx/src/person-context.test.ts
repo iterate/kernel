@@ -1,7 +1,7 @@
 // A PERSON'S VIEW OF ONE CONTEXT (./person-context.ts): the fixed calls it makes for the chat, and
 // every call it refuses. The view is built over stand-ins for the context, so each test sees the
 // exact expression the view would send.
-import { errorCode } from "iterate/lib";
+import { codedError, errorCode } from "iterate/lib";
 import { expect, test, vi } from "vitest";
 import { PERSON_METHOD_MAX_CHARS } from "./context/facet-public-methods.ts";
 import {
@@ -21,6 +21,8 @@ import {
   socketEndOf,
   principalOf,
   readsOf,
+  threadBornOf,
+  threadUnder,
 } from "./person-context.ts";
 
 const PATH = "/agents/a";
@@ -333,7 +335,10 @@ test.for([
   { who: BOB, own: "itx.page.guest_user_9" },
   { who: EVE, own: "itx.page.eve_example_net" },
   // a member of another mind has no address: named as a guest is, by their id
-  { who: { actor: "mind:Other.Example", name: "other.example" }, own: "itx.page.guest_mind_other_example" },
+  {
+    who: { actor: "mind:Other.Example", name: "other.example" },
+    own: "itx.page.guest_mind_other_example",
+  },
   { who: { actor: "9-lives", name: "Nine" }, own: "itx.page.guest__9_lives" },
   { who: { actor: "__proto__", name: "P" }, own: "itx.page.guest_anon" },
   { who: { actor: "user_3", email: " Ada.L+x@Example.com " }, own: "itx.page.ada_l_x_example_com" },
@@ -348,9 +353,10 @@ test("a person lends a live stub of their page under their own page name, only f
   context.provide.mockImplementation(async () => (said.push("lent"), "handle"));
   const page = () => {};
   expect(
-    await target
-      .cd(PATH)
-      .provide("itx.page.guest_user_9.tab_1", page, { onlyFromItself: true, description: "Bob's tab" }),
+    await target.cd(PATH).provide("itx.page.guest_user_9.tab_1", page, {
+      onlyFromItself: true,
+      description: "Bob's tab",
+    }),
   ).toBe("handle");
   // as steps, with no options, and deeper under the name
   await target.provide(["itx", "page", "guest_user_9", "tab_2", "canvas"], page);
@@ -380,20 +386,69 @@ test.for<{ name: string; lend: unknown[]; code: string; says?: RegExp }>([
     code: "FORBIDDEN",
     says: /lends under the person's own page name alone: itx\.page\.guest_user_9\.<tab>/,
   },
-  { name: "another guest's page name", lend: ["itx.page.guest_user_8.tab_1", () => {}], code: "FORBIDDEN" },
-  { name: "a name that starts as their own", lend: ["itx.page.guest_user_90.tab_1", () => {}], code: "FORBIDDEN" },
-  { name: "their page name itself, with no tab", lend: ["itx.page.guest_user_9", () => {}], code: "FORBIDDEN" },
+  {
+    name: "another guest's page name",
+    lend: ["itx.page.guest_user_8.tab_1", () => {}],
+    code: "FORBIDDEN",
+  },
+  {
+    name: "a name that starts as their own",
+    lend: ["itx.page.guest_user_90.tab_1", () => {}],
+    code: "FORBIDDEN",
+  },
+  {
+    name: "their page name itself, with no tab",
+    lend: ["itx.page.guest_user_9", () => {}],
+    code: "FORBIDDEN",
+  },
   { name: "a name the context's code calls", lend: ["itx.slack", () => {}], code: "FORBIDDEN" },
   { name: "a name of the platform's", lend: ["itx.secrets", () => {}], code: "FORBIDDEN" },
-  { name: "a call step under their own name", lend: ["itx.page.guest_user_9.get('tab_1')", () => {}], code: "FORBIDDEN" },
-  { name: "what is no name", lend: [{ match: "itx.page.guest_user_9.tab_1" }, () => {}], code: "FORBIDDEN" },
-  { name: "text that is no expression", lend: ["itx.page.guest_user_9.", () => {}], code: "FORBIDDEN" },
-  { name: "a row with an expression target", lend: ["itx.page.guest_user_9.tab_1", "itx.cd('/')"], code: "FORBIDDEN", says: /a live stub alone/ },
-  { name: "a row with a target in steps", lend: ["itx.page.guest_user_9.tab_1", ["itx", "kv"]], code: "FORBIDDEN" },
-  { name: "the null that removes a row", lend: ["itx.page.guest_user_9.tab_1", null], code: "FORBIDDEN" },
-  { name: "a fetch route", lend: ["itx.page.guest_user_9.tab_1", () => {}, { fetchRoute: { fetchRouteName: "r" } }], code: "INVALID_INPUT" },
-  { name: "onlyFromItself unsaid", lend: ["itx.page.guest_user_9.tab_1", () => {}, { onlyFromItself: false }], code: "INVALID_INPUT" },
-  { name: "a description over 500 characters", lend: ["itx.page.guest_user_9.tab_1", () => {}, { description: "d".repeat(501) }], code: "INVALID_INPUT" },
+  {
+    name: "a call step under their own name",
+    lend: ["itx.page.guest_user_9.get('tab_1')", () => {}],
+    code: "FORBIDDEN",
+  },
+  {
+    name: "what is no name",
+    lend: [{ match: "itx.page.guest_user_9.tab_1" }, () => {}],
+    code: "FORBIDDEN",
+  },
+  {
+    name: "text that is no expression",
+    lend: ["itx.page.guest_user_9.", () => {}],
+    code: "FORBIDDEN",
+  },
+  {
+    name: "a row with an expression target",
+    lend: ["itx.page.guest_user_9.tab_1", "itx.cd('/')"],
+    code: "FORBIDDEN",
+    says: /a live stub alone/,
+  },
+  {
+    name: "a row with a target in steps",
+    lend: ["itx.page.guest_user_9.tab_1", ["itx", "kv"]],
+    code: "FORBIDDEN",
+  },
+  {
+    name: "the null that removes a row",
+    lend: ["itx.page.guest_user_9.tab_1", null],
+    code: "FORBIDDEN",
+  },
+  {
+    name: "a fetch route",
+    lend: ["itx.page.guest_user_9.tab_1", () => {}, { fetchRoute: { fetchRouteName: "r" } }],
+    code: "INVALID_INPUT",
+  },
+  {
+    name: "onlyFromItself unsaid",
+    lend: ["itx.page.guest_user_9.tab_1", () => {}, { onlyFromItself: false }],
+    code: "INVALID_INPUT",
+  },
+  {
+    name: "a description over 500 characters",
+    lend: ["itx.page.guest_user_9.tab_1", () => {}, { description: "d".repeat(501) }],
+    code: "INVALID_INPUT",
+  },
 ])("a lend of $name is refused", ({ lend, code, says }) => {
   const { target, context } = view(BOB.actor, undefined, BOB);
   const [name, stub, options] = lend;
@@ -1377,12 +1432,147 @@ test("a guest is named as who asked by their id and the name they typed, marked 
   });
 });
 
+// THE THREADS UNDER A VIEW'S CONTEXT: `<path>/t/<a message's offset>`, by the same view on the
+// same socket.
+test("a thread of a context is <path>/t/<n> alone, one level deep", () => {
+  expect(threadUnder(PATH, `${PATH}/t/12`)).toBe(12);
+  expect(threadUnder(PATH, "t/12")).toBe(12);
+  expect(threadUnder("/", "/t/3")).toBe(3);
+  for (const path of [
+    PATH,
+    `${PATH}/t`,
+    "t",
+    `${PATH}/t/0`,
+    `${PATH}/t/012`,
+    `${PATH}/t/1x`,
+    `${PATH}/t/12/t/3`,
+    `${PATH}/widgets/12`,
+    `${PATH}/t/12/files`,
+    "/agents/b/t/12",
+    `${PATH}/t/../../b/t/12`,
+    12,
+  ])
+    expect(threadUnder(PATH, path), String(path)).toBeUndefined();
+  // a thread has no threads
+  expect(threadUnder(`${PATH}/t/12`, `${PATH}/t/12/t/3`)).toBeUndefined();
+});
+
+test("cd to a thread answers the thread's own view when the answer said threads, and words to its agent go by that view", async () => {
+  const thread = view("user_2");
+  const message = vi.spyOn(thread.target, "agents", "get");
+  const opened = vi.fn((_anchor: number) => thread.target);
+  const root = view("user_2", undefined, EVE, { thread: opened });
+  expect(root.target.cd(`${PATH}/t/12`)).toBe(thread.target);
+  expect(opened).toHaveBeenCalledWith(12);
+  expect(root.target.cd(PATH)).toBe(root.target);
+  expect(refusalOf(() => root.target.cd(`${PATH}/t/12/t/3`))).toBe("FORBIDDEN");
+  expect(refusalOf(() => root.target.cd(`${PATH}/other`))).toBe("FORBIDDEN");
+  expect(refusalOf(() => root.target.cd(`${PATH}/t`))).toBe("FORBIDDEN");
+  // with no threads in the answer, a thread is refused, with words that say why
+  expect(() => view().target.cd(`${PATH}/t/12`)).toThrow(
+    /alone, not its thread "\/agents\/a\/t\/12": the app's answer did not say that this socket reaches threads/,
+  );
+  expect(refusalOf(() => view().target.cd(`${PATH}/t/12`))).toBe("FORBIDDEN");
+  expect(refusalOf(() => view().target.agents.get(`${PATH}/t/12`).message("hi"))).toBe("FORBIDDEN");
+  void root.target.agents.get(`${PATH}/t/12`).message("hi");
+  expect(message).toHaveBeenCalled();
+  expect(root.asPerson).not.toHaveBeenCalled();
+});
+
+test("every call of a thread's view asks first whether the thread is born, a read among them, and none reaches a thread that is not", async () => {
+  let born = false;
+  const entered = vi.fn(async () => {
+    if (!born) throw codedError("NOT_CREATED", "no such thread");
+  });
+  const { target, context, asPerson } = view("user_2", undefined, EVE, { entered });
+  const live = () => ({ target: Object.assign(() => {}, { dup: () => {} }) });
+  for (const call of [
+    () => target.readEvents(0, 10),
+    () => target.subscriptions.list(),
+    () => target.rpcStubs.list(),
+    () => target.append(presenceStatus({})),
+    () => target.subscribe(live()),
+    () => target.provide(`${pageNameOf(EVE)}.tab`, {}),
+    () => target.invoke("itx.facets.get('agent').liveSnapshot()"),
+    () => target.invoke(["itx", "facets", ["get", "call"], ["threadReply", 12, "hi"]]),
+    () => target.agents.get(PATH).message("hi"),
+  ])
+    await expect(call()).rejects.toMatchObject({ code: "NOT_CREATED" });
+  expect(context.invoke).not.toHaveBeenCalled();
+  expect(context.subscribe).not.toHaveBeenCalled();
+  expect(context.provide).not.toHaveBeenCalled();
+  expect(asPerson).not.toHaveBeenCalled();
+  // born: the same calls go through, and a read is read as the person reads
+  born = true;
+  context.invoke.mockResolvedValue({ events: [ADAS_EVENT] });
+  expect(await target.readEvents(0, 10)).toEqual({ events: [ADAS_EVENT_AS_READ] });
+  await target.subscribe(live());
+  await target.provide(`${pageNameOf(EVE)}.tab`, {});
+  await target.agents.get(PATH).message("hi");
+  expect(context.subscribe).toHaveBeenCalledTimes(1);
+  expect(context.provide).toHaveBeenCalledTimes(1);
+  expect(asPerson).toHaveBeenCalledTimes(1);
+});
+
+test("a thread is born when the catalog's row of it holds an event that is not the kernel's own; a yes stands, and a no is asked again", async () => {
+  const thread = `${PATH}/t/12`;
+  const row = { eventCount: 3, eventTypes: {}, recentTypes: [], processors: [] };
+  let rows: { path: string; lastActivityAt?: string }[] = [];
+  const list = vi.fn(async (_options: unknown) => rows.map((listed) => ({ ...row, ...listed })));
+  const born = threadBornOf(thread, list);
+  // no row, in one ask for the calls that wait together
+  const refused = await Promise.allSettled([born(), born(), born()]);
+  expect(refused.map((one) => one.status === "rejected" && errorCode(one.reason))).toEqual([
+    "NOT_CREATED",
+    "NOT_CREATED",
+    "NOT_CREATED",
+  ]);
+  expect(list).toHaveBeenCalledTimes(1);
+  expect(list).toHaveBeenCalledWith({ under: thread, limit: 1_000 });
+  // a context that a read made (its birth record alone), a context under it, and one beside it
+  rows = [
+    { path: thread },
+    { path: `${thread}/files`, lastActivityAt: "2026-12-04T10:00:00.000Z" },
+    { path: `${PATH}/t/123`, lastActivityAt: "2026-12-04T10:00:00.000Z" },
+  ];
+  await expect(born()).rejects.toMatchObject({ code: "NOT_CREATED", data: { path: thread } });
+  // its first reply landed
+  rows = [{ path: thread, lastActivityAt: "2026-12-04T10:00:01.000Z" }];
+  await born();
+  rows = [];
+  await born();
+  expect(list).toHaveBeenCalledTimes(3);
+});
+
+// ONE ADMISSION FOR THE CONTEXT AND ITS THREADS: a thread's view has the context's own gate.
+test("a write in a thread asks the context's own facet, and its no refuses the thread as it refuses the context", async () => {
+  let live = true;
+  const ask = vi.fn(async () => live);
+  const { gate, onFrame } = admissionOf({ facet: "call", member: false, ask, now: () => 0 });
+  const thread = view("user_2", gate, EVE, { entered: async () => {} });
+  const root = view("user_2", gate, EVE, { thread: () => thread.target });
+  await root.target.agents.get(`${PATH}/t/12`).message("hi");
+  expect(ask).toHaveBeenCalledTimes(1);
+  expect(thread.asPerson).toHaveBeenCalledTimes(1);
+  live = false;
+  await expect(root.target.cd(`${PATH}/t/12`).agents.get(PATH).message("hi")).rejects.toThrow(
+    "your access to this context ended",
+  );
+  await expect(root.target.agents.get(PATH).message("hi")).rejects.toThrow(
+    "your access to this context ended",
+  );
+  // and the one `onFrame` ends the socket, the threads with it
+  expect(await onFrame!()).toBe("your access to this context ended");
+  expect(thread.asPerson).toHaveBeenCalledTimes(1);
+});
+
 /** The view over stand-ins for the context. `viewer`: the id of a person who is no member, who
  *  reads as one; with none, the view hands on every value as it is, as for a member. */
 function view(
   viewer?: string,
   gate?: () => Promise<void>,
   who: ConstructorParameters<typeof PersonContextRpcTarget>[1] = EVE,
+  under?: ConstructorParameters<typeof PersonContextRpcTarget>[6],
 ) {
   const context = {
     invoke: vi.fn(async (..._args: unknown[]): Promise<unknown> => "answer"),
@@ -1400,6 +1590,7 @@ function view(
       asPerson,
       viewer ? (value) => asAPersonReads(value, viewer) : (value) => value,
       gate,
+      under,
     ),
   };
 }

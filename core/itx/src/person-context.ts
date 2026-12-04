@@ -54,7 +54,29 @@
 // view and every batch its live callback gets is read that way. A member who opens the view reads
 // what a member reads anywhere. It covers what the platform stamps and the states made from it,
 // not words: an address that somebody wrote into a message stays in the message.
+//
+// THE THREADS UNDER IT, when the app's answer says `threads`. A thread is the conversation under
+// one message: the context `<path>/t/<offset>` (a mind's threads.ts). `cd` of such a path answers
+// THIS SAME VIEW of the thread, on the same socket: the same fixed calls, the same person beside
+// each, read the same way. So a thread's pane needs no page and no socket of its own.
+// - WHICH PATHS: `<path>/t/<n>` alone, `n` a message's offset, one level deep. `<path>/t` is no
+//   thread, and no other path under the context is reached: a context's other children are other
+//   things (another agent, a widget's log). A view of a thread has no threads.
+// - WHO ADMITS: ONE ADMISSION FOR THE CONTEXT AND ITS THREADS (Jonas, 4 Dec 2026). The app said
+//   `threads` when the socket opened, and that is the whole admission: a thread's view has the
+//   context's own gate before its writes, and the context's own `onFrame`, whose no ends the
+//   socket and every thread's view with it. No facet is asked about one thread.
+// - NO READ GIVES BIRTH TO A THREAD. Any call into a context that has no log yet makes it
+//   (./stream/stream.ts, the birth record), so before each call into a thread's context the view
+//   asks the mind's catalog whether the thread is born (`threadBornOf`), and refuses one that is
+//   not (`NOT_CREATED`). So A FIRST REPLY is not the view's: the thread is born as it is today,
+//   by a person method of the context's own facet (a call's `threadReply`), which knows what a
+//   thread may hang on. Each later reply is `agents.get(thread).message`, by the thread's view.
+// - WHAT A GUEST READS OF OTHER PEOPLE THERE: what they read of them in the context itself
+//   (`asAPersonReads`). The thread's view is this class with the same reading, so no call of it
+//   can leave the reading out.
 import { RpcTarget } from "capnweb";
+import type { ContextListing, ContextListOptions } from "iterate/api";
 import { type ItxExpression, parseItxExpressionPrefix } from "iterate/expression";
 import { codedError, errorCode, releaseRpcSessions, resolveContextPath } from "iterate/lib";
 import {
@@ -68,6 +90,7 @@ import {
 import { z } from "zod";
 import type { Caller } from "./caller.ts";
 import { newChain } from "./cause.ts";
+import { AWAKE_CONTEXT_PATH } from "./context/awake.ts";
 import { PERSON_METHOD_MAX_CHARS } from "./context/facet-public-methods.ts";
 import { DurableObjectNameCodec } from "./context/paths.ts";
 import { contexts, itxHost } from "./host.ts";
@@ -203,6 +226,14 @@ type Reads = (value: unknown) => unknown;
  *  is the facet's own to refuse, and a presence status writes nothing to the log. */
 type Admitted = () => Promise<void>;
 
+/** What a view of a thread adds to a view of the app's own context, and what the latter has of
+ *  its threads (THE THREADS UNDER IT, above).
+ *  `entered`: before EVERY call of a thread's view into the thread's context, a read among them:
+ *  throws while the thread is not born (`threadBornOf`). The view of the app's own context has
+ *  none: the app named a context that is.
+ *  `thread`: the view of the thread on the message at that offset. */
+type Under = { entered?: Admitted; thread?: (anchor: number) => PersonContextRpcTarget };
+
 /** A page's live callback as capnweb hands it over: a callable stub (context/rpc-stub-relay.ts
  *  `ClientRpcStub`). */
 type LiveCallback = ((events: unknown, range: unknown) => unknown) & {
@@ -218,6 +249,7 @@ export class PersonContextRpcTarget extends RpcTarget {
   readonly #context: ContextReach;
   readonly #asPerson: CallAsPerson;
   readonly #admitted: Admitted;
+  readonly #thread: Under["thread"];
 
   /** `who`: the person, as `whoami()` answers them and as their page name is made.
    *  `reads`: how the person reads each answer and each batch of events (WHAT THE PERSON READS
@@ -230,34 +262,49 @@ export class PersonContextRpcTarget extends RpcTarget {
     asPerson: CallAsPerson,
     reads: Reads,
     admitted: Admitted = async () => {},
+    under: Under = {},
   ) {
     super();
     this.#path = path;
     this.#who = who;
     this.#admitted = admitted;
+    this.#thread = under.thread;
+    // Before each call into the context, here, so no method below can leave it out.
+    const { entered } = under;
     this.#context = {
-      invoke: async (call, ...args) => reads(await context.invoke(call, ...args)),
+      invoke: async (call, ...args) => {
+        await entered?.();
+        return reads(await context.invoke(call, ...args));
+      },
       // what the context's callers say to the page's stub is theirs to say, as to a member's page
-      provide: (...lend) => context.provide(...lend),
-      subscribe: (input) =>
-        context.subscribe({
+      provide: entered
+        ? async (...lend) => {
+            await entered();
+            return await context.provide(...lend);
+          }
+        : (...lend) => context.provide(...lend),
+      subscribe: (input) => {
+        const lent = {
           ...input,
           // the view's own `subscribe` lets a live callback alone through
           target: readingCallback(input.target as LiveCallback, reads),
-        }),
+        };
+        return entered ? entered().then(() => context.subscribe(lent)) : context.subscribe(lent);
+      },
     };
     // A person method's answer is made JSON first (`jsonAnswerOf`), so the reading walks plain data.
     this.#asPerson = async (...call) => {
       const [, name, personMethod] = call;
+      await entered?.();
       const answer = await asPerson(...call);
       return reads(personMethod ? jsonAnswerOf(answer, name || "a person method") : answer);
     };
   }
 
-  /** Itself, for its own path; any other path is refused. */
+  /** Itself, for its own path; the view of a thread of its context, when the app's answer said
+   *  `threads` (THE THREADS UNDER IT, above); any other path is refused. */
   cd(path: unknown): PersonContextRpcTarget {
-    this.#ownPath(path, "cd");
-    return this;
+    return this.#viewAt(path, "cd");
   }
 
   /** Who this socket's person is, the one context it reaches, and the name under which they lend
@@ -414,7 +461,9 @@ export class PersonContextRpcTarget extends RpcTarget {
 
   get agents(): AgentsRpcTarget {
     return new AgentsRpcTarget((path, input, options) => {
-      this.#ownPath(path, "agents.get");
+      // a thread's agent takes words by the thread's own view
+      const at = this.#viewAt(path, "agents.get");
+      if (at !== this) return at.agents.get(at.#path).message(input, options);
       const words = wireInput(MessageInput, input, "agents.get(path).message(input, { key? })");
       const { key } =
         wireInput(MessageOptions, options, "agents.get(path).message(input, { key? })") ?? {};
@@ -434,12 +483,20 @@ export class PersonContextRpcTarget extends RpcTarget {
     });
   }
 
-  #ownPath(path: unknown, verb: string): void {
+  #viewAt(path: unknown, verb: string): PersonContextRpcTarget {
+    const anchor = threadUnder(this.#path, path);
+    if (this.#thread && anchor) return this.#thread(anchor);
+    if (anchor)
+      throw codedError(
+        "FORBIDDEN",
+        `${verb} on this view reaches ${JSON.stringify(this.#path)} alone, not its thread ${JSON.stringify(path)}: the app's answer did not say that this socket reaches threads (iterate/sdk auth.personItx, { threads: true })`,
+      );
     if (typeof path !== "string" || resolveContextPath(this.#path, path) !== this.#path)
       throw codedError(
         "FORBIDDEN",
-        `${verb} on a person's view reaches ${JSON.stringify(this.#path)} alone, not ${JSON.stringify(path)}`,
+        `${verb} on a person's view reaches ${JSON.stringify(this.#path)}${this.#thread ? " and its threads (<path>/t/<a message's offset>)" : ""} alone, not ${JSON.stringify(path)}`,
       );
+    return this;
   }
 }
 
@@ -514,6 +571,8 @@ export async function personItxSession(args: {
   path: string | null;
   /** The facet the answer named to ask `admits()` (`admissionOf`), or none. */
   admits?: string | null;
+  /** The answer said that the socket also reaches the context's threads (THE THREADS UNDER IT). */
+  threads?: boolean;
 }): Promise<Response> {
   const { ctx, request } = args;
   const url = new URL(request.url);
@@ -543,27 +602,31 @@ export async function personItxSession(args: {
   const onBehalfOf = { principal: principalOf(person), via: { appPage: url.hostname } };
   const { member, ...toAFacet } = { ...onBehalfOf, ...asAFacetIsTold(request, person) };
   const asThePersonReads = readsOf(request, person);
-  const asPerson: CallAsPerson = async (expression, call, personMethod) => {
-    const { signingSecret } = itxHost();
-    if (!signingSecret)
-      throw new Error("this host signs no token that names a person: it sends nothing as one");
-    const asked = { ...(personMethod ? toAFacet : onBehalfOf), call };
-    const token = await mintOnBehalfOf(asked, await signingSecret(), Date.now());
-    const caller: Caller = {
-      principal: null,
-      cause: { ...newChain("a person's page"), onBehalfOf: token },
-      // The kernel's own record that a person asks, and whether they are a member: it holds the
-      // call to person methods. The mark is here alone, never on the token.
-      ...(personMethod && { onBehalfOf: { ...asked, member } }),
+  /** A call as the person at `at`: the context, or a thread of it. */
+  const asPersonAt =
+    (at: string): CallAsPerson =>
+    async (expression, call, personMethod) => {
+      const { signingSecret } = itxHost();
+      if (!signingSecret)
+        throw new Error("this host signs no token that names a person: it sends nothing as one");
+      const asked = { ...(personMethod ? toAFacet : onBehalfOf), call };
+      const token = await mintOnBehalfOf(asked, await signingSecret(), Date.now());
+      const caller: Caller = {
+        principal: null,
+        cause: { ...newChain("a person's page"), onBehalfOf: token },
+        // The kernel's own record that a person asks, and whether they are a member: it holds the
+        // call to person methods. The mark is here alone, never on the token.
+        ...(personMethod && { onBehalfOf: { ...asked, member } }),
+      };
+      return new IterateContextRpcTarget(
+        contexts(),
+        DurableObjectNameCodec.address(at),
+        new SessionTeardown(),
+        (promise) => ctx.waitUntil(promise),
+        caller,
+      ).invoke(expression);
     };
-    return new IterateContextRpcTarget(
-      contexts(),
-      DurableObjectNameCodec.address(path),
-      new SessionTeardown(),
-      (promise) => ctx.waitUntil(promise),
-      caller,
-    ).invoke(expression);
-  };
+  const asPerson = asPersonAt(path);
   const admission = admissionOf({
     facet: args.admits,
     member: !!member,
@@ -574,6 +637,14 @@ export async function personItxSession(args: {
         true,
       ),
   });
+  // the app's word is the whole admission to the threads: no facet is asked about one
+  const threads = args.threads ? threadsOf(path) : undefined;
+  /** The mind's catalog, asked as `itx.contexts.list` asks it: by a method that records no wake
+   *  (./context/awake.ts), and of no thread's own context. */
+  const listed = (options: ContextListOptions) =>
+    contexts()
+      .getByName(DurableObjectNameCodec.stringify(AWAKE_CONTEXT_PATH))
+      .listContexts(options) as Promise<ContextListing[]>;
   const admittedGuest = person.method === "guest" && !!admission.onFrame;
   // the guest's own context, where the auth Worker writes a block of them
   const ofThePerson = new IterateContextRpcTarget(
@@ -595,47 +666,122 @@ export async function personItxSession(args: {
   // a guest who is blocked gets no socket, whatever the upgrade's stamp says
   if (guest && (await block.blockedNow()))
     return new Response("Your access ended\n", { status: 403 });
-  const onFrame = guestOnFrame({ guest, admission: admission.onFrame, block: block.onFrame });
   return serveSession(ctx, {
     caller: { principal: null },
     endsAt: socketEndOf({ signInEndsAt: endsAt, admittedGuest, now: Date.now() }),
     endReason: admittedGuest
       ? "this socket was open for 4 hours: open the page again"
       : "the sign-in for this session ended: sign in again",
-    onFrame,
+    onFrame: guestOnFrame({ guest, admission: admission.onFrame, block: block.onFrame }),
     root: (context, teardown) => {
-      const reads = context.cd(path);
-      // The kernel's own code names the person here, so no signed token is needed, and a redial
-      // hours later stamps the same holder.
-      const holder = new IterateContextRpcTarget(
-        contexts(),
-        DurableObjectNameCodec.address(path),
-        teardown,
-        (promise) => ctx.waitUntil(promise),
-        { principal: null, onBehalfOf },
-      );
-      // the person's lends: who lends is the person, and a lend ends with this session
-      const lender = new IterateContextRpcTarget(
-        contexts(),
-        DurableObjectNameCodec.address(path),
-        teardown,
-        (promise) => ctx.waitUntil(promise),
-        lenderOf(onBehalfOf),
-      );
-      return new PersonContextRpcTarget(
-        path,
-        onBehalfOf.principal,
-        {
-          invoke: (call, ...callArgs) => reads.invoke(call, ...callArgs),
-          subscribe: (input) => holder.subscribe(input),
-          provide: (name, target, options) => lender.provide(name, target, options),
+      /** The view of the context at `at`, whose subscriptions and lends end with `ends`. */
+      const viewOf = (at: string, ends: SessionTeardown, under?: Under) => {
+        const reads = context.cd(at);
+        // The kernel's own code names the person here, so no signed token is needed, and a redial
+        // hours later stamps the same holder.
+        const holder = new IterateContextRpcTarget(
+          contexts(),
+          DurableObjectNameCodec.address(at),
+          ends,
+          (promise) => ctx.waitUntil(promise),
+          { principal: null, onBehalfOf },
+        );
+        // the person's lends: who lends is the person, and a lend ends with this session
+        const lender = new IterateContextRpcTarget(
+          contexts(),
+          DurableObjectNameCodec.address(at),
+          ends,
+          (promise) => ctx.waitUntil(promise),
+          lenderOf(onBehalfOf),
+        );
+        return new PersonContextRpcTarget(
+          at,
+          onBehalfOf.principal,
+          {
+            invoke: (call, ...callArgs) => reads.invoke(call, ...callArgs),
+            subscribe: (input) => holder.subscribe(input),
+            provide: (name, target, options) => lender.provide(name, target, options),
+          },
+          asPersonAt(at),
+          asThePersonReads,
+          admission.gate,
+          under,
+        );
+      };
+      if (!threads) return viewOf(path, teardown);
+      // One view for a thread, made at its first `cd`. Its subscriptions and lends are its own
+      // and end with the session, as the context's do.
+      const open = new Map<number, PersonContextRpcTarget>();
+      return viewOf(path, teardown, {
+        thread: (anchor) => {
+          const held = open.get(anchor);
+          if (held) return held;
+          const at = threads.pathOf(anchor);
+          const ends = new SessionTeardown();
+          teardown.add(`thread:${anchor}`, { dispose: () => ends.disposeAll() });
+          const view = viewOf(at, ends, { entered: threadBornOf(at, listed) });
+          open.set(anchor, view);
+          return view;
         },
-        asPerson,
-        asThePersonReads,
-        admission.gate,
-      );
+      });
     },
   });
+}
+
+const THREAD_ANCHOR = /^[1-9]\d{0,15}$/;
+
+/** THE THREADS OF THE CONTEXT AT `root`: how a thread's path is made from a message's offset, or
+ *  nothing when `root` is itself a thread, which has none (one level). */
+function threadsOf(root: string): { pathOf(anchor: number): string } | undefined {
+  const [anchor, t] = root.split("/").reverse();
+  if (t === "t" && THREAD_ANCHOR.test(anchor || "")) return undefined;
+  return { pathOf: (anchor) => `${root === "/" ? "" : root}/t/${anchor}` };
+}
+
+/** The offset of the message that the thread at `path` hangs on, when `path` is a thread of the
+ *  context at `root`: `<root>/t/<n>` exactly, by its plain path or one relative to `root`. */
+export function threadUnder(root: string, path: unknown): number | undefined {
+  const threads = threadsOf(root);
+  if (!threads || typeof path !== "string") return undefined;
+  let at: string;
+  try {
+    at = resolveContextPath(root, path);
+  } catch {
+    return undefined;
+  }
+  const anchor = at.slice(at.lastIndexOf("/") + 1);
+  if (!THREAD_ANCHOR.test(anchor) || at !== threads.pathOf(Number(anchor))) return undefined;
+  return Number(anchor);
+}
+
+/** WHETHER THE THREAD AT `path` IS BORN, asked before each call into its context (NO READ GIVES
+ *  BIRTH TO A THREAD, above): it throws `NOT_CREATED` while the thread is not. `list` is the
+ *  mind's catalog, which answers from its own rows and wakes no context. A thread is born when
+ *  its row holds an event that is not the kernel's own (`lastActivityAt`): a context that a
+ *  read once made holds its birth record alone, and is no thread. A yes stands for
+ *  the socket; a no is asked again at the next call, once for the calls that wait together.
+ *  THE CATALOG IS BEHIND A CONTEXT'S LOG by up to about a second (./context/awake.ts): a page
+ *  that opens a thread right after its first reply may get one `NOT_CREATED`, and asks again.
+ *  The row is looked for among the 1,000 most recently active contexts at and under the thread. */
+export function threadBornOf(
+  path: string,
+  list: (options: ContextListOptions) => Promise<ContextListing[]>,
+): Admitted {
+  let born = false;
+  let asking: Promise<boolean> | undefined;
+  return async () => {
+    if (born) return;
+    asking ??= list({ under: path, limit: 1_000 })
+      .then((rows) => rows.some((row) => row.path === path && !!row.lastActivityAt))
+      .finally(() => (asking = undefined));
+    if (await asking) born = true;
+    else
+      throw codedError(
+        "NOT_CREATED",
+        `no such thread: ${path} has no reply yet (a first reply is the app's own to send), or its first reply is under a second old: ask again`,
+        { path },
+      );
+  };
 }
 
 /** WHAT A PERSON'S SOCKET ASKS AT ITS FRAMES: the facet's word when one is named (`admissionOf`),

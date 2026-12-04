@@ -257,6 +257,15 @@ test("personItx asks the platform to serve a signed-in person's socket, rooted a
   expect(answer).toMatchObject({ status: 426 });
   expect(answer.headers.get("x-iterate-serve")).toBe("person-itx");
   expect(answer.headers.get("x-iterate-serve-context")).toBe("/agents/a");
+  expect(answer.headers.has("x-iterate-serve-threads")).toBe(false);
+  // the context's threads too, by the same socket, when the app says so
+  const withThreads = auth.personItx(
+    workerRequest("GET", { upgrade: "websocket", ...person }),
+    "/agents/a",
+    { admits: "call", threads: true },
+  );
+  expect(withThreads.headers.get("x-iterate-serve-admits")).toBe("call");
+  expect(withThreads.headers.get("x-iterate-serve-threads")).toBe("1");
 });
 
 test.for<{ name: string; headers: Record<string, string>; status: number }>([
