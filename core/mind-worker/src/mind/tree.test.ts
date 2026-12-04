@@ -135,8 +135,8 @@ test("an entry repo with no commit is refused as itself", async () => {
   );
 });
 
-test("the repos that a module's graph imports from are found by reading: code and files, static and dynamic, but no import that is only a type", () => {
-  const folders = importedTopFolders(
+test("the repos that a module's graph imports from are found by reading: code and files, static and dynamic, but no import that is only a type", async () => {
+  const folders = await importedTopFolders(
     {
       "config/worker.ts": [
         `import type { Thing } from "@repos/types-only/thing.ts";`,

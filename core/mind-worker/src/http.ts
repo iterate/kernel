@@ -20,8 +20,13 @@ import { FILES_PATH, serveMindFileRequest } from "./context/file-urls.ts";
 import type { Env } from "./env.ts";
 import { MCP_WEBHOOK_PATH, serveMcpWebhook } from "./integrations/mcp.ts";
 import { serveWebhook, WEBHOOKS_PATH } from "./integrations/webhooks.ts";
-import { serveAppMcp, serveMcp, serveMcpRun } from "./mcp.ts";
 import { appendAsPlatform } from "./platform-append.ts";
+
+// THE MIND'S MCP SERVER IS LOADED WITH THE FIRST REQUEST THAT IS FOR IT, not with the Worker. A
+// WebSocket upgrade is answered by a new isolate nearly every time (Cloudflare, 4 Dec 2026: 20 of
+// 23 sampled `/itx` upgrades at one colo), and a new isolate evaluates all that the Worker imports
+// before it answers: the MCP SDK's server was about 60 ms of that, for a request that is no MCP.
+const mcp = () => import("./mcp.ts");
 
 export async function mindResponse(request: Request, env: Env, ctx: ExecutionContext) {
   // the leg of a lent stub's upgrade, which the boundary dials for a session that ends there
@@ -60,9 +65,10 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
               { principal: null, platform: true },
             ),
           ),
-      mcpRun: (message, caller) => serveMcpRun(message, caller, readSignedFile),
-      mcpServer: (asked, caller, server, call) =>
-        serveAppMcp(asked, caller, {
+      mcpRun: async (message, caller) =>
+        (await mcp()).serveMcpRun(message, caller, readSignedFile),
+      mcpServer: async (asked, caller, server, call) =>
+        (await mcp()).serveAppMcp(asked, caller, {
           ...server,
           controlPlaneOrigin: controlPlaneOriginOf(config),
           config: call,
@@ -106,7 +112,7 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
     // names (`mcpTarget`), called as the member who asks. Absent: the defaults.
     const { mcpTarget } = config;
     const caller = stampedCallerOf(request);
-    return serveMcp(
+    return (await mcp()).serveMcp(
       request,
       readSignedFile,
       mcpTarget

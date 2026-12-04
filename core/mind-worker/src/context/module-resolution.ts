@@ -10,7 +10,6 @@ import {
   logPlatformFailure,
 } from "iterate/platform-retry";
 import { parse } from "es-module-lexer/js";
-import { transform } from "sucrase";
 import { z } from "zod";
 import { sha256Hex, unavailableError } from "core-itx";
 
@@ -189,7 +188,16 @@ function importsOf(code: string, name: string, where: string): SpecifierEdit[] {
   return analyzeImports(code, name, where).imports;
 }
 
+// SUCRASE IS LOADED WITH THE FIRST TREE THAT IS RESOLVED, not with the Worker: its 410 KB are
+// evaluated in every new isolate otherwise, and an isolate that serves a socket or a page of a
+// mind whose code is loaded already transpiles nothing (core/mind-worker src/http.ts).
+let transform: (typeof import("sucrase"))["transform"] | undefined;
+async function transpilerLoaded(): Promise<void> {
+  transform ??= (await import("sucrase")).transform;
+}
+
 function stripTypes(code: string, name: string, where: string): string {
+  if (!transform) throw new Error(`${where}: ${name} was read before the transpiler was loaded`);
   try {
     return transform(code, {
       transforms: ["typescript"],
@@ -326,12 +334,13 @@ function fileModule(content: string | { base64: string }): string {
  *  repo with no file in `source` is still named, which is how the mind learns that the entry's
  *  graph needs a repo it has not read yet (mind/tree.ts). A relative import stays in its own
  *  repo: one that leaves it is refused here, at a publication, with the name to write. */
-export function importedTopFolders(
+export async function importedTopFolders(
   source: SourceFiles,
   entry: string,
   where: string,
   cache?: ResolutionCache,
-): { folder: string; importedBy: string }[] {
+): Promise<{ folder: string; importedBy: string }[]> {
+  await transpilerLoaded();
   const folders = new Map<string, string>();
   const seen = new Set([entry]);
   const queue = [entry];
@@ -384,6 +393,7 @@ export async function resolveModules(
   files: SourceFiles;
 }> {
   const { where, platform, cache } = opts;
+  await transpilerLoaded();
   const { entry: main, dependencies, compatibilityFlags } = readPackage(source, where);
   const nodejsCompat = compatibilityFlags?.includes("nodejs_compat") ?? false;
   const entry = opts.mainModule ? moduleNamed(source, joinPath("", opts.mainModule), main) : main;

@@ -15,15 +15,19 @@ import { mindApiUrlOf } from "iterate/mind-api";
 import { Webhook } from "standardwebhooks";
 import { z } from "zod";
 import { mindWorkerConfigOf } from "../config.ts";
-import { connectToMcp } from "../library/mcp.ts";
 import { bodyWithin } from "./webhooks.ts";
 
 export const MCP_WEBHOOK_PATH = "/api/mcp-webhook";
 
 export const connectToMcpAt =
   (itx: LibraryItx, path: string) =>
-  (url: string, options: McpConnectOptions = {}) =>
-    connectToMcp(itx, url, options, () => mcpWebhookOf(mindWorkerConfigOf(env), path, url));
+  // The MCP client is loaded with the first connection, not with the Worker: a new isolate
+  // evaluates its 850 KB otherwise, and most serve no MCP server (../http.ts `mcp` says the same of
+  // the mind's own server).
+  async (url: string, options: McpConnectOptions = {}) =>
+    (await import("../library/mcp.ts")).connectToMcp(itx, url, options, () =>
+      mcpWebhookOf(mindWorkerConfigOf(env), path, url),
+    );
 
 const MCPWebhookTarget = z.object({ path: z.string().min(1), server: z.string().min(1) });
 

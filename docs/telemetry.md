@@ -142,6 +142,11 @@ await itx.telemetry.query(
 );
 ```
 
+Each WebSocket upgrade that comes with a credential to one of the mind's hosts is two requests of
+the mind Worker, and so two invocation lines and two request logs: the socket's own, and one that
+the boundary sends ahead of it (`ITX_SOCKET_AHEAD_HEADER`, `core/lib/src/lib.ts`), a `GET` of the
+host's `/` that the mind answers with 204. A count of the mind's requests by path counts it.
+
 What one trace did:
 
 ```ts
