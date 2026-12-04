@@ -163,22 +163,6 @@ const STATELESS_PLATFORM_METHODS = new Set([
   "mcpCall",
 ]);
 
-/** Platform-internal hooks that live on a facet's target or host shell and must never be reached
- *  directly by a caller's `callWithCause` walk. Note: `"open"` is intentionally NOT here because
- *  `Stateful.open` lives on the host shell, not the target, and user facets (e.g. canvas) may have
- *  their own `open(...)` method. */
-const FACET_INTERNAL_METHODS = new Set([
-  "callWithCause",
-  "openAndCall",
-  "callAsPerson",
-  "openAndCallAsPerson",
-  "processEventBatch",
-  "catchUpFromLog",
-  "revive",
-  "forPerson",
-  "getItx",
-]);
-
 export function hosts(code: Record<string, unknown>, moduleName?: string) {
   class Stateless extends WorkerEntrypoint<Record<string, never>, StatelessHostProps> {
     #resolveExport(): { exported: unknown; exportName: string } {
@@ -480,16 +464,9 @@ export function hosts(code: Record<string, unknown>, moduleName?: string) {
 
     callWithCause(cause: unknown, steps: RpcSteps, onBehalfOf?: OnBehalfOf): Promise<unknown> {
       const itx = this.#requireOpen();
-      const first = steps[0];
-      const firstName = typeof first === "string" ? first : Array.isArray(first) ? first[0] : "";
-      if (FACET_INTERNAL_METHODS.has(firstName)) {
-        return Promise.reject(
-          codedError(
-            "FORBIDDEN",
-            `facet ${JSON.stringify(this.ctx.props.name)}: ${JSON.stringify(firstName)} is a platform-internal hook`,
-          ),
-        );
-      }
+      // No refusal of the platform's hooks (catchUpFromLog, revive) here: the context's own call of
+      // them comes this way when it carries a cause, and this host cannot tell it from a caller's.
+      // The context refuses a caller's (core/itx/src/context/facet-host.ts `#callOn`).
       return callInProgress.run({ itx }, () => {
         const target = this.#target();
         return walkUnderCause(target, cause, steps, undefined, onBehalfOf);

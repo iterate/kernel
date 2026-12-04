@@ -84,11 +84,11 @@ export class PureStatefulFacet extends RpcTarget {
   async processEventBatch(events, range) {
     this.#caps.kv.put("batch-through", range.throughOffset);
   }
-  async catchUpFromLog() {
-    this.#caps.kv.put("caught-up", true);
+  async catchUpFromLog(how = true) {
+    this.#caps.kv.put("caught-up", how);
   }
-  async revive() {
-    this.#caps.kv.put("revived", true);
+  async revive(how = true) {
+    this.#caps.kv.put("revived", how);
   }
   batchMeta() {
     return {
@@ -162,7 +162,13 @@ export class ContextDO extends DurableObject {
     await facet.catchUpFromLog();
     await facet.revive();
     const batchMeta = await facet.callWithCause({ chain: "c", depth: 0 }, [["batchMeta"]]);
-    return { added, list, rootWho, batchMeta };
+    // The context's own call of a hook carries a cause when it has one (facet-host.ts #callOn wraps
+    // it as callWithCause): the host must not refuse it.
+    await facet.callWithCause({ chain: "c", depth: 0 }, [["catchUpFromLog", "caused"]]);
+    await facet.callWithCause({ chain: "c", depth: 0 }, [["revive", "caused"]]);
+    await facet.callWithCause({ chain: "c", depth: 0 }, [["processEventBatch", [], { fromOffset: 43, throughOffset: 43 }]]);
+    const causedMeta = await facet.callWithCause({ chain: "c", depth: 0 }, [["batchMeta"]]);
+    return { added, list, rootWho, batchMeta, causedMeta };
   }
 
   async runGatedFacet(who) {
@@ -328,6 +334,7 @@ test(
           list: [{ text: "buy milk" }],
           rootWho: { path: "/" },
           batchMeta: { through: 42, caughtUp: true, revived: true },
+          causedMeta: { through: 43, caughtUp: "caused", revived: "caused" },
         },
       });
       expect(fb).toEqual({
@@ -337,6 +344,7 @@ test(
           list: [{ text: "walk dog" }],
           rootWho: null,
           batchMeta: { through: 42, caughtUp: true, revived: true },
+          causedMeta: { through: 43, caughtUp: "caused", revived: "caused" },
         },
       });
 
