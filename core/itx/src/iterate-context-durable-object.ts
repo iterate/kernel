@@ -48,7 +48,7 @@ import {
   itxAnswerDetachedFromSession,
   type FacetHandle,
 } from "./context/dispatch.ts";
-import { mintOnBehalfOf, type OnBehalfOf } from "./on-behalf-of.ts";
+import { mintOnBehalfOf, turnProblem, type OnBehalfOf } from "./on-behalf-of.ts";
 import { normalizeControlEvent, type CoreState } from "./stream/core-processor.ts";
 import {
   callerOfStampedRequest,
@@ -686,7 +686,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   readonly #scriptRunsInFlight = new Set<number>();
   readonly #runsOwedToTheAlarm = new Map<
     number,
-    { code: string; requestedAt: number; requester: Requester | undefined }
+    { run: RunRequested; requestedAt: number; requester: Requester | undefined }
   >();
 
   // A processor's run starts in the next alarm pass, a fresh invocation: Cloudflare's subrequest
@@ -694,35 +694,59 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   #startRequestedRuns(committedEvents: StreamEvent[]): void {
     for (const event of committedEvents) {
       if (event.type !== "events.iterate.com/itx/run-requested") continue;
-      const { code } = event.payload as RunRequested;
+      const run = event.payload as RunRequested;
       const requester = requesterOf(event);
       if (event.source?.processor)
-        this.#runsOwedToTheAlarm.set(event.offset, { code, requestedAt: Date.now(), requester });
-      else this.#startRun(event.offset, code, requester);
+        this.#runsOwedToTheAlarm.set(event.offset, { run, requestedAt: Date.now(), requester });
+      else this.#startRun(event.offset, run, requester);
     }
   }
 
   #startRunsOwedToTheAlarm(): number {
     const owed = [...this.#runsOwedToTheAlarm];
     this.#runsOwedToTheAlarm.clear();
-    return owed.filter(([offset, { code, requester }]) => this.#startRun(offset, code, requester))
+    return owed.filter(([offset, { run, requester }]) => this.#startRun(offset, run, requester))
       .length;
   }
 
-  #startRun(requestOffset: number, code: string, requester: Requester | undefined): boolean {
+  #startRun(requestOffset: number, run: RunRequested, requester: Requester | undefined): boolean {
     if (
       this.#scriptRunsInFlight.has(requestOffset) ||
       !this.#stream.coreReducedState.scriptRuns[requestOffset]
     )
       return false;
     this.#scriptRunsInFlight.add(requestOffset);
-    void this.#executeRun(requestOffset, code, requester);
+    void this.#executeRun(requestOffset, run, requester);
     return true;
+  }
+
+  // The turn a run names, when it is the requester's own event (on-behalf-of.ts `turnProblem`).
+  // A run that names none keeps the turn of the run that asked for it.
+  async #turnOfRun(
+    claimed: string | undefined,
+    requester: Requester | undefined,
+  ): Promise<string | undefined> {
+    if (!claimed) return requester?.turn;
+    const refusal = (why: string) =>
+      new Error(`itx.run: the turn ${claimed} is not the caller's own event: ${why}`);
+    if (!requester) throw refusal("no person asked for this run");
+    const at = claimed.lastIndexOf("@");
+    const offset = Number(claimed.slice(at + 1));
+    const { path } = DurableObjectNameCodec.address(claimed.slice(0, at));
+    const log =
+      path === this.#durableObjectAddress.path ? this.#localContext : this.#reach.contextOf(path);
+    const { events } = await log.read(offset - 1, 1, { allVersions: true });
+    const why = turnProblem(
+      events.find((event) => event.offset === offset),
+      requester.principal,
+    );
+    if (why) throw refusal(why);
+    return `${path}@${offset}`;
   }
 
   async #executeRun(
     requestOffset: number,
-    code: string,
+    { code, turn: claimedTurn }: RunRequested,
     requester: Requester | undefined,
   ): Promise<void> {
     const runActivity = describeScriptRunActivity(requestOffset);
@@ -741,21 +765,25 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     };
     try {
       const { signingSecret, loader } = itxHost();
-      const scriptCause =
-        cause && requester && signingSecret
-          ? {
-              ...cause,
-              onBehalfOf: await mintOnBehalfOf(
-                { ...requester, run: `${this.#durableObjectAddress.path}@${requestOffset}` },
-                await signingSecret(),
-                Date.now(),
-              ),
-            }
-          : cause;
+      const scriptCause = async () => {
+        const turn = await this.#turnOfRun(claimedTurn, requester);
+        if (!cause || !requester || !signingSecret) return cause;
+        const run = `${this.#durableObjectAddress.path}@${requestOffset}`;
+        return {
+          ...cause,
+          onBehalfOf: await mintOnBehalfOf(
+            { ...requester, run, turn },
+            await signingSecret(),
+            Date.now(),
+          ),
+        };
+      };
       const settlement: RunSettlement = loader
         ? await runSettlementOf(
-            this.#callerStorage.run({ principal: null, cause: scriptCause }, () =>
-              this.#scriptExecution(code),
+            scriptCause().then((cause) =>
+              this.#callerStorage.run({ principal: null, cause }, () =>
+                this.#scriptExecution(code),
+              ),
             ),
           )
         : {
@@ -2091,14 +2119,16 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   }
 }
 
-type Requester = Pick<OnBehalfOf, "principal" | "grant" | "via">;
+type Requester = Pick<OnBehalfOf, "principal" | "grant" | "via" | "turn">;
 
 // A script's own request carries `source.onBehalfOf`, which the append stamped after verifying its
 // token. None for a run no person asked for.
 function requesterOf(event: StreamEvent): Requester | undefined {
   const { principal, grant, via, onBehalfOf } = event.source;
   if (principal) return { principal, grant, via };
-  if (onBehalfOf)
-    return { principal: onBehalfOf.principal, grant: onBehalfOf.grant, via: onBehalfOf.via };
+  if (onBehalfOf) {
+    const { principal: person, grant: theirs, via: page, turn } = onBehalfOf;
+    return { principal: person, grant: theirs, via: page, turn };
+  }
   return undefined;
 }

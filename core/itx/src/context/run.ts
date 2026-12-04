@@ -5,6 +5,7 @@ import type { StreamEvent } from "iterate/stream/processor";
 import {
   RUN_DEADLINE_MS,
   RunFailure,
+  RunRequested,
   type RunSettled,
   type RunSettlement,
 } from "iterate/stream/run";
@@ -112,13 +113,21 @@ export async function requestScriptRun(
   itx: LibraryItx,
   path: string,
   script: unknown,
+  options?: unknown,
 ): Promise<ScriptRunRequested> {
   if (typeof script !== "string" || !script.trim())
     throw new Error("itx.run(script): script is the text of a function, `async (itx) => { … }`");
+  const asked = RunRequested.safeParse({ code: script, ...(typeof options === "object" && options),
+  });
+  if (!asked.success)
+    throw codedError(
+      "INVALID_INPUT",
+      'itx.run(script, { turn }): turn names one event, "<context path>@<offset>"',
+    );
   // The kernel's own log traffic, at the fixed point: a jail's bare null must not wall the runner.
   const [requested] = await itx.builtins.append({
     type: "events.iterate.com/itx/run-requested",
-    payload: { code: script },
+    payload: asked.data,
   });
   return { $itxScriptRunRequested: { path, requestOffset: requested!.offset } };
 }

@@ -870,15 +870,18 @@ export type StreamEventInput = {
     /** WHO CODE WROTE THIS FOR: the person who asked, the grant they asked through, how they came
      *  (`via`, as above), and what they asked for. `run` is a script's request (`itx.run`, MCP's
      *  `run`: `<path>@<offset>`); `call` is their own call into a facet, whose code then wrote this
-     *  (`<path>#<facet>.<method>`: `itx.agents.get(path).message()` is one). Attribution, never
-     *  authority: gate on `principal`, not this. Stamped by the platform; a writer's own is
-     *  dropped. Why and how: core/itx/src/on-behalf-of.ts. */
+     *  (`<path>#<facet>.<method>`: `itx.agents.get(path).message()` is one). `turn` is the
+     *  person's own event that the run acts on (`<path>@<offset>`, `itx.run(script, { turn })`):
+     *  the platform checked that their sign-in wrote it, and not a script. Read that event for the
+     *  words. Attribution, never authority: gate on `principal`, not this. Stamped by the
+     *  platform; a writer's own is dropped. Why and how: core/itx/src/on-behalf-of.ts. */
     onBehalfOf?: {
       principal: Principal;
       grant?: string;
       via?: { appPage: string };
       run?: string;
       call?: string;
+      turn?: string;
     };
     /** Set when a subscription row copied this event here (`itx.subscribe` with a path target): the
      *  event it's a copy of. The copy's own `createdAt` is when the copy landed, and copies can land

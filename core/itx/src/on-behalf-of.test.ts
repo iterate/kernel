@@ -1,6 +1,12 @@
 import { expect, test } from "vitest";
 import { stampCaller } from "./caller.ts";
-import { askerOf, askerOfWorkerCall, mintOnBehalfOf, verifyOnBehalfOf } from "./on-behalf-of.ts";
+import {
+  askerOf,
+  askerOfWorkerCall,
+  mintOnBehalfOf,
+  turnProblem,
+  verifyOnBehalfOf,
+} from "./on-behalf-of.ts";
 
 const SECRET = "test-signing-secret";
 
@@ -165,4 +171,36 @@ test("a loaded worker's method call names a member with the mark, a guest and a 
   expect(
     await asked({ principal: null, runsRow: true, cause: loaded(script).cause }),
   ).toBeUndefined();
+});
+
+// A TURN is the person's own event that a run acts on: one that their sign-in wrote, in a session
+// of theirs or through a person's view, and never one that a script wrote in their name.
+test("a turn is an event that the person's own sign-in wrote", async () => {
+  const ada = { actor: "user_1", email: "ada@example.com" };
+  const bob = { actor: "user_9" };
+  const event = (source: object, type = "demo/prompt") => ({
+    type,
+    source: { origin: "/", ...source },
+  });
+  expect(turnProblem(event({ principal: ada }), ada)).toBeUndefined();
+  expect(
+    turnProblem(event({ onBehalfOf: { principal: ada, call: "/a#agent.message" } }), ada),
+  ).toBeUndefined();
+  expect(turnProblem(event({ principal: bob }), ada)).toBe("another person wrote it");
+  expect(turnProblem(event({ onBehalfOf: { principal: bob } }), ada)).toBe(
+    "another person wrote it",
+  );
+  expect(turnProblem(event({ onBehalfOf: { principal: ada, run: "/@7" } }), ada)).toBe(
+    "a script wrote it",
+  );
+  expect(turnProblem(event({}), ada)).toBe("no person wrote it");
+  expect(turnProblem(undefined, ada)).toBe("there is no such event");
+  // a run's request is the member's own event, and its words are a script's
+  expect(
+    turnProblem(event({ principal: ada }, "events.iterate.com/itx/run-requested"), ada),
+  ).toMatch(/a run's request/);
+
+  const stamp = { principal: ada, run: "/mcp/runs/user_1@7", turn: "/agents/claude/s@63047" };
+  const token = await mintOnBehalfOf(stamp, SECRET, 1000);
+  expect(await verifyOnBehalfOf(token, SECRET, 1000)).toEqual(stamp);
 });

@@ -3,8 +3,16 @@ import { z } from "zod";
 /** `events.iterate.com/itx/run-requested`: the whole script — the text of `async (itx) => …`.
  *  The event's own OFFSET is the run's identity: the settlement names it back. A caller's request
  *  starts at its commit; a processor's (the engine stamps `source.processor`) in the context's next
- *  alarm pass, a fresh invocation, so a processor's turns never pile up call depth. */
-export const RunRequested = z.object({ code: z.string().min(1) });
+ *  alarm pass, a fresh invocation, so a processor's turns never pile up call depth. `turn` is the
+ *  requester's claim of the event the run acts on (`<path>@<offset>`): the context checks it before
+ *  the script starts, and a claim that fails settles the run failed. */
+export const RunRequested = z.object({
+  code: z.string().min(1),
+  turn: z
+    .string()
+    .regex(/^\/.*@[1-9][0-9]*$/)
+    .optional(),
+});
 export type RunRequested = z.infer<typeof RunRequested>;
 /** How a failed run failed (`RunSettled` says what each kind means). */
 const RunFailureKind = z.enum(["runtime", "deadline", "interrupted"]);

@@ -601,9 +601,9 @@ export function buildPortableBuiltIns(deps: PortableBuiltInsDeps) {
       );
       return sent;
     },
-    run: (script: string) => {
+    run: (script: string, options?: { turn?: string }) => {
       itxLoader("itx.run");
-      return requestScriptRun(deps.itx, path, script);
+      return requestScriptRun(deps.itx, path, script, options);
     },
   } satisfies Pick<BuiltInScope, "cd" | "fetch" | "run">;
 }

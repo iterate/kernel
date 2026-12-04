@@ -553,6 +553,12 @@ function buildServer(
               description:
                 "The text of an async function of one parameter, `itx`: `async (itx) => { const n = Number(await itx.kv.get('n')) || 0; await itx.kv.put('n', String(n + 1)); return n + 1; }`. It bakes in its own values (there are no arguments — write the whole script). Return a JSON-serializable value (undefined, functions and live handles do not cross the boundary).",
             },
+            turn: {
+              type: "string",
+              pattern: "^/.*@[1-9][0-9]*$",
+              description:
+                "The event of the person's own words that this script acts on, `<context path>@<offset>`: for a coding session, the offset of the person's prompt on the session's own log (`/agents/claude/<session id>@63047`). Name it when the script passes those words on (a message to another agent, a card). The run fails unless the caller's own sign-in wrote that event; what the script writes then carries it as `source.onBehalfOf.turn`, so a reader finds the words with one read and asks nobody.",
+            },
           },
         } as Parameters<typeof fromJsonSchema>[0],
         validator,
@@ -560,11 +566,11 @@ function buildServer(
     },
     async (raw: unknown) => {
       // the validator has checked `raw` against the schema above
-      const toolArguments = raw as { script: string };
+      const { script, turn } = raw as { script: string; turn?: string };
       try {
         await ensureMcpRunContext(runPath);
         const value = await contextAt(runPath).invoke(
-          ["itx", ["run", toolArguments.script]],
+          ["itx", ["run", script, ...(turn ? [{ turn }] : [])]],
           [],
           caller,
         );

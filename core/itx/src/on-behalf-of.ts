@@ -1,6 +1,7 @@
 // Attribution, not authority: the code still calls as loaded code. Signed because anyone can
 // write a cause, and a name is worth forging; `purpose` keeps it apart from the secret's other tokens.
 import type { Principal } from "iterate/principal";
+import type { StreamEvent } from "iterate/stream/processor";
 import { RUN_DEADLINE_MS } from "iterate/stream/run";
 import { z } from "zod";
 import { signClaims, verifyClaims, type Caller } from "./caller.ts";
@@ -8,13 +9,15 @@ import { signClaims, verifyClaims, type Caller } from "./caller.ts";
 // `run` names a script's request (`<path>@<offset>`), `call` a person's own call into a facet
 // (`<path>#<facet>.<method>`): one of the two on a call made for someone. A holder's stamp has
 // neither: it names who holds a lent callback, not a call (person-context.ts). `via` is the
-// caller's (caller.ts).
+// caller's (caller.ts). `turn` is the person's own event that a run says it acts on
+// (`<path>@<offset>`): the run's context checked it when the run began (`turnProblem`).
 export type OnBehalfOf = {
   principal: Principal;
   grant?: string;
   via?: { appPage: string };
   run?: string;
   call?: string;
+  turn?: string;
   // A member of the mind asks. Only on a Caller, where kernel code sets it for a person's view,
   // and on what `askerOf` answers: a token and a stamp have no such field (`OnBehalfOfStamp`).
   member?: true;
@@ -36,6 +39,7 @@ export const OnBehalfOfStamp = z.object({
   via: z.object({ appPage: z.string() }).optional(),
   run: z.string().optional(),
   call: z.string().optional(),
+  turn: z.string().optional(),
 });
 
 const Claims = z.object({
@@ -112,4 +116,24 @@ export async function askerOfWorkerCall(
   const token = caller.cause?.onBehalfOf;
   if (!token || !signingSecret) return undefined;
   return verifyOnBehalfOf(token, await signingSecret(), now);
+}
+
+/** WHY AN EVENT IS NOT A TURN OF `person`, or undefined when it is one: the event a run names as
+ *  the turn it acts on (`itx.run(script, { turn })`) must be one that the person's own sign-in
+ *  wrote. An event that a script wrote for them (`onBehalfOf.run`) is the script's words, and a
+ *  run's request is its script: a session could write either and then name it. What this cannot
+ *  say: that a person typed it. A program that holds the person's sign-in (a bridge on their
+ *  computer) writes such an event too. */
+export function turnProblem(
+  event: Pick<StreamEvent, "type" | "source"> | undefined,
+  person: Principal,
+): string | undefined {
+  if (!event) return "there is no such event";
+  if (event.type === "events.iterate.com/itx/run-requested")
+    return "it is a run's request, whose words are its script's";
+  const { principal, onBehalfOf } = event.source;
+  if (principal) return principal.actor === person.actor ? undefined : "another person wrote it";
+  if (!onBehalfOf) return "no person wrote it";
+  if (onBehalfOf.run) return "a script wrote it";
+  return onBehalfOf.principal.actor === person.actor ? undefined : "another person wrote it";
 }

@@ -352,7 +352,11 @@ export type McpRunMessage = {
   /** `_meta`: the call's own, as the client sent it. MCP from 2026-07-28 on carries each
    *  request's envelope there (the protocol version, the client's capabilities), and the
    *  platform's handler refuses such a call without it. */
-  params: { name: "run"; arguments: { script: string }; _meta?: Record<string, unknown> };
+  params: {
+    name: "run";
+    arguments: { script: string; turn?: string };
+    _meta?: Record<string, unknown>;
+  };
 };
 
 /** `{ guests: true }`: this route takes a guest too (see GUESTS above). `{ minds: true }`: and a

@@ -1,0 +1,148 @@
+// run-turn.test.ts — a run names the member's own event that it acts on, in workerd
+// (./fixtures/run-turn.ts): what the script writes carries the member and that event, and a run
+// that names an event that the member's own sign-in did not write runs nothing.
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import { Miniflare } from "miniflare";
+import { COMPATIBILITY_DATE } from "iterate/compatibility-date";
+import { expect, test } from "vitest";
+import { z } from "zod";
+
+const SESSION = "/agents/claude/session-1";
+const TOLD = "/agents/told";
+const PROMPT = { type: "demo/prompt", payload: { words: "ship it" } };
+const tell = (words: string) =>
+  `async (itx) => (await itx.cd("${TOLD}").append({ type: "demo/told", payload: { words: "${words}" } }))[0]`;
+
+test(
+  "what a script writes carries the member and the turn its run named, and a run that it starts keeps the turn",
+  { timeout: 60_000 },
+  async () => {
+    await using mind = await mindInWorkerd();
+    const [prompt] = Events.parse(await mind.append("ada", SESSION, PROMPT));
+    const turn = `${SESSION}@${prompt!.offset}`;
+    const ada = { actor: "usr_ada", email: "ada@mind.example" };
+
+    const told = Told.parse(await mind.run("ada", tell("ada says: ship it"), turn));
+    expect(told.source.onBehalfOf).toEqual({
+      principal: ada,
+      run: expect.stringMatching(/^\/mcp\/runs\/usr_ada@\d+$/),
+      turn,
+    });
+    // the reader finds the words with one read
+    const read = `async (itx) => (await itx.cd("${SESSION}").readEvents(${prompt!.offset - 1}, 1)).events`;
+    expect(await mind.run("ada", read)).toMatchObject([{ ...PROMPT, source: { principal: ada } }]);
+
+    const inner = JSON.stringify(tell("from a run of the run"));
+    const nested = Told.parse(await mind.run("ada", `async (itx) => itx.run(${inner})`, turn));
+    expect(nested.source.onBehalfOf).toMatchObject({ principal: ada, turn });
+
+    // a run that names no turn has none, and a writer's own is dropped
+    const forged = `async (itx) => (await itx.cd("${TOLD}").append({ type: "demo/told", payload: {}, source: { onBehalfOf: { principal: { actor: "usr_ada" }, turn: "${turn}" } } }))[0]`;
+    expect(Told.parse(await mind.run("ada", forged)).source.onBehalfOf).not.toHaveProperty("turn");
+  },
+);
+
+test(
+  "a run whose turn is not the member's own event runs nothing",
+  { timeout: 60_000 },
+  async () => {
+    await using mind = await mindInWorkerd();
+    const [prompt] = Events.parse(await mind.append("ada", SESSION, PROMPT));
+    const told = Told.parse(await mind.run("ada", tell("a script's words")));
+
+    // another member's event, an event that a script wrote for the member, a run's own request,
+    // an offset with no event, and what is no name of an event
+    await expect(mind.run("bob", tell("x"), `${SESSION}@${prompt!.offset}`)).rejects.toThrow(
+      /is not the caller's own event: another person wrote it/,
+    );
+    await expect(mind.run("ada", tell("x"), `${TOLD}@${told.offset}`)).rejects.toThrow(
+      /a script wrote it/,
+    );
+    const request = told.source.onBehalfOf.run;
+    await expect(mind.run("ada", tell("x"), request)).rejects.toThrow(/a run's request/);
+    await expect(mind.run("ada", tell("x"), `${SESSION}@9999`)).rejects.toThrow(
+      /there is no such event/,
+    );
+    await expect(mind.run("ada", tell("x"), SESSION)).rejects.toThrow(/turn names one event/);
+
+    const all = `async (itx) => (await itx.cd("${TOLD}").readEvents(0, 100)).events.filter((event) => event.type === "demo/told").length`;
+    expect(await mind.run("ada", all)).toBe(1);
+  },
+);
+
+const Events = z.array(z.looseObject({ offset: z.number() }));
+const Told = z.looseObject({
+  offset: z.number(),
+  source: z.looseObject({ onBehalfOf: z.looseObject({ run: z.string() }) }),
+});
+
+/** One module of the file at `entry`, for workerd, under the conditions a deployed Worker is
+ *  bundled with. */
+async function bundled(entry: URL): Promise<string> {
+  const result = await build({
+    entryPoints: [fileURLToPath(entry.href)],
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "neutral",
+    mainFields: ["module", "main"],
+    conditions: ["workerd", "worker", "browser"],
+    target: "es2022",
+    external: ["cloudflare:*", "node:*"],
+  });
+  return result.outputFiles[0]!.text;
+}
+
+async function mindInWorkerd() {
+  const [fixture, loadedWorker] = await Promise.all([
+    bundled(new URL("./fixtures/run-turn.ts", import.meta.url)),
+    bundled(new URL("../../../lib/src/sdk/loaded-worker.ts", import.meta.url)),
+  ]);
+  const runtime = new Miniflare({
+    workers: [
+      {
+        config: {
+          name: "mind",
+          compatibilityDate: COMPATIBILITY_DATE,
+          compatibilityFlags: ["nodejs_compat", "allow_irrevocable_stub_storage"],
+          manifest: {
+            mainModule: "worker.js",
+            modules: { "worker.js": { type: "esm" as const, contents: fixture } },
+          },
+          env: {
+            CONTEXTS: {
+              type: "durable-object",
+              worker: "mind",
+              exportName: "IterateContextDurableObject",
+            },
+            CF_VERSION_METADATA: { type: "version-metadata" },
+            LOADER: { type: "worker-loader" },
+            LOADED_WORKER: { type: "text", value: loadedWorker },
+            COMPATIBILITY_DATE: { type: "text", value: COMPATIBILITY_DATE },
+          },
+          exports: {
+            IterateContextDurableObject: { type: "durable-object", storage: "sqlite" },
+            ItxEntrypoint: { type: "worker" },
+          },
+        },
+      },
+    ],
+  });
+  await runtime.ready;
+  const post = async (path: string, body: string) => {
+    const answer = await runtime.dispatchFetch(`http://mind.test${path}`, { method: "POST", body });
+    const { result, error } = z
+      .object({ result: z.unknown().optional(), error: z.string().optional() })
+      .parse(await answer.json());
+    if (error) throw new Error(error);
+    return result;
+  };
+  return {
+    append: (as: string, path: string, event: unknown) =>
+      post(`/append?as=${as}&path=${encodeURIComponent(path)}`, JSON.stringify(event)),
+    run: (as: string, script: string, turn?: string) =>
+      post(`/run?as=${as}${turn ? `&turn=${encodeURIComponent(turn)}` : ""}`, script),
+    [Symbol.asyncDispose]: () => runtime.dispose(),
+  };
+}
