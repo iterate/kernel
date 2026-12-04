@@ -952,7 +952,94 @@ test("the page's presence status goes as the person, ephemeral, with exactly the
   expect(context.invoke).not.toHaveBeenCalled();
 });
 
+test("what a guest does goes as the guest, ephemeral, with exactly the parsed fields", async () => {
+  const { target, asPerson, context } = view(undefined, undefined, BOB);
+  for (const doing of ["typing", "speaking"]) await target.append(liveActivity({ doing }));
+  await target.append(liveActivityEnded({}));
+  expect(asPerson.mock.calls).toEqual([
+    [["itx", "builtins", ["append", liveActivity({ doing: "typing" })]]],
+    [["itx", "builtins", ["append", liveActivity({ doing: "speaking" })]]],
+    [["itx", "builtins", ["append", liveActivityEnded({})]]],
+  ]);
+  expect(context.invoke).not.toHaveBeenCalled();
+});
+
 test.for<{ name: string; act: (target: PersonContextRpcTarget) => unknown; code: string }>([
+  {
+    name: "append of an activity with a doing that is an agent's",
+    act: (t) => t.append(liveActivity({ doing: "thinking" })),
+    code: "FORBIDDEN",
+  },
+  {
+    name: "append of an activity with no doing",
+    act: (t) => t.append({ ...liveActivity({}), payload: { key: "page-1:typing" } }),
+    code: "FORBIDDEN",
+  },
+  {
+    name: "append of an activity with another payload field",
+    act: (t) => t.append(liveActivity({ actor: "/members/owner" })),
+    code: "FORBIDDEN",
+  },
+  {
+    name: "append of an activity with another field",
+    act: (t) => t.append({ ...liveActivity({}), source: { origin: "/agents/a" } }),
+    code: "FORBIDDEN",
+  },
+  {
+    name: "append of an activity with an idempotency key",
+    act: (t) => t.append({ ...liveActivity({}), idempotencyKey: "k" }),
+    code: "FORBIDDEN",
+  },
+  {
+    name: "append of an activity that is not ephemeral",
+    act: (t) => t.append({ ...liveActivity({}), ephemeral: false }),
+    code: "FORBIDDEN",
+  },
+  {
+    name: "append of an activity with no ephemeral",
+    act: (t) => t.append({ type: liveActivity({}).type, payload: liveActivity({}).payload }),
+    code: "FORBIDDEN",
+  },
+  {
+    name: "append of an activity with an empty key",
+    act: (t) => t.append(liveActivity({ key: "" })),
+    code: "FORBIDDEN",
+  },
+  {
+    name: "append of an activity with a key over the contract's 200 characters",
+    act: (t) => t.append(liveActivity({ key: "k".repeat(201) })),
+    code: "FORBIDDEN",
+  },
+  {
+    name: "append of an activity by its bare type",
+    act: (t) => t.append({ ...liveActivity({}), type: "activity/live" }),
+    code: "FORBIDDEN",
+  },
+  {
+    name: "append of an activity's end with a doing",
+    act: (t) => t.append(liveActivityEnded({ doing: "typing" })),
+    code: "FORBIDDEN",
+  },
+  {
+    name: "append of an activity's end that is not ephemeral",
+    act: (t) => t.append({ ...liveActivityEnded({}), ephemeral: false }),
+    code: "FORBIDDEN",
+  },
+  {
+    name: "append of a stored activity",
+    act: (t) =>
+      t.append({
+        type: "events.iterate.com/activity/started",
+        ephemeral: true,
+        payload: { key: "page-1:typing", doing: "typing" },
+      }),
+    code: "FORBIDDEN",
+  },
+  {
+    name: "append of two activities",
+    act: (t) => t.append(liveActivity({}), liveActivityEnded({})),
+    code: "FORBIDDEN",
+  },
   { name: "cd to another context", act: (t) => t.cd("/agents/b"), code: "FORBIDDEN" },
   { name: "cd to the parent", act: (t) => t.cd(".."), code: "FORBIDDEN" },
   { name: "cd to the root", act: (t) => t.cd("/"), code: "FORBIDDEN" },
@@ -1814,6 +1901,22 @@ function presenceStatus(payload: Record<string, unknown>) {
     type: "presence/status",
     ephemeral: true,
     payload: { subscription: "page-1", away: false, typing: false, ...payload },
+  };
+}
+
+function liveActivity(payload: Record<string, unknown>) {
+  return {
+    type: "events.iterate.com/activity/live",
+    ephemeral: true,
+    payload: { key: "page-1:typing", doing: "typing", ...payload },
+  };
+}
+
+function liveActivityEnded(payload: Record<string, unknown>) {
+  return {
+    type: "events.iterate.com/activity/live-ended",
+    ephemeral: true,
+    payload: { key: "page-1:typing", ...payload },
   };
 }
 

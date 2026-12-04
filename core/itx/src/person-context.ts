@@ -41,12 +41,13 @@
 // lender holds. It ends with the session, and the view asks whether the person still reaches the
 // context before it lends (`admissionOf`).
 //
-// WHAT THE VIEW APPENDS. Two events alone, each rebuilt from the fields it parsed, so nothing else
-// the page wrote (a key, a `source`, another field) lands: the stop of an answer, in the
-// platform's words, and the page's presence status (@iterate-com/ui `lib/presence.ts`), one
-// ephemeral `presence/status`, which no log stores. The status names nobody and decides nothing:
-// the stamp says whose it is (no `call`, no `run`, `via.appPage`), and a reader counts it only for
-// the row its stamp's person holds, so a status that names another row is nobody's.
+// WHAT THE VIEW APPENDS. The stop of an answer, in the platform's words, and what the page says of
+// itself now, which no log stores: its presence status (@iterate-com/ui `lib/presence.ts`, an
+// ephemeral `presence/status`) and what its person does (/repos/stdlib `activity/contract.ts`, an
+// ephemeral `events.iterate.com/activity/live` or `…/live-ended`). Each is rebuilt from the fields
+// it parsed, so nothing else the page wrote (a `source`, another field) lands. None names anybody or decides
+// anything: the stamp says whose it is (no `call`, no `run`, `via.appPage`), and a reader takes the
+// actor from the stamp alone, so one that names another person's row or key is nobody's.
 //
 // WHAT THE PERSON READS OF OTHER PEOPLE. A person who is no member (a guest among them) reads
 // other people by what a page draws them with, and by nothing that is theirs alone
@@ -198,17 +199,30 @@ const StopOfAnAnswer = z.tuple([
     }),
   }),
 ]);
-const PresenceStatus = z.tuple([
-  z.strictObject({
-    type: z.literal("presence/status"),
-    ephemeral: z.literal(true),
-    payload: z.strictObject({
-      subscription: z.string().min(1).max(200),
-      away: z.boolean(),
-      typing: z.boolean(),
-      marks: z.array(z.string().min(1).max(32)).max(8).optional(),
+const ACTIVITY_KEY = z.string().min(1).max(200);
+const SaidOfItself = z.tuple([
+  z.discriminatedUnion("type", [
+    z.strictObject({
+      type: z.literal("presence/status"),
+      ephemeral: z.literal(true),
+      payload: z.strictObject({
+        subscription: z.string().min(1).max(200),
+        away: z.boolean(),
+        typing: z.boolean(),
+        marks: z.array(z.string().min(1).max(32)).max(8).optional(),
+      }),
     }),
-  }),
+    z.strictObject({
+      type: z.literal("events.iterate.com/activity/live"),
+      ephemeral: z.literal(true),
+      payload: z.strictObject({ key: ACTIVITY_KEY, doing: z.enum(["typing", "speaking"]) }),
+    }),
+    z.strictObject({
+      type: z.literal("events.iterate.com/activity/live-ended"),
+      ephemeral: z.literal(true),
+      payload: z.strictObject({ key: ACTIVITY_KEY }),
+    }),
+  ]),
 ]);
 // A message's options on a person's view: its idempotency key alone (iterate/agents `AgentMessageOptions`).
 const MessageOptions = z
@@ -245,7 +259,7 @@ type Reads = (value: unknown) => unknown;
 
 /** Before the view's own writes (a message to the agent, the stop of an answer, a lend): throws
  *  when the person no longer reaches the context (`admissionOf`). A facet's person method
- *  is the facet's own to refuse, and a presence status writes nothing to the log. */
+ *  is the facet's own to refuse, and what a page says of itself writes nothing to the log. */
 type Admitted = () => Promise<void>;
 
 /** What a view of a thread adds to a view of the app's own context, and what the latter has of
@@ -537,18 +551,17 @@ export class PersonContextRpcTarget extends RpcTarget {
     );
   }
 
-  /** The chat's stop of an answer, which the platform appends in its own words, or the page's
-   *  presence status, rebuilt from its parsed fields (WHAT THE VIEW APPENDS, above). */
+  /** WHAT THE VIEW APPENDS, above. */
   append(...events: unknown[]): Promise<unknown> {
-    const status = PresenceStatus.safeParse(events);
-    if (status.success) {
-      const [{ type, ephemeral, payload }] = status.data;
+    const said = SaidOfItself.safeParse(events);
+    if (said.success) {
+      const [{ type, ephemeral, payload }] = said.data;
       return this.#asPerson(["itx", "builtins", ["append", { type, ephemeral, payload }]]);
     }
     if (!StopOfAnAnswer.safeParse(events).success)
       throw codedError(
         "FORBIDDEN",
-        "append on a person's view takes one event alone: the chat's stop of an answer (an events.iterate.com/agent/context-added with llmRequestPolicy.behaviour interrupt-current-request), or the page's presence status (an ephemeral presence/status with { subscription, away, typing, marks? } and no other field)",
+        "append on a person's view takes one event alone: the chat's stop of an answer (an events.iterate.com/agent/context-added with llmRequestPolicy.behaviour interrupt-current-request), the page's presence status (an ephemeral presence/status with { subscription, away, typing, marks? } and no other field), or what its person does (an ephemeral events.iterate.com/activity/live with { key, doing: typing or speaking }, or events.iterate.com/activity/live-ended with { key }, and no other field)",
       );
     return this.#admitted().then(() =>
       this.#asPerson(["itx", "builtins", ["append", STOP_OF_AN_ANSWER]]),
