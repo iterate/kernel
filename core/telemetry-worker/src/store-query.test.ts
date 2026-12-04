@@ -287,32 +287,36 @@ void test("Telemetry.query reads `metrics` on the binding with no token, and say
   const log = console.log;
   console.log = (line: unknown) => logged.push(line);
   try {
-    // each refusal that the proofs met, in a fixed sentence; Cloudflare's own words never go on
+    // each refusal that the proofs met, in a fixed sentence, and Cloudflare's own words after it,
+    // whatever they name: the minds of one account trust each other
     for (const [words, ours] of [
       [
         "Input was invalid: MAX is not supported on sampled datasets. Use APPROX_MAX",
-        /use APPROX_MAX$/,
+        /: MAX is not supported on a sampled dataset: use APPROX_MAX$/,
       ],
       [
         "Input was invalid: MIN is not supported on sampled datasets. Use APPROX_MIN",
-        /use APPROX_MIN$/,
+        /: MIN is not supported on a sampled dataset: use APPROX_MIN$/,
       ],
       [
         "Input was invalid: unknown column `someone_elses`",
-        /a column that the dataset does not have/,
+        /: a column that the dataset does not have \(docs\/telemetry\.md lists them\)$/,
       ],
-      ["Input was invalid: function `path` is not supported", /a function that Cloudflare's/],
+      [
+        "Input was invalid: function `path` is not supported",
+        /: a function that Cloudflare's Analytics SQL does not support$/,
+      ],
       [
         "Resource limit: query time range exceeds the maximum duration of 2764800 seconds",
-        /a time range over what one query of this dataset reads/,
+        /: a time range over what one query of this dataset reads: ask fewer hours$/,
       ],
       [
         "Input was invalid: subqueries are not supported; use a single-dataset query",
-        /a subquery is not supported/,
+        /: a subquery is not supported$/,
       ],
       [
         "Input was invalid: iterate-other-com-mind did a thing",
-        /refused the query \(Cloudflare's code 1234\)/,
+        /: Cloudflare's Analytics SQL refused the query \(Cloudflare's code 1234\)$/,
       ],
     ] as const) {
       answer = async () => {
@@ -320,16 +324,15 @@ void test("Telemetry.query reads `metrics` on the binding with no token, and say
       };
       await assert.rejects(telemetry.query("SELECT 1 FROM logs.traces"), (error: unknown) => {
         const text = String((error as Error).message);
+        const said = `. Cloudflare's Analytics SQL said: ${words} (docs/telemetry.md)`;
         return (
           errorCode(error) === "INVALID_INPUT" &&
-          ours.test(text.replace(/ \(docs\/telemetry\.md\)$/, "")) &&
-          !text.includes(words) &&
-          !text.includes("someone_elses") &&
-          !text.includes("iterate-other-com-mind")
+          text.endsWith(said) &&
+          ours.test(text.slice(0, -said.length))
         );
       });
     }
-    // a failure that may pass asked again keeps workerd's stamp, and says no words of Cloudflare's
+    // a failure that may pass asked again keeps workerd's stamp, and says Cloudflare's words too
     answer = async () => {
       throw Object.assign(new Error("upstream iterate-other-com-mind is slow"), {
         retryable: true,
@@ -342,9 +345,9 @@ void test("Telemetry.query reads `metrics` on the binding with no token, and say
         errorCode(error) === undefined &&
         (error as { retryable?: unknown }).retryable === true &&
         (error as Error).message ===
-          "itx.telemetry.query: Cloudflare's Analytics SQL did not answer (Cloudflare's code 5678)",
+          "itx.telemetry.query: Cloudflare's Analytics SQL did not answer (Cloudflare's code 5678). Cloudflare's Analytics SQL said: upstream iterate-other-com-mind is slow",
     );
-    // over `metrics`, where every row is the mind's, Cloudflare's own words follow ours
+    // over `metrics` the same, on one line
     for (const [retryable, words, ours] of [
       [
         false,

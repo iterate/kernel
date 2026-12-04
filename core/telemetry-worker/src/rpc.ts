@@ -5,7 +5,7 @@
 // tables (./query.ts) needs the stack's token.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { z } from "zod";
-import { isTelemetryDatasetQuery, type TelemetryDataset } from "iterate/api";
+import { isTelemetryDatasetQuery } from "iterate/api";
 import { codedError, errorCode } from "iterate/lib";
 import type { TelemetryService } from "iterate/workers";
 import { readBounded, ROW_MAX_BYTES, sends, sized } from "./bounds.ts";
@@ -102,12 +102,12 @@ export class Telemetry extends WorkerEntrypoint<Env> implements TelemetryService
   }
 
   /** The binding reads the whole account: `run` holds the cut to the mind's own rows. Cloudflare's
-   *  own words go on for `metrics` alone (`storeError`), and the answer is held to
-   *  ANSWER_MAX_BYTES of JSON. */
+   *  own words go on after ours (`storeError`), and the answer is held to ANSWER_MAX_BYTES of
+   *  JSON. */
   async #storeRows(run: StoreRun): Promise<Record<string, unknown>[]> {
     const answer = await this.env.ANALYTICS.query({ query: run.query, params: run.params }).catch(
       (error: unknown) => {
-        throw storeError(error, run.dataset);
+        throw storeError(error);
       },
     );
     const rows = answer.data.slice(0, MAX_ROWS);
@@ -169,18 +169,19 @@ const STORE_REFUSALS: [RegExp, string][] = [
   [/subquer/i, "a subquery is not supported"],
 ];
 
-/** The Analytics SQL binding's error as ours. Cloudflare's own words go on after ours for
- *  `metrics`, the stack's own dataset, where every row is the mind's. For every other dataset they
- *  do not: the binding reads the whole account, and the words may name what the cut keeps out, a
- *  value of another mind's row among it. A refusal, which fails the same asked again (`retryable: false`,
+/** The Analytics SQL binding's error as ours, with Cloudflare's own words after ours, for every
+ *  dataset. The binding reads the whole account, so the words of an error that a row raised may
+ *  quote a value of a row that the cut keeps out, another mind's among them: the minds of one
+ *  account trust each other (Jonas, 4 Dec 2026: "we do want error text to be maximally verbose if
+ *  it might help. the minds trust each other already"). The rows that a query answers stay cut. A refusal, which fails the same asked again (`retryable: false`,
  *  https://developers.cloudflare.com/workers/runtime-apis/bindings/analytics-sql/#errors), is
  *  INVALID_INPUT; a failure that may pass asked again keeps workerd's `retryable` stamp, so the
  *  hop reads it as the platform's (iterate/lib `failureKind`). */
-function storeError(error: unknown, dataset: TelemetryDataset): Error {
+function storeError(error: unknown): Error {
   const { retryable, message } = StoreError.parse(error instanceof Object ? error : {});
   const code = cloudflareCodeOf(error);
   const coded = code === undefined ? "" : ` (Cloudflare's code ${code})`;
-  const said = dataset === "metrics" ? saidBy("Cloudflare's Analytics SQL", message || "") : "";
+  const said = saidBy("Cloudflare's Analytics SQL", message || "");
   const withCode = <T extends Error>(ours: T) =>
     code === undefined ? ours : Object.assign(ours, { cloudflareCode: code });
   if (retryable === false) {

@@ -76,10 +76,12 @@ as `NOW() - INTERVAL '10' MINUTE`; `toDateTime('…')` is refused (measured 22 N
 the key; `IS NULL` on one is refused. Every row of the logs carries the full URL with its query
 string, in `url`, `message` and `error`.
 
-**Errors.** Over `metrics`, where every row is the mind's, Cloudflare's own words follow ours:
-"… Cloudflare's Analytics SQL said: …". Over the other datasets Cloudflare's own words never come
-back: the binding reads the whole account, and they could name what the cut keeps out. They are
-never logged. A refused query throws `INVALID_INPUT` with a fixed sentence: `MAX` or `MIN` on a
+**Errors.** Cloudflare's own words follow ours, for every dataset: "… Cloudflare's Analytics SQL
+said: …", on one line and at most 2,000 characters. The binding reads the whole account, so the
+words of an error that a row raised (a cast or a parse that failed) may quote a value of a row
+that the cut keeps out, another mind's on the same account among them: the minds of one account
+trust each other. Put no mind that the others must not read on an account with them. The rows
+that a query answers stay cut, and the words are never logged. A refused query throws `INVALID_INPUT` with a fixed sentence: `MAX` or `MIN` on a
 sampled dataset (use `APPROX_MAX` or `APPROX_MIN`), a column that the dataset does not have, a
 function that Analytics SQL does not support, a time range over what one query reads, or a
 subquery. Any other refusal says "refused the query", with Cloudflare's numeric code when it has
