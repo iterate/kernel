@@ -193,6 +193,11 @@ const SNAPSHOT_ROW_TYPES: ReadonlySet<string> = new Set([
   "events.iterate.com/itx/ingress-configured",
 ]);
 
+const sharedNamedWorkersByEnv = new WeakMap<
+  object,
+  Map<string, { at: string; spec: unknown; vouched: boolean; validUntil: number }>
+>();
+
 export class IterateContextDurableObject extends DurableObject<Env> {
   readonly #durableObjectAddress = iterateContextAddressOf(this.ctx);
   readonly #implicitRoots = implicitRootsAt(this.#durableObjectAddress.path);
@@ -1731,12 +1736,36 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     const rules = this.#stream.coreReducedState.itxExpressionRewriteRules;
     const key = JSON.stringify(source);
     let known = this.#namedWorkers.get(key);
-    if (!known || known.rules !== rules || Date.now() >= known.validUntil) {
-      const resolved = await this.#callerStorage.run(
-        { principal: null, cause: this.#caller.cause },
-        () => this.#itxExpressionResolver.namedWorker(source),
-      );
-      known = { rules, ...resolved };
+    const now = Date.now();
+    if (!known || known.rules !== rules || now >= known.validUntil) {
+      // Root-anchored expressions (`["itx", ["cd", "/"], ...]`) on a context with no own rewrite
+      // rules resolve identically across every context DO on this isolate until `validUntil`.
+      const rootAnchored =
+        Object.keys(rules).length === 0 &&
+        Array.isArray(source) &&
+        source[0] === "itx" &&
+        Array.isArray(source[1]) &&
+        source[1][0] === "cd" &&
+        source[1][1] === "/";
+      let sharedCache = rootAnchored ? sharedNamedWorkersByEnv.get(this.env) : undefined;
+      const shared = sharedCache?.get(key);
+      if (shared && now < shared.validUntil) {
+        known = { rules, ...shared };
+      } else {
+        const resolved = await this.#callerStorage.run(
+          { principal: null, cause: this.#caller.cause },
+          () => this.#itxExpressionResolver.namedWorker(source),
+        );
+        known = { rules, ...resolved };
+        if (rootAnchored) {
+          if (!sharedCache) {
+            sharedCache = new Map();
+            sharedNamedWorkersByEnv.set(this.env, sharedCache);
+          }
+          if (sharedCache.size >= 100) sharedCache.clear();
+          sharedCache.set(key, resolved);
+        }
+      }
       if (this.#namedWorkers.size >= 100) this.#namedWorkers.clear();
       this.#namedWorkers.set(key, known);
     }

@@ -167,8 +167,15 @@ type MaterializedFacet = {
   generation: FacetGeneration;
   recordLoadedIdentity?: () => void;
   loaderId?: string;
+  exportName?: string;
   openCapabilities?: () => Promise<void>;
+  openAndCall?: (cause: unknown, steps: ItxExpression, onBehalfOf?: OnBehalfOf) => Promise<unknown>;
 };
+
+// `static publicMethods` / `personMethods` are compile-time static properties of `(loaderId, exportName)`,
+// so caching at isolate scope avoids a redundant `listPublicMethods` RPC on every cold context DO.
+const LISTED_METHODS_CACHE_MAX = 500;
+const listedMethodsByLoaderId = new Map<string, readonly string[]>();
 
 export class FacetHost {
   readonly #deps: FacetHostDeps;
@@ -191,8 +198,6 @@ export class FacetHost {
     FacetHandle,
     { name: string; spec: FacetSpec | undefined }
   >();
-  // a publication that changes the code changes the identity, and with it the lists
-  readonly #listedMethodsByLoaderId = new Map<string, readonly string[]>();
   readonly #loaderIdByName = new Map<string, string>();
   readonly #namedWorkerInstalled = new Map<string, NamedWorkerStarted>();
   readonly #ranThisIncarnation = new Set<string>();
@@ -837,8 +842,8 @@ export class FacetHost {
     name: string,
     list: "listPublicMethods" | "listPersonMethods",
   ) {
-    const key = `${list} ${materialized.loaderId!}`;
-    let methods = this.#listedMethodsByLoaderId.get(key);
+    const key = `${list} ${materialized.loaderId!} ${materialized.exportName ?? ""}`;
+    let methods = listedMethodsByLoaderId.get(key);
     if (methods) return methods;
     try {
       methods = z
@@ -848,7 +853,8 @@ export class FacetHost {
       if (!isMissingRpcMethod(error, list)) throw error;
       methods = [];
     }
-    this.#listedMethodsByLoaderId.set(key, methods);
+    if (listedMethodsByLoaderId.size >= LISTED_METHODS_CACHE_MAX) listedMethodsByLoaderId.clear();
+    listedMethodsByLoaderId.set(key, methods);
     return methods;
   }
 
@@ -1021,8 +1027,6 @@ export class FacetHost {
             name,
             changed: loadedIdentityChanges(previousLoaderId, loaderId),
           });
-          this.#listedMethodsByLoaderId.delete(`listPublicMethods ${previousLoaderId}`);
-          this.#listedMethodsByLoaderId.delete(`listPersonMethods ${previousLoaderId}`);
           const abort = () => this.#abortForRestart(name, "loaded identity changed");
           if (platformStart) abort();
           else {
@@ -1080,6 +1084,38 @@ export class FacetHost {
             ...(sharedFacet ? [this.#deps.itxEntrypoint(true)] : []),
           );
         };
+    const openAndCall = firstPartyClassName
+      ? undefined
+      : async (cause: unknown, steps: ItxExpression, onBehalfOf?: OnBehalfOf) => {
+          const opener = facet as unknown as {
+            openAndCall?: (
+              itx: Fetcher,
+              root: Fetcher | undefined,
+              cause: unknown,
+              steps: ItxExpression,
+              onBehalfOf?: OnBehalfOf,
+            ) => Promise<unknown>;
+          };
+          if (typeof opener.openAndCall === "function") {
+            return await opener.openAndCall(
+              this.#deps.itxEntrypoint(false),
+              sharedFacet ? this.#deps.itxEntrypoint(true) : undefined,
+              cause,
+              steps,
+              ...(onBehalfOf ? [onBehalfOf] : []),
+            );
+          }
+          await openCapabilities!();
+          return await (
+            facet as unknown as {
+              callWithCause(
+                cause: unknown,
+                steps: ItxExpression,
+                onBehalfOf?: OnBehalfOf,
+              ): Promise<unknown>;
+            }
+          ).callWithCause(cause, steps, ...(onBehalfOf ? [onBehalfOf] : []));
+        };
     return {
       facet,
       retireLoadedIdentity,
@@ -1087,7 +1123,9 @@ export class FacetHost {
       generation: this.#facetGeneration(name),
       recordLoadedIdentity,
       loaderId: materializedLoaderId,
+      exportName: facetStartupMemo?.className,
       openCapabilities,
+      openAndCall,
     };
   }
 
@@ -1138,16 +1176,37 @@ export class FacetHost {
   }
 
   async #call(
-    { facet, startupFailed, generation, openCapabilities }: MaterializedFacet,
+    { facet, startupFailed, generation, openCapabilities, openAndCall }: MaterializedFacet,
     name: string,
     itxExpressionSteps: ItxExpression,
     { watchdogMs, onTimeout }: FacetCallWatchdog,
   ): Promise<unknown> {
+    const firstStep = itxExpressionStepName(itxExpressionSteps[0]);
+    const isMethodListQuery =
+      itxExpressionSteps.length === 1 &&
+      (firstStep === "listPublicMethods" || firstStep === "listPersonMethods");
     const invokeOnce = async (): Promise<unknown> => {
       // Every step the walk went past holds a session onto the facet, and so this actor, until disposed.
       const rpcSessionsSteppedPast: unknown[] = [];
       const call = (async () => {
-        if (openCapabilities && !this.#openedGenerations.has(generation)) {
+        if (!isMethodListQuery && openCapabilities && !this.#openedGenerations.has(generation)) {
+          // Fast path: collapse `open(itx, root?)` + `callWithCause(...)` into a single DO RPC.
+          if (
+            openAndCall &&
+            itxExpressionSteps.length === 1 &&
+            Array.isArray(itxExpressionSteps[0]) &&
+            itxExpressionSteps[0][0] === "callWithCause"
+          ) {
+            const [, cause, innerSteps, onBehalfOf] = itxExpressionSteps[0] as [
+              "callWithCause",
+              unknown,
+              ItxExpression,
+              OnBehalfOf?,
+            ];
+            const value = await openAndCall(cause, innerSteps, onBehalfOf);
+            this.#openedGenerations.add(generation);
+            return { value };
+          }
           await openCapabilities();
           this.#openedGenerations.add(generation);
         }

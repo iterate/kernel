@@ -368,6 +368,7 @@ export function hosts(code: Record<string, unknown>, moduleName?: string) {
     #root?: ItxEntrypointService;
     #made?: Record<string, unknown>;
     #isOldDurableObject = false;
+    #initGates: Promise<unknown>[] = [];
 
     #resolveExport(): { exported: unknown; exportName: string } {
       const exportName = this.ctx.props.export;
@@ -384,6 +385,21 @@ export function hosts(code: Record<string, unknown>, moduleName?: string) {
       // gate started by the constructor holds the very next RPC call (just as when workerd
       // constructed the class directly).
       callInProgress.run({ itx }, () => this.#target());
+    }
+
+    async openAndCall(
+      itx: ItxEntrypointService,
+      root: ItxEntrypointService | undefined,
+      cause: unknown,
+      steps: RpcSteps,
+      onBehalfOf?: OnBehalfOf,
+    ): Promise<unknown> {
+      if (!this.#itx) this.open(itx, root);
+      if (this.#initGates.length > 0) {
+        const gates = this.#initGates.splice(0);
+        await Promise.all(gates);
+      }
+      return await this.callWithCause(cause, steps, onBehalfOf);
     }
 
     #requireOpen(): ItxEntrypointService {
@@ -429,7 +445,11 @@ export function hosts(code: Record<string, unknown>, moduleName?: string) {
         storage: this.ctx.storage,
         sql: this.ctx.storage.sql,
         kv: this.ctx.storage.kv,
-        blockConcurrencyWhile: (callback) => this.ctx.blockConcurrencyWhile(callback),
+        blockConcurrencyWhile: (callback) => {
+          const gate = this.ctx.blockConcurrencyWhile(callback);
+          this.#initGates.push(gate);
+          return gate;
+        },
         ...(fedByPushes && { fedByPushes }),
         ...(codeId !== undefined && { codeId }),
       };
