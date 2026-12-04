@@ -3,7 +3,7 @@
 import * as cloudflareWorkers from "cloudflare:workers";
 import { RpcTarget as WorkersRpcTarget } from "cloudflare:workers";
 import { failureKind, RELAY_BURST, retryPlatformFailures } from "iterate/platform-retry";
-import { codedError } from "iterate/lib";
+import { codedError, errorCode } from "iterate/lib";
 import type { StreamEventInput } from "iterate/stream/processor";
 import { itxExpressionStepName, type ItxExpression, walkStepsOnRpcStub } from "iterate/expression";
 import { formatTraceparent, sanitizeRemoteFrames } from "../handoff.ts";
@@ -147,13 +147,17 @@ class LentRpcStub extends WorkersRpcTarget {
   }
 }
 
-async function withRemoteSpan<T>(
+// A call that fails is the caller's to report: the context hears the rejection and decides. So
+// the span says how the call ended in attributes and never `recordException`s: Cloudflare writes
+// each recorded exception as an error log line, and a lend that ended mid-call (a closed tab, a
+// client that stopped answering) is an everyday end, not a fault of this Worker.
+export async function withRemoteSpan<T>(
   kind: "rpc" | "fetch",
   rpcStubKey: string,
   steps: ItxExpression,
   fn: (traceparent: string | undefined, span: Span | undefined) => Promise<T>,
+  tracing: Pick<Tracing, "enterSpan"> | undefined = cloudflareWorkers.tracing,
 ): Promise<T> {
-  const tracing = cloudflareWorkers.tracing;
   if (!tracing?.enterSpan) return await fn(undefined, undefined);
   const op =
     steps
@@ -169,9 +173,15 @@ async function withRemoteSpan<T>(
     });
     const traceparent = formatTraceparent(span.spanContext());
     try {
-      return await fn(traceparent, span);
+      const answer = await fn(traceparent, span);
+      span.setAttributes({ "iterate.remote_outcome": "ok" });
+      return answer;
     } catch (error) {
-      if (error instanceof Error) span.recordException(error);
+      const code = errorCode(error);
+      span.setAttributes({
+        "iterate.remote_outcome": code === "RPC_STUB_OFFLINE" ? "offline" : "error",
+        "iterate.remote_error_code": typeof code === "string" ? code.slice(0, 64) : undefined,
+      });
       throw error;
     }
   });
