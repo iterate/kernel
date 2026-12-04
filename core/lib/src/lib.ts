@@ -377,43 +377,124 @@ export function jsonEqual(a: unknown, b: unknown): boolean {
  *  Objects recurse per key; arrays get the chat-log fast paths (pure append → `add …/-` ops,
  *  pure tail-truncate → `remove` ops) and are replaced wholesale on any middle divergence —
  *  the LiveView trade: optimize the growing log, full-render the rewrite.
- *  Both sides are JSON-normalized first — the wire is JSON, so the diff must see exactly what
- *  the wire will carry: undefined-valued keys vanish, Dates become their ISO strings, array
- *  holes become null. Diffing what you didn't normalize is how a Date change goes silent. */
+ *  The diff is over what the wire will carry, which is JSON: undefined-valued keys vanish, Dates
+ *  become their ISO strings, array holes become null. Diffing what you didn't normalize is how a
+ *  Date change goes silent.
+ *  IT COSTS BY THE CHANGE, not by the value: a part that is the SAME object on both sides is the
+ *  same JSON and is never read (a producer builds a new value around what it did not change), and
+ *  plain JSON data is walked as it is. Only a member that JSON would change (see `plain`) takes
+ *  the stringify→parse round trip, and so does each value that goes into an op. */
 export function diff(a: unknown, b: unknown): PatchOp[] | undefined {
-  // stringify can itself return undefined (a bare function, toJSON() → undefined) — parse
-  // would then throw SyntaxError('"undefined" is not valid JSON'); treat those as absent.
-  const json = (v: unknown) => {
-    const s = JSON.stringify(v);
-    return s ? (JSON.parse(s) as unknown) : undefined;
-  };
+  if (Object.is(a, b)) return undefined;
+  if (plain(a) && plain(b)) return walk(a, b, "");
   return walk(json(a), json(b), "");
 }
 
-function walk(a: unknown, b: unknown, path: string): PatchOp[] | undefined {
-  if (jsonEqual(a, b)) return undefined;
+/** `v` as the wire carries it. Stringify can itself return undefined (a bare function,
+ *  toJSON() → undefined) — parse would then throw SyntaxError('"undefined" is not valid JSON');
+ *  treat those as absent. */
+const json = (v: unknown): unknown => {
+  const s = JSON.stringify(v);
+  return s ? (JSON.parse(s) as unknown) : undefined;
+};
+
+/** Whether JSON carries `v` as it is, as far as `v` itself says (its members answer for
+ *  themselves): null, a string, a boolean, a finite number, an array, or an object literal with no
+ *  toJSON. NOT plain: undefined, a function, a symbol, a BigInt, NaN and the infinities, a Date, a
+ *  Map, any instance of a class. */
+function plain(v: unknown): boolean {
+  if (typeof v !== "object") {
+    return typeof v === "string" || typeof v === "boolean" || Number.isFinite(v);
+  }
+  if (!v) return true;
+  if (typeof (v as { toJSON?: unknown }).toJSON === "function") return false;
+  if (Array.isArray(v)) return true;
+  const proto: unknown = Object.getPrototypeOf(v);
+  return proto === Object.prototype || !proto;
+}
+
+/** A plain array as `walk` and `same` may read it beside `other`: itself when each member is
+ *  plain, else a copy with each member that is not plain as the wire carries it (null when the
+ *  wire has nothing for it; a hole is one of these). A member that is the same object at its
+ *  place in `other` is not looked at: it is the same there, whatever the wire makes of it. */
+function items(v: unknown[], other: unknown[]): unknown[] {
+  const asIs = (m: unknown, i: number) => (i < other.length && Object.is(m, other[i])) || plain(m);
+  let at = 0;
+  while (at < v.length && asIs(v[at], at)) at++;
+  if (at === v.length) return v;
+  return Array.from(v, (m, i) => (asIs(m, i) ? m : (json(m) ?? null)));
+}
+
+/** The same for a plain object, with its keys (read once: a large object's keys are most of what
+ *  a small change costs). A member that the round trip leaves nothing of is no key of the copy. */
+function fields(
+  v: Record<string, unknown>,
+  other: Record<string, unknown>,
+): [Record<string, unknown>, string[]] {
+  const asIs = (m: unknown, k: string) =>
+    (Object.is(m, other[k]) && Object.hasOwn(other, k)) || plain(m);
+  const keys = Object.keys(v);
+  if (keys.every((k) => asIs(v[k], k))) return [v, keys];
+  // fromEntries defines each key, so a key "__proto__" stays a key
+  const copy = Object.fromEntries(
+    keys.flatMap((k) => {
+      // a member that is as it is stays, even one that the wire has nothing for (undefined,
+      // the same in `other`): `other` keeps it too, whether it is read as it is or copied
+      const kept = asIs(v[k], k);
+      const m = kept ? v[k] : json(v[k]);
+      return !kept && m === undefined ? [] : [[k, m]];
+    }),
+  );
+  return [copy, Object.keys(copy)];
+}
+
+/** `jsonEqual` of what the wire carries of two plain values. */
+function same(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
   if (Array.isArray(a) && Array.isArray(b)) {
-    const shared = Math.min(a.length, b.length);
-    let p = 0;
-    while (p < shared && jsonEqual(a[p], b[p])) p++;
-    if (p === a.length) return b.slice(p).map((value) => ({ op: "add", path: `${path}/-`, value }));
-    if (p === b.length)
-      return a
-        .slice(p)
-        .map((_, i) => ({ op: "remove", path: `${path}/${a.length - 1 - i}` }) as const);
-    return [{ op: "replace", path, value: b }];
+    const [xs, ys] = [items(a, b), items(b, a)];
+    return xs.length === ys.length && xs.every((v, i) => same(v, ys[i]));
   }
   if (isRecord(a) && isRecord(b)) {
+    const [[ra, ka], [rb, kb]] = [fields(a, b), fields(b, a)];
+    return ka.length === kb.length && ka.every((k) => Object.hasOwn(rb, k) && same(ra[k], rb[k]));
+  }
+  return a === b; // -0 and 0 are one number on the wire
+}
+
+/** The ops `a → b` of two plain values. A value in an op goes through the round trip: only its
+ *  top is known to be plain. */
+function walk(a: unknown, b: unknown, path: string): PatchOp[] | undefined {
+  if (Object.is(a, b)) return undefined;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    const [xs, ys] = [items(a, b), items(b, a)];
+    const shared = Math.min(xs.length, ys.length);
+    let p = 0;
+    while (p < shared && same(xs[p], ys[p])) p++;
+    if (p === xs.length)
+      return p === ys.length
+        ? undefined
+        : ys.slice(p).map((value) => ({ op: "add", path: `${path}/-`, value: json(value) }));
+    if (p === ys.length)
+      return xs
+        .slice(p)
+        .map((_, i) => ({ op: "remove", path: `${path}/${xs.length - 1 - i}` }) as const);
+    return [{ op: "replace", path, value: json(ys) }];
+  }
+  if (isRecord(a) && isRecord(b)) {
+    const [[ra, ka], [rb, kb]] = [fields(a, b), fields(b, a)];
     const ops: PatchOp[] = [];
-    for (const k of Object.keys(a))
-      if (!Object.hasOwn(b, k)) ops.push({ op: "remove", path: `${path}/${escape(k)}` });
-    for (const k of Object.keys(b)) {
-      if (!Object.hasOwn(a, k)) ops.push({ op: "add", path: `${path}/${escape(k)}`, value: b[k] });
-      else ops.push(...(walk(a[k], b[k], `${path}/${escape(k)}`) ?? []));
+    for (const k of ka)
+      if (!Object.hasOwn(rb, k)) ops.push({ op: "remove", path: `${path}/${escape(k)}` });
+    for (const k of kb) {
+      if (!Object.hasOwn(ra, k))
+        ops.push({ op: "add", path: `${path}/${escape(k)}`, value: json(rb[k]) });
+      else if (!Object.is(ra[k], rb[k]))
+        ops.push(...(walk(ra[k], rb[k], `${path}/${escape(k)}`) ?? []));
     }
     return ops.length ? ops : undefined;
   }
-  return [{ op: "replace", path, value: b }];
+  return a === b ? undefined : [{ op: "replace", path, value: json(b) }];
 }
 
 /** Apply a patch non-mutatingly (clone-then-mutate). The client half of `diff` — exported

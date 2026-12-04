@@ -2028,8 +2028,8 @@ test("a kept chain of a large value: the value is written in parts and again onl
     value = { ...value, [key]: { ...value[key]!, n: value[key]!.n + 1 } };
     live.set(value);
   };
-  // FEW SETS: each one diffs the whole value, about 20 ms of a sandbox's processor, and 110 of
-  // them passed the 5 s of a test when the other packages' tests ran beside this one
+  // each set costs by its change (the rows that it did not change are the same objects, and the
+  // diff reads none of them): about 2 ms of a sandbox's processor, where the whole value took 20
   for (let i = 0; i < 10; i++) bump(i);
   expect(baseRev()).toBe(start); // 10 small patches: the value was not written again
   expect(count("live_state_patches")).toBe(10);
