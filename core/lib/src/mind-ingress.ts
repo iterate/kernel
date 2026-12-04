@@ -34,6 +34,15 @@ export const ITERATE_SERVE_HEADER = "x-iterate-serve";
  *  in its place (`ITERATE_SERVE_HEADER`) only when it holds the same token in this header. */
 export const ITERATE_SERVE_TOKEN_HEADER = "x-iterate-serve-token";
 
+/** WHO VISITS, AS THE PLATFORM SIGNED IT: on the Request that the platform hands to the code its
+ *  ingress names, and on no other, beside the handoff token. It names the visitor of that one
+ *  request (the member and their grant, the signed-in person, or another mind) under the mind's
+ *  signing key, for a minute. The config hands it back to the platform alone, on the Request of
+ *  `itx.workers.get(spec).fetchAsVisitor(request)`: the platform then tells the loaded worker who
+ *  visits, as it told the config. No code reads it or writes one: the kernel takes it off every
+ *  Request that code sends on, and trusts none that its key did not sign. */
+export const ITERATE_VISITOR_HEADER = "x-iterate-visitor";
+
 /** The context path a `person-itx` answer names: the one context the person's socket reaches. */
 export const ITERATE_SERVE_CONTEXT_HEADER = "x-iterate-serve-context";
 

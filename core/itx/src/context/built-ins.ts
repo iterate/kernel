@@ -1,4 +1,5 @@
 import { codedError, errorCode, jsonEqual } from "iterate/lib";
+import { ITERATE_VISITOR_HEADER } from "iterate/mind-ingress";
 import { isMindControlPlaneHostname, isMindId } from "iterate/signed";
 import { z } from "zod";
 import type { StreamEvent, StreamEventInput } from "iterate/stream/processor";
@@ -49,6 +50,8 @@ import {
   requestForLoadedCode,
   stampCallerHeaders,
   terminalFetchOf,
+  visitorOfToken,
+  visitorToken,
 } from "./rpc-stubs.ts";
 import { refuseMoreArguments } from "./held-verbs.ts";
 import { StaleTable } from "./rule-snapshots.ts";
@@ -714,7 +717,10 @@ export function workersRoot(deps: {
           throw new Error(
             `workers.get(spec).${print(methodSteps)}: a WorkerEntrypoint exposes flat methods`,
           );
-        const [method, ...callArgs] = call;
+        const [calledAs, ...callArgs] = call;
+        // `fetchAsVisitor(request)` is a `fetch` of the worker that names the visitor (below)
+        const asVisitor = calledAs === "fetchAsVisitor";
+        const method = asVisitor ? "fetch" : calledAs;
         // `processMindEvent` is `deliverEvent`'s to call, with the mind the platform read off the
         // event's signer: a direct call could name any mind. `email` is the name of a Worker's
         // native mail handler, which a loaded worker never gets.
@@ -738,7 +744,22 @@ export function workersRoot(deps: {
         const cause = deps.cause();
         const callerPath = deps.caller().path || path;
         const args =
-          method === "fetch" ? [requestForLoadedCode(callArgs, deps.caller(), cause)] : callArgs;
+          method === "fetch"
+            ? [
+                asVisitor
+                  ? requestForLoadedCode(
+                      callArgs,
+                      await visitorOfFetchAsVisitor(callArgs, deps.caller()),
+                      cause,
+                    )
+                  : requestForLoadedCode(
+                      callArgs,
+                      deps.caller(),
+                      cause,
+                      await visitorTokenOfHandoff(deps.caller()),
+                    ),
+              ]
+            : callArgs;
         // one-event hooks are the delivery loop's to call, as a subscriber's `deliverEvent` is
         if (method === "deliverEvent" || method === "processEvent")
           await assertDeliveryCaller(
@@ -827,9 +848,56 @@ export function workersRoot(deps: {
             throw isLoadedWorkerPlatformFailure(failure) ? unavailableNow(failure) : failure;
           });
         }
-      });
+        // the cast: an InvokeHandle answers every method name, `fetchAsVisitor` among them
+      }) as ReturnType<BuiltInScope["workers"]["get"]>;
     },
   };
+}
+
+/** The signed visitor for the Request of the ingress row's target (`Caller.serveToken` is set
+ *  there alone), or none: a host with no signing key hands over no visitor. */
+async function visitorTokenOfHandoff(caller: Caller): Promise<string | undefined> {
+  const { signingSecret } = itxHost();
+  if (!caller.serveToken || !signingSecret) return undefined;
+  return visitorToken(caller, await signingSecret(), Date.now());
+}
+
+/** WHO A WORKER IS TOLD VISITS, in `workers.get(spec).fetchAsVisitor(request)`: the visitor of the
+ *  request that the platform handed to the config, read from the platform's own signed word on
+ *  `request` (./rpc-stubs.ts `visitorToken`), never from a header that code wrote. The loaded
+ *  worker's guards (iterate/sdk `auth`) then answer as the config's do. THE MIND'S PUBLISHED
+ *  CONFIG ALONE CALLS IT (`Caller.config`): the Worker that the config pointer names, and a worker
+ *  loaded from the config's own source by its name, whatever its `mainModule` (`vouched` above:
+ *  the same code that members published). A script, and a worker of any other source, is refused,
+ *  so a token that such code came by names nobody to anyone. It gives the worker no reach: its
+ *  `env.ITX` is what the loader gave it, and the Request carries no handoff token, so its answer
+ *  asks the platform for nothing. */
+async function visitorOfFetchAsVisitor(callArgs: unknown[], caller: Caller): Promise<Caller> {
+  const verb = "workers.get(spec).fetchAsVisitor(request)";
+  if (!caller.config)
+    throw codedError("FORBIDDEN", `${verb}: only the mind's published config calls it`);
+  const [request, ...more] = callArgs;
+  if (!(request instanceof Request) || more.length > 0)
+    throw codedError(
+      "INVALID_INPUT",
+      `${verb}: one Request, made from the one that the platform handed to the config's fetch`,
+    );
+  const { signingSecret } = itxHost();
+  if (!signingSecret) throw codedError("UNAVAILABLE", `${verb}: this host signs no visitor`);
+  const token = request.headers.get(ITERATE_VISITOR_HEADER);
+  // the platform signs the visitor for the ingress row's target alone (`visitorTokenOfHandoff`)
+  if (token === null)
+    throw codedError(
+      "FORBIDDEN",
+      `${verb}: the Request holds no ${ITERATE_VISITOR_HEADER}. The platform signs one on the Request that its ingress hands to the config, and on no other: a request that reached the config by a fetch route or from other loaded code has none, and neither has a Request made without the headers of the one that the config's fetch got`,
+    );
+  const visitor = await visitorOfToken(token, await signingSecret(), Date.now());
+  if (!visitor)
+    throw codedError(
+      "FORBIDDEN",
+      `${verb}: the ${ITERATE_VISITOR_HEADER} of the Request is not the platform's, or has ended: keep the headers of the Request that the config's fetch got, and call at once`,
+    );
+  return visitor;
 }
 
 // Delivery authority is read per call, never the one `caller` carried: the delivery loop evaluates

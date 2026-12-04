@@ -2738,14 +2738,28 @@ export interface IterateContextApi {
     /** A stateless worker loaded from `spec`: `mainModule` loads that module of the source as its
      *  entry in place of package.json's `main`. `source` is as `FacetSpec`'s: an expression with no
      *  `cacheKey` is the NAME of a loaded worker (`itx.cd('/').config`), whose code each call loads,
-     *  `mainModule` as the mind's publication of it recorded it. */
+     *  `mainModule` as the mind's publication of it recorded it.
+     *
+     *  `.fetch(request)` tells the worker who asks from the call's own caller: loaded code names
+     *  nobody. `.fetchAsVisitor(request)` is for THE MIND'S PUBLISHED CONFIG ALONE, to hand a
+     *  visitor's request on to an app: make `request` from the one that the config's `fetch` got,
+     *  with its headers, and call at once. The platform reads the visitor of that request from its
+     *  own signed word on it (iterate/mind-ingress `ITERATE_VISITOR_HEADER`) and tells the app, so
+     *  `this.auth` there (iterate/sdk `auth`: `require`, `requirePerson`, `person`, `principal`)
+     *  answers as it does in the config. A worker loaded from the config's own source by its name
+     *  (`source: itx.cd('/').config`, with any `mainModule`) is the config here; any other caller
+     *  is refused. The app's answer asks the
+     *  platform for no handoff (`auth.itx` and its like stay the config's). The signed word stands
+     *  for a minute and is bound to no one call: the config may hand one visitor's request on to
+     *  several workers in that time. `fetchAsVisitor` is the platform's name on every such handle:
+     *  a loaded worker's own method of that name cannot be called. */
     get(spec: {
       source: WorkerSource;
       cacheKey?: string;
       mainModule?: string;
       className?: string;
       props?: unknown;
-    }): InvokeHandle;
+    }): InvokeHandle & { fetchAsVisitor(request: Request): Promise<Response> };
   };
   /** HTTP WEBHOOKS, the target of a fan-out row that sends each event to another server, Stripe's
    *  way: `webhooks.get({ url, signingSecret? }).deliverEvent` POSTs the event as JSON from this

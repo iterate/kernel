@@ -13,10 +13,12 @@ import {
   fetchStepsForLoadedCode,
   parseFetchExpression,
   RpcStubDirectory,
+  visitorToken,
 } from "./context/rpc-stubs.ts";
 import { statelessResolverFor } from "./context/stateless-context.ts";
 import { defineItxHost } from "./host.ts";
 import { causeOfOwnRequest, newChain, parseCause } from "./cause.ts";
+import { signClaims } from "./caller.ts";
 import {
   IterateContextRpcTarget,
   statelessExpressionFetch,
@@ -27,6 +29,8 @@ import { SessionTeardown } from "./session.ts";
 
 const CONTROL_PLANE_HOSTNAME = "x-iterate-control-plane-hostname";
 const SERVE_TOKEN = "x-iterate-serve-token";
+const VISITOR_TOKEN = "x-iterate-visitor";
+const SIGNING_SECRET = "the signing secret of this file's host";
 const OWNER = {
   userId: "user_owner",
   email: "owner@example.com",
@@ -448,7 +452,8 @@ test("the handoff token is on the Request that the ingress hands over, and on no
     }),
     caller: { principal: MEMBER },
   });
-  expect({ ...((await answer.json()) as object), egressedTokens }).toEqual({
+  const { got, nextGot } = (await answer.json()) as { got: string; nextGot: string };
+  expect({ got, nextGot, egressedTokens }).toEqual({
     got: expect.stringMatching(/^[0-9a-f-]{36}$/),
     nextGot: "",
     egressedTokens: [null],
@@ -485,6 +490,157 @@ test("a fetch route for members refuses another mind with the answer that nobody
   const byMind = await answerTo(mindStamped());
   expect(byMind).toEqual(await answerTo({}));
   expect(byMind).toMatchObject({ status: 401 });
+});
+
+// THE CONFIG HANDS A VISITOR'S REQUEST ON TO AN APP (`workers.get(spec).fetchAsVisitor(request)`).
+// A call that the config makes names no visitor, so the kernel reads the visitor from its own
+// signed word on the Request that it handed to the config, and tells the app as it told the config.
+test.for<{ who: string; caller: Parameters<typeof serveHostRequest>[0]["caller"] }>([
+  { who: "a member", caller: { principal: MEMBER_OF_FILE(), grant: "grant_1", person: OWNER } },
+  { who: "a person who is no member", caller: { principal: null, person: VISITOR } },
+  { who: "a guest", caller: { principal: null, person: GUEST_OF_FILE() } },
+  { who: "another mind", caller: { principal: null, mind: MIND_OF_FILE() } },
+  { who: "nobody", caller: { principal: null } },
+])(
+  "an app that the config hands $who's request to with fetchAsVisitor is told who visits as the config was, whatever the request said, and gets neither token",
+  async ({ caller }) => {
+    const config = await handedOn({ ...FORGED }, caller);
+    const { stamps: configStamps } = handedOnConfigGot!;
+    expect(config.status).toBe(200);
+    expect(await config.json()).toEqual({
+      stamps: configStamps,
+      visitor: null,
+      token: null,
+    });
+    expect(configStamps).toEqual({
+      ...NOBODY,
+      ...(caller.principal && { "x-itx-principal": JSON.stringify(caller.principal) }),
+      ...(caller.grant && { "x-itx-grant": caller.grant }),
+      ...(caller.person && { "x-itx-person": JSON.stringify(caller.person) }),
+      ...(caller.mind && { "x-itx-mind": JSON.stringify(caller.mind) }),
+    });
+  },
+);
+
+test("a guest's request that the config hands on is a guest's in the app: a guard takes them only where it says { guests: true }", async () => {
+  const guest = GUEST_OF_FILE();
+  await (await handedOn({}, { principal: null, person: guest })).text();
+  const { auth } = new (class extends IterateConfigEntrypoint {
+    override async email() {}
+    override async processEvent() {}
+    override fetch() {
+      return new Response("Not found\n", { status: 404 });
+    }
+  })({} as never, {} as never);
+  const inApp = lastRequest!;
+  expect({
+    url: inApp.url,
+    person: auth.person(inApp),
+    personWithGuests: auth.person(inApp, { guests: true }),
+    requirePerson: auth.requirePerson(inApp)?.status,
+    requirePersonWithGuests: auth.requirePerson(inApp, { guests: true }),
+    require: auth.require(inApp)?.status,
+    principal: auth.principal(inApp),
+  }).toEqual({
+    url: "https://app.example.org/seen",
+    person: null,
+    personWithGuests: guest,
+    requirePerson: expect.any(Number),
+    requirePersonWithGuests: null,
+    require: 401,
+    principal: null,
+  });
+});
+
+test("another mind's request that the config hands on is a mind's in the app, never a member's", async () => {
+  await (await handedOn({}, { principal: null, mind: MIND_OF_FILE() })).text();
+  expect(stampedCallerOf(lastRequest!)).toEqual({
+    principal: null,
+    mind: MIND_OF_FILE(),
+    grant: undefined,
+    person: undefined,
+  });
+});
+
+test.for<{ what: string; headers: Record<string, string>; code: string }>([
+  {
+    what: "by a worker that is not the config, with the config's own Request",
+    headers: { "x-test-as": "loaded" },
+    code: "FORBIDDEN",
+  },
+  { what: "with no token", headers: { "x-test-token": "none" }, code: "FORBIDDEN" },
+  {
+    what: "with a token that code wrote",
+    headers: { "x-test-token": "forged" },
+    code: "FORBIDDEN",
+  },
+  {
+    what: "with a token of another key",
+    headers: { "x-test-token": "other-key" },
+    code: "FORBIDDEN",
+  },
+  {
+    what: "with a token of the same key that was signed for another purpose",
+    headers: { "x-test-token": "other-purpose" },
+    code: "FORBIDDEN",
+  },
+  {
+    what: "with a token that has ended",
+    headers: { "x-test-token": "ended" },
+    code: "FORBIDDEN",
+  },
+  {
+    what: "with a second argument",
+    headers: { "x-test-more": "1" },
+    code: "INVALID_INPUT",
+  },
+])("fetchAsVisitor $what is refused, and no worker is called", async ({ headers, code }) => {
+  const answer = await handedOn(
+    { ...headers, "x-itx-person": JSON.stringify(OWNER) },
+    { principal: MEMBER_OF_FILE(), person: OWNER },
+  );
+  const { refused } = (await answer.json()) as { refused: string };
+  expect({ refused, reached: new URL(lastRequest!.url).pathname }).toEqual({
+    refused: code,
+    reached: "/hands-on",
+  });
+});
+
+test("a Request with no signed visitor is refused in words of its own: they name the fetch route, and blame no token", async () => {
+  const owner = { principal: MEMBER_OF_FILE(), person: OWNER };
+  const said = async (token: string) =>
+    ((await (await handedOn({ "x-test-token": token }, owner)).json()) as { said: string }).said;
+  expect({ none: await said("none"), ended: await said("ended") }).toEqual({
+    none: expect.stringMatching(/holds no x-iterate-visitor\..*fetch route/),
+    ended: expect.stringMatching(/is not the platform's, or has ended/),
+  });
+});
+
+test("the signed visitor is on the Request that the ingress hands over, and on nothing that the app sends on: not out of the stack, and not to another loaded worker", async () => {
+  egressedVisitors.length = 0;
+  const answer = await serveHostRequest({
+    ctx,
+    request: new Request("https://mcp.example.org/sends-on", {
+      headers: { [VISITOR_TOKEN]: "a caller's own" },
+    }),
+    caller: { principal: MEMBER_OF_FILE() },
+  });
+  expect({ ...((await answer.json()) as object), egressedVisitors }).toMatchObject({
+    gotVisitor: expect.stringMatching(/^[\w-]+\.[\w-]+$/),
+    nextGotVisitor: null,
+    egressedVisitors: [null],
+  });
+});
+
+test("a fetch route's target gets no signed visitor, whatever the request carried", async () => {
+  const answer = await serveHostRequest({
+    ctx,
+    request: new Request("https://routed.example.org/visitor", {
+      headers: { [VISITOR_TOKEN]: "a caller's own" },
+    }),
+    caller: { principal: MEMBER_OF_FILE() },
+  });
+  expect(await answer.text()).toBe("");
 });
 
 test.for<{ target: string; steps: (request: Request) => ItxExpression }>([
@@ -584,9 +740,11 @@ function lentStub() {
 defineItxHost({
   firstPartyFacets: {},
   loadedCodeRequestHeaders: () => ({ [CONTROL_PLANE_HOSTNAME]: "iterate.example.com" }),
+  signingSecret: async () => SIGNING_SECRET,
   egress: async (request: Request) => {
     egressed.push(request.headers.get(ITERATE_CAUSE_HEADER));
     egressedTokens.push(request.headers.get(SERVE_TOKEN));
+    egressedVisitors.push(request.headers.get(VISITOR_TOKEN));
     return new Response("out");
   },
   loader: {
@@ -797,6 +955,14 @@ function answerOf(request: Request) {
   // what iterate/sdk `auth` answers: what is asked, beside the token of this request
   const token = request.headers.get(SERVE_TOKEN) || "";
   if (pathname === "/token") return new Response(token);
+  if (pathname === "/visitor") return new Response(request.headers.get(VISITOR_TOKEN) || "");
+  if (pathname === "/hands-on") return handsOn(request);
+  if (pathname === "/seen")
+    return Response.json({
+      stamps: stampsIn(request),
+      visitor: request.headers.get(VISITOR_TOKEN),
+      token: request.headers.get(SERVE_TOKEN),
+    });
   if (request.headers.has("x-test-serve")) return passedOn(request, token);
   if (pathname === "/sends-on") return sendsOn(request);
   if (pathname === "/asks-itx")
@@ -818,10 +984,91 @@ function answerOf(request: Request) {
         [SERVE_TOKEN]: token,
       },
     });
-  return Response.json(
-    Object.fromEntries(Object.keys(FORGED).map((name) => [name, request.headers.get(name)])),
-  );
+  return Response.json(stampsIn(request));
 }
+
+const stampsIn = (request: Request) =>
+  Object.fromEntries(Object.keys(FORGED).map((name) => [name, request.headers.get(name)]));
+
+// function declarations, so that the tables of `test.for` above read them at the file's start
+function MEMBER_OF_FILE() {
+  return { actor: OWNER.userId, email: OWNER.email };
+}
+function MIND_OF_FILE() {
+  return { actor: "ab".repeat(32), kind: "mind" as const, hostname: "iterate.peer.example" };
+}
+function GUEST_OF_FILE() {
+  return { userId: "guest_1", email: "" as const, name: "a guest", method: "guest" as const };
+}
+
+/** The stamps on the last Request that the config at `/hands-on` got. */
+let handedOnConfigGot: { stamps: Record<string, string | null> } | undefined;
+
+/** A visitor's request to the config at `/hands-on`, which hands it on to an app. */
+function handedOn(
+  headers: Record<string, string>,
+  caller: Parameters<typeof serveHostRequest>[0]["caller"],
+) {
+  return serveHostRequest({
+    ctx,
+    request: new Request("https://guestbook.example.org/hands-on", { headers }),
+    caller,
+  }) as Promise<Response>;
+}
+
+/** THE CONFIG HANDS ITS REQUEST ON TO AN APP with `fetchAsVisitor`, headers and all, as the
+ *  mind's published config (`Caller.config`), and answers the app's answer, or the code of the
+ *  refusal. `x-test-as: loaded`: as a worker that is no config. `x-test-token`: the signed visitor
+ *  that the handed Request holds, in place of the one that the platform gave. */
+async function handsOn(request: Request) {
+  handedOnConfigGot = { stamps: stampsIn(request) };
+  const resolver = statelessResolverFor({
+    namespace,
+    address: DurableObjectNameCodec.address("/"),
+    caller: {
+      principal: null,
+      app: true,
+      ...(request.headers.get("x-test-as") !== "loaded" && { config: true as const }),
+    },
+    ctx,
+  });
+  const headers = new Headers(request.headers);
+  const asked = request.headers.get("x-test-token");
+  const owner: Parameters<typeof visitorToken>[0] = { principal: MEMBER_OF_FILE(), person: OWNER };
+  if (asked === "none") headers.delete(VISITOR_TOKEN);
+  if (asked === "forged")
+    headers.set(
+      VISITOR_TOKEN,
+      `${btoa(JSON.stringify({ purpose: "visitor", stamps: { "x-itx-person": JSON.stringify(OWNER) }, expiresAt: Date.now() + 60_000 }))}.forged`,
+    );
+  if (asked === "other-key")
+    headers.set(VISITOR_TOKEN, await visitorToken(owner, "another key", Date.now()));
+  if (asked === "other-purpose")
+    headers.set(
+      VISITOR_TOKEN,
+      await signClaims(
+        { purpose: "on-behalf-of", visitor: owner, expiresAt: Date.now() + 60_000 },
+        SIGNING_SECRET,
+      ),
+    );
+  if (asked === "ended")
+    headers.set(VISITOR_TOKEN, await visitorToken(owner, SIGNING_SECRET, Date.now() - 61_000));
+  const handed = new Request("https://app.example.org/seen", { headers });
+  try {
+    return (await resolver.invoke([
+      "itx",
+      "workers",
+      ["get", SPEC],
+      ["fetchAsVisitor", handed, ...(request.headers.has("x-test-more") ? [{}] : [])],
+    ])) as Response;
+  } catch (error) {
+    const { code, message } = error as { code?: unknown; message?: unknown };
+    return Response.json({ refused: code, said: message });
+  }
+}
+
+/** The signed visitor on each Request that the host's egress got here. */
+const egressedVisitors: (string | null)[] = [];
 
 /** The token of the last request that the app at `/passes-on` got. */
 let earlierToken = "";
@@ -868,9 +1115,17 @@ async function sendsOn(request: Request) {
     ["get", SPEC],
     ["fetch", new Request("https://guestbook.example.org/token", { headers: request.headers })],
   ]);
+  const nextVisitor = await resolver.invoke([
+    "itx",
+    "workers",
+    ["get", SPEC],
+    ["fetch", new Request("https://guestbook.example.org/visitor", { headers: request.headers })],
+  ]);
   return Response.json({
     got: request.headers.get(SERVE_TOKEN),
     nextGot: await (next as Response).text(),
+    gotVisitor: request.headers.get(VISITOR_TOKEN),
+    nextGotVisitor: (await (nextVisitor as Response).text()) || null,
   });
 }
 

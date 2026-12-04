@@ -1,6 +1,6 @@
 import { failureKind } from "iterate/platform-retry";
 import { codedError, errorCode, ITERATE_CAUSE_HEADER, ITX_OWN_HEADER } from "iterate/lib";
-import { ITERATE_SERVE_TOKEN_HEADER } from "iterate/mind-ingress";
+import { ITERATE_SERVE_TOKEN_HEADER, ITERATE_VISITOR_HEADER } from "iterate/mind-ingress";
 import { ITERATE_STATEMENT_HEADER } from "iterate/signed";
 import {
   ITX_EXPIRES_HEADER,
@@ -28,6 +28,8 @@ import {
   ITX_CALLER_PATH_HEADER,
   ITX_RUNS_ROW_HEADER,
   ITX_GRANT_HEADER,
+  signClaims,
+  verifyClaims,
   type Caller,
 } from "../caller.ts";
 import { itxHost } from "../host.ts";
@@ -638,6 +640,8 @@ export function stampCallerHeaders(headers: Headers, caller: Caller | null): voi
     ITX_EXPRESSION_FETCH_HEADER,
     // a mind's signed statement is the platform's alone: none that code wrote goes on
     ITERATE_STATEMENT_HEADER,
+    // who visits is for the code that the ingress names alone (`visitorToken`)
+    ITERATE_VISITOR_HEADER,
   ])
     headers.delete(name);
   if (!caller) return;
@@ -696,6 +700,8 @@ export function requestForLoadedCode(
   [input, init]: unknown[],
   caller: Caller,
   cause: Cause | undefined,
+  // who visits, signed (`visitorToken`): on the Request of the ingress row's target alone
+  visitor?: string,
 ): Request {
   // The casts: the arguments are the calling code's data, and `new Request` throws a TypeError
   // for what is neither a Request nor a URL, or no init.
@@ -713,7 +719,52 @@ export function requestForLoadedCode(
   // the handoff token is this call's or none: a Request that code sends on carries none
   headers.delete(ITERATE_SERVE_TOKEN_HEADER);
   if (caller.serveToken) headers.set(ITERATE_SERVE_TOKEN_HEADER, caller.serveToken);
+  if (visitor) headers.set(ITERATE_VISITOR_HEADER, visitor);
   return new Request(request, { headers });
+}
+
+/** WHO VISITS, SIGNED FOR THE CONFIG TO HAND BACK (iterate/mind-ingress `ITERATE_VISITOR_HEADER`).
+ *  A call that the config makes has a caller of its own, which names no visitor, so the kernel
+ *  cannot read the visitor from that call. The token is the kernel's own word about the one
+ *  request that it handed over (the member and the grant, the person, or another mind), under
+ *  the host's signing key, for a minute. A request's first call to an app is made at once; a
+ *  token that is older names a visitor whom the boundary may no longer admit. */
+export function visitorToken(caller: Caller, secret: string, now: number): Promise<string> {
+  const { principal, grant, person, mind } = caller;
+  return signClaims(
+    {
+      purpose: "visitor",
+      visitor: { principal, grant, person, mind },
+      expiresAt: now + VISITOR_TOKEN_MS,
+    },
+    secret,
+  );
+}
+const VISITOR_TOKEN_MS = 60_000;
+const VisitorClaims = z.object({
+  purpose: z.literal("visitor"),
+  visitor: z.record(z.string(), z.unknown()),
+  expiresAt: z.number(),
+});
+type Visitor = Pick<Caller, "principal" | "grant" | "person" | "mind">;
+
+/** The visitor that `token` names, or undefined for one that this key did not sign or that has
+ *  ended. What the key signed is the kernel's own `Caller` fields; they are still read by the
+ *  one reader of a stamped Request (iterate/principal `stampedCallerOf`), which throws for a
+ *  member beside a mind and its like, so a mind stays a mind and never reads as a member. */
+export async function visitorOfToken(
+  token: string,
+  secret: string,
+  now: number,
+): Promise<Visitor | undefined> {
+  const claims = VisitorClaims.safeParse(await verifyClaims(token, secret));
+  if (!claims.success || claims.data.expiresAt < now) return undefined;
+  // the cast: the fields that `visitorToken` signed, checked by the reader below
+  const { principal = null, grant, person, mind } = claims.data.visitor as Partial<Visitor>;
+  const headers = new Headers();
+  stampCallerHeaders(headers, { principal, grant, person, mind });
+  stampedCallerOf(new Request("https://visitor.invalid/", { headers }));
+  return { principal, grant, person, mind };
 }
 
 /** The steps of a call on a facet of loaded code or on a lent stub, with each `fetch` given the
