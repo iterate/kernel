@@ -121,7 +121,12 @@ export const PAGE_TAG_SCRIPT = `(() => {
   const opened = performance.now();
   let shownAt = document.visibilityState === "visible" ? opened : null;
   let seenMs = 0;
-  let furthest = scrollY;
+  let furthest = scrollY, lcp = 0, inp = 0, cls = 0;
+  const watch = (type, fn, extra) => { try { new PerformanceObserver((l) => l.getEntries().forEach(fn)).observe({ type, buffered: true, ...extra }); } catch {} };
+  watch("largest-contentful-paint", (e) => { if (e.startTime > lcp) lcp = Math.round(e.startTime); });
+  watch("layout-shift", (e) => { if (!e.hadRecentInput) cls += e.value || 0; });
+  watch("event", (e) => { if (e.interactionId && e.duration > inp) inp = Math.round(e.duration); }, { durationThreshold: 16 });
+  const loadOf = () => { const out = { cls: Math.round(cls * 1000) / 1000 }; try { const nav = performance.getEntriesByType("navigation")[0], fcp = performance.getEntriesByType("paint").find((p) => p.name === "first-contentful-paint"); if (nav?.responseStart > 0) out.firstByte = Math.round(nav.responseStart); if (nav?.domContentLoadedEventEnd > 0) out.ready = Math.round(nav.domContentLoadedEventEnd); if (nav?.loadEventEnd > 0) out.loaded = Math.round(nav.loadEventEnd); if (fcp?.startTime > 0) out.fcp = Math.round(fcp.startTime); } catch {} if (lcp > 0) out.largestPaint = lcp; if (inp > 0) out.inp = inp; return out; };
   let sends = 0;
   let n = 0;
   const errors = new Set();
@@ -184,7 +189,7 @@ export const PAGE_TAG_SCRIPT = `(() => {
     const scrolled = scrolledOf();
     const now = performance.now();
     const seen = seenMs + (shownAt === null ? 0 : now - shownAt);
-    send([record({ type: "left", openMs: Math.round(now - opened), seenMs: Math.round(seen), scrolled })]);
+    send([record({ type: "left", openMs: Math.round(now - opened), seenMs: Math.round(seen), scrolled, load: loadOf() })]);
   });
   send([record({ type: "viewed" })]);
 })();`;

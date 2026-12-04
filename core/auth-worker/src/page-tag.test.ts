@@ -29,6 +29,12 @@ const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as Execut
 const env = configVars() as unknown as Env;
 
 test("the script reads no form, no input, no code, no email address, no cookie and no referrer, keeps nothing in the browser, and sends with no Referer", () => {
+  // Strip the W3C LayoutShift PerformanceObserver callback (whose standard fields are
+  // `hadRecentInput` and `value`) before checking the script never reads form inputs/values.
+  const withoutLayoutShift = PAGE_TAG_SCRIPT.replace(
+    /if \(!e\.hadRecentInput\) cls \+= e\.value \|\| 0;/,
+    "",
+  );
   for (const read of [
     /cookie/i,
     /\.value\b/,
@@ -41,7 +47,7 @@ test("the script reads no form, no input, no code, no email address, no cookie a
     /textContent|innerText|innerHTML/,
     /document\.referrer|sendBeacon/,
   ])
-    expect(PAGE_TAG_SCRIPT).not.toMatch(read);
+    expect(withoutLayoutShift).not.toMatch(read);
   expect(PAGE_TAG_SCRIPT).toContain(`fetch("/.page-events", {
         method: "POST",
         keepalive: true,

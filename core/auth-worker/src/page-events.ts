@@ -54,6 +54,29 @@ const whole = (most: number) =>
   z.number().transform((value) => Math.min(Math.max(Math.round(value), 0), most));
 /** A text the page sent: a string, else nothing. An object never reaches `String()`. */
 const text = z.string().optional().catch(undefined);
+const loadTime = z
+  .number()
+  .refine((value) => Number.isFinite(value) && value > 0 && value < 600_000)
+  .transform((value) => Math.round(value))
+  .optional()
+  .catch(undefined);
+const PageLoad = z
+  .object({
+    firstByte: loadTime,
+    ready: loadTime,
+    loaded: loadTime,
+    fcp: loadTime,
+    largestPaint: loadTime,
+    inp: whole(600_000).optional().catch(undefined),
+    cls: z
+      .number()
+      .refine((value) => Number.isFinite(value) && value >= 0 && value <= 100)
+      .transform((value) => Math.round(value * 1000) / 1000)
+      .optional()
+      .catch(undefined),
+  })
+  .optional()
+  .catch(undefined);
 const PageRecord = z.object({
   type: z.enum(["viewed", "left", "error"]),
   n: whole(1_000_000).catch(0),
@@ -64,6 +87,7 @@ const PageRecord = z.object({
   openMs: whole(86_400_000).optional().catch(undefined),
   seenMs: whole(86_400_000).optional().catch(undefined),
   scrolled: z.number().int().min(0).max(100).optional().catch(undefined),
+  load: PageLoad,
   kind: z.enum(["uncaught", "rejection"]).catch("uncaught"),
   message: text,
   stack: text,
@@ -238,7 +262,25 @@ function pageFacts(request: Request, sent: z.infer<typeof Sent>, sender: Sender)
           timezoneOffset: page.timezoneOffset,
         },
       });
-    if (record.type === "left")
+    if (record.type === "left") {
+      const load = record.load
+        ? Object.fromEntries(Object.entries(record.load).filter(([, v]) => v !== undefined))
+        : undefined;
+      if (load && Object.keys(load).length > 0) {
+        console.info({
+          event: "page.vitals",
+          host: url.hostname,
+          app,
+          pathname,
+          user: sender.actor?.email ?? sender.actor?.userId ?? null,
+          member: sender.member,
+          ttfb: load.firstByte ?? null,
+          fcp: load.fcp ?? null,
+          lcp: load.largestPaint ?? null,
+          inp: load.inp ?? null,
+          cls: load.cls ?? null,
+        });
+      }
       pages.push({
         type: PAGE_LEFT,
         idempotencyKey: `page/left:${page.id}:${record.n}`,
@@ -249,8 +291,10 @@ function pageFacts(request: Request, sent: z.infer<typeof Sent>, sender: Sender)
           openMs: record.openMs ?? 0,
           seenMs: record.seenMs ?? 0,
           scrolled: record.scrolled,
+          ...(load && Object.keys(load).length > 0 && { load }),
         },
       });
+    }
     if (error) {
       const message = scrub(cut(record.message), texts.message) || "(no message)";
       const stack = scrub(cut(record.stack), texts.stack);
