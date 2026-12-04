@@ -209,6 +209,9 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
   const ownContext = () => deps.context(path);
   // nobody's when the cause's on-behalf-of token is forged or absent
   const withVerifiedOnBehalfOf = async (caller: Caller): Promise<Caller> => {
+    // A share's session (`ItxEntrypoint` props): the kernel's own word, which a token that the
+    // code hands in with its cause never replaces.
+    if (caller.app && caller.onBehalfOf) return caller;
     const token = caller.cause?.onBehalfOf;
     const { signingSecret } = itxHost();
     const onBehalfOf =

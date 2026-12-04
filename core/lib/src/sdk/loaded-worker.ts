@@ -21,7 +21,13 @@ import { AsyncLocalStorage as NodeAsyncLocalStorage } from "node:async_hooks";
 import { carryCauseOnFetch, causeMarkOf, causeOfRequest, currentCause, runCausedBy } from "../cause.ts";
 import { codedError, errorCode, ITERATE_CAUSE_HEADER, loopLimitOf, reportIssue } from "../lib.ts";
 import type { ScannedRange, StreamEvent, StreamEventInput } from "../stream/processor.ts";
-import { hasRpcReachableMethod, walkUnderCause, type OnBehalfOf, type RpcSteps } from "./call-with-cause.ts";
+import {
+  currentOnBehalfOf,
+  hasRpcReachableMethod,
+  walkUnderCause,
+  type OnBehalfOf,
+  type RpcSteps,
+} from "./call-with-cause.ts";
 import { codeFailedFact, scrubbedError, type CodeFailedWhere } from "./code-failed.ts";
 import { itxScope } from "./itx-scope.ts";
 import { callMcpTarget } from "./mcp.ts";
@@ -35,6 +41,8 @@ export type StatelessHostProps = {
   itx: ItxEntrypointService;
   export?: string;
   props?: unknown;
+  // A share's session: who every call of this instance is for, when the call names nobody.
+  onBehalfOf?: OnBehalfOf;
 };
 
 export type StatefulHostProps = {
@@ -197,7 +205,7 @@ export function hosts(code: Record<string, unknown>): {
     }
 
     #makeTarget(): Record<string, unknown> {
-      const { itx, props } = this.ctx.props;
+      const { itx, props, onBehalfOf } = this.ctx.props;
       const { exported, exportName } = this.#resolveExport();
       const hold = this.ctx.waitUntil.bind(this.ctx);
       const waitUntil = (promise: Promise<unknown>) =>
@@ -218,6 +226,7 @@ export function hosts(code: Record<string, unknown>): {
         fetch: (input, init) => fetchWithCause(itx, input, init),
         props,
         waitUntil,
+        onBehalfOf: () => currentOnBehalfOf() ?? onBehalfOf,
       };
 
       // Pure `RpcTarget` class or factory function `(capabilities) => target`.
@@ -262,9 +271,10 @@ export function hosts(code: Record<string, unknown>): {
       cause: unknown,
       steps: RpcSteps,
       callerPath?: string,
-      onBehalfOf?: OnBehalfOf,
+      asker?: OnBehalfOf,
     ): Promise<unknown> {
       const { itx } = this.ctx.props;
+      const onBehalfOf = asker ?? this.ctx.props.onBehalfOf;
       return callInProgress.run({ itx }, () => {
         const target = this.#makeTarget();
         const first = steps[0];

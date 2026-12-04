@@ -1252,7 +1252,11 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   // A facet's code calls as the context's, so the person who called it rides the call's cause,
   // signed (on-behalf-of.ts). A cause that names someone keeps them: they asked first.
   #causeNamingCaller(call: string): Cause | undefined | Promise<Cause | undefined> {
-    const { principal, grant, via, cause } = this.#caller;
+    const { cause } = this.#caller;
+    // a member's own session, or a share's (`ItxEntrypoint` props), whose caller names its person
+    const { principal, grant, via } = this.#caller.principal
+      ? this.#caller
+      : (this.#caller.app && this.#caller.onBehalfOf) || { principal: null };
     const { signingSecret } = itxHost();
     if (!principal || !cause || cause.onBehalfOf || !signingSecret) return cause;
     const onBehalfOf = {

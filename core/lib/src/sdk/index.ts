@@ -117,6 +117,10 @@ export type StatelessCapabilities<Scope = IterateContextApi> = Capabilities<Scop
   props?: unknown;
   /** Keep background work alive past a `fetch` response; rejections record `mind/code-failed`. */
   waitUntil(promise: Promise<unknown>): void;
+  /** `onBehalfOf()` of the call that runs, and outside one (a method of a target that this one
+   *  returned, a callback, a timer) the person of the share's session that this target was made
+   *  for. The module's `onBehalfOf()` answers nobody there: it has no instance to read. */
+  onBehalfOf(): OnBehalfOf | undefined;
 };
 
 export type StatefulCapabilities<Scope = IterateContextApi> = Capabilities<Scope> & {

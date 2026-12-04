@@ -85,8 +85,10 @@ export function askerOf(caller: Caller, call: string): OnBehalfOf | undefined {
   if (principal)
     return { principal, grant, via, call, ...(!grant?.startsWith("key:") && { member: true }) };
   if (!onBehalfOf) return undefined;
-  const { principal: person, via: page, member } = onBehalfOf;
-  return { principal: person, via: page, call, member };
+  const { principal: person, grant: held, via: page, member } = onBehalfOf;
+  // a share's session names its share (`ItxEntrypoint` props); a person's view has no grant here
+  const share = held?.startsWith("share:") ? { grant: held } : {};
+  return { principal: person, ...share, via: page, call, member };
 }
 
 /** WHO ASKED FOR A METHOD CALL OF A LOADED WORKER (`workers.get(spec).<method>()`, so `itx.<app>`

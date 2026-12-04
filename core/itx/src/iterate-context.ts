@@ -15,6 +15,7 @@ import {
   installPrototypeInvokeFallback,
 } from "iterate/expression";
 import type { EventCopyTarget, FetchRouteInput, IterateContextApi } from "iterate/api";
+import type { Principal } from "iterate/principal";
 import type { StreamEvent, StreamEventInput } from "iterate/stream/processor";
 import { newChain, parseCause, type Cause } from "./cause.ts";
 import {
@@ -717,7 +718,14 @@ export function nameActiveSpanCall(attributes: Record<string, string>): void {
 export type ItxEntrypointScope = ReturnType<Service<ItxEntrypoint>["get"]>;
 export class ItxEntrypoint extends cloudflareWorkers.WorkerEntrypoint<
   Env,
-  { iterateContextName: string; platform?: true; config?: true }
+  {
+    iterateContextName: string;
+    platform?: true;
+    config?: true;
+    // A share's session: what this handle appends is stamped with the person, and its facet calls
+    // are a person's (./context/facet-host.ts `handle`).
+    onBehalfOf?: { principal: Principal; share: string };
+  }
 > {
   get(cause?: unknown): IterateContextRpcTarget {
     // A loaded isolate's `ctx.exports` are its own module's, so `platform` cannot be forged from one.
@@ -761,9 +769,13 @@ export class ItxEntrypoint extends cloudflareWorkers.WorkerEntrypoint<
   }
 
   #caller(address: DurableObjectAddress, cause: Cause | undefined): Caller {
+    const { onBehalfOf } = this.ctx.props;
     return {
       principal: null,
       cause: cause || newChain("loaded code"),
+      ...(onBehalfOf && {
+        onBehalfOf: { principal: onBehalfOf.principal, grant: `share:${onBehalfOf.share}` },
+      }),
       ...(this.ctx.props.platform
         ? { path: address.path }
         : { app: true as const, ...(this.ctx.props.config && { config: true as const }) }),
