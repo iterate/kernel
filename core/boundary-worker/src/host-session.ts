@@ -36,9 +36,6 @@ type HostDeps = {
   auth: AuthService;
   config: MindConfig;
   recordFacts: (response: Response) => Response | Promise<Response>;
-  /** Tells the mind that a socket is on its way to the host at `origin` (./http.ts
-   *  `MindTransport.socketAhead`). Absent where that gains nothing. */
-  socketAhead?: (origin: string) => void;
 };
 
 // Every hostname but the control-plane hostname is the mind's, whose code may be hostile: the session cookie
@@ -68,17 +65,13 @@ export async function mindHostResponse(
     if (!readsTheLog) return new Response("Not found\n", { status: 404 });
     return deps.auth.identityLog(url.hostname, url.searchParams.get("after"));
   }
-  // A SOCKET THAT COMES WITH A CREDENTIAL WAITS FOR THE AUTH WORKER BELOW, AND THE MIND STARTS
-  // MEANWHILE. Cloudflare answers a WebSocket upgrade with a new isolate of each Worker on its
-  // way: on 4 Dec 2026 the auth Worker's answer took 75 to 189 ms of such a request (9 ms of
-  // any other), and the mind Worker's start and its read of the root's table 330 to 720 ms
-  // after it. With no credential nobody is asked, and the request itself is at the mind at once.
-  if (
-    deps.socketAhead &&
-    request.headers.get("upgrade")?.toLowerCase() === "websocket" &&
-    (request.headers.has("cookie") || request.headers.has("authorization"))
-  )
-    deps.socketAhead(url.origin);
+  // THE MIND IS NOT STARTED WHILE THE AUTH WORKER ANSWERS: that was tried and gained nothing.
+  // Cloudflare answers a WebSocket upgrade with a new isolate of each Worker on its way (why is
+  // not known). On 4 Dec 2026 the boundary sent the mind a request ahead of a credentialed
+  // socket's own (pull 153): the ahead request started the isolate that then served the socket (79
+  // of 80 upgrades), and the socket's own request took 208 ms in the mind, not 473. But the auth
+  // Worker's answer then came only as the mind's start ended, so the whole upgrade took as long:
+  // p50 690 ms of 80 with it, 628 ms of 139 without. What shortens it is a shorter start.
   const stamp = await stampedRequest(request, {
     auth: deps.auth,
     route: null,

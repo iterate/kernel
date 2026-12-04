@@ -5,7 +5,6 @@
 //   full-cloudflare                                    the mind Worker's `Mind` entrypoint, `MIND`
 //   external-mind-connects-into-cloudflare-boundary    the Durable Object `ProvidedMind`
 //                                                      (./provided-mind.ts), `PROVIDED_MIND`
-import { ITX_SOCKET_AHEAD_HEADER } from "iterate/lib";
 import type { MindConfig } from "iterate/mind-config";
 import { boundaryConfigOf } from "./config.ts";
 import type { Env } from "./env.ts";
@@ -24,12 +23,6 @@ export function mindTransportOf(env: Env): MindTransport {
       emailForwardRequest: (wait) => mind.emailForwardRequest(wait),
       emailForwardClaim: (claim) => mind.emailForwardClaim(claim),
       api: (who) => mind.api(who),
-      socketAhead: async (origin) => {
-        const answer = await mind.fetch(
-          new Request(origin, { headers: { [ITX_SOCKET_AHEAD_HEADER]: "1" } }),
-        );
-        await answer.body?.cancel();
-      },
     };
   }
   // one instance: a boundary has one mind

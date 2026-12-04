@@ -1,4 +1,4 @@
-import { errorCode, ITX_SOCKET_AHEAD_HEADER, noSitePage } from "iterate/lib";
+import { errorCode, noSitePage } from "iterate/lib";
 import { z } from "zod";
 import { stampedExpiryOf } from "iterate/principal";
 import {
@@ -19,7 +19,7 @@ import { DurableObjectNameCodec } from "./context/paths.ts";
 import { ITX_EXPRESSION_FETCH_HEADER, itxExpressionEndingInFetch } from "./context/rpc-stubs.ts";
 import { contextReach, statelessResolverFor } from "./context/stateless-context.ts";
 import { matchFetchRoute } from "./fetch-routes.ts";
-import { contexts, itxHost } from "./host.ts";
+import { contexts } from "./host.ts";
 import { statelessExpressionFetch } from "./iterate-context.ts";
 import { personItxSession } from "./person-context.ts";
 import { serveSession } from "./session.ts";
@@ -42,20 +42,6 @@ export function fetchUpgradeLegResponse(request: Request): Promise<Response> | n
     request.headers.get("upgrade")?.toLowerCase() === "websocket";
   if (!leg && !fetchUpgrade) return null;
   return contexts().getByName(context).fetch(request);
-}
-
-/** THE BOUNDARY'S WORD THAT A SOCKET IS ON ITS WAY TO ONE OF THE MIND'S HOSTS (iterate/lib
- *  `ITX_SOCKET_AHEAD_HEADER`), or null when `request` is none. The socket's own request comes
- *  when the auth Worker has said who asks. It then waits for this isolate to start, for the root's
- *  table (`serveHostRequest` routes by it) and for the gate's rules: all three begin here, and the
- *  request that follows takes the table's read that is under way, and the rules once they are
- *  read. Nothing is answered and nothing is decided: the request that follows is served as any. */
-export function socketAheadResponse(request: Request, ctx: ExecutionContext): Response | null {
-  if (!request.headers.has(ITX_SOCKET_AHEAD_HEADER)) return null;
-  contextReach({ namespace: contexts(), ctx }).snapshotAhead("/");
-  const rules = itxHost().acts?.verbRules();
-  if (rules) ctx.waitUntil(rules.catch(() => undefined));
-  return new Response(null, { status: 204 });
 }
 
 // Served where it arrived, never through the root's Durable Object: the root's snapshot says where
