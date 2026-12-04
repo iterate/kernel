@@ -7,7 +7,16 @@ import { sandboxVariablesOf } from "iterate/mind-api";
 import { z } from "zod";
 import { mindWorkerConfigOf } from "../config.ts";
 import filesTool from "../generated/sandbox-files-tool.js";
-import { SANDBOX_MAX_BUSY_MS } from "./contract.ts";
+import { SANDBOX_JOB_ENDED_PATH, SANDBOX_MAX_BUSY_MS } from "./contract.ts";
+import {
+  JOB_STATUS,
+  jobEndOf,
+  jobFilesOf,
+  RUN_JOB,
+  START_JOB,
+  type SandboxJob,
+  type SandboxJobSettled,
+} from "./jobs.ts";
 import { FailedRequestsOfARun, type SandboxRequestFailed } from "./failed-requests.ts";
 import { imageToStart } from "./image.ts";
 import {
@@ -243,6 +252,9 @@ export class SandboxContainer extends DurableObject {
       void ctx.blockConcurrencyWhile(() => container.setInactivityTimeout(INACTIVITY_BACKSTOP_MS));
     void ctx.blockConcurrencyWhile(async () => {
       this.#defaults = (await ctx.storage.get<Record<string, string>>("env")) || {};
+      this.#jobs = new Map(
+        Object.entries((await ctx.storage.get<Record<string, SandboxJob>>("jobs")) || {}),
+      );
     });
   }
 
@@ -308,7 +320,132 @@ export class SandboxContainer extends DurableObject {
     if (!this.ctx.container?.running) return null;
     const since = Date.now() - SANDBOX_MAX_BUSY_MS;
     if ([...this.#calls.values()].some((began) => began > since)) return Date.now();
+    // a job that runs is use, as a call that is open: `settleJobs` first takes out the ended ones
+    if ([...this.#jobs.values()].some((job) => job.startedAt > since)) return Date.now();
     return (await this.ctx.storage.get<number>("usedAt")) ?? 0;
+  }
+
+  /** THE JOBS THAT RUN (`startJob`), by their name. In storage: this object is evicted while a job
+   *  goes on. A job is in here until its end was answered once, by `settleJobs` or `dropJobs`. */
+  #jobs = new Map<string, SandboxJob>();
+  #saveJobs(): Promise<void> {
+    return this.ctx.storage.put("jobs", Object.fromEntries(this.#jobs));
+  }
+
+  /** STARTS A COMMAND THAT OUTLIVES THE CALL. Its output goes to `log`, its exit code to
+   *  `exitFile`, and at its end it tells the mind (RUN_JOB). While it runs the sandbox counts as
+   *  used (`usedAt`), for SANDBOX_MAX_BUSY_MS at most. */
+  startJob(
+    job: string,
+    command: string[],
+    options: {
+      key?: string;
+      startedOffset: number;
+      cwd?: string;
+      env?: Record<string, string>;
+      user?: string;
+    },
+  ): Promise<{ log: string; exitFile: string }> {
+    return this.#use(async () => {
+      const files = jobFilesOf(job);
+      const { controlPlaneHostname } = mindWorkerConfigOf(this.env);
+      const url = `http://${controlPlaneHostname}${SANDBOX_JOB_ENDED_PATH}?job=${encodeURIComponent(job)}`;
+      const { key, startedOffset } = options;
+      // before the command: a job that ends at once must find itself known
+      this.#jobs.set(job, {
+        ...(key !== undefined && { key }),
+        startedOffset,
+        startedAt: Date.now(),
+      });
+      await this.#saveJobs();
+      try {
+        const run = watched(
+          await this.#container.exec(
+            ["sh", "-c", START_JOB, "sh", RUN_JOB, files.at, url, ...command],
+            {
+              cwd: options.cwd,
+              env: this.#envOf(options.env),
+              user: options.user,
+              stdout: "ignore",
+              stderr: "pipe",
+            },
+          ),
+        );
+        const [stderr, exitCode] = await Promise.all([
+          new Response(run.stderr!).text(),
+          run.exitCode,
+        ]);
+        if (exitCode !== 0)
+          throw new Error(
+            `the job could not be started (exit ${exitCode}): ${stderr.trim().slice(0, 500)}`,
+          );
+      } catch (error) {
+        this.#jobs.delete(job);
+        await this.#saveJobs();
+        throw error;
+      }
+      return { log: files.log, exitFile: files.exitFile };
+    });
+  }
+
+  /** THE JOBS THAT ENDED, each answered once: `only` names the one that said so itself, and with
+   *  none every job is looked at (the idle check, which thereby finds a job whose word was lost).
+   *  One caller at a time, so no end is answered twice. Without a container no job runs: each is
+   *  answered as ended with it. */
+  settleJobs(only?: string): Promise<SandboxJobSettled[]> {
+    const settled = this.#settling.then(() => this.#settleJobs(only));
+    this.#settling = settled.then(
+      () => undefined,
+      () => undefined,
+    );
+    return settled;
+  }
+  #settling: Promise<void> = Promise.resolve();
+
+  async #settleJobs(only?: string): Promise<SandboxJobSettled[]> {
+    if (!this.ctx.container?.running) return this.dropJobs("the sandbox stopped while it ran");
+    const settled: SandboxJobSettled[] = [];
+    for (const [job, known] of [...this.#jobs]) {
+      if (only !== undefined && job !== only) continue;
+      const status = await this.#container.exec(
+        ["sh", "-c", JOB_STATUS, "sh", jobFilesOf(job).at],
+        { stdout: "pipe", stderr: "ignore" },
+      );
+      const [answer] = await Promise.all([
+        readUpTo(status.stdout!, SANDBOX_MAX_OUTPUT_BYTES),
+        status.exitCode,
+      ]);
+      const end = jobEndOf(job, known, answer, Date.now());
+      if (!end) continue;
+      settled.push(end);
+      this.#jobs.delete(job);
+    }
+    if (settled.length > 0) {
+      await this.#saveJobs();
+      // the idle period begins where the last job ended
+      await this.#touch();
+    }
+    return settled;
+  }
+
+  /** Every job that this object still knows, answered as ended with `error`: the container they
+   *  ran in is gone, or is about to be. */
+  async dropJobs(error: string): Promise<SandboxJobSettled[]> {
+    const now = Date.now();
+    const dropped = [...this.#jobs].map(([job, { key, startedOffset, startedAt }]) => ({
+      job,
+      ...(key !== undefined && { key }),
+      startedOffset,
+      error,
+      durationMs: Math.max(0, now - startedAt),
+      output: "",
+      truncated: false,
+    }));
+    if (dropped.length > 0) {
+      this.#jobs.clear();
+      await this.#saveJobs();
+    }
+    return dropped;
   }
 
   /** The image a start that names `name` runs (./image.ts): the facet compares it with what a

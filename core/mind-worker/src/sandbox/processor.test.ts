@@ -1,15 +1,16 @@
 // The sandbox's processor and its `idle` schedule, which lives on the sandbox's context and so
 // outlives the processor that `deleted` turns off. The processor runs on the in-memory stream and the
-// real checkpoint table; the context's schedules are a map. The idle check itself is out of scope.
+// real checkpoint table; the context's schedules are a map. And the idle clock: one schedule, set
+// for the moment at which the idle period of the last known use ends, never an interval.
 import type { ItxEntrypointScope } from "core-itx";
 import { ProcessorEngine } from "iterate/stream/processor";
 import { memoryStorage, memoryStream, reduceProcessor } from "iterate/stream/test-support";
 import { expect, test, vi } from "vitest";
 import { SandboxContract } from "./contract.ts";
-import { SandboxProcessor } from "./processor.ts";
+import { nextCheckAt, SandboxProcessor, type SandboxCheckDeps } from "./processor.ts";
 
 test("a sandbox deleted by a fresh incarnation leaves no idle schedule on its context", async () => {
-  const sandbox = sandboxOf();
+  const sandbox = sandboxOf({ usedAt: async () => Date.now() });
   sandbox.log.stream.append(
     { type: "events.iterate.com/sandbox/created", payload: { path: sandbox.path } },
     { type: "events.iterate.com/sandbox/started", payload: { from: "image" } },
@@ -26,6 +27,118 @@ test("a sandbox deleted by a fresh incarnation leaves no idle schedule on its co
     schedules: [],
     deleted: 1,
   });
+});
+
+const MINUTE = 60_000;
+const started = [
+  { type: "events.iterate.com/sandbox/created", payload: { path: "/sandbox" } },
+  { type: "events.iterate.com/sandbox/started", payload: { from: "image" } },
+];
+
+test("a sandbox in use is asked once, and its schedule is set for the end of the idle period of that use", async () => {
+  vi.useFakeTimers({ now: Date.parse("2026-01-01T00:00:00Z"), toFake: ["Date"] });
+  try {
+    // used two minutes ago, idle after five: the check is due in three
+    const usedAt = vi.fn(async () => Date.now() - 2 * MINUTE);
+    const park = vi.fn(async () => true);
+    const sandbox = sandboxOf({ usedAt, park });
+    sandbox.log.stream.append(...started);
+    await sandbox.incarnation().catchUpFromLog();
+    await vi.waitFor(() => expect(sandbox.schedules).toEqual(["idle"]));
+    // exact: one instant, no interval, and nothing parked
+    expect({
+      when: sandbox.when("idle"),
+      asked: usedAt.mock.calls.length,
+      parked: park.mock.calls.length,
+    }).toEqual({
+      when: { at: "2026-01-01T00:03:00.000Z" },
+      asked: 1,
+      parked: 0,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("an idle check after the period parks the sandbox and sets no schedule; one that finds a later use sets the schedule for the end of that use's period", async () => {
+  vi.useFakeTimers({ now: Date.parse("2026-01-01T00:00:00Z"), toFake: ["Date"] });
+  try {
+    let used = Date.now();
+    const park = vi.fn(async () => true);
+    const sandbox = sandboxOf({ usedAt: async () => used, park });
+    sandbox.log.stream.append(...started);
+    const engine = sandbox.incarnation();
+    sandbox.log.engines.push(engine);
+    await engine.catchUpFromLog();
+    await vi.waitFor(() =>
+      expect(sandbox.when("idle")).toEqual({ at: "2026-01-01T00:05:00.000Z" }),
+    );
+    // the deadline came, and the sandbox was used a minute before it
+    vi.setSystemTime(Date.parse("2026-01-01T00:05:00Z"));
+    used = Date.parse("2026-01-01T00:04:00Z");
+    sandbox.log.stream.append({ type: "events.iterate.com/sandbox/idle-check", payload: {} });
+    await vi.waitFor(() =>
+      expect(sandbox.when("idle")).toEqual({ at: "2026-01-01T00:09:00.000Z" }),
+    );
+    expect(park).not.toHaveBeenCalled();
+    // that deadline came with no use since
+    vi.setSystemTime(Date.parse("2026-01-01T00:09:00Z"));
+    sandbox.setCount = 0;
+    sandbox.log.stream.append({ type: "events.iterate.com/sandbox/idle-check", payload: {} });
+    await vi.waitFor(() => expect(park).toHaveBeenCalledTimes(1));
+    // exact: the park's own `stopped` cancels the schedule, and the check set none
+    expect(sandbox.setCount).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a check that cannot ask the container still sets the schedule, a whole idle period on", async () => {
+  vi.useFakeTimers({ now: Date.parse("2026-01-01T00:00:00Z"), toFake: ["Date"] });
+  try {
+    const sandbox = sandboxOf({
+      usedAt: async () => {
+        throw new Error("the container's object did not answer");
+      },
+    });
+    sandbox.log.stream.append(...started);
+    await sandbox.incarnation().catchUpFromLog();
+    await vi.waitFor(() =>
+      expect(sandbox.when("idle")).toEqual({ at: "2026-01-01T00:05:00.000Z" }),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.for([
+  {
+    name: "a sandbox saved since its last use is checked when the idle period of that use ends",
+    input: {
+      usedAt: 10 * MINUTE,
+      savedAt: 11 * MINUTE,
+      idleAfterMs: 60 * MINUTE,
+      now: 30 * MINUTE,
+    },
+    expected: 70 * MINUTE,
+  },
+  {
+    name: "a sandbox used since its last save is checked when its checkpoint is due, if that is first",
+    input: {
+      usedAt: 12 * MINUTE,
+      savedAt: 11 * MINUTE,
+      idleAfterMs: 60 * MINUTE,
+      now: 12 * MINUTE,
+    },
+    expected: 26 * MINUTE,
+  },
+  {
+    name: "a deadline that is past is a second from now, never a loop",
+    input: { usedAt: 12 * MINUTE, savedAt: 11 * MINUTE, idleAfterMs: MINUTE, now: 13 * MINUTE },
+    expected: 13 * MINUTE + 1_000,
+  },
+])("$name", ({ input, expected }) => {
+  expect(nextCheckAt(input)).toBe(expected);
 });
 
 const exposed = {
@@ -61,16 +174,20 @@ test.for([
 
 /** A sandbox's log, its context's schedules, and a new processor incarnation on demand, each on the
  *  same checkpoint table, as an object that wakes again finds its storage. */
-function sandboxOf() {
+function sandboxOf(check: Partial<SandboxCheckDeps> = {}) {
   const path = "/sandbox";
   const log = memoryStream(path);
   const storage = memoryStorage();
-  const schedules = new Map<string, unknown>();
+  const schedules = new Map<string, { when: unknown }>();
+  let setCount = 0;
   // The members of the context's `itx` that the processor reaches: its schedules, and `cd("/")` for
   // the certificate it cross-posts to the mind catalog, which this test does not read.
   const itx = {
     schedules: {
-      set: async (schedule: { key: string }) => void schedules.set(schedule.key, schedule),
+      set: async (schedule: { key: string; when: unknown }) => {
+        setCount += 1;
+        schedules.set(schedule.key, schedule);
+      },
       cancel: async (key: string) => void schedules.delete(key),
     },
     cd: () => ({ append: async () => [] }),
@@ -83,7 +200,7 @@ function sandboxOf() {
       () => path,
       // the container's erase
       { teardown: async () => {} },
-      { usedAt: async () => null, park: async () => true, checkpoint: async () => {} },
+      { usedAt: async () => null, park: async () => true, checkpoint: async () => {}, ...check },
     );
   return {
     path,
@@ -92,6 +209,13 @@ function sandboxOf() {
     incarnation: () => new ProcessorEngine(processor(), { stream: log.stream, storage }),
     get schedules() {
       return [...schedules.keys()];
+    },
+    when: (key: string) => schedules.get(key)?.when,
+    get setCount() {
+      return setCount;
+    },
+    set setCount(count: number) {
+      setCount = count;
     },
     get deleted() {
       return log.events.filter((event) => event.type === "events.iterate.com/sandbox/deleted")

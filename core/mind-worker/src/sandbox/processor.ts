@@ -1,5 +1,11 @@
-// The clock is one durable interval schedule per run, never a check that sets the next: that is code
-// reacting to its own output (core-itx cause.ts), and one failed link would stop the clock.
+// THE IDLE CLOCK IS A LEASE, NOT A TICK: one schedule on the sandbox's context, set for the moment
+// at which the idle period of the last known use ends. When it fires, the processor asks the
+// container when it was last used (`#run`): it parks the sandbox, or sets the schedule for the end
+// of the period of that later use. So a sandbox that nobody uses is asked once, at its deadline, and
+// one in use once per idle period.
+// A link that fails must not stop the clock: a check that throws sets the schedule a whole period
+// on, a firing that failed (`itx/schedule-failed`) and an incarnation that set none set it again,
+// and Cloudflare's own inactivity stop is behind all of it (container.ts INACTIVITY_BACKSTOP_MS).
 import type { ProcessEventArgs, ProcessorContract, ReduceArgs } from "iterate/stream/processor";
 import type { ItxEntrypointScope } from "core-itx";
 import { EntityLifecycleProcessor } from "../mind/entity-lifecycle.ts";
@@ -24,8 +30,9 @@ export type SandboxCheckDeps = {
 export class SandboxProcessor extends EntityLifecycleProcessor<SandboxState> {
   readonly #getItx: () => ItxEntrypointScope & Disposable;
   readonly #check: SandboxCheckDeps;
-  /** Null when this incarnation set no interval; the at-head pass sets it again after an eviction. */
-  #period: number | null = null;
+  /** Whether this incarnation set the schedule, or is about to. An incarnation that did not
+   *  runs the check at the head of the log, which sets it. */
+  #armed = false;
   #ticking = false;
 
   constructor(
@@ -101,58 +108,65 @@ export class SandboxProcessor extends EntityLifecycleProcessor<SandboxState> {
     if (!delivery.caughtUp) return;
     if (!state.running || state.deletion) {
       // an idle check also cancels one an earlier incarnation set; a delete cancels in its teardown
-      if (this.#period !== null || event?.type === SANDBOX_IDLE_CHECK) {
-        this.#period = null;
+      if (this.#armed || event?.type === SANDBOX_IDLE_CHECK) {
+        this.#armed = false;
         runInBackground(() => this.#cancel());
       }
       return;
     }
-    if (event?.type === SANDBOX_IDLE_CHECK) {
-      if (this.#ticking) return;
-      this.#ticking = true;
-      runInBackground(async () => {
-        try {
-          await this.#run(state);
-        } finally {
-          this.#ticking = false;
-        }
-      });
-      return;
-    }
-    // an interval whose firing failed fires no more until it is set again
-    if (event?.type === "events.iterate.com/itx/schedule-failed" && event.payload?.key === "idle")
-      this.#period = null;
-    const period = checkPeriodMs(state.idleAfterMs);
-    if (this.#period !== period) {
-      this.#period = period;
-      runInBackground(() => this.#arm(period));
-    }
+    const failed =
+      event?.type === "events.iterate.com/itx/schedule-failed" && event.payload?.key === "idle";
+    // A new idle period counts from now: the old deadline may be past the new period.
+    const configured = event?.type === "events.iterate.com/sandbox/configured";
+    if (event?.type !== SANDBOX_IDLE_CHECK && this.#armed && !failed && !configured) return;
+    if (this.#ticking) return;
+    this.#ticking = true;
+    this.#armed = true;
+    runInBackground(async () => {
+      try {
+        await this.#run(state);
+      } finally {
+        this.#ticking = false;
+      }
+    });
   }
 
+  /** Parks the sandbox when its idle period ended, else sets the schedule for when it will. */
   async #run(state: SandboxState): Promise<void> {
     const { idleAfterMs } = state;
-    const usedAt = await this.#check.usedAt();
-    const now = Date.now();
-    if (usedAt === null || now - usedAt >= idleAfterMs) {
-      await this.#check.park();
-      return;
+    // what a check that fails sets: a whole period on, so the clock goes on
+    let next: number | null = Date.now() + idleAfterMs;
+    try {
+      const usedAt = await this.#check.usedAt();
+      const now = Date.now();
+      if (usedAt === null || now - usedAt >= idleAfterMs) {
+        // parked: its `stopped` cancels the schedule. A park that found the sandbox busy is a use
+        // that began meanwhile: a whole period from now.
+        next = (await this.#check.park()) ? null : Date.now() + idleAfterMs;
+        return;
+      }
+      let savedAt = state.savedAt ?? 0;
+      if (usedAt > savedAt && now - savedAt >= SANDBOX_CHECKPOINT_AFTER_MS) {
+        await this.#check.checkpoint();
+        savedAt = Date.now();
+      }
+      next = nextCheckAt({ usedAt, savedAt, idleAfterMs, now: Date.now() });
+    } finally {
+      if (next !== null) await this.#arm(next);
     }
-    const savedAt = state.savedAt ?? 0;
-    if (usedAt > savedAt && now - savedAt >= SANDBOX_CHECKPOINT_AFTER_MS)
-      await this.#check.checkpoint();
   }
 
-  /** Set again at the same period, it keeps its clock. */
-  async #arm(everyMs: number): Promise<void> {
+  /** Set again under the same key, it replaces the one before. */
+  async #arm(at: number): Promise<void> {
     try {
       using itx = this.#getItx();
       await itx.schedules.set({
         key: "idle",
-        when: { everyMs },
+        when: { at: new Date(at).toISOString() },
         events: [{ type: SANDBOX_IDLE_CHECK, payload: {} }],
       });
     } catch (error) {
-      this.#period = null;
+      this.#armed = false;
       throw error;
     }
   }
@@ -163,6 +177,17 @@ export class SandboxProcessor extends EntityLifecycleProcessor<SandboxState> {
   }
 }
 
-/** Twice per idle (or checkpoint) period, so a park lands at most half a period late. */
-const checkPeriodMs = (idleAfterMs: number) =>
-  Math.max(1_000, Math.ceil(Math.min(idleAfterMs, SANDBOX_CHECKPOINT_AFTER_MS) / 2));
+/** WHEN THE NEXT CHECK IS DUE: at the end of the idle period of the last use, or when a sandbox in
+ *  use is due a checkpoint, whichever is first; a second from now at the least. */
+export function nextCheckAt(input: {
+  usedAt: number;
+  savedAt: number;
+  idleAfterMs: number;
+  now: number;
+}): number {
+  const { usedAt, savedAt, idleAfterMs, now } = input;
+  const idleAt = usedAt + idleAfterMs;
+  // a disk saved since the last use is due no checkpoint
+  const checkpointAt = usedAt > savedAt ? savedAt + SANDBOX_CHECKPOINT_AFTER_MS : Infinity;
+  return Math.max(now + 1_000, Math.min(idleAt, checkpointAt));
+}

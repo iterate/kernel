@@ -5,6 +5,7 @@ import type { IterateContextApi } from "iterate/api";
 import { DurableObjectNameCodec, type ItxEntrypointScope } from "core-itx";
 import { assertCreated } from "../mind/entity-lifecycle.ts";
 import type { SandboxContainer, SandboxPortOpening, SandboxStartOptions } from "./container.ts";
+import type { SandboxJobSettled } from "./jobs.ts";
 import {
   CLOUDFLARE_MANAGED_IMAGE,
   SANDBOX_MAX_BUSY_MS,
@@ -22,7 +23,15 @@ import { outputForLog } from "./exec-record.ts";
 import { SandboxProcessor } from "./processor.ts";
 
 /** `replay` is `container`'s, and `readyPort` a port request's: library.ts calls them. */
-export const sandboxVerbs = ["start", "exec", "configure", "files", "replay", "readyPort"] as const;
+export const sandboxVerbs = [
+  "start",
+  "exec",
+  "startJob",
+  "configure",
+  "files",
+  "replay",
+  "readyPort",
+] as const;
 
 /** One bound for a request that finds its port not ready: the start, the command and the port's
  *  opening. Under the 60 s after which a context restarts a facet whose call has not answered. */
@@ -51,6 +60,12 @@ const ExecOptions = z.object({
   user: z.string().min(1).optional(),
   stdin: z.union([z.string(), z.instanceof(Uint8Array)]).optional(),
   timeoutMs: z.number().int().positive().optional(),
+});
+const JobOptions = z.object({
+  key: z.string().min(1).max(200).optional(),
+  cwd: z.string().min(1).optional(),
+  env: z.record(z.string(), z.string()).optional(),
+  user: z.string().min(1).optional(),
 });
 const Command = z.array(z.string()).min(1);
 const Steps = z.array(z.union([z.string(), z.tuple([z.string()]).rest(z.unknown())]));
@@ -134,7 +149,11 @@ export class SandboxFacet extends StreamProcessorDurableObject<
       },
     },
     {
-      usedAt: async () => (this.#busy() ? Date.now() : this.#container.usedAt()),
+      // the jobs first: one that ended and whose own word was lost is found here, and is no use
+      usedAt: async () => {
+        await this.jobEnded();
+        return this.#busy() ? Date.now() : this.#container.usedAt();
+      },
       park: () => this.#park(),
       // a file written while the disk is saved can be saved half written
       checkpoint: async () => {
@@ -292,6 +311,8 @@ export class SandboxFacet extends StreamProcessorDurableObject<
       return;
     }
     this.#plantedAt = 0;
+    // a container that stopped with no verb's word took its jobs with it
+    await this.#recordJobsEnded(await this.#container.dropJobs("the sandbox stopped while it ran"));
     await this.#append("started", {
       from: snapshotId ? "snapshot" : "image",
       image: begun.image,
@@ -369,6 +390,9 @@ export class SandboxFacet extends StreamProcessorDurableObject<
         await this.#checkpoint();
         await this.#container.destroy("idle");
       }
+      await this.#recordJobsEnded(
+        await this.#container.dropJobs("the sandbox stopped while it ran"),
+      );
       await this.#append("stopped", { reason: running ? "idle" : "unknown" });
     });
     return true;
@@ -444,6 +468,56 @@ export class SandboxFacet extends StreamProcessorDurableObject<
     return result;
   }
 
+  /** STARTS A COMMAND THAT OUTLIVES THE CALL (container.ts `startJob`). `job-started` is appended
+   *  first: its offset names the job. A job that could not be started is ended in the log too, so
+   *  whoever reacts to `job-ended` hears of every job. */
+  async startJob(
+    command: string[],
+    options?: z.input<typeof JobOptions>,
+  ): Promise<{ job: string; key?: string; log: string; exitFile: string }> {
+    const argv = Command.parse(command);
+    const { key, ...rest } = JobOptions.parse(options || {});
+    const startedOffset = await this.#append("job-started", {
+      key,
+      command: argv.join(" ").slice(0, 500),
+      cwd: rest.cwd,
+    });
+    const job = String(startedOffset);
+    try {
+      const files = await this.#use((container) =>
+        container.startJob(job, argv, { ...rest, key, startedOffset }),
+      );
+      return { job, ...(key !== undefined && { key }), ...files };
+    } catch (error) {
+      await this.#recordJobsEnded([
+        {
+          job,
+          key,
+          startedOffset,
+          error: error instanceof Error ? error.message : String(error),
+          durationMs: 0,
+          output: "",
+          truncated: false,
+        },
+      ]);
+      throw error;
+    }
+  }
+
+  /** A JOB SAID THAT IT ENDED (the egress, on the job's own request), or the idle check looks at
+   *  all of them. What ended is the container's word, read from the job's files, and each end is
+   *  answered once: so a call of this by anyone records nothing that is not so. It starts no
+   *  container. */
+  async jobEnded(job?: string): Promise<void> {
+    await this.#recordJobsEnded(
+      await this.#container.settleJobs(job === undefined ? undefined : z.string().parse(job)),
+    );
+  }
+
+  async #recordJobsEnded(ended: SandboxJobSettled[]): Promise<void> {
+    for (const end of ended) await this.#append("job-ended", end);
+  }
+
   /** A getter, so `files.read(path)` is a call on it, not a method of the facet. */
   get files(): SandboxFiles {
     return new SandboxFiles((work) => this.#use(work));
@@ -478,6 +552,9 @@ export class SandboxFacet extends StreamProcessorDurableObject<
     if (verb === "destroy" && parsed.length === 1)
       return this.#exclusively(async () => {
         const answer = await stub.invoke(parsed);
+        await this.#recordJobsEnded(
+          await this.#container.dropJobs("the sandbox was stopped while it ran"),
+        );
         await this.#append("stopped", { reason: "requested" });
         return answer;
       });

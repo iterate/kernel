@@ -19,6 +19,7 @@ import { SANDBOX_SESSION_REFUSED_HEADER } from "iterate/mind-api";
 import { mindWorkerConfigOf } from "../config.ts";
 import type { Env } from "../env.ts";
 import type { SandboxContainer } from "./container.ts";
+import { SANDBOX_JOB_ENDED_PATH } from "./contract.ts";
 import { failedRequestOf } from "./failed-requests.ts";
 import {
   asHeaderValue,
@@ -35,6 +36,8 @@ export class SandboxEgress extends WorkerEntrypoint<Env, { iterateContextName: s
   override async fetch(request: Request): Promise<Response> {
     const { path } = DurableObjectNameCodec.parse(this.ctx.props.iterateContextName);
     const { controlPlaneHostname } = mindWorkerConfigOf(this.env);
+    const job = endedJobOf(request, controlPlaneHostname);
+    if (job !== null) return this.#jobEnded(path, job);
     if (!asksForOwnSession(request, controlPlaneHostname)) {
       const answer = await this.#send(request, path).catch((error: unknown) => {
         this.#recordFailed(path, request, { error });
@@ -60,6 +63,18 @@ export class SandboxEgress extends WorkerEntrypoint<Env, { iterateContextName: s
       status: 401,
       headers,
     });
+  }
+
+  /** A job of the sandbox says that it ended (container.ts RUN_JOB). The sandbox's facet reads the
+   *  end from the job's own files and records it: the request holds a name alone, and it is
+   *  answered here, whatever rule filters what the sandbox sends. */
+  async #jobEnded(path: string, job: string): Promise<Response> {
+    await contextAt(path).invoke(
+      ["itx", "builtins", "facets", ["get", "sandbox"], ["jobEnded", job]],
+      [],
+      { principal: null, path },
+    );
+    return new Response(null, { status: 204 });
   }
 
   async #send(request: Request, path: string): Promise<Response> {
@@ -175,6 +190,14 @@ export class SandboxEgress extends WorkerEntrypoint<Env, { iterateContextName: s
     answered.delete("connection");
     return new Response(null, { status: 101, webSocket: answer.webSocket, headers: answered });
   }
+}
+
+/** The job that a container's request says ended, or null for any other request. */
+export function endedJobOf(request: Request, controlPlaneHostname: string): string | null {
+  if (request.method !== "POST") return null;
+  const url = new URL(request.url);
+  if (url.hostname !== controlPlaneHostname || url.pathname !== SANDBOX_JOB_ENDED_PATH) return null;
+  return url.searchParams.get("job");
 }
 
 const BUFFER_UP_TO_BYTES = 32 * 1024 * 1024;

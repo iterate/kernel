@@ -1839,8 +1839,9 @@ export type SandboxContainerApi = InvokeHandle & {
  *  `start({ from: "<that sandbox's path>" })`. Do not use the first sandbox after its snapshot: its
  *  next idle save replaces the snapshot. NOTHING RUNS FOR NOTHING: a sandbox unused for
  *  `idleAfterMs` (five minutes by default; a command, a file call or a stream being read is use;
- *  a call left open counts for an hour at most; a background job is not use, and the stop kills
- *  it) is saved and stopped, a sandbox in use has a snapshot taken every 15 minutes, and
+ *  a call left open and a job that runs (`startJob`) count for an hour at most; a process put in
+ *  the background by hand is not use, and the stop kills it) is saved and stopped, a sandbox in
+ *  use has a snapshot taken every 15 minutes, and
  *  Cloudflare stops the container two hours after it last answered, whatever else fails. THE ONLY WAY OUT IS THE
  *  MIND'S EGRESS: the container starts with the internet off, and every HTTP and HTTPS request it
  *  makes, to any name or address, WebSocket handshakes included, is answered by the mind's own
@@ -1849,12 +1850,9 @@ export type SandboxContainerApi = InvokeHandle & {
  *  mind's GitHub connection is in every command's environment as placeholders (`GH_TOKEN`, and a
  *  git credential helper that answers with it): with `git` and `gh` installed, cloning, pushing and
  *  opening pull requests need no setup, and no token ever enters the container. A call
- *  that does not answer within a minute fails: run longer work in the background, as Cloudflare's
- *  recipe does, and poll its files within the idle period:
- *  `container.invoke([["exec", ["setsid", "sh", "-c", "<command> > /tmp/job.log 2>&1; echo $? > /tmp/job.exit"], { stdout: "ignore", stderr: "ignore" }], "pid"])`
- *  answers the process id at once. A plain
- *  `exec(["bash", "-c", "setsid nohup <command> > /tmp/job.log 2>&1 < /dev/null & echo started"])`
- *  works too, joined with `;` and never `&&`. Where the sandbox stands is
+ *  that does not answer within a minute fails: run longer work as a job (`startJob`), and react to
+ *  its `events.iterate.com/sandbox/job-ended` on the sandbox's context: nothing has to ask whether
+ *  it is done. Where the sandbox stands is
  *  `(await handle.snapshot()).state`. */
 export type SandboxHandle = InvokeHandle & {
   /** `container.start(options)` with the sandbox's snapshot: make the container run, from the
@@ -1881,6 +1879,27 @@ export type SandboxHandle = InvokeHandle & {
       timeoutMs?: number;
     },
   ): Promise<{ exitCode: number; stdout: Uint8Array; stderr: Uint8Array }>;
+  /** START A COMMAND THAT OUTLIVES THE CALL, and hear of its end by an event. It answers at once:
+   *  the command runs detached, with its output in `log` and its exit code in `exitFile` once it
+   *  has one. When it ends, the sandbox's context gets ONE
+   *  `events.iterate.com/sandbox/job-ended` { job, key?, startedOffset, exitCode?, error?,
+   *  durationMs, output, truncated }: `exitCode` when the command exited; `error` when it has none
+   *  (the sandbox stopped while it ran, or its process is gone); `output` is the end of the log.
+   *  `key` is your own name for the job, passed through. So wait for it,
+   *  `itx.cd(path).waitForEvent({ type: "events.iterate.com/sandbox/job-ended", payload: { job } })`,
+   *  or subscribe a processor to the type on the sandbox's path, and never read the files in a
+   *  loop. A job that runs is use: the sandbox is not stopped as idle while it runs, for an hour
+   *  at most, and the idle period begins at its end. Take secrets from `env`: the log keeps the
+   *  first 500 characters of the command. */
+  startJob(
+    command: string[],
+    options?: {
+      key?: string;
+      cwd?: string;
+      env?: Record<string, string>;
+      user?: string;
+    },
+  ): Promise<{ job: string; key?: string; log: string; exitFile: string }>;
   /** The Sandbox SDK's `Files`. */
   files: SandboxFilesApi;
   /** The container API itself. `container.invoke([["getTcpPort", port], ["fetch", request]])` with a
