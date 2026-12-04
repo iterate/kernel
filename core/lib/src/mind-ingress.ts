@@ -60,6 +60,11 @@ export const ITERATE_SERVE_THREADS_HEADER = "x-iterate-serve-threads";
  *  upgrade from that host's origin. The mind's code never gets it. */
 export const ITX_SOCKET_PATH = "/.iterate/itx";
 
+/** `iterate/client` AS ONE BROWSER MODULE, on every host of a mind, at this build of the platform:
+ *  a page with no build step imports it from here, and no import map pins it. The boundary sends
+ *  it on to the mind, whose Worker answers it; the mind's code never gets it. */
+export const CLIENT_MODULE_PATH = "/.iterate/client.js";
+
 /** THE BASE PATH an app is served under, when what serves it strips a prefix from the URL the app
  *  sees: an app composes the paths the browser addresses with it (packages/ui
  *  `src/apps/base-path.ts`). Absent on a mind's own hostnames, where each app owns its origin. */

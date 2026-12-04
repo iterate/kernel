@@ -2,7 +2,7 @@ import { cookieValueOf, isSameOriginBrowserRequest, sameOriginPath } from "itera
 import { authorizationCodeRequest, authorizationServer } from "iterate/oauth";
 import { type MindConfig, controlPlaneOriginOf } from "iterate/mind-config";
 import { MIND_IDENTITY_PATH, reservedPathOf } from "iterate/mind-identity-log";
-import { ITX_SOCKET_PATH } from "iterate/mind-ingress";
+import { CLIENT_MODULE_PATH, ITX_SOCKET_PATH } from "iterate/mind-ingress";
 import { standalonePage } from "iterate/standalone-page";
 import { type AuthService, HOST_SESSION_PREFIX } from "iterate/workers";
 import * as oauth from "oauth4webapi";
@@ -41,15 +41,19 @@ type HostDeps = {
 
 // Every hostname but the control-plane hostname is the mind's, whose code may be hostile: the session cookie
 // never reaches it, and the boundary answers `/.iterate/`, the identity log's path and the stack
-// key's path itself. The page's itx alone goes on from under `/.iterate/`, stamped as any request:
-// the mind Worker answers it, and the mind's code never gets it.
+// key's path itself. The page's itx and the client module alone go on from under `/.iterate/`,
+// stamped as any request: the mind Worker answers them, and the mind's code never gets them.
 export async function mindHostResponse(
   request: Request,
   deps: HostDeps,
   forward: (forwarded: Request) => Promise<Response>,
 ): Promise<Response> {
   const url = new URL(request.url);
-  if (url.pathname.startsWith(HOST_SESSION_PREFIX) && url.pathname !== ITX_SOCKET_PATH)
+  if (
+    url.pathname.startsWith(HOST_SESSION_PREFIX) &&
+    url.pathname !== ITX_SOCKET_PATH &&
+    url.pathname !== CLIENT_MODULE_PATH
+  )
     return hostSessionPathResponse(request, deps);
   // A MIND'S CODE PUBLISHES NO IDENTITY AND NO KEY. A mind's identity log and its stack's key are
   // read at a hostname, by another mind (iterate/mind-identity-log `publishedMindOf`) and by

@@ -12,6 +12,7 @@ import {
 } from "core-itx";
 import { ITERATE_CAUSE_HEADER, releasedAnswer } from "iterate/lib";
 import { controlPlaneRouteOf } from "iterate/mind-api";
+import { CLIENT_MODULE_PATH } from "iterate/mind-ingress";
 import { isControlPlaneHostname, controlPlaneOriginOf } from "iterate/mind-config";
 import { stampedCallerOf } from "iterate/principal";
 import { mindWorkerConfigOf } from "./config.ts";
@@ -26,6 +27,20 @@ import { appendAsPlatform } from "./platform-append.ts";
 // 23 sampled `/itx` upgrades at one colo), and a new isolate evaluates all that the Worker imports
 // before it answers: the MCP SDK's server was about 60 ms of that, for a request that is no MCP.
 const mcp = () => import("./mcp.ts");
+
+export async function clientModuleResponse(request: Request): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "HEAD")
+    return new Response("Method not allowed\n", { status: 405, headers: { allow: "GET, HEAD" } });
+  const { default: code } = await import("./generated/client-module.js");
+  return new Response(request.method === "HEAD" ? null : code, {
+    headers: {
+      "content-type": "text/javascript; charset=utf-8",
+      // a deploy changes it, under the same address
+      "cache-control": "public, max-age=300",
+      "access-control-allow-origin": "*",
+    },
+  });
+}
 
 export async function mindResponse(request: Request, env: Env, ctx: ExecutionContext) {
   // the leg of a lent stub's upgrade, which the boundary dials for a session that ends there
@@ -43,6 +58,7 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
       request: new Request(signedUrl),
     });
   if (!isControlPlaneHostname(config, url.hostname)) {
+    if (url.pathname === CLIENT_MODULE_PATH) return clientModuleResponse(request);
     const host = hostRequestOf(request);
     return serveHostRequest({
       ctx,

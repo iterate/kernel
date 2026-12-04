@@ -182,7 +182,7 @@ export async function prepareConfinedWorker(
     const modules = requireFiles(source);
     // refused where it is handed in, not late in a cold load
     if (!packageReadOf.has(modules)) {
-      readPackage(modules, where);
+      readPackage(modules, where, mainModule);
       packageReadOf.add(modules);
     }
     const sha = named ? undefined : await contentShaOf(modules);
@@ -211,7 +211,7 @@ export async function prepareConfinedWorker(
     const loadable = (files: unknown): files is WorkerModules => {
       if (!isWorkerModules(files)) return false;
       try {
-        readPackage(files, where);
+        readPackage(files, where, mainModule);
         return true;
       } catch {
         return false;

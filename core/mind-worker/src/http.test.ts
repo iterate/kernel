@@ -1,7 +1,7 @@
 // THE MIND'S HOST ENTRANCE (./http.ts `hostRequestOf`): only the mind's own request keeps its mark.
 import { ITERATE_CAUSE_HEADER, ITX_OWN_HEADER } from "iterate/lib";
 import { expect, test } from "vitest";
-import { hostRequestOf } from "./http.ts";
+import { clientModuleResponse, hostRequestOf } from "./http.ts";
 
 const mark = JSON.stringify({ chain: "a chain", depth: 5, at: Date.now(), to: "app.example.org" });
 
@@ -24,4 +24,15 @@ test("a mark from outside is taken off, the mind's own is kept and resumed, and 
     own: [mark, 6, "a chain"],
     plain: { request: plain, cause: undefined },
   });
+});
+
+test("/.iterate/client.js is iterate/client as one module that a browser imports with no import map", async () => {
+  const answer = await clientModuleResponse(new Request("https://app.example.org/.iterate/client.js"));
+  expect(answer.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+  const code = await answer.text();
+  expect(code.length).toBeLessThan(150_000);
+  expect(code).not.toMatch(/\bfrom\s*["'](?!data:)/);
+  const client = await import(`data:text/javascript;base64,${btoa(unescape(encodeURIComponent(code)))}`);
+  expect(typeof client.connectLiveState).toBe("function");
+  expect((await clientModuleResponse(new Request("https://app.example.org/.iterate/client.js", { method: "POST" }))).status).toBe(405);
 });

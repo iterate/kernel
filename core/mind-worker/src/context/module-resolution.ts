@@ -271,6 +271,7 @@ const PackageManifest = z.object({
 export function readPackage(
   source: SourceFiles,
   where: string,
+  mainModule?: string,
 ): {
   entry: string;
   dependencies: Record<string, string>;
@@ -295,7 +296,11 @@ export function readPackage(
     manifest = result.data;
   }
   const { main } = manifest;
-  const entry = main ? joinPath("", main) : ENTRY_FILES.find((file) => Object.hasOwn(source, file));
+  const named = mainModule ? joinPath("", mainModule) : undefined;
+  const entry = main
+    ? joinPath("", main)
+    : ENTRY_FILES.find((file) => Object.hasOwn(source, file)) ||
+      (named && Object.hasOwn(source, named) ? named : undefined);
   if (!entry || !Object.hasOwn(source, entry))
     throw new Error(
       `${where}: no entry — ${main ? `package.json's main ${JSON.stringify(main)} is not a file` : `name the entry module in package.json "main"`}`,
@@ -430,7 +435,11 @@ export async function resolveModules(
 }> {
   const { where, platform, cache } = opts;
   await transpilerLoaded();
-  const { entry: main, dependencies, compatibilityFlags } = readPackage(source, where);
+  const { entry: main, dependencies, compatibilityFlags } = readPackage(
+    source,
+    where,
+    opts.mainModule,
+  );
   const nodejsCompat = compatibilityFlags?.includes("nodejs_compat") ?? false;
   const entry = opts.mainModule ? moduleNamed(source, joinPath("", opts.mainModule), main) : main;
   if (!Object.hasOwn(source, entry))

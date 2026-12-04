@@ -6,6 +6,7 @@ import { expect, test } from "vitest";
 import {
   createResolutionCache,
   loaderModules,
+  readPackage,
   resolveModules,
   type ResolveOptions,
 } from "./module-resolution.ts";
@@ -107,6 +108,21 @@ test("a main module named from the entry repo's root loads that repo's file, in 
   await expect(resolveModules(tree, { ...options(), mainModule: "apps/none.ts" })).rejects.toThrow(
     'no module "apps/none.ts" to load as the main module',
   );
+});
+
+test("a source whose load names its mainModule needs no package.json main", async () => {
+  const tree = {
+    "package.json": JSON.stringify({ dependencies: {} }),
+    "app/facet.ts": 'import { x } from "./x.ts";\nexport default { x };\n',
+    "app/x.ts": "export const x = 1;\n",
+  };
+
+  expect(await resolveModules(tree, { ...options(), mainModule: "app/facet.ts" })).toMatchObject({
+    mainModule: "app/facet.js",
+    modules: { "app/x.js": expect.stringContaining("export const x = 1") },
+  });
+  expect(readPackage(tree, "a facet", "app/facet.ts").entry).toBe("app/facet.ts");
+  expect(() => readPackage(tree, "a facet")).toThrow('name the entry module in package.json "main"');
 });
 
 test("a relative import of a .wasm file is a Wasm module of the loader, and a folder import still gives its bytes", async () => {

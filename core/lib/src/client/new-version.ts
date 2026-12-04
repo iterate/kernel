@@ -2,7 +2,7 @@
 // (live-state.ts) both need to follow a context into its next version (`itx.newVersion`,
 // core/lib/README.md "A new version of a context"): which version an event starts, and the bounded
 // repeat of a call that the context refuses while it restarts.
-import { z } from "zod";
+import * as z from "zod";
 import { errorCode } from "../lib.ts";
 
 /** An `itx/created` of a later version. A context's first version has an `itx/created` with no

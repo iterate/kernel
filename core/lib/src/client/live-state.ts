@@ -3,7 +3,9 @@
 //   live state store  — `createLiveStateStore`: the pure reduce — seed from the producer, apply each delta, heal on a gap
 //   live state client — `connectLiveState`: wire an itx session's `subscribe` + a seed read to the store
 
-import { z } from "zod";
+// a namespace import, so a bundle for a browser leaves out what it does not use: `{ z }` keeps all of
+// zod, its locales too (/.iterate/client.js: 95 kB, not 490)
+import * as z from "zod";
 import { applyPatch, errorCode, type PatchOp } from "../lib.ts";
 import { retryWhileUnavailable, STARTED_OVER_TYPES, versionStartedBy } from "./new-version.ts";
 
