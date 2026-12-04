@@ -52,24 +52,44 @@ most 1,000. Anything else is refused. A row cap of `LIMIT 1000` goes on the end.
 **The dialect.** One SELECT over one dataset. No JOIN, UNION, subquery, derived table, CTE or
 window function, no comment, `;`, backslash, backtick or `$`. No alias may take the name of the
 cut's columns. Column names are case-sensitive (`scriptName`); never alias a column `message`.
-**Sampling.** Each row carries `sampleInterval`: the rows it stands for. How to count depends on
-where the dataset samples. Measured on 22 Nov 2026, each an exact read against a sampled read of
-the same hours:
+**Sampling.** Each row carries `sampleInterval`: the rows it stands for. `count()`, `sum(x)` and
+`avg(x)` ARE ALREADY WEIGHTED BY IT, in every dataset: `count()` answers the sum of the kept rows'
+`sampleInterval`, and `sum(x)` the sum of `x * sampleInterval`. So count with `count()` and total
+with `sum(x)`. NEVER MULTIPLY BY `sampleInterval`: `sum(sampleInterval)` and
+`sum(x * sampleInterval)` weight each row twice. Measured on 4 Dec 2026:
 
-- `logs.workersLogs` and `logs.traces` sample when they are read (a 24-hour read of the logs took
-  1 row in 10, `sampleInterval` 10). `count()` is already weighted: 5,700 against the exact
-  5,538 log lines, 34,790 against the exact 35,581 spans. `sum(sampleInterval)` counts each row
-  again (57,000; 347,900): never use it there. Count with `count()`.
-- `metrics` (Analytics Engine) and `events.workersInvocations` sample when they are written.
-  `count()` counts the rows that were kept, not weighted: 2,253 points of `metrics`, where
-  `sum(sampleInterval)` is 9,131; 1,328 rows of invocations, where `sum(sampleInterval)` is 6,702.
-  Count with `sum(sampleInterval)`, total with `sum(x * sampleInterval)`. For invocations, whether
-  `sum(sampleInterval)` is the exact count is not settled: the log read of the same hour counted
-  5,232 invocations of the same Workers, which are not the same invocations.
-- `logs.issues`: not measured. Cloudflare's docs say it is not sampled.
+- `metrics` (Analytics Engine samples when a point is written, 1 to 70 in a month). The
+  `event.committed` points of five context paths over one hour, against the events that each
+  path's own log holds for that hour:
 
-`quantileWeighted(0.95, x, sampleInterval)` takes a percentile; its weighting was not measured
-against an exact read. A sampled dataset refuses `max()` and `min()` (use
+  | Path                          | In the log | `sum(double1)` | `sum(double1 * sampleInterval)` |
+  | ----------------------------- | ---------- | -------------- | ------------------------------- |
+  | `/secrets/mixedbread`         | 3,336      | 3,375          | 6,515                           |
+  | `/agents/meet2/real-1204`     | 3,109      | 3,244          | 16,346                          |
+  | `/agents/engineering-manager` | 1,002      | 1,010          | 3,274                           |
+  | `/agents/sysadmin`            | 713        | 712            | 2,422                           |
+  | `/task-files/task-board`      | 166        | 170            | 372                             |
+
+  (A point's time is its write, some seconds after the event's, so an hour's two edges differ.)
+  Grouped by `sampleInterval`, each group's `count()` is a whole multiple of its interval (210 at
+  70, 34 at 17), and `avg(sampleInterval)` is `sum(sampleInterval) / count()`. The same read
+  answers the same numbers with `hours` 3, 24, 168 and 768. Until 4 Dec 2026 this file said to
+  count `metrics` with `sum(sampleInterval)`: that overcounted, 3.5 times for a day of one type.
+- `events.workersInvocations` samples when it is written too, and its `count()` is weighted the
+  same way (each group a whole multiple of its interval: 1,681 at 41, 1,160 at 290). No exact
+  count of invocations was read against it.
+- `logs.workersLogs` and `logs.traces` sample when they are read (a 24-hour read took 1 log
+  line in 10 and 1 span in 100). Measured on 22 Nov 2026: `count()` 5,700 against the exact 5,538
+  log lines, 34,790 against the exact 35,581 spans.
+- `logs.issues`: not measured, and it has no `sampleInterval`. Cloudflare's docs say it is not
+  sampled.
+
+The rows that were kept: `sum(1 / sampleInterval)`. A SELECT with no aggregate answers the kept
+rows themselves, each with its `sampleInterval`.
+
+`quantileWeighted(0.95, x, sampleInterval)` takes a percentile, and it is the one function that
+needs the weight from you: with the weight `1` it reads the kept rows unweighted (measured on
+`metrics`, 4 Dec 2026). A sampled dataset refuses `max()` and `min()` (use
 `APPROX_MAX` and `APPROX_MIN`) and `COUNT(DISTINCT)`. There is no regex, no `path()` and no
 `splitByChar()`. A time is compared as an ISO text (`timestamp >= '2026-11-22T13:00:00Z'`) or
 as `NOW() - INTERVAL '10' MINUTE`; `toDateTime('…')` is refused (measured 22 Nov 2026). Booleans come back as 0 and 1. `attributes['k'] <> ''` keeps the rows that have
@@ -90,9 +110,10 @@ one. A failure that may pass when asked again keeps workerd's `retryable` stamp.
 **Approval.** `itx.telemetry.query` is the platform's alone, under that one name: no rule of the
 template points it away, so an approval rule that names it holds every call of that name.
 
-### Eight examples
+### Nine examples
 
-Each ran on 22 Nov 2026 through the Telemetry Worker's own rewrite.
+Each ran on 22 Nov 2026 through the Telemetry Worker's own rewrite; the three that count
+`metrics` and invocations ran again on 4 Dec 2026, when their weights were put right.
 
 What went wrong, by kind (`level` is `error`, `warn` or `info`; `error` is often empty):
 
@@ -129,11 +150,25 @@ await itx.telemetry.query(
 );
 ```
 
+The platform's own issues, by context path (`reportIssue`, `core/lib/src/lib.ts`: a line's fields
+are its `attributes`). A context's own issue names its `path`. A line that the Workers runtime
+writes itself (an invocation's log, "Worker exceeded CPU time limit", "… your Worker's code had
+hung") names no context, and no code of ours can add to it: it names its Worker, its entrypoint
+(`attributes['$workers.entrypoint']`) and its call (`attributes['$workers.event.rpcMethod']`, or
+`url`). On 4 Dec 2026, 157 of an hour's 169 error lines were the runtime's own.
+
+```ts
+await itx.telemetry.query(
+  "SELECT attributes['path'] AS path, attributes['failureSite'] AS site, count() AS issues FROM logs.workersLogs WHERE attributes['event'] = 'issue' GROUP BY path, site ORDER BY issues DESC LIMIT 20",
+  { hours: 24 },
+);
+```
+
 Invocations by Worker and status:
 
 ```ts
 await itx.telemetry.query(
-  "SELECT scriptName, status, sum(sampleInterval) AS invocations, quantileWeighted(0.95, cpuTimeUs, sampleInterval) AS p95_cpu_us FROM events.workersInvocations GROUP BY scriptName, status ORDER BY invocations DESC",
+  "SELECT scriptName, status, count() AS invocations, quantileWeighted(0.95, cpuTimeUs, sampleInterval) AS p95_cpu_us FROM events.workersInvocations GROUP BY scriptName, status ORDER BY invocations DESC",
   { hours: 1 },
 );
 ```
@@ -142,7 +177,7 @@ The mind's own metrics (`core/itx/src/metrics.ts` writes them):
 
 ```ts
 await itx.telemetry.query(
-  "SELECT blob1 AS name, sum(sampleInterval) AS points, sum(double1 * sampleInterval) AS total FROM metrics GROUP BY name ORDER BY points DESC",
+  "SELECT blob1 AS name, count() AS points, sum(double1) AS total FROM metrics GROUP BY name ORDER BY points DESC",
 );
 ```
 
@@ -151,8 +186,8 @@ writes one `event.committed` point to `metrics` for each context path and event 
 (`core/telemetry-worker/src/event-points.ts`): `blob2` is the path, `blob3` the type, `double1` the
 number of events and `double2` the bytes of their payloads as JSON. A call writes at most 200
 points. Past that, the quietest types of a path fold into one point with the type `(other)`. Add
-events with `sum(double1 * sampleInterval)`: Analytics Engine keeps a sample of the points, each
-kept point stands for `sampleInterval` of them, and `count()` counts the points that were kept. The
+events with `sum(double1)`: Analytics Engine keeps a sample of the points, and the sum is already
+weighted by each kept point's `sampleInterval` ("Sampling", above). The
 two examples ran on 22 Nov 2026 on the kernel's `subscription.delivered` points, whose blobs and
 doubles have the same positions.
 
@@ -160,7 +195,7 @@ Events an hour, by type:
 
 ```ts
 await itx.telemetry.query(
-  "SELECT toStartOfHour(timestamp) AS hour, blob3 AS type, sum(double1 * sampleInterval) AS events, sum(double2 * sampleInterval) AS bytes FROM metrics WHERE blob1 = 'event.committed' GROUP BY hour, type ORDER BY hour DESC, events DESC",
+  "SELECT toStartOfHour(timestamp) AS hour, blob3 AS type, sum(double1) AS events, sum(double2) AS bytes FROM metrics WHERE blob1 = 'event.committed' GROUP BY hour, type ORDER BY hour DESC, events DESC",
   { hours: 24 },
 );
 ```
@@ -169,7 +204,7 @@ The busiest context paths of the day:
 
 ```ts
 await itx.telemetry.query(
-  "SELECT blob2 AS path, sum(double1 * sampleInterval) AS events FROM metrics WHERE blob1 = 'event.committed' GROUP BY path ORDER BY events DESC LIMIT 20",
+  "SELECT blob2 AS path, sum(double1) AS events FROM metrics WHERE blob1 = 'event.committed' GROUP BY path ORDER BY events DESC LIMIT 20",
   { hours: 24 },
 );
 ```

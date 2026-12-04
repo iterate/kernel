@@ -753,7 +753,11 @@ export class IterateContextDurableObject extends DurableObject<Env> {
           message: String(error),
           requestOffset,
         });
-      else reportIssue("iterate-context.run-settle", error, { requestOffset });
+      else
+        reportIssue("iterate-context.run-settle", error, {
+          requestOffset,
+          path: this.#durableObjectAddress.path,
+        });
     } finally {
       this.#activityStack.pop({ key: runActivity.entry.key });
       this.#scriptRunsInFlight.delete(requestOffset);
@@ -1142,7 +1146,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
           new Error(
             `the alarm armed for ${detail.armedAt} is still due ${overdueMs} ms past its time after ${ALARM_MAX_REARMS} re-arms of the overdue watch`,
           ),
-          detail,
+          { ...detail, path: this.#durableObjectAddress.path },
         );
       else
         console.warn({
@@ -1334,7 +1338,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         payload: trace,
       });
     } catch (error) {
-      reportIssue("iterate-context.alarm-trace", error, { reason });
+      reportIssue("iterate-context.alarm-trace", error, {
+        reason,
+        path: this.#durableObjectAddress.path,
+      });
     }
   }
 
@@ -1510,7 +1517,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
               this.#stream.coreReducedState.schedules[row.key]?.scheduledAtOffset !==
                 row.scheduledAtOffset
             ) {
-              reportIssue("scheduled-append.effect-failed", error, payload);
+              reportIssue("scheduled-append.effect-failed", error, {
+                ...payload,
+                path: this.#durableObjectAddress.path,
+              });
               throw error;
             }
             this.#appendAndRunCommittedEffects([
@@ -1520,7 +1530,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
                 source: { cause },
               },
             ]);
-            reportIssue("scheduled-append.failed", error, payload);
+            reportIssue("scheduled-append.failed", error, {
+              ...payload,
+              path: this.#durableObjectAddress.path,
+            });
           }
         }
         // Awaited, so the deadlines they leave are the ones derived after the pass.
@@ -1543,6 +1556,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     this.#traceAlarm("alarm-abandoned", fired, { error: String(outcome.error).slice(0, 256) });
     reportIssue("iterate-context.alarm-failed", outcome.error, {
       name: this.#durableObjectAddress.name,
+      path: this.#durableObjectAddress.path,
       retryAt: new Date(outcome.retryAt).toISOString(),
       failures: outcome.failures,
     });
@@ -1649,6 +1663,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         // next entry that appends writes its own
         reportIssue("iterate-context.owed-wake-record-failed", error, {
           name: this.#durableObjectAddress.name,
+          path: this.#durableObjectAddress.path,
         });
       }
       this.#awakeSocket.entered();

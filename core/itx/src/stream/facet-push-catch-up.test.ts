@@ -93,6 +93,8 @@ test("a catch-up that keeps failing is tried 15 times, later each time, and then
   expect(context.storedClaims()).toEqual([]);
   expect(context.events("events.iterate.com/itx/subscription-delivery-halted")).toEqual([]);
   expect(context.issues().at(-1)).toContain("subscription-delivery.catch-up-given-up");
+  // a row's name says no context: the issue's line names the path, and a reader groups by it
+  expect(context.issues().at(-1)).toContain('"name":"counter","path":"/x"');
 
   // the row is pushed as before: the first push that succeeds delivers what was missed
   context.failPushes(0);

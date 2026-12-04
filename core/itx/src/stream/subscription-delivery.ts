@@ -389,7 +389,7 @@ export class SubscriptionDelivery {
             );
           else if (row.afterOffset !== undefined && !isFanOutRow(state, row))
             void this.#deliverFromCursor(name).catch((error) =>
-              reportIssue("subscription-delivery.configured", error, { name }),
+              reportIssue("subscription-delivery.configured", error, this.#issueOf(name)),
             );
           break;
         }
@@ -443,7 +443,7 @@ export class SubscriptionDelivery {
       }
       mayHaveClaimed = true;
       void this.#deliverFromCursor(name).catch((error) =>
-        reportIssue("subscription-delivery.cursor", error, { name }),
+        reportIssue("subscription-delivery.cursor", error, this.#issueOf(name)),
       );
     }
     return mayHaveClaimed;
@@ -548,7 +548,7 @@ export class SubscriptionDelivery {
         const record = this.#deliveryRecordFor(name);
         record.deliveryChain = record.deliveryChain
           .then(() => this.#catchUpOwedFacetRow(name, row))
-          .catch((error) => reportIssue("subscription-delivery.catch-up", error, { name }));
+          .catch((error) => reportIssue("subscription-delivery.catch-up", error, this.#issueOf(name)));
         return record.deliveryChain;
       });
     for (const [name, row] of rows)
@@ -562,7 +562,7 @@ export class SubscriptionDelivery {
         isFanOutRow(state, row)
           ? Promise.all([...(this.#deliveryRecordByName.get(name)?.fanOut?.outcomes ?? [])])
           : this.#deliverFromCursor(name).catch((error) =>
-              reportIssue("subscription-delivery.cursor", error, { name }),
+              reportIssue("subscription-delivery.cursor", error, this.#issueOf(name)),
             ),
       ),
     ]);
@@ -815,7 +815,7 @@ export class SubscriptionDelivery {
     const giveUp = (attempts: number, error: unknown) => {
       this.#settleFacetCatchUp(name, row);
       reportIssue("subscription-delivery.catch-up-given-up", error, {
-        name,
+        ...this.#issueOf(name),
         attempts,
         afterOffset: owed.confirmedOffset,
       });
@@ -889,7 +889,12 @@ export class SubscriptionDelivery {
       });
       return;
     }
-    reportIssue(failureSite, error, { name });
+    reportIssue(failureSite, error, this.#issueOf(name));
+  }
+
+  /** A row's name says no context: an issue's line names the path too. */
+  #issueOf(name: string) {
+    return { name, path: this.#stream.path };
   }
 
   #isStillTheRow(name: string, row: Subscription): boolean {

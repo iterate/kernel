@@ -117,7 +117,7 @@ export class Stream {
         new Error(
           `stream ${this.#path}: the log holds rows through offset ${highestDurableOffset} but no core checkpoint — re-deriving the mark and the state from the log`,
         ),
-        { highestDurableOffset },
+        { highestDurableOffset, path: this.#path },
       );
     this.#highestDurableOffset = highestDurableOffset;
     this.#highestAssignedOffset = highestDurableOffset;
@@ -136,7 +136,7 @@ export class Stream {
           // An unreadable row must not brick the context on every wake: report it and skip it.
           if (errorCode(error) !== "EVENT_UNREADABLE") throw error;
           const { offset } = (error as { data: { offset: number } }).data;
-          reportIssue("stream.core-rereduce", error, { offset });
+          reportIssue("stream.core-rereduce", error, { offset, path: this.#path });
           this.#coreReducedThroughOffset = offset;
           continue;
         }
@@ -614,7 +614,11 @@ export class Stream {
 
   #reduceEventsIntoCoreReducedState(events: StreamEvent[], state: CoreState): CoreState {
     return reduceCoreEventBatch(events, state, (error, event) =>
-      reportIssue("stream.core-reduce", error, { offset: event.offset, type: event.type }),
+      reportIssue("stream.core-reduce", error, {
+        offset: event.offset,
+        type: event.type,
+        path: this.#path,
+      }),
     );
   }
 

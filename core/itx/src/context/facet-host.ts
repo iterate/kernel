@@ -292,7 +292,7 @@ export class FacetHost {
           });
           continue;
         }
-        reportIssue("iterate-context.revive", error, { name });
+        reportIssue("iterate-context.revive", error, { name, path: this.#deps.path });
         // A revive that threw spent nothing: the claim is put back, later each time.
         if (errorCode(error) === "NO_FACET") continue;
         const failures = this.#facetReviveFailed(name);
@@ -573,7 +573,7 @@ export class FacetHost {
         this.#facetStartupMemoFor(spec.name, spec as FacetSpec);
       } catch (error) {
         // The row landed; a memo that cannot be written now is the next call's to recover or refuse.
-        reportIssue("iterate-context.facet-startup-memo", error, { name });
+        reportIssue("iterate-context.facet-startup-memo", error, { name, path: this.#deps.path });
       }
     }
   }
