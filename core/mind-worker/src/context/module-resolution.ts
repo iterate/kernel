@@ -134,6 +134,42 @@ function climbsAboveRoot(fromModule: string, specifier: string): boolean {
   return false;
 }
 
+/** A FOLDER THAT IS A PACKAGE OF ITS OWN SAYS SO IN ITS package.json: `"iterate": { "importable":
+ *  false }`. Such a folder has its own packages and its own build (a React source that a bundler
+ *  turns into the file a page loads), and no code outside it imports its source. In a tree of
+ *  repos (mind/tree.ts) a repo that is not the entry's comes without the files of such a folder:
+ *  only its package.json is there, which is how the refusal below knows why a file is missing. A
+ *  package.json that says nothing of it, or is not JSON, is a folder like any other. */
+export function isOwnPackage(packageJson: unknown): boolean {
+  if (typeof packageJson !== "string" || !packageJson.includes('"importable"')) return false;
+  try {
+    return z
+      .object({ iterate: z.object({ importable: z.literal(false) }) })
+      .safeParse(JSON.parse(packageJson)).success;
+  } catch {
+    return false;
+  }
+}
+
+/** The folder above `path` that is a package of its own (`isOwnPackage`) and came without its
+ *  files, below a repo's root: a repo's root package.json is the repo's, and never makes the repo
+ *  such a package. The entry repo's package of its own came whole, and is a folder like any other. */
+function leftOutPackageAbove(source: SourceFiles, path: string): string | undefined {
+  const parts = path.split("/");
+  for (let depth = 2; depth < parts.length; depth++) {
+    const dir = parts.slice(0, depth).join("/");
+    const manifest = `${dir}/package.json`;
+    if (!isOwnPackage(source[manifest])) continue;
+    const cameWhole = Object.keys(source).some(
+      (file) => file.startsWith(`${dir}/`) && file !== manifest,
+    );
+    if (!cameWhole) return dir;
+  }
+  return undefined;
+}
+const notImportable = (dir: string) =>
+  `which is in ${dir}, a package of its own that is no part of an importer's tree (${dir}/package.json says "iterate": { "importable": false }): move the module out of ${dir}, or take that line out of its package.json. An import that is only a type is fine`;
+
 /** The code file that an import of `path` loads from `source`, as a bundler would find it. */
 function sourceFileAt(source: SourceFiles, path: string): string | undefined {
   const candidates = [path, `${path}.ts`, `${path}.js`, `${path}/index.ts`, `${path}/index.js`];
@@ -442,6 +478,9 @@ export async function resolveModules(
     const files = Object.keys(source)
       .filter((file) => file.startsWith(prefix))
       .sort();
+    const ownPackage = leftOutPackageAbove(source, `${dir}/`);
+    if (ownPackage)
+      throw new Error(`${where}: ${importer} imports ${specifier}, ${notImportable(ownPackage)}`);
     if (!dir || !files.length)
       throw new Error(`${where}: ${importer} imports ${specifier}, and there is no such folder`);
     const name = `${dir}.files.js`;
@@ -500,6 +539,9 @@ export async function resolveModules(
         } else if (Object.hasOwn(source, joined)) {
           target = isWasmFile(joined, source[joined]!) ? loadWasm(joined) : loadFile(joined);
         } else {
+          const ownPackage = leftOutPackageAbove(source, joined);
+          if (ownPackage)
+            throw new Error(`${where}: ${path} imports ${specifier}, ${notImportable(ownPackage)}`);
           throw new Error(`${where}: ${path} imports ${specifier}, and there is no such file`);
         }
       } else if (specifier.startsWith("node:")) {

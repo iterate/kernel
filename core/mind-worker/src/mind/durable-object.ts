@@ -34,10 +34,12 @@ export class MindFacet extends StreamProcessorDurableObject<
     () => this.#publisher(),
   );
 
-  async #filesOf(repoPath: string, commitOid: string): Promise<SourceFiles> {
+  async #filesOf(repoPath: string, commitOid: string, forImporter: boolean): Promise<SourceFiles> {
     using itx = this.getItx();
     // the repo facet answers an itx expression, which is typed `unknown`
-    return (await itx.invoke(repoCall(repoPath, "files", { commitOid }))) as SourceFiles;
+    return (await itx.invoke(
+      repoCall(repoPath, "files", { commitOid, forImporter }),
+    )) as SourceFiles;
   }
 
   // A tree is megabytes, in this isolate and again on the wire: `/` holds one at a time.
@@ -54,7 +56,7 @@ export class MindFacet extends StreamProcessorDurableObject<
     return await this.#oneTreeAtATime(async () => {
       const read: Record<string, SourceFiles> = {};
       for (const [repoPath, commitOid] of Object.entries(commits))
-        read[repoPath] = await this.#filesOf(repoPath, commitOid);
+        read[repoPath] = await this.#filesOf(repoPath, commitOid, repoPath !== entry.repo);
       return mergedTree(entry, read);
     });
   }

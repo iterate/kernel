@@ -55,7 +55,7 @@ export type MindPublisher = {
  *  `probe` holds the whole tree. */
 export type TreeReader = {
   head: MindPublisher["head"];
-  files(repoPath: string, commitOid: string): Promise<RepoFiles>;
+  files(repoPath: string, commitOid: string, forImporter: boolean): Promise<RepoFiles>;
   /** `importedTopFolders` (context/module-resolution.ts). */
   importedFolders(
     files: RepoFiles,
@@ -80,7 +80,7 @@ export async function admittedTree(
       if (repoPath === asked.commit.path) return asked.commit.commitOid;
       return asked.repos.includes(repoPath) ? await reader.head(repoPath) : null;
     },
-    filesOf: (repoPath, commitOid) => reader.files(repoPath, commitOid),
+    filesOf: (repoPath, commitOid, forImporter) => reader.files(repoPath, commitOid, forImporter),
     importedFolders: (tree, entry, where) => reader.importedFolders(tree, entry, where),
   });
   return { commits, ...(await probedConfig(files, reader)) };

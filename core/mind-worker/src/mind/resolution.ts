@@ -101,8 +101,8 @@ export function treeReader(invoke: (call: ItxExpression) => Promise<unknown>): T
   return {
     // the repo facet answers an itx expression, which is typed `unknown`
     head: async (repoPath) => (await invoke(repoCall(repoPath, "tip"))) as string | null,
-    files: async (repoPath, commitOid) =>
-      (await invoke(repoCall(repoPath, "files", { commitOid }))) as SourceFiles,
+    files: async (repoPath, commitOid, forImporter) =>
+      (await invoke(repoCall(repoPath, "files", { commitOid, forImporter }))) as SourceFiles,
     importedFolders: async (files, entry, where) => importedTopFolders(files, entry, where, cache),
     resolution: async (files) => resolutionOf(files),
     probe: (files, mainModule) =>

@@ -239,6 +239,34 @@ test("a commit's files are held as their bytes: a read decodes its file, and the
   expect(new Uint8Array(await new Response(bytes!.data).arrayBuffer())).toEqual(png);
   expect(bytes).toMatchObject({ size: png.byteLength });
   expect(git).toMatchObject({ packs });
+  // FOR AN IMPORTER a package of its own comes as its package.json alone (mind/tree.ts
+  // `leftOutOfAnImporter`); every other read has each of its files, and so has a read of the folder
+  expect(await repo.facet.files({ ...at, forImporter: true })).toEqual(await repo.facet.files(at));
+  const ownPackage = JSON.stringify({ iterate: { importable: false } });
+  const withPackage = await repo.facet.commitFiles({
+    message: "a package of its own",
+    changes: [
+      { path: "ui/react/package.json", content: ownPackage },
+      { path: "ui/react/src/app.tsx", content: "export const App = () => null;" },
+      { path: "ui/react/logo.png", bytes: png },
+      { path: "ui/live.js", content: "export const live = 1;" },
+    ],
+  });
+  const later = { commitOid: withPackage.commitOid! };
+  expect(Object.keys(await repo.facet.files({ ...later, forImporter: true })).sort()).toEqual([
+    "notes.md",
+    "ui/live.js",
+    "ui/react/package.json",
+  ]);
+  expect(Object.keys(await repo.facet.files({ ...later, forImporter: true, dir: "ui" }))).toEqual(
+    expect.arrayContaining(["live.js", "react/package.json"]),
+  );
+  expect(Object.keys(await repo.facet.files(later))).toContain("ui/react/src/app.tsx");
+  expect(Object.keys(await repo.facet.modules({ ...later, dir: "ui/react" })).sort()).toEqual([
+    "package.json",
+    "src/app.tsx",
+  ]);
+  expect(await repo.facet.readFile("ui/react/src/app.tsx", later)).toContain("App");
 });
 
 test("a commit sets a file's mode, a change of the mode alone is a commit, and the list names each file that is not plain", async () => {

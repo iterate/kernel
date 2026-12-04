@@ -1,7 +1,7 @@
 // The mind's code as one tree of several repos (tree.ts): which repos a publication reads, what
 // the tree looks like to the loader, and what it says when a repo it needs is not there.
 import { expect, test } from "vitest";
-import { importedTopFolders, readPackage } from "../context/module-resolution.ts";
+import { importedTopFolders, readPackage, resolveModules } from "../context/module-resolution.ts";
 import {
   gatheredTree,
   isTestFile,
@@ -104,6 +104,151 @@ test("a test file is no part of the tree, in the entry repo and in a repo that i
   // a folder whose name ends as a test file's does is a folder: the rule reads the file's name
   expect(isTestFile("apps/x.test.d/page.ts")).toBe(false);
   expect(isTestFile("apps/x.test.d/page.test.js")).toBe(true);
+});
+
+test("a folder that says it is a package of its own stays out of the tree of a repo that imports from its repo, but for its package.json; any other folder with a package.json comes whole, and so does the entry repo", async () => {
+  const ownPackage = JSON.stringify({ name: "ui-react", iterate: { importable: false } });
+  const mind = mindWith({
+    "/repos/config": {
+      "worker.ts": `import { init } from "@repos/stdlib/init.ts"; import { live } from "@repos/stdlib/ui/live.js"; init(live);`,
+      // the entry repo's own package of its own: the rule is for a repo that is imported from
+      "tools/bridge/package.json": ownPackage,
+      "tools/bridge/main.ts": "export const bridge = 1;",
+    },
+    "/repos/stdlib": {
+      // the repo's root package.json is the repo's: it never makes the repo a package of its own
+      "package.json": JSON.stringify({ name: "@repos/stdlib", iterate: { importable: false } }),
+      "init.ts": `import { start } from "./agent/start.ts"; export const init = start;`,
+      // a package.json that does not say it: a source of its own that the mind's code imports
+      "agent/package.json": JSON.stringify({ name: "agent", main: "facets.ts" }),
+      "agent/start.ts": "export const start = () => {};",
+      "ui/live.js": "export const live = 1;",
+      "ui/react/package.json": ownPackage,
+      "ui/react/src/app.tsx": "export const App = () => null;",
+      // deeper down, a package.json without the line brings no file back
+      "ui/react/src/deep/package.json": JSON.stringify({ name: "deep" }),
+      "ui/react/src/deep/button.tsx": "export const Button = () => null;",
+      // a folder whose name only begins as the package's does
+      "ui/reactions.ts": "export const reactions = [];",
+      // no line that the rule reads: each folder stays, and nothing throws
+      "odd/a/package.json": "not JSON, though it says \"importable\"",
+      "odd/a/x.ts": "export const x = 1;",
+      "odd/b/package.json": JSON.stringify({ iterate: "importable" }),
+      "odd/b/x.ts": "export const x = 1;",
+      "odd/c/package.json": JSON.stringify({ iterate: { importable: true } }),
+      "odd/c/x.ts": "export const x = 1;",
+      "odd/d/package.json": JSON.stringify({ importable: false }),
+      "odd/d/x.ts": "export const x = 1;",
+    },
+  });
+  const asked: [string, boolean][] = [];
+  const filesOf = async (repoPath: string, commitOid: string, forImporter: boolean) => {
+    asked.push([repoPath, forImporter]);
+    return mind.reads.filesOf(repoPath, commitOid);
+  };
+
+  const tree = await gatheredTree({ entry: CONFIG_WORKER, ...mind.reads, filesOf });
+
+  // the read of a repo is told whether the repo is the entry's: a repo's own answer leaves the
+  // same files out (`repo.files({ forImporter: true })`)
+  expect(asked).toEqual([
+    ["/repos/config", false],
+    ["/repos/stdlib", true],
+  ]);
+  expect(Object.keys(tree.files).sort()).toEqual([
+    "config/tools/bridge/main.ts",
+    "config/tools/bridge/package.json",
+    "config/worker.ts",
+    "package.json",
+    "stdlib/agent/package.json",
+    "stdlib/agent/start.ts",
+    "stdlib/init.ts",
+    "stdlib/odd/a/package.json",
+    "stdlib/odd/a/x.ts",
+    "stdlib/odd/b/package.json",
+    "stdlib/odd/b/x.ts",
+    "stdlib/odd/c/package.json",
+    "stdlib/odd/c/x.ts",
+    "stdlib/odd/d/package.json",
+    "stdlib/odd/d/x.ts",
+    "stdlib/package.json",
+    "stdlib/ui/live.js",
+    "stdlib/ui/react/package.json",
+    "stdlib/ui/reactions.ts",
+  ]);
+  // what the mind reads back for a load (durable-object.ts `tree`) is the same tree
+  expect(
+    mergedTree(CONFIG_WORKER, {
+      "/repos/config": await mind.reads.filesOf("/repos/config", "config@1"),
+      "/repos/stdlib": await mind.reads.filesOf("/repos/stdlib", "stdlib@1"),
+    }),
+  ).toEqual(tree.files);
+  // a Worker whose entry repo is stdlib has its own package whole
+  expect(
+    Object.keys(
+      mergedTree(
+        { repo: "/repos/stdlib", module: "init.ts" },
+        { "/repos/stdlib": await mind.reads.filesOf("/repos/stdlib", "stdlib@1") },
+      ),
+    ),
+  ).toEqual(
+    expect.arrayContaining(["stdlib/ui/react/src/app.tsx", "stdlib/ui/react/src/deep/button.tsx"]),
+  );
+});
+
+test("an import of a file in a package of its own of another repo is refused at the resolution, in words that say why and what to do", async () => {
+  const mind = mindWith({
+    "/repos/config": {
+      "worker.ts": `import { App } from "@repos/stdlib/ui/react/src/app.tsx"; export default App;`,
+    },
+    "/repos/stdlib": {
+      "ui/react/package.json": JSON.stringify({ iterate: { importable: false } }),
+      "ui/react/src/app.tsx": "export const App = () => null;",
+    },
+  });
+  const tree = await gatheredTree({ entry: CONFIG_WORKER, ...mind.reads });
+  const options = {
+    platform: { modules: {}, imports: {} },
+    store: { get: async () => null, put: async () => {} },
+    fetch: () => Promise.reject(new Error("no network in this test")),
+    where: "the mind's code",
+  };
+
+  await expect(resolveModules(tree.files, options)).rejects.toThrow(
+    `the mind's code: config/worker.ts imports @repos/stdlib/ui/react/src/app.tsx, which is in stdlib/ui/react, a package of its own that is no part of an importer's tree (stdlib/ui/react/package.json says "iterate": { "importable": false }): move the module out of stdlib/ui/react, or take that line out of its package.json. An import that is only a type is fine`,
+  );
+  // a folder import of it, or of a folder in it, is refused in the same words
+  await expect(
+    resolveModules(
+      {
+        ...tree.files,
+        "config/worker.ts": `import files from "@repos/stdlib/ui/react/"; export default files;`,
+      },
+      options,
+    ),
+  ).rejects.toThrow("which is in stdlib/ui/react, a package of its own");
+  // An import that is only a type names no module: a mind's kind file takes its type from the
+  // package, in each form that the transpiler drops.
+  const typesOnly = await resolveModules(
+    {
+      ...tree.files,
+      "config/worker.ts": [
+        `import type { AgentKind } from "@repos/stdlib/ui/react/src/types.ts";`,
+        `import { type Props } from "@repos/stdlib/ui/react/src/app.tsx";`,
+        `import { View } from "@repos/stdlib/ui/react/src/view.ts";`,
+        `export default (kind: AgentKind, props: Props, view: View) => [kind, props, view];`,
+      ].join("\n"),
+    },
+    options,
+  );
+  expect(Object.keys(typesOnly.modules)).toEqual(["config/worker.js"]);
+  // a file that is nowhere is still no such file
+  await expect(
+    resolveModules(
+      { ...tree.files, "config/worker.ts": `import x from "@repos/stdlib/ui/gone.ts"; export default x;` },
+      options,
+    ),
+  ).rejects.toThrow("and there is no such file");
 });
 
 test("a repo that the code imports from and that has no commit is refused in words that name the file that imports it", async () => {

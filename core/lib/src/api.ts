@@ -1620,10 +1620,13 @@ export type RepoHandle = InvokeHandle & {
     dir?: string;
   }): Promise<Record<string, string>>;
   /** Every file, as the loader reads a worker's source: text, or `{ base64 }` for a file that is
-   *  not text. */
+   *  not text. `forImporter: true`: the files as the tree of a repo that imports from this one
+   *  holds them. A folder below the root whose package.json says `"iterate": { "importable":
+   *  false }` is a package of its own: its package.json comes, and no other file under it. */
   files(options?: {
     commitOid?: string;
     dir?: string;
+    forImporter?: boolean;
   }): Promise<Record<string, string | { base64: string }>>;
   /** The paths of main's tip, or of `commitOid`. `modes` names each file that is not plain
    *  (`100755` executable, `120000` a symlink): a path that it leaves out is `100644`. */

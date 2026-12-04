@@ -24,7 +24,7 @@ import {
 import { env } from "cloudflare:workers";
 import { mindWorkerConfigOf } from "../config.ts";
 import { assertCreated, EntityLifecycleProcessor } from "../mind/entity-lifecycle.ts";
-import { isSiblingRepo } from "../mind/tree.ts";
+import { isSiblingRepo, leftOutOfAnImporter } from "../mind/tree.ts";
 import {
   ZERO_OID,
   buildPack,
@@ -664,12 +664,15 @@ export class RepoFacet extends StreamProcessorDurableObject<
   }
 
   // Every file, as the loader reads a worker's source: text, or `{ base64 }` for one that is not.
+  // `forImporter`: as the tree of a repo that imports from this one holds them (mind/tree.ts
+  // `leftOutOfAnImporter`), so a package of its own is never decoded nor sent.
   async files(options?: {
     commitOid?: string;
     dir?: string;
+    forImporter?: boolean;
   }): Promise<Record<string, string | { base64: string }>> {
     await this.#created();
-    const { commitOid, dir } =
+    const { commitOid, dir, forImporter } =
       z
         .object({
           commitOid: z
@@ -677,15 +680,19 @@ export class RepoFacet extends StreamProcessorDurableObject<
             .regex(/^[a-f0-9]{40}$/)
             .optional(),
           dir: z.string().min(1).optional(),
+          forImporter: z.boolean().optional(),
         })
         .strict()
         .optional()
         .parse(options) ?? {};
     const { files } = await this.#fresh(commitOid);
     const prefix = dir ? `${dir.replace(/\/$/, "")}/` : "";
+    const leftOut = forImporter
+      ? leftOutOfAnImporter(Object.keys(files), (path) => contentOf(files[path]!))
+      : () => false;
     const out: Record<string, string | { base64: string }> = {};
     for (const [path, bytes] of Object.entries(files)) {
-      if (!path.startsWith(prefix)) continue;
+      if (!path.startsWith(prefix) || leftOut(path)) continue;
       const content = contentOf(bytes);
       out[path.slice(prefix.length)] =
         typeof content === "string" ? content : { base64: base64Of(content) };
