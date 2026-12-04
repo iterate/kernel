@@ -20,10 +20,7 @@ export type { MCPServerAsked } from "./serve-host.ts";
 export { sha256Hex, signClaims, stampCaller, verifyClaims, type Caller } from "./caller.ts";
 export {
   activeTraceparent,
-  clampDeadlineMs,
   formatTraceparent,
-  getHandoff,
-  handoffStorage,
   mergeWireContextIntoCaller,
   parseTraceparent,
   requestWithTraceparent,
@@ -31,8 +28,6 @@ export {
   sanitizeWireContext,
   stampActiveSpan,
   unwrapRemoteFrames,
-  withHandoff,
-  type HandoffContext,
   type RemoteFrame,
   type SanitizedRemoteFrames,
   type TraceContext,

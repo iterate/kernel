@@ -1,45 +1,19 @@
-// handoff.ts — Coherent context handoff across fetch, globalOutbound, Workers RPC, and Cap'n Web.
-//
-// Three-tier trust model:
-//   1. `authority` (capability-bound, unforgeable): minted only from Boundary auth, immutable
-//      `ctx.props`, or kernel memory. Never deserialized from untrusted headers or RPC args.
-//   2. `flow` (monotonic guard): may cross boundaries, but every ingress clamps/tightens it
-//      (depth + 1, min(parent, incoming) deadline) so forging can only restrict the caller.
-//   3. `trace` (advisory): validated, length-bounded W3C traceparent/tracestate and remote actor
-//      identity. Never used for authorization decisions.
-import { AsyncLocalStorage } from "node:async_hooks";
+// handoff.ts — Advisory W3C traceparent handoff and bounded remote-actor frames across fetch,
+// globalOutbound, Workers RPC, and Cap'n Web.
 import * as cloudflareWorkers from "cloudflare:workers";
 import type { Caller } from "./caller.ts";
-import type { Cause } from "./cause.ts";
 
 export type TraceContext = {
-  /** Active Cloudflare Workers traceparent (`00-<traceId>-<spanId>-<flags>`), when sampled. */
-  readonly traceparent?: string;
-  /** Optional W3C tracestate (ASCII, <= 512 bytes). */
-  readonly tracestate?: string;
-  /** Validated inbound traceparent from an external actor/client (stored as attribute only). */
+  /** Validated inbound W3C traceparent from an external actor/client (attribute only). */
   readonly remoteTrace?: string;
-  /** Name/key of the remote actor being invoked (e.g. `itx.clients.esp32-kitchen`). */
-  readonly remoteActor?: string;
+  /** Optional W3C tracestate (ASCII, <= 512 bytes), kept only beside a valid traceparent. */
+  readonly tracestate?: string;
 };
 
-/** The ONLY subset ever sent to or accepted from untrusted wire callers (Cap'n Web / headers). */
+/** Advisory wire subset accepted over Cap'n Web (`withContext(wire)`). Never touches authority. */
 export type WireContext = {
   readonly traceparent?: string;
   readonly tracestate?: string;
-  readonly deadlineMs?: number;
-};
-
-export type HandoffContext = {
-  readonly authority: {
-    readonly caller: Caller;
-    readonly contextPath: string;
-  };
-  readonly flow: {
-    readonly cause?: Cause;
-    readonly deadlineMs?: number;
-  };
-  readonly trace: TraceContext;
 };
 
 /** Clock-skew-free tracing frame reported by any external actor (iframe, browser, ESP32, HA). */
@@ -60,14 +34,8 @@ export type SanitizedRemoteFrames = {
 const TRACEPARENT_RE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/;
 const PRINTABLE_ASCII_RE = /^[\x20-\x7e]+$/;
 
-export const handoffStorage = new AsyncLocalStorage<HandoffContext>();
-
-export function getHandoff(): HandoffContext | undefined {
-  return handoffStorage.getStore();
-}
-
-export function withHandoff<T>(context: HandoffContext, fn: () => T): T {
-  return handoffStorage.run(context, fn);
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
 /** Validates a W3C `traceparent` string, rejecting malformed or all-zero trace/span IDs. */
@@ -104,15 +72,11 @@ export function activeTraceparent(): string | undefined {
   }
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-/** Extracts ONLY the safe, bounded wire subset (`traceparent`, `tracestate`, `deadlineMs`).
- *  Any forged authority fields (`principal`, `platform`, `config`, `app`, etc.) are ignored. */
+/** Extracts ONLY a valid W3C `traceparent` (and optional `tracestate` when `traceparent` is valid). */
 export function sanitizeWireContext(input: unknown): WireContext {
   if (!isPlainRecord(input)) return {};
   const parsed = parseTraceparent(input.traceparent);
+  if (!parsed) return {};
   const tracestate =
     typeof input.tracestate === "string" &&
     input.tracestate.length > 0 &&
@@ -120,46 +84,19 @@ export function sanitizeWireContext(input: unknown): WireContext {
     PRINTABLE_ASCII_RE.test(input.tracestate)
       ? input.tracestate
       : undefined;
-  const deadlineMs =
-    typeof input.deadlineMs === "number" &&
-    Number.isFinite(input.deadlineMs) &&
-    input.deadlineMs > 0
-      ? Math.floor(input.deadlineMs)
-      : undefined;
-  return {
-    traceparent: parsed?.traceparent,
-    tracestate,
-    deadlineMs,
-  };
-}
-
-/** Monotonically tightens a deadline: incoming wire context can only make a deadline earlier. */
-export function clampDeadlineMs(
-  existing: number | undefined,
-  incoming: number | undefined,
-): number | undefined {
-  if (existing === undefined) return incoming;
-  if (incoming === undefined) return existing;
-  return Math.min(existing, incoming);
+  return { traceparent: parsed.traceparent, tracestate };
 }
 
 /** Merges an untrusted `WireContext` into a `Caller` without ever touching authority fields. */
 export function mergeWireContextIntoCaller(caller: Caller, input: unknown): Caller {
   const wire = sanitizeWireContext(input);
-  const deadlineMs = clampDeadlineMs(caller.deadlineMs, wire.deadlineMs);
-  const trace: TraceContext | undefined =
-    wire.traceparent || wire.tracestate || caller.trace
-      ? {
-          ...caller.trace,
-          remoteTrace: wire.traceparent || caller.trace?.remoteTrace,
-          tracestate: wire.tracestate || caller.trace?.tracestate,
-        }
-      : undefined;
-  if (deadlineMs === caller.deadlineMs && !trace) return caller;
+  if (!wire.traceparent) return caller;
   return {
     ...caller,
-    deadlineMs,
-    trace,
+    trace: {
+      remoteTrace: wire.traceparent,
+      tracestate: wire.tracestate || caller.trace?.tracestate,
+    },
   };
 }
 
@@ -171,24 +108,16 @@ export function sanitizeRemoteFrames(raw: unknown): SanitizedRemoteFrames {
   let busyMs = 0;
 
   for (const item of raw) {
-    if (frames.length >= 64 || !isPlainRecord(item)) {
-      dropped += 1;
-      continue;
-    }
-    if (typeof item.name !== "string" || !item.name.trim()) {
+    if (frames.length >= 64 || !isPlainRecord(item) || typeof item.name !== "string" || !item.name.trim()) {
       dropped += 1;
       continue;
     }
     const startOffsetMs =
-      typeof item.startOffsetMs === "number" &&
-      Number.isFinite(item.startOffsetMs) &&
-      item.startOffsetMs >= 0
+      typeof item.startOffsetMs === "number" && Number.isFinite(item.startOffsetMs) && item.startOffsetMs >= 0
         ? Math.round(item.startOffsetMs * 1000) / 1000
         : 0;
     const durationMs =
-      typeof item.durationMs === "number" &&
-      Number.isFinite(item.durationMs) &&
-      item.durationMs >= 0
+      typeof item.durationMs === "number" && Number.isFinite(item.durationMs) && item.durationMs >= 0
         ? Math.round(item.durationMs * 1000) / 1000
         : 0;
     const name = item.name.trim().slice(0, 64);
@@ -209,13 +138,7 @@ export function sanitizeRemoteFrames(raw: unknown): SanitizedRemoteFrames {
       if (count > 0) attrs = out;
     }
 
-    const frame: RemoteFrame = {
-      name,
-      startOffsetMs,
-      durationMs,
-      attrs,
-      error,
-    };
+    const frame: RemoteFrame = { name, startOffsetMs, durationMs, attrs, error };
     if (JSON.stringify(frame).length > 4096) {
       dropped += 1;
       continue;
@@ -252,26 +175,28 @@ export function requestWithTraceparent(request: Request, traceparent: string | u
 
 /** Stamps non-PII handoff metadata onto the currently active Cloudflare Workers span. */
 export function stampActiveSpan(path: string, caller?: Caller): void {
-  const span = cloudflareWorkers.tracing?.getActiveSpan?.();
-  if (!span) return;
-  const attrs: Record<string, string | number | boolean> = { "iterate.path": path };
-  if (caller) {
-    attrs["iterate.caller_kind"] = caller.platform
-      ? "platform"
-      : caller.config
-        ? "config"
-        : caller.app
-          ? "app"
-          : caller.principal
-            ? "member"
-            : caller.mind
-              ? "mind"
-              : "anonymous";
-    if (caller.cause?.chain) attrs["iterate.cause_chain"] = caller.cause.chain.slice(0, 128);
-    if (caller.cause?.depth !== undefined) attrs["iterate.cause_depth"] = caller.cause.depth;
-    if (caller.deadlineMs !== undefined) attrs["iterate.deadline_ms"] = caller.deadlineMs;
-    if (caller.trace?.remoteTrace) attrs["iterate.remote_trace"] = caller.trace.remoteTrace;
-    if (caller.trace?.remoteActor) attrs["iterate.remote_actor"] = caller.trace.remoteActor;
+  try {
+    const span = cloudflareWorkers.tracing?.getActiveSpan?.();
+    if (!span) return;
+    const attrs: Record<string, string | number | boolean> = { "iterate.path": path };
+    if (caller) {
+      attrs["iterate.caller_kind"] = caller.platform
+        ? "platform"
+        : caller.config
+          ? "config"
+          : caller.app
+            ? "app"
+            : caller.principal
+              ? "member"
+              : caller.mind
+                ? "mind"
+                : "anonymous";
+      if (caller.cause?.chain) attrs["iterate.cause_chain"] = caller.cause.chain.slice(0, 128);
+      if (caller.cause?.depth !== undefined) attrs["iterate.cause_depth"] = caller.cause.depth;
+      if (caller.trace?.remoteTrace) attrs["iterate.remote_trace"] = caller.trace.remoteTrace;
+    }
+    span.setAttributes(attrs);
+  } catch {
+    // Active span stamping is best-effort observability and must never break a call.
   }
-  span.setAttributes(attrs);
 }

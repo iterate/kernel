@@ -85,8 +85,6 @@ export type Caller = {
   copiedFrom?: EventCopiedFrom;
   cause?: Cause;
   onBehalfOf?: OnBehalfOf;
-  /** Monotonically tightened deadline (epoch ms on kernel clock). */
-  deadlineMs?: number;
   /** Advisory trace metadata (never an input to authorization). */
   trace?: TraceContext;
 };

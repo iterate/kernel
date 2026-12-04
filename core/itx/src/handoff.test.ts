@@ -1,16 +1,13 @@
 import { expect, test } from "vitest";
 import type { Caller } from "./caller.ts";
 import {
-  clampDeadlineMs,
   formatTraceparent,
-  getHandoff,
   mergeWireContextIntoCaller,
   parseTraceparent,
   requestWithTraceparent,
   sanitizeRemoteFrames,
   sanitizeWireContext,
   unwrapRemoteFrames,
-  withHandoff,
 } from "./handoff.ts";
 
 const VALID_TRACE_ID = "1deef8d265218a6eae63fcb438419ea0";
@@ -41,11 +38,10 @@ test("validates W3C traceparent and rejects all-zero or malformed values", () =>
   ).toBeUndefined();
 });
 
-test("strips forged authority fields and only keeps bounded wire fields", () => {
+test("strips forged authority fields and discards tracestate without a valid traceparent", () => {
   const forged = {
     traceparent: VALID_TRACEPARENT.toUpperCase(),
     tracestate: "vendor=1",
-    deadlineMs: 1_800_000_000_000.9,
     principal: { actor: "admin", kind: "member" },
     platform: true,
     config: true,
@@ -54,44 +50,30 @@ test("strips forged authority fields and only keeps bounded wire fields", () => 
   expect(sanitizeWireContext(forged)).toEqual({
     traceparent: VALID_TRACEPARENT,
     tracestate: "vendor=1",
-    deadlineMs: 1_800_000_000_000,
   });
-  expect(sanitizeWireContext({ tracestate: "a".repeat(513) })).toEqual({
-    traceparent: undefined,
-    tracestate: undefined,
-    deadlineMs: undefined,
-  });
-  expect(sanitizeWireContext({ tracestate: "bad\nheader" })).toEqual({
-    traceparent: undefined,
-    tracestate: undefined,
-    deadlineMs: undefined,
-  });
+  // W3C rule: discard tracestate when traceparent is missing or invalid
+  expect(sanitizeWireContext({ tracestate: "vendor=1" })).toEqual({});
+  expect(sanitizeWireContext({ traceparent: "bad", tracestate: "vendor=1" })).toEqual({});
+  // Oversized or non-ASCII tracestate is dropped while keeping valid traceparent
+  expect(
+    sanitizeWireContext({ traceparent: VALID_TRACEPARENT, tracestate: "a".repeat(513) }),
+  ).toEqual({ traceparent: VALID_TRACEPARENT, tracestate: undefined });
 });
 
-test("monotonically tightens deadlineMs and never alters Caller authority", () => {
-  const baseCaller: Caller = {
-    principal: null,
-    app: true,
-    deadlineMs: 2_000,
-  };
-  const extended = mergeWireContextIntoCaller(baseCaller, {
-    deadlineMs: 9_999,
+test("mergeWireContextIntoCaller attaches advisory trace without altering Caller authority", () => {
+  const baseCaller: Caller = { principal: null, app: true };
+  const merged = mergeWireContextIntoCaller(baseCaller, {
     platform: true,
     principal: { actor: "evil", kind: "member" },
     traceparent: VALID_TRACEPARENT,
   });
-  expect(extended).toMatchObject({
+  expect(merged).toMatchObject({
     principal: null,
     app: true,
-    deadlineMs: 2_000,
     trace: { remoteTrace: VALID_TRACEPARENT },
   });
-  expect(extended.platform).toBeUndefined();
-
-  const tightened = mergeWireContextIntoCaller(baseCaller, { deadlineMs: 1_500 });
-  expect(tightened).toMatchObject({ deadlineMs: 1_500 });
-  expect(clampDeadlineMs(undefined, 500)).toBe(500);
-  expect(clampDeadlineMs(500, undefined)).toBe(500);
+  expect(merged.platform).toBeUndefined();
+  expect(mergeWireContextIntoCaller(baseCaller, { traceparent: "invalid" })).toBe(baseCaller);
 });
 
 test("bounds remote actor frames, prefixes attributes with remote., and counts drops", () => {
@@ -120,36 +102,6 @@ test("bounds remote actor frames, prefixes attributes with remote., and counts d
   ]);
   expect(huge).toMatchObject({ dropped: 1 });
   expect(huge.frames).toHaveLength(0);
-});
-
-test("isolates concurrent invocations via AsyncLocalStorage", async () => {
-  const [a, b] = await Promise.all([
-    withHandoff(
-      {
-        authority: { caller: { principal: null }, contextPath: "/a" },
-        flow: { deadlineMs: 100 },
-        trace: { remoteActor: "esp32-a" },
-      },
-      async () => {
-        await new Promise((r) => setTimeout(r, 10));
-        return getHandoff()?.trace.remoteActor;
-      },
-    ),
-    withHandoff(
-      {
-        authority: { caller: { principal: null }, contextPath: "/b" },
-        flow: { deadlineMs: 200 },
-        trace: { remoteActor: "iframe-b" },
-      },
-      async () => {
-        await new Promise((r) => setTimeout(r, 5));
-        return getHandoff()?.trace.remoteActor;
-      },
-    ),
-  ]);
-  expect(a).toBe("esp32-a");
-  expect(b).toBe("iframe-b");
-  expect(getHandoff()).toBeUndefined();
 });
 
 test("unwrapRemoteFrames ignores Proxies, class instances, and non-plain objects without triggering traps", () => {
