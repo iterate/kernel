@@ -1,5 +1,10 @@
-// sdk/index.ts — THE SDK's HOSTS, the workerd classes a loaded worker extends (this file imports
-// cloudflare:workers; the Node unit tests never import it):
+// sdk/index.ts — THE SDK's HOSTS (this file imports cloudflare:workers; the Node unit tests never
+// import it). A loaded class is a pure `RpcTarget` that is made with its capabilities and reads no
+// env and no ctx (loaded-worker.ts):
+//   StatelessCapabilities        — what a class with no state is given (a config's worker.ts, an app)
+//   StatefulCapabilities         — what a facet is given: those, and its storage
+//   StreamProcessorTarget        — the facet class that hosts ONE `StreamProcessor`
+// The old forms, which still load and log `loaded.old-form` (write no new one):
 //   FacetDurableObject           — the `DurableObject` shell a context hosts as a facet: its class lists
 //                                  the methods a caller reaches by itx expression (`publicMethods`)
 //   StreamProcessorDurableObject — the facet shell that hosts ONE `StreamProcessor`
@@ -11,7 +16,7 @@
 // which runs in Node too; zod is `zod`. A loaded worker imports each by name and the loader links
 // this deployment's own build of it (core/mind-worker/scripts/build.ts):
 //
-//   import { StreamProcessorDurableObject } from "iterate/sdk";
+//   import { StreamProcessorTarget } from "iterate/sdk";
 //   import { StreamProcessor, defineProcessorContract } from "iterate/stream/processor";
 //   import { z } from "zod";
 

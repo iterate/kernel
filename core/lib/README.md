@@ -30,7 +30,7 @@ imports each symbol from one path, and the loader links this deployment's own bu
 
 | Path                       | What it holds                                                                                                                                                                                                                                |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `iterate/sdk`              | The workerd hosts: `IterateConfigEntrypoint`, `FacetDurableObject`, `StreamProcessorDurableObject`, their types, and capnweb's constructors                                                                                                  |
+| `iterate/sdk`              | What a loaded class is given and extends: `StatelessCapabilities`, `StatefulCapabilities`, `StreamProcessorTarget`, `auth`, `callerPath`, `onBehalfOf`, and capnweb's constructors                                                           |
 | `iterate/stream/processor` | A processor's surface: `StreamProcessor`, `defineProcessorContract`, `LiveState`, the event and contract types. It runs in Node too                                                                                                          |
 | `iterate/stream/contract`  | `defineProcessorContract` and the contract types alone, which `iterate/stream/processor` re-exports. Code a browser loads imports it: the engine needs `node:async_hooks`                                                                    |
 | `iterate/email`            | The `email` facet's contract, `email/received` and `email/sent` and the threads they fold into; and how a config asks for a received mail to be sent on (`email/forward-requested`, answered by `email/forwarded` or `email/forward-failed`) |
@@ -38,7 +38,7 @@ imports each symbol from one path, and the loader links this deployment's own bu
 | `zod`                      | zod, one copy per isolate, so a schema user code makes is the one the SDK checks                                                                                                                                                             |
 
 ```js
-import { StreamProcessorDurableObject } from "iterate/sdk";
+import { StreamProcessorTarget } from "iterate/sdk";
 import { StreamProcessor, defineProcessorContract } from "iterate/stream/processor";
 import { z } from "zod";
 
@@ -56,22 +56,33 @@ class Hoarder extends StreamProcessor {
     return { blobs: [...state.blobs, event.payload.blob] };
   }
 }
-export class HoarderDurableObject extends StreamProcessorDurableObject {
+export class HoarderDurableObject extends StreamProcessorTarget {
   processor = new Hoarder();
 }
 ```
 
+A loaded class is a pure `RpcTarget` that is made with its capabilities, `new Export(caps)`, and
+reads no `env` and no `ctx` (`src/sdk/loaded-worker.ts`). A class with no state is given
+`StatelessCapabilities` (`getItx`, `fetch`, `props`, `waitUntil`); a facet is given
+`StatefulCapabilities` (those and `storage`, `sql`, `kv`, `iterateContextName`, `name`, `path`,
+`blockConcurrencyWhile`), and a `StreamProcessorTarget` keeps them as `this.caps`. The old forms
+(`IterateConfigEntrypoint`, `FacetDurableObject`, `StreamProcessorDurableObject`, a
+`WorkerEntrypoint`, a plain `{ fetch }`) still load and log `loaded.old-form`: write no new one.
+
 ## Reaching the context from loaded code
 
 Loaded code reaches its context with `using itx = this.getItx()`: when the block ends, the scope,
-every call made through it and every handle it awaited are released. Every loaded
-`WorkerEntrypoint` has `getItx`, and so do the SDK's hosts (`IterateConfigEntrypoint`,
-`FacetDurableObject`, `StreamProcessorDurableObject`).
+every call made through it and every handle it awaited are released. `getItx` is a capability:
+a class keeps `caps.getItx` in its constructor, and a `StreamProcessorTarget` has it already.
 
 ```js
-import { IterateConfigEntrypoint } from "iterate/sdk";
+import { RpcTarget } from "cloudflare:workers";
 
-export default class extends IterateConfigEntrypoint {
+export default class extends RpcTarget {
+  constructor(caps) {
+    super();
+    this.getItx = caps.getItx;
+  }
   async fetch() {
     using itx = this.getItx();
     const { mindSlug } = await itx.whoami();
@@ -89,14 +100,14 @@ binds in this repository (`iterate/no-raw-itx-get`).
 
 A config worker's `getItx()` is the root's scope whoever called it: every context linked to the
 root inherits the root's rules, so a script in `/child` that calls `itx.voice.setupVoiceAgent(…)`
-runs the worker as the root. Inside any method but `fetch`, `this.callerPath()` names the context
+runs the worker as the root. Inside any method but `fetch`, `callerPath()` (an import of `iterate/sdk`) names the context
 the call came from (`/child`), as the platform stamps it, so what the worker creates for the caller
 can hold no more than the caller does:
 
 ```js
 async setupVoiceAgent({ streamPath }) {
   using itx = this.getItx();
-  await itx.agents.at(this.callerPath()).create(streamPath); // linked to the caller, not to `/`
+  await itx.agents.at(callerPath()).create(streamPath); // linked to the caller, not to `/`
 }
 ```
 
