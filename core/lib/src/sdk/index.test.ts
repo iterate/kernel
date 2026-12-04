@@ -7,6 +7,8 @@ import {
   IterateConfigEntrypoint,
   type IterateConfigProcessEventArgs,
   type OnBehalfOf,
+  StreamProcessorDurableObject,
+  StreamProcessorTarget,
 } from "./index.ts";
 
 const event = {
@@ -81,6 +83,16 @@ test("an event another mind signed reaches processMindEvent alone, with that min
   await entrypoint.deliverEvent(signedBy({ actor: "peer.net", kind: "mind" }));
   await entrypoint.deliverEvent(signedBy({ actor: "bridge" }));
   expect(seen).toEqual(["processMindEvent peer.net /child", "processEvent /child"]);
+});
+
+test("a class that spreads super.publicMethods, as the builds that processor rows pin do, loads on each base", () => {
+  for (const Base of [FacetDurableObject, StreamProcessorDurableObject, StreamProcessorTarget]) {
+    const load = () =>
+      class Old extends (Base as unknown as { new (): object; publicMethods: readonly string[] }) {
+        static override publicMethods = [...super.publicMethods, "message"];
+      };
+    expect(load().publicMethods).toEqual(["message"]);
+  }
 });
 
 test("`using itx = this.getItx()` releases the scope and every call made through it as its block ends", async () => {

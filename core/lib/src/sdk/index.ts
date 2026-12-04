@@ -110,6 +110,11 @@ export abstract class StreamProcessorTarget<
   State = unknown,
   Scope extends ProcessorScope = IterateContextApi,
 > extends RpcTarget {
+  /** A no-op, and it stays: code that a mind already runs (a processor row's pinned build, an old
+   *  config) spreads `[...super.publicMethods, …]` in a class's static initializer, and without
+   *  this the module throws `TypeError` at load, so the facet never starts. Nothing reads it. It may
+   *  go when no mind runs code that spreads it (f2f1432 removed it too early: 4 Dec 2026). */
+  static publicMethods: readonly string[] = [];
   protected readonly caps: StatefulCapabilities<Scope>;
   protected readonly getItx: () => Scope & Disposable;
 
@@ -252,6 +257,11 @@ export abstract class FacetDurableObject<
   Env extends { ITX?: ItxEntrypointService } = { ITX: ItxEntrypointService },
   Scope = IterateContextApi,
 > extends DurableObject<Env, FacetProps> {
+  /** A no-op, and it stays: code that a mind already runs (a processor row's pinned build, an old
+   *  config) spreads `[...super.publicMethods, …]` in a class's static initializer, and without
+   *  this the module throws `TypeError` at load, so the facet never starts. Nothing reads it. It may
+   *  go when no mind runs code that spreads it (f2f1432 removed it too early: 4 Dec 2026). */
+  static publicMethods: readonly string[] = [];
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     // A Request the facet serves runs under the cause it carries (../cause.ts).
