@@ -165,6 +165,9 @@ const SubscribeInput = z
   .object({
     name: z.string().optional(),
     consumes: z.array(z.string()).optional(),
+    // where the page's read ended: the callback gets what came after it (a snapshot's offset, a
+    // reconnect's cursor). No new reach: `readEvents` gives the person the same offsets.
+    afterOffset: z.number().int().nonnegative().optional(),
     target: z.unknown(),
   })
   .strict();
@@ -352,12 +355,13 @@ export class PersonContextRpcTarget extends RpcTarget {
     return this.#context.invoke(["itx", "builtins", ["readEvents", ...parsed]]);
   }
 
-  /** A live callback alone, under a name the kernel mints. */
+  /** A live callback alone, under a name the kernel mints, from `afterOffset` on when the page
+   *  names one (else from the log's end, as the kernel's own `subscribe` has it). */
   subscribe(input: unknown) {
-    const { consumes, target } = wireInput(
+    const { consumes, afterOffset, target } = wireInput(
       SubscribeInput,
       input,
-      "subscribe({ consumes?, target })",
+      "subscribe({ consumes?, afterOffset?, target })",
     );
     // as the kernel's own `subscribe` tells a live callback: reading `path` on a stub gives a stub
     const isLiveCallback =
@@ -371,6 +375,7 @@ export class PersonContextRpcTarget extends RpcTarget {
     // a stub, and the kernel's lend refuses anything else.
     return this.#context.subscribe({
       consumes,
+      ...(afterOffset !== undefined && { afterOffset }),
       target: target as (events: unknown[], range: unknown) => void,
     });
   }

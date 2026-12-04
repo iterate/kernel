@@ -13,6 +13,9 @@ import { expect, test } from "vitest";
 
 const CREATED = "events.iterate.com/itx/created";
 const ROOM = "/rooms/a";
+// as ./fixtures/person-threads.ts has the member
+const MEMBER_ACTOR = "usr_aaaaabbbbbccccc";
+const MEMBER_EMAIL = "member@mind.example";
 
 test(
   "a guest reads a born thread of their context on the same socket, and a thread that no reply started is refused and not made",
@@ -40,6 +43,17 @@ test(
     // by a path relative to the context too, and the view is the thread's own
     expect(await typesAt(guest.cd("t/1"))).toContain("demo/replied");
     expect(await guest.cd(`${ROOM}/t/1`).whoami()).toMatchObject({ path: `${ROOM}/t/1` });
+    // and its follow from an offset is taken there as in the context
+    const replies: Event[] = [];
+    await guest.cd(`${ROOM}/t/1`).subscribe({
+      consumes: ["demo/replied"],
+      afterOffset: 0,
+      target: (events) => void replies.push(...(events as Event[])),
+    });
+    await member.cd(`${ROOM}/t/1`).append({ type: "demo/replied", payload: { n: 3 } });
+    await until(() => replies.length > 0);
+    expect(replies.map(({ payload }) => nOf(payload))).toEqual([3]);
+    expect(JSON.stringify(replies)).not.toContain("@");
 
     // A THREAD THAT NO REPLY STARTED: every call is refused, and none makes its context
     const unborn = guest.cd(`${ROOM}/t/2`);
@@ -97,6 +111,60 @@ test(
   },
 );
 
+// A page reads the log and then follows from where its read ended (@iterate-com/stdlib ui/live
+// `followContext`), and so does a reconnect from its cursor. The kernel pushes a lent callback what
+// is committed from the lend on, to a member's page as well: what the log held before is the page's
+// own `readEvents`, and nothing at or before the offset comes by the callback.
+test(
+  "a guest's subscribe with afterOffset gets the events after it and none before, read as a guest reads them",
+  { timeout: 60_000 },
+  async () => {
+    await using runtime = await mind();
+    const member = session<Member>(runtime, "/member").itx.cd(ROOM);
+    for (const n of [1, 2, 3]) await member.append({ type: "demo/said", payload: { n } });
+    const guest = session<View>(runtime, "/guest").itx.cd(ROOM);
+    const said = async () =>
+      (await guest.readEvents(0, 100)).events.filter(({ type }) => type === "demo/said");
+    const last = (await said()).at(-1)!;
+    expect(nOf(last.payload)).toBe(3);
+
+    const heard: Event[] = [];
+    await guest.subscribe({
+      consumes: ["demo/said"],
+      afterOffset: last.offset,
+      target: (events) => void heard.push(...(events as Event[])),
+    });
+    await member.append({ type: "demo/said", payload: { n: 4 } });
+    await member.append({ type: "demo/said", payload: { n: 5 } });
+    await until(() => heard.some(({ payload }) => nOf(payload) === 5));
+    expect(heard.map(({ payload }) => nOf(payload))).toEqual([4, 5]);
+    expect(heard.every(({ offset }) => offset! > last.offset!)).toBe(true);
+    // the batch is read as the guest's own `readEvents` reads it: who said it, and no address
+    expect(heard).toEqual((await said()).slice(3));
+    expect(JSON.stringify(heard)).toContain(MEMBER_ACTOR);
+    expect(JSON.stringify(heard)).not.toContain("@");
+    const asAMemberReads = (await member.readEvents(0, 100)).events;
+    expect(JSON.stringify(asAMemberReads)).toContain(MEMBER_EMAIL);
+
+    // AN OFFSET BEFORE THE LOG'S END: what lies between is the page's own read, not the callback's
+    const fromTheStart: Event[] = [];
+    await guest.subscribe({
+      consumes: ["demo/said"],
+      afterOffset: 0,
+      target: (events) => void fromTheStart.push(...(events as Event[])),
+    });
+    await member.append({ type: "demo/said", payload: { n: 6 } });
+    await until(() => fromTheStart.some(({ payload }) => nOf(payload) === 6));
+    expect(fromTheStart.map(({ payload }) => nOf(payload))).toEqual([6]);
+
+    // the other keys of the kernel's own `subscribe` stay refused, each with the keys that are taken
+    for (const more of [{ ordered: false }, { filter: "true" }])
+      await expect(guest.subscribe({ ...more, target: () => {} } as never)).rejects.toThrow(
+        /subscribe\(\{ consumes\?, afterOffset\?, target \}\)/,
+      );
+  },
+);
+
 // The facet that the app named is one that the context has not got: before a first yes that is a
 // no (core/itx/src/person-context.ts `admissionOf`). What a facet's yes lets through is shown
 // in-process (core/itx/src/person-context.test.ts): this fixture loads no code.
@@ -127,7 +195,8 @@ test(
   },
 );
 
-type Event = { type: string; payload?: unknown };
+type Event = { type: string; payload?: unknown; offset?: number };
+const nOf = (payload: unknown) => (payload as { n?: number } | undefined)?.n;
 type Member = {
   cd(path: string): Member;
   append(event: Event): Promise<unknown>;
@@ -138,7 +207,11 @@ type View = {
   cd(path: string): View;
   whoami(): Promise<{ path: string }>;
   readEvents(afterOffset: number, limit: number): Promise<{ events: Event[] }>;
-  subscribe(input: { target: (events: unknown[]) => void }): Promise<unknown>;
+  subscribe(input: {
+    consumes?: string[];
+    afterOffset?: number;
+    target: (events: unknown[]) => void;
+  }): Promise<unknown>;
   subscriptions: { list(): Promise<unknown> };
   agents: { get(path: string): { message(input: string): Promise<unknown> } };
 };

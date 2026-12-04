@@ -483,6 +483,29 @@ test("a subscription takes the page's live callback under a name the kernel mint
   expect(callback).toHaveBeenCalledWith([ADAS_EVENT], { from: 4, to: 4 });
 });
 
+test("a subscription hands on the offset that the page's read ended at, and none when the page names none", async () => {
+  const { target, context } = view();
+  await target.subscribe({ consumes: ["*"], afterOffset: 7, target: () => {} });
+  await target.subscribe({ afterOffset: 0, target: () => {} });
+  await target.subscribe({ target: () => {} });
+  expect(context.subscribe.mock.calls.map(([input]) => input)).toEqual([
+    { consumes: ["*"], afterOffset: 7, target: expect.anything() },
+    { afterOffset: 0, target: expect.anything() },
+    { target: expect.anything() },
+  ]);
+});
+
+test.for([-1, 1.5, "3", null, Number.NaN])(
+  "a subscription from %s is refused: an offset is a whole number from 0",
+  (afterOffset) => {
+    const { target, context } = view();
+    expect(refusalOf(() => target.subscribe({ afterOffset, target: () => {} }))).toBe(
+      "INVALID_INPUT",
+    );
+    expect(context.subscribe).not.toHaveBeenCalled();
+  },
+);
+
 // WHAT THE PERSON READS OF OTHER PEOPLE: each way a value leaves the view hands on the same reading.
 test.for<{ way: string; read: (v: ReturnType<typeof view>) => Promise<unknown> }>([
   {
@@ -950,7 +973,7 @@ test.for<{ name: string; act: (target: PersonContextRpcTarget) => unknown; code:
   },
   {
     name: "a subscription with a delivery option the chat does not send",
-    act: (t) => t.subscribe({ target: () => {}, afterOffset: 0 }),
+    act: (t) => t.subscribe({ target: () => {}, ordered: false }),
     code: "INVALID_INPUT",
   },
   {
