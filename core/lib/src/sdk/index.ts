@@ -110,6 +110,9 @@ export abstract class StreamProcessorTarget<
   State = unknown,
   Scope extends ProcessorScope = IterateContextApi,
 > extends RpcTarget {
+  /** @deprecated No-op: all facet methods are callable directly; kept as `[]` so older subclasses
+   *  that spread `[...super.publicMethods, ...]` do not throw `TypeError` at module load. */
+  static publicMethods: readonly string[] = [];
   protected readonly caps: StatefulCapabilities<Scope>;
   protected readonly getItx: () => Scope & Disposable;
 
@@ -257,6 +260,9 @@ export abstract class FacetDurableObject<
   Env extends { ITX?: ItxEntrypointService } = { ITX: ItxEntrypointService },
   Scope = IterateContextApi,
 > extends DurableObject<Env, FacetProps> {
+  /** @deprecated No-op: all facet methods are callable directly; kept as `[]` so older subclasses
+   *  that spread `[...super.publicMethods, ...]` do not throw `TypeError` at module load. */
+  static publicMethods: readonly string[] = [];
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     // A Request the facet serves runs under the cause it carries (../cause.ts).
