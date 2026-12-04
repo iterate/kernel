@@ -357,7 +357,9 @@ export const clearGuestCookie = cookie(GUEST_COOKIE, "", 0);
 // authorization endpoint alone, for a host's own sign-in whose app names "mind". It holds the user
 // id, the key of the row, and the mind that vouched: its id, its hostname and the person's user
 // id there. It lasts 24 hours from the vouch and is never set again, so a member whom that mind
-// removes keeps this mind's session for 24 hours at most; then their mind is asked again.
+// removes keeps this mind's session for 24 hours at most; then their mind is asked again. One that
+// a MELD's sign-in made says `meld`: the mind that asked for the meld started it, with no press of
+// the person here, so it approves that mind's meld and signs in to no app.
 const MIND_COOKIE = "__Host-iterate-auth-mind-session";
 const MIND_SESSION_SECONDS = 24 * 3600;
 /** The sign-in's own cookie, between `POST /sign-in/mind` and the return from the person's mind:
@@ -379,7 +381,7 @@ export type Vouched = { id: string; hostname: string; userId: string };
 /** The cookie of a member of another mind, set once at the vouch. */
 export async function mindSessionCookie(
   env: Env,
-  person: { id: string; key: string; mind: Vouched },
+  person: { id: string; key: string; mind: Vouched; meld?: boolean },
 ) {
   const { mind } = person;
   const token = await signed(env, "mind-session", {
@@ -387,6 +389,7 @@ export async function mindSessionCookie(
     mind: mind.id,
     hostname: mind.hostname,
     user: mind.userId,
+    ...(person.meld && { meld: "1" }),
   })
     .setSubject(person.id)
     .setExpirationTime(`${MIND_SESSION_SECONDS}s`)
@@ -395,11 +398,17 @@ export async function mindSessionCookie(
 }
 
 /** THE MEMBER OF ANOTHER MIND THIS BROWSER IS, or null; `expiresAt` in epoch milliseconds, the
- *  end that no visit moves. */
+ *  end that no visit moves. `meld`: a meld's sign-in made it, and no app's sign-in takes it. */
 export async function mindSessionOf(
   env: Env,
   request: Request,
-): Promise<{ userId: string; email: string; mind: Vouched; expiresAt: number } | null> {
+): Promise<{
+  userId: string;
+  email: string;
+  mind: Vouched;
+  expiresAt: number;
+  meld: boolean;
+} | null> {
   const claims = await claimsOf(env, request, MIND_COOKIE, "mind-session");
   const parsed = z
     .object({
@@ -408,16 +417,18 @@ export async function mindSessionOf(
       mind: z.string().min(1),
       hostname: z.string().min(1),
       user: z.string().min(1),
+      meld: z.literal("1").optional(),
       exp: z.number(),
     })
     .safeParse(claims);
   if (!parsed.success) return null;
-  const { sub, key, mind, hostname, user, exp } = parsed.data;
+  const { sub, key, mind, hostname, user, meld, exp } = parsed.data;
   return {
     userId: sub,
     email: key,
     mind: { id: mind, hostname, userId: user },
     expiresAt: exp * 1000,
+    meld: Boolean(meld),
   };
 }
 

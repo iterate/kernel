@@ -4,6 +4,7 @@
 // The global `fetch` is each mind's own Worker at its hostname, so each reads the other's document
 // and exchanges the other's code as it does live.
 import { createHash } from "node:crypto";
+import { decodeJwt } from "jose";
 import { calculatePKCECodeChallenge, generateRandomCodeVerifier } from "oauth4webapi";
 import { MIND_FETCH_STATEMENT_TYPE, statementHeaderOf } from "iterate/signed";
 import { simpleMindIdOf } from "iterate/simple-identity";
@@ -79,6 +80,8 @@ test("a new mind with no key melds with a mind in one press: its member signs in
   expect(row).toEqual({ email: `mind:${n.mindId}:${ownerAtN.id}` });
   expect(JSON.stringify(a.db.prepare(`select * from users`).all())).not.toContain(OWNER);
 
+  // the session says that a meld's sign-in made it: no app's sign-in takes it (./cookies.ts)
+  expect(decodeJwt(/mind-session=([^;]+)/.exec(session)![1]!)).toMatchObject({ meld: "1" });
   // back at the meld's request, as N's member: granted at once, and the code goes to N's vault
   const granted = await a.get(meld.path, session);
   expect(granted.status).toBe(302);

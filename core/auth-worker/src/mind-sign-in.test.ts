@@ -11,7 +11,7 @@ import { calculatePKCECodeChallenge, generateRandomCodeVerifier } from "oauth4we
 import { expect, test, vi } from "vitest";
 import { z } from "zod";
 import { newIdentityLog } from "../../lib/src/test-support/identity-log.ts";
-import { emailSessionCookie, sessionCookie } from "./cookies.ts";
+import { emailSessionCookie, mindSessionCookie, sessionCookie } from "./cookies.ts";
 import type { Env } from "./env.ts";
 import { authResponse } from "./http.ts";
 import { identityIntakeResponse, identityLogResponse } from "./identity.ts";
@@ -36,7 +36,7 @@ const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as Execut
 
 test("a member of B signs in at A's app: one press at B, a person of the way mind at A, no address sent", async () => {
   const { a, b, app } = await twoMinds();
-  const started = await a.get(`/sign-in/mind?next=${app.next}&mind=${B}`);
+  const started = await a.getFromOwnSite(`/sign-in/mind?next=${app.next}&mind=${B}`);
   expect(started).toMatchObject({ status: 303 });
   const to = new URL(started.headers.get("location")!);
   expect([to.origin, to.pathname]).toEqual([`https://${B}`, "/sign-in/vouch"]);
@@ -122,6 +122,69 @@ test("a member of B signs in at A's app: one press at B, a person of the way min
   expect(await tokenIdentity(a.env, token, `https://${A}/api`)).toBeNull();
 });
 
+test("another site starts no sign-in to an app: its link gets the field with the mind's address, and the person's press on A's page goes on", async () => {
+  const { a, app } = await twoMinds();
+  // as the issuer's sign-in page names it, and as an app's own page does (`auth.mindSignIn`)
+  for (const next of [app.next, encodeURIComponent(`${APP}/notes?of=1`)])
+    for (const site of ["cross-site", "none", ""]) {
+      const linked = await authResponse(
+        new Request(`https://${A}/sign-in/mind?next=${next}&mind=${B}`, {
+          headers: site ? { "sec-fetch-site": site } : {},
+        }),
+        a.env,
+        ctx,
+      );
+      // no state, no cookie and no way on to B: nothing was started
+      expect(linked.status, site).toBe(200);
+      expect(linked.headers.get("location"), site).toBeNull();
+      expect(linked.headers.get("set-cookie"), site).toBeNull();
+      expect(linked.headers.get("content-security-policy"), site).toContain(
+        "frame-ancestors 'none'",
+      );
+      const page = await linked.text();
+      expect(page, site).toContain(`name="mind" value="${B}"`);
+      expect(page, site).toContain("Continue only if it is your own mind.");
+      expect(page, site).toContain('<form method="post" action="/sign-in/mind"');
+    }
+  const press = (origin: string) =>
+    authResponse(
+      new Request(`https://${A}/sign-in/mind`, {
+        method: "POST",
+        headers: { origin },
+        body: new URLSearchParams({ next: decodeURIComponent(app.next), mind: B }),
+      }),
+      a.env,
+      ctx,
+    );
+  // the other site cannot press for the visitor either
+  const forged = await press("https://attacker.example");
+  expect(forged.status).toBe(403);
+  expect(forged.headers.get("set-cookie")).toBeNull();
+  const pressed = await press(`https://${A}`);
+  expect(pressed.status).toBe(303);
+  expect(new URL(pressed.headers.get("location")!).origin).toBe(`https://${B}`);
+  expect(cookieOf(pressed)).toMatch(/^__Secure-iterate-auth-mind-form=./);
+});
+
+test("a meld's sign-in, which the mind that asks starts, signs in to no app", async () => {
+  const { a, b, app } = await twoMinds();
+  const user = await userOf(a.env.DB, `mind:${b.log.mind}:user_b`);
+  const cookie = async (meld: boolean) =>
+    (
+      await mindSessionCookie(a.env, {
+        id: user.id,
+        key: user.email,
+        mind: { id: b.log.mind, hostname: B, userId: "user_b" },
+        meld,
+      })
+    ).split(";")[0]!;
+  const forMeld = await app.ask(await cookie(true));
+  expect(forMeld.status).toBe(302);
+  expect(forMeld.headers.get("location")).toMatch(new RegExp(`^https://${A}/sign-in\\?next=`));
+  const pressed = await app.ask(await cookie(false));
+  expect(new URL(pressed.headers.get("location")!).searchParams.get("code")).toBeTruthy();
+});
+
 test.for([
   { name: "no statement", change: { envelope: "" } },
   { name: "no browser that started", change: { cookie: "" } },
@@ -193,7 +256,7 @@ test("a statement is taken once, and not past its 60 seconds", async () => {
 test("A answers a hostname that someone typed with one of three fixed sentences", async () => {
   const { a, app, serveB } = await twoMinds();
   const typed = async (mind: string) => {
-    const answer = await a.get(`/sign-in/mind?next=${app.next}&mind=${mind}`);
+    const answer = await a.getFromOwnSite(`/sign-in/mind?next=${app.next}&mind=${mind}`);
     return { status: answer.status, page: await answer.text() };
   };
   // no mind at that address: what the host answered is not shown
@@ -858,7 +921,7 @@ async function twoMinds() {
       ...a,
       /** Started for `next`: the form cookie, B's address with its query, and its ask. */
       started: async (next: string) => {
-        const started = await a.get(`/sign-in/mind?next=${next}&mind=${B}`);
+        const started = await a.getFromOwnSite(`/sign-in/mind?next=${next}&mind=${B}`);
         const location = started.headers.get("location")!;
         const url = new URL(location);
         return {
@@ -948,6 +1011,14 @@ async function mindAt(hostname: string, zone: string, also: string[] = []) {
     serve,
     get: (path: string, cookie = "") =>
       serve(new Request(`https://${hostname}${path}`, { headers: { cookie } })),
+    /** A navigation that began on the mind's own site, as a browser says it: the app's own link
+     *  with a mind's address starts a sign-in with no press. */
+    getFromOwnSite: (path: string, cookie = "") =>
+      serve(
+        new Request(`https://${hostname}${path}`, {
+          headers: { cookie, "sec-fetch-site": "same-site" },
+        }),
+      ),
     head: (path: string) => serve(new Request(`https://${hostname}${path}`, { method: "HEAD" })),
     /** The owner, signed in with a live passkey: a member's session. */
     ownerCookie: async () => {

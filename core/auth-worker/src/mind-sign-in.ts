@@ -3,8 +3,11 @@
 // member of ANOTHER mind, and that mind's word is the proof. This mind is A; the person's mind is
 // B, at the hostname they type (or that the app's link names: iterate/sdk `auth.mindSignIn`).
 //
-//   GET  /sign-in/mind?next=…[&mind=<B>]   the one field, "Your mind's address"; with `mind`, no
-//                                          field: it goes on at once, as the POST does
+//   GET  /sign-in/mind?next=…[&mind=<B>]   the one field, "Your mind's address"; with `mind`,
+//                                          from this mind's own site, no field: it goes on at
+//                                          once, as the POST does. From anywhere else the field
+//                                          comes, filled in, and the person's press goes on
+//                                          (LOGIN CSRF below)
 //   POST /sign-in/mind                     reads B's identity log, asks B whether it can vouch,
 //                                          keeps a state and a nonce for this browser, and sends
 //                                          it to B's ./vouch.ts
@@ -42,12 +45,17 @@
 // It lasts 24 hours and is not renewed: a member whom B removes keeps A's session that long at
 // most. B sends no address and no name: the person's name here is B's hostname.
 //
-// LOGIN CSRF. Another site can start this in a visitor's browser with ITS OWN mind, and finish it:
-// the visitor is then a member of the attacker's mind here. The state binds the return to the
-// browser that started, which bounds it to that; an app that shows what belongs to a mind says
-// whose mind it is first (iterate/sdk `auth.person`). It replaces nobody: beside a person's
-// session that the app takes, this sign-in is one of two choices on the chooser's page, and only
-// the person's press there makes them the mind's person (./authorize.ts `chosen`).
+// LOGIN CSRF. Another site could start this in a visitor's browser with ITS OWN mind, which
+// vouches for anyone, and the visitor would be a member of the attacker's mind here. So ANOTHER
+// SITE STARTS NO SIGN-IN TO AN APP: the start is a press on this issuer's own page (the POST,
+// checked by its Origin), or a navigation that began on this mind's own site (`fromOwnSite`).
+// A link from anywhere else, an app's `?mind=` link too (iterate/sdk `auth.mindSignIn`), gets
+// the field with the address filled in, and the page says whose mind the link names. The state
+// then binds the return to the browser that started. A MELD's sign-in is started by the mind
+// that asks, another site by its nature: its session is for the meld alone, and no app's
+// sign-in takes it (./cookies.ts `mindSessionCookie`, `meld`). Beside a person's session that
+// the app takes, a sign-in is one of two choices on the chooser's page, and only the person's
+// press there makes them the mind's person (./authorize.ts `chosen`).
 //
 // A STRANGER TYPES THE HOSTNAME, so this Worker fetches what anyone names: https alone, a 5-second
 // limit, counted for each visitor's address (`admitted`, "mind"), and the page answers one of three
@@ -147,7 +155,8 @@ export async function mindSignInResponse(env: Env, request: Request): Promise<Re
     if (!sign) return new Response("Not found", { status: 404 });
     if (!sign.app) return start(env, request, sign, sign.mind);
     const typed = url.searchParams.get("mind");
-    return typed ? start(env, request, sign, typed) : formPage(sign);
+    if (!typed) return formPage(sign);
+    return fromOwnSite(request) ? start(env, request, sign, typed) : formPage(sign, { typed });
   }
   if (request.method !== "POST")
     return new Response("Method not allowed", { status: 405, headers: { allow: "GET, POST" } });
@@ -158,6 +167,12 @@ export async function mindSignInResponse(env: Env, request: Request): Promise<Re
   if (!sign) return new Response("Not found", { status: 404 });
   return start(env, request, sign, sign.mind || String(form?.get("mind") || ""));
 }
+
+/** Whether a navigation began on this mind's own site, by what the browser says of it: a page
+ *  of this issuer, or of a hostname in its zone. A link on another site, in a mail or in a chat
+ *  did not, and a browser that says nothing did not either (LOGIN CSRF above). */
+const fromOwnSite = (request: Request) =>
+  ["same-origin", "same-site"].includes(request.headers.get("sec-fetch-site") || "");
 
 /** Where a page of this mind sends a person to sign in with the mind at `hostname`, then on to
  *  `next`: a path of the issuer. */
@@ -204,7 +219,7 @@ async function start(env: Env, request: Request, sign: SignIn, typed: string): P
     .replace(/\/$/, "");
   const again = (error: string, status = 400) =>
     sign.app
-      ? formPage(sign, error, typed, status)
+      ? formPage(sign, { error, typed, status })
       : errorPage(error, status, new Headers({ "cache-control": "no-store" }), []);
   if (!isMindControlPlaneHostname(hostname))
     return again("Type your mind's address, such as iterate.example.com.");
@@ -408,7 +423,7 @@ async function signedIn(
   const headers = new Headers({ location: form.next, "cache-control": "no-store" });
   headers.append(
     "set-cookie",
-    await mindSessionCookie(env, { id: user.id, key: user.email, mind }),
+    await mindSessionCookie(env, { id: user.id, key: user.email, mind, meld: !form.app }),
   );
   headers.append("set-cookie", clearMindFormCookie);
   // one way at a time: authorize reads a guest's cookie before this one
@@ -513,12 +528,11 @@ async function challengeOf(verifier: string) {
     .replace(/=+$/, "");
 }
 
-/** THE ONE FIELD, for the sign-in `sign`. */
+/** THE ONE FIELD, for the sign-in `sign`. With `typed` and no `error`, a link named the mind:
+ *  the page says so, and the person's press goes on. */
 function formPage(
   { next, app }: { next: string; app: AskingApp },
-  error?: string,
-  typed = "",
-  status = 200,
+  { error, typed = "", status = 200 }: { error?: string; typed?: string; status?: number } = {},
 ) {
   const asking = appSignIn(app);
   return page({
@@ -530,6 +544,7 @@ function formPage(
     body: `${asking.heading}
       <p class="muted center">Sign in as a member of your own mind. Your mind asks you to confirm, and sends no email address.</p>
       ${error ? `<p class="center" role="alert"><strong>${text(error)}</strong></p>` : ""}
+      ${typed && !error ? `<p class="center">The link that brought you here names the mind below. Continue only if it is your own mind.</p>` : ""}
       <form method="post" action="${MIND_FORM_PATH}" class="stack">
         <input type="hidden" name="next" value="${text(next)}">
         <label>Your mind's address <input type="text" name="mind" value="${text(typed)}" placeholder="iterate.example.com" autocomplete="url" autocapitalize="none" spellcheck="false" autofocus required></label>

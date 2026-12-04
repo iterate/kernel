@@ -460,7 +460,9 @@ export async function installerApproves(
 }
 
 /** THE MEMBER OF ANOTHER MIND THIS BROWSER IS, for the own sign-in of the host at `hostResource`,
- *  or null: the host's app names "mind". Read here alone, as the guest's cookie is. */
+ *  or null: the host's app names "mind". Read here alone, as the guest's cookie is. A meld's
+ *  sign-in is none: the mind that asked started it, not the person (./mind-sign-in.ts, LOGIN
+ *  CSRF). */
 async function mindPersonAt(
   env: Env,
   hostResource: string,
@@ -469,7 +471,7 @@ async function mindPersonAt(
   const app = await appOf(env, hostResource);
   if (!app?.signIn.includes("mind")) return null;
   const person = await mindSessionOf(env, request);
-  if (!person) return null;
+  if (!person || person.meld) return null;
   return {
     userId: person.userId,
     email: person.email,
