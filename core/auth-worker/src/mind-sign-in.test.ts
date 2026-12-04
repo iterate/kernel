@@ -166,6 +166,42 @@ test("another site starts no sign-in to an app: its link gets the field with the
   expect(cookieOf(pressed)).toMatch(/^__Secure-iterate-auth-mind-form=./);
 });
 
+test("a link from another site starts with no press for a mind that this mind lets in, and for that mind alone", async () => {
+  const { a, b, app } = await twoMinds();
+  const linked = () =>
+    authResponse(
+      new Request(`https://${A}/sign-in/mind?next=${app.next}&mind=${B}`, {
+        headers: { "sec-fetch-site": "cross-site" },
+      }),
+      a.env,
+      ctx,
+    );
+  const rule = (mind: string | null, append: string) =>
+    a.db
+      .prepare(
+        `insert or replace into mind_melds (domain, mind, append, key, configured_at, configured_by)
+         values (?1, ?2, ?3, null, 1, 'user-owner')`,
+      )
+      .run(B, mind, append);
+  // no rule, an empty rule, a rule that knows no id, and a rule for another mind at that
+  // hostname: the field, and nothing started
+  for (const [mind, append] of [
+    [b.log.mind, "[]"],
+    [null, '["/minds/x/"]'],
+    ["f".repeat(64), '["/minds/x/"]'],
+  ] as const) {
+    rule(mind, append);
+    const answer = await linked();
+    expect([answer.status, answer.headers.get("set-cookie")], append).toEqual([200, null]);
+    expect(await answer.text()).toContain("Continue only if it is your own mind.");
+  }
+  rule(b.log.mind, '["/minds/x/"]');
+  const started = await linked();
+  expect(started.status).toBe(303);
+  expect(new URL(started.headers.get("location")!).origin).toBe(`https://${B}`);
+  expect(cookieOf(started)).toMatch(/^__Secure-iterate-auth-mind-form=./);
+});
+
 test("a meld's sign-in, which the mind that asks starts, signs in to no app", async () => {
   const { a, b, app } = await twoMinds();
   const user = await userOf(a.env.DB, `mind:${b.log.mind}:user_b`);

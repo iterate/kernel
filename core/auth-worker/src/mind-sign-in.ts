@@ -5,9 +5,10 @@
 //
 //   GET  /sign-in/mind?next=…[&mind=<B>]   the one field, "Your mind's address"; with `mind`,
 //                                          from this mind's own site, no field: it goes on at
-//                                          once, as the POST does. From anywhere else the field
-//                                          comes, filled in, and the person's press goes on
-//                                          (LOGIN CSRF below)
+//                                          once, as the POST does, and from anywhere for a
+//                                          mind that this mind lets in. From anywhere else the
+//                                          field comes, filled in, and the person's press goes
+//                                          on (LOGIN CSRF below)
 //   POST /sign-in/mind                     reads B's identity log, asks B whether it can vouch,
 //                                          keeps a state and a nonce for this browser, and sends
 //                                          it to B's ./vouch.ts
@@ -51,7 +52,10 @@
 // checked by its Origin), or a navigation that began on this mind's own site (`fromOwnSite`).
 // A link from anywhere else, an app's `?mind=` link too (iterate/sdk `auth.mindSignIn`), gets
 // the field with the address filled in, and the page says whose mind the link names. The state
-// then binds the return to the browser that started. A MELD's sign-in is started by the mind
+// then binds the return to the browser that started. A MIND THAT THIS MIND LETS IN is trusted
+// not to do this (`letInAt`): a link from anywhere that names it starts with no press, as that
+// mind vouches with no press for a mind that it lets in (./vouch.ts). So such a mind can sign a
+// visitor in to this mind's apps as its own member with no press here. A MELD's sign-in is started by the mind
 // that asks, another site by its nature: its session is for the meld alone, and no app's
 // sign-in takes it (./cookies.ts `mindSessionCookie`, `meld`). Beside a person's session that
 // the app takes, a sign-in is one of two choices on the chooser's page, and only the person's
@@ -156,7 +160,9 @@ export async function mindSignInResponse(env: Env, request: Request): Promise<Re
     if (!sign.app) return start(env, request, sign, sign.mind);
     const typed = url.searchParams.get("mind");
     if (!typed) return formPage(sign);
-    return fromOwnSite(request) ? start(env, request, sign, typed) : formPage(sign, { typed });
+    if (fromOwnSite(request)) return start(env, request, sign, typed);
+    const letIn = await letInAt(env, hostnameOf(typed));
+    return letIn ? start(env, request, sign, typed, letIn) : formPage(sign, { typed });
   }
   if (request.method !== "POST")
     return new Response("Method not allowed", { status: 405, headers: { allow: "GET, POST" } });
@@ -173,6 +179,26 @@ export async function mindSignInResponse(env: Env, request: Request): Promise<Re
  *  did not, and a browser that says nothing did not either (LOGIN CSRF above). */
 const fromOwnSite = (request: Request) =>
   ["same-origin", "same-site"].includes(request.headers.get("sec-fetch-site") || "");
+
+/** THE ID OF THE MIND THAT THIS MIND LETS IN AT `hostname`, or null: a rule that a member here
+ *  made (./minds.ts), not empty, whose mind is known by its id. Read before anything is fetched,
+ *  so a stranger's link makes this Worker ask no host. */
+async function letInAt(env: Env, hostname: string): Promise<string | null> {
+  const row = await env.DB.prepare(
+    `select mind from mind_melds where domain = ?1 and mind is not null and append != '[]'`,
+  )
+    .bind(hostname)
+    .first<{ mind: string }>();
+  return row?.mind || null;
+}
+
+/** The hostname that someone typed, or that a link names. */
+const hostnameOf = (typed: string) =>
+  typed
+    .trim()
+    .toLowerCase()
+    .replace(/^https:\/\//, "")
+    .replace(/\/$/, "");
 
 /** Where a page of this mind sends a person to sign in with the mind at `hostname`, then on to
  *  `next`: a path of the issuer. */
@@ -211,12 +237,16 @@ async function signInFor(env: Env, asked: string | null): Promise<SignIn | null>
   return app?.signIn.includes("mind") ? { next, app } : null;
 }
 
-async function start(env: Env, request: Request, sign: SignIn, typed: string): Promise<Response> {
-  const hostname = typed
-    .trim()
-    .toLowerCase()
-    .replace(/^https:\/\//, "")
-    .replace(/\/$/, "");
+/** `only`: the id of the mind that this mind lets in at that hostname, for a start that no press
+ *  and no page of this mind's site began: another mind that answers there now gets the field. */
+async function start(
+  env: Env,
+  request: Request,
+  sign: SignIn,
+  typed: string,
+  only?: string,
+): Promise<Response> {
+  const hostname = hostnameOf(typed);
   const again = (error: string, status = 400) =>
     sign.app
       ? formPage(sign, { error, typed, status })
@@ -232,6 +262,7 @@ async function start(env: Env, request: Request, sign: SignIn, typed: string): P
     return again(NO_MIND);
   }
   if (found.mind === own.mindId) return again(THIS_MIND);
+  if (only && found.mind !== only && sign.app) return formPage(sign, { typed });
   const waits = { next: sign.next, hostname, mind: found.mind };
   // THE OAUTH WAY: for a mind with no signed log, which signs no statement, and for a meld
   if (found.simple || !sign.app) {

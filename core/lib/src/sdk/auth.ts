@@ -63,7 +63,8 @@ import {
  *  label; `mind.userId` is who they are at their mind. No address comes, and they are no member
  *  here. ANOTHER SITE STARTS NO SUCH SIGN-IN (a login CSRF, with a mind of its own that vouches
  *  for anyone): the mind's issuer starts one at the person's press on its own page, or from a
- *  navigation that began on the mind's own site (core/auth-worker/src/mind-sign-in.ts). A page
+ *  navigation that began on the mind's own site, or for a mind that this mind lets in, which
+ *  can so sign a visitor in as its member (core/auth-worker/src/mind-sign-in.ts). A page
  *  that shows what belongs to a mind still says whose it is ("Signed in as a member of
  *  <hostname>"). The session lasts 24 hours, and then the person asks their mind again. To send a
  *  person to their mind from a link that names it, answer `auth.mindSignIn`.
@@ -142,8 +143,9 @@ export const auth = {
   person: personOf,
   /** TO THE PERSON'S OWN MIND AT `hostname`, to sign in as its member: a 302 to this mind's
    *  issuer, which asks that mind and comes back to this URL without its `mind` parameter. From
-   *  a link on this mind's own site the issuer goes on at once; from a link anywhere else
-   *  (another site, a mail) it first shows the address and takes the person's press. There
+   *  a link on this mind's own site, and for a mind that this mind lets in, the issuer goes on
+   *  at once; from a link anywhere else (another site, a mail) it first shows the address and
+   *  takes the person's press. There
    *  the route answers `requirePerson`'s refusal as for anyone signed out, and ingress signs the
    *  person in with no question. Only for an app that names `"mind"` in its `signIn`; a hostname
    *  that is no mind's control-plane hostname gets a 400. */
