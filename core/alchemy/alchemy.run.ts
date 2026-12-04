@@ -18,7 +18,6 @@ import { RetiredCloudflareOAuthClientProvider } from "./src/retired-cloudflare-o
 import { mindStack, refuseDeploy } from "./src/stack.ts";
 import {
   AccountApiTokenDeleteFallbackProvider,
-  telemetryModeOf,
   TelemetryTokenProvider,
 } from "./src/telemetry-token.ts";
 
