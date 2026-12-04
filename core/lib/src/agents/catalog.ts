@@ -9,7 +9,7 @@ import {
 } from "../stream/processor.ts";
 import type { IterateContextApi } from "../api.ts";
 import { errorCode, reportIssue } from "../lib.ts";
-import { StreamProcessorDurableObject } from "../sdk/index.ts";
+import { StreamProcessorTarget } from "../sdk/index.ts";
 import type { AgentHandleApi, AgentsRootApi } from "./api.ts";
 import { AgentEventCatalog } from "./contract.ts";
 import { AgentCollectionRpcTarget, type OwnAgent } from "./collection.ts";
@@ -411,7 +411,7 @@ function ancestorsOf(path: string): string[] {
  *  published `AgentsRootApi` (api.ts) at the mind's root, `AgentsApi` plus `at(base)`, the
  *  collection an agent's own `itx.agents` rule reaches. */
 export class AgentCollectionDurableObject
-  extends StreamProcessorDurableObject<AgentCatalogState>
+  extends StreamProcessorTarget<AgentCatalogState>
   implements AgentsRootApi
 {
   /** The processor's reads, and `itx.agents`: the collection's verbs and `at(base)` (collection.ts). */
