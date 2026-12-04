@@ -767,10 +767,14 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       const { signingSecret, loader } = itxHost();
       const scriptCause = async () => {
         const turn = await this.#turnOfRun(claimedTurn, requester);
-        if (!cause || !requester || !signingSecret) return cause;
         const run = `${this.#durableObjectAddress.path}@${requestOffset}`;
+        // A request that no event caused (a call from outside, the mind's own code) names no
+        // parent, so what its script wrote in another context named no context at all: the run's
+        // request is its parent then. A request with a parent keeps it: an agent's turn, a delivery.
+        const from = cause && { ...cause, parent: cause.parent ?? run };
+        if (!from || !requester || !signingSecret) return from;
         return {
-          ...cause,
+          ...from,
           onBehalfOf: await mintOnBehalfOf(
             { ...requester, run, turn },
             await signingSecret(),

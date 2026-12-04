@@ -71,6 +71,35 @@ test(
   },
 );
 
+test(
+  "what a script writes names its run's request as its parent, when nothing caused the request",
+  { timeout: 60_000 },
+  async () => {
+    await using mind = await mindInWorkerd();
+    // the mind's own code runs a script in a session's context: the stamp names no person, and
+    // the reader still finds which context's run wrote it
+    const own = Caused.parse(await mind.runAt(SESSION, tell("the session's own script")));
+    expect(own.source).not.toHaveProperty("onBehalfOf");
+    expect(own.source.cause.parent).toMatch(new RegExp(`^${SESSION}@\\d+$`));
+
+    // a member's run: the same event as the stamp's `run`
+    const told = Caused.parse(await mind.run("ada", tell("ada's script")));
+    expect(told.source.cause.parent).toBe(told.source.onBehalfOf?.run);
+
+    // a run that a script asked for has a parent already, the first run's request: it keeps it
+    const inner = JSON.stringify(tell("from a run of the run"));
+    const nested = Caused.parse(await mind.runAt(SESSION, `async (itx) => itx.run(${inner})`));
+    expect(nested.source.cause.parent).toMatch(new RegExp(`^${SESSION}@\\d+$`));
+    expect(nested.source.cause.parent).not.toBe(own.source.cause.parent);
+  },
+);
+
+const Caused = z.looseObject({
+  source: z.looseObject({
+    cause: z.looseObject({ parent: z.string() }),
+    onBehalfOf: z.looseObject({ run: z.string() }).optional(),
+  }),
+});
 const Events = z.array(z.looseObject({ offset: z.number() }));
 const Told = z.looseObject({
   offset: z.number(),
@@ -143,6 +172,7 @@ async function mindInWorkerd() {
       post(`/append?as=${as}&path=${encodeURIComponent(path)}`, JSON.stringify(event)),
     run: (as: string, script: string, turn?: string) =>
       post(`/run?as=${as}${turn ? `&turn=${encodeURIComponent(turn)}` : ""}`, script),
+    runAt: (path: string, script: string) => post(`/run?at=${encodeURIComponent(path)}`, script),
     [Symbol.asyncDispose]: () => runtime.dispose(),
   };
 }

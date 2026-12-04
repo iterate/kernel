@@ -2,7 +2,8 @@
 // run in workerd by ../run-turn.test.ts. One Worker: the kernel (core-itx), a signing secret, and
 // a loader that runs a script's module as the mind's loader does. `POST /append?as=&path=` appends
 // its body's event as that member's own sign-in; `POST /run?as=&turn=` runs its body as that
-// member's script, as the mind's MCP tool `run` does (../../mcp.ts).
+// member's script, as the mind's MCP tool `run` does (../../mcp.ts); `POST /run?at=` runs it in
+// the context at that path for nobody, as the mind's own code does.
 import { env } from "cloudflare:workers";
 import { contextAt, defineItxHost, sha256Hex } from "core-itx";
 import { z } from "zod";
@@ -46,7 +47,9 @@ export default {
   async fetch(request: Request) {
     const { pathname, searchParams } = new URL(request.url);
     const actor = searchParams.get("as");
-    const caller = { principal: { actor: `usr_${actor}`, email: `${actor}@mind.example` } };
+    const caller = {
+      principal: actor ? { actor: `usr_${actor}`, email: `${actor}@mind.example` } : null,
+    };
     const turn = searchParams.get("turn");
     const answered =
       pathname === "/append"
@@ -55,7 +58,7 @@ export default {
             [],
             caller,
           )
-        : contextAt(`/mcp/runs/usr_${actor}`).invoke(
+        : contextAt(searchParams.get("at") || `/mcp/runs/usr_${actor}`).invoke(
             ["itx", ["run", await request.text(), ...(turn ? [{ turn }] : [])]],
             [],
             caller,
