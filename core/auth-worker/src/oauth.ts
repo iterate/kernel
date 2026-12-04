@@ -9,6 +9,7 @@ import { codedError } from "iterate/lib";
 import { mindApiUrlOf } from "iterate/mind-api";
 import { type MindConfig, controlPlaneOriginOf, zoneOf } from "iterate/mind-config";
 import { SignInMethod } from "iterate/principal";
+import { INSTALLER_USER } from "./installer.ts";
 import { MELD_SCOPE, MIND_SIGN_IN_SCOPE, simpleMindIdOf } from "iterate/simple-identity";
 import { HOST_SESSION_PREFIX, type TokenIdentity } from "iterate/workers";
 import { z } from "zod";
@@ -178,6 +179,13 @@ const GrantFields = z.strictObject({
       for: z.enum(["meld", "sign-in"]),
     })
     .optional(),
+  /** THE INSTALLER APPROVED IT, while an install ran (./installer.ts): the id of its row. Only
+   *  a mind's grant has it (`clientMind`), with no method, no address and `INSTALLER_USER` as its
+   *  user. It stands by itself (`mindGrantStands`). */
+  installer: z
+    .string()
+    .regex(/^[0-9a-f]{16}$/)
+    .optional(),
   deadline: z.number().int().positive().optional(),
   letIn: z
     .strictObject({
@@ -187,10 +195,17 @@ const GrantFields = z.strictObject({
     })
     .optional(),
 });
-// Only the old stack's unmarked grants lack a method: this stack writes both on every grant.
+// Only the old stack's unmarked grants lack a method: this stack writes both on every grant. But
+// for the installer's: nobody signed in for it, and it is a mind's grant in the installer's name
+// alone.
 const markedHasMethod = (grant: z.infer<typeof GrantFields>) =>
-  Boolean(grant.method) || !grant.standingByMethod;
-const MARKED_HAS_METHOD = { message: "a grant with standingByMethod names its method" };
+  grant.installer
+    ? !grant.method && Boolean(grant.clientMind) && grant.userId === INSTALLER_USER
+    : (Boolean(grant.method) || !grant.standingByMethod) && grant.userId !== INSTALLER_USER;
+const MARKED_HAS_METHOD = {
+  message:
+    "a grant with standingByMethod names its method, and the installer's is a mind's with none",
+};
 export const GrantProps = GrantFields.refine(markedHasMethod, MARKED_HAS_METHOD);
 export type GrantProps = z.infer<typeof GrantProps>;
 
@@ -384,11 +399,15 @@ export async function memberOfToken(env: Env, token: string) {
 /** WHETHER A MIND'S GRANT STANDS NOW. One that a member of this mind approved stands while that
  *  person is a member. A meld that the client mind's own member got, signed in here by that mind
  *  (./authorize.ts `describe`), stands by itself: the mind that was let in is the one that said
- *  who the person was, and whether that person is still its member is that mind's to know. */
+ *  who the person was, and whether that person is still its member is that mind's to know. One
+ *  that the installer approved while the install ran (./installer.ts) stands by itself too: no
+ *  member existed yet whose standing it could follow, and a member ends it on /sessions. */
 const mindGrantStands = async (env: Env, grant: GrantProps) =>
-  grant.clientMind?.for === "meld" && grant.method === "mind"
-    ? grant.mind?.id === grant.clientMind.id
-    : grantIsMembers(env, grant);
+  grant.installer
+    ? true
+    : grant.clientMind?.for === "meld" && grant.method === "mind"
+      ? grant.mind?.id === grant.clientMind.id
+      : grantIsMembers(env, grant);
 
 /** Whether a grant acts as a member now: a passkey's session got it, and its address is a
  *  member's. And, BY A RULE TO REMOVE (`GrantProps.standingByMethod`), a grant that the old stack

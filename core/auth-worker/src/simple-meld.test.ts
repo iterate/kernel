@@ -3,6 +3,7 @@
 // N is a new mind with `identity: "simple"`; A is a mind with a signed log, as iterate's own is.
 // The global `fetch` is each mind's own Worker at its hostname, so each reads the other's document
 // and exchanges the other's code as it does live.
+import { createHash } from "node:crypto";
 import { calculatePKCECodeChallenge, generateRandomCodeVerifier } from "oauth4webapi";
 import { MIND_FETCH_STATEMENT_TYPE, statementHeaderOf } from "iterate/signed";
 import { simpleMindIdOf } from "iterate/simple-identity";
@@ -336,6 +337,146 @@ test("two minds with no key meld the same way", async () => {
   expect(await mindOfToken(a.env, tokens.access_token)).toMatchObject({
     principal: { actor: n.mindId, kind: "mind", hostname: n.hostname },
   });
+});
+
+test("the installer of a new mind approves both of its grants for the mind that made it, with no person and no page; a member sees the meld and ends it", async () => {
+  const { a, n } = await twoMinds();
+  const token = `iterate-installer.${"a".repeat(43)}`;
+  const hash = createHash("sha256").update(token).digest("hex");
+  n.db
+    .prepare(`insert into installer_grants (hash, made_by, made_at, expires_at) values (?, ?, ?, ?)`)
+    .run(hash, "installer-command: run 1", Date.now(), Date.now() + 30 * 60_000);
+  const approve = (request: string, bearer = token) =>
+    n.serve(
+      new Request(`https://${n.hostname}/installer/approve`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${bearer}` },
+        body: JSON.stringify({ request }),
+      }),
+    );
+
+  // N'S MELD WITH A, begun by N's vault: A sends whoever comes to sign in with N
+  const meld = await meldRequest(n.hostname, a.hostname);
+  const first = await a.get(meld.path);
+  const signIn = new URL(first.headers.get("location")!);
+  const started = await a.get(signIn.pathname + signIn.search);
+  const atN = started.headers.get("location")!;
+  // nobody without the token, and no other bearer
+  expect((await approve(atN, "iterate-installer.nobody")).status).toBe(401);
+  expect((await approve(atN, "user_x:grant:secret")).status).toBe(401);
+  // THE INSTALLER'S ANSWER, in place of the owner's Allow at N
+  const answer = await approve(atN);
+  expect(answer.status).toBe(200);
+  const callback = new URL(((await answer.json()) as { redirectTo: string }).redirectTo);
+  expect([callback.origin, callback.pathname]).toEqual([
+    `https://${a.hostname}`,
+    "/sign-in/mind/callback",
+  ]);
+  const back = await a.get(callback.pathname + callback.search, cookieOf(started));
+  expect(back.status).toBe(303);
+  // A knows a person of N with no address: the installer's id, and no user row at N
+  expect(a.db.prepare(`select email from users where email like 'mind:%'`).get()).toEqual({
+    email: `mind:${n.mindId}:user_iterate-installer`,
+  });
+  expect(n.db.prepare(`select count(*) as n from users`).get()).toEqual({ n: 0 });
+  const session = back.headers
+    .getSetCookie()
+    .map((set) => set.split(";")[0]!)
+    .filter((set) => !set.endsWith("="))
+    .join("; ");
+  const granted = await a.get(meld.path, session);
+  const code = new URL(granted.headers.get("location")!);
+  const tokens = await meld.exchange(a, code.searchParams.get("code")!);
+  expect(await mindOfToken(a.env, tokens.access_token)).toMatchObject({
+    principal: { actor: n.mindId, kind: "mind", hostname: n.hostname },
+  });
+
+  // A'S MELD WITH N, begun by A's vault: the installer approves it at N
+  const other = await meldRequest(a.hostname, n.hostname, {
+    client_id: `https://${a.hostname}/.well-known/iterate-client`,
+  });
+  const letIn = await approve(`https://${n.hostname}${other.path}`);
+  expect(letIn.status).toBe(200);
+  const gone = new URL(((await letIn.json()) as { redirectTo: string }).redirectTo);
+  expect([gone.origin, gone.pathname]).toEqual([`https://${a.hostname}`, "/secrets/oauth/callback"]);
+  const theirs = await other.exchange(n, gone.searchParams.get("code")!);
+  // the id that is the hostname's, as every meld's token names it
+  const hostnamesId = await simpleMindIdOf(a.hostname);
+  expect(await mindOfToken(n.env, theirs.access_token)).toMatchObject({
+    principal: { actor: hostnamesId, kind: "mind", hostname: a.hostname },
+  });
+  // a mind's grant, and nobody's sign-in: no member, no person, no answer to "who is a member"
+  expect(await tokenIdentity(n.env, theirs.access_token, `https://${n.hostname}/api`)).toBeNull();
+  expect(await memberOfToken(n.env, theirs.access_token)).toBeNull();
+  // the vault refreshes it after the installer's row ended: the meld outlives the install
+  n.db.prepare(`update installer_grants set ended_at = 1`).run();
+  const refreshed = await other.refresh(n, theirs.refresh_token!);
+  expect(await mindOfToken(n.env, refreshed.access_token)).toMatchObject({
+    principal: { actor: hostnamesId },
+  });
+  expect((await approve(`https://${n.hostname}${other.path}`)).status).toBe(401);
+
+  // N's owner sees it on /sessions and ends it
+  const owner = await n.ownerCookie();
+  const page = await (await n.get("/sessions", owner)).text();
+  expect(page).toContain("Let in by iterate's installer");
+  const signInId = /name="installer" value="allowed">\s*<input type="hidden" name="signIn" value="([^"]+)"/.exec(page)?.[1];
+  expect(signInId).toBeTruthy();
+  const ended = await n.serve(
+    new Request(`https://${n.hostname}/sessions`, {
+      method: "POST",
+      headers: { origin: `https://${n.hostname}`, cookie: owner },
+      body: new URLSearchParams({ installer: "allowed", signIn: signInId! }),
+    }),
+  );
+  expect(ended.status).toBe(303);
+  expect(await mindOfToken(n.env, refreshed.access_token)).toBeNull();
+  expect(await (await n.get("/sessions", owner)).text()).not.toContain("Let in by iterate's installer");
+});
+
+test("the installer approves a mind's scope for another mind alone: no app's grant, no hostname's, no request of another address", async () => {
+  const { a, n } = await twoMinds();
+  const token = `iterate-installer.${"b".repeat(43)}`;
+  n.db
+    .prepare(`insert into installer_grants (hash, made_by, made_at, expires_at) values (?, ?, ?, ?)`)
+    .run(createHash("sha256").update(token).digest("hex"), "run 2", Date.now(), Date.now() + 60_000);
+  const approve = async (request: unknown) => {
+    const answer = await n.serve(
+      new Request(`https://${n.hostname}/installer/approve`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}` },
+        body: JSON.stringify({ request }),
+      }),
+    );
+    return [answer.status, ((await answer.json()) as { error?: string }).error];
+  };
+  const meld = await meldRequest(a.hostname, n.hostname, {
+    client_id: `https://${a.hostname}/.well-known/iterate-client`,
+  });
+  const ask = (change: Record<string, string>) => {
+    const url = new URL(`https://${n.hostname}${meld.path}`);
+    for (const [name, value] of Object.entries(change)) url.searchParams.set(name, value);
+    return url.href;
+  };
+  expect(await approve(undefined)).toEqual([400, "invalid_request"]);
+  // the member's own scope, which would be a token that acts as a member
+  expect(await approve(ask({ scope: "iterate" }))).toEqual([403, "access_denied"]);
+  // this mind itself as the client, and a client that is no mind
+  expect(
+    await approve(
+      ask({
+        client_id: `https://${n.hostname}/.well-known/iterate`,
+        redirect_uri: `https://${n.hostname}/secrets/oauth/callback`,
+      }),
+    ),
+  ).toEqual([403, "access_denied"]);
+  // a hostname's own sign-in, another mind's endpoint, another path, no PKCE
+  expect(await approve(ask({ resource: `https://app.${n.hostname.slice(8)}` }))).toEqual([403, "access_denied"]);
+  expect(await approve(`https://${a.hostname}${meld.path}`)).toEqual([403, "access_denied"]);
+  expect(await approve(`https://${n.hostname}/oauth2/token${meld.path.slice(12)}`)).toEqual([403, "access_denied"]);
+  expect(await approve(ask({ code_challenge_method: "plain" }))).toEqual([403, "access_denied"]);
+  // nothing was granted
+  expect(await oauthHelpers(n.env).listUserGrants("user_iterate-installer")).toMatchObject({ items: [] });
 });
 
 const cookieOf = (answer: Response) => (answer.headers.get("set-cookie") || "").split(";")[0]!;

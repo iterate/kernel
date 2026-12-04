@@ -29,7 +29,7 @@ import {
   type SessionRow,
 } from "./cookies.ts";
 import { configOf, type Env, issuerOf } from "./env.ts";
-import { endInstallers, liveInstallers } from "./installer.ts";
+import { endInstallers, INSTALLER_USER, liveInstallers } from "./installer.ts";
 import { isMemberSession } from "./members.ts";
 import { endAccess, sessionsByClientOf } from "./oauth.ts";
 import { errorPage, page, SIGN_OUT_PATH, text } from "./pages.ts";
@@ -66,6 +66,10 @@ export async function sessionsResponse(env: Env, request: Request): Promise<Resp
   // the installer is the mind's, so a member ends it and nobody else
   if (typeof installer === "string" && INSTALLER_ID.test(installer)) {
     if (await isMemberSession(env, session)) await endInstallers(env, session.email, installer);
+  } else if (form?.get("installer") === ALLOWED) {
+    // what the installer allowed is the mind's too: a member ends it, as a sign-in of their own
+    if (ends && (await isMemberSession(env, session)))
+      await endAccess(env, INSTALLER_USER, "all", ends, facts);
   } else if (typeof ended === "string" && ended && ended !== session.id)
     await endSessions(env, session.userId, reach, { session: ended }, facts);
   else if (form?.get("others"))
@@ -76,6 +80,8 @@ export async function sessionsResponse(env: Env, request: Request): Promise<Resp
 
 /** An installer's row on the page: the first 16 characters of its hash (./installer.ts). */
 const INSTALLER_ID = /^[0-9a-f]{16}$/;
+/** The `installer` field of a form that ends a grant that the installer allowed. */
+const ALLOWED = "allowed";
 
 export const minute = (at: number) =>
   `${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC`;
@@ -93,11 +99,23 @@ export function browserNameOf(userAgent: string): string {
 async function sessionsPage(env: Env, session: PersonSession): Promise<Response> {
   const mind = configOf(env).controlPlaneHostname;
   const now = Date.now();
-  const [browsers, access, installers] = await Promise.all([
+  const member = await isMemberSession(env, session);
+  const [browsers, access, installers, allowed] = await Promise.all([
     liveSessionsOf(env, session.userId, reachOf(session)),
     sessionsByClientOf(env, session.userId, reachOf(session)),
-    isMemberSession(env, session).then((member) => (member ? liveInstallers(env) : [])),
+    member ? liveInstallers(env) : [],
+    // the minds that the installer let in while the install ran (./installer.ts): the mind's
+    member ? sessionsByClientOf(env, INSTALLER_USER, "all") : [],
   ]);
+  const allowedList = clientsWithAccess(
+    env,
+    allowed,
+    (ends, button, label) => `<form method="post" action="${SESSIONS_PATH}">
+          <input type="hidden" name="installer" value="${ALLOWED}">
+          ${endFields(ends)}
+          <button type="submit" class="secondary small" aria-label="${text(label)}">${text(button)}</button>
+        </form>`,
+  );
   const others = browsers.filter((browser) => browser.id !== session.id).length;
   const apps = clientsWithAccess(
     env,
@@ -111,7 +129,7 @@ async function sessionsPage(env: Env, session: PersonSession): Promise<Response>
     title: `Sessions at ${mind}`,
     wide: true,
     tag: true,
-    imageOrigin: logoOriginsOf(access),
+    imageOrigin: logoOriginsOf([...access, ...allowed]),
     body: `<div class="page-head">
         <h1>Where you are signed in</h1>
         <p class="muted"><strong>${text(session.email)}</strong> &middot; ${text(mind)}</p>
@@ -144,6 +162,17 @@ async function sessionsPage(env: Env, session: PersonSession): Promise<Response>
         </div>
         <p class="muted">The command that made this mind may still act here as a member, at the API and the MCP server alone. It ends by itself; you can end it now.</p>
         <ul class="browser-sessions">${installers.map(installerItem).join("")}</ul>
+      </section>`
+          : ""
+      }${
+        allowedList
+          ? `
+      <section class="session-section" data-installer-allowed>
+        <div class="section-head">
+          <div class="section-title"><h2>Let in by iterate's installer</h2><span class="count">${allowed.length}</span></div>
+        </div>
+        <p class="muted">While this mind was made, its installer let these minds in for you. Each acts as a mind, never as you, and stays until a member ends it.</p>
+        <ul class="access-list">${allowedList}</ul>
       </section>`
           : ""
       }`,

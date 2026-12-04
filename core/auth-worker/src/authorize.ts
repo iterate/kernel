@@ -37,6 +37,7 @@ import {
   type SignInMetadata,
   mindHostResourceOf,
 } from "./oauth.ts";
+import { INSTALLER_USER } from "./installer.ts";
 import { isMemberSession } from "./members.ts";
 import { mindMarkOf } from "./mind-mark.ts";
 import { CHOICE_FIELD, chooserPage, consentPage, errorPage, notMemberPage } from "./pages.ts";
@@ -392,6 +393,72 @@ type SignedIn = Pick<PersonSession, "userId" | "email" | "method"> & {
   until?: number;
 };
 
+/** Nobody signed in: the installer approves a mind's grant (`installerApproves`), by its row's id. */
+type ByInstaller = {
+  userId: typeof INSTALLER_USER;
+  email: "";
+  installer: string;
+  method?: undefined;
+  name?: undefined;
+  mind?: undefined;
+  until?: undefined;
+};
+
+/** THE INSTALLER'S ONE CONSENT (./installer.ts): another mind's authorization request for a
+ *  mind's scope, answered as a member's Allow would be, with no page and no session. `asked` is
+ *  the request as that mind was sent here with it: this issuer's own authorization endpoint and
+ *  its query. Everything a person's request is held to is asked here too (the client and its
+ *  redirect by the library, PKCE, the scope), and then: the scope is a mind's, the client is
+ *  another mind whose document answers now, and the resource is the API. Answers where the code
+ *  goes, or why not. */
+export async function installerApproves(
+  env: Env,
+  asked: string,
+  installer: string,
+): Promise<{ redirectTo: string } | { refused: string }> {
+  const config = configOf(env);
+  const url = URL.canParse(asked) ? new URL(asked) : null;
+  if (!url || url.origin !== issuerOf(env) || url.pathname !== AUTHORIZE_ENDPOINT)
+    return { refused: "`request` is this mind's own authorization endpoint with its query" };
+  if (mindHostResourceOf(config, url.searchParams.get("resource")))
+    return { refused: "a hostname's sign-in is a person's" };
+  const helpers = oauthHelpers(env, null);
+  let parsed: AuthRequest;
+  try {
+    parsed = await helpers.parseAuthRequest(new Request(url));
+  } catch (error) {
+    if (error instanceof AuthorizationError) return { refused: error.description };
+    if (error instanceof CimdFetchError) return { refused: "the client's document did not answer" };
+    throw error;
+  }
+  if (parsed.codeChallengeMethod !== "S256" || !parsed.codeChallenge)
+    return { refused: "PKCE with S256 is required" };
+  const scope = grantedScopes(parsed.scope, false);
+  const mindScope = scope && mindScopeOf(scope);
+  if (!scope || !mindScope)
+    return { refused: "the installer approves a mind's scope alone: a meld, or a sign-in with this mind" };
+  const clientMind = await mindOfClient(parsed.clientId);
+  if (!clientMind || clientMind.mind === config.mindId)
+    return { refused: "only another mind asks for this scope: the client id is the address of its own document" };
+  const authRequest = { ...parsed, scope };
+  const client = await helpers.lookupClient(authRequest.clientId);
+  const { redirectTo } = await complete(
+    env,
+    { userId: INSTALLER_USER, email: "", installer },
+    authRequest,
+    null,
+    client,
+  );
+  console.info({
+    event: "auth.installer-approved",
+    installer,
+    for: mindScope,
+    mind: clientMind.mind,
+    hostname: clientMind.hostname,
+  });
+  return { redirectTo };
+}
+
 /** THE MEMBER OF ANOTHER MIND THIS BROWSER IS, for the own sign-in of the host at `hostResource`,
  *  or null: the host's app names "mind". Read here alone, as the guest's cookie is. */
 async function mindPersonAt(
@@ -558,7 +625,7 @@ type AskingClient = { clientName?: string; logoUri?: string } | null;
 
 async function complete(
   env: Env,
-  session: SignedIn,
+  session: SignedIn | ByInstaller,
   authRequest: AuthRequest,
   hostResource: string | null,
   client?: AskingClient,
@@ -583,6 +650,7 @@ async function complete(
     email: session.email,
     method: session.method,
     name: session.name,
+    ...("installer" in session && { installer: session.installer }),
     // a meld is the client mind's, and does not end with the session of whoever got it
     ...(session.mind && { mind: session.mind, ...(!mindScope && { deadline: session.until }) }),
     // a rule to remove, with its unmarked case (./oauth.ts `GrantProps.standingByMethod`)

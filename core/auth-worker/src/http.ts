@@ -4,7 +4,7 @@ import { MIND_IDENTITY_PATH } from "iterate/mind-identity-log";
 import { KEY_TOKEN_PATH, STATEMENTS_PATH } from "iterate/signed";
 import { accessSignInResponse } from "./access-sign-in.ts";
 import { signInOf } from "./asking-app.ts";
-import { authorizeResponse } from "./authorize.ts";
+import { authorizeResponse, installerApproves } from "./authorize.ts";
 import { personSessionOf } from "./cookies.ts";
 import { deviceCallbackResponse } from "./device/callback.ts";
 import { devicePageResponse } from "./device/page.ts";
@@ -67,7 +67,12 @@ import {
 } from "./page-events.ts";
 import { passkeySignInResponse } from "./passkey-sign-in.ts";
 import { selfTestResponse } from "./self-test.ts";
-import { INSTALLER_END_PATH, installerEndResponse } from "./installer.ts";
+import {
+  INSTALLER_APPROVE_PATH,
+  INSTALLER_END_PATH,
+  installerEndResponse,
+  installerOf,
+} from "./installer.ts";
 import { SESSIONS_PATH, sessionsResponse } from "./sessions-page.ts";
 import { mindMarkOf } from "./mind-mark.ts";
 import { AFTER_SIGN_OUT, SIGN_IN_PATH, signOutResponse } from "./sign-in.ts";
@@ -234,6 +239,8 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
     return keyTokenResponse(env, request);
   if (pathname === INSTALLER_END_PATH && request.method === "POST")
     return installerEndResponse(env, request);
+  if (pathname === INSTALLER_APPROVE_PATH && request.method === "POST")
+    return installerApproveResponse(env, request);
   const sessions = await sessionsResponse(env, request);
   if (sessions) return sessions;
   const minds = await mindsPageResponse(env, request);
@@ -245,4 +252,26 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
   const drafts = await statementDraftsResponse(env, request);
   if (drafts) return drafts;
   return authorizationServer(env).fetch(request, env, ctx);
+}
+
+/** `POST /installer/approve` with the installer's token as the bearer and `{ request }`: the
+ *  installer's one consent (./installer.ts, ./authorize.ts `installerApproves`). The answer holds
+ *  a code, for whoever holds the token: no cookie of any browser is read. */
+async function installerApproveResponse(env: Env, request: Request): Promise<Response> {
+  const headers = { "cache-control": "no-store" };
+  const installer = await installerOf(env, request);
+  if (!installer) return Response.json({ error: "invalid_token" }, { status: 401, headers });
+  const body = (await request.json().catch(() => null)) as { request?: unknown } | null;
+  if (typeof body?.request !== "string" || body.request.length > 4096)
+    return Response.json(
+      { error: "invalid_request", error_description: "send { request }" },
+      { status: 400, headers },
+    );
+  const answer = await installerApproves(env, body.request, installer);
+  return "refused" in answer
+    ? Response.json(
+        { error: "access_denied", error_description: answer.refused },
+        { status: 403, headers },
+      )
+    : Response.json(answer, { headers });
 }

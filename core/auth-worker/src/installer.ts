@@ -11,6 +11,17 @@
 // is no owner, signs no statement and passes no passkey press (./signed-change.ts asks a
 // person's key). It adds no way in for anyone who does not hold the account's D1 already.
 //
+// THE ONE CONSENT IT GIVES: ANOTHER MIND'S ASK FOR A MIND'S SCOPE (the owner of iterate's own
+// mind, 4 Dec 2026: the installer may approve the new mind's grants for iterate itself, "so the
+// person's first page finds them done and the two presses of Allow are gone"). `POST
+// /installer/approve` with the token as the bearer and `{ request }`, the authorization request
+// that the other mind was sent here with, answers where its code goes: a meld (that mind is let
+// in as a mind) or a sign-in with this mind (one answer, within the minute, that a member is
+// here: the installer, by the id `INSTALLER_USER`). Nothing else: no app's, no person's and no
+// hostname's grant (./authorize.ts `installerApproves`). Such a grant is nobody's session. It
+// names the installer's row and stands by itself (./oauth.ts `mindGrantStands`), since no member
+// exists yet whose standing it could follow; a member sees each one on /sessions and ends it.
+//
 // NOTHING OUTLIVES THE INSTALL. The row names its end, and this Worker never takes a row for
 // longer than MAX_MS after it was made, whatever the row says. The row is read on every use: the
 // holder of the token ends it (`POST /installer/end`), a member ends it on /sessions, and the
@@ -26,6 +37,10 @@ export const INSTALLER_ACTOR = "iterate-installer";
  *  hashed and looked up. core/lib/src/cli/installer.ts makes the token. */
 export const INSTALLER_TOKEN_PREFIX = "iterate-installer.";
 export const INSTALLER_END_PATH = "/installer/end";
+export const INSTALLER_APPROVE_PATH = "/installer/approve";
+/** Whose grant an installer's consent is: no row of `users`, and no person's id (a person's is
+ *  `user_<32 hex>`, ./users.ts). */
+export const INSTALLER_USER = "user_iterate-installer";
 /** The longest a row counts from when it was made: an install, not a standing key. */
 const MAX_MS = 2 * 3600_000;
 
@@ -38,6 +53,13 @@ type Row = {
 
 const endOf = (row: Pick<Row, "made_at" | "expires_at">) =>
   Math.min(row.expires_at, row.made_at + MAX_MS);
+
+/** The id of the live row that a request's bearer is the token of (its hash's first 16
+ *  characters), or null. */
+export async function installerOf(env: Env, request: Request): Promise<string | null> {
+  const token = request.headers.get("authorization")?.match(/^Bearer +(.+)$/i)?.[1] || "";
+  return (await liveRow(env, token))?.hash.slice(0, 16) ?? null;
+}
 
 async function liveRow(env: Env, token: string): Promise<Row | null> {
   if (!token.startsWith(INSTALLER_TOKEN_PREFIX) || token.length > 128)
