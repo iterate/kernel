@@ -77,6 +77,8 @@ export class ProvidedMind extends DurableObject<DoorEnv> {
    *  an earlier call than the link's is late, and never replaces the link. */
   #handIns = 0;
   #linkOrder = 0;
+  /** Those who wait for the next hand-in (`linked`): one promise for all of them. */
+  #nextLink: { handedIn: Promise<void>; say(): void } | null = null;
   /** A drain runs, and one was asked for while it ran. */
   #draining = false;
   #drainAgain = false;
@@ -112,6 +114,21 @@ export class ProvidedMind extends DurableObject<DoorEnv> {
    *  one to the other. */
   async api(who: Parameters<MindTarget["api"]>[0]) {
     return await this.#mind().api(who);
+  }
+
+  /** THE MIND IS BACK: answers when a mind is the link by a later hand-in than number `after`,
+   *  which is what the refusal of a mind that is not connected names (`#mind`, `data.linkOrder`).
+   *  At once when such a link is there already: a hand-in between the refusal and this call is
+   *  not missed. A session of the boundary that found no mind waits here, in one call that stays
+   *  open, and asks nothing on a clock (./control-plane-api.ts `#watchedMind`). */
+  async linked(after: number): Promise<void> {
+    if (this.#link && this.#linkOrder > after) return;
+    if (!this.#nextLink) {
+      let say!: () => void;
+      const handedIn = new Promise<void>((resolve) => (say = resolve));
+      this.#nextLink = { handedIn, say };
+    }
+    await this.#nextLink.handedIn;
   }
 
   async append(...[path, events, fromAuth]: Parameters<MindTarget["append"]>) {
@@ -157,6 +174,8 @@ export class ProvidedMind extends DurableObject<DoorEnv> {
       throw codedError("UNAVAILABLE", "This mind runs elsewhere and is not connected right now.", {
         kind: "disconnected",
         retryAfterMs: 10_000,
+        // what a session that waits for the mind hands to `linked`
+        linkOrder: this.#linkOrder,
       });
     return this.#link.mind;
   }
@@ -307,6 +326,8 @@ export class ProvidedMind extends DurableObject<DoorEnv> {
       this.#linkOrder = order;
       console.info({ event: "boundary.mind-link-opened", replaced: Boolean(older) });
       older?.takeOver();
+      this.#nextLink?.say();
+      this.#nextLink = null;
       void this.#drain();
     };
   }

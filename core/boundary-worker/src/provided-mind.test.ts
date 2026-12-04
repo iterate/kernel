@@ -172,8 +172,8 @@ test("a member's session, ended by the boundary's own invocation, reaches the mi
 
   const home = await dial();
   await home.handIn(pretendMind("home"));
-  // the session that found no mind ends when one is back: its client's next session reaches it
-  await vi.advanceTimersByTimeAsync(10_000);
+  // the session that found no mind ends when one is handed in, with no clock between the two:
+  // its client's next session reaches it
   expect(await early.closed).toEqual(restarted);
 
   const live = await member();
@@ -184,6 +184,33 @@ test("a member's session, ended by the boundary's own invocation, reaches the mi
   home.socket.close(1001, "the home lab went away");
   await vi.advanceTimersByTimeAsync(10_000);
   expect(await live.closed).toEqual(restarted);
+});
+
+test("linked answers at the hand-in after the one that the refusal named, and at once when that hand-in has landed", async () => {
+  const { boundary, dial } = stack();
+  const settled = (waiting: Promise<void>) => {
+    let done = false;
+    void waiting.then(() => (done = true));
+    return async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return done;
+    };
+  };
+  // no mind was ever handed in: the refusal names hand-in 0
+  await expect(boundary.api({ principal: { actor: "user_ada" } })).rejects.toMatchObject({
+    data: { kind: "disconnected", linkOrder: 0 },
+  });
+  const first = settled(boundary.linked!(0));
+  expect(await first()).toBe(false);
+  await (await dial()).handIn(pretendMind("home"));
+  expect(await first()).toBe(true);
+  // a hand-in between the refusal and the call is not missed
+  await boundary.linked!(0);
+  // the link that is there is not the next one
+  const second = settled(boundary.linked!(1));
+  expect(await second()).toBe(false);
+  await (await dial()).handIn(pretendMind("home again"));
+  expect(await second()).toBe(true);
 });
 
 test("a newer session takes the mind over, and the older one is closed with the code that says so", async () => {
@@ -652,6 +679,7 @@ function stack({ homeLabTokenEndsIn = 60_000 } = {}) {
         | "emailForwardRequest"
         | "emailForwardClaim"
         | "appendOrKeep"
+        | "linked"
       > => ({
         fetch: (request) => {
           if (request.headers.has(PROVIDED_MIND_DIAL_HEADER))
@@ -665,6 +693,7 @@ function stack({ homeLabTokenEndsIn = 60_000 } = {}) {
         emailForwardRequest: (wait) => object.emailForwardRequest(wait),
         emailForwardClaim: (claim) => object.emailForwardClaim(claim),
         appendOrKeep: (path, fact) => object.appendOrKeep(path, fact),
+        linked: (after) => object.linked(after),
       }),
     },
   } as unknown as Parameters<typeof mindTransportOf>[0];

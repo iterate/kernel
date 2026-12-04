@@ -47,6 +47,6 @@ export type Env = DoorEnv & {
       | "emailForwardClaim"
       | "api"
     > &
-      Required<Pick<MindTransport, "appendOrKeep">>;
+      Required<Pick<MindTransport, "appendOrKeep" | "linked">>;
   };
 };

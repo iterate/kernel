@@ -256,16 +256,18 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       const row = this.#subscriptionDelivery.liveSubscriptions().get(name);
       return row ? { name, row } : undefined;
     },
-    // Ephemeral: the log must never claim a socket is open.
-    onPresence: (kind, rpcStubKey) => {
-      void this.append({
-        type: `events.iterate.com/itx/rpc-stub-${kind}`,
-        ephemeral: true,
-        payload: { rpcStubKey },
-      }).catch(() => undefined);
-    },
+    onPresence: (kind, rpcStubKey) => this.#sayRpcStubPresence(kind, rpcStubKey),
     unsetWhatNamesRpcStub: (rpcStubKey) => this.#unsetWhatNamesRpcStub(rpcStubKey),
   });
+
+  // Ephemeral: the log must never claim a socket is open.
+  #sayRpcStubPresence(kind: "attached" | "detached", rpcStubKey: string): void {
+    void this.append({
+      type: `events.iterate.com/itx/rpc-stub-${kind}`,
+      ephemeral: true,
+      payload: { rpcStubKey },
+    }).catch(() => undefined);
+  }
 
   #unsetWhatNamesRpcStub(rpcStubKey: string): void {
     // One census before any append, so the answer never depends on the order of the removals. A rule
@@ -363,8 +365,12 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     const named = rpcStubKeysNamed(this.#rowsForRpcStubCensus());
     queueMicrotask(() => {
       const present = new Set(this.#rpcStubs.listRpcStubKeys());
-      for (const rpcStubKey of named)
-        if (!present.has(rpcStubKey)) this.#unsetWhatNamesRpcStub(rpcStubKey);
+      for (const rpcStubKey of named) {
+        if (present.has(rpcStubKey)) continue;
+        // its pager went with the incarnation before, whose close nobody heard
+        this.#sayRpcStubPresence("detached", rpcStubKey);
+        this.#unsetWhatNamesRpcStub(rpcStubKey);
+      }
     });
   }
 

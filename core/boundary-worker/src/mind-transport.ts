@@ -37,6 +37,7 @@ export function mindTransportOf(env: Env): MindTransport {
     api: (who) => provided.api(who),
     link: (dial) => provided.fetch(markedRequest(dial, true)),
     appendOrKeep: (path, fact) => provided.appendOrKeep(path, fact),
+    linked: (after) => provided.linked(after),
   };
 }
 

@@ -395,6 +395,66 @@ test("a mind that cannot be asked fails the read of mind with its own error, and
   expect(stack.apis).toHaveLength(4);
 });
 
+test.for([
+  { name: "answers: the mind handed itself in", settle: "resolve" as const },
+  { name: "fails: the object that holds the link moved", settle: "reject" as const },
+])(
+  "a session over a mind that runs elsewhere and is not connected asks nothing on a clock: it ends with 1012 when linked $name",
+  async ({ settle }) => {
+    vi.useFakeTimers();
+    const waits: number[] = [];
+    const handIn = Promise.withResolvers<void>();
+    const stack = stackOf({
+      mindIsAway: true,
+      notLinked: {
+        linkOrder: 4,
+        linked: (after) => {
+          waits.push(after);
+          return handIn.promise;
+        },
+      },
+    });
+    const { api, closed } = stack.dial();
+    using session = await api.authenticate(MEMBER);
+    await expect(Promise.resolve(session.mind.whoami())).rejects.toMatchObject({
+      code: "UNAVAILABLE",
+    });
+    let over = false;
+    void closed.then(() => (over = true));
+    await vi.advanceTimersByTimeAsync(60_000);
+    // the mind was asked once, and the hand-in after the one that the refusal named is waited for
+    expect(stack.apis).toHaveLength(1);
+    expect(waits).toEqual([4]);
+    expect(over).toBe(false);
+    if (settle === "resolve") handIn.resolve();
+    else handIn.reject(new Error("the object moved"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await closed).toEqual(RESTARTED);
+    expect(stack.apis).toHaveLength(1);
+  },
+);
+
+test.for([
+  { name: "the mind's transport has no linked", notLinked: { linkOrder: 4 } },
+  {
+    name: "the refusal names no hand-in number (data.linkOrder)",
+    notLinked: { linked: () => new Promise<void>(() => {}) },
+  },
+])(
+  "a mind that is not connected and is asked on the clock all the same is said in a log line: $name",
+  async ({ name, notLinked }) => {
+    vi.useFakeTimers();
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const stack = stackOf({ mindIsAway: true, notLinked });
+    const { api } = stack.dial();
+    using _session = await api.authenticate(MEMBER);
+    expect(warned.mock.calls).toEqual([[{ event: "boundary.session-asks-on-a-clock", why: name }]]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(stack.apis).toHaveLength(2);
+    warned.mockRestore();
+  },
+);
+
 test("a session whose mind is gone under it ends with 1012 within ten seconds: the boundary asks the mind's stub whether it lives, and a healthy session is left alone", async () => {
   vi.useFakeTimers();
   const stack = stackOf();
@@ -666,6 +726,9 @@ function stackOf(
     tokenEndsIn?: number;
     cookieEndsIn?: number;
     mindIsAway?: boolean;
+    /** The mind runs elsewhere and is not connected: its refusal names the hand-in number, and
+     *  `linked` answers as this does (./provided-mind.ts). */
+    notLinked?: { linkOrder?: number; linked?: (after: number) => Promise<void> };
     /** The stack's deploy names an egress gateway. */
     gateway?: boolean;
   } = {},
@@ -756,7 +819,12 @@ function stackOf(
     api: async (who: ApiCaller) => {
       apis.push(who);
       if (state.mindIsAway)
-        throw Object.assign(new Error("not connected right now"), { code: "UNAVAILABLE" });
+        throw Object.assign(new Error("not connected right now"), {
+          code: "UNAVAILABLE",
+          ...(options.notLinked && {
+            data: { kind: "disconnected", linkOrder: options.notLinked.linkOrder },
+          }),
+        });
       return mindOf(
         lends,
         () => (state.released += 1),
@@ -772,6 +840,7 @@ function stackOf(
       legEnds.push(pair[1] as unknown as WebSocket);
       return upgradeWebSocketResponse(pair[0]);
     },
+    ...(options.notLinked?.linked && { linked: options.notLinked.linked }),
   };
   return Object.assign(state, {
     /** `authOverrides`: the auth Worker's answers that this one socket gets in place of the stack's. */

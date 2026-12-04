@@ -39,6 +39,9 @@ export type MindTransport = Pick<
   /** Only where the mind runs elsewhere: one platform fact, appended now, or kept and appended
    *  when the mind is back (./provided-mind.ts `appendOrKeep`). */
   appendOrKeep?(path: string, fact: PlatformFact): Promise<void>;
+  /** Only where the mind runs elsewhere: answers when a mind is handed in after hand-in number
+   *  `after` (./provided-mind.ts `linked`). */
+  linked?(after: number): Promise<void>;
 };
 
 /** One platform fact for the mind's log, with the key that makes it one. */

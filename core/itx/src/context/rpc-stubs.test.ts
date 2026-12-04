@@ -288,20 +288,23 @@ test.for([
 /** A context's directory with the pagers of `open`, and each key whose rows it un-set. */
 function directoryWithPagers(open: WebSocket[]) {
   const unset: string[] = [];
+  const presence: string[] = [];
   const directory = new RpcStubDirectory({
     ctx: { acceptWebSocket: () => {}, getWebSockets: () => open },
-    onPresence: () => {},
+    onPresence: (kind, rpcStubKey) => void presence.push(`${kind} ${rpcStubKey}`),
     unsetWhatNamesRpcStub: (rpcStubKey) => void unset.push(rpcStubKey),
     // only its type is read here: no stub is fetched through
     rpcStubFetch: {} as ConstructorParameters<typeof RpcStubDirectory>[0]["rpcStubFetch"],
     appendEvents: () => {},
   });
-  return { directory, unset };
+  return { directory, unset, presence };
 }
 
 test("a lent stub that failed as overloaded is dropped, so the next call pages its lender anew", async () => {
   const { directory } = directoryWithPagers([]);
-  const overloaded = Object.assign(new Error("Durable Object is overloaded."), { overloaded: true });
+  const overloaded = Object.assign(new Error("Durable Object is overloaded."), {
+    overloaded: true,
+  });
   const disposed: string[] = [];
   const stub = (name: string, invoke: () => Promise<unknown>) => ({
     invoke,
@@ -331,6 +334,53 @@ const pagerOfBridge = () =>
     readyState: WebSocket.OPEN,
     deserializeAttachment: () => ({ rpcStubKey: "itx.bridge" }),
   }) as unknown as WebSocket;
+
+// What a reader of `rpcStubs.list()` subscribes to in place of asking again: the context is told
+// (`itx/rpc-stub-attached`, `itx/rpc-stub-detached`) when a key gets its first pager and when it
+// loses its last, and at no dial between the two.
+test("a key's first pager says attached and its last close says detached, each once", () => {
+  vi.stubGlobal(
+    "WebSocketPair",
+    class {
+      0 = {};
+      1 = { serializeAttachment: () => {}, close: () => {}, send: () => {} };
+    },
+  );
+  const open: WebSocket[] = [];
+  const { directory, presence } = directoryWithPagers(open);
+  const dial = () => {
+    try {
+      directory.acceptRpcStubPagerWebSocket(
+        new Request("https://rpc-stub-pager.internal/", {
+          headers: {
+            "x-itx-rpc-stub-pager": encodeURIComponent(
+              JSON.stringify({ rpcStubKey: "itx.bridge", appendEvents: [] }),
+            ),
+          },
+        }),
+      );
+    } catch {
+      // Node's Response has no 101: the attach said what it says before its answer
+    }
+  };
+  dial();
+  expect(presence).toEqual(["attached itx.bridge"]);
+  // a redial while the first pager is open replaces it: the key was never gone
+  const first = { ...pagerOfBridge(), close: () => {} } as unknown as WebSocket;
+  open.push(first);
+  dial();
+  expect(presence).toEqual(["attached itx.bridge"]);
+  // the replaced pager's close finds the key's newer pager
+  const second = pagerOfBridge();
+  open.splice(0, 1, second);
+  directory.rpcStubPagerClosed(first, 1006);
+  expect(presence).toEqual(["attached itx.bridge"]);
+  // the last pager's close, which workerd may deliver twice
+  open.length = 0;
+  directory.rpcStubPagerClosed(second, 1000);
+  directory.rpcStubPagerClosed(second, 1000);
+  expect(presence).toEqual(["attached itx.bridge", "detached itx.bridge"]);
+});
 
 test("a pager that its lender closed un-sets the lend's rows at once", () => {
   const { directory, unset } = directoryWithPagers([]);

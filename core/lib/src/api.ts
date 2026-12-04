@@ -2666,7 +2666,14 @@ export interface IterateContextApi {
     get(name: string): SubscriptionListEntry | null;
   };
   /** The rpc stubs lent to this context right now, by key (a live session's `provide`): `get(key)`
-   *  one, as a handle over its transport (offline ⇒ RPC_STUB_OFFLINE at call time). */
+   *  one, as a handle over its transport (offline ⇒ RPC_STUB_OFFLINE at call time).
+   *
+   *  WHEN THE LIST CHANGES the context is told, by an ephemeral event on its own log:
+   *  `events.iterate.com/itx/rpc-stub-attached { rpcStubKey }` when a key gets its lender's first
+   *  connection, `events.iterate.com/itx/rpc-stub-detached { rpcStubKey }` when it loses its
+   *  last (a lender that dials again while it is connected says neither). So nobody asks `list()`
+   *  on a timer: `subscribe({ consumes: [both types] })` first, then `list()` once, and again at
+   *  each reconnect, since an ephemeral event is not kept for a reader that was away. */
   rpcStubs: { get(rpcStubKey: string): InvokeHandle; list(): string[] };
   /** THE MIND'S CATALOG OF ITS CONTEXTS, on the mind's root: `list(options)` answers what each
    *  context last said about itself, the most recently active first, and which are awake now. A

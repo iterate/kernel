@@ -61,7 +61,7 @@ export type ConnectStub = RpcStub<Parameters<ControlPlaneSession["provideExterna
 export type ControlPlaneApiHost = {
   auth: Pick<AuthService, "whoIs" | "browserSession" | "fetch">;
   config: Pick<MindConfig, "controlPlaneHostname" | "topology" | "mindId">;
-  mind?: Pick<MindTransport, "api" | "fetch">;
+  mind?: Pick<MindTransport, "api" | "fetch" | "linked">;
   /** The egress gateway's entrypoint for its providers, when the stack's deploy names a gateway. */
   egressGatewayProviders?: Pick<EgressGatewayProviders, "lease">;
   /** This session's part of `provideExternalMind`, made once for the session. */
@@ -387,7 +387,11 @@ class ControlPlaneRpcTarget extends RpcTarget {
    *      the link of a mind that runs elsewhere dropped, or the mind Worker's invocation is gone.
    *      A question each time, and never one call that stays open: a call in flight keeps the
    *      mind's invocation, and what the session lent, after this side let go of the stub.
-   *    - A refusal: the mind is asked again for its part of the session, as often. */
+   *    - A refusal by a mind that runs elsewhere and is not connected: the session waits for the
+   *      mind's hand-in (./provided-mind.ts `linked`), and asks nothing meanwhile.
+   *    - Any other refusal is a call that failed, with no event that says when it would succeed
+   *      (the mind Worker in a deploy, a link that broke under the call): the mind is asked again
+   *      for its part of the session, as often as a stub is asked. */
   async #watchedMind(mind: NonNullable<RootDeps["mind"]>, who: ApiCaller) {
     const { mindChanged } = this.#deps;
     try {
@@ -408,6 +412,29 @@ class ControlPlaneRpcTarget extends RpcTarget {
         },
       };
     } catch (refusal) {
+      // A mind that runs elsewhere and is not connected: its hand-in is the moment, and the
+      // object that holds the link says it, in one call that stays open (`linked`). A call that
+      // fails (the object moved) ends the session too: the next one asks the mind as it is.
+      const linkOrder = linkOrderOfNotConnected(refusal);
+      // oxlint-disable-next-line iterate/simple-truthiness-check -- 0 is a hand-in number: no link was ever handed in
+      if (mind.linked && linkOrder !== undefined) {
+        let released = false;
+        const back = () => {
+          if (!released) mindChanged();
+        };
+        mind.linked(linkOrder).then(back, back);
+        return { mind: { refusal }, release: () => void (released = true) };
+      }
+      // A mind that is not connected, and the clock all the same: the transport has no `linked`,
+      // or the refusal lost its hand-in number on the way here. Said, so that the logs answer
+      // whether a session still asks on a clock for a mind that would say its hand-in.
+      if (kindOfRefusal(refusal) === "disconnected")
+        console.warn({
+          event: "boundary.session-asks-on-a-clock",
+          why: mind.linked
+            ? "the refusal names no hand-in number (data.linkOrder)"
+            : "the mind's transport has no linked",
+        });
       const askedAgain = setInterval(() => {
         Promise.resolve(mind.api(who)).then(
           (stub) => {
@@ -421,6 +448,20 @@ class ControlPlaneRpcTarget extends RpcTarget {
       return { mind: { refusal }, release: () => clearInterval(askedAgain) };
     }
   }
+}
+
+/** What a refusal says that it is (`data.kind`, core/lib `failureKind`'s word), when it says. */
+function kindOfRefusal(refusal: unknown): unknown {
+  // the cast: only read
+  return (refusal as { data?: { kind?: unknown } } | null)?.data?.kind;
+}
+
+/** The hand-in number that the refusal of a mind which is not connected names
+ *  (./provided-mind.ts `#mind`), and undefined for any other failure. */
+function linkOrderOfNotConnected(refusal: unknown): number | undefined {
+  // the cast: only read, and an error without the field reads as any other failure
+  const linkOrder = (refusal as { data?: { linkOrder?: unknown } } | null)?.data?.linkOrder;
+  return typeof linkOrder === "number" ? linkOrder : undefined;
 }
 
 /** WHAT ONE CREDENTIAL'S SESSION OFFERS (iterate/workers `ControlPlaneSession`). Not `implements`:
