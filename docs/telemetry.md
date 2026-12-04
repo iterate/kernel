@@ -110,6 +110,13 @@ one. A failure that may pass when asked again keeps workerd's `retryable` stamp.
 **Approval.** `itx.telemetry.query` is the platform's alone, under that one name: no rule of the
 template points it away, so an approval rule that names it holds every call of that name.
 
+**A request that the edge cache answered.** The boundary answers a GET of a mind host from
+Cloudflare's cache when the stored answer says `public` and `immutable`
+(`core/boundary-worker/src/http.ts` `edgeCachedPublicImmutable`). The mind Worker has no row for
+such a request. The boundary Worker has its invocation row as for any request, and one line more
+in the same invocation: `{ event: "boundary.edge-cache-hit", host, path }`. The answer itself
+carries `x-iterate-edge-cache: hit`.
+
 ### Nine examples
 
 Each ran on 22 Nov 2026 through the Telemetry Worker's own rewrite; the three that count

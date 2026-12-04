@@ -3,7 +3,13 @@
 import { MIND_EGRESS_GATEWAY_PATH, MIND_PROVIDE_EXTERNAL_MIND_HEADER } from "iterate/mind-api";
 import type { AuthService } from "iterate/workers";
 import { expect, test } from "vitest";
-import { boundaryResponse, isControlPlaneRequest, type MindTransport } from "./http.ts";
+import {
+  boundaryResponse,
+  EDGE_CACHE_GENERATION,
+  EDGE_CACHE_HEADER,
+  isControlPlaneRequest,
+  type MindTransport,
+} from "./http.ts";
 
 const CONFIG = {
   mindId: "a".repeat(64),
@@ -293,159 +299,212 @@ function stackOf({ link = false, gateway = false } = {}) {
   };
 }
 
-function withFakeEdgeCache(
-  run: (cache: {
-    store: Map<string, Response>;
-    puts: string[];
-    deletes: string[];
-    runWithMind: (
-      mindFetch: (req: Request) => Promise<Response>,
-      req: Request,
-    ) => Promise<Response>;
-  }) => Promise<void>,
-) {
-  return async () => {
-    const store = new Map<string, Response>();
-    const puts: string[] = [];
-    const deletes: string[] = [];
-    const fakeCache = {
-      async match(req: Request | string) {
-        const key = typeof req === "string" ? req : `${req.method} ${req.url}`;
-        const hit = store.get(key);
-        return hit ? hit.clone() : undefined;
-      },
-      async put(req: Request | string, res: Response) {
-        const key = typeof req === "string" ? req : `${req.method} ${req.url}`;
-        if (typeof req !== "string" && req.method !== "GET") {
-          throw new TypeError("Cache API only accepts GET requests");
-        }
-        puts.push(key);
-        store.set(key, res.clone());
-      },
-      async delete(req: Request | string) {
-        const key = typeof req === "string" ? req : `${req.method} ${req.url}`;
-        deletes.push(key);
-        return store.delete(key);
-      },
-    };
-    const prev = (globalThis as { caches?: unknown }).caches;
-    (globalThis as { caches?: unknown }).caches = { default: fakeCache };
-    const pending: Promise<unknown>[] = [];
-    const env = {
-      ITERATE: JSON.stringify(CONFIG),
-      AUTH: { fetch: async () => new Response("auth"), whoIs: async () => null } as Partial<AuthService>,
-    } as Parameters<typeof boundaryResponse>[1];
-    const ctx = {
-      waitUntil(p: Promise<unknown>) {
-        pending.push(p);
-      },
-      passThroughOnException() {},
-    } as unknown as ExecutionContext;
-    try {
-      await run({
-        store,
-        puts,
-        deletes,
-        async runWithMind(mindFetch, req) {
-          const mind = { fetch: mindFetch, append: async () => {} } as Partial<MindTransport> as MindTransport;
-          const res = await boundaryResponse(req, env, ctx, mind);
-          await Promise.all(pending.splice(0));
-          return res;
+// THE EDGE CACHE (./http.ts `edgeCachedPublicImmutable`). `cache: null`: a Worker with no
+// `caches.default`. `misses`: a cache that takes every put and never answers one (workers.dev).
+function edgeOf({ cache = "works" }: { cache?: "works" | "misses" | null } = {}) {
+  const store = new Map<string, Response>();
+  const puts: string[] = [];
+  const deletes: string[] = [];
+  const fakeCache = {
+    async match(req: Request) {
+      return cache === "misses" ? undefined : store.get(req.url)?.clone();
+    },
+    async put(req: Request, res: Response) {
+      if (req.method !== "GET") throw new TypeError("Cache API only accepts GET requests");
+      puts.push(req.url);
+      store.set(req.url, res.clone());
+    },
+    async delete(req: Request) {
+      deletes.push(req.url);
+      return store.delete(req.url);
+    },
+  };
+  const pending: Promise<unknown>[] = [];
+  const env = {
+    ITERATE: JSON.stringify(CONFIG),
+    AUTH: { fetch: async () => new Response("auth"), whoIs: async () => null } as Partial<AuthService>,
+  } as Parameters<typeof boundaryResponse>[1];
+  const ctx = {
+    waitUntil: (work: Promise<unknown>) => void pending.push(work),
+    passThroughOnException() {},
+  } as unknown as ExecutionContext;
+  const reachedMind: string[] = [];
+  return {
+    store,
+    puts,
+    deletes,
+    reachedMind,
+    /** One request, answered by the boundary with `answer` as the mind's. */
+    async asked(
+      answer: (request: Request) => Response,
+      url: string,
+      init: RequestInit = {},
+      options: { own?: true } = {},
+    ) {
+      const mind = {
+        fetch: async (request: Request) => {
+          reachedMind.push(`${request.method} ${request.url}`);
+          return answer(request);
         },
-      });
-    } finally {
-      (globalThis as { caches?: unknown }).caches = prev;
-    }
+        append: async () => {},
+      } as Partial<MindTransport> as MindTransport;
+      const prev = (globalThis as { caches?: unknown }).caches;
+      (globalThis as { caches?: unknown }).caches = cache ? { default: fakeCache } : undefined;
+      try {
+        const response = await boundaryResponse(new Request(url, init), env, ctx, mind, options);
+        await Promise.all(pending.splice(0));
+        return response;
+      } finally {
+        (globalThis as { caches?: unknown }).caches = prev;
+      }
+    },
   };
 }
 
-test(
-  "edge cache: caches unauthenticated public immutable GET, serves HEAD from GET entry, never caches authenticated writes, and evicts stale Vary hits",
-  withFakeEdgeCache(async ({ store, puts, deletes, runWithMind }) => {
-    let originHits = 0;
-    const publicImmutable = async () => {
-      originHits++;
-      return new Response(`body-${originHits}`, {
-        status: 200,
-        headers: {
-          "cache-control": "public, max-age=31536000, immutable",
-          etag: '"v1"',
-        },
-      });
-    };
+const FOR_GOOD = "public, max-age=31536000, immutable";
+const MODULE = "https://app.example.com/stdlib@abc/ui/index.js";
+const answering =
+  (headers: Record<string, string>, body = "the module") =>
+  () =>
+    new Response(body, { headers });
 
-    // 1. Authenticated GET must NOT populate public edge cache
-    const authed = await runWithMind(
-      publicImmutable,
-      new Request("https://esm.example.com/mod.js", { headers: { cookie: "sess=secret" } }),
-    );
-    expect(await authed.text()).toBe("body-1");
-    expect(puts).toEqual([]);
+test("the edge cache stores a public, immutable answer whoever asked, and a request with no cookie then gets it with no auth and no mind", async () => {
+  const edge = edgeOf();
+  const first = await edge.asked(answering({ "cache-control": FOR_GOOD, etag: '"v1"' }), MODULE, {
+    headers: { cookie: "__Host-iterate-session=a-member" },
+  });
+  expect(await first.text()).toBe("the module");
+  expect(first.headers.has(EDGE_CACHE_HEADER)).toBe(false);
+  expect(edge.puts).toHaveLength(1);
+  // the key: the whole URL and the generation, under the boundary's own prefix
+  expect(edge.puts[0]).toBe(
+    `https://app.example.com/.iterate/edge-cache/${EDGE_CACHE_GENERATION}?url=${encodeURIComponent(MODULE)}`,
+  );
 
-    const bearerAuthed = await runWithMind(
-      publicImmutable,
-      new Request("https://esm.example.com/mod.js", { headers: { authorization: "Bearer tok" } }),
-    );
-    expect(await bearerAuthed.text()).toBe("body-2");
-    expect(puts).toEqual([]);
+  const stranger = await edge.asked(answering({ "cache-control": "no-store" }, "not this"), MODULE);
+  expect(await stranger.text()).toBe("the module");
+  expect(stranger.headers.get(EDGE_CACHE_HEADER)).toBe("hit");
+  expect(stranger.headers.get("cache-control")).toBe(FOR_GOOD);
+  expect(edge.reachedMind).toHaveLength(1);
 
-    // 2. Cold HEAD must NOT call cache.put
-    const coldHead = await runWithMind(
-      publicImmutable,
-      new Request("https://esm.example.com/mod.js", { method: "HEAD" }),
-    );
-    expect(coldHead.status).toBe(200);
-    expect(puts).toEqual([]);
+  // HEAD and a matching If-None-Match are answered from the GET's entry
+  const head = await edge.asked(answering({}), MODULE, { method: "HEAD" });
+  expect([head.status, await head.text(), head.headers.get("etag")]).toEqual([200, "", '"v1"']);
+  const same = await edge.asked(answering({}), MODULE, { headers: { "if-none-match": '"v1"' } });
+  expect([same.status, same.headers.get(EDGE_CACHE_HEADER)]).toEqual([304, "hit"]);
+  expect(edge.reachedMind).toHaveLength(1);
+});
 
-    // 3. Unauthenticated GET populates cache; second GET and HEAD hit cache with 0 origin calls
-    const firstGet = await runWithMind(publicImmutable, new Request("https://esm.example.com/mod.js"));
-    expect(await firstGet.text()).toBe("body-4");
-    expect(puts).toEqual(["GET https://esm.example.com/mod.js"]);
+test("the edge cache's key is the whole URL: another query, host or path is another entry", async () => {
+  const edge = edgeOf();
+  await edge.asked(answering({ "cache-control": FOR_GOOD }), `${MODULE}?v=1`);
+  for (const other of [
+    MODULE,
+    `${MODULE}?v=2`,
+    "https://dash.example.com/stdlib@abc/ui/index.js?v=1",
+    "https://app.example.com/stdlib@abd/ui/index.js?v=1",
+  ])
+    expect(await (await edge.asked(answering({}, "the mind's"), other)).text(), other).toBe("the mind's");
+  expect(await (await edge.asked(answering({}, "the mind's"), `${MODULE}?v=1`)).text()).toBe("the module");
+});
 
-    const secondGet = await runWithMind(publicImmutable, new Request("https://esm.example.com/mod.js"));
-    expect(await secondGet.text()).toBe("body-4");
-    expect(originHits).toBe(4);
+test.for([
+  ["a member-only answer with no Cache-Control", {}],
+  ["public with no immutable", { "cache-control": "public, max-age=31536000" }],
+  ["immutable with no public", { "cache-control": "max-age=31536000, immutable" }],
+  ["private, immutable", { "cache-control": "private, max-age=31536000, immutable" }],
+  ["public, immutable, no-store", { "cache-control": `${FOR_GOOD}, no-store` }],
+  ["an answer that sets a cookie", { "cache-control": FOR_GOOD, "set-cookie": "seen=1" }],
+  ["Vary: Origin", { "cache-control": FOR_GOOD, vary: "Origin" }],
+  ["Vary: Cookie", { "cache-control": FOR_GOOD, vary: "Accept-Encoding, Cookie" }],
+  ["Vary: User-Agent", { "cache-control": FOR_GOOD, vary: "User-Agent" }],
+] as const)("the edge cache never stores and never serves %s", async ([, headers]) => {
+  const edge = edgeOf();
+  for (const cookie of ["__Host-iterate-session=a-member", ""]) {
+    const answer = await edge.asked(answering(headers, "for a member"), MODULE, {
+      headers: cookie ? { cookie } : {},
+    });
+    expect(await answer.text()).toBe("for a member");
+    expect(answer.headers.has(EDGE_CACHE_HEADER)).toBe(false);
+  }
+  expect(edge.puts).toEqual([]);
+  expect(edge.reachedMind).toHaveLength(2);
 
-    const warmHead = await runWithMind(
-      publicImmutable,
-      new Request("https://esm.example.com/mod.js", { method: "HEAD" }),
-    );
-    expect(warmHead.status).toBe(200);
-    expect(await warmHead.text()).toBe("");
-    expect(originHits).toBe(4);
+  // such an answer that is in the cache all the same (an older rule stored it) is deleted, not served
+  const key = `https://app.example.com/.iterate/edge-cache/${EDGE_CACHE_GENERATION}?url=${encodeURIComponent(MODULE)}`;
+  edge.store.set(key, new Response("stored once", { headers }));
+  expect(await (await edge.asked(answering({}, "the mind's"), MODULE)).text()).toBe("the mind's");
+  expect(edge.deletes).toEqual([key]);
+});
 
-    const notModified = await runWithMind(
-      publicImmutable,
-      new Request("https://esm.example.com/mod.js", { headers: { "if-none-match": '"v1"' } }),
-    );
-    expect(notModified.status).toBe(304);
-    expect(originHits).toBe(4);
+test("the edge cache stores no answer that is not 200, and none of a HEAD, a Range request, a WebSocket upgrade or the mind's own request", async () => {
+  const edge = edgeOf();
+  const good = { "cache-control": FOR_GOOD };
+  await edge.asked(() => new Response("gone", { status: 404, headers: good }), MODULE);
+  await edge.asked(() => new Response(null, { status: 304, headers: good }), MODULE);
+  await edge.asked(answering(good), MODULE, { method: "HEAD" });
+  await edge.asked(answering(good), MODULE, { method: "POST" });
+  await edge.asked(answering(good), MODULE, { headers: { range: "bytes=0-1" } });
+  await edge.asked(answering(good), MODULE, { headers: { upgrade: "websocket" } });
+  await edge.asked(answering(good), MODULE, {}, { own: true });
+  await edge.asked(answering(good), "https://app.example.com/.well-known/x");
+  expect(edge.puts).toEqual([]);
 
-    // 4. Vary: User-Agent is never written AND a pre-existing stale Vary entry is evicted on HIT
-    const varyUrl = "https://esm.example.com/ua-specific.js";
-    store.set(
-      `GET ${varyUrl}`,
-      new Response("stale-chrome-bundle", {
-        status: 200,
-        headers: {
-          "cache-control": "public, max-age=31536000, immutable",
-          vary: "User-Agent",
-        },
-      }),
-    );
-    const freshAfterEvict = await runWithMind(
-      async () =>
-        new Response("fresh-safari-bundle", {
-          status: 200,
-          headers: {
-            "cache-control": "public, max-age=31536000, immutable",
-            vary: "User-Agent",
-          },
-        }),
-      new Request(varyUrl),
-    );
-    expect(await freshAfterEvict.text()).toBe("fresh-safari-bundle");
-    expect(deletes).toContain(`GET ${varyUrl}`);
-    expect(store.has(`GET ${varyUrl}`)).toBe(false);
-  }),
+  // and a stored answer goes to none of: a Range request, an upgrade, a write
+  await edge.asked(answering(good), MODULE);
+  expect(edge.puts).toHaveLength(1);
+  const never: RequestInit[] = [
+    { headers: { range: "bytes=0-1" } },
+    { headers: { upgrade: "websocket" } },
+    { method: "POST" },
+  ];
+  for (const init of never)
+    expect(await (await edge.asked(answering({}, "the mind's"), MODULE, init)).text()).toBe("the mind's");
+  // the mind's own request reads what a visitor's stored
+  const own = await edge.asked(answering({}, "the mind's"), MODULE, {}, { own: true });
+  expect(await own.text()).toBe("the module");
+});
+
+test("the edge cache stores the answer as it left the boundary: a session cookie that the mind set is in no hit", async () => {
+  const edge = edgeOf();
+  const first = await edge.asked(
+    answering({ "cache-control": FOR_GOOD, "set-cookie": "__Host-iterate-session=forged; Path=/" }),
+    MODULE,
+  );
+  expect(first.headers.has("set-cookie")).toBe(false);
+  expect(edge.puts).toHaveLength(1);
+  const hit = await edge.asked(answering({}), MODULE);
+  expect(hit.headers.get(EDGE_CACHE_HEADER)).toBe("hit");
+  expect(hit.headers.has("set-cookie")).toBe(false);
+  expect([...edge.store.values()][0]!.headers.has("set-cookie")).toBe(false);
+});
+
+test("an entry of another generation of the edge cache is a miss", async () => {
+  const edge = edgeOf();
+  const older = Number(EDGE_CACHE_GENERATION) - 1;
+  for (const key of [
+    MODULE,
+    `https://app.example.com/.iterate/edge-cache/${older}?url=${encodeURIComponent(MODULE)}`,
+  ])
+    edge.store.set(key, new Response("of the older rule", { headers: { "cache-control": FOR_GOOD } }));
+  const answer = await edge.asked(answering({ "cache-control": FOR_GOOD }, "of this one"), MODULE);
+  expect(await answer.text()).toBe("of this one");
+  expect(answer.headers.has(EDGE_CACHE_HEADER)).toBe(false);
+});
+
+test.for([["misses"], [null]] as const)(
+  "with a cache that %s, every request is answered by the mind as before",
+  async ([cache]) => {
+    const edge = edgeOf({ cache });
+    for (const init of [{}, { method: "HEAD" }, { headers: { "if-none-match": '"v1"' } }]) {
+      const answer = await edge.asked(
+        answering({ "cache-control": FOR_GOOD, etag: '"v1"' }),
+        MODULE,
+        init,
+      );
+      expect(answer.status).toBe(200);
+      expect(answer.headers.has(EDGE_CACHE_HEADER)).toBe(false);
+    }
+    expect(edge.reachedMind).toHaveLength(3);
+  },
 );

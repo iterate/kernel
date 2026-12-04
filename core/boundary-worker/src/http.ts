@@ -94,7 +94,7 @@ export async function boundaryResponse(
     return answer;
   };
   if (!isControlPlaneRequest(request, config))
-    return edgeCachedPublicImmutable(request, ctx, () =>
+    return edgeCachedPublicImmutable(request, ctx, own === true, () =>
       mindHostResponse(request, { auth: env.AUTH, config, recordFacts }, (forwarded) =>
         mind.fetch(own ? ownStamped(forwarded, request) : forwarded),
       ),
@@ -185,7 +185,11 @@ function ownStamped(forwarded: Request, own: Request): Request {
   return new Request(forwarded, { headers });
 }
 
-function isPublicImmutableCacheable(response: Response): boolean {
+/** What an answer says to be kept for everyone: 200, `public` and `immutable` both, no cookie set,
+ *  and no `Vary` but Accept-Encoding. The Cache API keys by the URL alone and ignores `Vary`, so an
+ *  answer that differs by Origin, Cookie or User-Agent would go to every asker as its first one
+ *  got it. */
+function isPublicImmutable(response: Response): boolean {
   if (response.status !== 200 || response.headers.has("set-cookie")) return false;
   const cc = (response.headers.get("cache-control") ?? "").toLowerCase();
   if (!/\bpublic\b/.test(cc) || !/\bimmutable\b/.test(cc) || /\b(?:private|no-store)\b/.test(cc))
@@ -197,16 +201,42 @@ function isPublicImmutableCacheable(response: Response): boolean {
   return vary.length === 0;
 }
 
-/** Edge-cache responses that explicitly declare BOTH `public` AND `immutable` (e.g. `esm.iterate.com`
- *  pinned modules and content-hashed public assets). Served straight from Cloudflare's PoP cache
- *  without touching `env.AUTH`, DOs, or dynamic workers.
+/** THE GENERATION OF THE EDGE CACHE'S KEYS. An entry lives for the year its answer names, so it
+ *  outlives a fix of the code that wrote it, here or in an app. A new value here leaves every
+ *  older entry behind in one deploy, with no purge and no token. `2`: the entries of `1` (keyed
+ *  by the bare URL, until 4 Dec 2026) were stored under another rule. */
+export const EDGE_CACHE_GENERATION = "2";
+
+/** On an answer that came from the edge cache, and in that request's log line. */
+export const EDGE_CACHE_HEADER = "x-iterate-edge-cache";
+
+/** The key of one URL: the whole URL, host and query, and nothing of the request's headers. It is
+ *  under `/.iterate/`, the boundary's own prefix on a mind host, which no entry is stored for. */
+const edgeCacheKeyOf = (url: URL) =>
+  new Request(
+    `${url.origin}/.iterate/edge-cache/${EDGE_CACHE_GENERATION}?url=${encodeURIComponent(url.href)}`,
+  );
+
+/** A MIND HOST'S ANSWER THAT SAYS `public` AND `immutable` IS KEPT IN CLOUDFLARE'S CACHE OF THIS
+ *  DATA CENTRE, AND THE NEXT GET OF ITS URL IS ANSWERED FROM THERE: no auth Worker, no mind
+ *  Worker, no loaded code (which has no Cache API of its own). A pinned module is such an answer.
  *
- *  Trust boundary: only unauthenticated `GET` requests (no `Cookie` or `Authorization`) may populate
- *  the shared PoP cache, and any cached entry that fails the `public` + `immutable` + `Vary` check
- *  (e.g. stale pre-fix entries) is evicted on hit and fetched fresh from origin. */
+ *  THE APP'S HEADER IS THE RULE, and nothing of the request: the lookup is before anyone is asked
+ *  who they are, so a stored answer goes to a request with no cookie too. It is stored whoever
+ *  asked (a browser's request for a module of its own origin always has a cookie; until 4 Dec 2026
+ *  only a request with no credential stored, so a signed-in load never filled the cache). An app
+ *  that answers `public` + `immutable` behind its own guard has said that anyone may have it.
+ *  The mind's own request (`own`) reads the cache and stores nothing: its answer was made for the
+ *  mind. What is stored is the answer as it left `fetchOrigin`, after everything that the boundary
+ *  takes off it.
+ *
+ *  Never for a WebSocket upgrade or a request with Range. HEAD is answered from a GET's entry and
+ *  stores none. With no cache (workers.dev, a dev stack) every request is a miss and goes on as
+ *  before. An entry that no longer passes the rule is deleted and not served. */
 async function edgeCachedPublicImmutable(
   request: Request,
   ctx: ExecutionContext,
+  own: boolean,
   fetchOrigin: () => Promise<Response>,
 ): Promise<Response> {
   if (
@@ -220,29 +250,23 @@ async function edgeCachedPublicImmutable(
   const url = new URL(request.url);
   if (url.pathname.startsWith("/.iterate/") || url.pathname.startsWith("/.well-known/"))
     return fetchOrigin();
-  // Cloudflare's Cache API only stores GET entries; HEAD requests share the GET cache key.
-  const cacheKey = new Request(url.href, { method: "GET" });
+  const cacheKey = edgeCacheKeyOf(url);
   const hit = await cache.match(cacheKey).catch(() => undefined);
-  if (hit) {
-    if (!isPublicImmutableCacheable(hit)) {
-      ctx.waitUntil(cache.delete(cacheKey).catch(() => undefined));
-    } else {
-      const etag = hit.headers.get("etag");
-      if (etag && request.headers.get("if-none-match") === etag)
-        return new Response(null, { status: 304, headers: hit.headers });
-      if (request.method === "HEAD")
-        return new Response(null, { status: hit.status, headers: hit.headers });
-      return hit;
-    }
+  if (hit && !isPublicImmutable(hit)) {
+    ctx.waitUntil(cache.delete(cacheKey).catch(() => undefined));
+  } else if (hit) {
+    // the mind never sees this request: this line is its trace in the logs
+    console.info({ event: "boundary.edge-cache-hit", host: url.host, path: url.pathname });
+    const headers = new Headers(hit.headers);
+    headers.set(EDGE_CACHE_HEADER, "hit");
+    const etag = hit.headers.get("etag");
+    if (etag && request.headers.get("if-none-match") === etag)
+      return new Response(null, { status: 304, headers });
+    if (request.method === "HEAD") return new Response(null, { status: 200, headers });
+    return new Response(hit.body, { status: 200, headers });
   }
   const answer = await fetchOrigin();
-  if (
-    request.method === "GET" &&
-    !request.headers.has("cookie") &&
-    !request.headers.has("authorization") &&
-    isPublicImmutableCacheable(answer)
-  ) {
+  if (request.method === "GET" && !own && isPublicImmutable(answer))
     ctx.waitUntil(cache.put(cacheKey, answer.clone()).catch(() => undefined));
-  }
   return answer;
 }
