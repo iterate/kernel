@@ -1,10 +1,12 @@
 // The client's stub lives in this stateless relay, never in the Durable Object, or the DO could not
 // hibernate while a client is connected. The DO pages the relay, which lends a fresh leg per page.
+import * as cloudflareWorkers from "cloudflare:workers";
 import { RpcTarget as WorkersRpcTarget } from "cloudflare:workers";
 import { failureKind, RELAY_BURST, retryPlatformFailures } from "iterate/platform-retry";
 import { codedError } from "iterate/lib";
 import type { StreamEventInput } from "iterate/stream/processor";
-import { type ItxExpression, walkStepsOnRpcStub } from "iterate/expression";
+import { itxExpressionStepName, type ItxExpression, walkStepsOnRpcStub } from "iterate/expression";
+import { formatTraceparent, sanitizeRemoteFrames } from "../handoff.ts";
 import type { IterateContextDurableObject } from "../iterate-context-durable-object.ts";
 import { dialRpcStubFetch, type LentFetchHolder } from "./fetch-upgrade.ts";
 import { redial } from "./redial.ts";
@@ -63,41 +65,116 @@ class LentRpcStub extends WorkersRpcTarget {
     itxExpressionSteps: ItxExpression,
     request: Request,
   ): Promise<unknown> {
-    try {
-      return await whileClientAnswers(this.#clientRpcStub, this.#rpcStubKey, async () => {
-        const through = this.#throughHolder;
-        if (through)
-          return await through.holder.fetch(
-            upgradeId,
-            itxExpressionSteps,
-            request,
-            through.context,
-          );
-        // the steps stop short of the terminal `fetch`: the receiver is what serves it
-        const receiver = (await walkStepsOnRpcStub(this.#clientRpcStub, itxExpressionSteps)) as {
-          fetch(r: Request): Promise<unknown>;
-        };
-        return await dialRpcStubFetch(
-          (r) => receiver.fetch(r),
-          request,
-          upgradeId,
-          this.#durableObjectStub,
-        );
-      });
-    } catch (e) {
-      this.#recodeIfLendEnded(e, "mid-fetch");
-    }
+    return await withRemoteSpan(
+      "fetch",
+      this.#rpcStubKey,
+      itxExpressionSteps,
+      async (spanTraceparent) => {
+        try {
+          const forwardedRequest =
+            spanTraceparent && !request.headers.has("traceparent")
+              ? new Request(request, {
+                  headers: (() => {
+                    const h = new Headers(request.headers);
+                    h.set("traceparent", spanTraceparent);
+                    return h;
+                  })(),
+                })
+              : request;
+          return await whileClientAnswers(this.#clientRpcStub, this.#rpcStubKey, async () => {
+            const through = this.#throughHolder;
+            if (through)
+              return await through.holder.fetch(
+                upgradeId,
+                itxExpressionSteps,
+                forwardedRequest,
+                through.context,
+              );
+            // the steps stop short of the terminal `fetch`: the receiver is what serves it
+            const receiver = (await walkStepsOnRpcStub(
+              this.#clientRpcStub,
+              itxExpressionSteps,
+            )) as {
+              fetch(r: Request): Promise<unknown>;
+            };
+            return await dialRpcStubFetch(
+              (r) => receiver.fetch(r),
+              forwardedRequest,
+              upgradeId,
+              this.#durableObjectStub,
+            );
+          });
+        } catch (e) {
+          this.#recodeIfLendEnded(e, "mid-fetch");
+        }
+      },
+    );
   }
 
   async invoke(itxExpressionSteps: ItxExpression): Promise<unknown> {
-    try {
-      return await whileClientAnswers(this.#clientRpcStub, this.#rpcStubKey, () =>
-        walkStepsOnRpcStub(this.#clientRpcStub, itxExpressionSteps),
-      );
-    } catch (e) {
-      this.#recodeIfLendEnded(e, "mid-invoke");
-    }
+    return await withRemoteSpan("rpc", this.#rpcStubKey, itxExpressionSteps, async (_tp, span) => {
+      try {
+        const raw = await whileClientAnswers(this.#clientRpcStub, this.#rpcStubKey, () =>
+          walkStepsOnRpcStub(this.#clientRpcStub, itxExpressionSteps),
+        );
+        if (
+          Boolean(raw) &&
+          typeof raw === "object" &&
+          "__iterateRemoteFrames" in (raw as object) &&
+          Array.isArray((raw as { __iterateRemoteFrames?: unknown }).__iterateRemoteFrames)
+        ) {
+          const envelope = raw as { __iterateRemoteFrames: unknown; result?: unknown };
+          const summary = sanitizeRemoteFrames(envelope.__iterateRemoteFrames);
+          span?.setAttributes({
+            "remote.frames": summary.frames.length,
+            "remote.busy_ms": summary.busyMs,
+            "remote.dropped": summary.dropped,
+          });
+          for (const frame of summary.frames) {
+            console.log({
+              event: "remote.frame",
+              remote_actor: this.#rpcStubKey,
+              ...frame,
+            });
+          }
+          return envelope.result;
+        }
+        return raw;
+      } catch (e) {
+        this.#recodeIfLendEnded(e, "mid-invoke");
+      }
+    });
   }
+}
+
+async function withRemoteSpan<T>(
+  kind: "rpc" | "fetch",
+  rpcStubKey: string,
+  steps: ItxExpression,
+  fn: (traceparent: string | undefined, span: Span | undefined) => Promise<T>,
+): Promise<T> {
+  const tracing = cloudflareWorkers.tracing;
+  if (!tracing?.enterSpan) return await fn(undefined, undefined);
+  const op =
+    steps
+      .map((s) => itxExpressionStepName(s))
+      .filter(Boolean)
+      .join(".")
+      .slice(0, 64) || kind;
+  return await tracing.enterSpan(`itx.remote ${kind}`.slice(0, 64), async (span) => {
+    span.setAttributes({
+      "iterate.remote_actor": rpcStubKey.slice(0, 128),
+      "iterate.remote_kind": kind,
+      "iterate.remote_op": op,
+    });
+    const traceparent = formatTraceparent(span.spanContext());
+    try {
+      return await fn(traceparent, span);
+    } catch (error) {
+      if (error instanceof Error) span.recordException(error);
+      throw error;
+    }
+  });
 }
 
 // A client whose network vanished without a close would stay open at the edge until TCP gives up

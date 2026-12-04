@@ -24,6 +24,7 @@ import {
   registerRpcSessionBrand,
 } from "./context/dispatch.ts";
 import type { Caller } from "./caller.ts";
+import { activeTraceparent, mergeWireContextIntoCaller, stampActiveSpan } from "./handoff.ts";
 import type { IterateContextDurableObject, Env } from "./iterate-context-durable-object.ts";
 import { contexts } from "./host.ts";
 import {
@@ -201,6 +202,21 @@ export class IterateContextRpcTarget extends RpcTarget {
     return materializeItxHandleReference(
       this.#detachAnswers ? itxAnswerDetachedFromSession(result, itxExpression, args) : result,
       (expression) => this.invoke(expression),
+    );
+  }
+
+  /** Pipelined advisory context scoping (W3C traceparent/tracestate + tighter deadlineMs).
+   *  Never modifies capability-bound authority fields (`principal`, `platform`, `config`, `app`). */
+  withContext(wire: unknown): IterateContextRpcTarget {
+    return new IterateContextRpcTarget(
+      this.#contextNamespace,
+      this.#durableObjectAddress,
+      this.#sessionTeardown,
+      this.#waitUntil,
+      mergeWireContextIntoCaller(this.#caller, wire),
+      this.#statelessResolverOf,
+      this.#detachAnswers,
+      this.#reachedThrough,
     );
   }
 
@@ -669,8 +685,8 @@ registerRpcSessionBrand(NativeRpcProperty);
 registerPipelinedRpcBrand(CapnwebRpcPromise as unknown as abstract new () => unknown);
 registerPipelinedRpcBrand(CapnwebRpcStub as unknown as abstract new () => unknown);
 
-export function nameActiveSpan({ path }: { path: string }): void {
-  cloudflareWorkers.tracing.getActiveSpan()?.setAttributes({ "iterate.path": path });
+export function nameActiveSpan({ path }: { path: string }, caller?: Caller): void {
+  stampActiveSpan(path, caller);
 }
 
 /** The call that the active span serves (./caller.ts `callSpanAttributes`). */
@@ -687,14 +703,15 @@ export class ItxEntrypoint extends cloudflareWorkers.WorkerEntrypoint<
   get(cause?: unknown): IterateContextRpcTarget {
     // A loaded isolate's `ctx.exports` are its own module's, so `platform` cannot be forged from one.
     const address = DurableObjectNameCodec.parse(this.ctx.props.iterateContextName);
-    nameActiveSpan(address);
+    const caller = this.#caller(address, parseCause(cause));
+    nameActiveSpan(address, caller);
     const namespace = contexts();
     return new IterateContextRpcTarget(
       namespace,
       address,
       new SessionTeardown(),
       (p) => this.ctx.waitUntil(p),
-      this.#caller(address, parseCause(cause)),
+      caller,
       statelessReach(namespace, this.ctx),
       true,
     );
@@ -702,12 +719,24 @@ export class ItxEntrypoint extends cloudflareWorkers.WorkerEntrypoint<
 
   override async fetch(request: Request): Promise<Response> {
     const address = DurableObjectNameCodec.parse(this.ctx.props.iterateContextName);
-    nameActiveSpan(address);
     const caller = this.#caller(address, parseCause(request.headers.get(ITERATE_CAUSE_HEADER)));
+    nameActiveSpan(address, caller);
     // Loaded code's raw fetch goes through its table, the platform's to its own egress.
     const expression =
       request.headers.get(ITX_EXPRESSION_FETCH_HEADER) ??
       (caller.app ? "itx.fetch" : "itx.builtins.fetch");
+    // Propagate active Cloudflare Workers traceparent on outbound fetches when not already set.
+    const traceparent = activeTraceparent();
+    const forwardedRequest =
+      traceparent && !request.headers.has("traceparent")
+        ? new Request(request, {
+            headers: (() => {
+              const h = new Headers(request.headers);
+              h.set("traceparent", traceparent);
+              return h;
+            })(),
+          })
+        : request;
     return statelessExpressionFetch(
       statelessResolverFor({
         namespace: contexts(),
@@ -716,7 +745,7 @@ export class ItxEntrypoint extends cloudflareWorkers.WorkerEntrypoint<
         ctx: this.ctx,
       }),
       () => parseFetchExpression(expression),
-      request,
+      forwardedRequest,
       expression,
       address.path,
     );

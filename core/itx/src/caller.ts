@@ -8,6 +8,7 @@ import type { ActRule } from "iterate/acts";
 import type { MemberPrincipal, MindPrincipal, Person, Principal } from "iterate/principal";
 import type { EventCopiedFrom, StreamEventInput } from "iterate/stream/processor";
 import { storedCause, type Cause } from "./cause.ts";
+import type { TraceContext } from "./handoff.ts";
 import type { OnBehalfOf } from "./on-behalf-of.ts";
 
 // Set only by trusted code: the DO's `invoke` is a Workers-RPC verb, never capnweb-exposed, so a
@@ -84,6 +85,10 @@ export type Caller = {
   copiedFrom?: EventCopiedFrom;
   cause?: Cause;
   onBehalfOf?: OnBehalfOf;
+  /** Monotonically tightened deadline (epoch ms on kernel clock). */
+  deadlineMs?: number;
+  /** Advisory trace metadata (never an input to authorization). */
+  trace?: TraceContext;
 };
 /** WHAT A CALL'S SPAN SAYS OF ITS CALL (./iterate-context-durable-object.ts `invoke`): the call's
  *  name, the kind of its caller, and the context that it came through. A span's own columns say

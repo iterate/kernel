@@ -19,6 +19,24 @@ export { fetchUpgradeLegResponse, mcpRunRequest, serveHostRequest } from "./serv
 export type { MCPServerAsked } from "./serve-host.ts";
 export { sha256Hex, signClaims, stampCaller, verifyClaims, type Caller } from "./caller.ts";
 export {
+  activeTraceparent,
+  clampDeadlineMs,
+  formatTraceparent,
+  getHandoff,
+  handoffStorage,
+  mergeWireContextIntoCaller,
+  parseTraceparent,
+  sanitizeRemoteFrames,
+  sanitizeWireContext,
+  stampActiveSpan,
+  withHandoff,
+  type HandoffContext,
+  type RemoteFrame,
+  type SanitizedRemoteFrames,
+  type TraceContext,
+  type WireContext,
+} from "./handoff.ts";
+export {
   causeHeader,
   causeOfOwnRequest,
   refuseActPastLimit,
