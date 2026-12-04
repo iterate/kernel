@@ -8,7 +8,7 @@ import type { ContextListing, ContextListOptions } from "iterate/api";
 import type { AwakeContextState } from "./awake.ts";
 import { activeContextActivities, ContextActivity } from "./context-activity-stack.ts";
 import { ContextSummary } from "./context-summary.ts";
-import type { CatalogRowInput } from "./reactive-catalog.ts";
+import { compareTextBinary, type CatalogRowInput } from "./reactive-catalog.ts";
 
 /** Durable fields stored in SQLite `context_catalog.summary` (never live `activities`). */
 const StoredContextSummary = ContextSummary.extend({
@@ -112,7 +112,8 @@ export class ContextCatalog {
   }
 
   /** The contexts that match, the most recently active first. `awake` is the open sockets, by
-   *  path, with their live in-memory activities. Sleeping contexts never carry `activities`. */
+   *  path, with their live in-memory activities. Sleeping contexts never carry `activities`.
+   *  With `after`, the matches whose path is after it, in path order (SQLite's BINARY). */
   list(
     options: ContextListOptions,
     awake: ReadonlyMap<string, AwakeContextState>,
@@ -122,12 +123,24 @@ export class ContextCatalog {
     const limit = Math.min(Math.max(1, options.limit ?? 200), 1_000);
     const terms = (options.search || "").toLowerCase().split(/\s+/).filter(Boolean);
     const under = options.under && options.under !== "/" ? options.under : undefined;
-    const matchesPath = (path: string) => !under || path === under || path.startsWith(`${under}/`);
+    const after = typeof options.after === "string" ? options.after : undefined;
+    const matchesPath = (path: string) =>
+      (!under || path === under || path.startsWith(`${under}/`)) &&
+      (after === undefined || compareTextBinary(path, after) > 0);
+    const page = (rows: ContextListing[]) =>
+      (after === undefined
+        ? rows
+        : rows.toSorted((a, b) => compareTextBinary(a.path, b.path))
+      ).slice(0, limit);
     const where: string[] = [];
     const bindings: (string | number)[] = [];
     if (under) {
       where.push("(path = ? OR substr(path, 1, ?) = ?)");
       bindings.push(under, under.length + 1, `${under}/`);
+    }
+    if (after !== undefined) {
+      where.push("path > ?");
+      bindings.push(after);
     }
     for (const term of terms) {
       where.push("(instr(lower(path), ?) > 0 OR instr(lower(summary), ?) > 0)");
@@ -143,7 +156,7 @@ export class ContextCatalog {
       .exec<{ path: string; summary: string }>(
         `SELECT path, summary FROM context_catalog
          ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-         ORDER BY active_at DESC, path LIMIT ?`,
+         ORDER BY ${after === undefined ? "active_at DESC, path" : "path"} LIMIT ?`,
         ...bindings,
         limit,
       )
@@ -209,12 +222,12 @@ export class ContextCatalog {
           extraAwakeMatches.push(candidateListing);
         }
       }
-      return [...extraAwakeMatches, ...listed].slice(0, limit);
+      return page([...extraAwakeMatches, ...listed]);
     }
 
     // An awake context with no row at all: one that has a row past this page is not one.
     const unlisted = candidates.filter((path) => !storedByPath.has(path)).map(toUnlistedAwake);
-    return [...unlisted, ...listed].slice(0, limit);
+    return page([...unlisted, ...listed]);
   }
 }
 

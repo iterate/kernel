@@ -1966,6 +1966,11 @@ export type ContextListOptions = {
   awake?: boolean;
   /** At most this many, 200 when absent and never more than 1,000. */
   limit?: number;
+  /** TO READ EVERY CONTEXT, PAGE BY PATH: with `after`, the answer is in path order (by UTF-8
+   *  bytes) and holds only the paths after it. Start with `""`, then pass the last row's `path`,
+   *  until a page has fewer rows than `limit`. Without it the answer is the most recently active
+   *  first, and that order has no next page. */
+  after?: string;
 };
 
 /** One live in-flight activity on a context's activity stack (`itx.contexts.list`, `activities` live state). */

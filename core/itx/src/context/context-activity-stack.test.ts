@@ -268,6 +268,54 @@ test("ContextCatalog never persists activities to SQLite and clears them the ins
   expect(afterCrash[0]?.activities).toBeUndefined();
 });
 
+test("ContextCatalog.list pages every row by path with `after`, past the cap of one answer", () => {
+  const { sql } = memorySqlStorage();
+  const catalog = new ContextCatalog(sql);
+  const total = 2_345;
+  const summary = (index: number): ContextSummaryMessage => ({
+    throughOffset: 1,
+    eventCount: 1,
+    // the active order is not the path order: a sweep must not depend on it
+    lastEventAt: new Date(Date.UTC(2026, 10, 25) + ((index * 7919) % total) * 1_000).toISOString(),
+    eventTypes: {},
+    recentTypes: [],
+    processors: [],
+    storageBytes: 0,
+    ...(index % 5 === 0 && { metadata: { shown: "widget" } }),
+  });
+  const pathOf = (index: number) => `/${index % 2 ? "agents" : "tasks"}/c${index}`;
+  for (let index = 0; index < total; index++)
+    catalog.store(pathOf(index), JSON.stringify(summary(index)));
+  // awake with no row yet: it is in the sweep at its own place, once
+  const awake = new Map([
+    ["/agents/zz-new", { since: 5, activities: undefined }],
+    [pathOf(3), { since: 6, activities: undefined }],
+  ]);
+
+  expect(catalog.list({ limit: 5_000 }, awake)).toHaveLength(1_000);
+
+  const sweep = (options: { under?: string; search?: string; awake?: boolean }, limit: number) => {
+    const paths: string[] = [];
+    for (let after = ""; ; ) {
+      const rows = catalog.list({ ...options, after, limit }, awake);
+      paths.push(...rows.map((row) => row.path));
+      if (rows.length < limit) return paths;
+      after = rows.at(-1)!.path;
+    }
+  };
+  const all = sweep({}, 1_000);
+  expect(all).toHaveLength(total + 1);
+  expect(new Set(all).size).toBe(total + 1);
+  expect(all).toEqual(all.toSorted());
+  expect(all).toContain("/agents/zz-new");
+  // one paged read finds what several `under` reads find
+  const byPrefix = ["/agents", "/tasks"].flatMap((under) => sweep({ under }, 400));
+  expect(byPrefix.toSorted()).toEqual(all);
+  expect(sweep({ search: "widget" }, 100)).toHaveLength(Math.ceil(total / 5));
+  expect(sweep({ awake: true }, 1)).toEqual([pathOf(3), "/agents/zz-new"]);
+  expect(catalog.list({ after: all.at(-1) }, awake)).toEqual([]);
+});
+
 test("AwakeSocket.activityChanged coalesces sub-debounce bursts and leaves zero timers on close", async () => {
   vi.useFakeTimers();
   try {
