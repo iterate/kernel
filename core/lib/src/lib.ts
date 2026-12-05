@@ -40,7 +40,7 @@ type ErrorCode =
   | "IDEMPOTENCY_CONFLICT"
   | "OFFSET_CONFLICT" // an input's expected `offset` is not the offset it would land at
   | "EVENT_TOO_LARGE" // one event's serialized body is over the append ceiling (stream.ts EVENT_BODY_MAX_CHARS)
-  | "REDUCE_CHECKPOINT_TOO_LARGE" // a reduce's state would not fit one storage cell (stream/processor.ts)
+  | "REDUCE_CHECKPOINT_TOO_LARGE" // a reduce's state exceeds the 7.5 MB UTF-8 byte ceiling of one storage cell (stream/processor.ts REDUCE_CHECKPOINT_STATE_MAX_BYTES)
   | "EVENT_UNREADABLE" // a stored row's body is not JSON — `data.offset` names it (stream.ts read)
   | "STREAM_PAUSED"
   | "INVALID_CONTEXT" // a context name / mind id the codec refuses (core/itx/src/context/paths.ts `DurableObjectNameCodec`) — coded, so it survives the hop

@@ -11,7 +11,7 @@
 // the mind's config that the Dash calls at the press: `IntegrationCall`), and an icon is a file:
 // each an absolute URL. A page of the mind's own is `await itx.url({ hostname, path })`. The Dash renders what the
 // mind's own code wrote, so every string is capped and the fold keeps the state within
-// INTEGRATION_STATE_MAX_BYTES, half the checkpoint limit on a facet's state.
+// INTEGRATION_STATE_MAX_BYTES (1 MB), well under the 7.5 MB checkpoint limit on a facet's state.
 import { z } from "zod";
 import { RESERVED_SEGMENT_NAMES } from "./expression.ts";
 // the contract's module alone: stream/processor.ts reaches node:async_hooks through the cause, which
@@ -29,9 +29,9 @@ const Slug = z
   .regex(/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/)
   .max(63);
 
-/** The most UTF-8 bytes the state serializes to: a card or row that would take it past the budget
- *  is left out, so mind code cannot grow the facet's state past the checkpoint limit
- *  (iterate/stream/processor REDUCE_CHECKPOINT_TOO_LARGE, which would lock the facet) — half of it. */
+/** The most UTF-8 bytes the state serializes to (1 MB): a card or row that would take it past
+ *  the budget is left out, so mind code cannot grow the facet's state near the 7.5 MB checkpoint
+ *  limit (iterate/stream/processor REDUCE_CHECKPOINT_TOO_LARGE, which would lock the facet). */
 export const INTEGRATION_STATE_MAX_BYTES = 1024 * 1024;
 
 /** WHERE A BUTTON LEADS: an absolute http(s) URL. */

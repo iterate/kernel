@@ -196,7 +196,7 @@ export const settle = (ms = 25) => new Promise((r) => setTimeout(r, ms));
 // storage, runs in plain Node, where a capped V8 enforces the isolate memory limit local workerd
 // does not. Faithful where memory is concerned: `exec` hands back node:sqlite's LAZY row
 // iterator, as workerd's cursor is, and `transactionSync` is a real BEGIN/ROLLBACK, so a throw
-// inside a commit undoes its rows. The cell ceiling workerd enforces (2 MB, SQLITE_TOOBIG) is not
+// inside a commit undoes its rows. The cell ceiling workerd enforces (8 MB, SQLITE_TOOBIG) is not
 // reproduced here: the typed modules refuse before it, coded (processor.ts `ReduceCheckpointTable`).
 
 export function nodeSqliteDurableObjectStorage(): {

@@ -952,13 +952,41 @@ export function sameIdempotentEvent(
 // history). ONE statement per write, so a checkpoint can never tear; the state column is rewritten
 // only when the reduce changed it (`COALESCE`).
 //
-// THE CELL CEILING: a checkpoint is one SQLite cell — 2 MB in production, SQLITE_TOOBIG past it. A
-// state whose JSON would not fit is refused BEFORE the write with a coded error, so the caller sees
-// why instead of the platform's raw message, and nothing lands. No cloudflare:workers import on
+// THE CELL CEILING: a checkpoint is one SQLite TEXT cell (UTF-8 bytes). Cloudflare's SQL
+// storage limits doc (5 Dec 2026): "Maximum string, `BLOB` or table row size | 8 MB" (2 MB was
+// the platform's older cell; SQLITE_TOOBIG past it).
+// MEASURED ON THE EDGE, 5 Dec 2026 (LHR, a new SQLite-backed Durable Object, this class's own
+// upsert): a TEXT value passes at 8,388,480 bytes and fails at 8,388,672 with `string or blob too
+// big: SQLITE_TOOBIG`; the limit counts UTF-8 bytes, not characters.
+// A ceiling exists at all because a reduce must keep a summary, not the events: a state whose
+// JSON would not fit is refused BEFORE the write with a coded error, so the caller sees why
+// instead of the platform's raw message, and nothing lands. No cloudflare:workers import on
 // purpose: this module rides the SDK bundle into every facet isolate.
 
-/** Under the 2 MB cell, with room for the row's other columns. */
-const REDUCE_CHECKPOINT_STATE_MAX_CHARS = 2 * 1024 * 1024 - 4096;
+/** 7.5 MB of UTF-8 bytes: under the 8 MB cell, with room for the row's other columns and a margin. */
+const REDUCE_CHECKPOINT_STATE_MAX_BYTES = 7.5 * 1024 * 1024;
+
+/** Exact UTF-8 byte length without allocating a second multi-MB buffer in a 128 MiB isolate. */
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
 
 /** Sync SQLite as the platform hands it over (`ctx.storage.sql`): a query is a LAZY cursor —
  *  iterate it, or `toArray()`. Spelled structurally so a node:sqlite stand-in satisfies it. */
@@ -1024,13 +1052,17 @@ export class ReduceCheckpointTable {
   ): void {
     const serializedState = stateChanged ? (JSON.stringify(state) ?? null) : null;
     // The same state serializes to the same size on every retry: a delivery loop halts on the code
-    // instead of climbing its ladder.
-    if (serializedState && serializedState.length > REDUCE_CHECKPOINT_STATE_MAX_CHARS)
-      throw codedError(
-        "REDUCE_CHECKPOINT_TOO_LARGE",
-        `checkpoint "${slug}": the reduced state serializes to ${serializedState.length} chars, over the ${REDUCE_CHECKPOINT_STATE_MAX_CHARS}-char ceiling of one storage cell (2 MB) — a reduce must keep a summary, not the events; nothing was written`,
-        { slug, chars: serializedState.length, maxChars: REDUCE_CHECKPOINT_STATE_MAX_CHARS },
-      );
+    // instead of climbing its ladder. Every UTF-16 code unit encodes to at most 3 UTF-8 bytes, so
+    // strings under a third of the ceiling skip the byte scan.
+    if (serializedState && serializedState.length * 3 > REDUCE_CHECKPOINT_STATE_MAX_BYTES) {
+      const bytes = utf8ByteLength(serializedState);
+      if (bytes > REDUCE_CHECKPOINT_STATE_MAX_BYTES)
+        throw codedError(
+          "REDUCE_CHECKPOINT_TOO_LARGE",
+          `checkpoint "${slug}": the reduced state serializes to ${bytes} UTF-8 bytes, over the ${REDUCE_CHECKPOINT_STATE_MAX_BYTES}-byte ceiling of one storage cell (7.5 MB under the 8 MB limit) — a reduce must keep a summary, not the events; nothing was written`,
+          { slug, bytes, maxBytes: REDUCE_CHECKPOINT_STATE_MAX_BYTES },
+        );
+    }
     this.#sql.exec(
       `INSERT INTO reduce_checkpoints (slug, reducer_version, reduced_through_offset, state)
          VALUES (?, ?, ?, ?)

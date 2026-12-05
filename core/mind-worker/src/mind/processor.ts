@@ -123,9 +123,10 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
   /** A STATE FROM BEFORE 1 DEC 2026 HOLDS `contexts`: a row for every `itx/child-created` on `/`,
    *  never removed and read by nobody. The state is one storage cell: on iterate.com that map
    *  was 910 KB of a 1.13 MB state at 9,828 contexts, and near 20,000 the checkpoint would have
-   *  been refused for good (REDUCE_CHECKPOINT_TOO_LARGE). The first event reduced over such a
-   *  state drops the map, whatever the event is; the contract's version is the same, so no root
-   *  reduces its log anew. The mind's contexts are the catalog's (`itx.contexts.list`). */
+   *  been refused for good under the earlier 2 MB ceiling (REDUCE_CHECKPOINT_TOO_LARGE). The first
+   *  event reduced over such a state drops the map, whatever the event is; the contract's version
+   *  is the same, so no root reduces its log anew. The mind's contexts are the catalog's
+   *  (`itx.contexts.list`). */
   override reduce(
     args: ReduceArgs<MindState, ConsumedEvent<typeof MindContract>>,
   ): MindState | undefined {

@@ -21,6 +21,7 @@ import {
   sameIdempotentEvent,
   LiveState,
   LiveStateTable,
+  ReduceCheckpointTable,
   type ScannedRange,
   type StreamEventInput,
 } from "./processor.ts";
@@ -2133,5 +2134,56 @@ test("a processor that is started again sends its watchers no seed: its first de
       { op: "replace", path: "/count", value: 2 },
       { op: "replace", path: "/count", value: 3 },
     ],
+  });
+});
+
+// ── reduce checkpoint cell ceiling ──
+
+test("checkpoint: a 3 MB ASCII state round-trips through write and read", () => {
+  const table = new ReduceCheckpointTable(nodeSqliteDurableObjectStorage().sql);
+  const state = { body: "a".repeat(3 * 1024 * 1024) };
+  table.write("agents", { reducerVersion: "1", reducedThroughOffset: 42 }, state, true);
+  expect(table.read<typeof state>("agents")).toEqual({
+    reducerVersion: "1",
+    reducedThroughOffset: 42,
+    state,
+  });
+});
+
+test("checkpoint: a state of 2.6 M three-byte characters (7.8 MB UTF-8) is refused and writes nothing", () => {
+  const table = new ReduceCheckpointTable(nodeSqliteDurableObjectStorage().sql);
+  table.write("agents", { reducerVersion: "1", reducedThroughOffset: 10 }, { body: "before" }, true);
+  const chars = Math.ceil(2.6 * 1024 * 1024);
+  const oversize = { body: "€".repeat(chars) };
+  const expectedBytes = chars * 3 + '{"body":""}'.length;
+  let caught: unknown;
+  try {
+    table.write("agents", { reducerVersion: "1", reducedThroughOffset: 11 }, oversize, true);
+  } catch (error) {
+    caught = error;
+  }
+  expect(errorCode(caught)).toBe("REDUCE_CHECKPOINT_TOO_LARGE");
+  expect((caught as Error).message).toContain(`${expectedBytes} UTF-8 bytes`);
+  expect((caught as Error).message).toContain(`${7.5 * 1024 * 1024}-byte ceiling`);
+  expect((caught as { data?: unknown }).data).toEqual({
+    slug: "agents",
+    bytes: expectedBytes,
+    maxBytes: 7.5 * 1024 * 1024,
+  });
+  expect(table.read("agents")).toEqual({
+    reducerVersion: "1",
+    reducedThroughOffset: 10,
+    state: { body: "before" },
+  });
+});
+
+test("checkpoint: a state of 2 M three-byte characters (6 MB UTF-8) is written and read back", () => {
+  const table = new ReduceCheckpointTable(nodeSqliteDurableObjectStorage().sql);
+  const state = { body: "€".repeat(2 * 1024 * 1024) };
+  table.write("agents", { reducerVersion: "1", reducedThroughOffset: 99 }, state, true);
+  expect(table.read<typeof state>("agents")).toEqual({
+    reducerVersion: "1",
+    reducedThroughOffset: 99,
+    state,
   });
 });
