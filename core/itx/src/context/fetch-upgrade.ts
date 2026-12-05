@@ -137,22 +137,6 @@ export async function dialRpcStubFetch(
       report: reportFetchUpgradeSpliceEvent,
     });
   } else {
-    const wire = (from: ClientWebSocket, to: ClientWebSocket) => {
-      from.addEventListener("message", (ev) => {
-        try {
-          to.send(ev.data as string | ArrayBuffer);
-        } catch {
-          // peer closing: its close event tears the pair down
-        }
-      });
-      from.addEventListener("close", (ev) => {
-        try {
-          to.close(relayedCloseCode(ev.code), truncateCloseReason(ev.reason || ""));
-        } catch {
-          // already closing
-        }
-      });
-    };
     if ("binaryType" in providerSocket)
       (providerSocket as { binaryType?: string }).binaryType = "arraybuffer";
     wire(providerSocket, leg as unknown as ClientWebSocket);
@@ -165,6 +149,42 @@ export async function dialRpcStubFetch(
     if (value) headers.push([name, value]);
   }
   return { webSocketUpgrade: true, headers };
+}
+
+function wire(from: ClientWebSocket, to: ClientWebSocket): void {
+  from.addEventListener("message", (ev) => {
+    try {
+      to.send(ev.data as string | ArrayBuffer);
+    } catch {
+      // peer closing: its close event tears the pair down
+    }
+  });
+  from.addEventListener("close", (ev) => {
+    try {
+      to.close(relayedCloseCode(ev.code), truncateCloseReason(ev.reason || ""));
+    } catch {
+      // already closing
+    }
+  });
+}
+
+/** LOADED CODE'S OWN SOCKET, HELD IN THIS INVOCATION. Passed on as it is, the socket leaves this
+ *  invocation, which then ends, and Cloudflare cancels the loaded worker that this invocation
+ *  loaded 30 s later: the socket, and every lend that the code made from it, with it (iterate.com,
+ *  5 Dec 2026). Relayed here, the socket keeps this invocation, and so the loaded worker, while it
+ *  is open. */
+export function holdSocketAnswer(answer: Response): Response {
+  const socket = answer.webSocket as unknown as (ClientWebSocket & { binaryType?: string }) | null;
+  if (answer.status !== 101 || !socket) return answer;
+  const pair = new WebSocketPair();
+  const visitor = pair[1] as unknown as ClientWebSocket & { binaryType?: string };
+  // Before `accept()`: the runtime's default is a Blob, and `send(blob)` writes "[object Blob]".
+  socket.binaryType = visitor.binaryType = "arraybuffer";
+  wire(socket, visitor);
+  wire(visitor, socket);
+  socket.accept?.();
+  visitor.accept?.();
+  return new Response(null, { status: 101, webSocket: pair[0], headers: answer.headers });
 }
 
 export function spliceEyeballAnswer(

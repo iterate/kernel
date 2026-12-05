@@ -14,6 +14,7 @@ import {
   FETCH_UPGRADE_CONTEXT_HEADER,
   FETCH_UPGRADE_RESUMABLE_HEADER,
   FETCH_UPGRADE_SOCKET_HEADER,
+  holdSocketAnswer,
   spliceEyeballAnswer,
 } from "./context/fetch-upgrade.ts";
 import { implicitRootsAt, resolveItxExpression } from "./context/itx-expression-rewriting.ts";
@@ -81,11 +82,14 @@ export async function serveHostRequest(args: {
     request = new Request(request, { headers });
   }
   // A lent stub's WebSocket is held here, not by the context: the visitor gets this invocation's
-  // own socket and never sees a frame of the splice's wire.
-  const held = (answer: Response) =>
-    spliceEyeballAnswer(answer, (path) =>
+  // own socket and never sees a frame of the splice's wire. Loaded code's own socket is held here
+  // too (`holdSocketAnswer`).
+  const held = (answer: Response) => {
+    const spliced = spliceEyeballAnswer(answer, (path) =>
       namespace.getByName(DurableObjectNameCodec.address(path).name),
     );
+    return spliced === answer ? holdSocketAnswer(answer) : spliced;
+  };
   const resolverUnder = (callerThere: Caller) =>
     statelessResolverFor({
       namespace,
