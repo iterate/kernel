@@ -4,7 +4,16 @@
 // limit and a time ahead of the clock are cut.
 import { ITERATE_CAUSE_HEADER, ITX_OWN_HEADER } from "iterate/lib";
 import { expect, test } from "vitest";
-import { causeOfOwnRequest, crossingOneMore } from "./cause.ts";
+import {
+  causeOfDelivery,
+  causeOfFiring,
+  causeOfOwnRequest,
+  crossingOneMore,
+  refuseActPastLimit,
+  storedCause,
+  type Cause,
+} from "./cause.ts";
+import { ScheduledAppendInput } from "./stream/scheduled-appends.ts";
 
 const HOST = "app.example.org";
 
@@ -116,3 +125,67 @@ function ownCause(mark: string | undefined, host = HOST) {
 function markTo(fields: object) {
   return JSON.stringify({ ...fields, to: HOST });
 }
+
+/** Steps of a job on `/search`: each step's handler sets the next one-shot under `setKey`, from
+ *  the event that `firedKey`'s firing appended. Answers the step at which an act was refused. */
+function stepsUntilRefused(
+  when: { afterMs: number; continues?: true },
+  { setKey = "batch", firedKey = "batch" } = {},
+) {
+  const path = "/search";
+  const events = new Map<number, { source: { schedule: { key: string } } }>();
+  let fired: Cause | undefined = { chain: "c", depth: 0, at: Date.now() };
+  for (let step = 1, offset = 1; step <= 60; step++, offset += 3) {
+    events.set(offset, { source: { schedule: { key: firedKey } } });
+    const handling = causeOfDelivery([{ path, offset, source: { cause: fired } }]);
+    try {
+      refuseActPastLimit(handling, "setting the next step");
+    } catch {
+      return step;
+    }
+    const row = { key: setKey, when, source: { cause: storedCause(handling) } };
+    fired = causeOfFiring(row, path, (at) => events.get(at));
+  }
+  return undefined;
+}
+
+test("a continuation that its own key's firing sets goes on without deepening; any other one-shot is a loop the guard still stops", () => {
+  expect({
+    continuation: stepsUntilRefused({ afterMs: 20_000, continues: true }),
+    oneShot: stepsUntilRefused({ afterMs: 20_000 }),
+    anotherKeysFiring: stepsUntilRefused(
+      { afterMs: 20_000, continues: true },
+      { setKey: "fan-out", firedKey: "batch" },
+    ),
+  }).toEqual({ continuation: undefined, oneShot: 17, anotherKeysFiring: 17 });
+});
+
+test("a continuation's cause is its setter's one step shallower only for a parent of this context that its key fired", () => {
+  const cause = { chain: "c", depth: 5, at: 1, parent: "/search@7" };
+  const row = (parent: string) => ({
+    key: "batch",
+    when: { afterMs: 1000, continues: true },
+    source: { cause: { ...cause, parent } },
+  });
+  const firedHere = (offset: number) =>
+    offset === 7 ? { source: { schedule: { key: "batch" } } } : undefined;
+  expect([
+    causeOfFiring(row("/search@7"), "/search", firedHere)?.depth,
+    causeOfFiring(row("/other@7"), "/search", firedHere)?.depth,
+    causeOfFiring(row("/search@8"), "/search", firedHere)?.depth,
+    causeOfFiring({ ...row("/search@7"), when: { afterMs: 1000 } }, "/search", firedHere)?.depth,
+  ]).toEqual([4, 5, 5, 5]);
+});
+
+test("a continuation is a one-shot at least a second on: no faster, and never an instant or an interval", () => {
+  const ok = (when: object) =>
+    ScheduledAppendInput.safeParse({ key: "batch", when, events: [{ type: "search/batch" }] })
+      .success;
+  expect([
+    ok({ afterMs: 1000, continues: true }),
+    ok({ afterMs: 999, continues: true }),
+    ok({ everyMs: 5000, continues: true }),
+    ok({ at: "2026-12-05T02:00:00Z", continues: true }),
+    ok({ afterMs: 0 }),
+  ]).toEqual([true, false, false, false, true]);
+});

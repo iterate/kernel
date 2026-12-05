@@ -50,6 +50,7 @@ export const ScheduledAppendInput = z
     when: z.union([
       z.strictObject({ at: instant }),
       z.strictObject({ afterMs: delay }),
+      z.strictObject({ afterMs: delay.min(1000), continues: z.literal(true) }),
       z.strictObject({ everyMs: delay.min(1000) }),
     ]),
     events: z.array(EventBody).min(1).max(100),

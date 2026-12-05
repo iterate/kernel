@@ -5,7 +5,11 @@
 // 2. One call crosses at most MAX_CONTEXT_HOPS contexts. Hops ride the call, never an event.
 // 3. What code writes while it handles a delivery is keyed by it (`writeKey`), so a retry never
 //    repeats what an attempt before it did.
-// 4. At a mind's edge the kernel reads one mark: the mind's own request to one of its hosts
+// 4. A continuation, a one-shot that a schedule's own firing sets again under its key at least a
+//    second on, fires at the depth of the firing that set it (`causeOfFiring`). So a long job
+//    that goes on in steps never deepens, as an interval never does. Each other act of its handler
+//    goes one deeper, and a continuation set from any other event is counted as any schedule is.
+// 5. At a mind's edge the kernel reads one mark: the mind's own request to one of its hosts
 //    resumes the chain (`causeOfOwnRequest`). A request from outside begins a chain, though one
 //    that leaves carries ours (iterate/lib `leavingTheStack`).
 
@@ -116,6 +120,24 @@ export function causeOfDelivery(
     deepest?.path && deepest.offset ? `${deepest.path}@${deepest.offset}` : cause.parent;
   const { depth, at } = oneStepDeeper(cause);
   return { chain: cause.chain, depth, at, parent };
+}
+
+/** The cause that a due schedule fires under: the one it was set under, and one step shallower
+ *  for a continuation (rule 4) whose parent is an event that this key's own firing appended
+ *  here. `eventAt` reads this context's event at an offset. */
+export function causeOfFiring(
+  row: { key: string; when: object; source?: { cause?: Cause } },
+  path: string,
+  eventAt: (offset: number) => { source?: { schedule?: { key?: unknown } } } | undefined,
+): Cause | undefined {
+  const cause = row.source?.cause;
+  if (!cause?.parent || !("continues" in row.when)) return cause;
+  const split = cause.parent.lastIndexOf("@");
+  const offset = Number(cause.parent.slice(split + 1));
+  if (cause.parent.slice(0, split) !== path || !Number.isSafeInteger(offset) || offset < 1)
+    return cause;
+  if (eventAt(offset)?.source?.schedule?.key !== row.key) return cause;
+  return { ...cause, depth: Math.max(0, cause.depth - 1) };
 }
 
 // No `parent` key without one, so an event reads the same live as stored.

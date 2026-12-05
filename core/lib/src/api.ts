@@ -190,9 +190,14 @@ export type ScheduleReceipt = { key: string; scheduledAtOffset: number };
 export type ScheduleKey = string | [string, string];
 
 /** When a schedule fires: at an instant (ISO, with offset), after a delay, or on an interval (at
- *  least a second; missed ticks coalesce). */
+ *  least a second; missed ticks coalesce). `continues`: the next step of a long job, set while
+ *  this key's own firing is handled, at least a second on. It fires at that firing's depth of the
+ *  loop guard, not one deeper, so a job in steps goes on as long as it sets its next step. */
 export type ScheduleWhen =
-  { at: string } | { afterMs: number } | { everyMs: number };
+  | { at: string }
+  | { afterMs: number }
+  | { afterMs: number; continues: true }
+  | { everyMs: number };
 
 /** What `schedules.set` takes: the key, when, and the events (one to a hundred) each occurrence
  *  appends — an event's type, payload and metadata only: identity and provenance are the firing's. */

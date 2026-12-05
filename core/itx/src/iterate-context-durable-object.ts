@@ -33,7 +33,7 @@ import type {
 } from "iterate/api";
 import { RunRequested, type RunSettlement } from "iterate/stream/run";
 import { failureKind, isPlatformFailureKind, logPlatformFailure } from "iterate/platform-retry";
-import { causeOfDelivery, deepestCause, newChain, parseCause, type Cause } from "./cause.ts";
+import { causeOfDelivery, causeOfFiring, deepestCause, newChain, parseCause, type Cause } from "./cause.ts";
 import {
   ITX_APP_HEADER,
   callSpanAttributes,
@@ -1594,7 +1594,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
             scheduledAtOffset: row.scheduledAtOffset,
             at: row.nextAt,
           };
-          const cause = row.source?.cause;
+          const cause = causeOfFiring(row, this.#durableObjectAddress.path, (offset) => {
+            const [event] = this.#stream.read(offset - 1, 1).events;
+            return event?.offset === offset ? event : undefined;
+          });
           try {
             this.#appendAndRunCommittedEffects([
               ...row.events.map((event) => ({
