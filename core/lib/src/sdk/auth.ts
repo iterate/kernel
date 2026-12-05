@@ -167,24 +167,6 @@ export const auth = {
       headers: { location: to.href, "Cache-Control": "no-store" },
     });
   },
-  /** THE MEMBER'S OWN `itx`, FOR THE PAGE THEY ARE ON: answer this from the path the page opens
-   *  its WebSocket on (`new WebSocket("/itx")`, a capnweb session). It answers the member guard's
-   *  refusal, or asks the platform to serve the socket in this answer's place. The platform
-   *  decides who the caller is, from the request it holds: a member the boundary signed in on this
-   *  host, on a WebSocket upgrade from this origin. What the page then appends is marked
-   *  `source.via.appPage`, this host, and the session ends when the sign-in does.
-   *  THE PLATFORM NOW ANSWERS A MEMBER'S UPGRADE OF `/itx` ITSELF, and of `/.iterate/itx` on every
-   *  host that the config serves, before this code is called: a new page dials `/.iterate/itx`.
-   *  This stays for a page that dials another path, until none does. */
-  itx(request: Request): Response {
-    return (
-      auth.require(request) ||
-      new Response("Open this path as a WebSocket: it is the page's itx.\n", {
-        status: 426,
-        headers: { upgrade: "websocket", ...asks(request, "itx") },
-      })
-    );
-  },
   /** ONE `run` OF AN MCP SERVER OF THE MIND'S OWN, AS THE MEMBER WHO ASKS. A config's own MCP
    *  server owns every word a client's model reads (its instructions, its tools' descriptions),
    *  and hands a member's `tools/call` of `run` to the platform with this answer: the member
@@ -339,14 +321,13 @@ export const auth = {
     return zone;
   },
   /** WHAT A MEMBER'S PAGE OF @iterate-com/ui ASKS OF ITS APP'S HOST, or null for any other path:
-   *  `/itx`, its socket (`auth.itx`), and the three answers its shell's sidebar asks under
-   *  `/.auth/`, written for an app with a sign-in gate of its own. Here the platform signs people
+   *  the three answers its shell's sidebar asks under `/.auth/` (its socket, `/.iterate/itx`, is
+   *  the platform's), written for an app with a sign-in gate of its own. Here the platform signs people
    *  in, so they say: the issuer is the mind's own, at its control-plane hostname (`session.json`), this
    *  app serves one mind (`minds.json`), and "Sign out" is the platform's (`logout`). Call it
    *  behind the member guard. */
   memberPage(request: Request): Response | null {
     const url = new URL(request.url);
-    if (url.pathname === "/itx") return auth.itx(request);
     if (url.pathname === "/.auth/session.json") {
       const issuer = `https://${auth.controlPlaneHostname(request)}`;
       return Response.json({ issuer, defaultIssuer: issuer });

@@ -222,7 +222,7 @@ test("a member of another mind is stamped with that mind, no address and no prin
   expect(stamped.forwarded.headers.get("x-itx-principal")).toBeNull();
 });
 
-// WHO REACHES AN APP'S HANDOFF AS A MEMBER (iterate/sdk `auth.mcpRun`, `auth.itx`): the kernel
+// WHO REACHES AN APP'S HANDOFF AS A MEMBER (iterate/sdk `auth.mcpRun`, `auth.personItx`): the kernel
 // serves a run or a session for the member that this stamp names, and for nobody else
 // (core/itx/src/serve-host.ts). So these are the ways a member's stamp must NOT come about.
 const memberIdentity: TokenIdentity = { ...signedIn, member: true, method: "passkey" };

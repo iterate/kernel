@@ -18,8 +18,7 @@ export const ITERATE_CONTROL_PLANE_HOSTNAME_HEADER = "x-iterate-control-plane-ho
 export const ITERATE_MIND_ZONE_HEADER = "x-iterate-mind-zone";
 
 /** WHAT A CONFIG WORKER'S ANSWER ASKS THE PLATFORM TO SERVE IN ITS PLACE, on a mind host:
- *  `itx` is the member's own itx over a WebSocket (iterate/sdk `auth.itx`), and `person-itx` a
- *  signed-in person's narrow view of one context (iterate/sdk `auth.personItx`), the context that
+ *  `person-itx` a signed-in person's narrow view of one context (iterate/sdk `auth.personItx`), the context that
  *  `ITERATE_SERVE_CONTEXT_HEADER` names; and `mcp-run` one call of the MCP tool `run`, the
  *  JSON-RPC message that is the answer's body (iterate/sdk `auth.mcpRun`); and `mcp-server` a
  *  whole MCP server, whose class the answer's body names (iterate/sdk `auth.mcpServer`). An answer, never a call: the platform serves it for the

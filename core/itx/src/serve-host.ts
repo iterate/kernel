@@ -136,10 +136,11 @@ export async function serveHostRequest(args: {
     // Refused here, so an unpublished mind costs the root no call per request.
     resolveItxExpression(() => rules, ingress, implicitRootsAt("/"));
     // THE PAGE'S ITX IS ANSWERED HERE, AND THE MIND'S CODE IS NOT CALLED FOR IT: that call was
-    // most of the time a page waited for its socket. `/itx` is the path that pages dialled before
-    // `ITX_SOCKET_PATH`, and an app may answer it for a person who is no member (a person's
-    // view), so only a member's upgrade of it is taken.
+    // most of the time a page waited for its socket.
     if (pathname === ITX_SOCKET_PATH) return await itxSession(args);
+    // A GRACE PATH, to go once no mind's page dials it: `/itx` is what pages dialled before
+    // `ITX_SOCKET_PATH` (a mind born from an older config template, a page on an older stdlib
+    // build). Only a member's upgrade is taken: `/itx` of anyone else is the app's.
     if (
       args.itxSessions &&
       pathname === "/itx" &&
@@ -205,10 +206,6 @@ export async function serveHostRequest(args: {
     if (args.mcpRun && asks === "mcp-run")
       return await mcpRunAnswer({ ...args, mcpRun: args.mcpRun }, answer);
     const serve = args.itxSessions && asks;
-    if (serve === "itx") {
-      await answer.body?.cancel();
-      return await itxSession(args);
-    }
     if (serve === "person-itx") {
       const path = answer.headers.get(ITERATE_SERVE_CONTEXT_HEADER);
       const admits = answer.headers.get(ITERATE_SERVE_ADMITS_HEADER);
@@ -383,11 +380,10 @@ async function textUpTo(answer: Response, limit: number): Promise<{ text: string
 }
 
 // A MEMBER'S OWN ITX, FOR THE PAGE THEY ARE ON: the upgrade of the page's own path
-// (`ITX_SOCKET_PATH`, and `/itx`), or what a config worker's answer asked for (iterate/sdk
-// `auth.itx`); such an answer names no caller and hands over no Request. The caller is the one the
-// boundary stamped on the Request this invocation was given, so nothing user code built or altered
-// is read. EVERY HOST THAT THE CONFIG WORKER SERVES HAS IT, whatever that code would answer: a
-// script of any page of such a host, in a member's browser, can open it.
+// (`ITX_SOCKET_PATH`, and the grace path `/itx`). The caller is the one the boundary stamped on
+// the Request this invocation was given, so nothing user code built or altered is read. EVERY HOST
+// THAT THE CONFIG WORKER SERVES HAS IT, whatever that code would answer: a script of any page of
+// such a host, in a member's browser, can open it.
 // A principal on a mind host is a member: another mind is `caller.mind`, never a principal
 // (iterate/principal `principalStampOf`), so it gets the refusal below. The session is the
 // host's own: a WebSocket upgrade from that origin, ended when the stamp ends, and marked, so what

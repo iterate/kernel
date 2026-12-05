@@ -863,7 +863,7 @@ export type StreamEventInput = {
      *  `principal` by the platform when it appends; absent for the admin secret and the kernel. */
     grant?: string;
     /** HOW THE PRINCIPAL CAME, when not through the platform's API with a bearer: `appPage` is the
-     *  mind host whose page held the session (iterate/sdk `auth.itx`). The page is the mind's
+     *  mind host whose page held the session (its `/.iterate/itx`). The page is the mind's
      *  code, so the member was there, but what the page sent in their name is the page's doing.
      *  Stamped by the platform; a writer's own is dropped. */
     via?: { appPage: string };

@@ -114,7 +114,7 @@ export type Capabilities<Scope = IterateContextApi> = {
 
 export type StatelessCapabilities<Scope = IterateContextApi> = Capabilities<Scope> & {
   /** THE MEMBER'S OWN REACH, in the `fetch` that serves their request: `using itx =
-   *  getMemberItx()` is the `itx` that their page's socket is (`auth.itx`), at the mind's root.
+   *  getMemberItx()` is the `itx` that their page's socket is (`/.iterate/itx`), at the mind's root.
    *  What it appends names the member and this host (`source.principal`, `source.via.appPage`), and
    *  it reaches what the member reaches, never more: a read of a page's route runs as the member,
    *  where `getItx()` runs as this code. The platform says who the member is, from the request it

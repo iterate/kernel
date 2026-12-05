@@ -219,8 +219,8 @@ test("a visitor's mark reaches neither the app nor the egress of a route that se
 // THE ACCEPTANCE OF A MIND IN `x-itx-mind` (no reader takes it for a member): a request that
 // the boundary stamped with another mind, read as the mind Worker reads it (core/mind-worker
 // http.ts), reaches the config worker's fetch naming the mind, with no member, grant or person;
-// and the member's own `itx` there answers it the refusal that nobody gets.
-test("a request stamped with another mind reaches the config worker's fetch as that mind, and the member's itx refuses it", async () => {
+// and the member guard there answers it the refusal that nobody gets.
+test("a request stamped with another mind reaches the config worker's fetch as that mind, and the member guard refuses it", async () => {
   const mind = { actor: "ab".repeat(32), kind: "mind", hostname: "iterate.peer.example" };
   const request = new Request("https://guestbook.example.org/itx", {
     headers: {
@@ -231,21 +231,17 @@ test("a request stamped with another mind reaches the config worker's fetch as t
   });
   const answer = await serveHostRequest({ ctx, request, caller: stampedCallerOf(request) });
   const reached = lastRequest!;
-  const refusal = auth.itx(reached);
-  expect({
-    stamps: await stampsOf(answer),
-    itx: { status: refusal.status, serve: refusal.headers.get("x-iterate-serve") },
-  }).toEqual({
+  const refusal = auth.require(reached);
+  expect({ stamps: await stampsOf(answer), refused: refusal?.status }).toEqual({
     stamps: { ...NOBODY, "x-itx-mind": JSON.stringify(mind) },
-    itx: { status: 401, serve: null },
+    refused: 401,
   });
 });
 
-// With the host's sessions on, an app that ASKS the kernel for a member's session, or for a
-// person's view, still gets nothing for a mind: the kernel reads who asks from the request it
+// With the host's sessions on, an app that ASKS the kernel for a person's view still gets
+// nothing for a mind: the kernel reads who asks from the request it
 // holds, and a mind is neither a member nor a person.
 test.for<{ asks: string; path: string; challenge: string }>([
-  { asks: "a member's session", path: "/asks-itx", challenge: 'Bearer realm="iterate"' },
   {
     asks: "a person's view",
     path: "/asks-person-itx",
@@ -271,7 +267,7 @@ test.for<{ asks: string; path: string; challenge: string }>([
 );
 
 // THE PAGE'S ITX IS THE PLATFORM'S TO ANSWER: a member's upgrade of `/.iterate/itx`, and of `/itx`
-// until no page dials it, gets its session with no call of the mind's code.
+// until no mind's page dials it, gets its session with no call of the mind's code.
 test.for(["/.iterate/itx", "/itx"])(
   "a member's same-origin upgrade of %s is a session whose first call answers, and the app is never called for the upgrade",
   async (path) => {
@@ -532,6 +528,25 @@ test("an app's MCP run on a GET is refused, and where the host serves no run the
     itxSessions: true,
   });
   expect(answer.headers.get("x-iterate-serve")).toBeNull();
+});
+
+// `itx` IS NO HANDOFF ANY MORE: a member's itx is the platform's `/.iterate/itx`, and an app's
+// answer that asks for one with this request's own token is passed on as it is.
+test("an app's answer that asks for `itx` with this request's token is passed on, and no session opens", async () => {
+  const sockets = socketPairs();
+  const answer = await serveHostRequest({
+    ctx,
+    request: new Request("https://guestbook.example.org/asks-itx", {
+      headers: { upgrade: "websocket", origin: "https://guestbook.example.org", "x-itx-expires": "2000000000" },
+    }),
+    caller: { principal: MEMBER },
+    itxSessions: true,
+  });
+  expect({
+    status: answer.status,
+    sockets,
+    headers: [...answer.headers.keys()].filter((name) => name.startsWith("x-iterate-")),
+  }).toEqual({ status: 200, sockets: [], headers: [] });
 });
 
 // ONLY THE MIND'S OWN CODE ASKS FOR A HANDOFF. An app that returns an answer from elsewhere as it

@@ -140,7 +140,6 @@ test("a guest passes no guard that did not ask for guests: a name, no address, n
   expect(auth.requirePerson(request)).toMatchObject({ status: 403 });
   expect(auth.personItx(request, "/agents/a")).toMatchObject({ status: 403 });
   expect(auth.require(request)).toMatchObject({ status: 401 });
-  expect(auth.itx(request)).toMatchObject({ status: 401 });
   // a route that takes guests says so at its call
   expect(auth.person(request, { guests: true })).toEqual(stamp);
   expect(auth.requirePerson(request, { guests: true })).toBeNull();
@@ -224,16 +223,15 @@ test("mindSignIn sends the person to the issuer's way, and back to the page with
   expect(auth.mindSignIn(request, "not a host")).toMatchObject({ status: 400 });
 });
 
-// What a member's page of the UI kit asks of its app's host: its socket and the shell's three
-// /.auth/ answers, for the mind whose control-plane hostname the boundary stamped. Any other path is the
+// What a member's page of the UI kit asks of its app's host: the shell's three /.auth/ answers
+// (its socket is the platform's `/.iterate/itx`), for the mind whose control-plane hostname the boundary stamped. Any other path is the
 // app's. The app here is on a second zone of the mind: its issuer is still the control-plane hostname,
 // and never a name made from the app's own.
-test("a member's page gets its socket, the mind's issuer, one mind and the platform's sign-out", async () => {
+test("a member's page gets the mind's issuer, one mind and the platform's sign-out, and no socket", async () => {
   const stamped = { ...signedIn, "x-iterate-control-plane-hostname": "iterate.example.com" };
   const ask = (path: string, headers: Record<string, string> = stamped) =>
     auth.memberPage(new Request(`https://dash.example.org${path}`, { headers }));
-  expect(ask("/itx")?.status).toBe(426);
-  expect(ask("/itx", {})?.status).toBe(401);
+  expect(ask("/itx")).toBeNull();
   expect(await ask("/.auth/session.json")?.json()).toEqual({
     issuer: "https://iterate.example.com",
     defaultIssuer: "https://iterate.example.com",
@@ -363,7 +361,6 @@ test("each answer that asks the platform to serve echoes the token of its reques
     const request = (path: string, method = "GET") =>
       new Request(`https://app.example.org${path}`, { method, headers: { ...member, ...token } });
     return [
-      auth.itx(request("/itx")),
       auth.personItx(request("/socket"), "/agents/a"),
       auth.mcpServer(request("/mcp", "POST"), { target: "mcp" })!,
     ].map((answer) => [
@@ -372,23 +369,13 @@ test("each answer that asks the platform to serve echoes the token of its reques
     ]);
   };
   expect(answers({ "x-iterate-serve-token": "token-1" })).toEqual([
-    ["itx", "token-1"],
     ["person-itx", "token-1"],
     ["mcp-server", "token-1"],
   ]);
   expect(answers({})).toEqual([
-    ["itx", null],
     ["person-itx", null],
     ["mcp-server", null],
   ]);
-});
-
-test("a mind asking for the member's itx gets the refusal, not the socket", () => {
-  const answer = auth.itx(workerRequest("GET", { upgrade: "websocket", ...byMind }));
-  expect({ status: answer.status, serve: answer.headers.get("x-iterate-serve") }).toEqual({
-    status: 401,
-    serve: null,
-  });
 });
 
 test("auth.principal answers a member, a mind, and nobody", () => {
