@@ -110,12 +110,26 @@ export function deepestCause(causes: readonly (Cause | undefined)[]): Cause | un
   return deepest;
 }
 
+/** On a tie the parent is an event that is not the kernel's own record: a wake record shares the
+ *  cause of the firing it woke for, and a continuation (rule 4) needs the fired event as parent. */
 export function causeOfDelivery(
-  events: readonly { path?: string; offset?: number; source?: { cause?: Cause } }[],
+  events: readonly {
+    type?: string;
+    path?: string;
+    offset?: number;
+    source?: { cause?: Cause };
+  }[],
 ): Cause {
+  const depthOf = (event?: (typeof events)[number]) => event?.source?.cause?.depth ?? -1;
+  const kernelRecord = (event?: (typeof events)[number]) =>
+    Boolean(event?.type?.startsWith("events.iterate.com/itx/"));
   let deepest = events[0];
   for (const event of events)
-    if ((event.source?.cause?.depth ?? -1) > (deepest?.source?.cause?.depth ?? -1)) deepest = event;
+    if (
+      depthOf(event) > depthOf(deepest) ||
+      (depthOf(event) === depthOf(deepest) && kernelRecord(deepest) && !kernelRecord(event))
+    )
+      deepest = event;
   const cause = deepest?.source?.cause || newChain("an event that names no cause");
   const parent =
     deepest?.path && deepest.offset ? `${deepest.path}@${deepest.offset}` : cause.parent;

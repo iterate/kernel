@@ -177,6 +177,25 @@ test("a continuation's cause is its setter's one step shallower only for a paren
   ]).toEqual([4, 5, 5, 5]);
 });
 
+test("a batch's parent is its deepest event, and on a tie one that is no kernel record: the fired event, not its wake", () => {
+  const cause = { chain: "c", depth: 2, at: Date.now() };
+  const event = (type: string, offset: number, depth = 2) => ({
+    type,
+    path: "/search",
+    offset,
+    source: { cause: { ...cause, depth } },
+  });
+  const woken = event("events.iterate.com/itx/woken", 5);
+  const fired = event("search/batch-requested", 7);
+  const receipt = event("events.iterate.com/itx/schedule-fired", 8);
+  expect([
+    causeOfDelivery([woken, fired, receipt]).parent,
+    causeOfDelivery([fired, event("search/other", 9)]).parent,
+    causeOfDelivery([fired, event("events.iterate.com/itx/woken", 9, 4)]).parent,
+    causeOfDelivery([woken, receipt]).parent,
+  ]).toEqual(["/search@7", "/search@7", "/search@9", "/search@5"]);
+});
+
 test("a continuation is a one-shot at least a second on: no faster, and never an instant or an interval", () => {
   const ok = (when: object) =>
     ScheduledAppendInput.safeParse({ key: "batch", when, events: [{ type: "search/batch" }] })
