@@ -246,6 +246,8 @@ const PLATFORM_FACT_TYPES: ReadonlySet<string> = new Set([
   "events.iterate.com/repo/fetched",
   "events.iterate.com/repo/token-created",
   "events.iterate.com/repo/token-revoked",
+  // who joined a share by its link (./shares.ts `joinShare`)
+  "events.iterate.com/share/joined",
   // the vault's gate for acts (iterate/acts): its rules and its lock decide what waits
   "events.iterate.com/approval/act-held",
   "events.iterate.com/approval/act-approved",

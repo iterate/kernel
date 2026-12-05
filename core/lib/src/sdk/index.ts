@@ -40,6 +40,7 @@ import {
 // The hosts' `callWithCause` and `fetch` run what they call under the cause the platform hands them
 // (../cause.ts).
 import { causeOfRequest, currentCause, runCausedBy } from "../cause.ts";
+import type { Principal } from "../principal.ts";
 import { auth } from "./auth.ts";
 import {
   currentCallerPath,
@@ -61,7 +62,19 @@ export { newHttpBatchRpcSession, newWebSocketRpcSession, newWorkersRpcResponse }
 export { serveFiles, type FileContent } from "./files.ts";
 export type { McpClient, McpServerTarget, McpToolDescription } from "./mcp.ts";
 export { auth };
+export { itxScope };
 export type { OnBehalfOf };
+
+/** WHAT A SHARE'S THING IS OPENED WITH (core/itx/src/shares.ts `openShare`): the share's own
+ *  `args`, the person who holds it, the share's path, and the session's own `itx`, whose every
+ *  append is stamped with that person and the share and whose facet calls are that person's.
+ *  The thing's `getItx()` is the mind's handle, for its own acts. */
+export type ShareOpened = {
+  args: unknown;
+  person: Principal;
+  share: string;
+  itx: ItxEntrypointService;
+};
 
 /** THE CONTEXT A METHOD WAS CALLED FROM, inside a method other than `fetch`: the context whose
  *  code or session made the call, as the platform stamps it (core/itx/src/caller.ts `Caller.path`). */

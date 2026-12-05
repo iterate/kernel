@@ -752,12 +752,14 @@ export function workersRoot(deps: {
         const asVisitor = calledAs === "fetchAsVisitor";
         const method = asVisitor ? "fetch" : calledAs;
         // `processMindEvent` is `deliverEvent`'s to call, with the mind the platform read off the
-        // event's signer: a direct call could name any mind. `email` is the name of a Worker's
+        // event's signer: a direct call could name any mind. `openShare` is a share's session's
+        // (../shares.ts), which says whether a member signed it. `email` is the name of a Worker's
         // native mail handler, which a loaded worker never gets.
         if (
           method === "callWithCause" ||
           method === "getItx" ||
           method === "processMindEvent" ||
+          method === "openShare" ||
           method === "email"
         )
           throw codedError("NOT_A_METHOD", `workers.get(spec).${method}: no caller reaches it`);

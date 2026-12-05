@@ -319,3 +319,89 @@ export function serviceCallerOf(value: unknown): ServiceCaller {
     `not a mind's call: the first argument is no ServiceCaller (${parsed.error.message})`,
   );
 }
+
+/** WHAT A PERSON WHO IS NO MEMBER READS OF OTHER PEOPLE, in any value the view hands them: an
+ *  event, a subscription's row, a facet's state, a live state's delta. It goes by shape, because
+ *  the platform's stamp sits in many places (`source.principal`, `source.onBehalfOf`, a
+ *  schedule's `definedBy`, a row's `heldBy`, an agent's `saidBy`), and a place that is added
+ *  later is covered too.
+ *  - WHO SOMEONE IS (an object with a string `actor`) keeps the `actor`, to group by, and what a
+ *    page draws them with (`name`, `kind`). It loses `email` and `impersonatedBy`. A person with
+ *    an address and no name gets the name every person has: the part before the "@"
+ *    (iterate/principal `nameInEmail`).
+ *  - WHAT IS OF A SESSION goes: every `grant` (an OAuth grant's id, or a key's) but the one
+ *    beside the viewer's own `principal`, also where no principal stands beside it; and a rule's
+ *    `lentBy`, which is a grant too.
+ *  - THE VIEWER'S OWN (`actor` is `viewer`) stays whole, with the grant beside it.
+ *  - A LIVE STATE'S DELTA (`{ from, to, patch }`) whose patch names any of this is sent with no
+ *    patch, which tells the page to read the state again (core/lib `LiveStateDelta`): the state
+ *    it reads is one read this way, and a patch made against the whole state may not fit it.
+ *    So is a facet's `liveChangesSince` answer (`{ rev, from, patch }`): the page then reads the
+ *    seed (core/lib client `readIntoStore`).
+ *  Nothing else changes, and a value with none of this comes back as the same object. */
+export function asAPersonReads(value: unknown, viewer: string): unknown {
+  if (Array.isArray(value)) {
+    const read = value.map((item) => asAPersonReads(item, viewer));
+    if (read.every((item, index) => item === value[index])) return value;
+    return read;
+  }
+  if (!isJsonObject(value) || value.actor === viewer) return value;
+  const someone = namesSomeone(value);
+  const ofTheViewer = isJsonObject(value.principal) && value.principal.actor === viewer;
+  const read: Record<string, unknown> = {};
+  for (const [key, field] of Object.entries(value)) {
+    const theirsAlone =
+      key === "lentBy" ||
+      (someone && (key === "email" || key === "impersonatedBy")) ||
+      (key === "grant" && !ofTheViewer);
+    if (!theirsAlone) read[key] = asAPersonReads(field, viewer);
+  }
+  if (someone && typeof value.email === "string" && typeof value.name !== "string") {
+    const name = nameInEmail(value.email);
+    if (name) read.name = name;
+  }
+  if (
+    isLiveStateDelta(value) &&
+    (read.patch !== value.patch || value.patch.some(patchesWhatAPersonDoesNotRead))
+  )
+    read.patch = null;
+  const same =
+    Object.keys(read).length === Object.keys(value).length &&
+    Object.entries(read).every(([key, field]) => field === value[key]);
+  if (same) return value;
+  return read;
+}
+
+/** A JSON object, as an event, a row and a Workers RPC answer hold one: no array, and no
+ *  instance of a class. */
+export function isJsonObject(value: unknown): value is Record<string, unknown> {
+  // oxlint-disable-next-line iterate/simple-truthiness-check -- a guard over `unknown`: the value has no declared type to trust
+  if (!value || typeof value !== "object") return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+/** Who someone is, as the platform stamps them: an object with their id in `actor`. */
+const namesSomeone = (value: Record<string, unknown>) => typeof value.actor === "string";
+
+/** A live state's delta that carries its patch (core/lib `LiveStateDelta`, `{ from, to, patch }`),
+ *  or the patch form of what a facet says changed since a revision (`LiveStateChanges`,
+ *  `{ rev, from, patch }`). */
+const isLiveStateDelta = (
+  value: Record<string, unknown>,
+): value is Record<string, unknown> & { patch: unknown[] } =>
+  Array.isArray(value.patch) &&
+  typeof value.from === "number" &&
+  (typeof value.to === "number" || typeof value.rev === "number");
+
+const PatchOperation = z.object({ path: z.string() });
+
+/** Whether one operation of a patch writes at, or inside, a field that `asAPersonReads` drops.
+ *  One that has no path is no operation the page could apply: it counts too. */
+function patchesWhatAPersonDoesNotRead(operation: unknown): boolean {
+  const parsed = PatchOperation.safeParse(operation);
+  if (!parsed.success) return true;
+  return parsed.data.path
+    .split("/")
+    .some((key) => ["email", "impersonatedBy", "grant", "lentBy"].includes(key));
+}

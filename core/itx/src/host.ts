@@ -2,6 +2,7 @@
 // Worker has one host: `defineItxHost` runs once, at module scope, before it serves anything.
 import { env } from "cloudflare:workers";
 import type { ActRule, GateAnswer } from "iterate/acts";
+import type { Principal } from "iterate/principal";
 import type { StreamEventInput } from "iterate/stream/processor";
 import { codedError } from "iterate/lib";
 import { reachableContext } from "./context-stub.ts";
@@ -149,6 +150,20 @@ export function itxEntrypointFor(
   const stub = mint({ props: { iterateContextName, ...(config && { config: true }) } });
   minted.set(key, stub);
   return stub;
+}
+
+/** A SHARE'S SESSION'S OWN HANDLE (./shares.ts `openShare`): what it appends is stamped with the
+ *  person and the share, and its facet calls are the person's. Minted for each session, never kept. */
+export function shareSessionEntrypoint(
+  ctx: DurableObjectState | ExecutionContext,
+  iterateContextName: string,
+  onBehalfOf: { principal: Principal; share: string },
+): Fetcher {
+  const mint = (ctx.exports as { ItxEntrypoint?: (options: { props: object }) => Fetcher } | undefined)
+    ?.ItxEntrypoint;
+  if (!mint)
+    throw codedError("UNAVAILABLE", "a share: this Worker mints no itx (it exports no ItxEntrypoint)");
+  return mint({ props: { iterateContextName, onBehalfOf } });
 }
 
 export function contextAt(path: string): ReachableContext {

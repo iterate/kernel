@@ -2,6 +2,7 @@
 // every call it refuses. The view is built over stand-ins for the context, so each test sees the
 // exact expression the view would send.
 import { codedError, errorCode } from "iterate/lib";
+import { asAPersonReads } from "iterate/principal";
 import { expect, test, vi } from "vitest";
 import { PERSON_METHOD_MAX_CHARS } from "./context/facet-public-methods.ts";
 import {
@@ -12,7 +13,6 @@ import {
   BLOCK_EVERY_MS,
   blockWatchOf,
   asAFacetIsTold,
-  asAPersonReads,
   PersonContextRpcTarget,
   personItxSession,
   guestOnFrame,

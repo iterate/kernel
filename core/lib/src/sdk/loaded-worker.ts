@@ -40,6 +40,7 @@ import { itxScope } from "./itx-scope.ts";
 import { callMcpTarget } from "./mcp.ts";
 import type {
   ItxEntrypointService,
+  ShareOpened,
   StatefulCapabilities,
   StatelessCapabilities,
 } from "./index.ts";
@@ -163,6 +164,7 @@ const STATELESS_PLATFORM_METHODS = new Set([
   "processMindEvent",
   "callWithCause",
   "mcpCall",
+  "openShare",
 ]);
 
 /** A PERSON METHOD'S ANSWER, AS ANY CALLER OF IT GETS IT: the copy of the JSON that it is,
@@ -373,6 +375,18 @@ export function hosts(code: Record<string, unknown>): {
               callerPath,
               onBehalfOf,
             );
+          }
+          // A thing that declares `static signedBy = "member"` opens only for a share that a
+          // member's key signed: the kernel says whether it was, the thing says whether it must be.
+          if (first[0] === "openShare") {
+            const [, opened, { signed }] = first as [string, ShareOpened, { signed: boolean }];
+            const { exported } = this.#resolveExport();
+            if ((exported as { signedBy?: unknown }).signedBy === "member" && !signed)
+              throw codedError(
+                "FORBIDDEN",
+                "this thing is shared only by a share/created that a member signed",
+              );
+            return walkUnderCause(target, cause, [["open", opened]], callerPath, onBehalfOf);
           }
           if (first[0] === "mcpCall") {
             const [, targetMethod, targetArgs, method, args] = first as [
