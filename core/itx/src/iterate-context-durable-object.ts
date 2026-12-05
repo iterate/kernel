@@ -58,6 +58,7 @@ import {
   appendAtAttach,
   type UnsetByClose,
   RpcStubDirectory,
+  rpcStubLendTicket,
   RPC_STUB_PAGER_KEEPALIVE_REQUEST,
   RPC_STUB_PAGER_KEEPALIVE_RESPONSE,
   type BorrowedRpcStub,
@@ -891,6 +892,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         });
       },
       list: () => this.#rpcStubs.listRpcStubKeys(),
+      lend: (rpcStubKey, ...more: unknown[]) => {
+        refuseMoreArguments("rpcStubs.lend(key)", more);
+        return rpcStubLendTicket(rpcStubKey, this.#durableObjectAddress.path);
+      },
     },
     claimFacetAlarm: (name, at) => {
       this.#residency.outsideActivityEnded();

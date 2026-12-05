@@ -124,6 +124,36 @@ const RowOfLend = z.discriminatedUnion("type", [
   }),
 ]);
 
+/** What the built-in `rpcStubs.lend(key)` answers through the context's table: the key, checked,
+ *  and the context that answered. The stub never comes here: it stays at the lender's end
+ *  (iterate-context.ts `#lendRpcStub`), which dials the pager only with a ticket of its own context.
+ *  A ticket is data and opens nothing. */
+export type RpcStubLendTicket = { $itxRpcStubLend: { rpcStubKey: string; path: string } };
+
+/** A lend with no row takes no key that a row's lend holds: a rule's (`itx.<name>`, `provide`) or
+ *  a subscription's (`subscription:<name>`). The newest pager of a key wins, so such a lend would
+ *  take that stub's calls with no row saying who lends. */
+export function rpcStubLendTicket(rpcStubKey: unknown, path: string): RpcStubLendTicket {
+  if (
+    typeof rpcStubKey !== "string" ||
+    rpcStubKey.length === 0 ||
+    rpcStubKey.length > 256 ||
+    rpcStubKey === "itx" ||
+    rpcStubKey.startsWith("itx.") ||
+    rpcStubKey.startsWith("subscription:")
+  )
+    throw codedError(
+      "INVALID_INPUT",
+      "rpcStubs.lend(key, stub): the key is the lender's own word, 1 to 256 characters, and neither a name (itx.<name>, which provide lends) nor a subscription's (subscription:<name>)",
+    );
+  return { $itxRpcStubLend: { rpcStubKey, path } };
+}
+
+export function isRpcStubLendTicket(value: unknown): value is RpcStubLendTicket {
+  // oxlint-disable-next-line iterate/simple-truthiness-check -- an answer of any shape: a table may send `rpcStubs` to another object, which answers what it likes
+  return typeof value === "object" && value !== null && "$itxRpcStubLend" in value;
+}
+
 // URI-encoded (rpc-stub-relay.ts): a header is a ByteString, and a key or an event is not.
 // Only the kernel's own pager dial sets this header: every hop that forwards a Request strips it
 // (`stampCallerHeaders`), and the boundary strips every `x-itx-*` a caller sends. So a header

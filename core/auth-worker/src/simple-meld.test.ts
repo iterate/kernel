@@ -10,6 +10,12 @@ import { MIND_FETCH_STATEMENT_TYPE, statementHeaderOf } from "iterate/signed";
 import { simpleMindIdOf } from "iterate/simple-identity";
 import { expect, test, vi } from "vitest";
 import { z } from "zod";
+import { capnwebLine, contextTakingLends } from "../../itx/src/context/lend-test-support.ts";
+import { DurableObjectNameCodec } from "../../itx/src/context/paths.ts";
+import { defineItxHost } from "../../itx/src/host.ts";
+import { IterateContextRpcTarget } from "../../itx/src/iterate-context.ts";
+import { SessionTeardown } from "../../itx/src/session.ts";
+import { itxScope } from "../../lib/src/sdk/itx-scope.ts";
 import { newIdentityLog } from "../../lib/src/test-support/identity-log.ts";
 import { sessionCookie } from "./cookies.ts";
 import { authResponse } from "./http.ts";
@@ -341,6 +347,52 @@ test("two minds with no key meld the same way", async () => {
     principal: { actor: n.mindId, kind: "mind", hostname: n.hostname },
   });
 });
+
+// The mind that is asked serves the meld's socket from its own code, which lends the stub of the
+// mind that called to one of its contexts (`itx.rpcStubs.lend`), under a key that names that mind.
+test("a melded mind's socket drops, and the other mind's context says detached with the key that names it, with no timer", async () => {
+  vi.useFakeTimers();
+  const { a, n } = await twoMinds({ bothSimple: true });
+  const meld = await meldRequest(n.hostname, a.hostname);
+  const owner = await a.ownerCookie();
+  const consent = await a.get(meld.path, owner);
+  const allowed = await a.allow(await consent.text(), [owner, cookiesOf(consent)].join("; "));
+  const tokens = await meld.exchange(
+    a,
+    new URL(allowed.headers.get("location")!).searchParams.get("code")!,
+  );
+  const caller = await mindOfToken(a.env, tokens.access_token);
+  const rpcStubKey = `meld:${caller!.principal.hostname}`;
+  expect(rpcStubKey).toBe(`meld:${n.hostname}`);
+
+  const context = contextTakingLends("/melds");
+  vi.stubGlobal("WebSocketPair", context.WebSocketPair);
+  const socket = capnwebLine();
+  const itx = itxScope({
+    get: () =>
+      new IterateContextRpcTarget(
+        context.namespace,
+        DurableObjectNameCodec.address("/melds"),
+        new SessionTeardown(),
+        (promise) => void promise,
+        { principal: null, app: true },
+      ),
+  });
+  await itx.rpcStubs.lend(rpcStubKey, socket.stubOf({ hostname: () => n.hostname }));
+  expect(context.keys()).toEqual([rpcStubKey]);
+  expect(await context.call(rpcStubKey, [["hostname"]])).toBe(n.hostname);
+
+  socket.drop();
+  await context.said(2);
+  expect(context.events).toEqual([
+    { type: "events.iterate.com/itx/rpc-stub-attached", payload: { rpcStubKey } },
+    { type: "events.iterate.com/itx/rpc-stub-detached", payload: { rpcStubKey } },
+  ]);
+  expect(context.keys()).toEqual([]);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+defineItxHost({ firstPartyFacets: {} });
 
 test("the installer of a new mind approves both of its grants for the mind that made it, with no person and no page; a member sees the meld and ends it", async () => {
   const { a, n } = await twoMinds();

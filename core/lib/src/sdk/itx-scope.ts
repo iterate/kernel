@@ -8,6 +8,7 @@
 // unit tests run it in node (itx-scope.test.ts). Lint refuses the raw `env.ITX.get()`, and a
 // `getItx()` no `using` binds (iterate/no-raw-itx-get).
 
+import { RpcStub as CapnwebRpcStub } from "capnweb";
 import { causeMarkOf, currentCause } from "../cause.ts";
 import { ITERATE_CAUSE_HEADER, loopLimitOf, releaseRpcSessions } from "../lib.ts";
 
@@ -98,6 +99,30 @@ function scopeFetch(
  *  wire with that stub, as it would with any recorded value. */
 const scopeRoots = new WeakMap<object, () => unknown>();
 
+type CapnwebStub = { onRpcBroken(callback: () => void): void };
+
+/** What a live lend's call answered (its promise, and its handle once awaited), and `forget`,
+ *  which ends the watch of the lent stub's break: the lend was released. */
+type LiveLend = { answered: unknown[]; forget(): void };
+
+/** Each capnweb stub that a live lend holds, to what those lends' calls answered. A stub has ONE
+ *  `onRpcBroken` for its whole life, since capnweb takes a callback and gives no way to take it
+ *  back: a stub lent ten thousand times, each lend released, keeps one callback and an empty set. */
+const lendsOf = new WeakMap<object, Set<unknown[]>>();
+
+function releaseWhenBroken(stub: CapnwebStub, answered: unknown[]): () => void {
+  const lends = lendsOf.get(stub) || new Set<unknown[]>();
+  if (!lendsOf.has(stub)) {
+    lendsOf.set(stub, lends);
+    stub.onRpcBroken(() => {
+      for (const each of [...lends]) releaseRpcSessions(each);
+      lends.clear();
+    });
+  }
+  lends.add(answered);
+  return () => void lends.delete(answered);
+}
+
 /** `stub` as the caller sees it, except that every CALL made through it — at any depth, on the stub,
  *  on a call's result, or on the handle a call's result resolves to once awaited — is pushed onto
  *  `steps`, so the caller can dispose each one: a Workers-RPC call's result is a stub-bearing promise
@@ -105,10 +130,15 @@ const scopeRoots = new WeakMap<object, () => unknown>();
  *  is callable, in workerd and capnweb alike) recorded and pushed too, and plain data untouched, so
  *  data still copies across RPC. `catch`/`finally` and symbol members (`Symbol.dispose`) are the
  *  value's own, bound to it, so disposing behaves exactly as on the bare stub; an argument that is
- *  itself a recorded value, or an `itxScope`, crosses the wire as the stub it wraps. */
+ *  itself a recorded value, or an `itxScope`, crosses the wire as the stub it wraps.
+ *
+ *  A CAPNWEB STUB HANDED TO `lend`, WHEN IT BREAKS, RELEASES WHAT THAT CALL ANSWERED: the lend's
+ *  handle, whose release ends the lend (`rpcStubs.lend`). The context's side cannot hear the break:
+ *  the stub crosses Workers RPC, which calls through it and carries no `onRpcBroken` (workerd
+ *  1.20261116.1: the callback given to the far side's stub never ran, and the next call threw). */
 export function recordPipelinedSteps<T>(stub: T, steps: unknown[]): T {
   const wrapped = new WeakMap<object, object>();
-  const record = (value: unknown, receiver: unknown): unknown => {
+  const record = (value: unknown, receiver: unknown, name?: string, lend?: LiveLend): unknown => {
     // oxlint-disable-next-line iterate/simple-truthiness-check -- a Proxy target must be an object or a function: a call may answer any value, and only those two can be wrapped
     if (!value || (typeof value !== "object" && typeof value !== "function")) return value;
     const proxy = new Proxy(value, {
@@ -124,14 +154,20 @@ export function recordPipelinedSteps<T>(stub: T, steps: unknown[]): T {
                 ? (answer: unknown) => {
                     if (typeof answer !== "function") return onFulfilled(answer);
                     steps.push(answer);
-                    return onFulfilled(record(answer, undefined));
+                    lend?.answered.push(answer);
+                    return onFulfilled(record(answer, undefined, undefined, lend));
                   }
                 : onFulfilled,
               onRejected,
             ]);
+        if (key === Symbol.dispose && lend && typeof member === "function")
+          return () => {
+            lend.forget();
+            return Reflect.apply(member, target, []);
+          };
         if (typeof key === "symbol" || key === "then" || key === "catch" || key === "finally")
           return typeof member === "function" ? member.bind(target) : member;
-        return record(member, target);
+        return record(member, target, key);
       },
       apply(target, _proxyReceiver, args: unknown[]) {
         // Only a callable target reaches this trap; the call runs on the unwrapped receiver, as
@@ -143,7 +179,17 @@ export function recordPipelinedSteps<T>(stub: T, steps: unknown[]): T {
           args.map((arg) => wrapped.get(Object(arg)) ?? scopeRoots.get(Object(arg))?.() ?? arg),
         );
         steps.push(result);
-        return record(result, undefined);
+        const lent =
+          name === "lend"
+            ? args.filter((arg): arg is CapnwebStub => arg instanceof CapnwebRpcStub)
+            : [];
+        if (lent.length === 0) return record(result, undefined);
+        const answered = [result];
+        const forgets = lent.map((stub) => releaseWhenBroken(stub, answered));
+        const forget = () => forgets.forEach((each) => each());
+        // the scope's own release reads no member of a recorded value: it forgets the lend here
+        steps.push({ [Symbol.dispose]: forget });
+        return record(result, undefined, undefined, { answered, forget });
       },
     });
     wrapped.set(proxy, value);

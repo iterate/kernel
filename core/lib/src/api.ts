@@ -2697,8 +2697,25 @@ export interface IterateContextApi {
    *  connection, `events.iterate.com/itx/rpc-stub-detached { rpcStubKey }` when it loses its
    *  last (a lender that dials again while it is connected says neither). So nobody asks `list()`
    *  on a timer: `subscribe({ consumes: [both types] })` first, then `list()` once, and again at
-   *  each reconnect, since an ephemeral event is not kept for a reader that was away. */
-  rpcStubs: { get(rpcStubKey: string): InvokeHandle; list(): string[] };
+   *  each reconnect, since an ephemeral event is not kept for a reader that was away.
+   *
+   *  `lend(key, stub)` LENDS A STUB WITH NO ROW, for code that holds a connection and wants its
+   *  context told when it ends: the key is in `list()` and says `attached`, and says `detached`
+   *  when the lend ends. The key is the lender's own word: no name (`itx.<name>`, which `provide`
+   *  lends) and no `subscription:<name>`. The lend ends when its handle or the scope it was made
+   *  through is released, when the lender's code is gone, and WHEN THE STUB BREAKS. For a mind's
+   *  own code that last one holds for a stub of the SDK's `newWebSocketRpcSession`, lent through
+   *  `getItx()`: a break does not cross Workers RPC (workerd 1.20261116.1), so the scope hears it
+   *  where the stub lives (sdk/itx-scope.ts). The lender keeps that scope for as long as it lends,
+   *  not in a `using` block, and releases it at the break. */
+  rpcStubs: {
+    get(rpcStubKey: string): InvokeHandle;
+    list(): string[];
+    lend(
+      rpcStubKey: string,
+      stub: unknown,
+    ): Promise<{ [Symbol.dispose](): void; lendEnded(): Promise<string> }>;
+  };
   /** THE MIND'S CATALOG OF ITS CONTEXTS, on the mind's root: `list(options)` answers what each
    *  context last said about itself, the most recently active first, and which are awake now. A
    *  context says it when it has had work, so a row is at most one wake behind its log

@@ -1,5 +1,6 @@
 // itx-scope.test.ts — `itxScope`'s release disposes what `recordPipelinedSteps` records, so it must
 // record EVERY call a scope reached and change nothing else about the stub (itx-scope.ts says why).
+import { RpcSession } from "capnweb";
 import { expect, test, vi } from "vitest";
 import { runCausedBy } from "../cause.ts";
 import { ITERATE_CAUSE_HEADER } from "../lib.ts";
@@ -192,7 +193,51 @@ function fakeStub(log: string[]) {
     cd: (path: string) => step(`cd(${path})`, undefined),
     open: (path: string) => step(`open(${path})`, handle(`handle(${path})`)),
     repos: { get: (path: string) => step(`repos.get(${path})`, undefined) },
+    rpcStubs: { lend: (key: string) => step(`lend(${key})`, handle(`handle(${key})`)) },
     echo: (arg: unknown) => arg,
     nothing: () => undefined,
   };
+}
+
+// Workers RPC carries no break (itx-scope.ts): the scope ends a lend whose stub broke.
+test("a capnweb stub handed to lend, when its session breaks, releases what that lend answered and nothing else", async () => {
+  const log: string[] = [];
+  const line = brokenAtWill();
+  const stub = new RpcSession(line.transport).getRemoteMain();
+  const itx: any = itxScope({ get: () => fakeStub(log) });
+  await itx.open("/kept");
+  await itx.open(stub);
+  await itx.rpcStubs.lend("door", stub);
+  expect(log).toEqual([]);
+  line.drop();
+  await vi.waitFor(() => expect(log).toEqual(["dispose handle(door)", "dispose lend(door)"]));
+});
+
+test("one stub in ten thousand calls and lends is watched once, and a lend that was released is not released again at the break", async () => {
+  const log: string[] = [];
+  const line = brokenAtWill();
+  const stub = new RpcSession(line.transport).getRemoteMain();
+  const watched = vi.spyOn(Object.getPrototypeOf(stub), "onRpcBroken");
+  const held: any = itxScope({ get: () => fakeStub(log) });
+  for (let call = 0; call < 10_000; call += 1) {
+    held.open(stub);
+    // a lend whose handle its lender releases, and one that a `using` scope releases
+    (await held.rpcStubs.lend("released", stub))[Symbol.dispose]();
+    using itx: any = itxScope({ get: () => fakeStub([]) });
+    await itx.rpcStubs.lend("scoped", stub);
+  }
+  expect(watched).toHaveBeenCalledTimes(1);
+  expect(log).toHaveLength(10_000);
+  await held.rpcStubs.lend("live", stub);
+  line.drop();
+  await vi.waitFor(() => expect(log.slice(10_000)).toEqual(["dispose handle(live)", "dispose lend(live)"]));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(log).toHaveLength(10_002);
+});
+
+/** A capnweb transport with nobody at its far end, and `drop`, which ends it as a closed socket does. */
+function brokenAtWill() {
+  let drop = () => {};
+  const closed = new Promise<string>((_, reject) => (drop = () => reject(new Error("closed"))));
+  return { transport: { send: () => {}, receive: () => closed, abort: () => {} }, drop: () => drop() };
 }

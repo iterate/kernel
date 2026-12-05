@@ -48,6 +48,7 @@ import {
   ITX_EXPRESSION_FETCH_HEADER,
   encodeFetchExpression,
   requestForLoadedCode,
+  type RpcStubLendTicket,
   stampCallerHeaders,
   terminalFetchOf,
   visitorOfToken,
@@ -89,9 +90,10 @@ export interface BuiltInScope {
   waitForEvent: IterateContextApi["waitForEvent"];
   cd(path: string): InvokeHandle;
   fetch: IterateContextApi["fetch"];
-  rpcStubs: Omit<IterateContextApi["rpcStubs"], "get"> & {
+  rpcStubs: Omit<IterateContextApi["rpcStubs"], "get" | "lend"> & {
     // branded: the delivery loop reads the brand to know the callee owns its progress
     get(rpcStubKey: string): RpcStubHandle;
+    lend(rpcStubKey: string): RpcStubLendTicket;
   };
   rewriteRules: IterateContextApi["rewriteRules"];
   contexts: Omit<IterateContextApi["contexts"], "watch"> & {

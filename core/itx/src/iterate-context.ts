@@ -38,6 +38,7 @@ import {
   encodeFetchExpression,
   parseFetchExpression,
   itxExpressionEndingInFetch,
+  isRpcStubLendTicket,
   stampCallerHeaders,
   terminalFetchOf,
   type LenderStamp,
@@ -122,10 +123,15 @@ class SubscriptionHandleRpcTarget extends RpcTarget {
 }
 
 // Declaration merging types the built-in roots; the prototype fallback below is the runtime.
-export interface IterateContextRpcTarget extends Omit<BuiltInScope, "cd" | "facets" | "contexts"> {
+export interface IterateContextRpcTarget extends Omit<
+  BuiltInScope,
+  "cd" | "facets" | "contexts" | "rpcStubs"
+> {
   facets: IterateContextApi["facets"];
   // `watch` is this edge's own (`#watchContexts`): the table answers its ticket alone
   contexts: IterateContextApi["contexts"];
+  // `lend` too (`#lendRpcStub`)
+  rpcStubs: IterateContextApi["rpcStubs"];
 }
 
 export type StatelessReach = (
@@ -260,10 +266,11 @@ export class IterateContextRpcTarget extends RpcTarget {
   // A terminal `fetch(request)` rides the DO's fetch channel, which carries a socket-bearing
   // Response back to this invocation. Workers RPC from here on does not: `fetchUpgradeDial`.
   async invoke(call: ItxExpressionInput, ...args: unknown[]): Promise<unknown> {
-    // the context it was reached through has read its answer already
-    if (this.#reachedThrough)
-      return this.#reachedThrough(normalizedItxExpression(call).slice(1), args);
     const expression = normalizedItxExpression(call);
+    const lend = rpcStubsLendOf(expression, args);
+    if (lend) return this.#lendRpcStub(lend);
+    // the context it was reached through has read its answer already
+    if (this.#reachedThrough) return this.#reachedThrough(expression.slice(1), args);
     const watch = contextsWatchOf(expression, args);
     if (watch) return this.#watchContexts(watch);
     const answer = await this.#dispatch(expression, args);
@@ -354,6 +361,46 @@ export class IterateContextRpcTarget extends RpcTarget {
         }),
       (relay) => this.#sessionTeardown.add("catalog-watch", relay),
     ).watch(ticket, watch.onFrame as Parameters<CatalogWatchRelay["watch"]>[1]);
+  }
+
+  /** `itx.rpcStubs.lend(key, stub)`: A LEND WITH NO ROW. The key goes through this context's
+   *  table to the built-in `rpcStubs.lend`, which answers a ticket: a jail's wall stands there, and
+   *  a table that sends `rpcStubs` or a `cd` elsewhere gets no stub here. The stub stays at this
+   *  edge, as `provide`'s does. */
+  async #lendRpcStub(lend: {
+    root: ItxExpression;
+    rpcStubKey: unknown;
+    stub: unknown;
+  }): Promise<RewriteRuleHandleRpcTarget> {
+    // oxlint-disable-next-line iterate/simple-truthiness-check -- a caller's argument: any value arrives
+    if (typeof (lend.stub as { dup?: unknown } | null)?.dup !== "function")
+      throw codedError("INVALID_INPUT", "rpcStubs.lend(key, stub): stub is a live stub");
+    const ask: ItxExpression = [...lend.root, ["lend", lend.rpcStubKey]];
+    const ticket = this.#reachedThrough
+      ? await this.#reachedThrough(ask.slice(1), [])
+      : await this.#dispatch(ask, []);
+    if (
+      !isRpcStubLendTicket(ticket) ||
+      ticket.$itxRpcStubLend.path !== this.#durableObjectAddress.path
+    )
+      throw codedError(
+        "FORBIDDEN",
+        `rpcStubs.lend: what answers \`rpcStubs\` for ${JSON.stringify(this.#durableObjectAddress.path)} is not that context: no live stub is lent there`,
+      );
+    const { rpcStubKey } = ticket.$itxRpcStubLend;
+    const pager = await lendRpcStubOverPager(
+      () => this.#durableObject,
+      lend.stub as ClientRpcStub,
+      rpcStubKey,
+      [],
+      this.#waitUntil,
+      this.#lenderStamp,
+      undefined,
+      undefined,
+      () => this.#sessionTeardown.peer,
+    );
+    const lease = this.#sessionTeardown.add(this.#sessionTeardownKey(rpcStubKey), pager);
+    return new RewriteRuleHandleRpcTarget(() => lease.dispose(), pager.lendEnded);
   }
 
   /** What this context's Durable Object answers as `<steps>.fetch(request)` by this caller. */
@@ -613,6 +660,23 @@ export class IterateContextRpcTarget extends RpcTarget {
 }
 
 installPrototypeInvokeFallback(IterateContextRpcTarget, ["itx"]);
+
+/** The parts of `itx.rpcStubs.lend(key, stub)` (or `itx.builtins.rpcStubs.lend`), when `expression`
+ *  is that call, as `contextsWatchOf` reads a watch. */
+function rpcStubsLendOf(
+  expression: ItxExpression,
+  args: unknown[],
+): { root: ItxExpression; rpcStubKey: unknown; stub: unknown } | undefined {
+  const last = expression.at(-1);
+  const root = expression.slice(0, -1);
+  if (!last || itxExpressionStepName(last) !== "lend" || root.at(-1) !== "rpcStubs")
+    return undefined;
+  if (root.length !== (root[1] === "builtins" ? 3 : 2)) return undefined;
+  const given = typeof last === "string" ? args : [...last.slice(1), ...args];
+  if (given.length !== 2)
+    throw codedError("INVALID_INPUT", "rpcStubs.lend(key, stub) takes a key and a live stub");
+  return { root, rpcStubKey: given[0], stub: given[1] };
+}
 
 /** The parts of `itx.contexts.watch(query, onFrame, options?)` (or `itx.builtins.contexts.watch`),
  *  when `expression` is that call, however its arguments came: in its last step, as the dotted
