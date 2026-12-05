@@ -364,8 +364,11 @@ export const MEMBER_HINT_COOKIE = "iterate-member";
 
 export type SecretAnswer<T> = { result: T; facts: Facts };
 
-/** The caller appends the facts, then throws `FORBIDDEN` with the message. */
-export type SecretRefusal = { refused: { code: "FORBIDDEN"; message: string }; facts: Facts };
+/** The caller appends the facts, then throws the code with the message. */
+export type SecretRefusal = {
+  refused: { code: "FORBIDDEN" | "SECRET_NOT_SET"; message: string };
+  facts: Facts;
+};
 
 /** What came of the refresh on word of one person's grant (`SecretsService.refreshGrants`):
  *  `refreshed`, the provider gave new tokens; `fresh`, it was refreshed within the last hour and

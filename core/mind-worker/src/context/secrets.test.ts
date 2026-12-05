@@ -20,6 +20,14 @@ test("the vault's answer is released when the mind has read it, so its session d
   expect(vault).toMatchObject({ asked: 3, released: 3 });
 });
 
+test("an operation of a secret that is not set is thrown to the caller with its code, SECRET_NOT_SET", async () => {
+  const secrets = secretsRoot(mindOf(), pretendVault().egress);
+  await expect(secrets.verifyEquals("/secrets/not-set", { value: "guess" })).rejects.toMatchObject({
+    code: "SECRET_NOT_SET",
+    message: "verifyEquals: /secrets/not-set holds no material",
+  });
+});
+
 test("deleteIfProxy() answers the vault's result with `deleted`, its fact lands on the secret's log, and the answer is released", async () => {
   const vault = pretendVault();
   const mind = mindOf();
@@ -93,6 +101,11 @@ function pretendVault({ hasNoListOrCloud = false } = {}) {
     counts.asked += 1;
     open += 1;
     if (verb === "describe") return held({ path, set: true });
+    if (path === "/secrets/not-set")
+      return held({
+        refused: { code: "SECRET_NOT_SET", message: `${verb}: ${path} holds no material` },
+        facts: [],
+      });
     if (path === "/secrets/refused")
       return held({ refused: { code: "FORBIDDEN", message: "not this one" }, facts: [] });
     if (verb === "deleteIfProxy")

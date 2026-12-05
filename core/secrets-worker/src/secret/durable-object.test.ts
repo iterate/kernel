@@ -1004,6 +1004,31 @@ test("a secret with an approval rule signs nothing on the side, and still checks
   });
 });
 
+test.for([
+  ["verifyEquals", { value: "guess" }],
+  ["verifyHmac", { payload: "p", signature: "00" }],
+  ["signHmac", { payload: "p" }],
+  ["seal", { info: "i", plaintext: "x" }],
+] as const)(
+  "an operation of a secret that was never set, or was deleted, is refused as an answer, not thrown: %s",
+  async ([verb, input]) => {
+    const never = "/secrets/never-set";
+    const unset = new SecretDurableObject(fakeState(never) as never, VARS as never);
+    expect(await unset.secret(never, verb, input)).toEqual({
+      refused: { code: "SECRET_NOT_SET", message: `${verb}: ${never} holds no material` },
+      facts: [],
+    });
+    expect(await unset.secret(never, "describe", undefined)).toMatchObject({ set: false });
+
+    const { secret } = await vault();
+    await secret.secret(PATH, "delete", undefined);
+    expect(await secret.secret(PATH, verb, input)).toEqual({
+      refused: { code: "SECRET_NOT_SET", message: `${verb}: ${PATH} holds no material` },
+      facts: [],
+    });
+  },
+);
+
 test("an ask of the Cloud that the secret's rule names is held, and is sent once a member approves it", async () => {
   const CLOUD = "https://cloud.example.com";
   const { secret, upstream, approve } = await vault({

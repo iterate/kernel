@@ -847,7 +847,13 @@ export class SecretDurableObject extends DurableObject<Env> {
   ): Promise<SecretAnswer<T> | SecretRefusal> {
     this.#pathOf(path);
     const current = this.#current();
-    if (!current) throw codedError("SECRET_NOT_SET", `${verb}: ${path} holds no material`);
+    // an answer, not a throw: a thrown error ends each hop that it crosses (Secrets, the Door) as
+    // an exception, which Cloudflare logs as "had hung" (5 Dec 2026)
+    if (!current)
+      return {
+        refused: { code: "SECRET_NOT_SET", message: `${verb}: ${path} holds no material` },
+        facts: [],
+      };
     const record = await this.#open(path, current);
     const now = Date.now();
     if (now - this.#minute.start >= 60_000)
