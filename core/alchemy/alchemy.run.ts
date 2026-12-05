@@ -6,21 +6,9 @@ import { PLACEHOLDER_STAGE } from "alchemy/Alchemist/Operations";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { AccessTeamProvider } from "./src/access-team.ts";
-import { ArtifactsNamespaceProvider } from "./src/artifacts-namespace.ts";
-import { ArtifactsRepoSubscriptionProvider } from "./src/artifacts-repo-subscription.ts";
-import { CatalogTablesOfSinksProvider } from "./src/catalog-tables-of-sinks.ts";
 import { loadMindConfig, namesOf } from "./src/config.ts";
-import { MindMadeTelemetryTablesProvider } from "./src/mind-made-telemetry-tables.ts";
-import { ContainerSnapshotProviders } from "./src/container-snapshots.ts";
-import { CallsWithoutWriteProviders } from "./src/realtime.ts";
-import { RetiredCloudflareOAuthClientProvider } from "./src/retired-cloudflare-oauth-client.ts";
-import { RolledBackWorkerProviders } from "./src/rolled-back-workers.ts";
 import { mindStack, refuseDeploy } from "./src/stack.ts";
-import {
-  AccountApiTokenDeleteFallbackProvider,
-  TelemetryTokenProvider,
-} from "./src/telemetry-token.ts";
+import { stackProviders } from "./src/stack-providers.ts";
 
 const config = loadMindConfig();
 
@@ -43,31 +31,7 @@ const refuseAnotherStageOrAccount = Effect.gen(function* () {
 export default Alchemy.Stack(
   "mind",
   {
-    providers: Layer.mergeAll(
-      AccessTeamProvider(),
-      ArtifactsNamespaceProvider(),
-      ArtifactsRepoSubscriptionProvider(),
-      CatalogTablesOfSinksProvider(),
-      // the telemetry tables that a mind made itself: a destroy removes them
-      // (src/mind-made-telemetry-tables.ts)
-      MindMadeTelemetryTablesProvider(),
-      // the stack's former OAuth client: its row leaves the state with no call
-      // (src/retired-cloudflare-oauth-client.ts)
-      RetiredCloudflareOAuthClientProvider(),
-      // the telemetry token that a stack keeps in state from an earlier deploy
-      TelemetryTokenProvider(),
-      // legacy AccountApiToken cleanup succeeds even without API-token write scope on fresh sign-ins
-      AccountApiTokenDeleteFallbackProvider(),
-      // Alchemy's own providers of the SFU app and TURN key, where a credential without "Calls
-      // Write" leaves them not made (src/realtime.ts): these win over `Cloudflare.providers()`
-      CallsWithoutWriteProviders(),
-      // Alchemy's own provider of the sandbox's container application, where a destroy deletes it
-      // although the registry refuses its saved snapshots, and names them (src/container-snapshots.ts)
-      ContainerSnapshotProviders(),
-      // Alchemy's own provider of Workers, where a Worker that a way back by version left on an
-      // earlier version is planned as an update (src/rolled-back-workers.ts)
-      RolledBackWorkerProviders(),
-    ).pipe(Layer.provideMerge(Cloudflare.providers())),
+    providers: stackProviders(),
     // The state, with the generated keys, lives in the mind's own account. Alchemy opens it for
     // a deploy and for a destroy, and a destroy does not run the stack's program: so both are
     // refused here, before the state is opened. A command that addresses no deployment
