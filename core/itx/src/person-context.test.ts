@@ -1467,6 +1467,38 @@ test("a message's key goes to the agent, so a retry with the same key lands once
   ).toBe("INVALID_INPUT");
 });
 
+test("a first word to a context with no agent starts the mind's agent there, and is sent again once", async () => {
+  const startAgent = vi.fn(async () => ({ path: PATH, created: true }));
+  const { target, asPerson } = view(BOB.actor, undefined, BOB, { startAgent });
+  asPerson.mockRejectedValueOnce(codedError("NO_FACET", 'no facet "agent"'));
+  expect(await target.agents.get(PATH).message("hi", { key: "k1" })).toBe("as the person");
+  expect(startAgent).toHaveBeenCalledTimes(1);
+  const sent = [
+    "itx",
+    "builtins",
+    "facets",
+    ["get", "agent"],
+    ["message", "hi", "/", { key: "k1" }],
+  ];
+  expect(asPerson.mock.calls.map(([expression]) => expression)).toEqual([sent, sent]);
+  // an agent that is there takes the next word with no start
+  await target.agents.get(PATH).message("again");
+  expect(startAgent).toHaveBeenCalledTimes(1);
+  // another failure is the caller's, and a start that is refused too
+  asPerson.mockRejectedValueOnce(codedError("FORBIDDEN", "no"));
+  await expect(target.agents.get(PATH).message("x")).rejects.toThrow("no");
+  asPerson.mockRejectedValueOnce(codedError("NO_FACET", 'no facet "agent"'));
+  startAgent.mockRejectedValueOnce(codedError("FORBIDDEN", "an agent of the kind echo runs there"));
+  await expect(target.agents.get(PATH).message("y")).rejects.toThrow("echo runs there");
+  expect(startAgent).toHaveBeenCalledTimes(2);
+  // a view with nothing to start with (a thread's) answers NO_FACET as it was
+  const thread = view(BOB.actor, undefined, BOB);
+  thread.asPerson.mockRejectedValueOnce(codedError("NO_FACET", 'no facet "agent"'));
+  await expect(thread.target.agents.get(PATH).message("hi")).rejects.toMatchObject({
+    code: "NO_FACET",
+  });
+});
+
 // The socket is the platform's to open: for the person the boundary stamped, on an upgrade from the
 // host's own page, for a context the app named by its canonical path.
 const person = {

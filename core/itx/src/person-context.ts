@@ -56,6 +56,13 @@
 // its words, and a row that listed `agent/context-added` would let a person write any words into
 // the model's input.
 //
+// A FIRST WORD to a context with no agent yet starts the mind's agent there, as a member's page
+// does with `itx.agents.create(path)`, and is sent again once: a guest's message to the app's own
+// context answers NO_FACET no more. The start is the mind's own agents app (core/lib agents
+// collection.ts `create`), as the kernel's unnamed caller, so its facts are the config's and keyed:
+// a second start writes nothing, and a context where another kind of agent runs refuses. A thread's
+// view starts none: its first reply is the context's own facet's (THE THREADS UNDER IT).
+//
 // WHOM THE PERSON MAY RING. `ringable()` on the view of the app's own context answers every member
 // of the mind, as a person reads people: `{ actor, name }` (Jonas, 4 Dec 2026: "guests should be
 // super privileged"). The ring itself is the context's contract's, appended as any other fact.
@@ -265,12 +272,14 @@ type Admitted = () => Promise<void>;
  *  `thread`: the view of the thread on the message at that offset.
  *  `contextRows`: a thread's: the processors' rows of the context it hangs on (WHAT THE VIEW
  *  APPENDS, above).
- *  `ringable`: the app's own context's: the mind's members (WHOM THE PERSON MAY RING, above). */
+ *  `ringable`: the app's own context's: the mind's members (WHOM THE PERSON MAY RING, above).
+ *  `startAgent`: the app's own context's: starts the mind's agent there (A FIRST WORD, above). */
 type Under = {
   entered?: Admitted;
   thread?: (anchor: number) => PersonContextRpcTarget;
   contextRows?: () => Promise<unknown>;
   ringable?: () => Promise<{ actor: string; name: string }[]>;
+  startAgent?: () => Promise<unknown>;
 };
 
 /** A page's live callback as capnweb hands it over: a callable stub (context/rpc-stub-relay.ts
@@ -291,6 +300,7 @@ export class PersonContextRpcTarget extends RpcTarget {
   readonly #thread: Under["thread"];
   readonly #contextRows: Under["contextRows"];
   readonly #ringable: Under["ringable"];
+  readonly #startAgent: Under["startAgent"];
   /** The view modules that the kinds' files which this view has read import: `<repo>\n<path>`. */
   readonly #viewModules = new Set<string>();
   /** The one read of every kind's file, which each ask for a view module not yet seen awaits. */
@@ -316,6 +326,7 @@ export class PersonContextRpcTarget extends RpcTarget {
     this.#thread = under.thread;
     this.#contextRows = under.contextRows;
     this.#ringable = under.ringable;
+    this.#startAgent = under.startAgent;
     // Before each call into the context, here, so no method below can leave it out.
     const { entered } = under;
     this.#context = {
@@ -646,12 +657,18 @@ export class PersonContextRpcTarget extends RpcTarget {
       const message: [string, ...unknown[]] = key
         ? ["message", words, "/", { key }]
         : ["message", words, "/"];
-      // the checks above throw at once; the question to the facet comes after them
-      return this.#admitted().then(() =>
+      const send = () =>
         this.#asPerson(
           ["itx", "builtins", "facets", ["get", "agent"], message],
           `${this.#path}#agent.message`,
-        ),
+        );
+      // the checks above throw at once; the question to the facet comes after them
+      return this.#admitted().then(() =>
+        send().catch(async (error: unknown) => {
+          if (errorCode(error) !== "NO_FACET" || !this.#startAgent) throw error;
+          await this.#startAgent();
+          return await send();
+        }),
       );
     });
   }
@@ -886,8 +903,7 @@ export async function personViewOfRequest(args: {
   stampCallerHeaders(headers, { principal, grant, person });
   const request = new Request(`https://${visitor.appPage}/`, { headers });
   const parts = personViewParts({ ctx, request, person, path, admits, threads });
-  if (parts.guest && (await parts.block.blockedNow()))
-    throw codedError("FORBIDDEN", ACCESS_ENDED);
+  if (parts.guest && (await parts.block.blockedNow())) throw codedError("FORBIDDEN", ACCESS_ENDED);
   let admitted: Promise<void> | undefined;
   const teardown = new SessionTeardown();
   return personViewsOf(
@@ -1053,13 +1069,16 @@ function personViewsOf(
     await entered?.();
     return ringableOf(await context.cd(path).invoke(["itx", "builtins", "members", ["list"]]));
   };
-  if (!threads) return viewOf(path, teardown, { entered, ringable });
+  // the mind's agents app is the root's row `itx.agents`, not a built-in (A FIRST WORD, above)
+  const startAgent = () => context.invoke(["itx", "agents", ["create", path]]);
+  if (!threads) return viewOf(path, teardown, { entered, ringable, startAgent });
   // One view for a thread, made at its first `cd`. Its subscriptions and lends are its own
   // and end with the session, as the context's do.
   const open = new Map<number, PersonContextRpcTarget>();
   return viewOf(path, teardown, {
     entered,
     ringable,
+    startAgent,
     thread: (anchor) => {
       const held = open.get(anchor);
       if (held) return held;
@@ -1081,7 +1100,8 @@ function personViewsOf(
       open.set(anchor, view);
       return view;
     },
-  });}
+  });
+}
 
 const THREAD_ANCHOR = /^[1-9]\d{0,15}$/;
 
