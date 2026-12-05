@@ -1,8 +1,8 @@
 /* The look's values, as plain custom properties: nothing here needs Tailwind, so a page with no
    build can use the file as it is. theme.css gives them their Tailwind names.
 
-   shadcn's neutral theme, as the UI kit has it (packages/ui/src/styles/globals.css), with the
-   kit's status colours. Each colour is light-dark(light, dark), and color-scheme picks the side:
+   shadcn's neutral theme, as stdlib ui has it (ui/react/styles/globals.css), with
+   ui's status colours. Each colour is light-dark(light, dark), and color-scheme picks the side:
    light, whatever the system says. The class `dark` on <html> picks the other, for a page that
    sets it. */
 :root {

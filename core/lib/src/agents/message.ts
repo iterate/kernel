@@ -44,7 +44,7 @@ async function sha256Hex(data: string | Uint8Array | ArrayBuffer): Promise<strin
  *  - THE KEY IS THE CONTEXT'S, NOT THE SENDER'S: one name space per agent. The log compares an
  *    event's type and payload, never who appended it. So a second sender with the same key and
  *    the same words gets the first sender's event, and the log names the first sender alone. A
- *    sender makes keys that nobody else would make (the kit: a random id of the page, then a
+ *    sender makes keys that nobody else would make (stdlib ui: a random id of the page, then a
  *    count). */
 export async function appendMessage(
   getItx: () => IterateContextApi & Disposable,
