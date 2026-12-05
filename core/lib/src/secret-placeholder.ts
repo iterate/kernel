@@ -132,8 +132,8 @@ export function withoutOutsidePlaceholders(request: Request): Request {
 
 /** A cookie header without the pairs that name a secret, read again as egress reads it. When the
  *  rest still names one (a placeholder split over pairs, a Basic credential), only the `__Host-`
- *  pairs stay: no other hostname can plant one for this host, and every cookie the platform sets
- *  has the prefix, so a planted page never signs a member out. By design, it can make a member's APP cookies drop for a request
+ *  pairs stay: no other hostname can plant one for this host, and every cookie of the platform
+ *  that holds a session has the prefix, so a planted page never signs a member out. By design, it can make a member's APP cookies drop for a request
  *  while the planted pairs last; the member stays signed in. "" when nothing is left. */
 function cookiesNamingNoSecret(value: string): string {
   const pairs = value.split(";").filter((pair) => !secretPathsIn(pair).length);

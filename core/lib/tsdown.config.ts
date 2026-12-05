@@ -22,6 +22,7 @@ export default defineConfig([
       client: "src/client/live-state.ts",
       react: "src/client/react.tsx",
       "event-log": "src/client/event-log.ts",
+      "host-session": "src/client/host-session.ts",
       api: "src/api.ts",
       lib: "src/lib.ts",
       expression: "src/expression.ts",

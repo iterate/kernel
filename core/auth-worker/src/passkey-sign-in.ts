@@ -93,13 +93,14 @@ async function finish(env: Env, request: Request) {
   const user = { id: principal.actor, email: principal.email };
   console.info({ event: "auth.signed-in", method: "passkey", userId: user.id });
   const signer = verified.signer.key;
-  const { setCookie, session } = await sessionCookie(env, request, user, signer);
+  const { setCookie, hint, session } = await sessionCookie(env, request, user, signer);
   const facts = new AccountFacts();
   facts.add(user.id, {
     type: SIGNED_IN,
     payload: { method: "passkey", key: signer, session, at: Date.now() },
   });
   const headers = new Headers({ "set-cookie": setCookie });
+  headers.append("set-cookie", hint);
   // where the browser goes on: the whole address that was checked, else the mind's Dash
   return facts.on(
     json({ next: honouredNext(next || null, configOf(env)) || dashOf(env) }, 200, headers),

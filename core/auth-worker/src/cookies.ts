@@ -5,6 +5,8 @@ import { jwtVerify, SignJWT } from "jose";
 import { z } from "zod";
 import type { AccountFacts } from "./account-facts.ts";
 import { isBlocked } from "./blocked.ts";
+import { zoneOf } from "iterate/mind-config";
+import { MEMBER_HINT_COOKIE } from "iterate/workers";
 import { configOf, type Env, issuerOf } from "./env.ts";
 
 // A browser's session at the issuer is a row of `browser_sessions` (../migrations/0011), and its
@@ -76,13 +78,13 @@ export type PersonSession = Session & {
 
 /** A NEW SESSION OF A PASSKEY: its row, and the cookie that holds the row's id. `key` is the id
  *  of the passkey that opened it: the session ends with the key. `request` is the sign-in's, for
- *  its User-Agent. */
+ *  its User-Agent. `hint`: the member's hint cookie, which the answer sets beside it. */
 export async function sessionCookie(
   env: Env,
   request: Request,
   user: { id: string; email: string },
   key: string,
-): Promise<{ setCookie: string; session: string }> {
+): Promise<{ setCookie: string; hint: string; session: string }> {
   const session = newSessionId();
   const now = Date.now();
   await env.DB.batch([
@@ -96,8 +98,25 @@ export async function sessionCookie(
        values (?1, ?2, 'passkey', ?3, ?4, ?5, ?5, ?6)`,
     ).bind(session, user.id, key, userAgentOf(request), now, now + SESSION_SECONDS * 1000),
   ]);
-  return { setCookie: await cookieOf(env, user, session, SESSION_SECONDS), session };
+  return {
+    setCookie: await cookieOf(env, user, session, SESSION_SECONDS),
+    hint: memberHintCookie(env),
+    session,
+  };
 }
+
+// A MEMBER'S HINT (`iterate-member=1`) says to a page's script on any host of the control plane's
+// zone that this browser may hold a member's session at the issuer, so the script asks for a
+// session of its own host (./host-code.ts). IT IS NO SECRET AND PROVES NOTHING: a script reads it
+// and anyone can set it, so no code of this stack may take it for a sign-in.
+const memberHintCookieOf = (env: Env, value: string, maxAgeSeconds: number) => {
+  const config = configOf(env);
+  const domain = zoneOf(config, config.controlPlaneHostname) || config.controlPlaneHostname;
+  return `${MEMBER_HINT_COOKIE}=${value}; Domain=${domain}; Secure; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`;
+};
+
+export const memberHintCookie = (env: Env) => memberHintCookieOf(env, "1", SESSION_SECONDS);
+export const clearMemberHintCookie = (env: Env) => memberHintCookieOf(env, "", 0);
 
 /** A NEW SESSION OF A PERSON WHO IS NO MEMBER, whose address a mailed code proved: its row, whose
  *  method is "email", and the cookie that holds the row's id. */
@@ -198,7 +217,15 @@ async function personSessionOfKind(
   kind: Kind,
 ): Promise<PersonSession | null> {
   const claims = await cookieClaimsOf(env, request, kind);
-  if (!claims) return null;
+  return claims && liveSessionOf(env, claims, kind);
+}
+
+/** The live session of `claims.userId` whose row is `claims.session`, of the method of `kind`. */
+async function liveSessionOf(
+  env: Env,
+  claims: { session: string; userId: string; email: string },
+  kind: Kind,
+): Promise<PersonSession | null> {
   const now = Date.now();
   const row = await env.DB.prepare(
     `select s.method, s.last_seen_at, s.expires_at from browser_sessions s
@@ -217,6 +244,13 @@ async function personSessionOfKind(
     expiresAt: row.expires_at,
   };
 }
+
+/** A PASSKEY'S SESSION BY ITS ROW'S ID, live now, for a code that names it (./host-code.ts): no
+ *  cookie is read, so the caller holds proof that this Worker named the row for this person. */
+export const passkeySessionById = (
+  env: Env,
+  named: { session: string; userId: string; email: string },
+) => liveSessionOf(env, named, "session");
 
 /** As SQL over a row `s` of `browser_sessions`: the row is a person's session, a mailed code's
  *  or a passkey's whose key is not removed. So a row that answers it has a `SignInMethod` for
@@ -327,10 +361,11 @@ export async function liveSessionsOf(
   return results;
 }
 
-/** Both session cookies cleared: a `Set-Cookie` for each. */
-export const clearSessionCookies = [
+/** Both session cookies and the member's hint cleared: a `Set-Cookie` for each. */
+export const clearSessionCookies = (env: Env) => [
   cookie(SESSION_COOKIE, "", 0),
   cookie(EMAIL_SESSION_COOKIE, "", 0),
+  clearMemberHintCookie(env),
 ];
 
 // A GUEST'S COOKIE (./guest-sign-in.ts) is kept apart from the session's, and proves nothing: the
@@ -636,7 +671,7 @@ const mindChoiceCookieOf = (
 export const clearMindChoiceCookie = (requestHash: string, path: string) =>
   mindChoiceCookieOf(requestHash, "", 0, path);
 
-const signed = (env: Env, audience: string, claims: Record<string, string>) =>
+export const signed = (env: Env, audience: string, claims: Record<string, string>) =>
   new SignJWT(claims)
     .setProtectedHeader({ alg: "HS256" })
     .setIssuer(issuerOf(env))
@@ -647,8 +682,12 @@ const signed = (env: Env, audience: string, claims: Record<string, string>) =>
  *  no cookie. */
 async function claimsOf(env: Env, request: Request, name: string, audience: string) {
   const token = cookieValueOf(request.headers.get("cookie"), name);
-  if (!token) return null;
-  return jwtVerify(token, keyOf(env), {
+  return token ? tokenClaimsOf(env, token, audience) : null;
+}
+
+/** What `token` says, when this Worker signed it for `audience` and it has not expired. */
+export const tokenClaimsOf = (env: Env, token: string, audience: string) =>
+  jwtVerify(token, keyOf(env), {
     issuer: issuerOf(env),
     audience,
     algorithms: ["HS256"],
@@ -656,7 +695,6 @@ async function claimsOf(env: Env, request: Request, name: string, audience: stri
     ({ payload }) => payload,
     () => null,
   );
-}
 
 // `__Host-` binds each cookie to this origin over https. `SameSite=Lax` because a client's link to
 // the authorization endpoint is a cross-site navigation.
@@ -664,4 +702,4 @@ function cookie(name: string, value: string, maxAgeSeconds: number) {
   return `${name}=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`;
 }
 
-const keyOf = (env: Env) => new TextEncoder().encode(configOf(env).signingKey.exposeSecret());
+export const keyOf = (env: Env) => new TextEncoder().encode(configOf(env).signingKey.exposeSecret());

@@ -273,3 +273,79 @@ test.for([
     expect(forwarded).toEqual([principal, principal]);
   },
 );
+
+// The issuer's part, and which hosts give a code: core/auth-worker/src/host-code.test.ts.
+test("a page's script gets its host a session with no navigation: the verifier stays in a cookie that the script cannot read, and the code is taken with it", async () => {
+  const taken: unknown[] = [];
+  const auth = {
+    whoIs: async (token: string) => (token === "live" ? { member: true } : null),
+    hostSession: async (input: { code: string; verifier: string; origin: string }) => {
+      taken.push(input);
+      return input.code === "a-code" ? { token: "a-token", expiresIn: 600 } : null;
+    },
+  } as unknown as AuthService;
+  const deps = { auth, config, recordFacts: (response: Response) => response };
+  const posted = (path: string, headers: Record<string, string>, body?: unknown) =>
+    mindHostResponse(
+      new Request(`https://dash.mind.example${path}`, {
+        method: "POST",
+        headers,
+        body: body ? JSON.stringify(body) : undefined,
+      }),
+      deps,
+      async () => new Response("the mind's own answer"),
+    );
+  const origin = "https://dash.mind.example";
+
+  const begun = await posted("/.iterate/host-code/begin", { origin });
+  expect(begun.status).toBe(200);
+  const { ask, challenge } = (await begun.json()) as { ask: string; challenge: string };
+  expect(ask).toBe("https://iterate.mind.example/host-code");
+  const kept = begun.headers.getSetCookie();
+  expect(kept).toEqual([
+    expect.stringMatching(/^__Host-iterate-host-code=[\w-]{43}; HttpOnly; Secure; SameSite=Lax; /),
+  ]);
+  const cookie = kept[0]!.split(";")[0]!;
+  expect(challenge).not.toBe(cookie.split("=")[1]);
+
+  const session = await posted("/.iterate/host-code", { origin, cookie }, { code: "a-code" });
+  expect(session.status).toBe(204);
+  expect(session.headers.getSetCookie()).toEqual([
+    expect.stringMatching(/^__Host-iterate-host-code=; .*Max-Age=0$/),
+    "__Host-iterate-session=a-token; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=600",
+  ]);
+  expect(taken).toEqual([{ code: "a-code", verifier: cookie.split("=")[1], origin }]);
+
+  // a code that the issuer refuses sets no session
+  const refused = await posted("/.iterate/host-code", { origin, cookie }, { code: "another" });
+  expect(refused.status).toBe(403);
+  // and leaves the verifier, which may be another tab's
+  expect(refused.headers.getSetCookie()).toEqual([]);
+
+  // a browser that did not begin here holds no verifier: the issuer is not asked
+  taken.length = 0;
+  expect((await posted("/.iterate/host-code", { origin }, { code: "a-code" })).status).toBe(403);
+  // a page of another host of the mind, and a request with no Origin, are refused at both paths
+  for (const path of ["/.iterate/host-code/begin", "/.iterate/host-code"])
+    for (const headers of [{ origin: "https://www.mind.example", cookie }, { cookie }] as Record<
+      string,
+      string
+    >[])
+      expect((await posted(path, headers, { code: "a-code" })).status, path).toBe(403);
+  // a person who signed out of this host stays signed out
+  const signedOut = `${cookie}; __Host-iterate-signed-out=1`;
+  expect(
+    (await posted("/.iterate/host-code/begin", { origin, cookie: "__Host-iterate-signed-out=1" }))
+      .status,
+  ).toBe(409);
+  expect(
+    (await posted("/.iterate/host-code", { origin, cookie: signedOut }, { code: "a-code" })).status,
+  ).toBe(403);
+  expect(taken).toEqual([]);
+  // a browser that has a session here is told so, and gets no verifier
+  const has = await posted("/.iterate/host-code/begin", {
+    origin,
+    cookie: "__Host-iterate-session=live",
+  });
+  expect([has.status, has.headers.getSetCookie()]).toEqual([204, []]);
+});

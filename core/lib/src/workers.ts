@@ -213,6 +213,14 @@ export interface AuthService {
   /** A public client whose one redirect is `https://<host>${HOST_SESSION_PREFIX}callback`. Refused
    *  for a host outside the mind's zones, and for the control-plane hostname. */
   hostClient(host: string): Promise<string>;
+  /** A session for the host at `origin`, for a code that the issuer gave a member's page there
+   *  for the challenge of `verifier`: an access token as the host's sign-in gives one. Null for a
+   *  code that is not that host's, was taken, or whose member is signed out. */
+  hostSession(input: {
+    code: string;
+    verifier: string;
+    origin: string;
+  }): Promise<{ token: string; expiresIn: number } | null>;
   isMember(email: string): Promise<boolean>;
   /** `cookie` is the request's `Cookie` header on the issuer's origin; null when signed out.
    *  `expiresAt`: when the browser's session ends, in Unix seconds, as a token's. */
@@ -327,6 +335,14 @@ export type Verified =
 /** The boundary answers everything under it on a mind hostname but the page's itx
  *  (iterate/mind-ingress `ITX_SOCKET_PATH`); the mind's code never sees any of it. */
 export const HOST_SESSION_PREFIX = "/.iterate/";
+
+/** A MEMBER'S SESSION ON A HOST WITH NO NAVIGATION, as a page's script gets one
+ *  (./client/host-session.ts): the boundary's two paths on the host, and the issuer's one. */
+export const HOST_CODE_BEGIN_PATH = `${HOST_SESSION_PREFIX}host-code/begin`;
+export const HOST_CODE_PATH = `${HOST_SESSION_PREFIX}host-code`;
+export const ISSUER_HOST_CODE_PATH = "/host-code";
+/** The cookie that says a member may be signed in at the issuer: no secret, and no proof. */
+export const MEMBER_HINT_COOKIE = "iterate-member";
 
 export type SecretAnswer<T> = { result: T; facts: Facts };
 

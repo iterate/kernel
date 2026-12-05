@@ -18,6 +18,7 @@ import {
   endThisSession,
   guestCookie,
   guestOf,
+  memberHintCookie,
   MIND_FRESH_COOKIE,
   mindChoiceCookie,
   mindChoiceOf,
@@ -33,6 +34,7 @@ import {
   type GrantProps,
   grantedScopes,
   hostCallbackOf,
+  hostClientOf,
   oauthHelpers,
   type SignInMetadata,
   mindHostResourceOf,
@@ -257,7 +259,7 @@ async function describe(env: Env, request: Request, choice?: Choice) {
       ? [clearGuestCookie]
       : cookieOnly
         ? [clearMindCookie]
-        : clearSessionCookies;
+        : clearSessionCookies(env);
     for (const one of cleared) headers.append("set-cookie", one);
     return facts.on(new Response(null, { status: 302, headers }));
   }
@@ -310,7 +312,10 @@ async function describe(env: Env, request: Request, choice?: Choice) {
   // a hostname's own sign-in: the code goes to ingress on that host alone, and is not a consent
   if (hostSignIn) {
     const { redirectTo } = await complete(env, session, authRequest, hostResource);
-    return Response.redirect(redirectTo, 302);
+    const headers = new Headers({ location: redirectTo });
+    // a session from before the hint existed gains it here
+    if (await isMemberSession(env, session)) headers.set("set-cookie", memberHintCookie(env));
+    return new Response(null, { status: 302, headers });
   }
   // describe first: a failed lookup leaves nothing in KV
   const details = await helpers.describeConsent(authRequest);
@@ -510,7 +515,7 @@ async function freshAnswers(
 
 /** Whether `mark` is taken now for the first time: a repeat cannot insert (the statements'
  *  table, as ./mind-sign-in.ts takes a vouch). */
-async function once(env: Env, mark: string, expires: number) {
+export async function once(env: Env, mark: string, expires: number) {
   const [, inserted] = await env.DB.batch([
     env.DB.prepare(`delete from statements where expires <= ?1`).bind(Date.now()),
     env.DB.prepare(
@@ -676,6 +681,40 @@ async function complete(
     props,
   });
   return { redirectTo, grantId: grantIdOf(redirectTo), props };
+}
+
+/** THE CODE OF A HOST'S OWN SIGN-IN FOR `session`, with no request of a browser (./host-code.ts):
+ *  the grant that the authorization endpoint makes for the host's own client, for a caller that
+ *  asked everything that endpoint asks of the session and of the app. `challenge`: PKCE's, S256. */
+export async function hostSignInCode(
+  env: Env,
+  session: PersonSession,
+  hostResource: string,
+  challenge: string,
+) {
+  const query = new URLSearchParams({
+    response_type: "code",
+    client_id: await hostClientOf(env, new URL(hostResource).host),
+    redirect_uri: hostCallbackOf(hostResource),
+    resource: hostResource,
+    scope: "identity",
+    state: "host-code",
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+  });
+  const authRequest = await oauthHelpers(env, hostResource).parseAuthRequest(
+    new Request(`${issuerOf(env)}${AUTHORIZE_ENDPOINT}?${query}`),
+  );
+  const { redirectTo } = await complete(
+    env,
+    session,
+    { ...authRequest, scope: ["identity"] },
+    hostResource,
+  );
+  return {
+    clientId: authRequest.clientId,
+    code: new URL(redirectTo).searchParams.get("code") || "",
+  };
 }
 
 async function approve(

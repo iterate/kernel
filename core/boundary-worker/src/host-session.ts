@@ -4,7 +4,13 @@ import { type MindConfig, controlPlaneOriginOf } from "iterate/mind-config";
 import { MIND_IDENTITY_PATH, reservedPathOf } from "iterate/mind-identity-log";
 import { CLIENT_MODULE_PATH, ITX_SOCKET_PATH } from "iterate/mind-ingress";
 import { standalonePage } from "iterate/standalone-page";
-import { type AuthService, HOST_SESSION_PREFIX } from "iterate/workers";
+import {
+  type AuthService,
+  HOST_CODE_BEGIN_PATH,
+  HOST_CODE_PATH,
+  HOST_SESSION_PREFIX,
+  ISSUER_HOST_CODE_PATH,
+} from "iterate/workers";
 import * as oauth from "oauth4webapi";
 import { z } from "zod";
 import { mindHostSignInAnswerOf } from "./mind-host-sign-in.ts";
@@ -12,6 +18,7 @@ import {
   cookie,
   FLOW_COOKIE,
   flowCookieOf,
+  HOST_CODE_COOKIE,
   HOST_SESSION_COOKIE,
   sessionTokenOf,
   setsSessionCookie,
@@ -20,6 +27,7 @@ import {
 import { socketAnswer, stampedRequest } from "./stamp.ts";
 
 const FLOW_SECONDS = 10 * 60;
+const HOST_CODE_SECONDS = 2 * 60;
 const CALLBACK_PATH = `${HOST_SESSION_PREFIX}callback`;
 const SIGN_OUT_PATH = `${HOST_SESSION_PREFIX}sign-out`;
 const SIGNED_OUT_PATH = `${HOST_SESSION_PREFIX}signed-out`;
@@ -141,7 +149,64 @@ async function hostSessionPathResponse(request: Request, deps: HostDeps) {
   if (pathname === SIGN_OUT_PATH && request.method === "POST")
     return signOutResponse(request, deps);
   if (pathname === SIGNED_OUT_PATH && request.method === "GET") return signedOutPage(request);
+  if (pathname === HOST_CODE_BEGIN_PATH && request.method === "POST")
+    return hostCodeBeginResponse(request, deps);
+  if (pathname === HOST_CODE_PATH && request.method === "POST")
+    return hostCodeResponse(request, deps);
   return new Response("Not found\n", { status: 404 });
+}
+
+const isOwnPagePost = (request: Request) =>
+  isSameOriginBrowserRequest(request) && Boolean(request.headers.get("origin"));
+
+const signedOutHere = (request: Request) =>
+  cookieValueOf(request.headers.get("cookie"), SIGNED_OUT_COOKIE) === "1";
+
+// A MEMBER'S SESSION HERE WITH NO NAVIGATION (iterate/workers `HOST_CODE_PATH`). The page's script
+// begins here, asks the issuer for a code with the challenge, and posts the code back: the
+// verifier stays in a cookie that no script reads, so the code opens a session only in the
+// browser that began. A PERSON WHO SIGNED OUT OF THIS HOST gets none: their sign-out would be
+// undone at the next page.
+async function hostCodeBeginResponse(request: Request, { auth, config }: HostDeps) {
+  if (!isOwnPagePost(request)) return new Response("Cross-site request refused\n", { status: 403 });
+  const headers = new Headers({ "cache-control": "no-store" });
+  const token = sessionTokenOf(request);
+  // 204: this browser has a session here already
+  if (token && (await auth.whoIs(token, new URL(request.url).origin)))
+    return new Response(null, { status: 204, headers });
+  if (signedOutHere(request)) return Response.json({ error: "signed_out" }, { status: 409, headers });
+  const verifier = oauth.generateRandomCodeVerifier();
+  headers.set("set-cookie", cookie(HOST_CODE_COOKIE, verifier, HOST_CODE_SECONDS));
+  return Response.json(
+    {
+      ask: `${controlPlaneOriginOf(config)}${ISSUER_HOST_CODE_PATH}`,
+      challenge: await oauth.calculatePKCECodeChallenge(verifier),
+    },
+    { headers },
+  );
+}
+
+async function hostCodeResponse(request: Request, { auth }: HostDeps) {
+  if (!isOwnPagePost(request)) return new Response("Cross-site request refused\n", { status: 403 });
+  const headers = new Headers({ "cache-control": "no-store" });
+  const verifier = cookieValueOf(request.headers.get("cookie"), HOST_CODE_COOKIE);
+  const body = z
+    .object({ code: z.string().min(1).max(4096) })
+    .safeParse(await request.json().catch(() => null));
+  const session =
+    verifier && body.success && !signedOutHere(request)
+      ? await auth.hostSession({
+          code: body.data.code,
+          verifier,
+          origin: new URL(request.url).origin,
+        })
+      : null;
+  // A REFUSAL LEAVES THE VERIFIER: of two tabs that began together the browser holds the second
+  // one's, and the first tab's code, refused here, must not take it from the second.
+  if (!session) return Response.json({ error: "refused" }, { status: 403, headers });
+  headers.append("set-cookie", cookie(HOST_CODE_COOKIE, "", 0));
+  headers.append("set-cookie", cookie(HOST_SESSION_COOKIE, session.token, session.expiresIn));
+  return new Response(null, { status: 204, headers });
 }
 
 async function callbackResponse(request: Request, deps: HostDeps) {
@@ -205,7 +270,7 @@ async function callbackResponse(request: Request, deps: HostDeps) {
 }
 
 async function signOutResponse(request: Request, deps: HostDeps) {
-  if (!isSameOriginBrowserRequest(request) || !request.headers.get("origin"))
+  if (!isOwnPagePost(request))
     return new Response("Cross-site request refused\n", { status: 403 });
   const token = sessionTokenOf(request);
   const origin = new URL(request.url).origin;

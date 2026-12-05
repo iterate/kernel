@@ -6,9 +6,17 @@ export const FLOW_COOKIE = "__Host-iterate-sign-in";
  *  its account chooser, so that a person who signed out can come back as someone else. */
 export const SIGNED_OUT_COOKIE = "__Host-iterate-signed-out";
 
+/** The verifier of a host code's challenge, between its begin and its redeem (./host-session.ts). */
+export const HOST_CODE_COOKIE = "__Host-iterate-host-code";
+
 /** The boundary's own cookie names. Each is a `__Host-` name, as every cookie the platform sets
  *  is (the test pins these): ./stamp.ts `cookiesNamingNoSecret` rests on that. */
-export const PLATFORM_COOKIE_NAMES = [HOST_SESSION_COOKIE, FLOW_COOKIE, SIGNED_OUT_COOKIE] as const;
+export const PLATFORM_COOKIE_NAMES = [
+  HOST_SESSION_COOKIE,
+  FLOW_COOKIE,
+  SIGNED_OUT_COOKIE,
+  HOST_CODE_COOKIE,
+] as const;
 
 const isSessionCookie = (name: string) =>
   (PLATFORM_COOKIE_NAMES as readonly string[]).includes(name);

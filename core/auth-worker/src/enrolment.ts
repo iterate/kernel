@@ -337,6 +337,8 @@ async function firstPasskeyAdded(
     payload: { method: "passkey", key, session: made.session, at },
   });
   console.info({ event: "auth.first-passkey-added", userId: session.userId });
+  const headers = new Headers({ "set-cookie": made.setCookie, "cache-control": "no-store" });
+  headers.append("set-cookie", made.hint);
   return facts.on(
     Response.json(
       // where the browser goes on: the `next` the page was given, checked again here, else the
@@ -346,7 +348,7 @@ async function firstPasskeyAdded(
         label,
         next: explicitFirstPasskeyNext(input.data.next || null, env) || homepageOf(env),
       },
-      { headers: { "set-cookie": made.setCookie, "cache-control": "no-store" } },
+      { headers },
     ),
   );
 }

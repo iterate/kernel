@@ -39,6 +39,8 @@ import {
   simpleIdentityResponse,
 } from "./simple-identity.ts";
 import { MIND_CLIENT_PATH, MIND_MEMBER_PATH } from "iterate/simple-identity";
+import { ISSUER_HOST_CODE_PATH } from "iterate/workers";
+import { hostCodeResponse } from "./host-code.ts";
 import { hostTokenResponse } from "./host-tokens.ts";
 import { keyTokenResponse } from "./key-tokens.ts";
 import { keysPagesResponse } from "./keys-pages.ts";
@@ -233,6 +235,8 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
   if (passkeySignIn) return passkeySignIn;
   if (pathname === SIGN_OUT_PATH && request.method === "POST")
     return signOutResponse(env, request);
+  if (pathname === ISSUER_HOST_CODE_PATH && request.method === "POST")
+    return hostCodeResponse(env, request);
   const firstPasskey = await firstPasskeyResponse(env, request);
   if (firstPasskey) return firstPasskey;
   if (pathname === KEY_TOKEN_PATH && request.method === "POST")
