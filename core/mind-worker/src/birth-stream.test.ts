@@ -26,9 +26,9 @@ function sourceOf(
   return { source, asked, started: () => started };
 }
 
-test("a birth that failed once and then holds: the stream says each step, after the offset it read, and ends at `created`", async () => {
+test("a birth that failed once and then holds: the stream says each step and no error's text, after the offset it read, and ends at `created`", async () => {
   const { source, asked, started } = sourceOf({ status: "requested", offset: 4 }, [
-    { type: "events.iterate.com/mind/create-failed", offset: 9, payload: { error: "no repo" } },
+    { type: "events.iterate.com/mind/create-failed", offset: 9 },
     "timeout",
     { type: "events.iterate.com/mind/created", offset: 12 },
   ]);
@@ -37,7 +37,7 @@ test("a birth that failed once and then holds: the stream says each step, after 
   expect(await answer.text()).toBe(
     [
       `data: {"status":"requested"}`,
-      `data: {"status":"failed","error":"no repo"}`,
+      `data: {"status":"failed"}`,
       ": waiting",
       `data: {"status":"created"}`,
       "",

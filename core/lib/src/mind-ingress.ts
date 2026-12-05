@@ -66,8 +66,8 @@ export const ITX_SOCKET_PATH = "/.iterate/itx";
 export const CLIENT_MODULE_PATH = "/.iterate/client.js";
 
 /** WHERE A MIND'S BIRTH STANDS, as a stream of server-sent events, on every host of the mind and
- *  for anyone: `{ status: "unborn" | "requested" | "failed" | "created", error? }` now and at each
- *  change, until `created`. The boundary sends it on to the mind, whose Worker answers it. */
+ *  for anyone: `{ status: "unborn" | "requested" | "failed" | "created" }` now and at each change,
+ *  until `created`: the status alone, since anyone may read it. The boundary sends it on to the mind, whose Worker answers it. */
 export const BIRTH_STATUS_PATH = "/.iterate/birth";
 
 /** THE BASE PATH an app is served under, when what serves it strips a prefix from the URL the app

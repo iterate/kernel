@@ -1,12 +1,12 @@
 // birth-stream.ts — WHERE A MIND'S BIRTH STANDS, AS IT CHANGES, at `/.iterate/birth` on each of its
 // hosts (iterate/mind-ingress `BIRTH_STATUS_PATH`), for whoever asks: a deploy that holds no
-// credential of the new mind follows its birth here and asks nothing again. Read-only, and it says
-// no more than the page of a mind with no site says already.
+// credential of the new mind follows its birth here and asks nothing again. Read-only, and THE
+// STATUS ALONE: no path, no id and no error's text, since anyone may read it.
 import { errorCode } from "iterate/lib";
 
-type Creation = { status: "requested" | "created" | "failed"; offset: number; error?: string };
-export type BirthStatus = { status: Creation["status"] | "unborn"; error?: string };
-type BirthEvent = { type: string; offset: number; payload?: unknown };
+type Creation = { status: "requested" | "created" | "failed"; offset: number };
+export type BirthStatus = { status: Creation["status"] | "unborn" };
+type BirthEvent = { type: string; offset: number };
 
 export type BirthSource = {
   /** Reads the root, which starts the birth as the first request to a page of the mind does. */
@@ -37,7 +37,7 @@ export function birthStatusResponse(
       try {
         await source.start();
         const creation = await source.creation();
-        say(creation ? statusOf(creation) : { status: "unborn" });
+        say({ status: creation?.status ?? "unborn" });
         let after = creation?.offset ?? 0;
         let created = creation?.status === "created";
         while (!created && Date.now() < ends) {
@@ -51,11 +51,7 @@ export function birthStatusResponse(
           }
           after = event.offset;
           created = event.type === CREATED;
-          say(
-            created
-              ? { status: "created" }
-              : { status: "failed", error: String((event.payload as { error?: unknown })?.error) },
-          );
+          say({ status: created ? "created" : "failed" });
         }
         controller.close();
       } catch (error) {
@@ -72,5 +68,3 @@ export function birthStatusResponse(
   });
 }
 
-const statusOf = ({ status, error }: Creation): BirthStatus =>
-  status === "created" ? { status } : { status, ...(error && { error }) };
