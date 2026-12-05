@@ -1190,6 +1190,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   #directAppendFor(facetHandle: FacetHandle) {
     const caller = {
       principal: null,
+      processor: {
+        name: this.#facetHost.nameOf(facetHandle),
+        path: this.#durableObjectAddress.path,
+      },
       ...(this.#facetHost.hostsLoadedCode(facetHandle)
         ? { app: true as const }
         : { path: this.#durableObjectAddress.path }),
@@ -1304,10 +1308,11 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     deployId: deployId(),
     iterateContextName: this.#durableObjectAddress.name,
     path: this.#durableObjectAddress.path,
-    itxEntrypoint: (config) =>
-      config
-        ? itxEntrypointFor(this.ctx, DurableObjectNameCodec.stringify("/"), true)
-        : this.#itxEntrypoint,
+    itxEntrypoint: (config, facet) => {
+      const processor = facet ? { name: facet, path: this.#durableObjectAddress.path } : undefined;
+      const name = config ? DurableObjectNameCodec.stringify("/") : this.#durableObjectAddress.name;
+      return itxEntrypointFor(this.ctx, name, config, undefined, processor);
+    },
     invoke: (call) => this.#invokeAsLoadedCode(call),
     namedWorker: (source) => this.#namedWorker(source),
     keyScopeOf: (source) => this.#keyScopeOf(source),

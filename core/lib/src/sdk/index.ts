@@ -410,7 +410,13 @@ export abstract class FacetDurableObject<
         // PLATFORM: this worker's own class, minted from its own exports — the full handle, the fixed
         // point spellable, `cd` free to go up. No loaded class reaches this: the loader's host
         // refuses a DurableObject (loaded-worker.ts).
-        props: { iterateContextName: this.ctx.props.iterateContextName, platform: true },
+        props: {
+          iterateContextName: this.ctx.props.iterateContextName,
+          platform: true,
+          ...(this.ctx.props.path && {
+            processor: { name: this.ctx.props.name, path: this.ctx.props.path },
+          }),
+        },
       })) as unknown as {
       get(): Scope;
       fetch(request: Request): Promise<Response>;

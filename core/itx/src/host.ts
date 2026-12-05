@@ -129,6 +129,8 @@ export function itxEntrypointFor(
   // a member's own reach at the mind's root, or a person's view of one context, for the one
   // request they sent: minted for it alone
   visitor?: { member: MemberOfRequest } | { person: PersonOfRequest },
+  // the facet whose own handle this is: what it appends to its context keeps `source.processor`
+  processor?: { name: string; path: string },
 ): Fetcher {
   const mint = (
     ctx.exports as { ItxEntrypoint?: (options: { props: object }) => Fetcher } | undefined
@@ -144,10 +146,12 @@ export function itxEntrypointFor(
     });
   const minted = itxEntrypointsByCtx.get(ctx) ?? new Map<string, Fetcher>();
   itxEntrypointsByCtx.set(ctx, minted);
-  const key = config ? `config\0${iterateContextName}` : iterateContextName;
+  const key = [config ? "config" : "", iterateContextName, processor?.name ?? ""].join("\0");
   const known = minted.get(key);
   if (known) return known;
-  const stub = mint({ props: { iterateContextName, ...(config && { config: true }) } });
+  const stub = mint({
+    props: { iterateContextName, ...(config && { config: true }), ...(processor && { processor }) },
+  });
   minted.set(key, stub);
   return stub;
 }

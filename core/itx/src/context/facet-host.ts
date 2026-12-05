@@ -114,7 +114,7 @@ type FacetHostDeps = {
   deployId: string;
   iterateContextName: string;
   path: string;
-  itxEntrypoint: (config?: boolean) => Fetcher;
+  itxEntrypoint: (config?: boolean, facet?: string) => Fetcher;
   invoke: (call: ItxExpressionInput) => Promise<unknown>;
   namedWorker: (source: ItxExpressionInput) => Promise<NamedWorker>;
   keyScopeOf: KeyScopeOf;
@@ -736,10 +736,14 @@ export class FacetHost {
   }
 
   hostsLoadedCode(facetHandle: FacetHandle): boolean {
+    return !firstPartyFacetClassOf(this.nameOf(facetHandle));
+  }
+
+  nameOf(facetHandle: FacetHandle): string {
     const facetAddress = this.#facetAddressByFacetHandle.get(facetHandle);
     if (!facetAddress)
       throw new Error("facet: a FacetHandle this context's facet host never minted");
-    return !firstPartyFacetClassOf(facetAddress.name);
+    return facetAddress.name;
   }
 
   // Checked against no list, and no walk can land on it.
@@ -1140,8 +1144,8 @@ export class FacetHost {
             open(itx: Fetcher, root?: Fetcher): Promise<void>;
           };
           await opener.open(
-            this.#deps.itxEntrypoint(false),
-            ...(sharedFacet ? [this.#deps.itxEntrypoint(true)] : []),
+            this.#deps.itxEntrypoint(false, name),
+            ...(sharedFacet ? [this.#deps.itxEntrypoint(true, name)] : []),
           );
         };
     const openAndCall = firstPartyClassName
@@ -1158,8 +1162,8 @@ export class FacetHost {
           };
           if (typeof opener.openAndCall === "function") {
             return await opener.openAndCall(
-              this.#deps.itxEntrypoint(false),
-              sharedFacet ? this.#deps.itxEntrypoint(true) : undefined,
+              this.#deps.itxEntrypoint(false, name),
+              sharedFacet ? this.#deps.itxEntrypoint(true, name) : undefined,
               cause,
               steps,
               ...(onBehalfOf ? [onBehalfOf] : []),
@@ -1190,8 +1194,8 @@ export class FacetHost {
           };
           if (typeof opener.openAndCallAsPerson === "function") {
             return await opener.openAndCallAsPerson(
-              this.#deps.itxEntrypoint(false),
-              sharedFacet ? this.#deps.itxEntrypoint(true) : undefined,
+              this.#deps.itxEntrypoint(false, name),
+              sharedFacet ? this.#deps.itxEntrypoint(true, name) : undefined,
               cause,
               onBehalfOf,
               steps,

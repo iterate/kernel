@@ -303,3 +303,19 @@ test("only the platform says that a lent stub attached or detached: a forged det
       expect(() => refuseNonPlatformWrites(said, caller)).toThrow(/platform's own/);
   }
 });
+
+test("source.processor is kept from a facet's own handle on its own context, as that facet", () => {
+  const asked = { offset: 3, type: "x/asked" };
+  const processor = { slug: "robot", version: "1", whileProcessing: asked };
+  const event = { type: "x/said", source: { processor } };
+  const robot: Caller = { principal: null, app: true, processor: { name: "robot", path: "/a" } };
+  expect(stampCaller(event, robot, "/a").source.processor).toEqual(processor);
+  expect(
+    stampCaller({ ...event, source: { processor: { ...processor, slug: "other" } } }, robot, "/a")
+      .source.processor,
+  ).toEqual(processor);
+  // the facet's handle in another context, and every caller that is no facet's handle
+  expect(stampCaller(event, robot, "/b").source.processor).toBeUndefined();
+  for (const caller of [{ principal: null, app: true as const }, platform, { principal: null }])
+    expect(stampCaller(event, caller, "/a").source.processor).toBeUndefined();
+});

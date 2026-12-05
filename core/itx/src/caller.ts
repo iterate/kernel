@@ -84,6 +84,11 @@ export type Caller = {
   // outer expression: activity tracking records the outer call alone so internal hops do not stack
   // duplicate pills underneath it.
   libraryHop?: true;
+  // The facet whose own handle appends, and the context that hosts it: the push's direct append
+  // (iterate-context-durable-object.ts `#directAppendFor`) or the itx the facet host minted for it.
+  // Set only by the kernel. The one caller whose `source.processor` an append keeps
+  // (`stampCaller`).
+  processor?: { name: string; path: string };
   copiedFrom?: EventCopiedFrom;
   cause?: Cause;
   onBehalfOf?: OnBehalfOf;
@@ -152,8 +157,10 @@ export const ITX_APP_HEADER = "x-itx-app";
 export const ITX_CALLER_PATH_HEADER = "x-itx-caller-path";
 export const ITX_RUNS_ROW_HEADER = "x-itx-runs-row";
 
-// A writer's own `source` is dropped but `processor`. `origin` is advisory: a `run-requested`
-// anyone appends runs, and is stamped, where it lands.
+// A writer's own `source` is dropped. `processor` is kept from a facet's own handle on its own
+// context alone, and its `slug` is then the facet's name: code that is not that facet (an app
+// Worker, a script, another facet) cannot write an event that reads as its processor's own.
+// `origin` is advisory: a `run-requested` anyone appends runs, and is stamped, where it lands.
 export function stampCaller<E extends { source?: StreamEventInput["source"] }>(
   event: E,
   caller: Caller,
@@ -161,7 +168,18 @@ export function stampCaller<E extends { source?: StreamEventInput["source"] }>(
 ): E & { source: NonNullable<StreamEventInput["source"]> } {
   const source: NonNullable<StreamEventInput["source"]> = { origin: caller.path || here };
   if (caller.cause) source.cause = storedCause(caller.cause);
-  if (event.source?.processor) source.processor = event.source.processor;
+  const label = event.source?.processor;
+  if (label && caller.processor?.path === here)
+    source.processor = {
+      slug: caller.processor.name,
+      version: String(label.version),
+      ...(label.whileProcessing && {
+        whileProcessing: {
+          offset: Number(label.whileProcessing.offset),
+          type: String(label.whileProcessing.type),
+        },
+      }),
+    };
   // a member alone: `caller.mind` is no principal, and stamps nothing
   if (caller.principal) source.principal = caller.principal;
   if (caller.principal && caller.grant) source.grant = caller.grant;

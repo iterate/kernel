@@ -796,6 +796,8 @@ export class ItxEntrypoint extends cloudflareWorkers.WorkerEntrypoint<
     // The person whose request loaded code serves: this handle answers their view of one
     // context alone (`personView`).
     person?: PersonOfRequest;
+    // The facet this handle was minted for, and its context (host.ts `itxEntrypointFor`).
+    processor?: { name: string; path: string };
   }
 > {
   get(cause?: unknown): IterateContextRpcTarget {
@@ -862,6 +864,7 @@ export class ItxEntrypoint extends cloudflareWorkers.WorkerEntrypoint<
       ...(onBehalfOf && {
         onBehalfOf: { principal: onBehalfOf.principal, grant: `share:${onBehalfOf.share}` },
       }),
+      ...(this.ctx.props.processor && { processor: this.ctx.props.processor }),
       ...(this.ctx.props.platform
         ? { path: address.path }
         : { app: true as const, ...(this.ctx.props.config && { config: true as const }) }),

@@ -830,7 +830,7 @@ export type StreamEventInput = {
   payload?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
   /** PROVENANCE, stamped by the platform as the event commits (core/itx/src/caller.ts `stampCaller`): a
-   *  writer's own `source` is dropped but for `processor`, the engine's label. */
+   *  writer's own `source` is dropped but for `processor`, kept from a facet's own handle alone. */
   source?: {
     /** WHERE IT CAME FROM: the context whose code or session wrote it — the context a call started
      *  at, whichever context it was appended to. Every committed event carries it (`StreamEvent`):
@@ -850,8 +850,10 @@ export type StreamEventInput = {
       /** Attribution of the definition, distinct from the platform writing the occurrence. */
       definedBy?: Omit<NonNullable<StreamEventInput["source"]>, "schedule">;
     };
-    /** Which processor wrote it, while processing what — the engine's own label (below), the one
-     *  field a writer keeps: its word, under the platform's `origin`. */
+    /** Which processor wrote it, while processing what: the engine's label, kept only on what a
+     *  facet appends through its own handle to its own context, and `slug` is then the facet's
+     *  name as the context hosts it, written by the kernel. `version` and `whileProcessing` are
+     *  the engine's word. Any other writer's is dropped. */
     processor?: {
       slug: string;
       version: string;
