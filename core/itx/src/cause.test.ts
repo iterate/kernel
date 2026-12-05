@@ -130,20 +130,27 @@ function markTo(fields: object) {
  *  the event that `firedKey`'s firing appended. Answers the step at which an act was refused. */
 function stepsUntilRefused(
   when: { afterMs: number; continues?: true },
-  { setKey = "batch", firedKey = "batch" } = {},
+  { setKey = "batch", firedKey = "batch", wakeUnder = "firing" as "firing" | "row" } = {},
 ) {
   const path = "/search";
   const events = new Map<number, { source: { schedule: { key: string } } }>();
   let fired: Cause | undefined = { chain: "c", depth: 0, at: Date.now() };
-  for (let step = 1, offset = 1; step <= 60; step++, offset += 3) {
+  let set: Cause | undefined = fired;
+  for (let step = 1, offset = 2; step <= 60; step++, offset += 3) {
     events.set(offset, { source: { schedule: { key: firedKey } } });
-    const handling = causeOfDelivery([{ path, offset, source: { cause: fired } }]);
+    // the firing's wake record comes first in the batch, as on a context that slept
+    const woken = { type: "events.iterate.com/itx/woken", path, offset: offset - 1 };
+    const handling = causeOfDelivery([
+      { ...woken, source: { cause: wakeUnder === "firing" ? fired : set } },
+      { type: "search/batch-requested", path, offset, source: { cause: fired } },
+    ]);
     try {
       refuseActPastLimit(handling, "setting the next step");
     } catch {
       return step;
     }
     const row = { key: setKey, when, source: { cause: storedCause(handling) } };
+    set = row.source.cause;
     fired = causeOfFiring(row, path, (at) => events.get(at));
   }
   return undefined;
@@ -157,7 +164,16 @@ test("a continuation that its own key's firing sets goes on without deepening; a
       { afterMs: 20_000, continues: true },
       { setKey: "fan-out", firedKey: "batch" },
     ),
-  }).toEqual({ continuation: undefined, oneShot: 17, anotherKeysFiring: 17 });
+    wakeUnderTheSetCause: stepsUntilRefused(
+      { afterMs: 20_000, continues: true },
+      { wakeUnder: "row" },
+    ),
+  }).toEqual({
+    continuation: undefined,
+    oneShot: 17,
+    anotherKeysFiring: 17,
+    wakeUnderTheSetCause: 17,
+  });
 });
 
 test("a continuation's cause is its setter's one step shallower only for a parent of this context that its key fired", () => {

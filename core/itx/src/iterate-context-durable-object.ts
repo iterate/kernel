@@ -1588,7 +1588,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
           deepestCause([
             ...Object.values(schedules)
               .filter((row) => !row.failure && Date.parse(row.nextAt) <= wokeAt)
-              .map((row) => row.source?.cause),
+              .map((row) => this.#causeOfFiring(row)),
             this.#subscriptionDelivery.owedCause(wokeAt),
             this.#facetHost.owedCause(wokeAt),
             ...Object.values(scriptRuns).map((run) => run.cause),
@@ -1619,10 +1619,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
             scheduledAtOffset: row.scheduledAtOffset,
             at: row.nextAt,
           };
-          const cause = causeOfFiring(row, this.#durableObjectAddress.path, (offset) => {
-            const [event] = this.#stream.read(offset - 1, 1).events;
-            return event?.offset === offset ? event : undefined;
-          });
+          const cause = this.#causeOfFiring(row);
           try {
             this.#appendAndRunCommittedEffects([
               ...row.events.map((event) => ({
@@ -2000,6 +1997,15 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       cause: this.#caller.cause,
     });
   }
+  // The wake record of a firing goes under it too: else, deeper than a continuation's event, it
+  // is the parent of the step's next set (`causeOfDelivery`), and the job deepens each firing.
+  #causeOfFiring(row: Parameters<typeof causeOfFiring>[0]): Cause | undefined {
+    return causeOfFiring(row, this.#durableObjectAddress.path, (offset) => {
+      const [event] = this.#stream.read(offset - 1, 1).events;
+      return event?.offset === offset ? event : undefined;
+    });
+  }
+
   readonly #callerStorage = new AsyncLocalStorage<Caller>();
   get #caller(): Caller {
     return this.#callerStorage.getStore() ?? { principal: null };
