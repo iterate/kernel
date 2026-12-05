@@ -37,6 +37,15 @@ export default class Mind extends WorkerEntrypoint<Env> {
     );
     if (pathname === "/rows") return Response.json(await context.rows());
     if (pathname === "/read") return Response.json(await context.read(0, 10));
+    if (pathname === "/append-as-code")
+      // as loaded code's follow writes its live callback's row (iterate-context.ts `#appendBeforeLend`)
+      return Response.json(
+        await context.invokeSafe(
+          ["itx", ["append", JSON.parse(searchParams.get("event")!)]],
+          [],
+          { principal: null, app: true },
+        ),
+      );
     return new Response("no such route", { status: 404 });
   }
 }

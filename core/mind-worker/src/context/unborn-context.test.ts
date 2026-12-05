@@ -66,6 +66,34 @@ test(
   },
 );
 
+test(
+  "loaded code's append of an ephemeral alone, the row of its follow, leaves no context; a durable one bears it",
+  { timeout: 60_000 },
+  async () => {
+    await using runtime = await mind();
+    const ephemeral = {
+      type: "events.iterate.com/itx/subscription-configured",
+      ephemeral: true,
+      payload: { name: "follow", target: ["itx", "builtins", "rpcStubs", ["get", "subscription:follow"]] },
+    };
+    expect(await appendAsCode(runtime, "/captures/code", ephemeral)).toMatchObject({ ok: true });
+    expect(await rows(runtime, "/captures/code")).toEqual([]);
+    expect(
+      await appendAsCode(runtime, "/captures/code", { type: READY, payload: { n: 1 } }),
+    ).toMatchObject({ ok: true });
+    const log = await rows(runtime, "/captures/code");
+    expect(log[0]).toEqual({ offset: 1, type: CREATED });
+    expect(log.at(-1)?.type).toBe(READY);
+  },
+);
+
+async function appendAsCode(runtime: Miniflare, path: string, event: object): Promise<unknown> {
+  return get(
+    runtime,
+    `/append-as-code?context=${path}&event=${encodeURIComponent(JSON.stringify(event))}`,
+  );
+}
+
 type Session = {
   cd(path: string): Session;
   append(event: { type: string; payload: unknown }): Promise<unknown>;

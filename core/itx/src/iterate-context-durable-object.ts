@@ -145,6 +145,19 @@ const BEARS_NO_BIRTH: ReadonlySet<string> = new Set([
   ...["itx", "itx.builtins"].flatMap((at) => [`${at}.readEvents`, `${at}.waitForEvent`]),
 ]);
 
+// Loaded code's follow writes its live callback's row by `itx.append` (iterate-context.ts
+// `#appendBeforeLend`): an append of ephemerals alone is no birth, whoever sends it.
+function bearsNoBirth(expression: ItxExpression, name: string, args: unknown[]): boolean {
+  if (BEARS_NO_BIRTH.has(name)) return true;
+  if (name !== "itx.append" && name !== "itx.builtins.append") return false;
+  const last = expression.at(-1);
+  const events = [...(Array.isArray(last) ? last.slice(1) : []), ...args];
+  return (
+    events.length > 0 &&
+    events.every((event) => (event as { ephemeral?: unknown } | null)?.ephemeral === true)
+  );
+}
+
 function isRpcStubPagerAttach(request: Request, fromLoadedCode: boolean): boolean {
   return !fromLoadedCode && request.headers.has(RPC_STUB_PAGER_WEBSOCKET_HEADER);
 }
@@ -1678,12 +1691,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     this.#readAhead(caller, this.#carriedVerbRules.has(asCalled));
     if (this.#stream.wakeRecorded()) this.#awakeSocket.entered();
     else {
-      const wake = {
-        cause: "call",
-        caller: kind,
-        call: normalizedItxExpression(call).map(itxExpressionStepName).join(".").slice(0, 200),
-      } as const;
-      if (!(BEARS_NO_BIRTH.has(wake.call) && this.#unbornEntry(wake, caller.cause)))
+      const expression = normalizedItxExpression(call);
+      const name = expression.map(itxExpressionStepName).join(".");
+      const wake = { cause: "call", caller: kind, call: name.slice(0, 200) } as const;
+      if (!(bearsNoBirth(expression, name, args) && this.#unbornEntry(wake, caller.cause)))
         this.#wakeForACall(wake, caller.cause);
     }
     this.#residency.inboundCallStarted();
