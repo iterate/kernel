@@ -200,6 +200,7 @@ export const SandboxContract = defineProcessorContract({
       description:
         "EPHEMERAL, never kept: a piece of what a job printed (`stream` is stdout or stderr), as it printed it, so a reader follows a job's output with no read of its log. A batch holds at most 16384 characters, and the next one follows its answer by a quarter of a second: a job that prints faster loses its oldest output from this live view (`dropped` counts the characters; the log file keeps all). `seq` counts the job's pieces. Every piece is sent before the job's `job-ended`. Only in a container with `node` on its PATH: without it a job has its `job-ended` alone.",
       payloadSchema: SandboxJobOutput,
+      ephemeral: true,
     },
     "events.iterate.com/sandbox/job-ended": {
       description:

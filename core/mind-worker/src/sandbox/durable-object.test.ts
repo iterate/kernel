@@ -2,7 +2,7 @@
 // default. And when a start is refused (`startRefusal`): it names what to run on, and the sandbox
 // runs already or another call is starting it. And a batch of a job's output as its events.
 import { expect, test } from "vitest";
-import type { SandboxStarted } from "./contract.ts";
+import { SandboxContract, type SandboxStarted } from "./contract.ts";
 import { imageOrSnapshot, jobOutputEvents, startRefusal } from "./durable-object.ts";
 import { JOB_OUTPUT_HELD_CHARACTERS, JOB_OUTPUT_HELD_PIECES } from "./jobs.ts";
 
@@ -184,4 +184,9 @@ test.for([
   },
 ])("$name is refused", ({ job = "1", batch }) => {
   expect(() => jobOutputEvents(job, batch)).toThrow();
+});
+
+test("the sandbox's contract defines a job's output as ephemeral, as it is appended: a processor that consumes it would skip it otherwise", () => {
+  const [event] = jobOutputEvents("1", { seq: 0, pieces: [{ stream: "stdout", text: "a" }] });
+  expect(SandboxContract.eventDefinitionFor(event!.type)?.ephemeral).toBe(event!.ephemeral);
 });
