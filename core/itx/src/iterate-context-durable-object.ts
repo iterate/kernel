@@ -55,6 +55,7 @@ import {
   turnProblem,
   type OnBehalfOf,
 } from "./on-behalf-of.ts";
+import { ShareLiveState } from "./context/share-live-state.ts";
 import { normalizeControlEvent, type CoreState } from "./stream/core-processor.ts";
 import {
   callerOfStampedRequest,
@@ -491,6 +492,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       });
       this.#contextSummary.committed(events);
       this.#activityStack.committed(events, this.#durableObjectAddress.path);
+      this.#shareLiveState?.committed(events);
       // What a context says of itself for good goes to the catalog within the debounce, not at the
       // next summary that is due: a watcher of the catalog sees a new title at once (awake.ts).
       if (events.some((event) => !event.ephemeral && event.type === CONTEXT_DESCRIBED_TYPE))
@@ -1303,6 +1305,21 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     ];
   }
 
+  readonly #shareLiveState = ShareLiveState.at({
+    path: this.#durableObjectAddress.path,
+    sink: {
+      append: (event) => {
+        if (this.#stream.versionEnded()) return;
+        try {
+          this.#stream.append(event);
+        } catch {
+          // as the activity stack's: a watcher reads the seed again at the revision's gap
+        }
+      },
+    },
+    read: (afterOffset) => this.#stream.read(afterOffset, 1000),
+  });
+
   readonly #facetHost = new FacetHost({
     ctx: this.ctx,
     deployId: deployId(),
@@ -1326,6 +1343,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     causeOfCall: (call) => this.#causeNamingCaller(call),
     activitiesSnapshot: () => this.#activityStack.active(),
     activitiesLiveSnapshot: () => this.#activityStack.liveSnapshot(),
+    shareLiveState: this.#shareLiveState,
   });
 
   // A facet's code calls as the context's, so the person who called it rides the call's cause,

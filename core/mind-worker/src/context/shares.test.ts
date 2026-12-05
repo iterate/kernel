@@ -7,6 +7,8 @@ import { build } from "esbuild";
 import { Miniflare } from "miniflare";
 import { newWebSocketRpcSession } from "capnweb";
 import { COMPATIBILITY_DATE } from "iterate/compatibility-date";
+import { connectLiveState, type LiveStateItx, type LiveStateSeed } from "iterate/client";
+import type { Share } from "iterate/shares";
 import { expect, test } from "vitest";
 
 const ROOM = "/rooms/a";
@@ -214,6 +216,40 @@ test(
 
     const again = socket<Door>(runtime.ws(`/socket?path=${S1}&actor=usr_eve&name=Eve`));
     await expect(again.main.open()).rejects.toThrow(/no share of yours/);
+  },
+);
+
+test(
+  "a share's context holds its share as live state: a page's connectLiveState seeds it and takes its end as a delta",
+  { timeout: 120_000 },
+  async () => {
+    await using runtime = await mind();
+    const member = session<Member>(runtime.ws("/member"));
+    const S1 = "/shares/rooms/a/live";
+    await member.cd(S1).append({ type: CREATED, payload: share() });
+    const at = member.cd(S1) as unknown as LiveStateItx & {
+      facets: { get(name: string): { liveSnapshot(): Promise<LiveStateSeed<Share | null>> } };
+    };
+    const live = await connectLiveState<Share | null>(at, {
+      key: "share",
+      readSeed: () => at.facets.get("share").liveSnapshot(),
+    });
+    const until = async (done: (share: Share | null | undefined) => boolean) => {
+      for (let tries = 0; !done(live.store.get()) && tries < 100; tries++)
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      return live.store.get();
+    };
+    expect(await until(Boolean)).toMatchObject({ path: S1, ended: false, created: { to: "anyone" } });
+    const rev = live.store.rev();
+    await member.cd(S1).append({ type: ENDED, payload: {} });
+    expect(await until((share) => share?.ended === true)).toMatchObject({ ended: true });
+    expect(live.store.rev()).not.toBe(rev);
+    await live.dispose();
+
+    // no other context has it
+    await expect(
+      (member.cd(ROOM) as unknown as typeof at).facets.get("share").liveSnapshot(),
+    ).rejects.toThrow();
   },
 );
 

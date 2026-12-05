@@ -37,6 +37,7 @@ import {
 import { itxLoader } from "../host.ts";
 import type { Stream } from "../stream/stream.ts";
 import { CONTEXT_ACTIVITIES_FACET } from "./context-activity-stack.ts";
+import { SHARE_FACET, type ShareLiveState } from "./share-live-state.ts";
 import {
   walkSteps,
   awaitAnswerReleasedIfRejected,
@@ -130,6 +131,8 @@ type FacetHostDeps = {
   causeOfCall: (call: string) => Cause | undefined | Promise<Cause | undefined>;
   activitiesSnapshot?: () => ContextActivity[];
   activitiesLiveSnapshot?: () => { rev: number; state: ContextActivity[] };
+  // a share's context alone (./share-live-state.ts)
+  shareLiveState?: Pick<ShareLiveState, "liveSnapshot" | "liveChangesSince">;
 };
 
 // answered from the processor's reduce, after the deliveries its context owes it
@@ -798,6 +801,24 @@ export class FacetHost {
             value: {
               snapshot: () => this.#deps.activitiesSnapshot?.() ?? [],
               liveSnapshot: () => this.#deps.activitiesLiveSnapshot?.() ?? { rev: 0, state: [] },
+            },
+            receiver: undefined,
+          },
+          itxExpressionSteps,
+        )
+      ).value;
+    }
+    const share = name === SHARE_FACET ? this.#deps.shareLiveState : undefined;
+    if (share) {
+      if (spec) throw new Error(`"${name}" is this share's own state — never a facet name here`);
+      if (byPerson)
+        throw codedError("FORBIDDEN", `facet "${name}": does not offer a person view`);
+      return (
+        await walkSteps(
+          {
+            value: {
+              liveSnapshot: () => share.liveSnapshot(),
+              liveChangesSince: (rev: number) => share.liveChangesSince(rev),
             },
             receiver: undefined,
           },
