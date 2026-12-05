@@ -123,6 +123,8 @@ export interface Door {
   proposeActRule: SecretsService["proposeActRule"];
   /** Whether `email` is a member of the mind now, as the auth Worker knows it (`AuthService`). */
   isMember(email: string): Promise<boolean>;
+  /** The mind's members now (`AuthService.memberList`). */
+  memberList: AuthService["memberList"];
   proposeStatement: AuthService["proposeStatement"];
   /** A statement for another mind, signed with this mind's key (`AuthService.sign` with `mind`):
    *  never one for the Cloud, which reads a statement with no `from`. */
@@ -231,6 +233,10 @@ export interface AuthService {
     | { refused: "host" | "rate" | "session-rate"; facts: Facts }
   >;
   isMember(email: string): Promise<boolean>;
+  /** THE MIND'S MEMBERS NOW whom the sign-in has met: every person with a row of `users` (a first
+   *  proof of their address made it) who is a member now (`isMember`), at most 500. A member by
+   *  an owner pattern who never signed in is not among them. */
+  memberList(): Promise<{ userId: string; email: string }[]>;
   /** `cookie` is the request's `Cookie` header on the issuer's origin; null when signed out.
    *  `expiresAt`: when the browser's session ends, in Unix seconds, as a token's. */
   browserSession(cookie: string | null): Promise<{

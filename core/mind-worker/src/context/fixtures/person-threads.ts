@@ -41,6 +41,11 @@ defineItxHost({
   firstPartyFacets: {},
   roots: {
     kv: { description: "the mind's strings", build: () => ({ get: (key: string) => KV[key] ?? null }) },
+    // the mind's members, as the mind's own host has the root (core/mind-worker/src/itx-host.ts)
+    members: {
+      description: "the mind's members",
+      build: () => ({ list: () => [{ userId: member.principal.actor, email: member.principal.email }] }),
+    },
     repos: {
       description: "the mind's repos",
       build: () => ({

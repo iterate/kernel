@@ -56,6 +56,10 @@
 // its words, and a row that listed `agent/context-added` would let a person write any words into
 // the model's input.
 //
+// WHOM THE PERSON MAY RING. `ringable()` on the view of the app's own context answers every member
+// of the mind, as a person reads people: `{ actor, name }` (Jonas, 4 Dec 2026: "guests should be
+// super privileged"). The ring itself is the context's contract's, appended as any other fact.
+//
 // WHAT THE PERSON READS OF OTHER PEOPLE. A person who is no member (a guest among them) reads
 // other people by what a page draws them with, and by nothing that is theirs alone
 // (`asAPersonReads`): an id to group by, a name, whether they are a guest. Every answer of the
@@ -259,11 +263,13 @@ type Admitted = () => Promise<void>;
  *  none: the app named a context that is.
  *  `thread`: the view of the thread on the message at that offset.
  *  `contextRows`: a thread's: the processors' rows of the context it hangs on (WHAT THE VIEW
- *  APPENDS, above). */
+ *  APPENDS, above).
+ *  `ringable`: the app's own context's: the mind's members (WHOM THE PERSON MAY RING, above). */
 type Under = {
   entered?: Admitted;
   thread?: (anchor: number) => PersonContextRpcTarget;
   contextRows?: () => Promise<unknown>;
+  ringable?: () => Promise<{ actor: string; name: string }[]>;
 };
 
 /** A page's live callback as capnweb hands it over: a callable stub (context/rpc-stub-relay.ts
@@ -283,6 +289,7 @@ export class PersonContextRpcTarget extends RpcTarget {
   readonly #admitted: Admitted;
   readonly #thread: Under["thread"];
   readonly #contextRows: Under["contextRows"];
+  readonly #ringable: Under["ringable"];
   /** The view modules that the kinds' files which this view has read import: `<repo>\n<path>`. */
   readonly #viewModules = new Set<string>();
   /** The one read of every kind's file, which each ask for a view module not yet seen awaits. */
@@ -307,6 +314,7 @@ export class PersonContextRpcTarget extends RpcTarget {
     this.#admitted = admitted;
     this.#thread = under.thread;
     this.#contextRows = under.contextRows;
+    this.#ringable = under.ringable;
     // Before each call into the context, here, so no method below can leave it out.
     const { entered } = under;
     this.#context = {
@@ -343,6 +351,13 @@ export class PersonContextRpcTarget extends RpcTarget {
    *  `threads` (THE THREADS UNDER IT, above); any other path is refused. */
   cd(path: unknown): PersonContextRpcTarget {
     return this.#viewAt(path, "cd");
+  }
+
+  /** The mind's members, as a person reads people (WHOM THE PERSON MAY RING, above). */
+  ringable(): Promise<{ actor: string; name: string }[]> {
+    if (!this.#ringable)
+      throw codedError("FORBIDDEN", "ringable() is a call of the view of the app's own context");
+    return this.#ringable();
   }
 
   /** Who this socket's person is, the one context it reaches, and the name under which they lend
@@ -915,11 +930,14 @@ export async function personItxSession(args: {
           under,
         );
       };
-      if (!threads) return viewOf(path, teardown);
+      const ringable = async () =>
+        ringableOf(await context.cd(path).invoke(["itx", "builtins", "members", ["list"]]));
+      if (!threads) return viewOf(path, teardown, { ringable });
       // One view for a thread, made at its first `cd`. Its subscriptions and lends are its own
       // and end with the session, as the context's do.
       const open = new Map<number, PersonContextRpcTarget>();
       return viewOf(path, teardown, {
+        ringable,
         thread: (anchor) => {
           const held = open.get(anchor);
           if (held) return held;
@@ -1381,6 +1399,17 @@ function jsonAnswerOf(answer: unknown, call: string): unknown {
   });
   // a plain error: the fault is the facet's, not the page's input
   throw new Error(refusal);
+}
+
+/** The mind's members (`members.list()`) as a person reads people: an id and a name. */
+export function ringableOf(members: unknown): { actor: string; name: string }[] {
+  return Array.isArray(members)
+    ? (members as { userId?: unknown; email?: unknown }[]).flatMap(({ userId, email }) =>
+        typeof userId === "string" && typeof email === "string"
+          ? [{ actor: userId, name: nameInEmail(email) }]
+          : [],
+      )
+    : [];
 }
 
 /** The types that the processors' rows of a context let a person append, from `processors.list()`. */

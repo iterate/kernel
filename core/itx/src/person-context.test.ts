@@ -21,6 +21,7 @@ import {
   socketEndOf,
   principalOf,
   readsOf,
+  ringableOf,
   threadBornOf,
   threadUnder,
 } from "./person-context.ts";
@@ -1007,6 +1008,25 @@ test("a thread's view appends what a row of the thread or of its context lists, 
   expect(contextRows).toHaveBeenCalledTimes(3);
   expect(context.invoke).toHaveBeenCalledWith(["itx", "builtins", "processors", ["list"]]);
   expect(asPerson).toHaveBeenCalledTimes(2);
+});
+
+test("ringable() answers the members on the view of the app's own context, and on no other view", async () => {
+  const ringable = vi.fn(async () => [{ actor: "usr_1", name: "ada" }]);
+  expect(await view(undefined, undefined, BOB, { ringable }).target.ringable()).toEqual([
+    { actor: "usr_1", name: "ada" },
+  ]);
+  expect(refusalOf(() => view(undefined, undefined, BOB).target.ringable())).toBe("FORBIDDEN");
+});
+
+test("the ringable members are the mind's, each by an id and a name, and never an address", () => {
+  expect(
+    ringableOf([
+      { userId: "usr_1", email: "ada.lovelace@example.org" },
+      { userId: "usr_2" },
+      "usr_3",
+    ]),
+  ).toEqual([{ actor: "usr_1", name: "ada.lovelace" }]);
+  expect(ringableOf("no list")).toEqual([]);
 });
 
 test.for<{ name: string; event: unknown }>([

@@ -3035,7 +3035,11 @@ export interface IterateContextApi {
   /** WHO IS A MEMBER OF THE MIND NOW, as the stack's sign-in knows it: the addresses its config
    *  names and the members an owner added. `has(email)` answers true or false. The mind's own
    *  code asks it to decide whose words from outside, such as a chat message, are a member's. */
-  members: { has(email: string): Promise<boolean> };
+  members: {
+    has(email: string): Promise<boolean>;
+    /** The members now whom the sign-in has met (`AuthService.memberList`), at most 500. */
+    list(): Promise<{ userId: string; email: string }[]>;
+  };
   /** The mind's email, `<slug>@iterate.app` (core/lib/src/email.ts has its events and
    *  threads). `send` answers the `email/sent` event. */
   email: {

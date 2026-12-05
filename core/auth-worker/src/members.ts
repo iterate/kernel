@@ -51,6 +51,23 @@ export async function isMember(env: Env, email: string): Promise<boolean> {
   return !(await isBlocked(env, email));
 }
 
+const MEMBER_LIST_MOST = 500;
+
+/** `AuthService.memberList`: the people of `users` who are members now. */
+export async function memberList(env: Env): Promise<{ userId: string; email: string }[]> {
+  const { results } = await env.DB.prepare(
+    "select id, email from users where email like '%@%' order by email limit ?1",
+  )
+    .bind(MEMBER_LIST_MOST * 4)
+    .all<{ id: string; email: string }>();
+  const members = await Promise.all(
+    results.map(async ({ id, email }) =>
+      (await isMember(env, email)) ? [{ userId: id, email }] : [],
+    ),
+  );
+  return members.flat().slice(0, MEMBER_LIST_MOST);
+}
+
 /** A MEMBER WHOM SOMETHING NAMES BY ADDRESS: an owner in `ownerEmails`, or a row of `/members`.
  *  Never one by a pattern. What predates the patterns asks this (./oauth.ts `grantIsMembers`). */
 export async function isMemberByName(env: Env, email: string): Promise<boolean> {

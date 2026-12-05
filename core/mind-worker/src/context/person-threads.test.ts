@@ -168,6 +168,18 @@ test(
   },
 );
 
+// WHOM THE PERSON MAY RING: every member of the mind, by an id and a name, never an address.
+test(
+  "a guest reads the mind's members as ringable, by an id and a name",
+  { timeout: 60_000 },
+  async () => {
+    await using runtime = await mind();
+    const guest = session<View>(runtime, "/guest?threads=1").itx;
+    expect(await guest.ringable()).toEqual([{ actor: MEMBER_ACTOR, name: "member" }]);
+    expect(JSON.stringify(await guest.ringable())).not.toContain("@");
+  },
+);
+
 // A page reads the log and then follows from where its read ended (@iterate-com/stdlib ui/live
 // `followContext`), and so does a reconnect from its cursor. The kernel pushes a lent callback what
 // is committed from the lend on, to a member's page as well: what the log held before is the page's
@@ -319,6 +331,7 @@ type Member = {
 type View = {
   cd(path: string): View;
   append(event: Event): Promise<unknown>;
+  ringable(): Promise<{ actor: string; name: string }[]>;
   whoami(): Promise<{ path: string }>;
   readEvents(afterOffset: number, limit: number): Promise<{ events: Event[] }>;
   subscribe(input: {

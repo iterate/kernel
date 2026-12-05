@@ -3,8 +3,8 @@ import { expect, test } from "vitest";
 import { browserSessionsFake } from "./browser-sessions-fake.ts";
 import { sessionCookie } from "./cookies.ts";
 import type { Env } from "./env.ts";
-import { membersResponse } from "./members.ts";
-import { configVars, keyRows, stackKeyPair } from "./test-support.ts";
+import { memberList, membersResponse } from "./members.ts";
+import { configVars, keyRows, sqliteStack, stackKeyPair } from "./test-support.ts";
 
 const LINK = "events.iterate.com/account/member-link-made";
 const REMOVE_KEYS = "events.iterate.com/account/member-keys-removed";
@@ -343,3 +343,25 @@ async function stackOf({
     },
   };
 }
+
+test("the member list is the people of users who are members now: by address, added, or by a pattern and not blocked", async () => {
+  const { env, db } = sqliteStack({ ownerEmailPatterns: ["*@team.example.org"] });
+  db.exec(`insert into users (id, email) values
+    ('user_owner', 'owner@example.net'),
+    ('user_added', 'added@example.org'),
+    ('user_ada', 'ada@team.example.org'),
+    ('user_cut', 'cut@team.example.org'),
+    ('user_mailed', 'stranger@example.org'),
+    ('user_guest', 'guest:abc')`);
+  db.exec(
+    "insert into members (email, added_by, added_at) values ('added@example.org', 'owner@example.net', 1)",
+  );
+  db.exec(
+    "insert into blocked (email, blocked_by, blocked_at) values ('cut@team.example.org', 'owner@example.net', 1)",
+  );
+  expect(await memberList(env)).toEqual([
+    { userId: "user_ada", email: "ada@team.example.org" },
+    { userId: "user_added", email: "added@example.org" },
+    { userId: "user_owner", email: "owner@example.net" },
+  ]);
+});

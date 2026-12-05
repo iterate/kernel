@@ -270,6 +270,10 @@ export class Door extends WorkerEntrypoint<Env, DoorProps> implements DoorServic
     return this.env.AUTH.isMember(email);
   }
 
+  async memberList() {
+    return this.env.AUTH.memberList();
+  }
+
   async proposeStatement(input: Parameters<DoorService["proposeStatement"]>[0]) {
     return this.env.AUTH.proposeStatement(input);
   }

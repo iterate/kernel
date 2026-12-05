@@ -119,8 +119,11 @@ defineItxHost({
       ...libraryRoots,
       members: {
         description:
-          "who is a member of the mind now, as its sign-in knows it: `members.has(email)` answers true or false",
-        build: () => ({ has: (email: string) => env.DOOR.isMember(String(email)) }),
+          "who is a member of the mind now, as its sign-in knows it: `members.has(email)` answers true or false; `members.list()` → [{ userId, email }], the members whom the sign-in has met",
+        build: () => ({
+          has: (email: string) => env.DOOR.isMember(String(email)),
+          list: () => env.DOOR.memberList(),
+        }),
       },
       kv: {
         description:

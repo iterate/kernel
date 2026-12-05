@@ -11,7 +11,7 @@ import { guestHostSessionOf, hostSessionOf } from "./host-code.ts";
 import { authResponse } from "./http.ts";
 import { identityFactsDelivered, identityFactsToDeliver, identityLogResponse } from "./identity.ts";
 import { verifiedStatement } from "./keys.ts";
-import { isMember, isMemberSession } from "./members.ts";
+import { isMember, isMemberSession, memberList } from "./members.ts";
 import { mindOfSignedRequest } from "./mind-fetch.ts";
 import { enrolledHere } from "./minds.ts";
 import { hostClientOf, mindOfToken } from "./oauth.ts";
@@ -42,6 +42,10 @@ export class Auth extends WorkerEntrypoint<Env> implements AuthService {
 
   async isMember(email: Parameters<AuthService["isMember"]>[0]) {
     return isMember(this.env, email);
+  }
+
+  async memberList() {
+    return memberList(this.env);
   }
 
   async browserSession(cookie: Parameters<AuthService["browserSession"]>[0]) {
