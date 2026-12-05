@@ -2112,8 +2112,9 @@ export type CatalogCursor = {
  *  new `gen` counts its revisions anew.
  *
  *  ONE WRITE IS ONE BATCH, of any size. A write that changes several watches of one session sends
- *  one frame to each, and every frame but the last says `more: true`: a watcher that joins two
- *  watches applies the frames of a batch together, and never sees half of a write. */
+ *  one frame to each, and `more: true` is on every frame but the last of the watch's group (the
+ *  watch's `options.group`; the watches that name none are one group): a watcher that joins two
+ *  watches of one group applies the frames of a batch together, and never sees half of a write. */
 export type CatalogFrame<Row = CatalogRow> = {
   gen: string;
   rev: number;
@@ -2746,6 +2747,12 @@ export interface IterateContextApi {
    *  in no named field. The fields are cut at the session's end: the catalog keeps one window
    *  for a query, whatever each watcher reads of it.
    *
+   *  `options.group` (1 to 64 characters) PUTS THE WATCH IN A GROUP of the session's watches:
+   *  `more` is counted within it, so a module that joins its own watches draws at the frame
+   *  without `more`, whatever other modules of the session watch. Two modules that pick one name
+   *  share its `more`: a module picks a name of its own. A watch keeps its group when
+   *  the catalog is asked again after a dropped socket.
+   *
    *  `watches()` answers who watches what: it names the paths and the facts that other
    *  sessions ask for, so it is a session's call too, and loaded code is refused (`FORBIDDEN`). */
   contexts: {
@@ -2764,7 +2771,7 @@ export interface IterateContextApi {
               : CatalogRow
         >,
       ) => void,
-      options?: { cursor?: CatalogCursor; fields?: Fields },
+      options?: { cursor?: CatalogCursor; fields?: Fields; group?: string },
     ): Promise<{ ended(): Promise<string>; [Symbol.dispose](): void }>;
     watches(options?: {
       verify?: boolean;

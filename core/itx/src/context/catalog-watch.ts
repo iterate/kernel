@@ -52,6 +52,7 @@ const KEEPALIVE_EVERY_MS = 5_000;
 /** The most fields that a watch names, and the most characters of one name. */
 const FIELDS_LIMIT = 32;
 const FIELD_CHARS = 120;
+const GROUP_CHARS = 64;
 
 const WatchOptions = z
   .strictObject({
@@ -67,6 +68,7 @@ const WatchOptions = z
       .min(1)
       .max(FIELDS_LIMIT)
       .optional(),
+    group: z.string().min(1).max(GROUP_CHARS).optional(),
   })
   .optional();
 
@@ -112,7 +114,12 @@ function cutRow(row: unknown, fields: RowFields): Record<string, unknown> {
  *  context's own table, as `contexts.list` is, so who may list may watch. A ticket is data: it
  *  opens nothing, and whoever else reads one has what it sent. */
 export type CatalogWatchTicket = {
-  $itxCatalogWatch: { query: CatalogQuery; cursor?: CatalogCursor; fields?: string[] };
+  $itxCatalogWatch: {
+    query: CatalogQuery;
+    cursor?: CatalogCursor;
+    fields?: string[];
+    group?: string;
+  };
 };
 
 /** WHO MAY WATCH, AND WHO MAY ASK WHAT IS WATCHED: a session that is no code's (a member's, or
@@ -133,7 +140,7 @@ export function catalogWatchTicket(query: unknown, options: unknown): CatalogWat
   if (!parsed.success)
     throw codedError(
       "INVALID_INPUT",
-      `contexts.watch(query, onFrame, { cursor?, fields? }) is a session's call: the callback stays at the session's end, and the options are a cursor and the fields of a row that the watcher reads (at most ${FIELDS_LIMIT} names, as "activeMs" or "metadata.status"). Loaded code reads the catalog with contexts.list(options)`,
+      `contexts.watch(query, onFrame, { cursor?, fields?, group? }) is a session's call: the callback stays at the session's end, and the options are a cursor, the fields of a row that the watcher reads (at most ${FIELDS_LIMIT} names, as "activeMs" or "metadata.status"), and the group whose frames of one write end with one frame that has no "more" (a name of 1 to ${GROUP_CHARS} characters). Loaded code reads the catalog with contexts.list(options)`,
     );
   try {
     normalizeQuery(query);
@@ -148,6 +155,7 @@ export function catalogWatchTicket(query: unknown, options: unknown): CatalogWat
       query: query as CatalogQuery,
       cursor: parsed.data?.cursor as CatalogCursor | undefined,
       fields: parsed.data?.fields,
+      group: parsed.data?.group,
     },
   };
 }
@@ -182,6 +190,9 @@ type FrameCallback = ((frame: CatalogFrame<unknown>) => unknown) & { dup?(): Fra
 type Watch = {
   query: CatalogQuery;
   onFrame: FrameCallback;
+  /** `more` on a frame of a write says that a later frame of that write goes to a watch of this
+   *  group. The watches that name none are one group. */
+  group: string | undefined;
   /** Of the watch's last frame: a change must follow it. */
   gen: string;
   rev: number;
@@ -261,7 +272,7 @@ export class CatalogWatchRelay {
    *  the catalog's reason when it refuses the query. */
   async watch(ticket: CatalogWatchTicket, onFrame: FrameCallback): Promise<CatalogWatchHandle> {
     if (this.#over) throw unavailableError("disconnected", "contexts.watch: the session ended");
-    const { query, cursor, fields } = ticket.$itxCatalogWatch;
+    const { query, cursor, fields, group } = ticket.$itxCatalogWatch;
     // dup first: the stub is the call's alone, and a watch outlives the call
     const callback = onFrame.dup ? onFrame.dup() : onFrame;
     const sub = `w${(this.#names += 1).toString(36)}`;
@@ -270,6 +281,7 @@ export class CatalogWatchRelay {
     const watch: Watch = {
       query,
       onFrame: callback,
+      group,
       gen: "",
       rev: -1,
       cut: fields && { fields: rowFields(fields), sent: new Map(), rev: -1 },
@@ -508,13 +520,15 @@ export class CatalogWatchRelay {
           });
       }
       // ONE WRITE IS ONE BATCH, however many messages the catalog cut it into: its frames go
-      // when the last message has come. `more` is over the frames that go: the last one to go
-      // ends the batch, whatever the catalog held for a watch that is gone or is asked again.
+      // when the last message has come. `more` is over the frames that go, within a group: the
+      // last one of a group to go ends its batch, whatever the catalog held for a watch that is
+      // gone or is asked again.
       if (message.more) return;
       const batch = this.#heldFrames.filter(({ sub, watch }) => this.#watches.get(sub) === watch);
       this.#heldFrames = [];
+      const lastOfGroup = new Map(batch.map(({ watch }, at) => [watch.group, at]));
       batch.forEach(({ watch, frame }, at) =>
-        this.#send(watch, at < batch.length - 1 ? { ...frame, more: true } : frame),
+        this.#send(watch, at < lastOfGroup.get(watch.group)! ? { ...frame, more: true } : frame),
       );
       return;
     }

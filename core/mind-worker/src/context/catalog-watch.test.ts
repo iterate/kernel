@@ -129,6 +129,50 @@ test.for([
   },
 );
 
+test(
+  "a watch's group counts `more` within it: a join's last frame ends its batch, whatever watch of the session comes after",
+  { timeout: 60_000 },
+  async () => {
+    await using runtime = await mind();
+    using itx = await session(runtime, "/");
+    await described(itx, "/tasks/one", { status: "open" });
+    await listed(itx, { "/tasks/one": "open" });
+    await quiet(itx);
+    const writes: [name: string, more: boolean][][] = [];
+    let write: [string, boolean][] = [];
+    const take = (name: string) => (frame: CatalogFrame) => {
+      if (frame.type !== "change") return;
+      write.push([name, frame.more === true]);
+      if (write.length < 3) return;
+      writes.push(write);
+      write = [];
+    };
+    const join = { group: "join" };
+    using _open = await itx.contexts.watch({ where: { status: "open" } }, take("open"), join);
+    using _byPath = await itx.contexts.watch(
+      { under: "/tasks", order: "path" },
+      take("byPath"),
+      join,
+    );
+    using _key = await itx.contexts.watch({ keys: ["/tasks/one"] }, take("key"));
+    for (let round = 1; round <= 3; round++) {
+      await described(itx, "/tasks/one", { status: "open", title: `Renamed ${round}` });
+      await listed(itx, { "/tasks/one": "open" });
+      await quiet(itx);
+    }
+    await until(() => writes.length >= 3);
+    for (const frames of writes) {
+      const joined = frames.filter(([name]) => name !== "key");
+      expect(joined.map(([, more]) => more)).toEqual([true, false]);
+      expect(frames.find(([name]) => name === "key")).toEqual(["key", false]);
+    }
+    for (const group of ["", "x".repeat(65), 7])
+      await expect(
+        itx.contexts.watch({ keys: ["/tasks/one"] }, () => {}, { group } as never),
+      ).rejects.toThrow(/group/);
+  },
+);
+
 test.for([
   { ends: "the mind's own Worker", path: "/page" },
   { ends: "the boundary", path: "/" },
@@ -314,7 +358,7 @@ type Session = Disposable & {
     watch<Row = CatalogRow>(
       query: CatalogQuery,
       onFrame: (frame: CatalogFrame<Row>) => void,
-      options?: { cursor?: CatalogCursor; fields?: string[] },
+      options?: { cursor?: CatalogCursor; fields?: string[]; group?: string },
     ): Promise<Disposable>;
     watches(options?: { verify?: boolean; plans?: boolean }): Promise<CatalogWatches>;
   };
