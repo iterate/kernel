@@ -3,7 +3,7 @@
 // exists so a module whose only platform dependency is a base class (RpcTarget, WorkerEntrypoint,
 // DurableObject) can load in plain Node without a per-file `vi.mock("cloudflare:workers")`
 // (iterate/no-vi-mock). It proves nothing about the runtime: class bodies never run as Workers
-// here, and `env` starts empty; a test may fill it with the bindings the module reads
+// here, and `env` and `exports` start empty; a test may fill them with what the module reads
 // (packages/ui's src/apps/server.test.ts). Behaviour that needs workerd is not tested here.
 // Types still come from @cloudflare/workers-types; the alias
 // replaces the module at run time only.
@@ -30,6 +30,7 @@ export class DurableObject<Env = unknown> {
   }
 }
 export const env = {};
+export const exports = {};
 /** The runtime keeps the invocation alive until the promise settles; Node runs it to the end. A test
  *  replaces `waitUntil.hold` (vi.spyOn) to see what a module hands over, or to throw as a runtime
  *  with no invocation to hold would. */

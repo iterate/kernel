@@ -2,7 +2,7 @@
 // about the content changes, you must use a new ID" (developers.cloudflare.com/dynamic-workers). So a
 // source is its modules (keyed by content hash) or an expression that produces them, which must
 // name a `cacheKey`: hashing the expression would be the stale-code trap.
-import { env, waitUntil } from "cloudflare:workers";
+import { env, exports, waitUntil } from "cloudflare:workers";
 import {
   contentHashOfWorkerModules,
   isWorkerModules,
@@ -25,6 +25,7 @@ import {
   type ResolutionCache,
   type ResolveOptions,
 } from "./module-resolution.ts";
+import type { LoadedTailProps } from "./loaded-tail.ts";
 import { SharedProductions } from "./shared-productions.ts";
 
 // The expiry bounds a caller's key that does not keep "same key ⇒ same code".
@@ -447,6 +448,7 @@ export async function prepareConfinedWorker(
         modules: loaderModules(worker.modules),
         env: {},
         globalOutbound: null,
+        tails: [loadedTail({ where, loaderId, loadedBy: opts.iterateContextName })],
       };
     });
   return {
@@ -460,6 +462,11 @@ export async function prepareConfinedWorker(
     },
   };
 }
+
+// `exports` is typed from the main module (../worker.ts), which imports this file
+const loadedTail = (props: LoadedTailProps) =>
+  (exports as unknown as { LoadedWorkerTail(options: { props: LoadedTailProps }): Fetcher })
+    .LoadedWorkerTail({ props });
 
 const moduleCacheFailed =
   (opts: Pick<PrepareConfinedWorkerOptions, "iterateContextName" | "where">, action: "get" | "put") =>

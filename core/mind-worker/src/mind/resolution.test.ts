@@ -1,4 +1,4 @@
-import { env } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { unavailableError } from "core-itx";
 import type { ItxExpression } from "iterate/expression";
 import { failureKind } from "iterate/platform-retry";
@@ -56,6 +56,7 @@ beforeEach(() => {
       }),
     },
   });
+  Object.assign(exports, { LoadedWorkerTail: () => ({}) });
 });
 
 const FILES = {

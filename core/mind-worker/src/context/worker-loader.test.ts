@@ -1,7 +1,7 @@
 // worker-loader.test.ts — a burst of contexts that start cold on one source EXPRESSION, as
 // `prepareConfinedWorker` serves them in one isolate: who shares a loaded worker, and how often
 // the producer runs.
-import { env } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import type { ItxExpression } from "iterate/expression";
 import { beforeEach, expect, test, vi } from "vitest";
 import { prepareConfinedWorker } from "./worker-loader.ts";
@@ -27,6 +27,7 @@ beforeEach(() => {
     },
     LOADER: { get: (_id: string, code: () => Promise<unknown>) => ({ code }) },
   });
+  Object.assign(exports, { LoadedWorkerTail: () => ({}) });
 });
 
 const TREE = {
