@@ -248,6 +248,19 @@ test("a member's page gets its socket, the mind's issuer, one mind and the platf
   expect(ask("/app.js")).toBeNull();
 });
 
+// The control-plane hostname may be the zone's apex or one label under it, so the zone is said on
+// its own and never cut from a hostname.
+test("mindZone reads the zone the platform said, and throws on a request it did not hand over", () => {
+  const at = (headers: Record<string, string>) =>
+    new Request("https://shop.example.org/chat", { headers });
+  expect(
+    auth.mindZone(
+      at({ "x-iterate-control-plane-hostname": "example.co.uk", "x-iterate-mind-zone": "example.co.uk" }),
+    ),
+  ).toBe("example.co.uk");
+  expect(() => auth.mindZone(at({}))).toThrow("x-iterate-mind-zone");
+});
+
 // A person's view of one context: the app names the context, the platform serves the socket.
 test("personItx asks the platform to serve a signed-in person's socket, rooted at the path", () => {
   const answer = auth.personItx(

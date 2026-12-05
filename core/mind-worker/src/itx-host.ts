@@ -8,7 +8,7 @@ import { contextAt, defineItxHost, type ItxHostRoot } from "core-itx";
 import { EmailContract } from "iterate/email";
 import { INTEGRATIONS_PATH, IntegrationRegistryContract } from "iterate/integrations";
 import { controlPlaneOriginOf } from "iterate/mind-config";
-import { ITERATE_CONTROL_PLANE_HOSTNAME_HEADER } from "iterate/mind-ingress";
+import { ITERATE_CONTROL_PLANE_HOSTNAME_HEADER, ITERATE_MIND_ZONE_HEADER } from "iterate/mind-ingress";
 import { tracedModelCall } from "./agent-spans.ts";
 import { mindWorkerConfigOf } from "./config.ts";
 import { APPROVALS_ROOT_DESCRIPTION, approvalsRoot } from "./context/approvals.ts";
@@ -100,6 +100,7 @@ defineItxHost({
   // name another hostname as the mind's issuer (iterate/sdk `auth.controlPlaneHostname`).
   loadedCodeRequestHeaders: () => ({
     [ITERATE_CONTROL_PLANE_HOSTNAME_HEADER]: config().controlPlaneHostname,
+    [ITERATE_MIND_ZONE_HEADER]: config().zones[0]!,
   }),
   egress: (request, { path, signFor }) =>
     signFor

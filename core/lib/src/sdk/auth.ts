@@ -14,6 +14,7 @@ import {
 } from "../principal.ts";
 import {
   ITERATE_CONTROL_PLANE_HOSTNAME_HEADER,
+  ITERATE_MIND_ZONE_HEADER,
   ITERATE_SERVE_ADMITS_HEADER,
   ITERATE_SERVE_THREADS_HEADER,
   ITERATE_SERVE_CONTEXT_HEADER,
@@ -325,6 +326,17 @@ export const auth = {
         `This request has no ${ITERATE_CONTROL_PLANE_HOSTNAME_HEADER}: the platform did not hand it to this code.`,
       );
     return controlPlaneHostname;
+  },
+  /** THE MIND'S FIRST ZONE, as the mind Worker says it beside the control-plane hostname
+   *  (iterate/mind-ingress `ITERATE_MIND_ZONE_HEADER`): its apps' domain, so the mind's module
+   *  server is `https://esm.<zone>`. Throws for a request that the platform did not hand over. */
+  mindZone(request: Request): string {
+    const zone = request.headers.get(ITERATE_MIND_ZONE_HEADER);
+    if (!zone)
+      throw new Error(
+        `This request has no ${ITERATE_MIND_ZONE_HEADER}: the platform did not hand it to this code.`,
+      );
+    return zone;
   },
   /** WHAT A MEMBER'S PAGE OF @iterate-com/ui ASKS OF ITS APP'S HOST, or null for any other path:
    *  `/itx`, its socket (`auth.itx`), and the three answers its shell's sidebar asks under

@@ -11,6 +11,12 @@
  *  every context, and whoever made the request. */
 export const ITERATE_CONTROL_PLANE_HOSTNAME_HEADER = "x-iterate-control-plane-hostname";
 
+/** THE MIND'S FIRST ZONE, beside its control-plane hostname and set the same way: the domain whose
+ *  hosts serve the mind's apps (`esm.<zone>`, `tasks.<zone>`). The control-plane hostname may be
+ *  the zone itself, so an app takes the zone from here (iterate/sdk `auth.mindZone`) and never
+ *  cuts it from either hostname. */
+export const ITERATE_MIND_ZONE_HEADER = "x-iterate-mind-zone";
+
 /** WHAT A CONFIG WORKER'S ANSWER ASKS THE PLATFORM TO SERVE IN ITS PLACE, on a mind host:
  *  `itx` is the member's own itx over a WebSocket (iterate/sdk `auth.itx`), and `person-itx` a
  *  signed-in person's narrow view of one context (iterate/sdk `auth.personItx`), the context that
