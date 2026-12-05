@@ -1379,6 +1379,8 @@ export function asAFacetIsTold(
  *  - A LIVE STATE'S DELTA (`{ from, to, patch }`) whose patch names any of this is sent with no
  *    patch, which tells the page to read the state again (core/lib `LiveStateDelta`): the state
  *    it reads is one read this way, and a patch made against the whole state may not fit it.
+ *    So is a facet's `liveChangesSince` answer (`{ rev, from, patch }`): the page then reads the
+ *    seed (core/lib client `readIntoStore`).
  *  Nothing else changes, and a value with none of this comes back as the same object. */
 export function asAPersonReads(value: unknown, viewer: string): unknown {
   if (Array.isArray(value)) {
@@ -1570,11 +1572,15 @@ function personAppendsOf(rows: unknown): Set<string> {
 /** Who someone is, as the platform stamps them: an object with their id in `actor`. */
 const namesSomeone = (value: Record<string, unknown>) => typeof value.actor === "string";
 
-/** A live state's delta that carries its patch (core/lib `LiveStateDelta`). */
+/** A live state's delta that carries its patch (core/lib `LiveStateDelta`, `{ from, to, patch }`),
+ *  or the patch form of what a facet says changed since a revision (`LiveStateChanges`,
+ *  `{ rev, from, patch }`). */
 const isLiveStateDelta = (
   value: Record<string, unknown>,
 ): value is Record<string, unknown> & { patch: unknown[] } =>
-  Array.isArray(value.patch) && typeof value.from === "number" && typeof value.to === "number";
+  Array.isArray(value.patch) &&
+  typeof value.from === "number" &&
+  (typeof value.to === "number" || typeof value.rev === "number");
 
 const PatchOperation = z.object({ path: z.string() });
 

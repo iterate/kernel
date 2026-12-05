@@ -842,6 +842,17 @@ test("a live state's delta that names what a person does not read comes with no 
     });
 });
 
+test("a facet's changes since a revision whose patch names what a person does not read come with no patch", () => {
+  const leak = {
+    rev: 8,
+    from: 7,
+    patch: [{ op: "replace", path: "/people/user_1/email", value: "ada@example.com" }],
+  };
+  expect(asAPersonReads(leak, EVE.actor)).toEqual({ rev: 8, from: 7, patch: null });
+  const plain = { rev: 8, from: 7, patch: [{ op: "replace", path: "/n", value: 2 }] };
+  expect(asAPersonReads(plain, EVE.actor)).toBe(plain);
+});
+
 test("a member who opens the view reads what a member reads; anyone else reads as a person", () => {
   const person = { userId: EVE.actor, email: EVE.email, name: EVE.name, method: "email" as const };
   const request = (headers: Record<string, string>) =>

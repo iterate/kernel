@@ -319,6 +319,34 @@ test(
   },
 );
 
+// A FACET'S LIVE STATE (core/itx/src/person-context.ts `asAPersonReads`): its seed is read as the
+// guest reads it, and so is what changed since a revision. A patch made against the whole state
+// that writes an address comes with no patch, and the page reads the seed again.
+test(
+  "a guest reads a facet's live state and what changed in it since a revision, with no address in either",
+  { timeout: 60_000 },
+  async () => {
+    await using runtime = await mind();
+    const member = session<Member>(runtime, "/member").itx.cd(ROOM);
+    await member.append({ type: JOINED, payload: { actor: "user_ada", email: "ada@example.com" } });
+    const guest = session<View>(runtime, "/guest").itx;
+    const seed = (await guest.invoke("itx.facets.get('roster').liveSnapshot()")) as {
+      rev: number;
+      state: unknown;
+    };
+    expect(seed.state).toEqual({ people: { user_ada: { actor: "user_ada", name: "ada" } } });
+
+    await member.append({ type: JOINED, payload: { actor: "user_ada", email: "ada@new.example" } });
+    const changes = await guest.invoke(`itx.facets.get('roster').liveChangesSince(${seed.rev})`);
+    expect(JSON.stringify(changes)).not.toContain("@");
+    expect(changes).toEqual({ rev: expect.any(Number), from: seed.rev, patch: null });
+    // the member reads the patch itself
+    expect(
+      await member.facets.get("roster").liveChangesSince(seed.rev),
+    ).toMatchObject({ from: seed.rev, patch: [{ op: "replace", path: "/people/user_ada/email" }] });
+  },
+);
+
 type Event = {
   type: string;
   payload?: unknown;
@@ -328,6 +356,7 @@ type Event = {
 };
 const ARRANGED = "events.iterate.com/frame/arranged";
 const LIVE = "events.iterate.com/activity/live";
+const JOINED = "demo/joined";
 /** A processor's row that lets a person append `personAppends`, and consumes nothing that comes. */
 const frameRow = (personAppends: string[]) => ({
   type: "events.iterate.com/itx/subscription-configured",
@@ -351,6 +380,7 @@ type Member = {
   append(event: Event): Promise<unknown>;
   readEvents(afterOffset: number, limit: number): Promise<{ events: Event[] }>;
   contexts: { list(options: { under: string }): Promise<{ path: string }[]> };
+  facets: { get(name: string): { liveChangesSince(rev: number): Promise<unknown> } };
   processors: {
     enable(name: string, spec: Record<string, unknown>): Promise<unknown>;
     list(): Promise<unknown[]>;
@@ -360,6 +390,7 @@ type View = {
   cd(path: string): View;
   append(event: Event): Promise<unknown>;
   ringable(): Promise<{ actor: string; name: string }[]>;
+  invoke(call: string): Promise<unknown>;
   whoami(): Promise<{ path: string }>;
   readEvents(afterOffset: number, limit: number): Promise<{ events: Event[] }>;
   subscribe(input: {
@@ -435,6 +466,7 @@ async function mind() {
           exports: {
             IterateContextDurableObject: { type: "durable-object", storage: "sqlite" },
             ItxEntrypoint: { type: "worker" },
+            Roster: { type: "durable-object", storage: "sqlite" },
           },
         },
       },

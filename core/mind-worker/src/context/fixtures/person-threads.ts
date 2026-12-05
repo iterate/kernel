@@ -8,11 +8,17 @@
 //   /request-view  a person's view of `ROOM` for one request (`personViewOfRequest`): a guest's,
 //             or with `?as=member` a member's; `?admits=<facet>` as the app names one, and `?ended`
 //             for a view asked after its request's time. It answers what the view did.
+//   a first-party facet `roster` whose live state holds each person who joined with their address
+//             (`Roster`): what a guest reads of a facet's live state.
 // The host says which contexts were born (`/born`): the kernel asks it for the birth events of
 // each one, in the batch of its birth record.
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { defineItxHost, serveSession } from "core-itx";
+import { defineItxHost, serveSession, type ItxEntrypointScope } from "core-itx";
 import { errorCode } from "iterate/lib";
+import { StreamProcessorDurableObject, type ItxEntrypointService } from "iterate/sdk";
+import { defineProcessorContract } from "iterate/stream/contract";
+import { type ReduceArgs, StreamProcessor } from "iterate/stream/processor";
+import { z } from "zod";
 import { personItxSession, personViewOfRequest } from "../../../../itx/src/person-context.ts";
 
 export { IterateContextDurableObject, ItxEntrypoint } from "core-itx";
@@ -41,8 +47,36 @@ const REPOS: Record<string, Record<string, string>> = {
   },
 };
 
+const JOINED = "demo/joined";
+type People = { people: Record<string, { actor: string; email: string }> };
+const RosterContract = defineProcessorContract({
+  slug: "roster",
+  version: "1",
+  description: "each person who joined, with their address",
+  stateSchema: z.object({
+    people: z.record(z.string(), z.object({ actor: z.string(), email: z.string() })).default({}),
+  }),
+  consumes: [JOINED],
+  emits: [],
+});
+class RosterProcessor extends StreamProcessor<People> {
+  readonly contract = RosterContract;
+  override reduce({ event, state }: ReduceArgs<People>) {
+    if (event.type !== JOINED) return undefined;
+    const joined = event.payload as { actor: string; email: string };
+    return { people: { ...state.people, [joined.actor]: joined } };
+  }
+}
+export class Roster extends StreamProcessorDurableObject<
+  People,
+  { ITX?: ItxEntrypointService },
+  ItxEntrypointScope
+> {
+  processor = new RosterProcessor();
+}
+
 defineItxHost({
-  firstPartyFacets: {},
+  firstPartyFacets: { roster: { className: "Roster" } },
   roots: {
     kv: { description: "the mind's strings", build: () => ({ get: (key: string) => KV[key] ?? null }) },
     // the mind's members, as the mind's own host has the root (core/mind-worker/src/itx-host.ts)
