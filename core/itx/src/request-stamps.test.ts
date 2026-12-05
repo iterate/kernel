@@ -22,6 +22,7 @@ import { causeOfOwnRequest, newChain, parseCause } from "./cause.ts";
 import { signClaims } from "./caller.ts";
 import {
   IterateContextRpcTarget,
+  memberCallerOf,
   statelessExpressionFetch,
   type IterateContextNamespace,
 } from "./iterate-context.ts";
@@ -739,6 +740,80 @@ test("a Request with no signed visitor is refused in words of its own: they name
   });
 });
 
+// A MEMBER'S OWN REACH IN THE FETCH THAT SERVES THEIR REQUEST (iterate/sdk `getMemberItx`): the
+// platform mints it from the visitor that it read where it handed the request over, and gives it
+// to no other fetch.
+test.for<{ who: string; caller: Parameters<typeof serveHostRequest>[0]["caller"]; member: boolean }>([
+  { who: "a member", caller: { principal: MEMBER_OF_FILE(), grant: "grant_1", person: OWNER }, member: true },
+  { who: "a person who is no member", caller: { principal: null, person: VISITOR }, member: false },
+  { who: "a guest", caller: { principal: null, person: GUEST_OF_FILE() }, member: false },
+  { who: "another mind", caller: { principal: null, mind: MIND_OF_FILE() }, member: false },
+  { who: "nobody", caller: { principal: null }, member: false },
+])(
+  "the config's fetch of $who's request, and the app's that it hands on to, get the member's own reach at the root alone for a member",
+  async ({ caller, member }) => {
+    membersGiven.length = 0;
+    const before = Date.now();
+    await (await handedOn({ ...FORGED }, caller)).text();
+    const reach = (appPage: string) => ({
+      iterateContextName: DurableObjectNameCodec.stringify("/"),
+      member: {
+        principal: MEMBER_OF_FILE(),
+        grant: "grant_1",
+        person: OWNER,
+        appPage,
+        endsAt: expect.any(Number),
+      },
+    });
+    expect(membersGiven).toEqual(
+      member ? [reach("guestbook.example.org"), reach("app.example.org")] : [null, null],
+    );
+    if (member) {
+      const { endsAt } = (membersGiven[0] as { member: { endsAt: number } }).member;
+      expect(endsAt - before).toBeGreaterThanOrEqual(5 * 60_000);
+      expect(endsAt - Date.now()).toBeLessThanOrEqual(5 * 60_000);
+    }
+  },
+);
+
+test("a member's reach goes to no fetch of a fetch route's target, and none of loaded code or of a member's own call", async () => {
+  membersGiven.length = 0;
+  const member = { principal: MEMBER_OF_FILE(), grant: "grant_1", person: OWNER };
+  await (
+    await serveHostRequest({ ctx, request: new Request("https://routed.example.org/post"), caller: member })
+  ).text();
+  await loadedCode().invoke(["itx", "workers", ["get", SPEC], ["fetch", forgedRequest()]]);
+  const asMember = statelessResolverFor({
+    namespace,
+    address: DurableObjectNameCodec.address("/"),
+    caller: member,
+    ctx,
+  });
+  await asMember.invoke(["itx", "workers", ["get", SPEC], ["fetch", forgedRequest()]]);
+  expect(membersGiven).toEqual([null, null, null]);
+});
+
+test("a call through a member's reach is the member's, marked with the host they came through, until it ends", () => {
+  const member = {
+    principal: MEMBER_OF_FILE(),
+    grant: "grant_1",
+    person: OWNER,
+    appPage: "app.example.org",
+    endsAt: 1_000,
+  };
+  const cause = newChain("a test");
+  expect(memberCallerOf(member, cause, 999)).toEqual({
+    principal: MEMBER_OF_FILE(),
+    grant: "grant_1",
+    person: OWNER,
+    via: { appPage: "app.example.org" },
+    cause,
+  });
+  expect(() => memberCallerOf(member, cause, 1_000)).toThrow(
+    expect.objectContaining({ code: "FORBIDDEN" }),
+  );
+});
+
 test("the signed visitor is on the Request that the ingress hands over, and on nothing that the app sends on: not out of the stack, and not to another loaded worker", async () => {
   egressedVisitors.length = 0;
   const answer = await serveHostRequest({
@@ -875,7 +950,12 @@ defineItxHost({
       loaderId: "loader-1",
       load: () =>
         ({
-          getEntrypoint: () => ({ fetch: async (request: Request) => answerOf(request) }),
+          getEntrypoint: (_: unknown, { props }: { props: { member?: { minted: object } } }) => ({
+            fetch: async (request: Request) => {
+              membersGiven.push(props.member?.minted ?? null);
+              return answerOf(request);
+            },
+          }),
         }) as never,
       retire: () => {},
     }),
@@ -954,7 +1034,7 @@ const namespace = {
 Object.assign(env, { CONTEXTS: namespace });
 const ctx = {
   waitUntil: () => {},
-  exports: { ItxEntrypoint: () => ({}) },
+  exports: { ItxEntrypoint: ({ props }: { props: object }) => ({ minted: props }) },
 } as unknown as ExecutionContext;
 
 /** `env.ITX.get()` of loaded code at the root. */
@@ -1234,6 +1314,10 @@ async function handsOn(request: Request) {
     return Response.json({ refused: code, said: message });
   }
 }
+
+/** What each loaded worker's `fetch` here got as its member's reach (`ItxEntrypoint`'s props), or
+ *  null. */
+const membersGiven: (object | null)[] = [];
 
 /** The signed visitor on each Request that the host's egress got here. */
 const egressedVisitors: (string | null)[] = [];

@@ -90,6 +90,18 @@ export type Caller = {
   /** Advisory trace metadata (never an input to authorization). */
   trace?: TraceContext;
 };
+
+/** THE MEMBER WHOSE REQUEST LOADED CODE SERVES, as the platform read them where it handed the
+ *  request over (./context/built-ins.ts `memberOfHandedFetch`): the prop of the `ItxEntrypoint`
+ *  that is their reach in that code (iterate-context.ts). `appPage`: the host they came through.
+ *  `endsAt`: no call is made through it after this. */
+export type MemberOfRequest = {
+  principal: MemberPrincipal;
+  grant?: string;
+  person?: Person;
+  appPage: string;
+  endsAt: number;
+};
 /** Whether the mind's published config makes this call itself: what a rule with `exceptConfig`
  *  leaves free (iterate/acts `ActRule`). Never a stored row's run: a script may have written the
  *  row. */

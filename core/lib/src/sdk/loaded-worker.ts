@@ -43,6 +43,8 @@ export type StatelessHostProps = {
   props?: unknown;
   // A share's session: who every call of this instance is for, when the call names nobody.
   onBehalfOf?: OnBehalfOf;
+  // The member whose request this `fetch` serves: their own reach (`getMemberItx`).
+  member?: ItxEntrypointService;
 };
 
 export type StatefulHostProps = {
@@ -205,7 +207,7 @@ export function hosts(code: Record<string, unknown>): {
     }
 
     #makeTarget(): Record<string, unknown> {
-      const { itx, props, onBehalfOf } = this.ctx.props;
+      const { itx, props, onBehalfOf, member } = this.ctx.props;
       const { exported, exportName } = this.#resolveExport();
       const hold = this.ctx.waitUntil.bind(this.ctx);
       const waitUntil = (promise: Promise<unknown>) =>
@@ -223,6 +225,7 @@ export function hosts(code: Record<string, unknown>): {
 
       const capabilities: StatelessCapabilities = {
         getItx: () => itxScope(itx),
+        getMemberItx: () => (member ? itxScope(member) : null),
         fetch: (input, init) => fetchWithCause(itx, input, init),
         props,
         waitUntil,

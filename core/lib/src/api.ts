@@ -2834,7 +2834,8 @@ export interface IterateContextApi {
      *  answers as it does in the config. A worker loaded from the config's own source by its name
      *  (`source: itx.cd('/').config`, with any `mainModule`) is the config here; any other caller
      *  is refused. The app's answer asks the
-     *  platform for no handoff (`auth.itx` and its like stay the config's). The signed word stands
+     *  platform for no handoff (`auth.itx` and its like stay the config's). For a member, the
+     *  app's `fetch` gets the member's own reach (iterate/sdk `getMemberItx`), as the config's did. The signed word stands
      *  for a minute and is bound to no one call: the config may hand one visitor's request on to
      *  several workers in that time. `fetchAsVisitor` is the platform's name on every such handle:
      *  a loaded worker's own method of that name cannot be called. */

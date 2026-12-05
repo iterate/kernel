@@ -113,6 +113,16 @@ export type Capabilities<Scope = IterateContextApi> = {
 };
 
 export type StatelessCapabilities<Scope = IterateContextApi> = Capabilities<Scope> & {
+  /** THE MEMBER'S OWN REACH, in the `fetch` that serves their request: `using itx =
+   *  getMemberItx()` is the `itx` that their page's socket is (`auth.itx`), at the mind's root.
+   *  What it appends names the member and this host (`source.principal`, `source.via.appPage`), and
+   *  it reaches what the member reaches, never more: a read of a page's route runs as the member,
+   *  where `getItx()` runs as this code. The platform says who the member is, from the request it
+   *  handed over: to the config's `fetch` from its ingress, and to an app's from the config's
+   *  `itx.workers.get(spec).fetchAsVisitor(request)`. null in any other call, and for a visitor
+   *  who is no member (a person, a guest, another mind). It serves that one request: a call
+   *  through it 5 minutes after the request came is refused. */
+  getMemberItx(): (Scope & Disposable) | null;
   /** What the caller passed: `itx.workers.get({ props })`. */
   props?: unknown;
   /** Keep background work alive past a `fetch` response; rejections record `mind/code-failed`. */

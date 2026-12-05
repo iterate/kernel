@@ -56,6 +56,35 @@ test("a request's fetch leaves no newest cause behind, the mind's own deep one a
   });
 });
 
+test("a fetch that serves a member's request gets the member's own reach beside its own, and nothing else does", async () => {
+  const log: unknown[] = [];
+  const scope = (whose: string) => ({
+    get: () => ({ whoami: () => log.push(whose), [Symbol.dispose]: () => log.push(`dispose ${whose}`) }),
+  });
+  const code = {
+    default: (caps: StatelessCapabilities<{ whoami(): void }>) => ({
+      fetch() {
+        using member = caps.getMemberItx();
+        member?.whoami();
+        return new Response(String(member !== null));
+      },
+      act() {
+        return caps.getMemberItx();
+      },
+    }),
+  };
+  const host = statelessOf(code, scope("own"));
+  host.ctx.props = { ...host.ctx.props, member: scope("member") } as never;
+  const served = await (await host.fetch(new Request("https://app.example.org/"))).text();
+  const plain = await (await statelessOf(code, scope("own")).fetch(new Request("https://app.example.org/"))).text();
+  expect({ served, plain, inAMethod: await statelessOf(code, scope("own")).callWithCause(undefined, [["act"]]), log }).toEqual({
+    served: "true",
+    plain: "false",
+    inAMethod: null,
+    log: ["member", "dispose member"],
+  });
+});
+
 const AS_FUNCTION = "export default () => ({ fetch(request) { … } })";
 const AS_CLASS = "export default class extends RpcTarget { constructor(caps) { super(); … } }";
 

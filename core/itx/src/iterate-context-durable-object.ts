@@ -965,7 +965,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
           `${(error as Error).message} — ${this.#alarmStory(Date.now())}`,
         );
       }),
-    itxEntrypoint: (config) => itxEntrypointFor(this.ctx, this.#durableObjectAddress.name, config),
+    itxEntrypoint: (config, member) =>
+      itxEntrypointFor(this.ctx, this.#durableObjectAddress.name, config, member),
     itx: this.#libraryItx,
     connections: this.#connections,
     pruneSettledRuns: (input) => {

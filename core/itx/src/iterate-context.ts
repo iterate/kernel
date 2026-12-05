@@ -24,7 +24,7 @@ import {
   registerPipelinedRpcBrand,
   registerRpcSessionBrand,
 } from "./context/dispatch.ts";
-import type { Caller } from "./caller.ts";
+import type { Caller, MemberOfRequest } from "./caller.ts";
 import {
   activeTraceparent,
   mergeWireContextIntoCaller,
@@ -789,6 +789,9 @@ export class ItxEntrypoint extends cloudflareWorkers.WorkerEntrypoint<
     // A share's session: what this handle appends is stamped with the person, and its facet calls
     // are a person's (./context/facet-host.ts `handle`).
     onBehalfOf?: { principal: Principal; share: string };
+    // The member whose request loaded code serves: this handle is their own reach, as their
+    // page's socket is (serve-host.ts `itxSession`).
+    member?: MemberOfRequest;
   }
 > {
   get(cause?: unknown): IterateContextRpcTarget {
@@ -812,10 +815,10 @@ export class ItxEntrypoint extends cloudflareWorkers.WorkerEntrypoint<
     const address = DurableObjectNameCodec.parse(this.ctx.props.iterateContextName);
     const caller = this.#caller(address, parseCause(request.headers.get(ITERATE_CAUSE_HEADER)));
     nameActiveSpan(address, caller);
-    // Loaded code's raw fetch goes through its table, the platform's to its own egress.
+    // Loaded code's and a member's raw fetch goes through its table, the platform's to its own egress.
     const expression =
       request.headers.get(ITX_EXPRESSION_FETCH_HEADER) ??
-      (caller.app ? "itx.fetch" : "itx.builtins.fetch");
+      (this.ctx.props.platform ? "itx.builtins.fetch" : "itx.fetch");
     // Propagate active Cloudflare Workers traceparent on outbound fetches when not already set.
     const forwardedRequest = requestWithTraceparent(request, activeTraceparent());
     return statelessExpressionFetch(
@@ -833,7 +836,8 @@ export class ItxEntrypoint extends cloudflareWorkers.WorkerEntrypoint<
   }
 
   #caller(address: DurableObjectAddress, cause: Cause | undefined): Caller {
-    const { onBehalfOf } = this.ctx.props;
+    const { onBehalfOf, member } = this.ctx.props;
+    if (member) return memberCallerOf(member, cause, Date.now());
     return {
       principal: null,
       cause: cause || newChain("loaded code"),
@@ -845,6 +849,29 @@ export class ItxEntrypoint extends cloudflareWorkers.WorkerEntrypoint<
         : { app: true as const, ...(this.ctx.props.config && { config: true as const }) }),
     };
   }
+}
+
+/** WHO CALLS THROUGH A MEMBER'S OWN HANDLE in loaded code (`ItxEntrypoint`, `member`): the member,
+ *  marked with the host they came through, as a call of their page's socket is. After `endsAt`
+ *  it is refused: code may keep the handle past the request that it was made for. */
+export function memberCallerOf(
+  member: MemberOfRequest,
+  cause: Cause | undefined,
+  now: number,
+): Caller {
+  if (now >= member.endsAt)
+    throw codedError(
+      "FORBIDDEN",
+      "this member's reach was for one request of theirs, and has ended: call getMemberItx() in the request that you serve",
+    );
+  const { principal, grant, person, appPage } = member;
+  return {
+    principal,
+    ...(grant && { grant }),
+    ...(person && { person }),
+    via: { appPage },
+    cause: cause || newChain("a member's request"),
+  };
 }
 
 // Loaded code may have forged any caller stamp, so every one is stripped. Not in the resolver: the
