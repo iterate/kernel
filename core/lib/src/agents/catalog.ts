@@ -76,11 +76,6 @@ const AgentCatalogContract = defineProcessorContract({
           /** The version of the agent's context that the row is of (`itx.newVersion`): a copy
            *  says it from version 2 on (`source.copiedFrom.version`). None: the first. */
           version: z.number().optional(),
-          /** When the agent's log said the event whose copy brought that later version here. What
-           *  the mind's catalog of contexts lists from before then can be the earlier version's
-           *  (`processEvent`). A path that started over in place (another kind) has none: its
-           *  context is the same one, and its metadata stays its own. */
-          versionSeenAt: z.string().optional(),
         }),
       )
       .default({}),
@@ -189,7 +184,6 @@ export class AgentCatalogProcessor extends StreamProcessor<
           lastActivityAt: listed.lastActivityAt,
           startedOverAtOffset: from.offset,
           ...(version > 1 && { version }),
-          versionSeenAt: version > (listed.version || 1) ? from.createdAt : listed.versionSeenAt,
         }
       : listed;
     // Copies can land in any order. So each field below is blanked when what the row already has
@@ -255,15 +249,11 @@ export class AgentCatalogProcessor extends StreamProcessor<
    *
    *  AND ITS TITLE, as `metadata.title` of an `itx/described` of its own (`agentTitle`), when a
    *  copy changes the title the agent gave itself: the first words a person sent are no title. The
-   *  append carries `metadata` only, so the description stays the purpose alone. `metadata` is one
-   *  record, replaced whole, so the title is merged into the record the mind's catalog lists for
-   *  the agent's context (`listedContext`): a pin and every other key stay. That row can be one
-   *  wake behind the log, so a key a person wrote in the same wake can be lost, and after
-   *  `itx.newVersion` it can still be the earlier version's, which is not merged
-   *  (`ofEarlierVersion`). The newest stands: a title a person wrote in About
-   *  stands until the agent's own title changes again, and then the agent's lands once. The same
-   *  rules as for the description hold: keyed by the copied event, reported when it fails, never
-   *  holding the catalog. */
+   *  append carries `metadata: { title }` only, so the description stays the purpose alone, and
+   *  the context's other keys (a pin) stay, as `itx/described` folds metadata key by key. The
+   *  newest stands: a title a person wrote in About stands until the agent's own title changes
+   *  again, and then the agent's lands once. The same rules as for the description hold: keyed by
+   *  the copied event, reported when it fails, never holding the catalog. */
   override processEvent({
     event,
     state,
@@ -293,30 +283,21 @@ export class AgentCatalogProcessor extends StreamProcessor<
     if (title && title !== agentTitle(previousState.agents[from.path]))
       blockProcessorWhile(async () => {
         using itx = this.#getItx();
-        try {
-          const listed = await listedContext(itx, from.path);
-          const metadata = {
-            ...(ofEarlierVersion(listed, state.agents[from.path]) ? {} : listed?.metadata),
-            title,
-          };
-          // The mind's catalog keeps a record only while it prints this short
-          // (core/itx/src/context/context-summary.ts): a longer one is dropped whole, so the
-          // title is not written over metadata that would be lost with it.
-          if (JSON.stringify(metadata).length > 4_000)
-            throw new Error("The context's metadata is too long to take a title.");
-          await itx.cd(from.path).append({
+        await itx
+          .cd(from.path)
+          .append({
             type: "events.iterate.com/itx/described",
             idempotencyKey: `agents/titled:${from.path}@${String(from.offset)}`,
-            payload: { metadata },
+            payload: { metadata: { title } },
+          })
+          .catch((error: unknown) => {
+            if (errorCode(error) === "IDEMPOTENCY_CONFLICT") return;
+            // once for each context, while this instance lives: a mind that refuses the write
+            // says so, and its issue log is not filled by every agent's every title
+            if (this.#titleFaults.has(from.path)) return;
+            this.#titleFaults.add(from.path);
+            reportIssue("agents.catalog.titled", error, { path: from.path });
           });
-        } catch (error) {
-          if (errorCode(error) === "IDEMPOTENCY_CONFLICT") return;
-          // once for each context, while this instance lives: a mind that refuses the read or
-          // the write says so, and its issue log is not filled by every agent's every title
-          if (this.#titleFaults.has(from.path)) return;
-          this.#titleFaults.add(from.path);
-          reportIssue("agents.catalog.titled", error, { path: from.path });
-        }
       });
   }
 }
@@ -348,26 +329,6 @@ function agentTitle(
 ): string | undefined {
   if (!row?.title || row.titleFromWords) return undefined;
   return row.title.slice(0, 80);
-}
-
-/** The row the mind's catalog of contexts lists for `path`, read from the first 50 rows under it,
- *  the most recently active first: one bounded read. A context with no row there has none. */
-async function listedContext(itx: Pick<IterateContextApi, "cd">, path: string) {
-  const listed = await itx.cd("/").contexts.list({ under: path, limit: 50 });
-  return listed.find((context) => context.path === path);
-}
-
-/** Whether what the mind's catalog of contexts lists for an agent can be of an earlier version of
- *  its context (`itx.newVersion`): the listed row is of the context's summary, which starts empty
- *  with each version (core/itx's context-summary.ts), and it can be one wake behind. So it is the
- *  earlier version's only while its newest event is from before the first event this catalog saw
- *  of the row's version. From then on the listed metadata is that version's own, whenever the
- *  agent names itself: a pin a person set stays. */
-function ofEarlierVersion(
-  listed: { lastEventAt?: string } | undefined,
-  row: Pick<AgentCatalogState["agents"][string], "versionSeenAt"> | undefined,
-): boolean {
-  return !!row?.versionSeenAt && (listed?.lastEventAt || "") < row.versionSeenAt;
 }
 
 /** The rows with `path` added: its parent the nearest ancestor that is a row, and every row below it

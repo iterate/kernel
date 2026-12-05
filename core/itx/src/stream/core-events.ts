@@ -64,7 +64,7 @@ export const CoreEventCatalog = {
     },
     "events.iterate.com/itx/described": {
       description:
-        "What this context is for, in its own words, and any metadata about it: the newest one stands, an absent field keeps what stood and null clears it. Every context folds it into the summary it sends to the mind's catalog (context/context-summary.ts), which `itx.contexts.list` answers.",
+        "What this context is for, in its own words, and any metadata about it: the newest one stands, an absent field keeps what stood and null clears it. `metadata` folds key by key by the same rule: `{ metadata: { inCall: null } }` clears that key alone and keeps the rest, and a record that would print longer than 4,000 characters is not taken. Every context folds it into the summary it sends to the mind's catalog (context/context-summary.ts), which `itx.contexts.list` answers.",
       payloadSchema: z.object({
         description: z.string().max(2_000).nullable().optional(),
         metadata: z.record(z.string(), z.unknown()).nullable().optional(),

@@ -415,7 +415,6 @@ test.for<{
 test.for<{
   name: string;
   events: Fact[];
-  listed?: { path: string; metadata?: Record<string, unknown> }[];
   titled: { key: string; metadata: Record<string, unknown> }[];
 }>([
   {
@@ -477,19 +476,8 @@ test.for<{
     events: [announced(path), title("Fix the build", 10), title("Fix the build", 10)],
     titled: [{ key: `agents/titled:${path}@10`, metadata: { title: "Fix the build" } }],
   },
-  {
-    name: "the context's listed metadata: kept, its title replaced, a child's row not read",
-    events: [announced(path), title("Fix the build", 10)],
-    listed: [
-      { path: `${path}/sub`, metadata: { child: true } },
-      { path, metadata: { pinned: true, title: "A person's title" } },
-    ],
-    titled: [
-      { key: `agents/titled:${path}@10`, metadata: { pinned: true, title: "Fix the build" } },
-    ],
-  },
-])("an agent's title in the mind's catalog: $name", async ({ events, listed, titled }) => {
-  const { processor, appended } = catalog(listed);
+])("an agent's title in the mind's catalog: $name", async ({ events, titled }) => {
+  const { processor, appended } = catalog();
   await processAll(processor, events);
   expect(appended.filter(({ event }) => event.idempotencyKey.startsWith("agents/titled:"))).toEqual(
     titled.map(({ key, metadata }) => ({
@@ -551,7 +539,6 @@ test("a copy of a later version of the context starts the row over, also when th
     titleFromWords: true,
     startedOverAtOffset: 40,
     version: 2,
-    versionSeenAt: at(40),
     fieldAtOffset: { kind: 40, status: 50 },
     lastActivityAt: at(50),
   });
@@ -569,78 +556,30 @@ test("the same kind again starts nothing over, and neither does a row's first ki
   expect(state.agents[path]).not.toHaveProperty("startedOverAtOffset");
 });
 
-test.for<{ name: string; lastEventAt: string; events: Fact[]; titled: unknown[] }>([
-  {
-    // the mind's catalog of contexts is one wake behind: its row is still the first version's
-    name: "a later version, listed as before it: the title alone, as the listed metadata is the earlier version's",
-    lastEventAt: at(30),
-    events: [
-      announced(path),
-      copy({ kind: "agent" }, 3),
-      ofVersion(copy({ kind: "agent" }, 40), 2),
-      ofVersion(title("The new agent", 50), 2),
-    ],
-    titled: [{ metadata: { title: "The new agent" } }],
-  },
-  {
-    // an agent that a person pinned a day after its path started over, and that names itself then
-    name: "a later version, listed since it started: the listed metadata is that version's own, and its pin stays",
-    lastEventAt: at(45),
-    events: [
-      announced(path),
-      copy({ kind: "agent" }, 3),
-      ofVersion(copy({ kind: "agent" }, 40), 2),
-      ofVersion(words("Say KIWI", 44), 2),
-      ofVersion(title("The new agent", 50), 2),
-      ofVersion(title("Its second title", 60), 2),
-    ],
-    titled: [
-      { metadata: { tags: ["pinned-in-dash"], title: "The new agent" } },
-      { metadata: { tags: ["pinned-in-dash"], title: "Its second title" } },
-    ],
-  },
-  {
-    // a take-over in place: the context is the same one, whatever its listed row has seen
-    name: "another kind at the same path: the context's metadata is its own, and its pin stays",
-    lastEventAt: at(30),
-    events: [
-      announced(path),
-      copy({ kind: "iterate" }, 3),
-      copy({ kind: "agent" }, 40),
-      title("The new agent", 50),
-    ],
-    titled: [{ metadata: { tags: ["pinned-in-dash"], title: "The new agent" } }],
-  },
-  {
-    name: "another kind at a path of a later version: the version's border still holds",
-    lastEventAt: at(30),
-    events: [
-      announced(path),
-      ofVersion(copy({ kind: "iterate" }, 40), 2),
-      ofVersion(copy({ kind: "agent" }, 45), 2),
-      ofVersion(title("The new agent", 50), 2),
-    ],
-    titled: [{ metadata: { title: "The new agent" } }],
-  },
-])(
-  "the first title after a path started over keeps the context's other metadata: $name",
-  async ({ lastEventAt, events, titled }) => {
-    const { processor, appended } = catalog([
-      { path, lastEventAt, metadata: { tags: ["pinned-in-dash"], title: "Old" } },
-    ]);
-    await processAll(processor, events);
-    expect(
-      appended
-        .filter(({ event }) => event.idempotencyKey.startsWith("agents/titled:"))
-        .map(({ event }) => event.payload),
-    ).toEqual(titled);
-  },
-);
+test("a title after the path started over, of another kind or of a later version, is the title alone", async () => {
+  const { processor, appended } = catalog();
+  await processAll(processor, [
+    announced(path),
+    copy({ kind: "iterate" }, 3),
+    copy({ kind: "agent" }, 40),
+    title("The new agent", 50),
+    ofVersion(copy({ kind: "agent" }, 60), 2),
+    ofVersion(title("Its second title", 70), 2),
+  ]);
+  expect(
+    appended
+      .filter(({ event }) => event.idempotencyKey.startsWith("agents/titled:"))
+      .map(({ event }) => event.payload),
+  ).toEqual([
+    { metadata: { title: "The new agent" } },
+    { metadata: { title: "Its second title" } },
+  ]);
+});
 
-test("a title a person wrote in About is a name: it replaces the first words, later words leave it, and it goes to the context beside the pin", async () => {
+test("a title a person wrote in About is a name: it replaces the first words, later words leave it, and it goes to the context alone", async () => {
   // About appends `agent/summary-updated { title }` on the agent's log (packages/ui's
   // `describeContext`), and the kind's summary row copies it here as any name of the agent's
-  const { processor, appended } = catalog([{ path, metadata: { tags: ["pinned-in-dash"] } }]);
+  const { processor, appended } = catalog();
   const events = [
     announced(path),
     words("Please fix the build", 10),
@@ -659,76 +598,39 @@ test("a title a person wrote in About is a name: it replaces the first words, la
     appended
       .filter(({ event }) => event.idempotencyKey.startsWith("agents/titled:"))
       .map(({ event }) => event.payload),
-  ).toEqual([{ metadata: { tags: ["pinned-in-dash"], title: "Engineering manager" } }]);
+  ).toEqual([{ metadata: { title: "Engineering manager" } }]);
 });
 
-test("the listed row is read once for each change of an agent's own title, and never for the same title, a description or an activity", async () => {
-  const { processor, reads } = catalog();
-  await processAll(processor, [
-    announced(path),
-    title("Fix the build", 10),
-    title("Fix the build", 11),
-    copy({ description: "CI is red" }, 12),
-    activity(13),
-    title("Fix the docs", 20),
-  ]);
-  expect(reads).toEqual(["/", "/"]);
-});
-
-test("a context whose metadata would be too long with a title keeps it: no title is written", async () => {
+test("a mind that refuses the write says so once for each agent", async () => {
   const reported = vi.spyOn(console, "error").mockImplementation(() => {});
-  const { processor, appended } = catalog([{ path, metadata: { notes: "x".repeat(3_990) } }]);
-  await processAll(processor, [announced(path), title("Fix the build", 10)]);
-  expect(appended.filter(({ event }) => event.idempotencyKey.startsWith("agents/titled:"))).toEqual(
-    [],
-  );
-  reported.mockRestore();
-});
-
-test("a mind that refuses the read writes no title, and says so once for each agent", async () => {
-  const reported = vi.spyOn(console, "error").mockImplementation(() => {});
-  const { processor, appended } = catalog([], true);
+  const { processor } = catalog(true);
   await processAll(processor, [
     announced(path),
     title("Fix the build", 10),
     title("Fix the docs", 20),
   ]);
-  expect(appended.filter(({ event }) => event.idempotencyKey.startsWith("agents/titled:"))).toEqual(
-    [],
-  );
   expect(
     reported.mock.calls.filter((call) => JSON.stringify(call).includes("agents.catalog.titled")),
   ).toHaveLength(1);
   reported.mockRestore();
 });
 
-/** The catalog's processor, with a root that records each append it is asked for and lists
- *  `listed` as the mind's catalog of contexts. */
-function catalog(
-  listed: { path: string; lastEventAt?: string; metadata?: Record<string, unknown> }[] = [],
-  refuse = false,
-) {
+/** The catalog's processor, with a root that records each append it is asked for, or refuses it. */
+function catalog(refuse = false) {
   const appended: { path: string; event: { idempotencyKey: string; payload: unknown } }[] = [];
-  const reads: string[] = [];
   const itx = {
     cd: (at: string) => ({
       append: async (event: { idempotencyKey: string; payload: unknown }) => {
+        if (refuse) throw new Error("refused");
         appended.push({ path: at, event });
         return [];
-      },
-      contexts: {
-        list: async () => {
-          reads.push(at);
-          if (refuse) throw new Error("refused");
-          return at === "/" ? listed : [];
-        },
       },
     }),
     [Symbol.dispose]() {},
   };
-  // The processor reaches only `cd(path).append` and `cd("/").contexts.list`: the fake has nothing else.
+  // The processor reaches only `cd(path).append`: the fake has nothing else.
   const processor = new AgentCatalogProcessor(() => itx as never);
-  return { processor, appended, reads };
+  return { processor, appended };
 }
 
 /** Each of `events` handed to `processEvent` in turn, its work done before the next. */

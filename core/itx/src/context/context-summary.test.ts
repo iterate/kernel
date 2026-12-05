@@ -47,6 +47,29 @@ test.for([
     expected: { description: "first", metadata: undefined },
   },
   {
+    name: "metadata folds key by key: an absent key keeps its value, a given one takes its new one",
+    payloads: [
+      { metadata: { title: "A", tags: ["pinned"] } },
+      { metadata: { title: "B", inCall: true } },
+    ],
+    expected: { metadata: { title: "B", tags: ["pinned"], inCall: true } },
+  },
+  {
+    name: "a key that is null is cleared, and the rest stays",
+    payloads: [{ metadata: { title: "A", inCall: true } }, { metadata: { inCall: null } }],
+    expected: { metadata: { title: "A" } },
+  },
+  {
+    name: "a value is taken whole: an object or a list is not folded into",
+    payloads: [{ metadata: { call: { with: "x", at: 1 } } }, { metadata: { call: { with: "y" } } }],
+    expected: { metadata: { call: { with: "y" } } },
+  },
+  {
+    name: "the last key cleared leaves no metadata",
+    payloads: [{ metadata: { inCall: true } }, { metadata: { inCall: null, other: null } }],
+    expected: { metadata: undefined },
+  },
+  {
     name: "a payload that is no description changes nothing",
     payloads: [{ description: "first" }, { description: 7 }],
     expected: { description: "first" },
@@ -55,6 +78,14 @@ test.for([
     name: "a metadata too long to send at every wake is not kept",
     payloads: [{ metadata: { blob: "x".repeat(5_000) } }],
     expected: { metadata: undefined },
+  },
+  {
+    name: "a change that would make the metadata too long is not taken: what stood stays",
+    payloads: [
+      { metadata: { title: "A", notes: "x".repeat(3_000) } },
+      { metadata: { title: "B", more: "y".repeat(1_500) } },
+    ],
+    expected: { metadata: { title: "A", notes: "x".repeat(3_000) } },
   },
 ])("$name", ({ payloads, expected }) => {
   const summary = foldContextSummary(

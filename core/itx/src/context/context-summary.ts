@@ -7,14 +7,14 @@ import type { StreamEvent } from "iterate/stream/processor";
 import { CoreEventCatalog } from "../stream/core-events.ts";
 
 /** A context's own word about what it is for: the newest one stands. An absent field keeps what
- *  stood; `null` clears it. */
+ *  stood; `null` clears it. `metadata` folds key by key by the same rule. */
 export const CONTEXT_DESCRIBED_TYPE = "events.iterate.com/itx/described";
 const ContextDescribed = CoreEventCatalog.events[CONTEXT_DESCRIBED_TYPE].payloadSchema;
 
 /** More distinct event types than this are counted under `EVENT_TYPES_OMITTED`. */
 const EVENT_TYPES_MAX = 200;
 export const EVENT_TYPES_OMITTED = "…";
-/** A `metadata` that prints longer is not kept: the summary crosses a socket at every wake. */
+/** A `metadata` that would print longer is not taken: the summary crosses a socket at every wake. */
 const METADATA_MAX_CHARS = 4_000;
 
 export const ContextSummary = z.object({
@@ -71,10 +71,8 @@ export function foldContextSummary(
       const { description, metadata } = described.data;
       // oxlint-disable-next-line iterate/simple-truthiness-check -- the event's protocol: an absent field keeps what stood, null clears it
       if (description !== undefined) next.description = description || undefined;
-      // oxlint-disable-next-line iterate/simple-truthiness-check -- as the description: absent keeps, null clears
-      if (metadata !== undefined)
-        next.metadata =
-          metadata && JSON.stringify(metadata).length <= METADATA_MAX_CHARS ? metadata : undefined;
+      if (metadata === null) next.metadata = undefined;
+      else if (metadata) next.metadata = foldMetadata(next.metadata, metadata);
       continue;
     }
     if (event.type.startsWith("events.iterate.com/itx/")) continue;
@@ -82,6 +80,21 @@ export function foldContextSummary(
     next.recentTypes = [...next.recentTypes, event.type].slice(-5);
   }
   return next;
+}
+
+/** `metadata` with `change` folded in key by key: an absent key keeps its value, null clears it. A
+ *  record that would print longer than the catalog keeps is not taken: what stood stays. */
+function foldMetadata(
+  metadata: ContextSummary["metadata"],
+  change: Record<string, unknown>,
+): ContextSummary["metadata"] {
+  const keys = new Map(Object.entries(metadata ?? {}));
+  for (const [key, value] of Object.entries(change))
+    if (value === null) keys.delete(key);
+    else keys.set(key, value);
+  if (keys.size === 0) return undefined;
+  const next = Object.fromEntries(keys);
+  return JSON.stringify(next).length > METADATA_MAX_CHARS ? metadata : next;
 }
 
 /** How many events one catch-up reads at most: a context with a long log that never had a summary
