@@ -12,6 +12,10 @@
 // 5. At a mind's edge the kernel reads one mark: the mind's own request to one of its hosts
 //    resumes the chain (`causeOfOwnRequest`). A request from outside begins a chain, though one
 //    that leaves carries ours (iterate/lib `leavingTheStack`).
+// 6. The arrival takes the step: the first reaction on a context to an event that came from
+//    elsewhere, or that began a chain there, keeps that event's depth (`causeOfOwnReaction`). So an
+//    agent's message, then its context-added, then its turn, is one step, as its turn's acts are
+//    one. A reaction to the context's own output steps as before, so a loop on one context ends.
 
 import {
   codedError,
@@ -146,13 +150,36 @@ export function causeOfFiring(
   eventAt: (offset: number) => { source?: { schedule?: { key?: unknown } } } | undefined,
 ): Cause | undefined {
   const cause = row.source?.cause;
-  if (!cause?.parent || !("continues" in row.when)) return cause;
-  const split = cause.parent.lastIndexOf("@");
-  const offset = Number(cause.parent.slice(split + 1));
-  if (cause.parent.slice(0, split) !== path || !Number.isSafeInteger(offset) || offset < 1)
-    return cause;
+  if (!("continues" in row.when)) return cause;
+  const offset = offsetOn(path, cause?.parent);
+  if (!cause || offset === undefined) return cause;
   if (eventAt(offset)?.source?.schedule?.key !== row.key) return cause;
   return { ...cause, depth: Math.max(0, cause.depth - 1) };
+}
+
+/** The cause that an append to `path` lands under (rule 6): one step shallower when its parent is
+ *  an event of `path` that arrived from another context or began its chain, and it stepped past
+ *  that event. `eventAt` reads this context's event at an offset. */
+export function causeOfOwnReaction(
+  cause: Cause,
+  path: string,
+  eventAt: (offset: number) => { source?: { cause?: Cause } } | undefined,
+): Cause {
+  const offset = offsetOn(path, cause.parent);
+  if (offset === undefined) return cause;
+  const arrived = eventAt(offset)?.source?.cause;
+  if (!arrived || cause.depth <= arrived.depth || offsetOn(path, arrived.parent) !== undefined)
+    return cause;
+  return { ...cause, depth: cause.depth - 1 };
+}
+
+function offsetOn(path: string, parent: string | undefined): number | undefined {
+  if (!parent) return undefined;
+  const split = parent.lastIndexOf("@");
+  const offset = Number(parent.slice(split + 1));
+  return parent.slice(0, split) === path && Number.isSafeInteger(offset) && offset >= 1
+    ? offset
+    : undefined;
 }
 
 // No `parent` key without one, so an event reads the same live as stored.

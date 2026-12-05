@@ -13,7 +13,14 @@ import {
   ReduceCheckpointTable,
   type SqlStorageHandle,
 } from "iterate/stream/processor";
-import { newChain, recordRefusal, refuseActPastLimit, storedCause, type Cause } from "../cause.ts";
+import {
+  causeOfOwnReaction,
+  newChain,
+  recordRefusal,
+  refuseActPastLimit,
+  storedCause,
+  type Cause,
+} from "../cause.ts";
 import type { Caller } from "../caller.ts";
 import { unavailableError } from "../unavailable.ts";
 import { reduceScheduledAppends } from "./scheduled-appends.ts";
@@ -504,9 +511,17 @@ export class Stream {
     let ambientCause: Cause | undefined;
     for (const event of events) {
       const { offset: expectedOffset, ...input } = event;
-      const cause =
+      const cause = causeOfOwnReaction(
         input.source?.cause ||
-        (ambientCause ||= this.#ambientCause?.() || newChain("a context's own work"));
+          (ambientCause ||= this.#ambientCause?.() || newChain("a context's own work")),
+        this.#path,
+        (offset) =>
+          offset > afterOffset
+            ? committedEvents.find((committed) => committed.offset === offset)
+            : this.read(offset - 1, 1, { includeEphemeral: true }).events.find(
+                (stored) => stored.offset === offset,
+              ),
+      );
       const eventInput = {
         ...input,
         source: {
