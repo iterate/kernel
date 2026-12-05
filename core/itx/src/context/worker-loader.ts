@@ -116,6 +116,41 @@ function parseNamedWorkerLoad(
   return { source, cacheKey, moduleIdentity: published.identity, generation: manifest.generation };
 }
 
+const COMMIT_OID = /^[0-9a-f]{40}$/;
+const isRepoCommits = (value: unknown): value is Record<string, string> =>
+  isWorkerModules(value) &&
+  Object.entries(value).every(
+    ([repo, oid]) => repo.startsWith("/") && typeof oid === "string" && COMMIT_OID.test(oid),
+  );
+
+/** THE COMMITS A SOURCE IS MADE OF, by repo path: a step `[verb, { commits }]`
+ *  (`itx.config.modules`, a config's `appTree`) and `["get", repo], ["files", { commitOid }]`. A
+ *  source of files, or one that names no whole commit, is made of none: `{}`. */
+export function commitsOfSource(source: WorkerSource): Record<string, string> {
+  const commits: Record<string, string> = {};
+  if (!Array.isArray(source)) return commits;
+  source.forEach((step, index) => {
+    if (!Array.isArray(step)) return;
+    const arg: unknown = step[1];
+    if (!isWorkerModules(arg)) return;
+    const named = (arg as { commits?: unknown }).commits;
+    if (isRepoCommits(named)) Object.assign(commits, named);
+    const before: unknown = source[index - 1];
+    const commitOid = (arg as { commitOid?: unknown }).commitOid;
+    if (
+      step[0] === "files" &&
+      typeof commitOid === "string" &&
+      COMMIT_OID.test(commitOid) &&
+      Array.isArray(before) &&
+      before[0] === "get" &&
+      typeof before[1] === "string" &&
+      before[1].startsWith("/")
+    )
+      commits[before[1]] = commitOid;
+  });
+  return commits;
+}
+
 // Synchronous on purpose (the commit path, where `crypto.subtle` cannot run). Two 32-bit hashes:
 // djb2 alone collides on `"Aa"`/`"B@"`, and one shared hash is one shared isolate.
 const contentHashByWorkerModules = new WeakMap<WorkerModules, string>();

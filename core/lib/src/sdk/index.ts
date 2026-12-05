@@ -147,6 +147,11 @@ export type StatelessCapabilities<Scope = IterateContextApi> = Capabilities<Scop
   ): Promise<(View & Disposable) | null>;
   /** What the caller passed: `itx.workers.get({ props })`. */
   props?: unknown;
+  /** THE COMMITS OF THIS WORKER'S OWN TREE, by repo path (`{ "/repos/config": "<id>", "/repos/stdlib":
+   *  "<id>" }`): those its source names, `itx.config.modules({ commits })` for the published config,
+   *  `appTree({ app, commits })` or `repos.get(repo).files({ commitOid })` for an app. `{}` for a
+   *  source of files, or one that names no whole commit (`appTree` at the tips now). */
+  commits: Readonly<Record<string, string>>;
   /** Keep background work alive past a `fetch` response; rejections record `mind/code-failed`. */
   waitUntil(promise: Promise<unknown>): void;
   /** `onBehalfOf()` of the call that runs, and outside one (a method of a target that this one

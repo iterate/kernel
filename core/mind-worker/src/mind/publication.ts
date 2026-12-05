@@ -290,7 +290,7 @@ function probeModule(entry: string, modules: string[]): string {
     `    const configEntrypoint = isClass || isFactory;`,
     `    let constructError = null;`,
     `    let instance = null;`,
-    `    const inertCaps = { getItx, fetch, props: undefined, waitUntil };`,
+    `    const inertCaps = { getItx, fetch, props: undefined, commits: {}, waitUntil };`,
     `    if (isClass) {`,
     `      try { instance = new Entry(inertCaps); } catch (error) { constructError = messageOf(error); }`,
     `    } else if (isFactory) {`,

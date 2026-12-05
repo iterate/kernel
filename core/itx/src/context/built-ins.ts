@@ -66,6 +66,7 @@ import { StaleTable } from "./rule-snapshots.ts";
 import { admitRowsOfCall, namesAWorker } from "./itx-expression-rewriting.ts";
 import {
   assertFacetSourceWithinCeiling,
+  commitsOfSource,
   contentHashOfWorkerModules,
   isLoadedWorkerPlatformFailure,
   isWorkerModules,
@@ -854,6 +855,7 @@ export function workersRoot(deps: {
                 }),
                 ...(spec.className && { export: spec.className }),
                 ...(spec.props !== undefined && { props: spec.props }),
+                commits: commitsOfSource(worker.source),
               },
             }) as Fetcher & {
               callWithCause(
