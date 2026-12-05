@@ -70,7 +70,8 @@ export function newChain(origin: string): Cause {
  *  runs its fetch outside a scope, so a chain through it begins again (the config worker's apps
  *  are fetch modules behind the SDK's entrypoint, and are counted). The SDK's fetch leaves no
  *  newest cause in its isolate (iterate/lib `runCausedBy`), so an own request's depth stays with
- *  its own handling. */
+ *  its own handling. A facet's push runs under its batch's `causeOfDelivery`, but what a facet
+ *  reads from its log itself (a catch-up, a revive) runs under its row's cause. */
 export function causeOfOwnRequest(headers: Headers, host: string): Cause | undefined {
   if (headers.get(ITX_OWN_HEADER) !== "1") return undefined;
   const written = headers.get(ITERATE_CAUSE_HEADER);

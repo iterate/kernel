@@ -14,7 +14,7 @@ import {
 } from "iterate/platform-retry";
 import type { StreamPage } from "iterate/api";
 import { type StreamEvent, consumesEvent, type ScannedRange } from "iterate/stream/processor";
-import { deepestCause, recordRefusal, type Cause } from "../cause.ts";
+import { causeOfDelivery, deepestCause, recordRefusal, type Cause } from "../cause.ts";
 import { callOn, walkSteps, FacetHandle, RpcStubHandle } from "../context/dispatch.ts";
 import type { Metrics } from "../metrics.ts";
 import {
@@ -187,6 +187,7 @@ type SubscriptionDeliveryDeps = {
     facetHandle: FacetHandle,
     events: StreamEvent[],
     range: ScannedRange,
+    cause: Cause,
   ) => Promise<unknown>;
   catchUpFacetFromLog: (facetHandle: FacetHandle, cause: Cause | undefined) => Promise<unknown>;
   // For a claim changed off the commit path (a commit's own tail reconciles).
@@ -722,7 +723,7 @@ export class SubscriptionDelivery {
         const chars = serializedChars(events);
         await this.#deliveryCharsInFlight.acquire(chars);
         try {
-          await call(events, range);
+          await call(events, range).catch((error: unknown) => this.#settleLoopLimit(error));
         } finally {
           this.#deliveryCharsInFlight.release(chars);
         }
@@ -1017,7 +1018,7 @@ export class SubscriptionDelivery {
     };
     const call = async (events: StreamEvent[], range: ScannedRange): Promise<void> => {
       if (head instanceof FacetHandle && method === "processEventBatch") {
-        await this.#pushEventBatchToFacet(head, events, range);
+        await this.#pushEventBatchToFacet(head, events, range, causeOfDelivery(events));
         return;
       }
       await invoke([events, range]);

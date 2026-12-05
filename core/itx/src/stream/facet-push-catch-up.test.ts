@@ -14,6 +14,7 @@ import {
 import { memoryStorage } from "iterate/stream/test-support";
 import { z } from "zod";
 import { codedError } from "iterate/lib";
+import type { Cause } from "../cause.ts";
 import { FacetHandle } from "../context/dispatch.ts";
 import { defineItxHost } from "../host.ts";
 import { normalizeControlEvent } from "./core-processor.ts";
@@ -169,6 +170,32 @@ test("a push of ephemerals alone that fails owes nothing: the log could not retu
   expect(context.delivery.deadlines()).toEqual([]);
 });
 
+test("a push runs under the cause of what it delivers, so the facet's acts are its reaction to the event", async () => {
+  using context = await contextWithCounterFacet();
+  const at = Date.now();
+  const ticked = context.tick({ chain: "a chain", depth: 3, at });
+  await context.settled();
+  expect(context.pushedUnder().at(-1)).toMatchObject({
+    chain: "a chain",
+    depth: 4,
+    parent: `/x@${ticked}`,
+  });
+});
+
+test("a push that the loop guard refuses is recorded once, and owes no catch-up that would run it again", async () => {
+  using context = await contextWithCounterFacet();
+  context.failPushes(
+    1,
+    codedError("LOOP_LIMIT", "refused", { chain: "a chain", depth: 17 }),
+  );
+  context.tick({ chain: "a chain", depth: 16 });
+  await context.settled();
+  expect(context.events("events.iterate.com/itx/loop-limit")).toMatchObject([
+    { payload: { chain: "a chain", depth: 17 } },
+  ]);
+  expect(context.delivery.deadlines()).toEqual([]);
+});
+
 const CounterContract = defineProcessorContract({
   slug: "counter",
   version: "1.0.0",
@@ -220,6 +247,7 @@ async function incarnation(db: DatabaseSync, checkpoints: ReturnType<typeof memo
     "Subrequest depth limit exceeded. This request looped back into the Workers runtime too many times.",
   );
   const counter = new CounterProcessor();
+  const pushedUnder: Cause[] = [];
   const stream = new Stream({
     // The cast: the stream's own storage type is not exported, and this has its two members.
     storage: storageOf(db) as never,
@@ -245,8 +273,10 @@ async function incarnation(db: DatabaseSync, checkpoints: ReturnType<typeof memo
       routedTo: JSON.stringify(expression),
     }),
     refuseHeldVerb: async () => {},
-    pushEventBatchToFacet: (_facet, events, range) =>
-      throughTheFailingHop(() => engine.processEventBatch(events, range)),
+    pushEventBatchToFacet: (_facet, events, range, cause) => {
+      pushedUnder.push(cause);
+      return throughTheFailingHop(() => engine.processEventBatch(events, range));
+    },
     catchUpFacetFromLog: () => throughTheFailingHop(() => engine.catchUpFromLog()),
     reconcileAlarm: () => {},
     runAsDelivery: (_events, call) => call(),
@@ -280,8 +310,11 @@ async function incarnation(db: DatabaseSync, checkpoints: ReturnType<typeof memo
     delivery,
     /** What the facet was given, in order: each event, and each pass at the head. */
     trace: () => counter.trace,
-    /** Appends a tick and answers its offset. */
-    tick: () => stream.append({ type: TICKED })[0]!.offset,
+    /** The cause of each push, in order. */
+    pushedUnder: () => pushedUnder,
+    /** Appends a tick, under `cause` when one is given, and answers its offset. */
+    tick: (cause?: Cause) =>
+      stream.append({ type: TICKED, ...(cause && { source: { cause } }) })[0]!.offset,
     /** The next `count` pushes and catch-ups fail, with the depth-limit error unless `error` is given. */
     failPushes: (count: number, error = failure) => {
       failures = count;
