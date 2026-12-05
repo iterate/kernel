@@ -292,6 +292,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       const row = this.#subscriptionDelivery.liveSubscriptions().get(name);
       return row ? { name, row } : undefined;
     },
+    headOffset: () => this.#stream.highestDurableOffset(),
     onPresence: (kind, rpcStubKey) => this.#sayRpcStubPresence(kind, rpcStubKey),
     unsetWhatNamesRpcStub: (rpcStubKey) => this.#unsetWhatNamesRpcStub(rpcStubKey),
   });

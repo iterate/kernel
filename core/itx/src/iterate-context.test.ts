@@ -143,6 +143,30 @@ test("loaded code's live subscription appends its row before the lend, which sta
   expect(dials[0]!.request).toMatchObject({ appendEvents: [], lenderStamp: { principal: null } });
 });
 
+test("a live subscription's mark is the head offset that its attach answered", async () => {
+  const { kernel } = kernelAs({ principal: null }, { headOffset: 7 });
+  using subscription = await kernel.subscribe({ name: "sub-1", target: liveCallback() });
+  expect(subscription.headOffset).toBe(7);
+});
+
+test("an attach that answers no head offset gives no mark, never 0", async () => {
+  const { kernel } = kernelAs({ principal: null });
+  using subscription = await kernel.subscribe({ name: "sub-1", target: liveCallback() });
+  expect(subscription.headOffset).toBeUndefined();
+});
+
+test("loaded code's row is live before its attach: an event between the two keeps the row's offset as the mark", async () => {
+  const { kernel } = kernelAs({ principal: null, app: true }, { rowOffset: 4, headOffset: 7 });
+  using subscription = await kernel.subscribe({ name: "sub-1", target: liveCallback() });
+  expect(subscription.headOffset).toBe(4);
+});
+
+test("an expression target's mark is its row's offset", async () => {
+  const { kernel } = kernelAs({ principal: null }, { rowOffset: 4, headOffset: 7 });
+  using subscription = await kernel.subscribe({ name: "sub-1", target: ["itx", "builtins"] });
+  expect(subscription.headOffset).toBe(4);
+});
+
 defineItxHost({ firstPartyFacets: {} });
 
 /** A lent target that answers with the stamps on the Request it got. */
@@ -165,8 +189,12 @@ type AttachRequest = {
 
 /** The kernel's session for `caller` at `/`, over a context that takes every pager dial and
  *  answers loaded code's append with a row at `/`. `dials` is each dial's header, as the wire
- *  carries it, and the socket the dial got. */
-function kernelAs(caller: Caller) {
+ *  carries it, and the socket the dial got. `headOffset`: what an attach answers, none when
+ *  left out; `rowOffset`: an appended row's offset. */
+function kernelAs(
+  caller: Caller,
+  { headOffset, rowOffset = 1 }: { headOffset?: number; rowOffset?: number } = {},
+) {
   const dials: { request: AttachRequest; socket: ReturnType<typeof pagerSocket> }[] = [];
   const context = {
     fetch: async (_url: string, init: { headers: Record<string, string> }) => {
@@ -175,9 +203,11 @@ function kernelAs(caller: Caller) {
         request: JSON.parse(decodeURIComponent(init.headers["x-itx-rpc-stub-pager"]!)),
         socket,
       });
-      return { status: 101, webSocket: socket };
+      const headers = new Headers();
+      if (headOffset !== undefined) headers.set("x-itx-head-offset", String(headOffset));
+      return { status: 101, webSocket: socket, headers };
     },
-    invokeSafe: async () => ({ ok: true, data: [{ offset: 1, path: "/" }] }),
+    invokeSafe: async () => ({ ok: true, data: [{ offset: rowOffset, path: "/" }] }),
   };
   const kernel = new IterateContextRpcTarget(
     // The one cast: the kernel reaches the context by these two calls alone.

@@ -20,6 +20,7 @@ import {
   disposeRpcStub,
   type LenderStamp,
   type RpcStubPagerAttachRequest,
+  RPC_STUB_PAGER_HEAD_OFFSET_HEADER,
   RPC_STUB_PAGER_KEEPALIVE_REQUEST,
   RPC_STUB_PAGER_WEBSOCKET_HEADER,
   SUBSCRIPTION_ENDED_CLOSE_REASON,
@@ -269,7 +270,7 @@ export async function lendRpcStubOverPager(
   through?: ThroughHolder,
   // The lender's session, when it ends in this Worker: read at each call (`whileClientAnswers`).
   sessionPeer?: () => SessionPeer | undefined,
-): Promise<{ dispose(): void; lendEnded: Promise<string> }> {
+): Promise<{ dispose(): void; lendEnded: Promise<string>; headOffset: number | undefined }> {
   // dup first: a value that is not a stub fails here, before any socket
   const sessionRpcStub = clientRpcStub.dup();
   const throughHolder = through && { ...through, holder: through.holder.dup() };
@@ -476,6 +477,8 @@ export async function lendRpcStubOverPager(
       // already closing
     }
   });
+  // Absent from a context that still runs older code: no mark, never 0, which reads a whole log.
+  const headOffsetHeader = response.headers.get(RPC_STUB_PAGER_HEAD_OFFSET_HEADER);
   return {
     dispose: () => {
       disposeSessionRpcStub("was recalled by its lender");
@@ -486,5 +489,6 @@ export async function lendRpcStubOverPager(
       }
     },
     lendEnded: lendEndedPromise,
+    headOffset: headOffsetHeader === null ? undefined : Number(headOffsetHeader),
   };
 }

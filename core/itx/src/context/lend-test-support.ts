@@ -91,7 +91,7 @@ export function contextTakingLends(path = "/") {
         return directory.acceptRpcStubPagerWebSocket(new Request(url, init));
       } catch (error) {
         if (!(error instanceof RangeError)) throw error;
-        return { status: 101, webSocket: dialed };
+        return { status: 101, webSocket: dialed, headers: new Headers() };
       }
     },
     invokeSafe: async (expression: ItxExpression) => {

@@ -2970,7 +2970,14 @@ export interface IterateContextApi {
      *  events are never copied. Copies can land in any order, so read `copiedFrom` to see when and
      *  where each original happened. */
     filter?: string;
-  }): Promise<{ [Symbol.dispose](): void; lendEnded(): Promise<string> }>;
+  }): Promise<{
+    [Symbol.dispose](): void;
+    lendEnded(): Promise<string>;
+    /** The stream's last durable offset at the attach: every event that the subscription may miss
+     *  is above it, so a follower that lost its socket before its first push reads from here.
+     *  Absent while a deploy leaves the context on code older than the caller's. */
+    headOffset?: number;
+  }>;
   /** A rewrite rule of this context, session-scoped (the handle's dispose removes it): make `match`
    *  mean `target`, an expression, a live stub, or null to deny. `description` is the one line a
    *  model reads for the name. `fetchRoute` (a live stub, on the mind's root) is a fetch route to

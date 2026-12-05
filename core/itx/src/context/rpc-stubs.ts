@@ -48,6 +48,8 @@ import {
 import type { Subscription } from "../stream/core-processor.ts";
 
 export const RPC_STUB_PAGER_WEBSOCKET_HEADER = "x-itx-rpc-stub-pager";
+/** On the attach's 101: the stream's highest durable offset, read in the turn of the attach. */
+export const RPC_STUB_PAGER_HEAD_OFFSET_HEADER = "x-itx-head-offset";
 /** The close reason of a subscription's pager whose row is gone (`endSubscriptionPagersNotNamed`). */
 export const SUBSCRIPTION_ENDED_CLOSE_REASON = "no row of the context names this subscription";
 // `redial`: the lender's session lost its pager and dials again, with the events of its first dial.
@@ -375,6 +377,7 @@ export class RpcStubDirectory {
     lend: { rpcStubKey: string; redial: boolean; onlyFrom?: string; lenderStamp?: LenderStamp },
   ) => void;
   readonly #liveSubscriptionFor?: (rpcStubKey: string) => RpcStubLiveSubscription | undefined;
+  readonly #headOffset?: () => number;
 
   constructor(deps: {
     ctx: Pick<DurableObjectState, "acceptWebSocket" | "getWebSockets">;
@@ -393,6 +396,9 @@ export class RpcStubDirectory {
     ) => void;
     /** Returns the in-memory live subscription for `rpcStubKey`, stored on the hibernatable socket. */
     liveSubscriptionFor?: (rpcStubKey: string) => RpcStubLiveSubscription | undefined;
+    /** The durable offset that an event committed after the attach is above: never an
+     *  ephemeral's, which a later incarnation gives again. */
+    headOffset?: () => number;
   }) {
     this.#ctx = deps.ctx;
     this.#onPresence = deps.onPresence;
@@ -400,6 +406,7 @@ export class RpcStubDirectory {
     this.#rpcStubFetch = deps.rpcStubFetch;
     this.#appendEvents = deps.appendEvents;
     this.#liveSubscriptionFor = deps.liveSubscriptionFor;
+    this.#headOffset = deps.headOffset;
   }
 
   lendRpcStub(input: { rpcStubKey: string; stub: BorrowedRpcStub }): void {
@@ -471,6 +478,7 @@ export class RpcStubDirectory {
     }
     const { rpcStubKey, appendEvents, redial, onlyFrom, lenderStamp } = attachRequest;
     const hadPager = this.#rpcStubPagerFor(rpcStubKey) !== undefined;
+    const headOffset = this.#headOffset?.();
     const pair = new WebSocketPair();
     this.#ctx.acceptWebSocket(pair[1], [RPC_STUB_PAGER_WEBSOCKET_TAG]);
     pair[1].serializeAttachment({ rpcStubKey } satisfies RpcStubPagerRecord);
@@ -518,7 +526,13 @@ export class RpcStubDirectory {
         this.#dropReplacedRpcStubPager(ws);
     if (this.#rpcStubPagesInFlight.has(rpcStubKey)) pair[1].send(JSON.stringify({ type: "page" }));
     if (!hadPager) this.#onPresence("attached", rpcStubKey);
-    return new Response(null, { status: 101, webSocket: pair[0] });
+    return new Response(null, {
+      status: 101,
+      webSocket: pair[0],
+      ...(headOffset !== undefined && {
+        headers: { [RPC_STUB_PAGER_HEAD_OFFSET_HEADER]: String(headOffset) },
+      }),
+    });
   }
 
   // Wire after the DO's own rpc-stub-fetch close routing.

@@ -96,19 +96,29 @@ class RewriteRuleHandleRpcTarget extends RpcTarget {
   }
 }
 
-// `name` is a getter: capnweb exposes prototype members only.
+// `name` and `headOffset` are getters: capnweb exposes prototype members only.
 class SubscriptionHandleRpcTarget extends RpcTarget {
   readonly #name: string;
+  readonly #headOffset: number | undefined;
   readonly #undo: () => void;
   readonly #lendEnded: Promise<string> | undefined;
-  constructor(name: string, undo: () => void, lendEnded?: Promise<string>) {
+  constructor(
+    name: string,
+    headOffset: number | undefined,
+    undo: () => void,
+    lendEnded?: Promise<string>,
+  ) {
     super();
     this.#name = name;
+    this.#headOffset = headOffset;
     this.#undo = undo;
     this.#lendEnded = lendEnded;
   }
   get name(): string {
     return this.#name;
+  }
+  get headOffset(): number | undefined {
+    return this.#headOffset;
   }
   lendEnded(): Promise<string> {
     if (!this.#lendEnded)
@@ -579,7 +589,7 @@ export class IterateContextRpcTarget extends RpcTarget {
           ...delivery,
         },
       };
-      if (this.#caller.app) await this.#appendBeforeLend(row);
+      const rowOffset = this.#caller.app ? await this.#appendBeforeLend(row) : Infinity;
       const pager = await lendRpcStubOverPager(
         () => this.#durableObject,
         input.target as ClientRpcStub,
@@ -592,7 +602,13 @@ export class IterateContextRpcTarget extends RpcTarget {
         () => this.#sessionTeardown.peer,
       );
       const lease = this.#sessionTeardown.add(sessionTeardownKey, pager);
-      return new SubscriptionHandleRpcTarget(name, () => lease.dispose(), pager.lendEnded);
+      // Loaded code's row was live before its attach: an event between the two is above the row.
+      return new SubscriptionHandleRpcTarget(
+        name,
+        pager.headOffset === undefined ? undefined : Math.min(rowOffset, pager.headOffset),
+        () => lease.dispose(),
+        pager.lendEnded,
+      );
     }
     // Appended before the recall, as in `provide`.
     const target = input.target as ItxExpressionInput | EventCopyTarget | null;
@@ -601,7 +617,7 @@ export class IterateContextRpcTarget extends RpcTarget {
       payload: { name, target, ...delivery },
     })) as StreamEvent[];
     this.#sessionTeardown.dispose(sessionTeardownKey);
-    return new SubscriptionHandleRpcTarget(name, () => {
+    return new SubscriptionHandleRpcTarget(name, committed.offset, () => {
       if (target) this.#removeSubscriptionInBackground(name, committed.offset);
     });
   }
@@ -625,13 +641,14 @@ export class IterateContextRpcTarget extends RpcTarget {
 
   // Loaded code's row goes through its own table first, so a jail's mask refuses it before a lend.
   // A rule may send a `cd` elsewhere: then the row is not here, and nor is the lend.
-  async #appendBeforeLend(row: StreamEventInput): Promise<void> {
+  async #appendBeforeLend(row: StreamEventInput): Promise<number> {
     const [committed] = (await this.#append(row)) as StreamEvent[];
     if (this.#reachedThrough && committed?.path !== this.#durableObjectAddress.path)
       throw codedError(
         "FORBIDDEN",
         `a rule sent this row to ${JSON.stringify(committed?.path)}, not ${JSON.stringify(this.#durableObjectAddress.path)}: no live stub is lent there`,
       );
+    return committed?.offset ?? Infinity;
   }
 
   // A compare-and-set delete of the row this handle wrote, never a mask: at a child, a "restore"
