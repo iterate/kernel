@@ -55,6 +55,43 @@ const ADAS_EVENT_AS_READ = {
   },
 };
 
+test("readEvents on a person's view forwards types and before, and enforces the same strict validation plus refuses allVersions and budgetMs", async () => {
+  const { target, context } = view();
+  const types = ["events.iterate.com/thread/replied", "events.iterate.com/agent-ui/message-sent"];
+  await target.readEvents(0, 60, { types });
+  await target.readEvents(0, 60, { types, before: true });
+  await target.readEvents(0, 60, { types, before: 500 });
+  expect(context.invoke.mock.calls.map(([expression]) => expression)).toEqual([
+    ["itx", "builtins", ["readEvents", 0, 60, { types }]],
+    ["itx", "builtins", ["readEvents", 0, 60, { types, before: true }]],
+    ["itx", "builtins", ["readEvents", 0, 60, { types, before: 500 }]],
+  ]);
+  const wrongInputs: unknown[] = [
+    { types: "bad" },
+    { types: [] },
+    { types: [""] },
+    { types: [123] },
+    { types: ["x".repeat(201)] },
+    { types: Array.from({ length: 201 }, (_, i) => `t/${i}`) },
+    { before: -1 },
+    { before: 1.5 },
+    { before: Number.NaN },
+    { before: Number.POSITIVE_INFINITY },
+    { before: Number.MAX_SAFE_INTEGER + 1 },
+    { before: false },
+    { before: "5" },
+    { allVersions: true },
+    { budgetMs: 250 },
+  ];
+  for (const options of wrongInputs) {
+    expect(
+      refusalOf(() => target.readEvents(0, 10, options)),
+      JSON.stringify(options),
+    ).toBe("INVALID_INPUT");
+  }
+  expect(context.invoke).toHaveBeenCalledTimes(3);
+});
+
 test("the chat's reads reach that context, spelled at the platform's fixed point", async () => {
   const { target, context, asPerson } = view();
   await target.readEvents(0, 100);

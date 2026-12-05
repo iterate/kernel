@@ -75,6 +75,12 @@ test(
 
     const all = `async (itx) => (await itx.cd("${TOLD}").readEvents(0, 100)).events.filter((event) => event.type === "demo/told").length`;
     expect(await mind.run("ada", all)).toBe(1);
+    const filtered = `async (itx) => await itx.cd("${TOLD}").readEvents(0, 10, { types: ["demo/told"], before: true })`;
+    expect(await mind.run("ada", filtered)).toMatchObject({
+      events: [{ type: "demo/told" }],
+      atHead: true,
+      atStart: true,
+    });
   },
 );
 

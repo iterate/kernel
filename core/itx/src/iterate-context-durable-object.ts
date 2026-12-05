@@ -27,6 +27,7 @@ import type {
   CatalogWatches,
   ContextListing,
   ContextListOptions,
+  ReadEventsOptions,
   RewriteRuleListEntry,
   StreamPage,
   SubscriptionListEntry,
@@ -693,7 +694,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   async read(
     afterOffset = 0,
     limit = 500,
-    options: { includeEphemeral?: boolean; allVersions?: boolean } = {},
+    options: ReadEventsOptions = {},
   ): Promise<StreamPage> {
     this.#inboundRequestInOneTurn("read");
     return this.#stream.read(afterOffset, limit, options);

@@ -45,15 +45,31 @@ import type { StreamEvent, StreamEventInput } from "./stream/processor.ts";
 /** One page of a context's durable log (`readEvents`). */
 export interface StreamPage {
   events: StreamEvent[];
+  /** Forward: highest offset scanned. Descending (`before`): lowest offset scanned. */
   scannedThroughOffset: number;
   /** True iff the scan reached the durable mark: nothing more to read until the next commit. */
   atHead: boolean;
+  /** Descending reads (`before`): true iff the scan reached the floor. */
+  atStart?: boolean;
+  /** Set when a filtered scan stopped on its row cap (`"rows"`) or chunk-character cap (`"size"`). */
+  stoppedBy?: "rows" | "size";
   /** The context's version and the offset of that version's `itx/created`, from the second
    *  version on (`newVersion`); absent in a first version. A reader that holds one version of a
    *  log reads nothing below the offset. */
   version?: number;
   versionStartedAtOffset?: number;
 }
+
+/** Options for `readEvents(afterOffset?, limit?, options?)`.
+ *  The row at offset T is in neither `before: T` nor `afterOffset: T`; a reader that wants T asks `afterOffset: T - 1`. */
+export type ReadEventsOptions = {
+  includeEphemeral?: boolean;
+  allVersions?: boolean;
+  /** Exact event type strings to match (non-empty, at most 200 strings of at most 200 chars). */
+  types?: readonly string[];
+  /** Scan descending strictly below this offset (`true` = from the head); matches return ascending. */
+  before?: number | true;
+};
 
 /** `waitForEvent`'s filter: an event type (or one of a list), payload fields the event must carry
  *  with exactly these values (each a JSON primitive, compared with `===`), a floor, a timeout. With
@@ -2426,8 +2442,9 @@ export interface IterateContextApi {
     limit?: number,
     /** A read from the start (`afterOffset` 0 or absent) begins at the current version
      *  (`newVersion`), unless `allVersions` is true. A positive `afterOffset` is taken as given,
-     *  whatever version it is in. */
-    options?: { includeEphemeral?: boolean; allVersions?: boolean },
+     *  whatever version it is in. `types` filters to exact event types; `before` scans descending
+     *  below that offset (`true` = from the head). */
+    options?: ReadEventsOptions,
   ): Promise<StreamPage>;
   /** ON A PATH WITH NO CONTEXT, `readEvents`, `waitForEvent` and a `subscribe` of a live callback
    *  create none: the read answers an empty log, the wait waits (and times out with

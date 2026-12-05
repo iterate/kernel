@@ -10,7 +10,7 @@ import {
   type ItxExpressionInput,
   InvokeHandle,
 } from "iterate/expression";
-import type { CatalogWatches, FacetSpec, IterateContextApi } from "iterate/api";
+import type { CatalogWatches, FacetSpec, IterateContextApi, ReadEventsOptions } from "iterate/api";
 import { failureKind, ONCE_NOW, retryPlatformFailures } from "iterate/platform-retry";
 import type { Cause } from "../cause.ts";
 import {
@@ -397,7 +397,7 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
     readEvents: (
       afterOffset?: number,
       limit?: number,
-      options?: { includeEphemeral?: boolean; allVersions?: boolean },
+      options?: ReadEventsOptions,
     ) => ownContext().read(afterOffset, limit, options),
     waitForEvent: deps.waitForEvent,
     rpcStubs: deps.rpcStubs,

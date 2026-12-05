@@ -4,7 +4,7 @@
 
 import { codedError, errorCode, reportIssue } from "iterate/lib";
 import type { ItxExpressionInput } from "iterate/expression";
-import type { StreamPage, WaitForEventFilter } from "iterate/api";
+import type { ReadEventsOptions, StreamPage, WaitForEventFilter } from "iterate/api";
 import {
   idempotencyConflictMessage,
   sameIdempotentEvent,
@@ -37,6 +37,49 @@ import {
 const EVENT_BODY_MAX_CHARS = 8 * 1024 * 1024;
 // In UTF-8 bytes as SQLite counts them. A page always carries at least one row.
 const READ_PAGE_BUDGET_BYTES = 8 * 1024 * 1024;
+export const READ_SCAN_BUDGET_ROWS = 5_000;
+export const READ_SCAN_CHUNK_BUDGET_CHARS = 8 * 1024 * 1024;
+const READ_SCAN_BATCH_ROWS = 1_000;
+const READ_MAX_TYPES = 200;
+const READ_MAX_TYPE_CHARS = 200;
+const textEncoder = new TextEncoder();
+const utf8Bytes = (text: string): number => textEncoder.encode(text).byteLength;
+
+const FILTERED_EVENT_COLUMNS = `offset,
+  CASE
+    WHEN body = '' THEN ''
+    WHEN json_valid(body) AND json_extract(body, '$.type') IN (SELECT value FROM json_each(?)) THEN body
+    ELSE NULL
+  END AS body`;
+const FILTERED_ASC_SQL = `SELECT ${FILTERED_EVENT_COLUMNS} FROM events WHERE offset > ? ORDER BY offset ASC LIMIT ?`;
+const FILTERED_DESC_SQL = `SELECT ${FILTERED_EVENT_COLUMNS} FROM events WHERE offset > ? AND offset < ? ORDER BY offset DESC LIMIT ?`;
+
+export function validateReadOptions(options: ReadEventsOptions): void {
+  if (
+    options.types !== undefined &&
+    (!Array.isArray(options.types) ||
+      options.types.length === 0 ||
+      options.types.length > READ_MAX_TYPES ||
+      options.types.some(
+        (t) => typeof t !== "string" || t.length === 0 || t.length > READ_MAX_TYPE_CHARS,
+      ))
+  )
+    throw codedError(
+      "INVALID_INPUT",
+      `readEvents: options.types must be a non-empty array of at most ${READ_MAX_TYPES} non-empty strings of at most ${READ_MAX_TYPE_CHARS} characters`,
+    );
+  if (
+    options.before !== undefined &&
+    options.before !== true &&
+    (typeof options.before !== "number" ||
+      !Number.isSafeInteger(options.before) ||
+      options.before < 0)
+  )
+    throw codedError(
+      "INVALID_INPUT",
+      "readEvents: options.before must be true or a non-negative integer",
+    );
+}
 // This incarnation's recent ephemerals, in serialized JS chars, oldest out first. An event over the
 // whole budget is kept alone until the next arrives.
 export const RECENT_EPHEMERALS_BUDGET_CHARS = 1024 * 1024;
@@ -658,13 +701,44 @@ export class Stream {
     );
   }
 
+  #parseStoredEvent(row: StoredEventRow): StreamEvent {
+    let body: Omit<StreamEvent, "offset" | "path">;
+    try {
+      body = JSON.parse(row.body) as Omit<StreamEvent, "offset" | "path">;
+    } catch (error) {
+      throw codedError(
+        "EVENT_UNREADABLE",
+        `read: the stored body at offset ${row.offset} is not JSON (${error instanceof Error ? error.message : String(error)}) — read on from that offset to skip it`,
+        { offset: row.offset },
+      );
+    }
+    return { ...body, offset: row.offset, path: this.#path };
+  }
+
+  #mergeEphemerals(
+    events: StreamEvent[],
+    afterOffset: number,
+    ceiling: number,
+    inclusiveCeiling: boolean,
+    typeSet?: ReadonlySet<string>,
+  ): void {
+    for (const { event } of this.#recentEphemerals) {
+      if (event.offset <= afterOffset) continue;
+      if (inclusiveCeiling ? event.offset > ceiling : event.offset >= ceiling) continue;
+      if (typeSet && !typeSet.has(event.type)) continue;
+      events.push(event);
+    }
+    events.sort((a, b) => a.offset - b.offset);
+  }
+
   // `scannedThroughOffset` never names an ephemeral: persist it, never an event's offset.
   // Synchronous: the stream's own single-turn scans call it inline.
   read(
     afterOffset = 0,
     limit = 500,
-    options: { includeEphemeral?: boolean; allVersions?: boolean } = {},
+    options: ReadEventsOptions = {},
   ): StreamPage {
+    validateReadOptions(options);
     // At most 1000: the object overhead of tiny events, which the byte budget cannot see.
     limit = Math.min(Math.max(1, limit), 1000);
     // A read from the start (a processor's catch-up, a cursor row with `afterOffset: 0`, the
@@ -672,44 +746,110 @@ export class Stream {
     // is taken as given, whatever version it is in, since an offset names one event of the path
     // for ever: a point read answers that event, and a reader from an earlier offset reads on
     // into this version.
-    if (afterOffset <= 0 && !options.allVersions)
-      afterOffset = (this.#coreReducedState.versionStartedAtOffset ?? 1) - 1;
-    const { rows, nextRowDidNotFit } = this.storage.readEventPage(
-      afterOffset,
-      limit,
-      READ_PAGE_BUDGET_BYTES,
-    );
-    const events: StreamEvent[] = rows.map((row) => {
-      let body: Omit<StreamEvent, "offset" | "path">;
-      try {
-        body = JSON.parse(row.body) as Omit<StreamEvent, "offset" | "path">;
-      } catch (error) {
-        throw codedError(
-          "EVENT_UNREADABLE",
-          `read: the stored body at offset ${row.offset} is not JSON (${error instanceof Error ? error.message : String(error)}) — read on from that offset to skip it`,
-          { offset: row.offset },
-        );
-      }
-      return { ...body, offset: row.offset, path: this.#path };
-    });
-    // An exact-`limit` page whose last row is the durable mark is at the head too.
+    const floor =
+      afterOffset <= 0 && !options.allVersions
+        ? (this.#coreReducedState.versionStartedAtOffset ?? 1) - 1
+        : afterOffset;
     const highestDurableOffset = this.highestDurableOffset();
-    const lastOffset = events.length ? events[events.length - 1].offset : afterOffset;
-    const atHead =
-      !nextRowDidNotFit && (events.length < limit || lastOffset >= highestDurableOffset);
-    const scannedThroughOffset = atHead ? highestDurableOffset : lastOffset;
-    if (options.includeEphemeral) {
-      const ceiling = atHead ? Infinity : scannedThroughOffset;
-      for (const { event } of this.#recentEphemerals)
-        if (event.offset > afterOffset && event.offset <= ceiling) events.push(event);
-      events.sort((a, b) => a.offset - b.offset);
-    }
     const { version, versionStartedAtOffset } = this.#coreReducedState;
+    const versionFields = version && version > 1 ? { version, versionStartedAtOffset } : {};
+
+    if (options.types === undefined && options.before === undefined) {
+      const { rows, nextRowDidNotFit } = this.storage.readEventPage(
+        floor,
+        limit,
+        READ_PAGE_BUDGET_BYTES,
+      );
+      const events = rows.map((row) => this.#parseStoredEvent(row));
+      // An exact-`limit` page whose last row is the durable mark is at the head too.
+      const lastOffset = events.length ? events[events.length - 1].offset : floor;
+      const atHead =
+        !nextRowDidNotFit && (events.length < limit || lastOffset >= highestDurableOffset);
+      const scannedThroughOffset = atHead ? highestDurableOffset : lastOffset;
+      if (options.includeEphemeral)
+        this.#mergeEphemerals(events, floor, atHead ? Infinity : scannedThroughOffset, true);
+      return { events, scannedThroughOffset, atHead, ...versionFields };
+    }
+
+    const typeSet = options.types !== undefined ? new Set(options.types) : undefined;
+
+    if (options.before !== undefined) {
+      const upperBound = options.before === true ? highestDurableOffset + 1 : options.before;
+      const atHead = options.before === true || upperBound > highestDurableOffset;
+      const ephemeralCeiling = options.before === true ? Infinity : upperBound;
+      if (highestDurableOffset === 0 || upperBound <= floor + 1) {
+        const scannedThroughOffset =
+          highestDurableOffset === 0 ? 0 : Math.min(upperBound, floor + 1);
+        const events: StreamEvent[] = [];
+        if (options.includeEphemeral)
+          this.#mergeEphemerals(events, floor, ephemeralCeiling, false, typeSet);
+        return { events, scannedThroughOffset, atHead, atStart: true, ...versionFields };
+      }
+
+      const scan = typeSet
+        ? this.storage.readFilteredEventPage({
+            direction: "desc",
+            afterOffset: floor,
+            beforeOffset: upperBound,
+            limit,
+            types: [...typeSet],
+            terminalOffset: floor + 1,
+          })
+        : this.storage.readEventPageDescending(floor, upperBound, limit, READ_PAGE_BUDGET_BYTES);
+      scan.rows.reverse();
+      const events = scan.rows.map((row) => this.#parseStoredEvent(row));
+      const atStart =
+        !scan.nextRowDidNotFit &&
+        !scan.stoppedBy &&
+        (scan.exhausted || scan.lastScannedOffset <= floor + 1);
+      const scannedThroughOffset = atStart ? floor + 1 : scan.lastScannedOffset;
+      if (options.includeEphemeral)
+        this.#mergeEphemerals(
+          events,
+          atStart ? floor : scannedThroughOffset - 1,
+          ephemeralCeiling,
+          false,
+          typeSet,
+        );
+      return {
+        events,
+        scannedThroughOffset,
+        atHead,
+        atStart,
+        ...(scan.stoppedBy && { stoppedBy: scan.stoppedBy }),
+        ...versionFields,
+      };
+    }
+
+    if (floor >= highestDurableOffset) {
+      const events: StreamEvent[] = [];
+      if (options.includeEphemeral)
+        this.#mergeEphemerals(events, floor, Infinity, true, typeSet);
+      return { events, scannedThroughOffset: highestDurableOffset, atHead: true, ...versionFields };
+    }
+
+    const scan = this.storage.readFilteredEventPage({
+      direction: "asc",
+      afterOffset: floor,
+      beforeOffset: undefined,
+      limit,
+      types: [...typeSet!],
+      terminalOffset: highestDurableOffset,
+    });
+    const events = scan.rows.map((row) => this.#parseStoredEvent(row));
+    const atHead =
+      !scan.nextRowDidNotFit &&
+      !scan.stoppedBy &&
+      (scan.exhausted || scan.lastScannedOffset >= highestDurableOffset);
+    const scannedThroughOffset = atHead ? highestDurableOffset : scan.lastScannedOffset;
+    if (options.includeEphemeral)
+      this.#mergeEphemerals(events, floor, atHead ? Infinity : scannedThroughOffset, true, typeSet);
     return {
       events,
       scannedThroughOffset,
       atHead,
-      ...(version && version > 1 && { version, versionStartedAtOffset }),
+      ...(scan.stoppedBy && { stoppedBy: scan.stoppedBy }),
+      ...versionFields,
     };
   }
 
@@ -1092,6 +1232,138 @@ class StreamStorage {
     return { rows, nextRowDidNotFit: false };
   }
 
+  readEventPageDescending(
+    afterOffset: number,
+    beforeOffset: number,
+    limit: number,
+    budgetBytes: number,
+  ): {
+    rows: StoredEventRow[];
+    lastScannedOffset: number;
+    nextRowDidNotFit: boolean;
+    exhausted: boolean;
+    stoppedBy?: undefined;
+  } {
+    const rows: StoredEventRow[] = [];
+    let pageBytes = 0;
+    let lastScannedOffset = beforeOffset;
+    for (const row of this.#sql.exec<{ offset: number; body: string; body_bytes: number }>(
+      `SELECT offset, body,
+              length(CAST(body AS BLOB)) + COALESCE((SELECT SUM(length(CAST(chunk AS BLOB)))
+                FROM event_chunks WHERE event_chunks.offset = events.offset), 0) AS body_bytes
+         FROM events WHERE offset > ? AND offset < ? ORDER BY offset DESC LIMIT ?`,
+      afterOffset,
+      beforeOffset,
+      limit,
+    )) {
+      if (rows.length > 0 && pageBytes + Number(row.body_bytes) > budgetBytes)
+        return { rows, lastScannedOffset, nextRowDidNotFit: true, exhausted: false };
+      pageBytes += Number(row.body_bytes);
+      const offset = Number(row.offset);
+      rows.push({ offset, body: this.#reassembleBody(offset, String(row.body)) });
+      lastScannedOffset = offset;
+    }
+    return { rows, lastScannedOffset, nextRowDidNotFit: false, exhausted: rows.length < limit };
+  }
+
+  readFilteredEventPage(input: {
+    direction: "asc" | "desc";
+    afterOffset: number;
+    beforeOffset: number | undefined;
+    limit: number;
+    types: readonly string[];
+    terminalOffset: number;
+  }): {
+    rows: StoredEventRow[];
+    lastScannedOffset: number;
+    nextRowDidNotFit: boolean;
+    exhausted: boolean;
+    stoppedBy?: "rows" | "size";
+  } {
+    const typeSet = new Set(input.types);
+    const typesJson = JSON.stringify(input.types);
+    const rows: StoredEventRow[] = [];
+    let pageBytes = 0;
+    let scannedRows = 0;
+    let scannedChunkChars = 0;
+    let cursor = input.direction === "asc" ? input.afterOffset : input.beforeOffset!;
+    let lastScannedOffset = cursor;
+    let nextRowDidNotFit = false;
+    let exhausted = false;
+    let stoppedBy: "rows" | "size" | undefined;
+
+    while (rows.length < input.limit) {
+      let inBatch = 0;
+      const sqlCursor =
+        input.direction === "asc"
+          ? this.#sql.exec<{ offset: number; body: string | null }>(
+              FILTERED_ASC_SQL,
+              typesJson,
+              cursor,
+              READ_SCAN_BATCH_ROWS,
+            )
+          : this.#sql.exec<{ offset: number; body: string | null }>(
+              FILTERED_DESC_SQL,
+              typesJson,
+              input.afterOffset,
+              cursor,
+              READ_SCAN_BATCH_ROWS,
+            );
+
+      for (const row of sqlCursor) {
+        inBatch += 1;
+        scannedRows += 1;
+        const offset = Number(row.offset);
+        let matchedBody: string | null = row.body === null ? null : String(row.body);
+        if (matchedBody === "") {
+          const full = this.#reassembleBody(offset, "");
+          scannedChunkChars += full.length;
+          let type: unknown;
+          try {
+            type = (JSON.parse(full) as { type?: unknown }).type;
+          } catch {
+            type = undefined;
+          }
+          matchedBody = typeof type === "string" && typeSet.has(type) ? full : null;
+        }
+        if (matchedBody !== null) {
+          const bodyBytes = utf8Bytes(matchedBody);
+          if (rows.length > 0 && pageBytes + bodyBytes > READ_PAGE_BUDGET_BYTES) {
+            nextRowDidNotFit = true;
+            break;
+          }
+          pageBytes += bodyBytes;
+          rows.push({ offset, body: matchedBody });
+        }
+        lastScannedOffset = offset;
+        cursor = offset;
+        if (rows.length >= input.limit) break;
+        const reachedTerminal =
+          input.direction === "asc"
+            ? offset >= input.terminalOffset
+            : offset <= input.terminalOffset;
+        if (reachedTerminal) {
+          exhausted = true;
+          break;
+        }
+        if (scannedRows >= READ_SCAN_BUDGET_ROWS) {
+          stoppedBy = "rows";
+          break;
+        }
+        if (scannedChunkChars >= READ_SCAN_CHUNK_BUDGET_CHARS) {
+          stoppedBy = "size";
+          break;
+        }
+      }
+      if (nextRowDidNotFit || stoppedBy || exhausted || rows.length >= input.limit) break;
+      if (inBatch < READ_SCAN_BATCH_ROWS) {
+        exhausted = true;
+        break;
+      }
+    }
+    return { rows, lastScannedOffset, nextRowDidNotFit, exhausted, stoppedBy };
+  }
+
   // The scan ends before the deletes begin: no row is deleted under an open cursor. The scan has
   // half of the time, so the rows it finds can be deleted in the same call. Each does one row at
   // least, so a call always moves on.
@@ -1296,7 +1568,7 @@ export interface ReachableContext {
   read(
     afterOffset?: number,
     limit?: number,
-    options?: { includeEphemeral?: boolean; allVersions?: boolean },
+    options?: ReadEventsOptions,
   ): Promise<StreamPage>;
   reserveSend(key: string): Promise<{ recorded?: StreamEvent; reserved: boolean }>;
   releaseSend(key: string): Promise<void>;

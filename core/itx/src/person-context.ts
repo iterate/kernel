@@ -105,7 +105,7 @@
 //   (`asAPersonReads`). The thread's view is this class with the same reading, so no call of it
 //   can leave the reading out.
 import { RpcTarget } from "capnweb";
-import type { ContextListing, ContextListOptions } from "iterate/api";
+import type { ContextListing, ContextListOptions, ReadEventsOptions } from "iterate/api";
 import { type ItxExpression, parseItxExpressionPrefix } from "iterate/expression";
 import { codedError, errorCode, releaseRpcSessions, resolveContextPath } from "iterate/lib";
 import {
@@ -130,6 +130,7 @@ import { IterateContextRpcTarget } from "./iterate-context.ts";
 import { mintOnBehalfOf } from "./on-behalf-of.ts";
 import { pageNameOf } from "./page-name.ts";
 import { SessionTeardown, serveSession } from "./session.ts";
+import { validateReadOptions } from "./stream/stream.ts";
 import { unavailableError } from "./unavailable.ts";
 
 export { pageNameOf };
@@ -202,7 +203,14 @@ const ProvideOptions = z
 const ReadEventsArgs = z.tuple([
   z.number().optional(),
   z.number().int().nonnegative().optional(),
-  z.object({ includeEphemeral: z.boolean().optional() }).strict().optional(),
+  z
+    .object({
+      includeEphemeral: z.boolean().optional(),
+      types: z.unknown().optional(),
+      before: z.unknown().optional(),
+    })
+    .strict()
+    .optional(),
 ]);
 // The page's own `name` is not taken: a name the context's processors hold would be replaced.
 const SubscribeInput = z
@@ -418,6 +426,7 @@ export class PersonContextRpcTarget extends RpcTarget {
 
   readEvents(...args: unknown[]): Promise<unknown> {
     const parsed = wireInput(ReadEventsArgs, args, "readEvents(afterOffset?, limit?, options?)");
+    if (parsed[2]) validateReadOptions(parsed[2] as ReadEventsOptions);
     while (parsed.length > 0 && parsed.at(-1) === undefined) parsed.pop();
     return this.#context.invoke(["itx", "builtins", ["readEvents", ...parsed]]);
   }

@@ -10,6 +10,7 @@
 // a concat, a prepend too; only a batch landing inside the held range re-sorts), each wire batch
 // is cloned once, and who acted and the processors table's version are kept as events arrive
 // rather than recomputed from the whole log.
+import type { ReadEventsOptions } from "../api.ts";
 import type { StreamEvent } from "../stream/processor.ts";
 import type { LiveStateItx } from "./live-state.ts";
 import { retryWhileUnavailable, versionEndedBy, versionStartedBy } from "./new-version.ts";
@@ -22,9 +23,12 @@ export type EventLogItx = LiveStateItx & {
   readEvents(
     afterOffset?: number,
     limit?: number,
+    options?: ReadEventsOptions,
   ): Promise<{
     events: unknown[];
     atHead: boolean;
+    atStart?: boolean;
+    stoppedBy?: "rows" | "size";
     scannedThroughOffset: number;
     version?: number;
     versionStartedAtOffset?: number;

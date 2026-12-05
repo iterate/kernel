@@ -16,7 +16,7 @@ import {
   type DependencyList,
 } from "react";
 import { z } from "zod";
-import type { SubscriptionListEntry } from "../api.ts";
+import type { ReadEventsOptions, SubscriptionListEntry } from "../api.ts";
 import type { StreamEvent } from "../stream/processor.ts";
 import {
   connectEventLog,
@@ -280,7 +280,14 @@ export type IterateContextHandle = LiveStateItx & {
   readEvents(
     afterOffset?: number,
     limit?: number,
-  ): Promise<{ events: unknown[]; atHead: boolean; scannedThroughOffset: number }>;
+    options?: ReadEventsOptions,
+  ): Promise<{
+    events: unknown[];
+    atHead: boolean;
+    atStart?: boolean;
+    stoppedBy?: "rows" | "size";
+    scannedThroughOffset: number;
+  }>;
   subscriptions: { list(): Promise<SubscriptionListEntry[]> | SubscriptionListEntry[] };
   rpcStubs: { list(): Promise<string[]> | string[] };
   invoke(call: string): Promise<unknown>;

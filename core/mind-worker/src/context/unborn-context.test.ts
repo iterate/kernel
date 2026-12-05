@@ -87,6 +87,46 @@ test(
   },
 );
 
+test(
+  "filtered and descending readEvents work over capnweb and itx.cd on real DO SQLite without bearing an unborn context",
+  { timeout: 60_000 },
+  async () => {
+    await using runtime = await mind();
+    const itx = await session(runtime);
+    const unborn = itx.cd("/captures/unborn-filtered");
+    expect(
+      await unborn.readEvents(0, 10, { types: [READY], before: true }),
+    ).toMatchObject({ events: [], scannedThroughOffset: 0, atHead: true, atStart: true });
+    expect(await rows(runtime, "/captures/unborn-filtered")).toEqual([]);
+
+    const chat = itx.cd("/captures/chat");
+    await chat.append({ type: "demo/noise", payload: { n: 1 } });
+    await chat.append({ type: READY, payload: { n: 2 } });
+    await chat.append({ type: "demo/noise", payload: { n: 3 } });
+    await chat.append({ type: READY, payload: { n: 4 } });
+    await chat.append({ type: "demo/noise", payload: { n: 5 } });
+
+    const newest = await chat.readEvents(0, 1, { types: [READY], before: true });
+    expect(newest.events).toMatchObject([{ type: READY, payload: { n: 4 } }]);
+    expect(newest.atHead).toBe(true);
+    expect(newest.atStart).toBe(false);
+
+    const older = await chat.readEvents(0, 1, {
+      types: [READY],
+      before: newest.scannedThroughOffset,
+    });
+    expect(older.events).toMatchObject([{ type: READY, payload: { n: 2 } }]);
+    expect(older.atHead).toBe(false);
+
+    const forward = await chat.readEvents(0, 10, { types: [READY] });
+    expect(forward.events).toMatchObject([
+      { type: READY, payload: { n: 2 } },
+      { type: READY, payload: { n: 4 } },
+    ]);
+    expect(forward.atHead).toBe(true);
+  },
+);
+
 async function appendAsCode(runtime: Miniflare, path: string, event: object): Promise<unknown> {
   return get(
     runtime,
@@ -97,7 +137,16 @@ async function appendAsCode(runtime: Miniflare, path: string, event: object): Pr
 type Session = {
   cd(path: string): Session;
   append(event: { type: string; payload: unknown }): Promise<unknown>;
-  readEvents(afterOffset: number, limit: number): Promise<{ events: { type: string }[] }>;
+  readEvents(
+    afterOffset: number,
+    limit: number,
+    options?: { types?: string[]; before?: number | true },
+  ): Promise<{
+    events: { type: string; payload?: unknown; offset?: number }[];
+    scannedThroughOffset: number;
+    atHead: boolean;
+    atStart?: boolean;
+  }>;
   waitForEvent(filter: { type: string; timeoutMs: number }): Promise<unknown>;
   subscribe(input: {
     name: string;
