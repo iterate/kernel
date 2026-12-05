@@ -21,6 +21,8 @@
 //                                It makes nothing: a browser that fetches the page is no guest
 //   POST /sign-in/guest          makes the guest, and goes on to `next`. An answer without the
 //                                form's cookie and state makes nobody, and shows the form anew
+//   POST <host>/.iterate/guest   a guest with no name and no form, for that host's own page
+//                                (./host-code.ts `guestHostSessionOf`), under the same bounds
 //
 // ONCE A BROWSER. The cookie lasts 30 days from the browser's last visit, so the name is asked
 // once. A guest's session on an app's host lasts 4 hours (./oauth.ts), and the next one comes
@@ -65,7 +67,7 @@ export const guestFormHref = (env: Env, next: string) =>
   `${issuerOf(env)}${GUEST_SIGN_IN_PATH}?${new URLSearchParams({ next })}`;
 
 /** New guests that the stack takes in ten minutes, from every address together. */
-const GUESTS_PER_TEN_MINUTES = 120;
+export const GUESTS_PER_TEN_MINUTES = 120;
 /** Guests' sessions on the apps' hosts that the stack gives in ten minutes (./authorize.ts). */
 export const GUEST_SESSIONS_PER_TEN_MINUTES = 600;
 
@@ -227,6 +229,23 @@ export function guestRefusal(
   app: string,
   userId?: string,
 ): Response {
+  const refused =
+    reason === "blocked"
+      ? errorPage("You cannot come in here as a guest.", 403, unlisted(), [])
+      : errorPage(
+          "Too many guests came here just now. Try again in ten minutes.",
+          429,
+          unlisted(new Headers({ "retry-after": "600" })),
+          [],
+        );
+  return guestRefusalFacts(reason, app, userId).on(refused);
+}
+
+export function guestRefusalFacts(
+  reason: "rate" | "session-rate" | "blocked",
+  app: string,
+  userId?: string,
+): AccountFacts {
   const at = Date.now();
   console.info({ event: "auth.sign-in-refused", method: "guest", reason });
   const facts = new AccountFacts();
@@ -237,16 +256,7 @@ export function guestRefusal(
   } as const;
   if (userId) facts.add(userId, fact);
   else facts.addToMind(fact);
-  const refused =
-    reason === "blocked"
-      ? errorPage("You cannot come in here as a guest.", 403, unlisted(), [])
-      : errorPage(
-          "Too many guests came here just now. Try again in ten minutes.",
-          429,
-          unlisted(new Headers({ "retry-after": "600" })),
-          [],
-        );
-  return facts.on(refused);
+  return facts;
 }
 
 /** The name form. `next` is where it goes on, for the way back alone (`tooOld`): the answer that

@@ -11,6 +11,7 @@ import { expect, test, vi } from "vitest";
 import { z } from "zod";
 import { guestOf, sessionCookie, sessionOf } from "./cookies.ts";
 import type { Env } from "./env.ts";
+import { guestHostSessionOf } from "./host-code.ts";
 import { authResponse } from "./http.ts";
 import { isMember } from "./members.ts";
 import { grantLifetimeOf, hostCallbackOf, hostClientOf, tokenIdentity } from "./oauth.ts";
@@ -543,6 +544,77 @@ test("the stack's two bounds: past each, the page says ten minutes, and the mind
   expect(factsOf(refused)).toMatchObject([
     { path: "/", events: [{ payload: { reason: "session-rate", app: "meet.example.com" } }] },
   ]);
+});
+
+test("a host's page makes a guest with no name and no form: a new person, an event and 4 hours on that host alone", async () => {
+  const { env, people } = stackOf();
+  await hostSignInOf(env, MEET, "guest passkey");
+  const made = await guestHostSessionOf(env, ctx, { origin: MEET, address: "192.0.2.1" });
+  if ("refused" in made) throw new Error(made.refused);
+  expect(made.expiresIn).toBe(4 * 3600);
+  const [guest] = people();
+  expect(guest).toEqual({
+    id: expect.any(String),
+    email: expect.stringMatching(/^guest:[0-9a-f]{32}$/),
+  });
+  expect(made.facts).toEqual([
+    {
+      path: `/users/${guest!.id}`,
+      events: [
+        {
+          type: "events.iterate.com/account/guest-signed-in",
+          payload: { userId: guest!.id, app: "meet.example.com", at: expect.any(Number) },
+          idempotencyKey: `account/guest-signed-in/${guest!.id}`,
+        },
+      ],
+    },
+  ]);
+  expect(await whoIs(env, made.token, MEET)).toEqual({
+    principal: { actor: guest!.id },
+    grant: expect.any(String),
+    expiresAt: expect.any(Number),
+    member: false,
+    method: "guest",
+  });
+  for (const resource of [OTHER, ISSUER, mindApiUrlOf(MIND), mindMcpUrlOf(MIND)])
+    expect(await whoIs(env, made.token, resource)).toBeNull();
+  // each call is another guest
+  const again = await guestHostSessionOf(env, ctx, { origin: MEET, address: "192.0.2.1" });
+  expect(again).toHaveProperty("token");
+  expect(people()).toHaveLength(2);
+});
+
+test("no guest from a page for a host whose app names no guests, nor for a host outside the mind", async () => {
+  const { env, people } = stackOf();
+  await hostSignInOf(env, OTHER, "email passkey");
+  for (const origin of [OTHER, ISSUER, "https://meet.example.net", "http://meet.example.com"])
+    expect(await guestHostSessionOf(env, ctx, { origin, address: null }), origin).toEqual({
+      refused: "host",
+      facts: [],
+    });
+  expect(people()).toEqual([]);
+});
+
+test("a page's guests count against the form's bounds: 20 an address, then the stack's", async () => {
+  const { env, db, people } = stackOf();
+  await hostSignInOf(env, MEET, "guest");
+  const answers = [];
+  for (let n = 0; n < 21; n += 1)
+    answers.push(await guestHostSessionOf(env, ctx, { origin: MEET, address: "192.0.2.1" }));
+  expect(answers.slice(0, 20).every((answer) => "token" in answer)).toBe(true);
+  expect(answers[20]).toMatchObject({
+    refused: "rate",
+    facts: [{ path: "/", events: [{ payload: { reason: "rate", app: "meet.example.com" } }] }],
+  });
+  const from = (address: string) => guestHostSessionOf(env, ctx, { origin: MEET, address });
+  expect(await from("192.0.2.2")).toHaveProperty("token");
+  admissionsOf(db, "guest", 120);
+  expect(await from("192.0.2.3")).toMatchObject({ refused: "rate" });
+  expect(people()).toHaveLength(21);
+  admissionsOf(db, "guest-session", 600);
+  db.prepare("delete from admissions where kind = 'guest'").run();
+  expect(await from("192.0.2.4")).toMatchObject({ refused: "session-rate" });
+  expect(people()).toHaveLength(21);
 });
 
 test("an owner blocks a guest by id: the token and the cookie end at once", async () => {

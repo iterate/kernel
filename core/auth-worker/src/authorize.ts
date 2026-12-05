@@ -386,7 +386,7 @@ async function decide(env: Env, request: Request) {
  *  who have no session row (./guest-sign-in.ts, ./mind-sign-in.ts). `name`: the name a guest
  *  typed, or the other mind's hostname, which the grant keeps. `mind`: the mind that vouched, and
  *  `until` when that cookie ends (epoch ms), which the grant keeps as its deadline. */
-type SignedIn = Pick<PersonSession, "userId" | "email" | "method"> & {
+export type SignedIn = Pick<PersonSession, "userId" | "email" | "method"> & {
   name?: string;
   mind?: { id: string; hostname: string; userId: string };
   until?: number;
@@ -688,7 +688,7 @@ async function complete(
  *  asked everything that endpoint asks of the session and of the app. `challenge`: PKCE's, S256. */
 export async function hostSignInCode(
   env: Env,
-  session: PersonSession,
+  session: SignedIn,
   hostResource: string,
   challenge: string,
 ) {

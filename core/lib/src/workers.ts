@@ -221,6 +221,15 @@ export interface AuthService {
     verifier: string;
     origin: string;
   }): Promise<{ token: string; expiresIn: number } | null>;
+  /** A NEW GUEST WITH NO NAME, and their session for the host at `origin`, for a page of that host
+   *  that posts `GUEST_SESSION_PATH`: as the name form makes one, under the same bounds, counted
+   *  for `address` (the visitor's, as the edge names it). `refused`: "host" for a host whose app
+   *  does not name "guest"; "rate" and "session-rate" at the stack's bounds. `facts`: the boundary
+   *  records them. */
+  guestSession(input: { origin: string; address: string | null }): Promise<
+    | { token: string; expiresIn: number; facts: Facts }
+    | { refused: "host" | "rate" | "session-rate"; facts: Facts }
+  >;
   isMember(email: string): Promise<boolean>;
   /** `cookie` is the request's `Cookie` header on the issuer's origin; null when signed out.
    *  `expiresAt`: when the browser's session ends, in Unix seconds, as a token's. */
@@ -341,6 +350,9 @@ export const HOST_SESSION_PREFIX = "/.iterate/";
 export const HOST_CODE_BEGIN_PATH = `${HOST_SESSION_PREFIX}host-code/begin`;
 export const HOST_CODE_PATH = `${HOST_SESSION_PREFIX}host-code`;
 export const ISSUER_HOST_CODE_PATH = "/host-code";
+/** A GUEST'S SESSION ON A HOST WITH NO NAVIGATION AND NO NAME FORM (`AuthService.guestSession`):
+ *  a `POST` from a page of a host whose app names "guest". */
+export const GUEST_SESSION_PATH = `${HOST_SESSION_PREFIX}guest`;
 /** The cookie that says a member may be signed in at the issuer: no secret, and no proof. */
 export const MEMBER_HINT_COOKIE = "iterate-member";
 

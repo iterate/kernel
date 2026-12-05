@@ -1,3 +1,4 @@
+import { withFacts } from "iterate/facts";
 import { cookieValueOf, isSameOriginBrowserRequest, sameOriginPath } from "iterate/lib";
 import { authorizationCodeRequest, authorizationServer } from "iterate/oauth";
 import { type MindConfig, controlPlaneOriginOf } from "iterate/mind-config";
@@ -6,6 +7,7 @@ import { CLIENT_MODULE_PATH, ITX_SOCKET_PATH } from "iterate/mind-ingress";
 import { standalonePage } from "iterate/standalone-page";
 import {
   type AuthService,
+  GUEST_SESSION_PATH,
   HOST_CODE_BEGIN_PATH,
   HOST_CODE_PATH,
   HOST_SESSION_PREFIX,
@@ -153,6 +155,8 @@ async function hostSessionPathResponse(request: Request, deps: HostDeps) {
     return hostCodeBeginResponse(request, deps);
   if (pathname === HOST_CODE_PATH && request.method === "POST")
     return hostCodeResponse(request, deps);
+  if (pathname === GUEST_SESSION_PATH && request.method === "POST")
+    return guestSessionResponse(request, deps);
   return new Response("Not found\n", { status: 404 });
 }
 
@@ -207,6 +211,30 @@ async function hostCodeResponse(request: Request, { auth }: HostDeps) {
   headers.append("set-cookie", cookie(HOST_CODE_COOKIE, "", 0));
   headers.append("set-cookie", cookie(HOST_SESSION_COOKIE, session.token, session.expiresIn));
   return new Response(null, { status: 204, headers });
+}
+
+// A GUEST HERE WITH NO NAVIGATION AND NO NAME (iterate/workers `GUEST_SESSION_PATH`), for a host
+// whose app names "guest". A browser with a live session here keeps it, whoever it is.
+async function guestSessionResponse(request: Request, { auth, recordFacts }: HostDeps) {
+  if (!isOwnPagePost(request)) return new Response("Cross-site request refused\n", { status: 403 });
+  const headers = new Headers({ "cache-control": "no-store" });
+  const origin = new URL(request.url).origin;
+  const token = sessionTokenOf(request);
+  if (token && (await auth.whoIs(token, origin)))
+    return new Response(null, { status: 204, headers });
+  const made = await auth.guestSession({
+    origin,
+    address: request.headers.get("cf-connecting-ip"),
+  });
+  if ("refused" in made) {
+    if (made.refused === "host") return new Response("Not found\n", { status: 404, headers });
+    headers.set("retry-after", "600");
+    return recordFacts(
+      withFacts(Response.json({ error: made.refused }, { status: 429, headers }), made.facts),
+    );
+  }
+  headers.append("set-cookie", cookie(HOST_SESSION_COOKIE, made.token, made.expiresIn));
+  return recordFacts(withFacts(new Response(null, { status: 204, headers }), made.facts));
 }
 
 async function callbackResponse(request: Request, deps: HostDeps) {

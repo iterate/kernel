@@ -349,3 +349,76 @@ test("a page's script gets its host a session with no navigation: the verifier s
   });
   expect([has.status, has.headers.getSetCookie()]).toEqual([204, []]);
 });
+
+// The issuer's part, the bounds and which hosts take a guest: core/auth-worker/src/guest-sign-in.test.ts.
+test("a page of a host that takes guests makes one with no navigation and no name: the session is set in the answer, and the facts are recorded", async () => {
+  const asked: unknown[] = [];
+  const recorded: (string | null)[] = [];
+  const facts = [
+    { path: "/users/user_1", events: [{ type: "events.iterate.com/account/guest-signed-in" }] },
+  ];
+  const auth = {
+    whoIs: async (token: string) => (token === "live" ? { member: false } : null),
+    guestSession: async (input: { origin: string; address: string | null }) => {
+      asked.push(input);
+      if (input.origin !== "https://chat.mind.example") return { refused: "host", facts: [] };
+      if (input.address === "192.0.2.9") return { refused: "rate", facts };
+      return { token: "a-guest-token", expiresIn: 14_400, facts };
+    },
+  } as unknown as AuthService;
+  const deps = {
+    auth,
+    config,
+    recordFacts: (response: Response) => {
+      recorded.push(response.headers.get("x-iterate-facts"));
+      return response;
+    },
+  };
+  const posted = (host: string, headers: Record<string, string>) =>
+    mindHostResponse(
+      new Request(`https://${host}/.iterate/guest`, { method: "POST", headers }),
+      deps,
+      async () => new Response("the mind's own answer"),
+    );
+  const origin = "https://chat.mind.example";
+
+  const made = await posted("chat.mind.example", { origin, "cf-connecting-ip": "192.0.2.1" });
+  expect(made.status).toBe(204);
+  expect(made.headers.getSetCookie()).toEqual([
+    "__Host-iterate-session=a-guest-token; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=14400",
+  ]);
+  expect(asked).toEqual([{ origin, address: "192.0.2.1" }]);
+  expect(recorded).toEqual([expect.any(String)]);
+
+  // a browser with a live session here keeps it, and nobody is made
+  asked.length = 0;
+  const has = await posted("chat.mind.example", { origin, cookie: "__Host-iterate-session=live" });
+  expect([has.status, has.headers.getSetCookie()]).toEqual([204, []]);
+  // another site's page, another host's page and a request with no Origin are refused
+  for (const headers of [
+    { origin: "https://evil.example" },
+    { origin: "https://www.mind.example" },
+    {},
+  ] as Record<string, string>[])
+    expect((await posted("chat.mind.example", headers)).status).toBe(403);
+  expect(asked).toEqual([]);
+  // a GET makes nobody
+  const got = await mindHostResponse(
+    new Request("https://chat.mind.example/.iterate/guest", { headers: { origin } }),
+    deps,
+    async () => new Response("the mind's own answer"),
+  );
+  expect(got.status).toBe(404);
+
+  // a host whose app takes no guests: 404; at a bound: 429, with the issuer's facts recorded
+  const other = await posted("www.mind.example", { origin: "https://www.mind.example" });
+  expect([other.status, other.headers.getSetCookie()]).toEqual([404, []]);
+  recorded.length = 0;
+  const bound = await posted("chat.mind.example", { origin, "cf-connecting-ip": "192.0.2.9" });
+  expect([bound.status, bound.headers.get("retry-after"), bound.headers.getSetCookie()]).toEqual([
+    429,
+    "600",
+    [],
+  ]);
+  expect(recorded).toEqual([expect.any(String)]);
+});

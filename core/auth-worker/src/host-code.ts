@@ -12,20 +12,30 @@
 // THE PAGE'S SCRIPT CAN READ THE CODE'S PAYLOAD: the member's address and the id of their session
 // here. Neither opens anything: the page is the member's own, and a session's id is no cookie.
 import { calculatePKCECodeChallenge, generateRandomCodeVerifier } from "oauth4webapi";
+import type { Facts } from "iterate/facts";
 import { z } from "zod";
+import { AccountFacts } from "./account-facts.ts";
 import { type AskingApp, appOf } from "./asking-app.ts";
-import { hostSignInCode, once } from "./authorize.ts";
+import { hostSignInCode, once, type SignedIn } from "./authorize.ts";
 import {
   clearMemberHintCookie,
+  GUEST_KEY_PREFIX,
   keyOf,
   passkeySessionById,
   sessionOf,
   signed,
   tokenClaimsOf,
 } from "./cookies.ts";
+import { admitted } from "./device/limits.ts";
 import { configOf, type Env, issuerOf } from "./env.ts";
+import {
+  GUEST_SESSIONS_PER_TEN_MINUTES,
+  guestRefusalFacts,
+  GUESTS_PER_TEN_MINUTES,
+} from "./guest-sign-in.ts";
 import { isMemberSession } from "./members.ts";
 import { authorizationServer, hostCallbackOf, mindHostResourceOf, TOKEN_ENDPOINT } from "./oauth.ts";
+import { userOf } from "./users.ts";
 
 const CODE_SECONDS = 60;
 const AUDIENCE = "host-code";
@@ -109,6 +119,62 @@ export async function hostSessionOf(
   if (!session || !(await isMemberSession(env, session))) return null;
   const app = await appOf(env, hostResource);
   if (!app || !givesWithNoPress(app)) return null;
+  return hostTokenOf(env, ctx, session, hostResource);
+}
+
+/** A NEW GUEST WITH NO NAME, and their session on the host at `origin` (iterate/workers
+ *  `GUEST_SESSION_PATH`): the name form's guest (./guest-sign-in.ts) for a visitor's page that
+ *  asks no name, as the app chose. The boundary takes only a page of that host, as the form takes
+ *  only its own. NO COOKIE OF THE ISSUER is set or read, so each call is a new guest: the host's
+ *  session cookie is what keeps them the same guest for its 4 hours, and the boundary makes none
+ *  for a browser whose session there is live. */
+export async function guestHostSessionOf(
+  env: Env,
+  ctx: ExecutionContext,
+  input: { origin: string; address: string | null },
+): Promise<
+  | { token: string; expiresIn: number; facts: Facts }
+  | { refused: "host" | "rate" | "session-rate"; facts: Facts }
+> {
+  const hostResource = mindHostResourceOf(configOf(env), input.origin);
+  const app = hostResource ? await appOf(env, hostResource) : null;
+  if (!hostResource || !app?.signIn.includes("guest")) return { refused: "host", facts: [] };
+  const counted = new Request(issuerOf(env), {
+    headers: input.address ? { "cf-connecting-ip": input.address } : {},
+  });
+  if (!(await admitted(env, "guest", counted, GUESTS_PER_TEN_MINUTES)))
+    return { refused: "rate", facts: guestRefusalFacts("rate", app.host).list };
+  // such a guest is never renewed, so only the stack's bound counts its session
+  if (!(await admitted(env, "guest-session", counted, GUEST_SESSIONS_PER_TEN_MINUTES)))
+    return { refused: "session-rate", facts: guestRefusalFacts("session-rate", app.host).list };
+  const user = await userOf(
+    env.DB,
+    `${GUEST_KEY_PREFIX}${crypto.randomUUID().replaceAll("-", "")}`,
+  );
+  console.info({ event: "auth.signed-in", method: "guest", userId: user.id, named: false });
+  const facts = new AccountFacts();
+  facts.add(user.id, {
+    type: "events.iterate.com/account/guest-signed-in",
+    payload: { userId: user.id, app: app.host, at: Date.now() },
+    idempotencyKey: `account/guest-signed-in/${user.id}`,
+  });
+  const session = await hostTokenOf(
+    env,
+    ctx,
+    { userId: user.id, email: user.email, method: "guest" },
+    hostResource,
+  );
+  if (!session) throw new Error("a new guest's host sign-in gave no token");
+  return { ...session, facts: facts.list };
+}
+
+/** The access token of a host's own sign-in for `session`, from its token endpoint. */
+async function hostTokenOf(
+  env: Env,
+  ctx: ExecutionContext,
+  session: SignedIn,
+  hostResource: string,
+): Promise<{ token: string; expiresIn: number } | null> {
   const verifier = generateRandomCodeVerifier();
   const { clientId, code } = await hostSignInCode(
     env,

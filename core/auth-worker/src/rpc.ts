@@ -7,7 +7,7 @@ import type { AuthService } from "iterate/workers";
 import { isBlocked } from "./blocked.ts";
 import { personSessionOf } from "./cookies.ts";
 import { type Env, issuerOf } from "./env.ts";
-import { hostSessionOf } from "./host-code.ts";
+import { guestHostSessionOf, hostSessionOf } from "./host-code.ts";
 import { authResponse } from "./http.ts";
 import { identityFactsDelivered, identityFactsToDeliver, identityLogResponse } from "./identity.ts";
 import { verifiedStatement } from "./keys.ts";
@@ -34,6 +34,10 @@ export class Auth extends WorkerEntrypoint<Env> implements AuthService {
 
   async hostSession(input: Parameters<AuthService["hostSession"]>[0]) {
     return hostSessionOf(this.env, this.ctx, input);
+  }
+
+  async guestSession(input: Parameters<AuthService["guestSession"]>[0]) {
+    return guestHostSessionOf(this.env, this.ctx, input);
   }
 
   async isMember(email: Parameters<AuthService["isMember"]>[0]) {

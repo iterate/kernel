@@ -29,11 +29,12 @@ const SignInVouched = z.object({
   hostname: z.string().min(1),
   at: z.number(),
 });
-/** A new guest (./guest-sign-in.ts): the name they typed, and the host of the app that let them
+/** A new guest (./guest-sign-in.ts): the name they typed, absent for a guest that a page made
+ *  with no name (./host-code.ts `guestHostSessionOf`), and the host of the app that let them
  *  come. Once for each guest: the sessions a guest earns later write nothing. */
 const GuestSignedIn = z.object({
   userId: z.string().min(1),
-  name: z.string().min(1),
+  name: z.string().min(1).optional(),
   app: z.string().min(1),
   at: z.number(),
 });
@@ -163,5 +164,10 @@ export class AccountFacts {
 
   on(response: Response): Response {
     return withFacts(response, this.#facts);
+  }
+
+  /** For an answer over a binding, which is no response. */
+  get list(): Facts {
+    return [...this.#facts];
   }
 }
