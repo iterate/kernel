@@ -68,7 +68,9 @@ const isFacetStartPlatformFailure = (error: unknown): error is Error =>
 /** A call that never answers would hold the pins' release, and with it this actor, forever. */
 const FACET_CALL_WATCHDOG_MS = 60_000;
 // Workaround for a platform defect: on the edge, a facet stopped after writes can reset its
-// context on the next commit unless started first.
+// context on the next commit unless started first. It still stood on 5 Dec 2026 (9 of 10 contexts
+// reset with no birth start): re-test with ../../probes/facet-abort-storage-reset.js before you
+// narrow what a birth starts.
 const FACET_START_WATCHDOG_MS = 10_000;
 /** A stored value is at most 2 MB, counted two bytes a character. */
 const KEPT_MODULES_MAX_BYTES = 1_800_000;
