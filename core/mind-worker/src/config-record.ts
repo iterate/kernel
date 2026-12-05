@@ -10,22 +10,25 @@ import { appendAsPlatform } from "./platform-append.ts";
 
 const LAST_RECORDED = "mind/configured:last-recorded-hash";
 
-let recorded: Promise<void> | undefined;
+let recorded = false;
 
-/** Resolves when this isolate has compared its config with the last one recorded, and recorded
- *  it where they differed. One comparison for the isolate; one that failed is made again at the
- *  next call. Never rejects. */
-export function configRecorded(env: Env): Promise<void> {
-  recorded ||= record(env).catch((error) => {
-    recorded = undefined;
+/** Compares this isolate's config with the last one recorded, and records it where they differ.
+ *  Each call runs its own comparison until one in the isolate has finished: a promise shared
+ *  across requests never settles once the request that made it ends (config-record.test.ts), and
+ *  the event's key makes a repeat land nothing. Never rejects. */
+export async function configRecorded(env: Env): Promise<void> {
+  if (recorded) return;
+  try {
+    await record(env);
+    recorded = true;
+  } catch (error) {
     console.info({
       event: "mind.config-not-recorded",
       namespace: "mind",
       message: "the mind Worker's config was not compared with the one last recorded on the mind's log",
       error: error instanceof Error ? error.message : String(error),
     });
-  });
-  return recorded;
+  }
 }
 
 async function record(env: Env): Promise<void> {
