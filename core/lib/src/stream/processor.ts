@@ -106,6 +106,9 @@ export type ScannedRange = { after: number; through: number };
 
 export type ReduceArgs<State, Event = StreamEvent> = { event: Event; state: State };
 
+/** `reduceRun`'s arguments: events in log order, each validated and normalized as `reduce` gets it. */
+export type ReduceRunArgs<State, Event = StreamEvent> = { events: Event[]; state: State };
+
 export type ProcessEventArgs<
   State,
   Event = StreamEvent,
@@ -178,6 +181,12 @@ export abstract class StreamProcessor<State, Event extends StreamEvent = StreamE
   reduce(_args: ReduceArgs<State, Event>): State | null | undefined {
     return undefined;
   }
+
+  /** OPTIONAL: fold `events` in order, to the state `reduce` reaches one event at a time, where no
+   *  state between them is read: a version re-reduce, a page at a time. For a processor whose
+   *  `reduce` copies a large state per event, so a replay of a long log copies it per page instead.
+   *  It must not change `state`. A throw folds the page one event at a time. */
+  reduceRun?(args: ReduceRunArgs<State, Event>): State | null | undefined;
 
   /** Side-effect hook. Synchronous by design: register async work via the two helpers on args.
    *  `append` takes what THIS class's `contract` emits (`EmittedEventInput<this["contract"]>`:
@@ -493,25 +502,56 @@ export class ProcessorEngine<State> {
    *  already-queued in-flight push stale and swallow its effects. */
   async #rereduceIfVersionChanged(): Promise<void> {
     if (!this.#staleCheckpoint) return;
+    const { slug, version } = this.#contract;
     const target = this.#staleCheckpoint.reducedThroughOffset;
-    let state = this.#contract.initialState();
-    let reducedThroughOffset = 0;
-    while (reducedThroughOffset < target) {
+    // A call that ends midway (the CPU limit, a restart) leaves its progress: the next goes on.
+    const progressSlug = `${slug}${REREDUCE_PROGRESS_SUFFIX}`;
+    const progress = this.#storage.read<State>(progressSlug);
+    const resumed =
+      progress?.reducerVersion === version &&
+      progress.reducedThroughOffset <= target &&
+      progress.state !== undefined
+        ? { state: progress.state, offset: progress.reducedThroughOffset }
+        : undefined;
+    let state = resumed ? resumed.state : this.#contract.initialState();
+    let reducedThroughOffset = resumed ? resumed.offset : 0;
+    for (let pages = 1; reducedThroughOffset < target; pages++) {
       const page = await this.#stream.read(reducedThroughOffset, 500);
+      // The SAME validate+normalize+fold as the live flow — a replay must reproduce it exactly,
+      // else a coercion applied live but not here would make a version bump rewrite state.
+      const run: StreamEvent[] = [];
       for (const event of page.events)
-        if (event.offset <= target && reducesEvent(this.#contract.consumes, event))
-          // The SAME validate+normalize+fold as the live flow — a replay must reproduce it exactly,
-          // else a coercion applied live but not here would make a version bump rewrite state.
-          state = this.#validateNormalizeAndReduce(event, state).state;
+        if (event.offset <= target && reducesEvent(this.#contract.consumes, event)) {
+          const normalized = this.#validateAndNormalize(event);
+          if (normalized) run.push(normalized);
+        }
+      state = this.#reduceRunOrKeep(run, state);
       if (page.scannedThroughOffset <= reducedThroughOffset) break; // nothing left below the target
       reducedThroughOffset = Math.min(page.scannedThroughOffset, target);
+      if (pages % REREDUCE_PROGRESS_PAGES === 0 && reducedThroughOffset < target) {
+        this.#writeCheckpointOrLatch(
+          progressSlug,
+          { reducerVersion: version, reducedThroughOffset },
+          state,
+          true,
+        );
+        console.info({
+          event: "processor.rereduce-progress",
+          message: `re-reduce ${slug}: ${String(reducedThroughOffset)} of ${String(target)}`,
+          slug,
+          version,
+          reducedThroughOffset,
+          target,
+        });
+      }
     }
     this.#writeCheckpointOrLatch(
-      this.#contract.slug,
-      { reducerVersion: this.#contract.version, reducedThroughOffset: target },
+      slug,
+      { reducerVersion: version, reducedThroughOffset: target },
       state,
       true,
     );
+    this.#storage.delete(progressSlug);
     this.#reducedState = state;
     this.#reducedThroughOffset = target;
     this.#staleCheckpoint = undefined;
@@ -649,6 +689,20 @@ export class ProcessorEngine<State> {
   /** THE GUARDED REDUCE, shared by the live flow and the version replay. A reducer that throws on an
    *  event (malformed, or one an OLDER version accepted) must never wedge the processor: on a version
    *  replay it would fail the catch-up before the new checkpoint is written, every incarnation. */
+  #reduceRunOrKeep(events: StreamEvent[], state: State): State {
+    if (this.processor.reduceRun && events.length > 0)
+      try {
+        return this.processor.reduceRun({ events, state }) ?? state;
+      } catch (error) {
+        reportIssue("processor.reduce-run", error, {
+          slug: this.#contract.slug,
+          offset: events[0]!.offset,
+        });
+      }
+    for (const event of events) state = this.#reduceOrKeep(event, state);
+    return state;
+  }
+
   #reduceOrKeep(event: StreamEvent, state: State): State {
     try {
       return this.processor.reduce({ event, state }) ?? state;
@@ -674,6 +728,13 @@ export class ProcessorEngine<State> {
     event: StreamEvent,
     state: State,
   ): { state: State; event: StreamEvent; valid: boolean } {
+    const normalized = this.#validateAndNormalize(event);
+    if (!normalized) return { state, event, valid: false }; // not folded, and the caller skips its effect
+    return { state: this.#reduceOrKeep(normalized, state), event: normalized, valid: true };
+  }
+
+  /** The event as `reduce` gets it, or `undefined` for one it must not fold (reported). */
+  #validateAndNormalize(event: StreamEvent): StreamEvent | undefined {
     const definition = this.#contract.eventDefinitionFor(event.type);
     if (event.ephemeral && definition && !definition.ephemeral) {
       reportIssue(
@@ -681,7 +742,7 @@ export class ProcessorEngine<State> {
         new Error(`"${event.type}" is a durable event; an ephemeral one is not reduced`),
         { slug: this.#contract.slug, offset: event.offset, type: event.type },
       );
-      return { state, event, valid: false }; // not folded, and the caller skips its effect
+      return undefined;
     }
     // oxlint-disable-next-line iterate/simple-truthiness-check -- only a null/undefined payload defaults to {}; a falsy NON-object payload off the wire (0, false, "") must fail schema validation and be reported, not be folded as an empty object
     const parsed = definition?.payloadSchema.safeParse(event.payload ?? {});
@@ -691,13 +752,10 @@ export class ProcessorEngine<State> {
         offset: event.offset,
         type: event.type,
       });
-      return { state, event, valid: false }; // malformed: not folded, and the caller skips its effect
+      return undefined;
     }
     // Owned-event payloads are object schemas, so `z.output` is a record.
-    const normalized = parsed
-      ? { ...event, payload: parsed.data as Record<string, unknown> }
-      : event;
-    return { state: this.#reduceOrKeep(normalized, state), event: normalized, valid: true };
+    return parsed ? { ...event, payload: parsed.data as Record<string, unknown> } : event;
   }
 
   /** THE per-event primitive (rules 2–3) — the batch loop and the eventless at-head pass both come
@@ -1011,6 +1069,11 @@ export type ReduceCheckpoint<State> = {
   state: State | undefined;
 };
 
+/** A version re-reduce writes its progress every this many pages of 500 events, as the row of its
+ *  slug with this suffix (`#rereduceIfVersionChanged`). */
+const REREDUCE_PROGRESS_PAGES = 100;
+const REREDUCE_PROGRESS_SUFFIX = "#rereduce";
+
 /** What BOTH hosts read and write their checkpoints through — the stream's storage and a facet's
  *  own (the Node unit tests drive it over node:sqlite, stream/test-support.ts). */
 export class ReduceCheckpointTable {
@@ -1047,6 +1110,10 @@ export class ReduceCheckpointTable {
       reducedThroughOffset: Number(row.reduced_through_offset),
       state: row.state ? (JSON.parse(String(row.state)) as State) : undefined,
     };
+  }
+
+  delete(slug: string): void {
+    this.#sql.exec("DELETE FROM reduce_checkpoints WHERE slug = ?", slug);
   }
 
   /** ALWAYS the cursor; the state ONLY when `stateChanged` — one write either way. */

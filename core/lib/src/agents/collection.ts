@@ -1,7 +1,8 @@
 // collection.ts — `itx.agents` over one base (api.ts `AgentsApi`): `list`, `create`, `delete`, and
 // `get(path)` with `message` and `recent`.
 //
-// AN AGENT IS ANY CONTEXT UNDER `/agents` (catalog.ts), AND THE PLATFORM RUNS NONE OF THEM.
+// AN AGENT IS A CONTEXT THAT THE CATALOG ON `/agents` LISTS (catalog.ts): any context under
+// `/agents`, and any other whose agent copies its events there. THE PLATFORM RUNS NONE OF THEM.
 // - THE MIND'S OWN AGENT is code in the mind's config repo. The config hands this collection the
 //   facts that start it (`OwnAgent`, catalog.ts `AgentCollectionDurableObject.agent`). `create`
 //   appends them to the agent's context, and the facets that they enable are the agent.
@@ -85,7 +86,7 @@ export class AgentCollectionRpcTarget extends RpcTarget implements AgentsApi {
     return new AgentReference(this.getItx, path, () => this.catalog(), this.base, this.own);
   }
 
-  /** Every agent, by path: every context under `/agents`, with what a list shows about it. It reads
+  /** Every agent, by path: every row of the catalog, with what a list shows about it. It reads
    *  only the catalog on `/agents` (catalog.ts); reading the agents themselves would wake every
    *  one. */
   async list() {
@@ -104,30 +105,39 @@ export class AgentCollectionRpcTarget extends RpcTarget implements AgentsApi {
     }));
   }
 
-  /** Until the catalog lists `path`, a context under `/agents`: its own announcement lands there
-   *  when it first wakes, a moment after the call that woke it. Bounded: one that has not landed by
-   *  LISTED_WAIT_MS is logged and left to land on the context's next wake (core/itx's
-   *  `announceToAncestors` retries it then), so the agent `create` made is not refused for it. */
+  /** Until the catalog lists `path`: a context under `/agents` announces itself there when it
+   *  first wakes, and any context's agent copies its start there (its kind), each a moment after
+   *  the call that woke it. A copy has no field that names its context, so every event that can
+   *  make a row wakes this, and the catalog says whether it made this one. Bounded: one that has
+   *  not landed by LISTED_WAIT_MS is logged and left to land later (core/itx's
+   *  `announceToAncestors` retries at the context's next wake), so the agent `create` made is not
+   *  refused for it. */
   async #untilListed(path: string) {
-    if (!path.startsWith(`${AGENTS_PATH}/`)) return;
-    const { offset, state } = await this.catalogRead();
-    if (state.agents[path] || state.deleted[path]) return;
+    const deadline = Date.now() + LISTED_WAIT_MS;
+    let { offset, state } = await this.catalogRead();
     using itx = this.getItx();
-    try {
-      await itx.cd(AGENTS_PATH).waitForEvent({
-        type: "events.iterate.com/itx/child-created",
-        payload: { childPath: path },
-        afterOffset: offset,
-        timeoutMs: LISTED_WAIT_MS,
-      });
-    } catch (error) {
-      if (errorCode(error) !== "WAIT_TIMEOUT") throw error;
-      console.warn({
-        event: "agent-collection.not-listed",
-        message: "the agent's context has not announced itself to /agents yet",
-        path,
-        waitedMs: LISTED_WAIT_MS,
-      });
+    while (!state.agents[path] && !state.deleted[path]) {
+      try {
+        const { offset: landed } = await itx.cd(AGENTS_PATH).waitForEvent({
+          type: [
+            "events.iterate.com/itx/child-created",
+            "events.iterate.com/agent/listing-updated",
+          ],
+          afterOffset: offset,
+          timeoutMs: Math.max(0, deadline - Date.now()),
+        });
+        ({ state } = await this.catalogRead());
+        offset = landed;
+      } catch (error) {
+        if (errorCode(error) !== "WAIT_TIMEOUT") throw error;
+        console.warn({
+          event: "agent-collection.not-listed",
+          message: "the agent's context is not listed on /agents yet",
+          path,
+          waitedMs: LISTED_WAIT_MS,
+        });
+        return;
+      }
     }
   }
 
@@ -166,8 +176,8 @@ export class AgentCollectionRpcTarget extends RpcTarget implements AgentsApi {
   /** Take the agent at `path` out of being. Its death goes on `/agents` first, so a verb that
    *  follows refuses. Then, for the mind's own agent, every row that its start enables goes, and
    *  each facet with its storage. An agent of another kind hosts nothing here: its death is the
-   *  certificate alone. Idempotent: a second delete finds the rows that are left. An agent under
-   *  `/agents` that the catalog never listed has nothing to delete: thrown. Terminal: a deleted
+   *  certificate alone. Idempotent: a second delete finds the rows that are left. An agent that
+   *  the catalog never listed has nothing to delete: thrown. Terminal: a deleted
    *  agent is not re-creatable. */
   async delete(path: string) {
     using itx = this.getItx();
@@ -175,7 +185,7 @@ export class AgentCollectionRpcTarget extends RpcTarget implements AgentsApi {
     if (path === "/") throw new Error("An agent needs its own context path");
     const catalog = await this.catalog();
     const row = catalog.agents[path];
-    if (!catalog.deleted[path] && !row && path.startsWith(`${AGENTS_PATH}/`))
+    if (!catalog.deleted[path] && !row)
       throw codedError("NOT_CREATED", `agent ${path}: not created — nothing to delete`, { path });
     // Unkeyed: the catalog's fold of a death is idempotent.
     if (!catalog.deleted[path])
@@ -276,7 +286,7 @@ class AgentReference extends RpcTarget implements AgentHandleApi {
 
   /** Words for the agent: ONE `agent/message-received` appended to its context (message.ts
    *  `appendMessage`), for every kind. A dead agent refuses from the catalog, and so does a path
-   *  under `/agents` that it does not list: neither context is called. The sender rides in the
+   *  that it does not list, wherever it is: neither context is called. The sender rides in the
    *  payload as the base, which the sender's own `itx.agents` row pins
    *  (`itx.cd('/').agents.at(<sender>)`, written by `create`); `/`, every context that reaches the
    *  root's collection, is no sender. The attachments go to the mind's files by the two rows
@@ -291,13 +301,13 @@ class AgentReference extends RpcTarget implements AgentHandleApi {
     const catalog = await this.catalog();
     if (catalog.deleted[path]) throw new Error(`agent ${path}: deleted`);
     const row = catalog.agents[path];
-    if (!row && path.startsWith(`${AGENTS_PATH}/`))
+    if (!row)
       throw codedError(
         "NOT_CREATED",
         `agent ${path}: not created — itx.agents.create(${JSON.stringify(path)}) first`,
         { path },
       );
-    const kind = row?.kind;
+    const kind = row.kind;
     const start =
       this.own && (kind === this.own.kind || kind === FORMER_KIND)
         ? await ownStart(this.own, path, kind)
@@ -324,13 +334,12 @@ class AgentReference extends RpcTarget implements AgentHandleApi {
     const catalog = await this.catalog();
     if (catalog.deleted[path]) throw new Error(`agent ${path}: deleted`);
     const row = catalog.agents[path];
-    if (!row && path.startsWith(`${AGENTS_PATH}/`))
-      throw codedError("NOT_CREATED", `agent ${path}: not created`, { path });
+    if (!row) throw codedError("NOT_CREATED", `agent ${path}: not created`, { path });
     const bounded = (value: number | undefined, { default: fallback, max }: typeof RECENT_LINES) =>
       Math.min(Math.max(1, Math.floor(value ?? fallback)), max);
     const minutes = bounded(options.minutes, RECENT_MINUTES);
     const limit = bounded(options.limit, RECENT_LINES);
-    const newest = Math.max(0, row?.titleAtOffset || 0, ...Object.values(row?.fieldAtOffset || {}));
+    const newest = Math.max(0, row.titleAtOffset || 0, ...Object.values(row.fieldAtOffset || {}));
     const events: StreamEvent[] = [];
     let after = Math.max(0, newest - RECENT_LOOKBACK);
     using itx = this.getItx();
@@ -342,16 +351,16 @@ class AgentReference extends RpcTarget implements AgentHandleApi {
     }
     return {
       path,
-      title: row?.title || null,
-      status: row?.status || null,
-      activity: row?.activity || null,
-      description: row?.description || null,
+      title: row.title || null,
+      status: row.status || null,
+      activity: row.activity || null,
+      description: row.description || null,
       ...agentRecent(events, {
         since: new Date(Date.now() - minutes * 60_000).toISOString(),
         limit,
         // the mind's own agent reads its words in as `context-added`; a context of the former
         // kind is its own at the next message
-        own: row?.kind === FORMER_KIND || (!!this.own && row?.kind === this.own.kind),
+        own: row.kind === FORMER_KIND || (!!this.own && row.kind === this.own.kind),
       }),
     };
   }

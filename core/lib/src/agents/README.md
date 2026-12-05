@@ -61,7 +61,10 @@ and a way to message it, such as a coding session a bridge appends to (`/agents/
 its subagents beneath it). Every context announces itself to each of its ancestors when it first
 wakes (`itx/child-created`), and the catalog on `/agents` folds those announcements, so it lists
 every context below it with no registration step. Anything appended under `/agents` is listed,
-whether or not it is an agent: that is the rule. A row's `parent` is the nearest row above it, so
+whether or not it is an agent: that is the rule. Any context runs an agent, so one outside
+`/agents` is listed too, from the first event its agent's rows copy to `/agents` (a context there
+announces itself to its own ancestors only). `message`, `recent` and `delete` refuse a path that
+the catalog does not list (`NOT_CREATED`), wherever it is. A row's `parent` is the nearest row above it, so
 `/agents/people/<person>/web`, which only holds that person's web agents, is the parent of each of
 them.
 

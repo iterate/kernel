@@ -323,14 +323,42 @@ test.for<{ name: string; events: Fact[]; state: AgentCatalogState }>([
     },
   },
   {
-    name: "a copy for a dead agent, or a context outside /agents, is ignored",
+    name: "a copy for a dead agent, or of the root or of /agents itself, is ignored",
     events: [
       announced(path),
       certificate("deleted", path),
       title("Late", 20),
-      copy({ title: "Elsewhere" }, 30, "/elsewhere/a"),
+      copy({ title: "Root" }, 30, "/"),
+      copy({ title: "Catalog" }, 31, "/agents"),
     ],
     state: { agents: {}, deleted: { [path]: { deletedAt: new Date(2000).toISOString() } } },
+  },
+  {
+    name: "a copy from a context outside /agents: an agent there, below its nearest listed ancestor",
+    events: [
+      copy({ kind: "agent" }, 10, "/elsewhere/a"),
+      copy({ status: "working" }, 11, "/elsewhere/a/b"),
+      certificate("deleted", "/elsewhere/c"),
+      copy({ title: "Dead" }, 12, "/elsewhere/c"),
+    ],
+    state: {
+      agents: {
+        "/elsewhere/a": {
+          createdAt: at(10),
+          kind: "agent",
+          lastActivityAt: at(10),
+          fieldAtOffset: { kind: 10 },
+        },
+        "/elsewhere/a/b": {
+          createdAt: at(11),
+          parent: "/elsewhere/a",
+          status: "working",
+          lastActivityAt: at(11),
+          fieldAtOffset: { status: 11 },
+        },
+      },
+      deleted: { "/elsewhere/c": { deletedAt: new Date(3000).toISOString() } },
+    },
   },
 ])("the catalog: $name", ({ events, state }) => {
   expect(reduceProcessor(catalog().processor, events)).toEqual(state);

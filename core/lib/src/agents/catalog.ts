@@ -5,6 +5,7 @@ import {
   type ConsumedEvent,
   type ProcessEventArgs,
   type ReduceArgs,
+  type ReduceRunArgs,
   type ProcessorState,
 } from "../stream/processor.ts";
 import type { IterateContextApi } from "../api.ts";
@@ -37,12 +38,13 @@ const COPIED_FIELDS = ["kind", "host", "status", "activity", "description"] as c
 
 const AgentCatalogContract = defineProcessorContract({
   slug: "agents",
-  version: "4",
+  version: "5",
   description:
-    "The agents of this mind: every context under /agents, with what a list shows about each.",
+    "The agents of this mind: every context under /agents, and every other context whose agent copies its events here, with what a list shows about each.",
   stateSchema: z.object({
     /** Every live agent by path: every context under `/agents`, at any depth, from its own
-     *  `itx/child-created` (an agent never posts its birth here). Everything but `createdAt` and
+     *  `itx/child-created` (an agent never posts its birth here), and every context elsewhere from
+     *  the first copy of its events (any context runs an agent). Everything but `createdAt` and
      *  `parent` comes from copies of the agent's own events, by rows that each kind of agent
      *  configures on its own context (core/configs/default/agent-start.ts `CATALOG_ROWS` are those
      *  of the mind's own agent). `parent` is the nearest
@@ -127,114 +129,28 @@ export class AgentCatalogProcessor extends StreamProcessor<
    *  once, and a death is terminal.
    *
    *  An `agent/listing-updated` copy updates a live agent's row, and makes it when the copy lands
-   *  first. Only the platform can set `source.copiedFrom`, so an event without it is ignored:
+   *  first: for a context outside `/agents`, which announces itself to its own ancestors only, the
+   *  copy is its birth here. Only the platform can set `source.copiedFrom`, so an event without it is ignored:
    *  anyone can append to `/agents`, and a title is shown to people. Copies can land in any order, so an older copy never undoes a newer
    *  one, field by field. */
   reduce({
     state,
     event,
   }: ReduceArgs<AgentCatalogState, ConsumedEvent<typeof AgentCatalogContract>>) {
-    if (event.type === "events.iterate.com/itx/child-created") {
-      const path = event.payload.childPath;
-      if (!path.startsWith(`${AGENTS_PATH}/`)) return; // the announcement is anyone's to append
-      if (state.agents[path] || state.deleted[path]) return; // born once; dead is terminal
-      return { ...state, agents: withRow(state.agents, path, event.createdAt) };
-    }
-    if (event.type === "events.iterate.com/agent/deleted") {
-      const { path } = event.payload;
-      if (state.deleted[path]) return;
-      return {
-        ...state,
-        agents: withoutRow(state.agents, path),
-        deleted: { ...state.deleted, [path]: { deletedAt: event.createdAt } },
-      };
-    }
-    const from = event.source.copiedFrom;
-    if (!from?.path.startsWith(`${AGENTS_PATH}/`) || state.deleted[from.path]) return;
-    // A copy is proof its context exists (only the platform sets `copiedFrom`), and it can land
-    // before the context's own announcement: the row is made here then, and the announcement
-    // finds it born.
-    const agents = state.agents[from.path]
-      ? state.agents
-      : withRow(state.agents, from.path, from.createdAt);
-    const listed = agents[from.path]!;
-    // A PATH THAT STARTED OVER IS ANOTHER AGENT AT THE SAME PATH. What the list said of the first
-    // agent goes with it: its title, its lines, its status. Two signs say that a path started over:
-    //   - the copy is of a LATER VERSION of the context than the row (`itx.newVersion`: the
-    //     platform writes the version on every copy from version 2 on);
-    //   - the copy says ANOTHER KIND than the row has (a take-over: the mind's own agent for the
-    //     platform's, collection.ts), for a copy that carries no version.
-    // That copy is the border. A copy from before the border that lands after it is the first
-    // agent's, and changes nothing.
-    if (from.offset < (listed.startedOverAtOffset || 0))
-      return agents === state.agents ? undefined : { ...state, agents };
-    const { kind } = event.payload;
-    const version = from.version || 1;
-    const startsOver =
-      version > (listed.version || 1) ||
-      (!!kind &&
-        !!listed.kind &&
-        kind !== listed.kind &&
-        from.offset > (listed.fieldAtOffset?.kind || 0));
-    const row: AgentCatalogState["agents"][string] = startsOver
-      ? {
-          createdAt: listed.createdAt,
-          // oxlint-disable-next-line iterate/simple-truthiness-check -- a row with no parent has no such key, as `withRow` makes it
-          ...(listed.parent && { parent: listed.parent }),
-          lastActivityAt: listed.lastActivityAt,
-          startedOverAtOffset: from.offset,
-          ...(version > 1 && { version }),
-        }
-      : listed;
-    // Copies can land in any order. So each field below is blanked when what the row already has
-    // should win, and the row is left alone when all end up blank.
-    const { fromWords } = event.payload;
-    let title = event.payload.title;
-    if (row.title) {
-      const titleOffset = row.titleAtOffset || 0;
-      // A name the agent gave itself beats a person's words.
-      if (fromWords && !row.titleFromWords) title = "";
-      // Earlier words beat later ones. A copy of the same words again (a kind's row changed how it
-      // makes a title) replaces them.
-      if (fromWords && row.titleFromWords && from.offset > titleOffset) title = "";
-      // A newer name beats an older one.
-      if (!fromWords && !row.titleFromWords && from.offset <= titleOffset) title = "";
-    }
-    // Every other field: the newest event the agent's log has said it in wins.
-    const fields: Partial<AgentCatalogState["agents"][string]> = {};
-    const fieldAtOffset = { ...row.fieldAtOffset };
-    for (const field of COPIED_FIELDS) {
-      const value = event.payload[field];
-      // oxlint-disable-next-line iterate/simple-truthiness-check -- an empty activity or description clears it; absent keeps it
-      if (value === undefined || from.offset <= (fieldAtOffset[field] || 0)) continue;
-      Object.assign(fields, { [field]: value });
-      fieldAtOffset[field] = from.offset;
-    }
-    // Every copy means the agent was active when the original happened, unless the row already
-    // has later activity.
-    let lastActivityAt = from.createdAt;
-    if (lastActivityAt <= (row.lastActivityAt || "")) lastActivityAt = "";
-    if (
-      !title &&
-      !lastActivityAt &&
-      Object.keys(fields).length === 0 &&
-      agents === state.agents &&
-      !startsOver
-    )
-      return;
-    return {
-      ...state,
-      agents: {
-        ...agents,
-        [from.path]: {
-          ...row,
-          ...fields,
-          ...(Object.keys(fields).length > 0 && { fieldAtOffset }),
-          ...(title && { title, titleAtOffset: from.offset, titleFromWords: fromWords }),
-          lastActivityAt: lastActivityAt || row.lastActivityAt,
-        },
-      },
-    };
+    const rows = new Rows(state);
+    fold(rows, event);
+    return rows.state();
+  }
+
+  /** A page of a version re-reduce: each map is copied once for the page, not once for each event
+   *  (a log of 492k events over 6,500 agents did not re-reduce within a call's CPU, 5 Dec 2026). */
+  override reduceRun({
+    state,
+    events,
+  }: ReduceRunArgs<AgentCatalogState, ConsumedEvent<typeof AgentCatalogContract>>) {
+    const rows = new Rows(state);
+    for (const event of events) fold(rows, event);
+    return rows.state();
   }
 
   /** EVERY AGENT SAYS WHAT IT IS FOR in the mind's catalog of contexts (`itx.contexts.list`): when
@@ -331,39 +247,201 @@ function agentTitle(
   return row.title.slice(0, 80);
 }
 
-/** The rows with `path` added: its parent the nearest ancestor that is a row, and every row below it
- *  whose parent is further up (its announcement landed first) now its child. */
-function withRow(agents: AgentCatalogState["agents"], path: string, createdAt: string) {
-  const parent = ancestorsOf(path).find((ancestor) => agents[ancestor]);
-  const next: AgentCatalogState["agents"] = {};
-  for (const [other, row] of Object.entries(agents))
-    next[other] =
-      other.startsWith(`${path}/`) && (row.parent || "").length < path.length
-        ? { ...row, parent: path }
-        : row;
-  next[path] = { createdAt, parent };
-  return next;
-}
-
-/** The rows without `path`: each of its children now the child of its parent. */
-function withoutRow(agents: AgentCatalogState["agents"], path: string) {
-  const { [path]: gone, ...rest } = agents;
-  if (!gone) return rest;
-  const next: AgentCatalogState["agents"] = {};
-  for (const [other, row] of Object.entries(rest)) {
-    if (row.parent !== path) next[other] = row;
-    else {
-      const { parent: _parent, ...orphan } = row;
-      next[other] = gone.parent ? { ...orphan, parent: gone.parent } : orphan;
-    }
+/** One event of the catalog's fold (`AgentCatalogProcessor.reduce`) into `rows`. */
+function fold(rows: Rows, event: ConsumedEvent<typeof AgentCatalogContract>): void {
+  if (event.type === "events.iterate.com/itx/child-created") {
+    const path = event.payload.childPath;
+    if (!path.startsWith(`${AGENTS_PATH}/`)) return; // the announcement is anyone's to append
+    if (rows.agents[path] || rows.deleted[path]) return; // born once; dead is terminal
+    addRow(rows, path, event.createdAt);
+    return;
   }
-  return next;
+  if (event.type === "events.iterate.com/agent/deleted") {
+    const { path } = event.payload;
+    if (rows.deleted[path]) return;
+    removeRow(rows, path);
+    rows.bury(path, event.createdAt);
+    return;
+  }
+  const from = event.source.copiedFrom;
+  if (!from || from.path === "/" || from.path === AGENTS_PATH || rows.deleted[from.path]) return;
+  // A copy is proof its context exists (only the platform sets `copiedFrom`), and it can land
+  // before the context's own announcement: the row is made here then, and the announcement
+  // finds it born.
+  const born = !rows.agents[from.path];
+  if (born) addRow(rows, from.path, from.createdAt);
+  const listed = rows.agents[from.path]!;
+  // A PATH THAT STARTED OVER IS ANOTHER AGENT AT THE SAME PATH. What the list said of the first
+  // agent goes with it: its title, its lines, its status. Two signs say that a path started over:
+  //   - the copy is of a LATER VERSION of the context than the row (`itx.newVersion`: the
+  //     platform writes the version on every copy from version 2 on);
+  //   - the copy says ANOTHER KIND than the row has (a take-over: the mind's own agent for the
+  //     platform's, collection.ts), for a copy that carries no version.
+  // That copy is the border. A copy from before the border that lands after it is the first
+  // agent's, and changes nothing.
+  if (from.offset < (listed.startedOverAtOffset || 0)) return;
+  const { kind } = event.payload;
+  const version = from.version || 1;
+  const startsOver =
+    version > (listed.version || 1) ||
+    (!!kind &&
+      !!listed.kind &&
+      kind !== listed.kind &&
+      from.offset > (listed.fieldAtOffset?.kind || 0));
+  const row: AgentCatalogState["agents"][string] = startsOver
+    ? {
+        createdAt: listed.createdAt,
+        // oxlint-disable-next-line iterate/simple-truthiness-check -- a row with no parent has no such key, as `addRow` makes it
+        ...(listed.parent && { parent: listed.parent }),
+        lastActivityAt: listed.lastActivityAt,
+        startedOverAtOffset: from.offset,
+        ...(version > 1 && { version }),
+      }
+    : listed;
+  // Copies can land in any order. So each field below is blanked when what the row already has
+  // should win, and the row is left alone when all end up blank.
+  const { fromWords } = event.payload;
+  let title = event.payload.title;
+  if (row.title) {
+    const titleOffset = row.titleAtOffset || 0;
+    // A name the agent gave itself beats a person's words.
+    if (fromWords && !row.titleFromWords) title = "";
+    // Earlier words beat later ones. A copy of the same words again (a kind's row changed how it
+    // makes a title) replaces them.
+    if (fromWords && row.titleFromWords && from.offset > titleOffset) title = "";
+    // A newer name beats an older one.
+    if (!fromWords && !row.titleFromWords && from.offset <= titleOffset) title = "";
+  }
+  // Every other field: the newest event the agent's log has said it in wins.
+  const fields: Partial<AgentCatalogState["agents"][string]> = {};
+  const fieldAtOffset = { ...row.fieldAtOffset };
+  for (const field of COPIED_FIELDS) {
+    const value = event.payload[field];
+    // oxlint-disable-next-line iterate/simple-truthiness-check -- an empty activity or description clears it; absent keeps it
+    if (value === undefined || from.offset <= (fieldAtOffset[field] || 0)) continue;
+    Object.assign(fields, { [field]: value });
+    fieldAtOffset[field] = from.offset;
+  }
+  // Every copy means the agent was active when the original happened, unless the row already
+  // has later activity.
+  let lastActivityAt = from.createdAt;
+  if (lastActivityAt <= (row.lastActivityAt || "")) lastActivityAt = "";
+  if (
+    !title &&
+    !lastActivityAt &&
+    Object.keys(fields).length === 0 &&
+    !born &&
+    !startsOver
+  )
+    return;
+  rows.set(from.path, {
+    ...row,
+    ...fields,
+    ...(Object.keys(fields).length > 0 && { fieldAtOffset }),
+    ...(title && { title, titleAtOffset: from.offset, titleFromWords: fromWords }),
+    lastActivityAt: lastActivityAt || row.lastActivityAt,
+  });
 }
 
-/** `path`'s ancestors below `/agents`, nearest first: `/agents/a/b/c` → `/agents/a/b`, `/agents/a`. */
+const ROWS_BELOW = new WeakMap<AgentCatalogState["agents"], Set<string>>();
+
+/** The catalog's two maps through a fold: each is copied at its first change and changed in place
+ *  after that, so the state that went in is never changed, and a run of events copies it once. */
+class Rows {
+  readonly #from: AgentCatalogState;
+  agents: AgentCatalogState["agents"];
+  deleted: AgentCatalogState["deleted"];
+  #ownAgents = false;
+  #ownDeleted = false;
+
+  constructor(state: AgentCatalogState) {
+    this.#from = state;
+    this.agents = state.agents;
+    this.deleted = state.deleted;
+  }
+
+  set(path: string, row: AgentCatalogState["agents"][string]) {
+    const agents = this.#writableAgents();
+    if (!agents[path]) for (const ancestor of ancestorsOf(path)) this.#below().add(ancestor);
+    agents[path] = row;
+  }
+
+  /** Whether a row may be below `path`: false is sure, true may be a row that went since. */
+  mayHaveRowsBelow(path: string) {
+    return this.#below().has(path);
+  }
+
+  remove(path: string) {
+    delete this.#writableAgents()[path];
+  }
+
+  bury(path: string, deletedAt: string) {
+    if (!this.#ownDeleted) {
+      this.deleted = { ...this.deleted };
+      this.#ownDeleted = true;
+    }
+    this.deleted[path] = { deletedAt };
+  }
+
+  /** The state after the fold, or `undefined` when nothing changed. */
+  state(): AgentCatalogState | undefined {
+    if (!this.#ownAgents && !this.#ownDeleted) return undefined;
+    return { ...this.#from, agents: this.agents, deleted: this.deleted };
+  }
+
+  #writableAgents() {
+    if (!this.#ownAgents) {
+      const below = this.#below();
+      this.agents = { ...this.agents };
+      ROWS_BELOW.set(this.agents, below);
+      this.#ownAgents = true;
+    }
+    return this.agents;
+  }
+
+  /** Every path that has or had a row below it, shared with the maps this one was copied from:
+   *  it only grows, so a sharer sees a path too many, never one too few. */
+  #below() {
+    let below = ROWS_BELOW.get(this.agents);
+    if (!below) {
+      below = new Set(Object.keys(this.agents).flatMap(ancestorsOf));
+      ROWS_BELOW.set(this.agents, below);
+    }
+    return below;
+  }
+}
+
+/** `path` added to `rows`: its parent the nearest ancestor that is a row, and every row below it
+ *  whose parent is further up (its announcement landed first) now its child. */
+function addRow(rows: Rows, path: string, createdAt: string) {
+  const parent = ancestorsOf(path).find((ancestor) => rows.agents[ancestor]);
+  const below = `${path}/`;
+  if (rows.mayHaveRowsBelow(path))
+    for (const other in rows.agents) {
+      const row = rows.agents[other]!;
+      if (other.startsWith(below) && (row.parent || "").length < path.length)
+        rows.set(other, { ...row, parent: path });
+    }
+  rows.set(path, { createdAt, parent });
+}
+
+/** `path` taken out of `rows`: each of its children now the child of its parent. */
+function removeRow(rows: Rows, path: string) {
+  const gone = rows.agents[path];
+  if (!gone) return;
+  rows.remove(path);
+  for (const other in rows.agents) {
+    const row = rows.agents[other]!;
+    if (row.parent !== path) continue;
+    const { parent: _parent, ...orphan } = row;
+    rows.set(other, gone.parent ? { ...orphan, parent: gone.parent } : orphan);
+  }
+}
+
+/** `path`'s ancestors below the root, nearest first: `/agents/a/b` → `/agents/a`, `/agents`. */
 function ancestorsOf(path: string): string[] {
   const ancestors: string[] = [];
-  for (let at = path.lastIndexOf("/"); at > AGENTS_PATH.length; at = path.lastIndexOf("/", at - 1))
+  for (let at = path.lastIndexOf("/"); at > 0; at = path.lastIndexOf("/", at - 1))
     ancestors.push(path.slice(0, at));
   return ancestors;
 }
