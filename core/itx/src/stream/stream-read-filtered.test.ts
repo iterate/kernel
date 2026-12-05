@@ -1,9 +1,11 @@
 import { DatabaseSync } from "node:sqlite";
 import { errorCode } from "iterate/lib";
-import { expect, test } from "vitest";
+import { asAPersonReads } from "iterate/principal";
+import { expect, test, vi } from "vitest";
 import { defineItxHost } from "../host.ts";
+import { PersonContextRpcTarget } from "../person-context.ts";
 import { CoreContract } from "./core-processor.ts";
-import { READ_SCAN_BUDGET_ROWS, Stream } from "./stream.ts";
+import { READ_SCAN_BUDGET_BYTES, READ_SCAN_BUDGET_ROWS, Stream } from "./stream.ts";
 
 defineItxHost({ firstPartyFacets: {} });
 
@@ -45,6 +47,30 @@ function freshStream() {
     onCommit: () => {},
   });
   return { db, stream };
+}
+
+function personViewOf(stream: Stream) {
+  const context = {
+    invoke: vi.fn(async (expression: unknown) => {
+      const [, , call] = expression as [string, string, [string, ...unknown[]]];
+      const [method, afterOffset, limit, options] = call;
+      if (method !== "readEvents") throw new Error(`unexpected method: ${method}`);
+      return stream.read(
+        afterOffset as number | undefined,
+        limit as number | undefined,
+        options as Parameters<Stream["read"]>[2],
+      );
+    }),
+    subscribe: vi.fn(),
+    provide: vi.fn(),
+  };
+  return new PersonContextRpcTarget(
+    "/agents/example",
+    { actor: "user_2", name: "eve" },
+    context as never,
+    vi.fn(),
+    (value) => asAPersonReads(value, "user_2"),
+  );
 }
 
 test("plain read without types or before answers the exact legacy shape", () => {
@@ -217,7 +243,7 @@ test("byte-budget split preserves the seam with no gap and no overlap in both di
   expect(d2.atStart).toBe(true);
 });
 
-test("filtered descending read fills 60 matches at 3% density in one call and uses the PK without a temp B-tree", () => {
+test("filtered descending read fills 60 matches at 3% density in one call and uses the PK without a temp B-tree", async () => {
   const { db, stream } = freshStream();
   const pad = "w".repeat(500);
   const insert = db.prepare(
@@ -256,7 +282,8 @@ test("filtered descending read fills 60 matches at 3% density in one call and us
                 WHEN body = '' THEN ''
                 WHEN json_valid(body) AND json_extract(body, '$.type') IN (SELECT value FROM json_each(?)) THEN body
                 ELSE NULL
-              END AS body
+              END AS body,
+              length(CAST(body AS BLOB)) AS body_bytes
          FROM events
         WHERE offset > ? AND offset < ?
         ORDER BY offset DESC
@@ -279,6 +306,24 @@ test("filtered descending read fills 60 matches at 3% density in one call and us
   expect(page.atStart).toBe(false);
   expect(page.stoppedBy).toBeUndefined();
   expect(page.events[0]!.offset).toBe(page.scannedThroughOffset);
+  const scannedBytesRow = db
+    .prepare(
+      "SELECT SUM(length(CAST(body AS BLOB))) AS total FROM events WHERE offset >= ? AND offset <= 10000",
+    )
+    .get(page.scannedThroughOffset) as { total: number };
+  expect(scannedBytesRow.total).toBeLessThan(READ_SCAN_BUDGET_BYTES);
+  const person = personViewOf(loaded);
+  expect(
+    await person.readEvents(0, 60, { types: ["events.iterate.com/thread/replied"], before: true }),
+  ).toEqual(page);
+  const rowStopped = loaded.read(0, 60, {
+    types: ["events.iterate.com/never/matched"],
+    before: true,
+  });
+  expect(rowStopped.stoppedBy).toBe("rows");
+  expect(
+    await person.readEvents(0, 60, { types: ["events.iterate.com/never/matched"], before: true }),
+  ).toEqual(rowStopped);
 });
 
 test("sparse 12,000-row log with no match answers three calls (5,000, 5,000, 2,000), the last with atStart: true, no gap and no overlap", () => {
@@ -358,7 +403,7 @@ test("sparse 12,000-row log with no match answers three calls (5,000, 5,000, 2,0
   expect(f3.stoppedBy).toBeUndefined();
 });
 
-test("chunk-character cap stops a filtered read with stoppedBy: 'size' and resumes cleanly", () => {
+test("a run of chunked bodies stops on READ_SCAN_BUDGET_BYTES with stoppedBy: 'size' and resumes cleanly", () => {
   const { stream } = freshStream();
   const big = "c".repeat(2_000_000);
   for (let i = 1; i <= 6; i++) {
@@ -383,6 +428,234 @@ test("chunk-character cap stops a filtered read with stoppedBy: 'size' and resum
     atStart: true,
   });
   expect(p2.stoppedBy).toBeUndefined();
+
+  // Inline and chunked bodies share the same single 8 MiB bound.
+  const { stream: mixed } = freshStream();
+  const inlinePad = "i".repeat(500_000);
+  const chunkPad = "k".repeat(3_000_000);
+  mixed.append({ type: "events.iterate.com/thread/replied", payload: { n: 1 } });
+  mixed.append({ type: "events.iterate.com/itx/woken", payload: { chunkPad } });
+  for (let i = 1; i <= 11; i++) {
+    mixed.append({ type: "events.iterate.com/itx/woken", payload: { i, inlinePad } });
+  }
+  // Descending from 13: 11 inline rows (~5.5 MB) + chunked row at offset 2 (~3 MB) >= 8 MiB.
+  const m1 = mixed.read(0, 10, { types: ["events.iterate.com/thread/replied"], before: true });
+  expect(m1).toMatchObject({
+    events: [],
+    scannedThroughOffset: 2,
+    atHead: true,
+    atStart: false,
+    stoppedBy: "size",
+  });
+  const m2 = mixed.read(0, 10, {
+    types: ["events.iterate.com/thread/replied"],
+    before: m1.scannedThroughOffset,
+  });
+  expect(m2.events.map((e) => e.offset)).toEqual([1]);
+  expect(m2).toMatchObject({ scannedThroughOffset: 1, atHead: false, atStart: true });
+  expect(m2.stoppedBy).toBeUndefined();
+});
+
+test("large-body 3,000-row log with no match stops with stoppedBy: 'size' before 5,000 rows and covers every offset once on both roads", async () => {
+  const { db, stream } = freshStream();
+  const pad = "a".repeat(20_000);
+  const insert = db.prepare(
+    "INSERT INTO events (offset, body, idempotency_key) VALUES (?, ?, NULL)",
+  );
+  db.exec("BEGIN");
+  for (let i = 1; i <= 3_000; i++) {
+    insert.run(
+      i,
+      JSON.stringify({
+        type: "events.iterate.com/itx/woken",
+        payload: { i, pad },
+        createdAt: "2026-12-05T19:00:00Z",
+      }),
+    );
+  }
+  db.exec("COMMIT");
+  stream.storage.reduceCheckpoints.write(
+    CoreContract.slug,
+    { reducerVersion: CoreContract.version, reducedThroughOffset: 3_000 },
+    CoreContract.initialState(),
+    true,
+  );
+  const loaded = new Stream({
+    storage: storageOf(db) as never,
+    deployId: "test",
+    path: "/agents/example",
+    onCommit: () => {},
+  });
+  const person = personViewOf(loaded);
+  const filter = ["events.iterate.com/never/matched"];
+
+  const descRanges: [number, number][] = [];
+  let before: number | true = true;
+  for (;;) {
+    const memberPage = loaded.read(0, 60, { types: filter, before });
+    const personPage = await person.readEvents(0, 60, { types: filter, before });
+    expect(personPage).toEqual(memberPage);
+    const hi = before === true ? 3_000 : before - 1;
+    descRanges.push([memberPage.scannedThroughOffset, hi]);
+    if (descRanges.length === 1) {
+      expect(memberPage.atHead).toBe(true);
+      expect(memberPage.atStart).toBe(false);
+      expect(memberPage.stoppedBy).toBe("size");
+      expect(hi - memberPage.scannedThroughOffset + 1).toBe(418);
+    }
+    if (memberPage.atStart) {
+      expect(memberPage.stoppedBy).toBeUndefined();
+      break;
+    }
+    expect(memberPage.stoppedBy).toBe("size");
+    before = memberPage.scannedThroughOffset;
+    if (descRanges.length > 20) throw new Error("descending size-bounded paging did not terminate");
+  }
+  expect(descRanges).toEqual([
+    [2_583, 3_000],
+    [2_165, 2_582],
+    [1_747, 2_164],
+    [1_329, 1_746],
+    [911, 1_328],
+    [493, 910],
+    [75, 492],
+    [1, 74],
+  ]);
+  expect(descRanges.map(([lo, hi]) => hi - lo + 1)).toEqual([418, 418, 418, 418, 418, 418, 418, 74]);
+
+  const ascRanges: [number, number][] = [];
+  let after = 0;
+  for (;;) {
+    const memberPage = loaded.read(after, 60, { types: filter });
+    const personPage = await person.readEvents(after, 60, { types: filter });
+    expect(personPage).toEqual(memberPage);
+    ascRanges.push([after + 1, memberPage.scannedThroughOffset]);
+    if (ascRanges.length === 1) {
+      expect(memberPage.atHead).toBe(false);
+      expect(memberPage.stoppedBy).toBe("size");
+      expect(memberPage.scannedThroughOffset - after).toBe(418);
+    }
+    if (memberPage.atHead) {
+      expect(memberPage.stoppedBy).toBeUndefined();
+      break;
+    }
+    expect(memberPage.stoppedBy).toBe("size");
+    after = memberPage.scannedThroughOffset;
+    if (ascRanges.length > 20) throw new Error("forward size-bounded paging did not terminate");
+  }
+  expect(ascRanges).toEqual([
+    [1, 418],
+    [419, 836],
+    [837, 1_254],
+    [1_255, 1_672],
+    [1_673, 2_090],
+    [2_091, 2_508],
+    [2_509, 2_926],
+    [2_927, 3_000],
+  ]);
+  expect(ascRanges.map(([lo, hi]) => hi - lo + 1)).toEqual([418, 418, 418, 418, 418, 418, 418, 74]);
+  expect(READ_SCAN_BUDGET_BYTES).toBe(8 * 1024 * 1024);
+});
+
+test("a single row larger than the byte budget is scanned alone and the next call moves past it on both roads", async () => {
+  const { db, stream } = freshStream();
+  const insert = db.prepare(
+    "INSERT INTO events (offset, body, idempotency_key) VALUES (?, ?, NULL)",
+  );
+  const oversized = JSON.stringify({
+    type: "events.iterate.com/itx/woken",
+    payload: { pad: "z".repeat(8 * 1024 * 1024 + 1024) },
+    createdAt: "2026-12-05T19:00:00Z",
+  });
+  insert.run(
+    1,
+    JSON.stringify({
+      type: "events.iterate.com/thread/replied",
+      payload: { n: 1 },
+      createdAt: "2026-12-05T19:00:00Z",
+    }),
+  );
+  insert.run(2, oversized);
+  insert.run(
+    3,
+    JSON.stringify({
+      type: "events.iterate.com/thread/replied",
+      payload: { n: 3 },
+      createdAt: "2026-12-05T19:00:00Z",
+    }),
+  );
+  stream.storage.reduceCheckpoints.write(
+    CoreContract.slug,
+    { reducerVersion: CoreContract.version, reducedThroughOffset: 3 },
+    CoreContract.initialState(),
+    true,
+  );
+  const loaded = new Stream({
+    storage: storageOf(db) as never,
+    deployId: "test",
+    path: "/agents/example",
+    onCommit: () => {},
+  });
+  const person = personViewOf(loaded);
+  const filter = ["events.iterate.com/thread/replied"];
+
+  // Descending starting directly on the oversized row scans offset 2 alone, then moves to offset 1.
+  const d1 = loaded.read(0, 10, { types: filter, before: 3 });
+  expect(await person.readEvents(0, 10, { types: filter, before: 3 })).toEqual(d1);
+  expect(d1).toMatchObject({
+    events: [],
+    scannedThroughOffset: 2,
+    atHead: false,
+    atStart: false,
+    stoppedBy: "size",
+  });
+  const d2 = loaded.read(0, 10, { types: filter, before: d1.scannedThroughOffset });
+  expect(await person.readEvents(0, 10, { types: filter, before: d1.scannedThroughOffset })).toEqual(
+    d2,
+  );
+  expect(d2.events.map((e) => e.offset)).toEqual([1]);
+  expect(d2).toMatchObject({ scannedThroughOffset: 1, atHead: false, atStart: true });
+  expect(d2.stoppedBy).toBeUndefined();
+
+  // Forward starting directly on the oversized row scans offset 2 alone, then moves to offset 3.
+  const f1 = loaded.read(1, 10, { types: filter });
+  expect(await person.readEvents(1, 10, { types: filter })).toEqual(f1);
+  expect(f1).toMatchObject({
+    events: [],
+    scannedThroughOffset: 2,
+    atHead: false,
+    stoppedBy: "size",
+  });
+  const f2 = loaded.read(f1.scannedThroughOffset, 10, { types: filter });
+  expect(await person.readEvents(f1.scannedThroughOffset, 10, { types: filter })).toEqual(f2);
+  expect(f2.events.map((e) => e.offset)).toEqual([3]);
+  expect(f2).toMatchObject({ scannedThroughOffset: 3, atHead: true });
+  expect(f2.stoppedBy).toBeUndefined();
+
+  // Matching an oversized row returns that row alone with stoppedBy: "size", then moves on.
+  const m1 = loaded.read(0, 10, { types: ["events.iterate.com/itx/woken"], before: 3 });
+  expect(await person.readEvents(0, 10, { types: ["events.iterate.com/itx/woken"], before: 3 })).toEqual(
+    m1,
+  );
+  expect(m1.events.map((e) => e.offset)).toEqual([2]);
+  expect(m1).toMatchObject({
+    scannedThroughOffset: 2,
+    atHead: false,
+    atStart: false,
+    stoppedBy: "size",
+  });
+  const m2 = loaded.read(0, 10, {
+    types: ["events.iterate.com/itx/woken"],
+    before: m1.scannedThroughOffset,
+  });
+  expect(
+    await person.readEvents(0, 10, {
+      types: ["events.iterate.com/itx/woken"],
+      before: m1.scannedThroughOffset,
+    }),
+  ).toEqual(m2);
+  expect(m2).toMatchObject({ events: [], scannedThroughOffset: 1, atHead: false, atStart: true });
+  expect(m2.stoppedBy).toBeUndefined();
 });
 
 test("filtered and descending reads honour versions, ephemerals, and malformed rows", () => {

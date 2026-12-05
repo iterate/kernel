@@ -38,7 +38,7 @@ const EVENT_BODY_MAX_CHARS = 8 * 1024 * 1024;
 // In UTF-8 bytes as SQLite counts them. A page always carries at least one row.
 const READ_PAGE_BUDGET_BYTES = 8 * 1024 * 1024;
 export const READ_SCAN_BUDGET_ROWS = 5_000;
-export const READ_SCAN_CHUNK_BUDGET_CHARS = 8 * 1024 * 1024;
+export const READ_SCAN_BUDGET_BYTES = 8 * 1024 * 1024;
 const READ_SCAN_BATCH_ROWS = 1_000;
 const READ_MAX_TYPES = 200;
 const READ_MAX_TYPE_CHARS = 200;
@@ -50,7 +50,8 @@ const FILTERED_EVENT_COLUMNS = `offset,
     WHEN body = '' THEN ''
     WHEN json_valid(body) AND json_extract(body, '$.type') IN (SELECT value FROM json_each(?)) THEN body
     ELSE NULL
-  END AS body`;
+  END AS body,
+  length(CAST(body AS BLOB)) AS body_bytes`;
 const FILTERED_ASC_SQL = `SELECT ${FILTERED_EVENT_COLUMNS} FROM events WHERE offset > ? ORDER BY offset ASC LIMIT ?`;
 const FILTERED_DESC_SQL = `SELECT ${FILTERED_EVENT_COLUMNS} FROM events WHERE offset > ? AND offset < ? ORDER BY offset DESC LIMIT ?`;
 
@@ -1285,7 +1286,7 @@ class StreamStorage {
     const rows: StoredEventRow[] = [];
     let pageBytes = 0;
     let scannedRows = 0;
-    let scannedChunkChars = 0;
+    let scannedBytes = 0;
     let cursor = input.direction === "asc" ? input.afterOffset : input.beforeOffset!;
     let lastScannedOffset = cursor;
     let nextRowDidNotFit = false;
@@ -1296,13 +1297,13 @@ class StreamStorage {
       let inBatch = 0;
       const sqlCursor =
         input.direction === "asc"
-          ? this.#sql.exec<{ offset: number; body: string | null }>(
+          ? this.#sql.exec<{ offset: number; body: string | null; body_bytes: number }>(
               FILTERED_ASC_SQL,
               typesJson,
               cursor,
               READ_SCAN_BATCH_ROWS,
             )
-          : this.#sql.exec<{ offset: number; body: string | null }>(
+          : this.#sql.exec<{ offset: number; body: string | null; body_bytes: number }>(
               FILTERED_DESC_SQL,
               typesJson,
               input.afterOffset,
@@ -1317,7 +1318,7 @@ class StreamStorage {
         let matchedBody: string | null = row.body === null ? null : String(row.body);
         if (matchedBody === "") {
           const full = this.#reassembleBody(offset, "");
-          scannedChunkChars += full.length;
+          scannedBytes += full.length;
           let type: unknown;
           try {
             type = (JSON.parse(full) as { type?: unknown }).type;
@@ -1325,6 +1326,8 @@ class StreamStorage {
             type = undefined;
           }
           matchedBody = typeof type === "string" && typeSet.has(type) ? full : null;
+        } else {
+          scannedBytes += Number(row.body_bytes);
         }
         if (matchedBody !== null) {
           const bodyBytes = utf8Bytes(matchedBody);
@@ -1350,7 +1353,7 @@ class StreamStorage {
           stoppedBy = "rows";
           break;
         }
-        if (scannedChunkChars >= READ_SCAN_CHUNK_BUDGET_CHARS) {
+        if (scannedBytes >= READ_SCAN_BUDGET_BYTES) {
           stoppedBy = "size";
           break;
         }

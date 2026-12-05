@@ -51,7 +51,7 @@ export interface StreamPage {
   atHead: boolean;
   /** Descending reads (`before`): true iff the scan reached the floor. */
   atStart?: boolean;
-  /** Set when a filtered scan stopped on its row cap (`"rows"`) or chunk-character cap (`"size"`). */
+  /** Set when a filtered scan stopped on its row bound (`"rows"`) or scanned its bound of body bytes (`"size"`). */
   stoppedBy?: "rows" | "size";
   /** The context's version and the offset of that version's `itx/created`, from the second
    *  version on (`newVersion`); absent in a first version. A reader that holds one version of a
