@@ -115,6 +115,9 @@ function refusalOf(exported: unknown, exportName: string): Error | undefined {
   if (exported.prototype instanceof WorkerEntrypoint)
     return refuse("extends WorkerEntrypoint", asClass);
   if (exported.prototype instanceof DurableObject) return refuse("extends DurableObject", asClass);
+  // made with `new` alone, so a call of it as a factory would throw "cannot be invoked without 'new'"
+  if (!(exported.prototype instanceof RpcTarget) && /^class\b/.test(Function.prototype.toString.call(exported)))
+    return refuse("is a class that extends no RpcTarget", asClass);
   return undefined;
 }
 

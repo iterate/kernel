@@ -92,6 +92,7 @@ const AS_CLASS = "export default class extends RpcTarget { constructor(caps) { s
 test.for([
   ["a WorkerEntrypoint", class extends WorkerEntrypoint {}, "extends WorkerEntrypoint", AS_CLASS],
   ["a DurableObject", class extends DurableObject {}, "extends DurableObject", AS_CLASS],
+  ["a class of its own", class Probe {}, "is a class that extends no RpcTarget", AS_CLASS],
   ["a plain { fetch } object", { fetch: () => new Response("served") }, "is a plain object", AS_FUNCTION],
   ["a value that is no function", 7, "is not a class or function", `${AS_FUNCTION}, or ${AS_CLASS}`],
 ] as const)("%s is refused by name with what to write, as a worker and as a facet", async ([, exported, why, write]) => {

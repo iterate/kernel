@@ -2,6 +2,7 @@
 // own build, anything else from esm.sh, its graph crawled once per dependency set and locked in the
 // module store. A pkg.pr.new ref that is not a full commit is refused: a lock cannot follow a moving
 // ref without asking pkg.pr.new on every cold start.
+import { codedError } from "iterate/lib";
 import { isPkgPrNewCommit, pkgPrNewBuildOf } from "iterate/package-builds";
 import {
   failureKind,
@@ -302,7 +303,8 @@ export function readPackage(
     : ENTRY_FILES.find((file) => Object.hasOwn(source, file)) ||
       (named && Object.hasOwn(source, named) ? named : undefined);
   if (!entry || !Object.hasOwn(source, entry))
-    throw new Error(
+    throw codedError(
+      "INVALID_INPUT",
       `${where}: no entry — ${main ? `package.json's main ${JSON.stringify(main)} is not a file` : `name the entry module in package.json "main"`}`,
     );
   return {
