@@ -158,6 +158,10 @@ export class Stream {
   appendBirthRecord(cause?: Cause, wake: Wake = { cause: "call" }): void {
     const versionStart = this.atVersionStart();
     if (this.#highestDurableOffset !== 0 && !versionStart) return;
+    this.#owedBirth = undefined;
+    // An ephemeral that an unborn context pushed took an offset: `created` is still offset 1, which
+    // a reach by id reads (iterate-context-durable-object.ts `iterateContextAddressOf`).
+    if (!versionStart) this.#highestAssignedOffset = 0;
     const source = cause && { cause };
     this.append(
       ...(versionStart
@@ -329,6 +333,19 @@ export class Stream {
     return true;
   }
 
+  // A READ, A WAIT OR A FOLLOW OF A CONTEXT THAT WAS NEVER BORN DOES NOT BEAR IT (Jonas, 4 Dec
+  // 2026: "it's a realtime event driven system"): its birth is owed, and the first batch that
+  // holds a durable event writes it first. An ephemeral alone bears nothing: a follow's row is one.
+  #owedBirth: { wake: Wake; cause?: Cause } | undefined;
+
+  /** True: the store is fresh, and its birth is owed to the first durable append. */
+  oweBirthRecord(wake: Wake, cause?: Cause): boolean {
+    if (this.#highestDurableOffset !== 0) return false;
+    this.#refuseWakePastLimit(wake, cause);
+    this.#owedBirth ??= { wake, cause };
+    return true;
+  }
+
   /** Writes the owed record. Nothing after a new version: the next incarnation is born. */
   settleOwedWakeRecord(): void {
     const owed = this.#owedWake;
@@ -471,6 +488,10 @@ export class Stream {
     }
     // first of its incarnation on the log, whenever it is written (`oweWakeRecord`)
     this.settleOwedWakeRecord();
+    if (this.#owedBirth && events.some((event) => !event.ephemeral)) {
+      const { wake, cause } = this.#owedBirth;
+      this.#writeWakeRecord(wake, cause);
+    }
     const paused = this.#coreReducedState.paused;
     const afterOffset = this.#highestAssignedOffset;
     const createdAt = new Date().toISOString();

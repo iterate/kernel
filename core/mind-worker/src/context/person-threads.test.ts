@@ -74,14 +74,18 @@ test(
       (await member.contexts.list({ under: `${ROOM}/t` })).map((row) => row.path).toSorted(),
     ).toEqual([`${ROOM}/t`, `${ROOM}/t/1`]);
 
-    // A CONTEXT THAT A READ MADE IS NO THREAD: a member's read of `t/3` is its birth (which the
-    // count above would have seen for `t/2`), and it holds the kernel's own events alone
+    // A CONTEXT THAT A CALL MADE IS NO THREAD: a member's `whoami` of `t/3` is its birth (which
+    // the count above would have seen for `t/2`), and it holds the kernel's own events alone. A
+    // read makes none
+    expect(await member.cd(`${ROOM}/t/3`).readEvents(0, 100)).toMatchObject({ events: [] });
+    await member.cd(`${ROOM}/t/3`).whoami();
     const made = await member.cd(`${ROOM}/t/3`).readEvents(0, 100);
     expect(made.events.filter(({ type }) => type === CREATED)).toHaveLength(1);
     expect((await get(runtime, "/born")) as string[]).toContain(`${ROOM}/t/3`);
     await new Promise((resolve) => setTimeout(resolve, 1_500));
     await expect(guest.cd(`${ROOM}/t/3`).readEvents(0, 100)).rejects.toThrow(/no such thread/);
-    // and the guest's refused reads of `t/2` left it with no birth record: this read is its birth
+    // and the guest's refused reads of `t/2` left it with no birth record: this call is its birth
+    await member.cd(`${ROOM}/t/2`).whoami();
     const second = await member.cd(`${ROOM}/t/2`).readEvents(0, 100);
     expect(second.events.filter(({ type }) => type === CREATED)).toHaveLength(1);
     expect(second.events.every(({ type }) => type.startsWith("events.iterate.com/itx/"))).toBe(
@@ -226,6 +230,7 @@ type Event = { type: string; payload?: unknown; offset?: number };
 const nOf = (payload: unknown) => (payload as { n?: number } | undefined)?.n;
 type Member = {
   cd(path: string): Member;
+  whoami(): Promise<unknown>;
   append(event: Event): Promise<unknown>;
   readEvents(afterOffset: number, limit: number): Promise<{ events: Event[] }>;
   contexts: { list(options: { under: string }): Promise<{ path: string }[]> };

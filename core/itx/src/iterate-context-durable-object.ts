@@ -61,6 +61,7 @@ import {
   rpcStubLendTicket,
   RPC_STUB_PAGER_KEEPALIVE_REQUEST,
   RPC_STUB_PAGER_KEEPALIVE_RESPONSE,
+  RPC_STUB_PAGER_WEBSOCKET_HEADER,
   type BorrowedRpcStub,
 } from "./context/rpc-stubs.ts";
 import { RpcStubFetchServer } from "./context/fetch-upgrade.ts";
@@ -134,6 +135,19 @@ import {
 } from "./context/rule-snapshots.ts";
 import { SubscriptionDelivery, type DeliveryDeadline } from "./stream/subscription-delivery.ts";
 import { requestWithOwnedBody } from "./request-body.ts";
+
+// The entries that read, wait or follow: on a context that was never born they leave it so.
+const BEARS_NO_BIRTH: ReadonlySet<string> = new Set([
+  "read",
+  "append of ephemerals",
+  "webSocketMessage",
+  "webSocketClose",
+  ...["itx", "itx.builtins"].flatMap((at) => [`${at}.readEvents`, `${at}.waitForEvent`]),
+]);
+
+function isRpcStubPagerAttach(request: Request, fromLoadedCode: boolean): boolean {
+  return !fromLoadedCode && request.headers.has(RPC_STUB_PAGER_WEBSOCKET_HEADER);
+}
 
 // Reached by id alone (the context sweep), a context is its birth record; one with neither a birth
 // record nor a name is refused, so no id alone ever mints one.
@@ -505,7 +519,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
 
   async append(...events: StreamEventInput[]): Promise<StreamEvent[]> {
     this.#inboundRequestInOneTurn(
-      "append",
+      events.every((event) => event.ephemeral) ? "append of ephemerals" : "append",
       deepestCause(events.map((event) => event.source?.cause)),
     );
     return this.#appendWaitingOutOlderSnapshots(events);
@@ -608,9 +622,17 @@ export class IterateContextDurableObject extends DurableObject<Env> {
 
   #inboundRequestInOneTurn(call: string, cause?: Cause): void {
     this.#nameActiveSpan();
-    this.#awakeSocket.entered();
     this.#residency.inboundCallInOneTurn();
-    this.#stream.appendWakeRecord({ cause: "call", caller: "other", call }, cause);
+    const wake = { cause: "call", caller: "other", call } as const;
+    if (BEARS_NO_BIRTH.has(call) && this.#unbornEntry(wake, cause)) return;
+    this.#awakeSocket.entered();
+    this.#stream.appendWakeRecord(wake, cause);
+  }
+
+  /** True: the context was never born, and this entry leaves it so (`Stream.oweBirthRecord`).
+   *  Nor does it say to the catalog that the context is awake: a context there is one that is. */
+  #unbornEntry(wake: Parameters<Stream["appendWakeRecord"]>[0], cause?: Cause): boolean {
+    return !this.#stream.wakeRecorded() && this.#stream.oweBirthRecord(wake, cause);
   }
 
   #nameActiveSpan(): void {
@@ -1650,15 +1672,15 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     // before the wake record: the output gate holds a read that is sent after a write
     this.#readAhead(caller, this.#carriedVerbRules.has(asCalled));
     if (this.#stream.wakeRecorded()) this.#awakeSocket.entered();
-    else
-      this.#wakeForACall(
-        {
-          cause: "call",
-          caller: kind,
-          call: normalizedItxExpression(call).map(itxExpressionStepName).join(".").slice(0, 200),
-        },
-        caller.cause,
-      );
+    else {
+      const wake = {
+        cause: "call",
+        caller: kind,
+        call: normalizedItxExpression(call).map(itxExpressionStepName).join(".").slice(0, 200),
+      } as const;
+      if (!(BEARS_NO_BIRTH.has(wake.call) && this.#unbornEntry(wake, caller.cause)))
+        this.#wakeForACall(wake, caller.cause);
+    }
     this.#residency.inboundCallStarted();
     // THE CALL USES THIS CONTEXT'S PINS UNTIL ITS ANSWER HAS ENDED, BODY AND ALL. A held
     // connection's socket and a lent stub are let go 30 s after the last use of them
@@ -1963,12 +1985,15 @@ export class IterateContextDurableObject extends DurableObject<Env> {
           ? this.#reactiveCatalog.acceptWatchWebSocket()
           : new Response(`only ${AWAKE_CONTEXT_PATH} accepts a watch socket\n`, { status: 404 });
     }
-    this.#awakeSocket.entered();
     const kind = fromLoadedCode ? "loaded" : "other";
-    this.#stream.appendWakeRecord(
-      { cause: "call", caller: kind, call: "fetch" },
-      parseCause(request.headers.get(ITERATE_CAUSE_HEADER)),
-    );
+    const wake = { cause: "call", caller: kind, call: "fetch" } as const;
+    const cause = parseCause(request.headers.get(ITERATE_CAUSE_HEADER));
+    // A follow's attach bears no context: a live callback's row is ephemeral, and a lend whose
+    // rows are durable bears it with them.
+    if (!(isRpcStubPagerAttach(request, fromLoadedCode) && this.#unbornEntry(wake, cause))) {
+      this.#awakeSocket.entered();
+      this.#stream.appendWakeRecord(wake, cause);
+    }
     this.#residency.inboundCallStarted();
     return this.#serveFetch(request).finally(() =>
       this.#residency.inboundCallEnded(fromLoadedCode),

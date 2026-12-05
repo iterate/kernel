@@ -26,7 +26,9 @@ test(
     );
 
     // (a) a row that fits its pager's attachment, and (b) one that does not: it lives while the
-    // context is resident
+    // context is resident. Each context is born first: a follow alone bears none
+    for (const path of ["/rooms/fits", "/rooms/too-long"])
+      await itx.cd(path).append({ type: "demo/opened", payload: {} });
     const fits = await subscribed(itx, "/rooms/fits", "fits", ["demo/noted"]);
     const manyTypes = Array.from(
       { length: 400 },

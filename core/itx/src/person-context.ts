@@ -77,10 +77,10 @@
 //   `threads` when the socket opened, and that is the whole admission: a thread's view has the
 //   context's own gate before its writes, and the context's own `onFrame`, whose no ends the
 //   socket and every thread's view with it. No facet is asked about one thread.
-// - NO READ GIVES BIRTH TO A THREAD. Any call into a context that has no log yet makes it
-//   (./stream/stream.ts, the birth record), so before each call into a thread's context the view
-//   asks the mind's catalog whether the thread is born (`threadBornOf`), and refuses one that is
-//   not (`NOT_CREATED`). So A FIRST REPLY is not the view's: the thread is born as it is today,
+// - NO READ GIVES BIRTH TO A THREAD. Any call but a read, a wait or a follow into a context that
+//   has no log yet makes it (./stream/stream.ts, the birth record), so before each call into a
+//   thread's context the view asks the mind's catalog whether the thread is born (`threadBornOf`),
+//   and refuses one that is not (`NOT_CREATED`). So A FIRST REPLY is not the view's: the thread is born as it is today,
 //   by a person method of the context's own facet (a call's `threadReply`), which knows what a
 //   thread may hang on. Each later reply is `agents.get(thread).message`, by the thread's view.
 // - WHAT A GUEST READS OF OTHER PEOPLE THERE: what they read of them in the context itself

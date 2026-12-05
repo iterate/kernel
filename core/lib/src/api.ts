@@ -2390,6 +2390,9 @@ export interface IterateContextApi {
      *  whatever version it is in. */
     options?: { includeEphemeral?: boolean; allVersions?: boolean },
   ): Promise<StreamPage>;
+  /** ON A PATH WITH NO CONTEXT, `readEvents`, `waitForEvent` and a `subscribe` of a live callback
+   *  create none: the read answers an empty log, the wait waits (and times out with
+   *  `WAIT_TIMEOUT`), and the first durable append there creates the context and reaches them. */
   waitForEvent(filter?: WaitForEventFilter): Promise<StreamEvent>;
   /** The request through this context's rule for `itx.fetch`. The method, headers and body go
    *  into the Request.
