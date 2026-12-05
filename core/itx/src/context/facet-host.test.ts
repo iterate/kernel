@@ -282,6 +282,22 @@ test("a birth whose start of a facet is refused for its code starts it at no lat
   expect(next.host.deleteEveryFacet().sort()).toEqual(["call", "instance"]);
 });
 
+test("a call of a facet whose code is refused leaves no row for the next birth to start it by", async () => {
+  const first = context({
+    "facet:instance": {
+      source: ["itx", ["cd", "/"], "config"],
+      mainModule: "apps/cloudflare-simulator/backend.ts",
+      className: "CloudflareSimulatorInstanceDurableObject",
+    },
+  });
+  await expect(first.call(member, "instance", ["revive"])).rejects.toThrow("publishes no module");
+  expect([...first.kv.keys()].filter(ran)).toEqual([]);
+
+  const next = context(Object.fromEntries(first.kv));
+  await next.host.startFacetsTheLastIncarnationRan();
+  expect(next.namedWorkerReads).toBe(0);
+});
+
 test("a birth whose start of a facet fails for another reason starts it again at the next birth", async () => {
   const rows = {
     "facet-ran:flaky": true,

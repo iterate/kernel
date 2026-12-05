@@ -210,6 +210,7 @@ export class FacetHost {
   readonly #loaderIdByName = new Map<string, string>();
   readonly #namedWorkerInstalled = new Map<string, NamedWorkerStarted>();
   readonly #ranThisIncarnation = new Set<string>();
+  readonly #materializedThisIncarnation = new Set<string>();
   // read once per incarnation and written through: this host is their only writer
   readonly #rows = new Map<string, unknown>();
   #row<T>(key: string): T | undefined {
@@ -827,6 +828,11 @@ export class FacetHost {
     try {
       const materialized = await this.#materialize(name, firstPartyClassName, facetStartupMemo, {
         platformStart: false,
+      }).catch((error: unknown) => {
+        // as a birth's refused start does (`#start`): the code never ran in this incarnation
+        if (errorCode(error) === "INVALID_INPUT" && !this.#materializedThisIncarnation.has(name))
+          this.#forgetRan(name);
+        throw error;
       });
       try {
         const answer = await this.#callOn(
@@ -1123,6 +1129,7 @@ export class FacetHost {
       }
     });
     this.#liveFacetNames.add(name);
+    this.#materializedThisIncarnation.add(name);
     if (!firstPartyClassName && !platformStart) this.#deps.loadedFacetMaterialized();
     const openCapabilities = firstPartyClassName
       ? undefined
