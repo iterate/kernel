@@ -93,7 +93,9 @@ export interface AgentsApi {
    *  rather than reading each one. */
   list(): Promise<AgentListing[]>;
   get(path: string): AgentHandleApi;
-  create(path: string): Promise<{ path: string }>;
+  /** `created`: `/agents` listed nothing at `path` before this call. False for an agent that
+   *  existed, and for a context that had announced itself there with no agent. */
+  create(path: string): Promise<{ path: string; created: boolean }>;
   delete(path: string): Promise<{ path: string }>;
 }
 

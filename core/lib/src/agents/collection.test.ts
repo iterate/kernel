@@ -12,7 +12,7 @@ const PATH = "/agents/a";
 test("create starts the mind's own agent with one append, and a second create writes nothing", async () => {
   // listed with no kind: a context that announced itself and runs no agent yet
   const { agents, events } = ownCollection(null);
-  expect(await agents.create(PATH)).toEqual({ path: PATH });
+  expect(await agents.create(PATH)).toEqual({ path: PATH, created: false });
   // the start facts and the collection's own row, and nothing else: nothing is asked for and
   // nothing is waited for
   expect(typesOf(events)).toEqual([
@@ -29,6 +29,14 @@ test("create starts the mind's own agent with one append, and a second create wr
   });
   await agents.create(PATH);
   expect(events).toHaveLength(5);
+});
+
+test("create answers created: true when /agents listed nothing at the path, and false after", async () => {
+  const { agents, events } = ownCollection(null, { listed: false });
+  expect(await agents.create(PATH)).toEqual({ path: PATH, created: true });
+  expect(typesOf(events)).toContain("agent/configured");
+  const again = ownCollection("agent");
+  expect(await again.agents.create(PATH)).toEqual({ path: PATH, created: false });
 });
 
 test.for(["iterate", "agent"])(
@@ -193,7 +201,11 @@ const OWN: OwnAgent = {
  *  catalog says `kind` of the agent at PATH (null: listed, and it never said what it is). */
 function ownCollection(
   kind: string | null,
-  { deleted = false, own = OWN }: { deleted?: boolean; own?: OwnAgent | null } = {},
+  {
+    deleted = false,
+    listed = true,
+    own = OWN,
+  }: { deleted?: boolean; listed?: boolean; own?: OwnAgent | null } = {},
 ) {
   const { stream, events } = memoryStream(PATH);
   const rows = new Set(["agent", "llm-api-openai-responses", "llm-api-of-another-day", "call"]);
@@ -218,7 +230,10 @@ function ownCollection(
       ({
         cd: (path: string) =>
           path === "/agents"
-            ? { append: async (...inputs: StreamEventInput[]) => void deaths.push(...inputs) }
+            ? {
+                append: async (...inputs: StreamEventInput[]) => void deaths.push(...inputs),
+                waitForEvent: async () => ({}),
+              }
             : context,
         [Symbol.dispose]() {},
       }) as never,
@@ -226,7 +241,7 @@ function ownCollection(
       ({
         offset: 0,
         state: {
-          agents: { [PATH]: { createdAt: "2026-11-24T00:00:00.000Z", kind } },
+          agents: listed ? { [PATH]: { createdAt: "2026-11-24T00:00:00.000Z", kind } } : {},
           deleted: deleted ? { [PATH]: {} } : {},
         },
       }) as never,

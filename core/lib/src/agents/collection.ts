@@ -133,7 +133,8 @@ export class AgentCollectionRpcTarget extends RpcTarget implements AgentsApi {
 
   /** START THE MIND'S OWN AGENT at `path`: its start facts and this collection's row for it, in
    *  ONE append. Every fact has a key, so a second create writes nothing. Nothing is waited for
-   *  but the listing: the agent runs once its facts are in the log. A deleted agent is not
+   *  but the listing: the agent runs once its facts are in the log. `created` is true when
+   *  `/agents` listed nothing at `path` before this call. A deleted agent is not
    *  re-creatable, and a mind whose config names no agent has none to start: both are thrown. Data
    *  back, never the handle: `itx.agents.get(path)` addresses it. */
   async create(path: string) {
@@ -156,10 +157,10 @@ export class AgentCollectionRpcTarget extends RpcTarget implements AgentsApi {
       );
     const catalog = await this.catalog();
     if (catalog.deleted[path]) throw new Error(`agent ${path}: deleted — not re-creatable`);
-    const kind = catalog.agents[path]?.kind || null;
-    await itx.cd(path).append(...(await ownStart(this.own, path, kind, creator)));
+    const row = catalog.agents[path];
+    await itx.cd(path).append(...(await ownStart(this.own, path, row?.kind || null, creator)));
     await this.#untilListed(path);
-    return { path };
+    return { path, created: !row };
   }
 
   /** Take the agent at `path` out of being. Its death goes on `/agents` first, so a verb that
