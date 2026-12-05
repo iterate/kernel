@@ -1,15 +1,29 @@
-// A job's three scripts, run by this machine's `sh` as the container runs them: the job outlives
-// the call that started it, leaves its exit code and its output, and tells of its end with one
-// request. And what the container's object reads from the status script (`jobEndOf`).
+// A job's scripts, run by this machine's `sh` as the container runs them: the job outlives the call
+// that started it, leaves its exit code and its output, sends its output as it comes, and tells of
+// its end with one request. And what the container's object reads from the status script
+// (`jobEndOf`).
 import { execFile } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, test } from "vitest";
-import { JOB_STATUS, jobEndOf, jobFilesOf, RUN_JOB, START_JOB } from "./jobs.ts";
+import {
+  JOB_OUTPUT_HELD_CHARACTERS,
+  JOB_STATUS,
+  jobEndOf,
+  jobFilesOf,
+  RUN_JOB,
+  START_JOB,
+} from "./jobs.ts";
+
+type Batch = {
+  seq: number;
+  pieces: { stream: string; text: string }[];
+  dropped?: number;
+};
 
 const run = promisify(execFile);
 const cleanups: (() => Promise<unknown>)[] = [];
@@ -18,13 +32,28 @@ afterEach(async () => {
 });
 
 /** A directory for the jobs' files, and a server that stands for the mind's egress: `told` holds
- *  each request of a job, and `next()` waits for the next one. */
-async function sandbox() {
+ *  each end that a job told of, `next()` waits for the next one, and `printed` holds each batch of
+ *  output, by its job. `slow` holds each answer to a batch for that long. */
+async function sandbox({ slow = 0 } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "iterate-jobs-"));
   const told: string[] = [];
+  const printed = new Map<string, Batch[]>();
   const waiting: ((url: string) => void)[] = [];
+  const waitingForOutput: (() => void)[] = [];
   const server = createServer((request, response) => {
     const said = `${request.method} ${request.url}`;
+    const url = new URL(request.url!, "http://egress");
+    if (url.pathname === "/.iterate/sandbox/job-output") {
+      let body = "";
+      request.on("data", (chunk) => (body += chunk));
+      request.on("end", () => {
+        const job = url.searchParams.get("job")!;
+        printed.set(job, [...(printed.get(job) ?? []), JSON.parse(body)]);
+        waitingForOutput.shift()?.();
+        setTimeout(() => response.writeHead(204).end(), slow);
+      });
+      return;
+    }
     told.push(said);
     waiting.shift()?.(said);
     response.writeHead(204).end();
@@ -38,7 +67,10 @@ async function sandbox() {
   const known = { key: "build", startedOffset: 7, startedAt: 1_000 };
   return {
     told,
+    printed,
+    at: (job: string) => jobFilesOf(job, directory).at,
     next: () => new Promise<string>((resolve) => waiting.push(resolve)),
+    nextOutput: () => new Promise<void>((resolve) => waitingForOutput.push(resolve)),
     start: (job: string, command: string[]) =>
       run("sh", [
         "-c",
@@ -47,6 +79,7 @@ async function sandbox() {
         RUN_JOB,
         jobFilesOf(job, directory).at,
         `http://127.0.0.1:${port}/.iterate/sandbox/job-ended?job=${job}`,
+        `http://127.0.0.1:${port}/.iterate/sandbox/job-output?job=${job}`,
         ...command,
       ]),
     status: async (job: string) => {
@@ -90,10 +123,87 @@ test("a command that does not exist ends the job with the shell's exit code 127"
   expect(await box.status("8")).toMatchObject({ job: "8", exitCode: 127, truncated: false });
 });
 
+test("a job's output reaches the mind while it runs, by stream and in order, and all of it before its end", async () => {
+  const box = await sandbox();
+  const first = box.nextOutput();
+  const ended = box.next();
+  // the job waits for a file that the test makes once the first output has arrived
+  await box.start("11", [
+    "sh",
+    "-c",
+    'echo first; while [ ! -f "$0.go" ]; do sleep 0.05; done; echo second >&2; printf "\\303"; sleep 0.3; printf "\\251\\n"; exit 2',
+    box.at("11"),
+  ]);
+  await first;
+  const whileRunning = {
+    status: await box.status("11"),
+    printed: box.printed.get("11"),
+  };
+  await writeFile(`${box.at("11")}.go`, "");
+  await ended;
+  const batches = box.printed.get("11")!;
+  // exact: the first batch came while the job waited; each batch's seq follows the last
+  expect({
+    whileRunning,
+    pieces: joined(batches),
+    seqs: batches.map((batch) => batch.seq),
+    end: await box.status("11"),
+  }).toEqual({
+    whileRunning: {
+      status: undefined,
+      printed: [{ seq: 0, pieces: [{ stream: "stdout", text: "first\n" }] }],
+    },
+    pieces: [
+      { stream: "stdout", text: "first\n" },
+      { stream: "stderr", text: "second\n" },
+      // a character whose bytes came apart arrives whole
+      { stream: "stdout", text: "\u00e9\n" },
+    ],
+    seqs: seqsOf(batches),
+    end: expect.objectContaining({
+      exitCode: 2,
+      output: "first\nsecond\n\u00e9\n",
+    }),
+  });
+});
+
+test("a job that prints faster than the mind takes it sends bounded batches, and counts what it dropped", async () => {
+  const box = await sandbox({ slow: 300 });
+  const ended = box.next();
+  const lines = 20_000;
+  await box.start("12", [
+    "sh",
+    "-c",
+    `i=0; while [ $i -lt ${lines} ]; do echo line $i; i=$((i+1)); done; echo the end`,
+  ]);
+  await ended;
+  const batches = box.printed.get("12")!;
+  const printed = (await readFile(`${box.at("12")}.log`, "utf8")).length;
+  const sent = batches
+    .flatMap((batch) => batch.pieces)
+    .reduce((size, { text }) => size + text.length, 0);
+  const dropped = batches.reduce((size, batch) => size + (batch.dropped ?? 0), 0);
+  expect({
+    largest: Math.max(
+      ...batches.map((batch) => batch.pieces.reduce((size, { text }) => size + text.length, 0)),
+    ),
+    accounted: sent + dropped,
+    dropped: dropped > 0,
+    seqs: batches.map((batch) => batch.seq),
+    last: batches.at(-1)!.pieces.at(-1)!.text.endsWith("line 19999\nthe end\n"),
+  }).toEqual({
+    largest: JOB_OUTPUT_HELD_CHARACTERS,
+    accounted: printed,
+    dropped: true,
+    seqs: seqsOf(batches),
+    last: true,
+  });
+});
+
 test("a job whose process is gone and left no exit code is ended with an error", async () => {
   const box = await sandbox();
-  // `kill -9 $$` in the job's own script: the script dies before it writes an exit code
-  await box.start("9", ["sh", "-c", "echo half; kill -9 $PPID; sleep 5"]);
+  // the job's own script is killed, by the pid that it wrote: it dies before it writes an exit code
+  await box.start("9", ["sh", "-c", 'echo half; kill -9 "$(cat "$0.pid")"; sleep 5', box.at("9")]);
   const end = await untilEnded(() => box.status("9"));
   expect({ end, told: box.told }).toEqual({
     end: {
@@ -156,4 +266,25 @@ async function untilEnded<T>(status: () => Promise<T | undefined>): Promise<T> {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   throw new Error("the job did not end");
+}
+
+/** The pieces of the batches, with the pieces of one stream that follow each other as one. */
+function joined(batches: Batch[]) {
+  const pieces: { stream: string; text: string }[] = [];
+  for (const { stream, text } of batches.flatMap((batch) => batch.pieces)) {
+    const last = pieces.at(-1);
+    if (last?.stream === stream) last.text += text;
+    else pieces.push({ stream, text });
+  }
+  return pieces;
+}
+
+/** The seq that each batch must have: its first piece's place among all of them. */
+function seqsOf(batches: Batch[]) {
+  let seq = 0;
+  return batches.map((batch) => {
+    const at = seq;
+    seq += batch.pieces.length;
+    return at;
+  });
 }

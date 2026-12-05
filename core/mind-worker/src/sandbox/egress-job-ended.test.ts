@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
-import { SANDBOX_JOB_ENDED_PATH } from "./contract.ts";
-import { endedJobOf } from "./egress.ts";
+import { SANDBOX_JOB_ENDED_PATH, SANDBOX_JOB_OUTPUT_PATH } from "./contract.ts";
+import { endedJobOf, jobOutputOf } from "./egress.ts";
 
 const HOST = "mind.example.com";
 
@@ -31,4 +31,14 @@ test.for([
   },
 ])("$name", ({ method, url, job }) => {
   expect(endedJobOf(new Request(url, { method }), HOST)).toBe(job);
+});
+
+test("a job's output names its job, and is no end", () => {
+  const output = new Request(`http://${HOST}${SANDBOX_JOB_OUTPUT_PATH}?job=12`, { method: "POST" });
+  const read = new Request(`http://${HOST}${SANDBOX_JOB_OUTPUT_PATH}?job=12`);
+  expect({
+    output: jobOutputOf(output, HOST),
+    ended: endedJobOf(output, HOST),
+    read: jobOutputOf(read, HOST),
+  }).toEqual({ output: "12", ended: null, read: null });
 });

@@ -5,13 +5,18 @@ import type { IterateContextApi } from "iterate/api";
 import { DurableObjectNameCodec, type ItxEntrypointScope } from "core-itx";
 import { assertCreated } from "../mind/entity-lifecycle.ts";
 import type { SandboxContainer, SandboxPortOpening, SandboxStartOptions } from "./container.ts";
-import type { SandboxJobSettled } from "./jobs.ts";
+import {
+  JOB_OUTPUT_HELD_CHARACTERS,
+  JOB_OUTPUT_HELD_PIECES,
+  type SandboxJobSettled,
+} from "./jobs.ts";
 import {
   CLOUDFLARE_MANAGED_IMAGE,
   SANDBOX_MAX_BUSY_MS,
   SandboxConfigured,
   SandboxInstance,
   SandboxContract,
+  SandboxJobOutput,
   SandboxPortExposed,
   SandboxSnapshot,
   type SandboxStarted,
@@ -67,10 +72,39 @@ const JobOptions = z.object({
   env: z.record(z.string(), z.string()).optional(),
   user: z.string().min(1).optional(),
 });
+const JobOutputBatch = z.object({
+  seq: z.number().int().nonnegative(),
+  pieces: z
+    .array(SandboxJobOutput.pick({ stream: true, text: true }))
+    .min(1)
+    .max(JOB_OUTPUT_HELD_PIECES)
+    .refine(
+      (pieces) =>
+        pieces.reduce((size, { text }) => size + text.length, 0) <= JOB_OUTPUT_HELD_CHARACTERS,
+      `at most ${JOB_OUTPUT_HELD_CHARACTERS} characters`,
+    ),
+  dropped: z.number().int().positive().optional(),
+});
 const Command = z.array(z.string()).min(1);
 const Steps = z.array(z.union([z.string(), z.tuple([z.string()]).rest(z.unknown())]));
 
 const textEncoder = new TextEncoder();
+
+/** A batch of a job's pump (jobs.ts OUTPUT_PUMP) as its ephemeral events, one for each piece:
+ *  `dropped` is said on the piece that follows the gap. */
+export function jobOutputEvents(job: string, batch: unknown) {
+  const { seq, pieces, dropped } = JobOutputBatch.parse(batch);
+  return pieces.map((piece, at) => ({
+    type: "events.iterate.com/sandbox/job-output",
+    payload: SandboxJobOutput.parse({
+      job,
+      seq: seq + at,
+      ...piece,
+      ...(at === 0 && dropped && { dropped }),
+    }),
+    ephemeral: true as const,
+  }));
+}
 
 /** A snapshot id restores in any object of the container class, so one of another mind's would
  *  copy its disk here. */
@@ -512,6 +546,13 @@ export class SandboxFacet extends StreamProcessorDurableObject<
     await this.#recordJobsEnded(
       await this.#container.settleJobs(job === undefined ? undefined : z.string().parse(job)),
     );
+  }
+
+  /** A BATCH OF WHAT A JOB PRINTED (the egress, on the job's pump's request), appended as it came
+   *  and kept nowhere. The container's word, bounded here: it is about its own jobs alone. */
+  async jobOutput(job: string, batch: unknown): Promise<void> {
+    using itx = this.getItx();
+    await itx.append(...jobOutputEvents(job, batch));
   }
 
   async #recordJobsEnded(ended: SandboxJobSettled[]): Promise<void> {

@@ -1,9 +1,10 @@
 // What a sandbox's start runs (`imageOrSnapshot`): the image it names, a snapshot, or the mind's
 // default. And when a start is refused (`startRefusal`): it names what to run on, and the sandbox
-// runs already or another call is starting it.
+// runs already or another call is starting it. And a batch of a job's output as its events.
 import { expect, test } from "vitest";
 import type { SandboxStarted } from "./contract.ts";
-import { imageOrSnapshot, startRefusal } from "./durable-object.ts";
+import { imageOrSnapshot, jobOutputEvents, startRefusal } from "./durable-object.ts";
+import { JOB_OUTPUT_HELD_CHARACTERS, JOB_OUTPUT_HELD_PIECES } from "./jobs.ts";
 
 const PREPARED = "registry.cloudflare.com/account/prepared@sha256:digest";
 const IMAGE = "registry.cloudflare.com/account/iterate-sandbox@sha256:digest";
@@ -122,3 +123,65 @@ function mindNaming(image: string | null) {
   };
   return mind;
 }
+
+test("a batch of a job's output is one ephemeral event for each piece, and its gap is said on its first", () => {
+  expect(
+    jobOutputEvents("12", {
+      seq: 4,
+      pieces: [
+        { stream: "stdout", text: "building\n" },
+        { stream: "stderr", text: "warning\n" },
+      ],
+      dropped: 30,
+    }),
+  ).toEqual([
+    {
+      type: "events.iterate.com/sandbox/job-output",
+      payload: {
+        job: "12",
+        seq: 4,
+        stream: "stdout",
+        text: "building\n",
+        dropped: 30,
+      },
+      ephemeral: true,
+    },
+    {
+      type: "events.iterate.com/sandbox/job-output",
+      payload: { job: "12", seq: 5, stream: "stderr", text: "warning\n" },
+      ephemeral: true,
+    },
+  ]);
+});
+
+test.for([
+  { name: "a batch with no pieces", batch: { seq: 0, pieces: [] } },
+  {
+    name: "a piece of another stream",
+    batch: { seq: 0, pieces: [{ stream: "tty", text: "x" }] },
+  },
+  {
+    name: "more characters than a pump holds",
+    batch: {
+      seq: 0,
+      pieces: [{ stream: "stdout", text: "a".repeat(JOB_OUTPUT_HELD_CHARACTERS + 1) }],
+    },
+  },
+  {
+    name: "more pieces than a pump holds",
+    batch: {
+      seq: 0,
+      pieces: Array.from({ length: JOB_OUTPUT_HELD_PIECES + 1 }, () => ({
+        stream: "stdout",
+        text: "a",
+      })),
+    },
+  },
+  {
+    name: "a job with no name",
+    job: "",
+    batch: { seq: 0, pieces: [{ stream: "stdout", text: "a" }] },
+  },
+])("$name is refused", ({ job = "1", batch }) => {
+  expect(() => jobOutputEvents(job, batch)).toThrow();
+});

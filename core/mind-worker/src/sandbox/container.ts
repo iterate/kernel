@@ -7,7 +7,11 @@ import { sandboxVariablesOf } from "iterate/mind-api";
 import { z } from "zod";
 import { mindWorkerConfigOf } from "../config.ts";
 import filesTool from "../generated/sandbox-files-tool.js";
-import { SANDBOX_JOB_ENDED_PATH, SANDBOX_MAX_BUSY_MS } from "./contract.ts";
+import {
+  SANDBOX_JOB_ENDED_PATH,
+  SANDBOX_JOB_OUTPUT_PATH,
+  SANDBOX_MAX_BUSY_MS,
+} from "./contract.ts";
 import {
   JOB_STATUS,
   jobEndOf,
@@ -333,8 +337,8 @@ export class SandboxContainer extends DurableObject {
   }
 
   /** STARTS A COMMAND THAT OUTLIVES THE CALL. Its output goes to `log`, its exit code to
-   *  `exitFile`, and at its end it tells the mind (RUN_JOB). While it runs the sandbox counts as
-   *  used (`usedAt`), for SANDBOX_MAX_BUSY_MS at most. */
+   *  `exitFile`; the mind hears its output as it comes, and its end (RUN_JOB). While it runs the
+   *  sandbox counts as used (`usedAt`), for SANDBOX_MAX_BUSY_MS at most. */
   startJob(
     job: string,
     command: string[],
@@ -349,7 +353,9 @@ export class SandboxContainer extends DurableObject {
     return this.#use(async () => {
       const files = jobFilesOf(job);
       const { controlPlaneHostname } = mindWorkerConfigOf(this.env);
-      const url = `http://${controlPlaneHostname}${SANDBOX_JOB_ENDED_PATH}?job=${encodeURIComponent(job)}`;
+      const named = `?job=${encodeURIComponent(job)}`;
+      const ended = `http://${controlPlaneHostname}${SANDBOX_JOB_ENDED_PATH}${named}`;
+      const output = `http://${controlPlaneHostname}${SANDBOX_JOB_OUTPUT_PATH}${named}`;
       const { key, startedOffset } = options;
       // before the command: a job that ends at once must find itself known
       this.#jobs.set(job, {
@@ -361,7 +367,7 @@ export class SandboxContainer extends DurableObject {
       try {
         const run = watched(
           await this.#container.exec(
-            ["sh", "-c", START_JOB, "sh", RUN_JOB, files.at, url, ...command],
+            ["sh", "-c", START_JOB, "sh", RUN_JOB, files.at, ended, output, ...command],
             {
               cwd: options.cwd,
               env: this.#envOf(options.env),
