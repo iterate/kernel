@@ -71,6 +71,11 @@ import {
   RPC_STUB_PAGER_KEEPALIVE_RESPONSE,
   RPC_STUB_PAGER_WEBSOCKET_HEADER,
   type BorrowedRpcStub,
+  deviceOfLend,
+  LEND_CONNECTED,
+  LEND_ENDED,
+  type LendEndReason,
+  type LenderStamp,
 } from "./context/rpc-stubs.ts";
 import { RpcStubFetchServer } from "./context/fetch-upgrade.ts";
 import { waitForEventOnContext } from "./context-stub.ts";
@@ -256,7 +261,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     rpcStubFetch: this.#rpcStubFetch,
     ctx: this.ctx,
     // The DO owns both ends of a lent stub's rule: this sets it, `#unsetWhatNamesRpcStub` un-sets it.
-    appendEvents: (events, { rpcStubKey, redial, onlyFrom, lenderStamp }) => {
+    appendEvents: (events, { rpcStubKey, redial, onlyFrom, lenderStamp, device }) => {
       const record = `rpc-stub-unset:${rpcStubKey}`;
       // An ephemeral-only attach (a live-callback subscription) leaves no KV unset record and
       // touches no SQLite KV on attach or redial.
@@ -285,6 +290,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
             ),
           ),
       });
+      if (device) this.#sayLendConnected(rpcStubKey, redial, lenderStamp);
     },
     liveSubscriptionFor: (rpcStubKey) => {
       if (!rpcStubKey.startsWith("subscription:")) return undefined;
@@ -294,7 +300,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     },
     headOffset: () => this.#stream.highestDurableOffset(),
     onPresence: (kind, rpcStubKey) => this.#sayRpcStubPresence(kind, rpcStubKey),
-    unsetWhatNamesRpcStub: (rpcStubKey) => this.#unsetWhatNamesRpcStub(rpcStubKey),
+    unsetWhatNamesRpcStub: (rpcStubKey, reason) =>
+      this.#unsetWhatNamesRpcStub(rpcStubKey, reason),
   });
 
   // Ephemeral: the log must never claim a socket is open.
@@ -310,7 +317,53 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       .catch(() => undefined);
   }
 
-  #unsetWhatNamesRpcStub(rpcStubKey: string): void {
+  // A DEVICE'S LEND SAYS ITS START AND ITS END on its device's context, once each, so a page
+  // reduces its state from them: a drop that its lender dials back within the grace says neither.
+  // A first dial says its start even when no end was said, so an end that went unseen is healed by
+  // the next lend, with no sweep.
+  #sayLendConnected(rpcStubKey: string, redial: boolean, lenderStamp: LenderStamp | undefined) {
+    const device = deviceOfLend(this.#durableObjectAddress.path, rpcStubKey);
+    const record = `lend-device:${rpcStubKey}`;
+    if (!device || (redial && this.ctx.storage.kv.get(record))) return;
+    this.ctx.storage.kv.put(record, true);
+    const { principal, grant } = lenderStamp || {};
+    this.#sayLendFact(device, LEND_CONNECTED, {
+      rpcStubKey,
+      ...(principal && { actor: principal.actor }),
+      ...(grant && { lentBy: grant }),
+    });
+  }
+
+  #sayLendEnded(rpcStubKey: string, reason: LendEndReason): void {
+    const device = deviceOfLend(this.#durableObjectAddress.path, rpcStubKey);
+    const record = `lend-device:${rpcStubKey}`;
+    if (!device || !this.ctx.storage.kv.get(record)) return;
+    this.ctx.storage.kv.delete(record);
+    this.#sayLendFact(device, LEND_ENDED, { rpcStubKey, reason });
+  }
+
+  // One after the other, so a short lend's end never lands before its start.
+  #lendFacts: Promise<unknown> = Promise.resolve();
+  #sayLendFact(device: string, type: string, payload: Record<string, unknown>): void {
+    const origin = this.#durableObjectAddress.path;
+    const said = (this.#lendFacts = this.#lendFacts
+      .then(() =>
+        this.#reach
+          .contextOf(device)
+          .invoke(
+            ["itx", "builtins", ["append", { type, payload, source: { origin } }]],
+            [],
+            { principal: null, platform: true },
+          ),
+      )
+      .catch((error: unknown) =>
+        console.error({ event: "context.lend-fact-failed", device, type, error: String(error) }),
+      ));
+    this.ctx.waitUntil(said);
+  }
+
+  #unsetWhatNamesRpcStub(rpcStubKey: string, reason: LendEndReason): void {
+    this.#sayLendEnded(rpcStubKey, reason);
     // One census before any append, so the answer never depends on the order of the removals. A rule
     // is removed, never masked: a mask is a caller's deliberate deny.
     const { ruleUnsets, subscriptionNames, fetchRouteNames } = rowsNamingRpcStub({
@@ -410,7 +463,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         if (present.has(rpcStubKey)) continue;
         // its pager went with the incarnation before, whose close nobody heard
         this.#sayRpcStubPresence("detached", rpcStubKey);
-        this.#unsetWhatNamesRpcStub(rpcStubKey);
+        this.#unsetWhatNamesRpcStub(rpcStubKey, "lost");
       }
     });
   }

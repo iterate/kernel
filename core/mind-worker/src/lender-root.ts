@@ -42,12 +42,13 @@ export class LenderRoot extends RpcTarget {
     return { path: "/", principal: { actor }, lends: `itx.${provide}` };
   }
 
-  /** A live stub at the key's own name, with a description. A row would name something of the
-   *  mind's as the key's own, and a fetch route would open the mind's hostname to the key. */
+  /** A live stub at the key's own name, with a description, and as a device when it says so (its
+   *  facts go to /devices/<the key's name> alone). A row would name something of the mind's as
+   *  the key's own, and a fetch route would open the mind's hostname to the key. */
   provide(
     match: ItxExpressionInput,
     target: unknown,
-    options: { description?: unknown } = {},
+    options: { description?: unknown; device?: unknown } = {},
     /** The boundary's, as on the root's own `provide`: where this lend's `fetch` is made. */
     lentFetch?: LentFetchHolder,
   ) {
@@ -60,10 +61,14 @@ export class LenderRoot extends RpcTarget {
     if (refused) throw codedError("FORBIDDEN", `this key lends nothing: ${refused}`);
     if (!target || typeof target === "string" || Array.isArray(target))
       throw codedError("FORBIDDEN", `this key lends its own functions as ${own}: a live stub`);
-    if (Object.keys(options).some((option) => option !== "description"))
-      throw codedError("FORBIDDEN", "this key's lend takes a description and no other option");
+    if (Object.keys(options).some((option) => option !== "description" && option !== "device"))
+      throw codedError(
+        "FORBIDDEN",
+        "this key's lend takes a description and device, and no other option",
+      );
     const description =
       typeof options.description === "string" ? { description: options.description } : {};
+    const device = options.device === true ? { device: true as const } : {};
     return this.#nameInTheTable(own).then((mine) => {
       if (!mine)
         throw codedError(
@@ -75,7 +80,7 @@ export class LenderRoot extends RpcTarget {
       return this.#root.provide(
         own,
         target as ClientRpcStub,
-        { ...description, onlyFromItself: true },
+        { ...description, ...device, onlyFromItself: true },
         lentFetch,
       );
     });

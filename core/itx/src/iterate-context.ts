@@ -38,6 +38,7 @@ import {
   encodeFetchExpression,
   parseFetchExpression,
   itxExpressionEndingInFetch,
+  deviceOfLend,
   isRpcStubLendTicket,
   stampCallerHeaders,
   terminalFetchOf,
@@ -457,6 +458,9 @@ export class IterateContextRpcTarget extends RpcTarget {
       /** This lend takes the name only when no other lender holds it (rpc-stubs.ts
        *  `appendAtAttach`): a live stub's, from a caller with a grant. */
       onlyFromItself?: true;
+      /** The lend is a device's: its start and end are said on /devices/<its name> (rpc-stubs.ts
+       *  `deviceOfLend`). A live stub's, on the mind's root. */
+      device?: true;
     } = {},
     /** Given by the Worker that ends the lender's session, and by no client: where this lend's
      *  `fetch` is made (./context/fetch-upgrade.ts `LentFetchHolder`). A caller that gives one of
@@ -484,6 +488,11 @@ export class IterateContextRpcTarget extends RpcTarget {
       );
     // The attach checks the lender by the grant, and loaded code's rule is appended before its lend,
     // where no attach checks it: neither such lend can say who it is.
+    if (options.device && (isRow || !deviceOfLend(this.#durableObjectAddress.path, matchString)))
+      throw codedError(
+        "INVALID_INPUT",
+        "provide's device is a live stub lent on the mind's root \"/\" as itx.<name>: its facts go to /devices/<name>",
+      );
     if (options.onlyFromItself && (isRow || this.#caller.app || !this.#caller.grant))
       throw codedError(
         "INVALID_INPUT",
@@ -537,6 +546,7 @@ export class IterateContextRpcTarget extends RpcTarget {
       options.onlyFromItself && this.#caller.grant,
       lentFetch && { holder: lentFetch, context: this.#durableObjectAddress.name },
       () => this.#sessionTeardown.peer,
+      options.device === true || undefined,
     );
     // The DO, not this session, un-sets the rule: when the key's last pager closes, or when the
     // grace after its drop ends with no pager (rpc-stubs.ts `rpcStubPagerClosed`).

@@ -15,6 +15,9 @@ import { ProvideRefusal, type ProvideState } from "./provide-state.ts";
 export type ProvidedFile = {
   provide: (input: { itx: unknown; append?: BridgeAppend }) => unknown;
   description?: string;
+  /** `export const device = true`: the lend is a device's, whose start and end the mind says on
+   *  /devices/<name> (core-itx iterate-context.ts `provide`). */
+  device?: true;
 };
 
 type BridgeAppend = (
@@ -32,7 +35,7 @@ const NAME = /^[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z][a-zA-Z0-9]*)*$/;
 export async function importProvidedFile(file: string): Promise<ProvidedFile> {
   const path = resolve(file);
   if (!existsSync(path)) throw new Error(`No file ${path}.`);
-  let imported: { default?: unknown; description?: unknown };
+  let imported: { default?: unknown; description?: unknown; device?: unknown };
   try {
     imported = await import(pathToFileURL(path).href);
   } catch (error) {
@@ -60,6 +63,7 @@ export async function importProvidedFile(file: string): Promise<ProvidedFile> {
     // a function, checked above; what it answers is checked when it is called (rpcTargetOf)
     provide: imported.default as ProvidedFile["provide"],
     description: typeof imported.description === "string" ? imported.description : undefined,
+    ...(imported.device === true && { device: true }),
   };
 }
 
@@ -187,11 +191,10 @@ export async function runProvide(input: {
     const mind = connection.itx;
     const host = contextPath ? mind.cd(contextPath) : mind;
     const target = rpcTargetOf(await input.file.provide({ itx: mind, append: input.append }));
-    const lend = await host.provide(
-      match,
-      target,
-      input.file.description ? { description: input.file.description } : undefined,
-    );
+    const lend = await host.provide(match, target, {
+      ...(input.file.description && { description: input.file.description }),
+      ...(input.file.device && { device: true }),
+    });
     if (how === "first") {
       // A session's root is `/` for a member, and a sandbox's own context for code in a sandbox:
       // the lend sits there, and the mind calls it through that context.

@@ -270,6 +270,7 @@ export async function lendRpcStubOverPager(
   through?: ThroughHolder,
   // The lender's session, when it ends in this Worker: read at each call (`whileClientAnswers`).
   sessionPeer?: () => SessionPeer | undefined,
+  device?: true,
 ): Promise<{ dispose(): void; lendEnded: Promise<string>; headOffset: number | undefined }> {
   // dup first: a value that is not a stub fails here, before any socket
   const sessionRpcStub = clientRpcStub.dup();
@@ -287,6 +288,7 @@ export async function lendRpcStubOverPager(
             redial,
             onlyFrom,
             lenderStamp,
+            device,
           } satisfies RpcStubPagerAttachRequest),
         ),
       },

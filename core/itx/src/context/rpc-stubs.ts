@@ -57,13 +57,30 @@ export const SUBSCRIPTION_ENDED_CLOSE_REASON = "no row of the context names this
 // that takes a lent name only from itself (`appendAtAttach`).
 // `lenderStamp`: who lends, as the lender's session knows its caller; the attach stamps each event
 // it appends with it, as an append by that caller is stamped (caller.ts `stampCaller`).
+// `device`: the lend is a device's, and its start and end are said on /devices/<its name>
+// (`deviceOfLend`).
 export type RpcStubPagerAttachRequest = {
   rpcStubKey: string;
   appendEvents: StreamEventInput[];
   redial?: boolean;
   onlyFrom?: string;
   lenderStamp?: LenderStamp;
+  device?: true;
 };
+
+export const LEND_CONNECTED = "events.iterate.com/devices/lend-connected";
+export const LEND_ENDED = "events.iterate.com/devices/lend-ended";
+/** Why a device's lend ended: its lender closed it, its pager dropped and no lender dialed again
+ *  within the grace, or the context found it gone at a wake (the pager went with a reset). */
+export type LendEndReason = "closed" | "dropped" | "lost";
+
+/** THE CONTEXT OF A DEVICE'S LEND: /devices/<name> for a named lend of the mind's root,
+ *  `itx.<name>`, so the lend's name is the device's and no lender chooses another context. Null
+ *  for any other lend. */
+export function deviceOfLend(path: string, rpcStubKey: string): string | null {
+  if (path !== "/" || !/^itx(\.[a-zA-Z][a-zA-Z0-9]*)+$/.test(rpcStubKey)) return null;
+  return `/devices/${rpcStubKey.slice("itx.".length)}`;
+}
 /** The part of a `Caller` that names who it is, and nothing that gives it power (`platform`,
  *  `app`, `config`, `signer`, `approvedAct`, `runsRow`, `path`, `delivery`). `mind` is left out
  *  on purpose: another mind stamps no event (caller.ts `stampCaller`), so a lend that a mind's
@@ -185,6 +202,7 @@ function decodeRpcStubPagerAttachRequest(header: string): RpcStubPagerAttachRequ
     // oxlint-disable-next-line iterate/simple-truthiness-check -- runtime validation of JSON.parse output, as above: a present non-string is dropped, never coerced
     ...(typeof decoded.onlyFrom === "string" && { onlyFrom: decoded.onlyFrom }),
     lenderStamp: lenderStamp.data,
+    ...(decoded.device === true && { device: true }),
   };
 }
 
@@ -352,7 +370,7 @@ export function disposeRpcStub(x: unknown): void {
 export class RpcStubDirectory {
   readonly #ctx: Pick<DurableObjectState, "acceptWebSocket" | "getWebSockets">;
   readonly #onPresence: (kind: "attached" | "detached", rpcStubKey: string) => void;
-  readonly #unsetWhatNamesRpcStub: (rpcStubKey: string) => void;
+  readonly #unsetWhatNamesRpcStub: (rpcStubKey: string, reason: LendEndReason) => void;
   readonly #rpcStubFetch: RpcStubFetchServer;
 
   // A borrowed stub pins the DO awake: stubs go back at the pins' release, never per call and never
@@ -374,7 +392,13 @@ export class RpcStubDirectory {
 
   readonly #appendEvents: (
     events: StreamEventInput[],
-    lend: { rpcStubKey: string; redial: boolean; onlyFrom?: string; lenderStamp?: LenderStamp },
+    lend: {
+      rpcStubKey: string;
+      redial: boolean;
+      onlyFrom?: string;
+      lenderStamp?: LenderStamp;
+      device?: true;
+    },
   ) => void;
   readonly #liveSubscriptionFor?: (rpcStubKey: string) => RpcStubLiveSubscription | undefined;
   readonly #headOffset?: () => number;
@@ -383,7 +407,7 @@ export class RpcStubDirectory {
     ctx: Pick<DurableObjectState, "acceptWebSocket" | "getWebSockets">;
     onPresence: (kind: "attached" | "detached", rpcStubKey: string) => void;
     /** Un-sets the rows that name the key's stub: called when its lend is over. */
-    unsetWhatNamesRpcStub: (rpcStubKey: string) => void;
+    unsetWhatNamesRpcStub: (rpcStubKey: string, reason: LendEndReason) => void;
     rpcStubFetch: RpcStubFetchServer;
     appendEvents: (
       events: StreamEventInput[],
@@ -392,6 +416,7 @@ export class RpcStubDirectory {
         redial: boolean;
         onlyFrom?: string;
         lenderStamp?: LenderStamp;
+        device?: true;
       },
     ) => void;
     /** Returns the in-memory live subscription for `rpcStubKey`, stored on the hibernatable socket. */
@@ -476,7 +501,7 @@ export class RpcStubDirectory {
         { status: 400 },
       );
     }
-    const { rpcStubKey, appendEvents, redial, onlyFrom, lenderStamp } = attachRequest;
+    const { rpcStubKey, appendEvents, redial, onlyFrom, lenderStamp, device } = attachRequest;
     const hadPager = this.#rpcStubPagerFor(rpcStubKey) !== undefined;
     const headOffset = this.#headOffset?.();
     const pair = new WebSocketPair();
@@ -490,6 +515,7 @@ export class RpcStubDirectory {
         redial: redial === true,
         onlyFrom,
         lenderStamp,
+        device,
       });
     } catch (error) {
       this.#closedRpcStubPagerSockets.add(pair[1]); // its close must not report a presence it never had
@@ -549,9 +575,9 @@ export class RpcStubDirectory {
     if (this.#rpcStubPagerFor(rpcStubKey)) return;
     this.#returnRpcStubAndFailItsPage(rpcStubKey);
     this.#onPresence("detached", rpcStubKey);
-    if (code === 1000) return this.#unsetWhatNamesRpcStub(rpcStubKey);
+    if (code === 1000) return this.#unsetWhatNamesRpcStub(rpcStubKey, "closed");
     setTimeout(() => {
-      if (!this.#rpcStubPagerFor(rpcStubKey)) this.#unsetWhatNamesRpcStub(rpcStubKey);
+      if (!this.#rpcStubPagerFor(rpcStubKey)) this.#unsetWhatNamesRpcStub(rpcStubKey, "dropped");
     }, RPC_STUB_PAGER_DROP_GRACE_MS);
   }
 

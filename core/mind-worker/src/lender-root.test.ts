@@ -16,6 +16,15 @@ test("a key's session lends a live stub at its own name, with a description and 
   });
 });
 
+test("a key's lend says that it is a device's, and names no device of its own", async () => {
+  const { root, lent } = session();
+  await root.provide("itx.whatsapp.jonas", stub, { device: true });
+  expect(lent).toEqual([["itx.whatsapp.jonas", stub, { device: true, onlyFromItself: true }]]);
+  expect(() =>
+    root.provide("itx.whatsapp.jonas", stub, { device: true, factsAt: "/agents/x" } as object),
+  ).toThrow(/no other option/);
+});
+
 test.for([
   ["another name", { match: "itx.secrets" }, /lends itx.whatsapp.jonas and nothing else/],
   ["a name under its own", { match: "itx.whatsapp.jonas.x" }, /nothing else/],

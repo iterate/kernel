@@ -2995,6 +2995,18 @@ export interface IterateContextApi {
       fetchRoute?: Omit<FetchRouteInput, "target"> & { fetchRouteName: string };
       /** A live stub's lend takes the name only when no other lender (`lentBy`) holds it. */
       onlyFromItself?: true;
+      /** A DEVICE'S LEND (a live stub lent on the mind's root as `itx.<name>`): the platform says
+       *  its start and its end on the device's context `/devices/<name>`, durable, one fact each:
+       *  `events.iterate.com/devices/lend-connected { rpcStubKey, actor?, lentBy? }` and
+       *  `events.iterate.com/devices/lend-ended { rpcStubKey, reason }`, `reason` being `closed`
+       *  (its lender ended it), `dropped` (its connection went and no lender dialed again within
+       *  15 s) or `lost` (the context found it gone at a wake). A drop dialed back within 15 s
+       *  says neither. The last of the two says whether the device is lent now, since the event's
+       *  offset; a first dial says `lend-connected` again, so an end that went unseen is right
+       *  again at the next lend. No one else appends them. Whether its owner paused sharing is
+       *  the device's own word: `events.iterate.com/devices/lend-paused` and `lend-resumed`, which
+       *  the device appends there itself. */
+      device?: true;
     },
   ): Promise<{ [Symbol.dispose](): void; lendEnded(): Promise<string> }>;
   /** A script — the text of `async (itx) => { … }` — run once against this context, on its log:

@@ -284,6 +284,9 @@ const PLATFORM_FACT_TYPES: ReadonlySet<string> = new Set([
   // whether a lent stub answers: a forged detach marks another mind's people away
   "events.iterate.com/itx/rpc-stub-attached",
   "events.iterate.com/itx/rpc-stub-detached",
+  // whether a device is lent: a forged one shows a person at a computer they left
+  "events.iterate.com/devices/lend-connected",
+  "events.iterate.com/devices/lend-ended",
 ]);
 
 export const isConfigPointerMatch = (match: ItxExpressionPrefix) =>
