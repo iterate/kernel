@@ -160,8 +160,8 @@ export const BLOCK_EVERY_MS = 60_000;
 /** How long a socket waits at most before it asks the facet again after asks that failed: the
  *  wait doubles from `ADMITS_EVERY_MS` with each failure in a row (`admissionOf`). */
 export const ADMITS_RETRY_MAX_MS = 60_000;
-const PERSON_BLOCKED = "events.iterate.com/account/person-blocked";
-const PERSON_UNBLOCKED = "events.iterate.com/account/person-unblocked";
+export const PERSON_BLOCKED = "events.iterate.com/account/person-blocked";
+export const PERSON_UNBLOCKED = "events.iterate.com/account/person-unblocked";
 const ACCESS_ENDED = "your access to this context ended";
 const FACET_NAME = /^[A-Za-z0-9_.-]+$/;
 // The only `invoke` texts: the seed of a live state, what changed in it since a revision, and a

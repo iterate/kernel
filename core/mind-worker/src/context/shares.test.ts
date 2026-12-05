@@ -187,6 +187,36 @@ test(
   },
 );
 
+test(
+  "a block of the person closes their open share socket by push, and a blocked person opens none; a block that is no platform fact counts for nothing",
+  { timeout: 120_000 },
+  async () => {
+    await using runtime = await mind();
+    const member = session<Member>(runtime.ws("/member"));
+    const S1 = "/shares/rooms/a/blocks";
+    await member.cd(S1).append({ type: CREATED, payload: share() });
+
+    // blocked once and let in again: the last platform fact says
+    expect(await runtime.block("usr_eve")).toEqual({ ok: true });
+    expect(await runtime.block("usr_eve", true)).toEqual({ ok: true });
+    const eve = socket<Door>(runtime.ws(`/socket?path=${S1}&actor=usr_eve&name=Eve`));
+    const thing = eve.main.open();
+    expect(await thing.told()).toMatchObject({ share: S1 });
+
+    // a member's own append of a block is no platform fact
+    await member
+      .cd("/users/usr_eve")
+      .append({ type: "events.iterate.com/account/person-blocked", payload: {} });
+    expect(await thing.told()).toMatchObject({ share: S1 });
+
+    expect(await runtime.block("usr_eve")).toEqual({ ok: true });
+    expect(await eve.closed).toEqual({ code: 1008, reason: "your access ended" });
+
+    const again = socket<Door>(runtime.ws(`/socket?path=${S1}&actor=usr_eve&name=Eve`));
+    await expect(again.main.open()).rejects.toThrow(/no share of yours/);
+  },
+);
+
 type Event = { type: string; payload: unknown; source: { onBehalfOf?: object } };
 type Member = {
   cd(path: string): Member;
@@ -279,6 +309,7 @@ async function mind() {
     thing,
     ws: (route: string) => `${origin.replace(/^http/, "ws")}${route}`,
     http: (route: string) => `${origin}${route}`,
+    block: (actor: string, unblock = false) => json(`/block?actor=${actor}${unblock ? "&unblock" : ""}`),
     open: (path: string, actor: string, more = "") =>
       json(`/share?path=${encodeURIComponent(path)}&actor=${actor}&name=${actor}${more}`),
     join: (path: string, secret: string, actor: string) =>

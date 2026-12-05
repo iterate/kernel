@@ -8,6 +8,8 @@
 //   /socket?path=&actor=&name=[&anon]   a person's socket of the share at `path`, as the host serves
 //                                        it (`shareItxSession`), the upgrade stamped as the boundary
 //                                        stamps it; `anon`: no one signed in
+//   /block?actor=&unblock                the auth Worker's block of a person (or its end), as the mind
+//                                        Worker appends its facts: the platform's own
 //   /signed?path=                        a member's signed share/created at `path`, as the auth
 //                                        Worker's answer is appended (core/mind-worker `Mind.append`)
 import { env, WorkerEntrypoint } from "cloudflare:workers";
@@ -114,6 +116,28 @@ export default class Mind extends WorkerEntrypoint {
       return Response.json(
         await outcome(
           joinShare({ path, secret: searchParams.get("secret") || "", person: personOf(searchParams) }),
+        ),
+      );
+    if (pathname === "/block")
+      return Response.json(
+        await outcome(
+          contextAt(`/users/${searchParams.get("actor")}`).invoke(
+            [
+              "itx",
+              "builtins",
+              [
+                "append",
+                {
+                  type: searchParams.has("unblock")
+                    ? "events.iterate.com/account/person-unblocked"
+                    : "events.iterate.com/account/person-blocked",
+                  payload: {},
+                },
+              ],
+            ],
+            [],
+            { principal: null, platform: true },
+          ),
         ),
       );
     if (pathname === "/signed") {

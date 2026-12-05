@@ -23,8 +23,9 @@ import { contextReach } from "./context/stateless-context.ts";
 import { isLoadedWorkerPlatformFailure } from "./context/worker-loader.ts";
 import { contextAt, contexts, itxEntrypointFor, itxLoader, shareSessionEntrypoint } from "./host.ts";
 import { disposeRpcStub } from "./context/rpc-stubs.ts";
-import { principalOf } from "./person-context.ts";
-import { type SessionTeardown, serveSession } from "./session.ts";
+import { IterateContextRpcTarget } from "./iterate-context.ts";
+import { blockWatchOf, PERSON_BLOCKED, PERSON_UNBLOCKED, principalOf } from "./person-context.ts";
+import { SessionTeardown, serveSession } from "./session.ts";
 
 async function readShare(path: string, cause: Cause): Promise<Share | undefined> {
   const events: StreamEvent[] = [];
@@ -223,6 +224,18 @@ class ShareDoor extends RpcTarget {
   }
   async #open() {
     const { ctx, path, person, context, teardown, end } = this.#args;
+    // the person's own context, where the auth Worker writes a block of them
+    const ofThePerson = new IterateContextRpcTarget(
+      contexts(),
+      DurableObjectNameCodec.address(`/users/${person.userId}`),
+      teardown,
+      (promise) => ctx.waitUntil(promise),
+      { principal: null },
+    );
+    const block = blockWatchOf({
+      read: (after) => ofThePerson.invoke(["itx", "builtins", ["readEvents", after, 200]]),
+    });
+    if (await block.blockedNow()) throw refused(path);
     const { main, share } = await openShare({ ctx, path, person });
     teardown.add("share/main", { dispose: () => disposeRpcStub(main) });
     const { until } = share.created;
@@ -245,6 +258,24 @@ class ShareDoor extends RpcTarget {
           if (events.some((event) => event.type === SHARE_ENDED && mintsAShare(event.source)))
             end(1008, "this share has ended");
         }),
+      })
+      .catch((error: unknown) => {
+        teardown.dispose("share/until");
+        teardown.dispose("share/main");
+        throw error;
+      });
+    // Only the platform's own fact counts, as `blockWatchOf` reads it; the last one says.
+    let blocked = false;
+    await ofThePerson
+      .subscribe({
+        consumes: [PERSON_BLOCKED, PERSON_UNBLOCKED],
+        afterOffset: 0,
+        target: new RpcStub((events: StreamEvent[]) => {
+          for (const { type, source } of events)
+            if (source.platform === true) blocked = type === PERSON_BLOCKED;
+          if (blocked) end(1008, "your access ended");
+          // the cast: a capnweb stub of a callback, as a page's live callback is
+        }) as never,
       })
       .catch((error: unknown) => {
         teardown.dispose("share/until");
