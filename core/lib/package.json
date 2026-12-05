@@ -55,6 +55,7 @@
     "./compatibility-date": "./src/compatibility-date.ts",
     "./package-builds": "./src/package-builds.ts",
     "./platform-retry": "./src/platform-retry.ts",
+    "./strip-types": "./src/strip-types.ts",
     "./oauth": "./src/client/oauth.ts",
     "./stream/run": "./src/stream/run.ts",
     "./email": "./src/email.ts",
@@ -200,6 +201,10 @@
         "types": "./dist/platform-retry.d.mts",
         "import": "./dist/platform-retry.mjs"
       },
+      "./strip-types": {
+        "types": "./dist/strip-types.d.mts",
+        "import": "./dist/strip-types.mjs"
+      },
       "./oauth": {
         "types": "./dist/oauth.d.mts",
         "import": "./dist/oauth.mjs"
@@ -268,6 +273,7 @@
     "capnweb": "catalog:",
     "json5": "catalog:",
     "oauth4webapi": "catalog:",
+    "sucrase": "^3.35.1",
     "trpc-cli": "catalog:",
     "uqr": "catalog:",
     "ws": "catalog:",

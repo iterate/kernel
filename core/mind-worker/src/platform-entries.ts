@@ -20,5 +20,6 @@ export const PLATFORM_ENTRIES = [
   "iterate/agents/kinds",
   "iterate/agents/contract",
   "iterate/standalone-page",
+  "iterate/strip-types",
   "zod",
 ] as const;

@@ -3,6 +3,7 @@ import { build } from "esbuild";
 import { Miniflare } from "miniflare";
 import { COMPATIBILITY_DATE } from "iterate/compatibility-date";
 import { expect, test } from "vitest";
+import PLATFORM_MODULES from "../generated/platform-modules.js";
 import {
   createResolutionCache,
   loaderModules,
@@ -218,6 +219,77 @@ test(
         imported: 5,
         isModule: true,
       });
+    } finally {
+      await runtime.dispose();
+    }
+  },
+);
+
+// THE ONE TYPE STRIPPER: a loaded Worker that serves a repo's TypeScript (an app's view) strips it
+// as the tree loader strips the same file for a module.
+test(
+  "a loaded worker's stripTypes of iterate/strip-types answers what the tree loader made of the same file, in workerd",
+  { timeout: 60_000 },
+  async () => {
+    const view = [
+      "import type { Props } from './props.ts';",
+      "export interface Row { id: string; count?: number }",
+      "enum Size { Small, Large }",
+      "export const rows = (props: Props): Row[] => [{ id: props.id as string }];",
+      "export function size<T extends Row>(row: T): Size { return row.count! > 9 ? Size.Large : Size.Small; }",
+      "",
+    ].join("\n");
+    const source = {
+      "package.json": JSON.stringify({ main: "worker.ts" }),
+      "worker.ts": [
+        'import { stripTypes } from "iterate/strip-types";',
+        'import "./view/rows.ts";',
+        'import view from "./view/";',
+        "export default {",
+        "  async fetch(): Promise<Response> {",
+        '    return new Response(await stripTypes(view["rows.ts"], "view/rows.ts"));',
+        "  },",
+        "};",
+      ].join("\n"),
+      "view/rows.ts": view,
+      "view/props.ts": "export type Props = { id: unknown };\n",
+    };
+    const resolved = await resolveModules(source, { ...options(), platform: PLATFORM_MODULES });
+    const bundle = await build({
+      entryPoints: [fileURLToPath(new URL("./fixtures/loaded-modules.ts", import.meta.url).href)],
+      bundle: true,
+      write: false,
+      format: "esm",
+      platform: "neutral",
+      mainFields: ["module", "main"],
+      conditions: ["workerd"],
+      target: "es2022",
+      external: ["cloudflare:*", "node:*"],
+    });
+    const runtime = new Miniflare({
+      workers: [
+        {
+          config: {
+            name: "loader",
+            compatibilityDate: COMPATIBILITY_DATE,
+            manifest: {
+              mainModule: "worker.js",
+              modules: { "worker.js": { type: "esm", contents: bundle.outputFiles[0]!.text } },
+            },
+            env: {
+              LOADER: { type: "worker-loader" },
+              RESOLVED: { type: "text", value: JSON.stringify(resolved) },
+              COMPATIBILITY_DATE: { type: "text", value: COMPATIBILITY_DATE },
+            },
+          },
+        },
+      ],
+    });
+    try {
+      await runtime.ready;
+      const stripped = await (await runtime.dispatchFetch("http://loader.example/")).text();
+      expect(stripped).toBe(resolved.modules["view/rows.js"]);
+      expect(stripped).toContain("export const rows = (props) => [{ id: props.id  }];");
     } finally {
       await runtime.dispose();
     }

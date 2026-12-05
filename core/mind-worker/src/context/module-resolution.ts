@@ -3,6 +3,7 @@
 // module store. A pkg.pr.new ref that is not a full commit is refused: a lock cannot follow a moving
 // ref without asking pkg.pr.new on every cold start.
 import { codedError } from "iterate/lib";
+import { typeStripper } from "iterate/strip-types";
 import { isPkgPrNewCommit, pkgPrNewBuildOf } from "iterate/package-builds";
 import {
   failureKind,
@@ -225,22 +226,18 @@ function importsOf(code: string, name: string, where: string): SpecifierEdit[] {
   return analyzeImports(code, name, where).imports;
 }
 
-// SUCRASE IS LOADED WITH THE FIRST TREE THAT IS RESOLVED, not with the Worker: its 410 KB are
-// evaluated in every new isolate otherwise, and an isolate that serves a socket or a page of a
+// THE STRIPPER IS LOADED WITH THE FIRST TREE THAT IS RESOLVED, not with the Worker: sucrase's 410 KB
+// are evaluated in every new isolate otherwise, and an isolate that serves a socket or a page of a
 // mind whose code is loaded already transpiles nothing (core/mind-worker src/http.ts).
-let transform: (typeof import("sucrase"))["transform"] | undefined;
+let strip: Awaited<ReturnType<typeof typeStripper>> | undefined;
 async function transpilerLoaded(): Promise<void> {
-  transform ??= (await import("sucrase")).transform;
+  strip ??= await typeStripper();
 }
 
 function stripTypes(code: string, name: string, where: string): string {
-  if (!transform) throw new Error(`${where}: ${name} was read before the transpiler was loaded`);
+  if (!strip) throw new Error(`${where}: ${name} was read before the transpiler was loaded`);
   try {
-    return transform(code, {
-      transforms: ["typescript"],
-      disableESTransforms: true,
-      filePath: name,
-    }).code;
+    return strip(code, name);
   } catch (error) {
     throw new Error(`${where}: ${name} does not parse as TypeScript: ${String(error)}`);
   }
