@@ -329,6 +329,10 @@ export function useIterateContext(
     consumes?: string[];
     liveState?: string[];
     history?: EventLogHistory;
+    /** Switch history reads to pages of this many rows; neither `rows` nor `types` keeps the offset-span reads of before (`rows` above the kernel's limit of 1,000 is not clamped, the kernel's error speaks). */
+    rows?: number;
+    /** Narrow history reads and published `events` (durable rows live too; consumed ephemeral rows always pass); with no `rows`, reads pages of 1,000 rows; an empty `types` list is refused by the kernel — pass `undefined` for no narrowing. */
+    types?: string[];
     since?: number;
     /** The context, by its path, when `itx` is always a session with that one context: a new
      *  `itx` then reads what changed in each facet's live state since the last one's revision,
@@ -353,6 +357,8 @@ export function useIterateContext(
   const [log, setLog] = useState<{ itx: IterateContextHandle; connection: EventLogConnection }>();
   const consumesKey = JSON.stringify(opts.consumes || ["*"]);
   const history = opts.history || "tail";
+  const { rows } = opts;
+  const typesKey = opts.types === undefined ? undefined : JSON.stringify(opts.types);
   // a caller passes the newest offset it holds, which grows with every event: the connect reads
   // the newest value, but a changed `since` must never connect the log again
   const sinceRef = useRef(opts.since);
@@ -365,11 +371,13 @@ export function useIterateContext(
     const connection = connectEventLog(itx, {
       consumes: JSON.parse(consumesKey) as string[],
       history,
+      rows,
+      types: typesKey === undefined ? undefined : (JSON.parse(typesKey) as string[]),
       since: sinceRef.current,
     });
     setLog({ itx, connection });
     return () => connection.dispose();
-  }, [itx, consumesKey, history]);
+  }, [itx, consumesKey, history, rows, typesKey]);
   // keyed by its itx: a swapped context shows an empty log until its own connects
   const connection = itx && log?.itx === itx ? log.connection : undefined;
   const subscribeLog = useCallback(

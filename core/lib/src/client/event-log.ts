@@ -82,6 +82,67 @@ export const EMPTY_EVENT_LOG: EventLogSnapshot = {
 /** Offsets per read: the platform's page cap (core/itx/src/stream/stream.ts `read`). */
 const PAGE = 1000;
 
+export type EventLogReadPage = Omit<Awaited<ReturnType<EventLogItx["readEvents"]>>, "events"> & {
+  events: StreamEvent[];
+};
+
+/** Read up to `limit` rows, continuing while `stoppedBy` is set and under `limit`, handing each non-empty short page to `onPage`, and throwing an error naming kernel 5376556 if a `before` page lacks `atStart`. */
+export async function readEventPage(
+  itx: Pick<EventLogItx, "readEvents">,
+  opts: {
+    afterOffset?: number;
+    limit: number;
+    before?: number | true;
+    types?: string[];
+    onPage?: (events: StreamEvent[], page: EventLogReadPage) => void;
+    stop?: () => boolean;
+  },
+): Promise<EventLogReadPage | undefined> {
+  const floor = opts.afterOffset ?? 0;
+  const limit = Math.max(1, opts.limit);
+  const descending = opts.before !== undefined;
+  const stop = () => Boolean(opts.stop?.());
+  const chunks: StreamEvent[][] = [];
+  let cursor: number | true = descending ? opts.before! : floor;
+  let count = 0;
+  let firstAtHead: boolean | undefined;
+  while (!stop()) {
+    const readOpts: ReadEventsOptions | undefined = descending || opts.types !== undefined
+      ? { ...(descending && { before: cursor }), ...(opts.types !== undefined && { types: opts.types }) }
+      : undefined;
+    const raw = await retryWhileUnavailable(
+      () => itx.readEvents(descending ? floor : (cursor as number), limit - count, readOpts),
+      stop,
+    );
+    if (!raw || stop()) return undefined;
+    if (descending && typeof raw.atStart !== "boolean")
+      throw new Error(
+        "This mind's kernel does not support row-based event reads (expected `atStart` on a `before` page); the mind's kernel must move to 5376556 or later.",
+      );
+    const page: EventLogReadPage = { ...raw, events: toStreamEvents(raw.events) };
+    firstAtHead ??= page.atHead;
+    if (page.events.length > 0) {
+      chunks.push(page.events);
+      count += page.events.length;
+      opts.onPage?.(page.events, page);
+    }
+    const next = page.scannedThroughOffset;
+    const done = descending
+      ? page.atStart || (typeof cursor === "number" && next >= cursor) ||
+        (page.versionStartedAtOffset !== undefined && next <= page.versionStartedAtOffset)
+      : page.atHead || next <= (cursor as number);
+    if (stop()) return undefined;
+    if (!page.stoppedBy || count >= limit || done)
+      return {
+        ...page,
+        events: (descending ? chunks.reverse() : chunks).flat(),
+        atHead: descending ? firstAtHead : page.atHead,
+      };
+    cursor = next;
+  }
+  return undefined;
+}
+
 export type EventLogConnection = {
   get(): EventLogSnapshot;
   subscribe(listener: () => void): () => void;
@@ -106,8 +167,19 @@ export type EventLogConnection = {
  *  with the earlier version — and reads the new version from its start. */
 export function connectEventLog(
   itx: EventLogItx,
-  opts: { consumes: string[]; history: EventLogHistory; since?: number },
+  opts: {
+    consumes: string[];
+    history: EventLogHistory;
+    since?: number;
+    /** Switch history reads to pages of this many rows; neither `rows` nor `types` keeps the offset-span reads of before (`rows` above the kernel's limit of 1,000 is not clamped, the kernel's error speaks). */
+    rows?: number;
+    /** Narrow history reads and published `events` (durable rows live too; consumed ephemeral rows always pass); with no `rows`, reads pages of 1,000 rows; an empty `types` list is refused by the kernel — pass `undefined` for no narrowing. */
+    types?: string[];
+  },
 ): EventLogConnection {
+  const typeSet = opts.types ? new Set(opts.types) : undefined;
+  const byRows = opts.rows !== undefined || opts.types !== undefined;
+  const pageSize = Math.max(1, opts.rows ?? PAGE);
   let disposed = false;
   let subscription: { [Symbol.dispose](): void } | undefined;
   let subscriptionName: string | undefined;
@@ -141,7 +213,11 @@ export function connectEventLog(
    *  (a page of a first version says neither). Every later version comes by its border. */
   let versionHeld = false;
   const holdVersionOf = (page: { version?: number; versionStartedAtOffset?: number }) => {
-    if (versionHeld) return;
+    if (versionHeld) {
+      if (byRows && page.version && page.version > version && page.versionStartedAtOffset)
+        startVersion(page.versionStartedAtOffset, page.version);
+      return;
+    }
     versionHeld = true;
     version = page.version ?? 1;
     start = page.versionStartedAtOffset ?? 0;
@@ -161,7 +237,6 @@ export function connectEventLog(
     for (const event of pending) {
       if (seen.has(event.offset)) continue; // a committed offset never changes: the first copy stands
       seen.add(event.offset);
-      fresh.push(event);
       if (event.offset > head) head = event.offset;
       if (event.type.startsWith("events.iterate.com/itx/subscription-"))
         tableVersion = Math.max(tableVersion, event.offset);
@@ -177,6 +252,7 @@ export function connectEventLog(
         });
         actorsChanged = true;
       }
+      if (!typeSet || event.ephemeral || typeSet.has(event.type)) fresh.push(event);
     }
     pending = [];
     if (fresh.length > 0) {
@@ -299,6 +375,38 @@ export function connectEventLog(
       after = page.scannedThroughOffset;
     }
   };
+  const floorOf = (page: EventLogReadPage, fullStart = true) =>
+    fullStart && page.atStart ? lowest() : Math.max(lowest(), page.scannedThroughOffset - 1);
+  const readRowPage = async (afterOffset: number, before: number | true | undefined, limit: number, of: number) => {
+    const stale = () => disposed || borders !== of;
+    const page = await readEventPage(itx, {
+      afterOffset, before, limit, types: opts.types, stop: stale,
+      onPage: (chunk, raw) => { holdVersionOf(raw); if (!stale()) take(chunk); },
+    });
+    if (!page || stale()) return undefined;
+    holdVersionOf(page);
+    return stale() ? undefined : page;
+  };
+  const readInitialByRows = async (of: number, since?: number) => {
+    if (opts.history === "all") {
+      for (let cursor = lowest(), page; (page = await readRowPage(cursor, undefined, pageSize, of)); ) {
+        if (page.atHead || page.scannedThroughOffset <= cursor) break;
+        cursor = page.scannedThroughOffset;
+      }
+      floor = lowest();
+      return;
+    }
+    const validSince = typeof since === "number" && Number.isSafeInteger(since) && since > 0 ? since : undefined;
+    const page = await readRowPage(validSince ? validSince - 1 : lowest(), true, pageSize, of);
+    if (!page) return;
+    const joined = validSince !== undefined && page.atStart && validSince >= start && page.events[0]?.offset === validSince;
+    if (!joined && validSince !== undefined && page.atStart && validSince > lowest() + 1 && page.events.length < pageSize) {
+      const fill = await readRowPage(lowest(), Math.min(validSince, page.scannedThroughOffset), pageSize - page.events.length, of);
+      if (fill) floor = floorOf(fill);
+      return;
+    }
+    floor = joined ? Math.max(lowest(), validSince - 1) : floorOf(page, validSince === undefined);
+  };
   /** A later version started at `offset`: what is held of the earlier one goes (its events, who
    *  acted only in it, the row's name), and the log subscribes again and reads on from the
    *  version's start, so that nothing between the border and the new row is missed. */
@@ -331,7 +439,8 @@ export function connectEventLog(
     void (async () => {
       if (!(await subscribeRow())) return;
       const of = borders;
-      await readThrough(offset - 1, Infinity);
+      if (byRows) await readInitialByRows(of);
+      else await readThrough(offset - 1, Infinity);
       if (disposed || borders !== of) return;
       caughtUp = true;
       schedule();
@@ -341,7 +450,8 @@ export function connectEventLog(
   (async () => {
     if (!(await subscribeRow())) return;
     const of = borders;
-    if (opts.history === "tail") {
+    if (byRows) await readInitialByRows(of, opts.since);
+    else if (opts.history === "tail") {
       // the head, from a one-row probe past it: an empty page at the head names the durable mark,
       // and the page says which version the log is in
       const probe = await readPage(Number.MAX_SAFE_INTEGER, 1, of);
@@ -362,7 +472,7 @@ export function connectEventLog(
           ? since - 1
           : newestPage;
     }
-    await readThrough(floor, Infinity);
+    if (!byRows) await readThrough(floor, Infinity);
     if (disposed || borders !== of) return;
     caughtUp = true;
     schedule();
@@ -380,6 +490,11 @@ export function connectEventLog(
       schedule();
       const of = borders;
       (async () => {
+        if (byRows) {
+          const page = await readRowPage(lowest(), floor + 1, pageSize, of);
+          if (page) floor = floorOf(page);
+          return;
+        }
         // a page of offsets at a time, and on while they hold few events (a log of mostly
         // ephemerals is sparse): the window doubles, to a cap that bounds one call's reads
         let window = PAGE;
