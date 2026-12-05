@@ -597,11 +597,19 @@ export class PersonContextRpcTarget extends RpcTarget {
         this.#context.invoke(["itx", "builtins", "processors", ["list"]]),
         this.#contextRows?.(),
       ]);
-      if (!rows.some((each) => personAppendsOf(each).has(type)))
+      if (!rows.some((each) => personAppendsOf(each).has(type))) {
+        console.warn({
+          event: "person-append.refused",
+          namespace: "person-context",
+          message: `no processor's row lets a person append ${type}`,
+          type,
+          path: this.#path,
+        });
         throw codedError(
           "FORBIDDEN",
           `no processor's row of ${this.#path} lets a person append ${type}: a row says so with processors.enable(name, { personAppends: [${JSON.stringify(type)}] })`,
         );
+      }
       if (!ephemeral) await this.#admitted();
       return await this.#asPerson(["itx", "builtins", ["append", event]]);
     })();

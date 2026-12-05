@@ -947,7 +947,8 @@ test("a guest appends a type that a processor's row of the context lists, with e
   );
 });
 
-test("a type that no processor's row lists is refused, and nothing is appended", async () => {
+test("a type that no processor's row lists is refused, logged, and nothing is appended", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const { target, asPerson } = viewWithRows([
     { name: "agent" },
     { name: "chat", personAppends: ["chat/said"] },
@@ -966,11 +967,21 @@ test("a type that no processor's row lists is refused, and nothing is appended",
       code: "FORBIDDEN",
       message: expect.stringContaining(`lets a person append ${event.type}`),
     });
+  // each refusal is one warn line, with the type and the path and never the payload
+  expect(warn.mock.calls.map(([line]) => line)).toContainEqual({
+    event: "person-append.refused",
+    namespace: "person-context",
+    message: `no processor's row lets a person append ${FRAME_ARRANGED}`,
+    type: FRAME_ARRANGED,
+    path: PATH,
+  });
+  expect(JSON.stringify(warn.mock.calls)).not.toContain("tiles");
   // an answer that is no list of rows lets nothing through
   await expect(view().target.append(liveActivity({}))).rejects.toMatchObject({
     code: "FORBIDDEN",
   });
   expect(asPerson).not.toHaveBeenCalled();
+  warn.mockRestore();
 });
 
 test("a durable append waits for the admission, and an ephemeral one, which writes nothing to the log, does not", async () => {
