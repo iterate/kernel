@@ -249,6 +249,9 @@ const PLATFORM_FACT_TYPES: ReadonlySet<string> = new Set([
   "events.iterate.com/approval/unlocked",
   // the record of a request sent as the mind (./context/built-ins.ts `recordSignedRequest`)
   "events.iterate.com/itx/signed-request-sent",
+  // whether a lent stub answers: a forged detach marks another mind's people away
+  "events.iterate.com/itx/rpc-stub-attached",
+  "events.iterate.com/itx/rpc-stub-detached",
 ]);
 
 export const isConfigPointerMatch = (match: ItxExpressionPrefix) =>

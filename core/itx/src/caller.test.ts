@@ -289,3 +289,17 @@ test("a call's span names the call by its steps alone, the kind of its caller, a
   const long = callSpanAttributes(Array<string>(100).fill("step"), platform);
   expect(long["iterate.call"]).toHaveLength(200);
 });
+
+test("only the platform says that a lent stub attached or detached: a forged detach would mark another mind's people away", () => {
+  const loadedCode: Caller = { principal: null, app: true, path: "/" };
+  const member: Caller = { principal: { actor: "user_1" }, grant: "grant:1" };
+  for (const type of [
+    "events.iterate.com/itx/rpc-stub-attached",
+    "events.iterate.com/itx/rpc-stub-detached",
+  ]) {
+    const said = [{ type, ephemeral: true as const, payload: { rpcStubKey: "meld:k" } }];
+    expect(() => refuseNonPlatformWrites(said, platform)).not.toThrow();
+    for (const caller of [member, loadedCode, { principal: null }, { ...platform, signer }])
+      expect(() => refuseNonPlatformWrites(said, caller)).toThrow(/platform's own/);
+  }
+});

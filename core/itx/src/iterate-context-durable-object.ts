@@ -277,11 +277,15 @@ export class IterateContextDurableObject extends DurableObject<Env> {
 
   // Ephemeral: the log must never claim a socket is open.
   #sayRpcStubPresence(kind: "attached" | "detached", rpcStubKey: string): void {
-    void this.append({
-      type: `events.iterate.com/itx/rpc-stub-${kind}`,
-      ephemeral: true,
-      payload: { rpcStubKey },
-    }).catch(() => undefined);
+    void this.#callerStorage
+      .run({ principal: null, platform: true }, () =>
+        this.append({
+          type: `events.iterate.com/itx/rpc-stub-${kind}`,
+          ephemeral: true,
+          payload: { rpcStubKey },
+        }),
+      )
+      .catch(() => undefined);
   }
 
   #unsetWhatNamesRpcStub(rpcStubKey: string): void {
