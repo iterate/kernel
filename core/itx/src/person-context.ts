@@ -128,8 +128,11 @@ import { stampCallerHeaders } from "./context/rpc-stubs.ts";
 import { contexts, itxHost } from "./host.ts";
 import { IterateContextRpcTarget } from "./iterate-context.ts";
 import { mintOnBehalfOf } from "./on-behalf-of.ts";
+import { pageNameOf } from "./page-name.ts";
 import { SessionTeardown, serveSession } from "./session.ts";
 import { unavailableError } from "./unavailable.ts";
+
+export { pageNameOf };
 
 /** What the view reaches of its context: reads as the session's caller, which names nobody, a
  *  subscription as that caller with the person beside it (WHO CALLS, above), and a lend whose
@@ -1543,29 +1546,6 @@ function canonicalPathOf(path: string | null): string | null {
  *  (./caller.ts `stampCaller`). */
 export function lenderOf(onBehalfOf: { principal: Principal; via: { appPage: string } }): Caller {
   return { principal: null, grant: `person:${onBehalfOf.principal.actor}`, onBehalfOf };
-}
-
-/** A PERSON'S OWN PAGE NAME, under which their view lends: `itx.page.<person>`, where the person
- *  is as @iterate-com/stdlib's `startPage` names them from `whoami()` (ui/start/index.js
- *  `personFromWhoami`): their address with every character but a letter, a digit and "_" made
- *  "_", or, with no address (a guest, a member of another mind), `guest_<id>`. So a guest's name
- *  is never a member's. Two addresses may make one name: then the first lend holds it, since each
- *  takes the name only from itself.
- *  A PAIR WITH STDLIB'S COPY, which serves a member's own itx. For every principal that a
- *  person's view has (`principalOf`) the two agree: stdlib's `mind_<hostname>` is for a principal
- *  of kind "mind", which the view never has (a member of another mind is `{ actor, name }` here).
- *  A page reads the name from `whoami().pageName` instead of making it, so a change of either
- *  copy refuses no lend. */
-export function pageNameOf(who: Principal): string {
-  const reserved = ["constructor", "prototype", "__proto__"];
-  const segment = (text: string, otherwise: string) => {
-    const lower = text.trim().toLowerCase();
-    const cleaned = lower.replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "");
-    if (!cleaned || reserved.includes(lower) || reserved.includes(cleaned)) return otherwise;
-    return /^[0-9]/.test(cleaned) ? `_${cleaned}` : cleaned;
-  };
-  const email = who.email?.trim();
-  return `itx.page.${email ? segment(email, "member") : `guest_${segment(who.actor, "anon")}`}`;
 }
 
 /** `name`, given as text or as steps, as one dotted name when it is under `own` (`<own>.<a

@@ -42,6 +42,7 @@ import {
   matchFetchRoute,
   type FetchRouteTable,
 } from "../fetch-routes.ts";
+import { pageNameOf } from "../page-name.ts";
 import { unavailableError } from "../unavailable.ts";
 import { requestWithOwnedBody } from "../request-body.ts";
 import { facetSpecOf, hostedFacetMarkerOf } from "../stream/core-processor.ts";
@@ -88,6 +89,8 @@ export interface BuiltInScope {
     mindId?: string;
     mindSlug?: string;
     principal?: { actor: string; email?: string };
+    /** Under which the member's pages lend (`itx.page.<person>`, ../page-name.ts). */
+    pageName?: string;
   }>;
   fetchRoutes: IterateContextApi["fetchRoutes"];
   append: IterateContextApi["append"];
@@ -563,6 +566,7 @@ export function buildIdentityRoots(
             // oxlint-disable-next-line iterate/simple-truthiness-check -- the wire view: an absent optional field must stay ABSENT, not `field: undefined` (capnweb / Workers RPC serialize an undefined-valued key as present, and readers test presence)
             ...(principal.email && { email: principal.email }),
           },
+          pageName: pageNameOf(principal),
         }),
       };
     },

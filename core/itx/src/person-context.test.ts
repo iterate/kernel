@@ -275,11 +275,11 @@ test("whoami answers the person as the socket knows them, and the one context", 
   expect(view(EVE.actor, undefined, EVE).target.whoami()).toStrictEqual({
     path: PATH,
     principal: EVE,
-    pageName: "itx.page.eve_example_net",
+    pageName: "itx.page.user_2",
   });
 });
 
-// @iterate-com/stdlib's own making of the name, as its ui/start/index.js has it (4 Dec 2026): the
+// @iterate-com/stdlib's own making of the name, as its ui/start/index.js has it from 5 Dec 2026: the
 // other of the pair that `pageNameOf` is one of. A page that reads no `whoami().pageName` lends
 // under this, and a lend under any other name than the view's is refused.
 function stdlibPageNameOf(who: { principal: Record<string, unknown> }): string {
@@ -304,7 +304,7 @@ function stdlibPageNameOf(who: { principal: Record<string, unknown> }): string {
       return host ? `mind_${segment(host, "peer")}` : "mind";
     }
     const email = typeof principal.email === "string" ? principal.email.trim() : "";
-    if (email) return segment(email, "member");
+    if (email) return segment(principal.actor, "member");
     const actor = typeof principal.actor === "string" ? principal.actor.trim() : "";
     if (actor) return `guest_${segment(actor, "anon")}`;
     return "guest";
@@ -336,7 +336,7 @@ test.for([
 
 test.for([
   { who: BOB, own: "itx.page.guest_user_9" },
-  { who: EVE, own: "itx.page.eve_example_net" },
+  { who: EVE, own: "itx.page.user_2" },
   // a member of another mind has no address: named as a guest is, by their id
   {
     who: { actor: "mind:Other.Example", name: "other.example" },
@@ -344,7 +344,8 @@ test.for([
   },
   { who: { actor: "9-lives", name: "Nine" }, own: "itx.page.guest__9_lives" },
   { who: { actor: "__proto__", name: "P" }, own: "itx.page.guest_anon" },
-  { who: { actor: "user_3", email: " Ada.L+x@Example.com " }, own: "itx.page.ada_l_x_example_com" },
+  // a person with an address is named by their id, never by the address
+  { who: { actor: "user_3", email: " Ada.L+x@Example.com " }, own: "itx.page.user_3" },
 ])("a person's own page name is $own", ({ who, own }) => {
   expect(pageNameOf(who)).toBe(own);
 });
@@ -385,7 +386,7 @@ test("a lend is refused when the person no longer reaches the context", async ()
 test.for<{ name: string; lend: unknown[]; code: string; says?: RegExp }>([
   {
     name: "a member's page name",
-    lend: ["itx.page.ada_example_com.tab_1", () => {}],
+    lend: ["itx.page.user_1.tab_1", () => {}],
     code: "FORBIDDEN",
     says: /lends under the person's own page name alone: itx\.page\.guest_user_9\.<tab>/,
   },

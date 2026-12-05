@@ -115,7 +115,10 @@ defineItxHost({
   },
 });
 
-const member = { principal: { actor: "usr_aaaaabbbbbccccc", email: "member@mind.example" } };
+const member = {
+  principal: { actor: "usr_aaaaabbbbbccccc", email: "member@mind.example" },
+  grant: "grant:member",
+};
 const guest = { userId: "user_guest_1", email: "", method: "guest", name: "Bob" };
 
 export default class Mind extends WorkerEntrypoint {

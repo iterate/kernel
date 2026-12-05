@@ -25,5 +25,7 @@ test("whoami answers the mind's id, which stays when the hostname changes, besid
     mindId: MIND_ID,
     mindSlug: "iterate.example.com",
     principal: { actor: "user_ada", email: "ada@example.org" },
+    // under which the member's pages lend: their id, never their address
+    pageName: "itx.page.user_ada",
   });
 });

@@ -379,6 +379,30 @@ test(
   },
 );
 
+// A PAGE'S NAME is the person's id, never their address: every caller of the context reads the
+// names of its lends (core/itx/src/page-name.ts). A member's page lends under what its own
+// `whoami()` answers, as @iterate-com/stdlib `startPage` does.
+test(
+  "a guest reads a member's page lend, in rpcStubs.list and on the log, with no address of the member",
+  { timeout: 60_000 },
+  async () => {
+    await using runtime = await mind();
+    const member = session<Member>(runtime, "/member").itx;
+    const { pageName } = await member.whoami();
+    expect(pageName).toBe(`itx.page.${MEMBER_ACTOR}`);
+    await member.cd(ROOM).provide(`${pageName}.t1`, () => "the page", { onlyFromItself: true });
+    const guest = session<View>(runtime, "/guest").itx;
+    const lends = await guest.rpcStubs.list();
+    expect(JSON.stringify(lends)).toContain(`itx.page.${MEMBER_ACTOR}.t1`);
+    const log = await guest.readEvents(0, 100);
+    expect(JSON.stringify(log)).toContain(`itx.page.${MEMBER_ACTOR}.t1`);
+    for (const read of [lends, log]) {
+      expect(JSON.stringify(read)).not.toContain("@");
+      expect(JSON.stringify(read)).not.toContain("member_mind_example");
+    }
+  },
+);
+
 type Event = {
   type: string;
   payload?: unknown;
@@ -408,7 +432,8 @@ const frameRow = (personAppends: string[]) => ({
 const nOf = (payload: unknown) => (payload as { n?: number } | undefined)?.n;
 type Member = {
   cd(path: string): Member;
-  whoami(): Promise<unknown>;
+  whoami(): Promise<{ pageName?: string }>;
+  provide(name: string, target: unknown, options: { onlyFromItself: true }): Promise<unknown>;
   append(event: Event): Promise<unknown>;
   readEvents(afterOffset: number, limit: number): Promise<{ events: Event[] }>;
   contexts: { list(options: { under: string }): Promise<{ path: string }[]> };
@@ -431,6 +456,7 @@ type View = {
     target: (events: unknown[]) => void;
   }): Promise<unknown>;
   subscriptions: { list(): Promise<unknown> };
+  rpcStubs: { list(): Promise<unknown> };
   facets: { get(name: string): { snapshot(): Promise<unknown> } };
   kv: { get(key: string): Promise<string | null> };
   repos: { get(repo: string): { readFile(path: string): Promise<string | null> } };
