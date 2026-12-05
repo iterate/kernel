@@ -3,7 +3,7 @@
 import { DurableObject, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 import { expect, test } from "vitest";
 import { currentCause } from "../cause.ts";
-import { ITERATE_CAUSE_HEADER } from "../lib.ts";
+import { ITERATE_CAUSE_HEADER, PERSON_METHOD_MAX_CHARS } from "../lib.ts";
 import type { StatelessCapabilities } from "./index.ts";
 import { hosts } from "./loaded-worker.ts";
 
@@ -147,6 +147,44 @@ test("a facet's export that the module lacks is named as missing", () => {
   expect(() => facet.open({ get: () => ({}) } as never)).toThrow(
     'this module exports no class or function "Gone"',
   );
+});
+
+test("a person method answers a copy of its JSON within the bound; this, a stub, a function, an instance of a class or an answer over the bound is refused", async () => {
+  const big = "x".repeat(PERSON_METHOD_MAX_CHARS);
+  const answers: Record<string, () => unknown> = {
+    json: () => ({ a: [1, "two", null, true], at: new Date(0) }),
+    nothing: () => undefined,
+    self: function (this: unknown) {
+      return this;
+    },
+    stub: () => new (class extends RpcTarget {})(),
+    fn: () => () => {},
+    nested: () => ({ inside: () => {} }),
+    instance: () => ({ bytes: new Uint8Array(2) }),
+    big: () => big,
+  };
+  const { Stateful } = hosts({
+    Room: () => ({ forPerson: () => answers }),
+  });
+  const facet = new Stateful(
+    { props: { iterateContextName: "ctx", name: "room", path: "/", export: "Room" } } as never,
+    {} as never,
+  );
+  Object.assign(facet, { ctx: { props: { iterateContextName: "ctx", name: "room", path: "/", export: "Room" }, storage: { sql: {} }, waitUntil() {} } });
+  facet.open({ get: () => ({ [Symbol.dispose]() {} }) } as never);
+  const asked = { principal: { actor: "usr_guest", kind: "guest" as const } };
+  const call = (method: string) => facet.callAsPerson(undefined, asked, [[method]]);
+  expect(await call("json")).toEqual({ a: [1, "two", null, true], at: new Date(0).toISOString() });
+  expect(await call("nothing")).toBeUndefined();
+  for (const method of ["self", "stub", "fn", "nested", "instance"])
+    await expect(call(method)).rejects.toMatchObject({
+      code: "FORBIDDEN",
+      message: expect.stringMatching(/answers JSON alone/),
+    });
+  await expect(call("big")).rejects.toMatchObject({
+    code: "FORBIDDEN",
+    message: expect.stringMatching(/over the 8388608 that a person method may answer/),
+  });
 });
 
 /** The platform's host of `code`'s export, over the loopback `itx`. The shim's base class keeps no

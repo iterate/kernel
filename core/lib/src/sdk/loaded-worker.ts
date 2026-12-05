@@ -19,7 +19,14 @@ import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint } from "cloudflare:
 // @ts-ignore -- workerd hands node:async_hooks under nodejs_als; SDK is typed without @types/node
 import { AsyncLocalStorage as NodeAsyncLocalStorage } from "node:async_hooks";
 import { carryCauseOnFetch, causeMarkOf, causeOfRequest, currentCause, runCausedBy } from "../cause.ts";
-import { codedError, errorCode, ITERATE_CAUSE_HEADER, loopLimitOf, reportIssue } from "../lib.ts";
+import {
+  codedError,
+  errorCode,
+  ITERATE_CAUSE_HEADER,
+  loopLimitOf,
+  PERSON_METHOD_MAX_CHARS,
+  reportIssue,
+} from "../lib.ts";
 import type { ScannedRange, StreamEvent, StreamEventInput } from "../stream/processor.ts";
 import {
   currentOnBehalfOf,
@@ -157,6 +164,50 @@ const STATELESS_PLATFORM_METHODS = new Set([
   "callWithCause",
   "mcpCall",
 ]);
+
+/** A PERSON METHOD'S ANSWER, AS ANY CALLER OF IT GETS IT: the copy of the JSON that it is,
+ *  within `PERSON_METHOD_MAX_CHARS`. Whoever reaches a person method (a person's view, a share's
+ *  thing through its session's handle) gets no stub, no function and no instance of a class: each
+ *  would be a reach into the facet that its class did not list. */
+export function personAnswerOf(answer: unknown, call: string): unknown {
+  if (answer === undefined) return undefined;
+  let json = "";
+  try {
+    json =
+      JSON.stringify(answer, (_key, item: unknown) => {
+        if (!isJsonNode(item)) throw new TypeError("not JSON");
+        return item;
+      }) ?? "";
+  } catch {
+    json = "";
+  }
+  if (json && json.length <= PERSON_METHOD_MAX_CHARS) return JSON.parse(json);
+  (answer as { [Symbol.dispose]?: () => void } | null)?.[Symbol.dispose]?.();
+  throw codedError(
+    "FORBIDDEN",
+    json
+      ? `${call}: its answer is ${json.length} characters of JSON, over the ${PERSON_METHOD_MAX_CHARS} that a person method may answer`
+      : `${call}: a person method answers JSON alone, never a stub, a function or an instance of a class`,
+  );
+}
+
+function isJsonNode(value: unknown): boolean {
+  switch (typeof value) {
+    case "string":
+    case "boolean":
+    case "undefined":
+      return true;
+    case "number":
+      return Number.isFinite(value);
+    case "object": {
+      if (!value || Array.isArray(value)) return true;
+      const prototype: unknown = Object.getPrototypeOf(value);
+      return prototype === Object.prototype || prototype === null;
+    }
+    default:
+      return false;
+  }
+}
 
 /** What `hosts(code)` answers, written out: the two classes have private members, and a class
  *  with them cannot be an inferred type in the package's declarations (TS4094 fails the build of
@@ -546,7 +597,8 @@ export function hosts(code: Record<string, unknown>): {
             `facet ${JSON.stringify(this.ctx.props.name)}: ${JSON.stringify(method)} is not offered to a person`,
           );
         }
-        return await walkUnderCause(view, cause, steps, undefined, onBehalfOf);
+        const answer = await walkUnderCause(view, cause, steps, undefined, onBehalfOf);
+        return personAnswerOf(answer, `facet ${JSON.stringify(this.ctx.props.name)}: ${method}`);
       });
     }
 

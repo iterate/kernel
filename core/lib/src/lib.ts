@@ -115,6 +115,12 @@ export function birthFailureOnPage(page: string): string | undefined {
   return line?.slice(BIRTH_FAILED.length).trim() || undefined;
 }
 
+// WHAT ONE CALL OF A PERSON METHOD CARRIES THROUGH A PERSON'S VIEW (core/itx person-context.ts),
+// each way, and what it answers through a share's session: at most 8 MiB of JSON (the ceiling of
+// one event, core/itx stream.ts `EVENT_BODY_MAX_CHARS`, which is the bound on a message through
+// the view).
+export const PERSON_METHOD_MAX_CHARS = 8 * 1024 * 1024;
+
 /** OUR MARK (core/itx/src/cause.ts): what the platform sends — a request, a mail — carries the cause of
  *  the code that sent it here, as JSON; only the mind's own request to the host that its fetch
  *  named resumes its chain with it (`causeOfOwnRequest` says which redirect is such a fetch). */
