@@ -16,7 +16,15 @@ export function agentAtWork(
   row: Pick<AgentListing, "status" | "activity" | "lastActivityAt">,
   now: number,
 ): boolean {
-  const since = now - (row.lastActivityAt ? Date.parse(row.lastActivityAt) : 0);
-  if (row.status === "working" || row.status === "waiting") return since < LIVE_STATUS_MS;
-  return row.status === "idle" && Boolean(row.activity) && since < RUN_DEADLINE_MS;
+  return now < agentAtWorkUntil(row);
+}
+
+/** The moment the row stops counting as at work unless it changes: a view that shows the rows at
+ *  work looks again then, and at no other time. `-Infinity` for a row that is not at work at all. */
+export function agentAtWorkUntil(
+  row: Pick<AgentListing, "status" | "activity" | "lastActivityAt">,
+): number {
+  const last = row.lastActivityAt ? Date.parse(row.lastActivityAt) : 0;
+  if (row.status === "working" || row.status === "waiting") return last + LIVE_STATUS_MS;
+  return row.status === "idle" && row.activity ? last + RUN_DEADLINE_MS : -Infinity;
 }
