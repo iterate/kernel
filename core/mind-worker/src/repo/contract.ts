@@ -7,6 +7,9 @@ export const CommitCompleted = z.object({
   commitOid: z.string().min(1),
   message: z.string(),
   changedPaths: z.array(z.string()),
+  /** The commit changed more than `changedPaths` names, or what it changed could not be read: a
+   *  reader takes it as a change of any path. */
+  changedPathsCut: z.literal(true).optional(),
 });
 export type CommitCompleted = z.infer<typeof CommitCompleted>;
 
@@ -100,7 +103,7 @@ export const RepoContract = defineProcessorContract({
     },
     "events.iterate.com/repo/commit-completed": {
       description:
-        "A commit landed on the repo's main through the repo facet. It is on the repo's path alone, and names the path; a log from before 30 Nov 2026 holds a copy of each on / too. A repo directly under /repos tells the mind's facet of the commit first, which asks for a publication on / when the mind's code may load from the repo (`mind/publication-requested`: a commit to /repos/config IS its publication). To follow a repo's commits, read or subscribe to the repo's own path; a mind's `processEvent` gets the fact with `event.path` the repo's.",
+        "A commit landed on the repo's main, through the repo facet or a git push. It names the paths that changed since the fact before it, at most 1000 (`changedPathsCut` when it changed more, or when they could not be read: take it as a change of anything). It is on the repo's path alone, and names the path; a log from before 30 Nov 2026 holds a copy of each on / too. A repo directly under /repos tells the mind's facet of the commit first, which asks for a publication on / when the mind's code may load from the repo (`mind/publication-requested`: a commit to /repos/config IS its publication). To follow a repo's commits, read or subscribe to the repo's own path; a mind's `processEvent` gets the fact with `event.path` the repo's.",
       payloadSchema: CommitCompleted,
     },
     "events.iterate.com/repo/pushed": {

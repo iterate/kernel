@@ -28,12 +28,73 @@ const ZERO = "0".repeat(40);
 
 test("a push to main lands one `repo/commit-completed` for the tip, on the repo's path alone, and tells the root of it first", async () => {
   const repo = repoWith([TIP, PARENT]);
+  vi.spyOn(console, "warn").mockImplementation(() => {});
   await repo.pushed({ ref: "refs/heads/main", after: TIP });
+  // the remote answers no diff: a cut list, which a reader takes as a change of anything
   expect(repo.factsOn(PATH)).toEqual([
-    { path: PATH, commitOid: TIP, message: `commit ${TIP}`, changedPaths: [] },
+    {
+      path: PATH,
+      commitOid: TIP,
+      message: `commit ${TIP}`,
+      changedPaths: [],
+      changedPathsCut: true,
+    },
   ]);
   expect(repo.factsOn("/")).toEqual([]);
   expect(repo.toldRoot).toEqual(repo.factsOn(PATH).map((fact) => fact?.commitOid));
+});
+
+test("a git push names the paths that its commit changed: a change, an addition and a delete", async () => {
+  const [pushed, before] = await commitsOfFiles([
+    { message: "two", files: { "a.md": "a2", "dir/new.md": "new", "same.md": "same" } },
+    { message: "one", files: { "a.md": "a1", "gone.md": "gone", "same.md": "same" } },
+  ]);
+  const repo = repoWith([pushed!.oid, before!.oid]);
+  serveGit(repo.storage, [pushed!, before!], { artifacts: pushed!.oid });
+  await repo.pushed({ ref: "refs/heads/main", after: pushed!.oid });
+  expect(repo.factsOn(PATH)).toEqual([
+    {
+      path: PATH,
+      commitOid: pushed!.oid,
+      message: `commit ${pushed!.oid}`,
+      changedPaths: ["a.md", "dir/new.md", "gone.md"],
+    },
+  ]);
+});
+
+test("a push of several commits names what each changed since the fact before it", async () => {
+  const history = await commitsOfFiles([
+    { message: "three", files: { "a.md": "a", "b.md": "b2" } },
+    { message: "two", files: { "a.md": "a", "b.md": "b1" } },
+    { message: "one", files: { "a.md": "a0" } },
+  ]);
+  const main = [history[2]!.oid];
+  const repo = repoWith(main);
+  const git = serveGit(repo.storage, history, { artifacts: history[2]!.oid });
+  await repo.facet.announceTip();
+  main.unshift(history[0]!.oid, history[1]!.oid);
+  git.tips.artifacts = history[0]!.oid;
+  await repo.pushed({ ref: "refs/heads/main", after: history[0]!.oid });
+  expect(repo.factsOn(PATH).at(-1)).toMatchObject({
+    commitOid: history[0]!.oid,
+    changedPaths: ["a.md", "b.md"],
+  });
+});
+
+test("a push that changed more paths than a fact lists names the first of them and says that the list is cut", async () => {
+  const many = Object.fromEntries(
+    Array.from({ length: 1_001 }, (_, at) => [`f${String(at).padStart(4, "0")}.md`, `${at}`]),
+  );
+  const [pushed, before] = await commitsOfFiles([
+    { message: "many", files: many },
+    { message: "one", files: {} },
+  ]);
+  const repo = repoWith([pushed!.oid, before!.oid]);
+  serveGit(repo.storage, [pushed!, before!], { artifacts: pushed!.oid });
+  await repo.pushed({ ref: "refs/heads/main", after: pushed!.oid });
+  const [fact] = repo.factsOn(PATH);
+  expect(fact).toMatchObject({ commitOid: pushed!.oid, changedPathsCut: true });
+  expect(fact!.changedPaths).toEqual(Object.keys(many).slice(0, 1_000));
 });
 
 test("the same push seen again, as a new incarnation's pass over the log, adds nothing", async () => {
@@ -734,6 +795,15 @@ function repoWith(oids: string[]) {
     append: (...events: Parameters<typeof own.stream.append>) => own.stream.append(...events),
     readEvents: (after: number, limit: number) => own.stream.read(after, limit),
     processors: { claim: async () => {} },
+    // a test that serves no git: the diff of a pushed tip is not read
+    builtins: {
+      cfArtifacts: {
+        get: () => ({
+          remote: async () => Promise.reject(new Error("no Artifacts remote in this test")),
+          createToken: async () => Promise.reject(new Error("no Artifacts remote in this test")),
+        }),
+      },
+    },
     cd: () => ({
       append: (...events: Parameters<typeof root.stream.append>) => root.stream.append(...events),
       invoke: async (expression: unknown[]) => {
@@ -873,33 +943,44 @@ function gitLog(facet: RepoFacet, options: { from?: string; limit: number }) {
 type Commit = { oid: string; objects: { payload: Uint8Array; type: GitObjectType }[] };
 
 /** Commits of one file each, newest first, each the child of the next: `notes.md` is its word. */
-async function commitsOf(words: string[]): Promise<Commit[]> {
-  const commits: Commit[] = [];
+function commitsOf(words: string[]): Promise<Commit[]> {
+  return commitsOfFiles(words.map((word) => ({ message: word, files: { "notes.md": word } })));
+}
+
+/** Commits of the files given, by their paths, newest first, each the child of the next. */
+async function commitsOfFiles(
+  commits: { message: string; files: Record<string, string> }[],
+): Promise<Commit[]> {
+  const made: Commit[] = [];
   let parent: string | undefined;
-  for (const word of words.toReversed()) {
-    const blob = new TextEncoder().encode(word);
-    const oid = await hashObject("blob", blob);
-    const manifest = new Map([["notes.md", { oid, mode: "100644" }]]);
+  for (const { message, files } of commits.toReversed()) {
+    const manifest = new Map<string, { oid: string; mode: string }>();
+    const blobs: { payload: Uint8Array; type: "blob" }[] = [];
+    for (const [path, content] of Object.entries(files)) {
+      const blob = new TextEncoder().encode(content);
+      manifest.set(path, { oid: await hashObject("blob", blob), mode: "100644" });
+      blobs.push({ payload: blob, type: "blob" });
+    }
     const { rootOid, trees } = await treeObjectsOf(manifest);
     const probe = { name: "probe", email: "probe@example.com" };
     const commit = encodeCommit({
       author: { ...probe, date: new Date(0) },
       committer: probe,
-      message: word,
+      message,
       parents: parent ? [parent] : [],
       tree: rootOid,
     });
     parent = await hashObject("commit", commit);
-    commits.unshift({
+    made.unshift({
       oid: parent,
       objects: [
         { payload: commit, type: "commit" },
         ...trees.map(({ payload }) => ({ payload, type: "tree" as const })),
-        { payload: blob, type: "blob" },
+        ...blobs,
       ],
     });
   }
-  return commits;
+  return made;
 }
 
 /**
@@ -925,6 +1006,8 @@ function serveGit(
   let held = Promise.resolve();
   let heldRefs = Promise.resolve();
   const git = {
+    /** What the remotes serve: a test moves `artifacts` to push. */
+    tips,
     lsRefs: 0,
     packs: 0,
     packsInFlight: 0,

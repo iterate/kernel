@@ -70,6 +70,8 @@ const MAIN_TIP_KEY = "main-tip";
  *  again behind the answer, which is what covers a push that the facet never hears of. */
 const TIP_READ_AGAIN_AFTER_MS = 2_000;
 const TOKEN_TTL_SECONDS = 300;
+// a fact's list of changed paths, at most: a birth's pull changes every file
+const LISTED_CHANGES = 1_000;
 /** An operation must not outlive its token. */
 const TOKEN_REUSE_MARGIN_MS = 60_000;
 
@@ -647,10 +649,34 @@ export class RepoFacet extends StreamProcessorDurableObject<
             path,
             commitOid: newest.oid,
             message: newest.message,
-            changedPaths: [],
+            ...(await this.#changedSinceLanded(newest)),
             key: occurrenceKey(path, newest.oid),
           },
     );
+  }
+
+  // Against the tip whose fact landed last, not the commit's parent: a push of several commits
+  // names what all of them changed, and a force push what it changed from what readers saw. A diff
+  // that cannot be read is a cut list, so the fact still lands.
+  async #changedSinceLanded(
+    newest: RepoLogEntry,
+  ): Promise<Pick<CommitCompleted, "changedPaths" | "changedPathsCut">> {
+    const landed = await this.ctx.storage.get<string>(LANDED_KEY);
+    const base = landed && landed !== newest.oid ? landed : newest.parents[0];
+    try {
+      const transport = await this.#transport("read");
+      // the manifests alone: a push holds one tip's files at a time, as any read does
+      const after = (await this.#tipSnapshot(transport, newest.oid)).manifest;
+      const before = base ? (await this.#tipSnapshot(transport, base)).manifest : new Map();
+      return listedChanges(changedPathsOf(before, after));
+    } catch (error) {
+      console.warn("[repo] the commit's changed paths were not read", {
+        path: this.#path,
+        commitOid: newest.oid,
+        error,
+      });
+      return { changedPaths: [], changedPathsCut: true };
+    }
   }
 
   async readFile(path: string, options?: { commitOid: string }): Promise<string | null> {
@@ -869,7 +895,7 @@ export class RepoFacet extends StreamProcessorDurableObject<
       path,
       commitOid,
       message: input.message,
-      changedPaths,
+      ...listedChanges(changedPaths),
       key: occurrenceKey(path, commitOid),
     };
     await this.ctx.storage.put("commit-fact", committed);
@@ -1049,7 +1075,7 @@ export class RepoFacet extends StreamProcessorDurableObject<
       path,
       commitOid: theirs,
       message: parseCommit(after.objects.get(theirs)!.payload).message,
-      changedPaths: changedPathsOf(before?.manifest || new Map(), after.manifest),
+      ...listedChanges(changedPathsOf(before?.manifest || new Map(), after.manifest)),
       key: occurrenceKey(path, theirs),
     };
     await this.ctx.storage.put("commit-fact", committed);
@@ -1257,6 +1283,11 @@ function changedPathsOf(before: RepoManifest, after: RepoManifest): string[] {
   }
   for (const file of before.keys()) if (!after.has(file)) changed.add(file);
   return [...changed].sort();
+}
+
+function listedChanges(paths: string[]): Pick<CommitCompleted, "changedPaths" | "changedPathsCut"> {
+  if (paths.length <= LISTED_CHANGES) return { changedPaths: paths };
+  return { changedPaths: paths.slice(0, LISTED_CHANGES), changedPathsCut: true };
 }
 
 function notFastForward(path: string, why: string, ours: string, theirs: string): Error {
