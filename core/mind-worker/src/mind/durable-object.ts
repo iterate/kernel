@@ -117,6 +117,12 @@ export class MindFacet extends StreamProcessorDurableObject<
     return (creation?.status !== "created" && creation?.error) || null;
   }
 
+  /** Where the mind's birth stands, null before its first request: a host's `/.iterate/birth`
+   *  says it to anyone (birth-stream.ts). */
+  async creation(): Promise<MindState["creation"]> {
+    return (await this.snapshot()).state.creation;
+  }
+
   /** The image that `events.iterate.com/mind/sandbox-image-configured` names, else null. Here and
    *  not by a path into the snapshot: the state of a root reduced before the field existed has no
    *  such key, and a path to a missing key fails the call. */

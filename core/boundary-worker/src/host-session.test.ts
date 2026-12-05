@@ -227,8 +227,8 @@ test("the identity log's path and the stack key's path never reach the mind's ow
   expect(reached).toEqual([]);
 });
 
-// THE PAGE'S ITX AND THE CLIENT MODULE ARE THE PATHS UNDER `/.iterate/` THAT GO ON TO THE MIND
-// (iterate/mind-ingress `ITX_SOCKET_PATH`, `CLIENT_MODULE_PATH`), stamped as any request of the host: the mind Worker answers it. A cookie
+// THE PAGE'S ITX, THE CLIENT MODULE AND THE BIRTH'S STATUS ARE THE PATHS UNDER `/.iterate/` THAT GO
+// ON TO THE MIND (iterate/mind-ingress `ITX_SOCKET_PATH`, `CLIENT_MODULE_PATH`, `BIRTH_STATUS_PATH`), stamped as any request of the host: the mind Worker answers it. A cookie
 // counts on an upgrade from the host's own origin alone, so one from another origin goes on as
 // nobody's.
 test.for([
@@ -238,7 +238,7 @@ test.for([
   },
   { origin: "https://evil.example", principal: null },
 ])(
-  "/.iterate/itx and /.iterate/client.js from $origin go on to the mind stamped $principal, and any other path under /.iterate/ does not",
+  "/.iterate/itx, /.iterate/client.js and /.iterate/birth from $origin go on to the mind stamped $principal, and any other path under /.iterate/ does not",
   async ({ origin, principal }) => {
     const auth = {
       whoIs: async () => ({
@@ -270,7 +270,8 @@ test.for([
     expect((await ask("/.iterate/itx/more")).status).toBe(404);
     expect((await ask("/.iterate/other")).status).toBe(404);
     expect(await (await ask("/.iterate/client.js")).text()).toBe("the mind");
-    expect(forwarded).toEqual([principal, principal]);
+    expect(await (await ask("/.iterate/birth")).text()).toBe("the mind");
+    expect(forwarded).toEqual([principal, principal, principal]);
   },
 );
 

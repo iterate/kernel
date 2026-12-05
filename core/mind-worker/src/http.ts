@@ -12,9 +12,10 @@ import {
 } from "core-itx";
 import { ITERATE_CAUSE_HEADER, releasedAnswer } from "iterate/lib";
 import { controlPlaneRouteOf } from "iterate/mind-api";
-import { CLIENT_MODULE_PATH } from "iterate/mind-ingress";
+import { BIRTH_STATUS_PATH, CLIENT_MODULE_PATH } from "iterate/mind-ingress";
 import { isControlPlaneHostname, controlPlaneOriginOf } from "iterate/mind-config";
 import { stampedCallerOf } from "iterate/principal";
+import { BIRTH_EVENT_TYPES, birthStatusResponse, type BirthSource } from "./birth-stream.ts";
 import { mindWorkerConfigOf } from "./config.ts";
 import { FILES_PATH, serveMindFileRequest } from "./context/file-urls.ts";
 import type { Env } from "./env.ts";
@@ -59,6 +60,7 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
     });
   if (!isControlPlaneHostname(config, url.hostname)) {
     if (url.pathname === CLIENT_MODULE_PATH) return clientModuleResponse(request);
+    if (url.pathname === BIRTH_STATUS_PATH) return birthStatusResponse(request, birthSource);
     const host = hostRequestOf(request);
     return serveHostRequest({
       ctx,
@@ -140,6 +142,27 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
   }
   return new Response("Not found\n", { status: 404 });
 }
+
+const asThePlatform = { principal: null, platform: true } as const;
+const birthSource: BirthSource = {
+  start: () => contextAt("/").read(0, 1),
+  creation: async () =>
+    (await contextAt("/").invoke(
+      ["itx", "builtins", "facets", ["get", "mind"], ["creation"]],
+      [],
+      asThePlatform,
+    )) as Awaited<ReturnType<BirthSource["creation"]>>,
+  next: async (afterOffset) =>
+    (await contextAt("/").invoke(
+      [
+        "itx",
+        "builtins",
+        ["waitForEvent", { type: BIRTH_EVENT_TYPES, afterOffset, timeoutMs: 120_000 }],
+      ],
+      [],
+      asThePlatform,
+    )) as Awaited<ReturnType<BirthSource["next"]>>,
+};
 
 /** A request to one of the mind's hosts, and its cause. The mind's own request resumes its chain;
  *  any other begins one, and its mark goes no further (core/itx/src/cause.ts). */
