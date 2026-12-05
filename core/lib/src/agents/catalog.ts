@@ -37,13 +37,12 @@ const COPIED_FIELDS = ["kind", "host", "status", "activity", "description"] as c
 
 const AgentCatalogContract = defineProcessorContract({
   slug: "agents",
-  version: "5",
+  version: "4",
   description:
-    "The agents of this mind: every context under /agents, and every other context whose agent copies its events here, with what a list shows about each.",
+    "The agents of this mind: every context under /agents, with what a list shows about each.",
   stateSchema: z.object({
     /** Every live agent by path: every context under `/agents`, at any depth, from its own
-     *  `itx/child-created` (an agent never posts its birth here), and every context elsewhere from
-     *  the first copy of its events (any context runs an agent). Everything but `createdAt` and
+     *  `itx/child-created` (an agent never posts its birth here). Everything but `createdAt` and
      *  `parent` comes from copies of the agent's own events, by rows that each kind of agent
      *  configures on its own context (core/configs/default/agent-start.ts `CATALOG_ROWS` are those
      *  of the mind's own agent). `parent` is the nearest
@@ -128,8 +127,7 @@ export class AgentCatalogProcessor extends StreamProcessor<
    *  once, and a death is terminal.
    *
    *  An `agent/listing-updated` copy updates a live agent's row, and makes it when the copy lands
-   *  first: for a context outside `/agents`, which announces itself to its own ancestors only, the
-   *  copy is its birth here. Only the platform can set `source.copiedFrom`, so an event without it is ignored:
+   *  first. Only the platform can set `source.copiedFrom`, so an event without it is ignored:
    *  anyone can append to `/agents`, and a title is shown to people. Copies can land in any order, so an older copy never undoes a newer
    *  one, field by field. */
   reduce({
@@ -152,7 +150,7 @@ export class AgentCatalogProcessor extends StreamProcessor<
       };
     }
     const from = event.source.copiedFrom;
-    if (!from || from.path === "/" || from.path === AGENTS_PATH || state.deleted[from.path]) return;
+    if (!from?.path.startsWith(`${AGENTS_PATH}/`) || state.deleted[from.path]) return;
     // A copy is proof its context exists (only the platform sets `copiedFrom`), and it can land
     // before the context's own announcement: the row is made here then, and the announcement
     // finds it born.
@@ -362,10 +360,10 @@ function withoutRow(agents: AgentCatalogState["agents"], path: string) {
   return next;
 }
 
-/** `path`'s ancestors below the root, nearest first: `/agents/a/b` → `/agents/a`, `/agents`. */
+/** `path`'s ancestors below `/agents`, nearest first: `/agents/a/b/c` → `/agents/a/b`, `/agents/a`. */
 function ancestorsOf(path: string): string[] {
   const ancestors: string[] = [];
-  for (let at = path.lastIndexOf("/"); at > 0; at = path.lastIndexOf("/", at - 1))
+  for (let at = path.lastIndexOf("/"); at > AGENTS_PATH.length; at = path.lastIndexOf("/", at - 1))
     ancestors.push(path.slice(0, at));
   return ancestors;
 }

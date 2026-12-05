@@ -83,8 +83,7 @@ export type AgentListing = {
  *  of an agent of another kind only records its death on `/agents`. */
 export interface AgentsApi {
   /** Every agent, with what a list shows about it. An agent is any context under `/agents`, at any
-   *  depth: an agent `create` made, a coding session a bridge appends to, anything; and any context
-   *  elsewhere whose agent copies its events to `/agents` (any context runs an agent). `parent`
+   *  depth: an agent `create` made, a coding session a bridge appends to, anything. `parent`
    *  is the nearest agent above it (null at the top). `kind` is what runs it (`"agent"`,
    *  `"claude"`, …) and `host` the machine it runs on. `status` is `working`, `idle`, `waiting` (on
    *  someone) or `ended`; `activity` one line on what it is doing now, and `description` a few
