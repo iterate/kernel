@@ -2,18 +2,19 @@
 // own build, anything else from esm.sh, its graph crawled once per dependency set and locked in the
 // module store. A pkg.pr.new ref that is not a full commit is refused: a lock cannot follow a moving
 // ref without asking pkg.pr.new on every cold start.
-import { codedError } from "iterate/lib";
-import { typeStripper } from "iterate/strip-types";
-import { isPkgPrNewCommit, pkgPrNewBuildOf } from "iterate/package-builds";
+import { parse } from "es-module-lexer/js";
+import { z } from "zod";
+import { sha256Hex } from "../acts.ts";
+import { codedError } from "../lib.ts";
+import { isPkgPrNewCommit, pkgPrNewBuildOf } from "../package-builds.ts";
 import {
   failureKind,
   httpFailureKind,
   isPlatformFailureKind,
   logPlatformFailure,
-} from "iterate/platform-retry";
-import { parse } from "es-module-lexer/js";
-import { z } from "zod";
-import { sha256Hex, unavailableError } from "core-itx";
+  unavailableError,
+} from "../platform-retry.ts";
+import { typeStripper } from "../strip-types.ts";
 
 // Code alone: a module's name → its JavaScript.
 export type CodeModules = Record<string, string>;
@@ -87,7 +88,7 @@ const isRelative = (specifier: string) => specifier.startsWith("./") || specifie
 /** A FILE OF ANOTHER REPO OF THE MIND IS NAMED AS A PACKAGE: `@repos/<repo>/<path>`. A repo's
  *  package.json calls the repo `@repos/<repo>`, and a repo that imports from it lists it under
  *  "dependencies" as the folder next door (`"@repos/stdlib": "../stdlib"`), which an install on a
- *  laptop links. Here, in a tree where each repo is a folder at the root (mind/tree.ts), the name
+ *  laptop links. Here, in a tree where each repo is a folder at the root (./tree.ts), the name
  *  is the path `<repo>/<path>`. Undefined for any other specifier. */
 const REPOS_SCOPE = "@repos/";
 const pathInRepos = (specifier: string) =>
@@ -139,7 +140,7 @@ function climbsAboveRoot(fromModule: string, specifier: string): boolean {
 /** A FOLDER THAT IS A PACKAGE OF ITS OWN SAYS SO IN ITS package.json: `"iterate": { "importable":
  *  false }`. Such a folder has its own packages and its own build (a React source that a bundler
  *  turns into the file a page loads), and no code outside it imports its source. In a tree of
- *  repos (mind/tree.ts) a repo that is not the entry's comes without the files of such a folder:
+ *  repos (./tree.ts) a repo that is not the entry's comes without the files of such a folder:
  *  only its package.json is there, which is how the refusal below knows why a file is missing. A
  *  package.json that says nothing of it, or is not JSON, is a folder like any other. */
 export function isOwnPackage(packageJson: unknown): boolean {
@@ -372,7 +373,7 @@ function fileModule(content: string | { base64: string }): string {
  *  `source` and with the first file found importing from it. It follows the imports that name a
  *  repo (`@repos/<repo>/<path>`) and the relative ones, through the files that `source` holds: a
  *  repo with no file in `source` is still named, which is how the mind learns that the entry's
- *  graph needs a repo it has not read yet (mind/tree.ts). A relative import stays in its own
+ *  graph needs a repo it has not read yet (./tree.ts). A relative import stays in its own
  *  repo: one that leaves it is refused here, at a publication, with the name to write. */
 export async function importedTopFolders(
   source: SourceFiles,
@@ -440,6 +441,11 @@ export async function resolveModules(
     opts.mainModule,
   );
   const nodejsCompat = compatibilityFlags?.includes("nodejs_compat") ?? false;
+  const entryDir = main.includes("/") ? main.slice(0, main.indexOf("/")) : "";
+  const packageJsonPath =
+    entryDir && Object.hasOwn(source, `${entryDir}/package.json`)
+      ? `${entryDir}/package.json`
+      : "package.json";
   const entry = opts.mainModule ? moduleNamed(source, joinPath("", opts.mainModule), main) : main;
   if (!Object.hasOwn(source, entry))
     throw new Error(
@@ -559,7 +565,7 @@ export async function resolveModules(
         );
       } else if (specifier.startsWith("/") || /^[a-z]+:/.test(specifier)) {
         throw new Error(
-          `${where}: ${path} imports ${specifier}; import packages by name and list them in package.json`,
+          `${where}: ${path} imports ${specifier}; import packages by name and list them in ${packageJsonPath}`,
         );
       } else {
         const platformModule = platformModuleOf(specifier, platform, where);
@@ -567,7 +573,7 @@ export async function resolveModules(
         else if (Object.hasOwn(dependencies, packageName(specifier))) npmSpecifiers.add(specifier);
         else
           throw new Error(
-            `${where}: ${path} imports ${specifier}; list ${packageName(specifier)} in package.json "dependencies"`,
+            `${where}: ${path} imports ${specifier}; list ${packageName(specifier)} in ${packageJsonPath} "dependencies"`,
           );
         target = moduleOfSpecifier(specifier);
       }

@@ -203,6 +203,9 @@ catalogs:
     effect:
       specifier: 4.1.4
       version: 4.1.4
+    es-module-lexer:
+      specifier: ^2.1.0
+      version: 2.1.0
     esbuild:
       specifier: ^0.28.2
       version: 0.28.2
@@ -412,6 +415,9 @@ importers:
       capnweb:
         specifier: 'catalog:'
         version: '@iterate-com/capnweb@0.13.0'
+      es-module-lexer:
+        specifier: 'catalog:'
+        version: 2.1.0
       json5:
         specifier: 'catalog:'
         version: 2.2.3
@@ -473,9 +479,6 @@ importers:
       core-itx:
         specifier: workspace:*
         version: link:../itx
-      es-module-lexer:
-        specifier: ^2.1.0
-        version: 2.1.0
       iterate:
         specifier: workspace:*
         version: link:../lib

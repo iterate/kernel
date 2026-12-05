@@ -24,7 +24,7 @@ import {
 import { env } from "cloudflare:workers";
 import { mindWorkerConfigOf } from "../config.ts";
 import { assertCreated, EntityLifecycleProcessor } from "../mind/entity-lifecycle.ts";
-import { isSiblingRepo, leftOutOfAnImporter } from "../mind/tree.ts";
+import { isSiblingRepo, leftOutOfAnImporter } from "iterate/publication-check";
 import {
   ZERO_OID,
   buildPack,
@@ -726,7 +726,7 @@ export class RepoFacet extends StreamProcessorDurableObject<
   }
 
   // Every file, as the loader reads a worker's source: text, or `{ base64 }` for one that is not.
-  // `forImporter`: as the tree of a repo that imports from this one holds them (mind/tree.ts
+  // `forImporter`: as the tree of a repo that imports from this one holds them (core/lib/src/publication-check/tree.ts
   // `leftOutOfAnImporter`), so a package of its own is never decoded nor sent.
   async files(options?: {
     commitOid?: string;

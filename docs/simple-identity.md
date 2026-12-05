@@ -61,7 +61,7 @@ const { authorizationUrl } = await itx.secrets.beginOAuth(path, options);
 
 `iterate/simple-identity` is a module of the npm package, for a repo's own build and tests. It
 is not among the modules that code loaded in a mind can import
-(`core/mind-worker/src/platform-entries.ts`): such code spells the same options itself, as
+(`core/lib/src/publication-check/platform-entries.ts`): such code spells the same options itself, as
 `/repos/connect` does (`meld.ts`, with a test that holds them equal to `meldOAuthOptions`).
 
 The vault keeps the token as the secret `/secrets/meld.<A's hostname>` and refreshes it. No code

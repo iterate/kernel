@@ -1,7 +1,7 @@
 // loaded-modules.ts — loads the modules that a test resolved (JSON in `RESOLVED`, the answer of
-// ../module-resolution.ts `resolveModules`), with no platform host around them, and hands it the
+// core/lib/src/publication-check/module-resolution.ts `resolveModules`), with no platform host around them, and hands it the
 // request: run in workerd by ../module-resolution.test.ts.
-import { loaderModules, type ModuleMap } from "../module-resolution.ts";
+import { loaderModules, type ModuleMap } from "iterate/publication-check";
 
 type Env = { LOADER: WorkerLoader; RESOLVED: string; COMPATIBILITY_DATE: string };
 

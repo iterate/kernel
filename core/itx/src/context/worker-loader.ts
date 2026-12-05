@@ -93,8 +93,8 @@ function parseNamedWorkerLoad(
   // A MODULE'S NAME WITH NO REPO'S FOLDER IS THE ENTRY REPO'S. The manifest names each module by
   // its place in the tree of the mind's repos (`config/apps/agents/backend.ts`), and a mind whose
   // code was written as one repo names it from that repo's root (`apps/agents/backend.ts`), in
-  // rows that outlive every commit. The loader finds the file the same way (core/mind-worker
-  // src/context/module-resolution.ts `moduleNamed`), so both names are one module, one identity.
+  // rows that outlive every commit. The loader finds the file the same way
+  // (core/lib/src/publication-check/module-resolution.ts `moduleNamed`), so both names are one module, one identity.
   const entryFolder = main?.includes("/") ? main.slice(0, main.indexOf("/")) : undefined;
   const published =
     manifest.modules[mainModule] ||

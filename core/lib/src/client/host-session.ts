@@ -1,10 +1,7 @@
 // host-session.ts — A MEMBER'S SESSION ON THIS HOST WITH NO NAVIGATION, for a page's script. The
 // script never holds a token: the session is the boundary's `HttpOnly` cookie.
-import {
-  HOST_CODE_BEGIN_PATH,
-  HOST_CODE_PATH,
-  MEMBER_HINT_COOKIE,
-} from "../workers.ts";
+import { MEMBER_HINT_COOKIE } from "../principal.ts";
+import { HOST_CODE_BEGIN_PATH, HOST_CODE_PATH } from "../workers.ts";
 
 /** Whether this browser says that a member may be signed in at the mind's issuer. It proves
  *  nothing: a page that shows a member's things asks the server, which reads the session. */

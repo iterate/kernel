@@ -1,16 +1,20 @@
-// The mind's code as one tree of several repos (tree.ts): which repos a publication reads, what
+// The mind's code as one tree of several repos (./tree.ts): which repos a publication reads, what
 // the tree looks like to the loader, and what it says when a repo it needs is not there.
 import { expect, test } from "vitest";
-import { importedTopFolders, readPackage, resolveModules } from "../context/module-resolution.ts";
+import { failureKind } from "../platform-retry.ts";
 import {
   gatheredTree,
+  importedTopFolders,
   isTestFile,
   mergedTree,
+  MissingRepoError,
   oneAtATime,
   originBeside,
+  readPackage,
   reposNamedIn,
+  resolveModules,
   treeKeyOf,
-} from "./tree.ts";
+} from "./index.ts";
 
 test("a publication reads the entry repo and every repo that its imports reach, each at one commit, and no other repo", async () => {
   const mind = mindWith({
@@ -256,9 +260,15 @@ test("a repo that the code imports from and that has no commit is refused in wor
     "/repos/config": { "worker.ts": `import { init } from "@repos/stdlib/init.ts"; init();` },
   });
 
-  await expect(gatheredTree({ entry: CONFIG_WORKER, ...mind.reads })).rejects.toThrow(
-    "config/worker.ts imports from /repos/stdlib, which has no commit on main",
-  );
+  const error = await gatheredTree({ entry: CONFIG_WORKER, ...mind.reads }).catch((e) => e);
+  expect(error).toBeInstanceOf(MissingRepoError);
+  expect("code" in error).toBe(false);
+  expect(failureKind(error)).toBe("failed");
+  expect(error).toMatchObject({
+    repoPath: "/repos/stdlib",
+    importedBy: "config/worker.ts",
+    message: "config/worker.ts imports from /repos/stdlib, which has no commit on main",
+  });
 });
 
 test("a relative import that leaves its repo is refused, in words that give the name to write", async () => {
@@ -275,9 +285,15 @@ test("a relative import that leaves its repo is refused, in words that give the 
 test("an entry repo with no commit is refused as itself", async () => {
   const mind = mindWith({});
 
-  await expect(gatheredTree({ entry: CONFIG_WORKER, ...mind.reads })).rejects.toThrow(
-    "/repos/config has no commit on main",
-  );
+  const error = await gatheredTree({ entry: CONFIG_WORKER, ...mind.reads }).catch((e) => e);
+  expect(error).toBeInstanceOf(MissingRepoError);
+  expect("code" in error).toBe(false);
+  expect(failureKind(error)).toBe("failed");
+  expect(error).toMatchObject({
+    repoPath: "/repos/config",
+    importedBy: null,
+    message: "/repos/config has no commit on main",
+  });
 });
 
 test("the repos that a module's graph imports from are found by reading: code and files, static and dynamic, but no import that is only a type", async () => {

@@ -13,7 +13,7 @@ What goes public as `iterate/core`: a mind's stack.
   `/repos`. The deploy's config lists the repos a mind is born with and names the module that is
   its code (`repos` and `entry`, [alchemy/src/config.ts](alchemy/src/config.ts)); the mind makes
   or clones each one at its first wake, and publishes them as one tree
-  ([mind-worker/src/mind/tree.ts](mind-worker/src/mind/tree.ts)).
+  ([lib/src/publication-check/tree.ts](lib/src/publication-check/tree.ts)).
 
 - **Core builds from a clone of itself.** Nothing in `core/` imports outside `core/`; outside code may
   import core, never the reverse. `.oxlintrc.json` enforces it (`lint/oxlintrc-core-boundary.test.ts`).

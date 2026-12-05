@@ -3,7 +3,7 @@ import { unavailableError } from "core-itx";
 import type { ItxExpression } from "iterate/expression";
 import { failureKind } from "iterate/platform-retry";
 import { beforeEach, expect, test, vi } from "vitest";
-import { LOADED_WORKER_MODULE } from "../context/module-resolution.ts";
+import { LOADED_WORKER_MODULE } from "iterate/publication-check";
 import { moduleIdentityOf, prepareConfinedWorker } from "../context/worker-loader.ts";
 import { probedConfig } from "./publication.ts";
 import {

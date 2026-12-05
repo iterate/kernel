@@ -5,7 +5,7 @@
 // `main` (npm's dist-tag) or a pkg.pr.new branch, which move, so a writer resolves one once, as it
 // writes, the way npm's lockfile holds a git dependency at its commit
 // (https://docs.npmjs.com/cli/v11/configuring-npm/package-lock-json#packages); the loader refuses a
-// pkg.pr.new ref that moves (core/mind-worker/src/context/module-resolution.ts says why). The writers: the
+// pkg.pr.new ref that moves (core/lib/src/publication-check/module-resolution.ts says why). The writers: the
 // platform's seed of a config repo from a template (core/mind-worker/src/mind/processor.ts), Docs' Install
 // Docs, the apps that upgrade voice to main's newest build (`buildStanding`), and the e2e rows.
 import { z } from "zod";

@@ -1,14 +1,13 @@
 import { StreamProcessorDurableObject, type ItxEntrypointService } from "iterate/sdk";
 import { contextAt, runningCause, type ItxEntrypointScope } from "core-itx";
 import { MindRepos } from "../config.ts";
-import type { SourceFiles } from "../context/module-resolution.ts";
+import { isSiblingRepo, mergedTree, oneAtATime, type SourceFiles } from "iterate/publication-check";
 import { EntityCollectionRpcTarget } from "./collection.ts";
 import type { MindState } from "./contract.ts";
 import type { EntitySlug } from "./entity-lifecycle.ts";
 import { asksForPublication, MindProcessor } from "./processor.ts";
 import { repoCall, type MindPublisher } from "./publication.ts";
 import { admittedElsewhere, type ModuleResolutionService } from "./resolution.ts";
-import { isSiblingRepo, mergedTree, oneAtATime } from "./tree.ts";
 import { z } from "zod";
 
 /** What `tree` is asked: the commit of each repo, and the entry that the tree's root names. */
@@ -45,7 +44,7 @@ export class MindFacet extends StreamProcessorDurableObject<
   // A tree is megabytes, in this isolate and again on the wire: `/` holds one at a time.
   #oneTreeAtATime = oneAtATime();
 
-  /** THE FILES OF A SET OF COMMITS AS ONE TREE (tree.ts): what the published code's pointer names
+  /** THE FILES OF A SET OF COMMITS AS ONE TREE (core/lib/src/publication-check/tree.ts): what the published code's pointer names
    *  as its source. A load whose modules are not kept reads it (a publication keeps them ahead,
    *  publication.ts `probedConfig`, so that is a load after a keep that failed or ran out); it
    *  reads each repo at the commit that the publication recorded, so the same pointer always

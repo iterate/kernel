@@ -359,8 +359,6 @@ export const ISSUER_HOST_CODE_PATH = "/host-code";
 /** A GUEST'S SESSION ON A HOST WITH NO NAVIGATION AND NO NAME FORM (`AuthService.guestSession`):
  *  a `POST` from a page of a host whose app names "guest". */
 export const GUEST_SESSION_PATH = `${HOST_SESSION_PREFIX}guest`;
-/** The cookie that says a member may be signed in at the issuer: no secret, and no proof. */
-export const MEMBER_HINT_COOKIE = "iterate-member";
 
 export type SecretAnswer<T> = { result: T; facts: Facts };
 

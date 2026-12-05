@@ -27,7 +27,7 @@ const MindConfigured = MindConfig.safeExtend({
   kernel: z.object({ commit: z.string(), dirty: z.boolean() }),
 }).loose();
 
-/** The commit of each repo in a tree of the mind's code, by the repo's path (tree.ts). */
+/** The commit of each repo in a tree of the mind's code, by the repo's path (core/lib/src/publication-check/tree.ts). */
 const TreeCommits = z.record(z.string(), z.string().min(1));
 
 /** The commit fact that asked for a publication: a push or a commit on a repo's `main`. */

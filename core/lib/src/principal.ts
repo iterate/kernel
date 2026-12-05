@@ -123,6 +123,9 @@ export type MindPerson = {
  *  member gets `x-itx-principal` beside it. */
 export const ITX_PERSON_HEADER = "x-itx-person";
 
+/** The cookie that says a member may be signed in at the issuer: no secret, and no proof. */
+export const MEMBER_HINT_COOKIE = "iterate-member";
+
 /** The longest name a person is shown by. */
 export const DISPLAY_NAME_MAX_CHARACTERS = 40;
 

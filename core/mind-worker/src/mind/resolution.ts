@@ -28,7 +28,7 @@ import {
   createResolutionCache,
   importedTopFolders,
   type SourceFiles,
-} from "../context/module-resolution.ts";
+} from "iterate/publication-check";
 import {
   keepModulesOfIdentity,
   keepResolvedMemoOf,

@@ -4,13 +4,10 @@
 // `"@repos/stdlib": "../stdlib"`, the folder next door, and an install links it. A publication
 // reads the entry repo, then each repo that the entry's imports reach, each at one commit. That
 // set of commits is what the mind runs.
-import {
-  importedTopFolders,
-  isOwnPackage,
-  type SourceFiles,
-} from "../context/module-resolution.ts";
+import { importedTopFolders, isOwnPackage, type SourceFiles } from "./module-resolution.ts";
 import { z } from "zod";
-import type { MindRepos } from "../config.ts";
+
+export type TreeEntry = { repo: string; module: string };
 
 /** The commit of each repo in a published tree, by the repo's path. */
 export type TreeCommits = Record<string, string>;
@@ -21,7 +18,7 @@ const REPOS_SCOPE = "@repos/";
 const folderOf = (repoPath: string) => repoPath.slice(REPOS.length);
 
 /** The module that the entry is in the tree: `config/worker.ts`. */
-export const entryModuleOf = (entry: MindRepos["entry"]) =>
+export const entryModuleOf = (entry: TreeEntry) =>
   `${folderOf(entry.repo)}/${entry.module}`;
 
 /** A TEST FILE IS NO PART OF THE MIND'S CODE: a file whose name is `<name>.test.<extension>`
@@ -35,7 +32,7 @@ export const isTestFile = (path: string) => /\.test\.[^./]+$/.test(path);
  *  below the repo's root whose package.json says `"iterate": { "importable": false }`
  *  (`isOwnPackage`). Every file under it, at any depth, is left out of the importer's tree, and
  *  its package.json alone stays: an import that names a file in it is refused at the
- *  publication, in words that say why (context/module-resolution.ts). The line is the folder's
+ *  publication, in words that say why (./module-resolution.ts). The line is the folder's
  *  own word. A package.json without it changes nothing, also when it does not parse: stdlib's
  *  `agent/` has one, and the mind's code imports its files. The repo's root package.json never
  *  counts, and the entry repo comes whole. This one function decides it, for the tree here and
@@ -56,11 +53,11 @@ export function leftOutOfAnImporter(
 /** ONE TREE OUT OF EACH REPO'S FILES, each repo under its own folder, and a `package.json` at the
  *  root that names the entry module. A test file (`isTestFile`) is left out, and so is a package
  *  of its own in a repo that is not the entry's (`leftOutOfAnImporter`). The loader reads that file for the entry and for npm
- *  packages (context/module-resolution.ts `readPackage`): the packages and the compatibility
+ *  packages (./module-resolution.ts `readPackage`): the packages and the compatibility
  *  flags are the entry repo's own, and no other repo's `package.json` counts. A line that names
  *  a repo (`reposNamedIn`) is left out: a repo is no npm package. */
 export function mergedTree(
-  entry: MindRepos["entry"],
+  entry: TreeEntry,
   filesByRepo: Record<string, SourceFiles>,
 ): SourceFiles {
   const tree: SourceFiles = {};
@@ -122,12 +119,28 @@ export function originBeside(entryOrigin: string | null, from: string): string |
   return new URL(from, entryOrigin.replace(/\/?$/, "/")).href.replace(/\/$/, "");
 }
 
+export class MissingRepoError extends Error {
+  readonly repoPath: string;
+  readonly importedBy: string | null;
+
+  constructor(repoPath: string, importedBy: string | null) {
+    super(
+      importedBy
+        ? `${importedBy} imports from ${repoPath}, which has no commit on main`
+        : `${repoPath} has no commit on main`,
+    );
+    this.name = "MissingRepoError";
+    this.repoPath = repoPath;
+    this.importedBy = importedBy;
+  }
+}
+
 /** THE TREE A PUBLICATION LOADS: the entry repo, and every repo that the code reached from the
  *  entry module imports from, found by reading. `commitOf` answers the commit to read of a repo,
  *  or null for a repo that has none. A repo that the code imports from and that has no commit is
  *  an error that names the importing file. */
 export async function gatheredTree(input: {
-  entry: MindRepos["entry"];
+  entry: TreeEntry;
   commitOf: (repoPath: string) => Promise<string | null>;
   /** `forImporter`: the repo is not the entry's, so the read may leave out what the tree leaves
    *  out of such a repo (`leftOutOfAnImporter`). A read that answers every file is as good. */
@@ -144,12 +157,7 @@ export async function gatheredTree(input: {
   const filesByRepo: Record<string, SourceFiles> = {};
   const read = async (repoPath: string, importedBy: string | null) => {
     const commitOid = await input.commitOf(repoPath);
-    if (!commitOid)
-      throw new Error(
-        importedBy
-          ? `${importedBy} imports from ${repoPath}, which has no commit on main`
-          : `${repoPath} has no commit on main`,
-      );
+    if (!commitOid) throw new MissingRepoError(repoPath, importedBy);
     commits[repoPath] = commitOid;
     filesByRepo[repoPath] = await input.filesOf(repoPath, commitOid, repoPath !== entry.repo);
   };

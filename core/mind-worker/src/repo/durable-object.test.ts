@@ -300,7 +300,7 @@ test("a commit's files are held as their bytes: a read decodes its file, and the
   expect(new Uint8Array(await new Response(bytes!.data).arrayBuffer())).toEqual(png);
   expect(bytes).toMatchObject({ size: png.byteLength });
   expect(git).toMatchObject({ packs });
-  // FOR AN IMPORTER a package of its own comes as its package.json alone (mind/tree.ts
+  // FOR AN IMPORTER a package of its own comes as its package.json alone (core/lib/src/publication-check/tree.ts
   // `leftOutOfAnImporter`); every other read has each of its files, and so has a read of the folder
   expect(await repo.facet.files({ ...at, forImporter: true })).toEqual(await repo.facet.files(at));
   const ownPackage = JSON.stringify({ iterate: { importable: false } });

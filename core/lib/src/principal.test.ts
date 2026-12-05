@@ -6,6 +6,7 @@ import {
   ITX_GRANT_HEADER,
   ITX_MIND_HEADER,
   ITX_PRINCIPAL_HEADER,
+  MEMBER_HINT_COOKIE,
   principalStampOf,
   serviceCallerOf,
   stampedCallerOf,
@@ -232,6 +233,10 @@ test("a grant beside a mind is a defect, and throws", () => {
     headers: { [ITX_MIND_HEADER]: JSON.stringify(MIND), [ITX_GRANT_HEADER]: "grant_1" },
   });
   expect(() => stampedCallerOf(request)).toThrow(/grant is stamped beside a mind/);
+});
+
+test("MEMBER_HINT_COOKIE is exported from iterate/principal", () => {
+  expect(MEMBER_HINT_COOKIE).toBe("iterate-member");
 });
 
 function stamped(header: string, value: unknown) {

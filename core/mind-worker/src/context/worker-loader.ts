@@ -24,7 +24,7 @@ import {
   resolveModules,
   type ResolutionCache,
   type ResolveOptions,
-} from "./module-resolution.ts";
+} from "iterate/publication-check";
 import type { LoadedTailProps } from "./loaded-tail.ts";
 import { SharedProductions } from "./shared-productions.ts";
 
@@ -127,8 +127,9 @@ function applySdkCompatibilityFlags(declared: string[] | undefined, where: strin
   return [...new Set([...base, ...SDK_REQUIRED_COMPATIBILITY_FLAGS])];
 }
 
-// Bump when a change here, in module-resolution.ts, or to sucrase or es-module-lexer, changes what a
-// source produces or which files a resolution reads: memos are kept under this format.
+// Bump when a change here, in core/lib/src/publication-check/module-resolution.ts, or to sucrase
+// or es-module-lexer, changes what a source produces or which files a resolution reads: memos are
+// kept under this format.
 const LOADED_CODE_FORMAT = 5;
 // The hash is kept, never the hashing under way: a promise belongs to the request that made it
 // (iterate/mind-identity-log `published`).

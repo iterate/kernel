@@ -20,7 +20,7 @@ import {
 } from "core-itx";
 import { MindContract, type MindState } from "./contract.ts";
 import { configPointer, type MindPublisher } from "./publication.ts";
-import { originBeside, reposNamedIn, treeKeyOf, type TreeCommits, isSiblingRepo } from "./tree.ts";
+import { originBeside, reposNamedIn, treeKeyOf, type TreeCommits, isSiblingRepo } from "iterate/publication-check";
 
 // a publication resolves its npm dependencies from esm.sh
 const PUBLICATION_BUDGET_MS = 60_000;
@@ -391,7 +391,7 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
    *  is somewhere to clone them from. First the repos that the deploy named (the kernel's, the
    *  entry repo and any that `--repo` named, each with its origin, and with its `ref` when the
    *  clone is of a branch or of one commit and not of the origin's main). Then the repos that the
-   *  entry repo's package.json names and the deploy did not (tree.ts `reposNamedIn`), each from
+   *  entry repo's package.json names and the deploy did not (core/lib/src/publication-check/tree.ts `reposNamedIn`), each from
    *  beside where the entry repo came from (`originBeside`).
    *  This runs while the mind is being born and never after: a repo that exists is never
    *  touched, and a created mind fetches nothing. One case is tried again: a repo with an origin

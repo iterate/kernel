@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { build as esbuild } from "esbuild";
 import { createCli } from "trpc-cli";
-import { PLATFORM_ENTRIES } from "../src/platform-entries.ts";
+import { PLATFORM_ENTRIES } from "iterate/publication-check";
 
 const root = path.resolve(import.meta.dirname, "..");
 
@@ -23,7 +23,7 @@ async function platformModules() {
         `platform-entry:${specifier}`,
       ]),
     ),
-    // what every loaded worker evaluates first (src/context/module-resolution.ts)
+    // what every loaded worker evaluates first (core/lib/src/publication-check/module-resolution.ts)
     "node_modules/.platform/loaded-worker": path.join(sdkDir, "loaded-worker.ts"),
   };
   const outdir = path.join(root, "src/generated/.platform-modules");

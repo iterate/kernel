@@ -10,7 +10,7 @@ import { expect, test, vi } from "vitest";
 import { newIdentityLog } from "../../../lib/src/test-support/identity-log.ts";
 import { MindContract, type MindState } from "./contract.ts";
 import { MindProcessor } from "./processor.ts";
-import { importedTopFolders } from "../context/module-resolution.ts";
+import { importedTopFolders } from "iterate/publication-check";
 import { admittedTree, type MindPublisher, type TreeReader } from "./publication.ts";
 
 test("a commit of a repo that the mind's code imports from publishes the newest commit of every repo of the tree, and names them", async () => {

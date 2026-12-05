@@ -19,7 +19,7 @@ export const MindRepos = z.object({
    *  names there, a branch as its ref (`refs/heads/<branch>`) or one commit by its whole id, which
    *  becomes the mind's own `main`. One whose `origin` is null is made empty and gets its first
    *  commit by a push. The mind's other repos are named by the entry repo's own package.json, and
-   *  are made at the same wake (mind/tree.ts `reposNamedIn`); a repo that is listed here is made
+   *  are made at the same wake (core/lib/src/publication-check/tree.ts `reposNamedIn`); a repo that is listed here is made
    *  as this list says, whatever that file says of it.
    *  A later deploy never touches a repo that exists: after birth a repo moves by git alone. */
   repos: z

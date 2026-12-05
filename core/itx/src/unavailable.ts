@@ -1,14 +1,13 @@
-import { codedError, errorCode, LOOP_LIMIT_HEADER, reportIssue } from "iterate/lib";
+import { errorCode, LOOP_LIMIT_HEADER, reportIssue } from "iterate/lib";
 import {
   failureKind,
   isPlatformFailureKind,
   logPlatformFailure,
   RETRY_AFTER_MS,
-  type PlatformFailureKind,
+  unavailableError,
 } from "iterate/platform-retry";
 
-export const unavailableError = (kind: PlatformFailureKind, message: string) =>
-  codedError("UNAVAILABLE", message, { kind, retryAfterMs: RETRY_AFTER_MS[kind] });
+export { unavailableError };
 
 export function unavailable(error: unknown): unknown {
   const kind = failureKind(error);

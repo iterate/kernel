@@ -285,8 +285,8 @@ export function namedReposOf(flags: readonly string[] | undefined) {
  *  (`--config-repo`), and each one that a `--repo /repos/<name>=<address>` names. An address may
  *  name a branch or one commit (`birthRepoOf`), and the mind's own `main` of that repo then
  *  starts there. Every other repo is named by the config repo's own package.json, and the
- *  mind clones those from beside `--config-repo`, at their `main` (core/mind-worker
- *  src/mind/tree.ts `originBeside`): a `--repo` wins for the path that it names, and that file
+ *  mind clones those from beside `--config-repo`, at their `main` (core/lib/src/publication-check/tree.ts
+ *  `originBeside`): a `--repo` wins for the path that it names, and that file
  *  says where the rest are. No address is used after the birth: from then on the repos are the
  *  mind's own.
  *
@@ -350,7 +350,7 @@ export function birthReposOf(input: {
 /** THE REPOS OF A BIRTH THAT A NEW MIND COULD NOT CLONE, each as its address and what git said:
  *  the ones that the deploy names, each at what it names of it (its main, a branch, one commit),
  *  and each repo that the config repo's package.json names and the deploy does not, from
- *  beside the config repo (core/mind-worker src/mind/tree.ts `reposNamedIn`, `originBeside`). A
+ *  beside the config repo (core/lib/src/publication-check/tree.ts `reposNamedIn`, `originBeside`). A
  *  mind clones with no credential, so this asks with none, and never at the terminal. Empty when
  *  the birth can clone every one. `dir` keeps the config repo's one commit. */
 export async function birthReposRefused(named: unknown, dir: string): Promise<string[]> {

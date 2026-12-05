@@ -3,6 +3,8 @@
 // (`retryPlatformFailures` on one of the named schedules, or a durable ladder's rung). The policy
 // and the sources it rests on: docs/engineering-invariants.md#failures-and-retries.
 
+import { codedError } from "./lib.ts";
+
 /** The five kinds of failure (docs/engineering-invariants.md#failures-and-retries): an expected
  *  outcome, coded (`refused`); a deploy's reset of a Durable Object or of D1 (`deploy-reset`);
  *  capnp's DISCONNECTED, "re-establish connections and try again" (`disconnected`); capnp's
@@ -24,6 +26,9 @@ export const RETRY_AFTER_MS: Record<PlatformFailureKind, number> = {
   disconnected: 1_000,
   overloaded: 10_000,
 };
+
+export const unavailableError = (kind: PlatformFailureKind, message: string) =>
+  codedError("UNAVAILABLE", message, { kind, retryAfterMs: RETRY_AFTER_MS[kind] });
 
 /** A failure's kind, read off what workerd and our own code stamp on it, then off the messages
  *  Cloudflare documents for failures that arrive without the stamp. */

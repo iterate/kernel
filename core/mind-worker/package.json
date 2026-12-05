@@ -12,7 +12,6 @@
     "@modelcontextprotocol/server": "catalog:",
     "capnweb": "catalog:",
     "core-itx": "workspace:*",
-    "es-module-lexer": "^2.1.0",
     "iterate": "workspace:*",
     "pako": "catalog:",
     "standardwebhooks": "catalog:",

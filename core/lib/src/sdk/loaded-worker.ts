@@ -1,5 +1,5 @@
 // sdk/loaded-worker.ts — THE PLATFORM HOST FOR EVERY LOADED MODULE.
-// `enteredThroughPlatform` (core/mind-worker/src/context/module-resolution.ts) generates
+// `enteredThroughPlatform` (core/lib/src/publication-check/module-resolution.ts) generates
 // `node_modules/.platform/entry.js`, which imports `hosts(code)` from here and exports:
 //   - `default` (`Stateless`, a `WorkerEntrypoint`) for `itx.workers.get` and `itx.run`
 //   - `Stateful` (a `DurableObject`) for `itx.facets.get`

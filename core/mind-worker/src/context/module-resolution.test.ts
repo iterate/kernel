@@ -10,7 +10,7 @@ import {
   readPackage,
   resolveModules,
   type ResolveOptions,
-} from "./module-resolution.ts";
+} from "iterate/publication-check";
 
 // A folder import loads every file under the folder as text, code too (a page's). A file there can
 // also be imported as code by another module: both must be loaded, in either order.

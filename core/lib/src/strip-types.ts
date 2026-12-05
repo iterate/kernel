@@ -1,5 +1,5 @@
 // strip-types.ts — THE ONE TYPE STRIPPER: the kernel's tree loader strips a `.ts` file of a mind's
-// repo with it (core/mind-worker src/context/module-resolution.ts), and a loaded Worker imports it
+// repo with it (core/lib/src/publication-check/module-resolution.ts), and a loaded Worker imports it
 // to serve TypeScript as the loader would run it (`import { stripTypes } from "iterate/strip-types"`).
 //
 // Sucrase (410 KB) is imported at the first ask, not with the module: an isolate that strips

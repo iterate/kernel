@@ -1,7 +1,7 @@
 // wasm-module.ts — a source that imports a `.wasm` file, resolved and loaded as the mind's loader
-// does it (../module-resolution.ts `resolveModules`, `loaderModules`), run in workerd by
+// does it (core/lib/src/publication-check/module-resolution.ts `resolveModules`, `loaderModules`), run in workerd by
 // ../module-resolution.test.ts. The source is the test's, as JSON in `SOURCE`.
-import { loaderModules, resolveModules, type SourceFiles } from "../module-resolution.ts";
+import { loaderModules, resolveModules, type SourceFiles } from "iterate/publication-check";
 
 type Env = { LOADER: WorkerLoader; SOURCE: string; COMPATIBILITY_DATE: string };
 

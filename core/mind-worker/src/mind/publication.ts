@@ -1,13 +1,17 @@
-// The probe admits a tree of the mind's repos (tree.ts): its entry module's default export is an
-// `RpcTarget` class, or a function of its capabilities, that constructs. Only the platform writes the pointer, `itx.config`
-// (caller.ts `refuseNonPlatformWrites`).
+// The probe admits a tree of the mind's repos (core/lib/src/publication-check/tree.ts): its entry
+// module's default export is an `RpcTarget` class, or a function of its capabilities, that
+// constructs. Only the platform writes the pointer, `itx.config` (caller.ts `refuseNonPlatformWrites`).
 import type { ItxExpression } from "iterate/expression";
 import type { StreamEventInput } from "iterate/stream/processor";
 import { z } from "zod";
 import type { WorkerManifest } from "core-itx";
 import { MindRepos } from "../config.ts";
-import { readPackage } from "../context/module-resolution.ts";
-import { gatheredTree, type TreeCommits } from "./tree.ts";
+import {
+  gatheredTree,
+  PROBE_MODULE,
+  resolvePublicationModules,
+  type TreeCommits,
+} from "iterate/publication-check";
 
 // Files by path: text, or `{ base64 }` for a file that is not text. One repo's at a commit, or
 // the tree of several repos.
@@ -56,7 +60,7 @@ export type MindPublisher = {
 export type TreeReader = {
   head: MindPublisher["head"];
   files(repoPath: string, commitOid: string, forImporter: boolean): Promise<RepoFiles>;
-  /** `importedTopFolders` (context/module-resolution.ts). */
+  /** `importedTopFolders` (core/lib/src/publication-check/module-resolution.ts). */
   importedFolders(
     files: RepoFiles,
     entry: string,
@@ -96,31 +100,31 @@ export async function probedConfig(
   modules: WorkerManifest["modules"];
   missing: ConfigMethod[];
 }> {
-  const { entry } = readPackage(files, "the mind's code");
-  if (Object.hasOwn(files, PROBE_MODULE))
-    throw new Error(`${PROBE_MODULE} is the platform's publication probe: rename that file`);
   using resolver = await publisher.resolution(files);
   // The entry must load. Any other file at a repo's root is one of the mind's modules only when
   // it loads as a Worker's module: a script for a laptop that sits there is left out, and no
   // facet's class can live in it.
-  const candidates = publishedModules(files).filter((module) => module !== entry);
-  const found = await resolver.identitiesOf([...candidates, entry]);
-  const identityOf = (module: string) => found[module] ?? { error: "it was not resolved" };
-  const ofEntry = identityOf(entry);
-  if ("error" in ofEntry) throw new Error(ofEntry.error);
-  const identities: (readonly [string, string])[] = [[entry, ofEntry.identity]];
-  for (const module of candidates) {
-    const answer = identityOf(module);
-    if ("identity" in answer) identities.push([module, answer.identity]);
-    else
-      console.info({
-        event: "mind.file-is-no-module",
-        namespace: "mind",
-        message: "a file at a repo's root does not load as a Worker's module, so it is not one of the mind's modules",
-        module,
-        error: answer.error,
-      });
-  }
+  const { entry, entryValue, resolved, skipped } = await resolvePublicationModules<string>(
+    files,
+    async (modules) => {
+      const found = await resolver.identitiesOf(modules);
+      return Object.fromEntries(
+        Object.entries(found).map(([module, answer]) => [
+          module,
+          "identity" in answer ? { value: answer.identity } : { error: answer.error },
+        ]),
+      );
+    },
+  );
+  for (const { module, error } of skipped)
+    console.info({
+      event: "mind.file-is-no-module",
+      namespace: "mind",
+      message: "a file at a repo's root does not load as a Worker's module, so it is not one of the mind's modules",
+      module,
+      error,
+    });
+  const identities: (readonly [string, string])[] = [[entry, entryValue], ...resolved];
   const modules = identities.map(([module]) => module);
   const probe = probeModule(entry, modules);
   await resolver.keepProbeResolved(PROBE_MODULE, probe);
@@ -235,8 +239,6 @@ export function configPointer(
   ];
 }
 
-const PROBE_MODULE = ".iterate-publication-probe.js";
-
 /** The two methods of a config's default export (iterate/sdk). The loader never type-checks,
  *  so a commit may lack one: it is published, and `mind/worker-updated` names what it lacks, once
  *  for the commit. */
@@ -254,18 +256,6 @@ const ProbeAnswer = z.object({
   /** Each module but the entry that threw when the probe imported it, with what it threw. */
   threw: z.record(z.string(), z.string()).default({}),
 });
-
-// The modules a facet's class may live in: those at the root of each repo of the tree
-// (`stdlib/agents.ts`), and each app's backend inside a repo (`config/apps/<name>/backend.ts`). Not
-// every file: the probe loads each one, and a page's script is not a Worker's module. A test is
-// not one either: it imports what a Worker has not got.
-function publishedModules(files: RepoFiles): string[] {
-  return Object.keys(files)
-    .filter((path) => /\.(ts|mts|js|mjs)$/.test(path) && !path.endsWith(".d.ts"))
-    .filter((path) => !/\.test\.[a-z]+$/.test(path))
-    .filter((path) => /^[^/]+\/([^/]+|apps\/[^/]+\/backend\.[a-z]+)$/.test(path))
-    .sort();
-}
 
 function probeModule(entry: string, modules: string[]): string {
   const others = modules.filter((module) => module !== entry);

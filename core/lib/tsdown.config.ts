@@ -55,6 +55,7 @@ export default defineConfig([
       "compatibility-date": "src/compatibility-date.ts",
       "package-builds": "src/package-builds.ts",
       "platform-retry": "src/platform-retry.ts",
+      "publication-check": "src/publication-check/index.ts",
       "strip-types": "src/strip-types.ts",
       oauth: "src/client/oauth.ts",
       "standalone-page": "src/standalone-page.ts",

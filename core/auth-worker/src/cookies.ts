@@ -1,12 +1,11 @@
 import { waitUntil } from "cloudflare:workers";
 import { cookieValueOf } from "iterate/lib";
-import type { SignInMethod } from "iterate/principal";
+import { MEMBER_HINT_COOKIE, type SignInMethod } from "iterate/principal";
 import { jwtVerify, SignJWT } from "jose";
 import { z } from "zod";
 import type { AccountFacts } from "./account-facts.ts";
 import { isBlocked } from "./blocked.ts";
 import { zoneOf } from "iterate/mind-config";
-import { MEMBER_HINT_COOKIE } from "iterate/workers";
 import { configOf, type Env, issuerOf } from "./env.ts";
 
 // A browser's session at the issuer is a row of `browser_sessions` (../migrations/0011), and its
