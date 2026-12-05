@@ -25,6 +25,7 @@ import { matchFetchRoute } from "./fetch-routes.ts";
 import { contexts } from "./host.ts";
 import { statelessExpressionFetch } from "./iterate-context.ts";
 import { personItxSession } from "./person-context.ts";
+import { shareItxSession } from "./shares.ts";
 import { serveSession } from "./session.ts";
 import { expressionFetchErrorAnswer, failedPageAnswer } from "./unavailable.ts";
 
@@ -141,7 +142,12 @@ export async function serveHostRequest(args: {
     resolveItxExpression(() => rules, ingress, implicitRootsAt("/"));
     // THE PAGE'S ITX IS ANSWERED HERE, AND THE MIND'S CODE IS NOT CALLED FOR IT: that call was
     // most of the time a page waited for its socket.
-    if (pathname === ITX_SOCKET_PATH) return await itxSession(args);
+    if (pathname === ITX_SOCKET_PATH) {
+      const share = new URL(request.url).searchParams.get("share");
+      return share === null
+        ? await itxSession(args)
+        : shareItxSession({ ctx, request: args.request, path: share });
+    }
     // A GRACE PATH, to go once no mind's page dials it: `/itx` is what pages dialled before
     // `ITX_SOCKET_PATH` (a mind born from an older config template, a page on an older stdlib
     // build). Only a member's upgrade is taken: `/itx` of anyone else is the app's.

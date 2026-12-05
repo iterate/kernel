@@ -5,11 +5,21 @@
 //                                        socket, the socket's main is what the thing's open()
 //                                        answered; else what the open did, as JSON
 //   /join?path=&secret=&actor=&name=     a person's join of a share's link, as JSON
+//   /socket?path=&actor=&name=[&anon]   a person's socket of the share at `path`, as the host serves
+//                                        it (`shareItxSession`), the upgrade stamped as the boundary
+//                                        stamps it; `anon`: no one signed in
 //   /signed?path=                        a member's signed share/created at `path`, as the auth
 //                                        Worker's answer is appended (core/mind-worker `Mind.append`)
 import { env, WorkerEntrypoint } from "cloudflare:workers";
 import { newWebSocketRpcSession } from "capnweb";
-import { contextAt, defineItxHost, joinShare, openShare, serveSession } from "core-itx";
+import {
+  contextAt,
+  defineItxHost,
+  joinShare,
+  openShare,
+  serveSession,
+  shareItxSession,
+} from "core-itx";
 import type { Person } from "iterate/principal";
 import { errorCode } from "iterate/lib";
 import { z } from "zod";
@@ -121,6 +131,19 @@ export default class Mind extends WorkerEntrypoint {
           ),
         ),
       );
+    }
+    if (pathname === "/socket") {
+      const host = "https://mind.example";
+      const headers = new Headers({ upgrade: "websocket", origin: host });
+      if (!searchParams.has("anon")) {
+        headers.set("x-itx-person", JSON.stringify(personOf(searchParams)));
+        headers.set("x-itx-expires", String(Math.floor(Date.now() / 1000) + 3600));
+      }
+      return shareItxSession({
+        ctx: this.ctx,
+        request: new Request(`${host}/.iterate/itx?share=${encodeURIComponent(path)}`, { headers }),
+        path,
+      });
     }
     if (pathname !== "/share") return new Response("no such route", { status: 404 });
     const opened = openShare({ ctx: this.ctx, path, person: personOf(searchParams) });

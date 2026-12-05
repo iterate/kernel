@@ -5,6 +5,7 @@
 //   events.iterate.com/share/joined   {person}, the kernel's own fact
 // A share is one context, `/shares<the shared path>/<id>`, and its log is the whole of it.
 import { z } from "zod";
+import { resolveContextPath } from "./lib.ts";
 import type { Person } from "./principal.ts";
 import type { StreamEvent } from "./stream/processor.ts";
 
@@ -114,8 +115,10 @@ export function shareProblem(path: string, created?: ShareCreated): string | und
     return `${path} is no share: a share is at /shares<path>/<id>`;
   if (segments[1] === "users" && segments.length <= 4)
     return `${path}: /users and /users/<id> are shared by no one`;
-  const shared = (created?.args as { path?: unknown } | undefined)?.path;
-  if (typeof shared === "string" && /^\/users(\/[^/]+)?\/?$/.test(shared))
+  const asked = (created?.args as { path?: unknown } | undefined)?.path;
+  // as a `cd` reads it: "", "//" and "/users//" are "/" and "/users"
+  const shared = typeof asked === "string" ? resolveContextPath("/", asked) : undefined;
+  if (shared && /^\/users(\/[^/]+)?$/.test(shared))
     return `${path}: /users and /users/<id> are shared by no one`;
   if (shared === "/")
     return `${path}: a share of / is the whole mind: share the mind, which a member signs`;

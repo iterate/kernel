@@ -133,6 +133,60 @@ test(
   },
 );
 
+test(
+  "a share's socket: its door opens the thing for who holds the share, a link's secret goes in join(), and the socket closes at a share/ended that counts and at until",
+  { timeout: 120_000 },
+  async () => {
+    await using runtime = await mind();
+    const member = session<Member>(runtime.ws("/member"));
+    await member
+      .cd(ROOM)
+      .facets.get("room", { source: { "worker.js": runtime.thing }, cacheKey: "room", className: "Room" })
+      .hello();
+    const S1 = "/shares/rooms/a/sock";
+    await member.cd(S1).append({ type: CREATED, payload: share() });
+
+    // no one signed in gets no socket
+    expect((await fetch(runtime.http(`/socket?path=${S1}&anon`))).status).toBe(401);
+
+    const ada = socket<Door>(runtime.ws(`/socket?path=${S1}&actor=${ADA.actor}&name=Ada`));
+    expect(await ada.main.whoami()).toEqual({ person: ADA, share: S1 });
+    const thing = ada.main.open();
+    await thing.append("by the socket");
+    expect(
+      (await member.cd(ROOM).readEvents(0, 100)).events
+        .filter(({ type }) => type === "demo/shared")
+        .map(({ source }) => source.onBehalfOf),
+    ).toEqual([{ principal: ADA, grant: `share:${S1}` }]);
+
+    // the holder's own end counts for nothing; a member's closes the socket, pushed
+    await thing.endBySession();
+    expect(await thing.told()).toMatchObject({ share: S1 });
+    await member.cd(S1).append({ type: ENDED, payload: {} });
+    expect(await ada.closed).toEqual({ code: 1008, reason: "this share has ended" });
+
+    // AT UNTIL
+    const S2 = "/shares/rooms/a/until";
+    await member.cd(S2).append({ type: CREATED, payload: share({ until: Date.now() + 2_000 }) });
+    const bob = socket<Door>(runtime.ws(`/socket?path=${S2}&actor=usr_bob&name=Bob`));
+    await bob.main.open().told();
+    expect(await bob.closed).toEqual({ code: 1008, reason: "this share's time is over" });
+
+    // A LINK: open refuses before the join, join takes the secret alone
+    const S3 = "/shares/rooms/a/link";
+    await member.cd(S3).append({
+      type: CREATED,
+      payload: share({ to: { link: "once", hash: await hashOf("the secret") } }),
+    });
+    const cy = socket<Door>(runtime.ws(`/socket?path=${S3}&actor=usr_cy&name=Cy`));
+    await expect(cy.main.open()).rejects.toThrow(/no share of yours/);
+    await expect(cy.main.join("not it")).rejects.toThrow(/no share of yours/);
+    expect(await cy.main.join("the secret").told()).toMatchObject({ share: S3 });
+    const dee = socket<Door>(runtime.ws(`/socket?path=${S3}&actor=usr_dee&name=Dee`));
+    await expect(dee.main.join("the secret")).rejects.toThrow(/no share of yours/);
+  },
+);
+
 type Event = { type: string; payload: unknown; source: { onBehalfOf?: object } };
 type Member = {
   cd(path: string): Member;
@@ -140,7 +194,13 @@ type Member = {
   readEvents(afterOffset: number, limit: number): Promise<{ events: Event[] }>;
   facets: { get(name: string, spec: unknown): { hello(): Promise<string> } };
 };
+type Door = {
+  whoami(): Promise<unknown>;
+  open(): Shared;
+  join(secret: string): Shared;
+};
 type Shared = {
+  endBySession(): Promise<void>;
   told(): Promise<unknown>;
   append(text: string): Promise<void>;
   wholeByMind(text: string): Promise<string>;
@@ -149,6 +209,15 @@ type Shared = {
   shareBySession(path: string, payload: object): Promise<void>;
   shareThroughFacet(path: string, payload: object): Promise<void>;
 };
+
+/** A session whose socket's close is told. */
+function socket<Main>(address: string) {
+  const ws = new WebSocket(address);
+  const closed = new Promise<{ code: number; reason: string }>((resolve) =>
+    ws.addEventListener("close", ({ code, reason }) => resolve({ code, reason })),
+  );
+  return { main: newWebSocketRpcSession<never>(ws) as unknown as Main, closed };
+}
 
 function session<Main>(address: string): Main {
   return newWebSocketRpcSession<never>(new WebSocket(address)) as unknown as Main;
@@ -209,6 +278,7 @@ async function mind() {
   return {
     thing,
     ws: (route: string) => `${origin.replace(/^http/, "ws")}${route}`,
+    http: (route: string) => `${origin}${route}`,
     open: (path: string, actor: string, more = "") =>
       json(`/share?path=${encodeURIComponent(path)}&actor=${actor}&name=${actor}${more}`),
     join: (path: string, secret: string, actor: string) =>

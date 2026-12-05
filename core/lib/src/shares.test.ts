@@ -122,5 +122,9 @@ test("a share is at /shares<path>/<id>, and /users and /users/<id> themselves ar
   expect(shareProblem("/shares/s1", args("/users"))).toMatch(/shared by no one/);
   expect(shareProblem("/shares/s1", args("/users/usr_1/home"))).toBeUndefined();
   expect(shareProblem("/shares/s1", args("/"))).toMatch(/share the mind/);
+  for (const path of ["", "//", "/./", "users/.."])
+    expect(shareProblem("/shares/s1", args(path))).toMatch(/share the mind/);
+  for (const path of ["/users//", "users/usr_1/", "/users/usr_1/home/.."])
+    expect(shareProblem("/shares/s1", args(path))).toMatch(/shared by no one/);
   expect(shareProblem("/shares/s1", { ...created } as never)).toBeUndefined();
 });

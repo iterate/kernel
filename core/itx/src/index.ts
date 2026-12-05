@@ -15,7 +15,7 @@ export type { LentFetchHolder } from "./context/fetch-upgrade.ts";
 export { verifyOnBehalfOf } from "./on-behalf-of.ts";
 export { sessionContext } from "./iterate-context.ts";
 export { serveSession } from "./session.ts";
-export { joinShare, openShare } from "./shares.ts";
+export { joinShare, openShare, shareItxSession } from "./shares.ts";
 export { fetchUpgradeLegResponse, mcpRunRequest, serveHostRequest } from "./serve-host.ts";
 export type { MCPServerAsked } from "./serve-host.ts";
 export {

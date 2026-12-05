@@ -36,6 +36,11 @@ class Shared extends RpcTarget {
     using itx = itxScope(this.#opened.itx);
     await itx.cd(path).append({ type: "events.iterate.com/share/created", payload });
   }
+  // the holder's own end of the share, through the session's handle
+  async endBySession() {
+    using itx = itxScope(this.#opened.itx);
+    await itx.cd(this.#opened.share).append({ type: "events.iterate.com/share/ended", payload: {} });
+  }
   // the same, by a facet's person method that the session's handle calls
   async shareThroughFacet(path, payload) {
     using itx = itxScope(this.#opened.itx);

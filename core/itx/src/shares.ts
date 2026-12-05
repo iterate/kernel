@@ -1,9 +1,10 @@
 // shares.ts — A SHARE, OPENED (designs/the-frame-shares-and-the-session-call.md of the task board,
 // K1): the kernel's reads and writes of a share's log, by the rules of iterate/shares. A raw append
 // writes share/created and share/ended: what a share may be is checked here, when one is opened.
+import { RpcStub, RpcTarget } from "capnweb";
 import { normalizedItxExpression } from "iterate/expression";
 import { codedError, errorCode } from "iterate/lib";
-import type { Person, Principal } from "iterate/principal";
+import { stampedExpiryOf, stampedPersonOf, type Person, type Principal } from "iterate/principal";
 import {
   holds,
   isLive,
@@ -21,7 +22,9 @@ import { DurableObjectNameCodec } from "./context/paths.ts";
 import { contextReach } from "./context/stateless-context.ts";
 import { isLoadedWorkerPlatformFailure } from "./context/worker-loader.ts";
 import { contextAt, contexts, itxEntrypointFor, itxLoader, shareSessionEntrypoint } from "./host.ts";
+import { disposeRpcStub } from "./context/rpc-stubs.ts";
 import { principalOf } from "./person-context.ts";
+import { type SessionTeardown, serveSession } from "./session.ts";
 
 async function readShare(path: string, cause: Cause): Promise<Share | undefined> {
   const events: StreamEvent[] = [];
@@ -140,5 +143,114 @@ export async function openShare(args: {
   } catch (error) {
     if (isLoadedWorkerPlatformFailure(error)) prepared.retire();
     throw error;
+  }
+}
+
+// The longest delay a timer takes (2^31 − 1 ms).
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/** A PERSON'S SOCKET OF A SHARE (`/.iterate/itx?share=<path>` of a host that serves a member's
+ *  socket, ./serve-host.ts): its main is a door, `whoami()`, `open()` and `join(secret)`, and the
+ *  last two answer the share's thing's target. So a link's secret never goes in a URL. The person
+ *  is the one the boundary stamped on the upgrade, and the socket opens from a page of this host
+ *  alone. It closes when their sign-in ends, at the share's `until`, and at a share/ended that
+ *  counts, which a live subscription of the share's log pushes. */
+export function shareItxSession(args: {
+  ctx: ExecutionContext;
+  request: Request;
+  path: string;
+}): Response {
+  const { ctx, request, path } = args;
+  const url = new URL(request.url);
+  const person = stampedPersonOf(request);
+  const endsAt = stampedExpiryOf(request);
+  if (!person || !endsAt)
+    return new Response("Sign in\n", {
+      status: 401,
+      headers: {
+        "WWW-Authenticate": 'Bearer realm="iterate", scope="identity"',
+        "Cache-Control": "no-store",
+      },
+    });
+  if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
+    return new Response("Open this path as a WebSocket: it is a share's socket.\n", {
+      status: 426,
+      headers: { upgrade: "websocket" },
+    });
+  if (request.headers.get("origin") !== url.origin)
+    return new Response("This socket opens from a page of this host alone\n", { status: 403 });
+  if (shareProblem(path)) return new Response(`${shareProblem(path)}\n`, { status: 404 });
+  return serveSession(ctx, {
+    caller: { principal: null },
+    endsAt,
+    endReason: "the sign-in for this session ended: sign in again",
+    path,
+    root: (context, teardown, end) => new ShareDoor({ ctx, path, person, context, teardown, end }),
+  });
+}
+
+type DoorArgs = {
+  ctx: ExecutionContext;
+  path: string;
+  person: Person;
+  context: { subscribe(input: object): Promise<unknown> };
+  teardown: SessionTeardown;
+  end: (code: number, reason: string) => void;
+};
+
+class ShareDoor extends RpcTarget {
+  readonly #args: DoorArgs;
+  #opened?: Promise<unknown>;
+  constructor(args: DoorArgs) {
+    super();
+    this.#args = args;
+  }
+  whoami() {
+    return { person: principalOf(this.#args.person), share: this.#args.path };
+  }
+  async join(secret: unknown) {
+    if (typeof secret !== "string") throw codedError("INVALID_INPUT", "join(secret): a string");
+    const { path, person } = this.#args;
+    await joinShare({ path, secret, person });
+    return this.open();
+  }
+  open() {
+    // one target for the socket: a second open answers the first's
+    return (this.#opened ??= this.#open().catch((error: unknown) => {
+      this.#opened = undefined;
+      throw error;
+    }));
+  }
+  async #open() {
+    const { ctx, path, person, context, teardown, end } = this.#args;
+    const { main, share } = await openShare({ ctx, path, person });
+    teardown.add("share/main", { dispose: () => disposeRpcStub(main) });
+    const { until } = share.created;
+    // a timer waits 2^31 − 1 ms at most: a later until is armed again at that end
+    const arm = (at: number) => {
+      const left = at - Date.now();
+      const timer = setTimeout(
+        () => (left > MAX_TIMER_MS ? arm(at) : end(1008, "this share's time is over")),
+        Math.max(0, Math.min(left, MAX_TIMER_MS)),
+      );
+      teardown.add("share/until", { dispose: () => clearTimeout(timer) });
+    };
+    if (until !== null) arm(until);
+    // From the log's start: an end that came after the open's read is not missed.
+    await context
+      .subscribe({
+        consumes: [SHARE_ENDED],
+        afterOffset: 0,
+        target: new RpcStub((events: StreamEvent[]) => {
+          if (events.some((event) => event.type === SHARE_ENDED && mintsAShare(event.source)))
+            end(1008, "this share has ended");
+        }),
+      })
+      .catch((error: unknown) => {
+        teardown.dispose("share/until");
+        teardown.dispose("share/main");
+        throw error;
+      });
+    return main;
   }
 }

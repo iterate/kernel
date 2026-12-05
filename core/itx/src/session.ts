@@ -27,7 +27,12 @@ export function serveSession(
     // Told of each message the client sends on a socket. A reason it answers ends the session.
     onFrame?: () => string | void | Promise<string | void>;
     // `teardown` ends with the session: a lend made through another caller on it ends with it too.
-    root?: (context: IterateContextRpcTarget, teardown: SessionTeardown) => RpcTarget;
+    // `end` closes the socket and ends the session, as its credential's end does.
+    root?: (
+      context: IterateContextRpcTarget,
+      teardown: SessionTeardown,
+      end: (code: number, reason: string) => void,
+    ) => RpcTarget;
     // THE SESSION'S CALLS ARE RESOLVED HERE, IN THIS INVOCATION, as loaded code's are
     // (./iterate-context.ts `statelessReach`): a worker's verb (`itx.config.<method>`) and a
     // portable root run with no context's Durable Object on their way, and only a call into a
@@ -48,7 +53,8 @@ export function serveSession(
     session.caller,
     session.stateless && sessionStatelessReach(namespace, ctx),
   );
-  const root = session.root?.(context, teardown) ?? context;
+  const root =
+    session.root?.(context, teardown, (code, reason) => closeAndEnd(code, reason)) ?? context;
   const pair = new WebSocketPair();
   const [client, server] = [pair[0], pair[1]];
   server.accept();
