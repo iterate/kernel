@@ -24,7 +24,7 @@ import {
   registerPipelinedRpcBrand,
   registerRpcSessionBrand,
 } from "./context/dispatch.ts";
-import type { Caller, MemberOfRequest } from "./caller.ts";
+import type { Caller, MemberOfRequest, PersonOfRequest } from "./caller.ts";
 import {
   activeTraceparent,
   mergeWireContextIntoCaller,
@@ -71,6 +71,7 @@ import type { BuiltInScope } from "./context/built-ins.ts";
 import { statelessResolverFor } from "./context/stateless-context.ts";
 import { DurableObjectNameCodec, type DurableObjectAddress } from "./context/paths.ts";
 import { SessionTeardown } from "./session.ts";
+import { personViewOfRequest, type PersonContextRpcTarget } from "./person-context.ts";
 import { contextStub } from "./context-stub.ts";
 import { expressionFetchErrorAnswer } from "./unavailable.ts";
 
@@ -792,6 +793,9 @@ export class ItxEntrypoint extends cloudflareWorkers.WorkerEntrypoint<
     // The member whose request loaded code serves: this handle is their own reach, as their
     // page's socket is (serve-host.ts `itxSession`).
     member?: MemberOfRequest;
+    // The person whose request loaded code serves: this handle answers their view of one
+    // context alone (`personView`).
+    person?: PersonOfRequest;
   }
 > {
   get(cause?: unknown): IterateContextRpcTarget {
@@ -835,9 +839,23 @@ export class ItxEntrypoint extends cloudflareWorkers.WorkerEntrypoint<
     );
   }
 
+  /** The view of the context at `path` of the person whose request loaded code serves
+   *  (./person-context.ts `personViewOfRequest`). */
+  personView(path: unknown, options?: unknown): Promise<PersonContextRpcTarget> {
+    const { person } = this.ctx.props;
+    if (!person)
+      return Promise.reject(
+        codedError("FORBIDDEN", "personView: this handle serves no person's request"),
+      );
+    return personViewOfRequest({ ctx: this.ctx, visitor: person, path, options });
+  }
+
   #caller(address: DurableObjectAddress, cause: Cause | undefined): Caller {
-    const { onBehalfOf, member } = this.ctx.props;
+    const { onBehalfOf, member, person } = this.ctx.props;
     if (member) return memberCallerOf(member, cause, Date.now());
+    // the person's handle reads nothing as this code: `personView` is all of it
+    if (person)
+      throw codedError("FORBIDDEN", "a person's handle answers personView(path) alone");
     return {
       principal: null,
       cause: cause || newChain("loaded code"),

@@ -776,8 +776,30 @@ test.for<{ who: string; caller: Parameters<typeof serveHostRequest>[0]["caller"]
   },
 );
 
-test("a member's reach goes to no fetch of a fetch route's target, and none of loaded code or of a member's own call", async () => {
+test.for<{ who: string; caller: Parameters<typeof serveHostRequest>[0]["caller"]; person: object | null }>([
+  { who: "a member", caller: { principal: MEMBER_OF_FILE(), grant: "grant_1", person: OWNER }, person: { principal: MEMBER_OF_FILE(), grant: "grant_1", person: OWNER } },
+  { who: "a person who is no member", caller: { principal: null, person: VISITOR }, person: { principal: null, person: VISITOR } },
+  { who: "a guest", caller: { principal: null, person: GUEST_OF_FILE() }, person: { principal: null, person: GUEST_OF_FILE() } },
+  { who: "another mind", caller: { principal: null, mind: MIND_OF_FILE() }, person: null },
+  { who: "nobody", caller: { principal: null }, person: null },
+])(
+  "the config's fetch of $who's request, and the app's that it hands on to, get the person's view handle for anyone signed in",
+  async ({ caller, person }) => {
+    personsGiven.length = 0;
+    await (await handedOn({ ...FORGED }, caller)).text();
+    const view = (appPage: string) => ({
+      iterateContextName: DurableObjectNameCodec.stringify("/"),
+      person: { ...person, appPage, endsAt: expect.any(Number) },
+    });
+    expect(personsGiven).toEqual(
+      person ? [view("guestbook.example.org"), view("app.example.org")] : [null, null],
+    );
+  },
+);
+
+test("neither a member's reach nor a person's view goes to a fetch of a fetch route's target, of loaded code or of a member's own call", async () => {
   membersGiven.length = 0;
+  personsGiven.length = 0;
   const member = { principal: MEMBER_OF_FILE(), grant: "grant_1", person: OWNER };
   await (
     await serveHostRequest({ ctx, request: new Request("https://routed.example.org/post"), caller: member })
@@ -791,6 +813,7 @@ test("a member's reach goes to no fetch of a fetch route's target, and none of l
   });
   await asMember.invoke(["itx", "workers", ["get", SPEC], ["fetch", forgedRequest()]]);
   expect(membersGiven).toEqual([null, null, null]);
+  expect(personsGiven.slice(-3)).toEqual([null, null, null]);
 });
 
 test("a call through a member's reach is the member's, marked with the host they came through, until it ends", () => {
@@ -950,9 +973,13 @@ defineItxHost({
       loaderId: "loader-1",
       load: () =>
         ({
-          getEntrypoint: (_: unknown, { props }: { props: { member?: { minted: object } } }) => ({
+          getEntrypoint: (
+            _: unknown,
+            { props }: { props: { member?: { minted: object }; person?: { minted: object } } },
+          ) => ({
             fetch: async (request: Request) => {
               membersGiven.push(props.member?.minted ?? null);
+              personsGiven.push(props.person?.minted ?? null);
               return answerOf(request);
             },
           }),
@@ -1318,6 +1345,8 @@ async function handsOn(request: Request) {
 /** What each loaded worker's `fetch` here got as its member's reach (`ItxEntrypoint`'s props), or
  *  null. */
 const membersGiven: (object | null)[] = [];
+/** The same, of a person's view (`ItxEntrypoint`'s `person` prop). */
+const personsGiven: (object | null)[] = [];
 
 /** The signed visitor on each Request that the host's egress got here. */
 const egressedVisitors: (string | null)[] = [];

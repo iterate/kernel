@@ -19,6 +19,7 @@ import {
   stampCaller,
   type Caller,
   type MemberOfRequest,
+  type PersonOfRequest,
 } from "../caller.ts";
 import { askerOfWorkerCall, verifyOnBehalfOf, type OnBehalfOf } from "../on-behalf-of.ts";
 import { TARGET_FAILURE_CODES } from "../stream/subscription-delivery.ts";
@@ -204,9 +205,9 @@ export interface BuildBuiltInsDeps {
     dbBytesAfter: number;
   };
   claimFacetAlarm: (name: string, at: number | null) => void;
-  // `config`: the loopback of the mind's published config (`Caller.config`). `member`: a member's
-  // own reach, for the request of theirs that loaded code serves
-  itxEntrypoint: (config?: boolean, member?: MemberOfRequest) => Fetcher;
+  // `config`: the loopback of the mind's published config (`Caller.config`). `visitor`: a member's
+  // own reach, or a person's view, for the request of theirs that loaded code serves
+  itxEntrypoint: (config?: boolean, visitor?: VisitorOfRequest) => Fetcher;
   itx: LibraryItx;
   // absent in the stateless resolver, which sends a call to a root that needs them to the context
   connections?: Connections;
@@ -721,7 +722,7 @@ type SignedRequestOutcome = { status: number } | { threw: string };
 export function workersRoot(deps: {
   path: string;
   iterateContextName: string;
-  itxEntrypoint: (config?: boolean, member?: MemberOfRequest) => Fetcher;
+  itxEntrypoint: (config?: boolean, visitor?: VisitorOfRequest) => Fetcher;
   invoke: (call: ItxExpression) => Promise<unknown>;
   caller: () => Caller;
   delivery: () => string | undefined;
@@ -794,14 +795,14 @@ export function workersRoot(deps: {
                     ),
               ]
             : callArgs;
-        const member =
+        const handed =
           method === "fetch"
-            ? memberOfHandedFetch(
+            ? visitorOfHandedFetch(
                 visitor ?? (deps.caller().serveToken ? deps.caller() : undefined),
                 args[0] as Request,
                 Date.now(),
               )
-            : undefined;
+            : {};
         // one-event hooks are the delivery loop's to call, as a subscriber's `deliverEvent` is
         if (method === "deliverEvent" || method === "processEvent")
           await assertDeliveryCaller(
@@ -845,7 +846,12 @@ export function workersRoot(deps: {
             const entrypoint = load().getEntrypoint(undefined, {
               props: {
                 itx: deps.itxEntrypoint(named?.vouched),
-                ...(member && { member: deps.itxEntrypoint(false, member) }),
+                ...(handed.member && {
+                  member: deps.itxEntrypoint(false, { member: handed.member }),
+                }),
+                ...(handed.person && {
+                  person: deps.itxEntrypoint(false, { person: handed.person }),
+                }),
                 ...(spec.className && { export: spec.className }),
                 ...(spec.props !== undefined && { props: spec.props }),
               },
@@ -909,30 +915,35 @@ export function workersRoot(deps: {
   };
 }
 
-/** THE MEMBER WHOSE REQUEST THE PLATFORM HANDS TO LOADED CODE, or none: the visitor of the
- *  Request of the ingress row's target (the call has `Caller.serveToken`), or the one that
+/** WHO THE PLATFORM HANDS A REQUEST OF TO LOADED CODE, or nobody: the visitor of the Request
+ *  of the ingress row's target (the call has `Caller.serveToken`), or the one that
  *  `fetchAsVisitor` read off the platform's signed word. Never the caller of any other `fetch`:
- *  a member's script that fetches a worker gives that worker none of the member's reach. A guest,
- *  another mind and a person who is no member get none. The worker gets the member's own reach
- *  as a prop beside its own (iterate/sdk `getMemberItx`), for `MEMBER_OF_REQUEST_MS`. */
-function memberOfHandedFetch(
+ *  a member's script that fetches a worker gives that worker none of the member's reach. The
+ *  worker gets, as props beside its own reach, for `VISITOR_OF_REQUEST_MS`: a member's own reach
+ *  (iterate/sdk `getMemberItx`), and anyone signed in their view of one context, which the app
+ *  names (`getPersonItx`). Another mind that asks, and nobody signed in, get neither. */
+function visitorOfHandedFetch(
   visitor: Pick<Caller, "principal" | "grant" | "person"> | undefined,
   request: Request,
   now: number,
-): MemberOfRequest | undefined {
-  if (!visitor?.principal) return undefined;
+): { member?: MemberOfRequest; person?: PersonOfRequest } {
+  if (!visitor) return {};
   const { principal, grant, person } = visitor;
+  const appPage = new URL(request.url).hostname;
+  const endsAt = now + VISITOR_OF_REQUEST_MS;
   return {
-    principal,
-    ...(grant && { grant }),
-    ...(person && { person }),
-    appPage: new URL(request.url).hostname,
-    endsAt: now + MEMBER_OF_REQUEST_MS,
+    ...(principal && {
+      member: { principal, ...(grant && { grant }), ...(person && { person }), appPage, endsAt },
+    }),
+    ...(person && {
+      person: { principal, ...(grant && { grant }), person, appPage, endsAt },
+    }),
   };
 }
+type VisitorOfRequest = { member: MemberOfRequest } | { person: PersonOfRequest };
 // A request's answer, a stream's too, is made in this time: the reach must not outlast it by much,
 // as code may keep the prop past its request.
-const MEMBER_OF_REQUEST_MS = 5 * 60_000;
+const VISITOR_OF_REQUEST_MS = 5 * 60_000;
 
 /** The signed visitor for the Request of the ingress row's target (`Caller.serveToken` is set
  *  there alone), or none: a host with no signing key hands over no visitor. */

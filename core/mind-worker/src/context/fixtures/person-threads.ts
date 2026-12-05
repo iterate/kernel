@@ -5,11 +5,15 @@
 //   /guest    a guest's view of `ROOM`, as the platform serves it after an app's answer
 //             (`personItxSession`): `?threads=1` as the answer says threads, `?admits=<facet>` as
 //             it names a facet
+//   /request-view  a person's view of `ROOM` for one request (`personViewOfRequest`): a guest's,
+//             or with `?as=member` a member's; `?admits=<facet>` as the app names one, and `?ended`
+//             for a view asked after its request's time. It answers what the view did.
 // The host says which contexts were born (`/born`): the kernel asks it for the birth events of
 // each one, in the batch of its birth record.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { defineItxHost, serveSession } from "core-itx";
-import { personItxSession } from "../../../../itx/src/person-context.ts";
+import { errorCode } from "iterate/lib";
+import { personItxSession, personViewOfRequest } from "../../../../itx/src/person-context.ts";
 
 export { IterateContextDurableObject, ItxEntrypoint } from "core-itx";
 
@@ -85,6 +89,44 @@ export default class Mind extends WorkerEntrypoint {
         admits: searchParams.get("admits"),
         threads: searchParams.has("threads"),
       });
+    if (pathname === "/request-view") {
+      const asMember = searchParams.get("as") === "member";
+      const outcome = (made: Promise<unknown>) =>
+        made.then(
+          (ok) => ({ ok }),
+          (error: unknown) => ({ refused: errorCode(error) ?? String(error) }),
+        );
+      const made = await outcome(
+        personViewOfRequest({
+          ctx: this.ctx,
+          visitor: {
+            principal: asMember ? member.principal : null,
+            person: asMember
+              ? { userId: member.principal.actor, email: member.principal.email, name: "member", method: "passkey" }
+              : (guest as never),
+            appPage: "meet.example",
+            endsAt: Date.now() + (searchParams.has("ended") ? -1 : 60_000),
+          },
+          path: ROOM,
+          options: searchParams.has("admits") ? { admits: searchParams.get("admits") } : undefined,
+        }),
+      );
+      if (!("ok" in made)) return Response.json({ made: made.refused });
+      const view = made.ok as Awaited<ReturnType<typeof personViewOfRequest>>;
+      const { pageName } = view.whoami();
+      const read = await outcome(view.readEvents(0, 100));
+      return Response.json({
+        read:
+          "ok" in read
+            ? {
+                types: (read.ok as { events: { type: string }[] }).events.map(({ type }) => type),
+                addresses: JSON.stringify(read.ok).includes("@"),
+              }
+            : read,
+        subscribe: await outcome(view.subscribe({ target: () => {} })),
+        provide: await outcome(view.provide(`${pageName}.tab`, () => {})),
+      });
+    }
     return new Response("no such route", { status: 404 });
   }
 }

@@ -85,6 +85,32 @@ test("a fetch that serves a member's request gets the member's own reach beside 
   });
 });
 
+test("a fetch that serves a person's request asks the platform for their view of the context its code names, and nothing else does", async () => {
+  const asked: unknown[] = [];
+  const code = {
+    default: (caps: StatelessCapabilities) => ({
+      async fetch() {
+        return Response.json(await caps.getPersonItx("/meet/a", { admits: "call" }));
+      },
+      act() {
+        return caps.getPersonItx("/meet/a");
+      },
+    }),
+  };
+  const own = { get: () => ({ [Symbol.dispose]() {} }) };
+  const host = statelessOf(code, own);
+  const person = { personView: async (...args: unknown[]) => (asked.push(args), { view: "of /meet/a" }) };
+  host.ctx.props = { ...host.ctx.props, person } as never;
+  const served = await (await host.fetch(new Request("https://app.example.org/"))).json();
+  const plain = await (await statelessOf(code, own).fetch(new Request("https://app.example.org/"))).json();
+  expect({ served, plain, inAMethod: await statelessOf(code, own).callWithCause(undefined, [["act"]]), asked }).toEqual({
+    served: { view: "of /meet/a" },
+    plain: null,
+    inAMethod: null,
+    asked: [["/meet/a", { admits: "call" }]],
+  });
+});
+
 const AS_FUNCTION = "export default () => ({ fetch(request) { … } })";
 const AS_CLASS = "export default class extends RpcTarget { constructor(caps) { super(); … } }";
 

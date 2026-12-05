@@ -110,11 +110,12 @@ import {
   type Principal,
 } from "iterate/principal";
 import { z } from "zod";
-import type { Caller } from "./caller.ts";
+import type { Caller, PersonOfRequest } from "./caller.ts";
 import { newChain } from "./cause.ts";
 import { AWAKE_CONTEXT_PATH } from "./context/awake.ts";
 import { PERSON_METHOD_MAX_CHARS } from "./context/facet-public-methods.ts";
 import { DurableObjectNameCodec } from "./context/paths.ts";
+import { stampCallerHeaders } from "./context/rpc-stubs.ts";
 import { contexts, itxHost } from "./host.ts";
 import { IterateContextRpcTarget } from "./iterate-context.ts";
 import { mintOnBehalfOf } from "./on-behalf-of.ts";
@@ -821,6 +822,105 @@ export async function personItxSession(args: {
       `The app's answer named no context, or no canonical path: ${JSON.stringify(args.path)}\n`,
       { status: 500 },
     );
+  const { admits, threads } = args;
+  const parts = personViewParts({ ctx, request, person, path, admits, threads });
+  // EVERY GUEST'S SOCKET READS WHETHER AN OWNER BLOCKED THE GUEST, with a facet named or with
+  // none. A guest's sign-in lasts 4 hours since 1 Dec 2026 (core/auth-worker oauth.ts), and an
+  // open socket asks the auth Worker nothing: without this, a socket with no facet named would
+  // outlive a block by up to 4 hours (it was 15 minutes).
+  const { guest, admittedGuest, admission, block } = parts;
+  // a guest who is blocked gets no socket, whatever the upgrade's stamp says
+  if (guest && (await block.blockedNow()))
+    return new Response("Your access ended\n", { status: 403 });
+  return serveSession(ctx, {
+    caller: { principal: null },
+    endsAt: socketEndOf({ signInEndsAt: endsAt, admittedGuest, now: Date.now() }),
+    endReason: admittedGuest
+      ? "this socket was open for 4 hours: open the page again"
+      : "the sign-in for this session ended: sign in again",
+    onFrame: guestOnFrame({ guest, admission: admission.onFrame, block: block.onFrame }),
+    root: (context, teardown) => personViewsOf(parts, context, teardown, { live: true }),
+  });
+}
+
+/** A PERSON'S VIEW OF ONE CONTEXT FOR ONE REQUEST of theirs that loaded code serves (iterate/sdk
+ *  `getPersonItx`): the socket's view (`personItxSession`), but for the length of a request. It
+ *  reads, and calls what a facet offers a person, as the socket does; it subscribes to nothing
+ *  and lends nothing, which an open socket alone holds. `admits` is asked once, before its first
+ *  call, and a guest whom an owner blocked gets no view. `path`, `admits` and `threads` are the
+ *  app's word, as in its answer of `auth.personItx`: the app decides that this person may have
+ *  that context. */
+export async function personViewOfRequest(args: {
+  ctx: ExecutionContext;
+  visitor: PersonOfRequest;
+  path: unknown;
+  options?: unknown;
+}): Promise<PersonContextRpcTarget> {
+  const { ctx, visitor } = args;
+  if (Date.now() >= visitor.endsAt)
+    throw codedError(
+      "FORBIDDEN",
+      "this person's view was for one request of theirs, and has ended: call getPersonItx() in the request that you serve",
+    );
+  const path = canonicalPathOf(typeof args.path === "string" ? args.path : null);
+  if (!path)
+    throw codedError(
+      "INVALID_INPUT",
+      `getPersonItx(path): no canonical path: ${JSON.stringify(args.path)}`,
+    );
+  const { admits, threads } = wireInput(
+    PersonViewOptions,
+    args.options ?? {},
+    "getPersonItx(path, { admits?, threads? })",
+  );
+  const headers = new Headers();
+  const { principal, grant, person } = visitor;
+  stampCallerHeaders(headers, { principal, grant, person });
+  const request = new Request(`https://${visitor.appPage}/`, { headers });
+  const parts = personViewParts({ ctx, request, person, path, admits, threads });
+  if (parts.guest && (await parts.block.blockedNow()))
+    throw codedError("FORBIDDEN", ACCESS_ENDED);
+  let admitted: Promise<void> | undefined;
+  const teardown = new SessionTeardown();
+  return personViewsOf(
+    parts,
+    new IterateContextRpcTarget(
+      contexts(),
+      DurableObjectNameCodec.address("/"),
+      teardown,
+      (promise) => ctx.waitUntil(promise),
+      { principal: null },
+    ),
+    teardown,
+    { live: false, entered: () => (admitted ??= parts.admission.gate()) },
+  );
+}
+
+const PersonViewOptions = z
+  .object({ admits: z.string().max(100).optional(), threads: z.boolean().optional() })
+  .strict();
+
+const noLiveView = () =>
+  codedError(
+    "NOT_A_METHOD",
+    "a person's view for one request subscribes to nothing and lends nothing: open the page's socket for that (auth.personItx)",
+  );
+
+type PersonViewParts = ReturnType<typeof personViewParts>;
+
+/** WHAT A PERSON'S VIEW OF `path` IS MADE OF, for the visitor that `request` stamps: who they are
+ *  to the context and to a facet, how they read, the admission that `admits` names, and the
+ *  threads. The socket's (`personItxSession`) and a request's (`personViewOfRequest`) alike. */
+function personViewParts(args: {
+  ctx: ExecutionContext;
+  request: Request;
+  person: Person;
+  path: string;
+  admits?: string | null;
+  threads?: boolean;
+}) {
+  const { ctx, request, person, path } = args;
+  const url = new URL(request.url);
   const onBehalfOf = { principal: principalOf(person), via: { appPage: url.hostname } };
   const { member, ...toAFacet } = { ...onBehalfOf, ...asAFacetIsTold(request, person) };
   const asThePersonReads = readsOf(request, person);
@@ -880,83 +980,100 @@ export async function personItxSession(args: {
     read: (afterOffset) =>
       ofThePerson.invoke(["itx", "builtins", ["readEvents", afterOffset, 200]]),
   });
-  // EVERY GUEST'S SOCKET READS WHETHER AN OWNER BLOCKED THE GUEST, with a facet named or with
-  // none. A guest's sign-in lasts 4 hours since 1 Dec 2026 (core/auth-worker oauth.ts), and an
-  // open socket asks the auth Worker nothing: without this, a socket with no facet named would
-  // outlive a block by up to 4 hours (it was 15 minutes).
-  const guest = person.method === "guest";
-  // a guest who is blocked gets no socket, whatever the upgrade's stamp says
-  if (guest && (await block.blockedNow()))
-    return new Response("Your access ended\n", { status: 403 });
-  return serveSession(ctx, {
-    caller: { principal: null },
-    endsAt: socketEndOf({ signInEndsAt: endsAt, admittedGuest, now: Date.now() }),
-    endReason: admittedGuest
-      ? "this socket was open for 4 hours: open the page again"
-      : "the sign-in for this session ended: sign in again",
-    onFrame: guestOnFrame({ guest, admission: admission.onFrame, block: block.onFrame }),
-    root: (context, teardown) => {
-      /** The view of the context at `at`, whose subscriptions and lends end with `ends`. */
-      const viewOf = (at: string, ends: SessionTeardown, under?: Under) => {
-        const reads = context.cd(at);
-        // The kernel's own code names the person here, so no signed token is needed, and a redial
-        // hours later stamps the same holder.
-        const holder = new IterateContextRpcTarget(
-          contexts(),
-          DurableObjectNameCodec.address(at),
-          ends,
-          (promise) => ctx.waitUntil(promise),
-          { principal: null, onBehalfOf },
-        );
-        // the person's lends: who lends is the person, and a lend ends with this session
-        const lender = new IterateContextRpcTarget(
-          contexts(),
-          DurableObjectNameCodec.address(at),
-          ends,
-          (promise) => ctx.waitUntil(promise),
-          lenderOf(onBehalfOf),
-        );
-        return new PersonContextRpcTarget(
-          at,
-          onBehalfOf.principal,
-          {
-            invoke: (call, ...callArgs) => reads.invoke(call, ...callArgs),
-            subscribe: (input) => holder.subscribe(input),
-            provide: (name, target, options) => lender.provide(name, target, options),
-          },
-          asPersonAt(at),
-          asThePersonReads,
-          admission.gate,
-          under,
-        );
-      };
-      const ringable = async () =>
-        ringableOf(await context.cd(path).invoke(["itx", "builtins", "members", ["list"]]));
-      if (!threads) return viewOf(path, teardown, { ringable });
-      // One view for a thread, made at its first `cd`. Its subscriptions and lends are its own
-      // and end with the session, as the context's do.
-      const open = new Map<number, PersonContextRpcTarget>();
-      return viewOf(path, teardown, {
-        ringable,
-        thread: (anchor) => {
-          const held = open.get(anchor);
-          if (held) return held;
-          const at = threads.pathOf(anchor);
-          const ends = new SessionTeardown();
-          // the thread's lends are the same socket's: a call on one reads the same peer
-          ends.peer = teardown.peer;
-          teardown.add(`thread:${anchor}`, { dispose: () => ends.disposeAll() });
-          const view = viewOf(at, ends, {
-            entered: threadBornOf(at, listed),
-            contextRows: () => context.cd(path).invoke(["itx", "builtins", "processors", ["list"]]),
-          });
-          open.set(anchor, view);
-          return view;
-        },
-      });
-    },
-  });
+  return {
+    ctx,
+    path,
+    onBehalfOf,
+    asPersonAt,
+    asThePersonReads,
+    admission,
+    threads,
+    listed,
+    block,
+    guest: person.method === "guest",
+    admittedGuest,
+  };
 }
+
+/** The view of the context that `parts` names, at the top of `context`, which reads as nobody.
+ *  `live`: a socket's, whose lends and subscriptions end with `teardown`; a request's has none.
+ *  `entered`: before each call of every view into its context. */
+function personViewsOf(
+  parts: PersonViewParts,
+  context: IterateContextRpcTarget,
+  teardown: SessionTeardown,
+  { live, entered }: { live: boolean; entered?: Admitted },
+): PersonContextRpcTarget {
+  const { ctx, path, onBehalfOf, asPersonAt, asThePersonReads, admission, threads, listed } = parts;
+  /** The view of the context at `at`, whose subscriptions and lends end with `ends`. */
+  const viewOf = (at: string, ends: SessionTeardown, under?: Under) => {
+    const reads = context.cd(at);
+    // The kernel's own code names the person here, so no signed token is needed, and a redial
+    // hours later stamps the same holder.
+    const holder = new IterateContextRpcTarget(
+      contexts(),
+      DurableObjectNameCodec.address(at),
+      ends,
+      (promise) => ctx.waitUntil(promise),
+      { principal: null, onBehalfOf },
+    );
+    // the person's lends: who lends is the person, and a lend ends with this session
+    const lender = new IterateContextRpcTarget(
+      contexts(),
+      DurableObjectNameCodec.address(at),
+      ends,
+      (promise) => ctx.waitUntil(promise),
+      lenderOf(onBehalfOf),
+    );
+    return new PersonContextRpcTarget(
+      at,
+      onBehalfOf.principal,
+      {
+        invoke: (call, ...callArgs) => reads.invoke(call, ...callArgs),
+        subscribe: live ? (input) => holder.subscribe(input) : () => Promise.reject(noLiveView()),
+        provide: live
+          ? (name, target, options) => lender.provide(name, target, options)
+          : () => Promise.reject(noLiveView()),
+      },
+      asPersonAt(at),
+      asThePersonReads,
+      admission.gate,
+      under,
+    );
+  };
+  const ringable = async () => {
+    await entered?.();
+    return ringableOf(await context.cd(path).invoke(["itx", "builtins", "members", ["list"]]));
+  };
+  if (!threads) return viewOf(path, teardown, { entered, ringable });
+  // One view for a thread, made at its first `cd`. Its subscriptions and lends are its own
+  // and end with the session, as the context's do.
+  const open = new Map<number, PersonContextRpcTarget>();
+  return viewOf(path, teardown, {
+    entered,
+    ringable,
+    thread: (anchor) => {
+      const held = open.get(anchor);
+      if (held) return held;
+      const at = threads.pathOf(anchor);
+      const ends = new SessionTeardown();
+      // the thread's lends are the same socket's: a call on one reads the same peer
+      ends.peer = teardown.peer;
+      teardown.add(`thread:${anchor}`, { dispose: () => ends.disposeAll() });
+      const born = threadBornOf(at, listed);
+      const view = viewOf(at, ends, {
+        entered: entered
+          ? async () => {
+              await entered();
+              await born();
+            }
+          : born,
+        contextRows: () => context.cd(path).invoke(["itx", "builtins", "processors", ["list"]]),
+      });
+      open.set(anchor, view);
+      return view;
+    },
+  });}
 
 const THREAD_ANCHOR = /^[1-9]\d{0,15}$/;
 

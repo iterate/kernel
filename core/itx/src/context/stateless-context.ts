@@ -87,8 +87,8 @@ export function contextReach(args: {
       return workersRoot({
         path,
         iterateContextName: nameOf(path),
-        itxEntrypoint: (config, member) =>
-          itxEntrypointFor(args.ctx, nameOf(path), config, member),
+        itxEntrypoint: (config, visitor) =>
+          itxEntrypointFor(args.ctx, nameOf(path), config, visitor),
         invoke: (call) => loadedCodeAt(path, cause())(call),
         // The producer runs as the loaded code of the context whose rule names it, not of `path`.
         namedWorker: async (source) => {

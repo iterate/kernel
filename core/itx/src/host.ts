@@ -6,7 +6,7 @@ import type { StreamEventInput } from "iterate/stream/processor";
 import { codedError } from "iterate/lib";
 import { reachableContext } from "./context-stub.ts";
 import { DurableObjectNameCodec } from "./context/paths.ts";
-import type { MemberOfRequest } from "./caller.ts";
+import type { MemberOfRequest, PersonOfRequest } from "./caller.ts";
 import type { BuildBuiltInsDeps, BuiltInScope } from "./context/built-ins.ts";
 import type { PrepareConfinedWorkerOptions } from "./context/worker-loader.ts";
 import type { IterateContextDurableObject } from "./iterate-context-durable-object.ts";
@@ -125,8 +125,9 @@ export function itxEntrypointFor(
   iterateContextName: string,
   // the loopback of the mind's published config: its calls are `Caller.config`
   config?: boolean,
-  // a member's own reach at the mind's root, for the one request they sent: minted for it alone
-  member?: MemberOfRequest,
+  // a member's own reach at the mind's root, or a person's view of one context, for the one
+  // request they sent: minted for it alone
+  visitor?: { member: MemberOfRequest } | { person: PersonOfRequest },
 ): Fetcher {
   const mint = (
     ctx.exports as { ItxEntrypoint?: (options: { props: object }) => Fetcher } | undefined
@@ -136,8 +137,10 @@ export function itxEntrypointFor(
       "UNAVAILABLE",
       "loaded code: this Worker mints no env.ITX for it (it exports no ItxEntrypoint)",
     );
-  if (member)
-    return mint({ props: { iterateContextName: DurableObjectNameCodec.stringify("/"), member } });
+  if (visitor)
+    return mint({
+      props: { iterateContextName: DurableObjectNameCodec.stringify("/"), ...visitor },
+    });
   const minted = itxEntrypointsByCtx.get(ctx) ?? new Map<string, Fetcher>();
   itxEntrypointsByCtx.set(ctx, minted);
   const key = config ? `config\0${iterateContextName}` : iterateContextName;

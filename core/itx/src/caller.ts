@@ -92,13 +92,25 @@ export type Caller = {
 };
 
 /** THE MEMBER WHOSE REQUEST LOADED CODE SERVES, as the platform read them where it handed the
- *  request over (./context/built-ins.ts `memberOfHandedFetch`): the prop of the `ItxEntrypoint`
+ *  request over (./context/built-ins.ts `visitorOfHandedFetch`): the prop of the `ItxEntrypoint`
  *  that is their reach in that code (iterate-context.ts). `appPage`: the host they came through.
  *  `endsAt`: no call is made through it after this. */
 export type MemberOfRequest = {
   principal: MemberPrincipal;
   grant?: string;
   person?: Person;
+  appPage: string;
+  endsAt: number;
+};
+
+/** THE PERSON WHOSE REQUEST LOADED CODE SERVES (a member, a guest, anyone signed in), as the
+ *  platform read them where it handed the request over: the prop of the `ItxEntrypoint` whose
+ *  `personView(path)` is their view of one context (./person-context.ts `personViewOfRequest`).
+ *  `principal`: the member's, when they are one. */
+export type PersonOfRequest = {
+  principal: MemberPrincipal | null;
+  grant?: string;
+  person: Person;
   appPage: string;
   endsAt: number;
 };

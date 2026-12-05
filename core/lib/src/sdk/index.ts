@@ -123,6 +123,28 @@ export type StatelessCapabilities<Scope = IterateContextApi> = Capabilities<Scop
    *  who is no member (a person, a guest, another mind). It serves that one request: a call
    *  through it 5 minutes after the request came is refused. */
   getMemberItx(): (Scope & Disposable) | null;
+  /** A SIGNED-IN PERSON'S VIEW OF ONE CONTEXT, in the `fetch` that serves their request: the
+   *  view that their page's socket is (`auth.personItx`), for this request. It reads that
+   *  context's log and live state, and calls what a facet of it offers a person; it subscribes to
+   *  nothing and lends nothing, which only an open socket holds. Your code decides, before it asks,
+   *  whether this person may have that context (`auth.requirePerson`, and your own check): the
+   *  platform serves whatever context `path` names. `admits` names a facet of it whose person
+   *  method `admits()` is asked once, before the view's first call, for a person who is no member;
+   *  any answer but `true` refuses every call. `threads: true` reaches the context's threads too.
+   *  A guest whom an owner blocked gets a refusal. The platform says who the person is, as for
+   *  `getMemberItx`: null in any other call, and for another mind that asks or nobody signed in.
+   *  A call through it 5 minutes after the request came is refused.
+   *
+   *  ```js
+   *  const refused = auth.requirePerson(request, { guests: true });
+   *  if (refused) return refused;
+   *  using view = await getPersonItx(path, { admits: "call" });
+   *  const page = await view.readEvents(0, 100);
+   *  ``` */
+  getPersonItx<View = unknown>(
+    path: string,
+    options?: { admits?: string; threads?: true },
+  ): Promise<(View & Disposable) | null>;
   /** What the caller passed: `itx.workers.get({ props })`. */
   props?: unknown;
   /** Keep background work alive past a `fetch` response; rejections record `mind/code-failed`. */

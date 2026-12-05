@@ -45,6 +45,8 @@ export type StatelessHostProps = {
   onBehalfOf?: OnBehalfOf;
   // The member whose request this `fetch` serves: their own reach (`getMemberItx`).
   member?: ItxEntrypointService;
+  // The person whose request this `fetch` serves: their view of one context (`getPersonItx`).
+  person?: { personView(path: string, options?: unknown): Promise<unknown> };
 };
 
 export type StatefulHostProps = {
@@ -210,7 +212,7 @@ export function hosts(code: Record<string, unknown>): {
     }
 
     #makeTarget(): Record<string, unknown> {
-      const { itx, props, onBehalfOf, member } = this.ctx.props;
+      const { itx, props, onBehalfOf, member, person } = this.ctx.props;
       const { exported, exportName } = this.#resolveExport();
       const hold = this.ctx.waitUntil.bind(this.ctx);
       const waitUntil = (promise: Promise<unknown>) =>
@@ -229,6 +231,9 @@ export function hosts(code: Record<string, unknown>): {
       const capabilities: StatelessCapabilities = {
         getItx: () => itxScope(itx),
         getMemberItx: () => (member ? itxScope(member) : null),
+        // the cast: the view is the platform's stub, of whatever shape the caller names
+        getPersonItx: (path, options) =>
+          (person ? person.personView(path, options) : Promise.resolve(null)) as never,
         fetch: (input, init) => fetchWithCause(itx, input, init),
         props,
         waitUntil,
