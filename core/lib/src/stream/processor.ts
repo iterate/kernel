@@ -874,7 +874,10 @@ export type StreamEventInput = {
      *  person's own event that the run acts on (`<path>@<offset>`, `itx.run(script, { turn })`):
      *  the platform checked that their page wrote it for them, or that their sign-in wrote it
      *  with the mark that they typed it (`payload.memberTurn`), and not a script. Read that
-     *  event for the words. Attribution, never authority: gate on `principal`, not this. Stamped by the
+     *  event for the words. `session` is the context of the person's coding session that asked
+     *  for the run (`itx.run(script, { session })`, MCP's header `x-iterate-session`): its client
+     *  named it, and the platform checked only that their own sign-in wrote that context.
+     *  Attribution, never authority: gate on `principal`, not this. Stamped by the
      *  platform; a writer's own is dropped. Why and how: core/itx/src/on-behalf-of.ts. */
     onBehalfOf?: {
       principal: Principal;
@@ -883,6 +886,7 @@ export type StreamEventInput = {
       run?: string;
       call?: string;
       turn?: string;
+      session?: string;
     };
     /** Set when a subscription row copied this event here (`itx.subscribe` with a path target): the
      *  event it's a copy of. The copy's own `createdAt` is when the copy landed, and copies can land

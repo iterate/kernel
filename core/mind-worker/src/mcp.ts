@@ -464,6 +464,16 @@ export function mcpRunContextPath(
   return "/mcp/runs/default";
 }
 
+/** THE CODING SESSION THAT CALLS, as its client says: the header `x-iterate-session`, the
+ *  session's context path. Claude Code sends it from the `headersHelper` that the mind's MCP help
+ *  gives (core/boundary-worker stamp.ts `SESSION_HEADER_HELPER`). The run keeps it only when the
+ *  member's own sign-in wrote that context (core/itx on-behalf-of.ts `isSessionOf`); a value that
+ *  is no path is not passed on, so it fails no run. */
+export function mcpSessionOf(request: Pick<Request, "headers">): string | undefined {
+  const session = request.headers.get("x-iterate-session")?.trim();
+  return session && /^\/[^@]+$/.test(session) ? session : undefined;
+}
+
 async function ensureMcpRunContext(path: string): Promise<void> {
   if (ensuredMcpRunContexts.has(path)) return;
   await contextAt(path).invoke(
@@ -495,6 +505,7 @@ function buildServer(
   said: Said,
   client: McpClient,
   runPath: string,
+  session: string | undefined,
 ): McpServer {
   const own = said.instructions || (served.run ? runInstructions : undefined);
   const instructions = said.failed && own ? `${configFailedNote(said.failed)}\n\n${own}` : own;
@@ -567,10 +578,11 @@ function buildServer(
     async (raw: unknown) => {
       // the validator has checked `raw` against the schema above
       const { script, turn } = raw as { script: string; turn?: string };
+      const options = { ...(turn && { turn }), ...(session && { session }) };
       try {
         await ensureMcpRunContext(runPath);
         const value = await contextAt(runPath).invoke(
-          ["itx", ["run", script, ...(turn ? [{ turn }] : [])]],
+          ["itx", ["run", script, ...(turn || session ? [options] : [])]],
           [],
           caller,
         );
@@ -681,8 +693,9 @@ async function mcpResponse(request: Request, caller: Caller, served: Served) {
     if (served.run && failed.length > 0) said.failed = failed.sort();
   }
   const runPath = mcpRunContextPath(request, caller, client);
+  const session = mcpSessionOf(request);
   return createMcpHandler(
-    () => buildServer(caller, served, said, client, runPath),
+    () => buildServer(caller, served, said, client, runPath, session),
     // A `run` can last ten minutes, and Claude Code gives up on a POST whose headers take 60 seconds.
     // "sse" sends the headers at once and a keep-alive every 15 seconds.
     { responseMode: "sse" },

@@ -101,6 +101,45 @@ test(
   },
 );
 
+test(
+  "what a script writes names the member's coding session that its client named, when the member's sign-in wrote that session",
+  { timeout: 60_000 },
+  async () => {
+    await using mind = await mindInWorkerd();
+    await mind.append("ada", SESSION, { type: "demo/session-updated", payload: {} });
+    const ada = { actor: "usr_ada", email: "ada@mind.example" };
+
+    const told = Told.parse(await mind.run("ada", tell("ada's session"), { session: SESSION }));
+    expect(told.source.onBehalfOf).toEqual({
+      principal: ada,
+      run: expect.stringMatching(/^\/mcp\/runs\/usr_ada@\d+$/),
+      session: SESSION,
+    });
+    const inner = JSON.stringify(tell("from a run of the run"));
+    const nested = Told.parse(
+      await mind.run("ada", `async (itx) => itx.run(${inner})`, { session: SESSION }),
+    );
+    expect(nested.source.onBehalfOf).toMatchObject({ principal: ada, session: SESSION });
+
+    // another member's session, a session that no bridge reported yet, and a context that no
+    // sign-in wrote: the run runs, and its stamp names no session
+    for (const [as, session] of [
+      ["bob", SESSION],
+      ["ada", "/agents/claude/not-reported"],
+      ["ada", TOLD],
+    ] as const) {
+      const unnamed = Told.parse(await mind.run(as, tell("x"), { session }));
+      expect(unnamed.source.onBehalfOf).not.toHaveProperty("session");
+    }
+    // the check's read bears no context where none was
+    expect(await mind.rows("/agents/claude/not-reported")).toBe(0);
+    expect(await mind.rows(SESSION)).toBeGreaterThan(0);
+    await expect(mind.run("ada", tell("x"), { session: `${SESSION}@1` })).rejects.toThrow(
+      /session one context/,
+    );
+  },
+);
+
 const Caused = z.looseObject({
   source: z.looseObject({
     cause: z.looseObject({ parent: z.string() }),
@@ -177,8 +216,12 @@ async function mindInWorkerd() {
   return {
     append: (as: string, path: string, event: unknown) =>
       post(`/append?as=${as}&path=${encodeURIComponent(path)}`, JSON.stringify(event)),
-    run: (as: string, script: string, turn?: string) =>
-      post(`/run?as=${as}${turn ? `&turn=${encodeURIComponent(turn)}` : ""}`, script),
+    run: (as: string, script: string, options?: string | { turn?: string; session?: string }) => {
+      const { turn, session } = typeof options === "string" ? { turn: options } : (options ?? {});
+      const query = new URLSearchParams({ as, ...(turn && { turn }), ...(session && { session }) });
+      return post(`/run?${query}`, script);
+    },
+    rows: (path: string) => post(`/rows?path=${encodeURIComponent(path)}`, ""),
     runAt: (path: string, script: string) => post(`/run?at=${encodeURIComponent(path)}`, script),
     [Symbol.asyncDispose]: () => runtime.dispose(),
   };

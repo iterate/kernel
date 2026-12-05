@@ -2972,8 +2972,11 @@ export interface IterateContextApi {
    *  prompt on their coding session's log): the run fails unless that event holds the caller's
    *  own words (their page wrote it for them, or their sign-in wrote it with
    *  `payload.memberTurn: true`, as a bridge does for a prompt typed in the terminal), and what
-   *  the script appends then carries it (`source.onBehalfOf.turn`). */
-  run(script: string, options?: { turn?: string }): Promise<unknown>;
+   *  the script appends then carries it (`source.onBehalfOf.turn`). `session` names the caller's
+   *  coding session, a context path: what the script appends carries it
+   *  (`source.onBehalfOf.session`) when the caller's own sign-in wrote that context, and nothing
+   *  when not. */
+  run(script: string, options?: { turn?: string; session?: string }): Promise<unknown>;
   /** The mind's repos and workspaces as domain objects — one shape each: `get(path)` is
    *  the entity's facet on the context at `path` (its verbs, plus the typed `append` on that
    *  context), `list()` the mind catalog, `create(path)` the creation saga on that path (the

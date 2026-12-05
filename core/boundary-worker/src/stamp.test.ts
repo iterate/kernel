@@ -1,9 +1,13 @@
 // WHAT THE BOUNDARY STAMPS on a mind hostname's request (./stamp.ts): the person, from the auth
 // Worker's answer for the session cookie or for a bearer (the app's own MCP client's).
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { stampedPersonOf } from "iterate/principal";
 import type { AuthService, TokenIdentity } from "iterate/workers";
 import { expect, test } from "vitest";
-import { stampedRequest } from "./stamp.ts";
+import { SESSION_HEADER_HELPER, stampedRequest } from "./stamp.ts";
 
 const config = { controlPlaneHostname: "iterate.example.com" };
 const signedIn: TokenIdentity = {
@@ -321,4 +325,27 @@ test("on the control plane's /mcp a token is asked for the mind's own MCP addres
     { caller: "member", principal: true, status: undefined, passedOn: [] },
   ]);
   expect(new Set(asked)).toEqual(new Set(["https://iterate.example.com/mcp"]));
+});
+
+// Claude Code runs the helper under `sh -c`, as here: this test's process stands for the session's.
+test("the MCP help's headersHelper names the session of the process that runs it, and else nothing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-config-"));
+  try {
+    const helper = () =>
+      JSON.parse(
+        execFileSync("sh", ["-c", SESSION_HEADER_HELPER], {
+          env: { ...process.env, CLAUDE_CONFIG_DIR: dir },
+          encoding: "utf8",
+        }),
+      ) as unknown;
+    expect(helper()).toEqual({});
+    mkdirSync(join(dir, "sessions"));
+    writeFileSync(
+      join(dir, "sessions", `${process.pid}.json`),
+      JSON.stringify({ pid: process.pid, sessionId: "8d2cd1eb-b586", kind: "interactive" }),
+    );
+    expect(helper()).toEqual({ "x-iterate-session": "/agents/claude/8d2cd1eb-b586" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

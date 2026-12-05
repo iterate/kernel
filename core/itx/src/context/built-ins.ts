@@ -621,7 +621,7 @@ export function buildPortableBuiltIns(deps: PortableBuiltInsDeps) {
       );
       return sent;
     },
-    run: (script: string, options?: { turn?: string }) => {
+    run: (script: string, options?: { turn?: string; session?: string }) => {
       itxLoader("itx.run");
       return requestScriptRun(deps.itx, path, script, options);
     },

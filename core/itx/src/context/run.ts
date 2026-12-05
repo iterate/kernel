@@ -122,7 +122,7 @@ export async function requestScriptRun(
   if (!asked.success)
     throw codedError(
       "INVALID_INPUT",
-      'itx.run(script, { turn }): turn names one event, "<context path>@<offset>"',
+      'itx.run(script, { turn, session }): turn names one event, "<context path>@<offset>", and session one context, "<context path>"',
     );
   // The kernel's own log traffic, at the fixed point: a jail's bare null must not wall the runner.
   const [requested] = await itx.builtins.append({

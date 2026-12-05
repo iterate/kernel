@@ -48,7 +48,13 @@ import {
   itxAnswerDetachedFromSession,
   type FacetHandle,
 } from "./context/dispatch.ts";
-import { mintOnBehalfOf, turnProblem, type OnBehalfOf } from "./on-behalf-of.ts";
+import {
+  isSessionOf,
+  mintOnBehalfOf,
+  SESSION_HEAD_EVENTS,
+  turnProblem,
+  type OnBehalfOf,
+} from "./on-behalf-of.ts";
 import { normalizeControlEvent, type CoreState } from "./stream/core-processor.ts";
 import {
   callerOfStampedRequest,
@@ -784,9 +790,23 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     return `${path}@${offset}`;
   }
 
+  // A claim that fails is dropped, not refused: a new session's first run can come before its
+  // bridge reports it.
+  async #sessionOfRun(
+    claimed: string | undefined,
+    requester: Requester | undefined,
+  ): Promise<string | undefined> {
+    if (!claimed || !requester) return requester?.session;
+    const { path } = DurableObjectNameCodec.address(claimed);
+    const log =
+      path === this.#durableObjectAddress.path ? this.#localContext : this.#reach.contextOf(path);
+    const { events } = await log.read(0, SESSION_HEAD_EVENTS);
+    return isSessionOf(events, requester.principal) ? path : undefined;
+  }
+
   async #executeRun(
     requestOffset: number,
-    { code, turn: claimedTurn }: RunRequested,
+    { code, turn: claimedTurn, session: claimedSession }: RunRequested,
     requester: Requester | undefined,
   ): Promise<void> {
     const runActivity = describeScriptRunActivity(requestOffset);
@@ -806,7 +826,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     try {
       const { signingSecret, loader } = itxHost();
       const scriptCause = async () => {
-        const turn = await this.#turnOfRun(claimedTurn, requester);
+        const [turn, session] = await Promise.all([
+          this.#turnOfRun(claimedTurn, requester),
+          this.#sessionOfRun(claimedSession, requester),
+        ]);
         const run = `${this.#durableObjectAddress.path}@${requestOffset}`;
         // A request that no event caused (a call from outside, the mind's own code) names no
         // parent, so what its script wrote in another context named no context at all: the run's
@@ -816,7 +839,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         return {
           ...from,
           onBehalfOf: await mintOnBehalfOf(
-            { ...requester, run, turn },
+            { ...requester, run, turn, session },
             await signingSecret(),
             Date.now(),
           ),
@@ -2178,7 +2201,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   }
 }
 
-type Requester = Pick<OnBehalfOf, "principal" | "grant" | "via" | "turn">;
+type Requester = Pick<OnBehalfOf, "principal" | "grant" | "via" | "turn" | "session">;
 
 // A script's own request carries `source.onBehalfOf`, which the append stamped after verifying its
 // token. None for a run no person asked for.
@@ -2186,8 +2209,8 @@ function requesterOf(event: StreamEvent): Requester | undefined {
   const { principal, grant, via, onBehalfOf } = event.source;
   if (principal) return { principal, grant, via };
   if (onBehalfOf) {
-    const { principal: person, grant: theirs, via: page, turn } = onBehalfOf;
-    return { principal: person, grant: theirs, via: page, turn };
+    const { principal: person, grant: theirs, via: page, turn, session } = onBehalfOf;
+    return { principal: person, grant: theirs, via: page, turn, session };
   }
   return undefined;
 }

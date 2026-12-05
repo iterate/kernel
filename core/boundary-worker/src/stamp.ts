@@ -375,12 +375,18 @@ async function isDiscoverProbe(request: Request) {
   return body?.method === "server/discover";
 }
 
+// Claude Code runs a `headersHelper` under `sh -c`, so `$PPID` is the session's process, whose
+// file under `sessions/` names the session (Claude Code 2.1.292, 5 Dec 2026). The header names
+// its context (core/mind-worker mcp.ts `mcpSessionOf`). No single quote: the help wraps it in one.
+export const SESSION_HEADER_HELPER = `f="\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$PPID.json"; id=$(sed -n "s/.*\\"sessionId\\":\\"\\([^\\"]*\\)\\".*/\\1/p" "$f" 2>/dev/null); if [ -n "$id" ]; then echo "{\\"x-iterate-session\\":\\"/agents/claude/$id\\"}"; else echo {}; fi`;
+
 // A standard client reads only the header. A person who opens the address gets a page, and an
 // agent whose client does not sign in reads the body, so each says how to connect.
 function mcpHelp(request: Request, config: Pick<MindConfig, "controlPlaneHostname">) {
   const origin = controlPlaneOriginOf(config);
   const mcp = mindMcpUrlOf(config.controlPlaneHostname);
-  const add = `claude mcp add --scope user --transport http ${mindMcpNameOf(config.controlPlaneHostname)} ${mcp}`;
+  const entry = JSON.stringify({ type: "http", url: mcp, headersHelper: SESSION_HEADER_HELPER });
+  const add = `claude mcp add-json --scope user ${mindMcpNameOf(config.controlPlaneHostname)} '${entry}'`;
   if (request.method === "GET" && request.headers.get("accept")?.includes("text/html"))
     return {
       type: "text/html; charset=utf-8",

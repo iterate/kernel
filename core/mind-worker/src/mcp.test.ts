@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { mcpRunRequest } from "core-itx";
-import { mcpRunContextPath, serveMcpRun, shownImages } from "./mcp.ts";
+import { mcpRunContextPath, mcpSessionOf, serveMcpRun, shownImages } from "./mcp.ts";
 
 test("a result that names no image is answered as before", async () => {
   for (const value of [{ n: 1 }, "text", { "itx/images": "/shots/a.png" }, { "itx/images": [] }])
@@ -314,4 +314,12 @@ test("mcpRunContextPath routes MCP runs off / using session header, caller actor
   expect(mcpRunContextPath({ headers: new Headers() }, { principal: null }, {})).toBe(
     "/mcp/runs/default",
   );
+});
+
+test("a run's session is the path that the header x-iterate-session names, and nothing else", () => {
+  const of = (value?: string) =>
+    mcpSessionOf({ headers: new Headers(value === undefined ? {} : { "x-iterate-session": value }) });
+  expect(of("/agents/claude/8d2cd1eb")).toBe("/agents/claude/8d2cd1eb");
+  for (const value of [undefined, "", "agents/claude/x", "/agents/claude/x@12"])
+    expect(of(value)).toBeUndefined();
 });

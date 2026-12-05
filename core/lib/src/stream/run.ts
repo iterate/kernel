@@ -5,12 +5,18 @@ import { z } from "zod";
  *  starts at its commit; a processor's (the engine stamps `source.processor`) in the context's next
  *  alarm pass, a fresh invocation, so a processor's turns never pile up call depth. `turn` is the
  *  requester's claim of the event the run acts on (`<path>@<offset>`): the context checks it before
- *  the script starts, and a claim that fails settles the run failed. */
+ *  the script starts, and a claim that fails settles the run failed. `session` is the requester's
+ *  coding session as its client says (a context path): the context keeps it on the stamp only when
+ *  the requester's own sign-in wrote that context, and drops it otherwise. */
 export const RunRequested = z.object({
   code: z.string().min(1),
   turn: z
     .string()
     .regex(/^\/.*@[1-9][0-9]*$/)
+    .optional(),
+  session: z
+    .string()
+    .regex(/^\/[^@]+$/)
     .optional(),
 });
 export type RunRequested = z.infer<typeof RunRequested>;

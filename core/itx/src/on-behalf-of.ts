@@ -11,6 +11,8 @@ import { signClaims, verifyClaims, type Caller } from "./caller.ts";
 // neither: it names who holds a lent callback, not a call (person-context.ts). `via` is the
 // caller's (caller.ts). `turn` is the person's own event that a run says it acts on
 // (`<path>@<offset>`): the run's context checked it when the run began (`turnProblem`).
+// `session` is the context of the person's coding session that asked for the run, as its client
+// says: kept only when the person's own sign-in wrote that context (`isSessionOf`).
 export type OnBehalfOf = {
   principal: Principal;
   grant?: string;
@@ -18,6 +20,7 @@ export type OnBehalfOf = {
   run?: string;
   call?: string;
   turn?: string;
+  session?: string;
   // A member of the mind asks. Only on a Caller, where kernel code sets it for a person's view,
   // and on what `askerOf` answers: a token and a stamp have no such field (`OnBehalfOfStamp`).
   member?: true;
@@ -40,6 +43,7 @@ export const OnBehalfOfStamp = z.object({
   run: z.string().optional(),
   call: z.string().optional(),
   turn: z.string().optional(),
+  session: z.string().optional(),
 });
 
 const Claims = z.object({
@@ -144,4 +148,17 @@ export function turnProblem(
   if (!onBehalfOf) return "no person wrote it";
   if (onBehalfOf.run) return "a script wrote it";
   return onBehalfOf.principal.actor === person.actor ? undefined : "another person wrote it";
+}
+
+/** How many of a session's first events `isSessionOf` reads: a bridge reports a session within its
+ *  first few (8d2cd1eb's at offset 5, a beelink worker's at 13, on 5 Dec 2026). */
+export const SESSION_HEAD_EVENTS = 64;
+
+/** Whether the context whose first events these are is a session of `person`: their own sign-in
+ *  wrote one of them, as the bridge on their computer writes each record of a session. */
+export function isSessionOf(
+  head: readonly Pick<StreamEvent, "source">[],
+  person: Principal,
+): boolean {
+  return head.some((event) => event.source.principal?.actor === person.actor);
 }
