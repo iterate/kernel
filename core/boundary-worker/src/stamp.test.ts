@@ -328,13 +328,13 @@ test("on the control plane's /mcp a token is asked for the mind's own MCP addres
 });
 
 // Claude Code runs the helper under `sh -c`, as here: this test's process stands for the session's.
-test("the MCP help's headersHelper names the session of the process that runs it, and else nothing", () => {
+test("the MCP help's headersHelper names the session's agent path when its bridge set one, else the session of the process that runs it, and else nothing", () => {
   const dir = mkdtempSync(join(tmpdir(), "claude-config-"));
   try {
-    const helper = () =>
+    const helper = (session = "") =>
       JSON.parse(
         execFileSync("sh", ["-c", SESSION_HEADER_HELPER], {
-          env: { ...process.env, CLAUDE_CONFIG_DIR: dir },
+          env: { ...process.env, CLAUDE_CONFIG_DIR: dir, ITERATE_SESSION: session },
           encoding: "utf8",
         }),
       ) as unknown;
@@ -345,6 +345,9 @@ test("the MCP help's headersHelper names the session of the process that runs it
       JSON.stringify({ pid: process.pid, sessionId: "8d2cd1eb-b586", kind: "interactive" }),
     );
     expect(helper()).toEqual({ "x-iterate-session": "/agents/claude/8d2cd1eb-b586" });
+    expect(helper("/agents/claude/fix-it-mxafpr1t-846b5b")).toEqual({
+      "x-iterate-session": "/agents/claude/fix-it-mxafpr1t-846b5b",
+    });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

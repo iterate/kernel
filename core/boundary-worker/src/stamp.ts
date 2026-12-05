@@ -376,9 +376,11 @@ async function isDiscoverProbe(request: Request) {
 }
 
 // Claude Code runs a `headersHelper` under `sh -c`, so `$PPID` is the session's process, whose
-// file under `sessions/` names the session (Claude Code 2.1.292, 5 Dec 2026). The header names
-// its context (core/mind-worker mcp.ts `mcpSessionOf`). No single quote: the help wraps it in one.
-export const SESSION_HEADER_HELPER = `f="\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$PPID.json"; id=$(sed -n "s/.*\\"sessionId\\":\\"\\([^\\"]*\\)\\".*/\\1/p" "$f" 2>/dev/null); if [ -n "$id" ]; then echo "{\\"x-iterate-session\\":\\"/agents/claude/$id\\"}"; else echo {}; fi`;
+// file under `sessions/` names the session (Claude Code 2.1.292, 5 Dec 2026). A session that a
+// bridge started sets `ITERATE_SESSION` to its agent's path, which is not `/agents/claude/<id>`
+// (bridges claude-code-bridge hooks.ts `sessionSettings`). The header names its context
+// (core/mind-worker mcp.ts `mcpSessionOf`). No single quote: the help wraps it in one.
+export const SESSION_HEADER_HELPER = `s="$ITERATE_SESSION"; if [ -z "$s" ]; then f="\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$PPID.json"; id=$(sed -n "s/.*\\"sessionId\\":\\"\\([^\\"]*\\)\\".*/\\1/p" "$f" 2>/dev/null); if [ -n "$id" ]; then s="/agents/claude/$id"; fi; fi; if [ -n "$s" ]; then echo "{\\"x-iterate-session\\":\\"$s\\"}"; else echo {}; fi`;
 
 // A standard client reads only the header. A person who opens the address gets a page, and an
 // agent whose client does not sign in reads the body, so each says how to connect.
