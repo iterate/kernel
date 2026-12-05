@@ -183,6 +183,14 @@ export type FacetSpec = {
   shared?: boolean;
 };
 
+/** A FACET THAT A REPO DECLARES OF ITSELF, for `processors.enable(name, ref)`: the repo's
+ *  package.json holds `{ "iterate": { "facets": { "<facet>": { className, mainModule?, consumes?,
+ *  personAppends? } } } }`, so an app enables its own row and no caller keeps a copy of its spec.
+ *  The declaration is read as the caller, at `commitOid` or else the repo's tip, and the row is the
+ *  one a hand-written spec would make: its source is the repo's files at that commit, its cacheKey
+ *  `<repo>@<commit>`. A later commit reaches the row when the app enables it again. */
+export type RepoFacetRef = { repo: string; facet: string; commitOid?: string };
+
 /** What `schedules.set` answers: the definition's identity, to cancel exactly it. */
 export type ScheduleReceipt = { key: string; scheduledAtOffset: number };
 
@@ -2823,7 +2831,8 @@ export interface IterateContextApi {
       name: string,
       spec?:
         | (FacetSpec & { consumes?: string[]; personAppends?: string[] })
-        | { consumes?: string[]; personAppends?: string[] },
+        | { consumes?: string[]; personAppends?: string[] }
+        | RepoFacetRef,
     ): Promise<{ name: string }>;
     disable(name: string): Promise<void>;
     list(): SubscriptionListEntry[];

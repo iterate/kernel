@@ -67,7 +67,8 @@ const BUILT_IN_ROOT_DESCRIPTIONS = {
   newVersion:
     "start this context over at the same path: the log goes on, its masks stay (and with no jail the rules at its own verbs), and its other rules, subscriptions, schedules, facets and their storage start empty — `itx.newVersion(reason?)`; another: `itx.cd(path).newVersion()`",
   subscriptions: "the rows delivered each commit: `subscriptions.list()`",
-  processors: "hosted processors: `processors.enable(name, spec)` · `list()` · `disable(name)`",
+  processors:
+    "hosted processors: `processors.enable(name, spec)`, or `(name, { repo, facet })` from the repo's own package.json · `list()` · `disable(name)`",
   workers: "load code as a stateless worker: `workers.get({ source }).run()`",
   run: 'a fresh confined run of a script you write as text: `itx.run("async (itx) => …")`',
   pruneSettledRuns:

@@ -261,6 +261,38 @@ test(
   },
 );
 
+test(
+  "an app's repo declares its own facet, and processors.enable(name, { repo, facet }) writes the row from that declaration",
+  { timeout: 60_000 },
+  async () => {
+    await using runtime = await mind();
+    const member = session<Member>(runtime, "/member").itx;
+    const room = member.cd(ROOM);
+    await room.processors.enable("canvas", { repo: "/repos/canvas", facet: "canvas" });
+    const tip = "aaaaabbbbbccccc111112222233333aaaaabbbbb";
+    expect(await room.processors.list()).toEqual([
+      expect.objectContaining({
+        name: "canvas",
+        consumes: ["demo/never"],
+        hostedFacet: {
+          name: "canvas",
+          className: "Canvas",
+          mainModule: "canvas.ts",
+          cacheKey: `/repos/canvas@${tip}`,
+          restarts: 0,
+        },
+      }),
+    ]);
+    // the same declaration at the same commit again appends nothing
+    const before = (await room.readEvents(0, 100)).events.length;
+    await room.processors.enable("canvas", { repo: "/repos/canvas", facet: "canvas" });
+    expect((await room.readEvents(0, 100)).events).toHaveLength(before);
+    await expect(
+      room.processors.enable("canvas", { repo: "/repos/config", facet: "canvas" }),
+    ).rejects.toThrow(/package\.json of \/repos\/config at .* declares no "iterate"/);
+  },
+);
+
 // The facet that the app named is one that the context has not got: before a first yes that is a
 // no (core/itx/src/person-context.ts `admissionOf`). What a facet's yes lets through is shown
 // in-process (core/itx/src/person-context.test.ts): this fixture loads no code.

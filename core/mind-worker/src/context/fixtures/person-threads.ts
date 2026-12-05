@@ -45,7 +45,20 @@ const REPOS: Record<string, Record<string, string>> = {
     "agent-kinds/agent.view.ts": "export function agentView() {}\n",
     "agent-kinds/agent.ts": "export default {};\n",
   },
+  // an app that declares its own facet (`processors.enable(name, { repo, facet })`)
+  "/repos/canvas": {
+    "package.json": JSON.stringify({
+      name: "@repos/canvas",
+      iterate: {
+        facets: {
+          canvas: { className: "Canvas", mainModule: "canvas.ts", consumes: ["demo/never"] },
+        },
+      },
+    }),
+  },
 };
+// every repo of the fixture has one commit
+const TIP = "aaaaabbbbbccccc111112222233333aaaaabbbbb";
 
 const JOINED = "demo/joined";
 type People = { people: Record<string, { actor: string; email: string }> };
@@ -87,7 +100,11 @@ defineItxHost({
     repos: {
       description: "the mind's repos",
       build: () => ({
-        get: (repo: string) => ({ readFile: (path: string) => REPOS[repo]?.[path] ?? null }),
+        get: (repo: string) => ({
+          tip: () => (REPOS[repo] ? TIP : null),
+          readFile: (path: string, at?: { commitOid: string }) =>
+            (!at || at.commitOid === TIP ? REPOS[repo]?.[path] : null) ?? null,
+        }),
       }),
     },
   },

@@ -62,6 +62,7 @@ import {
   visitorToken,
 } from "./rpc-stubs.ts";
 import { refuseMoreArguments } from "./held-verbs.ts";
+import { facetSpecFromRepo, isRepoFacetRef } from "./repo-facet.ts";
 import { StaleTable } from "./rule-snapshots.ts";
 import { admitRowsOfCall, namesAWorker } from "./itx-expression-rewriting.ts";
 import {
@@ -414,7 +415,10 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
     },
     subscriptions: deps.subscriptions,
     processors: {
-      enable: async (name, spec) => {
+      enable: async (name, input) => {
+        const spec = isRepoFacetRef(input)
+          ? await facetSpecFromRepo(input, (call) => deps.invokeAs(deps.caller(), call))
+          : input;
         // Refused here, before anything is appended, so a row that could never deliver is never
         // appended.
         const firstPartyClassName = firstPartyFacetClassOf(name);
