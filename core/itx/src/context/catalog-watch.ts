@@ -14,8 +14,11 @@
 //
 // A SOCKET THAT ENDS UNDER A LIVE SESSION (a deploy resets every Durable Object) is dialled again,
 // and every watch is asked again with no cursor: each watcher gets a `reset` frame with the whole
-// answer. A frame that does not follow the one before (`from`) is treated the same way. When the
-// socket cannot be dialled again, every watch ends, and its handle's `ended()` says why.
+// answer. A frame that does not follow the one before (`from`) is treated the same way. The dial
+// goes on, backing off, for as long as the session has a watch: an outage of the catalog of any
+// length ends no watch, and a watcher that asked for it (`status: true`) gets a `status` frame
+// while it lasts. Only a catalog that refuses the dial ends every watch, and its handle's
+// `ended()` says why.
 //
 // A WATCH THAT NAMES ITS FIELDS (`options.fields`) is cut down here, never in the catalog: the
 // catalog keeps one window for a query, whoever watches it and whatever each watcher reads. This
@@ -24,11 +27,11 @@
 // row out, sends the watcher nothing.
 import { RpcTarget } from "capnweb";
 import { z } from "zod";
-import type { CatalogCursor, CatalogFrame, CatalogQuery } from "iterate/api";
+import type { CatalogCursor, CatalogFrame, CatalogQuery, CatalogStatusFrame } from "iterate/api";
 import { codedError } from "iterate/lib";
 import type { Caller } from "../caller.ts";
 import { unavailableError } from "../unavailable.ts";
-import { redial } from "./redial.ts";
+import { asked, redial } from "./redial.ts";
 import { CatalogRefusal, normalizeQuery } from "./reactive-catalog.ts";
 import {
   disposeRpcStub,
@@ -39,9 +42,12 @@ import {
 /** On a request to the context that accepts the awake sockets: the upgrade of a watch socket. */
 export const CATALOG_WATCH_HEADER = "x-itx-catalog-watch";
 
-/** How long a watch socket that dropped under a live session is dialled again before every watch
- *  ends: as long as a lent stub's pager (rpc-stub-relay.ts). */
-const REDIAL_DEADLINE_MS = 60_000;
+/** One round of dials of a socket that dropped, as long as a lent stub's pager
+ *  (rpc-stub-relay.ts). A watcher that asked for it gets a `status` frame after each round. */
+const REDIAL_ROUND_MS = 60_000;
+/** The pause between two rounds: from the first, doubled up to the most. */
+const ROUND_PAUSE_MS = 15_000;
+const ROUND_PAUSE_MOST_MS = 30_000;
 /** A subscribe that the catalog does not answer in this time fails. The first watch of a mind
  *  waits for the catalog's first fill, a page of 500 rows at a time. */
 const ANSWER_DEADLINE_MS = 60_000;
@@ -69,6 +75,7 @@ const WatchOptions = z
       .max(FIELDS_LIMIT)
       .optional(),
     group: z.string().min(1).max(GROUP_CHARS).optional(),
+    status: z.literal(true).optional(),
   })
   .optional();
 
@@ -119,6 +126,7 @@ export type CatalogWatchTicket = {
     cursor?: CatalogCursor;
     fields?: string[];
     group?: string;
+    status?: true;
   };
 };
 
@@ -140,7 +148,7 @@ export function catalogWatchTicket(query: unknown, options: unknown): CatalogWat
   if (!parsed.success)
     throw codedError(
       "INVALID_INPUT",
-      `contexts.watch(query, onFrame, { cursor?, fields?, group? }) is a session's call: the callback stays at the session's end, and the options are a cursor, the fields of a row that the watcher reads (at most ${FIELDS_LIMIT} names, as "activeMs" or "metadata.status"), and the group whose frames of one write end with one frame that has no "more" (a name of 1 to ${GROUP_CHARS} characters). Loaded code reads the catalog with contexts.list(options)`,
+      `contexts.watch(query, onFrame, { cursor?, fields?, group?, status? }) is a session's call: the callback stays at the session's end, and the options are a cursor, the fields of a row that the watcher reads (at most ${FIELDS_LIMIT} names, as "activeMs" or "metadata.status"), and the group whose frames of one write end with one frame that has no "more" (a name of 1 to ${GROUP_CHARS} characters), and status: true for a status frame while the catalog cannot be reached. Loaded code reads the catalog with contexts.list(options)`,
     );
   try {
     normalizeQuery(query);
@@ -156,6 +164,7 @@ export function catalogWatchTicket(query: unknown, options: unknown): CatalogWat
       cursor: parsed.data?.cursor as CatalogCursor | undefined,
       fields: parsed.data?.fields,
       group: parsed.data?.group,
+      status: parsed.data?.status,
     },
   };
 }
@@ -185,7 +194,9 @@ export class CatalogWatchHandle extends RpcTarget {
 }
 
 /** A watcher's callback as this end holds it: a stub of the client's function, or the function. */
-type FrameCallback = ((frame: CatalogFrame<unknown>) => unknown) & { dup?(): FrameCallback };
+type FrameCallback = ((frame: CatalogFrame<unknown> | CatalogStatusFrame) => unknown) & {
+  dup?(): FrameCallback;
+};
 
 type Watch = {
   query: CatalogQuery;
@@ -193,6 +204,7 @@ type Watch = {
   /** `more` on a frame of a write says that a later frame of that write goes to a watch of this
    *  group. The watches that name none are one group. */
   group: string | undefined;
+  status: boolean;
   /** Of the watch's last frame: a change must follow it. */
   gen: string;
   rev: number;
@@ -272,7 +284,7 @@ export class CatalogWatchRelay {
    *  the catalog's reason when it refuses the query. */
   async watch(ticket: CatalogWatchTicket, onFrame: FrameCallback): Promise<CatalogWatchHandle> {
     if (this.#over) throw unavailableError("disconnected", "contexts.watch: the session ended");
-    const { query, cursor, fields, group } = ticket.$itxCatalogWatch;
+    const { query, cursor, fields, group, status } = ticket.$itxCatalogWatch;
     // dup first: the stub is the call's alone, and a watch outlives the call
     const callback = onFrame.dup ? onFrame.dup() : onFrame;
     const sub = `w${(this.#names += 1).toString(36)}`;
@@ -282,6 +294,7 @@ export class CatalogWatchRelay {
       query,
       onFrame: callback,
       group,
+      status: status === true,
       gen: "",
       rev: -1,
       cut: fields && { fields: rowFields(fields), sent: new Map(), rev: -1 },
@@ -361,26 +374,7 @@ export class CatalogWatchRelay {
 
   #open(): Promise<WebSocket> {
     if (this.#socket) return Promise.resolve(this.#socket);
-    this.#opening ||= this.#dial()
-      .then(async (answer) => {
-        if (answer.status !== 101 || !answer.webSocket) {
-          await answer.body?.cancel();
-          throw unavailableError(
-            "disconnected",
-            `contexts.watch: the catalog answered the dial ${answer.status}`,
-          );
-        }
-        answer.webSocket.accept();
-        // the session ended, or its last watch went, while the dial was on its way
-        if (this.#over || this.#watches.size === 0) {
-          answer.webSocket.close(1000, "no watch is left");
-          throw unavailableError("disconnected", "contexts.watch: the session ended");
-        }
-        this.#attach(answer.webSocket);
-        return answer.webSocket;
-      })
-      .finally(() => (this.#opening = undefined));
-    return this.#opening;
+    return this.#opening || this.#reach();
   }
 
   #attach(socket: WebSocket): void {
@@ -416,43 +410,77 @@ export class CatalogWatchRelay {
     if (this.#socket !== socket) return;
     this.#closeSocket();
     if (this.#over || this.#watches.size === 0) return;
-    const redialing = redial(
-      this.#dial as () => Promise<DialAnswer & { webSocket?: WebSocket | null }>,
-      () => this.#over || this.#watches.size === 0,
-      REDIAL_DEADLINE_MS,
-    ).then((redialed) => {
-      if (!redialed) throw unavailableError("disconnected", "contexts.watch: the session ended");
-      if ("gaveUp" in redialed) {
-        console.error({
-          event: "catalog-watch.redial-failed",
-          message:
-            "a session's watch socket dropped and could not be dialled again: its watches end",
-          why,
-          lastFailure: redialed.gaveUp,
-        });
-        for (const watch of [...this.#watches.values()])
-          watch.end("the catalog could not be reached again: watch again");
-        throw unavailableError(
-          "disconnected",
-          "contexts.watch: the catalog could not be reached again: watch again",
-        );
-      }
-      console.info({ event: "catalog-watch.redialed", why, attempt: redialed.dials });
-      this.#attach(redialed.socket);
+    void this.#reach(why).catch(() => {});
+  }
+
+  /** The socket, dialled until the catalog answers, the session has no watch left, or the catalog
+   *  refuses the dial. `dropped` says why a socket that was there is gone. */
+  #reach(dropped?: string): Promise<WebSocket> {
+    const reaching = this.#dialUntilReached(dropped).then((socket) => {
+      this.#attach(socket);
       for (const [sub, watch] of this.#watches) if (watch.asked) this.#askAgain(sub);
-      return redialed.socket;
+      return socket;
     });
-    this.#opening = redialing;
+    this.#opening = reaching;
     this.#waitUntil(
-      redialing
+      reaching
         .then(
           () => {},
           () => {},
         )
         .finally(() => {
-          if (this.#opening === redialing) this.#opening = undefined;
+          if (this.#opening === reaching) this.#opening = undefined;
         }),
     );
+    return reaching;
+  }
+
+  async #dialUntilReached(dropped: string | undefined): Promise<WebSocket> {
+    const unwanted = () => this.#over || this.#watches.size === 0;
+    const away = { since: Date.now(), dials: 0 };
+    if (dropped) this.#tellAway(away);
+    for (let round = 0; ; round += 1) {
+      if (round > 0) {
+        const pause = Math.min(ROUND_PAUSE_MS * 2 ** (round - 1), ROUND_PAUSE_MOST_MS);
+        await asked(unwanted, Date.now() + pause);
+      }
+      const redialed = await redial(
+        this.#dial as () => Promise<DialAnswer & { webSocket?: WebSocket | null }>,
+        unwanted,
+        REDIAL_ROUND_MS,
+      );
+      if (!redialed) throw unavailableError("disconnected", "contexts.watch: the session ended");
+      away.dials += redialed.dials;
+      if (!("gaveUp" in redialed)) {
+        if (dropped)
+          console.info({ event: "catalog-watch.redialed", why: dropped, attempt: away.dials });
+        return redialed.socket;
+      }
+      if (redialed.refused) {
+        console.error({
+          event: "catalog-watch.redial-refused",
+          message: "the catalog refused a session's watch socket: its watches end",
+          why: dropped,
+          lastFailure: redialed.gaveUp,
+        });
+        const reason = `the catalog refused the dial (${redialed.gaveUp}): watch again`;
+        for (const watch of [...this.#watches.values()]) watch.end(reason);
+        throw unavailableError("disconnected", `contexts.watch: ${reason}`);
+      }
+      this.#tellAway({ ...away, failure: redialed.gaveUp });
+    }
+  }
+
+  #tellAway(away: { since: number; dials: number; failure?: string }): void {
+    for (const watch of this.#watches.values())
+      if (watch.status)
+        void this.#send(watch, {
+          type: "status",
+          gen: watch.gen,
+          rev: watch.cut ? watch.cut.rev : watch.rev,
+          catalog: "redialing",
+          ...away,
+        });
   }
 
   /** The watcher's next frame is the whole answer: it holds a frame that the catalog's next one
@@ -595,7 +623,7 @@ export class CatalogWatchRelay {
   /** One frame to one watcher: settles when the watcher's function has returned from it, or
    *  thrown. A change waits for nobody: the catalog's next frame goes when it comes, and a
    *  function that throws is its own page's fault. */
-  #send(watch: Watch, frame: CatalogFrame<unknown>): Promise<void> {
+  #send(watch: Watch, frame: CatalogFrame<unknown> | CatalogStatusFrame): Promise<void> {
     try {
       return Promise.resolve(watch.onFrame(frame)).then(disposeRpcStub, () => {});
     } catch {

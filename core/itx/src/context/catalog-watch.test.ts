@@ -2,7 +2,7 @@
 // drops, when a frame is missing, when the catalog refuses a query and when the session ends. The
 // catalog's end is a socket that a test writes to by hand; the whole path, with a real catalog and
 // a real capnweb session, is core/mind-worker/src/context/catalog-watch.test.ts.
-import type { CatalogFrame } from "iterate/api";
+import type { CatalogFrame, CatalogStatusFrame } from "iterate/api";
 import { expect, onTestFinished, test, vi } from "vitest";
 import {
   CatalogWatchRelay,
@@ -15,10 +15,13 @@ import {
   RPC_STUB_PAGER_KEEPALIVE_RESPONSE,
 } from "./rpc-stubs.ts";
 
+type Frame = CatalogFrame<unknown> | CatalogStatusFrame;
+const more = (frame: Frame) => "more" in frame && !!frame.more;
+
 test("a watch sends the query once, and the catalog's answer and changes come as frames", async () => {
   const far = catalog();
   const relay = far.relay();
-  const frames: CatalogFrame<unknown>[] = [];
+  const frames: Frame[] = [];
   const watching = relay.watch(ticket({ where: { status: "open" } }), (frame) =>
     frames.push(frame),
   );
@@ -38,7 +41,7 @@ test("a watch sends the query once, and the catalog's answer and changes come as
 test("a cursor goes with the query, and its answer is a resume frame", async () => {
   const far = catalog();
   const relay = far.relay();
-  const frames: CatalogFrame<unknown>[] = [];
+  const frames: Frame[] = [];
   const cursor = { gen: "g", rev: 3, q: "q", bound: [7, "/a"] as [number, string] };
   const watching = relay.watch(catalogWatchTicket({ limit: 5 }, { cursor }), (frame) =>
     frames.push(frame),
@@ -56,9 +59,9 @@ test("one message of the catalog is one batch: every frame but the last says tha
   const far = catalog();
   const relay = far.relay();
   const batch: [string, boolean][] = [];
-  const first = relay.watch(ticket({ limit: 1 }), (frame) => batch.push(["first", !!frame.more]));
+  const first = relay.watch(ticket({ limit: 1 }), (frame) => batch.push(["first", more(frame)]));
   const socket = await far.asked();
-  const second = relay.watch(ticket({ limit: 2 }), (frame) => batch.push(["second", !!frame.more]));
+  const second = relay.watch(ticket({ limit: 2 }), (frame) => batch.push(["second", more(frame)]));
   await far.asked(2);
   for (const sub of ["w1", "w2"])
     socket.say({ sub, q: "q", gen: "g", rev: 1, full: false, reset: [] });
@@ -85,7 +88,11 @@ test("a write that the catalog sends in several messages goes to its watchers as
   const batch: [string, string[], boolean][] = [];
   const watches = ["first", "second", "third"].map((name, at) =>
     relay.watch(ticket({ limit: at + 1 }), (frame) =>
-      batch.push([name, (frame.rows as { path: string }[]).map((row) => row.path), !!frame.more]),
+      batch.push([
+        name,
+        (frame as { rows: { path: string }[] }).rows.map((row) => row.path),
+        more(frame),
+      ]),
     ),
   );
   const socket = await far.asked(3);
@@ -129,7 +136,7 @@ test("the rest of a write that a dropped socket was sending does not come: its f
   vi.spyOn(console, "info").mockImplementation(() => {});
   const far = catalog();
   const relay = far.relay();
-  const frames: CatalogFrame<unknown>[] = [];
+  const frames: Frame[] = [];
   const watching = relay.watch(ticket({ limit: 5 }), (frame) => frames.push(frame));
   const socket = await far.asked();
   socket.say({ sub: "w1", q: "q", gen: "g", rev: 1, full: false, reset: [] });
@@ -146,7 +153,7 @@ test("the rest of a write that a dropped socket was sending does not come: its f
 test("a frame that does not follow the one before asks the query again, and the watcher gets the whole answer", async () => {
   const far = catalog();
   const relay = far.relay();
-  const frames: CatalogFrame<unknown>[] = [];
+  const frames: Frame[] = [];
   const watching = relay.watch(ticket({ limit: 5 }), (frame) => frames.push(frame));
   const socket = await far.asked();
   socket.say({ sub: "w1", q: "q", gen: "g", rev: 4, full: false, reset: [] });
@@ -169,7 +176,7 @@ test("a socket that drops under a live session is dialled again, and every watch
   vi.spyOn(console, "info").mockImplementation(() => {});
   const far = catalog();
   const relay = far.relay();
-  const frames: CatalogFrame<unknown>[] = [];
+  const frames: Frame[] = [];
   const watching = relay.watch(ticket({ limit: 5 }), (frame) => frames.push(frame));
   const socket = await far.asked();
   socket.say({ sub: "w1", q: "q", gen: "g", rev: 4, full: false, reset: [{ path: "/a" }] });
@@ -206,7 +213,7 @@ test("a watch that starts while the socket is dialled again waits for that dial,
   far.before = new Promise<void>((resolve) => (answerTheDial = resolve));
   socket.drop();
   await vi.advanceTimersByTimeAsync(10);
-  const frames: CatalogFrame<unknown>[] = [];
+  const frames: Frame[] = [];
   const second = relay.watch(ticket({ limit: 2 }), (frame) => frames.push(frame));
   await vi.advanceTimersByTimeAsync(10);
   expect(far).toMatchObject({ dials: 2 });
@@ -246,7 +253,84 @@ test("a socket whose keepalives go unanswered is taken for dead and dialled agai
   expect(far).toMatchObject({ dials: 2 });
 });
 
-test("when the catalog cannot be dialled again, every watch ends and its handle says why", async () => {
+test("an outage of the catalog of any length ends no watch: a watcher that asked gets status frames, and a reset when it is back", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
+  vi.spyOn(console, "info").mockImplementation(() => {});
+  const far = catalog();
+  const relay = far.relay();
+  const told: Frame[] = [];
+  const quiet: Frame[] = [];
+  const watching = relay.watch(catalogWatchTicket({ limit: 5 }, { status: true }), (frame) =>
+    told.push(frame),
+  );
+  const other = relay.watch(ticket({ limit: 6 }), (frame) => quiet.push(frame));
+  const socket = await far.asked(2);
+  for (const sub of ["w1", "w2"])
+    socket.say({ sub, q: "q", gen: "g", rev: 4, full: false, reset: [{ path: "/a" }] });
+  const watch = await watching;
+  using _other = await other;
+  using _watch = watch;
+  far.refuses = 503;
+  socket.drop();
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  let ended = false;
+  void watch.ended().then(() => (ended = true));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ended).toBe(false);
+  const statuses = told.filter((frame) => frame.type === "status");
+  // one when the socket went, and one after each round of dials
+  expect(statuses.length).toBeGreaterThan(5);
+  expect(statuses[0]).toEqual({
+    type: "status",
+    catalog: "redialing",
+    gen: "g",
+    rev: 4,
+    since: expect.any(Number),
+    dials: 0,
+  });
+  const last = statuses.at(-1)!;
+  expect(last).toMatchObject({
+    since: (statuses[0] as CatalogStatusFrame).since,
+    failure: "the context answered 503",
+  });
+  // every failed dial of the rounds before is counted; a round may be under way
+  expect((last as CatalogStatusFrame).dials).toBeGreaterThan(far.dials - 15);
+  // backed off: about a dozen dials a round, and a round about each 90 s
+  expect(far.dials).toBeLessThan(100);
+  expect(quiet.map((frame) => frame.type)).toEqual(["reset"]);
+
+  far.refuses = 0;
+  await vi.advanceTimersByTimeAsync(40_000);
+  const again = await far.asked(2);
+  for (const sub of ["w1", "w2"])
+    again.say({ sub, q: "q", gen: "h", rev: 1, full: false, reset: [{ path: "/b" }] });
+  expect(told.at(-1)).toMatchObject({ type: "reset", gen: "h", rows: [{ path: "/b" }] });
+  expect(quiet.map((frame) => frame.type)).toEqual(["reset", "reset"]);
+});
+
+test("a 5xx on the session's first dial is dialled again: the call waits, and has the answer when the catalog is back", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
+  const far = catalog();
+  const relay = far.relay();
+  far.refuses = 502;
+  const frames: Frame[] = [];
+  let settled = false;
+  const watching = relay.watch(ticket({ limit: 5 }), (frame) => frames.push(frame));
+  void watching.finally(() => (settled = true));
+  await vi.advanceTimersByTimeAsync(2 * 60_000);
+  expect(settled).toBe(false);
+  expect(far.dials).toBeGreaterThan(1);
+  far.refuses = 0;
+  await vi.advanceTimersByTimeAsync(40_000);
+  const socket = await far.asked();
+  socket.say({ sub: "w1", q: "q", gen: "g", rev: 1, full: false, reset: [{ path: "/a" }] });
+  using _watch = await watching;
+  expect(frames).toMatchObject([{ type: "reset", rows: [{ path: "/a" }] }]);
+});
+
+test("a catalog that refuses the dial ends every watch, and its handle says why", async () => {
   vi.useFakeTimers();
   onTestFinished(() => void vi.useRealTimers());
   const failed = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -256,12 +340,12 @@ test("when the catalog cannot be dialled again, every watch ends and its handle 
   const socket = await far.asked();
   socket.say({ sub: "w1", q: "q", gen: "g", rev: 4, full: false, reset: [] });
   const watch = await watching;
-  far.refuses = true;
+  far.refuses = 403;
   socket.drop();
-  await vi.advanceTimersByTimeAsync(61_000);
-  await expect(watch.ended()).resolves.toMatch(/could not be reached again/);
+  await vi.advanceTimersByTimeAsync(1_000);
+  await expect(watch.ended()).resolves.toMatch(/refused the dial \(the context answered 403\)/);
   expect(failed).toHaveBeenCalledWith(
-    expect.objectContaining({ event: "catalog-watch.redial-failed" }),
+    expect.objectContaining({ event: "catalog-watch.redial-refused" }),
   );
 });
 
@@ -297,7 +381,7 @@ test("a batch ends with the last frame that goes: an entry for a watch that is g
   const relay = far.relay();
   const batch: [string, boolean][] = [];
   const watches = ["first", "second", "third"].map((name, at) =>
-    relay.watch(ticket({ limit: at + 1 }), (frame) => batch.push([name, !!frame.more])),
+    relay.watch(ticket({ limit: at + 1 }), (frame) => batch.push([name, more(frame)])),
   );
   const socket = await far.asked(3);
   for (const sub of ["w1", "w2", "w3"])
@@ -397,6 +481,8 @@ test("a ticket carries the fields that the watcher names, and refuses a list tha
   ).toMatchObject({ $itxCatalogWatch: { fields: ["activeMs", "metadata.status"] } });
   for (const fields of [[], [""], [".status"], ["metadata."], [7], "path", Array(33).fill("a")])
     expect(() => catalogWatchTicket({}, { fields })).toThrow(/the fields of a row/);
+  for (const status of [false, 1, "yes"])
+    expect(() => catalogWatchTicket({}, { status })).toThrow(/status: true/);
 });
 
 /** A busy context's row: its counts change at each summary, and what it says of itself seldom. */
@@ -416,7 +502,7 @@ function busyRow(path: string, eventCount: number, metadata: Record<string, unkn
 test("a watch that names its fields gets each row as its path and those fields, and no frame for a change of another field", async () => {
   const far = catalog();
   const relay = far.relay();
-  const frames: CatalogFrame<unknown>[] = [];
+  const frames: Frame[] = [];
   const watching = relay.watch(
     catalogWatchTicket(
       { limit: 5 },
@@ -477,7 +563,7 @@ test("a batch is over the frames that go: a watch whose named fields did not cha
   const far = catalog();
   const relay = far.relay();
   const batch: [string, boolean][] = [];
-  const whole = relay.watch(ticket({ limit: 1 }), (frame) => batch.push(["whole", !!frame.more]));
+  const whole = relay.watch(ticket({ limit: 1 }), (frame) => batch.push(["whole", more(frame)]));
   const socket = await far.asked();
   const named = relay.watch(catalogWatchTicket({ limit: 2 }, { fields: ["metadata.status"] }), () =>
     batch.push(["named", false]),
@@ -502,7 +588,7 @@ test("a batch is over the frames that go: a watch whose named fields did not cha
 test("after the socket drops, a watch that names its fields gets the whole answer again, cut down", async () => {
   const far = catalog();
   const relay = far.relay();
-  const frames: CatalogFrame<unknown>[] = [];
+  const frames: Frame[] = [];
   const watching = relay.watch(catalogWatchTicket({}, { fields: ["metadata.status"] }), (frame) =>
     frames.push(frame),
   );
@@ -569,7 +655,8 @@ function catalog() {
   }
   const far = {
     dials: 0,
-    refuses: false,
+    /** A dial answers this status, and no socket. */
+    refuses: 0,
     /** A dial answers when this settles: a catalog that is slow to come back. */
     before: Promise.resolve(),
     /** The newest socket, once the session's end has sent it `count` messages: it listens then. */
@@ -585,7 +672,7 @@ function catalog() {
         dial: async () => {
           far.dials += 1;
           await far.before;
-          if (far.refuses) return { status: 503 };
+          if (far.refuses) return { status: far.refuses };
           const socket = new FarSocket();
           sockets.push(socket);
           return { status: 101, webSocket: socket as unknown as WebSocket };

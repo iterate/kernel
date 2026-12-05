@@ -2131,6 +2131,21 @@ export type CatalogFrame<Row = CatalogRow> = {
   | { type: "change"; from: number; del: string[]; rows: Row[] }
 );
 
+/** A frame that comes only to a watch that asked for it (`options.status`), and changes nothing
+ *  that the watcher holds: its `gen` and `rev` are those of the watcher's last frame. It says that
+ *  the catalog cannot be reached now: `since` when, and how many `dials` failed since, the last
+ *  with `failure`. It comes when the catalog goes, and again about each minute and a half that it
+ *  stays away. The `reset` frames that follow say that it is back. */
+export type CatalogStatusFrame = {
+  type: "status";
+  catalog: "redialing";
+  gen: string;
+  rev: number;
+  since: number;
+  dials: number;
+  failure?: string;
+};
+
 /** What `itx.contexts.watches()` answers: the catalog's own account of who watches what. */
 export type CatalogWatches = {
   /** False until the first watch: the catalog then copies each context's row and keeps the copy. */
@@ -2736,12 +2751,15 @@ export interface IterateContextApi {
    *  (core/itx/src/context/reactive-catalog.ts). The call resolves when `onFrame` has returned
    *  from the answer. It rejects with the reason, and each reason has its code: `INVALID_INPUT`
    *  for a query that the catalog cannot answer exactly, `WATCH_LIMIT` when the session has 64
-   *  watches or the mind 512 different live queries, `UNAVAILABLE` when the catalog could not be
-   *  reached or did not answer, `FORBIDDEN` for loaded code. It is a session's call: the frames
-   *  ride the session's own connection, and the session's end closes every watch. The handle's
-   *  `ended()` settles with the reason when the watch ends: the watcher's own dispose, the
-   *  session's end, or a catalog that could not be reached again, after which the watcher
-   *  watches again. Who may `list` may `watch`. `options.cursor` says what the watcher holds
+   *  watches or the mind 512 different live queries, `UNAVAILABLE` when the catalog refused the
+   *  dial or did not answer the query, `FORBIDDEN` for loaded code. It is a session's call: the
+   *  frames ride the session's own connection, and the session's end closes every watch. The
+   *  handle's `ended()` settles with the reason when the watch ends: the watcher's own dispose,
+   *  the session's end, or a catalog that refused the dial, after which the watcher watches
+   *  again. A catalog that cannot be reached (a deploy) ends no watch, however long it is away:
+   *  the session's end dials it again, backing off, and each watch gets a `reset` when it is
+   *  back; a call waits for it too. `options.status: true` sends a `status` frame meanwhile.
+   *  Who may `list` may `watch`. `options.cursor` says what the watcher holds
    *  already.
    *
    *  `options.fields` NAMES WHAT THE WATCHER READS OF A ROW, at most 32 names: a field of the
@@ -2769,18 +2787,21 @@ export interface IterateContextApi {
     watch<
       Query extends CatalogQuery,
       Fields extends readonly string[] | undefined = undefined,
+      Status extends true | undefined = undefined,
     >(
       query: Query,
       onFrame: (
-        frame: CatalogFrame<
-          Fields extends readonly string[]
-            ? CatalogFieldsRow
-            : Query extends { awake: true }
-              ? CatalogAwakeRow
-              : CatalogRow
-        >,
+        frame:
+          | CatalogFrame<
+              Fields extends readonly string[]
+                ? CatalogFieldsRow
+                : Query extends { awake: true }
+                  ? CatalogAwakeRow
+                  : CatalogRow
+            >
+          | (Status extends true ? CatalogStatusFrame : never),
       ) => void,
-      options?: { cursor?: CatalogCursor; fields?: Fields; group?: string },
+      options?: { cursor?: CatalogCursor; fields?: Fields; group?: string; status?: Status },
     ): Promise<{ ended(): Promise<string>; [Symbol.dispose](): void }>;
     watches(options?: {
       verify?: boolean;

@@ -36,10 +36,12 @@ test("a wanted re-dial is as before: a socket ends it, a refusal ends it, and it
   ).toEqual({
     gaveUp: "the context answered 403",
     dials: 1,
+    refused: true,
   });
   expect(await redial(never, () => false, 400)).toEqual({
     gaveUp: "no answer within 0.4 s of the drop",
     dials: 1,
+    refused: false,
   });
 });
 

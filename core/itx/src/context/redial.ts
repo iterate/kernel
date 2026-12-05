@@ -12,7 +12,9 @@ export async function redial<Answer extends DialAnswer>(
   unwanted: () => boolean,
   deadlineMs: number,
 ): Promise<
-  { socket: WebSocket; answer: Answer; dials: number } | { gaveUp: string; dials: number } | null
+  | { socket: WebSocket; answer: Answer; dials: number }
+  | { gaveUp: string; dials: number; refused: boolean }
+  | null
 > {
   const deadline = Date.now() + deadlineMs;
   let wait = 250;
@@ -26,14 +28,14 @@ export async function redial<Answer extends DialAnswer>(
       return null;
     }
     if (tried.final || Date.now() + wait >= deadline)
-      return unwanted() ? null : { gaveUp: tried.failure, dials };
+      return unwanted() ? null : { gaveUp: tried.failure, dials, refused: tried.refused };
     await asked(unwanted, Date.now() + wait);
     wait = Math.min(wait * 2, 8_000);
   }
 }
 
 /** Resolves when `unwanted` says so or at `until` (epoch ms), whichever is first: true for unwanted. */
-async function asked(unwanted: () => boolean, until: number): Promise<boolean> {
+export async function asked(unwanted: () => boolean, until: number): Promise<boolean> {
   while (!unwanted()) {
     const left = until - Date.now();
     if (left <= 0) return false;
@@ -48,7 +50,11 @@ async function dialOnce<Answer extends DialAnswer>(
   unwanted: () => boolean,
   deadline: number,
   deadlineMs: number,
-): Promise<{ socket: WebSocket; answer: Answer } | { failure: string; final: boolean } | null> {
+): Promise<
+  | { socket: WebSocket; answer: Answer }
+  | { failure: string; final: boolean; refused: boolean }
+  | null
+> {
   const dialing = Promise.resolve().then(dial);
   let answered = false;
   let answer: Answer | boolean;
@@ -59,7 +65,11 @@ async function dialOnce<Answer extends DialAnswer>(
       asked(() => answered || unwanted(), deadline),
     ]);
   } catch (error) {
-    return { failure: error instanceof Error ? error.message : String(error), final: false };
+    return {
+      failure: error instanceof Error ? error.message : String(error),
+      final: false,
+      refused: false,
+    };
   }
   if (typeof answer === "boolean") {
     // never dial again beside a pending dial: a socket it brings late would replace a later one
@@ -68,14 +78,19 @@ async function dialOnce<Answer extends DialAnswer>(
       () => {},
     );
     if (unwanted()) return null;
-    return { failure: `no answer within ${deadlineMs / 1000} s of the drop`, final: true };
+    return {
+      failure: `no answer within ${deadlineMs / 1000} s of the drop`,
+      final: true,
+      refused: false,
+    };
   }
   if (answer.status === 101 && answer.webSocket) {
     answer.webSocket.accept();
     return { socket: answer.webSocket, answer };
   }
   await answer.body?.cancel();
-  return { failure: `the context answered ${answer.status}`, final: answer.status < 500 };
+  const refused = answer.status < 500;
+  return { failure: `the context answered ${answer.status}`, final: refused, refused };
 }
 
 function closeAbandoned(socket: WebSocket, late = false): void {
