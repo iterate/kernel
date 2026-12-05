@@ -115,6 +115,59 @@ test(
   },
 );
 
+// WHAT THE VIEW APPENDS: the types that a processor's row lists, and no other. The context's row
+// is written as `processors.enable(name, { personAppends })` writes it, the thread's by that verb;
+// the fixture loads no code, and neither row consumes what comes, so no facet starts.
+test(
+  "a guest appends what a processor's row of the context or of its thread lists, stamped as the guest, and nothing else",
+  { timeout: 60_000 },
+  async () => {
+    await using runtime = await mind();
+    const member = session<Member>(runtime, "/member").itx;
+    await member.cd(ROOM).append(frameRow([ARRANGED]));
+    const guest = session<View>(runtime, "/guest?threads=1").itx;
+    await guest.append({ type: ARRANGED, payload: { arrangement: "tiles" } });
+    const [arranged] = (await member.cd(ROOM).readEvents(0, 100)).events.filter(
+      ({ type }) => type === ARRANGED,
+    );
+    expect(arranged).toMatchObject({ payload: { arrangement: "tiles" } });
+    // the stamp: on behalf of the guest, with no principal, as every write of the view
+    expect(arranged!.source).not.toHaveProperty("principal");
+    expect(arranged!.source).toMatchObject({
+      onBehalfOf: { principal: { kind: "guest", name: "Bob" } },
+    });
+    for (const type of ["presence/status", LIVE])
+      await expect(guest.append({ type, ephemeral: true, payload: { key: "k" } })).rejects.toThrow(
+        /no processor's row of \/rooms\/a lets a person append/,
+      );
+
+    // A THREAD: what its context's rows list, and what its own rows list
+    await member.cd(`${ROOM}/t/1`).append({ type: "demo/replied", payload: { n: 2 } });
+    const thread = guest.cd(`${ROOM}/t/1`);
+    await until(() =>
+      thread.readEvents(0, 100).then(
+        () => true,
+        () => false,
+      ),
+    );
+    await thread.append({ type: ARRANGED, payload: { arrangement: "canvas" } });
+    await expect(thread.append({ type: LIVE, ephemeral: true })).rejects.toThrow(
+      /no processor's row of \/rooms\/a\/t\/1/,
+    );
+    await member.cd(`${ROOM}/t/1`).processors.enable("activity", {
+      source: { "worker.js": "export class Activity {}" },
+      className: "Activity",
+      consumes: ["demo/never"],
+      personAppends: [LIVE],
+    });
+    expect(await member.cd(`${ROOM}/t/1`).processors.list()).toMatchObject([
+      { name: "activity", personAppends: [LIVE] },
+    ]);
+    await thread.append({ type: LIVE, ephemeral: true, payload: { key: "k", doing: "typing" } });
+    expect(await typesAt(thread)).toContain(ARRANGED);
+  },
+);
+
 // A page reads the log and then follows from where its read ended (@iterate-com/stdlib ui/live
 // `followContext`), and so does a reconnect from its cursor. The kernel pushes a lent callback what
 // is committed from the lend on, to a member's page as well: what the log held before is the page's
@@ -226,7 +279,31 @@ test(
   },
 );
 
-type Event = { type: string; payload?: unknown; offset?: number };
+type Event = {
+  type: string;
+  payload?: unknown;
+  offset?: number;
+  ephemeral?: boolean;
+  source?: unknown;
+};
+const ARRANGED = "events.iterate.com/frame/arranged";
+const LIVE = "events.iterate.com/activity/live";
+/** A processor's row that lets a person append `personAppends`, and consumes nothing that comes. */
+const frameRow = (personAppends: string[]) => ({
+  type: "events.iterate.com/itx/subscription-configured",
+  payload: {
+    name: "frame",
+    target: [
+      "itx",
+      "builtins",
+      "facets",
+      ["get", "frame", { source: { "worker.js": "export class Frame {}" }, className: "Frame" }],
+      "processEventBatch",
+    ],
+    consumes: ["demo/never"],
+    personAppends,
+  },
+});
 const nOf = (payload: unknown) => (payload as { n?: number } | undefined)?.n;
 type Member = {
   cd(path: string): Member;
@@ -234,9 +311,14 @@ type Member = {
   append(event: Event): Promise<unknown>;
   readEvents(afterOffset: number, limit: number): Promise<{ events: Event[] }>;
   contexts: { list(options: { under: string }): Promise<{ path: string }[]> };
+  processors: {
+    enable(name: string, spec: Record<string, unknown>): Promise<unknown>;
+    list(): Promise<unknown[]>;
+  };
 };
 type View = {
   cd(path: string): View;
+  append(event: Event): Promise<unknown>;
   whoami(): Promise<{ path: string }>;
   readEvents(afterOffset: number, limit: number): Promise<{ events: Event[] }>;
   subscribe(input: {

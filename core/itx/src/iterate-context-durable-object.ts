@@ -1506,6 +1506,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         ...(s.halted && { halted: s.halted }),
         // oxlint-disable-next-line iterate/simple-truthiness-check -- an absent field stays absent on the wire
         ...(s.heldBy && { heldBy: s.heldBy }),
+        // oxlint-disable-next-line iterate/simple-truthiness-check -- an absent field stays absent on the wire
+        ...(s.personAppends && { personAppends: s.personAppends }),
       };
     });
   }

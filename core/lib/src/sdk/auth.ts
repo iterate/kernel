@@ -223,7 +223,9 @@ export const auth = {
    *
    *  The socket is no `itx`: it reads that context's log and live state, names the person on the
    *  words they send its agent and on the stop of an answer, and signs a URL for a file under its
-   *  path. It answers `whoami()` with the person (`{ path, principal, pageName }`; a guest is
+   *  path. It appends, as the person, one event of a type that a processor's row of the context
+   *  lists (`processors.enable(name, { personAppends: [type] })`): a contract names what it takes
+   *  from a person, and validates the payload. It answers `whoami()` with the person (`{ path, principal, pageName }`; a guest is
    *  `{ kind: "guest", actor, name }`). It calls what a facet of the context offers a person
    *  (`forPerson(asked)`): the arguments are JSON and functions of the page, which the facet may
    *  call and keep with `dup()`; the answer is JSON. No count is kept of such calls. And

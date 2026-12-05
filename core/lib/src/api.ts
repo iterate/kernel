@@ -142,6 +142,11 @@ export type SubscriptionListEntry = {
    *  `call`), with how they came (`via`). Code that ran for someone (a script's run, a facet's
    *  call) names no holder. Never read from the payload. */
   heldBy?: { principal: Principal; via?: { appPage: string } };
+  /** Set on a processor's row that lets a person's view append in this context: the event types
+   *  that the processor's contract takes from a person (`processors.enable(name, { personAppends })`).
+   *  The view appends one such event, stamped `onBehalfOf` the person, with no principal
+   *  (iterate/sdk `auth.personItx`). */
+  personAppends?: string[];
 };
 
 /** A `subscribe` target that copies each event onto the log of the context at `path`. `type`
@@ -2811,7 +2816,9 @@ export interface IterateContextApi {
   processors: {
     enable(
       name: string,
-      spec?: (FacetSpec & { consumes?: string[] }) | { consumes?: string[] },
+      spec?:
+        | (FacetSpec & { consumes?: string[]; personAppends?: string[] })
+        | { consumes?: string[]; personAppends?: string[] },
     ): Promise<{ name: string }>;
     disable(name: string): Promise<void>;
     list(): SubscriptionListEntry[];

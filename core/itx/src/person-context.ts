@@ -41,13 +41,20 @@
 // lender holds. It ends with the session, and the view asks whether the person still reaches the
 // context before it lends (`admissionOf`).
 //
-// WHAT THE VIEW APPENDS. The stop of an answer, in the platform's words, and what the page says of
-// itself now, which no log stores: its presence status (@iterate-com/ui `lib/presence.ts`, an
-// ephemeral `presence/status`) and what its person does (/repos/stdlib `activity/contract.ts`, an
-// ephemeral `events.iterate.com/activity/live` or `…/live-ended`). Each is rebuilt from the fields
-// it parsed, so nothing else the page wrote (a `source`, another field) lands. None names anybody or decides
-// anything: the stamp says whose it is (no `call`, no `run`, `via.appPage`), and a reader takes the
-// actor from the stamp alone, so one that names another person's row or key is nobody's.
+// WHAT THE VIEW APPENDS. What the context's contracts take from a person: one event whose type a
+// processor's row of the context lists (`processors.enable(name, { personAppends })`), such as the
+// page's presence status, what its person does, or a frame's facts. The kernel keeps no list of
+// such types: the contract that reads them names them, and validates their payload. The event is
+// rebuilt from its type, its payload (JSON, within `PERSON_METHOD_MAX_CHARS`) and whether it is
+// ephemeral, so nothing else the page wrote (a `source`, an idempotency key) lands. The stamp
+// says whose it is (no `call`, no `run`, `via.appPage`), and a reader takes the actor from the
+// stamp alone, so one that names another person's row or key is nobody's. A durable one waits
+// for the admission, as a message does.
+// A THREAD'S VIEW takes what a row of the thread or of its context lists, as it has the context's
+// admission (THE THREADS UNDER IT): a guest types in a thread with no processor there.
+// AND THE STOP OF AN ANSWER, in the platform's words, which no row lists: the page writes none of
+// its words, and a row that listed `agent/context-added` would let a person write any words into
+// the model's input.
 //
 // WHAT THE PERSON READS OF OTHER PEOPLE. A person who is no member (a guest among them) reads
 // other people by what a page draws them with, and by nothing that is theirs alone
@@ -199,30 +206,13 @@ const StopOfAnAnswer = z.tuple([
     }),
   }),
 ]);
-const ACTIVITY_KEY = z.string().min(1).max(200);
-const SaidOfItself = z.tuple([
-  z.discriminatedUnion("type", [
-    z.strictObject({
-      type: z.literal("presence/status"),
-      ephemeral: z.literal(true),
-      payload: z.strictObject({
-        subscription: z.string().min(1).max(200),
-        away: z.boolean(),
-        typing: z.boolean(),
-        marks: z.array(z.string().min(1).max(32)).max(8).optional(),
-      }),
-    }),
-    z.strictObject({
-      type: z.literal("events.iterate.com/activity/live"),
-      ephemeral: z.literal(true),
-      payload: z.strictObject({ key: ACTIVITY_KEY, doing: z.enum(["typing", "speaking"]) }),
-    }),
-    z.strictObject({
-      type: z.literal("events.iterate.com/activity/live-ended"),
-      ephemeral: z.literal(true),
-      payload: z.strictObject({ key: ACTIVITY_KEY }),
-    }),
-  ]),
+// One event of a contract: its type a row lists, its payload the contract's to read.
+const PersonAppend = z.tuple([
+  z.strictObject({
+    type: z.string().min(1).max(200),
+    payload: z.unknown().optional(),
+    ephemeral: z.boolean().optional(),
+  }),
 ]);
 // A message's options on a person's view: its idempotency key alone (iterate/agents `AgentMessageOptions`).
 const MessageOptions = z
@@ -259,7 +249,7 @@ type Reads = (value: unknown) => unknown;
 
 /** Before the view's own writes (a message to the agent, the stop of an answer, a lend): throws
  *  when the person no longer reaches the context (`admissionOf`). A facet's person method
- *  is the facet's own to refuse, and what a page says of itself writes nothing to the log. */
+ *  is the facet's own to refuse, and an ephemeral append writes nothing to the log. */
 type Admitted = () => Promise<void>;
 
 /** What a view of a thread adds to a view of the app's own context, and what the latter has of
@@ -267,8 +257,14 @@ type Admitted = () => Promise<void>;
  *  `entered`: before EVERY call of a thread's view into the thread's context, a read among them:
  *  throws while the thread is not born (`threadBornOf`). The view of the app's own context has
  *  none: the app named a context that is.
- *  `thread`: the view of the thread on the message at that offset. */
-type Under = { entered?: Admitted; thread?: (anchor: number) => PersonContextRpcTarget };
+ *  `thread`: the view of the thread on the message at that offset.
+ *  `contextRows`: a thread's: the processors' rows of the context it hangs on (WHAT THE VIEW
+ *  APPENDS, above). */
+type Under = {
+  entered?: Admitted;
+  thread?: (anchor: number) => PersonContextRpcTarget;
+  contextRows?: () => Promise<unknown>;
+};
 
 /** A page's live callback as capnweb hands it over: a callable stub (context/rpc-stub-relay.ts
  *  `ClientRpcStub`). */
@@ -286,6 +282,7 @@ export class PersonContextRpcTarget extends RpcTarget {
   readonly #asPerson: CallAsPerson;
   readonly #admitted: Admitted;
   readonly #thread: Under["thread"];
+  readonly #contextRows: Under["contextRows"];
   /** The view modules that the kinds' files which this view has read import: `<repo>\n<path>`. */
   readonly #viewModules = new Set<string>();
   /** The one read of every kind's file, which each ask for a view module not yet seen awaits. */
@@ -309,6 +306,7 @@ export class PersonContextRpcTarget extends RpcTarget {
     this.#who = who;
     this.#admitted = admitted;
     this.#thread = under.thread;
+    this.#contextRows = under.contextRows;
     // Before each call into the context, here, so no method below can leave it out.
     const { entered } = under;
     this.#context = {
@@ -553,19 +551,44 @@ export class PersonContextRpcTarget extends RpcTarget {
 
   /** WHAT THE VIEW APPENDS, above. */
   append(...events: unknown[]): Promise<unknown> {
-    const said = SaidOfItself.safeParse(events);
-    if (said.success) {
-      const [{ type, ephemeral, payload }] = said.data;
-      return this.#asPerson(["itx", "builtins", ["append", { type, ephemeral, payload }]]);
-    }
-    if (!StopOfAnAnswer.safeParse(events).success)
+    if (StopOfAnAnswer.safeParse(events).success)
+      return this.#admitted().then(() =>
+        this.#asPerson(["itx", "builtins", ["append", STOP_OF_AN_ANSWER]]),
+      );
+    const parsed = PersonAppend.safeParse(events);
+    if (!parsed.success)
       throw codedError(
         "FORBIDDEN",
-        "append on a person's view takes one event alone: the chat's stop of an answer (an events.iterate.com/agent/context-added with llmRequestPolicy.behaviour interrupt-current-request), the page's presence status (an ephemeral presence/status with { subscription, away, typing, marks? } and no other field), or what its person does (an ephemeral events.iterate.com/activity/live with { key, doing: typing or speaking }, or events.iterate.com/activity/live-ended with { key }, and no other field)",
+        "append on a person's view takes one event alone, { type, payload?, ephemeral? }: one whose type a processor's row of the context lets a person append (processors.enable(name, { personAppends })), or the chat's stop of an answer (an events.iterate.com/agent/context-added with llmRequestPolicy.behaviour interrupt-current-request)",
       );
-    return this.#admitted().then(() =>
-      this.#asPerson(["itx", "builtins", ["append", STOP_OF_AN_ANSWER]]),
-    );
+    const [{ type, payload, ephemeral }] = parsed.data;
+    const sent = personArgumentsOf([payload]);
+    if (!sent || sent.functions || sent.chars > PERSON_METHOD_MAX_CHARS)
+      throw codedError(
+        "INVALID_INPUT",
+        sent && !sent.functions
+          ? `the payload of ${type} is ${sent.chars} characters of JSON, over the ${PERSON_METHOD_MAX_CHARS} that a person's append may carry`
+          : `the payload of ${type} is not JSON: a person's append carries plain data`,
+      );
+    const [json] = sent.args;
+    const event = {
+      type,
+      ...(ephemeral && { ephemeral }),
+      ...(json !== null && { payload: json }),
+    };
+    return (async () => {
+      const rows = await Promise.all([
+        this.#context.invoke(["itx", "builtins", "processors", ["list"]]),
+        this.#contextRows?.(),
+      ]);
+      if (!rows.some((each) => personAppendsOf(each).has(type)))
+        throw codedError(
+          "FORBIDDEN",
+          `no processor's row of ${this.#path} lets a person append ${type}: a row says so with processors.enable(name, { personAppends: [${JSON.stringify(type)}] })`,
+        );
+      if (!ephemeral) await this.#admitted();
+      return await this.#asPerson(["itx", "builtins", ["append", event]]);
+    })();
   }
 
   get files(): FilesRpcTarget {
@@ -905,7 +928,10 @@ export async function personItxSession(args: {
           // the thread's lends are the same socket's: a call on one reads the same peer
           ends.peer = teardown.peer;
           teardown.add(`thread:${anchor}`, { dispose: () => ends.disposeAll() });
-          const view = viewOf(at, ends, { entered: threadBornOf(at, listed) });
+          const view = viewOf(at, ends, {
+            entered: threadBornOf(at, listed),
+            contextRows: () => context.cd(path).invoke(["itx", "builtins", "processors", ["list"]]),
+          });
           open.set(anchor, view);
           return view;
         },
@@ -1287,7 +1313,9 @@ class FunctionOfThePage {
  *  It is never read here, not even by `JSON.stringify`, which asks every object for a `toJSON`
  *  and so would call the page. It goes to the facet as a member's goes, and lasts as long: the
  *  session lets it go when the call returns, unless the facet kept it (`dup()`). */
-function personArgumentsOf(methodArgs: unknown[]): { args: unknown[]; chars: number } | undefined {
+function personArgumentsOf(
+  methodArgs: unknown[],
+): { args: unknown[]; chars: number; functions: number } | undefined {
   const above = new Set<unknown>();
   let functions = 0;
   const copyOf = (value: unknown, inArray: boolean): unknown => {
@@ -1325,8 +1353,8 @@ function personArgumentsOf(methodArgs: unknown[]): { args: unknown[]; chars: num
       item instanceof FunctionOfThePage ? null : item,
     );
     // With no function, the arguments as their JSON says them, as before functions crossed.
-    if (!functions) return { args: JSON.parse(json), chars: json.length };
-    return { args: copy.map(withFunctions), chars: json.length };
+    if (!functions) return { args: JSON.parse(json), chars: json.length, functions };
+    return { args: copy.map(withFunctions), chars: json.length, functions };
   } catch {
     // not what a person's call carries, a cycle, or too deep a value for the runtime's stack
     return undefined;
@@ -1353,6 +1381,16 @@ function jsonAnswerOf(answer: unknown, call: string): unknown {
   });
   // a plain error: the fault is the facet's, not the page's input
   throw new Error(refusal);
+}
+
+/** The types that the processors' rows of a context let a person append, from `processors.list()`. */
+function personAppendsOf(rows: unknown): Set<string> {
+  const types = new Set<string>();
+  if (Array.isArray(rows))
+    for (const row of rows as { personAppends?: unknown }[])
+      if (Array.isArray(row?.personAppends))
+        for (const type of row.personAppends) if (typeof type === "string") types.add(type);
+  return types;
 }
 
 /** Who someone is, as the platform stamps them: an object with their id in `actor`. */

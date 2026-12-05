@@ -260,6 +260,7 @@ export type Subscription = {
   halted?: { afterOffset: number; attempts: number; error?: string };
   resumed?: { afterOffset?: number; offset?: number; atOffset: number };
   heldBy?: SubscriptionListEntry["heldBy"];
+  personAppends?: string[];
 };
 
 export type CoreState = {
@@ -357,6 +358,7 @@ export function subscriptionRowFromEvent(
   const copyTarget = CopyTarget.safeParse(payload.target);
   const copy = copyTarget.success ? copyTarget.data : undefined;
   const filter = payload.filter as string | undefined;
+  const personAppends = payload.personAppends as string[] | undefined;
   const configuredTarget: ItxExpression = copy
     ? ["itx", ["cd", copy.path]]
     : normalizedItxExpression(payload.target as ItxExpressionInput);
@@ -402,6 +404,8 @@ export function subscriptionRowFromEvent(
     ...(hostedFacet && { hostedFacet }),
     // oxlint-disable-next-line iterate/simple-truthiness-check -- canonical subscription row (serialized to the JSON checkpoint, compared with jsonEqual which counts keys): an absent optional field must stay absent, not `field: undefined`
     ...(heldBy && { heldBy }),
+    // oxlint-disable-next-line iterate/simple-truthiness-check -- canonical subscription row (serialized to the JSON checkpoint, compared with jsonEqual which counts keys): an absent optional field must stay absent, not `field: undefined`
+    ...(personAppends && { personAppends }),
   };
 }
 
@@ -641,6 +645,22 @@ const FilterExpression = z
   .min(1)
   .optional();
 
+// The types that a person's view may append in the row's context (../person-context.ts
+// `append`). Never the kernel's own: a person writes no row, no rule and no schedule.
+const PersonAppends = z
+  .array(
+    z
+      .string()
+      .min(1)
+      .max(200)
+      .refine((type) => !type.startsWith("events.iterate.com/itx/"), {
+        error: "a person appends no `itx/*` event",
+      }),
+    { error: "a row's `personAppends` is a list of event types" },
+  )
+  .max(50)
+  .optional();
+
 function normalizeSubscriptionConfigured(input: {
   name: string;
   target: ItxExpressionInput | EventCopyTarget | null;
@@ -648,6 +668,7 @@ function normalizeSubscriptionConfigured(input: {
   afterOffset?: number;
   ordered?: boolean;
   filter?: string;
+  personAppends?: string[];
   ifConfiguredAtOffset?: number;
 }): Record<string, unknown> {
   const name = parseSubscriptionName(input.name);
@@ -682,6 +703,7 @@ function normalizeSubscriptionConfigured(input: {
       `a subscription target must be rooted at "itx" (got ${JSON.stringify(print(target))})`,
     );
   const filter = FilterExpression.parse(input.filter);
+  const personAppends = PersonAppends.parse(input.personAppends);
   if (!copy && filter) throw new Error("a subscription's `filter` is for a row with a copy target");
   if (copy && ordered === true) throw new Error("a copy row is `ordered: false`");
   for (const text of [filter, copy?.payload]) if (text) compileEventExpression(text);
@@ -693,6 +715,7 @@ function normalizeSubscriptionConfigured(input: {
     ...(target && (copy || ordered === false) && { ordered: false }),
     // oxlint-disable-next-line iterate/simple-truthiness-check -- the stored payload is compared with jsonEqual on an idempotent retry, which counts keys: an absent filter must stay absent
     ...(filter && { filter }),
+    ...(target && personAppends && { personAppends }),
     ...(!target &&
       input.ifConfiguredAtOffset !== undefined && {
         ifConfiguredAtOffset: input.ifConfiguredAtOffset,

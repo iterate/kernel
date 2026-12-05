@@ -416,12 +416,15 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
         // Refused here, before anything is appended, so a row that could never deliver is never
         // appended.
         const firstPartyClassName = firstPartyFacetClassOf(name);
-        const given = spec as (FacetSpec & { consumes?: string[] }) | undefined;
+        const { personAppends, ...given } = (spec ?? {}) as FacetSpec & {
+          consumes?: string[];
+          personAppends?: string[];
+        };
         // Keyed by content, the key the loader gives it anyway: the same code again appends nothing.
         const loaded =
-          given && !given.cacheKey && isWorkerModules(given.source)
+          spec && !given.cacheKey && isWorkerModules(given.source)
             ? { ...given, cacheKey: contentHashOfWorkerModules(given.source) }
-            : given;
+            : spec && given;
         if (firstPartyClassName) {
           if (loaded && ("source" in loaded || "className" in loaded))
             throw new Error(
@@ -445,9 +448,11 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
         const requested = firstPartyClassName
           ? { name, className: firstPartyClassName }
           : hostedFacetMarkerOf({ name, ...facetSpecOf(loaded!) });
+        const row = deps.subscriptions.get(name);
         if (
           jsonEqual(existing, requested) &&
-          jsonEqual(deps.subscriptions.get(name)?.consumes ?? null, consumes || null)
+          jsonEqual(row?.consumes ?? null, consumes || null) &&
+          jsonEqual(row?.personAppends ?? null, personAppends || null)
         )
           return { name };
         await append({
@@ -462,6 +467,8 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
               "processEventBatch",
             ],
             consumes,
+            // oxlint-disable-next-line iterate/simple-truthiness-check -- an absent list stays absent on the row
+            ...(personAppends && { personAppends }),
           },
         });
         return { name };

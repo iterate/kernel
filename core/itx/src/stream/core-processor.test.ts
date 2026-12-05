@@ -98,6 +98,34 @@ test("an append of a row with no `target` is refused in words that name the fiel
   );
 });
 
+test("a processor's row keeps the types a person may append, and refuses the kernel's own", () => {
+  const frame = ["itx", "builtins", "facets", ["get", "frame"], "processEventBatch"];
+  const personAppends = ["events.iterate.com/frame/arranged", "presence/status"];
+  const event = {
+    type: "events.iterate.com/itx/subscription-configured",
+    payload: { name: "frame", target: frame, personAppends },
+  };
+  const { payload } = normalizeControlEvent(event, "/");
+  expect(payload).toMatchObject({ personAppends });
+  expect(rowOf({ ...payload, name: "sub-1" }, {})).toMatchObject({ personAppends });
+  expect(rowOf({ name: "sub-1", target: frame }, {})).not.toHaveProperty("personAppends");
+  for (const refused of [
+    ["events.iterate.com/itx/rewrite-rule-configured"],
+    [""],
+    "presence/status",
+    Array.from({ length: 51 }, (_, i) => `t${i}`),
+  ])
+    expect(() =>
+      normalizeControlEvent(
+        { ...event, payload: { ...event.payload, personAppends: refused } },
+        "/",
+      ),
+    ).toThrow();
+  // a removal carries no list
+  const removal = { ...event, payload: { name: "frame", target: null, personAppends } };
+  expect(normalizeControlEvent(removal, "/").payload).not.toHaveProperty("personAppends");
+});
+
 defineItxHost({ firstPartyFacets: {} });
 
 function rowOf(payload: Record<string, unknown>, source: Partial<StreamEvent["source"]>) {
