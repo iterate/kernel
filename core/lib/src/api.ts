@@ -1900,8 +1900,14 @@ export type SandboxHandle = InvokeHandle & {
    *  `key` is your own name for the job, passed through. So wait for it,
    *  `itx.cd(path).waitForEvent({ type: "events.iterate.com/sandbox/job-ended", payload: { job } })`,
    *  or subscribe a processor to the type on the sandbox's path, and never read the files in a
-   *  loop. A job that runs is use: the sandbox is not stopped as idle while it runs, for an hour
-   *  at most, and the idle period begins at its end. Take secrets from `env`: the log keeps the
+   *  loop. WHILE IT RUNS its output comes as it is printed, as EPHEMERAL
+   *  `events.iterate.com/sandbox/job-output` { job, seq, stream: "stdout" | "stderr", text,
+   *  dropped? } on the same context, all of them before its `job-ended`: follow them with a
+   *  subscription there. They are kept nowhere (a reader that was away reads `log`), a batch holds
+   *  at most 16384 characters, and a job that prints faster than they are sent loses its oldest
+   *  output from them (`dropped` counts it). Only where `node` is on the container's PATH. A job
+   *  that runs is use: the sandbox is not stopped as idle while it runs, for an hour at most, and
+   *  the idle period begins at its end. Take secrets from `env`: the log keeps the
    *  first 500 characters of the command. */
   startJob(
     command: string[],
