@@ -13,7 +13,6 @@ import { CatalogTablesOfSinksProvider } from "./src/catalog-tables-of-sinks.ts";
 import { loadMindConfig, namesOf } from "./src/config.ts";
 import { MindMadeTelemetryTablesProvider } from "./src/mind-made-telemetry-tables.ts";
 import { ContainerSnapshotProviders } from "./src/container-snapshots.ts";
-import { DurableObjectContainerProviders } from "./src/durable-object-containers.ts";
 import { CallsWithoutWriteProviders } from "./src/realtime.ts";
 import { RetiredCloudflareOAuthClientProvider } from "./src/retired-cloudflare-oauth-client.ts";
 import { RolledBackWorkerProviders } from "./src/rolled-back-workers.ts";
@@ -68,9 +67,6 @@ export default Alchemy.Stack(
       // Alchemy's own provider of Workers, where a Worker that a way back by version left on an
       // earlier version is planned as an update (src/rolled-back-workers.ts)
       RolledBackWorkerProviders(),
-      // Alchemy's own provider of Containers, where a drift reads a Durable Object's Container as
-      // the state keeps it (src/durable-object-containers.ts)
-      DurableObjectContainerProviders(),
     ).pipe(Layer.provideMerge(Cloudflare.providers())),
     // The state, with the generated keys, lives in the mind's own account. Alchemy opens it for
     // a deploy and for a destroy, and a destroy does not run the stack's program: so both are
