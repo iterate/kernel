@@ -1,5 +1,5 @@
-// contract.ts — THE FACTS THAT EVERY KIND OF AGENT SHARES. An agent is a context under `/agents`
-// (catalog.ts). What runs it is its kind's business: the mind's own agent is code in the mind's
+// contract.ts — THE FACTS THAT EVERY KIND OF AGENT SHARES. An agent is a context that the catalog
+// on `/agents` lists (catalog.ts). What runs it is its kind's business: the mind's own agent is code in the mind's
 // config repo (core/configs/default/agent/), and a coding session is a bridge's. The platform runs
 // no agent. These three facts are what `itx.agents` and a list need of any of them:
 //

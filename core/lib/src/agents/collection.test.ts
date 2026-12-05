@@ -39,6 +39,20 @@ test("create answers created: true when /agents listed nothing at the path, and 
   expect(await again.agents.create(PATH)).toEqual({ path: PATH, created: false });
 });
 
+test.for(["/agents/a", "/elsewhere/a"])(
+  "create at %s waits until the catalog lists the agent, from the announcement or the first copy",
+  async (path) => {
+    const { agents, waits } = ownCollection(null, { listed: false, path });
+    expect(await agents.create(path)).toEqual({ path, created: true });
+    expect(waits).toEqual([
+      {
+        type: ["events.iterate.com/itx/child-created", "events.iterate.com/agent/listing-updated"],
+        afterOffset: 0,
+      },
+    ]);
+  },
+);
+
 test.for(["iterate", "agent"])(
   "create on a context where a %s agent runs writes no parent link: the link of its birth stands",
   async (kind) => {
@@ -93,6 +107,22 @@ test.for(["claude", null])(
     expect(typesOf(events)).toEqual(["agent/message-received"]);
   },
 );
+
+test("an agent outside /agents: listed, and a message lands; unborn there: every verb refuses NOT_CREATED", async () => {
+  const path = "/elsewhere/a";
+  const born = ownCollection("claude", { path });
+  expect((await born.agents.list()).map((row) => [row.path, row.kind])).toEqual([[path, "claude"]]);
+  await born.agents.get(path).message("hello");
+  expect(typesOf(born.events)).toEqual(["agent/message-received"]);
+  const unborn = ownCollection(null, { listed: false, path });
+  for (const verb of [
+    () => unborn.agents.get(path).message("hello"),
+    () => unborn.agents.get(path).recent(),
+    () => unborn.agents.delete(path),
+  ])
+    await expect(verb()).rejects.toMatchObject({ code: "NOT_CREATED" });
+  expect([unborn.events, unborn.deaths]).toEqual([[], []]);
+});
 
 test("delete certifies the death, then disables every row that the start enables and no other", async () => {
   const first = ownCollection("agent");
@@ -198,19 +228,22 @@ const OWN: OwnAgent = {
 };
 
 /** A context that holds a log and a list of processor rows, and a collection over it whose
- *  catalog says `kind` of the agent at PATH (null: listed, and it never said what it is). */
+ *  catalog says `kind` of the agent at `path` (null: listed, and it never said what it is). An
+ *  unlisted agent is listed by the next event that `/agents` waits for. */
 function ownCollection(
   kind: string | null,
   {
     deleted = false,
     listed = true,
     own = OWN,
-  }: { deleted?: boolean; listed?: boolean; own?: OwnAgent | null } = {},
+    path = PATH,
+  }: { deleted?: boolean; listed?: boolean; own?: OwnAgent | null; path?: string } = {},
 ) {
-  const { stream, events } = memoryStream(PATH);
+  const { stream, events } = memoryStream(path);
   const rows = new Set(["agent", "llm-api-openai-responses", "llm-api-of-another-day", "call"]);
   const disabled: string[] = [];
   const deaths: StreamEventInput[] = [];
+  const waits: unknown[] = [];
   const context = {
     async append(...inputs: StreamEventInput[]) {
       return stream.append(...inputs) as StreamEvent[];
@@ -232,7 +265,11 @@ function ownCollection(
           path === "/agents"
             ? {
                 append: async (...inputs: StreamEventInput[]) => void deaths.push(...inputs),
-                waitForEvent: async () => ({}),
+                waitForEvent: async ({ type, afterOffset }: Record<string, unknown>) => {
+                  waits.push({ type, afterOffset });
+                  listed = true;
+                  return { offset: 1 };
+                },
               }
             : context,
         [Symbol.dispose]() {},
@@ -241,12 +278,12 @@ function ownCollection(
       ({
         offset: 0,
         state: {
-          agents: listed ? { [PATH]: { createdAt: "2026-11-24T00:00:00.000Z", kind } } : {},
-          deleted: deleted ? { [PATH]: {} } : {},
+          agents: listed ? { [path]: { createdAt: "2026-11-24T00:00:00.000Z", kind } } : {},
+          deleted: deleted ? { [path]: {} } : {},
         },
       }) as never,
     "/",
     own || undefined,
   );
-  return { agents, events, disabled, deaths };
+  return { agents, events, disabled, deaths, waits };
 }
