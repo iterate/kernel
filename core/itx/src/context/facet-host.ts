@@ -508,6 +508,20 @@ export class FacetHost {
       return true;
     } catch (error) {
       if (errorCode(error) === "NO_FACET") return true;
+      // A start refused for its code (no such module or class, or an export of a refused form)
+      // never ran it, and every later start is refused the same way until the code changes: so
+      // no birth starts it again. A call or a push starts it, and its start marks it once more.
+      if (errorCode(error) === "INVALID_INPUT") {
+        owed.push(() => this.#forgetRan(name));
+        console.info({
+          event: "facet.start-refused",
+          namespace: "iterate-context",
+          name,
+          why,
+          message: String(error instanceof Error ? error.message : error).slice(0, 512),
+        });
+        return false;
+      }
       owed.push(() => this.#markRan(name));
       console.warn({
         event: isFacetStartPlatformFailure(error)
@@ -527,6 +541,11 @@ export class FacetHost {
     if (this.#ranThisIncarnation.has(name)) return;
     this.#ranThisIncarnation.add(name);
     this.#deps.ctx.storage.kv.put(`facet-ran:${name}`, true);
+  }
+
+  #forgetRan(name: string): void {
+    this.#ranThisIncarnation.delete(name);
+    this.#deps.ctx.storage.kv.delete(`facet-ran:${name}`);
   }
 
   #facetReviveFailed(name: string) {

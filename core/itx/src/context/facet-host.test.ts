@@ -250,7 +250,59 @@ test("a row that hosts a facet says facet-hosted once after the turn, as an ephe
   ]);
 });
 
-function context(rows: Record<string, unknown> = {}, subscriptions: Record<string, object> = {}) {
+// A BIRTH STARTS EVERY FACET THAT RAN, WHATEVER WOKE THE CONTEXT (`startFacetsTheLastIncarnationRan`):
+// a facet stopped after writes resets its context's next commit unless started first. A start
+// refused for the facet's code is no guard, and was a failed start at every wake for good (4 Dec
+// 2026: one describe pass over ~450 old contexts tripped a kernel round with 800 of them).
+test("a birth whose start of a facet is refused for its code starts it at no later birth; a facet that starts is started at each", async () => {
+  const rows = {
+    "facet-ran:call": true,
+    "facet:call": { source: { "worker.js": "export class Call {}" }, className: "Call" },
+    "facet-ran:instance": true,
+    "facet:instance": {
+      source: ["itx", ["cd", "/"], "config"],
+      mainModule: "apps/cloudflare-simulator/backend.ts",
+      className: "CloudflareSimulatorInstanceDurableObject",
+    },
+  };
+  const first = context(rows);
+  await first.host.startFacetsTheLastIncarnationRan();
+  expect({ started: first.started, rows: [...first.kv.keys()].filter(ran) }).toEqual({
+    started: ["call"],
+    rows: ["facet-ran:call"],
+  });
+
+  const next = context(Object.fromEntries(first.kv));
+  await next.host.startFacetsTheLastIncarnationRan();
+  expect({ started: next.started, namedWorkerReads: next.namedWorkerReads }).toEqual({
+    started: ["call"],
+    namedWorkerReads: 0,
+  });
+  // the facet and its storage stay: a new version's deletion still finds it by its spec row
+  expect(next.host.deleteEveryFacet().sort()).toEqual(["call", "instance"]);
+});
+
+test("a birth whose start of a facet fails for another reason starts it again at the next birth", async () => {
+  const rows = {
+    "facet-ran:flaky": true,
+    "facet:flaky": {
+      source: ["itx", ["cd", "/"], "config"],
+      mainModule: "config/flaky.ts",
+      className: "Flaky",
+    },
+  };
+  const first = context(rows, {}, { namedWorkerFails: new Error("network connection lost") });
+  await first.host.startFacetsTheLastIncarnationRan();
+  expect([...first.kv.keys()].filter(ran)).toEqual(["facet-ran:flaky"]);
+});
+
+const ran = (key: string) => key.startsWith("facet-ran:");
+
+function context(
+  rows: Record<string, unknown> = {},
+  subscriptions: Record<string, object> = {},
+  { namedWorkerFails }: { namedWorkerFails?: Error } = {},
+) {
   reached.length = 0;
   joinMayGoOn = Promise.resolve();
   let caller: Caller = { principal: null };
@@ -265,6 +317,7 @@ function context(rows: Record<string, unknown> = {}, subscriptions: Record<strin
   const facets = new Map<string, object>();
   const started: string[] = [];
   const appended: unknown[] = [];
+  let namedWorkerReads = 0;
   const ctx = {
     storage: {
       kv: {
@@ -304,6 +357,22 @@ function context(rows: Record<string, unknown> = {}, subscriptions: Record<strin
       append: (...events: unknown[]) => void appended.push(...events),
     },
     resolveItxExpression: () => [{ name: "notes" }],
+    // the published config, which no longer has the cloudflare simulator's module
+    namedWorker: async () => {
+      namedWorkerReads++;
+      if (namedWorkerFails) throw namedWorkerFails;
+      return {
+        vouched: true,
+        spec: {
+          source: ["itx", "config", ["modules", {}]],
+          mainModule: "config/worker.ts",
+          manifest: {
+            generation: 1,
+            modules: { "config/worker.ts": { identity: "entry", classes: [] } },
+          },
+        },
+      };
+    },
     reconcileAlarm: () => {},
     loadedFacetMaterialized: () => {},
     deliveriesQueuedFor: async () => {},
@@ -314,6 +383,9 @@ function context(rows: Record<string, unknown> = {}, subscriptions: Record<strin
   return {
     started,
     appended,
+    get namedWorkerReads() {
+      return namedWorkerReads;
+    },
     host,
     kv,
     deleted,

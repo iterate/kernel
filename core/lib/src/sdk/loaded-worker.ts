@@ -357,7 +357,10 @@ export function hosts(code: Record<string, unknown>): {
       const exportName = this.ctx.props.export;
       const exported = code[exportName];
       if (exported === undefined)
-        throw new Error(`this module exports no class or function ${JSON.stringify(exportName)}`);
+        throw codedError(
+          "INVALID_INPUT",
+          `this module exports no class or function ${JSON.stringify(exportName)}`,
+        );
       const refusal = refusalOf(exported, exportName);
       if (refusal) throw refusal;
       return { exported, exportName };

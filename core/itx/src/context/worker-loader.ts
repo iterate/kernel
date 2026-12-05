@@ -100,11 +100,13 @@ function parseNamedWorkerLoad(
     manifest.modules[mainModule] ||
     (entryFolder ? manifest.modules[`${entryFolder}/${mainModule}`] : undefined);
   if (!published)
-    throw new Error(
+    throw codedError(
+      "INVALID_INPUT",
       `${where}: the worker its source names publishes no module ${JSON.stringify(mainModule)}`,
     );
   if (className && !published.classes.includes(className))
-    throw new Error(
+    throw codedError(
+      "INVALID_INPUT",
       `${where}: the worker its source names publishes no Durable Object class ${JSON.stringify(className)} in ${JSON.stringify(mainModule)}${
         published.loadError
           ? `: that module threw at load when it was published: ${published.loadError}`
