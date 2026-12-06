@@ -13,6 +13,7 @@ import {
   BLOCK_EVERY_MS,
   blockWatchOf,
   asAFacetIsTold,
+  frameDrawsRepo,
   PersonContextRpcTarget,
   personItxSession,
   guestOnFrame,
@@ -546,6 +547,159 @@ test.for([-1, 1.5, "3", null, Number.NaN])(
     expect(context.subscribe).not.toHaveBeenCalled();
   },
 );
+
+// WHAT A FRAME DRAWS: a repo's commit facts, live, for a frame that draws a file of the repo.
+const COMMIT_COMPLETED = "events.iterate.com/repo/commit-completed";
+const WIDGET_SHOWN = "events.iterate.com/agent-ui/widget-shown";
+
+test("cd of a repo follows its commit facts alone, by the socket's follow, after the thread's gate, read as the person reads", async () => {
+  const entered = vi.fn(async () => {});
+  const followRepo = vi.fn(async (..._args: unknown[]): Promise<unknown> => "handle");
+  const { target, context } = view(EVE.actor, undefined, EVE, { entered, followRepo });
+  const callback = vi.fn();
+  const repo = target.cd("/repos/stdlib");
+  expect(
+    await repo.subscribe({
+      name: "mine",
+      consumes: [COMMIT_COMPLETED],
+      afterOffset: 9,
+      target: callback,
+    }),
+  ).toBe("handle");
+  expect(entered).toHaveBeenCalledOnce();
+  // exact: no name and no offset reach the kernel, so the follow is from the log's head
+  expect(followRepo.mock.calls).toEqual([
+    ["/repos/stdlib", { consumes: [COMMIT_COMPLETED], target: expect.anything() }],
+  ]);
+  const [, { target: lent }] = followRepo.mock.calls[0] as [string, { target: LentCallback }];
+  lent([ADAS_EVENT], { from: 4, to: 4 });
+  expect(callback).toHaveBeenCalledWith([ADAS_EVENT_AS_READ], { from: 4, to: 4 });
+  expect(target.cd("/repos/ios/jonas-exact-app")).not.toBe(target);
+  expect(context.subscribe).not.toHaveBeenCalled();
+  expect(context.invoke).not.toHaveBeenCalled();
+});
+
+test("a repo's view takes no other type, no read of its log and no write", async () => {
+  const followRepo = vi.fn(async (..._args: unknown[]): Promise<unknown> => "handle");
+  const { target } = view(undefined, undefined, BOB, { followRepo });
+  const repo = target.cd("/repos/stdlib") as unknown as Record<string, unknown>;
+  for (const consumes of [
+    undefined,
+    [],
+    ["*"],
+    ["events.iterate.com/repo/pushed"],
+    [COMMIT_COMPLETED, "*"],
+  ])
+    expect(refusalOf(() => (repo.subscribe as Function)({ consumes, target: () => {} }))).toBe(
+      "FORBIDDEN",
+    );
+  expect(
+    refusalOf(() => (repo.subscribe as Function)({ consumes: [COMMIT_COMPLETED], target: "x" })),
+  ).toBe("FORBIDDEN");
+  for (const verb of ["readEvents", "append", "invoke", "cd", "provide", "repos"])
+    expect(repo[verb]).toBeUndefined();
+  expect(followRepo).not.toHaveBeenCalled();
+});
+
+test("a view with no follow of repos (a request's) refuses cd of a repo, as of any other path", () => {
+  const { target } = view();
+  expect(refusalOf(() => target.cd("/repos/stdlib"))).toBe("FORBIDDEN");
+  const followRepo = vi.fn();
+  const { target: socket } = view(undefined, undefined, BOB, { followRepo });
+  for (const path of [
+    "/repos",
+    "/repos/",
+    "/repos/Stdlib",
+    "/repos/a/../config",
+    "/repos/a/",
+    "/agents/b",
+  ])
+    expect(refusalOf(() => socket.cd(path))).toBe("FORBIDDEN");
+});
+
+/** A context whose frame facet's state is `widgets`, and whose log holds `facts` by offset. */
+function frameOf(widgets: unknown, facts: Record<string, unknown>[]) {
+  return vi.fn(async (expression: unknown): Promise<unknown> => {
+    const call = expression as unknown[];
+    if (call[2] === "facets") return { offset: 99, state: { arrangement: "tiles", widgets } };
+    const [, after] = call[2] as [string, number];
+    return { events: facts.filter((fact) => fact.offset === after + 1) };
+  });
+}
+const shownFact = (
+  offset: number,
+  src: unknown,
+  source: Record<string, unknown> = { principal: ADA },
+) => ({
+  type: WIDGET_SHOWN,
+  offset,
+  payload: { key: `w${offset}`, src },
+  source,
+});
+
+test("a frame draws a repo when a widget in its state was shown with a file of that repo as src", async () => {
+  const invoke = frameOf({ a: { shown: 3 }, b: { shown: 7, updated: 8 } }, [
+    shownFact(3, "/repos/stdlib/widgets/clock.html"),
+    shownFact(7, "/repos/ios/app/index.html"),
+  ]);
+  expect(await frameDrawsRepo(invoke, "/repos/stdlib")).toBe(true);
+  expect(await frameDrawsRepo(invoke, "/repos/ios")).toBe(true);
+  expect(invoke.mock.calls[0]![0]).toEqual([
+    "itx",
+    "builtins",
+    "facets",
+    ["get", "frame"],
+    ["snapshot"],
+  ]);
+  expect(invoke.mock.calls.slice(1, 3).map(([call]) => call)).toEqual([
+    ["itx", "builtins", ["readEvents", 6, 1]],
+    ["itx", "builtins", ["readEvents", 2, 1]],
+  ]);
+});
+
+test("a frame draws no repo that no widget in its state names, nor by a fact that came through a person's view", async () => {
+  const person = { principal: null, onBehalfOf: { principal: BOB, via, grant: "person:user_9" } };
+  const invoke = frameOf({ a: { shown: 3 }, b: { shown: 5 }, c: { shown: 6 }, d: { shown: 9 } }, [
+    shownFact(3, "/repos/stdlib/widgets/clock.html"),
+    shownFact(5, "/repos/config/secret.html", person),
+    shownFact(6, "/repos/kernel/notes.md"),
+    {
+      ...shownFact(9, "/repos/task-board/a.html"),
+      type: "events.iterate.com/agent-ui/widget-updated",
+    },
+    // a widget that was closed is in no state
+    shownFact(11, "/repos/billing/a.html"),
+  ]);
+  for (const repo of [
+    "/repos/config",
+    "/repos/kernel",
+    "/repos/task-board",
+    "/repos/billing",
+    "/repos/std",
+  ])
+    expect(await frameDrawsRepo(invoke, repo)).toBe(false);
+  // a member's grant on a person's call makes the fact a member's, as the frame reads it
+  const members = frameOf({ a: { shown: 5 } }, [
+    shownFact(5, "/repos/config/a.html", {
+      principal: null,
+      onBehalfOf: { principal: ADA, via, grant: "grant:ada" },
+    }),
+  ]);
+  expect(await frameDrawsRepo(members, "/repos/config")).toBe(true);
+});
+
+test("a context with no frame facet draws no repo, and any other failure is the caller's to hear", async () => {
+  const none = vi.fn(async (): Promise<unknown> => {
+    throw codedError("NO_FACET", "no facet frame");
+  });
+  expect(await frameDrawsRepo(none, "/repos/stdlib")).toBe(false);
+  for (const state of [undefined, null, "x", { widgets: [] }, { widgets: { a: { shown: "3" } } }])
+    expect(await frameDrawsRepo(async () => ({ state }), "/repos/stdlib")).toBe(false);
+  const down = vi.fn(async (): Promise<unknown> => {
+    throw new Error("unavailable");
+  });
+  await expect(frameDrawsRepo(down, "/repos/stdlib")).rejects.toThrow("unavailable");
+});
 
 // WHAT THE CHAT'S VIEW IS DRAWN WITH: a facet's snapshot by a member's name for it, and the three
 // reads by which the UI library finds the view of an agent's kind.

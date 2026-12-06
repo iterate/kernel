@@ -10,6 +10,8 @@
 //             for a view asked after its request's time. It answers what the view did.
 //   a first-party facet `roster` whose live state holds each person who joined with their address
 //             (`Roster`): what a guest reads of a facet's live state.
+//   a first-party facet `frame` whose state holds where each open widget was shown (`Frame`), as
+//             /repos/stdlib frame-facet.ts has it: what a guest's follow of a repo asks.
 // The host says which contexts were born (`/born`): the kernel asks it for the birth events of
 // each one, in the batch of its birth record.
 import { WorkerEntrypoint } from "cloudflare:workers";
@@ -88,14 +90,51 @@ export class Roster extends StreamProcessorDurableObject<
   processor = new RosterProcessor();
 }
 
+const WIDGET_SHOWN = "events.iterate.com/agent-ui/widget-shown";
+const WIDGET_CLOSED = "events.iterate.com/agent-ui/widget-closed";
+type Widgets = { widgets: Record<string, { shown: number }> };
+const FrameContract = defineProcessorContract({
+  slug: "frame",
+  version: "1",
+  description: "where each open widget was shown",
+  stateSchema: z.object({
+    widgets: z.record(z.string(), z.object({ shown: z.number() })).default({}),
+  }),
+  consumes: [WIDGET_SHOWN, WIDGET_CLOSED],
+  emits: [],
+});
+class FrameProcessor extends StreamProcessor<Widgets> {
+  readonly contract = FrameContract;
+  override reduce({ event, state }: ReduceArgs<Widgets>) {
+    const { key } = event.payload as { key: string };
+    if (event.type === WIDGET_SHOWN)
+      return { widgets: { ...state.widgets, [key]: { shown: event.offset } } };
+    if (event.type !== WIDGET_CLOSED) return undefined;
+    const { [key]: _closed, ...widgets } = state.widgets;
+    return { widgets };
+  }
+}
+export class Frame extends StreamProcessorDurableObject<
+  Widgets,
+  { ITX?: ItxEntrypointService },
+  ItxEntrypointScope
+> {
+  processor = new FrameProcessor();
+}
+
 defineItxHost({
-  firstPartyFacets: { roster: { className: "Roster" } },
+  firstPartyFacets: { roster: { className: "Roster" }, frame: { className: "Frame" } },
   roots: {
-    kv: { description: "the mind's strings", build: () => ({ get: (key: string) => KV[key] ?? null }) },
+    kv: {
+      description: "the mind's strings",
+      build: () => ({ get: (key: string) => KV[key] ?? null }),
+    },
     // the mind's members, as the mind's own host has the root (core/mind-worker/src/itx-host.ts)
     members: {
       description: "the mind's members",
-      build: () => ({ list: () => [{ userId: member.principal.actor, email: member.principal.email }] }),
+      build: () => ({
+        list: () => [{ userId: member.principal.actor, email: member.principal.email }],
+      }),
     },
     repos: {
       description: "the mind's repos",
@@ -156,7 +195,12 @@ export default class Mind extends WorkerEntrypoint {
           visitor: {
             principal: asMember ? member.principal : null,
             person: asMember
-              ? { userId: member.principal.actor, email: member.principal.email, name: "member", method: "passkey" }
+              ? {
+                  userId: member.principal.actor,
+                  email: member.principal.email,
+                  name: "member",
+                  method: "passkey",
+                }
               : (guest as never),
             appPage: "meet.example",
             endsAt: Date.now() + (searchParams.has("ended") ? -1 : 60_000),

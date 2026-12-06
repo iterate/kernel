@@ -84,6 +84,15 @@
 //   files imports (`@repos/<repo>/<path>.view.ts`), and no other file of any repo.
 // And `facets.get(name).snapshot()` is the read that `invoke` takes as text, by a member's name.
 //
+// WHAT A FRAME DRAWS. A guest's frame draws a widget whose `src` is a file of a repo, by the frame
+// facet's `bodyOf` (/repos/stdlib frame-facet.ts), and reads it again at each commit that touches
+// it. So `cd("/repos/<name>")` answers one call, `subscribe({ consumes: [commit-completed], target
+// })`: that repo's commit facts, live from the log's head, and no read of its log and no write. It
+// is taken while the context's frame draws a file of that repo (`frameDrawsRepo`): a widget in the
+// frame facet's state whose shown fact names it as `src` and was not written through a person's
+// view, which is the fact that `bodyOf` serves. The check is at the subscribe: a widget closed later
+// ends no follow, which ends with the session (Jonas, 5 Dec 2026: "Share link guests must see all!!!").
+//
 // THE THREADS UNDER IT, when the app's answer says `threads`. A thread is the conversation under
 // one message: the context `<path>/t/<offset>` (a mind's threads.ts). `cd` of such a path answers
 // THIS SAME VIEW of the thread, on the same socket: the same fixed calls, the same person beside
@@ -168,6 +177,13 @@ export const PERSON_BLOCKED = "events.iterate.com/account/person-blocked";
 export const PERSON_UNBLOCKED = "events.iterate.com/account/person-unblocked";
 const ACCESS_ENDED = "your access to this context ended";
 const FACET_NAME = /^[A-Za-z0-9_.-]+$/;
+const COMMIT_COMPLETED = "events.iterate.com/repo/commit-completed";
+const REPO_PATH = /^\/repos\/[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)*$/;
+// /repos/stdlib ui/frame/facts.js, whose names and matcher these are.
+const FRAME_FACET = "frame";
+const WIDGET_SHOWN = "events.iterate.com/agent-ui/widget-shown";
+const REPO_FILE =
+  /^\/repos\/([a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)*?)\/((?:[^/]+\/)*[^/]+\.html)$/;
 // The only `invoke` texts: the seed of a live state, what changed in it since a revision, and a
 // facet's state, for the chat's views.
 const SNAPSHOT_TEXT =
@@ -293,6 +309,7 @@ type Under = {
   contextRows?: () => Promise<unknown>;
   ringable?: () => Promise<{ actor: string; name: string }[]>;
   startAgent?: () => Promise<unknown>;
+  followRepo?: (repo: string, input: { consumes: string[]; target: unknown }) => Promise<unknown>;
 };
 
 /** A page's live callback as capnweb hands it over: a callable stub (context/rpc-stub-relay.ts
@@ -314,6 +331,9 @@ export class PersonContextRpcTarget extends RpcTarget {
   readonly #contextRows: Under["contextRows"];
   readonly #ringable: Under["ringable"];
   readonly #startAgent: Under["startAgent"];
+  readonly #followRepo: Under["followRepo"];
+  readonly #reads: Reads;
+  readonly #entered: Admitted | undefined;
   /** The view modules that the kinds' files which this view has read import: `<repo>\n<path>`. */
   readonly #viewModules = new Set<string>();
   /** The one read of every kind's file, which each ask for a view module not yet seen awaits. */
@@ -340,6 +360,9 @@ export class PersonContextRpcTarget extends RpcTarget {
     this.#contextRows = under.contextRows;
     this.#ringable = under.ringable;
     this.#startAgent = under.startAgent;
+    this.#followRepo = under.followRepo;
+    this.#reads = reads;
+    this.#entered = under.entered;
     // Before each call into the context, here, so no method below can leave it out.
     const { entered } = under;
     this.#context = {
@@ -373,9 +396,39 @@ export class PersonContextRpcTarget extends RpcTarget {
   }
 
   /** Itself, for its own path; the view of a thread of its context, when the app's answer said
-   *  `threads` (THE THREADS UNDER IT, above); any other path is refused. */
-  cd(path: unknown): PersonContextRpcTarget {
+   *  `threads` (THE THREADS UNDER IT, above); on a socket, a repo's commit facts (WHAT A FRAME
+   *  DRAWS, above); any other path is refused. */
+  cd(path: `/repos/${string}`): RepoCommitsRpcTarget;
+  cd(path: unknown): PersonContextRpcTarget;
+  cd(path: unknown): PersonContextRpcTarget | RepoCommitsRpcTarget {
+    if (typeof path === "string" && REPO_PATH.test(path) && this.#followRepo)
+      return new RepoCommitsRpcTarget((input) => this.#followCommits(path, input));
     return this.#viewAt(path, "cd");
+  }
+
+  /** WHAT A FRAME DRAWS, above. */
+  #followCommits(repo: string, input: unknown): Promise<unknown> {
+    const { consumes, target } = wireInput(
+      SubscribeInput,
+      input,
+      "cd(repo).subscribe({ consumes, afterOffset?, target })",
+    );
+    if (consumes?.length !== 1 || consumes[0] !== COMMIT_COMPLETED)
+      throw codedError(
+        "FORBIDDEN",
+        `a person's view follows ${JSON.stringify(COMMIT_COMPLETED)} of a repo alone: subscribe({ consumes: [${JSON.stringify(COMMIT_COMPLETED)}], target })`,
+      );
+    if (!isLiveCallbackOf(target))
+      throw codedError("FORBIDDEN", "subscribe on a person's view takes a live callback alone");
+    const follow = this.#followRepo!;
+    const lent = {
+      consumes: [COMMIT_COMPLETED],
+      target: readingCallback(target as LiveCallback, this.#reads),
+    };
+    return (async () => {
+      await this.#entered?.();
+      return await follow(repo, lent);
+    })();
   }
 
   /** The mind's members, as a person reads people (WHOM THE PERSON MAY RING, above). */
@@ -439,13 +492,7 @@ export class PersonContextRpcTarget extends RpcTarget {
       input,
       "subscribe({ consumes?, afterOffset?, target })",
     );
-    // as the kernel's own `subscribe` tells a live callback: reading `path` on a stub gives a stub
-    const isLiveCallback =
-      !!target &&
-      typeof target !== "string" &&
-      !Array.isArray(target) &&
-      typeof (target as { path?: unknown }).path !== "string";
-    if (!isLiveCallback)
+    if (!isLiveCallbackOf(target))
       throw codedError("FORBIDDEN", "subscribe on a person's view takes a live callback alone");
     // The cast: the check above left an object or a function, which is what capnweb hands over for
     // a stub, and the kernel's lend refuses anything else.
@@ -705,6 +752,17 @@ export class PersonContextRpcTarget extends RpcTarget {
 }
 
 // capnweb exposes prototype members only, so each nested name is a class of its own.
+class RepoCommitsRpcTarget extends RpcTarget {
+  readonly #subscribe: (input: unknown) => Promise<unknown>;
+  constructor(subscribe: (input: unknown) => Promise<unknown>) {
+    super();
+    this.#subscribe = subscribe;
+  }
+  subscribe(input: unknown): Promise<unknown> {
+    return this.#subscribe(input);
+  }
+}
+
 class ListRpcTarget extends RpcTarget {
   readonly #list: () => Promise<unknown>;
   constructor(list: () => Promise<unknown>) {
@@ -1063,6 +1121,23 @@ function personViewsOf(
       (promise) => ctx.waitUntil(promise),
       lenderOf(onBehalfOf),
     );
+    const followRepo = async (
+      repo: string,
+      input: { consumes: string[]; target: unknown },
+    ): Promise<unknown> => {
+      if (!(await frameDrawsRepo((expression) => reads.invoke(expression), repo)))
+        throw codedError(
+          "FORBIDDEN",
+          `a person's view follows the commits of a repo whose file the frame of ${JSON.stringify(at)} draws, and it draws none of ${JSON.stringify(repo)}`,
+        );
+      return await new IterateContextRpcTarget(
+        contexts(),
+        DurableObjectNameCodec.address(repo),
+        ends,
+        (promise) => ctx.waitUntil(promise),
+        { principal: null, onBehalfOf },
+      ).subscribe(input as Parameters<IterateContextRpcTarget["subscribe"]>[0]);
+    };
     return new PersonContextRpcTarget(
       at,
       onBehalfOf.principal,
@@ -1076,7 +1151,7 @@ function personViewsOf(
       asPersonAt(at),
       asThePersonReads,
       admission.gate,
-      under,
+      live ? { ...under, followRepo } : under,
     );
   };
   const ringable = async () => {
@@ -1377,8 +1452,6 @@ export function asAFacetIsTold(
   return { principal: asAPersonReads(principal, "") as Principal };
 }
 
-
-
 /** ONE VALUE OF A JSON WALK: a leaf that JSON holds (text, a finite number, a boolean, null), an
  *  absent value, which JSON leaves out, or an array or a plain object, whose members the walk
  *  visits next. A guard and no schema: it runs for every value of up to 8 MiB that a person sent. */
@@ -1524,10 +1597,64 @@ function personAppendsOf(rows: unknown): Set<string> {
   return types;
 }
 
-
 /** THE PAGE'S LIVE CALLBACK, which gets each batch of events as the person reads it. The kernel's
  *  lend dups the stub, probes it, hears it break and disposes of it
  *  (context/rpc-stub-relay.ts): each of these goes to the page's own stub. */
+/** As the kernel's own `subscribe` tells a live callback: reading `path` on a stub gives a stub. */
+function isLiveCallbackOf(target: unknown): boolean {
+  return (
+    !!target &&
+    typeof target !== "string" &&
+    !Array.isArray(target) &&
+    typeof (target as { path?: unknown }).path !== "string"
+  );
+}
+
+/** Whether the frame of the context that `invoke` reads draws a file of `repo` (WHAT A FRAME
+ *  DRAWS, above). `invoke` reads as the kernel, so each fact keeps its whole stamp. No frame
+ *  facet, or a fact that is not there: no. */
+export async function frameDrawsRepo(
+  invoke: (expression: ItxExpression) => Promise<unknown>,
+  repo: string,
+): Promise<boolean> {
+  const snapshot = await invoke([
+    "itx",
+    "builtins",
+    "facets",
+    ["get", FRAME_FACET],
+    ["snapshot"],
+  ]).catch((error: unknown) => {
+    if (errorCode(error) === "NO_FACET") return undefined;
+    throw error;
+  });
+  const widgets = isJsonObject(snapshot) && isJsonObject(snapshot.state) && snapshot.state.widgets;
+  if (!isJsonObject(widgets)) return false;
+  const offsets = Object.values(widgets)
+    .map((widget) => (isJsonObject(widget) ? widget.shown : undefined))
+    .filter((at): at is number => Number.isSafeInteger(at) && (at as number) > 0)
+    .sort((a, b) => b - a);
+  for (const at of offsets) {
+    const page = await invoke(["itx", "builtins", ["readEvents", at - 1, 1]]);
+    const events = isJsonObject(page) && Array.isArray(page.events) ? page.events : [];
+    const fact: unknown = events.find((event) => isJsonObject(event) && event.offset === at);
+    if (!isJsonObject(fact) || fact.type !== WIDGET_SHOWN || cameThroughPersonView(fact)) continue;
+    const src = isJsonObject(fact.payload) ? fact.payload.src : undefined;
+    const file = typeof src === "string" ? REPO_FILE.exec(src) : null;
+    if (file && `/repos/${file[1]}` === repo) return true;
+  }
+  return false;
+}
+
+/** /repos/stdlib ui/frame/facts.js `cameThroughPersonView`, whose facts' `src` the frame never
+ *  serves: no principal, a person beside the call, no run, and no member's grant. */
+function cameThroughPersonView(fact: Record<string, unknown>): boolean {
+  const source = isJsonObject(fact.source) ? fact.source : {};
+  const asked = isJsonObject(source.onBehalfOf) ? source.onBehalfOf : undefined;
+  if (source.principal || !asked || asked.run) return false;
+  const { grant } = asked;
+  return !(typeof grant === "string" && grant !== "" && !/^(?:share|person):/.test(grant));
+}
+
 function readingCallback(callback: LiveCallback, reads: Reads): LiveCallback {
   return Object.assign((events: unknown, range: unknown) => callback(reads(events), range), {
     dup: () => readingCallback(callback.dup(), reads),

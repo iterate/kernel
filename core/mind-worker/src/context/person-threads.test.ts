@@ -252,7 +252,9 @@ test(
     const stdlib = guest.repos.get("/repos/stdlib");
     expect(await config.readFile("agent-kinds/agent.ts")).toContain("agentView");
     expect(await stdlib.readFile("agent-kinds/agent.view.ts")).toContain("function agentView");
-    await expect(config.readFile("worker.ts")).rejects.toThrow(/not "worker.ts" of "\/repos\/config"/);
+    await expect(config.readFile("worker.ts")).rejects.toThrow(
+      /not "worker.ts" of "\/repos\/config"/,
+    );
     await expect(stdlib.readFile("agent-kinds/agent.ts")).rejects.toThrow(/a kind's file/);
     // the same reads from the view that `cd` answers, which is the context's own
     expect(await guest.cd(ROOM).kv.get("agent-kinds")).toContain("agent-kinds/agent.ts");
@@ -373,9 +375,10 @@ test(
     expect(JSON.stringify(changes)).not.toContain("@");
     expect(changes).toEqual({ rev: expect.any(Number), from: seed.rev, patch: null });
     // the member reads the patch itself
-    expect(
-      await member.facets.get("roster").liveChangesSince(seed.rev),
-    ).toMatchObject({ from: seed.rev, patch: [{ op: "replace", path: "/people/user_ada/email" }] });
+    expect(await member.facets.get("roster").liveChangesSince(seed.rev)).toMatchObject({
+      from: seed.rev,
+      patch: [{ op: "replace", path: "/people/user_ada/email" }],
+    });
   },
 );
 
@@ -403,6 +406,56 @@ test(
   },
 );
 
+// WHAT A FRAME DRAWS (core/itx/src/person-context.ts): a guest follows the commit facts of a repo
+// whose file the context's frame draws, live, and nothing else of any repo.
+test(
+  "a guest follows the commit facts of a repo whose file the frame draws, and of no other repo, no other type and not after the widget closed",
+  { timeout: 60_000 },
+  async () => {
+    await using runtime = await mind();
+    const member = session<Member>(runtime, "/member").itx;
+    await member.cd(ROOM).append({
+      type: "events.iterate.com/agent-ui/widget-shown",
+      payload: { key: "w", src: "/repos/demo/widgets/w.html" },
+    });
+    const guest = session<View>(runtime, "/guest").itx;
+    const commits: Event[] = [];
+    const follow = (repo: string, consumes = [COMMIT_COMPLETED]) =>
+      guest
+        .cd(repo)
+        .subscribe({ consumes, target: (events) => void commits.push(...(events as Event[])) });
+    // the frame's state takes the widget a moment after its fact
+    await until(() =>
+      follow("/repos/demo").then(
+        () => true,
+        () => false,
+      ),
+    );
+    await member.cd("/repos/demo").append({ type: "demo/said", payload: { n: 1 } });
+    await member.cd("/repos/demo").append({ type: COMMIT_COMPLETED, payload: { n: 2 } });
+    await until(() => commits.length > 0);
+    expect(commits.map(({ type, payload }) => [type, nOf(payload)])).toEqual([
+      [COMMIT_COMPLETED, 2],
+    ]);
+
+    await expect(follow("/repos/other")).rejects.toThrow(/draws none of "\/repos\/other"/);
+    await expect(follow("/repos/demo", ["*"])).rejects.toThrow(/commit-completed" of a repo alone/);
+    await expect((guest.cd("/repos/demo") as unknown as View).readEvents(0, 100)).rejects.toThrow();
+    await expect(guest.cd("/repos/demo").append({ type: COMMIT_COMPLETED })).rejects.toThrow();
+
+    await member
+      .cd(ROOM)
+      .append({ type: "events.iterate.com/agent-ui/widget-closed", payload: { key: "w" } });
+    await until(() =>
+      follow("/repos/demo").then(
+        () => false,
+        () => true,
+      ),
+    );
+  },
+);
+
+const COMMIT_COMPLETED = "events.iterate.com/repo/commit-completed";
 type Event = {
   type: string;
   payload?: unknown;
@@ -417,12 +470,12 @@ const JOINED = "demo/joined";
 const frameRow = (personAppends: string[]) => ({
   type: "events.iterate.com/itx/subscription-configured",
   payload: {
-    name: "frame",
+    name: "layout",
     target: [
       "itx",
       "builtins",
       "facets",
-      ["get", "frame", { source: { "worker.js": "export class Frame {}" }, className: "Frame" }],
+      ["get", "layout", { source: { "worker.js": "export class Layout {}" }, className: "Layout" }],
       "processEventBatch",
     ],
     consumes: ["demo/never"],
@@ -525,6 +578,7 @@ async function mind() {
             IterateContextDurableObject: { type: "durable-object", storage: "sqlite" },
             ItxEntrypoint: { type: "worker" },
             Roster: { type: "durable-object", storage: "sqlite" },
+            Frame: { type: "durable-object", storage: "sqlite" },
           },
         },
       },
