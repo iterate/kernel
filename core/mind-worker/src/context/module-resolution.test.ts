@@ -77,6 +77,18 @@ test("a name under @repos with no such file says so, and one that climbs out of 
   );
 });
 
+test("a .ts file that is not erasable TypeScript is refused with its file, its line and the construct", async () => {
+  const tree = {
+    "package.json": JSON.stringify({ main: "config/worker.ts" }),
+    "config/worker.ts": 'export { N } from "./n.ts";\nexport default {};\n',
+    "config/n.ts": "export const a = 1;\nexport namespace N {\n  export const b = 2;\n}\n",
+  };
+
+  await expect(resolveModules(tree, options())).rejects.toThrow(
+    /config\/n\.ts is TypeScript that is not erasable[^]*config\/n\.ts:2:8 namespace N:/,
+  );
+});
+
 test("a main module named from the entry repo's root loads that repo's file, in a tree of repos", async () => {
   const tree = {
     "package.json": JSON.stringify({ main: "config/worker.ts" }),
@@ -234,9 +246,9 @@ test(
     const view = [
       "import type { Props } from './props.ts';",
       "export interface Row { id: string; count?: number }",
-      "enum Size { Small, Large }",
+      "const Size = { Small: 0, Large: 1 } as const;",
       "export const rows = (props: Props): Row[] => [{ id: props.id as string }];",
-      "export function size<T extends Row>(row: T): Size { return row.count! > 9 ? Size.Large : Size.Small; }",
+      "export function size<T extends Row>(row: T): (typeof Size)[keyof typeof Size] { return row.count! > 9 ? Size.Large : Size.Small; }",
       "",
     ].join("\n");
     const source = {

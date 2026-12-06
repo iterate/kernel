@@ -14,7 +14,7 @@ import {
   logPlatformFailure,
   unavailableError,
 } from "../platform-retry.ts";
-import { typeStripper } from "../strip-types.ts";
+import { NotErasableTypeScript, typeStripper } from "../strip-types.ts";
 
 // Code alone: a module's name → its JavaScript.
 export type CodeModules = Record<string, string>;
@@ -240,6 +240,7 @@ function stripTypes(code: string, name: string, where: string): string {
   try {
     return strip(code, name);
   } catch (error) {
+    if (error instanceof NotErasableTypeScript) throw new Error(`${where}: ${error.message}`);
     throw new Error(`${where}: ${name} does not parse as TypeScript: ${String(error)}`);
   }
 }
