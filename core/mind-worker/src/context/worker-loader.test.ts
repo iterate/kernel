@@ -15,6 +15,20 @@ vi.mock("../generated/platform-modules.js", () => ({
   },
 }));
 
+// the spans that the loader makes, by name with their attributes (this test's Worker has no tracing)
+const spans = vi.hoisted(() => [] as { name: string; attributes: Record<string, unknown> }[]);
+vi.mock("cloudflare:workers", async (original) => ({
+  ...(await original<object>()),
+  tracing: {
+    enterSpan: (name: string, code: (span: unknown) => unknown) => {
+      const attributes: Record<string, unknown> = {};
+      spans.push({ name, attributes });
+      const set = (key: string, value: unknown) => void (attributes[key] = value);
+      return code({ setAttribute: set, setAttributes: (all: object) => Object.entries(all).forEach(([k, v]) => set(k, v)) });
+    },
+  },
+}));
+
 // KV answers nothing that was written in the test's time, as it does for a minute after a first
 // write. The loader calls `getCode` for each caller that finds no code under its id yet, as the
 // lines of 3 Dec 2026 show for one id (126 productions of facet "config" in 40 s).
@@ -194,4 +208,20 @@ test("after a keep, a load in an isolate that holds no production reads the kept
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("each getCode is one span, with where and how the code was made: names and numbers only", async () => {
+  spans.length = 0;
+  const { load } = await prepareConfinedWorker({
+    iterateContextName: "/",
+    source: PRODUCER,
+    cacheKey: "docs-span-1",
+    keyScope: "scope",
+    invoke: async () => ({ ...TREE }),
+    where: "workers.get",
+  });
+  await (load() as unknown as { code(): Promise<unknown> }).code();
+  expect(spans).toEqual([
+    { name: "worker-loader.getCode", attributes: { where: "workers.get", modules: "transformed", resolveMs: expect.any(Number) } },
+  ]);
 });

@@ -2,6 +2,7 @@
 // globalOutbound, Workers RPC, and Cap'n Web.
 import * as cloudflareWorkers from "cloudflare:workers";
 import type { Caller } from "./caller.ts";
+import { newChain, type Cause } from "./cause.ts";
 
 export type TraceContext = {
   /** Validated inbound W3C traceparent from an external actor/client (attribute only). */
@@ -70,6 +71,16 @@ export function activeTraceparent(): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** THE CAUSE OF A HOST REQUEST: its chain begins at the host, whether a trace samples it or not,
+ *  and a sampled one carries the request's trace id. Loaded code's calls run in traces of their
+ *  own (a loaded Worker's spans are dropped, and Cloudflare's tracing takes no parent), so each
+ *  span of theirs is stamped with the id that finds the request (`stampActiveSpan`). */
+export function withRequestTrace(cause: Cause | undefined, origin = "a request"): Cause {
+  const begun = cause ?? newChain(origin);
+  const trace = activeTraceparent()?.split("-")[1];
+  return trace ? { ...begun, trace } : begun;
 }
 
 /** Extracts ONLY a valid W3C `traceparent` (and optional `tracestate` when `traceparent` is valid). */
@@ -194,6 +205,7 @@ export function stampActiveSpan(path: string, caller?: Caller): void {
       if (caller.cause?.chain) attrs["iterate.cause_chain"] = caller.cause.chain.slice(0, 128);
       if (caller.cause?.depth !== undefined) attrs["iterate.cause_depth"] = caller.cause.depth;
       if (caller.trace?.remoteTrace) attrs["iterate.remote_trace"] = caller.trace.remoteTrace;
+      if (caller.cause?.trace) attrs["iterate.request_trace"] = caller.cause.trace;
     }
     span.setAttributes(attrs);
   } catch {

@@ -240,6 +240,34 @@ await itx.telemetry.query(
 );
 ```
 
+### What a page's request waited on: three reads
+
+A host request's own trace ends where the mind's loaded code begins: a loaded Worker's spans are
+dropped and Cloudflare's tracing takes no parent ("Custom spans", Limitations). So the code's calls
+run in traces of their own, and each of their spans carries the request's trace id as
+`iterate.request_trace` (core/itx/src/handoff.ts `withRequestTrace`). From the request's trace id
+(the `GET` span of `serviceName` `iterate-iterate-mind` with its `url`):
+
+```ts
+// 1. the traces of the calls that the request's loaded code made
+await itx.telemetry.query(
+  "SELECT traceId, startTime FROM logs.traces WHERE attributes['iterate.request_trace'] = '<the request trace id>' ORDER BY startTime LIMIT 20",
+  { hours: 24 },
+);
+// 2. one such trace's spans: worker-loader.getCode is a load that no isolate held
+await itx.telemetry.query(
+  "SELECT startTime, durationMs, spanName, attributes['jsrpc.method'] AS method, attributes['modules'] AS modules FROM logs.traces WHERE traceId = '<a trace id of 1>' ORDER BY startTime LIMIT 500",
+  { hours: 24 },
+);
+// 3. the contexts that woke for it, and how long each wake took
+await itx.telemetry.query(
+  "SELECT timestamp, attributes['path'] AS path, attributes['incarnation'] AS incarnation, attributes['wakeMs'] AS wakeMs, attributes['facetsMs'] AS facetsMs FROM logs.workersLogs WHERE traceId = '<a trace id of 1>' AND attributes['event'] = 'context.woken' LIMIT 50",
+  { hours: 24 },
+);
+```
+
+Compare by `=` alone: a JSON attribute refuses `LIKE` and `position()`.
+
 ## The telemetry tables: with a token
 
 `events`, `logs` and `spans` are R2 SQL tables that the stack's streams fill: the mind's own events,

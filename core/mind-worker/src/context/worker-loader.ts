@@ -2,7 +2,7 @@
 // about the content changes, you must use a new ID" (developers.cloudflare.com/dynamic-workers). So a
 // source is its modules (keyed by content hash) or an expression that produces them, which must
 // name a `cacheKey`: hashing the expression would be the stale-code trap.
-import { env, exports, waitUntil } from "cloudflare:workers";
+import { env, exports, tracing, waitUntil } from "cloudflare:workers";
 import {
   contentHashOfWorkerModules,
   isWorkerModules,
@@ -436,7 +436,7 @@ export async function prepareConfinedWorker(
   }
   const loaderId = generationId(loaderIdBase, generation);
   const load = () =>
-    env.LOADER.get(loaderId, async () => {
+    env.LOADER.get(loaderId, () => getCodeSpan(where, async (span) => {
       let resolved: ProducedWorker;
       try {
         resolved = await workerForCode();
@@ -444,6 +444,7 @@ export async function prepareConfinedWorker(
         loaderIdGenerations.set(loaderIdBase, { generation, dead: true });
         throw error;
       }
+      span?.setAttributes({ modules: resolved.modules, resolveMs: resolved.resolveMs });
       // `resolveMs` is by the Workers clock, which moves with I/O
       console.info({
         event: "worker-loader.built",
@@ -467,7 +468,7 @@ export async function prepareConfinedWorker(
         globalOutbound: null,
         tails: [loadedTail({ where, loaderId, loadedBy: opts.iterateContextName })],
       };
-    });
+    }));
   return {
     loaderId,
     load,
@@ -489,6 +490,16 @@ export async function prepareConfinedWorker(
         loaderIdGenerations.set(loaderIdBase, { generation, dead: true });
     },
   };
+}
+
+// A span for each `getCode`, which the loader runs only where no isolate holds the code: its
+// children are the module cache's reads and the producer's call. Names and numbers only.
+function getCodeSpan<T>(where: string, code: (span: Span | undefined) => Promise<T>): Promise<T> {
+  if (!tracing?.enterSpan) return code(undefined);
+  return tracing.enterSpan("worker-loader.getCode", (span) => {
+    span.setAttribute("where", where.slice(0, 80));
+    return code(span);
+  });
 }
 
 // `exports` is typed from the main module (../worker.ts), which imports this file

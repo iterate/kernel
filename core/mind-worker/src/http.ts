@@ -9,6 +9,7 @@ import {
   contextAt,
   fetchUpgradeLegResponse,
   serveHostRequest,
+  withRequestTrace,
 } from "core-itx";
 import { ITERATE_CAUSE_HEADER, releasedAnswer } from "iterate/lib";
 import { controlPlaneRouteOf } from "iterate/mind-api";
@@ -78,7 +79,7 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
     return serveHostRequest({
       ctx,
       request: host.request,
-      caller: { ...stampedCallerOf(request), cause: host.cause },
+      caller: { ...stampedCallerOf(request), cause: withRequestTrace(host.cause) },
       itxSessions: true,
       // asked only for the page of a mind with no site, which says why the mind is not born
       birthFailure: async () =>

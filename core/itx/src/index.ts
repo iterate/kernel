@@ -28,6 +28,7 @@ export {
 } from "./caller.ts";
 export {
   activeTraceparent,
+  withRequestTrace,
   formatTraceparent,
   mergeWireContextIntoCaller,
   parseTraceparent,

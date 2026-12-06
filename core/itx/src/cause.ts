@@ -36,6 +36,9 @@ export type Cause = {
   // Call-only, never from a mark or stored.
   writeKey?: string;
   onBehalfOf?: string;
+  /** The 32-hex trace id of the host request that began the chain: a span's stamp
+   *  (`iterate.request_trace`, ./handoff.ts), never stored. */
+  trace?: string;
 };
 
 const LOOP_DEPTH_LIMIT = 16;
@@ -227,13 +230,14 @@ export function crossingOneMore(cause: Cause, into: string, contexts = 1): Cause
 }
 
 /** `to`: the host that egress sends the request to, for `causeOfOwnRequest` alone. */
-export function causeHeader({ chain, depth, at, hops, parent }: Cause, to?: string): string {
+export function causeHeader({ chain, depth, at, hops, parent, trace }: Cause, to?: string): string {
   return JSON.stringify({
     chain,
     depth,
     at,
     hops: hops ?? 0,
     ...(parent && PRINTABLE_ASCII.test(parent) && { parent }),
+    ...(trace && { trace }),
     to,
   });
 }
@@ -258,6 +262,11 @@ const WrittenCause = z.object({
   hops: CauseCount.nullish(),
   writeKey: z.string().max(512).optional().catch(undefined),
   onBehalfOf: z.string().max(4096).optional().catch(undefined),
+  trace: z
+    .string()
+    .regex(/^[0-9a-f]{32}$/)
+    .optional()
+    .catch(undefined),
 });
 
 // Anyone may write a cause, so a malformed one is none, and a mark keys no writes.
@@ -272,13 +281,14 @@ export function parseCause(value: unknown): Cause | undefined {
     }
   const written = WrittenCause.safeParse(fields);
   if (!written.success) return undefined;
-  const { chain, depth, at, parent, hops, writeKey, onBehalfOf } = written.data;
+  const { chain, depth, at, parent, hops, writeKey, onBehalfOf, trace } = written.data;
   return {
     chain,
     depth,
     at,
     parent,
     hops: hops || 0,
+    ...(trace && { trace }),
     ...(!mark && writeKey && { writeKey }),
     ...(!mark && onBehalfOf && { onBehalfOf }),
   };
