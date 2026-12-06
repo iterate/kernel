@@ -187,7 +187,7 @@ class RuleSnapshotCache {
       expiresAt: readAt + (answered.ttlMs ?? SNAPSHOT_TTL_MS),
     };
     // A read given up on may answer after a later one: its snapshot never replaces the newer.
-    if ((this.#held.get(name)?.readAt ?? -Infinity) > readAt) return snapshot;
+    if ((this.#held.get(name)?.readAt ?? -Infinity) >= readAt) return snapshot;
     this.#held.delete(name);
     this.#held.set(name, snapshot);
     if (this.#held.size > 1_000) this.#held.delete(this.#held.keys().next().value!);
