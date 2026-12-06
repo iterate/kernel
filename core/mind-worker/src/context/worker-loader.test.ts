@@ -143,6 +143,8 @@ test("a keep writes the source's files and its resolved modules under the keys t
 test("a keep that meets another caller's production answers when the code is made, and waits on none of that caller's writes", async () => {
   let release!: () => void;
   const held = new Promise<void>((resolve) => (release = resolve));
+  let producing!: () => void;
+  const produced = new Promise<void>((resolve) => (producing = resolve));
   Object.assign(env, {
     MIND_KV: {
       get: async () => null,
@@ -158,6 +160,7 @@ test("a keep that meets another caller's production answers when the code is mad
     cacheKey: "docs-shared-1",
     keyScope: "scope",
     invoke: async () => {
+      producing();
       await held;
       return { ...TREE };
     },
@@ -165,6 +168,9 @@ test("a keep that meets another caller's production answers when the code is mad
   };
   const loading = (await prepareConfinedWorker(options)).load() as unknown as { code(): Promise<unknown> };
   const loaded = loading.code();
+  // the load's production is under way before the keep asks: else the keep makes it itself, and
+  // waits on its own writes, which this test's KV never ends
+  await produced;
   const kept = (await prepareConfinedWorker(options)).keep();
   release();
   await loaded;
