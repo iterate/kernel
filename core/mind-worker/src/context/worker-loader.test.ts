@@ -85,3 +85,113 @@ test("a caller's own key with no such producer stays its context's: no context l
   expect(productions).toBe(12);
   for (const id of ids) expect(id).toContain("ckey:");
 });
+
+test("a keep writes the source's files and its resolved modules under the keys that a load reads, and loads nothing", async () => {
+  const kv = new Map<string, string>();
+  let loads = 0;
+  Object.assign(env, {
+    MIND_KV: {
+      get: async (key: string) => kv.get(key) ?? null,
+      getWithMetadata: async () => ({ value: null, metadata: null }),
+      put: async (key: string, value: string) => void kv.set(key, value),
+    },
+    LOADER: {
+      get: () => {
+        loads++;
+        throw new Error("a keep loads nothing");
+      },
+    },
+  });
+  let productions = 0;
+  const { keep } = await prepareConfinedWorker({
+    iterateContextName: "/",
+    source: PRODUCER,
+    cacheKey: "docs-kept-1",
+    keyScope: "scope",
+    invoke: async () => {
+      productions++;
+      return {
+        ...TREE,
+        "processors/doc.ts": `export default class { said = "kept"; }`,
+      };
+    },
+    where: "workers.get",
+  });
+  expect(await keep()).toMatchObject({ modules: "transformed" });
+  expect([loads, productions]).toEqual([0, 1]);
+  // the earlier tests' writes land late in this map too: this test's are the ones of its tree
+  const keys = [...kv]
+    .filter(([, value]) => value.includes("kept"))
+    .map(([key]) => key.slice(0, key.indexOf("/")));
+  expect(keys.sort()).toEqual(["produced-modules-2", "resolved-modules-2"]);
+});
+
+test("a keep that meets another caller's production answers when the code is made, and waits on none of that caller's writes", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  Object.assign(env, {
+    MIND_KV: {
+      get: async () => null,
+      getWithMetadata: async () => ({ value: null, metadata: null }),
+      // the other caller's writes never end
+      put: () => new Promise(() => {}),
+    },
+    LOADER: { get: (_id: string, code: () => Promise<unknown>) => ({ code }) },
+  });
+  const options = {
+    iterateContextName: "/",
+    source: PRODUCER,
+    cacheKey: "docs-shared-1",
+    keyScope: "scope",
+    invoke: async () => {
+      await held;
+      return { ...TREE };
+    },
+    where: "workers.get",
+  };
+  const loading = (await prepareConfinedWorker(options)).load() as unknown as { code(): Promise<unknown> };
+  const loaded = loading.code();
+  const kept = (await prepareConfinedWorker(options)).keep();
+  release();
+  await loaded;
+  expect(await kept).toMatchObject({ modules: "transformed", shared: true });
+});
+
+test("after a keep, a load in an isolate that holds no production reads the kept memo: no producer, no resolve", async () => {
+  const kv = new Map<string, string>();
+  Object.assign(env, {
+    MIND_KV: {
+      get: async (key: string) => kv.get(key) ?? null,
+      getWithMetadata: async (key: string) => ({ value: kv.has(key) ? JSON.parse(kv.get(key)!) : null, metadata: null }),
+      put: async (key: string, value: string) => void kv.set(key, value),
+    },
+    LOADER: { get: (_id: string, code: () => Promise<unknown>) => ({ code }) },
+  });
+  let productions = 0;
+  const options = {
+    iterateContextName: "/",
+    source: PRODUCER,
+    cacheKey: "docs-kept-then-loaded",
+    keyScope: "scope",
+    invoke: async () => {
+      productions++;
+      return { ...TREE, "processors/doc.ts": `export default class { said = "kept then loaded"; }` };
+    },
+    where: "workers.get",
+  };
+  expect(await (await prepareConfinedWorker(options)).keep()).toMatchObject({ modules: "transformed" });
+  // past the time an isolate keeps a production: the load reads KV, as another isolate's would
+  vi.setSystemTime(Date.now() + 120_000);
+  try {
+    const said = vi.spyOn(console, "info");
+    const { load } = await prepareConfinedWorker(options);
+    await (load() as unknown as { code(): Promise<unknown> }).code();
+    expect(productions).toBe(1);
+    expect(said).toHaveBeenCalledWith(
+      expect.objectContaining({ event: "worker-loader.built", modules: "resolved-memo" }),
+    );
+    said.mockRestore();
+  } finally {
+    vi.useRealTimers();
+  }
+});

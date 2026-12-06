@@ -833,24 +833,33 @@ export function workersRoot(deps: {
           ? { ...namedWorkerLoad(named, spec.mainModule, "workers.get"), invoke: named.invoke }
           : { source: spec.source, cacheKey: spec.cacheKey, invoke: deps.invoke };
         const keyScope = named ? undefined : await keyScopeFor(spec, deps.keyScopeOf);
+        const confined = {
+          iterateContextName,
+          vouched: named?.vouched,
+          recoveryOwner: deps.itxEntrypoint(false),
+          source: worker.source,
+          cacheKey: worker.cacheKey,
+          keyScope,
+          mainModule: spec.mainModule,
+          moduleIdentity: worker.moduleIdentity,
+          invoke: worker.invoke,
+          where: "workers.get",
+        };
+        if (calledAs === "keepCode") {
+          if (callArgs.length > 0)
+            throw new Error("workers.get(spec).keepCode(): it takes no argument");
+          const { keep } = await loader.prepareConfinedWorker(confined);
+          if (!keep)
+            throw codedError("UNAVAILABLE", "workers.get(spec).keepCode: this host keeps no code");
+          return await keep();
+        }
         // Workaround for the Worker Loader defect `isLoadedWorkerPlatformFailure` names: the call
         // retires the identity, and is replayed once only when it cannot do anything twice (GET/HEAD).
         const unavailableNow = (failure: Error) =>
           unavailableError("disconnected", `workers.get(spec).${method}: ${failure.message}`);
         let loaderId: string | undefined;
         const attempt = async () => {
-          const prepared = await loader.prepareConfinedWorker({
-            iterateContextName,
-            vouched: named?.vouched,
-            recoveryOwner: deps.itxEntrypoint(false),
-            source: worker.source,
-            cacheKey: worker.cacheKey,
-            keyScope,
-            mainModule: spec.mainModule,
-            moduleIdentity: worker.moduleIdentity,
-            invoke: worker.invoke,
-            where: "workers.get",
-          });
+          const prepared = await loader.prepareConfinedWorker(confined);
           const { load, retire } = prepared;
           loaderId = prepared.loaderId;
           try {

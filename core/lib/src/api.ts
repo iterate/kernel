@@ -2884,14 +2884,25 @@ export interface IterateContextApi {
      *  signed in their view of one context (`getPersonItx`), as the config's did. The signed
      *  word stands for a minute and is bound to no one call: the config may hand one visitor's
      *  request on to several workers in that time. `fetchAsVisitor` is the platform's name on every such handle:
-     *  a loaded worker's own method of that name cannot be called. */
+     *  a loaded worker's own method of that name cannot be called.
+     *
+     *  `.keepCode()` loads nothing and runs nothing of the worker: it writes to the module cache
+     *  what the first load of this spec would write (its source's files and its resolved
+     *  modules), so the next load in any isolate reads them in place of producing and resolving.
+     *  It answers when the writes are done: `modules` is "resolved-memo" when they were there
+     *  already, and `shared` is true when another caller in the isolate was making the same code
+     *  (it is not waited on). For a commit's event, before a person's first page. A loaded worker's own method
+     *  of that name cannot be called either. */
     get(spec: {
       source: WorkerSource;
       cacheKey?: string;
       mainModule?: string;
       className?: string;
       props?: unknown;
-    }): InvokeHandle & { fetchAsVisitor(request: Request): Promise<Response> };
+    }): InvokeHandle & {
+      fetchAsVisitor(request: Request): Promise<Response>;
+      keepCode(): Promise<{ modules: "resolved-memo" | "transformed"; ms: number; shared?: true }>;
+    };
   };
   /** HTTP WEBHOOKS, the target of a fan-out row that sends each event to another server, Stripe's
    *  way: `webhooks.get({ url, signingSecret? }).deliverEvent` POSTs the event as JSON from this

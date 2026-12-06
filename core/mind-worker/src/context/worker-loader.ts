@@ -46,7 +46,7 @@ type ResolvedWorker = Awaited<ReturnType<typeof resolveModules>>;
 type StartedWorker = ReturnType<typeof enteredThroughPlatform>;
 type ObtainedModules = {
   files: WorkerModules;
-  keep?: (resolved: ResolvedWorker, named: () => Promise<boolean>) => void;
+  keep?: (resolved: ResolvedWorker, named: () => Promise<boolean>) => Promise<void> | void;
   // A resolved memo of the files expires with them, so it never outlives what it was made from.
   expiresAt: number | undefined;
 };
@@ -155,7 +155,12 @@ const platformCodeIdentity = async () =>
 // deploy needs no place in the key: the Worker Loader keeps no isolate across its parent's deploy.
 export async function prepareConfinedWorker(
   opts: PrepareConfinedWorkerOptions,
-): Promise<{ loaderId: string; load: () => WorkerStub; retire: () => void }> {
+): Promise<{
+  loaderId: string;
+  load: () => WorkerStub;
+  keep: () => Promise<{ modules: ProducedWorker["modules"]; ms: number; shared?: true }>;
+  retire: () => void;
+}> {
   const { where, source, cacheKey, mainModule } = opts;
   const requireFiles = (files: unknown): WorkerModules => {
     if (!isWorkerModules(files)) throw new Error(`${where}: a source is its files, path → code`);
@@ -287,8 +292,8 @@ export async function prepareConfinedWorker(
         expiresAt,
         keep: (resolved, isNamed) => {
           const keptFiles = opts.moduleIdentity ? resolved.files : files;
-          keep(kvKey, keptFiles, isNamed, expiresAt);
           keepCopy(kvKey, keptFiles, isNamed);
+          return keep(kvKey, keptFiles, isNamed, expiresAt);
         },
       };
     };
@@ -316,11 +321,13 @@ export async function prepareConfinedWorker(
   // A failure here, in the recovery below, comes before `load()` opens a new generation, so a failure
   // that persists mints no billed identity per retry. The resolved memo comes first: `getCode` runs
   // on a Durable Object's one thread, and resolving is 170–700 ms of synchronous CPU.
-  const produce = async (): Promise<ProducedWorker> => {
+  // `writes`: the KV writes of a production that this call made, never another request's
+  const produce = async (writes?: (written: Promise<unknown>) => void): Promise<ProducedWorker> => {
     const { value, shared, tookOver } = await productions.get(
       await resolvedMemoKey(await sourceKey(), mainModule),
       async () => {
-        const { isNamed, ...value } = await produceAlone();
+        const { isNamed, written, ...value } = await produceAlone();
+        writes?.(written);
         // only the code that is named is kept, as in KV
         const size = async () =>
           !isNamed || (await isNamed()) ? sizeOfWorker(value.worker) : undefined;
@@ -345,13 +352,20 @@ export async function prepareConfinedWorker(
       });
     return value;
   };
-  const produceAlone = async (): Promise<ProducedWorker & { isNamed?: () => Promise<boolean> }> => {
+  const produceAlone = async (): Promise<
+    ProducedWorker & { isNamed?: () => Promise<boolean>; written: Promise<unknown> }
+  > => {
     const memoKey = resolvedMemoKey(await sourceKey(), mainModule);
     let started = Date.now();
     const remembered = await readResolvedMemo(opts, await memoKey);
     if (remembered) {
       keepCopyOnMemoHit?.();
-      return { worker: remembered, modules: "resolved-memo", resolveMs: Date.now() - started };
+      return {
+        worker: remembered,
+        modules: "resolved-memo",
+        resolveMs: Date.now() - started,
+        written: Promise.resolve(),
+      };
     }
     const { files, keep, expiresAt } = await getModules();
     const { store, locks, wroteLock } = lockReadingStore();
@@ -364,17 +378,19 @@ export async function prepareConfinedWorker(
     const resolveMs = Date.now() - started;
     let namedCheck: Promise<boolean> | undefined;
     const isNamed = () => (namedCheck ||= isTheNamedCode(resolved).catch(() => false));
-    keep?.(resolved, isNamed);
+    const writes = [keep?.(resolved, isNamed)];
     // owned here before the write's turn: the loader has `worker`'s objects
     const snapshot = { ...worker, modules: { ...worker.modules } };
     if (!wroteLock() && expiresAt !== undefined)
-      keepInKv(
-        opts,
-        await memoKey,
-        async () => ((await isNamed()) ? sealedMemo(snapshot, locks) : undefined),
-        expiresAt,
+      writes.push(
+        keepInKv(
+          opts,
+          await memoKey,
+          async () => ((await isNamed()) ? sealedMemo(snapshot, locks) : undefined),
+          expiresAt,
+        ),
       );
-    return { worker, modules: "transformed", resolveMs, isNamed };
+    return { worker, modules: "transformed", resolveMs, isNamed, written: Promise.all(writes) };
   };
   const isTheNamedCode = async (resolved: ResolvedWorker): Promise<boolean> => {
     if (!opts.moduleIdentity || isWorkerModules(source)) return true;
@@ -398,7 +414,7 @@ export async function prepareConfinedWorker(
         : undefined;
     if (!recovery) {
       const deadGeneration = generation;
-      const started = Promise.resolve().then(produce);
+      const started = Promise.resolve().then(() => produce());
       recovery = started;
       loaderIdGenerations.set(loaderIdBase, {
         generation,
@@ -455,6 +471,17 @@ export async function prepareConfinedWorker(
   return {
     loaderId,
     load,
+    // What a load of this code would write to KV, written with no load: the next load in any
+    // isolate reads it (a commit's keep, before a person's first page).
+    // A production that another caller made, or a write that another caller has in flight, is
+    // not waited on: its request may end first, and the other caller does the work.
+    keep: async () => {
+      const started = Date.now();
+      let written: Promise<unknown> | undefined;
+      const { modules } = await produce((own) => (written = own));
+      await written;
+      return { modules, ms: Date.now() - started, ...(!written && { shared: true as const }) };
+    },
     retire: () => {
       // a late retire never sends a recovered n+1 back to the dead n
       const current = loaderIdGenerations.get(loaderIdBase) ?? { generation: 0, dead: false };
@@ -488,9 +515,9 @@ function keepInKv(
   kvKey: string,
   make: () => Promise<string | undefined>,
   expiresAt: number,
-): void {
+): Promise<void> {
   // KV refuses an expiry under a minute away: so little of the day left is not worth a write
-  if (expiresAt < Date.now() / 1000 + 60 || keepsInFlight.has(kvKey)) return;
+  if (expiresAt < Date.now() / 1000 + 60 || keepsInFlight.has(kvKey)) return Promise.resolve();
   keepsInFlight.add(kvKey);
   const kept = (async () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -502,6 +529,7 @@ function keepInKv(
   } catch {
     void kept;
   }
+  return kept;
 }
 
 // Never throws: a failed write is logged, and a load that finds nothing calls its producer.

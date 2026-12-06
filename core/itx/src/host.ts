@@ -82,6 +82,8 @@ export interface ItxLoader {
   prepareConfinedWorker(options: PrepareConfinedWorkerOptions): Promise<{
     loaderId: string;
     load(): WorkerStub;
+    // writes what a load would write to the module cache, with no load (`workers.get(spec).keepCode`)
+    keep?(): Promise<{ modules: string; ms: number; shared?: true }>;
     retire(): void;
   }>;
 }
