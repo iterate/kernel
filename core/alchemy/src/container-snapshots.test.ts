@@ -65,6 +65,8 @@ void test("only the registry's 403 on a clean-up request counts as the refusal",
   assert.equal(isSnapshotRefusal(undefined), false);
 });
 
+const expiry = /each snapshot expires 30 days after its creation or its last restore/;
+
 void test("a refused snapshot: the application is deleted, and each repository is named with its tag count", async () => {
   const run = destroy(refusal, { deleteFails: null });
   await Effect.runPromise(run.provider.delete(deleteInput()));
@@ -74,13 +76,16 @@ void test("a refused snapshot: the application is deleted, and each repository i
     run.said[0]!,
     /^account-1\/cloudchamber-snapshots\/8b2c keeps 40 tags of this mind.s sandbox snapshots: /,
   );
+  for (const line of run.said) assert.match(line, expiry);
 });
 
-void test("a refused catalog: the application is deleted, and the destroy says the snapshots stay unread", async () => {
+void test("a refused catalog: the application is deleted, and the destroy says the snapshots were not read", async () => {
   const run = destroy(catalogRefusal, { deleteFails: null, leftoversFail: catalogRefusal });
   await Effect.runPromise(run.provider.delete(deleteInput()));
   assert.deepEqual(run.deleted, [application]);
   assert.deepEqual(run.said, [unreadLine("app-1")]);
+  assert.match(run.said[0]!, expiry);
+  assert.doesNotMatch(run.said[0]!, /stay in the account/);
 });
 
 void test("a leftovers read that fails otherwise fails the destroy", async () => {

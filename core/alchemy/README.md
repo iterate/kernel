@@ -221,10 +221,12 @@ A destroy erases the mind: its contexts, files, repos, members and secrets. It l
   says so and goes on.
 - A sandbox's saved snapshots: tags in the registry repository
   `<account>/cloudchamber-snapshots/<id>`, which may also hold other applications' snapshots.
-  Cloudflare's container registry refuses their delete, and Cloudflare keeps them after the
-  container application is deleted (measured 20 Nov 2026). The destroy names each repository with
-  the number of this mind's tags and goes on. Each tag holds a copy of a sandbox's files
-  (`src/container-snapshots.ts`).
+  Cloudflare's container registry refuses their delete, and they are still there after the
+  container application is deleted (measured 20 Nov 2026). Nobody has to remove them: by
+  [Cloudflare's docs](https://developers.cloudflare.com/containers/platform/limits/#snapshot-limits)
+  each snapshot expires 30 days after its creation or its last restore. The destroy names each
+  repository with the number of this mind's tags and goes on. Until it expires, each tag holds a
+  copy of a sandbox's files (`src/container-snapshots.ts`).
 - The account's Zero Trust organization and its one-time PIN login. They belong to the account,
   and other things in it may use them (`src/access-team.ts`).
 - The zones.

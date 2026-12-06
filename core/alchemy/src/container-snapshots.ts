@@ -9,11 +9,12 @@
 // 6 Dec 2026), and its application stood in the account for the next deploy to collide with.
 //
 // THAT REFUSAL IS AN EXPECTED OUTCOME: the application is deleted all the same, and the destroy
-// says, for each snapshot repository, that it stays in the account and how many tags it holds, or,
-// when the registry would not even list them, that the snapshots stay unread.
-// Cloudflare keeps the snapshots after their application is deleted, and no API that we know of
-// removes them. Any other failure fails the destroy, as Alchemy's provider would. A deploy is not
-// touched.
+// says, for each snapshot repository, how many tags it still holds, or, when the registry would not
+// even list them, that the snapshots were not read. NOBODY HAS TO REMOVE THEM: Cloudflare's docs
+// say that each snapshot expires 30 days after its creation or its last restore
+// (developers.cloudflare.com/containers/platform/limits/#snapshot-limits), and a deleted
+// application restores none. Any other failure fails the destroy, as Alchemy's provider would. A
+// deploy is not touched.
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import {
   listApplicationDurableObjects,
@@ -30,9 +31,8 @@ import { eachLineOnce } from "./realtime.ts";
 type ApplicationService = Provider.ProviderService<Cloudflare.Containers.DurableObjectApplication>;
 type Application = Parameters<ApplicationService["delete"]>[0]["output"];
 
-/** One snapshot repository that the registry would not delete, and how many of its tags this
- *  application's Durable Objects saved. One repository may hold the snapshots of several
- *  applications. */
+/** `tags` counts this application's snapshots alone: one repository may hold the snapshots of
+ *  several applications. */
 export type Leftover = { repository: string; tags: number };
 
 /** The registry's refusal of a snapshot clean-up's request, as Alchemy gives it
@@ -46,10 +46,10 @@ const SnapshotRefusal = z.object({
 });
 
 export const leftoverLine = ({ repository, tags }: Leftover) =>
-  `${repository} keeps ${tags} tags of this mind's sandbox snapshots: Cloudflare's container registry refuses to delete them, and keeps them after the container application is deleted. They hold copies of the sandboxes' files. The repository may also hold other applications' snapshots.`;
+  `${repository} keeps ${tags} tags of this mind's sandbox snapshots: Cloudflare's container registry refuses to delete them. Nothing has to remove them: by Cloudflare's docs each snapshot expires 30 days after its creation or its last restore. Until then they hold copies of the sandboxes' files. The repository may also hold other applications' snapshots.`;
 
 export const unreadLine = (applicationId: string) =>
-  `The sandbox snapshots of container application ${applicationId} were not cleaned up: Cloudflare's container registry refused to list them (HTTP 403), and they stay in the account after the application is deleted. They may hold copies of the sandboxes' files.`;
+  `The sandbox snapshots of container application ${applicationId} were not cleaned up: Cloudflare's container registry refused to list them (HTTP 403). Nothing has to remove them: by Cloudflare's docs each snapshot expires 30 days after its creation or its last restore. Until then they may hold copies of the sandboxes' files.`;
 
 /** Alchemy's provider `base` of a container application, whose `delete` deletes the application
  *  when the registry refuses a snapshot (`isSnapshotRefusal`), and says `leftoverLine` for each
@@ -103,7 +103,6 @@ export function snapshotRefusalProvider(
   return { ...wrapped, modes: { ...base.modes, live: Effect.map(base.modes.live, wrap) } };
 }
 
-/** The snapshot repositories of an application's Durable Objects, with their tag counts. */
 const leftoversOf = (application: Application) =>
   Effect.gen(function* () {
     const objects = yield* listApplicationDurableObjects(
@@ -122,7 +121,6 @@ export const ContainerSnapshotProviders = () =>
   Provider.effect(
     Cloudflare.Containers.DurableObjectApplication,
     Effect.gen(function* () {
-      // the deploy's Cloudflare credentials and HTTP client, which Alchemy's own calls use
       const context = yield* Effect.context<Containers.CloudflareOpContext>();
       return snapshotRefusalProvider(
         yield* Cloudflare.Containers.DurableObjectApplication.Provider,
