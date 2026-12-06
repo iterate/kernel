@@ -330,6 +330,20 @@ test("a commit's files are held as their bytes: a read decodes its file, and the
   expect(await repo.facet.readFile("ui/react/src/app.tsx", later)).toContain("App");
 });
 
+test("a new incarnation reads a file at the commit that it keeps with no token and no request", async () => {
+  const [commit] = await commitsOf(["one"]);
+  const repo = repoWith([]);
+  const git = serveGit(repo.storage, [commit!], { artifacts: commit!.oid });
+  expect(await repo.facet.readFile("notes.md")).toBe("one");
+  repo.rested();
+  // a mint would be refused here (`repoWith`), and the remote answers nothing
+  await repo.storage.delete("git-token:read");
+  git.down = true;
+  const { lsRefs, packs } = git;
+  expect(await repo.facet.readFile("notes.md", { commitOid: commit!.oid })).toBe("one");
+  expect(git).toMatchObject({ lsRefs, packs });
+});
+
 test("a commit sets a file's mode, a change of the mode alone is a commit, and the list names each file that is not plain", async () => {
   const [commit] = await commitsOf(["echo one"]);
   const repo = repoWith([]);

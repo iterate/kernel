@@ -499,14 +499,23 @@ export class RepoFacet extends StreamProcessorDurableObject<
     }
     return read;
   }
+  #keptAnswer(kept: Snapshot): Snapshot {
+    // a kept copy that holds fewer files than it names is of a tip too large for one fetch
+    if (Object.keys(kept.files).length < Object.keys(kept.oids).length) this.#tipTooLarge = true;
+    return (this.#snapshotMemo = kept);
+  }
   async #fetchSnapshot(commitOid?: string): Promise<Snapshot> {
+    // before the transport: a facet that rested mints a token for it, 300 ms that the kept copy
+    // of this commit does not need
+    const kept = commitOid ? await this.ctx.storage.get<Snapshot>(KEPT_SNAPSHOT) : undefined;
+    if (commitOid && kept?.tip === commitOid) return this.#keptAnswer(kept);
     const transport = await this.#transport("read");
     const tip = commitOid || (await this.#tipOf(transport));
     if (this.#snapshotMemo && this.#snapshotMemo.tip === tip) return this.#snapshotMemo;
     // A read of the tip and a read of its commit by oid share one fetch, whichever came first. A
     // tip read that joins does not fetch, so it never waits in the queue in front of the read it
     // joined.
-    if (commitOid || !tip) return this.#readSnapshot(transport, tip);
+    if (commitOid || !tip) return this.#readSnapshot(transport, tip, commitOid ? null : undefined);
     const sameCommit = this.#snapshotReads.get(tip);
     if (sameCommit) return sameCommit;
     const read = this.#readSnapshot(transport, tip);
@@ -517,13 +526,10 @@ export class RepoFacet extends StreamProcessorDurableObject<
     read.then(drop, drop);
     return read;
   }
-  async #readSnapshot(transport: Transport, tip: string | null): Promise<Snapshot> {
-    const kept = tip ? await this.ctx.storage.get<Snapshot>(KEPT_SNAPSHOT) : undefined;
-    if (kept?.tip === tip) {
-      // a kept copy that holds fewer files than it names is of a tip too large for one fetch
-      if (Object.keys(kept.files).length < Object.keys(kept.oids).length) this.#tipTooLarge = true;
-      return (this.#snapshotMemo = kept);
-    }
+  // `known`: null when the caller read the kept copy already and it was another commit's
+  async #readSnapshot(transport: Transport, tip: string | null, known?: null): Promise<Snapshot> {
+    const kept = tip && known !== null ? await this.ctx.storage.get<Snapshot>(KEPT_SNAPSHOT) : undefined;
+    if (kept?.tip === tip) return this.#keptAnswer(kept);
     const oids: Snapshot["oids"] = {};
     const files: Snapshot["files"] = {};
     const modes: Snapshot["modes"] = {};
