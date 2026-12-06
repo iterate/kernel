@@ -20,6 +20,18 @@
 // production that never settles is then a count, and not `waitMs` of silence.
 export type TookOver = { why: "late" | "failed"; waitedMs: number; error?: string };
 
+// A facet's code. A production is the producer's call (under a second) and a resolve (under two):
+// a caller that has waited half a minute waits on a request that ended. KEPT 15 MINUTES, not the
+// minute that KV needs: a start whose code is not kept reads its resolved memo from KV and checks
+// and parses all of it, some 40 ms of the context's CPU, under the hold of its birth (6 Dec 2026:
+// 97% of 2,169 starts in 20 minutes on iterate.com, with 90 s). The key is the code's content, so a
+// kept production is never stale; the size, in characters of code, bounds the isolate's memory.
+export const CODE_PRODUCTIONS = {
+  waitMs: 30_000,
+  keepMs: 15 * 60_000,
+  keepSize: 8 * 1024 * 1024,
+};
+
 export class SharedProductions<Value> {
   readonly #underWay = new Map<string, { made: Promise<Value>; startedAt: number }>();
   // in the order of their making: the first is the oldest

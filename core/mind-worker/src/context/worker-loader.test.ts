@@ -4,6 +4,7 @@
 import { env, exports } from "cloudflare:workers";
 import type { ItxExpression } from "iterate/expression";
 import { beforeEach, expect, test, vi } from "vitest";
+import { CODE_PRODUCTIONS } from "./shared-productions.ts";
 import { prepareConfinedWorker } from "./worker-loader.ts";
 
 // Git holds no built platform modules (scripts/build.ts writes them): the module that every
@@ -201,7 +202,7 @@ test("after a keep, a load in an isolate that holds no production reads the kept
   };
   expect(await (await prepareConfinedWorker(options)).keep()).toMatchObject({ modules: "transformed" });
   // past the time an isolate keeps a production: the load reads KV, as another isolate's would
-  vi.setSystemTime(Date.now() + 120_000);
+  vi.setSystemTime(Date.now() + CODE_PRODUCTIONS.keepMs + 30_000);
   try {
     const said = vi.spyOn(console, "info");
     const { load } = await prepareConfinedWorker(options);

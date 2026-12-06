@@ -26,7 +26,7 @@ import {
   type ResolveOptions,
 } from "iterate/publication-check";
 import type { LoadedTailProps } from "./loaded-tail.ts";
-import { SharedProductions } from "./shared-productions.ts";
+import { CODE_PRODUCTIONS, SharedProductions } from "./shared-productions.ts";
 
 // The expiry bounds a caller's key that does not keep "same key ⇒ same code".
 const PRODUCED_MODULES_TTL_SECONDS = 24 * 60 * 60;
@@ -59,13 +59,7 @@ type ProducedWorker = {
 };
 // One production for a source in this isolate, whichever contexts ask (./shared-productions.ts):
 // by the key of its resolved memo, so what is shared is what KV would have answered each of them.
-// A production is the producer's call (under a second) and a resolve (under two): a caller that
-// has waited half a minute waits on a request that ended. The size is in characters of code.
-const productions = new SharedProductions<ProducedWorker>({
-  waitMs: 30_000,
-  keepMs: 90_000,
-  keepSize: 8 * 1024 * 1024,
-});
+const productions = new SharedProductions<ProducedWorker>(CODE_PRODUCTIONS);
 const sizeOfWorker = (worker: StartedWorker) =>
   Object.values(worker.modules).reduce(
     (size, module) => size + (typeof module === "string" ? module : module.wasm).length,

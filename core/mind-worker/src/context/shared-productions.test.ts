@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { SharedProductions } from "./shared-productions.ts";
+import { CODE_PRODUCTIONS, SharedProductions } from "./shared-productions.ts";
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
@@ -127,4 +127,15 @@ test("what is kept is bounded by its size: the oldest goes first, a value over t
   expect([await isKept("a"), await isKept("b"), await isKept("c")]).toEqual([false, true, true]);
   await once("ddddddddddd"); // 11: over the bound alone, and nothing goes for it
   expect([await isKept("d"), await isKept("b"), await isKept("c")]).toEqual([false, true, true]);
+});
+
+test("a facet's code made at one wake is shared with a wake ten minutes later, and made again after fifteen", async () => {
+  const productions = new SharedProductions<string>(CODE_PRODUCTIONS);
+  let runs = 0;
+  const produce = async () => sized(`code ${++runs}`);
+  expect(await productions.get("config", produce)).toEqual({ value: "code 1", shared: false });
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(await productions.get("config", produce)).toEqual({ value: "code 1", shared: true });
+  await vi.advanceTimersByTimeAsync(5 * 60_000);
+  expect(await productions.get("config", produce)).toEqual({ value: "code 2", shared: false });
 });
