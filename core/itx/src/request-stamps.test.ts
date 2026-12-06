@@ -845,6 +845,7 @@ test("a call through a member's reach is the member's, marked with the host they
     grant: "grant_1",
     person: OWNER,
     via: { appPage: "app.example.org" },
+    memberEndsAt: 1_000,
     cause,
   });
   expect(() => memberCallerOf(member, cause, 1_000)).toThrow(

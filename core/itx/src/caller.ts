@@ -34,6 +34,10 @@ export type Caller = {
   mind?: MindPrincipal;
   // A member's session held by a page of the mind's own host (serve-host.ts `itxSession`).
   via?: { appPage: string };
+  // The end of the member's handle in loaded code that this call came through
+  // (iterate-context.ts `memberCallerOf`). A member whom the call hands on ends no later
+  // (./context/built-ins.ts `memberOfWorkerCall`): else code could renew the reach for ever.
+  memberEndsAt?: number;
   // Set by the first `cd` hop. Its presence means the input expression was already admitted;
   // fresh env.ITX calls never inherit it.
   path?: string;
@@ -96,15 +100,16 @@ export type Caller = {
   trace?: TraceContext;
 };
 
-/** THE MEMBER WHOSE REQUEST LOADED CODE SERVES, as the platform read them where it handed the
- *  request over (./context/built-ins.ts `visitorOfHandedFetch`): the prop of the `ItxEntrypoint`
- *  that is their reach in that code (iterate-context.ts). `appPage`: the host they came through.
- *  `endsAt`: no call is made through it after this. */
+/** THE MEMBER WHOSE REQUEST OR CALL LOADED CODE SERVES, as the platform read them where it handed
+ *  it over (./context/built-ins.ts `visitorOfHandedFetch`, `memberOfWorkerCall`): the prop of the
+ *  `ItxEntrypoint` that is their reach in that code (iterate-context.ts). `appPage`: the host they
+ *  came through, none for a session that no page holds. `endsAt`: no call is made through it after
+ *  this. */
 export type MemberOfRequest = {
   principal: MemberPrincipal;
   grant?: string;
   person?: Person;
-  appPage: string;
+  appPage?: string;
   endsAt: number;
 };
 

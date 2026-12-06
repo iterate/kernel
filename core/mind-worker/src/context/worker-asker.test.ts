@@ -17,14 +17,18 @@ const ROOM = "/rooms/a";
 const CODE = `
 import { callerPath, onBehalfOf } from "./sdk.js";
 let inFlight = 0;
-const told = () => ({ asker: onBehalfOf() ?? null, from: callerPath() ?? null });
+const told = (getMemberItx) => ({
+  asker: onBehalfOf() ?? null,
+  from: callerPath() ?? null,
+  ...(getMemberItx && { member: getMemberItx() !== null }),
+});
 const askerOf = (spec) => "async (itx) => itx.workers.get(" + JSON.stringify(spec) + ").asker()";
-export default ({ getItx }) => ({
+export default ({ getItx, getMemberItx }) => ({
   async asker(ms = 0) {
     inFlight++;
     try {
       await new Promise((resolve) => setTimeout(resolve, ms));
-      return { ...told(), inFlight };
+      return { ...told(getMemberItx), inFlight };
     } finally {
       inFlight--;
     }
@@ -34,11 +38,30 @@ export default ({ getItx }) => ({
     using itx = getItx();
     return await itx.workers.get(spec).asker();
   },
+  // what the caller's own reach appends, and its source, or null when no member was handed over
+  async asMember() {
+    const member = getMemberItx();
+    if (!member) return null;
+    using itx = member;
+    await itx.append({ type: "demo/as-member" });
+    const { events } = await itx.readEvents(0, 1000);
+    return events.findLast(({ type }) => type === "demo/as-member").source;
+  },
+  // a call through the member's handle that this method was handed
+  async throughHandle(spec) {
+    const member = getMemberItx();
+    if (!member) return null;
+    using itx = member;
+    return await itx.workers.get(spec).asker();
+  },
   // a delivery, and a script that the delivery's code runs, as an agent's turn runs one
   async processEvent({ event, itx }) {
     const { spec } = event.payload;
     const script = await itx.run(askerOf(spec));
-    await itx.append({ type: "demo/seen", payload: { of: event.offset, delivery: told(), script } });
+    await itx.append({
+      type: "demo/seen",
+      payload: { of: event.offset, delivery: told(getMemberItx), script },
+    });
   },
 });
 export const Room = ({ getItx }) => ({
@@ -161,9 +184,60 @@ test(
   },
 );
 
+test(
+  "a loaded worker's method gets the calling member's own reach from their session or page, and nobody's from a script, another app, a guest's facet or a delivery",
+  { timeout: 120_000 },
+  async () => {
+    await using runtime = await mind();
+    const member = session<Member>(runtime, "/member").itx;
+    const cli = session<Member>(runtime, "/cli").itx;
+    const guest = session<View>(runtime, "/guest").itx;
+    const room = member.cd(ROOM);
+    await room.facets.get("room", { ...SPEC, className: "Room" }).hello();
+
+    // A MEMBER'S PAGE: what the method appends through getMemberItx() is the member's, by the page
+    expect(await member.workers.get(SPEC).asker()).toMatchObject({ member: true });
+    expect(await member.workers.get(SPEC).asMember()).toMatchObject({
+      principal: MEMBER,
+      via: { appPage: "mind.example" },
+    });
+    // by the app's name too
+    await member.provide(["itx", "probe"], ["itx", "builtins", "workers", ["get", SPEC]]);
+    expect(await member.probe.asMember()).toMatchObject({ principal: MEMBER });
+    // A MEMBER'S SESSION THAT NO PAGE HOLDS: the member, and no page
+    // A CALL THROUGH THE MEMBER'S HANDLE hands the member on, its end no later than the handle's
+    // (core/itx/src/context/member-of-worker-call.test.ts)
+    expect(await member.workers.get(SPEC).throughHandle(SPEC)).toMatchObject({ member: true });
+    const fromCli = await cli.workers.get(SPEC).asMember();
+    expect(fromCli).toMatchObject({ principal: MEMBER });
+    expect(fromCli).not.toHaveProperty("via");
+
+    // NOBODY's: a member's script, another app that a member called, a guest's call through a
+    // facet's person method, and a delivery
+    expect(
+      await member.run(`async (itx) => itx.workers.get(${JSON.stringify(SPEC)}).asMember()`),
+    ).toBeNull();
+    expect(await member.workers.get(ANOTHER).throughAnother(SPEC)).toMatchObject({
+      member: false,
+    });
+    expect(await guest.invoke(["itx", "facets", ["get", "room"], ["ask", SPEC]])).toMatchObject({
+      member: false,
+    });
+    await room.subscribe({
+      name: "probe",
+      target: ["itx", "builtins", "workers", ["get", SPEC], "deliverEvent"],
+      consumes: ["demo/said"],
+      ordered: false,
+    });
+    await room.append({ type: "demo/said", payload: { spec: SPEC } });
+    expect(await seen(room, 1)).toMatchObject({ delivery: { member: false } });
+  },
+);
+
 type Told = {
   asker: { principal: Record<string, unknown>; run?: string } | null;
   from: string | null;
+  member?: boolean;
   inFlight: number;
 };
 type Event = {
@@ -173,6 +247,8 @@ type Event = {
 };
 type Probe = {
   asker(ms?: number): Promise<Told>;
+  asMember(): Promise<Record<string, unknown> | null>;
+  throughHandle(spec: unknown): Promise<Told | null>;
   throughAnother(spec: unknown): Promise<Told>;
   callWithCause(...args: unknown[]): Promise<unknown>;
 };

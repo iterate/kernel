@@ -126,15 +126,19 @@ export type Capabilities<Scope = IterateContextApi> = {
 };
 
 export type StatelessCapabilities<Scope = IterateContextApi> = Capabilities<Scope> & {
-  /** THE MEMBER'S OWN REACH, in the `fetch` that serves their request: `using itx =
-   *  getMemberItx()` is the `itx` that their page's socket is (`/.iterate/itx`), at the mind's root.
-   *  What it appends names the member and this host (`source.principal`, `source.via.appPage`), and
-   *  it reaches what the member reaches, never more: a read of a page's route runs as the member,
-   *  where `getItx()` runs as this code. The platform says who the member is, from the request it
-   *  handed over: to the config's `fetch` from its ingress, and to an app's from the config's
-   *  `itx.workers.get(spec).fetchAsVisitor(request)`. null in any other call, and for a visitor
-   *  who is no member (a person, a guest, another mind). It serves that one request: a call
-   *  through it 5 minutes after the request came is refused. */
+  /** THE MEMBER'S OWN REACH, in the `fetch` that serves their request or the method that serves
+   *  their call: `using itx = getMemberItx()` is the `itx` that their page's socket is
+   *  (`/.iterate/itx`), at the mind's root. What it appends names the member and this host
+   *  (`source.principal`, `source.via.appPage`), and it reaches what the member reaches, never
+   *  more: a read of a page's route runs as the member, where `getItx()` runs as this code. The
+   *  platform says who the member is, from the request it handed over: to the config's `fetch`
+   *  from its ingress, and to an app's from the config's
+   *  `itx.workers.get(spec).fetchAsVisitor(request)`; and in a method (`itx.<app>.<method>()`),
+   *  from the member's own session or page that made this very call, or from code that calls
+   *  through such a handle of its own. null in any other call (a script's, a facet's, another
+   *  app's own, a delivery's), and for a visitor who is no member (a person, a guest, another
+   *  mind). It serves that one request or call: a call through it 5 minutes after it came is
+   *  refused, and a handle handed on through it ends when it does. */
   getMemberItx(): (Scope & Disposable) | null;
   /** A SIGNED-IN PERSON'S VIEW OF ONE CONTEXT, in the `fetch` that serves their request: the
    *  view that their page's socket is (`auth.personItx`), for this request. It reads that

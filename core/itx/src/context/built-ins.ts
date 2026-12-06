@@ -813,7 +813,7 @@ export function workersRoot(deps: {
                 args[0] as Request,
                 Date.now(),
               )
-            : {};
+            : memberOfWorkerCall(deps.caller(), Date.now());
         // one-event hooks are the delivery loop's to call, as a subscriber's `deliverEvent` is
         if (method === "deliverEvent" || method === "processEvent")
           await assertDeliveryCaller(
@@ -950,6 +950,29 @@ function visitorOfHandedFetch(
     ...(person && {
       person: { principal, ...(grant && { grant }), person, appPage, endsAt },
     }),
+  };
+}
+/** WHO THE PLATFORM HANDS A METHOD CALL OF TO LOADED CODE (`workers.get(spec).<method>()`, so
+ *  `itx.<app>.<method>()`), or nobody: the member whose own session or page made this very call,
+ *  as the kernel's own record of the caller says (on-behalf-of.ts `askerOf`), with their reach and
+ *  no more, for `VISITOR_OF_REQUEST_MS`. Never a person whom only the call's cause names: loaded
+ *  code hands its cause on, so a script's, a facet's or another app's own call hands nobody. A
+ *  call through a member's handle that loaded code was handed hands that member on, to an end no
+ *  later than the handle's. A person's view reaches no worker but through a facet's code, so a
+ *  guest hands nobody either. A stored row's target (a delivery, the ingress row) hands nobody:
+ *  the row chose the call. */
+export function memberOfWorkerCall(
+  caller: Caller,
+  now: number,
+): { member?: MemberOfRequest; person?: PersonOfRequest } {
+  const { principal, grant, person, via, runsRow, memberEndsAt } = caller;
+  if (!principal || runsRow) return {};
+  const appPage = via?.appPage;
+  const endsAt = Math.min(now + VISITOR_OF_REQUEST_MS, memberEndsAt ?? Infinity);
+  const member = { principal, ...(grant && { grant }), ...(person && { person }), endsAt };
+  return {
+    member: { ...member, ...(appPage && { appPage }) },
+    ...(person && appPage && { person: { ...member, person, appPage } }),
   };
 }
 type VisitorOfRequest = { member: MemberOfRequest } | { person: PersonOfRequest };

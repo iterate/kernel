@@ -2,6 +2,7 @@
 // on-behalf-of.ts `askerOfWorkerCall`), run in workerd by ../worker-asker.test.ts. One Worker that
 // runs the kernel (core-itx) with a loader, as the mind's own, and ends two kinds of session:
 //   /member   a member's, as a page's `/itx` has it
+//   /cli      the same member's, as a session that no page holds has it
 //   /guest    a guest's view of `ROOM`, as the platform serves it after an app's answer
 // The loaded code is the test's: it comes as the `source` of a call.
 import { env, WorkerEntrypoint } from "cloudflare:workers";
@@ -65,6 +66,12 @@ export default class Mind extends WorkerEntrypoint {
     const { pathname } = new URL(request.url);
     if (pathname === "/member")
       return serveSession(this.ctx, { caller: member, endsAt: null, endReason: "" });
+    if (pathname === "/cli")
+      return serveSession(this.ctx, {
+        caller: { principal: member.principal },
+        endsAt: null,
+        endReason: "",
+      });
     if (pathname === "/guest")
       // the request as the boundary stamps a guest's upgrade from the app's own page
       return personItxSession({

@@ -912,12 +912,13 @@ export function memberCallerOf(
       "FORBIDDEN",
       "this member's reach was for one request of theirs, and has ended: call getMemberItx() in the request that you serve",
     );
-  const { principal, grant, person, appPage } = member;
+  const { principal, grant, person, appPage, endsAt } = member;
   return {
     principal,
+    memberEndsAt: endsAt,
     ...(grant && { grant }),
     ...(person && { person }),
-    via: { appPage },
+    ...(appPage && { via: { appPage } }),
     cause: cause || newChain("a member's request"),
   };
 }
