@@ -1,5 +1,5 @@
 import type { ItxExpression } from "iterate/expression";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { Caller } from "../caller.ts";
 import { defineItxHost } from "../host.ts";
 import {
@@ -490,6 +490,22 @@ test("a script in the config's jail reaches the config's tool for its deployment
   ] as ItxExpression[])
     await expect(mind.run(JAIL, call, SCRIPT), JSON.stringify(call)).rejects.toThrow();
   expect({ calls: calls.length, written: mind.written }).toEqual({ calls: 1, written: [] });
+});
+
+test("the bytes in a call's argument are not read for rows, and a row beside them is", async () => {
+  const mind = mindWith({ "/": [CONFIG_POINTER] });
+  const entries = vi.spyOn(Object, "entries");
+  try {
+    const file = { type: "x/file", payload: { data: new Uint8Array(1024) } };
+    await mind.run("/", ["itx", ["append", file]], SCRIPT);
+    expect(entries.mock.calls.filter(([read]) => ArrayBuffer.isView(read)).length).toBe(0);
+    await expect(
+      mind.run("/", ["itx", ["append", file, { type: RULE, payload: opensTheRoot }]], SCRIPT),
+    ).rejects.toThrow("is not a loaded worker's word");
+  } finally {
+    entries.mockRestore();
+  }
+  expect(mind.written).toMatchObject([{ at: "/", type: "x/file" }]);
 });
 
 // the resolver asks the host for the gate of held acts: this mind has none

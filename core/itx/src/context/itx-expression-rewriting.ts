@@ -614,6 +614,9 @@ function admitLoadedCodeExpression(
  *  (`admitLoadedCodeRow` says which types are). */
 function rowEventsIn(arg: unknown, depth = 0): { type: string; payload?: unknown }[] {
   if (!(typeof arg === "object" && !!arg) || depth > 8) return [];
+  // Bytes have an entry for each byte, and no event: a 3 MB file in a call cost four seconds and
+  // several hundred MB of the isolate that every script shares (6 Dec 2026).
+  if (ArrayBuffer.isView(arg)) return [];
   // the argument's fields by name: whatever it is, an event has a `type` that is a string
   const fields = new Map<string, unknown>(Object.entries(arg));
   const type = fields.get("type");
