@@ -93,7 +93,11 @@ needs the weight from you: with the weight `1` it reads the kept rows unweighted
 `APPROX_MAX` and `APPROX_MIN`) and `COUNT(DISTINCT)`. There is no regex, no `path()` and no
 `splitByChar()`. A time is compared as an ISO text (`timestamp >= '2026-11-22T13:00:00Z'`) or
 as `NOW() - INTERVAL '10' MINUTE`; `toDateTime('…')` is refused (measured 22 Nov 2026). Booleans come back as 0 and 1. `attributes['k'] <> ''` keeps the rows that have
-the key; `IS NULL` on one is refused. Every row of the logs carries the full URL with its query
+the key when its value is a text; a number never matches it, so `attributes['k'] >= 0` keeps those
+(`wakeMs` of `context.woken`: 0 lines against 906, 6 Dec 2026). `IS NULL` on one is refused. A
+value of `attributes` is only compared, grouped, or given to `avg`, `sum` and `APPROX_MAX`:
+`quantileWeighted` of one is refused ("JSON attributes must be compared, grouped directly"), and so is
+`toFloat64OrZero`, so a percentile of one is taken from its rows. Every row of the logs carries the full URL with its query
 string, in `url`, `message` and `error`.
 
 **Errors.** Cloudflare's own words follow ours, for every dataset: "… Cloudflare's Analytics SQL
