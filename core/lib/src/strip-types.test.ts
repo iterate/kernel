@@ -1,3 +1,8 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { NotErasableTypeScript, stripTypes } from "./strip-types.ts";
 
@@ -145,4 +150,28 @@ test("a declaration file is ambient, so its namespace is types alone", async () 
   const code = "export namespace N { const a: number }\n";
   expect((await stripTypes(code, "types/a.d.ts")).trim()).toBe("");
   await refusal(code, "types/a.ts");
+});
+
+test("strip-types.ts typechecks under nodenext, as a repo that links iterate compiles it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "strip-types-nodenext-"));
+  const compilerOptions = {
+    module: "nodenext",
+    moduleResolution: "nodenext",
+    target: "es2022",
+    lib: ["es2024"],
+    types: [],
+    strict: true,
+    noEmit: true,
+    skipLibCheck: true,
+  };
+  const files = [fileURLToPath(new URL("./strip-types.ts", import.meta.url))];
+  writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions, files }));
+  const tsc = fileURLToPath(new URL("../node_modules/.bin/tsc", import.meta.url));
+  try {
+    expect(() =>
+      execFileSync(tsc, ["-p", join(dir, "tsconfig.json")], { encoding: "utf8" }),
+    ).not.toThrow();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
