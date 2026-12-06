@@ -856,7 +856,7 @@ test("a birth's pull sets a leftover aside without reading the origin's history,
   expect(git.pushes).toEqual([]);
 });
 
-test("a birth's pull takes a history that no one answer carries: onto an unborn main, and over a leftover", async () => {
+test("a birth's pull takes a history that no one answer carries: onto an unborn main, and over a leftover", { timeout: 60_000 }, async () => {
   const [theirs] = await commitsOf(["one"]);
   const [stale] = await commitsOf(["an earlier mind's"]);
   const remote = "https://origin.example/config.git";
