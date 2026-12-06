@@ -3,10 +3,25 @@
 import { RpcSession, newWebSocketRpcSession, type RpcStub, type RpcTransport } from "capnweb";
 import { InvokeHandle, walkStepsOnRpcStub } from "iterate/expression";
 import type { CapnwebConnectOptions } from "iterate/api";
-import type { LibraryItx } from "core-itx";
+import type { ItxHostRoot, LibraryItx } from "core-itx";
 import { refuseUnlessOk, responseRefusal } from "./connection.ts";
 
 type RemoteMain = RpcStub<any>;
+type Connections = NonNullable<Parameters<ItxHostRoot["build"]>[0]["connections"]>;
+
+export function connectionOfContext(
+  connections: Connections,
+  itx: LibraryItx,
+  url: string,
+  options: CapnwebConnectOptions | undefined,
+  spelledOn: string | null,
+): Promise<CapnwebConnection> {
+  return connections.memoized(
+    ["capnweb", url, options, spelledOn],
+    options?.transport === "batch" ? "nothing" : options?.keep ? "kept socket" : "socket",
+    (socketChanged) => connectToCapnweb(itx, url, options, spelledOn ?? undefined, socketChanged),
+  );
+}
 
 /** The batch transport opens one session per chain: a capnweb batch is one POST and dies with it. */
 /** `spelledOn`: the context the call was spelled on, when it is not the caller's own: its egress
@@ -16,6 +31,7 @@ export async function connectToCapnweb(
   url: string,
   options: CapnwebConnectOptions = {},
   spelledOn?: string,
+  socketChanged: (open: boolean) => void = () => undefined,
 ): Promise<CapnwebConnection> {
   const headers = options.headers || {};
   const send: Egress = spelledOn
@@ -30,6 +46,10 @@ export async function connectToCapnweb(
   // dead socket.
   type SessionStub = RemoteMain & { onRpcBroken?: (cb: () => void) => void };
   let session: SessionStub | undefined;
+  const setSession = (stub: SessionStub | undefined) => {
+    session = stub;
+    socketChanged(stub !== undefined);
+  };
   // One reopen in flight at a time: each opening its own would leak every socket but the last.
   let reopening: Promise<SessionStub> | undefined;
   // A reopen that lands after a close disposes what it opened.
@@ -39,7 +59,7 @@ export async function connectToCapnweb(
   const open = async (): Promise<SessionStub> => {
     const stub = (await webSocketSessionOverEgress(send, url, headers)) as SessionStub;
     stub.onRpcBroken?.(() => {
-      if (session === stub) session = undefined;
+      if (session === stub) setSession(undefined);
     });
     return stub;
   };
@@ -51,19 +71,19 @@ export async function connectToCapnweb(
         dispose(opened);
         throw new Error("capnweb connection closed while it was reconnecting");
       }
-      session = opened;
+      setSession(opened);
       return opened;
     } finally {
       reopening = undefined;
     }
   };
-  session = await open();
+  setSession(await open());
   return new CapnwebConnection(
     () => session ?? (reopening ||= reopen()),
     () => {
       generation += 1;
       const gone = session;
-      session = undefined;
+      setSession(undefined);
       dispose(gone);
     },
   );

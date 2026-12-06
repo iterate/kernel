@@ -20,7 +20,7 @@ import type { WorkspaceFacet, workspaceVerbs } from "./workspace/durable-object.
 import { SandboxContract } from "./sandbox/contract.ts";
 import type { SandboxFacet, sandboxVerbs } from "./sandbox/durable-object.ts";
 import type { EntitySlug } from "./mind/entity-lifecycle.ts";
-import { connectToCapnweb } from "./library/capnweb.ts";
+import { connectionOfContext } from "./library/capnweb.ts";
 import { connectToOpenApi } from "./library/openapi.ts";
 import { WORKSPACES_ROOT_DESCRIPTION } from "./workspace/contract.ts";
 import { SANDBOXES_ROOT_DESCRIPTION } from "./sandbox/contract.ts";
@@ -58,12 +58,13 @@ export const libraryRoots = {
     build: ({ itx, connections }) =>
       connections &&
       (((specOrUrl, options) =>
-        connections.memoized(["openapi", specOrUrl, options], false, () =>
+        connections.memoized(["openapi", specOrUrl, options], "nothing", () =>
           connectToOpenApi(itx, specOrUrl, options),
         )) satisfies IterateContextApi["connectToOpenApi"]),
   },
   connectToCapnweb: {
-    description: "a live capnweb handle: `itx.connectToCapnweb(url)`, dotted calls pipelined",
+    description:
+      "a live capnweb handle: `itx.connectToCapnweb(url)`, dotted calls pipelined; the context lets its socket go 30 s after the last call, and `{ keep: true }` keeps it open until `close()`, the context awake and billed meanwhile",
     // The session goes out through the egress of the context it was spelled on: a facet's
     // `itx.cd("/").connectToCapnweb(url)` sends as `itx.cd("/").fetch` does, and not by the
     // caller's own fetch, which a facet's context does not have.
@@ -77,11 +78,7 @@ export const libraryRoots = {
       connections &&
       (((url, options) => {
         const spelledOn = caller().path === path ? null : path;
-        return connections.memoized(
-          ["capnweb", url, options, spelledOn],
-          options?.transport !== "batch",
-          () => connectToCapnweb(itx, url, options, spelledOn ?? undefined),
-        );
+        return connectionOfContext(connections, itx, url, options, spelledOn);
       }) satisfies IterateContextApi["connectToCapnweb"]),
   },
   connectToMcp: {
@@ -92,7 +89,7 @@ export const libraryRoots = {
       // No options and empty options are one connection: the script that renews a subscription
       // connects with the options the connection was made with, which are `{}` for none.
       (((url, options = {}) =>
-        connections.memoized(["mcp", url, options], false, () =>
+        connections.memoized(["mcp", url, options], "nothing", () =>
           connectToMcpAt(itx, path)(url, options),
         )) satisfies IterateContextApi["connectToMcp"]),
   },

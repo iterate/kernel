@@ -12,7 +12,7 @@ import { COMPATIBILITY_DATE } from "iterate/compatibility-date";
 import { expect, test } from "vitest";
 
 test(
-  "a lend that code makes from a socket it accepted stays while the socket lives, and goes when it closes",
+  "a lend that code makes from a socket it accepted stays while the socket lives, is called again after its borrowed stub went back, and goes when it closes",
   { timeout: 120_000 },
   async () => {
     await using runtime = await mindWithLoadedCode();
@@ -26,11 +26,12 @@ test(
 
     expect(await code.lend()).toBe("lent");
     expect(await pagers(runtime)).toEqual(["meld:peer.example.com"]);
+    // a call borrows the stub, and the context returns it 30 s later (residency.ts): the call after
+    // that pages the lend again
+    expect(await hostname(runtime)).toBe("peer.example.com");
     await new Promise((resolve) => setTimeout(resolve, 45_000));
     expect(await pagers(runtime)).toEqual(["meld:peer.example.com"]);
-    expect(await (await runtime.dispatchFetch("http://mind.example/hostname")).json()).toBe(
-      "peer.example.com",
-    );
+    expect(await hostname(runtime)).toBe("peer.example.com");
 
     const closedAt = Date.now();
     socket.close(1000, "the peer goes");
@@ -43,6 +44,10 @@ class Peer extends RpcTarget {
   hostname() {
     return "peer.example.com";
   }
+}
+
+async function hostname(runtime: Miniflare): Promise<string> {
+  return (await (await runtime.dispatchFetch("http://mind.example/hostname")).json()) as string;
 }
 
 async function pagers(runtime: Miniflare): Promise<string[]> {

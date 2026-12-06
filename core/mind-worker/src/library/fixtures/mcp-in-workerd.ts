@@ -124,7 +124,7 @@ defineItxHost({
       build: ({ itx, connections }) =>
         connections &&
         ((url: string, options: { headers?: Record<string, string> } = {}) =>
-          connections.memoized(["mcp", url, options], false, () =>
+          connections.memoized(["mcp", url, options], "nothing", () =>
             connectToMcp(itx, url, options, async () => ({
               url: "https://iterate.mind.test/api/mcp-webhook?path=%2F",
               secret: "whsec_fake",

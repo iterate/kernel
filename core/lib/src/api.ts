@@ -1507,6 +1507,11 @@ export interface OpenApiConnectionApi {
 export type CapnwebConnectOptions = {
   headers?: Record<string, string>;
   transport?: "websocket" | "batch";
+  /** The context lets an idle WebSocket go 30 s after its last call, so that it may sleep. A kept
+   *  one stays open until its holder calls `close()`, it breaks, or the context restarts, and
+   *  the context stays awake and billed while it is open. A kept and an unkept connection to
+   *  one URL are two sockets. */
+  keep?: boolean;
 };
 
 /** `itx.connectToCapnweb(url)`: a remote capnweb API's main object as a pipelinable handle (its

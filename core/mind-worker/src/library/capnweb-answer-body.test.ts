@@ -48,7 +48,60 @@ test.concurrent(
   },
 );
 
-type Seen = { opened: number; closed: number; bodiesCancelled: number };
+// A socket its holder keeps (`{ keep: true }`) is not let go: the meld holds one to another mind
+// while a person of its mind is there (on 5 Dec 2026 every meld socket ended 30 s after its last
+// send, and the people it carried with it).
+test.concurrent(
+  "a kept socket stays past the release that closes an idle one, until its holder closes it",
+  { timeout: 120_000 },
+  async () => {
+    await using mind = await mindWithUpstream();
+    expect(await mind.call("/ping", "/kept", true)).toBe("pong");
+    const calledAt = Date.now();
+    expect(await mind.call("/ping", "/idle", false)).toBe("pong");
+    const idleClosed = await mind.seenWhen(({ byPath }) => byPath["/idle"]?.closed === 1);
+    expect(Date.now() - calledAt).toBeGreaterThanOrEqual(25_000);
+    expect(idleClosed.byPath["/kept"]).toEqual({ opened: 1, closed: 0 });
+    await new Promise((resolve) => setTimeout(resolve, 15_000));
+    expect((await mind.seen()).byPath["/kept"]).toEqual({ opened: 1, closed: 0 });
+    // the same socket answers, and the holder's close ends it
+    expect(await mind.call("/ping", "/kept", true)).toBe("pong");
+    await mind.call("/close", "/kept", true);
+    expect(
+      (await mind.seenWhen(({ byPath }) => byPath["/kept"]?.closed === 1)).byPath["/kept"],
+    ).toEqual({ opened: 1, closed: 1 });
+  },
+);
+
+test.concurrent(
+  "a kept socket that breaks keeps nothing, and a call after a break or a close keeps it again",
+  { timeout: 120_000 },
+  async () => {
+    await using mind = await mindWithUpstream();
+    expect(await mind.call("/ping", "/kept", true)).toBe("pong");
+    expect(await mind.keeps()).toBe(true);
+    await mind.drop("/kept");
+    await mind.seenWhen(({ byPath }) => byPath["/kept"]?.closed === 1);
+    await mind.until(async () => (await mind.keeps()) === false);
+
+    expect(await mind.call("/ping", "/kept", true)).toBe("pong");
+    expect((await mind.seen()).byPath["/kept"]).toEqual({ opened: 2, closed: 1 });
+    expect(await mind.keeps()).toBe(true);
+    await mind.call("/close", "/kept", true);
+    expect(await mind.keeps()).toBe(false);
+
+    expect(await mind.call("/ping", "/kept", true)).toBe("pong");
+    expect(await mind.keeps()).toBe(true);
+    expect((await mind.seen()).byPath["/kept"]?.opened).toBe(3);
+  },
+);
+
+type Seen = {
+  opened: number;
+  closed: number;
+  bodiesCancelled: number;
+  byPath: Record<string, { opened: number; closed: number }>;
+};
 
 async function mindWithUpstream() {
   const bundled = await build({
@@ -103,6 +156,19 @@ async function mindWithUpstream() {
       { lines, everyMs }: { lines: number; everyMs: number },
       as: "answer" | "stream" = "answer",
     ) => runtime.dispatchFetch(`http://mind.test/${as}?lines=${lines}&everyMs=${everyMs}`),
+    call: async (verb: "/ping" | "/close", at: string, keep: boolean) =>
+      (await (
+        await runtime.dispatchFetch(`http://mind.test${verb}?at=${at}${keep ? "&keep=1" : ""}`)
+      ).json()) as unknown,
+    keeps: async () => (await (await runtime.dispatchFetch("http://mind.test/keeps")).json()) as boolean,
+    drop: (at: string) => runtime.dispatchFetch(`http://mind.test/drop?at=${at}`),
+    /** Asked each tenth of a second, for 10 s at most. */
+    until: async (reached: () => Promise<boolean>) => {
+      for (let attempt = 0; !(await reached()); attempt++) {
+        if (attempt === 100) throw new Error("not reached in 10 s");
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    },
     seen,
     /** What the upstream saw once `reached` holds: asked each half second, for 45 s at most. */
     seenWhen: async (reached: (seen: Seen) => boolean) => {

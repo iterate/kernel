@@ -26,7 +26,7 @@ type ResidencyDeps = {
     "snapshot" | "resetUnclaimedLoadedFacets" | "startFacetsTheLastIncarnationRan"
   >;
   rpcStubs: Pick<RpcStubDirectory, "hasBorrowedRpcStubs" | "returnBorrowedRpcStubs">;
-  connections: Pick<Connections, "holdsOpenSocket" | "release">;
+  connections: Pick<Connections, "holdsOpenSocket" | "keepsOpenSocket" | "release">;
   scriptRunsInFlight: () => number;
   reconcileAlarm: () => void;
   inboundCallsHeldChanged: () => void;
@@ -119,10 +119,14 @@ export class Residency {
     );
   }
 
-  /** Work in flight, or pins this actor still waits to release: what its awake socket lasts as
-   *  long as (awake.ts). */
+  /** Work in flight, pins this actor still waits to release, or a socket its holder keeps open:
+   *  what its awake socket lasts as long as (awake.ts). */
   busy(): boolean {
-    return this.#workInFlight() > 0 || this.#pinReleaseTimer !== undefined;
+    return (
+      this.#workInFlight() > 0 ||
+      this.#pinReleaseTimer !== undefined ||
+      this.#deps.connections.keepsOpenSocket()
+    );
   }
 
   async alarmPassStarted(now: number): Promise<void> {
