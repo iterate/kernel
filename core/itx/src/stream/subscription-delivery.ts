@@ -470,6 +470,23 @@ export class SubscriptionDelivery {
     }
   }
 
+  /** A wake said with no record: each row that owns its progress and that a stored `itx/woken`
+   *  would reach gets an empty batch at the durable head, so its processor runs its at-head pass.
+   *  No event: an ephemeral's offset is the next incarnation's to reuse, and a row that keeps the
+   *  last offset it was given would skip the event that reuses it. */
+  pushWakeAtHead(): void {
+    const state = this.#stream.coreReducedState;
+    const head = this.#stream.highestDurableOffset();
+    const wake = { type: "events.iterate.com/itx/woken" } as StreamEvent;
+    for (const [name, row] of this.#allSubscriptionEntries()) {
+      if (row.halted || !targetOwnsProgress(state, row) || !rowTakes(row, wake)) continue;
+      const record = this.#deliveryRecordFor(name);
+      const through = Math.max(record.lastDeliveredThroughOffset ?? head, head);
+      record.lastDeliveredThroughOffset = through;
+      this.#queuePushBehindInFlightDelivery(name, [], { after: through, through });
+    }
+  }
+
   #queuePushBehindInFlightDelivery(name: string, events: StreamEvent[], range: ScannedRange): void {
     const record = this.#deliveryRecordFor(name);
     const pending = record.pendingPush;

@@ -127,6 +127,8 @@ interface StreamDeps {
   wakeRecordDetail?: () => Record<string, unknown>;
   // The `context.woken` log line's alone: how long the constructor held the first call.
   wakeLogDetail?: () => Record<string, unknown>;
+  // A wake said with no record (`announceOwedWake`): what the record's commit would have started.
+  wakeSaid?: () => void;
   cause?: () => Cause | undefined;
   // A fan-out lease names the deploy, so a lease that other code left behind is no death of its call.
   deployId?: string;
@@ -140,6 +142,7 @@ export class Stream {
   readonly #onCommit: StreamDeps["onCommit"];
   readonly #wakeRecordDetail: StreamDeps["wakeRecordDetail"];
   readonly #wakeLogDetail: StreamDeps["wakeLogDetail"];
+  readonly #wakeSaid: StreamDeps["wakeSaid"];
   readonly #ambientCause: StreamDeps["cause"];
   // Ephemerals included: an ephemeral-only batch advances this alone.
   #highestAssignedOffset: number;
@@ -160,6 +163,7 @@ export class Stream {
     this.#onCommit = deps.onCommit;
     this.#wakeRecordDetail = deps.wakeRecordDetail;
     this.#wakeLogDetail = deps.wakeLogDetail;
+    this.#wakeSaid = deps.wakeSaid;
     this.#ambientCause = deps.cause;
     // Read whatever version wrote it: a version bump still recovers the head.
     const checkpoint = this.storage.reduceCheckpoints.read<CoreState>(CoreContract.slug);
@@ -325,7 +329,11 @@ export class Stream {
       );
   }
 
-  #writeWakeRecord(wake: Wake, cause?: Cause): void {
+  #wakeLogged = false;
+
+  #logWake(wake: Wake, cause?: Cause): void {
+    if (this.#wakeLogged) return;
+    this.#wakeLogged = true;
     // Workers Logs stamps a Durable Object's RPC call with no ray: the chain's ray joins it to the edge.
     console.log({
       event: "context.woken",
@@ -335,6 +343,10 @@ export class Stream {
       ...(cause && storedCause(cause)),
       ...this.#wakeLogDetail?.(),
     });
+  }
+
+  #writeWakeRecord(wake: Wake, cause?: Cause): void {
+    this.#logWake(wake, cause);
     if (this.#highestDurableOffset === 0 || this.atVersionStart())
       return this.appendBirthRecord(cause, wake);
     this.append(
@@ -355,11 +367,12 @@ export class Stream {
   // everything the context sends after it until the write is confirmed, the call of a facet and
   // the call's answer too: some 25 ms of the first call after a wake (measured 1 Dec 2026 on
   // iterate.com), for a record that the call does not read. So the first call's entry takes the
-  // record's words and `settleOwedWakeRecord` writes them: before the first event that anything
-  // appends (`append`), so the record is still the first of its incarnation on the log, and else
-  // by the context once the call has answered (iterate-context-durable-object.ts). What is lost:
-  // an incarnation that dies between a call's entry and that write leaves no record, as one that
-  // served only reads leaves none.
+  // record's words and `settleOwedWakeRecord` writes them before the first durable event that
+  // anything appends (`append`), so the record is still the first of its incarnation on the log.
+  // A WAKE THAT ONLY READS STORES NO RECORD (6 Dec 2026: /chat held 10,406 records, 10,032 of
+  // them a loaded reader's `readEvents`, each read a wake and each wake a row that the next whole
+  // read read again): `announceOwedWake` says it to the context (`wakeSaid`), which gives each
+  // facet row its at-head pass, and the record stays owed to the incarnation's first durable append.
   //
   // Owed only when the record is all that the wake writes. A birth, a version's start, a run to
   // settle and a host's wake event that the context has not had are written at the entry as
@@ -374,6 +387,8 @@ export class Stream {
     if (this.#wakeRecorded || this.#owedWake) return true;
     if (this.#highestDurableOffset === 0 || this.atVersionStart()) return false;
     if (Object.keys(this.#coreReducedState.scriptRuns).length > 0) return false;
+    // the record moves the abort's offset to where a spliced upgrade reads it (core-processor.ts)
+    if (this.#coreReducedState.contextAbortedOffset !== undefined) return false;
     try {
       const owed = eventsOwedAtWake(
         this.#wakeEvents(),
@@ -401,6 +416,17 @@ export class Stream {
     this.#refuseWakePastLimit(wake, cause);
     this.#owedBirth ??= { wake, cause };
     return true;
+  }
+
+  #owedWakeAnnounced = false;
+
+  /** Says the owed wake once, with no event: it stays owed to the first durable append. */
+  announceOwedWake(): void {
+    const owed = this.#owedWake;
+    if (!owed || this.#owedWakeAnnounced || this.#refusalAfterNewVersion) return;
+    this.#owedWakeAnnounced = true;
+    this.#logWake(owed.wake, owed.cause);
+    this.#wakeSaid?.();
   }
 
   /** Writes the owed record. Nothing after a new version: the next incarnation is born. */
@@ -543,9 +569,10 @@ export class Stream {
       if (typeof event.type !== "string" || event.type.trim() === "")
         throw new Error("append: every event needs a non-empty type");
     }
+    const durable = events.some((event) => !event.ephemeral);
     // first of its incarnation on the log, whenever it is written (`oweWakeRecord`)
-    this.settleOwedWakeRecord();
-    if (this.#owedBirth && events.some((event) => !event.ephemeral)) {
+    if (durable) this.settleOwedWakeRecord();
+    if (this.#owedBirth && durable) {
       const { wake, cause } = this.#owedBirth;
       this.#writeWakeRecord(wake, cause);
     }

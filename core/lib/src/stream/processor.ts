@@ -137,7 +137,10 @@ export type ProcessEventArgs<
  *  (a subscriber's default). "*" = every durable event. A NAMED type opts that type in, INCLUDING
  *  ephemerals ("*" NEVER sweeps ephemerals) — so a live-state watcher spells
  *  `consumes: ["events.iterate.com/itx/live-state-changed"]` and filters `payload.key` itself. The wake
- *  record (`itx/woken`) is a durable event like any other: a "*" row receives every incarnation's. */
+ *  record (`itx/woken`) is a durable event like any other when it is stored, and a "*" row receives
+ *  it. A wake whose incarnation appends nothing durable stores none: each row it would reach gets an
+ *  empty push at the head instead, its at-head pass (core-itx subscription-delivery.ts
+ *  `pushWakeAtHead`). */
 export function consumesEvent(
   consumes: readonly string[] | undefined,
   event: { type: string; ephemeral?: boolean },

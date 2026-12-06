@@ -27,7 +27,7 @@ test(
 
     // (a) a row that fits its pager's attachment, and (b) one that does not: it lives while the
     // context is resident. Each context is born first: a follow alone bears none
-    for (const path of ["/rooms/fits", "/rooms/too-long"])
+    for (const path of ["/rooms/fits", "/rooms/too-long", "/rooms/read-only"])
       await itx.cd(path).append({ type: "demo/opened", payload: {} });
     const fits = await subscribed(itx, "/rooms/fits", "fits", ["demo/noted"]);
     const manyTypes = Array.from(
@@ -36,6 +36,11 @@ test(
     );
     expect(JSON.stringify(manyTypes).length).toBeGreaterThan(ATTACHMENT_LIMIT);
     const tooLong = await subscribed(itx, "/rooms/too-long", "too-long", [
+      "demo/noted",
+      ...manyTypes,
+    ]);
+    // (d) the same, at a context that only a read wakes
+    const readOnly = await subscribed(itx, "/rooms/read-only", "read-only", [
       "demo/noted",
       ...manyTypes,
     ]);
@@ -71,6 +76,13 @@ test(
     await until(async () => (await wakes(itx, "/rooms/too-long")) === 2);
     expect(await get(runtime, "/pagers?context=/rooms/too-long")).toEqual([]);
 
+    // (d) a wake that only reads stores no record, and is said: the pager whose row went is ended
+    await itx.cd("/rooms/read-only").readEvents(0, 1);
+    await until(() => readOnly.ended !== undefined);
+    expect(readOnly.ended).toBe("ended at the context (no row of it names this subscription now)");
+    expect(await get(runtime, "/pagers?context=/rooms/read-only")).toEqual([]);
+    expect(await wakes(itx, "/rooms/read-only")).toBe(1);
+
     // (c) the wake's first entry is the attach of a new subscription: the wake record and the row
     // are of one turn, and the pager stays
     const fresh = await subscribed(itx, "/rooms/new", "new", ["demo/noted"]);
@@ -83,6 +95,7 @@ test(
 
     expect(await get(runtime, "/ended-with-no-row?context=/rooms/fits")).toEqual([
       "subscription:too-long",
+      "subscription:read-only",
     ]);
     expect([fits.ended, fresh.ended]).toEqual([undefined, undefined]);
   },

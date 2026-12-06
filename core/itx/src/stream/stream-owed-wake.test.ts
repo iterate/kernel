@@ -115,6 +115,50 @@ test.for([
   expect(stream.wakeRecorded()).toBe(true);
 });
 
+test("a wake that only reads is said with no event and stores no record; a durable append writes it first", () => {
+  const { db } = born();
+  let said = 0;
+  const stream = open(db, { wakeSaid: () => said++ });
+  const head = stream.highestDurableOffset();
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    stream.oweWakeRecord(CALL);
+    stream.announceOwedWake();
+    stream.announceOwedWake();
+    expect(said).toBe(1);
+    expect(stream.highestDurableOffset()).toBe(head);
+    // the birth's record alone, ephemerals included
+    expect(
+      stream.read(0, 500, { includeEphemeral: true }).events.filter(({ type }) => type === WOKEN),
+    ).toHaveLength(1);
+    expect(stream.woken()).toBe(true);
+    expect(stream.wakeRecorded()).toBe(false);
+
+    stream.append({ type: "demo/ping", ephemeral: true, payload: {} });
+    expect(typesAfterBirth(stream)).toEqual([]);
+    stream.append({ type: "demo/noted", payload: {} });
+    expect(typesAfterBirth(stream)).toEqual([WOKEN, "demo/noted"]);
+    expect(log.mock.calls.filter(([line]) => line?.event === "context.woken")).toHaveLength(1);
+  } finally {
+    log.mockRestore();
+  }
+});
+
+test("a wake after an abort is written at the entry: its record moves the abort's offset", () => {
+  const { db } = born();
+  const before = open(db);
+  before.appendWakeRecord(CALL);
+  const [aborted] = before.append({ type: "events.iterate.com/itx/aborted", payload: {} });
+  const stream = open(db);
+  expect(stream.coreReducedState.contextAbortedOffset).toBe(aborted!.offset);
+  expect(stream.oweWakeRecord(CALL)).toBe(false);
+  stream.appendWakeRecord(CALL);
+  expect(stream.coreReducedState).toMatchObject({
+    contextAbortedOffset: undefined,
+    wokenAfterContextAbortedOffset: aborted!.offset,
+  });
+});
+
 test("a call past the loop limit wakes nothing, owed or not", () => {
   const { db } = born();
   const stream = open(db);
@@ -183,10 +227,11 @@ function open(
     wakeEvents?: StreamEventInput[] | (() => StreamEventInput[]);
     detail?: Record<string, unknown>;
     logDetail?: Record<string, unknown>;
+    wakeSaid?: () => void;
     commits?: number[];
   } = {},
 ) {
-  const { wakeEvents = [], detail = {}, logDetail, commits } = options;
+  const { wakeEvents = [], detail = {}, logDetail, wakeSaid, commits } = options;
   const stream = new Stream({
     // The cast: the stream's own storage type is not exported, and this has its two members.
     storage: storageOf(db) as never,
@@ -194,6 +239,7 @@ function open(
     wakeEvents: typeof wakeEvents === "function" ? wakeEvents : () => wakeEvents,
     wakeRecordDetail: () => detail,
     wakeLogDetail: logDetail && (() => logDetail),
+    wakeSaid,
     onCommit: (_events, _after, through) => commits?.push(through),
   });
   birthStream.set(stream, db);

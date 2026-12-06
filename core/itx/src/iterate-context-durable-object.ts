@@ -451,12 +451,9 @@ export class IterateContextDurableObject extends DurableObject<Env> {
 
   // A deploy kills every hibernatable socket silently, and a pause refuses an un-set, so the wake and
   // the resume un-set every key with no transport; a live lender re-dials and re-appends its row.
-  #unsetWhatNamesDeadRpcStubs(committedEvents: StreamEvent[]): void {
-    const sweep = committedEvents.some(
-      (event) =>
-        event.type === "events.iterate.com/itx/woken" ||
-        event.type === "events.iterate.com/itx/resumed",
-    );
+  #unsetWhatNamesDeadRpcStubs(committedEvents: StreamEvent[], wake: boolean): void {
+    const sweep =
+      wake || committedEvents.some((event) => event.type === "events.iterate.com/itx/resumed");
     if (!sweep) return;
     const named = rpcStubKeysNamed(this.#rowsForRpcStubCensus());
     queueMicrotask(() => {
@@ -474,14 +471,15 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   // tell its lender nothing: the row was un-set by name, or it did not fit the pager's attachment
   // and went with the incarnation before. Its pager is closed as a lend that is over, which the
   // lender's handle answers as `ended()`.
-  #endLiveSubscriptionsWithNoRow(committedEvents: StreamEvent[]): void {
-    const mayHaveLostARow = committedEvents.some(
-      (event) =>
-        event.type === "events.iterate.com/itx/woken" ||
-        event.type === "events.iterate.com/itx/resumed" ||
-        (event.type === "events.iterate.com/itx/subscription-configured" &&
-          (event.payload as { target?: unknown } | undefined)?.target === null),
-    );
+  #endLiveSubscriptionsWithNoRow(committedEvents: StreamEvent[], wake: boolean): void {
+    const mayHaveLostARow =
+      wake ||
+      committedEvents.some(
+        (event) =>
+          event.type === "events.iterate.com/itx/resumed" ||
+          (event.type === "events.iterate.com/itx/subscription-configured" &&
+            (event.payload as { target?: unknown } | undefined)?.target === null),
+      );
     if (!mayHaveLostARow) return;
     queueMicrotask(() => {
       const ended = this.#rpcStubs.endSubscriptionPagersNotNamed(
@@ -490,6 +488,22 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       if (ended.length > 0)
         console.info({ event: "context.live-subscriptions-ended-with-no-row", ended });
     });
+  }
+
+  #wakeSwept = false;
+
+  // The record that follows a wake already said starts the sweeps no second time.
+  #firstWakeOfIncarnation(): boolean {
+    if (this.#wakeSwept) return false;
+    this.#wakeSwept = true;
+    return true;
+  }
+
+  #wakeSaid(): void {
+    this.#callerStorage.run({ principal: null }, () => this.#subscriptionDelivery.pushWakeAtHead());
+    const wake = this.#firstWakeOfIncarnation();
+    this.#unsetWhatNamesDeadRpcStubs([], wake);
+    this.#endLiveSubscriptionsWithNoRow([], wake);
   }
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -543,6 +557,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     wakeEvents: () => itxHost().wakeEvents?.(this.#durableObjectAddress.path) || [],
     wakeRecordDetail: () => this.#residency.wakeRecordDetail(),
     wakeLogDetail: () => ({ ...this.#wakeTook, ...this.#residency.wakeLogDetail() }),
+    wakeSaid: () => this.#wakeSaid(),
     cause: () => this.#callerStorage.getStore()?.cause,
     onCommit: (freshEvents, afterOffset, throughOffset) => {
       const events = freshEvents.filter(
@@ -564,8 +579,9 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       const woken = events.find((event) => event.type === "events.iterate.com/itx/woken");
       if (woken) this.#announceToAncestors(woken.source?.cause);
       this.#measureSize();
-      this.#unsetWhatNamesDeadRpcStubs(events);
-      this.#endLiveSubscriptionsWithNoRow(events);
+      const wake = !!woken && this.#firstWakeOfIncarnation();
+      this.#unsetWhatNamesDeadRpcStubs(events, wake);
+      this.#endLiveSubscriptionsWithNoRow(events, wake);
       // A batch of ephemerals that no cursor row delivers and that requests no run moves no deadline.
       if (
         deliveryMayHaveClaimed ||
@@ -718,7 +734,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     const wake = { cause: "call", caller: "other", call } as const;
     if (BEARS_NO_BIRTH.has(call) && this.#unbornEntry(wake, cause)) return;
     this.#awakeSocket.entered();
-    this.#stream.appendWakeRecord(wake, cause);
+    if (!BEARS_NO_BIRTH.has(call)) this.#stream.appendWakeRecord(wake, cause);
+    else if (!this.#stream.woken()) this.#wakeForACall(wake, cause);
   }
 
   /** True: the context was never born, and this entry leaves it so (`Stream.oweBirthRecord`).
@@ -1809,7 +1826,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     caller = approvedAct ? { ...asCalled, approvedAct } : asCalled;
     // before the wake record: the output gate holds a read that is sent after a write
     this.#readAhead(caller, this.#carriedVerbRules.has(asCalled));
-    if (this.#stream.wakeRecorded()) this.#awakeSocket.entered();
+    if (this.#stream.woken()) this.#awakeSocket.entered();
     else {
       const expression = normalizedItxExpression(call);
       const name = expression.map(itxExpressionStepName).join(".");
@@ -1859,13 +1876,13 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   // THE FIRST CALL AFTER A WAKE WAITS FOR NO WRITE OF ITS ENTRY. An entry wrote the wake record and
   // the alarm of the awake socket, and the output gate held the call of a facet, and then the
   // answer, until both were confirmed: some 25 ms (1 Dec 2026, iterate.com, context in LHR). Both
-  // are owed instead (`Stream.oweWakeRecord` says when a record can be) and are written in a turn
-  // after the call's answer was handed back, or `ENTRY_SETTLES_AFTER_MS` after the entry under a
-  // call that takes longer, so that a context at long work is in the catalog of the awake ones.
-  // An append in between writes the record first (`Stream.append`). A row that names an RPC stub
-  // is swept at the wake record's commit (`#unsetWhatNamesDeadRpcStubs`), so a context that has
-  // one records its wake at the entry: the call must not meet a stub that died with the last
-  // incarnation.
+  // are owed instead (`Stream.oweWakeRecord` says when a record can be): in a turn after the call's
+  // answer was handed back, or `ENTRY_SETTLES_AFTER_MS` after the entry under a call that takes
+  // longer, the wake is said (`#wakeSaid`) and the socket's alarm written, so that a context at long
+  // work is in the catalog of the awake ones. The incarnation's first durable append writes the
+  // record (`Stream.append`), whenever it comes; an incarnation that has none stores no record. A
+  // row that names an RPC stub is swept at the wake, so a context that has one records its wake at
+  // the entry: the call must not meet a stub that died with the last incarnation.
   #entryOwed: ReturnType<typeof setTimeout> | undefined;
 
   #wakeForACall(wake: Parameters<Stream["appendWakeRecord"]>[0], cause: Cause | undefined): void {
@@ -1887,10 +1904,9 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     this.#entryOwed = setTimeout(() => {
       this.#entryOwed = undefined;
       try {
-        this.#stream.settleOwedWakeRecord();
+        this.#stream.announceOwedWake();
       } catch (error) {
-        // nothing waits for this turn: a record that could not be written is said, and the
-        // next entry that appends writes its own
+        // nothing waits for this turn: a wake that could not be said is reported
         reportIssue("iterate-context.owed-wake-record-failed", error, {
           name: this.#durableObjectAddress.name,
           path: this.#durableObjectAddress.path,
