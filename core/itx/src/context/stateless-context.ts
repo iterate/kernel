@@ -46,6 +46,7 @@ export function contextReach(args: {
   const snapshotOf = (path: string) =>
     ruleSnapshots.get(
       nameOf(path),
+      args.ctx,
       // workerd's RPC types wrap the `RulesSnapshotAnswer` in a type that no longer matches.
       (ifVersion) =>
         stubOf(path).rulesSnapshot(ifVersion) as unknown as Promise<RulesSnapshotAnswer>,
@@ -59,7 +60,7 @@ export function contextReach(args: {
     snapshotOf,
     heldSnapshotOf: (path: string) => ruleSnapshots.held(nameOf(path)),
     // Kept alive: a read that its request does not wait for must still answer, because the next
-    // request takes the read that is under way.
+    // call of this ctx takes the read that is under way, and every request its snapshot.
     snapshotAhead: (path: string) =>
       args.ctx.waitUntil(snapshotOf(path).catch(() => undefined)),
     located: (path: string, expression: ItxExpression, callArgs: unknown[], caller: Caller) => {

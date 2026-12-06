@@ -1,30 +1,30 @@
-// RuleSnapshotCache sharing and lifetimes. Workerd request ownership is simulated at Promise.race.
+// RuleSnapshotCache sharing and lifetimes. A scope stands for a ctx: one request, or a Durable Object.
 import { codedError } from "iterate/lib";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { ruleSnapshots, SNAPSHOT_TTL_MS, type RulesSnapshotAnswer } from "./rule-snapshots.ts";
 
-test("a borrowed read that rejects only for its borrower is dropped and read again", async ({
-  task,
-}) => {
+test("a read under way in one scope is not waited on by another", async ({ task }) => {
   const pending = Promise.withResolvers<RulesSnapshotAnswer>();
-  const owner = ruleSnapshots.get(task.name, () => pending.promise);
-  // Workerd can reject a borrower's wait while the owner's read stays pending, including its cleanup.
-  vi.spyOn(Promise, "race").mockRejectedValueOnce(crossRequestError());
+  const owner = ruleSnapshots.get(task.name, {}, () => pending.promise);
   const read = vi.fn(async () => snapshotAnswer("fresh"));
-  const warn = vi.spyOn(console, "warn");
 
-  await expect(ruleSnapshots.get(task.name, read)).resolves.toMatchObject({ version: "fresh" });
+  await expect(ruleSnapshots.get(task.name, {}, read)).resolves.toMatchObject({ version: "fresh" });
   expect(read).toHaveBeenCalledTimes(1);
-  await expect(ruleSnapshots.get(task.name, read)).resolves.toMatchObject({ version: "fresh" });
+  // the snapshot is the isolate's: a third scope reads nothing
+  await expect(ruleSnapshots.get(task.name, {}, read)).resolves.toMatchObject({ version: "fresh" });
   expect(read).toHaveBeenCalledTimes(1);
-  expect(warn).toHaveBeenCalledWith(
-    expect.objectContaining({
-      event: "rule-snapshot.platform-failure-borrowed-read",
-      context: task.name,
-    }),
-  );
   pending.resolve(snapshotAnswer("old"));
   await owner;
+  // the read sent first answers last, and replaces no newer snapshot
+  await expect(ruleSnapshots.get(task.name, {}, read)).resolves.toMatchObject({ version: "fresh" });
+});
+
+test("a read that never answers holds no other scope", async ({ task }) => {
+  const owner = ruleSnapshots.get(task.name, {}, () => new Promise<never>(() => {}));
+  const read = vi.fn(async () => snapshotAnswer("fresh"));
+  await expect(ruleSnapshots.get(task.name, {}, read)).resolves.toMatchObject({ version: "fresh" });
+  expect(read).toHaveBeenCalledTimes(1);
+  void owner.catch(() => undefined);
 });
 
 test.for([
@@ -34,37 +34,7 @@ test.for([
   const read = vi.fn(async () => {
     throw error;
   });
-  await expect(ruleSnapshots.get(task.name, read)).rejects.toBe(error);
-  expect(read).toHaveBeenCalledTimes(1);
-});
-
-test("a borrower's own reread failure still throws", async ({ task }) => {
-  const pending = Promise.withResolvers<RulesSnapshotAnswer>();
-  const owner = ruleSnapshots.get(task.name, () => pending.promise);
-  vi.spyOn(Promise, "race").mockRejectedValueOnce(crossRequestError());
-  const error = new Error("this call's read failed");
-  const read = vi.fn(async () => {
-    throw error;
-  });
-
-  await expect(ruleSnapshots.get(task.name, read)).rejects.toBe(error);
-  expect(read).toHaveBeenCalledTimes(1);
-  pending.resolve(snapshotAnswer());
-  await owner;
-});
-
-test("a shared cross-request rejection still fails its owner while the borrower reads again", async ({
-  task,
-}) => {
-  const pending = Promise.withResolvers<RulesSnapshotAnswer>();
-  const error = crossRequestError();
-  const owner = expect(ruleSnapshots.get(task.name, () => pending.promise)).rejects.toBe(error);
-  const read = vi.fn(async () => snapshotAnswer("fresh"));
-  const borrower = ruleSnapshots.get(task.name, read);
-  pending.reject(error);
-
-  await owner;
-  await expect(borrower).resolves.toMatchObject({ version: "fresh" });
+  await expect(ruleSnapshots.get(task.name, {}, read)).rejects.toBe(error);
   expect(read).toHaveBeenCalledTimes(1);
 });
 
@@ -94,13 +64,14 @@ test.for([
     expected: { message: "owner read failed" },
   },
 ])(
-  "a borrowed $name propagates without another read",
+  "a shared $name propagates without another read",
   async ({ error, reads, expected }, { task }) => {
+    const scope = {};
     const pending = Promise.withResolvers<RulesSnapshotAnswer>();
     const read = vi.fn(() => pending.promise);
-    const owner = ruleSnapshots.get(task.name, read);
+    const owner = ruleSnapshots.get(task.name, scope, read);
     const reread = vi.fn(async () => snapshotAnswer());
-    const borrower = ruleSnapshots.get(task.name, reread);
+    const borrower = ruleSnapshots.get(task.name, scope, reread);
     pending.reject(error);
 
     expect(await Promise.allSettled([owner, borrower])).toMatchObject([
@@ -112,66 +83,49 @@ test.for([
   },
 );
 
-test("two borrowers rejecting the same read preserve the replacement read", async ({ task }) => {
-  const pending = Promise.withResolvers<RulesSnapshotAnswer>();
-  const replacement = Promise.withResolvers<RulesSnapshotAnswer>();
-  const owner = ruleSnapshots.get(task.name, () => pending.promise);
-  vi.spyOn(Promise, "race")
-    .mockRejectedValueOnce(crossRequestError())
-    .mockRejectedValueOnce(crossRequestError());
-  const read = vi.fn(() => replacement.promise);
-  const second = ruleSnapshots.get(task.name, read);
-  const third = ruleSnapshots.get(task.name, read);
-  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
-  replacement.resolve(snapshotAnswer("fresh"));
-
-  await expect(second).resolves.toMatchObject({ version: "fresh" });
-  await expect(third).resolves.toMatchObject({ version: "fresh" });
-  expect(read).toHaveBeenCalledTimes(1);
-  pending.resolve(snapshotAnswer());
-  await owner;
-});
-
-test("two healthy callers share one read", async ({ task }) => {
+test("two callers of one scope share one read", async ({ task }) => {
+  const scope = {};
   const pending = Promise.withResolvers<RulesSnapshotAnswer>();
   const read = vi.fn(() => pending.promise);
-  const owner = ruleSnapshots.get(task.name, read);
-  const borrower = ruleSnapshots.get(task.name, read);
+  const owner = ruleSnapshots.get(task.name, scope, read);
+  const borrower = ruleSnapshots.get(task.name, scope, read);
   pending.resolve(snapshotAnswer());
 
   expect(await borrower).toBe(await owner);
   expect(read).toHaveBeenCalledTimes(1);
 });
 
-test("half-life starts one read behind and a later caller can replace its dead read", async ({
+test("half-life starts one read behind, and another scope reads past it when it is dead", async ({
   task,
 }) => {
   vi.useFakeTimers();
   onTestFinished(() => void vi.useRealTimers());
+  const scope = {};
   const pending = Promise.withResolvers<RulesSnapshotAnswer>();
   const read = vi.fn(async () => snapshotAnswer());
   const keepAlive = vi.fn<(reading: Promise<unknown>) => void>();
-  await ruleSnapshots.get(task.name, read, keepAlive);
+  await ruleSnapshots.get(task.name, scope, read, keepAlive);
   await vi.advanceTimersByTimeAsync(SNAPSHOT_TTL_MS / 2 - 1);
-  await ruleSnapshots.get(task.name, read, keepAlive);
+  await ruleSnapshots.get(task.name, scope, read, keepAlive);
   expect(read).toHaveBeenCalledTimes(1);
 
   read.mockImplementationOnce(() => pending.promise);
   await vi.advanceTimersByTimeAsync(1);
-  await ruleSnapshots.get(task.name, read, keepAlive);
-  await ruleSnapshots.get(task.name, read, keepAlive);
+  await ruleSnapshots.get(task.name, scope, read, keepAlive);
+  await ruleSnapshots.get(task.name, {}, read, keepAlive);
   expect(read).toHaveBeenCalledTimes(2);
   expect(keepAlive).toHaveBeenCalledTimes(1);
 
   await vi.advanceTimersByTimeAsync(SNAPSHOT_TTL_MS / 2);
-  vi.spyOn(Promise, "race").mockRejectedValueOnce(crossRequestError());
   read.mockResolvedValueOnce(snapshotAnswer("fresh"));
-  await expect(ruleSnapshots.get(task.name, read)).resolves.toMatchObject({ version: "fresh" });
+  await expect(ruleSnapshots.get(task.name, {}, read)).resolves.toMatchObject({ version: "fresh" });
   expect(read).toHaveBeenCalledTimes(3);
   expect(read).toHaveBeenLastCalledWith("v1");
   pending.resolve(snapshotAnswer());
   await keepAlive.mock.calls[0]![0];
-  await expect(ruleSnapshots.get(task.name, read)).resolves.toMatchObject({ version: "fresh" });
+  await expect(ruleSnapshots.get(task.name, scope, read)).resolves.toMatchObject({
+    version: "fresh",
+  });
   expect(read).toHaveBeenCalledTimes(3);
 });
 

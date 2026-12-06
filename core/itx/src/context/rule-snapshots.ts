@@ -62,7 +62,9 @@ type SnapshotRead = { answer: Promise<RuleSnapshot>; expiresAt: number };
 
 class RuleSnapshotCache {
   readonly #held = new Map<string, RuleSnapshot>();
-  readonly #reading = new Map<string, SnapshotRead>();
+  // A promise of one request never settles in another once its request ends, so a read under way
+  // is shared only within the ctx that sent it: one stateless request, or a Durable Object's life.
+  readonly #reading = new WeakMap<object, Map<string, SnapshotRead>>();
   readonly #readBehind = new WeakSet<RuleSnapshot>();
   /** The snapshot last read, ended or not: `get` says whether a call may be routed by it. */
   held(name: string): RuleSnapshot | undefined {
@@ -79,42 +81,26 @@ class RuleSnapshotCache {
   // wait. Past half its lifetime a snapshot is used at once and the owner read again behind it, once.
   async get(
     name: string,
+    scope: object,
     read: (ifVersion: string | undefined) => Promise<RulesSnapshotAnswer>,
     keepAlive: (reading: Promise<unknown>) => void = () => {},
   ): Promise<RuleSnapshot> {
-    for (let reads = 0; reads < SNAPSHOT_REREADS; reads++) {
+    let reads = this.#reading.get(scope);
+    if (!reads) this.#reading.set(scope, (reads = new Map()));
+    for (let tries = 0; tries < SNAPSHOT_REREADS; tries++) {
       const held = this.#held.get(name);
       const now = Date.now();
       if (held && now < held.expiresAt) {
         const halfLife = (held.readAt + held.expiresAt) / 2;
-        if (now >= halfLife && !this.#readBehind.has(held) && !this.#reading.has(name)) {
+        if (now >= halfLife && !this.#readBehind.has(held) && !reads.has(name)) {
           this.#readBehind.add(held);
-          const behind = this.#answerInTime(name, this.#read(name, read, held));
+          const behind = this.#answerInTime(reads, name, this.#read(reads, name, read, held));
           keepAlive(behind.catch((error: unknown) => logReadBehindFailure(name, error)));
         }
         return held;
       }
-      const borrowed = this.#reading.get(name);
-      const reading = borrowed || this.#read(name, read, held);
-      const snapshot = await this.#answerInTime(name, reading).catch((error: unknown) => {
-        if (
-          !borrowed ||
-          !(error instanceof Error) ||
-          !error.message.includes(
-            "This promise was created by a request that has since ended, so it can never settle.",
-          )
-        )
-          throw error;
-        // Workerd may reject another request's wait without settling the read or its cleanup.
-        if (this.#reading.get(name) === reading) this.#reading.delete(name);
-        console.warn({
-          event: "rule-snapshot.platform-failure-borrowed-read",
-          name: "rulesSnapshot",
-          context: name,
-          message: String(error),
-        });
-        return undefined;
-      });
+      const reading = reads.get(name) || this.#read(reads, name, read, held);
+      const snapshot = await this.#answerInTime(reads, name, reading);
       if (snapshot && Date.now() < snapshot.expiresAt) return snapshot;
     }
     throw unavailableError(
@@ -123,9 +109,12 @@ class RuleSnapshotCache {
     );
   }
 
-  // A read can outlive the request that sent it and never answer (workerd settles it for no other
-  // request); waited on unbounded, it would hold every call through its table for the isolate's life.
-  async #answerInTime(name: string, reading: SnapshotRead): Promise<RuleSnapshot | undefined> {
+  // A read may never answer; waited on unbounded, it would hold every call of its ctx through its table.
+  async #answerInTime(
+    reads: Map<string, SnapshotRead>,
+    name: string,
+    reading: SnapshotRead,
+  ): Promise<RuleSnapshot | undefined> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const lifetimeOver = new Promise<undefined>((resolve) => {
       timer = setTimeout(() => resolve(undefined), Math.max(0, reading.expiresAt - Date.now()));
@@ -134,8 +123,8 @@ class RuleSnapshotCache {
       clearTimeout(timer),
     );
     // Only the first caller to give up on a read drops and logs it.
-    if (snapshot || this.#reading.get(name) !== reading) return snapshot;
-    this.#reading.delete(name);
+    if (snapshot || reads.get(name) !== reading) return snapshot;
+    reads.delete(name);
     console.warn({
       event: "rule-snapshot.platform-failure-read-deadline",
       name: "rulesSnapshot",
@@ -146,6 +135,7 @@ class RuleSnapshotCache {
   }
 
   #read(
+    reads: Map<string, SnapshotRead>,
     name: string,
     read: (ifVersion: string | undefined) => Promise<RulesSnapshotAnswer>,
     held: RuleSnapshot | undefined,
@@ -169,10 +159,10 @@ class RuleSnapshotCache {
         return this.#keep(name, answered, held, readAt);
       })
       .finally(() => {
-        if (this.#reading.get(name) === reading) this.#reading.delete(name);
+        if (reads.get(name) === reading) reads.delete(name);
       });
     const reading = { answer, expiresAt };
-    this.#reading.set(name, reading);
+    reads.set(name, reading);
     return reading;
   }
 

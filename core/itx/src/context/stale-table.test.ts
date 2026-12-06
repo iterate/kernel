@@ -187,7 +187,7 @@ test("the table that a context answered is kept as a read sent with the call wou
     { version: "two", rules: [NEAR], routing: { fetchRoutes: {}, ingressTarget: null } },
     sentAt,
   );
-  expect(await ruleSnapshots.get(task.name, read)).toMatchObject({
+  expect(await ruleSnapshots.get(task.name, {}, read)).toMatchObject({
     version: "two",
     rules: [NEAR],
     readAt: sentAt,

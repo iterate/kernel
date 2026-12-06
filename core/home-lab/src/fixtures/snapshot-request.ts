@@ -6,6 +6,14 @@ import {
 } from "../../../itx/src/context/rule-snapshots.ts";
 import type { IterateContextNamespace } from "../../../itx/src/iterate-context.ts";
 
+// The isolate's warns: a request that waited on an ended one's read says so in one.
+const warns: unknown[] = [];
+const warn = console.warn.bind(console);
+console.warn = (...args: unknown[]) => {
+  warns.push(args[0]);
+  warn(...args);
+};
+
 export default {
   async fetch(request: Request, env: { SOURCE: Fetcher }, ctx: ExecutionContext) {
     const path = new URL(request.url).pathname;
@@ -31,7 +39,8 @@ export default {
       });
     }
     try {
-      return Response.json(await reach.snapshotOf("/fixture"));
+      const snapshot = await reach.snapshotOf("/fixture");
+      return Response.json({ ...snapshot, warns });
     } catch (error) {
       return Response.json({ error: String(error) }, { status: 500 });
     }

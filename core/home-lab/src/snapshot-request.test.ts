@@ -70,11 +70,13 @@ void test(
         signal: AbortSignal.any([signal, AbortSignal.timeout(budget)]),
       });
       assert.equal(next.status, 200, await next.clone().text());
-      assert.partialDeepStrictEqual(await next.json(), {
+      const { warns, ...snapshot } = (await next.json()) as { warns: unknown[] };
+      assert.partialDeepStrictEqual(snapshot, {
         version: "fresh",
         rules: [],
         routing: { fetchRoutes: {}, ingressTarget: null },
       });
+      assert.deepEqual(warns, []);
       assert.deepEqual(calls, ["/prime", "/value"]);
     } finally {
       started.resolve();
