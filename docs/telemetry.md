@@ -128,7 +128,7 @@ carries `x-iterate-edge-cache: hit`.
 has `wakeMs`, from just before its constructor's `blockConcurrencyWhile` to that block's end, and
 `facetsMs`, the part of it that started the facets of its last incarnation. `facetsStarted` names
 those facets, the slowest first, and `slowestFacet` and `slowestFacetMs` the one that held the wake
-longest (`core/itx/src/context/residency.ts` `wakeLogDetail`). Each is I/O wait, not CPU: in
+longest, and `facetMs.<name>` each one's (`core/itx/src/context/residency.ts` `wakeLogDetail`). Each is I/O wait, not CPU: in
 workerd `Date.now()` moves only at I/O, so pure CPU reads 0, and the isolate's start before the
 constructor is in none of them. Each facet's ms runs from the batch's start until that facet's
 start answered: the starts run side by side. On 6 Dec 2026 `wakeMs` equalled `facetsMs` on every

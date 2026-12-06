@@ -174,10 +174,20 @@ export class Residency {
     return this.#facetsResetAtBirth.length > 0 ? { facetsReset: this.#facetsResetAtBirth } : {};
   }
 
-  wakeLogDetail(): { facetsStarted?: string[]; slowestFacet?: string; slowestFacetMs?: number } {
+  wakeLogDetail(): {
+    facetsStarted?: string[];
+    slowestFacet?: string;
+    slowestFacetMs?: number;
+    facetMs?: Record<string, number>;
+  } {
     const starts = [...this.#facetStartMsAtBirth].sort(([, a], [, b]) => b - a);
     if (starts.length === 0) return {};
     const [slowestFacet, slowestFacetMs] = starts[0]!;
-    return { facetsStarted: starts.map(([name]) => name), slowestFacet, slowestFacetMs };
+    return {
+      facetsStarted: starts.map(([name]) => name),
+      slowestFacet,
+      slowestFacetMs,
+      facetMs: Object.fromEntries(starts),
+    };
   }
 }

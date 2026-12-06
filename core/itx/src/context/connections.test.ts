@@ -107,6 +107,7 @@ test("a wake's log line names the facets its birth started, the slowest first, a
     facetsStarted: ["agent", "interests", "config"],
     slowestFacet: "agent",
     slowestFacetMs: 310,
+    facetMs: { agent: 310, interests: 40, config: 12 },
   });
   expect(residency.wakeRecordDetail()).toEqual({ facetsReset: ["interests"] });
 });
