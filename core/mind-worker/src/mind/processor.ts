@@ -33,9 +33,9 @@ const PUBLICATION_RERUN_WAITS_MS = [30_000, 30_000] as const;
 // A BIRTH THAT FAILED IS ASKED FOR AGAIN after each of these waits, in one incarnation. A new
 // mind's first request can come while its stack is still being deployed: a Worker that Alchemy
 // has not finished answers "Alchemy worker is being deployed", and two tries failed so within a
-// second (blimro.com, 26 Nov 2026), after which the mind had no repo until its next incarnation,
-// ten minutes later. After the last wait the failure stands for this incarnation, and the next
-// one starts the waits again. Each failed try is a `mind/create-failed` on the log.
+// second (a customer's birth, 26 Nov 2026), after which the mind had no repo until its next
+// incarnation, ten minutes later. After the last wait the failure stands for this incarnation,
+// and the next one starts the waits again. Each failed try is a `mind/create-failed` on the log.
 const CREATION_RETRY_WAITS_MS = [0, 5_000, 15_000, 30_000, 60_000, 120_000] as const;
 
 const ingressToConfig = () => ({
