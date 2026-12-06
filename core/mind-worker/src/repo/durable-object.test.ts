@@ -344,6 +344,57 @@ test("a new incarnation reads a file at the commit that it keeps with no token a
   expect(git).toMatchObject({ lsRefs, packs });
 });
 
+test("a read of an older commit keeps the tip's copy: a new incarnation reads the tip with no token and no request", async () => {
+  const [newer, older] = await commitsOf(["two", "one"]);
+  const repo = repoWith([]);
+  const git = serveGit(repo.storage, [newer!, older!], { artifacts: newer!.oid });
+  expect(await repo.facet.readFile("notes.md")).toBe("two");
+  // a page that still runs the older commit asks for its files
+  expect(await repo.facet.readFile("notes.md", { commitOid: older!.oid })).toBe("one");
+  repo.rested();
+  await repo.storage.delete("git-token:read");
+  git.down = true;
+  const { lsRefs, packs } = git;
+  expect(await repo.facet.readFile("notes.md", { commitOid: newer!.oid })).toBe("two");
+  expect(git).toMatchObject({ lsRefs, packs });
+});
+
+test("a rested facet whose first call reads an older commit keeps the tip's copy", async () => {
+  const [newer, older] = await commitsOf(["two", "one"]);
+  const repo = repoWith([]);
+  const git = serveGit(repo.storage, [newer!, older!], { artifacts: newer!.oid });
+  expect(await repo.facet.readFile("notes.md")).toBe("two");
+  repo.rested();
+  expect(await repo.facet.readFile("notes.md", { commitOid: older!.oid })).toBe("one");
+  repo.rested();
+  await repo.storage.delete("git-token:read");
+  git.down = true;
+  const { lsRefs, packs } = git;
+  expect(await repo.facet.readFile("notes.md", { commitOid: newer!.oid })).toBe("two");
+  expect(git).toMatchObject({ lsRefs, packs });
+});
+
+test("a read of a commit that main reaches before the facet knows it is kept when the facet learns that it is the tip", async () => {
+  const [newer, older] = await commitsOf(["two", "one"]);
+  const repo = repoWith([newer!.oid, older!.oid]);
+  const tips = { artifacts: older!.oid };
+  const git = serveGit(repo.storage, [newer!, older!], tips);
+  expect(await repo.facet.readFile("notes.md")).toBe("one");
+  // a push from outside: a reader asks for the new commit before the facet has heard of it
+  tips.artifacts = newer!.oid;
+  expect(await repo.facet.readFile("notes.md", { commitOid: newer!.oid })).toBe("two");
+  await repo.pushed({ ref: "refs/heads/main", after: newer!.oid });
+  // the next reader asks the tip first (stdlib app-tree.ts `appSourceOf`), and the facet learns it
+  expect(await repo.facet.tip()).toBe(newer!.oid);
+  await repo.behindAnswers();
+  repo.rested();
+  await repo.storage.delete("git-token:read");
+  git.down = true;
+  const { lsRefs, packs } = git;
+  expect(await repo.facet.readFile("notes.md", { commitOid: newer!.oid })).toBe("two");
+  expect(git).toMatchObject({ lsRefs, packs });
+});
+
 test("a commit sets a file's mode, a change of the mode alone is a commit, and the list names each file that is not plain", async () => {
   const [commit] = await commitsOf(["echo one"]);
   const repo = repoWith([]);

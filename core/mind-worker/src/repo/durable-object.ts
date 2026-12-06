@@ -389,6 +389,9 @@ export class RepoFacet extends StreamProcessorDurableObject<
     this.#tipNotedAt = started;
     const changed = this.#mainTip?.oid !== oid;
     this.#mainTip = { oid, at: Date.now() };
+    // a read of this commit came before the facet knew it as main's
+    const memo = this.#snapshotMemo;
+    if (changed && oid && memo?.tip === oid && this.#keptTip !== oid) void this.#keep(memo);
     // an earlier incarnation's tip is in storage until this one stores its own, hence `undefined`
     // and `null` both write
     if (changed) this.#storeTip(this.ctx.storage.put(MAIN_TIP_KEY, { oid }));
@@ -499,7 +502,15 @@ export class RepoFacet extends StreamProcessorDurableObject<
     }
     return read;
   }
+  async #loadStoredTip(): Promise<void> {
+    if (this.#mainTip !== undefined) return;
+    const stored = await this.ctx.storage.get<{ oid: string | null }>(MAIN_TIP_KEY);
+    // noted or forgotten meanwhile: that is newer than what storage held
+    if (this.#mainTip === undefined) this.#mainTip = stored ? { oid: stored.oid, at: 0 } : null;
+  }
+
   #keptAnswer(kept: Snapshot): Snapshot {
+    this.#keptTip = kept.tip;
     // a kept copy that holds fewer files than it names is of a tip too large for one fetch
     if (Object.keys(kept.files).length < Object.keys(kept.oids).length) this.#tipTooLarge = true;
     return (this.#snapshotMemo = kept);
@@ -578,22 +589,38 @@ export class RepoFacet extends StreamProcessorDurableObject<
   }
 
   // The stored copy lets the next incarnation answer a read with one ls-refs instead of a fetch of
-  // the whole tip (1.6–2.7 s measured).
+  // the whole tip (1.6–2.7 s measured). IT IS MAIN'S TIP'S: a read of another commit (a page that
+  // still runs an older one) is answered and not stored, so it never throws the tip's copy away.
   async #remember(snapshot: Snapshot): Promise<Snapshot> {
     this.#snapshotMemo = snapshot;
+    await this.#loadStoredTip();
+    const tip = this.#mainTip?.oid;
+    if (tip && snapshot.tip !== tip) {
+      console.info({ event: "repo.kept-copy-left", path: this.#path, commit: snapshot.tip, tip, kept: this.#keptTip ?? null });
+      return snapshot;
+    }
+    await this.#keep(snapshot);
+    return snapshot;
+  }
+
+  // the commit whose copy this incarnation stored or read from storage, when it knows one
+  #keptTip?: string | null;
+  async #keep(snapshot: Snapshot): Promise<void> {
     // a stored value is at most 2 MB: up to two bytes a character of a path, and each entry's framing
     let bytes = 0;
     for (const path of Object.keys(snapshot.oids))
       bytes += 4 * path.length + (snapshot.files[path]?.byteLength ?? 0) + 128;
     try {
       if (snapshot.tip && bytes <= 1_800_000) {
+        if (this.#keptTip && this.#keptTip !== snapshot.tip)
+          console.info({ event: "repo.kept-copy-replaced", path: this.#path, commit: snapshot.tip, replaced: this.#keptTip });
         await this.ctx.storage.put(KEPT_SNAPSHOT, snapshot, { allowUnconfirmed: true });
         await this.ctx.storage.delete(OLDER_KEPT_SNAPSHOTS);
+        this.#keptTip = snapshot.tip;
       }
     } catch (error) {
       console.warn("[repo] the tip's snapshot was not kept", { tip: snapshot.tip, bytes, error });
     }
-    return snapshot;
   }
 
   async #created(): Promise<string> {
@@ -623,11 +650,7 @@ export class RepoFacet extends StreamProcessorDurableObject<
   // and then the remote: a repo deleted while its facet rested forgets the tip, so one call names
   // its last tip and the next is refused.
   async tip(): Promise<string | null> {
-    if (this.#mainTip === undefined) {
-      const stored = await this.ctx.storage.get<{ oid: string | null }>(MAIN_TIP_KEY);
-      // noted or forgotten meanwhile: that is newer than what storage held
-      if (this.#mainTip === undefined) this.#mainTip = stored ? { oid: stored.oid, at: 0 } : null;
-    }
+    await this.#loadStoredTip();
     const stored = this.#mainTip;
     if (stored?.at === 0) {
       this.#storedTipRead ??= this.#readStoredTipAgain();
