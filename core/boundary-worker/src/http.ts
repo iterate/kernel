@@ -12,7 +12,7 @@ import {
 } from "iterate/mind-api";
 import { isControlPlaneHostname, type MindConfig } from "iterate/mind-config";
 import { MIND_IDENTITY_PATH } from "iterate/mind-identity-log";
-import { ITERATE_CAUSE_HEADER, ITX_OWN_HEADER } from "iterate/lib";
+import { ITERATE_CAUSE_HEADER, ITX_OWN_HEADER, matchesIfNoneMatch } from "iterate/lib";
 import { withoutOutsidePlaceholders } from "iterate/secret-placeholder";
 import type { MindTarget } from "iterate/workers";
 import { boundaryConfigOf } from "./config.ts";
@@ -260,7 +260,7 @@ async function edgeCachedPublicImmutable(
     const headers = new Headers(hit.headers);
     headers.set(EDGE_CACHE_HEADER, "hit");
     const etag = hit.headers.get("etag");
-    if (etag && request.headers.get("if-none-match") === etag)
+    if (etag && matchesIfNoneMatch(request.headers.get("if-none-match"), etag))
       return new Response(null, { status: 304, headers });
     if (request.method === "HEAD") return new Response(null, { status: 200, headers });
     return new Response(hit.body, { status: 200, headers });

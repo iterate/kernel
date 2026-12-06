@@ -101,6 +101,12 @@ test("If-None-Match returns 304 and HEAD returns empty body with headers", async
   expect(notModified.status).toBe(304);
   expect(await notModified.text()).toBe("");
 
+  const weak = serveFiles(
+    new Request("https://dash.example.com/app.css", { headers: { "if-none-match": `W/${etag}` } }),
+    { files: FILES },
+  );
+  expect(weak.status).toBe(304);
+
   const head = serveFiles(new Request("https://dash.example.com/app.css", { method: "HEAD" }), {
     files: FILES,
   });

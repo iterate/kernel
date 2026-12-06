@@ -9,6 +9,7 @@
 //   origin  — `isSameOriginBrowserRequest`: may a request spend the cookies it carries;
 //             `cookieValueOf`: one cookie out of a `Cookie` header;
 //             `sameOriginPath`, `isLocalOrigin`, `resolveContextPath`: origins and paths
+//   http    — `matchesIfNoneMatch`: RFC 9110's weak comparison of an If-None-Match header
 //   environment — `deploymentEnvironment`, `environmentTitle`, `environmentFaviconHref`: which
 //             deployment (a PR's preview, local dev, production) a page is on, in its browser tab
 
@@ -664,6 +665,20 @@ export function resolveContextPath(basePath: string, contextPath: string): strin
     else segments.push(seg);
   }
   return `/${segments.join("/")}`;
+}
+
+// ── http ──
+
+/** Whether an `If-None-Match` header matches `etag`, by RFC 9110 13.1.2: a list of entity tags or
+ *  "*", compared weakly. Cloudflare sends a strong tag as `W/"…"` once it compresses the answer,
+ *  so an exact string compare never matches what a browser sends back. */
+export function matchesIfNoneMatch(header: string | null, etag: string): boolean {
+  if (header === null) return false;
+  if (header.trim() === "*") return true;
+  const opaque = etag.replace(/^W\//, "");
+  for (const [tag] of header.matchAll(/(?:W\/)?"[^"]*"/g))
+    if (tag.replace(/^W\//, "") === opaque) return true;
+  return false;
 }
 
 // ── environment ──

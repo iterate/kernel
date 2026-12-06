@@ -392,6 +392,8 @@ test("the edge cache stores a public, immutable answer whoever asked, and a requ
   expect([head.status, await head.text(), head.headers.get("etag")]).toEqual([200, "", '"v1"']);
   const same = await edge.asked(answering({}), MODULE, { headers: { "if-none-match": '"v1"' } });
   expect([same.status, same.headers.get(EDGE_CACHE_HEADER)]).toEqual([304, "hit"]);
+  const weak = await edge.asked(answering({}), MODULE, { headers: { "if-none-match": 'W/"v1"' } });
+  expect(weak.status).toBe(304);
   expect(edge.reachedMind).toHaveLength(1);
 });
 

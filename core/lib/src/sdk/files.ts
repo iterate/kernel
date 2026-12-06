@@ -2,6 +2,8 @@
 // from "./index.html"`, `import files from "./public/"`: the loader makes a file its text or its
 // bytes, and a folder every file under it by path) and hands them here from its `fetch`.
 
+import { matchesIfNoneMatch } from "../lib.ts";
+
 const CONTENT_TYPES: Record<string, string> = {
   avif: "image/avif",
   css: "text/css; charset=utf-8",
@@ -173,7 +175,7 @@ export function serveFiles(
     etag: tagOf(content),
     "cache-control": immutable ? "private, max-age=31536000, immutable" : "no-cache",
   };
-  if (request.headers.get("if-none-match") === headers.etag)
+  if (matchesIfNoneMatch(request.headers.get("if-none-match"), headers.etag))
     return new Response(null, { status: 304, headers });
   return new Response(request.method === "HEAD" ? null : (content as BodyInit), { headers });
 }

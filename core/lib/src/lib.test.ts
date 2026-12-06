@@ -21,6 +21,7 @@ import {
   oneStepDeeper,
   type PatchOp,
   isSameOriginBrowserRequest,
+  matchesIfNoneMatch,
   jsonEqual,
   type Issue,
   releaseRpcSessions,
@@ -406,6 +407,24 @@ for (const { headers: sent, becomes } of originRows)
     expect(isSameOriginBrowserRequest({ url: "https://worker.example/api", headers })).toBe(
       becomes,
     );
+  });
+
+// ── If-None-Match ── RFC 9110 13.1.2: the weak comparison over a list, and "*".
+const ifNoneMatchRows: { header: string | null; etag: string; becomes: boolean }[] = [
+  { header: null, etag: '"v1"', becomes: false },
+  { header: '"v1"', etag: '"v1"', becomes: true },
+  { header: 'W/"v1"', etag: '"v1"', becomes: true }, // what a browser holds after Cloudflare compressed the answer
+  { header: '"v1"', etag: 'W/"v1"', becomes: true },
+  { header: '"v0", W/"v1"', etag: '"v1"', becomes: true },
+  { header: '"v0","v2"', etag: '"v1"', becomes: false },
+  { header: "*", etag: '"v1"', becomes: true },
+  { header: '"v1"', etag: '"v10"', becomes: false },
+  { header: '"a,b"', etag: '"a,b"', becomes: true }, // a comma inside the quotes is part of the tag
+  { header: "v1", etag: '"v1"', becomes: false }, // no quotes: no entity tag
+];
+for (const { header, etag, becomes } of ifNoneMatchRows)
+  test(`If-None-Match ${JSON.stringify(header)} against ${etag} ⇒ ${becomes}`, () => {
+    expect(matchesIfNoneMatch(header, etag)).toBe(becomes);
   });
 
 // ── cookies ── `cookieValueOf(header, name)`: `{ header, name, becomes }` rows.
