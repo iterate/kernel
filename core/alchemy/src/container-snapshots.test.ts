@@ -11,6 +11,7 @@ import {
   type Leftover,
   leftoverLine,
   snapshotRefusalProvider,
+  unreadLine,
 } from "./container-snapshots.ts";
 
 /** The registry's 403, as Alchemy's snapshot clean-up gives it. */
@@ -19,13 +20,18 @@ const refusal = {
   message:
     "Container registry DELETE /v2/account-1/cloudchamber-snapshots/8b2c/manifests/rootfs-set-1abf returned HTTP 403",
 };
+/** The same 403 one step sooner: a token with no registry read, on the catalog. */
+const catalogRefusal = {
+  _tag: "ContainerSnapshotCleanupError",
+  message: "Container registry GET /v2/_catalog?n=1000&tags=true returned HTTP 403",
+};
 const application = { accountId: "account-1", applicationId: "app-1" };
 const leftovers: Leftover[] = [
   { repository: "account-1/cloudchamber-snapshots/8b2c", tags: 40 },
   { repository: "account-1/cloudchamber-snapshots/6cef", tags: 3 },
 ];
 
-void test("only the registry's 403 on a snapshot's delete counts as the refusal", () => {
+void test("only the registry's 403 on a clean-up request counts as the refusal", () => {
   assert.equal(isSnapshotRefusal(refusal), true);
   assert.equal(
     isSnapshotRefusal({ ...refusal, message: refusal.message.replace("403", "500") }),
@@ -36,6 +42,22 @@ void test("only the registry's 403 on a snapshot's delete counts as the refusal"
     isSnapshotRefusal({
       _tag: "ContainerSnapshotCleanupError",
       message: "Container registry DELETE /v2/x/manifests/y failed",
+    }),
+    false,
+  );
+  assert.equal(isSnapshotRefusal(catalogRefusal), true);
+  // the layers' collection after the deletes: no 403 of it was ever seen
+  assert.equal(
+    isSnapshotRefusal({
+      _tag: "ContainerSnapshotCleanupError",
+      message: "Container registry PUT /v2/gc/layers returned HTTP 403",
+    }),
+    false,
+  );
+  assert.equal(
+    isSnapshotRefusal({
+      _tag: "ContainerSnapshotCleanupError",
+      message: "Container registry GET /v2/_catalog failed",
     }),
     false,
   );
@@ -52,6 +74,23 @@ void test("a refused snapshot: the application is deleted, and each repository i
     run.said[0]!,
     /^account-1\/cloudchamber-snapshots\/8b2c keeps 40 tags of this mind.s sandbox snapshots: /,
   );
+});
+
+void test("a refused catalog: the application is deleted, and the destroy says the snapshots stay unread", async () => {
+  const run = destroy(catalogRefusal, { deleteFails: null, leftoversFail: catalogRefusal });
+  await Effect.runPromise(run.provider.delete(deleteInput()));
+  assert.deepEqual(run.deleted, [application]);
+  assert.deepEqual(run.said, [unreadLine("app-1")]);
+});
+
+void test("a leftovers read that fails otherwise fails the destroy", async () => {
+  const run = destroy(catalogRefusal, {
+    deleteFails: null,
+    leftoversFail: { _tag: "CloudflareError", message: "Authentication error" },
+  });
+  const exit = await Effect.runPromiseExit(run.provider.delete(deleteInput()));
+  assert.equal(Exit.isFailure(exit), true);
+  assert.deepEqual(run.deleted, []);
 });
 
 void test("an application that is already gone: the destroy goes on", async () => {
@@ -105,11 +144,12 @@ void test("Alchemy's engine reaches the wrapped delete through the provider's li
 type ApplicationService = ProviderService<Cloudflare.Containers.DurableObjectApplication>;
 
 /** The wrapper over a pretend Alchemy provider whose delete fails with `failure` (or succeeds with
- *  none), and a pretend application delete that fails with `deleteFails` (or records the call).
+ *  none), a pretend leftovers read that fails with `leftoversFail`, and a pretend application
+ *  delete that fails with `deleteFails` (or records the call).
  *  `dual`: the provider is registered for two modes, as `ProviderLayer.dual` makes it. */
 function destroy(
   failure: object | null,
-  options: { deleteFails: { _tag: string } | null; dual?: boolean },
+  options: { deleteFails: { _tag: string } | null; leftoversFail?: { _tag: string; message: string }; dual?: boolean },
 ) {
   const said: string[] = [];
   const deleted: object[] = [];
@@ -123,7 +163,8 @@ function destroy(
   const provider = snapshotRefusalProvider(
     base,
     {
-      leftovers: () => Effect.succeed(leftovers),
+      leftovers: () =>
+        options.leftoversFail ? Effect.fail(options.leftoversFail) : Effect.succeed(leftovers),
       deleteContainerApplication: (input) =>
         options.deleteFails
           ? Effect.fail(options.deleteFails)

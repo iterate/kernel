@@ -4,10 +4,13 @@
 // application deletes those tags before the application. Cloudflare's registry refuses that DELETE
 // with HTTP 403, with every credential its API makes (`pull`, `push`), under tokens that hold
 // "Cloudchamber Write" and "Workers Containers Write"; the same credentials delete a tag in an
-// ordinary image repository. Alchemy's provider then fails, and the whole destroy with it.
+// ordinary image repository. Alchemy's provider then fails, and the whole destroy with it. A token
+// with no registry read gets the 403 one step sooner, on the catalog's GET (the nightly birth's,
+// 6 Dec 2026), and its application stood in the account for the next deploy to collide with.
 //
 // THAT REFUSAL IS AN EXPECTED OUTCOME: the application is deleted all the same, and the destroy
-// says, for each snapshot repository, that it stays in the account and how many tags it holds.
+// says, for each snapshot repository, that it stays in the account and how many tags it holds, or,
+// when the registry would not even list them, that the snapshots stay unread.
 // Cloudflare keeps the snapshots after their application is deleted, and no API that we know of
 // removes them. Any other failure fails the destroy, as Alchemy's provider would. A deploy is not
 // touched.
@@ -32,21 +35,26 @@ type Application = Parameters<ApplicationService["delete"]>[0]["output"];
  *  applications. */
 export type Leftover = { repository: string; tags: number };
 
-/** The registry's refusal of a snapshot tag's DELETE, as Alchemy gives it
- *  (`ContainerSnapshotCleanupError`, "Container registry DELETE … returned HTTP 403"). A registry
- *  that cannot be reached, or another status, is not it. */
+/** The registry's refusal of a snapshot clean-up's request, as Alchemy gives it
+ *  (`ContainerSnapshotCleanupError`, "Container registry DELETE … returned HTTP 403", or the
+ *  catalog's "GET /v2/_catalog…" under a token with no registry read). A registry that cannot be
+ *  reached, or another status, is not it. */
 export const isSnapshotRefusal = (error: unknown) => SnapshotRefusal.safeParse(error).success;
 const SnapshotRefusal = z.object({
   _tag: z.literal("ContainerSnapshotCleanupError"),
-  message: z.string().regex(/^Container registry DELETE \S+ returned HTTP 403$/),
+  message: z.string().regex(/^Container registry (GET|DELETE) \S+ returned HTTP 403$/),
 });
 
 export const leftoverLine = ({ repository, tags }: Leftover) =>
   `${repository} keeps ${tags} tags of this mind's sandbox snapshots: Cloudflare's container registry refuses to delete them, and keeps them after the container application is deleted. They hold copies of the sandboxes' files. The repository may also hold other applications' snapshots.`;
 
+export const unreadLine = (applicationId: string) =>
+  `The sandbox snapshots of container application ${applicationId} were not cleaned up: Cloudflare's container registry refused to list them (HTTP 403), and they stay in the account after the application is deleted. They may hold copies of the sandboxes' files.`;
+
 /** Alchemy's provider `base` of a container application, whose `delete` deletes the application
  *  when the registry refuses a snapshot (`isSnapshotRefusal`), and says `leftoverLine` for each
- *  snapshot repository that `calls.leftovers` names, read before the application goes.
+ *  snapshot repository that `calls.leftovers` names, read before the application goes, or
+ *  `unreadLine` when the registry refuses that read too.
  *
  *  Alchemy registers this provider for two modes (`ProviderLayer.dual`), and its engine calls the
  *  variant in `modes` (`providerForMode`), not the registered service's own `delete`: so the live
@@ -68,7 +76,12 @@ export function snapshotRefusalProvider(
       service.delete(input).pipe(
         Effect.catchIf(isSnapshotRefusal, () =>
           Effect.gen(function* () {
-            const left = yield* calls.leftovers(input.output);
+            const left = yield* calls.leftovers(input.output).pipe(
+              Effect.map((leftovers) => leftovers.map(leftoverLine)),
+              Effect.catchIf(isSnapshotRefusal, () =>
+                Effect.succeed([unreadLine(input.output.applicationId)]),
+              ),
+            );
             yield* calls
               .deleteContainerApplication({
                 accountId: input.output.accountId,
@@ -80,7 +93,7 @@ export function snapshotRefusalProvider(
                   () => Effect.void,
                 ),
               );
-            for (const leftover of left) say(leftoverLine(leftover));
+            for (const line of left) say(line);
           }),
         ),
       ),
