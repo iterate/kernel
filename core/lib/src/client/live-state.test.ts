@@ -49,6 +49,39 @@ test("a delta delivered WHILE a gap heal is in flight re-reads the seed once the
   await connection.dispose();
 });
 
+test("a delta delivered while the FIRST seed is read is applied after it, not healed by a second read", async () => {
+  const h = harness();
+  const connecting = connectLiveState(h.itx, { key: "k", readSeed: h.readSeed });
+  await settle();
+  h.deliverDelta({ key: "k", from: 5, to: 6, patch: [{ op: "replace", path: "/n", value: 6 }] });
+  h.deliverDelta({ key: "k", from: 6, to: 7, patch: [{ op: "replace", path: "/n", value: 7 }] });
+  await settle();
+  expect(h.seedReads).toHaveLength(1);
+  h.seedReads[0]({ rev: 6, state: { n: 6 } });
+  const connection = await connecting;
+  await settle();
+  expect(h.seedReads).toHaveLength(1);
+  expect(connection.store.rev()).toBe(7);
+  expect(connection.store.get()).toEqual({ n: 7 });
+  await connection.dispose();
+});
+
+test("a delta delivered while the FIRST seed is read that does not fit the seed costs one more read", async () => {
+  const h = harness();
+  const connecting = connectLiveState(h.itx, { key: "k", readSeed: h.readSeed });
+  await settle();
+  h.deliverDelta({ key: "k", from: 6, to: 7, patch: [{ op: "replace", path: "/n", value: 7 }] });
+  await settle();
+  h.seedReads[0]({ rev: 5, state: { n: 5 } });
+  const connection = await connecting;
+  await settle();
+  expect(h.seedReads).toHaveLength(2);
+  h.seedReads[1]({ rev: 7, state: { n: 7 } });
+  await settle();
+  expect(connection.store.get()).toEqual({ n: 7 });
+  await connection.dispose();
+});
+
 test("the first seed read FAILING disposes the row it just configured — no callback is left lent to a connection nobody holds", async () => {
   let disposals = 0;
   const itx = {

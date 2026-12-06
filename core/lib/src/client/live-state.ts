@@ -173,8 +173,9 @@ export type LiveStateConnection<S> = {
 
 /** Subscribe to a producer's live state and reduce it into a store. `readSeed` reads the seed
  *  (`itx.invoke("itx.facets.get('slug').liveSnapshot()")` for a processor, or a mini-app's
- *  own `state()` method). Subscribe happens BEFORE the first seed, so a delta racing the seed just
- *  triggers one seed re-read — never a lost update. Gap heals are SINGLE-FLIGHT (a burst of gapped
+ *  own `state()` method). Subscribe happens BEFORE the first seed, so a delta racing the seed is
+ *  never lost: it is applied once the seed lands, and costs one more read only when it does not
+ *  fit that seed. Gap heals are SINGLE-FLIGHT (a burst of gapped
  *  frames triggers one seed read, not one per frame); a failed heal is reported through `onResync`
  *  and retried by the next delivered delta (its `from` still mismatches, so it re-triggers).
  *
@@ -245,6 +246,9 @@ export async function connectLiveState<S>(
    *  been answered before the hosting, so its `NO_FACET` is followed by one more read. */
   let firstSeedPending = false;
   let hostedMeanwhile = false;
+  /** The deltas of the key delivered while the first seed is read: applied once it lands, so a
+   *  seed that already holds them costs no second read. */
+  const heldBack: LiveStateDelta[] = [];
   /** A seed read answered `NO_FACET`: hold nothing, until the context says that a facet is
    *  hosted (`take`). The failure is reported when the store held a state. */
   const waitForFacet = (error: unknown) => {
@@ -339,15 +343,22 @@ export async function connectLiveState<S>(
         continue;
       }
       if (parsed.data.payload.key !== opts.key) continue;
-      // `store.apply` runs `applyPatch`, which THROWS on a patch it refuses (a `/__proto__` path a
-      // legitimate state with an own `__proto__` key produces, say). Contain it per frame: heal from
-      // a fresh seed — which re-seeds the state DIRECTLY, no patch to reject — instead of escaping this
-      // callback and skipping every later frame.
-      try {
-        store.apply(parsed.data.payload, reseed);
-      } catch {
-        reseed();
+      if (firstSeedPending && versions === 0) {
+        heldBack.push(parsed.data.payload);
+        continue;
       }
+      apply(parsed.data.payload);
+    }
+  };
+  const apply = (delta: LiveStateDelta) => {
+    // `store.apply` runs `applyPatch`, which THROWS on a patch it refuses (a `/__proto__` path a
+    // legitimate state with an own `__proto__` key produces, say). Contain it per frame: heal from
+    // a fresh seed — which re-seeds the state DIRECTLY, no patch to reject — instead of escaping this
+    // callback and skipping every later frame.
+    try {
+      store.apply(delta, reseed);
+    } catch {
+      reseed();
     }
   };
   /** Subscribe the row for the version held. False when it is of no use (disposed, or a later
@@ -409,7 +420,16 @@ export async function connectLiveState<S>(
   try {
     // a new version that started while the first seed was read reads its own seed
     firstSeedPending = true;
-    const seed = readIntoStore(0).finally(() => void (firstSeedPending = false));
+    const seed = readIntoStore(0).then(
+      () => {
+        firstSeedPending = false;
+        if (versions === 0) for (const delta of heldBack.splice(0)) apply(delta);
+      },
+      (error: unknown) => {
+        firstSeedPending = false;
+        throw error;
+      },
+    );
     const { signal } = opts;
     const aborted =
       signal &&
@@ -430,7 +450,7 @@ export async function connectLiveState<S>(
       // that started meanwhile reads its own seed.
       if (versions === 0) {
         waitForFacet(error);
-        if (hostedMeanwhile) reseed();
+        if (hostedMeanwhile || heldBack.length > 0) reseed();
       }
     } else {
       // The seed failed after the row was configured: recall it, or the server keeps delivering to a
