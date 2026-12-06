@@ -10,6 +10,7 @@ import {
   PackTooLargeError,
   parsePack,
   parseTree,
+  readBlobs,
   readLog,
   type RawGitObject,
 } from "./git-wire.ts";
@@ -154,8 +155,8 @@ test("a delta whose result passes what is left of a pack's total is refused by t
   );
 });
 
-// A history of `count` commits, each with one new file of `fileBytes`, behind a remote that
-// answers as Artifacts does: no filter, so a fetch of n commits brings each one's files.
+// A history of `count` commits, each with a tree of `fileBytes`, behind a remote that answers as
+// Artifacts does: a fetch of n commits that asks for no file still brings each one's trees.
 async function historyOf(count: number, fileBytes: number, maxTotalObjectBytes: number) {
   const objects = new Map<string, RawGitObject>();
   const tree = "a".repeat(40);
@@ -175,14 +176,15 @@ async function historyOf(count: number, fileBytes: number, maxTotalObjectBytes: 
     oids.push(oid);
   }
   const asked: number[] = [];
-  const fetchObjects = async (request: { deepen: number; wants: string[] }) => {
+  const fetchObjects = async (request: { deepen: number; wants: string[]; filter: string }) => {
+    expect(request.filter).toBe("blob:none");
     asked.push(request.deepen);
     const sent: { payload: Uint8Array; type: RawGitObject["type"] }[] = [];
     let oid = request.wants[0];
     for (let depth = 0; oid && depth < request.deepen; depth++) {
       const commit = objects.get(oid);
       if (!commit) break;
-      sent.push(commit, { payload: files.get(oid)!, type: "blob" });
+      sent.push(commit, { payload: files.get(oid)!, type: "tree" });
       oid = oids[oids.indexOf(oid) - 1];
     }
     return parsePack(await buildPack(sent), { maxTotalObjectBytes });
@@ -215,7 +217,7 @@ test("a short log of a small repo is one fetch, and a long one grows its pages",
   expect(await readLog({ fetchObjects }, "b".repeat(40), 5)).toEqual([]);
 });
 
-test("a commit whose own files pass the bound ends the log with that commit's name and the bound", async () => {
+test("a commit whose own trees pass the bound ends the log with that commit's name and the bound", async () => {
   const { asked, fetchObjects, newestFirst } = await historyOf(3, 1000, 500);
   const refused = await readLog({ fetchObjects }, newestFirst[0]!, 3).catch(
     (error: unknown) => error,
@@ -227,4 +229,35 @@ test("a commit whose own files pass the bound ends the log with that commit's na
   // any other failure of a fetch is the log's failure, at once
   const down = { fetchObjects: async () => Promise.reject(new Error("503")) };
   await expect(readLog(down, newestFirst[0]!, 3)).rejects.toThrow("503");
+});
+
+test("files are read by their ids in batches: a batch too large is asked again in halves, and one file too large fails", async () => {
+  const blobs = await Promise.all(
+    [1, 2, 3, 4, 5].map(async (fill) => {
+      const payload = new Uint8Array(100).fill(fill);
+      return { oid: await hashObject("blob", payload), payload, type: "blob" as const };
+    }),
+  );
+  const asked: number[] = [];
+  // an answer holds at most two of them
+  const transport = (most: number) => ({
+    fetchObjects: async ({ wants }: { wants: string[] }) => {
+      asked.push(wants.length);
+      if (wants.length * 100 > most) throw new PackTooLargeError("too large");
+      // a want that names no object of the remote is dropped, as Artifacts drops it
+      return blobs.filter((blob) => wants.includes(blob.oid));
+    },
+  });
+  const read = await readBlobs(transport(200), [...blobs.map((blob) => blob.oid), blobs[0]!.oid]);
+  expect([...read.keys()]).toEqual(expect.arrayContaining(blobs.map((blob) => blob.oid)));
+  expect(read.get(blobs[2]!.oid)).toEqual(blobs[2]!.payload);
+  expect(asked).toEqual([5, 3, 2, 1, 2]);
+  await expect(readBlobs(transport(50), [blobs[0]!.oid])).rejects.toThrow("too large");
+  // all of them together pass what the caller takes
+  await expect(
+    readBlobs(transport(200), blobs.map((blob) => blob.oid), 300),
+  ).rejects.toThrow("the files read pass 300 bytes");
+  await expect(readBlobs(transport(200), ["c".repeat(40)])).rejects.toThrow(
+    `the pack omitted the blob ${"c".repeat(40)}`,
+  );
 });

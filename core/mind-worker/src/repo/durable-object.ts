@@ -36,6 +36,8 @@ import {
   manifestOf,
   gitRemoteOf,
   MAX_INFLATED_BYTES,
+  PackTooLargeError,
+  readBlobs,
   readLog,
   parseCommit,
   parsePack,
@@ -84,15 +86,19 @@ type FileContent = string | Uint8Array;
 // decodes the file it answers. Decoded, a whole tip was held a second time, at two bytes a
 // character for any file with one character outside Latin-1: 26 MiB for a tip of 11 MiB.
 // `modes` names each file that is not plain (executable, a symlink): a path it leaves out is 100644.
+// `oids` names every file by its blob, and `files` holds the bytes that the read brought: every
+// file's, or for a commit too large for one fetch only those that a commit wrote (`#tipSnapshot`).
+// A read fetches a file whose bytes are not held.
 type Snapshot = {
   tip: string | null;
+  oids: Record<string, string>;
   files: Record<string, Uint8Array>;
   modes: Record<string, string>;
 };
 // "snapshot" held every file decoded as text, a binary one mangled; "snapshot-2" held text as text;
-// "snapshot-3" held no modes.
-const KEPT_SNAPSHOT = "snapshot-4";
-const OLDER_KEPT_SNAPSHOTS = ["snapshot", "snapshot-2", "snapshot-3"];
+// "snapshot-3" held no modes; "snapshot-4" no oids.
+const KEPT_SNAPSHOT = "snapshot-5";
+const OLDER_KEPT_SNAPSHOTS = ["snapshot", "snapshot-2", "snapshot-3", "snapshot-4"];
 const strictTextDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
 
 // Git's own test first (a NUL byte), then whether the bytes are UTF-8 at all.
@@ -423,20 +429,52 @@ export class RepoFacet extends StreamProcessorDurableObject<
   // moment (the pack, its objects, then the files), and the isolate has one memory limit for all
   // of them. The next fetch chains on this one, whether it fails or not.
   #tipFetches = Promise.resolve();
+  // Once a tip was too large for one fetch, the next tip is read as its trees at once.
+  #tipTooLarge = false;
+
+  // The commit, its trees and, when they fit in one fetch, its files (`whole`). A commit whose
+  // files do not is read as its trees: each read then fetches the files that it answers.
+  async #tipSnapshot(
+    transport: Transport,
+    tip: string,
+  ): Promise<TipSnapshot & { whole: boolean }> {
+    if (!this.#tipTooLarge) {
+      const fetched = this.#tipFetches.then(() =>
+        transport.fetchObjects({ wants: [tip], deepen: 1 }),
+      );
+      // only that it ended: a tail that kept the answer would hold the commit's objects until the
+      // next fetch
+      this.#tipFetches = fetched.then(
+        () => undefined,
+        () => undefined,
+      );
+      try {
+        return { ...this.#treesOf(tip, await fetched), whole: true };
+      } catch (error) {
+        if (!(error instanceof PackTooLargeError)) throw error;
+        console.warn("[repo] the tip is read as its trees: its files pass one fetch", {
+          path: this.#path,
+          tip,
+          error: error.message,
+        });
+        this.#tipTooLarge = true;
+      }
+    }
+    return { ...(await this.#tipTrees(transport, tip)), whole: false };
+  }
+
+  /** The commit and its trees, with no file's bytes: what a diff of two commits reads. */
+  async #tipTrees(transport: Transport, tip: string): Promise<TipSnapshot> {
+    return this.#treesOf(
+      tip,
+      await transport.fetchObjects({ wants: [tip], deepen: 1, filter: "blob:none" }),
+    );
+  }
 
   // git drops wants for missing oids silently, so receipt is verified here: an omitted commit or tree
   // is an outage, not an empty tree.
-  async #tipSnapshot(transport: Transport, tip: string): Promise<TipSnapshot> {
-    const fetched = this.#tipFetches.then(() =>
-      transport.fetchObjects({ wants: [tip], deepen: 1 }),
-    );
-    // only that it ended: a tail that kept the answer would hold the commit's objects until the
-    // next fetch
-    this.#tipFetches = fetched.then(
-      () => undefined,
-      () => undefined,
-    );
-    const objects = new Map<string, RawGitObject>((await fetched).map((o) => [o.oid, o]));
+  #treesOf(tip: string, fetched: RawGitObject[]): TipSnapshot {
+    const objects = new Map<string, RawGitObject>(fetched.map((o) => [o.oid, o]));
     const commit = objects.get(tip);
     if (commit?.type !== "commit")
       throw new Error(`repo: the pack omitted the tip commit ${tip} of ${REF}`);
@@ -481,24 +519,56 @@ export class RepoFacet extends StreamProcessorDurableObject<
   }
   async #readSnapshot(transport: Transport, tip: string | null): Promise<Snapshot> {
     const kept = tip ? await this.ctx.storage.get<Snapshot>(KEPT_SNAPSHOT) : undefined;
-    if (kept?.tip === tip) return (this.#snapshotMemo = kept);
+    if (kept?.tip === tip) {
+      // a kept copy that holds fewer files than it names is of a tip too large for one fetch
+      if (Object.keys(kept.files).length < Object.keys(kept.oids).length) this.#tipTooLarge = true;
+      return (this.#snapshotMemo = kept);
+    }
+    const oids: Snapshot["oids"] = {};
     const files: Snapshot["files"] = {};
     const modes: Snapshot["modes"] = {};
     if (tip) {
       // the whole-tip fetch in flight may bring this very commit
       await this.#tipFetches;
       if (this.#snapshotMemo?.tip === tip) return this.#snapshotMemo;
-      const { manifest, objects } = await this.#tipSnapshot(transport, tip);
+      const { manifest, objects, whole } = await this.#tipSnapshot(transport, tip);
       for (const [file, entry] of manifest) {
         if (entry.mode === SUBMODULE_MODE) continue;
+        oids[file] = entry.oid;
+        if (entry.mode !== PLAIN_MODE) modes[file] = entry.mode;
+        if (!whole) continue;
         const blob = objects.get(entry.oid);
         if (blob?.type !== "blob")
           throw new Error(`repo: the pack omitted the blob of ${file} (${entry.oid})`);
         files[file] = blob.payload;
-        if (entry.mode !== PLAIN_MODE) modes[file] = entry.mode;
       }
     }
-    return this.#remember({ tip, files, modes });
+    return this.#remember({ tip, oids, files, modes });
+  }
+
+  /** The bytes of each of `paths`, files of `snapshot`: those it holds, and the others fetched by
+   *  their blobs, up to what one answer carries. */
+  async #bytesOf(snapshot: Snapshot, paths: string[]): Promise<Record<string, Uint8Array>> {
+    const out: Record<string, Uint8Array> = {};
+    const unheld: string[] = [];
+    for (const path of paths)
+      if (Object.hasOwn(snapshot.files, path)) out[path] = snapshot.files[path]!;
+      else unheld.push(path);
+    if (unheld.length === 0) return out;
+    const blobs = await readBlobs(
+      await this.#transport("read"),
+      unheld.map((path) => snapshot.oids[path]!),
+      MAX_INFLATED_BYTES,
+    ).catch((error: unknown) => {
+      if (!(error instanceof PackTooLargeError)) throw error;
+      throw new PackTooLargeError(
+        unheld.length === 1
+          ? `repo ${this.#path}: ${unheld[0]} alone is more than one read answers (${error.message})`
+          : `repo ${this.#path}: ${unheld.length} files are more than one read answers (${error.message}): read a folder (\`dir\`) or a file at a time`,
+      );
+    });
+    for (const path of unheld) out[path] = blobs.get(snapshot.oids[path]!)!;
+    return out;
   }
 
   // The stored copy lets the next incarnation answer a read with one ls-refs instead of a fetch of
@@ -507,8 +577,8 @@ export class RepoFacet extends StreamProcessorDurableObject<
     this.#snapshotMemo = snapshot;
     // a stored value is at most 2 MB: up to two bytes a character of a path, and each entry's framing
     let bytes = 0;
-    for (const [path, content] of Object.entries(snapshot.files))
-      bytes += 2 * path.length + content.byteLength + 64;
+    for (const path of Object.keys(snapshot.oids))
+      bytes += 4 * path.length + (snapshot.files[path]?.byteLength ?? 0) + 128;
     try {
       if (snapshot.tip && bytes <= 1_800_000) {
         await this.ctx.storage.put(KEPT_SNAPSHOT, snapshot, { allowUnconfirmed: true });
@@ -665,9 +735,9 @@ export class RepoFacet extends StreamProcessorDurableObject<
     const base = landed && landed !== newest.oid ? landed : newest.parents[0];
     try {
       const transport = await this.#transport("read");
-      // the manifests alone: a push holds one tip's files at a time, as any read does
-      const after = (await this.#tipSnapshot(transport, newest.oid)).manifest;
-      const before = base ? (await this.#tipSnapshot(transport, base)).manifest : new Map();
+      // the trees alone: a diff reads no file
+      const after = (await this.#tipTrees(transport, newest.oid)).manifest;
+      const before = base ? (await this.#tipTrees(transport, base)).manifest : new Map();
       return listedChanges(changedPathsOf(before, after));
     } catch (error) {
       console.warn("[repo] the commit's changed paths were not read", {
@@ -685,9 +755,9 @@ export class RepoFacet extends StreamProcessorDurableObject<
       .object({ commitOid: z.string().regex(/^[a-f0-9]{40}$/) })
       .optional()
       .parse(options);
-    const { files } = await this.#fresh(revision?.commitOid);
-    if (!Object.hasOwn(files, path)) return null;
-    const content = contentOf(files[path]!);
+    const snapshot = await this.#fresh(revision?.commitOid);
+    if (!Object.hasOwn(snapshot.oids, path)) return null;
+    const content = contentOf((await this.#bytesOf(snapshot, [path]))[path]!);
     if (typeof content !== "string")
       throw new Error(`repo: ${path} is not text: read it with readBytes`);
     return content;
@@ -703,9 +773,9 @@ export class RepoFacet extends StreamProcessorDurableObject<
       .object({ commitOid: z.string().regex(/^[a-f0-9]{40}$/) })
       .optional()
       .parse(options);
-    const { files } = await this.#fresh(revision?.commitOid);
-    if (!Object.hasOwn(files, path)) return null;
-    const bytes = files[path]!;
+    const snapshot = await this.#fresh(revision?.commitOid);
+    if (!Object.hasOwn(snapshot.oids, path)) return null;
+    const bytes = (await this.#bytesOf(snapshot, [path]))[path]!;
     return {
       size: bytes.byteLength,
       data: new ReadableStream<Uint8Array>({
@@ -747,14 +817,24 @@ export class RepoFacet extends StreamProcessorDurableObject<
         .strict()
         .optional()
         .parse(options) ?? {};
-    const { files } = await this.#fresh(commitOid);
+    const snapshot = await this.#fresh(commitOid);
+    const paths = Object.keys(snapshot.oids);
     const prefix = dir ? `${dir.replace(/\/$/, "")}/` : "";
-    const leftOut = forImporter
-      ? leftOutOfAnImporter(Object.keys(files), (path) => contentOf(files[path]!))
-      : () => false;
+    let leftOut = (_path: string) => false;
+    if (forImporter) {
+      // it reads only the package.json files
+      const packages = await this.#bytesOf(
+        snapshot,
+        paths.filter((path) => path.endsWith("/package.json")),
+      );
+      leftOut = leftOutOfAnImporter(paths, (path) => contentOf(packages[path]!));
+    }
+    const files = await this.#bytesOf(
+      snapshot,
+      paths.filter((path) => path.startsWith(prefix) && !leftOut(path)),
+    );
     const out: Record<string, string | { base64: string }> = {};
     for (const [path, bytes] of Object.entries(files)) {
-      if (!path.startsWith(prefix) || leftOut(path)) continue;
       const content = contentOf(bytes);
       out[path.slice(prefix.length)] =
         typeof content === "string" ? content : { base64: base64Of(content) };
@@ -763,21 +843,28 @@ export class RepoFacet extends StreamProcessorDurableObject<
   }
   async listFiles(options?: {
     commitOid?: string;
-  }): Promise<{ commitOid: string | null; paths: string[]; modes: Record<string, string> }> {
+    oids?: boolean;
+  }): Promise<{
+    commitOid: string | null;
+    paths: string[];
+    modes: Record<string, string>;
+    oids?: Record<string, string>;
+  }> {
     await this.#created();
-    const { commitOid } =
+    const { commitOid, oids: withOids } =
       z
         .object({
           commitOid: z
             .string()
             .regex(/^[a-f0-9]{40}$/)
             .optional(),
+          oids: z.boolean().optional(),
         })
         .strict()
         .optional()
         .parse(options) ?? {};
-    const { tip, files, modes } = await this.#fresh(commitOid);
-    return { commitOid: tip, paths: Object.keys(files).sort(), modes };
+    const { tip, oids, modes } = await this.#fresh(commitOid);
+    return { commitOid: tip, paths: Object.keys(oids).sort(), modes, ...(withOids && { oids }) };
   }
 
   // `parent` names the tip the caller decided on (`null`: an unborn `main`), so a decision made on an
@@ -918,31 +1005,29 @@ export class RepoFacet extends StreamProcessorDurableObject<
       throw new Error(`repo ${path}: the commit was refused: ${refused}`);
     }
     this.#noteTip(commitOid);
-    const pushed = this.#pushedSnapshot(commitOid, manifest, objects, written);
-    if (pushed) await this.#remember(pushed);
-    else this.#snapshotMemo = null;
+    await this.#remember(this.#pushedSnapshot(commitOid, manifest, objects, written));
     await this.#commitFact(committed);
     return { commitOid, changedPaths };
   }
 
-  // null when the snapshot lacks a blob: re-fetched on the next read
   #pushedSnapshot(
     commitOid: string,
     manifest: RepoManifest,
     objects: Map<string, RawGitObject>,
     written: Map<string, Uint8Array>,
-  ): (Snapshot & { tip: string }) | null {
+  ): Snapshot & { tip: string } {
+    const oids: Snapshot["oids"] = {};
     const files: Snapshot["files"] = {};
     const modes: Snapshot["modes"] = {};
     for (const [file, entry] of manifest) {
       if (entry.mode === SUBMODULE_MODE) continue;
+      oids[file] = entry.oid;
       const blob = objects.get(entry.oid);
       if (written.has(entry.oid)) files[file] = written.get(entry.oid)!;
       else if (blob?.type === "blob") files[file] = blob.payload;
-      else return null;
       if (entry.mode !== PLAIN_MODE) modes[file] = entry.mode;
     }
-    return { tip: commitOid, files, modes };
+    return { tip: commitOid, oids, files, modes };
   }
 
   // The root is told first, and writes its own request for a publication when the commit asks
@@ -1068,8 +1153,8 @@ export class RepoFacet extends StreamProcessorDurableObject<
     }
     this.#snapshotMemo = null;
     const [before, after] = await Promise.all([
-      ours ? this.#tipSnapshot(artifacts, ours) : null,
-      this.#tipSnapshot(remote.transport, theirs),
+      ours ? this.#tipTrees(artifacts, ours) : null,
+      this.#tipTrees(remote.transport, theirs),
     ]);
     const committed = {
       path,
@@ -1204,6 +1289,7 @@ export class RepoFacet extends StreamProcessorDurableObject<
       remote: remoteUrl,
       authorization,
       fetch: egress,
+      filterIfOffered: true,
     });
     return { force, ref, overLeftover, remote: { transport, shown: redactRemote(url) } };
   }

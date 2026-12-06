@@ -147,9 +147,10 @@ export function parseCommit(payload: Uint8Array): {
   return { tree, parents, author, committer, timestamp, message };
 }
 
-// Artifacts' endpoint ("gitty/1.0"), probed: `filter` is advertised nowhere and silently ignored;
-// wants for missing oids are silently dropped, so callers must verify receipt; packs may contain
-// ofs- and ref-deltas against in-pack bases.
+// Artifacts' endpoint ("gitty/1.0"), probed: `filter blob:none` is honoured (5 Dec 2026; `tree:0`
+// answers 400), and a want may name any object, a blob too; wants for missing oids are silently
+// dropped, so callers must verify receipt; packs may contain ofs- and ref-deltas against in-pack
+// bases.
 
 export type GitObjectType = "blob" | "commit" | "tree";
 
@@ -475,7 +476,7 @@ export async function parsePack(
       shift += 7;
     }
     if (maxObjectBytes !== undefined && declaredSize > maxObjectBytes)
-      throw new Error(`pack object exceeds ${maxObjectBytes} bytes`);
+      throw new PackTooLargeError(`pack object exceeds ${maxObjectBytes} bytes`);
     declaredBytes += declaredSize;
     if (declaredBytes > maxTotalObjectBytes) throw packTotalExceeded(maxTotalObjectBytes);
     const kind = OBJECT_TYPE_CODES[typeCode];
@@ -615,15 +616,20 @@ export async function buildPack(
   return concat([body, digest]);
 }
 
+/** `blob:none`: the commits and trees, and no file's bytes. */
+export type FetchFilter = "blob:none";
+
 function encodeFetchRequest(input: {
   deepen?: number;
   wants: string[];
   haves?: string[];
+  filter?: FetchFilter;
 }): Uint8Array<ArrayBuffer> {
   const parts = [pktLine("command=fetch"), DELIM];
   for (const want of input.wants) parts.push(pktLine(`want ${want}`));
   for (const have of input.haves || []) parts.push(pktLine(`have ${have}`));
   if (input.deepen !== undefined) parts.push(pktLine(`deepen ${input.deepen}`));
+  if (input.filter) parts.push(pktLine(`filter ${input.filter}`));
   parts.push(pktLine("no-progress"));
   parts.push(pktLine("done"));
   parts.push(FLUSH);
@@ -831,14 +837,18 @@ export type GitLogCommit = ReturnType<typeof parseCommit> & { oid: string };
 // A log's first page asks for this many commits, and each next page for twice the last.
 const LOG_FIRST_PAGE = 32;
 
-/** The newest `limit` commits from `tip`, each step to the commit's first parent. Artifacts takes no
- *  `filter`, so a fetch of n commits brings every file that any of them holds, and one fetch of a
- *  long log passes the pack's bound though each commit is small. So the log is read in pages: a
- *  page that is too large is asked again at half its size, and no later page is larger. Only a
- *  page of one commit that is too large fails: that commit's own files pass the bound. */
+/** The newest `limit` commits from `tip`, each step to the commit's first parent. A fetch brings
+ *  no file (`blob:none`), but each commit's trees, so one fetch of a long log of a large tree may
+ *  still pass the pack's bound. So the log is read in pages: a page that is too large is asked
+ *  again at half its size, and no later page is larger. Only a page of one commit that is too
+ *  large fails: that commit's own trees pass the bound. */
 export async function readLog(
   transport: {
-    fetchObjects: (request: { deepen: number; wants: string[] }) => Promise<RawGitObject[]>;
+    fetchObjects: (request: {
+      deepen: number;
+      wants: string[];
+      filter: FetchFilter;
+    }) => Promise<RawGitObject[]>;
   },
   tip: string,
   limit: number,
@@ -851,12 +861,12 @@ export async function readLog(
     const deepen = Math.min(page, limit - commits.length);
     let fetched: RawGitObject[];
     try {
-      fetched = await transport.fetchObjects({ wants: [oid], deepen });
+      fetched = await transport.fetchObjects({ wants: [oid], deepen, filter: "blob:none" });
     } catch (error) {
       if (!(error instanceof PackTooLargeError)) throw error;
       if (deepen === 1)
         throw new PackTooLargeError(
-          `the log stops at commit ${oid}, whose own files are too large to read: ${error.message}`,
+          `the log stops at commit ${oid}, whose own trees are too large to read: ${error.message}`,
         );
       page = Math.floor(deepen / 2);
       grows = false;
@@ -877,12 +887,68 @@ export async function readLog(
   return commits;
 }
 
+/** The blobs `oids`, each by its id, in as few fetches as the pack's bound lets: a batch that is
+ *  too large is asked again in halves. A blob that alone passes the bound fails the read, and so
+ *  do blobs that pass `maxTotalBytes` together. */
+export async function readBlobs(
+  transport: { fetchObjects: (request: { wants: string[] }) => Promise<RawGitObject[]> },
+  oids: string[],
+  maxTotalBytes = Infinity,
+): Promise<Map<string, Uint8Array>> {
+  const blobs = new Map<string, Uint8Array>();
+  let total = 0;
+  const read = async (batch: string[]): Promise<void> => {
+    let fetched: RawGitObject[];
+    try {
+      fetched = await transport.fetchObjects({ wants: batch });
+    } catch (error) {
+      if (!(error instanceof PackTooLargeError) || batch.length === 1) throw error;
+      const half = Math.ceil(batch.length / 2);
+      await read(batch.slice(0, half));
+      await read(batch.slice(half));
+      return;
+    }
+    const wanted = new Set(batch);
+    for (const object of fetched)
+      if (object.type === "blob" && wanted.has(object.oid) && !blobs.has(object.oid)) {
+        blobs.set(object.oid, object.payload);
+        total += object.payload.byteLength;
+      }
+    if (total > maxTotalBytes)
+      throw new PackTooLargeError(
+        `the files read pass ${maxTotalBytes} bytes (${+(maxTotalBytes / (1024 * 1024)).toFixed(1)} MiB)`,
+      );
+    const missing = batch.find((oid) => !blobs.has(oid));
+    if (missing) throw new Error(`repo: the pack omitted the blob ${missing}`);
+  };
+  const unique = [...new Set(oids)];
+  for (let at = 0; at < unique.length; at += BLOBS_PER_FETCH)
+    await read(unique.slice(at, at + BLOBS_PER_FETCH));
+  return blobs;
+}
+// a want line is 50 bytes: a batch is a small request
+const BLOBS_PER_FETCH = 2_000;
+
 // Artifacts answers a git request 5xx now and then: a `git-upload-pack` only reads, so it is sent once
 // more. A `git-receive-pack` is a push, never sent twice: the caller reads the tip again and decides.
+/** Whether `fetch` of a v2 advertisement offers `filter`. A server that does not refuses a fetch
+ *  that sends one. */
+function offersFilter(advertisement: Uint8Array): boolean {
+  for (const frame of pktFrames(advertisement)) {
+    if (frame.kind !== "line") continue;
+    const line = pktText(frame.payload);
+    if (line.startsWith("fetch=")) return line.slice("fetch=".length).split(" ").includes("filter");
+  }
+  return false;
+}
+
+// `filterIfOffered`: a remote that is not Artifacts is sent a filter only when it offers one; with
+// none it sends the whole objects, as a fetch with no filter does.
 export function createGitWireTransport(input: {
   remote: string;
   authorization: string | null;
   fetch?: (request: Request) => Promise<Response>;
+  filterIfOffered?: boolean;
 }) {
   const post = async (service: string, body: Uint8Array<ArrayBuffer>): Promise<Uint8Array> => {
     return retryPlatformFailures(
@@ -946,12 +1012,36 @@ export function createGitWireTransport(input: {
       },
     );
   };
+  let filterOffered: Promise<boolean> | undefined;
+  const readFilterOffered = async (): Promise<boolean> => {
+    const headers = new Headers({
+      "git-protocol": "version=2",
+      "user-agent": "git/2.45.0 (iterate-repos)",
+    });
+    if (input.authorization) headers.set("authorization", input.authorization);
+    const request = new Request(`${input.remote}/info/refs?service=git-upload-pack`, { headers });
+    const response = await (input.fetch ? input.fetch(request) : fetch(request));
+    if (!response.ok) {
+      await response.body?.cancel();
+      return false;
+    }
+    return offersFilter(await readCapped(response, 65_536));
+  };
   return {
-    fetchObjects: async (request: { deepen: number; wants: string[] }): Promise<RawGitObject[]> =>
-      parsePack(demuxFetchResponse(await post("git-upload-pack", encodeFetchRequest(request))), {
-        maxObjectBytes: MAX_INFLATED_BYTES,
-        maxTotalObjectBytes: MAX_INFLATED_BYTES,
-      }),
+    fetchObjects: async (request: {
+      deepen?: number;
+      wants: string[];
+      filter?: FetchFilter;
+    }): Promise<RawGitObject[]> => {
+      if (request.filter && input.filterIfOffered) {
+        filterOffered ??= readFilterOffered();
+        if (!(await filterOffered)) request = { ...request, filter: undefined };
+      }
+      return parsePack(
+        demuxFetchResponse(await post("git-upload-pack", encodeFetchRequest(request))),
+        { maxObjectBytes: MAX_INFLATED_BYTES, maxTotalObjectBytes: MAX_INFLATED_BYTES },
+      );
+    },
     fetchPack: async (request: { wants: string[]; haves: string[] }): Promise<Uint8Array> =>
       demuxFetchResponse(await post("git-upload-pack", encodeFetchRequest(request))),
     tipOf: async (ref: string): Promise<string | undefined> =>

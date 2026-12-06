@@ -268,12 +268,12 @@ test("a whole-tip fetch that fails does not stop the next: the read queued behin
 test("a commit's files are held as their bytes: a read decodes its file, and the kept copy is bytes", async () => {
   const [commit] = await commitsOf(["žluťoučký — one"]);
   const repo = repoWith([]);
-  await repo.storage.put("snapshot-2", { tip: "c".repeat(40), files: { "notes.md": "old" } });
+  await repo.storage.put("snapshot-4", { tip: "c".repeat(40), files: { "notes.md": "old" } });
   const git = serveGit(repo.storage, [commit!], { artifacts: commit!.oid });
   expect(await repo.facet.readFile("notes.md")).toBe("žluťoučký — one");
-  const kept = (await repo.storage.get("snapshot-4")) as { files: Record<string, unknown> };
+  const kept = (await repo.storage.get("snapshot-5")) as { files: Record<string, unknown> };
   expect(kept.files["notes.md"]).toEqual(new TextEncoder().encode("žluťoučký — one"));
-  expect(await repo.storage.get("snapshot-2")).toBeUndefined();
+  expect(await repo.storage.get("snapshot-4")).toBeUndefined();
   // a commit of a file that is not text, and of one that is: both read back with no fetch
   const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0, 1, 2);
   const { commitOid } = await repo.facet.commitFiles({
@@ -341,6 +341,10 @@ test("a commit sets a file's mode, a change of the mode alone is a commit, and t
     paths: ["notes.md"],
     modes: {},
   });
+  // each path's blob id only when asked for: a listing handed to a model stays as it was
+  expect(await repo.facet.listFiles({ oids: true })).toMatchObject({
+    oids: { "notes.md": await hashObject("blob", new TextEncoder().encode("echo one")) },
+  });
   expect(await repo.storage.get("snapshot-3")).toBeUndefined();
   const { commitOid, changedPaths } = await repo.facet.commitFiles({
     message: "a script, a link, and the notes made executable",
@@ -354,13 +358,13 @@ test("a commit sets a file's mode, a change of the mode alone is a commit, and t
   });
   expect(changedPaths).toEqual(["notes.md", "bin/run.sh", "latest", "plain.md"]);
   expect(git.pushes).toMatchObject([{ oldOid: commit!.oid, newOid: commitOid }]);
-  expect(await repo.facet.listFiles({ commitOid: commitOid! })).toEqual({
+  expect(await repo.facet.listFiles({ commitOid: commitOid! })).toMatchObject({
     commitOid,
     paths: ["bin/run.sh", "latest", "notes.md", "plain.md"],
     modes: { "bin/run.sh": "100755", latest: "120000", "notes.md": "100755" },
   });
   // the kept copy holds the modes: the next incarnation answers them with no fetch
-  expect(await repo.storage.get("snapshot-4")).toMatchObject({
+  expect(await repo.storage.get("snapshot-5")).toMatchObject({
     tip: commitOid,
     modes: { "bin/run.sh": "100755", latest: "120000", "notes.md": "100755" },
   });
@@ -377,6 +381,48 @@ test("a commit sets a file's mode, a change of the mode alone is a commit, and t
       changes: [{ path: "a.md", content: "a", mode: "40000" as never }],
     }),
   ).rejects.toThrow(/has the mode "40000"/);
+});
+
+test("a commit whose files are more than one answer carries is read as its trees: each file is fetched by its id when it is read", async () => {
+  const [newest, first] = await commitsOfFiles([
+    { message: "two", files: { "notes.md": "two", "app/a.ts": "a", "app/b.ts": "b", "c.md": "c" } },
+    { message: "one", files: { "notes.md": "one" } },
+  ]);
+  const repo = repoWith([]);
+  const git = serveGit(repo.storage, [newest!, first!], {
+    artifacts: newest!.oid,
+    filesTooLarge: true,
+  });
+  expect((await repo.facet.listFiles()).paths).toEqual(["app/a.ts", "app/b.ts", "c.md", "notes.md"]);
+  // the whole fetch was asked once; from then on a tip is read as its trees at once
+  expect(git).toMatchObject({ packs: 1, treeFetches: 1, blobFetches: 0 });
+  expect(await repo.facet.readFile("notes.md")).toBe("two");
+  expect(await repo.facet.readFile("missing.md")).toBeNull();
+  expect(await repo.facet.files({ dir: "app" })).toEqual({ "a.ts": "a", "b.ts": "b" });
+  expect(git).toMatchObject({ blobFetches: 2 });
+  expect(await repo.facet.readFile("notes.md", { commitOid: first!.oid })).toBe("one");
+  expect(git).toMatchObject({ packs: 1, treeFetches: 2, blobFetches: 3 });
+  // a commit onto it pushes only what it wrote, and holds those bytes
+  const { commitOid } = await repo.facet.commitFiles({
+    message: "three",
+    changes: [{ path: "c.md", content: "three" }],
+  });
+  expect(git.pushes).toMatchObject([{ oldOid: newest!.oid, newOid: commitOid }]);
+  const at = { commitOid: commitOid! };
+  expect(await repo.facet.readFile("c.md", at)).toBe("three");
+  expect(git).toMatchObject({ blobFetches: 3 });
+  expect(await repo.facet.files(at)).toEqual({
+    "app/a.ts": "a",
+    "app/b.ts": "b",
+    "c.md": "three",
+    "notes.md": "two",
+  });
+  // and the log reads no file
+  expect((await gitLog(repo.facet, { limit: 2 })).map((commit) => commit.message)).toEqual([
+    "two",
+    "one",
+  ]);
+  expect(git).toMatchObject({ packs: 1 });
 });
 
 test("a repo lists its branches, each with its newest commit, and reads the history of any of them", async () => {
@@ -612,7 +658,7 @@ test("a read of the remote that began before a push never replaces what the push
   expect(git).toMatchObject({ lsRefs: 2 });
 });
 
-test("a pull's merge fetches its two tips one after the other", async () => {
+test("a pull's merge reads its two tips' trees, and no file of either", async () => {
   const [theirs, ours] = await commitsOf(["two", "one"]);
   const repo = repoWith([]);
   const git = serveGit(repo.storage, [theirs!, ours!], {
@@ -622,7 +668,24 @@ test("a pull's merge fetches its two tips one after the other", async () => {
   expect(await repo.facet.pull({ remote: "https://origin.example/config.git" }, git.fetch)).toEqual(
     { status: "updated", commitOid: theirs!.oid, previousOid: ours!.oid },
   );
-  expect(git).toMatchObject({ packs: 2, mostPacksInFlight: 1 });
+  expect(git).toMatchObject({ packs: 0, treeFetches: 2 });
+});
+
+test("a remote that offers no filter is sent none: a pull from it reads its tip whole", async () => {
+  for (const originRefusesFilter of [true, undefined] as const) {
+    const [theirs, ours] = await commitsOf(["two", "one"]);
+    const repo = repoWith([]);
+    const git = serveGit(repo.storage, [theirs!, ours!], {
+      artifacts: ours!.oid,
+      origin: theirs!.oid,
+      originRefusesFilter,
+    });
+    expect(
+      await repo.facet.pull({ remote: "https://origin.example/config.git" }, git.fetch),
+    ).toMatchObject({ status: "updated", commitOid: theirs!.oid });
+    // the origin's advertisement is read once; Artifacts' is known
+    expect(git).toMatchObject({ advertisements: 1, treeFetches: originRefusesFilter ? 1 : 2 });
+  }
 });
 
 test("a pull that names a ref brings that branch of the remote, or that one commit, into main", async () => {
@@ -997,6 +1060,10 @@ function serveGit(
     branches?: Record<string, string>;
     /** The origin's history, when it is asked for whole, is longer than a parse reads. */
     originHistoryTooLong?: true;
+    /** A commit's files, asked for with the commit, are more than one answer carries. */
+    filesTooLarge?: true;
+    /** The origin's advertisement offers no `filter`, and it refuses a fetch that sends one. */
+    originRefusesFilter?: true;
   },
 ) {
   const until = Date.now() + 3_600_000;
@@ -1013,6 +1080,10 @@ function serveGit(
     packsInFlight: 0,
     mostPacksInFlight: 0,
     failPacks: 0,
+    /** Fetches that asked for no file (`filter blob:none`), and fetches of files by their ids. */
+    treeFetches: 0,
+    blobFetches: 0,
+    advertisements: 0,
     /** The Artifacts remote answers nothing. */
     down: false,
     /** Each push that the Artifacts remote took, in order. The served tips stay where the test
@@ -1042,7 +1113,21 @@ function serveGit(
         git.pushes.push({ ref: ref!, oldOid: oldOid!, newOid: newOid! });
         return gitAnswer([pktLine("unpack ok"), pktLine(`ok ${ref}`)]);
       }
-      const tip = new URL(request.url).hostname === "origin.example" ? tips.origin : tips.artifacts;
+      const atOrigin = new URL(request.url).hostname === "origin.example";
+      const tip = atOrigin ? tips.origin : tips.artifacts;
+      if (request.url.endsWith("/info/refs?service=git-upload-pack")) {
+        git.advertisements += 1;
+        const offered = atOrigin && tips.originRefusesFilter ? "shallow" : "shallow filter";
+        return gitAnswer([
+          pktLine("# service=git-upload-pack"),
+          new TextEncoder().encode("0000"),
+          pktLine("version 2"),
+          pktLine("ls-refs"),
+          pktLine(`fetch=${offered}`),
+        ]);
+      }
+      if (atOrigin && tips.originRefusesFilter && body.includes("filter "))
+        return new Response("unexpected line: filter blob:none", { status: 400 });
       if (body.includes("command=ls-refs")) {
         git.lsRefs += 1;
         const others = Object.entries(tips.branches || {}).map(([name, oid]) =>
@@ -1053,7 +1138,24 @@ function serveGit(
         return gitAnswer([...main, ...others]);
       }
       const want = history.findIndex(({ oid }) => body.includes(`want ${oid}`));
-      if (body.includes("deepen 1\n")) {
+      const noFiles = body.includes("filter blob:none\n");
+      if (noFiles) git.treeFetches += 1;
+      if (want === -1) {
+        // files wanted by their ids: each blob of the history that is named
+        const wanted = new Set([...body.matchAll(/want ([0-9a-f]{40})/g)].map((match) => match[1]));
+        const blobs = [];
+        for (const object of history.flatMap(({ objects }) => objects))
+          if (object.type === "blob" && wanted.has(await hashObject("blob", object.payload)))
+            blobs.push(object);
+        git.blobFetches += 1;
+        const pack = await buildPack(blobs);
+        return gitAnswer([pktLine("packfile"), pktBytes(Uint8Array.of(1, ...pack))]);
+      }
+      if (tips.filesTooLarge && !noFiles) {
+        git.packs += 1;
+        return new Response(new Uint8Array(16 * 1024 * 1024 + 1));
+      }
+      if (body.includes("deepen 1\n") && !noFiles) {
         git.packs += 1;
         git.packsInFlight += 1;
         git.mostPacksInFlight = Math.max(git.mostPacksInFlight, git.packsInFlight);
@@ -1069,7 +1171,10 @@ function serveGit(
           git.packsInFlight -= 1;
         }
       }
-      const objects = history.slice(want).flatMap(({ objects }) => objects);
+      const objects = history
+        .slice(want)
+        .flatMap(({ objects }) => objects)
+        .filter((object) => !noFiles || object.type !== "blob");
       if (tips.originHistoryTooLong && tip === tips.origin && !body.includes("deepen 1\n"))
         for (const fill of [1, 2])
           objects.push({
