@@ -1891,7 +1891,9 @@ export type SandboxContainerApi = InvokeHandle & {
  *  next idle save replaces the snapshot. NOTHING RUNS FOR NOTHING: a sandbox unused for
  *  `idleAfterMs` (five minutes by default; a command, a file call or a stream being read is use;
  *  a call left open and a job that runs (`startJob`) count for an hour at most; a process put in
- *  the background by hand is not use, and the stop kills it) is saved and stopped, a sandbox in
+ *  the background by hand is not use, and the stop kills it; work that no call carries holds it
+ *  with `events.iterate.com/sandbox/use-held` { key, maxMs? } on its context until a
+ *  `use-released` { key }) is saved and stopped, a sandbox in
  *  use has a snapshot taken every 15 minutes, and
  *  Cloudflare stops the container two hours after it last answered, whatever else fails. THE ONLY WAY OUT IS THE
  *  MIND'S EGRESS: the container starts with the internet off, and every HTTP and HTTPS request it

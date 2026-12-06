@@ -7,7 +7,7 @@ import { ProcessorEngine } from "iterate/stream/processor";
 import { memoryStorage, memoryStream, reduceProcessor } from "iterate/stream/test-support";
 import { expect, test, vi } from "vitest";
 import { SandboxContract } from "./contract.ts";
-import { nextCheckAt, SandboxProcessor, type SandboxCheckDeps } from "./processor.ts";
+import { lastUseOf, nextCheckAt, SandboxProcessor, type SandboxCheckDeps } from "./processor.ts";
 
 test("a sandbox deleted by a fresh incarnation leaves no idle schedule on its context", async () => {
   const sandbox = sandboxOf({ usedAt: async () => Date.now() });
@@ -170,6 +170,89 @@ test.for([
   // exact: a port that stayed in the state would keep its host through the sandbox's delete
   const { ports } = reduceProcessor(sandboxOf().processor(), events);
   expect({ ports }).toEqual({ ports: expected });
+});
+
+// memoryStream stamps every event at the epoch, so a hold's clock starts there
+const at = (minutes: number) => new Date(minutes * MINUTE).toISOString();
+
+test("a held sandbox is not parked past its idle period, and is parked once released", async () => {
+  vi.useFakeTimers({ now: 0, toFake: ["Date"] });
+  try {
+    const park = vi.fn(async () => true);
+    const sandbox = sandboxOf({ usedAt: async () => 0, park });
+    sandbox.log.stream.append(...started, {
+      type: "events.iterate.com/sandbox/use-held",
+      payload: { key: "turn" },
+    });
+    const engine = sandbox.incarnation();
+    sandbox.log.engines.push(engine);
+    await engine.catchUpFromLog();
+    await vi.waitFor(() => expect(sandbox.when("idle")).toEqual({ at: at(5) }));
+    vi.setSystemTime(5 * MINUTE);
+    sandbox.log.stream.append({ type: "events.iterate.com/sandbox/idle-check", payload: {} });
+    // the hold is a use now: the next check is an idle period on
+    await vi.waitFor(() => expect(sandbox.when("idle")).not.toEqual({ at: at(5) }));
+    expect(Date.parse(Object(sandbox.when("idle")).at) - 10 * MINUTE).toBeLessThan(1_000);
+    expect(park).not.toHaveBeenCalled();
+    sandbox.log.stream.append({
+      type: "events.iterate.com/sandbox/use-released",
+      payload: { key: "turn" },
+    });
+    // apart: a check delivered in one batch with the release is no check of its own
+    await new Promise((settled) => setImmediate(settled));
+    vi.setSystemTime(10 * MINUTE);
+    sandbox.log.stream.append({ type: "events.iterate.com/sandbox/idle-check", payload: {} });
+    await vi.waitFor(() => expect(park).toHaveBeenCalledTimes(1));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a hold whose release never comes lapses at maxMs, and the sandbox is parked an idle period later", async () => {
+  vi.useFakeTimers({ now: 0, toFake: ["Date"] });
+  try {
+    const park = vi.fn(async () => true);
+    const sandbox = sandboxOf({ usedAt: async () => null, park });
+    sandbox.log.stream.append(...started, {
+      type: "events.iterate.com/sandbox/use-held",
+      payload: { key: "turn", maxMs: 20 * MINUTE },
+    });
+    const engine = sandbox.incarnation();
+    sandbox.log.engines.push(engine);
+    await engine.catchUpFromLog();
+    await vi.waitFor(() => expect(sandbox.when("idle")).toEqual({ at: at(5) }));
+    vi.setSystemTime(21 * MINUTE);
+    sandbox.log.stream.append({ type: "events.iterate.com/sandbox/idle-check", payload: {} });
+    await vi.waitFor(() => expect(sandbox.when("idle")).toEqual({ at: at(25) }));
+    expect(park).not.toHaveBeenCalled();
+    vi.setSystemTime(25 * MINUTE);
+    sandbox.log.stream.append({ type: "events.iterate.com/sandbox/idle-check", payload: {} });
+    await vi.waitFor(() => expect(park).toHaveBeenCalledTimes(1));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("the last use is the latest of the container's, a release, and each hold: now while it stands, else its lapse", () => {
+  const state = reduceProcessor(sandboxOf().processor(), started);
+  const now = 30 * MINUTE;
+  expect([
+    lastUseOf(null, state, now),
+    lastUseOf(MINUTE, { ...state, releasedAt: 7 * MINUTE }, now),
+    lastUseOf(MINUTE, { ...state, holds: { turn: 20 * MINUTE } }, now),
+    lastUseOf(MINUTE, { ...state, holds: { turn: 60 * MINUTE, other: 20 * MINUTE } }, now),
+  ]).toEqual([null, 7 * MINUTE, 20 * MINUTE, now]);
+});
+
+test("a hold of a sandbox that does not run is ignored, and a stop drops every hold", () => {
+  const held = { type: "events.iterate.com/sandbox/use-held", payload: { key: "turn" } };
+  const stopped = { type: "events.iterate.com/sandbox/stopped", payload: { reason: "idle" } };
+  expect(reduceProcessor(sandboxOf().processor(), [started[0]!, held]).holds).toEqual({});
+  const after = reduceProcessor(sandboxOf().processor(), [...started, held, stopped]);
+  expect({ holds: after.holds, releasedAt: after.releasedAt }).toEqual({
+    holds: {},
+    releasedAt: null,
+  });
 });
 
 /** A sandbox's log, its context's schedules, and a new processor incarnation on demand, each on the

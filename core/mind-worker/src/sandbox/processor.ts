@@ -12,12 +12,15 @@ import { EntityLifecycleProcessor } from "../mind/entity-lifecycle.ts";
 import {
   SANDBOX_CHECKPOINT_AFTER_MS,
   SANDBOX_IDLE_CHECK,
+  SANDBOX_MAX_BUSY_MS,
   SandboxConfigured,
   SandboxPortExposed,
   SandboxPortUnexposed,
   SandboxSnapshot,
   SandboxStarted,
   type SandboxState,
+  SandboxUseHeld,
+  SandboxUseReleased,
 } from "./contract.ts";
 
 export type SandboxCheckDeps = {
@@ -83,7 +86,26 @@ export class SandboxProcessor extends EntityLifecycleProcessor<SandboxState> {
           savedAt: Date.parse(event.createdAt),
         };
       case "events.iterate.com/sandbox/stopped":
-        return { ...state, running: false, started: null, savedAt: null };
+        return {
+          ...state,
+          running: false,
+          started: null,
+          savedAt: null,
+          holds: {},
+          releasedAt: null,
+        };
+      case "events.iterate.com/sandbox/use-held": {
+        if (!state.running) return state;
+        const { key, maxMs = SANDBOX_MAX_BUSY_MS } = SandboxUseHeld.parse(event.payload);
+        const until = Date.parse(event.createdAt) + maxMs;
+        return { ...state, holds: { ...state.holds, [key]: until } };
+      }
+      case "events.iterate.com/sandbox/use-released": {
+        const { key } = SandboxUseReleased.parse(event.payload);
+        if (!(key in state.holds)) return state;
+        const { [key]: _released, ...holds } = state.holds;
+        return { ...state, holds, releasedAt: Date.parse(event.createdAt) };
+      }
       case "events.iterate.com/sandbox/configured": {
         const { idleAfterMs = state.idleAfterMs } = SandboxConfigured.parse(event.payload);
         return { ...state, idleAfterMs };
@@ -137,8 +159,8 @@ export class SandboxProcessor extends EntityLifecycleProcessor<SandboxState> {
     // what a check that fails sets: a whole period on, so the clock goes on
     let next: number | null = Date.now() + idleAfterMs;
     try {
-      const usedAt = await this.#check.usedAt();
       const now = Date.now();
+      const usedAt = lastUseOf(await this.#check.usedAt(), state, now);
       if (usedAt === null || now - usedAt >= idleAfterMs) {
         // parked: its `stopped` cancels the schedule. A park that found the sandbox busy is a use
         // that began meanwhile: a whole period from now.
@@ -175,6 +197,14 @@ export class SandboxProcessor extends EntityLifecycleProcessor<SandboxState> {
     using itx = this.#getItx();
     await itx.schedules.cancel("idle");
   }
+}
+
+/** A hold that has not lapsed is a use now; one that lapsed, a use at its lapse. */
+export function lastUseOf(containerUsedAt: number | null, state: SandboxState, now: number) {
+  const holds = Object.values(state.holds).map((until) => Math.min(until, now));
+  const uses = [containerUsedAt, state.releasedAt, ...holds];
+  const known = uses.filter((at): at is number => at !== null);
+  return known.length ? Math.max(...known) : null;
 }
 
 /** WHEN THE NEXT CHECK IS DUE: at the end of the idle period of the last use, or when a sandbox in
