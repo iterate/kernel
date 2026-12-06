@@ -125,6 +125,8 @@ interface StreamDeps {
   // Once per offset-advancing commit, ephemerals included, after the waiters settle.
   onCommit: (freshEvents: StreamEvent[], afterOffset: number, throughOffset: number) => void;
   wakeRecordDetail?: () => Record<string, unknown>;
+  // The `context.woken` log line's alone: how long the constructor held the first call.
+  wakeLogDetail?: () => Record<string, unknown>;
   cause?: () => Cause | undefined;
   // A fan-out lease names the deploy, so a lease that other code left behind is no death of its call.
   deployId?: string;
@@ -137,6 +139,7 @@ export class Stream {
   readonly #wakeEvents: NonNullable<StreamDeps["wakeEvents"]>;
   readonly #onCommit: StreamDeps["onCommit"];
   readonly #wakeRecordDetail: StreamDeps["wakeRecordDetail"];
+  readonly #wakeLogDetail: StreamDeps["wakeLogDetail"];
   readonly #ambientCause: StreamDeps["cause"];
   // Ephemerals included: an ephemeral-only batch advances this alone.
   #highestAssignedOffset: number;
@@ -156,6 +159,7 @@ export class Stream {
     this.#wakeEvents = deps.wakeEvents || (() => []);
     this.#onCommit = deps.onCommit;
     this.#wakeRecordDetail = deps.wakeRecordDetail;
+    this.#wakeLogDetail = deps.wakeLogDetail;
     this.#ambientCause = deps.cause;
     // Read whatever version wrote it: a version bump still recovers the head.
     const checkpoint = this.storage.reduceCheckpoints.read<CoreState>(CoreContract.slug);
@@ -329,6 +333,7 @@ export class Stream {
       incarnation: this.storage.incarnation,
       ...wake,
       ...(cause && storedCause(cause)),
+      ...this.#wakeLogDetail?.(),
     });
     if (this.#highestDurableOffset === 0 || this.atVersionStart())
       return this.appendBirthRecord(cause, wake);

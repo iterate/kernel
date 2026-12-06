@@ -4,7 +4,7 @@
 // the first event that anything appends, or when the context settles it after the answer. One
 // database is one context: a second Stream on it is the context's next incarnation.
 import { DatabaseSync } from "node:sqlite";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { StreamEventInput } from "iterate/stream/processor";
 import { defineItxHost } from "../host.ts";
 import { Stream } from "./stream.ts";
@@ -158,6 +158,22 @@ function bornOn(db: DatabaseSync) {
   return stream;
 }
 
+test("the wake's log line says how long the wake took; the record on the log does not", () => {
+  const { db } = born();
+  const stream = open(db, { logDetail: { wakeMs: 41, facetsMs: 30 } });
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    stream.oweWakeRecord(CALL);
+    stream.settleOwedWakeRecord();
+    expect(log.mock.calls.map(([line]) => line)).toContainEqual(
+      expect.objectContaining({ event: "context.woken", ...CALL, wakeMs: 41, facetsMs: 30 }),
+    );
+  } finally {
+    log.mockRestore();
+  }
+  expect(wakesOf(stream)).toEqual([CALL]);
+});
+
 const birthHead = new WeakMap<DatabaseSync, number>();
 
 /** A new incarnation of the context whose storage is `db`. */
@@ -166,16 +182,18 @@ function open(
   options: {
     wakeEvents?: StreamEventInput[] | (() => StreamEventInput[]);
     detail?: Record<string, unknown>;
+    logDetail?: Record<string, unknown>;
     commits?: number[];
   } = {},
 ) {
-  const { wakeEvents = [], detail = {}, commits } = options;
+  const { wakeEvents = [], detail = {}, logDetail, commits } = options;
   const stream = new Stream({
     // The cast: the stream's own storage type is not exported, and this has its two members.
     storage: storageOf(db) as never,
     path: "/x",
     wakeEvents: typeof wakeEvents === "function" ? wakeEvents : () => wakeEvents,
     wakeRecordDetail: () => detail,
+    wakeLogDetail: logDetail && (() => logDetail),
     onCommit: (_events, _after, through) => commits?.push(through),
   });
   birthStream.set(stream, db);

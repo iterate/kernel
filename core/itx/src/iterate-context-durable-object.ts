@@ -504,6 +504,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     );
     // No wake record here: the first entry point names the wake and its cause, and a call past the
     // loop limit wakes nothing. Not awaited: the runtime holds every event until this settles.
+    const startedAt = Date.now();
     void this.ctx.blockConcurrencyWhile(async () => {
       // The alarm first, so the emptying's reconcile meets the earlier version's alarm and clears it.
       this.#alarmCoordinator.restore(await this.ctx.storage.getAlarm());
@@ -511,14 +512,19 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       // Restore in-memory live-callback subscriptions from hibernatable pager sockets (zero SQLite I/O).
       this.#subscriptionDelivery.restoreLiveSubscriptions(this.#rpcStubs.liveSubscriptions());
       // Before this incarnation writes anything, so a facet evicted mid-write meets no commit stopped.
+      const facetsStartedAt = Date.now();
       await this.#residency.resetUnclaimedFacetsAtBirth();
+      const facetsMs = Date.now() - facetsStartedAt;
       this.#stream.storage.countIncarnation();
       if (this.#stream.highestDurableOffset() > 0)
         // 250 ms: how far apart the clocks of two machines a context runs on may be.
         this.#snapshotLeaseUntil = Date.now() + SNAPSHOT_TTL_MS + 250;
       this.#alarmCoordinator.rearmIfOverdue(Date.now());
+      this.#wakeTook = { wakeMs: Date.now() - startedAt, facetsMs };
     });
   }
+
+  #wakeTook: { wakeMs: number; facetsMs: number } | undefined;
 
   // `ctx.abort` logs its message as an uncatchable error line, so the expected outcome is logged
   // first, at info.
@@ -536,6 +542,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     birthEvents: itxHost().birthEvents?.(this.#durableObjectAddress.path),
     wakeEvents: () => itxHost().wakeEvents?.(this.#durableObjectAddress.path) || [],
     wakeRecordDetail: () => this.#residency.wakeRecordDetail(),
+    wakeLogDetail: () => this.#wakeTook ?? {},
     cause: () => this.#callerStorage.getStore()?.cause,
     onCommit: (freshEvents, afterOffset, throughOffset) => {
       const events = freshEvents.filter(
