@@ -350,7 +350,7 @@ export function useIterateContext(
   /** The name of this log's own row among `processors.rows` (`EventLogSnapshot.subscription`). */
   subscription?: string;
   /** The version of the context that `events` are of (`EventLogSnapshot.version`). */
-  version: number;
+  version: number | undefined;
   liveState: Record<string, LiveStateResult>;
 } {
   // ── the log ──
@@ -558,12 +558,12 @@ export function useIterateContext(
   const wantsCore = (JSON.parse(liveStateKey) as string[]).includes("core");
   const [core, setCore] = useState<{
     itx: IterateContextHandle;
-    version: number;
+    version: number | undefined;
     result: LiveStateResult;
   }>();
   const coreReads = useRef<{
     itx?: IterateContextHandle;
-    version: number;
+    version: number | undefined;
     inFlight: boolean;
     again: boolean;
   }>({ version, inFlight: false, again: false });

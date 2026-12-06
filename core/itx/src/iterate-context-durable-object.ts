@@ -263,6 +263,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     ctx: this.ctx,
     // The DO owns both ends of a lent stub's rule: this sets it, `#unsetWhatNamesRpcStub` un-sets it.
     appendEvents: (events, { rpcStubKey, redial, onlyFrom, lenderStamp, device }) => {
+      this.#attachWritesSnapshotRows = events.some((event) => SNAPSHOT_ROW_TYPES.has(event.type));
       const record = `rpc-stub-unset:${rpcStubKey}`;
       // An ephemeral-only attach (a live-callback subscription) leaves no KV unset record and
       // touches no SQLite KV on attach or redial.
@@ -675,6 +676,9 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   #fence: RevocationFence | null | undefined;
 
   #snapshotLeaseUntil = 0;
+
+  // Set by an attach in the synchronous turn of `acceptRpcStubPagerWebSocket`, read right after it.
+  #attachWritesSnapshotRows = false;
 
   // A version is this life's: a context born again over empty storage counts offsets from 1. A read
   // records nothing, so it wakes no context and births none.
@@ -2137,9 +2141,11 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     // Loaded code gets neither the pager nor the fetch upgrade: both append rows past every table.
     if (!app) {
       const before = this.#stream.coreReducedState;
+      this.#attachWritesSnapshotRows = false;
       const pager = this.#rpcStubs.acceptRpcStubPagerWebSocket(request);
       if (pager) {
-        await this.#waitOutOlderSnapshots(before, true);
+        // A subscription's attach writes no rule, so it does not wait for a provide's fence.
+        await this.#waitOutOlderSnapshots(before, this.#attachWritesSnapshotRows);
         return pager;
       }
       const upgradeLeg = this.#rpcStubFetch.acceptFetchUpgradeLeg(request);

@@ -61,9 +61,9 @@ export type EventLogSnapshot = {
    *  or of the newest version's start, whichever is higher: a new version empties the table. */
   tableVersion: number;
   /** The version of the context that the log holds (1 for a first version): every event held is
-   *  of it. A view resets what it keeps beside the log (a title, a scroll position) when it
-   *  changes. */
-  version: number;
+   *  of it. Undefined until a page of the log says it. A view resets what it keeps beside the log
+   *  (a title, a scroll position) when it changes. */
+  version: number | undefined;
   /** The name of this log's own row in the context's subscriptions table, once the context has
    *  answered it: what a page's own events name to say which open page they are of. */
   subscription?: string;
@@ -76,7 +76,7 @@ export const EMPTY_EVENT_LOG: EventLogSnapshot = {
   older: { loading: false, exhausted: false },
   actors: [],
   tableVersion: 0,
-  version: 1,
+  version: undefined,
 };
 
 /** Offsets per read: the platform's page cap (core/itx/src/stream/stream.ts `read`). */
@@ -281,7 +281,7 @@ export function connectEventLog(
       },
       actors,
       tableVersion,
-      version,
+      version: versionHeld ? version : undefined,
       subscription: subscriptionName,
     };
     for (const listener of listeners) listener();

@@ -26,6 +26,24 @@ test("tail: probes the head, reads the page of offsets below it, and is caught u
   log.dispose();
 });
 
+test("the version is unknown until a page of the log says it", async () => {
+  const context = fakeContext(offsetsWithGaps(200));
+  const read = context.itx.readEvents.bind(context.itx);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  context.itx.readEvents = async (...args) => {
+    await held;
+    return read(...args);
+  };
+  const log = connectEventLog(context.itx, { consumes: ["*"], history: "tail" });
+  await settle();
+  expect(log.get().version).toBeUndefined();
+  release();
+  await settle();
+  expect(log.get()).toMatchObject({ caughtUp: true, version: 1 });
+  log.dispose();
+});
+
 test("tail on a log shorter than a page: the log is held from its first event", async () => {
   const context = fakeContext(offsetsWithGaps(200));
   const log = connectEventLog(context.itx, { consumes: ["*"], history: "tail" });
