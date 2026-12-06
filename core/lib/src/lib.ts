@@ -12,6 +12,7 @@
 //   http    — `matchesIfNoneMatch`: RFC 9110's weak comparison of an If-None-Match header
 //   environment — `deploymentEnvironment`, `environmentTitle`, `environmentFaviconHref`: which
 //             deployment (a PR's preview, local dev, production) a page is on, in its browser tab
+//   silence — `ITX_SILENCE`: when the kernel ends a session's silent socket
 
 // ── errors ── THE machine-readable error channel, after cloudflare-os
 // (workshop-shared/src/api.ts: plain Error + a `code` own-property via Object.assign, read with
@@ -756,3 +757,7 @@ export function mindNamesOf(who: { mindId?: string; mindSlug?: string }): {
     ...(who.mindSlug && { mindSlug: who.mindSlug }),
   };
 }
+
+/** When the kernel ends a session's silent socket (core/itx/src/end-when-silent.ts says why these
+ *  numbers): a client that sends no beat of its own sizes its waits from them. */
+export const ITX_SILENCE = { checkEveryMs: 10_000, silentMs: 20_000, answerWithinMs: 10_000 } as const;

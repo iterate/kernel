@@ -1,7 +1,13 @@
 // When a session's peer counts as gone: the probe and the end, in fake time with the production
 // timings. The socket itself (its frames, its close, the teardown) is session.ts's.
+import { ITX_SILENCE } from "iterate/lib";
 import { expect, test, vi } from "vitest";
 import { endWhenSilent, SILENCE } from "./end-when-silent.ts";
+
+test("the numbers a client imports from iterate/lib are the ones the watch uses", () => {
+  expect(SILENCE).toBe(ITX_SILENCE);
+  expect(ITX_SILENCE).toEqual({ checkEveryMs: 10_000, silentMs: 20_000, answerWithinMs: 10_000 });
+});
 
 test("a peer heard more often than the silence allows is never probed nor ended", () => {
   using watched = watchedPeer();

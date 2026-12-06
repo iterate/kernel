@@ -1,3 +1,5 @@
+import { ITX_SILENCE } from "iterate/lib";
+
 /** WHEN A SESSION'S PEER HAS GONE SILENT. A Worker cannot send a WebSocket ping, and capnweb has
  *  no keepalive, so a peer whose network vanished with no close (a laptop asleep, a dropped
  *  network) leaves the Worker a socket that never closes until TCP gives up, many minutes later.
@@ -14,7 +16,7 @@
  *  frame each way, which the Worker sends and the peer's capnweb answers, with no Durable Object
  *  in the path. The two steps also keep an isolate that stalled from ending a live peer: a late
  *  check only probes, and the frames that waited arrive before the next check. */
-export const SILENCE = { checkEveryMs: 10_000, silentMs: 20_000, answerWithinMs: 10_000 };
+export const SILENCE = ITX_SILENCE;
 
 /** Starts the watch with the peer as heard now. `end` is called once at most, with how long the
  *  peer had been silent, and the watch stops itself before it. */
