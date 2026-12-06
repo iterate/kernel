@@ -805,6 +805,45 @@ test("a birth's pull sets a leftover aside without reading the origin's history,
   expect(git.pushes).toEqual([]);
 });
 
+test("a birth's pull takes a history that no one answer carries: onto an unborn main, and over a leftover", async () => {
+  const [theirs] = await commitsOf(["one"]);
+  const [stale] = await commitsOf(["an earlier mind's"]);
+  const remote = "https://origin.example/config.git";
+  const large = { origin: theirs!.oid, originHistoryOverOneAnswer: true as const };
+  let repo = repoWith([]);
+  let git = serveGit(repo.storage, [theirs!], { ...large, artifacts: "" });
+  expect(await repo.facet.pull({ remote, overLeftover: true }, git.fetch)).toEqual({
+    status: "updated",
+    commitOid: theirs!.oid,
+    previousOid: null,
+  });
+  expect(git.packSent.length).toBeGreaterThan(16 * 1024 * 1024);
+  // the push carries the origin's pack, byte for byte
+  expect(git.packsPushed).toHaveLength(1);
+  expect(Buffer.compare(git.packsPushed[0]!, git.packSent)).toBe(0);
+  expect(repo.toldRoot).toEqual([theirs!.oid]);
+  expect(repo.factsOn(PATH)).toMatchObject([
+    { commitOid: theirs!.oid, message: "one", changedPaths: ["notes.md"] },
+  ]);
+
+  repo = repoWith([]);
+  git = serveGit(repo.storage, [theirs!, stale!], { ...large, artifacts: stale!.oid });
+  expect(await repo.facet.pull({ remote, overLeftover: true }, git.fetch)).toMatchObject({
+    status: "updated",
+    keptAs: `leftover-${stale!.oid.slice(0, 12)}`,
+  });
+  expect(Buffer.compare(git.packsPushed[1]!, git.packSent)).toBe(0);
+
+  // a main that this mind wrote: its pull reads the pack, which one answer must carry
+  repo = repoWith([stale!.oid]);
+  git = serveGit(repo.storage, [theirs!, stale!], { ...large, artifacts: stale!.oid });
+  await repo.facet.announceTip();
+  await expect(repo.facet.pull({ remote, overLeftover: true }, git.fetch)).rejects.toThrow(
+    "answered more than 16777216 bytes",
+  );
+  expect(git.pushes).toEqual([]);
+});
+
 test("a birth's pull leaves a branch that an earlier try made, and lands the fact of a leftover that is the template's commit", async () => {
   const [theirs] = await commitsOf(["one"]);
   const [stale] = await commitsOf(["an earlier mind's"]);
@@ -1074,6 +1113,8 @@ function serveGit(
     branches?: Record<string, string>;
     /** The origin's history, when it is asked for whole, is longer than a parse reads. */
     originHistoryTooLong?: true;
+    /** The origin's history, when it is asked for whole, is a pack that no one answer carries. */
+    originHistoryOverOneAnswer?: true;
     /** A commit's files, asked for with the commit, are more than one answer carries. */
     filesTooLarge?: true;
     /** The origin's advertisement offers no `filter`, and it refuses a fetch that sends one. */
@@ -1103,6 +1144,9 @@ function serveGit(
     /** Each push that the Artifacts remote took, in order. The served tips stay where the test
      *  put them. */
     pushes: [] as { ref: string; oldOid: string; newOid: string }[],
+    /** The last pack that the origin sent, and the pack of each push that the Artifacts remote took. */
+    packSent: new Uint8Array(0) as Uint8Array,
+    packsPushed: [] as Uint8Array[],
     hold() {
       let release!: () => void;
       held = new Promise((resolve) => (release = resolve));
@@ -1119,9 +1163,12 @@ function serveGit(
       };
     },
     async fetch(request: Request): Promise<Response> {
-      const body = new TextDecoder().decode(await request.arrayBuffer());
+      const sent = new Uint8Array(await request.arrayBuffer());
+      const body = new TextDecoder().decode(sent.subarray(0, 65_536));
       if (git.down) return new Response("no answer", { status: 503 });
       if (request.url.endsWith("/git-receive-pack")) {
+        // after the push's one line and its flush
+        git.packsPushed.push(sent.subarray(Number.parseInt(body.slice(0, 4), 16) + 4));
         // the first line of a push: the ref's old commit, its new one, and the ref
         const [, oldOid, newOid, ref] = /([0-9a-f]{40}) ([0-9a-f]{40}) (refs\/[^\0\n]+)/.exec(body)!;
         git.pushes.push({ ref: ref!, oldOid: oldOid!, newOid: newOid! });
@@ -1195,8 +1242,20 @@ function serveGit(
             payload: new Uint8Array(MAX_INFLATED_BYTES / 2 + 1).fill(fill),
             type: "blob",
           });
+      if (tips.originHistoryOverOneAnswer && tip === tips.origin && !noFiles) {
+        // bytes that no deflate makes smaller
+        const noise = new Uint8Array(17 * 1024 * 1024);
+        for (let at = 0; at < noise.length; at += 65_536)
+          crypto.getRandomValues(noise.subarray(at, at + 65_536));
+        objects.push({ payload: noise, type: "blob" });
+      }
       const pack = await buildPack(objects);
-      return gitAnswer([pktLine("packfile"), pktBytes(Uint8Array.of(1, ...pack))]);
+      if (atOrigin) git.packSent = pack;
+      // sideband frames of the size git sends
+      const frames = [];
+      for (let at = 0; at < pack.length; at += 65_515)
+        frames.push(pktBytes(Buffer.concat([Uint8Array.of(1), pack.subarray(at, at + 65_515)])));
+      return gitAnswer([pktLine("packfile"), ...frames]);
     },
   };
   vi.stubGlobal("fetch", git.fetch);
@@ -1213,7 +1272,7 @@ function pktLine(line: string): Uint8Array {
 
 function pktBytes(payload: Uint8Array): Uint8Array {
   const length = new TextEncoder().encode((payload.length + 4).toString(16).padStart(4, "0"));
-  return Uint8Array.of(...length, ...payload);
+  return Buffer.concat([length, payload]);
 }
 
 // ── a repo is archived, never deleted ──

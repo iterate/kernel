@@ -1140,13 +1140,16 @@ export class RepoFacet extends StreamProcessorDurableObject<
       }
       return { status: "up-to-date", commitOid: ours, previousOid: ours };
     }
-    const pack = await remote.transport.fetchPack({ wants: [theirs], haves: ours ? [ours] : [] });
+    const packAsked = { wants: [theirs], haves: ours ? [ours] : [] };
+    // A PACK THAT IS NOT READ IS NOT HELD: onto an unborn main, and over a leftover (set aside
+    // whatever the remote's history holds), the remote sends its whole history. One longer than
+    // the bound of a parse failed a birth (bimplo.com, 3 Dec 2026), and one over the bound of an
+    // answer too (/repos/kernel, 6 Dec 2026). So it goes from the remote into the push as a
+    // stream, under no bound. Every other pull's pack stops at ours and is read.
+    const pack = !ours || leftover ? null : await remote.transport.fetchPack(packAsked);
     let keptAs: string | undefined;
-    // A leftover is set aside whatever the remote's history holds, so the pack is not read: a
-    // remote that lacks the leftover sends its whole history, and one longer than the bound of a
-    // parse failed the birth (bimplo.com, 3 Dec 2026).
     if (leftover) keptAs = await this.#keptAsBranch(path, artifacts, ours!);
-    else if (ours && !force && !commitReaches(await parseBounded(pack), theirs, ours)) {
+    else if (ours && pack && !force && !commitReaches(await parseBounded(pack), theirs, ours)) {
       if (await reaches(artifacts, ours, theirs))
         return { status: "up-to-date", commitOid: ours, previousOid: ours };
       else
@@ -1173,7 +1176,7 @@ export class RepoFacet extends StreamProcessorDurableObject<
     const refused = await artifacts.push({
       oldOid: ours || ZERO_OID,
       newOid: theirs,
-      pack,
+      pack: pack || (await remote.transport.fetchPackStream(packAsked)),
       ref: REF,
     });
     // oxlint-disable-next-line iterate/simple-truthiness-check -- push() returns null only on success; an empty-string refusal is still a refusal

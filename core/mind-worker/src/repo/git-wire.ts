@@ -673,6 +673,42 @@ function demuxFetchResponse(body: Uint8Array): Uint8Array {
   return concat(packChunks);
 }
 
+/** `demuxFetchResponse` for an answer that is never whole in memory: the pack's bytes leave as
+ *  their frames arrive. An answer that ends inside a frame, or with no pack, fails the stream. */
+function packOfFetchAnswer(): TransformStream<Uint8Array, Uint8Array> {
+  let held: Uint8Array = new Uint8Array(0);
+  let inPack = false;
+  return new TransformStream({
+    transform(chunk, controller) {
+      held = held.length > 0 ? concat([held, chunk]) : chunk;
+      let cursor = 0;
+      while (cursor + 4 <= held.length) {
+        const header = textDecoder.decode(held.subarray(cursor, cursor + 4));
+        if (header === "0000" || header === "0001") {
+          cursor += 4;
+          continue;
+        }
+        const length = Number.parseInt(header, 16);
+        if (Number.isNaN(length) || length < 4)
+          throw new Error(`malformed pkt-line (header ${JSON.stringify(header)})`);
+        if (cursor + length > held.length) break;
+        const payload = held.subarray(cursor + 4, cursor + length);
+        cursor += length;
+        if (!inPack) inPack = pktText(payload) === "packfile";
+        else if (payload[0] === 1) controller.enqueue(payload.slice(1));
+        else if (payload[0] === 3)
+          throw new Error(`fetch failed: ${textDecoder.decode(payload.subarray(1)).trim()}`);
+      }
+      held = held.slice(cursor);
+    },
+    flush() {
+      if (held.length > 0)
+        throw new Error(`truncated pkt-line stream: ${held.length} trailing byte(s)`);
+      if (!inPack) throw new Error("fetch failed: the remote sent no pack");
+    },
+  });
+}
+
 function encodeReceivePackRequest(input: {
   newOid: string;
   oldOid: string;
@@ -950,68 +986,80 @@ export function createGitWireTransport(input: {
   fetch?: (request: Request) => Promise<Response>;
   filterIfOffered?: boolean;
 }) {
-  const post = async (service: string, body: Uint8Array<ArrayBuffer>): Promise<Uint8Array> => {
-    return retryPlatformFailures(
-      async () => {
-        const headers = new Headers({
-          "content-type": `application/x-${service}-request`,
-          "git-protocol": "version=2",
-          "user-agent": "git/2.45.0 (iterate-repos)",
-        });
-        if (input.authorization) headers.set("authorization", input.authorization);
-        const request = new Request(`${input.remote}/${service}`, {
-          body,
-          headers,
-          method: "POST",
-        });
-        // an AbortSignal cannot cross Workers RPC, so only the isolate's own fetch takes one
-        const abandoned = new AbortController();
-        const answered = (async () => {
-          const response = await (input.fetch
-            ? input.fetch(request)
-            : fetch(request, { signal: abandoned.signal }));
-          if (!response.ok) {
-            // an unread body keeps its connection
-            const why = await readCapped(response, 4_096).catch(() => new Uint8Array());
-            const text = textDecoder.decode(why.subarray(0, 200)).trim();
-            throw new HttpAnswerError(
-              `${service} responded ${response.status} for ${input.remote}${text ? `: ${text}` : ""}`,
-              response,
-            );
-          }
-          return readCapped(
-            response,
-            MAX_RESPONSE_BYTES,
-            new PackTooLargeError(packTooLarge(service, input.remote, MAX_RESPONSE_BYTES)),
-          );
-        })();
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const timedOut = new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            abandoned.abort();
-            reject(
-              new GitRequestTimeout(
-                `${service} for ${input.remote} answered nothing in ${GIT_REQUEST_TIMEOUT_MS / 1000} s`,
-              ),
-            );
-          }, GIT_REQUEST_TIMEOUT_MS);
-        });
-        return Promise.race([answered, timedOut]).finally(() => clearTimeout(timer));
-      },
-      {
-        area: "repo",
-        schedule: UPSTREAM_ONCE,
-        idempotent: service === "git-upload-pack",
-        kind: (error) =>
-          error instanceof GitRequestTimeout ? "disconnected" : httpFailureKind(error),
-        describe: (error) => ({
-          name: service,
-          status: error instanceof HttpAnswerError ? error.status : "network",
-          remote: input.remote,
-        }),
-      },
+  const send = async (service: string, body: BodyInit, signal: AbortSignal): Promise<Response> => {
+    const headers = new Headers({
+      "content-type": `application/x-${service}-request`,
+      "git-protocol": "version=2",
+      "user-agent": "git/2.45.0 (iterate-repos)",
+    });
+    if (input.authorization) headers.set("authorization", input.authorization);
+    const request = new Request(`${input.remote}/${service}`, {
+      body,
+      headers,
+      method: "POST",
+      // node sends no stream without it; workerd does not read it
+      ...(body instanceof ReadableStream && { duplex: "half" }),
+    });
+    // an AbortSignal cannot cross Workers RPC, so only the isolate's own fetch takes one
+    const response = await (input.fetch ? input.fetch(request) : fetch(request, { signal }));
+    if (response.ok) return response;
+    // an unread body keeps its connection
+    const why = await readCapped(response, 4_096).catch(() => new Uint8Array());
+    const text = textDecoder.decode(why.subarray(0, 200)).trim();
+    throw new HttpAnswerError(
+      `${service} responded ${response.status} for ${input.remote}${text ? `: ${text}` : ""}`,
+      response,
     );
   };
+  /** Ends a request that answers nothing for GIT_REQUEST_TIMEOUT_MS. `moved` starts the time
+   *  again: a body that is sent as a stream calls it at each part. */
+  const inTime = <T>(
+    service: string,
+    work: (signal: AbortSignal, moved: () => void) => Promise<T>,
+  ): Promise<T> => {
+    const abandoned = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let moved!: () => void;
+    const timedOut = new Promise<never>((_, reject) => {
+      moved = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          abandoned.abort();
+          reject(
+            new GitRequestTimeout(
+              `${service} for ${input.remote} answered nothing in ${GIT_REQUEST_TIMEOUT_MS / 1000} s`,
+            ),
+          );
+        }, GIT_REQUEST_TIMEOUT_MS);
+      };
+    });
+    moved();
+    return Promise.race([work(abandoned.signal, moved), timedOut]).finally(() =>
+      clearTimeout(timer),
+    );
+  };
+  const retried = <T>(service: string, attempt: () => Promise<T>): Promise<T> =>
+    retryPlatformFailures(attempt, {
+      area: "repo",
+      schedule: UPSTREAM_ONCE,
+      idempotent: service === "git-upload-pack",
+      kind: (error) => (error instanceof GitRequestTimeout ? "disconnected" : httpFailureKind(error)),
+      describe: (error) => ({
+        name: service,
+        status: error instanceof HttpAnswerError ? error.status : "network",
+        remote: input.remote,
+      }),
+    });
+  const answerOf = async (response: Response, service: string): Promise<Uint8Array> =>
+    readCapped(
+      response,
+      MAX_RESPONSE_BYTES,
+      new PackTooLargeError(packTooLarge(service, input.remote, MAX_RESPONSE_BYTES)),
+    );
+  const post = (service: string, body: Uint8Array<ArrayBuffer>): Promise<Uint8Array> =>
+    retried(service, () =>
+      inTime(service, async (signal) => answerOf(await send(service, body, signal), service)),
+    );
   let filterOffered: Promise<boolean> | undefined;
   const readFilterOffered = async (): Promise<boolean> => {
     const headers = new Headers({
@@ -1044,6 +1092,20 @@ export function createGitWireTransport(input: {
     },
     fetchPack: async (request: { wants: string[]; haves: string[] }): Promise<Uint8Array> =>
       demuxFetchResponse(await post("git-upload-pack", encodeFetchRequest(request))),
+    /** The same pack, never whole in memory, so no bound of an answer applies to it: for a pack
+     *  that goes on to another remote unread (`push`). Only the wait for the answer's start is
+     *  timed here and tried again; whoever reads the stream times the rest. */
+    fetchPackStream: async (request: {
+      wants: string[];
+      haves: string[];
+    }): Promise<ReadableStream<Uint8Array>> => {
+      const response = await retried("git-upload-pack", () =>
+        inTime("git-upload-pack", (signal) =>
+          send("git-upload-pack", encodeFetchRequest(request), signal),
+        ),
+      );
+      return (response.body || new Blob([]).stream()).pipeThrough(packOfFetchAnswer());
+    },
     tipOf: async (ref: string): Promise<string | undefined> =>
       parseLsRefs(await post("git-upload-pack", encodeLsRefsRequest([ref]))).find(
         (entry) => entry.name === ref,
@@ -1054,12 +1116,35 @@ export function createGitWireTransport(input: {
       parseLsRefs(await post("git-upload-pack", encodeLsRefsRequest([prefix]))).filter((entry) =>
         entry.name.startsWith(prefix),
       ),
+    /** A pack that is a stream is sent as it comes, once: its request ends when no part of it
+     *  moved, and then no answer came, for GIT_REQUEST_TIMEOUT_MS. */
     push: async (request: {
       newOid: string;
       oldOid: string;
-      pack: Uint8Array;
+      pack: Uint8Array | ReadableStream<Uint8Array>;
       ref: string;
-    }): Promise<string | null> =>
-      pushRefused(await post("git-receive-pack", encodeReceivePackRequest(request)), request.ref),
+    }): Promise<string | null> => {
+      const { pack } = request;
+      const service = "git-receive-pack";
+      if (pack instanceof Uint8Array)
+        return pushRefused(
+          await post(service, encodeReceivePackRequest({ ...request, pack })),
+          request.ref,
+        );
+      const head = encodeReceivePackRequest({ ...request, pack: new Uint8Array(0) });
+      const answer = await inTime(service, async (signal, moved) => {
+        const body = pack.pipeThrough(
+          new TransformStream<Uint8Array, Uint8Array>({
+            start: (controller) => controller.enqueue(head),
+            transform(part, controller) {
+              moved();
+              controller.enqueue(part);
+            },
+          }),
+        );
+        return answerOf(await send(service, body, signal), service);
+      });
+      return pushRefused(answer, request.ref);
+    },
   };
 }

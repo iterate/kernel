@@ -129,6 +129,72 @@ test("a pack over the cap says which remote, that a script cannot cut it, and wh
   expect(asked).toBe(1);
 });
 
+test("a pack that is fetched as a stream is the sideband's pack alone, wherever the answer's parts end, and goes into a push as it comes", async () => {
+  const pack = Uint8Array.from({ length: 190_000 }, (_, at) => at % 251);
+  const frame = (payload: Uint8Array) =>
+    Buffer.concat([Buffer.from((payload.length + 4).toString(16).padStart(4, "0")), payload]);
+  const sideband = (channel: number, payload: Uint8Array) =>
+    frame(Buffer.concat([Uint8Array.of(channel), payload]));
+  const answer = (...frames: Uint8Array[]) =>
+    Buffer.concat([frame(Buffer.from("packfile\n")), ...frames, Buffer.from("0000")]);
+  const whole = answer(
+    sideband(1, pack.subarray(0, 65_515)),
+    sideband(2, Buffer.from("progress")),
+    sideband(1, pack.subarray(65_515, 131_030)),
+    sideband(1, pack.subarray(131_030)),
+  );
+  let served: Uint8Array = whole;
+  let partSize = 1;
+  const pushed: Uint8Array[] = [];
+  const transport = createGitWireTransport({
+    remote: "https://git.example.com/repos/large",
+    authorization: null,
+    fetch: async (request) => {
+      if (request.url.endsWith("/git-receive-pack")) {
+        pushed.push(new Uint8Array(await request.arrayBuffer()));
+        return new Response(
+          Buffer.concat([frame(Buffer.from("unpack ok\n")), frame(Buffer.from("ok refs/heads/main\n"))]),
+        );
+      }
+      const parts: Uint8Array[] = [];
+      for (let at = 0; at < served.length; at += partSize)
+        parts.push(served.subarray(at, at + partSize));
+      return new Response(
+        new ReadableStream({
+          pull: (controller) =>
+            parts.length > 0 ? controller.enqueue(parts.shift()) : controller.close(),
+        }),
+      );
+    },
+  });
+  const asked = { wants: ["a".repeat(40)], haves: [] };
+  const read = async () =>
+    new Uint8Array(await new Response(await transport.fetchPackStream(asked)).arrayBuffer());
+  // a part ends inside a frame's length, inside a frame, and at a frame's end
+  for (partSize of [7, 65_519, 100_000, whole.length])
+    expect(Buffer.compare(await read(), pack), `parts of ${partSize}`).toBe(0);
+
+  partSize = 50_000;
+  const update = { oldOid: "0".repeat(40), newOid: "a".repeat(40), ref: "refs/heads/main" };
+  expect(await transport.push({ ...update, pack: await transport.fetchPackStream(asked) })).toBe(
+    null,
+  );
+  await transport.push({ ...update, pack });
+  // the stream's request is, byte for byte, the request of the same pack held whole
+  expect(Buffer.compare(pushed[0]!, pushed[1]!)).toBe(0);
+
+  // an answer that ends inside a frame, a fatal of the remote, and an answer with no pack
+  served = whole.subarray(0, 100_000);
+  await expect(read()).rejects.toThrow("truncated pkt-line stream");
+  await expect(
+    transport.push({ ...update, pack: await transport.fetchPackStream(asked) }),
+  ).rejects.toThrow("truncated pkt-line stream");
+  served = answer(sideband(1, pack.subarray(0, 10)), sideband(3, Buffer.from("out of memory\n")));
+  await expect(read()).rejects.toThrow("fetch failed: out of memory");
+  served = Buffer.from("0000");
+  await expect(read()).rejects.toThrow("the remote sent no pack");
+});
+
 test("a delta whose result passes what is left of a pack's total is refused by the total, not by a false object size", async () => {
   // a blob of 100 bytes, and an ofs-delta that copies all of it: 104 bytes declared, 100 more made
   const blob = new Uint8Array(100).fill(7);
