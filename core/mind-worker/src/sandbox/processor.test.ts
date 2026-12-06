@@ -172,6 +172,33 @@ test.for([
   expect({ ports }).toEqual({ ports: expected });
 });
 
+test("a sandbox whose stored state was reduced before holds existed is parked at its idle check", async () => {
+  vi.useFakeTimers({ now: 0, toFake: ["Date"] });
+  try {
+    const park = vi.fn(async () => true);
+    const sandbox = sandboxOf({ usedAt: async () => 0, park });
+    const appended = sandbox.log.stream.append(...started) as unknown as { offset: number }[];
+    const { holds: _holds, releasedAt: _releasedAt, ...before } = reduceProcessor(
+      sandbox.processor(),
+      started,
+    );
+    sandbox.storage.write(
+      SandboxContract.slug,
+      { reducerVersion: "1", reducedThroughOffset: appended.at(-1)!.offset },
+      before,
+      true,
+    );
+    const engine = sandbox.incarnation();
+    sandbox.log.engines.push(engine);
+    await engine.catchUpFromLog();
+    vi.setSystemTime(5 * MINUTE);
+    sandbox.log.stream.append({ type: "events.iterate.com/sandbox/idle-check", payload: {} });
+    await vi.waitFor(() => expect(park).toHaveBeenCalledTimes(1));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 // memoryStream stamps every event at the epoch, so a hold's clock starts there
 const at = (minutes: number) => new Date(minutes * MINUTE).toISOString();
 
@@ -288,6 +315,7 @@ function sandboxOf(check: Partial<SandboxCheckDeps> = {}) {
   return {
     path,
     log,
+    storage,
     processor,
     incarnation: () => new ProcessorEngine(processor(), { stream: log.stream, storage }),
     get schedules() {

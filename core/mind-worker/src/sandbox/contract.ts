@@ -176,7 +176,7 @@ export const SandboxContract = defineProcessorContract({
     SANDBOX_IDLE_CHECK,
     "events.iterate.com/itx/schedule-failed",
   ],
-  version: "1",
+  version: "2",
   description:
     "A sandbox: its creation and deletion, each start of its container (from a snapshot, or from an image: the one the start names, else the one the mind names on `/`, else the stack's), each snapshot of its writable root filesystem, each stop, and each command that ran.",
   events: {
