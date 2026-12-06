@@ -1105,8 +1105,8 @@ export class RepoFacet extends StreamProcessorDurableObject<
   // CAN OUTLIVE THE MIND THAT WROTE IT: a namespace that a destroy left (a stack from before the
   // namespace was a resource of it, or a destroy that did not hold) is adopted by the next deploy
   // of its stage, and a new mind then finds another mind's commits on main. Its birth's pull was
-  // refused as no fast-forward at every try, so the mind had no site for good (blenlo.com, 2 Dec
-  // 2026). With `overLeftover`, a main that this repo's facet never wrote (`#wroteMain`) is such
+  // refused as no fast-forward at every try, so the mind had no site for good (a customer's
+  // birth, 2 Dec 2026). With `overLeftover`, a main that this repo's facet never wrote (`#wroteMain`) is such
   // a leftover: the remote's commit replaces it, after the old main is kept as the branch
   // `leftover-<12 characters of its id>`, so nothing is lost; also when the remote's commit
   // contains the leftover, which is not looked for. A main that this mind wrote is
@@ -1141,11 +1141,8 @@ export class RepoFacet extends StreamProcessorDurableObject<
       return { status: "up-to-date", commitOid: ours, previousOid: ours };
     }
     const packAsked = { wants: [theirs], haves: ours ? [ours] : [] };
-    // A PACK THAT IS NOT READ IS NOT HELD: onto an unborn main, and over a leftover (set aside
-    // whatever the remote's history holds), the remote sends its whole history. One longer than
-    // the bound of a parse failed a birth (bimplo.com, 3 Dec 2026), and one over the bound of an
-    // answer too (/repos/kernel, 6 Dec 2026). So it goes from the remote into the push as a
-    // stream, under no bound. Every other pull's pack stops at ours and is read.
+    // A PACK THAT IS NOT READ IS NOT HELD: onto an unborn main and over a leftover the remote sends
+    // its whole history, which no bound of an answer or a parse may fail (a customer's birth did).
     const pack = !ours || leftover ? null : await remote.transport.fetchPack(packAsked);
     let keptAs: string | undefined;
     if (leftover) keptAs = await this.#keptAsBranch(path, artifacts, ours!);

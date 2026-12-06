@@ -1020,9 +1020,11 @@ export function createGitWireTransport(input: {
     const abandoned = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let moved!: () => void;
+    let done = false;
     const timedOut = new Promise<never>((_, reject) => {
       moved = () => {
         clearTimeout(timer);
+        if (done) return;
         timer = setTimeout(() => {
           abandoned.abort();
           reject(
@@ -1034,9 +1036,10 @@ export function createGitWireTransport(input: {
       };
     });
     moved();
-    return Promise.race([work(abandoned.signal, moved), timedOut]).finally(() =>
-      clearTimeout(timer),
-    );
+    return Promise.race([work(abandoned.signal, moved), timedOut]).finally(() => {
+      done = true;
+      clearTimeout(timer);
+    });
   };
   const retried = <T>(service: string, attempt: () => Promise<T>): Promise<T> =>
     retryPlatformFailures(attempt, {
