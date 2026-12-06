@@ -138,6 +138,9 @@ function lend(object: Record<string, unknown>): RpcTarget | null {
  *  five minutes in all, as `iterate tunnel` does: long enough for Wi-Fi to come back or a laptop to
  *  wake, short enough that a lend whose network is gone for good says so and exits. */
 const RECONNECT_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, ...Array(9).fill(30_000)];
+/** The least time a replaced connection is kept for the calls on it, when its sign-in's end is
+ *  sooner or not known: as daemon.ts `RETIRE_AFTER_MS`. */
+const RETIRE_AFTER_MS = 30_000;
 
 /** `iterate provide <file>`: lend the file's functions to the mind as `itx.<name>` until Ctrl-C.
  *  On every connection — the first, and each one `reconnect` opens after one closes or the lend
@@ -147,7 +150,8 @@ const RECONNECT_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, ...Array(9).fil
  *  `itx.<name>` is printed on stdout once live (with `report`, the states instead: --json). Only
  *  when every attempt to reconnect fails, or the mind refuses the key (`ProvideRefusal`), does it
  *  end, with an error. A connection whose sign-in is about to end is replaced before it does (THE
- *  HANDOVER, below), so the hourly end of a token costs no call. */
+ *  HANDOVER, below), and kept for the calls already on it until that end, so the hourly end of a
+ *  token costs no call. */
 export async function runProvide(input: {
   connection: MindConnection;
   reconnect: () => Promise<MindConnection>;
@@ -162,6 +166,8 @@ export async function runProvide(input: {
   endsAt?: () => number | undefined;
   /** how long before that end the next connection is made — a test's, `renewBeforeMs` otherwise */
   renewBeforeMs?: number;
+  /** the least time a replaced connection is kept — a test's, `RETIRE_AFTER_MS` otherwise */
+  retireAfterMs?: number;
   /** Optional context path to lend on (e.g. `/bridges/claude-shortcut`), keeping `/` free of slow RPCs. */
   context?: string;
   /** `--json`: each change of state (provide-state.ts); the human lines go to stderr regardless */
@@ -186,7 +192,8 @@ export async function runProvide(input: {
   process.once("SIGTERM", stop);
   /** Lend over one connection. `ended` says why it is no longer lent there: the connection closed,
    *  or the lend ended. Lending the name again over a newer connection ends this lend too, at the
-   *  mind: the newest lend of a name wins, and a call on its way is sent to it. */
+   *  mind: the newest lend of a name takes every call after it, and a call already on its way
+   *  through this one is answered over this connection while it lives. */
   const lendOver = async (connection: MindConnection, how: "first" | "again" | "renewed") => {
     const mind = connection.itx;
     const host = contextPath ? mind.cd(contextPath) : mind;
@@ -218,6 +225,8 @@ export async function runProvide(input: {
     return {
       connection,
       ended: Promise.race([lendEnded, connectionClosed]),
+      // a replaced lend's own end comes at the replacement: a retired connection waits for this
+      closed: connectionClosed,
       /** when this connection's sign-in ends, read as it was made */
       endsAt: input.endsAt?.(),
       [Symbol.dispose]() {
@@ -238,6 +247,20 @@ export async function runProvide(input: {
     ]);
     clearTimeout(timer);
     return waited;
+  };
+  const retiring = new Set<Disposable>();
+  const retire = (old: Awaited<ReturnType<typeof lendOver>>) => {
+    retiring.add(old);
+    const letGo = () => {
+      clearTimeout(timer);
+      if (retiring.delete(old)) old[Symbol.dispose]();
+    };
+    const timer = setTimeout(
+      letGo,
+      Math.max((old.endsAt ?? 0) - Date.now(), input.retireAfterMs ?? RETIRE_AFTER_MS),
+    );
+    timer.unref?.();
+    void old.closed.then(letGo);
   };
   const delaysMs = input.reconnectDelaysMs || RECONNECT_DELAYS_MS;
   // the first connection's refusal is the answer
@@ -282,8 +305,10 @@ export async function runProvide(input: {
             return null;
           });
           if (next) {
-            // the name is lent over the next connection now: this one's end is no disconnection
-            live[Symbol.dispose]();
+            // The name is lent over the next connection now, so this one's end is no
+            // disconnection. A call on its way through it, and the body of an answer it streams,
+            // still ride it: it goes when its sign-in ends, when the mind would close it anyway.
+            retire(live);
             live = next;
           } else live.endsAt = undefined; // kept until it closes, with no second try to renew
           continue;
@@ -325,6 +350,7 @@ export async function runProvide(input: {
     }
   } finally {
     live?.[Symbol.dispose]();
+    for (const old of retiring) old[Symbol.dispose]();
     process.removeListener("SIGINT", stop);
     process.removeListener("SIGTERM", stop);
   }

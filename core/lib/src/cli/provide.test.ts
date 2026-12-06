@@ -48,7 +48,7 @@ test("rpcTargetOf: nothing to lend is refused, saying why", () => {
   );
 });
 
-test("before a sign-in ends the name is lent over the next connection, and only then is the old one let go", async () => {
+test("before a sign-in ends the name is lent over the next connection, and the old one is kept for the calls on it until the mind closes it", async () => {
   using quiet = quietConsole();
   const happened: string[] = [];
   const first = connectionOf("first", happened);
@@ -61,16 +61,47 @@ test("before a sign-in ends the name is lent over the next connection, and only 
     name: "standIn",
     endsAt: () => ends.shift(),
     renewBeforeMs: 30,
+    retireAfterMs: 60_000,
     reconnectDelaysMs: [],
   });
   await second.lent;
-  // the old connection is let go after the new one lends, and its end is no disconnection
+  // the mind ends the old lend as the newer one lands: a call on its way still rides the old
+  // connection (6 Dec 2026: each handover of itx.claudeShortcut cut the call then on its way)
+  first.endLend("was returned (its pager closed)");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(happened).toEqual(["first lends", "second lends"]);
+  first.close();
   await first.disposed;
   expect(happened).toEqual(["first lends", "second lends", "first let go"]);
   expect(quiet.lines.join("\n")).not.toMatch(/disconnected|Reconnect/);
   // the end of the run: the second connection closes, and no reconnect is allowed here
   second.close();
   await expect(run).rejects.toThrow("itx.standIn disconnected and could not reconnect");
+});
+
+test("a replaced connection that the mind does not close is let go after the least time to keep it", async () => {
+  using _quiet = quietConsole();
+  const happened: string[] = [];
+  const first = connectionOf("first", happened);
+  const second = connectionOf("second", happened);
+  const ends = [Date.now() + 60, undefined];
+  const run = runProvide({
+    connection: first.connection,
+    reconnect: async () => second.connection,
+    file: { provide: () => ({ hello: () => "hello" }) },
+    name: "standIn",
+    endsAt: () => ends.shift(),
+    renewBeforeMs: 30,
+    retireAfterMs: 200,
+    reconnectDelaysMs: [],
+  });
+  await second.lent;
+  const lentAt = Date.now();
+  await first.disposed;
+  expect(Date.now() - lentAt).toBeGreaterThanOrEqual(150);
+  expect(happened).toEqual(["first lends", "second lends", "first let go"]);
+  second.close();
+  await expect(run).rejects.toThrow("could not reconnect");
 });
 
 test("when the next connection cannot be made, the present one is kept until it closes", async () => {
@@ -250,11 +281,12 @@ function cliConfig(baseUrl: string) {
 }
 
 /** A mind's connection as `runProvide` uses it, which says in `happened` when the name is lent over
- *  it and when it is let go. `close()` is the mind closing it. */
+ *  it and when it is let go. `close()` is the mind closing it; `endLend()`, the mind ending its lend. */
 function connectionOf(name: string, happened: string[], path = "/") {
   const lent = Promise.withResolvers<void>();
   const disposed = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<{ code: number; reason: string }>();
+  const lendEnded = Promise.withResolvers<string>();
   let over = false;
   const connection = {
     address: "example.com",
@@ -263,7 +295,7 @@ function connectionOf(name: string, happened: string[], path = "/") {
       provide: async () => {
         happened.push(`${name} lends`);
         lent.resolve();
-        return { lendEnded: () => new Promise<string>(() => {}), [Symbol.dispose]: () => {} };
+        return { lendEnded: () => lendEnded.promise, [Symbol.dispose]: () => {} };
       },
     },
     closed: closed.promise,
@@ -279,6 +311,7 @@ function connectionOf(name: string, happened: string[], path = "/") {
     lent: lent.promise,
     disposed: disposed.promise,
     close: () => closed.resolve({ code: 1008, reason: "the sign-in for this session ended" }),
+    endLend: (reason: string) => lendEnded.resolve(reason),
   };
 }
 
