@@ -199,6 +199,32 @@ test("a sandbox whose stored state was reduced before holds existed is parked at
   }
 });
 
+test("an idle check delivered in one batch with a later event still sets the next schedule", async () => {
+  vi.useFakeTimers({ now: Date.parse("2026-01-01T00:00:00Z"), toFake: ["Date"] });
+  try {
+    let used = Date.now();
+    const sandbox = sandboxOf({ usedAt: async () => used });
+    sandbox.log.stream.append(...started);
+    const engine = sandbox.incarnation();
+    sandbox.log.engines.push(engine);
+    await engine.catchUpFromLog();
+    await vi.waitFor(() =>
+      expect(sandbox.when("idle")).toEqual({ at: "2026-01-01T00:05:00.000Z" }),
+    );
+    vi.setSystemTime(Date.parse("2026-01-01T00:05:00Z"));
+    used = Date.parse("2026-01-01T00:04:00Z");
+    sandbox.log.stream.append(
+      { type: "events.iterate.com/sandbox/idle-check", payload: {} },
+      { type: "events.iterate.com/sandbox/port-exposed", payload: { port: 8080, name: "web" } },
+    );
+    await vi.waitFor(() =>
+      expect(sandbox.when("idle")).toEqual({ at: "2026-01-01T00:09:00.000Z" }),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 // memoryStream stamps every event at the epoch, so a hold's clock starts there
 const at = (minutes: number) => new Date(minutes * MINUTE).toISOString();
 
@@ -225,8 +251,6 @@ test("a held sandbox is not parked past its idle period, and is parked once rele
       type: "events.iterate.com/sandbox/use-released",
       payload: { key: "turn" },
     });
-    // apart: a check delivered in one batch with the release is no check of its own
-    await new Promise((settled) => setImmediate(settled));
     vi.setSystemTime(10 * MINUTE);
     sandbox.log.stream.append({ type: "events.iterate.com/sandbox/idle-check", payload: {} });
     await vi.waitFor(() => expect(park).toHaveBeenCalledTimes(1));

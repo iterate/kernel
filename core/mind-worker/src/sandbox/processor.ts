@@ -37,6 +37,8 @@ export class SandboxProcessor extends EntityLifecycleProcessor<SandboxState> {
    *  runs the check at the head of the log, which sets it. */
   #armed = false;
   #ticking = false;
+  /** A check asked for while catching up: a batch's caught-up call names only its last event. */
+  #due = false;
 
   constructor(
     contract: ProcessorContract<SandboxState>,
@@ -127,20 +129,23 @@ export class SandboxProcessor extends EntityLifecycleProcessor<SandboxState> {
   override processEvent(args: ProcessEventArgs<SandboxState>): undefined {
     super.processEvent(args);
     const { state, event, delivery, runInBackground } = args;
+    const failed =
+      event?.type === "events.iterate.com/itx/schedule-failed" && event.payload?.key === "idle";
+    // A new idle period counts from now: the old deadline may be past the new period.
+    const configured = event?.type === "events.iterate.com/sandbox/configured";
+    if (event?.type === SANDBOX_IDLE_CHECK || failed || configured) this.#due = true;
     if (!delivery.caughtUp) return;
+    const due = this.#due;
+    this.#due = false;
     if (!state.running || state.deletion) {
       // an idle check also cancels one an earlier incarnation set; a delete cancels in its teardown
-      if (this.#armed || event?.type === SANDBOX_IDLE_CHECK) {
+      if (this.#armed || due) {
         this.#armed = false;
         runInBackground(() => this.#cancel());
       }
       return;
     }
-    const failed =
-      event?.type === "events.iterate.com/itx/schedule-failed" && event.payload?.key === "idle";
-    // A new idle period counts from now: the old deadline may be past the new period.
-    const configured = event?.type === "events.iterate.com/sandbox/configured";
-    if (event?.type !== SANDBOX_IDLE_CHECK && this.#armed && !failed && !configured) return;
+    if (this.#armed && !due) return;
     if (this.#ticking) return;
     this.#ticking = true;
     this.#armed = true;
