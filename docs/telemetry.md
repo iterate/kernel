@@ -117,7 +117,7 @@ such a request. The boundary Worker has its invocation row as for any request, a
 in the same invocation: `{ event: "boundary.edge-cache-hit", host, path }`. The answer itself
 carries `x-iterate-edge-cache: hit`.
 
-### Nine examples
+### Nine examples, and two more
 
 Each ran on 22 Nov 2026 through the Telemetry Worker's own rewrite; the three that count
 `metrics` and invocations ran again on 4 Dec 2026, when their weights were put right.
@@ -154,6 +154,26 @@ What one trace did:
 ```ts
 await itx.telemetry.query(
   "SELECT startTime, serviceName, spanName, spanId, parentSpanId, durationMs, spanStatus FROM logs.traces WHERE traceId = '<traceId>' ORDER BY startTime",
+);
+```
+
+Which context a span is. A context's own calls (each of its Durable Object's entry methods, its
+alarm and its sockets) and `ItxEntrypoint.get` carry the context's path in
+`attributes['iterate.path']`. A span that the runtime opens under a call (a storage statement, a
+call out) carries no attribute of ours: it names its Durable Object by
+`attributes['cloudflare.durable_object.id']`, the same id as that object's entry spans. So read the
+heaviest objects first, then their paths (measured on 6 Dec 2026: `/task-files/task-board` and
+`/awake` made a quarter of the day's trace bytes; both ran that day, and a span outside any object
+is the row whose `object` is null):
+
+```ts
+await itx.telemetry.query(
+  "SELECT attributes['cloudflare.durable_object.id'] AS object, count() AS spans, sum(eventSizeBytes) AS bytes FROM logs.traces GROUP BY object ORDER BY bytes DESC LIMIT 10",
+  { hours: 1 },
+);
+await itx.telemetry.query(
+  "SELECT attributes['iterate.path'] AS path, attributes['cloudflare.durable_object.id'] AS object, count() AS spans FROM logs.traces WHERE attributes['iterate.path'] <> '' GROUP BY path, object ORDER BY spans DESC LIMIT 50",
+  { hours: 1 },
 );
 ```
 

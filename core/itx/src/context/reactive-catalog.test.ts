@@ -105,11 +105,11 @@ test("the six steps of the acceptance test, counted", () => {
   const outsideStatements = (statements() - before) / 500;
   expect(sub).toMatchObject({ frames: 0 });
   expect(catalog.counters).toMatchObject({ seeks });
-  // the write's own statements: one read of the row, one write of it, the revision, and for each
-  // of its five facts one entry out and one in, in the index of the order `active` alone
+  // the write's own statements: one read of the row, one write of it, the revision, and its five
+  // facts out in one statement and in in one, in the index of the order `active` alone
   expect({ closedStatements, outsideStatements }).toEqual({
-    closedStatements: 13,
-    outsideStatements: 13,
+    closedStatements: 5,
+    outsideStatements: 5,
   });
 
   // 6. the watcher goes away, four rows change, and it comes back with its cursor
@@ -170,15 +170,37 @@ test("a row's new activity writes the entries of one order, and a new fact one e
   expect(catalog.upsert(row(10, "open"))).toMatchObject({ changed: 0 });
   expect(catalog.counters.statements - before).toBe(1);
 
-  // new activity: a read, the row, the revision, and each entry of `active` out and in
+  // new activity: a read, the row, the revision, and every entry of `active` out in one statement
+  // and in in one
   before = catalog.counters.statements;
+  const ran: { query: string; params: unknown[] }[] = [];
+  object.failing.when = (query, params) => {
+    ran.push({ query, params });
+    return false;
+  };
   expect(catalog.upsert(row(11, "open"))).toMatchObject({ changed: 1 });
-  expect(catalog.counters.statements - before).toBe(3 + 2 * facts);
+  object.failing.when = undefined;
+  expect(catalog.counters.statements - before).toBe(3 + 2);
+  // the DELETE of many entries looks each up by the primary key, as one entry's did: no scan
+  const out = ran.find(({ query }) => query.startsWith("DELETE FROM rcat_fact_active"))!;
+  const plan = (
+    object.db.prepare(`EXPLAIN QUERY PLAN ${out.query}`).all(...(out.params as never[])) as {
+      detail: string;
+    }[]
+  ).map((step) => step.detail);
+  expect(plan.join("\n")).toMatch(/SEARCH rcat_fact_active USING PRIMARY KEY/);
+  expect(plan.join("\n")).not.toMatch(/SCAN rcat_fact_active/);
+  expect(
+    object.db.prepare("SELECT active_at, COUNT(*) AS n FROM rcat_fact_active GROUP BY active_at").all(),
+  ).toEqual([{ active_at: 11, n: facts }]);
 
   // one fact changes and the time stays: one entry out and one in, in each of the three indexes
   before = catalog.counters.statements;
   expect(catalog.upsert(row(11, "closed"))).toMatchObject({ changed: 1 });
   expect(catalog.counters.statements - before).toBe(3 + 2 * 3);
+  expect(
+    object.db.prepare("SELECT k, v FROM rcat_fact_path WHERE k = 'status'").all(),
+  ).toEqual([{ k: "status", v: "closed" }]);
   for (const table of ["rcat_fact_active", "rcat_fact_created", "rcat_fact_path"])
     expect(count(table), table).toEqual({ n: facts });
 });

@@ -667,13 +667,15 @@ export class SubscriptionDelivery {
 
   // The table never names an offset past the durable mark: memory may stand on a head ephemeral,
   // whose number a later incarnation can hand to a durable.
-  #adoptCursor(name: string, cursor: SubscriptionCursor, persist: boolean): void {
+  #adoptCursor(name: string, cursor: SubscriptionCursor, persist: boolean | "soon"): void {
     this.#deliveryRecordFor(name).cursor = cursor;
-    if (persist)
-      this.#stream.storage.writeSubscriptionCursor(name, {
-        ...cursor,
-        confirmedOffset: Math.min(cursor.confirmedOffset, this.#stream.highestDurableOffset()),
-      });
+    if (!persist) return;
+    const stored = {
+      ...cursor,
+      confirmedOffset: Math.min(cursor.confirmedOffset, this.#stream.highestDurableOffset()),
+    };
+    if (persist === "soon") this.#stream.storage.writeSubscriptionCursorSoon(name, stored);
+    else this.#stream.storage.writeSubscriptionCursor(name, stored);
   }
 
   async #pushEventBatch(
@@ -1519,8 +1521,10 @@ export class SubscriptionDelivery {
         )
           writes.push({ ...delivery, nextAttemptAtMs: now + CURSOR_DELIVERY_CALL_WATCHDOG_MS });
     }
-    // Durable before any call.
-    if (writes.length === 0) this.#persistFanOutCursor(name, fanOut);
+    // Durable before any call. A row that only moved past events it does not take is written with
+    // the turn's other such rows: a commit moves every follower of a busy log.
+    if (writes.length === 0)
+      this.#persistFanOutCursor(name, fanOut, calls.length === 0 && deadLetters.length === 0);
     else
       this.#stream.storage.transactionSync(() => {
         for (const delivery of writes) this.#writeFanOutDelivery(name, delivery);
@@ -1744,7 +1748,7 @@ export class SubscriptionDelivery {
   }
 
   // A dangling or paused row with a backlog keeps a probe time; a row with nothing to deliver keeps none.
-  #persistFanOutCursor(name: string, fanOut: FanOutRow): void {
+  #persistFanOutCursor(name: string, fanOut: FanOutRow, onlyMovedOn = false): void {
     const record = this.#deliveryRecordFor(name);
     const now = Date.now();
     const backlog =
@@ -1774,7 +1778,12 @@ export class SubscriptionDelivery {
       ...(nextAttemptAtMs !== undefined && { nextAttemptAtMs }),
       ...(probes > 0 && { parkedProbes: probes }),
     };
-    if (!jsonEqual(cursor, record.cursor || null)) this.#adoptCursor(name, cursor, true);
+    if (jsonEqual(cursor, record.cursor || null)) return;
+    const movedOnAlone =
+      onlyMovedOn &&
+      !!record.cursor &&
+      jsonEqual({ ...cursor, confirmedOffset: 0 }, { ...record.cursor, confirmedOffset: 0 });
+    this.#adoptCursor(name, cursor, movedOnAlone ? "soon" : true);
   }
 
   #writeFanOutDelivery(name: string, delivery: FanOutDeliveryRecord): void {

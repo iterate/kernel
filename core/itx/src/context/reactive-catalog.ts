@@ -1003,25 +1003,24 @@ export class ReactiveCatalog {
       const oldAt = old && keyOf(order, old)[0];
       const nextAt = next && keyOf(order, next)[0];
       const moved = oldAt !== nextAt;
+      // One statement for each side, whatever the number of facts: each statement is a span.
       const at = column && ` AND ${column} = ?`;
-      if (old)
-        for (const fact of oldFacts)
-          if (moved || !nextIds.has(factId(fact)))
-            this.#exec(
-              `DELETE FROM ${table} WHERE k = ? AND v = ?${at} AND path = ?`,
-              ...fact,
-              ...(column ? [oldAt] : []),
-              old.path,
-            );
-      if (next)
-        for (const fact of nextFacts)
-          if (moved || !oldIds.has(factId(fact)))
-            this.#exec(
-              `INSERT INTO ${table} (k, v, ${column && `${column}, `}path) VALUES (?, ?, ${column && "?, "}?)`,
-              ...fact,
-              ...(column ? [nextAt] : []),
-              next.path,
-            );
+      const out = old ? oldFacts.filter((fact) => moved || !nextIds.has(factId(fact))) : [];
+      if (old && out.length > 0)
+        this.#exec(
+          `DELETE FROM ${table} WHERE (k, v) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))${at} AND path = ?`,
+          JSON.stringify(out),
+          ...(column ? [oldAt] : []),
+          old.path,
+        );
+      const into = next ? nextFacts.filter((fact) => moved || !oldIds.has(factId(fact))) : [];
+      if (next && into.length > 0)
+        this.#exec(
+          `INSERT INTO ${table} (k, v, ${column && `${column}, `}path) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), ${column && "?, "}? FROM json_each(?)`,
+          ...(column ? [nextAt] : []),
+          next.path,
+          JSON.stringify(into),
+        );
     }
   }
 

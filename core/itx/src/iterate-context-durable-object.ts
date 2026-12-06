@@ -1502,11 +1502,13 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   /** The mind's catalog of its contexts, asked of the context that accepts their sockets. It
    *  records no wake: a list reads the rows and the sockets this object holds. */
   listContexts(options: ContextListOptions): ContextListing[] {
+    this.#nameActiveSpan();
     return this.#contextCatalog.list(options, awakeContexts(this.ctx));
   }
 
   /** Who watches what in the catalog, asked as `listContexts` is: it records no wake. */
   catalogWatches(options: { verify?: boolean; plans?: boolean }): CatalogWatches {
+    this.#nameActiveSpan();
     return this.#reactiveCatalog.watches(options);
   }
 
@@ -2199,6 +2201,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   /** Receives best-effort live activity push/pop notifications from `statelessResolverFor`.
    *  Root (`/`) and unborn or asleep contexts ignore notifications without touching storage. */
   reportActivity(rawReport: unknown): void {
+    this.#nameActiveSpan();
     if (
       this.#durableObjectAddress.path === "/" ||
       this.#stream.highestDurableOffset() === 0 ||
@@ -2218,6 +2221,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   }
 
   webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
+    this.#nameActiveSpan();
     // A context's summary: one durable row written, live activities kept on the socket attachment.
     if (isAwakeWebSocket(this.ctx, ws)) {
       const { path, activities: saidBefore } = awakeContextOf(ws);
@@ -2263,6 +2267,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   }
 
   webSocketClose(ws: WebSocket, code: number, reason: string): void {
+    this.#nameActiveSpan();
     // An awake socket that closed is off the list already: no wake record, no entry.
     if (isAwakeWebSocket(this.ctx, ws)) {
       // echoed, as fetch-upgrade.ts `handleWebSocketClose` says why

@@ -37,6 +37,7 @@ import {
 const EVENT_BODY_MAX_CHARS = 8 * 1024 * 1024;
 // In UTF-8 bytes as SQLite counts them. A page always carries at least one row.
 const READ_PAGE_BUDGET_BYTES = 8 * 1024 * 1024;
+const CURSORS_SOON_PER_STATEMENT = 500;
 export const READ_SCAN_BUDGET_ROWS = 5_000;
 export const READ_SCAN_BUDGET_BYTES = 8 * 1024 * 1024;
 const READ_SCAN_BATCH_ROWS = 1_000;
@@ -756,11 +757,11 @@ export class Stream {
     const versionFields = version && version > 1 ? { version, versionStartedAtOffset } : {};
 
     if (options.types === undefined && options.before === undefined) {
-      const { rows, nextRowDidNotFit } = this.storage.readEventPage(
-        floor,
-        limit,
-        READ_PAGE_BUDGET_BYTES,
-      );
+      // No durable row is past the mark: a reader at the head asks SQLite nothing.
+      const { rows, nextRowDidNotFit } =
+        floor >= highestDurableOffset
+          ? { rows: [], nextRowDidNotFit: false }
+          : this.storage.readEventPage(floor, limit, READ_PAGE_BUDGET_BYTES);
       const events = rows.map((row) => this.#parseStoredEvent(row));
       // An exact-`limit` page whose last row is the durable mark is at the head too.
       const lastOffset = events.length ? events[events.length - 1].offset : floor;
@@ -1084,6 +1085,20 @@ class StreamStorage {
   version = 1;
 
   readonly #deployId: string;
+  // A commit pumps every fan-out row of the context in one turn, and each reads the same page from
+  // the same offset: the page is read once. Kept for the turn alone (it may be 8 MB, and many
+  // objects share an isolate); any write of the log lets it go sooner.
+  #lastPage:
+    | {
+        afterOffset: number;
+        limit: number;
+        budgetBytes: number;
+        page: { rows: StoredEventRow[]; nextRowDidNotFit: boolean };
+      }
+    | undefined;
+  // Cursors of rows that only moved past events they do not take: written together, in one
+  // statement, after the turn (`writeSubscriptionCursorSoon`).
+  readonly #cursorsSoon = new Map<string, SubscriptionCursor>();
   constructor(storage: DurableObjectStorageSlice, deployId: string) {
     this.#deployId = deployId;
     this.#storage = storage;
@@ -1154,7 +1169,13 @@ class StreamStorage {
   }
 
   transactionSync<T>(closure: () => T): T {
-    return this.#storage.transactionSync(closure);
+    try {
+      return this.#storage.transactionSync(closure);
+    } catch (error) {
+      // a page read inside the transaction may hold rows that it undid
+      this.#lastPage = undefined;
+      throw error;
+    }
   }
 
   highestEventOffset(): number {
@@ -1166,6 +1187,7 @@ class StreamStorage {
 
   // A cut never splits a surrogate pair: a lone surrogate becomes U+FFFD on the SQLite TEXT bind.
   insertEvent(offset: number, serializedBody: string, idempotencyKey: string | null): void {
+    this.#lastPage = undefined;
     const storedKey = idempotencyKey ? this.#keyInVersion(idempotencyKey) : null;
     if (serializedBody.length <= EVENT_CHUNK_SIZE) {
       this.#sql.exec(
@@ -1210,6 +1232,25 @@ class StreamStorage {
   }
 
   readEventPage(
+    afterOffset: number,
+    limit: number,
+    budgetBytes: number,
+  ): { rows: StoredEventRow[]; nextRowDidNotFit: boolean } {
+    const last = this.#lastPage;
+    if (
+      last &&
+      last.afterOffset === afterOffset &&
+      last.limit === limit &&
+      last.budgetBytes === budgetBytes
+    )
+      return { rows: [...last.page.rows], nextRowDidNotFit: last.page.nextRowDidNotFit };
+    const page = this.#readEventPage(afterOffset, limit, budgetBytes);
+    if (!this.#lastPage) queueMicrotask(() => (this.#lastPage = undefined));
+    this.#lastPage = { afterOffset, limit, budgetBytes, page };
+    return { rows: [...page.rows], nextRowDidNotFit: page.nextRowDidNotFit };
+  }
+
+  #readEventPage(
     afterOffset: number,
     limit: number,
     budgetBytes: number,
@@ -1431,6 +1472,7 @@ class StreamStorage {
     }
     let deleted = 0;
     if (toDelete.length > 0) {
+      this.#lastPage = undefined;
       this.transactionSync(() => {
         for (const offset of toDelete) {
           this.#sql.exec("DELETE FROM event_chunks WHERE offset = ?", offset);
@@ -1455,6 +1497,7 @@ class StreamStorage {
   }
 
   listSubscriptionCursors(): [name: string, cursor: SubscriptionCursor][] {
+    this.#writeCursorsSoon();
     return this.#sql
       .exec<{ name: string; cursor: string }>("SELECT name, cursor FROM subscription_cursors")
       .toArray()
@@ -1462,6 +1505,7 @@ class StreamStorage {
   }
 
   writeSubscriptionCursor(name: string, cursor: SubscriptionCursor): void {
+    this.#cursorsSoon.delete(name);
     this.#sql.exec(
       "INSERT OR REPLACE INTO subscription_cursors (name, cursor) VALUES (?, ?)",
       name,
@@ -1469,7 +1513,35 @@ class StreamStorage {
     );
   }
 
+  /** For a cursor whose loss costs a read and no delivery: a row that moved past events it does not
+   *  take, and made no call. A death before the write reads those events again, and skips them
+   *  again. A later write or delete of the same row's cursor takes its place. */
+  writeSubscriptionCursorSoon(name: string, cursor: SubscriptionCursor): void {
+    if (this.#cursorsSoon.size === 0) queueMicrotask(() => this.#writeCursorsSoon());
+    this.#cursorsSoon.set(name, cursor);
+  }
+
+  #writeCursorsSoon(): void {
+    if (this.#cursorsSoon.size === 0) return;
+    const rows = [...this.#cursorsSoon].map(([name, cursor]) => [name, JSON.stringify(cursor)]);
+    this.#cursorsSoon.clear();
+    // In parts: a bound string of Durable Object SQLite is at most 8 MB, and a cursor row is some
+    // hundred characters, so one part is far below it however many rows a log has.
+    for (let start = 0; start < rows.length; start += CURSORS_SOON_PER_STATEMENT) {
+      const part = rows.slice(start, start + CURSORS_SOON_PER_STATEMENT);
+      try {
+        this.#sql.exec(
+          "INSERT OR REPLACE INTO subscription_cursors (name, cursor) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)",
+          JSON.stringify(part),
+        );
+      } catch (error) {
+        reportIssue("stream.cursors-soon", error, { cursors: part.length });
+      }
+    }
+  }
+
   deleteSubscriptionCursor(name: string): void {
+    this.#cursorsSoon.delete(name);
     this.#sql.exec("DELETE FROM subscription_cursors WHERE name = ?", name);
   }
 
@@ -1523,6 +1595,7 @@ class StreamStorage {
   }
 
   deleteEverySubscriptionRow(): void {
+    this.#cursorsSoon.clear();
     this.#sql.exec("DELETE FROM subscription_cursors");
     this.#sql.exec("DELETE FROM subscription_deliveries");
   }
