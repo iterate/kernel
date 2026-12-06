@@ -18,6 +18,7 @@ import { MINDS_ROOT_DESCRIPTION, mindsRoot } from "./context/minds.ts";
 import { gateOf } from "./context/held-verb-rules.ts";
 import { IMAGES_ROOT_DESCRIPTION, mindImages } from "./context/images.ts";
 import { r2Root } from "./context/r2.ts";
+import { CACHE_ROOT_DESCRIPTION, cacheRoot } from "./context/cache.ts";
 import {
   SECRETS_ROOT_DESCRIPTION,
   secretsRoot,
@@ -125,6 +126,12 @@ defineItxHost({
           has: (email: string) => env.DOOR.isMember(String(email)),
           list: () => env.DOOR.memberList(),
         }),
+      },
+      // At every context: an entry is the calling context's own, so a call reaches no other's.
+      cache: {
+        description: CACHE_ROOT_DESCRIPTION,
+        build: (scope) => cacheRoot(scope, config().mindId),
+        everyContext: true,
       },
       kv: {
         description:

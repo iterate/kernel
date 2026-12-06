@@ -2480,6 +2480,16 @@ export interface IterateContextApi {
    *  author: a narrowed fetch calls the mind's fetch with the request alone; it never hands on
    *  what else it was given. */
   fetch(request: Request, options?: { signFor: string }): Promise<Response>;
+  /** Cloudflare's cache, per data centre, for this mind and the calling context: a match and
+   *  put of text by key (loaded code has no `caches.default`). An entry may be gone at any time,
+   *  so it is never the only copy of anything; a workers.dev host keeps nothing. */
+  cache: {
+    match(key: string): Promise<{ body: string; contentType: string } | null>;
+    put(
+      key: string,
+      entry: { body: string; contentType: string; maxAge: number },
+    ): Promise<{ ok: true }>;
+  };
   kv: {
     get(key: string): Promise<string | null>;
     put(key: string, value: string): Promise<{ ok: true }>;
