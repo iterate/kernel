@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { errorCode } from "iterate/lib";
-import { COLUMNS, scoped } from "./query.ts";
+import { COLUMNS, refusalAsAnswer, scoped } from "./query.ts";
 
 const OWN = ["iterate-example-com-mind", "iterate-example-com-boundary"];
 const cut = (sql: string) => scoped(sql, { own: OWN, logs: OWN }, 1);
@@ -60,4 +60,16 @@ void test("a query that names its tables' columns, its own aliases and no column
     "SELECT current_date, 1, 'createdAt' FROM events",
   ])
     assert.equal(cut(sql).engine, "basin", sql);
+});
+
+void test("a refused query is an answer that holds the refusal, and any other failure is still thrown", async () => {
+  const answered = await refusalAsAnswer(() => cut("SHOW TABLES"));
+  assert.ok("refused" in answered);
+  assert.equal(answered.refused.code, "INVALID_INPUT");
+  assert.match(answered.refused.message, /^itx\.telemetry\.query: /);
+  assert.deepEqual(await refusalAsAnswer(async () => ({ rows: [] })), { rows: [] });
+  await assert.rejects(
+    refusalAsAnswer(async () => Promise.reject(new Error("no answer"))),
+    /no answer/,
+  );
 });

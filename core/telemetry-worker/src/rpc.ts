@@ -13,7 +13,7 @@ import { telemetryWorkerConfigOf } from "./config.ts";
 import type { Env } from "./env.ts";
 import { writeEventPoints } from "./event-points.ts";
 import { type EventsRow, eventsRow } from "./events-row.ts";
-import { MAX_ROWS, scoped } from "./query.ts";
+import { MAX_ROWS, refusalAsAnswer, scoped } from "./query.ts";
 import { type StoreRun, storeQuery } from "./store-query.ts";
 
 /** Plain sentence returned instead of an error when the stack holds no telemetry token, so it has
@@ -23,6 +23,10 @@ const TELEMETRY_TABLES_OFF =
 
 export class Telemetry extends WorkerEntrypoint<Env> implements TelemetryService {
   async query(...[sql, hours]: Parameters<TelemetryService["query"]>) {
+    return refusalAsAnswer(() => this.#query(sql, hours));
+  }
+
+  async #query(sql: string, hours?: number) {
     const config = telemetryWorkerConfigOf(this.env);
     const own = config.workerNamesThatQueriesReadWhole;
     const logs = config.workerNamesWhoseLogsQueriesRead;

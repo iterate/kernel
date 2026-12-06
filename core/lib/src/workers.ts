@@ -136,7 +136,7 @@ export interface Door {
    *  provided mind's Door and the home lab relay it for the mind that they are. */
   fetchForMind(signFor: string, request: Request): Promise<Response>;
   /** The mind's telemetry, through the telemetry Worker (`TelemetryService`). */
-  queryTelemetry(sql: string, hours?: number): Promise<TelemetryRows>;
+  queryTelemetry: TelemetryService["query"];
   sendEvents(events: StreamEvent[]): Promise<void>;
   writeMetrics(points: MetricPoint[]): Promise<void>;
 }
@@ -144,10 +144,14 @@ export interface Door {
 /** As workers-types' `AnalyticsEngineDataPoint` spells it. */
 export type MetricPoint = { indexes?: string[]; blobs?: string[]; doubles?: number[] };
 
+/** The mind throws the code with the message: a throw of the telemetry Worker or of the Door is
+ *  an exception row of that Worker, and a refused query is the asker's mistake. */
+export type TelemetryRefusal = { refused: { code: "INVALID_INPUT"; message: string } };
+
 /** It holds the warehouse's tokens, so the mind, which may be hostile, never holds one. */
 export interface TelemetryService {
   /** `hours` is 24 by default and at most 720; at most 1,000 rows. */
-  query(sql: string, hours?: number): Promise<TelemetryRows>;
+  query(sql: string, hours?: number): Promise<TelemetryRows | TelemetryRefusal>;
   sendEvents(events: StreamEvent[]): Promise<void>;
   /** For a mind with no metrics binding of its own, a home lab's. */
   writeMetrics(points: MetricPoint[]): Promise<void>;

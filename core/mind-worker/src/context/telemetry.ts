@@ -1,4 +1,5 @@
 import type { ItxHostRoot } from "core-itx";
+import { codedError } from "iterate/lib";
 import type { StreamEvent } from "iterate/stream/processor";
 import type { Door } from "iterate/workers";
 import { assertDeliveryCaller } from "./webhooks.ts";
@@ -9,8 +10,12 @@ export const telemetryRoots = (egress: () => Pick<Door, "queryTelemetry" | "send
       description:
         "the mind's telemetry as SQL, its last day unless `{ hours }` says: `telemetry.query(\"SELECT level, count() AS n FROM logs.workersLogs GROUP BY level\")` over one of Cloudflare's own datasets (`logs.workersLogs`, `logs.traces`, `logs.issues`, `events.workersInvocations`, `metrics`) with no token, or over the tables `events`, `logs` and `spans` when the stack has them",
       build: () => ({
-        query: (sql: string, options?: { hours?: number }) =>
-          egress().queryTelemetry(String(sql), options?.hours),
+        query: async (sql: string, options?: { hours?: number }) => {
+          const answered = await egress().queryTelemetry(String(sql), options?.hours);
+          if ("refused" in answered)
+            throw codedError(answered.refused.code, answered.refused.message);
+          return answered;
+        },
       }),
     },
     platformHook: {

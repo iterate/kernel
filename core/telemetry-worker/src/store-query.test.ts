@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
-import { errorCode } from "iterate/lib";
+import { codedError, errorCode } from "iterate/lib";
+import type { TelemetryService } from "iterate/workers";
 import { proveTheCut, storeQuery } from "./store-query.ts";
 
 // rpc.ts extends `WorkerEntrypoint`, which only the Workers runtime serves
@@ -275,10 +276,12 @@ void test("Telemetry.query reads `metrics` on the binding with no token, and say
   answer = async () => ({ data: Array.from({ length: 1_000 }, (_, n) => ({ n })), rows: 1_000 });
   assert.equal((await telemetry.query("SELECT 1 AS n FROM logs.traces")).truncated, true);
 
+  await assert.rejects(refusal(telemetry.query("SHOW TABLES")), /one SELECT only/);
+
   // over 8 MiB of JSON: refused, with no rows
   answer = async () => ({ data: [{ text: "x".repeat(8 * 1024 * 1024) }], rows: 1 });
   await assert.rejects(
-    telemetry.query("SELECT message AS text FROM logs.workersLogs"),
+    refusal(telemetry.query("SELECT message AS text FROM logs.workersLogs")),
     (error: unknown) =>
       errorCode(error) === "INVALID_INPUT" && /select fewer columns or rows/.test(String(error)),
   );
@@ -322,7 +325,7 @@ void test("Telemetry.query reads `metrics` on the binding with no token, and say
       answer = async () => {
         throw Object.assign(new Error(words), { retryable: false, code: 1234 });
       };
-      await assert.rejects(telemetry.query("SELECT 1 FROM logs.traces"), (error: unknown) => {
+      await assert.rejects(refusal(telemetry.query("SELECT 1 FROM logs.traces")), (error: unknown) => {
         const text = String((error as Error).message);
         const said = `. Cloudflare's Analytics SQL said: ${words} (docs/telemetry.md)`;
         return (
@@ -368,7 +371,7 @@ void test("Telemetry.query reads `metrics` on the binding with no token, and say
       answer = async () => {
         throw Object.assign(new Error(words), { retryable, code: 1234 });
       };
-      await assert.rejects(telemetry.query("SELECT 1 FROM metrics"), (error: unknown) => {
+      await assert.rejects(asked(!retryable, telemetry.query("SELECT 1 FROM metrics")), (error: unknown) => {
         assert.equal((error as Error).message, ours);
         return true;
       });
@@ -416,7 +419,7 @@ void test("Telemetry.query over the tables says R2 SQL's refusal in a fixed sent
       globalThis.fetch = async () =>
         Response.json({ success: false, errors: [{ code: 40001, message: words }] }, { status });
       await assert.rejects(
-        telemetry.query("SELECT count(*) FROM events", 1),
+        asked(code !== undefined, telemetry.query("SELECT count(*) FROM events", 1)),
         (error: unknown) => errorCode(error) === code && (error as Error).message === ours,
       );
     }
@@ -495,7 +498,7 @@ void test("Telemetry.query over the tables says why R2 SQL refused, in a sentenc
       ],
     ] as const) {
       globalThis.fetch = async () => Response.json({ success: false, ...body }, { status: 400 });
-      await assert.rejects(telemetry.query("SELECT count(*) FROM events", 1), (error: unknown) => {
+      await assert.rejects(refusal(telemetry.query("SELECT count(*) FROM events", 1)), (error: unknown) => {
         assert.equal(errorCode(error), "INVALID_INPUT");
         assert.equal(
           (error as Error).message,
@@ -527,7 +530,7 @@ void test("Telemetry.query over the tables says why R2 SQL refused, in a sentenc
     // an empty body adds nothing
     globalThis.fetch = async () => new Response("", { status: 400 });
     await assert.rejects(
-      telemetry.query("SELECT count(*) FROM events", 1),
+      refusal(telemetry.query("SELECT count(*) FROM events", 1)),
       /^Error: itx\.telemetry\.query: R2 SQL refused the query \(HTTP 400\) \(docs\/telemetry\.md\)$/,
     );
   } finally {
@@ -535,6 +538,14 @@ void test("Telemetry.query over the tables says why R2 SQL refused, in a sentenc
     console.log = log;
   }
 });
+
+const refusal = async (answer: Promise<Awaited<ReturnType<TelemetryService["query"]>>>) => {
+  const answered = await answer.catch(() => assert.fail("a refusal is an answer, not a throw"));
+  if (!("refused" in answered)) return answered;
+  throw codedError(answered.refused.code, answered.refused.message);
+};
+const asked = (refused: boolean, answer: Parameters<typeof refusal>[0]) =>
+  refused ? refusal(answer) : answer;
 
 function stackVariables() {
   return {

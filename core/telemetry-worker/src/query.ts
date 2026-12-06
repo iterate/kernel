@@ -1,5 +1,6 @@
 import { parse, toSql, type QNameMapped, type Statement } from "pgsql-ast-parser";
-import { codedError } from "iterate/lib";
+import { codedError, errorCode } from "iterate/lib";
+import type { TelemetryRefusal } from "iterate/workers";
 
 // Basin SQL bills the bytes it scans, and only `__ingest_ts`, the partition, narrows a scan.
 const MAX_HOURS = 720;
@@ -248,4 +249,13 @@ function refused(why: string) {
     "INVALID_INPUT",
     `itx.telemetry.query: ${why} (one SELECT over events, logs and spans, or over one of Cloudflare's datasets; docs/telemetry.md)`,
   );
+}
+
+export async function refusalAsAnswer<T>(run: () => T | Promise<T>): Promise<T | TelemetryRefusal> {
+  try {
+    return await run();
+  } catch (error) {
+    if (errorCode(error) !== "INVALID_INPUT" || !(error instanceof Error)) throw error;
+    return { refused: { code: "INVALID_INPUT", message: error.message } };
+  }
 }

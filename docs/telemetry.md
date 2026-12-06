@@ -109,7 +109,9 @@ that a query answers stay cut, and the words are never logged. A refused query t
 sampled dataset (use `APPROX_MAX` or `APPROX_MIN`), a column that the dataset does not have, a
 function that Analytics SQL does not support, a time range over what one query reads, or a
 subquery. Any other refusal says "refused the query", with Cloudflare's numeric code when it has
-one. A failure that may pass when asked again keeps workerd's `retryable` stamp.
+one. A failure that may pass when asked again keeps workerd's `retryable` stamp. A refusal
+is the telemetry Worker's answer, which the mind throws to the caller: it is no exception row of
+the telemetry Worker or of the Boundary, and a failure still is.
 
 **Approval.** `itx.telemetry.query` is the platform's alone, under that one name: no rule of the
 template points it away, so an approval rule that names it holds every call of that name.
@@ -192,7 +194,8 @@ await itx.telemetry.query(
 ```
 
 The platform's own issues, by context path (`reportIssue`, `core/lib/src/lib.ts`: a line's fields
-are its `attributes`). A context's own issue names its `path`. A line that the Workers runtime
+are its `attributes`, so a line is found by its name with `attributes['event'] = '<name>'`, not by
+`message`). A context's own issue names its `path`. A line that the Workers runtime
 writes itself (an invocation's log, "Worker exceeded CPU time limit", "… your Worker's code had
 hung") names no context, and no code of ours can add to it: it names its Worker, its entrypoint
 (`attributes['$workers.entrypoint']`) and its call (`attributes['$workers.event.rpcMethod']`, or
