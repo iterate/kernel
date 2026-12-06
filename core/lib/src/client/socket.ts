@@ -14,7 +14,7 @@ const RETRY_DELAYS_MS: readonly number[] = [250, 500, 1_000, 2_000, 4_000, 8_000
 
 /** How long one attempt may take to open. A handshake that neither opens nor closes is a failed
  *  attempt too, closed and tried again like any other: without a bound the page waits on it for as
- *  long as the browser does, behind a spinner that never ends (a Dash spec sat 30 s after its
+ *  long as the browser does, behind a spinner that never ends (a browser spec sat 30 s after its
  *  sign-in's `POST /api` answered, with no `/api` upgrade ever reaching the Worker, 2026-09-24).
  *  A healthy upgrade opens in well under a second. */
 const HANDSHAKE_TIMEOUT_MS = 10_000;

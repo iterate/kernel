@@ -1,5 +1,5 @@
 // client/event-log.ts — a context's log held in memory, the log half of `useIterateContext`
-// (client/react.tsx), framework-free like client/live-state.ts. Subscribe first, then read: every
+// framework-free like client/live-state.ts. Subscribe first, then read: every
 // committed event (or `consumes`) the subscription pushes and every page the reads return merge into
 // ONE array sorted by offset, deduped by offset, published at most once per animation frame.
 //

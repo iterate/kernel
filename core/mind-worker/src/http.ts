@@ -196,7 +196,7 @@ async function skeletonChecks(request: Request, env: Env, controlPlaneOrigin: st
     /** The boundary removes a cookie on the control-plane hostname. */
     cookieReached: request.headers.has("cookie"),
     egressFetchStatus: (await door.fetch(new Request("https://example.com/"))).status,
-    // the issuer's own document: its `/` is a redirect to the Dash
+    // the issuer's own document: its `/` redirects to the mind's home URL
     authThroughEgressStatus: (
       await door.fetch(new Request(`${controlPlaneOrigin}/.well-known/oauth-authorization-server`))
     ).status,

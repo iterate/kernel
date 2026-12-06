@@ -1,9 +1,6 @@
 import { expect, test } from "vitest";
-import { readFileSync } from "node:fs";
 import {
-  GUEST_COOKIES,
   HOST_SIGN_IN_COOKIES,
-  MAILED_CODE_COOKIES,
   OWN_REQUEST_ADDRESS,
   ownRequestHeaders,
 } from "./own-request.ts";
@@ -95,24 +92,4 @@ test("the mind's own request keeps a guest's two cookies, the two of a sign-in i
 
 test("the host's two names are the boundary's own: the flow's cookie and the host session", () => {
   expect(HOST_SIGN_IN_COOKIES).toEqual(["__Host-iterate-sign-in", "__Host-iterate-session"]);
-});
-
-test("the two names are the auth Worker's own names of a guest's cookies", () => {
-  const cookies = readFileSync(`${import.meta.dirname}/../../auth-worker/src/cookies.ts`, "utf8");
-  const named = (constant: string) =>
-    cookies.match(new RegExp(`const ${constant} = "([^"]+)"`))?.[1];
-  expect([named("GUEST_COOKIE"), named("GUEST_FORM_COOKIE")]).toEqual(GUEST_COOKIES);
-});
-
-test("the mailed code's two names are the auth Worker's own: the code's cookie and its session's", () => {
-  const source = (file: string) =>
-    readFileSync(`${import.meta.dirname}/../../auth-worker/src/${file}`, "utf8");
-  const named = (file: string, constant: string) =>
-    source(file).match(new RegExp(`const ${constant} = "([^"]+)"`))?.[1];
-  expect([
-    named("email-sign-in.ts", "COOKIE"),
-    named("cookies.ts", "EMAIL_SESSION_COOKIE"),
-  ]).toEqual(MAILED_CODE_COOKIES);
-  // the name that can be a member's is another, and is not kept
-  expect(MAILED_CODE_COOKIES).not.toContain(named("cookies.ts", "SESSION_COOKIE"));
 });

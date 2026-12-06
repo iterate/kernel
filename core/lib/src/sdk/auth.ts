@@ -216,8 +216,7 @@ export const auth = {
    *  `cd(path).provide(name, target, { onlyFromItself: true })` lends a live stub of the page
    *  to the context under the person's own page name alone, `<whoami().pageName>.<tab>`
    *  (`itx.page.<person>`; a guest's person is `guest_<id>`), so the context's agent reaches a guest's page as it
-   *  reaches a member's. Nothing else (core/configs/default/people.md, "A live view of one
-   *  context"). The session ends when the sign-in does.
+   *  reaches a member's. Nothing else. The session ends when the sign-in does.
    *
    *  `admits` names a facet of that context whose person method `admits()` says whether the
    *  person still reaches it. For a person who is no member, the platform asks it before each

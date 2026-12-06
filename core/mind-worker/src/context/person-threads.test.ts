@@ -234,32 +234,23 @@ test(
   },
 );
 
-// The UI library's feed of an agent finds the view of the agent's kind by these reads
-// (/repos/stdlib ui/react/agent-kind-view/kinds.ts): a guest's socket answers them by the names that
-// a member's `itx` has, so no page wraps the socket to answer them from a route of its app.
 test(
-  "a guest reads the kinds' table, a kind's file and the view module that it imports, and no other key or file of the mind",
+  "a guest reads the kv keys and repo files declared in person/reads, and no other key or file of the mind",
   { timeout: 60_000 },
   async () => {
     await using runtime = await mind();
     const guest = session<View>(runtime, "/guest").itx;
-    expect(JSON.parse((await guest.kv.get("agent-kinds"))!)).toEqual({
-      agent: "agent-kinds/agent.ts",
-    });
-    await expect(guest.kv.get("a-licence-key")).rejects.toThrow(/reads "agent-kinds" alone/);
+    expect(JSON.parse((await guest.kv.get("public-key"))!)).toEqual({ ok: true });
+    await expect(guest.kv.get("a-licence-key")).rejects.toThrow(/listed in "person\/reads" alone/);
 
-    const config = guest.repos.get("/repos/config");
-    const stdlib = guest.repos.get("/repos/stdlib");
-    expect(await config.readFile("agent-kinds/agent.ts")).toContain("agentView");
-    expect(await stdlib.readFile("agent-kinds/agent.view.ts")).toContain("function agentView");
-    await expect(config.readFile("worker.ts")).rejects.toThrow(
-      /not "worker.ts" of "\/repos\/config"/,
-    );
-    await expect(stdlib.readFile("agent-kinds/agent.ts")).rejects.toThrow(/a kind's file/);
-    // the same reads from the view that `cd` answers, which is the context's own
-    expect(await guest.cd(ROOM).kv.get("agent-kinds")).toContain("agent-kinds/agent.ts");
-    // the fixture hosts no facet: the read reaches the kernel, whose answer that is
-    await expect(guest.facets.get("widgets").snapshot()).rejects.toThrow(/widgets/);
+    const app = guest.repos.get("/repos/app");
+    const lib = guest.repos.get("/repos/lib");
+    expect(await app.readFile("main.ts")).toContain("export const main");
+    expect(await lib.readFile("view.ts")).toContain("function view");
+    await expect(app.readFile("worker.ts")).rejects.toThrow(/not "worker.ts" of "\/repos\/app"/);
+    await expect(lib.readFile("private.ts")).rejects.toThrow(/listed in "person\/reads" alone/);
+    expect(await guest.cd(ROOM).kv.get("public-key")).toContain("true");
+    await expect(guest.facets.get("missing").snapshot()).rejects.toThrow(/missing/);
   },
 );
 
@@ -270,28 +261,27 @@ test(
     await using runtime = await mind();
     const member = session<Member>(runtime, "/member").itx;
     const room = member.cd(ROOM);
-    await room.processors.enable("canvas", { repo: "/repos/canvas", facet: "canvas" });
+    await room.processors.enable("board", { repo: "/repos/board", facet: "board" });
     const tip = "aaaaabbbbbccccc111112222233333aaaaabbbbb";
     expect(await room.processors.list()).toEqual([
       expect.objectContaining({
-        name: "canvas",
+        name: "board",
         consumes: ["demo/never"],
         hostedFacet: {
-          name: "canvas",
-          className: "Canvas",
-          mainModule: "canvas.ts",
-          cacheKey: `/repos/canvas@${tip}`,
+          name: "board",
+          className: "Board",
+          mainModule: "board.ts",
+          cacheKey: `/repos/board@${tip}`,
           restarts: 0,
         },
       }),
     ]);
-    // the same declaration at the same commit again appends nothing
     const before = (await room.readEvents(0, 100)).events.length;
-    await room.processors.enable("canvas", { repo: "/repos/canvas", facet: "canvas" });
+    await room.processors.enable("board", { repo: "/repos/board", facet: "board" });
     expect((await room.readEvents(0, 100)).events).toHaveLength(before);
     await expect(
-      room.processors.enable("canvas", { repo: "/repos/config", facet: "canvas" }),
-    ).rejects.toThrow(/package\.json of \/repos\/config at .* declares no "iterate"/);
+      room.processors.enable("board", { repo: "/repos/app", facet: "board" }),
+    ).rejects.toThrow(/package\.json of \/repos\/app at .* declares no "iterate"/);
   },
 );
 
@@ -406,31 +396,19 @@ test(
   },
 );
 
-// WHAT A FRAME DRAWS (core/itx/src/person-context.ts): a guest follows the commit facts of a repo
-// whose file the context's frame draws, live, and nothing else of any repo.
 test(
-  "a guest follows the commit facts of a repo whose file the frame draws, and of no other repo, no other type and not after the widget closed",
+  "a guest follows live commit-completed facts of a repo, and no other type, read or write",
   { timeout: 60_000 },
   async () => {
     await using runtime = await mind();
     const member = session<Member>(runtime, "/member").itx;
-    await member.cd(ROOM).append({
-      type: "events.iterate.com/agent-ui/widget-shown",
-      payload: { key: "w", src: "/repos/demo/widgets/w.html" },
-    });
     const guest = session<View>(runtime, "/guest").itx;
     const commits: Event[] = [];
     const follow = (repo: string, consumes = [COMMIT_COMPLETED]) =>
       guest
         .cd(repo)
         .subscribe({ consumes, target: (events) => void commits.push(...(events as Event[])) });
-    // the frame's state takes the widget a moment after its fact
-    await until(() =>
-      follow("/repos/demo").then(
-        () => true,
-        () => false,
-      ),
-    );
+    await follow("/repos/demo");
     await member.cd("/repos/demo").append({ type: "demo/said", payload: { n: 1 } });
     await member.cd("/repos/demo").append({ type: COMMIT_COMPLETED, payload: { n: 2 } });
     await until(() => commits.length > 0);
@@ -438,20 +416,9 @@ test(
       [COMMIT_COMPLETED, 2],
     ]);
 
-    await expect(follow("/repos/other")).rejects.toThrow(/draws none of "\/repos\/other"/);
     await expect(follow("/repos/demo", ["*"])).rejects.toThrow(/commit-completed" of a repo alone/);
     await expect((guest.cd("/repos/demo") as unknown as View).readEvents(0, 100)).rejects.toThrow();
     await expect(guest.cd("/repos/demo").append({ type: COMMIT_COMPLETED })).rejects.toThrow();
-
-    await member
-      .cd(ROOM)
-      .append({ type: "events.iterate.com/agent-ui/widget-closed", payload: { key: "w" } });
-    await until(() =>
-      follow("/repos/demo").then(
-        () => false,
-        () => true,
-      ),
-    );
   },
 );
 
@@ -578,7 +545,6 @@ async function mind() {
             IterateContextDurableObject: { type: "durable-object", storage: "sqlite" },
             ItxEntrypoint: { type: "worker" },
             Roster: { type: "durable-object", storage: "sqlite" },
-            Frame: { type: "durable-object", storage: "sqlite" },
           },
         },
       },

@@ -77,7 +77,7 @@ export type ResolveOptions = {
 };
 
 // For a source whose package.json names no `main`, in order: a config repo seeded without `main`,
-// and iterate/agents' AI transport source.
+// and loaded worker source.
 const ENTRY_FILES = ["worker.ts", "worker.js", "index.ts", "index.js"];
 
 // esm.sh's bundler cannot find these, and refuses (404) a package that imports one unless it is named
@@ -581,7 +581,7 @@ export async function resolveModules(
       edits.push({ ...edit, specifier: relativeSpecifier(name, target) });
     }
     // workerd's `import.meta` is empty: an author's module that reads it gets the `url` it has in
-    // Node or a bundler, `file:///<its path in the source>` (iterate/agents/kinds `makeAgentKind`).
+    // Node or a bundler, `file:///<its path in the source>`.
     const url = hasImportMeta
       ? `import.meta.url = ${JSON.stringify(new URL(path, "file:///").href)}; `
       : "";

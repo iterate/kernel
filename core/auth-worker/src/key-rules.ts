@@ -38,8 +38,7 @@ export const underPaths = (path: string, paths: readonly string[] | undefined) =
 
 const SERVICE_PATHS_ROOT = "/integrations/";
 
-/** THE NAME THAT A READER IN THE MIND TRUSTS iterate Cloud BY (core/configs/default
- *  cloud-deliveries.ts), so no service gets it for the asking on `/keys/enrol`. It goes only with
+/** THE NAME THAT A READER IN THE MIND TRUSTS iterate Cloud BY, so no service gets it for the asking on `/keys/enrol`. It goes only with
  *  `cloud`, the Cloud's origin, and only to the key that this origin publishes at
  *  `<cloud>/.well-known/iterate-cloud` (./cloud-key.ts). No config of the stack names a Cloud: the
  *  link names the origin, the consent page shows it, and the member's passkey signs it. */
@@ -299,8 +298,7 @@ export function scopePlainly({ paths, provide }: Pick<ServiceKeyRequest, "paths"
 
 /** THE CONSENT PAGE'S FIRST WORDS FOR iterate Cloud's KEY. The Cloud's host is what the member
  *  must recognise, so it names the asker; the link's label never does. A key of the Cloud's is
- *  trusted further than any other service's: what it adds, the mind reads as the providers' own
- *  (core/configs/default cloud-deliveries.ts). */
+ *  trusted further than any other service's: what it adds, the mind reads as the providers' own. */
 export function cloudPlainly(cloud: string, mind: string) {
   const host = new URL(cloud).host;
   return {

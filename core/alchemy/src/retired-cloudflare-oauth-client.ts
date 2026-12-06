@@ -1,8 +1,7 @@
 // retired-cloudflare-oauth-client.ts — A STACK'S OWN OAUTH CLIENT AT CLOUDFLARE, AS A ROW OF THE
 // STATE TO DROP. A stack's state may hold one private OAuth client of the mind's account, with its
 // secret, as a resource of the type `Iterate.CloudflareOAuthClient`. The stack declares no such
-// client: a mind connects to Cloudflare through Cloudflare's MCP server, as its own client
-// (core/configs/default/cloudflare.ts).
+// client: a mind connects to Cloudflare through Cloudflare's MCP server, as its own client.
 //
 // A ROW WITH NO PROVIDER FAILS THE DEPLOY. Alchemy plans a delete for each row that the program no
 // longer declares, and dies when no provider is registered for the row's type (alchemy

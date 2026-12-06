@@ -1,5 +1,4 @@
-// share-asker.ts — the K0 spike of a share's session (designs/the-frame-shares-and-the-session-call.md
-// of the task board, version 4, 1.1), run in workerd by ../share-asker.test.ts and on Cloudflare by
+// share-asker.ts — a share's session fixture, run in workerd by ../share-asker.test.ts and on Cloudflare by
 // ../../../scripts/share-asker-deployed.ts. One Worker that runs the kernel (core-itx) with a
 // loader, as the mind's own, and ends two kinds of session:
 //   /member                       a member's, as a page's `/itx` has it

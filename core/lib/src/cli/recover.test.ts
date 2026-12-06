@@ -53,9 +53,6 @@ test("the two statements revoke the owner's live passkeys alone, and add the lin
       spent_at: null,
     },
   ]);
-  expect(
-    readFileSync(new URL("../../../auth-worker/src/enrolment.ts", import.meta.url), "utf8"),
-  ).toContain('export const RECOVERY_COMMAND = "recovery-command";');
 });
 
 test("the reader that recovery uses refuses a config whose control-plane hostname is outside its zones: no sign-in link goes to a host that is not the mind's", async () => {

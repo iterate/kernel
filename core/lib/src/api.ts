@@ -283,7 +283,7 @@ export type StackClientName = { stack: "cloudflare" };
 
 /** CLOUDFLARE'S OWN OAUTH SERVER, the one behind its dashboard: where a connect through a client
  *  that a member made in the account asks and exchanges, and where its token may go. The default
- *  template connects through Cloudflare's MCP server instead (core/configs/default/cloudflare.ts);
+ *  mind connects through Cloudflare's MCP server instead;
  *  a config of a mind's own that still connects here is held to the vault's own ceiling for
  *  Cloudflare, reads alone, as every connect to Cloudflare is. */
 export const CLOUDFLARE_OAUTH = {
@@ -1981,7 +1981,7 @@ export type SandboxHandle = InvokeHandle & {
    *  only, unless `public: true`. A PUBLIC PORT LETS ANY VISITOR START THAT ONE CONTAINER AND KEEP IT
    *  RUNNING, with no bound on how often: each request is a use. NEVER PUT A SECRET IN `command`: the
    *  sandbox's log keeps it. `name` is a DNS label that no other fetch route takes and is not
-   *  `iterate`, `auth`, `dash`, `docs` or `voice`; a name that an app of the mind's own serves takes
+   *  `iterate` or `auth`; a name that an app of the mind's own serves takes
    *  that host until `unexposePort`, because a fetch route is served before the mind's code. Only a
    *  context that the sandbox is beneath, and that may set a fetch route on `/`, exposes a port. A
    *  second call with the same port and name replaces the command and who may reach it. An idle
@@ -2939,7 +2939,7 @@ export interface IterateContextApi {
       mcpSubscription?: string;
     }): InvokeHandle;
   };
-  /** ANOTHER MIND THAT LETS THIS ONE IN (core/configs/default/minds.md), as a row's target:
+  /** ANOTHER MIND THAT LETS THIS ONE IN, as a row's target:
    *  `minds.get("<domain>").deliverEvents` (or `deliverEvent` on a fan-out row) signs each event
    *  with this mind's key and posts it to that mind, which adds it under
    *  `/minds/<this mind><the event's path>`. `minds.get("<domain>").at("<path>").deliverEvents`

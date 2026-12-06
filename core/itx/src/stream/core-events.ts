@@ -1,4 +1,4 @@
-// Keep this a leaf module (zod only): the dash bundles the Mind contract that names this
+// Keep this a leaf module (zod only): browser clients bundle the Mind contract that names this
 // catalog, so it must not pull core-processor.ts into a client.
 import { z } from "zod";
 

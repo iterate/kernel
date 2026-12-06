@@ -10,8 +10,6 @@
 //             for a view asked after its request's time. It answers what the view did.
 //   a first-party facet `roster` whose live state holds each person who joined with their address
 //             (`Roster`): what a guest reads of a facet's live state.
-//   a first-party facet `frame` whose state holds where each open widget was shown (`Frame`), as
-//             /repos/stdlib frame-facet.ts has it: what a guest's follow of a repo asks.
 // The host says which contexts were born (`/born`): the kernel asks it for the birth events of
 // each one, in the batch of its birth record.
 import { WorkerEntrypoint } from "cloudflare:workers";
@@ -34,26 +32,31 @@ const born: string[] = [];
 // The mind's key-value strings and repos, as the mind's own host has the two roots
 // (core/mind-worker/src/itx-host.ts `kv`, library.ts `repos`): what a person's view reads of them.
 const KV: Record<string, string> = {
-  "agent-kinds": JSON.stringify({ agent: "agent-kinds/agent.ts" }),
+  "person/reads": JSON.stringify({
+    kv: ["public-key"],
+    repos: {
+      "/repos/app": ["main.ts"],
+      "/repos/lib": ["view.ts"],
+    },
+  }),
+  "public-key": JSON.stringify({ ok: true }),
   "a-licence-key": "a key of the fixture's",
 };
 const REPOS: Record<string, Record<string, string>> = {
-  "/repos/config": {
-    "agent-kinds/agent.ts":
-      'import { agentView } from "@repos/stdlib/agent-kinds/agent.view.ts";\nexport default { kind: "agent", view: agentView };\n',
+  "/repos/app": {
+    "main.ts": "export const main = true;\n",
     "worker.ts": "export default {};\n",
   },
-  "/repos/stdlib": {
-    "agent-kinds/agent.view.ts": "export function agentView() {}\n",
-    "agent-kinds/agent.ts": "export default {};\n",
+  "/repos/lib": {
+    "view.ts": "export function view() {}\n",
+    "private.ts": "export default {};\n",
   },
-  // an app that declares its own facet (`processors.enable(name, { repo, facet })`)
-  "/repos/canvas": {
+  "/repos/board": {
     "package.json": JSON.stringify({
-      name: "@repos/canvas",
+      name: "@repos/board",
       iterate: {
         facets: {
-          canvas: { className: "Canvas", mainModule: "canvas.ts", consumes: ["demo/never"] },
+          board: { className: "Board", mainModule: "board.ts", consumes: ["demo/never"] },
         },
       },
     }),
@@ -90,40 +93,8 @@ export class Roster extends StreamProcessorDurableObject<
   processor = new RosterProcessor();
 }
 
-const WIDGET_SHOWN = "events.iterate.com/agent-ui/widget-shown";
-const WIDGET_CLOSED = "events.iterate.com/agent-ui/widget-closed";
-type Widgets = { widgets: Record<string, { shown: number }> };
-const FrameContract = defineProcessorContract({
-  slug: "frame",
-  version: "1",
-  description: "where each open widget was shown",
-  stateSchema: z.object({
-    widgets: z.record(z.string(), z.object({ shown: z.number() })).default({}),
-  }),
-  consumes: [WIDGET_SHOWN, WIDGET_CLOSED],
-  emits: [],
-});
-class FrameProcessor extends StreamProcessor<Widgets> {
-  readonly contract = FrameContract;
-  override reduce({ event, state }: ReduceArgs<Widgets>) {
-    const { key } = event.payload as { key: string };
-    if (event.type === WIDGET_SHOWN)
-      return { widgets: { ...state.widgets, [key]: { shown: event.offset } } };
-    if (event.type !== WIDGET_CLOSED) return undefined;
-    const { [key]: _closed, ...widgets } = state.widgets;
-    return { widgets };
-  }
-}
-export class Frame extends StreamProcessorDurableObject<
-  Widgets,
-  { ITX?: ItxEntrypointService },
-  ItxEntrypointScope
-> {
-  processor = new FrameProcessor();
-}
-
 defineItxHost({
-  firstPartyFacets: { roster: { className: "Roster" }, frame: { className: "Frame" } },
+  firstPartyFacets: { roster: { className: "Roster" } },
   roots: {
     kv: {
       description: "the mind's strings",

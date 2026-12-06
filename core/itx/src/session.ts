@@ -38,7 +38,7 @@ export function serveSession(
     // portable root run with no context's Durable Object on their way, and only a call into a
     // context's own root goes to that context. Without it every call of the session is an
     // `invoke` on the session's context, which then runs the mind's loaded code in its own
-    // invocation: on 1 Dec 2026 the open Dash pages held the root's answers that way.
+    // invocation: open pages would otherwise hold the root's answers that way.
     // Who asks stays `caller`, and the table's rows decide as they do there.
     stateless?: true;
   },

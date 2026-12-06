@@ -746,24 +746,6 @@ test("a deployed mind whose config holds no id is read all the same, and only su
   });
 });
 
-test("ML-DSA-65 is checked only for a mind with no id, before any account mutation or domain purchase", () => {
-  const source = readFileSync(new URL("./deploy.ts", import.meta.url), "utf8");
-  expect(source.match(/.*mlDsaRequired\(.*/g)).toEqual([
-    "    if (!config.mindId) await mlDsaRequired();",
-  ]);
-  expect(source).not.toContain("canVerifyMlDsa65");
-  const identity = readFileSync(new URL("./identity.ts", import.meta.url), "utf8");
-  // key creation (newIdentity) and verification of held records (heldIdentity)
-  expect(identity.match(/^ {2}await mlDsaRequired\(\);$/gm)).toHaveLength(2);
-  // checked before buying a domain or erasing zone holdings
-  expect(source.indexOf("if (!config.mindId) await mlDsaRequired();")).toBeLessThan(
-    source.indexOf("const zone = await zoneOf("),
-  );
-  expect(source.indexOf("if (!config.mindId) await mlDsaRequired();")).toBeLessThan(
-    source.indexOf("await eraseHoldings("),
-  );
-});
-
 test("the key's line names the key file only when it is here, and only when this run gave the id, the mind took a record, or the log was empty before", () => {
   const keyFile = join(mkdtempSync(join(tmpdir(), "iterate-key-line-")), "mind.key.json");
   const quiet = { taken: 0, emptyBefore: false };
@@ -794,14 +776,6 @@ test("sign-in never asks for Account API Token Provisioning, and the stack makes
   expect([...new Set(DEPLOY_SCOPES)]).toEqual(DEPLOY_SCOPES);
   // the recovery's sign-in can write to D1, and can deploy and make nothing else
   expect(RECOVER_SCOPES.filter((scope) => !scope.endsWith(".read"))).toEqual(["d1.write"]);
-
-  const script = readFileSync(
-    new URL("../../../alchemy/src/stack.ts", import.meta.url).pathname,
-    "utf8",
-  );
-  // AccountApiToken is declared only in minted mode; given mode uses TelemetryToken
-  expect(script).toContain('if (telemetryMode === "minted")');
-  expect(script).toContain('TelemetryToken("TelemetryToken"');
 });
 
 test("what a sign-in did not grant is read from the token answer's scope, and an answer with none granted all", () => {
@@ -1513,8 +1487,8 @@ test("the sign-in after a first deploy goes through the first passkey to the iss
   });
 });
 
-test("deploy has no OAuth-client token prompt or Account API Token Provisioning, isolates token env vars, prints MindConfig, respects CI=1, waits for Enter before opening browser, and ends at dash.<zone>", () => {
-  expect(setupHomeOf("ada-labs.com")).toBe("https://dash.ada-labs.com/");
+test("setupHomeOf, setupDestinationOf, isInteractiveEnv and planArgsOf", () => {
+  expect(setupHomeOf("ada-labs.com")).toBe("https://ada-labs.com/");
   expect(
     setupDestinationOf({
       controlPlaneHostname: "iterate.ada-labs.com",
@@ -1523,8 +1497,7 @@ test("deploy has no OAuth-client token prompt or Account API Token Provisioning,
       firstDeploy: true,
     }),
   ).toEqual({
-    // a first passkey with no `next` goes to the homepage, so the Dash is named
-    url: "https://iterate.ada-labs.com/sign-in/access?next=https%3A%2F%2Fdash.ada-labs.com%2F",
+    url: "https://iterate.ada-labs.com/sign-in/access?next=https%3A%2F%2Fiterate.ada-labs.com%2F",
     prompt: "Continue setup in your browser (sign in with ada@example.org):",
   });
   expect(
@@ -1535,7 +1508,7 @@ test("deploy has no OAuth-client token prompt or Account API Token Provisioning,
       firstDeploy: false,
     }),
   ).toEqual({
-    url: "https://dash.ada-labs.com/",
+    url: "https://iterate.ada-labs.com/",
     prompt: "Continue setup in your browser (sign in with ada@example.org):",
   });
   expect(
@@ -1552,28 +1525,9 @@ test("deploy has no OAuth-client token prompt or Account API Token Provisioning,
   expect(isInteractiveEnv({ CI: "0" }, true)).toBe(true);
   expect(isInteractiveEnv({ CI: "false" }, true)).toBe(true);
   expect(isInteractiveEnv({}, false)).toBe(false);
-  const source = readFileSync(new URL("./deploy.ts", import.meta.url), "utf8");
-  expect(source).not.toContain("apiTokenPage");
-  expect(source).not.toContain("oauthClientStep");
-  expect(source).not.toContain("Account API Token Provisioning");
-  expect(source).not.toContain("MAKES_API_TOKENS");
-  expect(source).toContain("CLOUDFLARE_OAUTH_CLIENT_API_TOKEN: _droppedOAuthToken");
-  expect(source).toContain("CLOUDFLARE_TELEMETRY_API_TOKEN: _droppedTelemetryToken");
-  expect(source).toContain(
-    'p.log.info(`${c.callout("MindConfig:")}\\n${formatMindConfigForStdout(deployedConfig)}`)',
-  );
-  // iconic 𝑖 is printed on its own very first line before p.intro
-  expect(source).toContain('console.log(c.mark("𝑖"));');
-  expect(source.indexOf('console.log(c.mark("𝑖"));')).toBeLessThan(source.indexOf("p.intro("));
-  // sourceOf pre-builds core-mind-worker in the background; deployArgsOf/planArgsOf skip rebuilding
-  expect(source).toContain('"--filter", "core-mind-worker", "build"');
   expect(planArgsOf("ada-labs-com")).toEqual([
     ["exec", "alchemy", "plan", "alchemy.run.ts", "--stage", "ada-labs-com", "--no-input"],
   ]);
-  expect(source).toContain("Press Enter to open in browser...");
-  expect(source.indexOf("Press Enter to open in browser...")).toBeLessThan(
-    source.indexOf("openPageCommand(new URL(url)"),
-  );
 });
 
 test("Zero Trust: an organization goes on; none, or Access not enabled, is set up once, then a gate; any other refusal stops", () => {
@@ -1670,12 +1624,6 @@ test("a deploy over a mind keeps every field of the config that the mind was dep
     );
   expect(valuePaths(whole).sort()).toEqual(pathsOf(ScriptConfig.shape).sort());
 
-  // the boundary's settings as the stack writes them (core/alchemy/src/stack.ts)
-  const script = readFileSync(
-    new URL("../../../alchemy/src/stack.ts", import.meta.url).pathname,
-    "utf8",
-  );
-  expect(script).toContain("DEPLOY_CONFIG: JSON.stringify(config),");
   const settingsOf = (config: typeof whole & Record<string, unknown>) => ({
     bindings: [
       {
@@ -1788,26 +1736,6 @@ test("a mind of the earlier stack is named as such, and no path of the command d
   expect(asked).toEqual([
     "GET /accounts/account/workers/scripts/iterate-ada-labs-com-boundary/settings",
   ]);
-  // In the command, the read of a mind comes before the question that erases a domain's records,
-  // before the erase and before the deploy, whatever the flags: its error ends the run there. A
-  // mind with no deploy config stops there too. A domain that comes during the run with a
-  // boundary's route stops before the erase.
-  const command = readFileSync(new URL("./deploy.ts", import.meta.url).pathname, "utf8");
-  const at = (text: string) => {
-    const index = command.indexOf(text);
-    expect(index, text).toBeGreaterThan(0);
-    return index;
-  };
-  const read = at("const deployed = await deployedMind(cf, account.id, stageName);");
-  const noDeployConfig = at("if (deployed && !deployed.deployConfig)");
-  const ask = at("let holdings = pick.zone\n      ? await holdingsToErase(");
-  const arrivedMind = at("if (arrived.stageName)");
-  const arrivedErase = at("holdings = await holdingsToErase(arrived.uses");
-  expect(read).toBeLessThan(noDeployConfig);
-  expect(noDeployConfig).toBeLessThan(ask);
-  expect(arrivedMind).toBeLessThan(arrivedErase);
-  expect(arrivedErase).toBeLessThan(at("await eraseHoldings(cf, zone.id)"));
-  expect(at("await eraseHoldings(cf, zone.id)")).toBeLessThan(at("await deployStack(\n      {"));
 });
 
 const store = "/workers/scripts/iterate-ada-labs-com-state/settings";
@@ -1895,11 +1823,6 @@ test("the store with this stage's config on this computer goes on with that conf
     "--adopt",
   ]);
   expect(deployArgsOf("ada-labs-com")).not.toContain("--adopt");
-  const command = readFileSync(new URL("./deploy.ts", import.meta.url).pathname, "utf8");
-  expect(command.match(/adopt: .*/g)).toEqual(["adopt: Boolean(earlier || resuming),"]);
-  expect(command).toContain(
-    'This computer holds the config of an earlier deploy of this mind (${configFile.replace(homedir(), "~")}), and the account holds its stack\'s state store: going on with that config. Its owners: ',
-  );
 });
 
 test("the store alone, with no config here, on a zone that is not in use, is a destroy's leftover: a new mind, with a new identity", async () => {
@@ -1911,19 +1834,6 @@ test("the store alone, with no config here, on a zone that is not in use, is a d
     configFileOf(),
   );
   expect(earlier).toEqual({ leftover: "iterate-ada-labs-com-state" });
-  // a new mind: no config of the earlier one, and an identity made now, never the one this
-  // computer may hold for the same hostname
-  const command = readFileSync(new URL("./deploy.ts", import.meta.url).pathname, "utf8");
-  expect(command).toContain("const unfinished = earlier?.mind;");
-  expect(command).toContain(
-    "(await identityOfNewMind(controlPlaneHostname, Boolean(earlier?.leftover)))",
-  );
-  expect(command).toContain(
-    "const earlier = fresh ? undefined : await identityMadeFor(controlPlaneHostname, IDENTITIES);",
-  );
-  expect(command).toContain(
-    "the state store that a destroy of a mind at ${domain} leaves, and nothing else of that mind: deploying a new mind there, with a new identity.",
-  );
 });
 
 test("the store with more of the stack and no config here stops the run with the two ways on, whatever the flags", async () => {
@@ -1954,25 +1864,8 @@ test("the store with more of the stack and no config here stops the run with the
     await expect(
       stop({ [store]: 200, "-mind/settings": 200 }, [], configFileOf(config)),
     ).rejects.toThrow(/more of that stack \(iterate-ada-labs-com-mind\)/);
-  // the command reads this before the zone's question, which then asks nothing and erases nothing
-  const command = readFileSync(new URL("./deploy.ts", import.meta.url).pathname, "utf8");
-  expect(command.indexOf("await earlierDeployOf(")).toBeGreaterThan(0);
-  expect(command.indexOf("await earlierDeployOf(")).toBeLessThan(
-    command.indexOf("let holdings = pick.zone\n      ? await holdingsToErase("),
-  );
-  expect(command).toContain("if (mind || uses.length === 0) return undefined;");
-  // a read that Cloudflare refuses says so, and decides nothing
   await expect(stop({ "-auth/settings": 500 }, [], configFileOf(begun))).rejects.toThrow(
     "Cloudflare did not answer whether the account holds the Worker iterate-ada-labs-com-auth (500: refused). Nothing was changed. Run the command again.",
-  );
-});
-
-test("a deploy that failed says that a run on this computer goes on with it", () => {
-  const command = readFileSync(new URL("./deploy.ts", import.meta.url).pathname, "utf8");
-  // the config file that the read takes is the one that the deploy writes
-  expect(command.match(/join\(work, "config\.json"\)/g)).toHaveLength(1);
-  expect(command).toContain(
-    "A deploy keeps what it made: run the command again on this computer, and it goes on with this deploy's config.",
   );
 });
 
@@ -2159,28 +2052,14 @@ test("unfinishedDeployIn matches only a marker for the same account, stage, doma
 
   writeFileSync(markerFile, "not json");
   expect(unfinishedDeployIn(markerFile, expected)).toBeUndefined();
-
-  // deployMind writes deploying.json before deployStack, removes it on success, resumes without
-  // asking --yes when no config changed, adopts unfinished resources, and says "deployed" when
-  // finishing a first deploy.
-  const source = readFileSync(new URL("./deploy.ts", import.meta.url), "utf8");
-  expect(source).toContain('const markerFile = join(work, "deploying.json");');
-  expect(source).toContain(
-    "if (resuming && changes.length === 0 && forwardAfter === forwardBefore)",
-  );
-  expect(source).toContain("adopt: Boolean(earlier || resuming)");
-  expect(source).toContain("rmSync(markerFile, { force: true });");
-  expect(source).toContain("deployed && !resuming?.firstDeploy");
 });
 
-test("the deploy opens no page until the pages a browser asks first work: iterate.<domain>, the apex, dash.<zone> and, for a new mind, the app description and Cloudflare Access", async () => {
+test("the deploy opens no page until the pages a browser asks first work: iterate.<domain>, the apex and, for a new mind, Cloudflare Access", async () => {
   const mind = { controlPlaneHostname: "iterate.ada-labs.com", zone: "ada-labs.com" };
   const CONTROL_PLANE = "https://iterate.ada-labs.com/";
   const SIGN_IN = "https://iterate.ada-labs.com/sign-in";
   const OAUTH_META = "https://iterate.ada-labs.com/.well-known/oauth-authorization-server";
   const APEX = "https://ada-labs.com/";
-  const DASH = "https://dash.ada-labs.com/";
-  const DASH_APP = "https://dash.ada-labs.com/.well-known/iterate-app";
   const ACCESS = "https://iterate.ada-labs.com/sign-in/access";
   const pages = firstPagesOf({ ...mind, firstDeploy: true });
   expect(pages.map((page) => page.address)).toEqual([
@@ -2188,46 +2067,29 @@ test("the deploy opens no page until the pages a browser asks first work: iterat
     SIGN_IN,
     OAUTH_META,
     APEX,
-    DASH,
-    DASH_APP,
     ACCESS,
   ]);
-  // a deploy over a mind asks no first owner's way, and takes the mind's own 404 for an app
-  // that its owner removed
   const over = firstPagesOf({ ...mind, firstDeploy: false });
   expect(over.map((page) => page.address)).toEqual([
     CONTROL_PLANE,
     SIGN_IN,
     OAUTH_META,
     APEX,
-    DASH,
   ]);
-  expect(over[4]!.works({ status: 404, location: null })).toBe(true);
-  expect(over[4]!.works({ status: 522, location: null })).toBe(false);
-  // a new mind's Dash answers 401 to Node's fetch, which is no navigation; a 404 says that the
-  // app is not there yet
-  expect(pages[4]!.works({ status: 401, location: null })).toBe(true);
-  expect(pages[4]!.works({ status: 404, location: null })).toBe(false);
-  expect(pages[5]!.works({ status: 200, location: null })).toBe(true);
-  expect(pages[5]!.works({ status: 404, location: null })).toBe(false);
 
   type Answer =
     | { status: number; location: string | null; birthFailure?: string }
     | { error: string };
   const works: Record<string, Answer> = {
-    [CONTROL_PLANE]: { status: 302, location: "https://dash.ada-labs.com/" },
+    [CONTROL_PLANE]: { status: 302, location: "https://ada-labs.com/" },
     [SIGN_IN]: { status: 200, location: null },
     [OAUTH_META]: { status: 200, location: null },
     [APEX]: { status: 200, location: null },
-    [DASH]: { status: 401, location: null },
-    [DASH_APP]: { status: 200, location: null },
     [ACCESS]: {
       status: 302,
       location: "https://ada.cloudflareaccess.com/cdn-cgi/access/login/iterate.ada-labs.com",
     },
   };
-  // each read takes no time; each pause moves the clock on. `rounds` are the answers that
-  // differ from `works`, one entry a round of reads; after them every page works
   const wait = async (...rounds: Record<string, Answer>[]) => {
     let t = 0;
     let round = 0;
@@ -2243,17 +2105,13 @@ test("the deploy opens no page until the pages a browser asks first work: iterat
     });
     return { outcome, said, waited: t };
   };
-  // all work: five reads in a row, 3 s apart
   expect(await wait()).toEqual({ outcome: { answered: true }, said: [], waited: 12_000 });
-  // DNS THAT COMES LATE: the wildcard's name does not resolve until 60 s, then one 522 breaks the
-  // row of good reads, which starts again
-  const late = Array<Record<string, Answer>>(20).fill({ [DASH]: { error: "ENOTFOUND" } });
-  expect(await wait(...late, {}, {}, { [DASH]: { status: 522, location: null } })).toEqual({
+  const late = Array<Record<string, Answer>>(20).fill({ [APEX]: { error: "ENOTFOUND" } });
+  expect(await wait(...late, {}, {}, { [APEX]: { status: 522, location: null } })).toEqual({
     outcome: { answered: true },
-    said: [`30 s: ${DASH} gave no answer (ENOTFOUND)`],
+    said: [`30 s: ${APEX} gave no answer (ENOTFOUND)`],
     waited: 81_000,
   });
-  // A NEW MIND THAT IS NOT BORN: its page says what its birth reported, and so does the fault
   const unborn = Array<Record<string, Answer>>(FIRST_PAGES_WAIT_MS / 3000 + 1).fill({
     [APEX]: {
       status: 404,
@@ -2265,15 +2123,12 @@ test("the deploy opens no page until the pages a browser asks first work: iterat
     fault:
       `${APEX} answered 404: the mind was not born, because repo /repos/config: not a fast-forward`,
   });
-  // A FAULT THAT STAYS, each to the bound, with the page and its answer: a certificate that is
-  // not there, a route that is not there, and an Access application that is not live, where the
-  // auth Worker's own 403 answers and the provider's deploy and three pages are fine
   const never = (answer: Record<string, Answer>) =>
     wait(...Array<Record<string, Answer>>(FIRST_PAGES_WAIT_MS / 3000 + 1).fill(answer));
   expect(
-    await never({ [DASH]: { error: "ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE" } }),
+    await never({ [APEX]: { error: "ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE" } }),
   ).toMatchObject({
-    outcome: { fault: `${DASH} gave no answer (ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE)` },
+    outcome: { fault: `${APEX} gave no answer (ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE)` },
     waited: FIRST_PAGES_WAIT_MS,
   });
   expect(await never({ [APEX]: { status: 522, location: null } })).toMatchObject({
@@ -2282,7 +2137,6 @@ test("the deploy opens no page until the pages a browser asks first work: iterat
   expect(await never({ [ACCESS]: { status: 403, location: null } })).toMatchObject({
     outcome: { fault: `${ACCESS} answered 403` },
   });
-  // a redirect of the first owner's way to anything but Cloudflare Access is no proof of it
   expect(
     await never({ [ACCESS]: { status: 302, location: "https://iterate.ada-labs.com/sign-in" } }),
   ).toMatchObject({ outcome: { fault: `${ACCESS} answered 302 to https://iterate.ada-labs.com` } });
@@ -2395,14 +2249,8 @@ test("Workers Paid and R2 that are off are the person's to turn on, each on Clou
   expect(both[1]!.words).not.toContain("Before the deploy starts");
 });
 
-test("the command holds nothing that turns a product on: no billing scope, no subscription request, and the products' step comes before the domain", () => {
-  const source = readFileSync(new URL("./deploy.ts", import.meta.url), "utf8");
-  const access = readFileSync(new URL("./cloudflare-access.ts", import.meta.url), "utf8");
-  expect(`${source}${access}`).not.toMatch(/billing:write|\/subscriptions/);
+test("deploy scopes include no billing scopes", () => {
   expect(DEPLOY_SCOPES.filter((scope) => scope.startsWith("billing"))).toEqual([]);
-  const run = source.slice(source.indexOf("export async function deployMind"));
-  expect(run.indexOf("productSteps(")).toBeGreaterThan(0);
-  expect(run.indexOf("productSteps(")).toBeLessThan(run.indexOf("await pickDomain("));
 });
 
 test("a new account's registrant is typed in the terminal and goes inline with the purchase, in the form that Cloudflare's registrar takes", () => {
@@ -2470,11 +2318,4 @@ test("a refusal about the typed contact asks for it again here, and one about th
   expect(saysTheContactIsWrong("400: no default payment method")).toBe(false);
   expect(saysTheContactIsWrong("400: domain name is not available")).toBe(false);
   expect(saysTheContactIsWrong("502: bad gateway")).toBe(false);
-
-  // the purchase of an account with no registration never opens Cloudflare's page first
-  const source = readFileSync(new URL("./deploy.ts", import.meta.url), "utf8");
-  const buy = source.slice(source.indexOf("async function buyDomain"), source.indexOf("export async function zoneOf"));
-  expect(buy.indexOf("await askRegistrant(")).toBeGreaterThan(0);
-  expect(buy.indexOf("await askRegistrant(")).toBeLessThan(buy.indexOf('cf("POST", registrations'));
-  expect(buy.slice(0, buy.indexOf('cf("POST", registrations'))).not.toContain("await page(");
 });

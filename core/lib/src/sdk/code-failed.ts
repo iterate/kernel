@@ -96,8 +96,7 @@ function isLoopLimit(caught: unknown): boolean {
 /** `text` without what must never be kept, at most `max` characters: every URL cut to its path,
  *  and a code, state, token or bearer token out (./cut.ts); then a basic token, a cookie header's
  *  whole value (its cookies are split by `;`), a `key=` or `password:` and its value, and any
- *  long run of letters and digits, as the template's `scrub`
- *  (core/configs/default/apps/telemetry/exceptions.ts). The raw text is cut to twice `max` before
+ *  long run of letters and digits. The raw text is cut to twice `max` before
  *  any pattern runs: the URL patterns cost the square of a long run. */
 function scrubbed(text: string, max: number): string {
   return cut(text.slice(0, 2 * max))

@@ -11,7 +11,7 @@
 // holds another mind's mail at a hop limit (`email/mind-mail-held`), which a member may set
 // (`email/mind-hop-limit-configured`).
 // The first-party `email` facet there folds them into threads (core/mind-worker/src/email/processor.ts); a config
-// repo reads its state and parses a message with this contract (core/configs/default/worker.ts). An
+// repo reads its state and parses a message with this contract. An
 // inbound message's bytes, as it arrived, and each attachment's are mind files under `/email/`.
 import { z } from "zod";
 import { defineProcessorContract, type ProcessorState } from "./stream/processor.ts";

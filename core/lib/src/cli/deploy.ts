@@ -15,7 +15,7 @@
 //   5. the stack's source (core/alchemy and the Workers), fetched and installed in the background
 //      while the person signs in, and the stack's own deploy, `pnpm run deploy` of core/alchemy;
 //   6. the post of the mind's identity records to the mind, when this computer holds them;
-//   7. opening https://dash.<zone>/ in the browser to continue setup.
+//   7. opening the mind's home URL in the browser to continue setup.
 //
 // It handles the expected way alone. A run that stops says why, changes nothing more, and can be
 // run again on the same computer: every step reads the account's state first, and a deploy keeps
@@ -713,29 +713,12 @@ type FirstPage = {
 /** A page's answer: `birthFailure` is what a 404 of a mind with no site says of its birth. */
 type FirstPageAnswer = { status: number; location: string | null; birthFailure?: string };
 
-/** THE PAGES THAT A PERSON'S BROWSER ASKS FIRST AFTER A DEPLOY. The command opens no page until
- *  each of them works from this computer, over HTTPS with no redirect followed:
- *   - `https://<controlPlaneHostname>/`, `/sign-in`, and `/.well-known/oauth-authorization-server`:
- *     proves `iterate.<domain>` (boundary + auth Worker + OAuth issuer metadata) is live;
- *   - the apex of the first zone answers below 400: the mind's own code (that request is also
- *     the one at which a new mind is born);
- *   - `https://dash.<zone>/` (plus on a first deploy
- *     `https://dash.<zone>/.well-known/iterate-app` returning 200): proves the wildcard
- *     record, certificate, route, and config Worker apps are live. Node's fetch sends
- *     `sec-fetch-mode: cors`, so member apps answer 401 here (a browser redirects to sign-in);
- *     404 from the Dash says the app is not live yet.
- *   - for a new mind, `/sign-in/access`, the one way in for an owner with no passkey yet
- *     (core/auth-worker/src/access-sign-in.ts): Cloudflare Access redirects it to the team's
- *     sign-in. Until the Access application is live at the edge, the auth Worker itself answers
- *     there, with a 403 that would end the first owner's sign-in. */
 export function firstPagesOf(mind: {
   controlPlaneHostname: string;
   zone: string;
   firstDeploy: boolean;
 }): FirstPage[] {
   const controlPlane = `https://${mind.controlPlaneHostname}`;
-  const memberHostWorks = ({ status }: { status: number }) =>
-    mind.firstDeploy ? status < 400 || status === 401 : status < 500;
   return [
     { address: `${controlPlane}/`, works: ({ status }) => status < 400 },
     { address: `${controlPlane}/sign-in`, works: ({ status }) => status === 200 },
@@ -744,19 +727,13 @@ export function firstPagesOf(mind: {
       works: ({ status }) => status === 200,
     },
     { address: `https://${mind.zone}/`, works: ({ status }) => status < 400 },
-    { address: setupHomeOf(mind.zone), works: memberHostWorks },
     ...(mind.firstDeploy
       ? [
-          {
-            address: `https://dash.${mind.zone}/.well-known/iterate-app`,
-            works: ({ status }: { status: number }) => status === 200,
-          },
           {
             address: `${controlPlane}/sign-in/access`,
             works: ({ status, location }: { status: number; location: string | null }) =>
               status >= 300 &&
               status < 400 &&
-              // Cloudflare's own absolute address; any other text is no proof
               /^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com\//.test(location || ""),
           },
         ]
@@ -954,18 +931,8 @@ export function redactMindConfig(value: unknown): unknown {
 export const formatMindConfigForStdout = (config: Record<string, unknown>) =>
   JSON.stringify(redactMindConfig(config), null, 2);
 
-/** WHERE SETUP GOES ON once the mind is deployed and answering: its Dash. */
-export const setupHomeOf = (zone: string) => `https://dash.${zone}/`;
+export const setupHomeOf = (zone: string) => `https://${zone}/`;
 
-/** THE PAGE THE COMMAND OPENS AT THE END OF A DEPLOY, and the line printed right before
- *  "Press Enter to open in browser...".
- *  - On a first deploy, deep-links straight to `https://<controlPlaneHostname>/sign-in/access`
- *    (Cloudflare Access verifies the owner's email and sends them to add their first passkey —
- *    saving a click through `/sign-in`), with the Dash (`setupHomeOf`) as `next`: with no `next`
- *    the auth Worker sends a first passkey to the mind's homepage.
- *  - On a redeploy, opens `https://dash.<zone>/` directly (the owner already has a passkey,
- *    and `/sign-in/access` refuses owners who already have one).
- *  Always prints the owner email address to sign in with before the Enter prompt. */
 export function setupDestinationOf(mind: {
   controlPlaneHostname: string;
   zone: string;
@@ -974,8 +941,8 @@ export function setupDestinationOf(mind: {
 }) {
   const home = setupHomeOf(mind.zone);
   const access = `https://${mind.controlPlaneHostname}/sign-in/access`;
-  const first = `${access}?${new URLSearchParams({ next: home })}`;
-  const url = mind.firstDeploy ? first : home;
+  const first = `${access}?${new URLSearchParams({ next: `https://${mind.controlPlaneHostname}/` })}`;
+  const url = mind.firstDeploy ? first : `https://${mind.controlPlaneHostname}/`;
   const emails = mind.ownerEmails.join(" or ");
   const prompt = emails
     ? `Continue setup in your browser (sign in with ${emails}):`
@@ -3605,8 +3572,7 @@ export async function deployMind(input: DeployInput) {
     if (keyLine) p.log.info(keyLine);
     // the pages that did not answer end the command non-zero, with setup's address and no open
     if (unanswered) throw new Error(unanswered);
-    // setup goes on in the mind's Dash
-    const home = setupHomeOf(primaryZone);
+    const home = `https://${controlPlaneHostname}/`;
     setup = setupDestinationOf({
       controlPlaneHostname,
       zone: primaryZone,
@@ -3622,7 +3588,6 @@ export async function deployMind(input: DeployInput) {
             setup,
             home,
           });
-    // signed in, the owner has a passkey: setup is the Dash itself
     const next = here.signedIn ? { ...setup, url: home } : setup;
     // a browser that went toward setup already is not sent there twice
     if (!here.opened) {

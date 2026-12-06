@@ -1,8 +1,7 @@
 // sdk/cut.ts — THE CUT RULE, FOR WHAT A CONFIG'S CODE THREW (./code-failed.ts): the message, the
 // stack and the path of a `mind/code-failed` lose their URLs' hosts and query strings, and their
 // tokens, before the fact is first appended. The same rule as the platform's page tag
-// (core/auth-worker/src/page-tag.ts `pathOf` and `cut`) and the template's
-// (core/configs/default/apps/telemetry/cut.ts); iterate/lib cannot import either, so it holds a
+// (core/auth-worker/src/page-tag.ts `pathOf` and `cut`); iterate/lib cannot import it, so it holds a
 // copy, and lint/page-tag-cut-rule.test.ts holds every copy to the same answers. Change one,
 // change all.
 //

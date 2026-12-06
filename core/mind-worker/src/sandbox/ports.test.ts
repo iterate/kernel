@@ -92,7 +92,7 @@ test.for([
     refused: false,
   },
   { name: "the platform's hostname", port: "iterate", refused: true },
-  { name: "a host of the template's apps", port: "dash", refused: true },
+  { name: "a reserved platform host", port: "auth", refused: true },
   { name: "a tunnel's hostname", port: "demo", refused: true },
   { name: "a hostname that a route matches by its URL", port: "shop", refused: true },
   { name: "no DNS label", port: "Web_1", refused: true },

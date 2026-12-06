@@ -112,7 +112,7 @@ export function page(
  *  that says no name is its host, and has the heading alone. The card's one mark is the app's
  *  own icon, when the app names one, or iterate's. `heading` is another `h1` for a page that
  *  names the host in its own words; `about` is what the page says of the app at its end: for an
- *  app for members (the Dash, the Docs app: `app.members`), that it works as the person, as a
+ *  app for members (`app.members`), that it works as the person, as a
  *  member's sign-in lets its page act as that member in the whole mind. An app for anyone gets
  *  no words of its own. */
 export function appSignIn(app: AskingApp, { heading }: { heading?: string } = {}) {
@@ -137,7 +137,7 @@ export function appSignIn(app: AskingApp, { heading }: { heading?: string } = {}
  *  way. With `app`, the sign-in is for that app of the mind (`appSignIn`). `mind`
  *  is the mind's name, its control-plane hostname, on this page and on each page below. A sign-in
  *  whose first method is the mailed code opens on that page instead (./http.ts). A sign-in that
- *  names no app, or an app for members (such as the Dash), also has an owner's link to
+ *  names no app, or an app for members, also has an owner's link to
  *  Cloudflare Access, the one proof of an address that the mind takes for an owner with no passkey
  *  yet (./access-sign-in.ts); an app for anyone has not: Access is for owners alone.
  *  `noPasskeyYet`: nobody in the mind ever had a passkey, so no browser holds one to ask for. The

@@ -128,10 +128,7 @@ const FetchRoutes = z.array(
 );
 type FetchRoutes = z.infer<typeof FetchRoutes>;
 
-/** `iterate` is the platform's own hostname, which never reaches the mind's hosts. The others are
- *  the hosts of the template's apps and of sign-in: a route is served before the mind's own code,
- *  so a port of such a name would take the app's host. A mind's own app is not known here. */
-const RESERVED_NAMES: ReadonlySet<string> = new Set(["iterate", "auth", "dash", "docs", "voice"]);
+const RESERVED_NAMES: ReadonlySet<string> = new Set(["iterate", "auth"]);
 /** With `sandbox-` before it, a route's name is a DNS label of at most 63 characters. */
 const NAME_MAX_LENGTH = 55;
 /** A port's name is one DNS label: lowercase letters, digits and single hyphens, from a letter. */

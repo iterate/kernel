@@ -922,7 +922,7 @@ export type StreamEventInput = {
     };
     principal?: Principal;
     /** THE CONNECTION the principal acted through: the OAuth grant's id — one per
-     *  connected client (a Claude Code install, a dash sign-in, a personal token). Stamped beside
+     *  connected client (a Claude Code install, a browser sign-in, a personal token). Stamped beside
      *  `principal` by the platform when it appends; absent for the admin secret and the kernel. */
     grant?: string;
     /** HOW THE PRINCIPAL CAME, when not through the platform's API with a bearer: `appPage` is the

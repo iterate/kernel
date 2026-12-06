@@ -2,7 +2,7 @@
 // issuer takes from the mind's profile, how long it keeps it, and how the pages show it.
 import { expect, test, vi } from "vitest";
 import type { Env } from "./env.ts";
-import { mindMarkOf } from "./mind-mark.ts";
+import { mindHomeOf, mindMarkOf } from "./mind-mark.ts";
 import { consentPage, signInPage } from "./pages.ts";
 import { configVars } from "./test-support.ts";
 
@@ -193,7 +193,21 @@ test("the consent page and the mind's sign-in page show the mind's logo where it
   expect(await signIn(null)).toContain(`<main class="centered"><div class="mark"`);
 });
 
-type Kept = { icon: string | null; askAfter: number };
+test("mindHomeOf reads a valid mind-zone home URL from the profile and refuses off-mind URLs", async () => {
+  const stack = stackOf();
+  using _web = answers(() =>
+    Response.json({ name: "Ada", icon: ICON, home: "https://app.example.com/" }),
+  );
+  expect(await mindHomeOf(stack.env)).toBe("https://app.example.com/");
+
+  const other = stackOf();
+  using _bad = answers(() =>
+    Response.json({ name: "Ada", icon: null, home: "https://evil.test/" }),
+  );
+  expect(await mindHomeOf(other.env)).toBeNull();
+});
+
+type Kept = { icon: string | null; home?: string | null; askAfter: number };
 
 /** A mind at `iterate.example.com` whose website is `https://example.com`, with the issuer's KV
  *  as a map. */

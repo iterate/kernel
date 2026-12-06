@@ -23,7 +23,7 @@ import { retryWhileUnavailable, STARTED_OVER_TYPES, versionStartedBy } from "./n
 //
 // The patch format is lib.ts (an RFC-6902 subset), so this store shares ONE applyPatch with
 // the producer — no second diff implementation. No capnweb import: a caller wires the transport and
-// hands deltas in, so the same store backs a node test client and the React hook (client/react.tsx).
+// hands deltas in, so the same store backs a node test client and UI hooks.
 
 /** One live-state delta off the wire — the payload of an `events.iterate.com/itx/live-state-changed`
  *  ephemeral event, delivered raw to the subscriber. `patch: null` = the change was too large to

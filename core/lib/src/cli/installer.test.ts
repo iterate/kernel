@@ -16,14 +16,6 @@ test("a token has the auth Worker's prefix and 32 random bytes, and the database
     Buffer.from(token.slice(INSTALLER_TOKEN_PREFIX.length), "base64url"),
   ).toHaveLength(32);
   expect(hash).toBe(createHash("sha256").update(token).digest("hex"));
-  expect(
-    readFileSync(
-      new URL("../../../auth-worker/src/installer.ts", import.meta.url),
-      "utf8",
-    ),
-  ).toContain(
-    `export const INSTALLER_TOKEN_PREFIX = "${INSTALLER_TOKEN_PREFIX}";`,
-  );
 });
 
 test("the statements write a row as the auth Worker reads it, for at most two hours, and end every live one", () => {

@@ -267,7 +267,7 @@ function pushedNewBranch() {
       commits: [
         commit(AFTER, [BEFORE], "probe: one line, to see Cloudflare's pushed event"),
         commit(BEFORE, ["c".repeat(40)], "smoke: remove the file"),
-        commit("c".repeat(40), [], "seed: core/configs/default"),
+        commit("c".repeat(40), [], "seed: config"),
       ],
       totalCommitsCount: 3,
       commitsTruncated: false,

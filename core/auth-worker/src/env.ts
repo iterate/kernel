@@ -5,6 +5,7 @@
 import { controlPlaneOriginOf, zoneOf } from "iterate/mind-config";
 import { authConfigOf } from "./config.ts";
 import { honouredNext } from "./key-rules.ts";
+import { mindHomeOf } from "./mind-mark.ts";
 
 // THE BINDINGS are declared on `Cloudflare.Env`, which the OAuth library's types default to, as
 // `wrangler types` declares them. `Env` is the same type by name.
@@ -38,12 +39,9 @@ export const configOf = (env: Env) => authConfigOf(env);
  *  secret pages. */
 export const issuerOf = (env: Env) => controlPlaneOriginOf(configOf(env));
 
-/** The mind's Dash (`https://dash.<zone>/`), where the control-plane root and returning sign-ins
- *  with no `next` URL go. A control plane at `dash.<zone>` itself falls back to the sessions page
- *  (./http.ts). */
-export function dashOf(env: Env) {
-  const config = configOf(env);
-  return `https://dash.${zoneOf(config, config.controlPlaneHostname)}/`;
+/** The mind's home URL: `home` from `/.well-known/iterate-profile` when set, else `homepageOf`. */
+export async function homeOf(env: Env): Promise<string> {
+  return (await mindHomeOf(env)) || homepageOf(env);
 }
 
 /** The mind's homepage (`https://<zone>/`), where a new person goes after adding their first

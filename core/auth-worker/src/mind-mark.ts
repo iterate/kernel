@@ -26,6 +26,7 @@ import { reportIssue } from "iterate/lib";
 import { zoneOf } from "iterate/mind-config";
 import { z } from "zod";
 import { configOf, type Env } from "./env.ts";
+import { honouredNext } from "./key-rules.ts";
 import { text } from "./pages.ts";
 
 /** Where a mind's website answers its profile (the template's profile.ts `PROFILE_PATH`). */
@@ -38,27 +39,36 @@ const PROFILE_MAX_BYTES = 20_000;
 /** The mind's logo for a page: the tile's HTML, and the one origin that its image comes from. */
 export type MindMark = { html: string; origin: string };
 
-type Kept = { icon: string | null; askAfter: number };
+type Kept = { icon: string | null; home?: string | null; askAfter: number };
 
-/** The mind's logo as a page shows it, or null for a mind that has none: the page then shows
- *  iterate's mark. */
 export async function mindMarkOf(env: Env): Promise<MindMark | null> {
-  // A LOGO NEVER STOPS A PAGE: when the store fails, the page shows iterate's mark.
   return shown(env).catch((error) => {
     reportIssue("mind-mark.failed", error);
     return null;
   });
 }
 
-async function shown(env: Env): Promise<MindMark | null> {
+export async function mindHomeOf(env: Env): Promise<string | null> {
+  return keptProfile(env)
+    .then(({ kept }) => homeAt(kept.home ?? null, env))
+    .catch((error) => {
+      reportIssue("mind-mark.failed", error);
+      return null;
+    });
+}
+
+async function keptProfile(env: Env): Promise<{ kept: Kept; origin: string }> {
   const config = configOf(env);
-  // the mind's website is the apex of the zone that its control plane is in
   const origin = `https://${zoneOf(config, config.controlPlaneHostname) || config.zones[0]}`;
   let kept = await env.OAUTH_KV.get<Kept>(KEY, "json");
   if (!kept) kept = await read(env, origin, null);
   else if (kept.askAfter <= Date.now())
     waitUntil(read(env, origin, kept).catch((error) => reportIssue("mind-mark.failed", error)));
-  // a row is read again as it is shown: only an icon of the website's own origin is one
+  return { kept, origin };
+}
+
+async function shown(env: Env): Promise<MindMark | null> {
+  const { kept, origin } = await keptProfile(env);
   const icon = kept.icon && iconAt(kept.icon, origin);
   if (!icon) return null;
   return {
@@ -67,7 +77,6 @@ async function shown(env: Env): Promise<MindMark | null> {
   };
 }
 
-/** Asks the website, and keeps what it said. `last` is what was kept before. */
 async function read(env: Env, origin: string, last: Kept | null): Promise<Kept> {
   const heard = await fetch(`${origin}${PROFILE_PATH}`, {
     headers: { accept: "application/json" },
@@ -75,22 +84,27 @@ async function read(env: Env, origin: string, last: Kept | null): Promise<Kept> 
     signal: AbortSignal.timeout(2000),
   })
     .then(async (answer) => {
-      // a website with no profile has no logo; any other answer but a profile is no word of it
-      if (answer.status === 404) return { icon: null };
+      if (answer.status === 404) return { icon: null, home: null };
       if (answer.status !== 200) return null;
       const profile = await textUpTo(answer, PROFILE_MAX_BYTES);
-      // too long, or empty: no profile
       if (!profile) return null;
       const said = z
-        .object({ icon: z.string().max(2048).nullable() })
+        .object({
+          icon: z.string().max(2048).nullable().optional(),
+          home: z.string().max(2048).nullable().optional(),
+        })
         .safeParse(JSON.parse(profile));
-      return said.success ? { icon: said.data.icon && iconAt(said.data.icon, origin) } : null;
+      return said.success
+        ? {
+            icon: said.data.icon ? iconAt(said.data.icon, origin) : null,
+            home: said.data.home ? homeAt(said.data.home, env) : null,
+          }
+        : null;
     })
     .catch(() => null);
-  const kept = heard
+  const kept: Kept = heard
     ? { ...heard, askAfter: Date.now() + 5 * 60_000 }
-    : { icon: last?.icon || null, askAfter: Date.now() + 60_000 };
-  // a row that could not be written is asked for again by the next page: this page has its answer
+    : { icon: last?.icon || null, home: last?.home ?? null, askAfter: Date.now() + 60_000 };
   await env.OAUTH_KV.put(KEY, JSON.stringify(kept), { expirationTtl: 24 * 3600 }).catch((error) =>
     reportIssue("mind-mark.not-kept", error),
   );
@@ -117,9 +131,15 @@ async function textUpTo(answer: Response, maxBytes: number): Promise<string | nu
   return new TextDecoder().decode(await new Blob(chunks).arrayBuffer());
 }
 
-/** `icon` as an address of the website's own origin over https, or null. */
 function iconAt(icon: string, origin: string): string | null {
   if (!URL.canParse(icon)) return null;
   const url = new URL(icon);
   return url.origin === origin && url.protocol === "https:" ? url.href : null;
+}
+
+function homeAt(home: string | null, env: Env): string | null {
+  if (!home || !URL.canParse(home)) return null;
+  const url = new URL(home);
+  if (url.protocol !== "https:") return null;
+  return honouredNext(url.href, configOf(env));
 }

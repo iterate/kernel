@@ -13,7 +13,7 @@ import {
   BLOCK_EVERY_MS,
   blockWatchOf,
   asAFacetIsTold,
-  frameDrawsRepo,
+  PERSON_READS_KEY,
   PersonContextRpcTarget,
   personItxSession,
   guestOnFrame,
@@ -548,9 +548,8 @@ test.for([-1, 1.5, "3", null, Number.NaN])(
   },
 );
 
-// WHAT A FRAME DRAWS: a repo's commit facts, live, for a frame that draws a file of the repo.
+// A repo's commit facts, live.
 const COMMIT_COMPLETED = "events.iterate.com/repo/commit-completed";
-const WIDGET_SHOWN = "events.iterate.com/agent-ui/widget-shown";
 
 test("cd of a repo follows its commit facts alone, by the socket's follow, after the thread's gate, read as the person reads", async () => {
   const entered = vi.fn(async () => {});
@@ -617,107 +616,18 @@ test("a view with no follow of repos (a request's) refuses cd of a repo, as of a
     expect(refusalOf(() => socket.cd(path))).toBe("FORBIDDEN");
 });
 
-/** A context whose frame facet's state is `widgets`, and whose log holds `facts` by offset. */
-function frameOf(widgets: unknown, facts: Record<string, unknown>[]) {
-  return vi.fn(async (expression: unknown): Promise<unknown> => {
-    const call = expression as unknown[];
-    if (call[2] === "facets") return { offset: 99, state: { arrangement: "tiles", widgets } };
-    const [, after] = call[2] as [string, number];
-    return { events: facts.filter((fact) => fact.offset === after + 1) };
-  });
-}
-const shownFact = (
-  offset: number,
-  src: unknown,
-  source: Record<string, unknown> = { principal: ADA },
-) => ({
-  type: WIDGET_SHOWN,
-  offset,
-  payload: { key: `w${offset}`, src },
-  source,
-});
+const SAMPLE_FILE = "export const hello = 1;\n";
 
-test("a frame draws a repo when a widget in its state was shown with a file of that repo as src", async () => {
-  const invoke = frameOf({ a: { shown: 3 }, b: { shown: 7, updated: 8 } }, [
-    shownFact(3, "/repos/stdlib/widgets/clock.html"),
-    shownFact(7, "/repos/ios/app/index.html"),
-  ]);
-  expect(await frameDrawsRepo(invoke, "/repos/stdlib")).toBe(true);
-  expect(await frameDrawsRepo(invoke, "/repos/ios")).toBe(true);
-  expect(invoke.mock.calls[0]![0]).toEqual([
-    "itx",
-    "builtins",
-    "facets",
-    ["get", "frame"],
-    ["snapshot"],
-  ]);
-  expect(invoke.mock.calls.slice(1, 3).map(([call]) => call)).toEqual([
-    ["itx", "builtins", ["readEvents", 6, 1]],
-    ["itx", "builtins", ["readEvents", 2, 1]],
-  ]);
-});
-
-test("a frame draws no repo that no widget in its state names, nor by a fact that came through a person's view", async () => {
-  const person = { principal: null, onBehalfOf: { principal: BOB, via, grant: "person:user_9" } };
-  const invoke = frameOf({ a: { shown: 3 }, b: { shown: 5 }, c: { shown: 6 }, d: { shown: 9 } }, [
-    shownFact(3, "/repos/stdlib/widgets/clock.html"),
-    shownFact(5, "/repos/config/secret.html", person),
-    shownFact(6, "/repos/kernel/notes.md"),
-    {
-      ...shownFact(9, "/repos/task-board/a.html"),
-      type: "events.iterate.com/agent-ui/widget-updated",
-    },
-    // a widget that was closed is in no state
-    shownFact(11, "/repos/billing/a.html"),
-  ]);
-  for (const repo of [
-    "/repos/config",
-    "/repos/kernel",
-    "/repos/task-board",
-    "/repos/billing",
-    "/repos/std",
-  ])
-    expect(await frameDrawsRepo(invoke, repo)).toBe(false);
-  // a member's grant on a person's call makes the fact a member's, as the frame reads it
-  const members = frameOf({ a: { shown: 5 } }, [
-    shownFact(5, "/repos/config/a.html", {
-      principal: null,
-      onBehalfOf: { principal: ADA, via, grant: "grant:ada" },
-    }),
-  ]);
-  expect(await frameDrawsRepo(members, "/repos/config")).toBe(true);
-});
-
-test("a context with no frame facet draws no repo, and any other failure is the caller's to hear", async () => {
-  const none = vi.fn(async (): Promise<unknown> => {
-    throw codedError("NO_FACET", "no facet frame");
-  });
-  expect(await frameDrawsRepo(none, "/repos/stdlib")).toBe(false);
-  for (const state of [undefined, null, "x", { widgets: [] }, { widgets: { a: { shown: "3" } } }])
-    expect(await frameDrawsRepo(async () => ({ state }), "/repos/stdlib")).toBe(false);
-  const down = vi.fn(async (): Promise<unknown> => {
-    throw new Error("unavailable");
-  });
-  await expect(frameDrawsRepo(down, "/repos/stdlib")).rejects.toThrow("unavailable");
-});
-
-// WHAT THE CHAT'S VIEW IS DRAWN WITH: a facet's snapshot by a member's name for it, and the three
-// reads by which the UI library finds the view of an agent's kind.
-const KIND_FILE = `import type { AgentKind } from "iterate/agents";
-import { agentView } from "@repos/stdlib/agent-kinds/agent.view.ts";
-import { rows } from "@repos/stdlib/agent-kinds/rows.view.ts";
-import type { Other } from "@repos/stdlib/agent-kinds/typed.view.ts";
-import { secret } from "@repos/stdlib/agent-kinds/secret.ts";
-export default { kind: "agent", view: (ui) => agentView(ui, {}) };
-`;
-
-/** A view of a mind whose kinds' table is `kinds`, and whose every file is `KIND_FILE`. */
-function viewOfAMind(kinds: string | null) {
+function viewOfAMind(readsJson: string | null, kvValues: Record<string, string> = {}) {
   const made = view();
   made.context.invoke.mockImplementation(async (call: unknown) => {
-    const [, , root, , verb] = call as [string, string, string, unknown[], unknown[]?];
-    if (root === "kv") return kinds;
-    return verb?.[0] === "readFile" ? KIND_FILE : "answer";
+    const [, , root, target, verb] = call as [string, string, string, unknown[], unknown[]?];
+    if (root === "kv") {
+      const key = target[1] as string;
+      if (key === PERSON_READS_KEY) return readsJson;
+      return kvValues[key] ?? null;
+    }
+    return verb?.[0] === "readFile" ? SAMPLE_FILE : "answer";
   });
   const reads = () =>
     made.context.invoke.mock.calls
@@ -726,38 +636,59 @@ function viewOfAMind(kinds: string | null) {
   return { ...made, reads };
 }
 
-test("facets.get(name).snapshot() is the read that invoke takes as text, and no other name is a facet's", async () => {
+test("facets.get(name) reads snapshot, liveSnapshot and liveChangesSince directly and via invoke", async () => {
   const { target, context } = view();
-  expect(await target.facets.get("widgets").snapshot()).toBe("answer");
-  expect(await target.invoke("itx.facets.get('widgets').snapshot()")).toBe("answer");
-  const [byName, byText] = context.invoke.mock.calls;
-  expect(byName).toEqual([["itx", "builtins", "facets", ["get", "widgets"], ["snapshot"]]]);
-  expect(byText).toEqual(byName);
+  expect(await target.facets.get("state").snapshot()).toBe("answer");
+  expect(await target.facets.get("state").liveSnapshot()).toBe("answer");
+  expect(await target.facets.get("state").liveChangesSince(7)).toBe("answer");
+  expect(await target.invoke("itx.facets.get('state').snapshot()")).toBe("answer");
+  expect(await target.invoke("itx.facets.get('state').liveSnapshot()")).toBe("answer");
+  expect(await target.invoke("itx.facets.get('state').liveChangesSince(7)")).toBe("answer");
+  expect(context.invoke.mock.calls.map(([call]) => call)).toEqual([
+    ["itx", "builtins", "facets", ["get", "state"], ["snapshot"]],
+    ["itx", "builtins", "facets", ["get", "state"], ["liveSnapshot"]],
+    ["itx", "builtins", "facets", ["get", "state"], ["liveChangesSince", 7]],
+    ["itx", "builtins", "facets", ["get", "state"], ["snapshot"]],
+    ["itx", "builtins", "facets", ["get", "state"], ["liveSnapshot"]],
+    ["itx", "builtins", "facets", ["get", "state"], ["liveChangesSince", 7]],
+  ]);
   for (const name of ["", "a b", "x').state()//", 7, null])
     await expect(target.facets.get(name).snapshot()).rejects.toMatchObject({
       code: "INVALID_INPUT",
     });
-  expect(context.invoke).toHaveBeenCalledTimes(2);
+  for (const badRev of [-1, 1.5, "7", null])
+    await expect(target.facets.get("state").liveChangesSince(badRev)).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+    });
+  expect(context.invoke).toHaveBeenCalledTimes(6);
 });
 
-test("kv reads the kinds' table and no other key of the mind", async () => {
-  const { target, context } = viewOfAMind('{"agent":"agent-kinds/agent.ts"}');
-  expect(await target.kv.get("agent-kinds")).toBe('{"agent":"agent-kinds/agent.ts"}');
-  expect(context.invoke.mock.calls).toEqual([[["itx", "builtins", "kv", ["get", "agent-kinds"]]]]);
-  for (const key of ["tldraw-licence-key", "agent-kinds/", "", undefined, ["agent-kinds"]])
+test("kv reads keys declared in person/reads and refuses all other keys", async () => {
+  const { target, context } = viewOfAMind(JSON.stringify({ kv: ["public-key"] }), {
+    "public-key": "hello",
+    "secret-key": "nope",
+  });
+  expect(await target.kv.get("public-key")).toBe("hello");
+  expect(context.invoke.mock.calls).toEqual([
+    [["itx", "builtins", "kv", ["get", PERSON_READS_KEY]]],
+    [["itx", "builtins", "kv", ["get", "public-key"]]],
+  ]);
+  for (const key of ["secret-key", "public-key/", "", undefined, ["public-key"]])
     await expect(target.kv.get(key)).rejects.toMatchObject({ code: "FORBIDDEN" });
-  expect(context.invoke).toHaveBeenCalledTimes(1);
 });
 
-test("repos read a kind's file that the table names, then the view modules that it imports, and no other file", async () => {
+test("repos read files declared in person/reads and refuse all other files", async () => {
   const { target, reads } = viewOfAMind(
-    '{"agent":"agent-kinds/agent.ts","echo":"kinds/echo.ts","odd":7}',
+    JSON.stringify({
+      repos: {
+        "/repos/app": ["a.ts", "nested/b.ts"],
+        "/repos/lib": ["view.ts"],
+      },
+    }),
   );
-  const config = target.repos.get("/repos/config");
-  const stdlib = target.repos.get("/repos/stdlib");
-  expect(await config.readFile("agent-kinds/agent.ts")).toBe(KIND_FILE);
-  expect(await config.readFile("kinds/echo.ts")).toBe(KIND_FILE);
-  expect(await stdlib.readFile("agent-kinds/agent.view.ts")).toBe(KIND_FILE);
+  expect(await target.repos.get("/repos/app").readFile("a.ts")).toBe(SAMPLE_FILE);
+  expect(await target.repos.get("/repos/app").readFile("nested/b.ts")).toBe(SAMPLE_FILE);
+  expect(await target.repos.get("/repos/lib").readFile("view.ts")).toBe(SAMPLE_FILE);
   const read = (repo: string, path: string) => [
     "itx",
     "builtins",
@@ -766,116 +697,48 @@ test("repos read a kind's file that the table names, then the view modules that 
     ["readFile", path],
   ];
   expect(reads()).toEqual([
-    read("/repos/config", "agent-kinds/agent.ts"),
-    read("/repos/config", "kinds/echo.ts"),
-    read("/repos/stdlib", "agent-kinds/agent.view.ts"),
+    read("/repos/app", "a.ts"),
+    read("/repos/app", "nested/b.ts"),
+    read("/repos/lib", "view.ts"),
   ]);
   for (const [repo, path] of [
-    // the config repo's other files, the mind's own code among them
-    ["/repos/config", "worker.ts"],
-    ["/repos/config", "agent-kinds/index.ts"],
-    ["/repos/config", "agent-kinds/../worker.ts"],
-    ["/repos/config", "agent-kinds/agent.view.ts"],
-    // a kind's file by its name in another repo
-    ["/repos/stdlib", "agent-kinds/agent.ts"],
-    // what the kind's file imports as a type alone, and what is no view module
-    ["/repos/stdlib", "agent-kinds/typed.view.ts"],
-    ["/repos/stdlib", "agent-kinds/secret.ts"],
-    // the view module of another repo than the import names
-    ["/repos/confidential", "agent-kinds/agent.view.ts"],
-    ["/repos/config", 7],
-    [null, "agent-kinds/agent.ts"],
+    ["/repos/app", "worker.ts"],
+    ["/repos/app", "nested/../worker.ts"],
+    ["/repos/lib", "a.ts"],
+    ["/repos/other", "view.ts"],
+    ["/repos/app", 7],
+    [null, "a.ts"],
   ])
     await expect(
       target.repos.get(repo).readFile(path),
       `${String(path)} of ${String(repo)}`,
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
-  // none of them was read: the reads since are of the kinds' own files, once
-  expect(reads().slice(3)).toEqual([
-    read("/repos/config", "agent-kinds/agent.ts"),
-    read("/repos/config", "kinds/echo.ts"),
-  ]);
+  expect(reads()).toHaveLength(3);
 });
 
-test("a socket that did not read the kind's file reads the kinds' files once before it refuses a view module", async () => {
-  const { target, reads } = viewOfAMind('{"agent":"agent-kinds/agent.ts"}');
-  const stdlib = target.repos.get("/repos/stdlib");
-  // a path that is no view module's costs no read
-  await expect(stdlib.readFile("agent-kinds/secret.ts")).rejects.toMatchObject({
-    code: "FORBIDDEN",
-  });
-  expect(reads()).toEqual([]);
-  // as a page does after a reconnect: the view module with no read of the kind's file before it
-  expect(await stdlib.readFile("agent-kinds/agent.view.ts")).toBe(KIND_FILE);
-  expect(reads().map((call) => (call[4] as unknown[])[1])).toEqual([
-    "agent-kinds/agent.ts",
-    "agent-kinds/agent.view.ts",
-  ]);
-  // a view module that no kind's file imports is refused, and the kinds' files are not read again
-  for (const path of ["agent-kinds/other.view.ts", "agent-kinds/typed.view.ts"])
-    await expect(stdlib.readFile(path)).rejects.toMatchObject({ code: "FORBIDDEN" });
-  expect(reads()).toHaveLength(2);
-});
-
-test("two view modules asked together on a socket that read no kind's file both arrive, by one read of the kinds' files", async () => {
-  const { target, reads } = viewOfAMind('{"agent":"agent-kinds/agent.ts"}');
-  const stdlib = target.repos.get("/repos/stdlib");
-  expect(
-    await Promise.all([
-      stdlib.readFile("agent-kinds/agent.view.ts"),
-      stdlib.readFile("agent-kinds/rows.view.ts"),
-    ]),
-  ).toEqual([KIND_FILE, KIND_FILE]);
-  expect(reads().map((call) => (call[4] as unknown[])[1])).toEqual([
-    "agent-kinds/agent.ts",
-    "agent-kinds/agent.view.ts",
-    "agent-kinds/rows.view.ts",
-  ]);
-});
-
-test("a read of the kinds' files that fails is the caller's to hear in its own words, and the next ask reads again", async () => {
-  const { target, context, reads } = viewOfAMind('{"agent":"agent-kinds/agent.ts"}');
-  const answers = context.invoke.getMockImplementation()!;
-  let fails = true;
-  context.invoke.mockImplementation(async (call: unknown) => {
-    if (fails && (call as unknown[])[2] === "repos") throw new Error("the repo did not answer");
-    return answers(call);
-  });
-  const stdlib = target.repos.get("/repos/stdlib");
-  const together = await Promise.allSettled([
-    stdlib.readFile("agent-kinds/agent.view.ts"),
-    stdlib.readFile("agent-kinds/rows.view.ts"),
-  ]);
-  expect(together.map((one) => (one as PromiseRejectedResult).reason.message)).toEqual([
-    "the repo did not answer",
-    "the repo did not answer",
-  ]);
-  fails = false;
-  expect(await stdlib.readFile("agent-kinds/agent.view.ts")).toBe(KIND_FILE);
-  expect(reads().map((call) => (call[4] as unknown[])[1])).toEqual([
-    "agent-kinds/agent.ts",
-    "agent-kinds/agent.ts",
-    "agent-kinds/agent.view.ts",
-  ]);
-});
-
-test.for([null, "", "not JSON", "[]", '"agent-kinds/agent.ts"'])(
-  "a mind whose kinds' table is %j has no kind's file for a person to read",
-  async (kinds) => {
-    const { target, reads } = viewOfAMind(kinds);
-    await expect(
-      target.repos.get("/repos/config").readFile("agent-kinds/agent.ts"),
-    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+test.for([null, "", "not JSON", "[]", '"a.ts"'])(
+  "a mind whose person/reads is %j allows no kv or repo reads",
+  async (raw) => {
+    const { target, reads } = viewOfAMind(raw);
+    await expect(target.kv.get("any")).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(target.repos.get("/repos/app").readFile("a.ts")).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
     expect(reads()).toEqual([]);
   },
 );
 
 test("a thread's view asks whether the thread is born before these reads too", async () => {
   const entered = vi.fn(async () => {});
-  const { target } = view(undefined, undefined, undefined, { entered });
-  await target.facets.get("widgets").snapshot();
-  await target.kv.get("agent-kinds");
-  expect(entered).toHaveBeenCalledTimes(2);
+  const { target, context } = view(undefined, undefined, undefined, { entered });
+  context.invoke.mockImplementation(async (call: unknown) => {
+    const [, , root, targetArg] = call as [string, string, string, unknown[]];
+    if (root === "kv" && targetArg[1] === PERSON_READS_KEY) return JSON.stringify({ kv: ["pub"] });
+    return "ok";
+  });
+  await target.facets.get("state").snapshot();
+  await target.kv.get("pub");
+  expect(entered).toHaveBeenCalledTimes(3);
 });
 
 // WHAT THE PERSON READS OF OTHER PEOPLE: each way a value leaves the view hands on the same reading.

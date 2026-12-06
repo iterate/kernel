@@ -438,7 +438,7 @@ test.for([
     );
     if (name === "no next at all" || name.includes("too long"))
       expect(posted.headers.get("location")).toBe(
-        `/sign-in?${new URLSearchParams({ next: "https://dash.example.com/" })}`,
+        `/sign-in?${new URLSearchParams({ next: "https://example.com/" })}`,
       );
     expect(stack).toMatchObject({ mailed: [] });
     expect(stack.db.prepare("select count(*) as n from email_challenges").get()).toEqual({ n: 0 });
@@ -561,11 +561,11 @@ test("a code for a tagged address of a mailbox that was mailed just now waits, a
 // the address.
 test("a passkey that an address held while it was no member's never signs in and never bars its first passkey as a member", async () => {
   const stack = stackOf();
-  // the control: an owner's key of the same shape signs in, and with no `next` goes on to the Dash
+  // the control: an owner's key of the same shape signs in, and with no `next` goes on to the mind's home
   const ownerKey = await passkeyOfRow(stack, OWNER);
   expect(await passkeySignedIn(stack.env, ownerKey)).toMatchObject({
     status: 200,
-    next: "https://dash.example.com/",
+    next: "https://example.com/",
   });
   expect(await passkeySignedIn(stack.env, ownerKey, "/keys")).toMatchObject({
     status: 200,

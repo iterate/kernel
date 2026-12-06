@@ -1,6 +1,6 @@
-// shares.ts — A SHARE, OPENED (designs/the-frame-shares-and-the-session-call.md of the task board,
-// K1): the kernel's reads and writes of a share's log, by the rules of iterate/shares. A raw append
-// writes share/created and share/ended: what a share may be is checked here, when one is opened.
+// shares.ts — A SHARE, OPENED: the kernel's reads and writes of a share's log, by the rules of
+// iterate/shares. A raw append writes share/created and share/ended: what a share may be is
+// checked here, when one is opened.
 import { RpcStub, RpcTarget } from "capnweb";
 import { normalizedItxExpression } from "iterate/expression";
 import { codedError, errorCode } from "iterate/lib";

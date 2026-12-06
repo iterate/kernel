@@ -1,21 +1,16 @@
 // integrations.ts — THE INTEGRATION REGISTRY: what a mind's packages (iterate/sdk `Integration`)
-// tell the Dash about themselves. A package appends two kinds of fact on the mind's
-// `/integrations` context, and the first-party `integration` facet there folds them into the state
-// the Dash's Integrations page renders (core/mind-worker/src/integrations/registry.ts). Both are SET semantics:
-// the whole card or row again whenever anything changes, or null to take it away.
+// register on `/integrations`, folded by the `integration` facet (core/mind-worker/src/integrations/registry.ts).
+// Both events use SET semantics: the whole card or row again whenever anything changes, or null to remove it.
 //   integration/configured             the card: a title, a description, a status, buttons
 //   integration/connection-configured  one connection's row under a card: its account, status, buttons
 // A card may name another card as its `section`: that card is then a heading, and the cards that
 // name it stand under it.
-// A button's target is where the Dash sends the person (or, for a `call` button, one function of
-// the mind's config that the Dash calls at the press: `IntegrationCall`), and an icon is a file:
-// each an absolute URL. A page of the mind's own is `await itx.url({ hostname, path })`. The Dash renders what the
-// mind's own code wrote, so every string is capped and the fold keeps the state within
-// INTEGRATION_STATE_MAX_BYTES (1 MB), well under the 7.5 MB checkpoint limit on a facet's state.
+// A button's target is where the UI sends the person (or, for a `call` button, one function of
+// the mind's config called on press: `IntegrationCall`), and an icon is an absolute URL. Every
+// string is capped and the fold keeps the state within INTEGRATION_STATE_MAX_BYTES (1 MB).
 import { z } from "zod";
 import { RESERVED_SEGMENT_NAMES } from "./expression.ts";
-// the contract's module alone: stream/processor.ts reaches node:async_hooks through the cause, which
-// no browser has, and the Dash imports this module
+// leaf module: browser clients import this contract without pulling in stream/processor.ts
 import { defineProcessorContract, type ProcessorState } from "./stream/contract.ts";
 
 /** The mind context every registration lands on, and the first-party `integration` facet
@@ -48,11 +43,8 @@ export type IntegrationStatus = z.infer<typeof IntegrationStatus>;
 /** The question a button asks before it acts: it changes something that cannot be undone. */
 const IntegrationConfirm = z.string().min(1).max(400);
 
-/** A LINK BUTTON: its label and where it leads. A strict object, so a key the Dash would not
- *  render is refused like any other. `confirm`: the button changes something that cannot be
- *  undone (Remove). The Dash asks this question first and, on yes, sends a POST to `url` on the
- *  page's own origin and stays on the page; a button with it whose URL is on another origin is not
- *  drawn. */
+/** A LINK BUTTON: its label and where it leads. `confirm`: asks first, then POSTs to `url` on the
+ *  page's own origin; a cross-origin URL with `confirm` is not drawn. */
 const IntegrationLinkAction = z.strictObject({
   label: z.string().min(1).max(40),
   ...IntegrationTarget.shape,
@@ -130,12 +122,7 @@ function shortAndShallow(args: unknown[]): boolean {
 }
 
 /** WHAT A CALL BUTTON RUNS: ONE function of the mind's config, by its plain name, with JSON
- *  arguments. The Dash calls `itx.config[name](...args)` as the member who pressed it, and nothing
- *  else, and only when the config offers that name to buttons (`INTEGRATION_CALLS`): the name is
- *  an identifier (a letter, then letters and digits), never a path, an expression or another root
- *  of `itx`, and never one of `NOT_CALLABLE`. A row is an event that code appends, and the press
- *  runs with the member's whole reach: the row chooses which of the offered functions runs, never
- *  what code runs. The page shows the member what the press calls, `name(args)`. */
+ *  arguments (`itx.config[name](...args)` as the member who pressed it, when offered). */
 export const IntegrationCall = z.strictObject({
   name: z
     .string()
@@ -172,22 +159,8 @@ const IntegrationCallAction = z.strictObject({
   confirm: IntegrationConfirm.optional(),
 });
 
-/** WHAT A CALL ANSWERS, as the Dash reads it: an object, whose other keys it ignores.
- *  - `link`: where the press goes next (a consent page, a form). The Dash follows it ONLY when it
- *    is an absolute `https:` URL on the MIND'S CONTROL PLANE, its hostname exactly (the issuer of
- *    the Dash's `/.auth/session.json`, which the host hands the page), with no user name, no
- *    password and no port of its own. Every connect of today answers such a link: the vault's
- *    start page (`secrets.beginOAuth`'s `authorizationUrl`, for a client of the stack's, of iterate
- *    Cloud's or of any other kind) or its collect form (`secrets.collectFromUser`), which then send
- *    the member on to the provider. So a config function that answers a link from what another
- *    party wrote (a row, a webhook) cannot send a member elsewhere, and no zone is worked out from
- *    a hostname. The address comes from the answer alone: nothing of the row builds or chooses it.
- *    The Dash goes there in the same tab, and while it leaves the button says the host it opens.
- *    A link it does not follow shows as an error on the card, with the reason and the host.
- *  - `said`: what the call did, in the function's own words: shown under the buttons, cut to 400
- *    characters.
- *  An answer that is no object, or holds neither, is a call that is done: the rows update from the
- *  registry, as they do for every change. A call that throws shows its words on the card. */
+/** WHAT A CALL ANSWERS: `{ link?, said? }`. `link` is followed only on the mind's control plane
+ *  over https; `said` is shown under the buttons (capped to 400 characters). */
 export const IntegrationCallAnswer = z.looseObject({
   link: z.string().optional().catch(undefined),
   said: z
@@ -224,11 +197,11 @@ export function callAnswerLink(
 const IntegrationAction = z.union([IntegrationLinkAction, IntegrationCallAction]);
 export type IntegrationAction = z.infer<typeof IntegrationAction>;
 
-/** A square image the Dash shows beside a title (the service's own mark): an https URL. */
+/** A square image shown beside a title: an https URL. */
 const IntegrationIcon = z.url({ protocol: /^https$/ }).max(2048);
 export type IntegrationIcon = z.infer<typeof IntegrationIcon>;
 
-/** THE CARD a package registers: what the Dash shows for the integration, connected or not. */
+/** THE CARD a package registers for an integration, connected or not. */
 export const IntegrationCard = z.strictObject({
   title: z.string().min(1).max(80),
   description: z.string().max(400).optional(),
@@ -250,7 +223,7 @@ export const IntegrationConnection = z.strictObject({
   status: IntegrationStatus.optional(),
   /** The row's buttons (Manage, Open, …), at most four. */
   actions: z.array(IntegrationAction).max(4).default([]),
-  /** A few labelled facts the Dash lists under the account. */
+  /** A few labelled facts listed under the account. */
   details: z
     .record(z.string().min(1).max(40), z.string().max(200))
     .refine((details) => Object.keys(details).length <= 10, "at most ten details")
@@ -261,8 +234,7 @@ export type IntegrationConnection = z.infer<typeof IntegrationConnection>;
 export const IntegrationRegistryContract = defineProcessorContract({
   slug: "integration",
   version: "1",
-  description:
-    "The integrations a mind's packages registered, and their connections: what the Dash's Integrations page shows.",
+  description: "The integrations a mind's packages registered, and their connections.",
   stateSchema: z.object({
     /** Every registered card, by the integration's name. */
     integrations: z.record(z.string(), IntegrationCard).default({}),

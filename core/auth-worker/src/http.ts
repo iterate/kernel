@@ -25,7 +25,7 @@ import { guestFormHref, guestSignInResponse } from "./guest-sign-in.ts";
 import { mindSignInResponse } from "./mind-sign-in.ts";
 import { vouchResponse } from "./vouch.ts";
 import { firstPasskeyResponse } from "./enrolment.ts";
-import { configOf, dashOf, type Env, issuerOf } from "./env.ts";
+import { configOf, type Env, homeOf, issuerOf } from "./env.ts";
 import {
   identityIntakeResponse,
   identityLogResponse,
@@ -159,9 +159,7 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
     });
   if (pathname === MIND_IDENTITY_PATH && request.method === "POST")
     return identityIntakeResponse(env, request);
-  // The control-plane hostname has no start page: `/` leads to the mind's Dash, whose own
-  // sign-in decides the rest. A signed-in person who is no member would only be refused there:
-  // that person reads it here.
+  // The control-plane hostname has no start page: `/` leads to the mind's home URL.
   if (pathname === "/" && get) {
     const session = await personSessionOf(env, request);
     if (session && !(await isMemberSession(env, session)))
@@ -169,13 +167,11 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
         mind: configOf(env).controlPlaneHostname,
         email: session.email,
       });
-    // A control plane at `dash.<zone>` is the Dash's own address: a redirect there would
-    // come back here for ever, so this address shows where the person is signed in.
-    const dash = dashOf(env);
+    const home = await homeOf(env);
     return new Response(null, {
       status: 302,
       headers: {
-        location: dash === `${issuerOf(env)}/` ? SESSIONS_PATH : dash,
+        location: home === `${issuerOf(env)}/` ? SESSIONS_PATH : home,
         "cache-control": "no-store",
       },
     });

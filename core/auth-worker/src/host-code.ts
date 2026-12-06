@@ -43,7 +43,7 @@ const AUDIENCE = "host-code";
 /** WHICH HOSTS GIVE A MEMBER A SESSION WITH NO PRESS: those whose app says that it is for the
  *  mind's members. On any other host every script of every page could open the member's session
  *  there, so such a host still asks by a navigation, which the member sees. A page of such a host
- *  shows a member's things in a frame of a members' host of the mind, which gets its session
+ *  shows a member's things in an iframe of a members' host of the mind, which gets its session
  *  here. `() => true` is every host. */
 const givesWithNoPress = (app: Pick<AskingApp, "members">) => app.members;
 

@@ -25,7 +25,7 @@ with no passkey left a way back in. What follows is the deploy by hand.
 - The stack's state, with the generated keys, the telemetry API token's value and the secrets of
   the SFU app and the TURN key, is in the Worker `iterate-<alchemy.stageName>-state` of the same account.
 - No OAuth client. A member connects the mind to its own account through Cloudflare's MCP
-  server, for which the mind is its own client (core/configs/default/cloudflare.ts). A stack
+  server, for which the mind is its own client. A stack
   deployed before 19 Nov 2026 has a client `iterate-<alchemy.stageName>-cloudflare`: its row
   leaves the state at the next deploy with no call (`src/retired-cloudflare-oauth-client.ts`),
   and the client stays in the account until a member deletes it (Manage Account, OAuth

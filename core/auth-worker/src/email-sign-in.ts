@@ -45,7 +45,7 @@ import { emailSessionCookie, MIND_FORM_PATH, sessionsOverRemoved } from "./cooki
 import { sha256Hex } from "./device/protocol.ts";
 import { clientOf, TOO_MANY } from "./device/limits.ts";
 import { passkeysOf } from "./enrolment.ts";
-import { configOf, dashOf, type Env, issuerOf } from "./env.ts";
+import { configOf, type Env, homeOf, issuerOf } from "./env.ts";
 import { honouredNext } from "./key-rules.ts";
 import { appSignIn, errorPage, page, passkeySignIn, text } from "./pages.ts";
 import { isMember } from "./members.ts";
@@ -209,10 +209,8 @@ const mindWay = (next: string) => `<form method="get" action="${MIND_FORM_PATH}"
 
 async function start(env: Env, request: Request) {
   const form = await request.formData().catch(() => null);
-  // where the person goes on once signed in: an address of the mind's own, kept whole as it was
-  // checked, else the mind's Dash
   const asked = honouredNext(String(form?.get("next") || ""), configOf(env));
-  const next = asked && asked.length <= NEXT_MAX_CHARACTERS ? asked : dashOf(env);
+  const next = asked && asked.length <= NEXT_MAX_CHARACTERS ? asked : await homeOf(env);
   const signIn = await signInOf(env, next);
   if (!signIn) return errorPage(TOO_MANY, 429);
   if (!signIn.methods.includes("email")) return toSignIn(next);

@@ -28,7 +28,6 @@
     "./app-server": "./src/app-server.ts",
     "./app-session": "./src/app-session.ts",
     "./client": "./src/client/live-state.ts",
-    "./react": "./src/client/react.tsx",
     "./event-log": "./src/client/event-log.ts",
     "./host-session": "./src/client/host-session.ts",
     "./api": "./src/api.ts",
@@ -62,11 +61,6 @@
     "./stream/run": "./src/stream/run.ts",
     "./email": "./src/email.ts",
     "./integrations": "./src/integrations.ts",
-    "./agents": "./src/agents/index.ts",
-    "./agents/install": "./src/agents/install.ts",
-    "./agents/kinds": "./src/agents/kinds.ts",
-    "./agents/contract": "./src/agents/contract.ts",
-    "./agents/at-work": "./src/agents/at-work.ts",
     "./node": "./src/node.ts",
     "./standalone-page": "./src/standalone-page.ts",
     "./theme.css": "./src/theme/theme.css",
@@ -94,10 +88,6 @@
       "./client": {
         "types": "./dist/client.d.mts",
         "import": "./dist/client.mjs"
-      },
-      "./react": {
-        "types": "./dist/react.d.mts",
-        "import": "./dist/react.mjs"
       },
       "./event-log": {
         "types": "./dist/event-log.d.mts",
@@ -233,26 +223,6 @@
         "types": "./dist/integrations.d.mts",
         "import": "./dist/integrations.mjs",
         "default": "./dist/integrations.mjs"
-      },
-      "./agents": {
-        "types": "./dist/agents.d.mts",
-        "import": "./dist/agents.mjs"
-      },
-      "./agents/install": {
-        "types": "./dist/agents/install.d.mts",
-        "import": "./dist/agents/install.mjs"
-      },
-      "./agents/kinds": {
-        "types": "./dist/agents/kinds.d.mts",
-        "import": "./dist/agents/kinds.mjs"
-      },
-      "./agents/contract": {
-        "types": "./dist/agents/contract.d.mts",
-        "import": "./dist/agents/contract.mjs"
-      },
-      "./agents/at-work": {
-        "types": "./dist/agents/at-work.d.mts",
-        "import": "./dist/agents/at-work.mjs"
       },
       "./node": {
         "types": "./dist/node.d.mts",

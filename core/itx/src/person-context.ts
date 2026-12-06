@@ -2,8 +2,7 @@
 // the socket a page of the mind's own host opens for someone who need not be a member, rooted at
 // the one context the app's answer named. The root is a fixed set of calls, each spelled at the
 // platform's fixed point (`itx.builtins`), so no rewrite rule of the context changes what it
-// reaches, and it never hands out the context's own `itx`. It is exactly what @iterate-com/ui's
-// live chat asks of a context (core/lib/src/client/react.tsx `IterateContextHandle`).
+// reaches, and it never hands out the context's own `itx`.
 //
 // WHO CALLS. The person is no member, so the calls carry no principal: the caller is the kernel's
 // own unnamed one, which the platform vouches for here because this class spells every call
@@ -22,100 +21,34 @@
 // stamp of what the facet appends. A person who is no member is named there by what another
 // person's view reads of them (`asAFacetIsTold`), so no address of theirs reaches a facet's code.
 // The arguments are JSON within one bound (`PERSON_METHOD_MAX_CHARS`), and functions of the page
-// among them, each a live stub that the facet may call and keep (`personArgumentsOf`): a canvas
-// pushes to a guest's tab as it does to a member's. What the facet says to such a function is
-// the facet's own word, and is not read as the view's answers are (`asAPersonReads`). The answer
-// is JSON within the same bound: no stub of the facet crosses to the page. NO COUNT is kept of a
-// person's calls since 4 Dec 2026 (Jonas, of guests: "guests should be super privileged"): whom
-// the app's answer let onto the context calls as often as a member does. The view decides nothing
-// else of such a call: the facet does.
+// among them, each a live stub that the facet may call and keep (`personArgumentsOf`). What the
+// facet says to such a function is the facet's own word, and is not read as the view's answers
+// are (`asAPersonReads`). The answer is JSON within the same bound: no stub of the facet crosses
+// to the page.
 //
 // WHO THE PERSON IS, AND WHAT THEY LEND. `whoami()` answers the person as this socket knows them
 // (`{ path, principal, pageName }`; a guest is `{ kind: "guest", actor, name }`). `provide` lends a live
-// stub of the page to the context, as a member's page lends its tab, so that the context's agent
-// reaches the page (@iterate-com/stdlib `startPage`: `itx.page.<person>.<tab>`). Two things hold
-// it to what is the person's own. THE NAME is under the person's own page name alone
-// (`pageNameOf`): never a name that the context's code calls, where a lent stub would get the
-// calls and their arguments, and never another person's page. THE LEND takes the name only from
-// itself: its lender is the person (`lenderOf`), so a lend never replaces one that another
-// lender holds. It ends with the session, and the view asks whether the person still reaches the
-// context before it lends (`admissionOf`).
+// stub of the page to the context, as a member's page lends its tab (`itx.page.<person>.<tab>`).
 //
-// WHAT THE VIEW APPENDS. What the context's contracts take from a person: one event whose type a
-// processor's row of the context lists (`processors.enable(name, { personAppends })`), such as the
-// page's presence status, what its person does, or a frame's facts. The kernel keeps no list of
-// such types: the contract that reads them names them, and validates their payload. The event is
-// rebuilt from its type, its payload (JSON, within `PERSON_METHOD_MAX_CHARS`) and whether it is
-// ephemeral, so nothing else the page wrote (a `source`, an idempotency key) lands. The stamp
-// says whose it is (no `call`, no `run`, `via.appPage`), and a reader takes the actor from the
-// stamp alone, so one that names another person's row or key is nobody's. A durable one waits
-// for the admission, as a message does.
-// A THREAD'S VIEW takes what a row of the thread or of its context lists, as it has the context's
-// admission (THE THREADS UNDER IT): a guest types in a thread with no processor there.
-// AND THE STOP OF AN ANSWER, in the platform's words, which no row lists: the page writes none of
-// its words, and a row that listed `agent/context-added` would let a person write any words into
-// the model's input.
+// WHAT THE VIEW APPENDS. One event whose type a processor's row of the context lists
+// (`processors.enable(name, { personAppends })`), or the stop of an answer. A thread's view takes
+// what a row of the thread or of its context lists.
 //
-// A FIRST WORD to a context with no agent yet starts the mind's agent there, as a member's page
-// does with `itx.agents.create(path)`, and is sent again once: a guest's message to the app's own
-// context answers NO_FACET no more. The start is the mind's own agents app (core/lib agents
-// collection.ts `create`), as the kernel's unnamed caller, so its facts are the config's and keyed:
-// a second start writes nothing, and a context where another kind of agent runs refuses. A thread's
-// view starts none: its first reply is the context's own facet's (THE THREADS UNDER IT).
+// WHAT THE VIEW READS OF KV AND REPOS. Userspace declares which KV keys and repo files a person's
+// view may read in the mind's KV under `person/reads` (`{ kv: string[], repos: Record<string, string[]> }`).
+// `cd("/repos/<name>").subscribe({ consumes: ["events.iterate.com/repo/commit-completed"], target })`
+// follows live commit notifications of any repo from its log's head.
 //
-// WHOM THE PERSON MAY RING. `ringable()` on the view of the app's own context answers every member
-// of the mind, as a person reads people: `{ actor, name }` (Jonas, 4 Dec 2026: "guests should be
-// super privileged"). The ring itself is the context's contract's, appended as any other fact.
-//
-// WHAT THE PERSON READS OF OTHER PEOPLE. A person who is no member (a guest among them) reads
-// other people by what a page draws them with, and by nothing that is theirs alone
-// (`asAPersonReads`): an id to group by, a name, whether they are a guest. Every answer of the
-// view and every batch its live callback gets is read that way. A member who opens the view reads
-// what a member reads anywhere. It covers what the platform stamps and the states made from it,
-// not words: an address that somebody wrote into a message stays in the message.
-//
-// WHAT THE CHAT'S VIEW IS DRAWN WITH. The UI library's feed of an agent (/repos/stdlib
-// ui/react/agent-kind-view/kinds.ts) finds the view of the agent's kind by three reads, and the view
-// answers those three and no other, each by the name that a member's `itx` has for it, so a page
-// hands that feed the socket as it is:
-// - `kv.get("agent-kinds")`: which file each kind has, the one key of the mind's that the view reads.
-// - `repos.get("/repos/config").readFile(<a file that this table names>)`: a kind's file.
-// - `repos.get("/repos/<repo>").readFile(<path>.view.ts)`: a view module that one of those kinds'
-//   files imports (`@repos/<repo>/<path>.view.ts`), and no other file of any repo.
-// And `facets.get(name).snapshot()` is the read that `invoke` takes as text, by a member's name.
-//
-// WHAT A FRAME DRAWS. A guest's frame draws a widget whose `src` is a file of a repo, by the frame
-// facet's `bodyOf` (/repos/stdlib frame-facet.ts), and reads it again at each commit that touches
-// it. So `cd("/repos/<name>")` answers one call, `subscribe({ consumes: [commit-completed], target
-// })`: that repo's commit facts, live from the log's head, and no read of its log and no write. It
-// is taken while the context's frame draws a file of that repo (`frameDrawsRepo`): a widget in the
-// frame facet's state whose shown fact names it as `src` and was not written through a person's
-// view, which is the fact that `bodyOf` serves. The check is at the subscribe: a widget closed later
-// ends no follow, which ends with the session (Jonas, 5 Dec 2026: "Share link guests must see all!!!").
-//
-// THE THREADS UNDER IT, when the app's answer says `threads`. A thread is the conversation under
-// one message: the context `<path>/t/<offset>` (a mind's threads.ts). `cd` of such a path answers
-// THIS SAME VIEW of the thread, on the same socket: the same fixed calls, the same person beside
-// each, read the same way. So a thread's pane needs no page and no socket of its own.
-// - WHICH PATHS: `<path>/t/<n>` alone, `n` a message's offset, one level deep. `<path>/t` is no
-//   thread, and no other path under the context is reached: a context's other children are other
-//   things (another agent, a widget's log). A view of a thread has no threads.
-// - WHO ADMITS: ONE ADMISSION FOR THE CONTEXT AND ITS THREADS (Jonas, 4 Dec 2026). The app said
-//   `threads` when the socket opened, and that is the whole admission: a thread's view has the
-//   context's own gate before its writes, and the context's own `onFrame`, whose no ends the
-//   socket and every thread's view with it. No facet is asked about one thread.
-// - NO READ GIVES BIRTH TO A THREAD. Any call but a read, a wait or a follow into a context that
-//   has no log yet makes it (./stream/stream.ts, the birth record), so before each call into a
-//   thread's context the view asks the mind's catalog whether the thread is born (`threadBornOf`),
-//   and refuses one that is not (`NOT_CREATED`). So A FIRST REPLY is not the view's: the thread is born as it is today,
-//   by a person method of the context's own facet (a call's `threadReply`), which knows what a
-//   thread may hang on. Each later reply is `agents.get(thread).message`, by the thread's view.
-// - WHAT A GUEST READS OF OTHER PEOPLE THERE: what they read of them in the context itself
-//   (`asAPersonReads`). The thread's view is this class with the same reading, so no call of it
-//   can leave the reading out.
+// THE THREADS UNDER IT, when the app's answer says `threads`: `<path>/t/<offset>`, one level deep.
+// No read gives birth to a thread (`threadBornOf`).
 import { RpcTarget } from "capnweb";
 import type { ContextListing, ContextListOptions, ReadEventsOptions } from "iterate/api";
-import { type ItxExpression, parseItxExpressionPrefix } from "iterate/expression";
+import {
+  type ItxExpression,
+  type ItxExpressionInput,
+  normalizedItxExpression,
+  parseItxExpressionPrefix,
+} from "iterate/expression";
 import { codedError, errorCode, releaseRpcSessions, resolveContextPath } from "iterate/lib";
 import {
   asAPersonReads,
@@ -176,33 +109,18 @@ export const ADMITS_RETRY_MAX_MS = 60_000;
 export const PERSON_BLOCKED = "events.iterate.com/account/person-blocked";
 export const PERSON_UNBLOCKED = "events.iterate.com/account/person-unblocked";
 const ACCESS_ENDED = "your access to this context ended";
+export const PERSON_READS_KEY = "person/reads";
 const FACET_NAME = /^[A-Za-z0-9_.-]+$/;
 const COMMIT_COMPLETED = "events.iterate.com/repo/commit-completed";
 const REPO_PATH = /^\/repos\/[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)*$/;
-// /repos/stdlib ui/frame/facts.js, whose names and matcher these are.
-const FRAME_FACET = "frame";
-const WIDGET_SHOWN = "events.iterate.com/agent-ui/widget-shown";
-const REPO_FILE =
-  /^\/repos\/([a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)*?)\/((?:[^/]+\/)*[^/]+\.html)$/;
-// The only `invoke` texts: the seed of a live state, what changed in it since a revision, and a
-// facet's state, for the chat's views.
-const SNAPSHOT_TEXT =
-  /^itx\.facets\.get\('([A-Za-z0-9_.-]+)'\)\.(?:(liveSnapshot|snapshot)\(\)|(liveChangesSince)\((\d{1,16})\))$/;
-// The mind's key that says which file each kind has, and the repo that holds those files
-// (iterate/agents kinds.ts, which writes the key at every publish).
-const KINDS_KEY = "agent-kinds";
-const CONFIG_REPO = "/repos/config";
-// A kind file's import of a view module: `@repos/<repo>/<path>.view.ts`, of the mind's
-// `/repos/<repo>`; not `import type`, which leaves no import (/repos/stdlib ui/react/agent-kind-view/view-modules.ts,
-// whose matcher this is).
-const VIEW_IMPORT =
-  /^[ \t]*import\s+(?!type\s)[^"';]*?\bfrom\s*["']@repos\/([\w-]+)\/((?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.view\.ts)["']/gm;
-// The only `invoke` expression: one call of one method of a facet of this context. Whether the
-// facet offers the method to a person is the kernel's to say.
-const PersonMethodCall = z.tuple([
+const PersonReads = z.object({
+  kv: z.array(z.string()).default([]),
+  repos: z.record(z.string(), z.array(z.string())).default({}),
+});
+const FacetCall = z.tuple([
   z.literal("itx"),
   z.literal("facets"),
-  z.tuple([z.literal("get"), z.string().regex(/^[A-Za-z0-9_.-]+$/)]),
+  z.tuple([z.literal("get"), z.string().regex(FACET_NAME)]),
   z.tuple([z.string().min(1).max(100)], z.unknown()),
 ]);
 
@@ -334,10 +252,6 @@ export class PersonContextRpcTarget extends RpcTarget {
   readonly #followRepo: Under["followRepo"];
   readonly #reads: Reads;
   readonly #entered: Admitted | undefined;
-  /** The view modules that the kinds' files which this view has read import: `<repo>\n<path>`. */
-  readonly #viewModules = new Set<string>();
-  /** The one read of every kind's file, which each ask for a view module not yet seen awaits. */
-  #kindFilesRead: Promise<void> | undefined;
 
   /** `who`: the person, as `whoami()` answers them and as their page name is made.
    *  `reads`: how the person reads each answer and each batch of events (WHAT THE PERSON READS
@@ -395,9 +309,6 @@ export class PersonContextRpcTarget extends RpcTarget {
     };
   }
 
-  /** Itself, for its own path; the view of a thread of its context, when the app's answer said
-   *  `threads` (THE THREADS UNDER IT, above); on a socket, a repo's commit facts (WHAT A FRAME
-   *  DRAWS, above); any other path is refused. */
   cd(path: `/repos/${string}`): RepoCommitsRpcTarget;
   cd(path: unknown): PersonContextRpcTarget;
   cd(path: unknown): PersonContextRpcTarget | RepoCommitsRpcTarget {
@@ -406,7 +317,6 @@ export class PersonContextRpcTarget extends RpcTarget {
     return this.#viewAt(path, "cd");
   }
 
-  /** WHAT A FRAME DRAWS, above. */
   #followCommits(repo: string, input: unknown): Promise<unknown> {
     const { consumes, target } = wireInput(
       SubscribeInput,
@@ -513,108 +423,95 @@ export class PersonContextRpcTarget extends RpcTarget {
     return new ListRpcTarget(() => this.#context.invoke(["itx", "builtins", "rpcStubs", ["list"]]));
   }
 
-  /** `facets.get(name).snapshot()`: a facet's state, as `invoke` reads it by its text. */
   get facets(): FacetsRpcTarget {
-    return new FacetsRpcTarget((name) => {
+    return new FacetsRpcTarget((name, method, args) => {
       if (typeof name !== "string" || !FACET_NAME.test(name))
         throw codedError(
           "INVALID_INPUT",
-          "facets.get(name) on a person's view takes a facet's name (letters, digits, _ . -), and reads its snapshot() alone",
+          "facets.get(name) on a person's view takes a facet's name (letters, digits, _ . -)",
         );
-      return this.#context.invoke(["itx", "builtins", "facets", ["get", name], ["snapshot"]]);
+      if (method === "liveChangesSince") {
+        const [rev] = args;
+        if (typeof rev !== "number" || !Number.isSafeInteger(rev) || rev < 0)
+          throw codedError("INVALID_INPUT", "liveChangesSince(rev) takes a non-negative integer");
+        return this.#context.invoke(["itx", "builtins", "facets", ["get", name], [method, rev]]);
+      }
+      return this.#context.invoke(["itx", "builtins", "facets", ["get", name], [method]]);
     });
   }
 
-  /** `kv.get("agent-kinds")` alone (WHAT THE CHAT'S VIEW IS DRAWN WITH, above). */
   get kv(): KvRpcTarget {
-    return new KvRpcTarget((key) => {
-      if (key !== KINDS_KEY)
-        throw codedError(
-          "FORBIDDEN",
-          `kv on a person's view reads ${JSON.stringify(KINDS_KEY)} alone (which file each kind of agent has), not ${JSON.stringify(key)}`,
-        );
-      return this.#context.invoke(["itx", "builtins", "kv", ["get", KINDS_KEY]]);
-    });
-  }
-
-  /** `repos.get(repo).readFile(path)` of a kind's file, and of a view module that a kind's file
-   *  imports (WHAT THE CHAT'S VIEW IS DRAWN WITH, above). */
-  get repos(): ReposRpcTarget {
-    return new ReposRpcTarget(async (repo, path) => {
-      const read = () =>
-        this.#context.invoke(["itx", "builtins", "repos", ["get", repo], ["readFile", path]]);
-      if (typeof repo === "string" && typeof path === "string") {
-        if (this.#viewModules.has(`${repo}\n${path}`)) return await read();
-        const kindFiles = await this.#kindFiles();
-        if (repo === CONFIG_REPO && kindFiles.includes(path)) return this.#kindFile(path);
-        // A socket that opened after the page read the kind's file (a reconnect) has not seen
-        // its imports: it reads the kinds' files itself, once, before it refuses a view module.
-        // Every such ask awaits the same read. A read that fails is the caller's to hear, in
-        // its own words, and the next ask reads again.
-        if (path.endsWith(".view.ts")) {
-          this.#kindFilesRead ??= Promise.all(kindFiles.map((file) => this.#kindFile(file))).then(
-            () => {},
-            (error: unknown) => {
-              this.#kindFilesRead = undefined;
-              throw error;
-            },
-          );
-          await this.#kindFilesRead;
-          if (this.#viewModules.has(`${repo}\n${path}`)) return await read();
-        }
+    return new KvRpcTarget(async (key) => {
+      if (typeof key === "string") {
+        const allowed = await this.#personReads();
+        if (allowed.kv.includes(key))
+          return await this.#context.invoke(["itx", "builtins", "kv", ["get", key]]);
       }
       throw codedError(
         "FORBIDDEN",
-        `repos on a person's view read a kind's file (one that the mind's ${JSON.stringify(KINDS_KEY)} names, in ${CONFIG_REPO}) and a view module that such a file imports (@repos/<repo>/<path>.view.ts), not ${JSON.stringify(path)} of ${JSON.stringify(repo)}`,
+        `kv on a person's view reads keys listed in ${JSON.stringify(PERSON_READS_KEY)} alone, not ${JSON.stringify(key)}`,
       );
     });
   }
 
-  /** A kind's file, whose imports of view modules this view may read from then on. */
-  async #kindFile(path: string): Promise<unknown> {
-    const text = await this.#context.invoke([
-      "itx",
-      "builtins",
-      "repos",
-      ["get", CONFIG_REPO],
-      ["readFile", path],
-    ]);
-    if (typeof text === "string")
-      for (const [, repo, module] of text.matchAll(VIEW_IMPORT))
-        this.#viewModules.add(`/repos/${repo}\n${module}`);
-    return text;
+  get repos(): ReposRpcTarget {
+    return new ReposRpcTarget(async (repo, path) => {
+      if (typeof repo === "string" && typeof path === "string") {
+        const allowed = await this.#personReads();
+        if (Object.hasOwn(allowed.repos, repo) && allowed.repos[repo]!.includes(path))
+          return await this.#context.invoke([
+            "itx",
+            "builtins",
+            "repos",
+            ["get", repo],
+            ["readFile", path],
+          ]);
+      }
+      throw codedError(
+        "FORBIDDEN",
+        `repos on a person's view read files listed in ${JSON.stringify(PERSON_READS_KEY)} alone, not ${JSON.stringify(path)} of ${JSON.stringify(repo)}`,
+      );
+    });
   }
 
-  /** The files that the mind's kinds have. No key, or one that is no JSON record: none. */
-  async #kindFiles(): Promise<string[]> {
-    const text = await this.#context.invoke(["itx", "builtins", "kv", ["get", KINDS_KEY]]);
+  async #personReads(): Promise<{ kv: string[]; repos: Record<string, string[]> }> {
+    const text = await this.#context.invoke(["itx", "builtins", "kv", ["get", PERSON_READS_KEY]]);
     try {
-      const kinds: unknown = JSON.parse(typeof text === "string" ? text : "{}");
-      return isJsonObject(kinds)
-        ? Object.values(kinds).filter((file) => typeof file === "string")
-        : [];
+      const parsed = PersonReads.safeParse(JSON.parse(typeof text === "string" ? text : "{}"));
+      return parsed.success ? parsed.data : { kv: [], repos: {} };
     } catch {
-      return [];
+      return { kv: [], repos: {} };
     }
   }
 
-  /** `itx.facets.get('<name>').liveSnapshot()`, `….liveChangesSince(<rev>)` or `….snapshot()`, as
-   *  that exact text; or one
-   *  person method of a facet, as `["itx", "facets", ["get", name], [method, ...args]]`, whose
-   *  arguments are JSON and functions of the page (A PERSON METHOD, above). */
   invoke(call: unknown, ...args: unknown[]): Promise<unknown> {
-    const match = typeof call === "string" && args.length === 0 && SNAPSHOT_TEXT.exec(call);
-    if (match) {
-      const [, facet, read, changes, rev] = match;
-      return this.#context.invoke([
-        "itx",
-        "builtins",
-        "facets",
-        ["get", facet],
-        changes ? [changes, Number(rev)] : [read],
-      ]);
+    if (args.length === 0 && typeof call === "string") {
+      let expr: ItxExpression | undefined;
+      try {
+        expr = normalizedItxExpression(call as ItxExpressionInput);
+      } catch {}
+      const parsed = expr && FacetCall.safeParse(expr);
+      if (parsed?.success) {
+        const [, , [, facet], [method, ...methodArgs]] = parsed.data;
+        if ((method === "snapshot" || method === "liveSnapshot") && methodArgs.length === 0)
+          return this.#context.invoke(["itx", "builtins", "facets", ["get", facet], [method]]);
+        if (
+          method === "liveChangesSince" &&
+          methodArgs.length === 1 &&
+          typeof methodArgs[0] === "number" &&
+          Number.isSafeInteger(methodArgs[0]) &&
+          methodArgs[0] >= 0
+        )
+          return this.#context.invoke([
+            "itx",
+            "builtins",
+            "facets",
+            ["get", facet],
+            [method, methodArgs[0]],
+          ]);
+      }
     }
-    const personMethod = args.length === 0 ? PersonMethodCall.safeParse(call) : undefined;
+    const personMethod = args.length === 0 ? FacetCall.safeParse(call) : undefined;
     if (!personMethod?.success)
       throw codedError(
         "FORBIDDEN",
@@ -630,7 +527,6 @@ export class PersonContextRpcTarget extends RpcTarget {
           : `the arguments of ${facet}.${method} are not JSON and functions: a person's call carries plain data and the page's own functions, never bytes, a stream or another object`,
       );
     return this.#asPerson(
-      // the view's own copy of the arguments: what was measured is what the facet gets
       ["itx", "builtins", "facets", ["get", facet], [method, ...sent.args]],
       `${this.#path}#${facet}.${method}`,
       true,
@@ -712,9 +608,8 @@ export class PersonContextRpcTarget extends RpcTarget {
       const words = wireInput(MessageInput, input, "agents.get(path).message(input, { key? })");
       const { key } =
         wireInput(MessageOptions, options, "agents.get(path).message(input, { key? })") ?? {};
-      // The facet named `agent` of this context takes the words: the mind's own agent offers
-      // `message(input, from, options)` (core/configs/default/agent/facet.ts). The sender is a
-      // person, as on a member's page: `/`. A key makes a retry land once.
+      // The facet named `agent` of this context takes the words: `message(input, from, options)`.
+      // The sender is a person, as on a member's page: `/`. A key makes a retry land once.
       const message: [string, ...unknown[]] = key
         ? ["message", words, "/", { key }]
         : ["message", words, "/"];
@@ -774,26 +669,45 @@ class ListRpcTarget extends RpcTarget {
   }
 }
 
+type FacetRead = (
+  name: unknown,
+  method: "snapshot" | "liveSnapshot" | "liveChangesSince",
+  args: unknown[],
+) => Promise<unknown>;
+
 class FacetsRpcTarget extends RpcTarget {
-  readonly #snapshot: (name: unknown) => Promise<unknown>;
-  constructor(snapshot: (name: unknown) => Promise<unknown>) {
+  readonly #read: FacetRead;
+  constructor(read: FacetRead) {
     super();
-    this.#snapshot = snapshot;
+    this.#read = read;
   }
   get(name: unknown): FacetSnapshotRpcTarget {
-    return new FacetSnapshotRpcTarget(() => this.#snapshot(name));
+    return new FacetSnapshotRpcTarget((method, args) => this.#read(name, method, args));
   }
 }
 
 class FacetSnapshotRpcTarget extends RpcTarget {
-  readonly #snapshot: () => Promise<unknown>;
-  constructor(snapshot: () => Promise<unknown>) {
+  readonly #read: (
+    method: "snapshot" | "liveSnapshot" | "liveChangesSince",
+    args: unknown[],
+  ) => Promise<unknown>;
+  constructor(
+    read: (
+      method: "snapshot" | "liveSnapshot" | "liveChangesSince",
+      args: unknown[],
+    ) => Promise<unknown>,
+  ) {
     super();
-    this.#snapshot = snapshot;
+    this.#read = read;
   }
-  /** `{ offset, state }`, as the facet's own `snapshot()` answers a member. */
   async snapshot(): Promise<unknown> {
-    return await this.#snapshot();
+    return await this.#read("snapshot", []);
+  }
+  async liveSnapshot(): Promise<unknown> {
+    return await this.#read("liveSnapshot", []);
+  }
+  async liveChangesSince(rev: unknown): Promise<unknown> {
+    return await this.#read("liveChangesSince", [rev]);
   }
 }
 
@@ -1124,20 +1038,14 @@ function personViewsOf(
     const followRepo = async (
       repo: string,
       input: { consumes: string[]; target: unknown },
-    ): Promise<unknown> => {
-      if (!(await frameDrawsRepo((expression) => reads.invoke(expression), repo)))
-        throw codedError(
-          "FORBIDDEN",
-          `a person's view follows the commits of a repo whose file the frame of ${JSON.stringify(at)} draws, and it draws none of ${JSON.stringify(repo)}`,
-        );
-      return await new IterateContextRpcTarget(
+    ): Promise<unknown> =>
+      await new IterateContextRpcTarget(
         contexts(),
         DurableObjectNameCodec.address(repo),
         ends,
         (promise) => ctx.waitUntil(promise),
         { principal: null, onBehalfOf },
       ).subscribe(input as Parameters<IterateContextRpcTarget["subscribe"]>[0]);
-    };
     return new PersonContextRpcTarget(
       at,
       onBehalfOf.principal,
@@ -1608,51 +1516,6 @@ function isLiveCallbackOf(target: unknown): boolean {
     !Array.isArray(target) &&
     typeof (target as { path?: unknown }).path !== "string"
   );
-}
-
-/** Whether the frame of the context that `invoke` reads draws a file of `repo` (WHAT A FRAME
- *  DRAWS, above). `invoke` reads as the kernel, so each fact keeps its whole stamp. No frame
- *  facet, or a fact that is not there: no. */
-export async function frameDrawsRepo(
-  invoke: (expression: ItxExpression) => Promise<unknown>,
-  repo: string,
-): Promise<boolean> {
-  const snapshot = await invoke([
-    "itx",
-    "builtins",
-    "facets",
-    ["get", FRAME_FACET],
-    ["snapshot"],
-  ]).catch((error: unknown) => {
-    if (errorCode(error) === "NO_FACET") return undefined;
-    throw error;
-  });
-  const widgets = isJsonObject(snapshot) && isJsonObject(snapshot.state) && snapshot.state.widgets;
-  if (!isJsonObject(widgets)) return false;
-  const offsets = Object.values(widgets)
-    .map((widget) => (isJsonObject(widget) ? widget.shown : undefined))
-    .filter((at): at is number => Number.isSafeInteger(at) && (at as number) > 0)
-    .sort((a, b) => b - a);
-  for (const at of offsets) {
-    const page = await invoke(["itx", "builtins", ["readEvents", at - 1, 1]]);
-    const events = isJsonObject(page) && Array.isArray(page.events) ? page.events : [];
-    const fact: unknown = events.find((event) => isJsonObject(event) && event.offset === at);
-    if (!isJsonObject(fact) || fact.type !== WIDGET_SHOWN || cameThroughPersonView(fact)) continue;
-    const src = isJsonObject(fact.payload) ? fact.payload.src : undefined;
-    const file = typeof src === "string" ? REPO_FILE.exec(src) : null;
-    if (file && `/repos/${file[1]}` === repo) return true;
-  }
-  return false;
-}
-
-/** /repos/stdlib ui/frame/facts.js `cameThroughPersonView`, whose facts' `src` the frame never
- *  serves: no principal, a person beside the call, no run, and no member's grant. */
-function cameThroughPersonView(fact: Record<string, unknown>): boolean {
-  const source = isJsonObject(fact.source) ? fact.source : {};
-  const asked = isJsonObject(source.onBehalfOf) ? source.onBehalfOf : undefined;
-  if (source.principal || !asked || asked.run) return false;
-  const { grant } = asked;
-  return !(typeof grant === "string" && grant !== "" && !/^(?:share|person):/.test(grant));
 }
 
 function readingCallback(callback: LiveCallback, reads: Reads): LiveCallback {

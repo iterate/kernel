@@ -22,7 +22,7 @@
 // tables. With none it makes nothing of Pipelines or R2 for telemetry, and the mind reads
 // Cloudflare's own datasets and `metrics` through `itx.telemetry.query`. It makes no OAuth client: a
 // member connects the mind to the account through Cloudflare's MCP server, for which the mind is
-// its own client (core/configs/default/cloudflare.ts).
+// its own client.
 // An owner signs in first with a code mailed to their address, by the mind or by Cloudflare
 // Access, and adds a passkey.
 import { readFileSync } from "node:fs";
@@ -258,7 +258,7 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
             ? [names.mind, names.boundary]
             : [names.boundary],
           // Every Worker of the stack: the mind reads the log lines of them all, so its crash job
-          // sees a crash of any (core/configs/default/apps/telemetry/crashes.ts). Their spans
+          // sees a crash of any. Their spans
           // stay out: a span of the vault's outbound fetch can hold what the vault put in.
           workerNamesWhoseLogsQueriesRead: [
             ...(mindIsInTheStack ? [names.mind] : []),

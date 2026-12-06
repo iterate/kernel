@@ -97,7 +97,7 @@ function rewriteIndexAssets(
   // - Default (`?v=<bundleTag>`): preserves the single-segment pathname for apps whose routers
   //   only forward `/<file>.<ext>` to `serveFiles` (e.g. Meet).
   // - `immutablePrefix: true` (`/_v/<bundleTag>/<file>`): for apps that forward all paths to
-  //   `serveFiles` (e.g. Dash), so relative ES module imports (`./foo.js`) also inherit the prefix.
+  //   `serveFiles`, so relative ES module imports (`./foo.js`) also inherit the prefix.
   const rewritten = html.replace(
     /\b(href|src)="\/([^"?#]+)"/g,
     (match, attr: string, file: string) => {

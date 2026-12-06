@@ -5,20 +5,37 @@ import { sqliteStack } from "./test-support.ts";
 
 const ISSUER = "https://iterate.example.com";
 
-test("the control-plane hostname has no start page: `/` leads a visitor to the mind's Dash", async () => {
+test("the control-plane hostname has no start page: `/` leads a visitor to the mind's home URL", async () => {
   for (const method of ["GET", "HEAD"]) {
     const answer = await asked("/", { method });
     expect(answer).toMatchObject({ status: 302 });
     expect(Object.fromEntries(answer.headers)).toMatchObject({
-      location: "https://dash.example.com/",
+      location: "https://example.com/",
       "cache-control": "no-store",
     });
   }
 });
 
-test("a control plane at the Dash's own address never redirects `/` back to itself: it leads to `/sessions`", async () => {
-  const { env } = sqliteStack({ controlPlaneHostname: "dash.example.com" });
-  const answer = await authResponse(new Request("https://dash.example.com/"), env, {
+test("when the mind's profile declares a home URL, `/` redirects there", async () => {
+  const { env } = sqliteStack();
+  await env.OAUTH_KV.put(
+    "iterate-mind-mark",
+    JSON.stringify({
+      icon: null,
+      home: "https://home.example.com/",
+      askAfter: Number.MAX_SAFE_INTEGER,
+    }),
+  );
+  const answer = await asked("/", {}, env);
+  expect({ status: answer.status, location: answer.headers.get("location") }).toEqual({
+    status: 302,
+    location: "https://home.example.com/",
+  });
+});
+
+test("a control plane at its own home address never redirects `/` back to itself: it leads to `/sessions`", async () => {
+  const { env } = sqliteStack({ controlPlaneHostname: "example.com" });
+  const answer = await authResponse(new Request("https://example.com/"), env, {
     waitUntil: () => {},
   } as unknown as ExecutionContext);
   expect({ status: answer.status, location: answer.headers.get("location") }).toEqual({
@@ -27,14 +44,22 @@ test("a control plane at the Dash's own address never redirects `/` back to itse
   });
 });
 
-test("a control plane at its zone's apex still leads `/` to the mind's Dash", async () => {
+test("a control plane at its zone's apex still leads `/` to the profile's home URL when set", async () => {
   const { env } = sqliteStack({ controlPlaneHostname: "example.com" });
+  await env.OAUTH_KV.put(
+    "iterate-mind-mark",
+    JSON.stringify({
+      icon: null,
+      home: "https://app.example.com/",
+      askAfter: Number.MAX_SAFE_INTEGER,
+    }),
+  );
   const answer = await authResponse(new Request("https://example.com/"), env, {
     waitUntil: () => {},
   } as unknown as ExecutionContext);
   expect({ status: answer.status, location: answer.headers.get("location") }).toEqual({
     status: 302,
-    location: "https://dash.example.com/",
+    location: "https://app.example.com/",
   });
 });
 
