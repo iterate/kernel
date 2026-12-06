@@ -154,10 +154,13 @@ export class Residency {
   }
 
   #facetsResetAtBirth: string[] = [];
+  #facetStartMsAtBirth = new Map<string, number>();
 
   // Runs once in the DO's constructor, before it serves or writes anything.
   async resetUnclaimedFacetsAtBirth(): Promise<void> {
-    this.#facetsResetAtBirth = await this.#deps.facetHost.startFacetsTheLastIncarnationRan();
+    const { reset, startMs } = await this.#deps.facetHost.startFacetsTheLastIncarnationRan();
+    this.#facetsResetAtBirth = reset;
+    this.#facetStartMsAtBirth = startMs;
     if (this.#facetsResetAtBirth.length > 0)
       console.log({
         event: "context.facets-reset-at-birth",
@@ -169,5 +172,12 @@ export class Residency {
 
   wakeRecordDetail(): { facetsReset?: string[] } {
     return this.#facetsResetAtBirth.length > 0 ? { facetsReset: this.#facetsResetAtBirth } : {};
+  }
+
+  wakeLogDetail(): { facetsStarted?: string[]; slowestFacet?: string; slowestFacetMs?: number } {
+    const starts = [...this.#facetStartMsAtBirth].sort(([, a], [, b]) => b - a);
+    if (starts.length === 0) return {};
+    const [slowestFacet, slowestFacetMs] = starts[0]!;
+    return { facetsStarted: starts.map(([name]) => name), slowestFacet, slowestFacetMs };
   }
 }

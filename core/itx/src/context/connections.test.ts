@@ -44,7 +44,7 @@ describe("residency with a kept socket", () => {
       facetHost: {
         snapshot: () => ({ facetWorkInFlight: 0 }) as never,
         resetUnclaimedLoadedFacets: async () => [],
-        startFacetsTheLastIncarnationRan: async () => [],
+        startFacetsTheLastIncarnationRan: async () => ({ reset: [], startMs: new Map() }),
       },
       rpcStubs: { hasBorrowedRpcStubs: () => false, returnBorrowedRpcStubs: () => undefined },
       connections,
@@ -76,4 +76,37 @@ describe("residency with a kept socket", () => {
       vi.useRealTimers();
     }
   });
+});
+
+test("a wake's log line names the facets its birth started, the slowest first, and that one's ms", async () => {
+  const residency = new Residency({
+    name: "/",
+    facetHost: {
+      snapshot: () => ({ facetWorkInFlight: 0 }) as never,
+      resetUnclaimedLoadedFacets: async () => [],
+      startFacetsTheLastIncarnationRan: async () => ({
+        reset: ["interests"],
+        startMs: new Map([
+          ["config", 12],
+          ["agent", 310],
+          ["interests", 40],
+        ]),
+      }),
+    },
+    rpcStubs: { hasBorrowedRpcStubs: () => false, returnBorrowedRpcStubs: () => undefined },
+    connections: new Connections(),
+    scriptRunsInFlight: () => 0,
+    reconcileAlarm: () => undefined,
+    inboundCallsHeldChanged: () => undefined,
+  });
+  expect(residency.wakeLogDetail()).toEqual({});
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  await residency.resetUnclaimedFacetsAtBirth();
+  log.mockRestore();
+  expect(residency.wakeLogDetail()).toEqual({
+    facetsStarted: ["agent", "interests", "config"],
+    slowestFacet: "agent",
+    slowestFacetMs: 310,
+  });
+  expect(residency.wakeRecordDetail()).toEqual({ facetsReset: ["interests"] });
 });

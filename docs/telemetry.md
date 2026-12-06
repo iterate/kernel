@@ -121,6 +121,16 @@ such a request. The boundary Worker has its invocation row as for any request, a
 in the same invocation: `{ event: "boundary.edge-cache-hit", host, path }`. The answer itself
 carries `x-iterate-edge-cache: hit`.
 
+**How long a context's wake held its first call.** The `context.woken` line of a context's wake
+has `wakeMs`, from just before its constructor's `blockConcurrencyWhile` to that block's end, and
+`facetsMs`, the part of it that started the facets of its last incarnation. `facetsStarted` names
+those facets, the slowest first, and `slowestFacet` and `slowestFacetMs` the one that held the wake
+longest (`core/itx/src/context/residency.ts` `wakeLogDetail`). Each is I/O wait, not CPU: in
+workerd `Date.now()` moves only at I/O, so pure CPU reads 0, and the isolate's start before the
+constructor is in none of them. Each facet's ms runs from the batch's start until that facet's
+start answered: the starts run side by side. On 6 Dec 2026 `wakeMs` equalled `facetsMs` on every
+line; warm, p50 27 ms and p90 133 ms. The invocation's `cpuTimeMs` is the other half.
+
 ### Nine examples, and two more
 
 Each ran on 22 Nov 2026 through the Telemetry Worker's own rewrite; the three that count

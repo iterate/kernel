@@ -542,7 +542,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     birthEvents: itxHost().birthEvents?.(this.#durableObjectAddress.path),
     wakeEvents: () => itxHost().wakeEvents?.(this.#durableObjectAddress.path) || [],
     wakeRecordDetail: () => this.#residency.wakeRecordDetail(),
-    wakeLogDetail: () => this.#wakeTook ?? {},
+    wakeLogDetail: () => ({ ...this.#wakeTook, ...this.#residency.wakeLogDetail() }),
     cause: () => this.#callerStorage.getStore()?.cause,
     onCommit: (freshEvents, afterOffset, throughOffset) => {
       const events = freshEvents.filter(

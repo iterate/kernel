@@ -335,10 +335,14 @@ export class FacetHost {
   // Every facet that may have written since its last start is started before this incarnation
   // writes anything (FACET_START_WATCHDOG_MS). A facet outlives its context's eviction, billed, so a
   // loaded, unclaimed one is reset first.
-  async startFacetsTheLastIncarnationRan(): Promise<string[]> {
+  async startFacetsTheLastIncarnationRan(): Promise<{
+    reset: string[];
+    startMs: Map<string, number>;
+  }> {
     const ran = Array.from(this.#deps.ctx.storage.kv.list({ prefix: "facet-ran:" }), ([key]) =>
       key.slice("facet-ran:".length),
     );
+    const startMs = new Map<string, number>();
     for (const name of ran) this.#ranThisIncarnation.add(name);
     const reset = ran.filter(
       (name) => !firstPartyFacetClassOf(name) && !this.#facetClaims.has(name),
@@ -352,8 +356,9 @@ export class FacetHost {
               this.#abortFacetIfRunning(name, "reset: loaded, unclaimed, and its context reborn")
           : null,
       })),
+      startMs,
     );
-    return reset;
+    return { reset, startMs };
   }
 
   async resetUnclaimedLoadedFacets(): Promise<string[]> {
@@ -381,6 +386,7 @@ export class FacetHost {
   #restartAll(
     why: string,
     restarts: { name: string; abort: (() => void) | null }[],
+    startMs?: Map<string, number>,
   ): Promise<boolean[]> {
     if (restarts.length === 0) return Promise.resolve([]);
     return this.#deps.ctx.blockConcurrencyWhile(() =>
@@ -389,8 +395,13 @@ export class FacetHost {
         const owed: (() => void)[] = [];
         const batch = new AbortController();
         const deadline = criticalSectionDeadline(FACET_START_WATCHDOG_MS, batch.signal);
+        const startedAt = Date.now();
         const started = await Promise.all(
-          restarts.map(({ name }) => this.#start(name, why, owed, deadline)),
+          restarts.map(({ name }) =>
+            this.#start(name, why, owed, deadline).finally(() =>
+              startMs?.set(name, Date.now() - startedAt),
+            ),
+          ),
         );
         batch.abort();
         for (const write of owed) write();

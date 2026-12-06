@@ -266,11 +266,13 @@ test("a birth whose start of a facet is refused for its code starts it at no lat
     },
   };
   const first = context(rows);
-  await first.host.startFacetsTheLastIncarnationRan();
+  const { startMs } = await first.host.startFacetsTheLastIncarnationRan();
   expect({ started: first.started, rows: [...first.kv.keys()].filter(ran) }).toEqual({
     started: ["call"],
     rows: ["facet-ran:call"],
   });
+  // each start of the birth is timed, the refused one too: the wake's log line names the slowest
+  expect([...startMs.keys()].sort()).toEqual(["call", "instance"]);
 
   const next = context(Object.fromEntries(first.kv));
   await next.host.startFacetsTheLastIncarnationRan();
