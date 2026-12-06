@@ -50,7 +50,8 @@ most 1,000. Anything else is refused. A row cap of `LIMIT 1000` goes on the end.
 8 MiB of JSON is refused: select fewer columns or rows.
 
 **The dialect.** One SELECT over one dataset. No JOIN, UNION, subquery, derived table, CTE or
-window function, no comment, `;`, backslash, backtick or `$`. No alias may take the name of the
+window function, no comment, `;`, backslash, backtick or `$` (a `$` may stand in a string that
+holds no `$itx_`: `attributes['$workers.entrypoint'] = 'Door'`). No alias may take the name of the
 cut's columns. Column names are case-sensitive (`scriptName`); never alias a column `message`.
 **Sampling.** Each row carries `sampleInterval`: the rows it stands for. `count()`, `sum(x)` and
 `avg(x)` ARE ALREADY WEIGHTED BY IT, in every dataset: `count()` answers the sum of the kept rows'
@@ -198,7 +199,8 @@ are its `attributes`, so a line is found by its name with `attributes['event'] =
 `message`). A context's own issue names its `path`. A line that the Workers runtime
 writes itself (an invocation's log, "Worker exceeded CPU time limit", "… your Worker's code had
 hung") names no context, and no code of ours can add to it: it names its Worker, its entrypoint
-(`attributes['$workers.entrypoint']`) and its call (`attributes['$workers.event.rpcMethod']`, or
+(`attributes['$workers.entrypoint']`) and its calls (`attributes['$workers.event.rpcMethods.0']`,
+`.1` and so on, one for each call of the invocation, or
 `url`). On 4 Dec 2026, 157 of an hour's 169 error lines were the runtime's own.
 
 ```ts

@@ -9,7 +9,8 @@
 // WHY THE CUT HOLDS: the cut and the caller's whole WHERE are two parenthesized operands of one
 // AND, and the SQL that runs is parsed again to prove it. GROUP BY and HAVING act on the rows that
 // WHERE keeps. There is no subquery, JOIN, UNION or CTE to read rows past it. The values are named
-// parameters, and a caller's SQL may hold no `$`, so it can set none of them. Text where Cloudflare
+// parameters, and a caller's SQL may hold no `$` but in a string, and no `$itx_` there either, so
+// it can name none of them. Text where Cloudflare
 // and this parser might read different statements is refused: a comment, a backslash, a backtick.
 // An alias may not take a cut column's name. (Cloudflare refuses a derived table, so the cut cannot
 // be one: "subqueries are not supported", 22 Nov 2026.)
@@ -33,7 +34,8 @@ const DATASETS: Record<TelemetryDataset, { worker?: string; time: string; maxHou
 const SQL_MAX_CHARS = 20_000;
 
 /** Marks that the caller's SQL may not hold anywhere, strings included: what each is, and what
- *  to write instead. */
+ *  to write instead. A `$` alone may stand in a string that holds no `$itx_`
+ *  (`attributes['$workers.entrypoint']`). */
 const REFUSED_MARKS: [string, string, string?][] = [
   [";", "a `;` or a second statement"],
   ["--", "a comment"],
@@ -90,7 +92,11 @@ export function storeQuery(
 ): StoreRun {
   if (typeof sql !== "string" || sql.length > SQL_MAX_CHARS)
     throw refused(`a query is a string of at most ${SQL_MAX_CHARS} characters`);
-  for (const [mark, what, hint] of REFUSED_MARKS) if (sql.includes(mark)) refuse(what, hint);
+  const marked = sql.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"/g, (quoted) =>
+    quoted.startsWith("'") && !/\$itx_/i.test(quoted) ? quoted.replaceAll("$", "") : quoted,
+  );
+  for (const [mark, what, hint] of REFUSED_MARKS)
+    if ((mark === "$" ? marked : sql).includes(mark)) refuse(what, hint);
   const select = parsedSelect(sql);
   const [from] = select.from || [];
   const start = from?._location?.start ?? 0;
@@ -214,7 +220,7 @@ function check(node: unknown, root = false): void {
 /** THE PROOF, ON THE TEXT THAT IS SENT. `query` is parsed as it goes to the binding. For the
  *  parser alone, two things are read otherwise, each by position and in the same number of
  *  characters, so every place in the parsed text is the same place in `query`: each `$itx_`
- *  parameter as `$1`…, in the order of `params` (a caller's SQL holds no `$`, so every `$` is the
+ *  parameter as `$1`…, in the order of `params` (a caller's SQL holds no `$itx_`, so each is the
  *  cut's), and the table at `tableAt`, which must be exactly `table` in `query`: the metrics
  *  dataset `events.analyticsEngine."…"` as `analyticsEngine."…"`, since the parser reads no
  *  three-part name. Nothing else is replaced, so a string that holds the dataset's name stays as

@@ -120,6 +120,27 @@ void test("hours: whole, from 1 to 168 over the 7-day logs and to 768 over the r
   refusedWith("SELECT count() FROM logs.traces", /whole number/, 1.5);
 });
 
+void test("a `$` stands in a string that names no parameter of the cut, and nowhere else", () => {
+  const run = cut(
+    "SELECT attributes['$workers.event.rpcMethods.0'] AS method, count() AS n FROM logs.workersLogs WHERE attributes['$workers.entrypoint'] = 'Door' AND message <> 'it''s $5' GROUP BY method",
+  );
+  assert.equal(
+    run.query,
+    "SELECT attributes['$workers.event.rpcMethods.0'] AS method, count() AS n FROM logs.workersLogs WHERE (scriptName IN ($itx_worker_0, $itx_worker_1) AND timestamp >= $itx_since) AND (attributes['$workers.entrypoint'] = 'Door' AND message <> 'it''s $5') GROUP BY method LIMIT 1000",
+  );
+  assert.deepEqual(Object.keys(run.params), ["itx_since", "itx_worker_0", "itx_worker_1"]);
+  for (const sql of [
+    "SELECT url FROM logs.traces WHERE url = '$itx_since'",
+    "SELECT url FROM logs.traces WHERE url = 'a $ITX_worker_0 b'",
+    // a quote inside a quoted name opens no string
+    `SELECT url AS "it's" FROM logs.traces WHERE traceId = $1 AND url <> 'x'`,
+    `SELECT url AS "$workers" FROM logs.traces`,
+    "SELECT url FROM logs.traces WHERE url = '$workers",
+    "SELECT url FROM logs.traces WHERE url = 'a' $1 'b'",
+  ])
+    refusedWith(sql, /a parameter \(`\$`\) is not supported/);
+});
+
 void test("each refusal says what is not supported", () => {
   for (const [sql, words] of [
     ["SELECT 1 FROM logs.traces; SELECT 2 FROM logs.traces", /`;`/],
