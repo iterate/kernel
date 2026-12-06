@@ -26,13 +26,26 @@ test("a mark from outside is taken off, the mind's own is kept and resumed, and 
   });
 });
 
-test("/.iterate/client.js is iterate/client as one module that a browser imports with no import map", async () => {
-  const answer = await clientModuleResponse(new Request("https://app.example.org/.iterate/client.js"));
+test("/.iterate/client.js re-exports the client at its content address, which is kept for good", async () => {
+  const shim = await (await clientModuleResponse(new Request("https://app.example.org/.iterate/client.js"))).text();
+  const version = /^export \* from "\/\.iterate\/client\.js\?v=([0-9a-f]{12})";\n$/.exec(shim)![1];
+  const kept = await clientModuleResponse(new Request(`https://app.example.org/.iterate/client.js?v=${version}`));
+  expect(kept.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+  const other = await clientModuleResponse(new Request("https://app.example.org/.iterate/client.js?v=000000000000"));
+  expect(other.headers.get("cache-control")).toBe("public, max-age=300");
+  expect(await other.text()).toBe(await kept.text());
+});
+
+test("/.iterate/client.js at its version is iterate/client as one module that a browser imports with no import map, with no default export", async () => {
+  const shim = await (await clientModuleResponse(new Request("https://app.example.org/.iterate/client.js"))).text();
+  const answer = await clientModuleResponse(new Request(`https://app.example.org${/"([^"]+)"/.exec(shim)![1]}`));
   expect(answer.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
   const code = await answer.text();
   expect(code.length).toBeLessThan(150_000);
   expect(code).not.toMatch(/\bfrom\s*["'](?!data:)/);
   const client = await import(`data:text/javascript;base64,${btoa(unescape(encodeURIComponent(code)))}`);
   expect(typeof client.connectLiveState).toBe("function");
+  // the small module is `export *`, which takes no default: a default here would be lost
+  expect("default" in client).toBe(false);
   expect((await clientModuleResponse(new Request("https://app.example.org/.iterate/client.js", { method: "POST" }))).status).toBe(405);
 });

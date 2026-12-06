@@ -29,15 +29,28 @@ import { appendAsPlatform } from "./platform-append.ts";
 // before it answers: the MCP SDK's server was about 60 ms of that, for a request that is no MCP.
 const mcp = () => import("./mcp.ts");
 
+let clientVersion: string | undefined;
+
+/** `/.iterate/client.js` IS A SMALL MODULE THAT RE-EXPORTS THE CLIENT AT ITS CONTENT ADDRESS,
+ *  `/.iterate/client.js?v=<12 hex of its SHA-256>`, which is kept for good: a deploy that changes the
+ *  client changes that address. The small module keeps the address that pages import (stdlib
+ *  ui/live/facet.js) for five minutes, as the client was. Any other `?v` gets the client as before. */
 export async function clientModuleResponse(request: Request): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD")
     return new Response("Method not allowed\n", { status: 405, headers: { allow: "GET, HEAD" } });
   const { default: code } = await import("./generated/client-module.js");
-  return new Response(request.method === "HEAD" ? null : code, {
+  if (!clientVersion) {
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(code)));
+    clientVersion = [...hash.slice(0, 6)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+  const asked = new URL(request.url).searchParams.get("v");
+  const body =
+    asked === null ? `export * from "${CLIENT_MODULE_PATH}?v=${clientVersion}";\n` : code;
+  return new Response(request.method === "HEAD" ? null : body, {
     headers: {
       "content-type": "text/javascript; charset=utf-8",
-      // a deploy changes it, under the same address
-      "cache-control": "public, max-age=300",
+      "cache-control":
+        asked === clientVersion ? "public, max-age=31536000, immutable" : "public, max-age=300",
       "access-control-allow-origin": "*",
     },
   });
