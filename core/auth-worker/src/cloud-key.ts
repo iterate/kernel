@@ -1,24 +1,13 @@
-// cloud-key.ts — WHETHER AN iterate Cloud PUBLISHES A KEY: the one check behind the name
-// `iterate-cloud` on `/keys/enrol` (./key-rules.ts `CLOUD_ACTOR`). The link names the Cloud's
-// origin, and this Worker reads `<origin>/.well-known/iterate-cloud` itself, at the consent page
-// and again at the member's press. The secrets Worker reads the same document for the Cloud's
-// clients (core/secrets-worker cloud-client.ts); this reads its two other fields, `actor` and
-// `publicKey`, and nothing else of it.
 import { deadlineIn, jsonOf, textWithin } from "iterate/mind-identity-log";
 import { z } from "zod";
 import { CLOUD_ACTOR } from "./key-rules.ts";
 
 const CLOUD_DOCUMENT_PATH = "/.well-known/iterate-cloud";
-/** The Cloud's whole document, its clients' facts with it, is a few KiB. */
 const DOCUMENT_MAX_BYTES = 256 * 1024;
-/** A consent page waits this long for the Cloud, at most. */
 const DOCUMENT_READ_MS = 5000;
 
 const CloudDocument = z.object({ actor: z.literal(CLOUD_ACTOR), publicKey: z.string().min(1) });
 
-/** WHY `publicKey` IS NOT THE KEY THAT THE CLOUD AT `cloud` PUBLISHES, in a member's words, or
- *  null when it is. `cloud` is an `https:` origin (./key-rules.ts `cloudOriginOf`). A redirect is
- *  no answer: the key must be the one that this origin itself gives. */
 export async function cloudKeyRefusal(cloud: string, publicKey: string): Promise<string | null> {
   const host = new URL(cloud).host;
   const deadline = deadlineIn(DOCUMENT_READ_MS);

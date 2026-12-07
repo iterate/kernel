@@ -12,28 +12,21 @@ import { isForThisMind, mindKeyOf } from "./minds.ts";
 import { stackKeyOf } from "./stack-key.ts";
 
 const MAX_LIFETIME_MS = 24 * 3600 * 1000;
-/** How far a statement's `at` may stand ahead of this Worker's clock. */
 const AT_AHEAD_MS = 60 * 1000;
 
-/** The one refusal a key's service acts on: its key waits for a member's consent (./key-tokens.ts). */
 export const UNKNOWN_KEY = "the key is not one this mind knows";
 
 export type KnownKey = {
-  /** Another mind's: `actor` is its id, `hostname` where its log was read, a label. */
   principal: { actor: string; email?: string; kind?: "mind"; hostname?: string };
   publicKey: string;
   label: string;
   format: Envelope["signature"]["format"];
   paths?: string[]; // none: a person's key, or another mind's
-  /** Another mind's: what this Worker writes once a statement signed with the key verified (it
-   *  pins a row by hostname, ./minds.ts), or why the statement is refused after all. */
   settle?: () => Promise<string | null>;
   provide?: string; // the capability a service's key may lend (./key-tokens.ts)
   outsider?: boolean; // a passkey added while its owner was no member (../migrations/0016)
 };
 
-/** `once: false` takes a statement again. Only the intake asks for it (./statements.ts): the log
- *  keeps its event once, by a key that is the statement's hash. */
 export async function verifiedStatement(
   env: Env,
   value: unknown,
@@ -72,9 +65,6 @@ export async function verifiedStatement(
   if (statement.expires <= now) return { refused: "the statement has expired" };
   if (statement.expires > now + MAX_LIFETIME_MS)
     return { refused: "the statement expires more than a day from now" };
-  // A STATEMENT IS DATED BY THIS WORKER'S CLOCK, within a minute ahead and a day behind: the
-  // newest rule by `at` decides (./minds.ts `configuredMeld`), so a rule dated in the future
-  // would outlive the end that a member signs after it.
   if (statement.at > now + AT_AHEAD_MS)
     return { refused: "the statement is dated more than a minute from now" };
   if (statement.at < now - MAX_LIFETIME_MS)
@@ -97,8 +87,6 @@ export async function verifiedStatement(
       principal: key.principal,
       key: envelope.signature.key,
       label: key.label,
-      // A service has no email, so it is never a member. A key added while its owner was no
-      // member is never a member's, whatever its address is now (../migrations/0016).
       member:
         key.principal.email && !key.outsider ? await isMember(env, key.principal.email) : false,
       userVerified: checked.userVerified,
@@ -110,17 +98,8 @@ export async function verifiedStatement(
   };
 }
 
-/** A person's own context, named by the address they signed in with. */
 const personContextOf = (email: string) => `/people/${email.toLowerCase()}`;
 
-/** WHY A PERSON'S KEY DOES NOT SIGN THIS, or null. A person's key signs as a member's while its
- *  address is a member and the key was added by a member (`signer.member`, `verifiedStatement`).
- *  Removal of a member takes the members row and leaves the keys, since a session removes no key
- *  (./signed-change.ts), so the row is what ends them. Every other person's key signs at the
- *  intake's `path` only when that is their own context: a removed member's key, on every mind, and
- *  the key of someone who signed in where anyone may. The event says who signed what, and lets
- *  them reach nothing. A passkey that checked nobody is anyone's who holds the device, as at a
- *  sign-in. A service's key has no address: its `paths` and `provide` say what it may do. */
 export function personKeyRefusal(
   signer: Exclude<Verified, { refused: string }>["signer"],
   path?: string,

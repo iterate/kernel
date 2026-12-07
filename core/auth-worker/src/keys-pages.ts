@@ -91,7 +91,6 @@ type KeyRow = {
   actor: string | null;
   paths: string | null;
   provide: string | null;
-  /** The iterate Cloud that published the key, for `CLOUD_ACTOR`'s key (../migrations/0019). */
   origin: string | null;
   label: string;
   format: string;
@@ -101,7 +100,6 @@ type KeyRow = {
   revoked_at: number | null;
 };
 
-/** A row of `/keys`: a key and the address of the member who added it. */
 type ListedKey = KeyRow & { added_by: string; added_by_email: string | null };
 
 const day = (at: number) => new Date(at).toISOString().slice(0, 10);
@@ -113,10 +111,6 @@ async function keysPage(env: Env, session: Session, next: string | null): Promis
   await env.OAUTH_KV.put(`${CHALLENGE_KEY_PREFIX}${challenge}`, session.userId, {
     expirationTtl: CHALLENGE_SECONDS,
   });
-  // A person's own keys and the services' keys that this person allowed, removed ones too; and
-  // every live key of a service that another member allowed: any member may remove it, and sees
-  // who allowed it. A passkey from before the person was a member is not theirs as a member: it
-  // is left out, and the member's first passkey revokes it (`passkeyAdded`).
   const { results } = await env.DB.prepare(
     `select keys.*, adder.email as added_by_email from keys
      left join users as adder on adder.id = keys.added_by
@@ -191,10 +185,6 @@ async function keysPage(env: Env, session: Session, next: string | null): Promis
   });
 }
 
-// The add takes two presses, since a browser asks for one passkey in one press: the first makes
-// the new passkey, the second has a passkey the person holds sign its id.
-// `excludeCredentials`: a device makes no second passkey for a person it holds one for. Without
-// it a security key writes the new one over the old one, and the old one could then sign nothing.
 const PASSKEY_SCRIPT = `
 const form = document.getElementById("add");
 const status = document.getElementById("status");
@@ -255,8 +245,6 @@ for (const remove of document.querySelectorAll("form[data-remove]"))
     }
   });`;
 
-/** A FURTHER PASSKEY of a member who signed in with one. A person's first passkey is
- *  ./enrolment.ts's. */
 async function passkeyAdded(env: Env, request: Request, session: Session): Promise<Response> {
   let input: {
     label?: unknown;
@@ -299,8 +287,6 @@ async function passkeyAdded(env: Env, request: Request, session: Session): Promi
   await env.OAUTH_KV.delete(challengeKey);
   const key = await p256KeyIdOf(env, publicKey);
   if (!key) return json({ error: "This passkey's key is not a P-256 key." }, 400);
-  // A further passkey lets one more key act as this person, so a key the person holds signs its
-  // id.
   const change = await signedChange(env, input.signed, KEY_ADDED);
   if ("refused" in change)
     return json(
@@ -320,8 +306,6 @@ async function passkeyAdded(env: Env, request: Request, session: Session): Promi
     );
   const at = Date.now();
   const name = label.trim() || `Passkey, ${new Date(at).toISOString().slice(0, 10)}`;
-  // one transaction: the new passkey, and the end of the ones from before the address was a
-  // member's, which no failure between two writes leaves live
   const [inserted, revoked] = await env.DB.batch<{ id: string; label: string }>([
     env.DB.prepare(
       `insert into keys (id, user_id, public_key, format, credential_id, label, added_via, added_by, added_at)
@@ -341,11 +325,6 @@ async function passkeyAdded(env: Env, request: Request, session: Session): Promi
   return facts.on(json({ key, label: name }));
 }
 
-/** A MEMBER'S OWN PASSKEY ENDS THE ONES FROM BEFORE THE ADDRESS WAS A MEMBER (../migrations/0016):
- *  whoever added one then holds nothing of this person's now. The statement goes in the same batch
- *  as the new passkey's insert, and ends them only when that insert made the passkey `key` at
- *  `at`. ./enrolment.ts uses it for the first passkey, and `passkeyAdded` for each further one;
- *  `outsiderKeysRevokedFacts` writes a fact for each key it ended. */
 export const outsiderKeysRevoked = (env: Env, userId: string, key: string, at: number) =>
   env.DB.prepare(
     `update keys set revoked_at = ?1
@@ -383,11 +362,6 @@ async function removed(env: Env, request: Request, session: Session): Promise<Re
     return errorPage("The key was not removed: the signed statement is for another key.", 403);
   const next = honouredNext(String(form.get("next") || ""), configOf(env));
   const at = Date.now();
-  // A person's keys are that person's alone. Any member removes a service's key: a mind's
-  // services are every member's to stop. NOBODY REMOVES THEIR OWN LAST PASSKEY: with none,
-  // nothing of the person's own signs them in again. The way back would be the recovery command
-  // for an owner, and an owner's link for an added member (./enrolment.ts). The statement holds
-  // it, so of two removals at once one passkey stays.
   const row = await env.DB.prepare(
     `update keys set revoked_at = ?1
      where id = ?2 and revoked_at is null
@@ -472,8 +446,6 @@ async function enrolPage(env: Env, url: URL, session: Session): Promise<Response
     note: row.note && statementHtml(row.note),
     help: row.help,
   }));
-  // iterate Cloud's page names the Cloud's host, which the member must recognise, and not the
-  // link's label
   const cloud = ask.cloud ? cloudPlainly(ask.cloud, mind) : null;
   const opening = cloud
     ? `<h1>${text(cloud.heading)}</h1>
@@ -488,8 +460,6 @@ async function enrolPage(env: Env, url: URL, session: Session): Promise<Response
   return page({
     title: cloud ? cloud.heading : "Add a service key",
     wide: true,
-    // The consent page's own look, over the plain page's stylesheet. A part may break across lines,
-    // so a long path still fits a phone, and each line of it keeps its tint.
     style: `
 .part-checked, .part-link, .part-you { padding: 0.0625rem 0.3125rem; border-radius: calc(var(--radius) - 4px); overflow-wrap: anywhere; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .part-checked { background: color-mix(in oklab, var(--success) 14%, transparent); }
@@ -510,11 +480,8 @@ async function enrolPage(env: Env, url: URL, session: Session): Promise<Response
   });
 }
 
-/** A class for each kind of part of the statement (./key-rules.ts `StatementPart`). */
 const PART_CLASS = { checked: "part-checked", link: "part-link", you: "part-you" } as const;
 
-/** A row's parts as HTML: each part's text escaped, and a part that is no plain word in a span of
- *  its kind. The label and the actor come from a link that anyone can write. */
 export function statementHtml(parts: StatementPart[]): string {
   return parts
     .map((part) =>
@@ -525,8 +492,6 @@ export function statementHtml(parts: StatementPart[]): string {
     .join("");
 }
 
-// The press of "Sign with passkey" is a statement one of the person's passkeys signs: the key,
-// all it may do and its label, as the page says it. Cancel posts the form as it is.
 const ENROL_SCRIPT = `
 const form = document.querySelector("form[data-enrol]");
 const status = document.getElementById("status");
@@ -556,8 +521,6 @@ async function serviceKeyAnswered(env: Env, request: Request, session: Session):
   if (!key) return errorPage("The service's key is not one this mind can use.", 400);
   const held = await nameHeldByAnotherKey(env, key, ask);
   if (held) return held;
-  // A service's key lets one more thing act, so the member's passkey signs it: a session alone, or
-  // a page that posts this form for the member, allows nothing.
   const change = await signedChangeBy(env, form.get("signed"), KEY_ADDED, session.email);
   if ("refused" in change)
     return errorPage(`No key was added: ${change.refused}. Sign with one of your passkeys.`, 403);
@@ -622,10 +585,6 @@ async function serviceKeyAnswered(env: Env, request: Request, session: Session):
   );
 }
 
-/** The refusal for a key that asks to lend a name another live key lends (./key-rules.ts
- *  `otherKeyLending`), or for iterate Cloud's name while another live key holds it, or null. A lend
- *  by a member's own session is in no table here, so the consent page says of every key that lends
- *  what it does to a name in use: it takes the name only when that lend ends. */
 async function nameHeldByAnotherKey(
   env: Env,
   key: string,
@@ -648,9 +607,6 @@ async function nameHeldByAnotherKey(
   );
 }
 
-/** ONE KEY OF iterate Cloud AT A TIME: a reader trusts the name `CLOUD_ACTOR` alone, so a Cloud
- *  at another origin, or a new key of the same Cloud, gets it only once a member removed the key
- *  that holds it now. Allowing a key replaces no other by itself. */
 async function cloudNameHeld(env: Env, key: string): Promise<Response | null> {
   const held = await env.DB.prepare(
     `select id, label, origin, added_at from keys

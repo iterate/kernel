@@ -43,8 +43,6 @@ export async function devicePollResponse(env: Env, request: Request, ctx: Execut
       "invalid_grant",
       "This sign-in was approved, but its tokens never reached the device, so it was ended. Run the sign-in again.",
     );
-  // An approval is redeemed even just past the code's five minutes, within the row's minute of
-  // grace (./store.ts): a KV read in the device's location may see it up to a minute late.
   const approved = device.status === "approved" && device.code;
   if (!approved && device.expiresAt <= Date.now())
     return end(
@@ -54,8 +52,7 @@ export async function devicePollResponse(env: Env, request: Request, ctx: Execut
     );
   if (!approved) return oauthError("authorization_pending", "The person has not answered yet.");
 
-  // Marked first, so no later poll gets tokens. KV has no compare-and-set: two polls at once may
-  // both reach the exchange, and the library's single-use code refuses the second.
+  // Mark redeemed before exchange; single-use authorization code blocks concurrent polls.
   await store.put(key, { ...device, status: "redeemed", code: undefined });
   const exchange = new URLSearchParams({
     grant_type: "authorization_code",
@@ -75,8 +72,6 @@ export async function devicePollResponse(env: Env, request: Request, ctx: Execut
     clientId: device.clientId,
     status: answer.status,
   });
-  // A refused exchange stays `redeemed`, so the next poll ends it and its grant: KV takes one write
-  // a second for a key.
   if (!answer.ok || !device.letIn) return answer;
   // Nobody may renew being let in, so the library's refresh token is dropped.
   const { refresh_token: _dropped, ...tokens } = (await answer.json()) as Record<string, unknown>;

@@ -1,5 +1,3 @@
-// A MIND'S SIGNED REQUEST, CHECKED (`AuthService.mindOfSignedRequest`). The statement covers the
-// method and the URL, no body: TLS protects the body and a WebSocket's frames alike.
 import {
   envelopeOfStatementHeader,
   ITERATE_STATEMENT_HEADER,
@@ -13,27 +11,11 @@ import { configOf, type Env, issuerOf } from "./env.ts";
 import { isForThisMind, mindSignerOf } from "./minds.ts";
 import { stackKeyOf } from "./stack-key.ts";
 
-/** A mind's signed request lives five minutes (the sender's `signedByStack`, 300 seconds). */
 const LIFETIME_MS = 300_000;
-/** What the two clocks may differ by. */
 const CLOCK_SKEW_MS = 30_000;
 
 const FetchPayload = z.strictObject({ method: z.string(), url: z.string() });
 
-/** WHO SENT A MIND'S SIGNED REQUEST, or why it is refused, with one log line that names the
- *  method and the URL's origin and path alone. The statement's text is checked first, unproven,
- *  only to spare a log read; then the signer's identity log, the key's format and the signature,
- *  so every field is the signer's word; then the clock again.
- *
- *  ONE STATEMENT SERVES EVERY REQUEST with its method and URL while it lives: a sender signs once
- *  for each signer, mind, method and URL, and uses it again while it has more than a minute to
- *  live (iterate/signed `mindFetchStatements`). For five minutes whoever holds it can repeat that
- *  method to that URL of this mind. The holders: the two minds' platforms, and a server that is
- *  no mind but gets one, which can echo it in a body to the sender's code. Workers Logs redact
- *  it by its name.
- *
- *  IT PROVES a working key that `from`'s log lists, read from the genesis, not the mind's current
- *  key. Key an app by `actor`, the id the genesis proves, never by `hostname`, a label. */
 export async function mindOfSignedRequest(
   env: Env,
   input: Parameters<AuthService["mindOfSignedRequest"]>[0],

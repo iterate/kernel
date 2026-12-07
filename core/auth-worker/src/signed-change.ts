@@ -1,7 +1,3 @@
-// signed-change.ts — WHO MAY ACT GROWS ONLY BY A SIGNATURE (tasks/signed-events.md). A new member,
-// a further passkey and a service's key let more act, so each counts only as a statement a member's
-// key signed. A session's cookie and a token add no one. They remove no key either: whoever steals
-// a session could else take a member's passkeys away, and with them the member's way in.
 import { type Envelope, envelopeOf } from "iterate/signed";
 import type { Verified } from "iterate/workers";
 import type { Env } from "./env.ts";
@@ -17,7 +13,6 @@ export type SignedChange = {
   envelope: Envelope;
 };
 
-/** `value` as a statement of `type` at `/` that a member's key signed. It counts once. */
 export async function signedChange(
   env: Env,
   value: unknown,
@@ -44,8 +39,6 @@ export async function signedChange(
   };
 }
 
-/** `signedChange` of a form's field, which carries the statement's envelope as JSON text, by the
- *  person whose session posts the form. Another member's statement is no press of this person's. */
 export async function signedChangeBy(
   env: Env,
   field: unknown,
@@ -65,14 +58,11 @@ export async function signedChangeBy(
   return change;
 }
 
-/** What a fact says of the key that signed its change. */
 export const signerOf = ({ signer, envelope }: SignedChange) => ({
   signer: { principal: signer.principal, key: signer.key, label: signer.label },
   signed: envelope,
 });
 
-/** What every page that signs needs: base64url both ways, SHA-256, and `signedBytes(statement)`,
- *  which must match iterate/signed `signedBytes`. */
 export const SIGN_HELPERS = `
 const enc = new TextEncoder();
 const b64u = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer))).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
@@ -88,9 +78,6 @@ function signedBytes(statement) {
   return bytes;
 }`;
 
-/** A page's half: `signedStatement({ type, payload })` asks one of the person's passkeys here to
- *  sign, and answers the envelope. Its bytes must match iterate/signed `signedBytes`. The keys are
- *  read as the page loads, so the passkey is asked for in the press itself. */
 export const signScript = (mind: string) => `${SIGN_HELPERS}
 const passkeys = fetch("/keys.json").then((answer) => (answer.ok ? answer.json() : { keys: [] })).then((answer) => answer.keys.filter((key) => key.credentialId));
 async function signedStatement(fields) {

@@ -29,7 +29,6 @@ import {
 } from "./signed-change.ts";
 import { noStoreJson as json } from "./util.ts";
 
-/** What an owner signs to take a member's keys away, and to make a member's sign-in link. */
 const MEMBER_KEYS_REMOVED = "events.iterate.com/account/member-keys-removed";
 const MEMBER_LINK_MADE = "events.iterate.com/account/member-link-made";
 
@@ -37,12 +36,6 @@ const MEMBERS_PATH = "/members";
 
 type Added = { email: string; addedBy: string; addedAt: number };
 
-/** WHO IS A MEMBER: an owner, whom the config names by address, whoever an owner or a member
- *  added on `/members`, whose row is in D1, and an owner by an owner email pattern whom no owner
- *  blocked. A BLOCK ENDS ONE PERSON OF A PATTERN (`block`): the config cannot name them, so the
- *  `blocked` row does, and every reader of this function then answers them as no member: a
- *  passkey's sign-in, a session, a grant, a key, the first passkey's proofs and the recovery
- *  command's link. An owner by address and an added member are never blocked. */
 export async function isMember(env: Env, email: string): Promise<boolean> {
   if (await isMemberByName(env, email)) return true;
   // a key that is no address is nobody's, and an address at a zone of the mind is no member
@@ -54,7 +47,6 @@ export async function isMember(env: Env, email: string): Promise<boolean> {
 
 const MEMBER_LIST_MOST = 500;
 
-/** `AuthService.memberList`: the people of `users` who are members now. */
 export async function memberList(env: Env): Promise<{ userId: string; email: string }[]> {
   const { results } = await env.DB.prepare(
     "select id, email from users where email like '%@%' order by email limit ?1",
@@ -69,28 +61,19 @@ export async function memberList(env: Env): Promise<{ userId: string; email: str
   return members.flat().slice(0, MEMBER_LIST_MOST);
 }
 
-/** A MEMBER WHOM SOMETHING NAMES BY ADDRESS: an owner in `ownerEmails`, or a row of `/members`.
- *  Never one by a pattern. What predates the patterns asks this (./oauth.ts `grantIsMembers`). */
 export async function isMemberByName(env: Env, email: string): Promise<boolean> {
   // a key that is no address (a guest's row, ./cookies.ts `GUEST_KEY_PREFIX`) is nobody's
   if (!email.includes("@")) return false;
   const config = configOf(env);
-  // An address at a zone of the mind is no member: `add` refuses one, and a deploy that gives the
-  // mind another zone ends the members whose address is there.
   if (atMindsZone(config, email)) return false;
   return config.ownerEmails.includes(email.trim().toLowerCase()) || (await isAdded(env, email));
 }
 
-/** WHETHER A SESSION ACTS AS A MEMBER: a passkey opened it, and its address is a member's now. A
- *  session that a mailed code opened for a person who was no member is never a member's, whatever
- *  its address becomes: mail must not open the mind. */
 export const isMemberSession = async (env: Env, session: Pick<PersonSession, "method" | "email">) =>
   session.method === "passkey" && (await isMember(env, session.email));
 
-/** Who changes the members: a session's person, or a member's token's. */
 type Actor = Pick<Session, "userId" | "email">;
 
-/** Whether the member with this address holds a passkey that is not removed. */
 async function memberHoldsPasskey(env: Env, email: string): Promise<boolean> {
   const held = await env.DB.prepare(
     `select 1 from keys where format = 'webauthn' and revoked_at is null and outsider = 0
@@ -108,9 +91,6 @@ async function isAdded(env: Env, email: string): Promise<boolean> {
   return Boolean(row);
 }
 
-// Authority stays here, never in the mind, whose code may be hostile: only a member's own
-// credential to this Worker changes the members, and the mind's log only records it. To remove
-// a member takes a member's token or session. To add one takes a member's key (./signed-change.ts).
 export async function membersResponse(
   env: Env,
   request: Request,
@@ -222,8 +202,6 @@ async function addedBySignature(env: Env, request: Request) {
   return outcome.facts.on(json(await membersOf(env), 200));
 }
 
-/** The members: the owners, whom the config names by address or by pattern, and those added
- *  here. `ownerPatterns` names no person: who signed in by one is not listed. */
 async function membersOf(
   env: Env,
 ): Promise<{ owners: string[]; ownerPatterns: string[]; added: Added[] }> {
@@ -254,13 +232,6 @@ async function add(env: Env, change: SignedChange): Promise<Outcome> {
     };
   if (isOwner(config, email))
     return { error: `${email} is a member already: an owner.`, status: 400 };
-  // One batch, which D1 runs as one transaction: a member is never blocked, so the address's
-  // block goes as the address becomes a member's. A row left behind would refuse the member's
-  // sign-in on every hostname of the mind (./oauth.ts `grantLifetime`).
-  // A PASSKEY THAT THE ADDRESS HELD BEFORE IT WAS A MEMBER'S never becomes a member's
-  // (../migrations/0016): whoever added it was no member then, and a key from before that column
-  // reads 0 there. So the address's keys are marked as it becomes a member's, and the member gets
-  // a passkey of their own by the owner's link (./enrolment.ts), which revokes them.
   const now = Date.now();
   const [added, unblocked] = await env.DB.batch([
     env.DB.prepare(
@@ -285,9 +256,6 @@ async function add(env: Env, change: SignedChange): Promise<Outcome> {
   return { facts };
 }
 
-/** An owner ends an app's or a device's access of a member: one sign-in, or all that one client
- *  holds as that member. It takes the owner's session alone, as the removal of a member does: it
- *  lets fewer act, and removes no key. The member can let the app in again. */
 async function endAccessOf(env: Env, typed: string, ends: Ends | null): Promise<Outcome> {
   const person = await env.DB.prepare("select id from users where email = ?1")
     .bind(typed.trim().toLowerCase())
@@ -299,13 +267,9 @@ async function endAccessOf(env: Env, typed: string, ends: Ends | null): Promise<
   return { facts };
 }
 
-/** Each member's apps and devices with access, for an owner. A browser's own sign-in on one of
- *  the mind's pages is left out: it ends by itself within a day. */
 async function accessOfMembers(
   env: Env,
 ): Promise<{ email: string; clients: ClientWithAccess[] }[]> {
-  // a row whose key is no address (a Cloudflare user, a guest) is never a member's, and guests
-  // may be many: they are not read
   const { results } = await env.DB.prepare(
     "select id, email from users where email like '%@%' order by email",
   ).all<{
@@ -345,9 +309,6 @@ async function remove(env: Env, actor: Actor, typed: string): Promise<Outcome> {
   const person = await env.DB.prepare("select id from users where email = ?1")
     .bind(email)
     .first<{ id: string }>();
-  // What the member was given ends now, as for a blocked person: an app's sign-in, the CLI's, a
-  // hostname's own, the browsers' sessions here. The keys stay, since a session removes no key
-  // (./signed-change.ts): the members row is what ends them (./keys.ts `personKeyRefusal`).
   if (person) await endAllOf(env, person.id, facts);
   facts.add(actor.userId, {
     type: "events.iterate.com/account/member-removed",
@@ -356,14 +317,6 @@ async function remove(env: Env, actor: Actor, typed: string): Promise<Outcome> {
   return { facts };
 }
 
-// A lost passkey's way back in: an owner removes the member's keys and can make them a new
-// sign-in link in the same signed step. Never for an owner's keys: no owner takes another owner's
-// keys away, and an owner with no passkey left comes back by the recovery command (./enrolment.ts).
-/** AN OWNER'S ACT ON ANOTHER MEMBER'S WAY IN TAKES THE OWNER'S PASSKEY. A link for a member lets a
- *  new key act as that member, and the removal of a member's keys is the step before one. So each
- *  is a statement of `type` that names the member (and, for key removal, whether a link is made
- *  with it), signed by a passkey of the owner whose session posts it. A session alone, which can
- *  be stolen, does neither. */
 async function ownerPress(
   env: Env,
   actor: Actor,
@@ -464,11 +417,6 @@ async function removeKeys(
   };
 }
 
-// An added member's one way to a first passkey, and the way back in for a member whose keys an
-// owner removed: a page (./enrolment.ts) for one use within a day. The link is shown
-// once, to the owner, who passes it on; the stack keeps its hash. Never for an owner: no owner
-// makes a way in as another owner, and the link's own page refuses a person who is an owner by
-// the time it is opened.
 async function memberLink(
   env: Env,
   actor: Actor,
@@ -482,8 +430,6 @@ async function memberLink(
     };
   if (!(await isMember(env, email)))
     return { error: `${email} is not a member. Add the member first.` };
-  // The link is for a member with no passkey. Beside a passkey that the member holds, it would
-  // add a second key that the member does not know of.
   if (await memberHoldsPasskey(env, email))
     return {
       error: `${email} has a passkey here. If it is lost, remove this member's keys first: then the link lets them add a new one.`,
@@ -493,8 +439,6 @@ async function memberLink(
   return { facts, link };
 }
 
-// For a person who is no member: an app's end user, who signs in with a code by email. A member
-// is removed, not blocked, since a member's standing comes from the members' list.
 async function block(
   env: Env,
   actor: Actor,
@@ -503,9 +447,6 @@ async function block(
   const email = await blockKeyOf(env, typed);
   if (!email.includes("@") && !email.startsWith(GUEST_KEY_PREFIX))
     return { error: "Type the address to block, or a guest's id (user_…)." };
-  // AN OWNER BY A PATTERN IS ENDED BY A BLOCK, and by nothing else that an owner can do: the
-  // row below is what `isMember` reads. A row of `/members` for the address goes with it, so the
-  // person is no member by it either. Anyone else who is a member is removed, not blocked.
   const byPattern = isOwnerByPattern(configOf(env), email);
   if (!byPattern && (await isMember(env, email)))
     return { error: `${email} is a member. Remove the member first; a member is never blocked.` };
@@ -528,8 +469,6 @@ async function block(
     type: "events.iterate.com/account/person-blocked",
     payload: { email },
   });
-  // and on the blocked person's own context: a socket of theirs that is open in the mind ends by
-  // it (core/itx/src/person-context.ts `blockWatchOf`), since no token is asked for again there
   if (person)
     facts.add(person.id, {
       type: "events.iterate.com/account/person-blocked",
@@ -546,10 +485,6 @@ async function block(
   };
 }
 
-/** WHAT A BLOCK OR AN UNBLOCK NAMES in the `blocked` table: the address an owner typed, or, for a
- *  guest's user id (`user_…`, as the guest's events name them), the key of that guest's row. A
- *  guest has no address, so the id is how an owner names one. Any other person's id names
- *  nothing: a person with an address is blocked by it. */
 async function blockKeyOf(env: Env, typed: string): Promise<string> {
   const named = typed.trim();
   if (!/^user_[0-9a-f]{32}$/.test(named)) return named.toLowerCase();
@@ -574,8 +509,6 @@ async function unblock(
     type: "events.iterate.com/account/person-unblocked",
     payload: { email },
   });
-  // on the person's own context too, where their block is: what that log says last is whether
-  // an open socket of theirs ends (core/itx/src/person-context.ts `blockWatchOf`)
   const person = await env.DB.prepare("select id from users where email = ?1")
     .bind(email)
     .first<{ id: string }>();
@@ -828,8 +761,6 @@ for (const button of document.querySelectorAll("button[data-copy]")) {
   });
 }`;
 
-/** EVERYTHING A PERSON HOLDS HERE ENDS: every grant (./oauth.ts `endGrantsOf`) and every
- *  browser's session at the issuer (./cookies.ts `endSessions`). */
 async function endAllOf(env: Env, userId: string, facts: AccountFacts) {
   await endGrantsOf(env, userId, facts);
   await endSessions(env, userId, "all", "all", facts);

@@ -12,8 +12,6 @@ export const DEVICE_CODE_SECONDS = 300;
 // RFC 8628 §3.2's default.
 export const POLL_INTERVAL_SECONDS = 5;
 
-// RFC 8628 §6.1's example alphabet; eight letters are 34.6 bits. Bytes below 240 only: 240 is a
-// multiple of 20, so the letters are uniform.
 export function newUserCode() {
   let letters = "";
   while (letters.length < 8)

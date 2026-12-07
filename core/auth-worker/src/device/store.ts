@@ -1,9 +1,6 @@
 import { z } from "zod";
 import { RequestedFrom, sha256Hex } from "./protocol.ts";
 
-// KV keys, each expiring with its request: `device:<S256 challenge of the device code>`,
-// `device-user:<SHA-256 of the user code>` → that key, and `device-poll:<key>`, apart from the
-// request so a poll never overwrites an approval written meanwhile.
 export const DeviceRequest = z.object({
   // pending → confirmed → approved → redeemed, or → ended with the error its next poll answers
   status: z.enum(["pending", "confirmed", "approved", "redeemed", "ended"]),

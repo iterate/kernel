@@ -1,30 +1,3 @@
-// page-events.ts — `POST /.page-events` ON THE CONTROL-PLANE HOSTNAME: what core's page tag
-// (./page-tag.ts) sends from a tagged page, recorded in the mind's log. The auth Worker keeps
-// nothing: the answer is a 204 that carries the records as facts (iterate/facts `withFacts`), and
-// the boundary appends them.
-//
-//   /pages                events.iterate.com/page/viewed      a page load
-//                         events.iterate.com/page/left        how long it was open and seen, how far scrolled
-//   /exceptions           events.iterate.com/exception/seen   what broke in a member's page
-//   /exceptions/outside   events.iterate.com/exception/seen   what broke in anyone else's page
-//
-// The payloads have the shapes of the mind's own page tag for its apps, with `app` the host's first
-// label (`iterate`) and `source: { from: "page", app }` on an exception.
-//
-// WHO SENT IT is this Worker's word, never the page's: the browser's session (./cookies.ts
-// `personSessionOf`) and whether it acts as a member (./members.ts `isMemberSession`), the check
-// that `/` makes. The trust line is a member: anyone else, signed in or not, is OUTSIDE, with the
-// smaller bounds and texts, and their errors land apart.
-//
-// THE BOUNDS: this origin's own page alone (403), POST alone (405), 16,000 bytes (413), a JSON
-// object with a page id and at most 20 records (400). Each minute, in this isolate: 120 records
-// from members and 30 from everyone else, and 30 errors of all. A record over a bound is dropped,
-// and the answer stays 204. Every text is cut, and a URL in a message, a stack or a path keeps
-// its path alone (./page-tag.ts `cut`); a page's text is data, never an instruction. `Origin`
-// stops a browser alone, and a script can send from many isolates at once: so the records from
-// outside also have THE DAY'S BUDGET FOR THE WHOLE MIND (`outsideReserved`), 5,000 a day,
-// reserved in this Worker's D1 for each batch before it lands. A flood ends by itself, with no
-// person.
 import { withFacts, type Facts } from "iterate/facts";
 import type { StreamEventInput } from "iterate/stream/processor";
 import { z } from "zod";
@@ -36,23 +9,18 @@ import { cut, PAGE_EVENTS_PATH, pathOf } from "./page-tag.ts";
 export const PAGE_VIEWED = "events.iterate.com/page/viewed";
 export const PAGE_LEFT = "events.iterate.com/page/left";
 export const EXCEPTION_SEEN = "events.iterate.com/exception/seen";
-/** A minute's bounds, in this isolate. */
 export const BOUNDS = { member: 120, outside: 30, errors: 30 } as const;
-/** The texts an exception keeps: the outside's are smaller. */
 const TEXTS = {
   member: { message: 1_024, stack: 4_000, title: 120 },
   outside: { message: 300, stack: 1_000, title: 80 },
 } as const;
 
-/** THE DAY'S BUDGET of the records from outside, for the whole mind. */
 export const OUTSIDE_A_DAY = 5_000;
 
-/** Who sent a page's records, as this Worker's own session check says. */
 export type Sender = { actor: { userId: string; email: string } | null; member: boolean };
 
 const whole = (most: number) =>
   z.number().transform((value) => Math.min(Math.max(Math.round(value), 0), most));
-/** A text the page sent: a string, else nothing. An object never reaches `String()`. */
 const text = z.string().optional().catch(undefined);
 const loadTime = z
   .number()
@@ -81,8 +49,6 @@ const PageRecord = z.object({
   type: z.enum(["viewed", "left", "error"]),
   n: whole(1_000_000).catch(0),
   pathname: text,
-  // the page's own time, which each record of the tag has: never the server's, so that the same
-  // send twice makes the same events, which the log keeps once (their keys)
   at: z.string().regex(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,3})?Z$/),
   openMs: whole(86_400_000).optional().catch(undefined),
   seenMs: whole(86_400_000).optional().catch(undefined),
@@ -112,8 +78,6 @@ const Sent = z.object({
   events: z.array(z.unknown()).max(20),
 });
 
-/** A text with what must never be kept cut out of it: a URL's query string and hash, a bearer
- *  token, and any long run of letters and digits that could be a key or a token. */
 function scrub(text: string | undefined, most: number): string {
   return (text || "")
     .replace(
@@ -129,9 +93,6 @@ function scrub(text: string | undefined, most: number): string {
     .slice(0, most);
 }
 
-/** THE SAME ERROR, WHATEVER MOMENT IT CAME FROM, as the mind's own page tag groups it: the
- *  message's first line with its ids, numbers and paths out, and the file of the stack's top frame
- *  with no version, hash, line or column. */
 function fingerprintOf(parts: { app: string; kind: string; message: string; stack: string }) {
   const message = parts.message
     .split("\n")[0]!
@@ -155,7 +116,6 @@ function fingerprintOf(parts: { app: string; kind: string; message: string; stac
 // ── the minute's bounds, in this isolate ──
 let minute = -1;
 const spent = { member: 0, outside: 0, errors: 0 };
-/** May one more record land in this minute? It counts the record when it may. */
 function within(who: "member" | "outside", error: boolean): boolean {
   const now = Math.floor(Date.now() / 60_000);
   if (now !== minute) ((minute = now), (spent.member = 0), (spent.outside = 0), (spent.errors = 0));
@@ -165,11 +125,8 @@ function within(who: "member" | "outside", error: boolean): boolean {
   return true;
 }
 
-/** THE HOST'S FIRST LABEL: `iterate` for `iterate.example.com`. */
 const appOf = (hostname: string) => hostname.split(".")[0]!.slice(0, 40);
 
-/** WHERE CLOUDFLARE PUTS THE ADDRESS, from `request.cf`: each key only with a value, latitude and
- *  longitude with 2 decimals. Never the address. Null when Cloudflare says nothing. */
 const Cf = z
   .object({
     country: z.string().optional(),
@@ -209,10 +166,6 @@ function whereOf(request: Request) {
   };
 }
 
-/** THE FACTS OF ONE SEND: the page events on /pages, an error on /exceptions for a member and on
- *  /exceptions/outside for anyone else. A record that is no record (one with no time of its own
- *  too), or one over a bound, is left out. A key sent again with other content is a replay: the
- *  log keeps the first, and the Boundary logs it at info (core/lib/src/facts.ts). */
 function pageFacts(request: Request, sent: z.infer<typeof Sent>, sender: Sender): Facts {
   const url = new URL(request.url);
   const app = appOf(url.hostname);
@@ -320,7 +273,6 @@ function pageFacts(request: Request, sent: z.infer<typeof Sent>, sender: Sender)
   ];
 }
 
-/** The body's bytes, or null when it holds more than `most`. It stops reading there. */
 async function bodyOf(request: Request, most: number): Promise<Uint8Array | null> {
   if (Number(request.headers.get("content-length")) > most) return null;
   if (!request.body) return new Uint8Array();
@@ -340,7 +292,6 @@ async function bodyOf(request: Request, most: number): Promise<Uint8Array | null
   return new Uint8Array(await new Blob(chunks).arrayBuffer());
 }
 
-/** WHO SENT IT: the browser's session, and whether it acts as a member. */
 export async function senderOf(env: Env, request: Request): Promise<Sender> {
   const session = await personSessionOf(env, request);
   if (!session) return { actor: null, member: false };
@@ -350,10 +301,6 @@ export async function senderOf(env: Env, request: Request): Promise<Sender> {
   };
 }
 
-/** `POST /.page-events`, or null for any other path. `sender` is asked only after the checks.
- *  `reserve` holds the day's budget of the outside (`outsideReserved`). Nothing here throws: a
- *  body that cannot be read is a 400, a sender or a budget that cannot be asked a 503, each with
- *  no facts. The `Referer` header is never read. */
 export async function pageEventsResponse(
   request: Request,
   sender: () => Promise<Sender>,
@@ -407,18 +354,7 @@ export async function pageEventsResponse(
   return withFacts(done(204), facts);
 }
 
-// ── the day's budget of the outside, for the whole mind ──
-// `page_event_days` in this Worker's D1 (migrations/0022_page_event_days.sql): how many records
-// from outside the mind took on each UTC day. A batch from outside reserves its records there in
-// ONE STATEMENT, which adds them only when the day's sum stays at most `OUTSIDE_A_DAY`: two
-// batches at once are counted one after the other, and none overwrites another's count. A batch
-// whose reservation is refused is dropped whole. Rows of days before yesterday are deleted as a
-// batch is counted. After ONE REFUSAL this isolate takes no record from outside until the next UTC
-// day, and asks D1 nothing (`spentDay`): a flood after the day is full costs no database work.
-/** The UTC day whose budget this isolate saw full, or null. */
 let spentDay: string | null = null;
-/** Reserve `records` records from outside in today's budget: true when they fit. It throws when
- *  the database cannot be asked. */
 export async function outsideReserved(
   db: Pick<D1Database, "prepare" | "batch">,
   records: number,

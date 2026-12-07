@@ -1,7 +1,3 @@
-// self-test.ts — THE OWNER'S SELF-TEST at `/self-test`: real checks of this stack, run as the
-// signed-in member. The server half (`/self-test/facts`) looks from outside, as the public would, and
-// reads this Worker's own tables. The page's half signs in as a standard MCP client (registration,
-// consent, token) and runs short scripts through `/mcp`, so each runs with the member's own grant.
 import { mindMcpUrlOf } from "iterate/mind-api";
 import { sessionOf } from "./cookies.ts";
 import { configOf, type Env, issuerOf } from "./env.ts";
@@ -54,7 +50,6 @@ async function serverResults(env: Env, userId: string): Promise<Result[]> {
     await answer.body?.cancel();
     return answer;
   };
-  /** One check of every zone of the mind: it passes when each zone's does. */
   const ofEachZone = async (check: (zone: string) => Promise<Omit<Result, "id">>) => {
     const results = await Promise.all(zones.map(check));
     return {
@@ -123,8 +118,6 @@ function selfTestPage(env: Env, email: string) {
   });
 }
 
-// What each check is called, in the order shown. "server": /self-test/facts; "page": this page;
-// "run": a script through the MCP server's `run` tool, as the member.
 const CHECKS: [id: string, name: string, help: string][] = [
   [
     "issuer",
@@ -179,8 +172,6 @@ const CHECKS: [id: string, name: string, help: string][] = [
   ],
 ];
 
-// The scripts run in the mind's own code and return JSON; the page writes in MIND, ZONE and OWNER.
-// A mail names its sender: the mind has no default one.
 const RUN_SCRIPTS = {
   "mail-round": `async (itx) => {
   const marker = crypto.randomUUID().slice(0, 8);

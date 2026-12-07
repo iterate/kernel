@@ -45,8 +45,6 @@ export async function metadataResponse(env: Env, request: Request, ctx: Executio
   );
 }
 
-// The library has no device grant, so a device redeems through its code exchange, which needs a
-// redirect URI and PKCE: this registers a public client whose one redirect is the device callback.
 export async function deviceRegistrationResponse(
   env: Env,
   request: Request,
@@ -124,8 +122,6 @@ export async function deviceAuthorizationResponse(env: Env, request: Request) {
   if (!(await admitted(env, "device", request)))
     return refused("temporarily_unavailable", TOO_MANY, 429);
 
-  // The device code is the PKCE verifier and its S256 challenge the store's key: only the device,
-  // which holds the code, can name the row or redeem it.
   const deviceCode = generateRandomCodeVerifier();
   const key = await calculatePKCECodeChallenge(deviceCode);
   const now = Date.now();
@@ -167,8 +163,6 @@ export async function deviceAuthorizationResponse(env: Env, request: Request) {
   throw new Error("Three fresh user codes were all taken.");
 }
 
-// The payload must be exactly what is asked, so a statement cannot be moved to another client,
-// time or reason. The key's paths do not matter: nothing is appended.
 async function signerOf(
   env: Env,
   signed: string,
@@ -198,10 +192,6 @@ async function signerOf(
   return requesterOf(verified.signer);
 }
 
-/** WHO ASKS, as the approval page names it (./page.ts): a person's or a service's key by its
- *  label, which a member gave it when the key was added; ANOTHER MIND BY ITS ID (`actor`) AND ITS
- *  HOSTNAME (the label), which its identity log proves (../minds.ts). A mind's working key carries
- *  a label that the mind wrote itself, so that label never names who asks. */
 export function requesterOf(signer: Exclude<Verified, { refused: string }>["signer"]) {
   const { principal, label, key } = signer;
   return {

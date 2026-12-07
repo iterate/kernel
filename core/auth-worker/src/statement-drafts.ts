@@ -1,8 +1,3 @@
-// statement-drafts.ts — A STATEMENT THAT AN AGENT ASKS A PERSON TO SIGN. The agent proposes it
-// (`AuthService.proposeStatement`) and gets a link that carries only a random id. The page at the
-// link needs no sign-in: it shows the exact statement, and a passkey press signs it. The signed
-// statement goes through the intake of `POST /statements`, so it lands as an event with the person
-// as its signer, or is refused as there.
 import { STATEMENT_SIGNED } from "iterate/acts";
 import { codedError } from "iterate/lib";
 import { withFacts } from "iterate/facts";
@@ -203,9 +198,6 @@ function draftPage(env: Env, draft: Draft | null): Response {
   });
 }
 
-/** THE EVENT'S OWN FIELDS, one row each, so a person reads what they sign as a table and not as
- *  JSON: a string as its text, anything else as its JSON. A field's name is the proposer's, so its
- *  label starts with "Field" and never reads as one of the page's own rows. */
 function payloadRows(payload: Record<string, unknown>): Fact[] {
   const fields = Object.entries(payload);
   if (!fields.length) return [{ label: "Fields", value: `<span class="muted">none</span>` }];
@@ -224,9 +216,6 @@ function payloadRows(payload: Record<string, unknown>): Fact[] {
   });
 }
 
-/** What a statement of a type that the platform knows does, in words, as HTML (`words` is "" for
- *  any other type), or why this mind refuses it: a meld rule is explained only when the press's
- *  own check (./minds.ts `meldRuleOf`) would take it. */
 function meaningOf(
   path: string,
   type: string,
@@ -258,14 +247,10 @@ function meaningOf(
   };
 }
 
-/** Who asked for the statement, as the platform stamped the call, and where in the mind it came
- *  from. What a person may have written themselves (a guest's name) is marked as their own. */
 function proposerOf(draft: Draft): { subject: string; who: string; help: string } {
   const by = AskedBy.safeParse(JSON.parse(draft.asked_by || "null"));
   const where = draft.asked_from ? placeWords(draft.asked_from) : "";
   const recorded = "Who asked for this signature, as the platform recorded it.";
-  // code that runs in a member's own request stamps "code" too: the platform knows no more, so
-  // the row names the context that the code ran in, and no person
   const code = {
     who: draft.asked_from
       ? `Code running in <code>${text(draft.asked_from)}</code>`
@@ -293,7 +278,6 @@ function proposerOf(draft: Draft): { subject: string; who: string; help: string 
   };
 }
 
-/** Who wants the event, in the page's first sentence: the kind alone. The row "Asked by" names them. */
 const SUBJECTS = {
   member: "A member",
   person: "A person who is not a member",
@@ -307,9 +291,6 @@ function placeWords(path: string) {
   return `in the context <code>${text(path)}</code>`;
 }
 
-// The press: the statement is made of the draft's own values, and a discoverable passkey signs it.
-// The page needs no session, so it cannot read /keys.json: the server finds the key by its
-// credential id.
 const PRESS_SCRIPT = `
 const form = document.querySelector("form[data-draft]");
 const status = document.getElementById("status");
@@ -375,8 +356,6 @@ async function pressed(env: Env, request: Request): Promise<Response> {
   if (!key) return refused(403, "the passkey is not one this mind knows", mark);
   // before the intake, which may write (a meld's row): the draft names the one person who signs it
   if (draft.signer_email && key.email !== draft.signer_email) {
-    // Whose passkey it was, only once its signature proves that the one who pressed holds it: a
-    // credential id alone is anyone's to send. The signer's own address is on the page already.
     const proven = await verifiedStatement(
       env,
       { statement: statementText, signature: { format: "webauthn", key: key.id, ...signature } },
@@ -402,9 +381,6 @@ async function pressed(env: Env, request: Request): Promise<Response> {
     .first();
   if (!deleted) return refused(404, "this link has ended", mark, LINK_CLOSED);
   console.info({ event: "auth.statement-signed", draft: mark, path: draft.path, type: draft.type });
-  // THE CONTEXT THAT ASKED IS TOLD: one fact of the platform's on its own log, so that an agent
-  // which gave the link learns of the signature with no word from the person. It names where the
-  // signed event is, never its payload. `asked_from` is the mind's word about itself.
   const asker = draft.asked_from && canonicalPath(draft.asked_from) ? draft.asked_from : null;
   return withFacts(noStoreJson({ ...admitted.answer, next: draft.next }), [
     ...admitted.facts,
@@ -425,14 +401,10 @@ async function pressed(env: Env, request: Request): Promise<Response> {
   ]);
 }
 
-/** A draft's name in a log line: a short hash. The id is the link's whole secret, and whoever reads
- *  the logs must not be able to open the page with it. */
 const markOf = async (id: string) => (await statementHashOf(id)).slice(0, 8);
 
 const LINK_CLOSED = "Not signed: this link was used, or its 24 hours are over. Ask for a new link.";
 
-/** `reason` for a program; `say`, when there is one, is the sentence for the person who pressed:
- *  what happened and what to do next. */
 function refused(status: number, reason: string, draft?: string, say?: string) {
   console.info({ event: "auth.statement-refused", draft, reason });
   return noStoreJson(say ? { refused: reason, say } : { refused: reason }, status);

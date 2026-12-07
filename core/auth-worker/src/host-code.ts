@@ -1,16 +1,3 @@
-// host-code.ts — A MEMBER'S SESSION ON A HOST OF THE MIND WITH NO NAVIGATION. A page's script on
-// the host asks this Worker, with the member's session cookie (the host is same-site, so a
-// `SameSite=Lax` cookie rides its fetch), for a code, and posts the code to the boundary on its
-// own host, which gets the host's session for it over its binding (`hostSessionOf`).
-//
-// THE CODE IS NO OAUTH CODE: the token endpoint does not take it. Only the boundary redeems it,
-// and the token goes into the host's `HttpOnly` cookie, so no script holds a token at any point.
-// It is for one host, one use and one minute, and for the browser that holds the verifier of its
-// challenge, which the boundary keeps in a cookie of that host: a code that another browser was
-// given opens nothing.
-//
-// THE PAGE'S SCRIPT CAN READ THE CODE'S PAYLOAD: the member's address and the id of their session
-// here. Neither opens anything: the page is the member's own, and a session's id is no cookie.
 import { calculatePKCECodeChallenge, generateRandomCodeVerifier } from "oauth4webapi";
 import type { Facts } from "iterate/facts";
 import { z } from "zod";
@@ -50,11 +37,6 @@ const Claims = z.object({
   exp: z.number(),
 });
 
-/** `POST ISSUER_HOST_CODE_PATH` from a page of a mind host, with `challenge` (S256 of a verifier) as a form
- *  field: `{ code }` for a member. The answer is readable by an origin of THIS MIND'S ZONES alone:
- *  another mind's host can be same-site (two minds under one registrable domain), and its fetch
- *  carries the cookie too. A browser with no member's session loses its hint, so a hint that is
- *  stale or forged costs one request. */
 export async function hostCodeResponse(env: Env, request: Request): Promise<Response> {
   const origin = mindHostResourceOf(configOf(env), request.headers.get("origin"));
   if (!origin) return Response.json({ error: "origin" }, { status: 403, headers: NO_STORE });
@@ -92,9 +74,6 @@ export async function hostCodeResponse(env: Env, request: Request): Promise<Resp
 
 const NO_STORE = { "cache-control": "no-store" };
 
-/** THE HOST'S SESSION FOR A CODE: an access token for the host at `origin`, as the host's own
- *  sign-in gives one, or null. Everything is asked again as the code is taken: the session's row
- *  is live, its person is a member, and the host still gives a session with no press. */
 export async function hostSessionOf(
   env: Env,
   ctx: ExecutionContext,
@@ -112,12 +91,6 @@ export async function hostSessionOf(
   return hostTokenOf(env, ctx, session, hostResource);
 }
 
-/** A NEW GUEST WITH NO NAME, and their session on the host at `origin` (iterate/workers
- *  `GUEST_SESSION_PATH`): the name form's guest (./guest-sign-in.ts) for a visitor's page that
- *  asks no name, as the app chose. The boundary takes only a page of that host, as the form takes
- *  only its own. NO COOKIE OF THE ISSUER is set or read, so each call is a new guest: the host's
- *  session cookie is what keeps them the same guest for its 4 hours, and the boundary makes none
- *  for a browser whose session there is live. */
 export async function guestHostSessionOf(
   env: Env,
   ctx: ExecutionContext,
@@ -158,7 +131,6 @@ export async function guestHostSessionOf(
   return { ...session, facts: facts.list };
 }
 
-/** The access token of a host's own sign-in for `session`, from its token endpoint. */
 async function hostTokenOf(
   env: Env,
   ctx: ExecutionContext,

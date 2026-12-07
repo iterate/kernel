@@ -28,8 +28,6 @@ export async function deviceCallbackResponse(env: Env, request: Request) {
   const ownGrant = codeGrant && codeGrant.userId === person ? codeGrant : null;
   const refusal = callbackRefusal(device, person, !code || Boolean(ownGrant));
   if (!device || refusal) {
-    // A grant is ended only for a device this person confirmed: a code's ids are its text, which
-    // anyone can put in a link, so a bare GET here must not end a grant of the person who opens it.
     if (ownGrant && device?.confirmedBy === person) await endGrant(env, ownGrant, facts);
     console.warn({ event: "device-login.callback-refused", reason: refusal });
     return outcome("failed");

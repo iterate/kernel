@@ -9,12 +9,6 @@ import { text } from "./util.ts";
 export { type Fact, factsTable } from "iterate/standalone-page";
 export { text };
 
-/** One page. `wide` is a page a person reads or works in (the keys, the members);
- *  without it the page is the narrow card of one question and one action. */
-/** THE LINE UNDER A PAGE'S PRESS, the same on every page that has a script: `statusSay` for what
- *  goes on (quiet, `role="status"`), `statusRefused` for a press that did not do what it was for
- *  (the page's error colour, `role="alert"`, scrolled into view), and `statusFailed` for a caught
- *  error, where a passkey sheet that the person closed is no error (`NotAllowedError`). */
 export const STATUS_SCRIPT = `
 function statusSay(line, words) {
   line.textContent = words;
@@ -39,23 +33,13 @@ export function page(
     body: string;
     status?: number;
     script?: string;
-    /** A page's own CSS over the plain page's stylesheet. The CSP allows it by the page's nonce,
-     *  as it allows the script, so `plainPageCssHash` stays the hash of the shared stylesheet. */
     style?: string;
     wide?: boolean;
-    /** Who asks for the mind, as their tile (client-mark.ts), for the card's head. */
     asker?: string;
-    /** The one mark at the card's head in place of iterate's (`standalonePage`). */
     mark?: string;
-    /** A sign-in's card: its mark and heading in the middle. */
     centered?: boolean;
-    /** The one origin an image of this page may come from: a verified client's own logo. */
     imageOrigin?: string;
-    /** The mind's own logo in place of iterate's mark (./mind-mark.ts), with its origin. */
     mindMark?: MindMark | null;
-    /** CORE'S PAGE TAG (./page-tag.ts): what people did here and what broke. A page has no tag
-     *  until it says `tag: true`, and an answer under a path of `NO_TAG_PATHS` loses it
-     *  whatever its builder says (`withoutTag`, ./http.ts). */
     tag?: true;
   },
   headers = new Headers(),
@@ -66,8 +50,7 @@ export function page(
   headers.set(
     "content-security-policy",
     [
-      // No `form-action`: browsers hold a form's redirects to it too, and Allow redirects to the
-      // client, wherever that is.
+      // No form-action: browsers apply it to redirects, and Allow redirects to the client.
       "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
       input.style
         ? `style-src ${plainPageCssHash} 'nonce-${nonce}'`
@@ -78,8 +61,7 @@ export function page(
     ].join("; "),
   );
   headers.set("x-frame-options", "DENY");
-  // `same-origin`, not `no-referrer`: under `no-referrer` a browser sends `Origin: null` on a
-  // form's POST, and the consent and sign-out forms are checked by their Origin.
+  // same-origin, not no-referrer: under no-referrer browsers send Origin: null on form POST.
   headers.set("referrer-policy", "same-origin");
   // the tag first, so that it sees what the page's own script throws
   const tag = input.tag ? `<script nonce="${nonce}">${PAGE_TAG_SCRIPT}</script>` : "";
@@ -105,15 +87,6 @@ export function page(
   );
 }
 
-/** A SIGN-IN THAT AN APP OF THIS MIND STARTED (./asking-app.ts), as each page of it says so: the
- *  heading names the app as the app names itself, and the line under it the host the person
- *  signs in to: the one name in the address bar they came from, which no app chooses. An app
- *  that says no name is its host, and has the heading alone. The card's one mark is the app's
- *  own icon, when the app names one, or iterate's. `heading` is another `h1` for a page that
- *  names the host in its own words; `about` is what the page says of the app at its end: for an
- *  app for members (`app.members`), that it works as the person, as a
- *  member's sign-in lets its page act as that member in the whole mind. An app for anyone gets
- *  no words of its own. */
 export function appSignIn(app: AskingApp, { heading }: { heading?: string } = {}) {
   const host = app.name === app.host ? "" : `<p class="muted center">${text(app.host)}</p>`;
   return {
@@ -127,31 +100,13 @@ export function appSignIn(app: AskingApp, { heading }: { heading?: string } = {}
   };
 }
 
-/** THE SIGN-IN PAGE THAT OPENS ON THE PASSKEY: the control plane's own, and that of an app whose
- *  first sign-in method is the passkey. Nothing to type. With `asksAtOpen` its script asks the
- *  browser for the passkey when the page opens; the button asks again. With `offersEmail`, a
- *  button below leads to the mailed code's page (./email-sign-in.ts): for an app that names
- *  "email" after the passkey, and never for the control plane's own sign-in, since a mailed code
- *  signs in no member. `offersGuest` adds the guest's name form (./guest-sign-in.ts) the same
- *  way. With `app`, the sign-in is for that app of the mind (`appSignIn`). `mind`
- *  is the mind's name, its control-plane hostname, on this page and on each page below. A sign-in
- *  whose first method is the mailed code opens on that page instead (./http.ts). A sign-in that
- *  names no app, or an app for members, also has an owner's link to
- *  Cloudflare Access, the one proof of an address that the mind takes for an owner with no passkey
- *  yet (./access-sign-in.ts); an app for anyone has not: Access is for owners alone.
- *  `noPasskeyYet`: nobody in the mind ever had a passkey, so no browser holds one to ask for. The
- *  page with the owner's way then has it as its main button, asks for nothing as it opens, and
- *  keeps the passkey's button below. `devMind`: so has a dev mind's, whose owner's way signs in
- *  with no passkey (./dev-mind.ts). */
 export function signInPage(input: {
   mind: string;
   mindMark?: MindMark | null;
   next: string;
   app: AskingApp | null;
   offersEmail: boolean;
-  /** For an app's own sign-in whose app names "guest": a button to its name form. */
   offersGuest: boolean;
-  /** For an app's own sign-in whose app names "mind": a button to its field (./mind-sign-in.ts). */
   offersMind?: boolean;
   asksAtOpen: boolean;
   noPasskeyYet: boolean;
@@ -207,11 +162,6 @@ export function signInPage(input: {
   });
 }
 
-/** The page's half of ./passkey-sign-in.ts. It names no credential, so the browser offers the
- *  passkeys it holds for this site. `alone`: the passkey is the page's main action; else it is
- *  another way, under an "or". `asksAtOpen`: the script also asks once when the page opens, with
- *  no press. A browser may refuse that (Safari takes one such call a page load, and not always),
- *  and a person may close the prompt: both say nothing, and the button is the way on. */
 export function passkeySignIn(
   next: string,
   { alone, asksAtOpen }: { alone: boolean; asksAtOpen: boolean },
@@ -289,8 +239,6 @@ export function errorPage(
   );
 }
 
-/** THE PATHS WITH NO PAGE TAG, and every path under one: where a person signs in, enters a
- *  code, grants access, signs a statement or adds a key. */
 const NO_TAG_PATHS = [
   "/sign-in",
   "/oauth2",
@@ -304,9 +252,6 @@ const NO_TAG_PATHS = [
 export const takesNoTag = (pathname: string) =>
   NO_TAG_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));
 
-/** `answer` with core's page tag taken out, when it has it: the tag's element, and the
- *  `script-src` and `connect-src` that the page then has no script for. Any other answer is the
- *  same answer. */
 export async function withoutTag(answer: Response): Promise<Response> {
   if (!answer.headers.get("content-type")?.startsWith("text/html") || !answer.body) return answer;
   const html = await answer.text();
@@ -329,12 +274,8 @@ export async function withoutTag(answer: Response): Promise<Response> {
   return new Response(kept, { status: answer.status, statusText: answer.statusText, headers });
 }
 
-/** Where a browser's session at the issuer ends (./sign-in.ts `signOutResponse`). */
 export const SIGN_OUT_PATH = "/sign-out";
 
-/** "Not you?": a button that ends this browser's session here and shows the sign-in, which then
- *  comes back to `next`, a path of this origin. One session a browser: to use another account is
- *  to sign out of this one. */
 export function otherAccountForm(next: string, label = "Use another account") {
   return `<form method="post" action="${SIGN_OUT_PATH}" class="inline">
         <input type="hidden" name="next" value="${text(next)}">
@@ -342,24 +283,15 @@ export function otherAccountForm(next: string, label = "Use another account") {
       </form>`;
 }
 
-/** The chooser's own field, in its POST: "mind" or "person" (./authorize.ts `chosen`). */
 export const CHOICE_FIELD = "continue-as";
 
-/** THE ACCOUNT CHOOSER: who this browser is signed in as, before an authorization goes on. `here`
- *  is the authorization request without its `prompt`, a path of this origin. With `app`, the
- *  request is that app's own sign-in, and the page says so (`appSignIn`). */
 export function chooserPage(input: {
   mind: string;
   mindMark?: MindMark | null;
   email: string;
   here: string;
   app?: AskingApp | null;
-  /** The host whose own sign-out sent the person here: the chooser says they left it. */
   signedOutOf?: string;
-  /** THE MIND THAT JUST VOUCHED FOR THIS BROWSER, for this app: the chooser then offers two
-   *  people, the member of that mind first, and each button is a POST of one form with `here`,
-   *  which ./authorize.ts `chosen` takes once. So no address chooses the mind's person, and one
-   *  page makes one code. */
   mindHostname?: string;
   headers?: Headers;
 }) {
@@ -419,12 +351,8 @@ export function consentPage(input: {
   mind: string;
   mindMark?: MindMark | null;
   resource: string;
-  /** A host of the mind that the client asks to use: the page names it by that hostname. */
   host?: string;
-  /** THE CLIENT IS ANOTHER MIND, asking for one of a mind's two scopes (./oauth.ts
-   *  `MIND_SCOPES`): the page says what that mind gets, which is never this person's reach. */
   asksAsMind?: { hostname: string; for: "meld" | "sign-in" } | null;
-  /** The authorization request, a path of this origin: where "use another account" comes back. */
   here: string;
   headers: Headers;
 }) {
@@ -441,8 +369,6 @@ export function consentPage(input: {
   return page(
     {
       title: `Allow ${details.clientName}?`,
-      // the client's mark beside the mind's: a known client's, or a verified client's own logo
-      // (client-mark.ts). A client with neither has no tile: the mind's mark is the card's one.
       asker: knownMarkOf(client) || shownLogoOf(details) ? clientTile(client) : undefined,
       mindMark: input.mindMark,
       centered: true,

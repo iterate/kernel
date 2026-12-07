@@ -1,15 +1,3 @@
-// minds-page.ts — /minds: THE MINDS THIS MIND LETS IN, for a member. Each row is a `mind_melds`
-// row (./minds.ts), the copy of the latest `events.iterate.com/mind-meld/configured` rule that a
-// member signed. The list needs no script. The two presses do: a member's passkey here signs the
-// rule (./signed-change.ts `signScript`), and the page posts it to `/statements` (./statements.ts),
-// as any signed statement. Each rule is on `/minds/<the mind's id>` and names the hostname the
-// member saw. To end a meld is the rule `{ append: [], name }`. To let a mind in is the one
-// default rule, `{ append: ["/minds/<id>/"], name }`: a wider rule is an agent's proposal.
-//
-// A LINK FOR A MIND THAT IS LET IN ALREADY ASKS NO PASSKEY: `/minds?domain=…&mind=<id>` whose id
-// a row lets in says so, with who let it in and when, and shows no form for it. After a press the
-// page comes back with `?let-in=<domain>` or `?ended=<domain>` and says what was done, when a row
-// says the same.
 import { identityKeyIdOf } from "iterate/mind-identity";
 import { publishedMindOf } from "iterate/mind-identity-log";
 import { readSimpleIdentity } from "iterate/simple-identity";
@@ -73,17 +61,11 @@ export async function mindsPageResponse(env: Env, request: Request): Promise<Res
 const hostnameOf = (value: string | null) =>
   value && isMindControlPlaneHostname(value) ? value : "";
 
-/** What the identity log of the mind at `domain` lists, for the page to show before the press:
- *  the mind's id, and the ids and labels of the working keys that sign statements, never more,
- *  or why there are none. A key of another purpose signs no statement, so the page does not
- *  show it as one that a meld would follow. */
 async function publishedResponse(env: Env, domain: string): Promise<Response> {
   if (!isMindControlPlaneHostname(domain) || domain === configOf(env).controlPlaneHostname)
     return Response.json({ why: "name another mind by its domain" }, { status: 400 });
   const published = await publishedMindOf(domain, (request) => fetch(request));
   if ("why" in published) {
-    // A MIND WITH NO KEY (iterate/simple-identity) has no log: its id is its hostname's, and its
-    // requests come with its meld's token, so the rule names the id and no key
     const simple = await readSimpleIdentity(domain);
     if ("refused" in simple) return Response.json(published, { status: 502 });
     return Response.json({ mind: simple.mind, keys: [], simple: true });
@@ -169,9 +151,6 @@ async function mindsPage(
   });
 }
 
-/** WHICH MIND A ROW LETS IN, in words: the id a member's rule named; or, for a rule by hostname
- *  that named a hostname alone, the id that the hostname served at its first use (trust on first
- *  use, so the owner can see it and end it), or that none is pinned yet. */
 function idWords(row: MeldRow) {
   if (!row.mind) return `<span class="muted">No id yet: its first signed event fixes it.</span>`;
   const id = `<code>${text(row.mind)}</code>`;

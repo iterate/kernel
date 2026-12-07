@@ -1,10 +1,3 @@
-// access-list.ts — WHO HOLDS ACCESS AS A PERSON, DRAWN: the list of ./oauth.ts
-// `sessionsByClientOf`, which says what the list is and which pages show it. Each client is one
-// scannable row with its mark, name, reach and recency; a client with several sign-ins keeps its
-// "all N" button on the row and tucks the single sign-ins inside a `<details>`.
-//
-// A CLIENT SAYS ITS OWN NAME AND LOGO (./client-mark.ts). So a client also says where the access
-// went: that is the one thing here a client cannot claim for another.
 import { mindMcpUrlOf, mindProvideConnectResourceOf } from "iterate/mind-api";
 import { appTile } from "./asking-app.ts";
 import { clientTile, shownLogoOf } from "./client-mark.ts";
@@ -12,12 +5,8 @@ import { configOf, type Env } from "./env.ts";
 import { type ClientWithAccess, mindHostResourceOf, type SignIn } from "./oauth.ts";
 import { text } from "./util.ts";
 
-/** A form's hidden fields that name what its button ends: one sign-in, or all of one client. */
 export type Ends = { signIn: string } | { client: string };
 
-/** The list. `end` makes the form that ends a sign-in or all of a client, with `button` as its
- *  visible words and `label` as its full accessible name; `whose` names the person on an owner's
- *  page. */
 export function clientsWithAccess(
   env: Env,
   clients: ClientWithAccess[],
@@ -28,8 +17,6 @@ export function clientsWithAccess(
   return clients.map((client) => clientRow(env, client, end, now, whose)).join("");
 }
 
-/** The origins that the list's pictures come from, for the page's `img-src`: each is a verified
- *  client's own logo on its own domain, or the icon of one of the mind's own apps on its own host. */
 export function logoOriginsOf(clients: ClientWithAccess[]): string | undefined {
   const origins = new Set(
     clients.flatMap((client) => {
@@ -41,20 +28,17 @@ export function logoOriginsOf(clients: ClientWithAccess[]): string | undefined {
   return origins.size ? [...origins].join(" ") : undefined;
 }
 
-/** What a posted form names to end, or null when it names nothing. */
 export function endsOf(form: FormData | null): Ends | null {
   const [signIn, client] = [form?.get("signIn"), form?.get("client")];
   if (typeof signIn === "string" && signIn) return { signIn };
   return typeof client === "string" && client ? { client } : null;
 }
 
-/** The hidden fields of a form that ends `ends`. */
 export const endFields = (ends: Ends) =>
   "signIn" in ends
     ? `<input type="hidden" name="signIn" value="${text(ends.signIn)}">`
     : `<input type="hidden" name="client" value="${text(ends.client)}">`;
 
-/** A `<time>` element with a compact label relative to `now` and the exact UTC minute in `title`. */
 export function pastTimeTag(atMs: number, now: number): string {
   return timeTag(atMs, pastLabel(atMs, now));
 }
@@ -140,8 +124,6 @@ const actionPhrase = (word: "Sign out" | "Revoke", name: string) =>
 
 const nameOf = (client: ClientWithAccess) => client.name || "An app";
 
-/** The icon of one of the mind's own apps: its client's logo, which counts from the app's own
- *  origin alone. */
 const ownIconOf = (client: ClientWithAccess) =>
   client.host &&
   URL.canParse(client.logoUri || "") &&
@@ -149,9 +131,6 @@ const ownIconOf = (client: ClientWithAccess) =>
     ? client.logoUri!
     : null;
 
-/** The client's mark. One of the mind's own apps has its own icon or its initials, as on the
- *  sign-in pages (./asking-app.ts), and never a built-in brand mark. Any other client has the
- *  mark of ./client-mark.ts. */
 const tileOf = (client: ClientWithAccess) =>
   client.host
     ? appTile({ name: nameOf(client), icon: ownIconOf(client) }, { small: true })
@@ -166,7 +145,6 @@ const tileOf = (client: ClientWithAccess) =>
         { small: true },
       );
 
-/** Where the client's access goes, or how it signed in. */
 function clientOriginWords(client: ClientWithAccess): string {
   if (client.host) return "This mind&#39;s page";
   if (client.device) return "Device sign-in";
@@ -192,7 +170,6 @@ function signInReachParts(env: Env, client: ClientWithAccess, signIn: SignIn) {
   return { key: `${signIn.scopes.join(",")}|${rawTarget}`, badges, target };
 }
 
-/** The resource a sign-in's tokens reach, in short form. */
 function reachTargetOf(env: Env, signIn: SignIn): string {
   const config = configOf(env);
   const { resource } = signIn;
@@ -206,7 +183,6 @@ function reachTargetOf(env: Env, signIn: SignIn): string {
   return pathname.length > 1 ? `${new URL(host).host}${pathname}` : new URL(host).host;
 }
 
-/** Compact lifecycle timestamps of one sign-in: most recent use first, creation, and expiry. */
 function timesOf(signIn: SignIn, now: number): string[] {
   const createdMs = signIn.createdAt * 1000;
   if (signIn.until) {

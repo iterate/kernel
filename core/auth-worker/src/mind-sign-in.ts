@@ -1,69 +1,3 @@
-// mind-sign-in.ts — SIGN IN WITH YOUR MIND, the sign-in method "mind", for an app of this mind that
-// names it (iterate/app-description `AppDescription.signIn`): a person proves that they are a
-// member of ANOTHER mind, and that mind's word is the proof. This mind is A; the person's mind is
-// B, at the hostname they type (or that the app's link names: iterate/sdk `auth.mindSignIn`).
-//
-//   GET  /sign-in/mind?next=…[&mind=<B>]   the one field, "Your mind's address"; with `mind`,
-//                                          from this mind's own site, no field: it goes on at
-//                                          once, as the POST does, and from anywhere for a
-//                                          mind that this mind lets in. From anywhere else the
-//                                          field comes, filled in, and the person's press goes
-//                                          on (LOGIN CSRF below)
-//   POST /sign-in/mind                     reads B's identity log, asks B whether it can vouch,
-//                                          keeps a state and a nonce for this browser, and sends
-//                                          it to B's ./vouch.ts
-//   POST /sign-in/mind/return              B's page posts B's signed statement here; checked, it
-//                                          opens this mind's own session of the person
-//   GET  /sign-in/mind/callback            B's OAuth server sends the browser here with a code (THE
-//                                          OAUTH WAY below)
-//   GET  /sign-in/mind/app?host=<host>     B asks which app of this mind it vouches for: `{ host,
-//                                          name }` for an app of this mind that names "mind", a
-//                                          404 for any other hostname (`appNamed`)
-//
-// THE STATEMENT is one of B's, signed with the working key that B's log lists, in the form of every
-// statement between minds: for A's id, from B's id, of the type `SIGN_IN_VOUCHED_TYPE`, at path
-// "/", with `{ state, nonce, user, member: true, to }`, living 60 seconds. `to` is where B sent it:
-// this mind's issuer origin, the first hostname of this mind's log, and nothing else. So a proof
-// that reached another host this mind's log lists opens nothing here. It is checked as a mind's
-// signed request is (./mind-fetch.ts), and its `state` and `nonce` must be this browser's, so a
-// statement for another browser opens nothing here. It is taken once.
-//
-// THE OAUTH WAY, with no statement (iterate/simple-identity): this mind is an OAUTH CLIENT of B's
-// authorization server, with its own document as the client id and the scope
-// `MIND_SIGN_IN_SCOPE`. A member of B allows it on B's consent page; B sends the browser to
-// `/sign-in/mind/callback` with a code; this Worker exchanges it (PKCE, and the state is this
-// browser's) and asks B once whom the token is (`MIND_MEMBER_PATH`): `{ mind, user, member }`.
-// B's answer is believed because it was read at B's hostname over TLS, which is what proves a
-// simple mind. It is the way for a mind B that has no signed log, and for A MELD: the
-// authorization request of another mind for the scope `MELD_SCOPE` (./authorize.ts) sends the
-// person here with B's hostname, they come back as B's member, and B's meld is granted with no
-// page of this mind. A mind with a signed log that signs in to an app keeps the statement.
-//
-// WHAT IT OPENS: a person whose method is "mind", whose row's key is `mind:<B's id>:<their user id
-// at B>` (./cookies.ts `MIND_KEY_PREFIX`): no address, so they are no member of A, and no member's
-// page, API, MCP server or consent takes them. Like a guest's (./guest-sign-in.ts), their cookie
-// is read by the authorization endpoint alone, for a host's own sign-in whose app names "mind".
-// It lasts 24 hours and is not renewed: a member whom B removes keeps A's session that long at
-// most. B sends no address and no name: the person's name here is B's hostname.
-//
-// LOGIN CSRF. Another site could start this in a visitor's browser with ITS OWN mind, which
-// vouches for anyone, and the visitor would be a member of the attacker's mind here. So ANOTHER
-// SITE STARTS NO SIGN-IN TO AN APP: the start is a press on this issuer's own page (the POST,
-// checked by its Origin), or a navigation that began on this mind's own site (`fromOwnSite`).
-// A link from anywhere else, an app's `?mind=` link too (iterate/sdk `auth.mindSignIn`), gets
-// the field with the address filled in, and the page says whose mind the link names. The state
-// then binds the return to the browser that started. A MIND THAT THIS MIND LETS IN is trusted
-// not to do this (`letInAt`): a link from anywhere that names it starts with no press, as that
-// mind vouches with no press for a mind that it lets in (./vouch.ts). So such a mind can sign a
-// visitor in to this mind's apps as its own member with no press here. A MELD's sign-in is started by the mind
-// that asks, another site by its nature: its session is for the meld alone, and no app's
-// sign-in takes it (./cookies.ts `mindSessionCookie`, `meld`). Beside a person's session that
-// the app takes, a sign-in is one of two choices on the chooser's page, and only the person's
-// press there makes them the mind's person (./authorize.ts `chosen`).
-//
-// A STRANGER TYPES THE HOSTNAME, so this Worker fetches what anyone names: https alone, a 5-second
-// limit, counted for each visitor's address (`admitted`, "mind"), and the page answers one of three
-// fixed sentences, with nothing of what the host answered.
 import { displayNameOf } from "iterate/principal";
 import {
   envelopeOf,
@@ -107,34 +41,23 @@ import { userOf } from "./users.ts";
 import { noStoreJson, seeOther } from "./util.ts";
 
 export const MIND_RETURN_PATH = `${MIND_FORM_PATH}/return`;
-/** Where B asks which app of this mind a sign-in is for (./vouch.ts). */
 export const MIND_APP_PATH = `${MIND_FORM_PATH}/app`;
-/** The longest app name that B's page shows. */
 export const APP_NAME_MAX = 64;
-/** Where a mind vouches for its member (./vouch.ts). */
 export const VOUCH_PATH = "/sign-in/vouch";
 export const SIGN_IN_VOUCHED_TYPE = "events.iterate.com/account/sign-in-vouched";
-/** How long a vouch lives, from its `at`. */
 const VOUCH_LIFETIME_MS = 60_000;
-/** What the two clocks may differ by. */
 const CLOCK_SKEW_MS = 30_000;
-/** The probe of B's vouch route waits this long. */
 const PROBE_MS = 5_000;
-/** A statement and its ML-DSA-65 signature are about 5 KiB as a form. */
 const RETURN_MAX_BYTES = 32 * 1024;
 
-/** The three answers about a hostname that someone typed, fixed: nothing of what the host said. */
 export const NO_MIND = "No mind answers at that address. Check it, and try again.";
 export const OLDER_RELEASE =
   "That mind runs an older release of iterate, which cannot sign you in here yet. Its owner can deploy the latest release.";
 const THIS_MIND = "That is this mind. Type the address of your own mind.";
 
-/** The payload of B's statement: the browser's state and nonce, and whom B vouches for. */
 const VouchedPayload = z.strictObject({
   state: z.string().min(1),
   nonce: z.string().min(1),
-  // the vouching mind's user id (./vouch.ts, `user_<32 hex>`): a plain token, never an address,
-  // since it is kept as `mind:<id>:<user>` in `users.email`, which `isMember` reads by its "@"
   user: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
   member: z.literal(true),
   to: z.string().min(1),
@@ -175,15 +98,9 @@ export async function mindSignInResponse(env: Env, request: Request): Promise<Re
   return start(env, request, sign, sign.mind || String(form?.get("mind") || ""));
 }
 
-/** Whether a navigation began on this mind's own site, by what the browser says of it: a page
- *  of this issuer, or of a hostname in its zone. A link on another site, in a mail or in a chat
- *  did not, and a browser that says nothing did not either (LOGIN CSRF above). */
 const fromOwnSite = (request: Request) =>
   ["same-origin", "same-site"].includes(request.headers.get("sec-fetch-site") || "");
 
-/** THE ID OF THE MIND THAT THIS MIND LETS IN AT `hostname`, or null: a rule that a member here
- *  made (./minds.ts), not empty, whose mind is known by its id. Read before anything is fetched,
- *  so a stranger's link makes this Worker ask no host. */
 async function letInAt(env: Env, hostname: string): Promise<string | null> {
   const row = await env.DB.prepare(
     `select mind from mind_melds where domain = ?1 and mind is not null and append != '[]'`,
@@ -193,7 +110,6 @@ async function letInAt(env: Env, hostname: string): Promise<string | null> {
   return row?.mind || null;
 }
 
-/** The hostname that someone typed, or that a link names. */
 const hostnameOf = (typed: string) =>
   typed
     .trim()
@@ -201,20 +117,12 @@ const hostnameOf = (typed: string) =>
     .replace(/^https:\/\//, "")
     .replace(/\/$/, "");
 
-/** Where a page of this mind sends a person to sign in with the mind at `hostname`, then on to
- *  `next`: a path of the issuer. */
 export const mindSignInHref = (next: string, hostname: string) =>
   `${MIND_FORM_PATH}?${new URLSearchParams({ next, mind: hostname })}`;
 
-/** A sign-in by another mind: where it goes on to, and the app that takes it. A MELD's has no
- *  app: `mind` is the hostname of the mind that asks for the meld, the only one that signs in
- *  for it. */
 type SignIn = { next: string; app: AskingApp; mind?: undefined } | Meld;
 type Meld = { next: string; app: null; mind: string };
 
-/** THE SIGN-IN THAT `next` GOES ON TO, when its app names "mind", else null. `next` is an
- *  address of this mind's own (`honouredNext`): the authorization of a host's own sign-in, as the
- *  sign-in page has it, or a page of the app itself, as `auth.mindSignIn` sends. */
 async function signInFor(env: Env, asked: string | null): Promise<SignIn | null> {
   const config = configOf(env);
   const next = honouredNext(asked, config);
@@ -238,8 +146,6 @@ async function signInFor(env: Env, asked: string | null): Promise<SignIn | null>
   return app?.signIn.includes("mind") ? { next, app } : null;
 }
 
-/** `only`: the id of the mind that this mind lets in at that hostname, for a start that no press
- *  and no page of this mind's site began: another mind that answers there now gets the field. */
 async function start(
   env: Env,
   request: Request,
@@ -313,10 +219,6 @@ async function start(
   );
 }
 
-/** WHICH APP OF THIS MIND `host` IS, for B's Continue page (./vouch.ts): B asks this issuer,
- *  which this mind's log names, so the answer is this mind's word and not the browser's. Only a
- *  hostname of this mind's zones is read, and an app that does not name "mind" gets the same 404
- *  as no app: the page names an app only where this way can sign in to it. */
 async function appNamed(env: Env, host: string): Promise<Response> {
   const origin = URL.parse(`https://${host}`)?.origin;
   const resource =
@@ -327,7 +229,6 @@ async function appNamed(env: Env, host: string): Promise<Response> {
   return noStoreJson({ host: app.host, name: app.name.slice(0, APP_NAME_MAX) });
 }
 
-/** Whether the mind at `hostname` has the vouch route: a release before it answers 404 there. */
 async function vouchesHere(hostname: string): Promise<boolean> {
   const answer = await fetch(`https://${hostname}${VOUCH_PATH}`, {
     method: "HEAD",
@@ -338,8 +239,6 @@ async function vouchesHere(hostname: string): Promise<boolean> {
 }
 
 async function returned(env: Env, request: Request): Promise<Response> {
-  // A refusal keeps the form cookie: an answer for another tab, or a forged one, must not end the
-  // sign-in that waits in this browser. It ends by itself in ten minutes.
   const refused = (reason: string) => {
     console.info({ event: "auth.mind-sign-in-refused", reason });
     return errorPage(
@@ -362,9 +261,7 @@ async function returned(env: Env, request: Request): Promise<Response> {
   return signedIn(env, form, vouched.user);
 }
 
-/** What the other mind's token endpoint answers, of which the access token alone is used. */
 const TokenAnswer = z.object({ access_token: z.string().min(1) });
-/** What the other mind says of its token (`MIND_MEMBER_PATH`). */
 const MemberAnswer = z.object({
   mind: z.string().regex(/^[0-9a-f]{64}$/),
   // as `VouchedPayload.user`: a plain token, never an address
@@ -372,9 +269,6 @@ const MemberAnswer = z.object({
   member: z.literal(true),
 });
 
-/** GET /sign-in/mind/callback: the other mind's OAuth server sent this browser back with a
- *  code. The state is this browser's, the code is exchanged with this browser's verifier at the
- *  hostname that was asked, and that mind says once whom it signed in. */
 async function answered(env: Env, request: Request): Promise<Response> {
   const refused = (reason: string) => {
     console.info({ event: "auth.mind-sign-in-refused", reason });
@@ -430,8 +324,6 @@ async function answered(env: Env, request: Request): Promise<Response> {
   return signedIn(env, form, member.data.user);
 }
 
-/** THIS MIND'S SESSION of the person whom the mind of `form` named, and on to where the sign-in
- *  was going. */
 async function signedIn(
   env: Env,
   form: { next: string; app?: string; hostname: string; mind: string },
@@ -453,8 +345,6 @@ async function signedIn(
   headers.append("set-cookie", clearMindFormCookie);
   // one way at a time: authorize reads a guest's cookie before this one
   headers.append("set-cookie", clearGuestCookie);
-  // the app's next authorization takes this sign-in as the answer to a prompt, once
-  // (./authorize.ts): it was the person's answer, made after any sign-out
   if (form.app)
     headers.append(
       "set-cookie",
@@ -467,9 +357,6 @@ async function signedIn(
   return facts.on(new Response(null, { status: 303, headers }));
 }
 
-/** The hash of the authorization request that a sign-in was begun for, when `next` is one of
- *  this issuer (the sign-in page's): as ./authorize.ts reads it, without `prompt`. Null for an
- *  app's own page, whose request ingress makes after the return. */
 async function requestBegunFor(env: Env, next: string) {
   const url = new URL(next);
   if (url.origin !== issuerOf(env) || url.pathname !== AUTHORIZE_ENDPOINT) return null;
@@ -477,9 +364,6 @@ async function requestBegunFor(env: Env, next: string) {
   return requestHashOf(url.pathname + url.search);
 }
 
-/** THE PERSON B VOUCHES FOR in `sent`, the envelope as JSON text, or why not. Every field is
- *  checked against what this browser waits for (`form`), then the signer's log, the key and the
- *  signature, then the clock again, then once. */
 async function vouchedIn(
   env: Env,
   sent: string,
@@ -544,7 +428,6 @@ const parsedJson = (value: string): unknown => {
 
 const randomToken = () => crypto.randomUUID().replaceAll("-", "");
 
-/** The S256 challenge of a PKCE verifier (RFC 7636). */
 async function challengeOf(verifier: string) {
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
   return btoa(String.fromCharCode(...new Uint8Array(hash)))
@@ -553,8 +436,6 @@ async function challengeOf(verifier: string) {
     .replace(/=+$/, "");
 }
 
-/** THE ONE FIELD, for the sign-in `sign`. With `typed` and no `error`, a link named the mind:
- *  the page says so, and the person's press goes on. */
 function formPage(
   { next, app }: { next: string; app: AskingApp },
   { error, typed = "", status = 200 }: { error?: string; typed?: string; status?: number } = {},
@@ -578,5 +459,4 @@ function formPage(
   });
 }
 
-/** The name of a member of another mind, to show: that mind's hostname. */
 export const mindPersonName = (hostname: string) => displayNameOf(hostname);

@@ -1,26 +1,3 @@
-// mind-mark.ts — THE MIND'S OWN LOGO, at the head of the pages where a person signs in to the
-// mind or lets a client in: the sign-in page, the chooser, the consent page and a device's
-// confirmation. A person sees which mind they give access to by its own picture, where the pages
-// showed iterate's mark before.
-//
-// WHERE THE LOGO COMES FROM. The mind's website answers what the mind says of itself, for anyone,
-// at `/.well-known/iterate-profile` of its zone: `{ name, description, icon }` (the template's
-// profile.ts). This Worker reads it over the public internet, as it reads an app's description
-// (./asking-app.ts), and follows no redirect. The icon counts only over https from the website's
-// own origin, so the page's policy allows that one origin. Nothing else of the profile is read
-// here: the pages name the mind by its control-plane hostname, which the mind's code cannot write.
-//
-// THE MIND'S CODE WROTE IT, and that code may be hostile. So the logo is shown as an image
-// (`<img>`, which runs nothing), with no referrer, and it proves nothing: the words of each page
-// say which mind it is and where access goes. A mind that draws another's mark as its own logo
-// changes no word of the page.
-//
-// NO PAGE WAITS FOR IT TWICE. The answer is kept for five minutes. A page that finds it older
-// shows what is kept and asks again after the answer (`waitUntil`). Only a page that finds
-// nothing kept waits, for two seconds at most. A website that does not answer, or whose answer
-// is no profile, has said nothing new: the logo is what it was, or iterate's mark, and the
-// website is asked again after a minute. A website with no icon (`icon: null`, a 404) has said
-// so: the pages show iterate's mark.
 import { waitUntil } from "cloudflare:workers";
 import { reportIssue } from "iterate/lib";
 import { zoneOf } from "iterate/mind-config";
@@ -29,14 +6,11 @@ import { configOf, type Env } from "./env.ts";
 import { honouredNext } from "./key-rules.ts";
 import { text } from "./pages.ts";
 
-/** Where a mind's website answers its profile (the template's profile.ts `PROFILE_PATH`). */
 const PROFILE_PATH = "/.well-known/iterate-profile";
 
 const KEY = "iterate-mind-mark";
-/** A profile is a name, a description of a thousand characters and an address. */
 const PROFILE_MAX_BYTES = 20_000;
 
-/** The mind's logo for a page: the tile's HTML, and the one origin that its image comes from. */
 export type MindMark = { html: string; origin: string };
 
 type Kept = { icon: string | null; home?: string | null; askAfter: number };

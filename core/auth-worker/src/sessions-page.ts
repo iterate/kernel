@@ -1,23 +1,3 @@
-// sessions-page.ts — /sessions: WHERE A PERSON IS SIGNED IN, AND THE WAY TO END IT. For anyone
-// signed in here, member or not. Two lists, of this person alone:
-//
-// A session that a mailed code opened for a person who was no member lists and ends its own kind
-// alone (./cookies.ts `reachOf`); a passkey's lists and ends everything of its person.
-//
-// - the browsers that hold a session at the issuer (./cookies.ts `liveSessionsOf`), this one
-//   marked; each ends by its own button, and "End all other browsers" ends the rest. To end this
-//   browser's is to sign out (./sign-in.ts `signOutResponse`).
-// - the apps and tools that hold a sign-in as the person, by OAuth client (./oauth.ts
-//   `sessionsByClientOf`, drawn by ./access-list.ts), each ended by `endAccess`.
-//
-// A MEMBER sees a third, of the mind and not of the person: iterate's installer, while the command
-// that made the stack may still act here (./installer.ts). Each row says until when, and ends by
-// its own button.
-//
-// It stays on the control-plane hostname, the trusted origin, because a person opens it when they
-// suspect a break-in: a mind's own code draws none of it, so a hostile or broken mind hides no
-// row. A session's cookie ends access and never adds it (./signed-change.ts), so a form here posts
-// with the cookie alone, from this origin's own page.
 import { AccountFacts } from "./account-facts.ts";
 import { clientsWithAccess, endFields, endsOf, logoOriginsOf, pastTimeTag } from "./access-list.ts";
 import {
@@ -50,8 +30,6 @@ export async function sessionsResponse(env: Env, request: Request): Promise<Resp
       ? errorPage("You are signed out. Sign in and try again.", 401)
       : seeOther(signInHref(SESSIONS_PATH));
   if (!post) return sessionsPage(env, session);
-  // the session's cookie ends a session or a sign-in, so the form must come from this origin's
-  // own page
   if (request.headers.get("origin") !== issuerOf(env))
     return errorPage("Send this from its own page.", 403);
   const form = await request.formData().catch(() => null);
@@ -76,17 +54,12 @@ export async function sessionsResponse(env: Env, request: Request): Promise<Resp
   return facts.on(seeOther(SESSIONS_PATH));
 }
 
-/** An installer's row on the page: the first 16 characters of its hash (./installer.ts). */
 const INSTALLER_ID = /^[0-9a-f]{16}$/;
-/** The `installer` field of a form that ends a grant that the installer allowed. */
 const ALLOWED = "allowed";
 
 export const minute = (at: number) =>
   `${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 
-/** A SHORT NAME FOR A BROWSER, from its User-Agent: its browser and its system, such as "Chrome on
- *  macOS". A string it does not know is "A browser". The order matters: Edge and Opera say Chrome
- *  too, Chrome says Safari, and an iPhone says "like Mac OS X". */
 export function browserNameOf(userAgent: string): string {
   const { browser, system } = parsedAgent(userAgent);
   return formatBrowser(browser, system);

@@ -12,18 +12,10 @@ import { seeOther } from "./util.ts";
 
 export const SIGN_IN_PATH = "/sign-in";
 
-/** On the sign-in link of a person who just signed out: the passkey's page waits for a press. */
 export const AFTER_SIGN_OUT = "signed-out";
 
-/** Where a person signs in (./http.ts): the page of the sign-in that `next` goes on to, which
- *  opens on the passkey or, for an app whose people sign in by mail first, on the mailed code. */
 export const signInHref = (next: string) => `${SIGN_IN_PATH}?${new URLSearchParams({ next })}`;
 
-/** Ends this browser's session at the issuer, of either kind (./enrolment.ts): its row, and its
- *  cookie. The sign-in follows, and waits for a press (`AFTER_SIGN_OUT`): a person who just signed
- *  out is not asked for a passkey. It comes back to `next` (an address of the mind's own; the
- *  start page with none): that is how a person changes account, since a browser holds one session. An app's own session on a mind hostname is
- *  the boundary's, and is not ended here. */
 export async function signOutResponse(env: Env, request: Request) {
   if (request.headers.get("origin") !== issuerOf(env))
     return errorPage("Sign out from this site's own page.", 403);

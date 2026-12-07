@@ -14,8 +14,6 @@ const SIGNED_IN = "events.iterate.com/account/signed-in";
 const LIFETIME_MS = 5 * 60_000;
 const WINDOW_MS = 10 * 60_000;
 
-// The limits of ./device/limits.ts, counted the same way: 20 a client and 120 the stack in ten
-// minutes. ?1 challenge, ?2 client, ?3 now, ?4 expires at.
 const INSERT_CHALLENGE = `insert into passkey_challenges (challenge, client, created_at, expires_at)
 select ?1, ?2, ?3, ?4
 where (select count(*) from passkey_challenges
@@ -66,8 +64,6 @@ async function finish(env: Env, request: Request) {
   const answer = Answer.safeParse(await request.json().catch(() => null));
   if (!answer.success) return json({ error: "Send the passkey's answer as JSON." }, 400);
   const { statement, credentialId, sig, authenticatorData, clientDataJSON, next } = answer.data;
-  // Spent before the check, in one statement: no other request sees it unspent. Only a statement
-  // this Worker made has a row, so its type and its end need no second look.
   const spent = await env.DB.prepare(
     "update passkey_challenges set expires_at = 0 where challenge = ?1 and expires_at > ?2 returning challenge",
   )
@@ -107,7 +103,6 @@ async function finish(env: Env, request: Request) {
   );
 }
 
-/** The id of the live passkey that a browser names by its credential id, or null. */
 async function passkeyIdOf(env: Env, credentialId: string): Promise<string | null> {
   const key = await env.DB.prepare(
     "select id from keys where credential_id = ?1 and format = 'webauthn' and revoked_at is null",

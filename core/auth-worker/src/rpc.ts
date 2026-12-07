@@ -1,6 +1,3 @@
-// rpc.ts — AUTH AS THE STACK'S OTHER WORKERS CALL IT: the `Auth` entrypoint, which is `AuthService`
-// (iterate/workers). The boundary sends it the requests for the control-plane hostname (./http.ts) and
-// asks it who a token or a cookie is.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { isMindId } from "iterate/signed";
 import type { AuthService } from "iterate/workers";
@@ -104,27 +101,18 @@ export class Auth extends WorkerEntrypoint<Env> implements AuthService {
   }
 }
 
-/** WHAT A FORWARDING WORKER OF THE SAME ACCOUNT MAY SIGN AS THIS MIND, over a binding to this
- *  entrypoint alone: a provider's delivery for another mind (./stack-key.ts `signedDeliveryByStack`). The bound is here and not
- *  in the caller: this entrypoint has no other method. */
 export class Deliveries extends WorkerEntrypoint<Env> {
   async sign(input: Parameters<typeof signedDeliveryByStack>[1]) {
     return signedDeliveryByStack(this.env, input);
   }
 }
 
-/** WHETHER THIS MIND LET ANOTHER MIND IN, for a Worker of the same account over a binding to this
- *  entrypoint alone: the Cloud's clients ask it for each mind they serve. Yes or no, and nothing
- *  of the rule (./minds.ts `enrolledHere`). */
 export class Enrolments extends WorkerEntrypoint<Env> {
   async enrolled(mind: string) {
     return isMindId(mind) && enrolledHere(this.env, mind);
   }
 }
 
-/** WHICH MIND A MELD'S TOKEN IS (iterate/simple-identity), for a Worker of the same account over
- *  a binding to this entrypoint alone: the Cloud asks it for a request of a mind with no key,
- *  which signs nothing. The answer of `AuthService.mindOfToken`, and nothing else of this Worker. */
 export class Melds extends WorkerEntrypoint<Env> {
   async mindOfToken(token: string) {
     return typeof token === "string" ? mindOfToken(this.env, token) : null;

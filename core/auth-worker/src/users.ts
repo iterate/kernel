@@ -1,7 +1,3 @@
-/** THE PERSON OF AN ADDRESS, made at the first proof of it: a mailed code, for a person who is no
- *  member (./email-sign-in.ts), or a proof that opens a member's first passkey (./enrolment.ts).
- *  `email` is trimmed and lower-cased by its caller. One batch, so two first proofs at once
- *  resolve to one person. */
 export async function userOf(
   db: D1Database,
   email: string,

@@ -1,5 +1,3 @@
-// http.ts — THE AUTH WORKER'S ANSWER TO A REQUEST: every page and endpoint of the mind's control-plane
-// hostname. Each path is tried in turn; what no path here takes is the OAuth provider's.
 import { MIND_IDENTITY_PATH } from "iterate/mind-identity-log";
 import { KEY_TOKEN_PATH, STATEMENTS_PATH } from "iterate/signed";
 import { accessSignInResponse } from "./access-sign-in.ts";
@@ -80,9 +78,6 @@ import { statementsResponse } from "./statements.ts";
 import { noStoreJson } from "./util.ts";
 import { whoIs } from "./who-is.ts";
 
-/** THE ANSWER, with core's page tag taken out of it where a person signs in, grants access,
- *  signs a statement or adds a key (./pages.ts `takesNoTag`): one rule by the request's path,
- *  whatever page builder made the answer, an error or a refusal too. */
 export async function authResponse(
   asked: Request,
   env: Env,
@@ -132,12 +127,6 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
     return devicePageResponse(env, request);
   if (pathname === DEVICE_CALLBACK_PATH && get)
     return deviceCallbackResponse(env, request);
-  // THE MIND'S IDENTITY (./identity.ts): its log of signed records to read, and the next record
-  // to post. Neither asks who sends: a record proves itself.
-  // A MIND WITH NO KEY (./simple-identity.ts, config `identity: "simple"`) answers one unsigned
-  // document there instead, and takes no record. Every mind is an OAuth client of another
-  // (`MIND_CLIENT_PATH`), says once whom it signed in for another (`MIND_MEMBER_PATH`), and
-  // reads whether its person owns a simple mind (`OWNER_PROOF_PATH`).
   if (pathname === MIND_IDENTITY_PATH && configOf(env).identity === "simple")
     return get
       ? simpleIdentityResponse(env, url.hostname)
@@ -176,9 +165,6 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
   }
   const selfTest = await selfTestResponse(env, request);
   if (selfTest) return selfTest;
-  // THE SIGN-IN PAGE OPENS ON THE FIRST METHOD of the sign-in that `next` goes on to
-  // (./asking-app.ts `signInOf`): the mailed code's address form for an app whose people sign in
-  // by mail first, else the passkey's prompt, as on the control plane's own sign-in.
   if (pathname === SIGN_IN_PATH && get) {
     const next = url.searchParams.get("next") || "/";
     const signIn = await signInOf(env, next);
@@ -253,9 +239,6 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
   return authorizationServer(env).fetch(request, env, ctx);
 }
 
-/** `POST /installer/approve` with the installer's token as the bearer and `{ request }`: the
- *  installer's one consent (./installer.ts, ./authorize.ts `installerApproves`). The answer holds
- *  a code, for whoever holds the token: no cookie of any browser is read. */
 async function installerApproveResponse(env: Env, request: Request): Promise<Response> {
   const installer = await installerOf(env, request);
   if (!installer) return noStoreJson({ error: "invalid_token" }, 401);

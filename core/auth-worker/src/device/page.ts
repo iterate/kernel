@@ -18,9 +18,6 @@ const OUTCOMES = {
   declined: "You declined. The device is not signed in.",
   failed: "This sign-in did not finish. Start it again on the device.",
 } as const;
-/** A code that a member approved, opened again (a reload, the browser's back, an in-app browser
- *  that opens the link once more): its row stays, `approved` or `redeemed`, until a minute after
- *  the code's own end (./store.ts), and says so in place of "no device is waiting". */
 const USED = {
   device: "This code was used: the device is signed in. You can close this page.",
   letIn: "This code was used: it is let in. You can close this page.",
@@ -31,16 +28,8 @@ const LET_IN_OUTCOMES = {
   failed: "This did not finish. It is not let in, and it must ask again.",
 } as const;
 
-/** WHAT A MEMBER'S PASSKEY SIGNS TO CONTINUE. "Sign in a device" and "Let … in" give a device, or
- *  an agent somewhere else, a token for the whole mind as the member who continues. So Continue is
- *  a statement that one of the member's passkeys signs, with the member checked (a PIN, a
- *  fingerprint or a face), as allowing a key is (../keys-pages.ts): a stolen session signs in no
- *  device. Its fact is the account's own record of the press. */
 export const DEVICE_CONFIRMED = "events.iterate.com/account/device-confirmed";
 
-/** THE REQUEST AS THE PAGE SHOWS IT, which is what the passkey signs: this code, this device, what
- *  it reaches, and for a let-in how long and why. A statement for another request continues
- *  nothing. */
 export const pressPayloadOf = (userCode: string, device: DeviceRequest) => ({
   userCode,
   clientId: device.clientId,
@@ -89,8 +78,6 @@ export async function devicePageResponse(env: Env, request: Request) {
     return enter(mind, userCode, "No device is waiting for this code. It may have expired.");
   if (request.method === "GET") return await confirm(env, userCode, device, session.email);
 
-  // Only Decline declines: Continue with no signature (a page whose script did not run) says
-  // what it takes, and the request waits on.
   if (form?.get("action") === "decline") {
     await store.put(found.key, {
       ...device,
@@ -153,9 +140,6 @@ function enter(mind: string, typed = "", error?: string) {
   });
 }
 
-/** Who asks, as the consent page shows it (../client-mark.ts): a device gives a name alone, so its
- *  tile is a known client's mark by that name, or its initials. The page's words say that the
- *  name is the device's own claim. */
 export const deviceTile = (name: string) => clientTile({ name, redirectUri: "", redirectHost: "" });
 
 async function confirm(
@@ -170,8 +154,7 @@ async function confirm(
     .filter(Boolean)
     .join(", ");
   const ago = Math.max(0, Math.round((Date.now() - device.createdAt) / 1000));
-  // Continue has no value of its own: the page's script signs, sets `action` and posts. Decline
-  // comes first in the form, so its own value is the one the server reads.
+  // Decline precedes Continue so an unsigned form POST without JS cannot confirm.
   const form = `${error ? `<p role="alert">${text(error)}</p>` : ""}
       <form method="post" class="actions" data-press="${text(JSON.stringify(pressPayloadOf(userCode, device)))}">
         <input type="hidden" name="user_code" value="${text(userCode)}">
@@ -249,8 +232,6 @@ async function confirm(
   });
 }
 
-// Continue is a statement one of the person's passkeys signs, of the request as the page says it.
-// Decline posts the form as it is.
 const PRESS_SCRIPT = `
 const form = document.querySelector("form[data-press]");
 const status = document.getElementById("status");

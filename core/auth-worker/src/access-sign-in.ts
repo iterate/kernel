@@ -1,21 +1,3 @@
-// access-sign-in.ts — CLOUDFLARE ACCESS PROVES AN OWNER'S ADDRESS. The stack puts one Access
-// application on this one path of the control plane (core/alchemy/src/stack.ts), whose policy
-// names the mind's owners alone. Cloudflare asks a visitor there for an address, mails a
-// six-digit code from its own domain and, after the code, sends the request on with a token that
-// it signed: the header `cf-access-jwt-assertion`
-// (https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/).
-//
-//   GET /sign-in/access   the token names an owner: the one session that may add the first
-//                         passkey (./enrolment.ts), then that page. On a dev mind (./dev-mind.ts):
-//                         the owner's session, with no passkey, then `next`
-//
-// THE SIGNATURE IS THE GUARANTEE, NOT THE EDGE: the Worker checks the token itself, against the
-// keys that the account's team publishes, so a request that reached it some other way proves
-// nothing. The header counts on this path alone. It is the one proof of an address that the mind
-// takes for an owner, and ./enrolment.ts decides what it opens: nothing for an owner who has, or
-// had, a passkey. Access is for owners only: an added member gets in by an owner's link, and an
-// app's own people by the mind's own mailed code (./email-sign-in.ts), so none of them takes a
-// seat of the account's team.
 import { createRemoteJWKSet, errors, jwtVerify } from "jose";
 import { z } from "zod";
 import { AccountFacts } from "./account-facts.ts";
@@ -30,8 +12,6 @@ import { signInHref } from "./sign-in.ts";
 import { userOf } from "./users.ts";
 import { seeOther } from "./util.ts";
 
-/** What the Worker reads of a token's claims, beyond those that jose checks. `type` is `app` for
- *  a token of an application; a person's sign-in names an `email`, a service token's none. */
 const AccessClaims = z.object({ type: z.literal("app"), email: z.email().toLowerCase() });
 
 export async function accessSignInResponse(env: Env, request: Request) {
@@ -51,8 +31,6 @@ export async function accessSignInResponse(env: Env, request: Request) {
       "Cloudflare Access sent no proof of an email address with this request, so it signs nobody in. Sign in with your passkey.",
     );
   const team = `https://${config.cloudflareAccessTeamDomain}`;
-  // jose checks the signature, and `exp` and `nbf`. What it refuses is a token's fault, or the
-  // team's keys that could not be read: its words go to the log.
   const claims = await jwtVerify(token, teamKeysOf(team), {
     algorithms: ["RS256"],
     issuer: team,
@@ -89,8 +67,6 @@ export async function accessSignInResponse(env: Env, request: Request) {
   );
 }
 
-/** A DEV MIND'S OWNER, whom Cloudflare Access proved: a member's session with no passkey
- *  (./dev-mind.ts), and the member's hint, or the refusal's words. */
 export async function devMindSessionCookie(
   env: Env,
   request: Request,
@@ -112,8 +88,6 @@ export async function devMindSessionCookie(
   return { cookies: [setCookie, hint], facts };
 }
 
-// One reader of the team's keys for an isolate. jose keeps the keys for ten minutes, and reads
-// them again sooner when a token names a key that is not among them, at most once in 30 seconds.
 const teamKeys = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 function teamKeysOf(team: string) {
   const known = teamKeys.get(team) || createRemoteJWKSet(new URL(`${team}/cdn-cgi/access/certs`));

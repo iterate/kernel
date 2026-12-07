@@ -87,10 +87,6 @@ async function authorizeAnswer(env: Env, request: Request) {
   }
 }
 
-/** `choice`: whom the chooser's own POST chose for this request (`chosen`), of the two people
- *  that its page named: the person signed in here (`person`, their user id) or the mind's person
- *  (`user`). The request is then answered for that one alone, or not at all. Nothing else passes
- *  it. */
 type Choice = { as: "mind" | "person"; person: string; user: string; app: string };
 
 async function describe(env: Env, request: Request, choice?: Choice) {
@@ -101,8 +97,6 @@ async function describe(env: Env, request: Request, choice?: Choice) {
   );
   const helpers = oauthHelpers(env, hostResource);
   const parsed = await helpers.parseAuthRequest(request);
-  // PKCE with S256 for every client: the library requires it of a public client, and a client
-  // that holds a secret is held to it here too.
   if (parsed.codeChallengeMethod !== "S256" || !parsed.codeChallenge)
     return Response.redirect(
       authorizationErrorRedirect(parsed, "invalid_request", "PKCE with S256 is required."),
@@ -120,8 +114,6 @@ async function describe(env: Env, request: Request, choice?: Choice) {
       ),
       302,
     );
-  // A MIND'S SCOPE IS ASKED BY A MIND ALONE: a client whose id is the address of a mind's own
-  // document, read now, and never this mind itself.
   const mindScope = mindScopeOf(scope);
   const clientMind = mindScope ? await mindOfClient(parsed.clientId) : null;
   if (mindScope && (!clientMind || clientMind.mind === config.mindId))
@@ -133,23 +125,12 @@ async function describe(env: Env, request: Request, choice?: Choice) {
       ),
       302,
     );
-  // A MELD'S TOKEN NAMES THE MIND WHOSE DOCUMENTS ANSWERED AT ITS HOSTNAME, over TLS, as the grant
-  // is made: a mind with no key, or one with a signed log. The hostname is the proof, so the
-  // token names the hostname and the id that is the hostname's (./oauth.ts `mindOfToken`), never
-  // the id that a signed log's key proves: whoever holds the hostname as the grant is made can
-  // serve the log's public bytes again. A meld is let in by a member's press, here or at the
-  // client mind (docs/simple-identity.md).
   const authRequest = { ...parsed, scope };
   const { prompt, here } = promptOf(new URL(request.url));
   // a hostname's own sign-in: the code goes to ingress on that host alone, and is not a consent
   const hostSignIn = hostResource && authRequest.redirectUri === hostCallbackOf(hostResource);
   // Anyone signed in: a mind hostname takes a person who is no member (`grantRefusal`).
   const person = await personSessionOf(env, request);
-  // A MELD IS APPROVED BY ONE OF TWO PEOPLE. A member of the client mind, whom that mind itself
-  // signed in here (./mind-sign-in.ts): the grant is made at once, with no page, since the mind
-  // that asks is the one that said who this person is, and the code goes to that mind's own
-  // address alone. Or a member of this mind, on the consent page below. Anyone else, signed in
-  // or not, is sent to sign in with the client mind: the person who starts a meld is that mind's.
   if (clientMind && mindScope === "meld") {
     const member = await mindSessionOf(env, request);
     if (member?.mind.id === clientMind.mind) {
@@ -187,27 +168,14 @@ async function describe(env: Env, request: Request, choice?: Choice) {
         302,
       );
   }
-  // AN APP NAMES HOW ITS PEOPLE SIGN IN, and this endpoint holds every code for the app's host to
-  // it, whichever client asks. A session that the app does not take is no session here: the
-  // person goes to the sign-in for this request, which offers the app's methods alone, unless
-  // their mind vouched for them and the app names "mind".
   const takesPerson = !person || !hostResource || (await hostTakes(env, hostResource, person));
   if (takesPerson === null) return errorPage(TOO_MANY, 429);
-  // A guest's cookie counts only where nobody is signed in, for a host's own sign-in whose app
-  // names guests (`guestAt`), and a mind's cookie too (`mindPersonAt`). BESIDE A PERSON'S SESSION
-  // a mind's cookie counts in two cases alone. The app does not take that session, and the mind
-  // sign-in that was begun for THIS REQUEST just completed (a fresh mark that names it): the
-  // person was sent to the sign-in for this request, and that was their answer. A sign-in that
-  // an app's page began names no request, and answers nothing here: the sign-in page comes. Or the app takes the session, and the person chose
-  // the mind's person on the chooser's page (`choice`).
   let session: SignedIn | null = null;
   // whether this request spent the fresh mark, which answers a `select_account` too
   let fresh = false;
   if (choice) {
     if (!hostSignIn || new URL(hostResource).host !== choice.app) return choiceEnded();
     if (choice.as === "person") {
-      // the person whom the page named, still signed in and still taken: no other, and never
-      // the mind's person in their place
       if (person?.userId !== choice.person || !takesPerson) return choiceEnded();
       session = person;
     } else {
@@ -232,25 +200,16 @@ async function describe(env: Env, request: Request, choice?: Choice) {
   const cookieOnly = guest || session?.method === "mind";
   const signIn = `${issuerOf(env)}${signInHref(here)}`;
   if (!session) return Response.redirect(signIn, 302);
-  // A MIND SIGN-IN THAT JUST COMPLETED for this host is the answer to its `select_account`, once:
-  // the person signed out here, then signed in with their mind (./cookies.ts `mindFreshCookie`).
   const answered =
     prompt === "select_account" &&
     hostSignIn &&
     session.method === "mind" &&
     (fresh || (await freshAnswers(env, request, session.userId, new URL(hostResource).host, here)));
   const asked = answered ? null : prompt;
-  // BESIDE A PERSON'S SESSION the same mind sign-in answers nothing by itself: the chooser offers
-  // both people, and the person's press decides (`chosen`). So a mind sign-in that another site
-  // ran in this browser replaces nobody.
   const offer =
     asked === "select_account" && hostSignIn && !cookieOnly
       ? await mindOffer(env, request, hostResource, here, session.userId)
       : null;
-  // OpenID Connect's `prompt`. `login`: sign in again, whoever is signed in. `select_account`: say
-  // who is signed in and offer another account. Either comes back here without it. A guest's
-  // cookie ends for either: the name form is the page that says who they are, and its answer is
-  // a new guest. A member of another mind's cookie ends too: their mind is asked again.
   if (asked === "login" || (asked && cookieOnly)) {
     const facts = new AccountFacts();
     if (!cookieOnly) await endThisSession(env, request, facts);
@@ -269,8 +228,6 @@ async function describe(env: Env, request: Request, choice?: Choice) {
       mindMark: await mindMarkOf(env),
       email: session.email,
       here,
-      // an app's own sign-in says which app, to a person who is no member: a member's page is
-      // the mind's own
       app: (await isMemberSession(env, session)) ? null : await askingAppOf(env, here),
       signedOutOf: hostSignIn ? new URL(hostResource).host : undefined,
       mindHostname: offer?.hostname,
@@ -280,10 +237,6 @@ async function describe(env: Env, request: Request, choice?: Choice) {
     });
   const refused = await grantRefusal(env, session, hostResource, here);
   if (refused) return refused;
-  // A GUEST'S NEXT 15 MINUTES on this host (./guest-sign-in.ts): counted for the whole stack,
-  // since anyone can be a guest, and for this guest, so that one cookie cannot use up the stack's
-  // number and stop every other guest's renewal. The cookie is set again, so it ends 30 days
-  // after the browser last came.
   if (hostSignIn && guest) {
     if (
       !(await admitted(
@@ -334,12 +287,9 @@ async function describe(env: Env, request: Request, choice?: Choice) {
   });
 }
 
-/** Which of a mind's two scopes a granted scope is (./oauth.ts `MIND_SCOPES`), or null. */
 const mindScopeOf = (scope: readonly string[]) =>
   scope[0] === MELD_SCOPE ? "meld" : scope[0] === MIND_SIGN_IN_SCOPE ? "sign-in" : null;
 
-/** An authorization request's `prompt` (a space-separated list; `login` wins), and the request
- *  without it, as a path of the issuer: where a sign-in or the chooser goes on. */
 export function promptOf(url: URL): { prompt: "login" | "select_account" | null; here: string } {
   const asked = (url.searchParams.get("prompt") || "").split(" ");
   const rest = new URL(url);
@@ -382,17 +332,12 @@ async function decide(env: Env, request: Request) {
   return approve(env, session, approved.request, client, approved.headers);
 }
 
-/** WHO A GRANT IS FOR: a person's session at the issuer, or a guest or a member of another mind,
- *  who have no session row (./guest-sign-in.ts, ./mind-sign-in.ts). `name`: the name a guest
- *  typed, or the other mind's hostname, which the grant keeps. `mind`: the mind that vouched, and
- *  `until` when that cookie ends (epoch ms), which the grant keeps as its deadline. */
 export type SignedIn = Pick<PersonSession, "userId" | "email" | "method"> & {
   name?: string;
   mind?: { id: string; hostname: string; userId: string };
   until?: number;
 };
 
-/** Nobody signed in: the installer approves a mind's grant (`installerApproves`), by its row's id. */
 type ByInstaller = {
   userId: typeof INSTALLER_USER;
   email: "";
@@ -403,13 +348,6 @@ type ByInstaller = {
   until?: undefined;
 };
 
-/** THE INSTALLER'S ONE CONSENT (./installer.ts): another mind's authorization request for a
- *  mind's scope, answered as a member's Allow would be, with no page and no session. `asked` is
- *  the request as that mind was sent here with it: this issuer's own authorization endpoint and
- *  its query. Everything a person's request is held to is asked here too (the client and its
- *  redirect by the library, PKCE, the scope), and then: the scope is a mind's, the client is
- *  another mind whose document answers now, and the resource is the API. Answers where the code
- *  goes, or why not. */
 export async function installerApproves(
   env: Env,
   asked: string,
@@ -458,10 +396,6 @@ export async function installerApproves(
   return { redirectTo };
 }
 
-/** THE MEMBER OF ANOTHER MIND THIS BROWSER IS, for the own sign-in of the host at `hostResource`,
- *  or null: the host's app names "mind". Read here alone, as the guest's cookie is. A meld's
- *  sign-in is none: the mind that asked started it, not the person (./mind-sign-in.ts, LOGIN
- *  CSRF). */
 async function mindPersonAt(
   env: Env,
   hostResource: string,
@@ -481,9 +415,6 @@ async function mindPersonAt(
   };
 }
 
-/** THE GUEST THIS BROWSER IS, for the own sign-in of the host at `hostResource`, or null: the
- *  host's app names guests, and no owner blocked this guest. Read here alone, so the cookie gives
- *  no reach by itself. */
 async function guestAt(env: Env, hostResource: string, request: Request): Promise<SignedIn | null> {
   const app = await appOf(env, hostResource);
   if (!app?.signIn.includes("guest")) return null;
@@ -493,8 +424,6 @@ async function guestAt(env: Env, hostResource: string, request: Request): Promis
     : null;
 }
 
-/** Whether this browser's fresh mind sign-in (./cookies.ts `mindFreshCookie`) is the one of
- *  `userId` for the app at `host`, taken now for the first time. */
 async function freshAnswers(
   env: Env,
   request: Request,
@@ -507,14 +436,10 @@ async function freshAnswers(
   if (!fresh || fresh.user !== userId || fresh.app !== host) return false;
   // `boundOnly`: only a sign-in that was begun for this very request answers
   if (boundOnly && !fresh.request) return false;
-  // a sign-in that was begun for one request answers that request alone: another request for
-  // the same host does not spend its mark
   if (fresh.request && fresh.request !== (await requestHashOf(here))) return false;
   return once(env, `mind-fresh:${fresh.jti}`, fresh.exp * 1000);
 }
 
-/** Whether `mark` is taken now for the first time: a repeat cannot insert (the statements'
- *  table, as ./mind-sign-in.ts takes a vouch). */
 export async function once(env: Env, mark: string, expires: number) {
   const [, inserted] = await env.DB.batch([
     env.DB.prepare(`delete from statements where expires <= ?1`).bind(Date.now()),
@@ -525,11 +450,6 @@ export async function once(env: Env, mark: string, expires: number) {
   return Boolean(inserted?.meta.changes);
 }
 
-/** THE MIND PERSON THAT THE CHOOSER OFFERS beside a person's session, for the request `here` of
- *  the host's own sign-in, or null: this browser's mind sign-in for that host just completed
- *  (the fresh mark, spent here), and the app names "mind". The cookie is the choice that the
- *  page's POST takes (./cookies.ts `mindChoiceCookie`): for that person, that host and that
- *  request alone. */
 async function mindOffer(
   env: Env,
   request: Request,
@@ -550,12 +470,6 @@ async function mindOffer(
   };
 }
 
-/** THE CHOOSER'S PRESS, when it offered a mind person too (`mindOffer`): a POST from the page
- *  (`decide` checked its origin) with the request it showed, `here`, and "mind" or "person". The
- *  choice is this browser's, for that request, and is taken once: so one page makes one code,
- *  for one of the two, and a second request for the same host needs a page of its own. Then the
- *  request is answered as a GET of it is, with every check of `describe`: for "mind", as the
- *  mind person, whose cookie and whose app's "mind" are read again. */
 async function chosen(env: Env, request: Request, form: FormData) {
   const here = form.get("here");
   const as = form.get(CHOICE_FIELD);
@@ -563,8 +477,6 @@ async function chosen(env: Env, request: Request, form: FormData) {
   const issuer = issuerOf(env);
   const url = URL.parse(here, issuer);
   if (!url || url.origin !== issuer || url.pathname !== AUTHORIZE_ENDPOINT) return choiceEnded();
-  // the choice of this request's own page: a chooser for another request has another cookie,
-  // which this press neither reads nor ends
   const hash = await requestHashOf(here);
   const choice = await mindChoiceOf(env, request, hash);
   if (!choice) return choiceEnded();
@@ -589,8 +501,6 @@ async function chosen(env: Env, request: Request, form: FormData) {
   });
 }
 
-/** A choice that is gone: used, timed out, or for another request or another person. With
- *  `requestHash`, that request's own cookie ends with it. */
 function choiceEnded(requestHash?: string) {
   const headers = new Headers({ "cache-control": "no-store" });
   if (requestHash)
@@ -598,19 +508,11 @@ function choiceEnded(requestHash?: string) {
   return errorPage("This choice ended. Go back to the app and sign in again.", 403, headers, []);
 }
 
-/** Whether the app at `hostResource` takes `session` (./asking-app.ts `appTakes`). Null: the
- *  app could not be asked, since too many new hostnames were asked about just now. */
 async function hostTakes(env: Env, hostResource: string, session: SignedIn) {
   const app = await appOf(env, hostResource);
   return app && appTakes(app, session);
 }
 
-/** WHY A SESSION GETS NO GRANT, or null. A mind hostname takes the identity of anyone signed in,
- *  a person who is no member too: an app there has users of its own, and says how they sign in
- *  (`hostTakes`). The mind's API, its MCP server and the right to hand in a mind that runs
- *  elsewhere take a member's session alone, which is a passkey's (./members.ts
- *  `isMemberSession`). A grant keeps how its session's person signed in (./oauth.ts
- *  `GrantProps`). */
 async function grantRefusal(
   env: Env,
   session: SignedIn,
@@ -621,7 +523,6 @@ async function grantRefusal(
   return notMemberPage({ mind: configOf(env).controlPlaneHostname, email: session.email, here });
 }
 
-/** What a grant keeps of its client: the name and the logo that the client gave. */
 type AskingClient = { clientName?: string; logoUri?: string } | null;
 
 async function complete(
@@ -683,9 +584,6 @@ async function complete(
   return { redirectTo, grantId: grantIdOf(redirectTo), props };
 }
 
-/** THE CODE OF A HOST'S OWN SIGN-IN FOR `session`, with no request of a browser (./host-code.ts):
- *  the grant that the authorization endpoint makes for the host's own client, for a caller that
- *  asked everything that endpoint asks of the session and of the app. `challenge`: PKCE's, S256. */
 export async function hostSignInCode(
   env: Env,
   session: SignedIn,

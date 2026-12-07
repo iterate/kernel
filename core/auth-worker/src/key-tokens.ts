@@ -1,15 +1,3 @@
-// key-tokens.ts — A TOKEN FOR A KEY, WITH NO PERSON. A service that lends a capability to the mind
-// (`iterate provide --key`, tools/cli/src/bridge-key.ts) should not hold a person's
-// grant, which may do all that person may. A member allows its key once, on /keys/enrol, with the one capability
-// it may lend (`provide`). From then on the key signs a statement and gets a token for the mind's
-// API that lives an hour. There is no refresh token: the key signs again. The key has no end date,
-// and a member ends it on /keys.
-//
-//   POST /keys/token   { statement, signature } → { access_token, token_type, expires_in, provide }
-//
-// The statement is of KEY_TOKEN_STATEMENT_TYPE at `/`, ends within five minutes and counts once
-// (./keys.ts): what RFC 7523 asks of a client's assertion, in the form the rest of the stack signs.
-// Its payload may ask for less than the hour: `{ seconds }`, 60 at least.
 import { mindApiUrlOf } from "iterate/mind-api";
 import { KEY_TOKEN_STATEMENT_TYPE } from "iterate/signed";
 import type { TokenIdentity } from "iterate/workers";
@@ -77,8 +65,6 @@ export async function keyTokenResponse(env: Env, request: Request): Promise<Resp
   return json({ access_token: token, token_type: "Bearer", expires_in: seconds, provide });
 }
 
-/** Who a key's token is, for the mind's API and for no other resource. The key's row is read on
- *  every use: a key a member removed, or allowed again for something else, ends its tokens. */
 export async function keyTokenIdentity(
   env: Env,
   token: string,

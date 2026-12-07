@@ -1,22 +1,3 @@
-// client-mark.ts — WHO ASKS, AS A PICTURE: the tile beside the mind's own mark on the consent page
-// and on a device's sign-in. A person reads "Claude Code" faster from its mark than from its name.
-//
-// A CLIENT SAYS ITS OWN NAME AND LOGO, so a picture proves nothing: the page's words say whether
-// the name is verified, and where the access goes. That is why this file is careful about which
-// picture it shows:
-//   a built-in mark   for a client we know, by the host its access goes to, or by its name
-//   the client's logo only for a client whose domain is verified (its client ID is a document on
-//                     that domain), and only from that domain, over https
-//   its initials      for everybody else
-// The marks are Simple Icons' (https://simpleicons.org, CC0), each in its brand's colour, or in
-// the page's own colour where the brand's is black. Simple Icons has none for OpenAI: its mark
-// here is the blossom as OpenAI draws it (the path of https://developers.openai.com/favicon.svg),
-// in one colour and with no wordmark, and it names OpenAI's own clients and nothing else. Visual
-// Studio Code has no free mark, so it shows its initials.
-//
-// The list of a person's sign-ins (/sessions, and an owner's /members) draws the same tile, small:
-//   clientTile(client, { small: true })
-
 import { initialsOf, text } from "./util.ts";
 
 const MARKS = {
@@ -52,8 +33,6 @@ const MARKS = {
   },
 };
 
-/** The mark that a word stands for: the scheme of a client's own redirect, or the first word of
- *  the name it gives. */
 const MARK_BY_WORD: Record<string, keyof typeof MARKS> = {
   claude: "claude",
   cursor: "cursor",
@@ -67,9 +46,6 @@ const MARK_BY_WORD: Record<string, keyof typeof MARKS> = {
   opencode: "opencode",
 };
 
-/** The built-in mark of a client we know, and which one. First by what a client cannot claim for
- *  another: its verified domain, and where its access goes. Else by the name it gives, at the
- *  name's start alone, so "Not Codex" and "My ChatGPT helper" get initials. */
 export function knownMarkOf(client: {
   name: string;
   redirectUri: string;
@@ -91,8 +67,6 @@ export function knownMarkOf(client: {
   return (named && MARK_BY_WORD[named]) || null;
 }
 
-/** The client's own logo, when it may be shown: the client's domain is verified, and the logo is
- *  on that domain (or under it), over https. Its origin is what the page's policy must allow. */
 export function shownLogoOf(client: { logoUri?: string; clientDomain?: string }) {
   if (!client.logoUri || !client.clientDomain) return null;
   let logo: URL;
@@ -107,8 +81,6 @@ export function shownLogoOf(client: { logoUri?: string; clientDomain?: string })
   return { href: logo.href, origin: logo.origin };
 }
 
-/** The client's tile, as HTML for a plain page (plain-page.css `.tile`): the size of the mind's
- *  own mark beside it, or `small` for a row of a list. */
 export function clientTile(
   client: {
     name: string;
