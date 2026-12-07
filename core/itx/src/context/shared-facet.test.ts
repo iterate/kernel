@@ -4,6 +4,7 @@ import type { PrepareConfinedWorkerOptions } from "./worker-loader.ts";
 import { defineItxHost } from "../host.ts";
 import { CoreContract } from "../stream/core-processor.ts";
 import { FacetHost } from "./facet-host.ts";
+import { Residency } from "./residency.ts";
 
 const preparedCalls: PrepareConfinedWorkerOptions[] = [];
 const mintedClassNames: string[] = [];
@@ -154,4 +155,66 @@ test("unvouched facet never receives root config stub even if shared: true is se
   expect(mintedClassNames).toEqual(["Stateful"]);
   expect(mintedProps[0]).not.toHaveProperty("shared");
   expect(a.openCalls).toEqual([[a.localStub]]);
+});
+
+test("pinned facet is skipped by unclaimed sweep and keeps Residency.busy() until unpinned", async () => {
+  const kv = new Map<string, unknown>([["facet-ran:capnweb", true]]);
+  const abort = vi.fn();
+  const host = new FacetHost({
+    ctx: {
+      facets: { get: vi.fn(), abort } as never,
+      storage: {
+        kv: {
+          get: (k: string) => kv.get(k),
+          put: (k: string, v: unknown) => void kv.set(k, v),
+          delete: (k: string) => kv.delete(k),
+          list: ({ prefix }: { prefix?: string } = {}) =>
+            [...kv.entries()].filter(([k]) => !prefix || k.startsWith(prefix)),
+        },
+      } as never,
+      exports: {} as never,
+      blockConcurrencyWhile: async <T>(fn: () => Promise<T>) => await fn(),
+    },
+    deployId: "deploy-1",
+    iterateContextName: "ctx:/",
+    path: "/",
+    itxEntrypoint: () => ({}) as Fetcher,
+    invoke: async () => ({}),
+    keyScopeOf: async () => undefined,
+    namedWorker: async () => {
+      throw new Error("unused");
+    },
+    resolveItxExpression: () => [],
+    stream: { coreReducedState: CoreContract.initialState() } as never,
+    reconcileAlarm: () => {},
+    loadedFacetMaterialized: () => {},
+    deliveriesQueuedFor: async () => [],
+    cause: () => undefined,
+    caller: () => ({ principal: null }),
+    causeOfCall: () => undefined,
+  });
+  const residency = new Residency({
+    name: "ctx:/",
+    facetHost: host,
+    rpcStubs: { hasBorrowedRpcStubs: () => false, returnBorrowedRpcStubs: () => {} },
+    connections: {
+      holdsOpenSocket: () => false,
+      keepsOpenSocket: () => false,
+      release: () => {},
+    },
+    scriptRunsInFlight: () => 0,
+    reconcileAlarm: () => {},
+    inboundCallsHeldChanged: () => {},
+  });
+
+  expect(residency.busy()).toBe(false);
+  host.pin("capnweb", true);
+  expect(residency.busy()).toBe(true);
+  expect(await host.resetUnclaimedLoadedFacets()).toEqual([]);
+  expect(abort).not.toHaveBeenCalled();
+
+  host.pin("capnweb", false);
+  expect(residency.busy()).toBe(false);
+  expect(await host.resetUnclaimedLoadedFacets()).toEqual(["capnweb"]);
+  expect(abort).toHaveBeenCalledWith("capnweb", expect.any(String));
 });

@@ -189,6 +189,7 @@ export interface BuildBuiltInsDeps {
   facets: {
     get: BuiltInScope["facets"]["get"];
     abort(name: string, reason: string | undefined): Promise<void>;
+    pin(name: string, pinned: boolean): void;
   };
   abortAfterTheAnswer: (message: string) => void;
   /** Ends this context's version and starts the next (the DO's `#startNewVersion`): answers the
@@ -426,6 +427,9 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
           payload: { name, reason, callerPath, app },
         });
         return aborted;
+      },
+      pin: async (name, pinned) => {
+        deps.facets.pin(name, pinned);
       },
     },
     subscriptions: deps.subscriptions,
@@ -738,6 +742,24 @@ function thrownOf(error: unknown): string {
 }
 type SignedRequestOutcome = { status: number } | { threw: string };
 
+const NEVER_REACHED_WORKER_METHODS: ReadonlySet<string> = new Set([
+  "callWithCause",
+  "getItx",
+  "forPerson",
+  "processMindEvent",
+  "openShare",
+  "email",
+]);
+
+const SINGLE_STEP_WORKER_METHODS: ReadonlySet<string> = new Set([
+  "fetch",
+  "fetchAsVisitor",
+  "keepCode",
+  "deliverEvent",
+  "processEvent",
+  "mcpCall",
+]);
+
 // A genuine InvokeHandle, so `workers.get(spec).run()` pipelines over every transport (workerd#6873).
 // The code loads here, with the authority of the context `iterateContextName` names.
 export function workersRoot(deps: {
@@ -762,36 +784,38 @@ export function workersRoot(deps: {
   return {
     get: (spec: Parameters<BuiltInScope["workers"]["get"]>[0], ...more: unknown[]) => {
       refuseMoreArguments("workers.get(spec)", more);
-      return new InvokeHandle(async (methodSteps) => {
-        const [call] = methodSteps;
-        if (methodSteps.length !== 1 || !Array.isArray(call) || call[0] === "")
-          throw new Error(
-            `workers.get(spec).${print(methodSteps)}: a WorkerEntrypoint exposes flat methods`,
-          );
-        const [calledAs, ...callArgs] = call;
-        // `fetchAsVisitor(request)` is a `fetch` of the worker that names the visitor (below)
-        const asVisitor = calledAs === "fetchAsVisitor";
-        const method = asVisitor ? "fetch" : calledAs;
-        // `processMindEvent` is `deliverEvent`'s to call, with the mind the platform read off the
-        // event's signer: a direct call could name any mind. `openShare` is a share's session's
-        // (../shares.ts), which says whether a member signed it. `email` is the name of a Worker's
-        // native mail handler, which a loaded worker never gets.
-        if (
-          method === "callWithCause" ||
-          method === "getItx" ||
-          method === "processMindEvent" ||
-          method === "openShare" ||
-          method === "email"
-        )
-          throw codedError("NOT_A_METHOD", `workers.get(spec).${method}: no caller reaches it`);
-        // `mcpCall` names the client and the person who asks in its arguments, so it is the
-        // platform's MCP server's call alone (`Caller.mcpServer`): any other caller could name
-        // a person of its own making.
-        if (method === "mcpCall" && !deps.caller().mcpServer)
-          throw codedError(
-            "NOT_A_METHOD",
-            "workers.get(spec).mcpCall: only the platform's MCP server calls it",
-          );
+      return new InvokeHandle(
+        async (methodSteps) => {
+          const [first, ...rest] = methodSteps;
+          if (!first || (Array.isArray(first) && first[0] === ""))
+            throw new Error(
+              `workers.get(spec).${print(methodSteps)}: name a method or property on the worker`,
+            );
+          for (const [index, step] of methodSteps.entries()) {
+            const stepName = typeof step === "string" ? step : step[0];
+            if (NEVER_REACHED_WORKER_METHODS.has(stepName))
+              throw codedError(
+                "NOT_A_METHOD",
+                `workers.get(spec).${stepName}: no caller reaches it`,
+              );
+            if (
+              SINGLE_STEP_WORKER_METHODS.has(stepName) &&
+              (index > 0 || rest.length > 0 || !Array.isArray(step))
+            )
+              throw codedError(
+                "NOT_A_METHOD",
+                `workers.get(spec).${print(methodSteps)}: ${stepName} takes a single method call`,
+              );
+          }
+          const calledAs = typeof first === "string" ? first : first[0];
+          const callArgs = Array.isArray(first) ? first.slice(1) : [];
+          const asVisitor = calledAs === "fetchAsVisitor";
+          const method = asVisitor ? "fetch" : calledAs;
+          if (method === "mcpCall" && !deps.caller().mcpServer)
+            throw codedError(
+              "NOT_A_METHOD",
+              "workers.get(spec).mcpCall: only the platform's MCP server calls it",
+            );
         // A loaded worker's `fetch` reads who is asking off its Request: the call's own caller,
         // stamped here, never what the Request says, which the calling code could write.
         const cause = deps.cause();
@@ -911,11 +935,11 @@ export function workersRoot(deps: {
                 ? Reflect.apply(entrypoint.fetch, entrypoint, args)
                 : entrypoint.callWithCause(
                     cause,
-                    [[method, ...args]],
+                    methodSteps,
                     callerPath,
                     ...(asker ? [asker] : []),
                   ),
-              { steps: method, callerPath, where: "workers.get", loaderId },
+              { steps: methodSteps, callerPath, where: "workers.get", loaderId },
             );
             if (method !== "deliverEvent") return await called;
             // A handler's own refusal is its event's failure, retried on that event's ladder, never
@@ -955,7 +979,9 @@ export function workersRoot(deps: {
           });
         }
         // the cast: an InvokeHandle answers every method name, `fetchAsVisitor` among them
-      }) as ReturnType<BuiltInScope["workers"]["get"]>;
+        },
+        { takesTheRest: true },
+      ) as ReturnType<BuiltInScope["workers"]["get"]>;
     },
   };
 }
