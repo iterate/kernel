@@ -19,6 +19,7 @@ export { joinShare, openShare, shareItxSession } from "./shares.ts";
 export { fetchUpgradeLegResponse, mcpRunRequest, serveHostRequest } from "./serve-host.ts";
 export type { MCPServerAsked } from "./serve-host.ts";
 export {
+  actsAsConfig,
   byPublishedConfig,
   sha256Hex,
   signClaims,

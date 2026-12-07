@@ -133,6 +133,7 @@ export function itxEntrypointFor(
   visitor?: { member: MemberOfRequest } | { person: PersonOfRequest },
   // the facet whose own handle this is: what it appends to its context keeps `source.processor`
   processor?: { name: string; path: string },
+  loadedByConfig?: boolean,
 ): Fetcher {
   const mint = (
     ctx.exports as { ItxEntrypoint?: (options: { props: object }) => Fetcher } | undefined
@@ -148,11 +149,20 @@ export function itxEntrypointFor(
     });
   const minted = itxEntrypointsByCtx.get(ctx) ?? new Map<string, Fetcher>();
   itxEntrypointsByCtx.set(ctx, minted);
-  const key = [config ? "config" : "", iterateContextName, processor?.name ?? ""].join("\0");
+  const key = [
+    config ? "config" : loadedByConfig ? "loadedByConfig" : "",
+    iterateContextName,
+    processor?.name ?? "",
+  ].join("\0");
   const known = minted.get(key);
   if (known) return known;
   const stub = mint({
-    props: { iterateContextName, ...(config && { config: true }), ...(processor && { processor }) },
+    props: {
+      iterateContextName,
+      ...(config && { config: true }),
+      ...(!config && loadedByConfig && { loadedByConfig: true }),
+      ...(processor && { processor }),
+    },
   });
   minted.set(key, stub);
   return stub;

@@ -44,7 +44,7 @@ const ruleInWords = ({ verb, to, notTo, exceptConfig }: ActRule) =>
     : verb.endsWith(".*")
       ? `Every call under ${verb.slice(0, -2)}`
       : `A call of ${verb}`) +
-  (exceptConfig ? ", unless this mind's published config does it itself" : "");
+  (exceptConfig ? ", unless this mind's published config or an app that it loads does it" : "");
 
 /** What a proposed rule for a request with a secret holds, and what stays free, in words. */
 export function secretRuleInWords({
@@ -167,7 +167,7 @@ ${rules ? `<ul>${rules}</ul>` : `<p><strong>No rules:</strong> every mail and ev
 <label>What needs approval <input name="verb" value="email.send" size="44" required></label>
 <label>Mail only: to these recipients (empty for all mail) <input name="to" placeholder="*@example.com, jo@example.org" size="44"></label>
 <label>Mail only: to anyone but these recipients <input name="notTo" placeholder="*@example.com" size="44"></label>
-<label><input type="checkbox" name="exceptConfig"> Not what this mind's published config does itself</label>
+<label><input type="checkbox" name="exceptConfig"> Not what this mind's published config or an app that it loads does</label>
 <p class="muted">email.send is mail. itx.whatsapp.sendMessage is one call, and itx.whatsapp.* is every call under it.</p>
 <p class="actions"><button type="submit">Add the rule</button></p></form>`;
 }

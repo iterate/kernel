@@ -814,6 +814,7 @@ export class ItxEntrypoint extends cloudflareWorkers.WorkerEntrypoint<
     iterateContextName: string;
     platform?: true;
     config?: true;
+    loadedByConfig?: true;
     // A share's session: what this handle appends is stamped with the person, and its facet calls
     // are a person's (./context/facet-host.ts `handle`).
     onBehalfOf?: { principal: Principal; share: string };
@@ -894,7 +895,11 @@ export class ItxEntrypoint extends cloudflareWorkers.WorkerEntrypoint<
       ...(this.ctx.props.processor && { processor: this.ctx.props.processor }),
       ...(this.ctx.props.platform
         ? { path: address.path }
-        : { app: true as const, ...(this.ctx.props.config && { config: true as const }) }),
+        : {
+            app: true as const,
+            ...(this.ctx.props.config && { config: true as const }),
+            ...(this.ctx.props.loadedByConfig && { loadedByConfig: true as const }),
+          }),
     };
   }
 }

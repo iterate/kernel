@@ -26,7 +26,7 @@ import {
 import { ACT_DONE, actOfText, type ActRule, actText } from "iterate/acts";
 import type { StreamEventInput } from "iterate/stream/processor";
 import { crossingOneMore, newChain, recordRefusal, type Cause } from "../cause.ts";
-import { byPublishedConfig, isConfigPointerMatch, sha256Hex, type Caller } from "../caller.ts";
+import { actsAsConfig, isConfigPointerMatch, sha256Hex, type Caller } from "../caller.ts";
 import { ScheduledAppendInput } from "../stream/scheduled-appends.ts";
 import { itxHost } from "../host.ts";
 import { unavailableError } from "../unavailable.ts";
@@ -1313,7 +1313,7 @@ export class ItxExpressionResolver {
     const allVerbRules = gate
       ? await (this.#verbRulesAhead?.() ?? verbRulesAhead ?? gate.verbRules())
       : [];
-    const verbRules = byPublishedConfig(caller)
+    const verbRules = actsAsConfig(caller)
       ? allVerbRules.filter((rule) => !rule.exceptConfig)
       : allVerbRules;
     const by =

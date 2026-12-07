@@ -1,5 +1,12 @@
 import { expect, test } from "vitest";
-import { type Caller, callSpanAttributes, refuseNonPlatformWrites, stampCaller } from "./caller.ts";
+import {
+  actsAsConfig,
+  byPublishedConfig,
+  type Caller,
+  callSpanAttributes,
+  refuseNonPlatformWrites,
+  stampCaller,
+} from "./caller.ts";
 
 const signer = { principal: { actor: "iterate-cloud" }, key: "cloud-key" };
 const wrong = { principal: { actor: "someone-else" }, key: "another-key" };
@@ -318,4 +325,20 @@ test("source.processor is kept from a facet's own handle on its own context, as 
   expect(stampCaller(event, robot, "/b").source.processor).toBeUndefined();
   for (const caller of [{ principal: null, app: true as const }, platform, { principal: null }])
     expect(stampCaller(event, caller, "/a").source.processor).toBeUndefined();
+});
+
+test("actsAsConfig frees published config and config-loaded workers, never runsRow, and leaves callerKind as loaded", () => {
+  const config: Caller = { principal: null, app: true, config: true };
+  const loadedByConfig: Caller = { principal: null, app: true, loadedByConfig: true };
+  const loaded: Caller = { principal: null, app: true };
+
+  expect(actsAsConfig(config)).toBe(true);
+  expect(actsAsConfig(loadedByConfig)).toBe(true);
+  expect(byPublishedConfig(loadedByConfig)).toBe(false);
+  expect(actsAsConfig(loaded)).toBe(false);
+  expect(actsAsConfig({ ...config, runsRow: true })).toBe(false);
+  expect(actsAsConfig({ ...loadedByConfig, runsRow: true })).toBe(false);
+  expect(callSpanAttributes(["itx", "secrets", "set"], loadedByConfig)["iterate.caller"]).toBe(
+    "loaded",
+  );
 });

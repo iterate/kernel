@@ -86,8 +86,9 @@ const sortedPatterns = (patterns: string[]) =>
  *  `itx.whatsapp.sendMessage` is a call of that verb, and `itx.whatsapp.*` of every verb under it.
  *  Each holds the calls under its name too, and a call of the name itself (`heldNameOf`).
  *
- *  `exceptConfig` leaves free what the mind's published config does itself: the rule then holds an
- *  agent's, a script's and a person's call, and not the config's own (core-itx `Caller.config`).
+ *  `exceptConfig` leaves free what the mind's published config or an app it loads does: the rule
+ *  then holds an agent's, a script's and a person's call, and not the config's own (core-itx
+ *  `actsAsConfig`).
  *  FOR A MAIL THE MIND'S WORKER SAYS WHO SENDS IT, so such a rule does not hold a mail from a
  *  mind Worker that is hostile; a rule without it does. */
 export const ActRule = z
@@ -305,7 +306,7 @@ const heldNameOf = (rule: ActRule): string =>
 const atOrUnder = (name: string, held: string): boolean =>
   name === held || name.startsWith(`${held}.`);
 
-/** Whether a rule holds the act. `byConfig`: the mind's published config does it itself. */
+/** Whether a rule holds the act. `byConfig`: the mind's published config or an app it loads. */
 export function ruleHolds(rule: ActRule, act: Act, byConfig = false): boolean {
   if (rule.exceptConfig && byConfig) return false;
   if (isMailAct(act)) {

@@ -47,6 +47,7 @@ export type Caller = {
   // jail whose names reach exactly what it grants (`admitRowsOfCall`). Set only by
   // `ItxEntrypoint`, from a prop that only the host mints (host.ts `itxEntrypointFor`).
   config?: true;
+  loadedByConfig?: true;
   // Set only by the host's own code, on a fact it vouches for (`refuseNonPlatformWrites`).
   platform?: true;
   // The exact text of an act that a member approved, on the one call that does it. Set only by the
@@ -124,11 +125,15 @@ export type PersonOfRequest = {
   appPage: string;
   endsAt: number;
 };
-/** Whether the mind's published config makes this call itself: what a rule with `exceptConfig`
- *  leaves free (iterate/acts `ActRule`). Never a stored row's run: a script may have written the
- *  row. */
+/** Whether the mind's published config makes this call itself. Never a stored row's run. */
 export const byPublishedConfig = (caller: Pick<Caller, "config" | "runsRow">): boolean =>
   caller.config === true && !caller.runsRow;
+
+/** Whether this call counts as the published config for `ActRule.exceptConfig`: the published
+ *  config itself, or a Worker it loaded via `workers.get`. Never a stored row's run. */
+export const actsAsConfig = (
+  caller: Pick<Caller, "config" | "loadedByConfig" | "runsRow">,
+): boolean => byPublishedConfig(caller) || (caller.loadedByConfig === true && !caller.runsRow);
 
 /** WHAT A CALL'S SPAN SAYS OF ITS CALL (./iterate-context-durable-object.ts `invoke`): the call's
  *  name, the kind of its caller, and the context that it came through. A span's own columns say

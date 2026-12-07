@@ -14,6 +14,7 @@ import type { CatalogWatches, FacetSpec, IterateContextApi, ReadEventsOptions } 
 import { failureKind, ONCE_NOW, retryPlatformFailures } from "iterate/platform-retry";
 import type { Cause } from "../cause.ts";
 import {
+  byPublishedConfig,
   refusePlatformIdempotencyKeys,
   sha256Hex,
   stampCaller,
@@ -213,7 +214,11 @@ export interface BuildBuiltInsDeps {
   claimFacetAlarm: (name: string, at: number | null) => void;
   // `config`: the loopback of the mind's published config (`Caller.config`). `visitor`: a member's
   // own reach, or a person's view, for the request of theirs that loaded code serves
-  itxEntrypoint: (config?: boolean, visitor?: VisitorOfRequest) => Fetcher;
+  itxEntrypoint: (
+    config?: boolean,
+    visitor?: VisitorOfRequest,
+    loadedByConfig?: boolean,
+  ) => Fetcher;
   itx: LibraryItx;
   // absent in the stateless resolver, which sends a call to a root that needs them to the context
   connections?: Connections;
@@ -732,7 +737,11 @@ type SignedRequestOutcome = { status: number } | { threw: string };
 export function workersRoot(deps: {
   path: string;
   iterateContextName: string;
-  itxEntrypoint: (config?: boolean, visitor?: VisitorOfRequest) => Fetcher;
+  itxEntrypoint: (
+    config?: boolean,
+    visitor?: VisitorOfRequest,
+    loadedByConfig?: boolean,
+  ) => Fetcher;
   invoke: (call: ItxExpression) => Promise<unknown>;
   caller: () => Caller;
   delivery: () => string | undefined;
@@ -866,7 +875,11 @@ export function workersRoot(deps: {
           try {
             const entrypoint = load().getEntrypoint(undefined, {
               props: {
-                itx: deps.itxEntrypoint(named?.vouched),
+                itx: deps.itxEntrypoint(
+                  named?.vouched,
+                  undefined,
+                  !named?.vouched && byPublishedConfig(deps.caller()),
+                ),
                 ...(handed.member && {
                   member: deps.itxEntrypoint(false, { member: handed.member }),
                 }),

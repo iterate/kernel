@@ -1,5 +1,5 @@
 import {
-  byPublishedConfig,
+  actsAsConfig,
   causeHeader,
   type Caller,
   type ItxHostRootContext,
@@ -375,7 +375,7 @@ async function sendEmail(
   const sent = (wait: boolean) =>
     scope
       .egress()
-      .sendEmail(message, { from: scope.caller.path, wait, byConfig: byPublishedConfig(scope.caller) })
+      .sendEmail(message, { from: scope.caller.path, wait, byConfig: actsAsConfig(scope.caller) })
       .catch(async (error: unknown) => {
         await release();
         throw error;

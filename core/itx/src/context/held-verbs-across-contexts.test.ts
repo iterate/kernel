@@ -90,18 +90,28 @@ test("a rule for a verb of the host's own root holds a script's call of it, and 
       .at("/", { principal: null, app: true, config: true, runsRow: true })
       .invoke("itx.vault.set", "d"),
   ).rejects.toThrow("itx.vault.set: a member rejected this call");
-
-  expect(mind.ran).toEqual(["/: set c"]);
-});
-
-test("a rule without exceptConfig holds the published config's own call", async () => {
-  const mind = mindWith([{ verb: "itx.agents.delete" }]);
-
+  await mind
+    .at("/", { principal: null, app: true, loadedByConfig: true })
+    .invoke("itx.vault.set", "e");
   await expect(
     mind
-      .at("/", { principal: null, app: true, config: true })
-      .invoke("itx.agents.delete", "/agents/one"),
-  ).rejects.toThrow("itx.agents.delete: a member rejected this call");
+      .at("/", { principal: null, app: true, loadedByConfig: true, runsRow: true })
+      .invoke("itx.vault.set", "f"),
+  ).rejects.toThrow("itx.vault.set: a member rejected this call");
+
+  expect(mind.ran).toEqual(["/: set c", "/: set e"]);
+});
+
+test("a rule without exceptConfig holds both the published config and a worker it loaded", async () => {
+  const mind = mindWith([{ verb: "itx.agents.delete" }]);
+
+  for (const caller of [
+    { principal: null, app: true as const, config: true as const },
+    { principal: null, app: true as const, loadedByConfig: true as const },
+  ])
+    await expect(mind.at("/", caller).invoke("itx.agents.delete", "/agents/one")).rejects.toThrow(
+      "itx.agents.delete: a member rejected this call",
+    );
   expect(mind.ran).toEqual([]);
 });
 
