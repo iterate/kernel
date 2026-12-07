@@ -5,6 +5,7 @@
   "packageManager": "pnpm@12.18.0",
   "scripts": {
     "build": "pnpm --filter core-mind-worker build",
-    "deploy": "pnpm --dir core/alchemy run deploy"
+    "deploy": "pnpm --dir core/alchemy run deploy",
+    "test": "node tests/names-check.mjs && pnpm -r test"
   }
 }
