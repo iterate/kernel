@@ -7,7 +7,6 @@ import { build } from "esbuild";
 import { Miniflare } from "miniflare";
 import { newWebSocketRpcSession } from "capnweb";
 import { COMPATIBILITY_DATE } from "iterate/compatibility-date";
-import { connectLiveState, type LiveStateItx, type LiveStateSeed } from "iterate/client";
 import type { Share } from "iterate/shares";
 import { expect, test } from "vitest";
 
@@ -220,33 +219,35 @@ test(
 );
 
 test(
-  "a share's context holds its share as live state: a page's connectLiveState seeds it and takes its end as a delta",
+  "a share's context holds its share as live state: liveSnapshot seeds it and ending pushes a delta",
   { timeout: 120_000 },
   async () => {
     await using runtime = await mind();
     const member = session<Member>(runtime.ws("/member"));
     const S1 = "/shares/rooms/a/live";
     await member.cd(S1).append({ type: CREATED, payload: share() });
-    const at = member.cd(S1) as unknown as LiveStateItx & {
-      facets: { get(name: string): { liveSnapshot(): Promise<LiveStateSeed<Share | null>> } };
+    const at = member.cd(S1) as unknown as {
+      facets: { get(name: string): { liveSnapshot(): Promise<{ rev: number; state: Share | null }> } };
+      subscribe(spec: { target: (events: { type: string; payload: { key?: string; rev?: number } }[]) => void; consumes: string[] }): Promise<{ [Symbol.dispose](): void }>;
     };
-    const live = await connectLiveState<Share | null>(at, {
-      key: "share",
-      readSeed: () => at.facets.get("share").liveSnapshot(),
+    const seed = await at.facets.get("share").liveSnapshot();
+    expect(seed.state).toMatchObject({ path: S1, ended: false, created: { to: "anyone" } });
+    const deltas: { key?: string; rev?: number }[] = [];
+    const sub = await at.subscribe({
+      consumes: ["events.iterate.com/itx/live-state-changed"],
+      target: (events) => {
+        for (const ev of events) if (ev.payload?.key === "share") deltas.push(ev.payload);
+      },
     });
-    const until = async (done: (share: Share | null | undefined) => boolean) => {
-      for (let tries = 0; !done(live.store.get()) && tries < 100; tries++)
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      return live.store.get();
-    };
-    expect(await until(Boolean)).toMatchObject({ path: S1, ended: false, created: { to: "anyone" } });
-    const rev = live.store.rev();
     await member.cd(S1).append({ type: ENDED, payload: {} });
-    expect(await until((share) => share?.ended === true)).toMatchObject({ ended: true });
-    expect(live.store.rev()).not.toBe(rev);
-    await live.dispose();
+    for (let tries = 0; deltas.length === 0 && tries < 100; tries++)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(deltas.length).toBeGreaterThan(0);
+    const after = await at.facets.get("share").liveSnapshot();
+    expect(after.state).toMatchObject({ ended: true });
+    expect(after.rev).not.toBe(seed.rev);
+    sub[Symbol.dispose]();
 
-    // no other context has it
     await expect(
       (member.cd(ROOM) as unknown as typeof at).facets.get("share").liveSnapshot(),
     ).rejects.toThrow();

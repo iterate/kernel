@@ -16,8 +16,6 @@ export const ITERATE_SERVE_THREADS_HEADER = "x-iterate-serve-threads";
 
 export const ITX_SOCKET_PATH = "/.iterate/itx";
 
-export const CLIENT_MODULE_PATH = "/.iterate/client.js";
-
 export const BIRTH_STATUS_PATH = "/.iterate/birth";
 
 export const ITERATE_BASE_PATH_HEADER = "x-iterate-base-path";

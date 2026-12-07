@@ -16,7 +16,7 @@ import {
   type StreamEventInput,
 } from "../stream/processor.ts";
 import { causeOfRequest, currentCause, runCausedBy } from "../cause.ts";
-import type { Principal } from "../principal.ts";
+import type { Person, Principal } from "../principal.ts";
 import { auth } from "./auth.ts";
 import {
   currentCallerPath,
@@ -29,7 +29,12 @@ import { itxScope } from "./itx-scope.ts";
 import { DirectAppendHolder, type DirectAppend } from "./direct-append.ts";
 export { newWebSocketRpcSession, newWorkersRpcResponse } from "capnweb";
 export { serveFiles, type FileContent } from "./files.ts";
-export type { McpClient, McpServerTarget, McpToolDescription } from "./mcp.ts";
+export type McpClient = {
+  name?: string;
+  version?: string;
+  person?: Person;
+  member?: Principal;
+};
 export { auth };
 export { itxScope };
 export type { OnBehalfOf };

@@ -1,7 +1,3 @@
-// Written by `node core/lib/scripts/plain-page-css.ts` from plain-page.css.
-// Edit those, then run it.
-
-/** plain-page.css: the text of a plain page's one `<style>`. */
 export const plainPageCss = `:root {
 color-scheme: light;
 --radius: 0.625rem;
@@ -841,7 +837,3 @@ display: inline-flex;
 a.button:hover {
 background: color-mix(in oklab, var(--primary) 90%, transparent);
 }`;
-
-/** The CSP source that allows that `<style>` and no other: its SHA-256. */
-// allow-high-entropy-next-line: a hash of the public stylesheet above, not a secret
-export const plainPageCssHash = "'sha256-eOpsA+PohMVZskqVroM9x40UXrfcbtKUoNY8w+xjSqg='";

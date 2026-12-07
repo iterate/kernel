@@ -3,7 +3,7 @@ import { cookieValueOf, isSameOriginBrowserRequest, sameOriginPath } from "itera
 import { authorizationCodeRequest, authorizationServer } from "iterate/oauth";
 import { type MindConfig, controlPlaneOriginOf } from "iterate/mind-config";
 import { MIND_IDENTITY_PATH, reservedPathOf } from "iterate/mind-identity-log";
-import { BIRTH_STATUS_PATH, CLIENT_MODULE_PATH, ITX_SOCKET_PATH } from "iterate/mind-ingress";
+import { BIRTH_STATUS_PATH, ITX_SOCKET_PATH } from "iterate/mind-ingress";
 import { standalonePage } from "iterate/standalone-page";
 import {
   type AuthService,
@@ -56,7 +56,6 @@ export async function mindHostResponse(
   if (
     url.pathname.startsWith(HOST_SESSION_PREFIX) &&
     url.pathname !== ITX_SOCKET_PATH &&
-    url.pathname !== CLIENT_MODULE_PATH &&
     url.pathname !== BIRTH_STATUS_PATH
   )
     return hostSessionPathResponse(request, deps);

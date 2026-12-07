@@ -5,12 +5,11 @@ import {
   contextAt,
   fetchUpgradeLegResponse,
   serveHostRequest,
-  sha256Hex,
   withRequestTrace,
 } from "core-itx";
 import { ITERATE_CAUSE_HEADER, releasedAnswer } from "iterate/lib";
 import { controlPlaneRouteOf } from "iterate/mind-api";
-import { BIRTH_STATUS_PATH, CLIENT_MODULE_PATH } from "iterate/mind-ingress";
+import { BIRTH_STATUS_PATH } from "iterate/mind-ingress";
 import { isControlPlaneHostname, controlPlaneOriginOf } from "iterate/mind-config";
 import { stampedCallerOf } from "iterate/principal";
 import { BIRTH_EVENT_TYPES, birthStatusResponse, type BirthSource } from "./birth-stream.ts";
@@ -20,33 +19,12 @@ import { WEBHOOKS_PATH, serveWebhook } from "./context/webhooks.ts";
 import type { Env } from "./env.ts";
 import { appendAsPlatform } from "./platform-append.ts";
 
-let clientVersion: string | undefined;
-
-export async function clientModuleResponse(request: Request): Promise<Response> {
-  if (request.method !== "GET" && request.method !== "HEAD")
-    return new Response("Method not allowed\n", { status: 405, headers: { allow: "GET, HEAD" } });
-  const { default: code } = await import("./generated/client-module.js");
-  if (!clientVersion) clientVersion = (await sha256Hex(code)).slice(0, 12);
-  const asked = new URL(request.url).searchParams.get("v");
-  const body =
-    asked === null ? `export * from "${CLIENT_MODULE_PATH}?v=${clientVersion}";\n` : code;
-  return new Response(request.method === "HEAD" ? null : body, {
-    headers: {
-      "content-type": "text/javascript; charset=utf-8",
-      "cache-control":
-        asked === clientVersion ? "public, max-age=31536000, immutable" : "public, max-age=300",
-      "access-control-allow-origin": "*",
-    },
-  });
-}
-
 export async function mindResponse(request: Request, env: Env, ctx: ExecutionContext) {
   const leg = fetchUpgradeLegResponse(request);
   if (leg) return leg;
   const config = mindWorkerConfigOf(env);
   const url = new URL(request.url);
   if (!isControlPlaneHostname(config, url.hostname)) {
-    if (url.pathname === CLIENT_MODULE_PATH) return clientModuleResponse(request);
     if (url.pathname === BIRTH_STATUS_PATH) return birthStatusResponse(request, birthSource);
     const host = hostRequestOf(request);
     return serveHostRequest({

@@ -9,7 +9,6 @@
 import { expect, test, vi } from "vitest";
 import { z } from "zod";
 import { applyPatch, codedError, errorCode, type PatchOp } from "../lib.ts";
-import { createLiveStateStore } from "../client/live-state.ts";
 import {
   defineProcessorContract,
   type StreamEvent,

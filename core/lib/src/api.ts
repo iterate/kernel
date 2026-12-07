@@ -747,141 +747,11 @@ export type WebhookEndpoint = {
   secret: string;
 };
 
-export type McpConnectOptions = { headers?: Record<string, string> };
-
-export type McpServerInfo = {
-  protocolVersion?: string;
-  capabilities?: Record<string, unknown>;
-  serverInfo?: { name?: string; version?: string };
-};
-
-export type McpTool = {
-  name: string;
-  title?: string;
-  description?: string;
-  inputSchema?: unknown;
-  _meta?: Record<string, unknown>;
-};
-
-export type McpToolResult = {
-  content?: unknown[];
-  structuredContent?: unknown;
-  isError?: boolean;
-  _meta?: Record<string, unknown>;
-  task?: McpTask;
-};
-
-export type McpTask = {
-  taskId: string;
-  status: "working" | "input_required" | "completed" | "cancelled" | "failed";
-  statusMessage?: string;
-  createdAt?: string;
-  lastUpdatedAt?: string;
-  ttlMs?: number | null;
-  pollIntervalMs?: number;
-  result?: unknown;
-  error?: unknown;
-  inputRequests?: unknown;
-};
-
-export type McpResourceContents = {
-  uri: string;
-  mimeType?: string;
-  text?: string;
-  blob?: string;
-  _meta?: Record<string, unknown>;
-};
-
-export type McpSkill = {
-  uri: string;
-  frontmatter: { name: string; description: string; [key: string]: unknown };
-  resources: { uri: string; digest: string; size: number }[] | "dynamic";
-  _meta?: Record<string, unknown>;
-};
-
-export type McpSkillFile = {
-  server: string;
-  uri: string;
-  mimeType?: string;
-  text?: string;
-  blob?: string;
-  verified: boolean;
-};
-
-export type McpEvent = {
-  name: string;
-  description?: string;
-  delivery: string[];
-  inputSchema?: unknown;
-  payloadSchema?: unknown;
-};
-
-export type McpEventOccurrence = {
-  eventId: string;
-  name: string;
-  timestamp: string;
-  data: unknown;
-  cursor?: string | null;
-};
-
-export type McpSubscription = {
-  id: string;
-  refreshBefore: string | null;
-  cursor?: string | null;
-  truncated?: boolean;
-  deliveryStatus?: Record<string, unknown>;
-  notRenewed?: string;
-};
-
-export interface McpConnectionApi {
-  serverInfo(): McpServerInfo;
-  listTools(): Promise<McpTool[]>;
-  callTool(name: string, args?: Record<string, unknown>): Promise<unknown>;
-  callToolResult(
-    name: string,
-    args?: Record<string, unknown>,
-  ): Promise<McpToolResult>;
-  getTask(taskId: string): Promise<McpTask>;
-  cancelTask(taskId: string): Promise<void>;
-  followTask(follow: {
-    taskId: string;
-    tool?: string;
-    since?: number;
-    waitMs?: number;
-    claim?: number;
-  }): Promise<{ taskId: string; status: McpTask["status"] | "lost" }>;
-  readResource(uri: string): Promise<{ contents: McpResourceContents[] }>;
-  listSkills(): Promise<McpSkill[]>;
-  getSkill(uri: string): Promise<McpSkill>;
-  readSkill(uri: string, file?: string): Promise<McpSkillFile>;
-  listEvents(): Promise<McpEvent[]>;
-  subscribe(
-    name: string,
-    args?: Record<string, unknown>,
-    options?: { cursor?: string; claim?: number },
-  ): Promise<McpSubscription>;
-  unsubscribe(name: string, args?: Record<string, unknown>): Promise<void>;
-  pollEvents(
-    name: string,
-    args?: Record<string, unknown>,
-    options?: { cursor?: string; maxEvents?: number },
-  ): Promise<{
-    events: McpEventOccurrence[];
-    cursor?: string | null;
-    truncated?: boolean;
-    hasMore?: boolean;
-    nextPollMs?: number;
-  }>;
-  close(): Promise<void>;
-}
-
 export type CapnwebConnectOptions = {
   headers?: Record<string, string>;
   transport?: "websocket" | "batch";
   keep?: boolean;
 };
-
-export type CapnwebConnectionApi = InvokeHandle & { close(): void };
 
 export type FileRecord = { path: string; contentType: string; size: number };
 
@@ -1014,8 +884,6 @@ export type RepoHandle = InvokeHandle & {
   append(...events: StreamEventInput[]): Promise<StreamEvent[]>;
 };
 
-export type SandboxSnapshot = { id: string; size: number; name?: string };
-
 export type SandboxContainerStartOptions = {
   image?: string;
   containerSnapshot?: { id: string };
@@ -1047,38 +915,6 @@ export type SandboxFileStat = {
   ctimeMs: number;
 };
 
-export type SandboxFilesApi = {
-  read(path: string): Promise<ReadableStream<Uint8Array>>;
-  write(
-    path: string,
-    content: string | Uint8Array | ArrayBuffer | ReadableStream<Uint8Array>,
-  ): Promise<void>;
-  stat(path: string): Promise<SandboxFileStat>;
-  lstat(path: string): Promise<SandboxFileStat>;
-  readDirectory(
-    path: string,
-  ): Promise<{ name: string; type: SandboxFileStat["type"] }[]>;
-  mkdir(path: string, options?: { recursive?: boolean }): Promise<void>;
-  rename(source: string, destination: string): Promise<void>;
-  remove(
-    path: string,
-    options?: { recursive?: boolean; force?: boolean },
-  ): Promise<void>;
-};
-
-export type SandboxContainerApi = InvokeHandle & {
-  readonly running: Promise<boolean>;
-  readonly images: Promise<Record<string, string>>;
-  start(options?: SandboxContainerStartOptions): Promise<void>;
-  monitor(): Promise<void>;
-  destroy(reason?: string): Promise<void>;
-  signal(signo: number): Promise<void>;
-  setInactivityTimeout(durationMs: number): Promise<void>;
-  snapshotContainer(options?: { name?: string }): Promise<SandboxSnapshot>;
-  inspect(): Promise<{ image: string; labels: Record<string, string> } | null>;
-  invoke(steps: ItxExpression): Promise<any>;
-};
-
 export type ContainerRootApi = {
   start(
     options?: SandboxContainerStartOptions & { callbackFacet?: string },
@@ -1097,55 +933,12 @@ export type ContainerRootApi = {
     },
   ): Promise<{ exitCode: number; stdout: Uint8Array; stderr: Uint8Array }>;
   invoke(steps: ItxExpression): Promise<any>;
-  snapshotContainer(options?: { name?: string }): Promise<SandboxSnapshot>;
+  snapshotContainer(options?: { name?: string }): Promise<{ id: string; size: number; name?: string }>;
   defaults(env: Record<string, string>): Promise<void>;
   imageOf(name?: string): Promise<string>;
   usedAt(): Promise<number | null>;
   portOpen(port: number): Promise<boolean>;
   getTcpPort(port: number): { fetch(request: Request): Promise<Response> };
-};
-
-export type SandboxHandle = InvokeHandle & {
-  start(options?: SandboxStartOptions): Promise<void>;
-  exec(
-    command: string[],
-    options?: {
-      cwd?: string;
-      env?: Record<string, string>;
-      user?: string;
-      stdin?: string | Uint8Array;
-      timeoutMs?: number;
-    },
-  ): Promise<{ exitCode: number; stdout: Uint8Array; stderr: Uint8Array }>;
-  startJob(
-    command: string[],
-    options?: {
-      key?: string;
-      cwd?: string;
-      env?: Record<string, string>;
-      user?: string;
-    },
-  ): Promise<{ job: string; key?: string; log: string; exitFile: string }>;
-  files: SandboxFilesApi;
-  container: SandboxContainerApi;
-  exposePort(
-    port: number,
-    options: { name: string; command?: string[]; public?: boolean },
-  ): Promise<{ port: number; name: string; url: string; public: boolean }>;
-  unexposePort(port: number): Promise<{ port: number; name: string | null }>;
-  getExposedPorts(): Promise<
-    {
-      port: number;
-      name: string;
-      url: string;
-      public: boolean;
-      command?: string[];
-    }[]
-  >;
-  configure(settings: {
-    idleAfterMs?: number;
-  }): Promise<{ idleAfterMs: number }>;
-  append(...events: StreamEventInput[]): Promise<StreamEvent[]>;
 };
 
 export type ContextListOptions = {
@@ -1521,11 +1314,9 @@ export interface IterateContextApi {
   ): Promise<{ [Symbol.dispose](): void; lendEnded(): Promise<string> }>;
   run(script: string, options?: { turn?: string; session?: string }): Promise<unknown>;
   repos: EntityCollectionApi<RepoHandle>;
-  sandboxes: EntityCollectionApi<SandboxHandle>;
   container: ContainerRootApi;
   ai: ItxAiApi;
   browser: CfBrowserApi;
-  images: CfImagesApi;
   cfArtifacts: CfArtifactsApi;
   git: {
     commitFiles(input: {
@@ -1575,12 +1366,4 @@ export interface IterateContextApi {
   webhooks: {
     endpoint(options: WebhookEndpointOptions): Promise<WebhookEndpoint>;
   };
-  connectToMcp(
-    url: string,
-    options?: McpConnectOptions,
-  ): Promise<McpConnectionApi>;
-  connectToCapnweb(
-    url: string,
-    options?: CapnwebConnectOptions,
-  ): Promise<CapnwebConnectionApi>;
 }

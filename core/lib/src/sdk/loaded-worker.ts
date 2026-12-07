@@ -21,7 +21,6 @@ import {
 } from "./call-with-cause.ts";
 import { codeFailedFact, scrubbedError, type CodeFailedWhere } from "./code-failed.ts";
 import { itxScope } from "./itx-scope.ts";
-import { callMcpTarget } from "./mcp.ts";
 import type {
   ItxEntrypointService,
   MemberRunOptions,
@@ -134,16 +133,6 @@ function recordCodeFailed(
     reportIssue("config.code-failed", error);
   }
 }
-
-const STATELESS_PLATFORM_METHODS = new Set([
-  "fetch",
-  "deliverEvent",
-  "processEvent",
-  "processMindEvent",
-  "callWithCause",
-  "mcpCall",
-  "openShare",
-]);
 
 export function personAnswerOf(answer: unknown, call: string): unknown {
   if (answer === undefined) return undefined;
@@ -378,37 +367,6 @@ export function hosts(code: Record<string, unknown>): {
                 "this thing is shared only by a share/created that a member signed",
               );
             return walkUnderCause(target, cause, [["open", opened]], callerPath, onBehalfOf);
-          }
-          if (first[0] === "mcpCall") {
-            const [, targetMethod, targetArgs, method, args] = first as [
-              string,
-              string,
-              unknown[],
-              string,
-              unknown[],
-            ];
-            if (STATELESS_PLATFORM_METHODS.has(targetMethod))
-              throw new Error(
-                `${targetMethod} is the platform's method, and answers no MCP server`,
-              );
-            return walkUnderCause(
-              {
-                mcp() {
-                  return callMcpTarget(
-                    target,
-                    RpcTarget.prototype,
-                    targetMethod,
-                    targetArgs,
-                    method,
-                    args,
-                  );
-                },
-              },
-              cause,
-              [["mcp"]],
-              callerPath,
-              onBehalfOf,
-            );
           }
         }
         return walkUnderCause(target, cause, steps, callerPath, onBehalfOf);

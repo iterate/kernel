@@ -74,29 +74,11 @@ async function platformModules() {
   return { modules, imports };
 }
 
-/** `iterate/client` as one module for a browser, zod and all (iterate/mind-ingress `CLIENT_MODULE_PATH`). */
-async function clientModule() {
-  const bundled = await esbuild({
-    entryPoints: [createRequire(import.meta.url).resolve("iterate/client")],
-    bundle: true,
-    format: "esm",
-    platform: "browser",
-    target: "es2022",
-    minify: true,
-    write: false,
-  });
-  return bundled.outputFiles[0]!.text;
-}
-
 export default async function build() {
   mkdirSync(path.join(root, "src/generated"), { recursive: true });
   writeFileSync(
     path.join(root, "src/generated/platform-modules.js"),
     `export default ${JSON.stringify(await platformModules())};\n`,
-  );
-  writeFileSync(
-    path.join(root, "src/generated/client-module.js"),
-    `export default ${JSON.stringify(await clientModule())};\n`,
   );
 }
 

@@ -24,7 +24,6 @@
   },
   "exports": {
     "./sdk": "./src/sdk/index.ts",
-    "./client": "./src/client/live-state.ts",
     "./api": "./src/api.ts",
     "./lib": "./src/lib.ts",
     "./expression": "./src/expression.ts",
@@ -65,10 +64,6 @@
       "./sdk": {
         "types": "./dist/sdk.d.mts",
         "import": "./dist/sdk.mjs"
-      },
-      "./client": {
-        "types": "./dist/client.d.mts",
-        "import": "./dist/client.mjs"
       },
       "./api": {
         "types": "./dist/api.d.mts",

@@ -28,7 +28,6 @@ export default defineConfig([
   {
     entry: {
       sdk: "src/sdk/index.ts",
-      client: "src/client/live-state.ts",
       api: "src/api.ts",
       lib: "src/lib.ts",
       expression: "src/expression.ts",
