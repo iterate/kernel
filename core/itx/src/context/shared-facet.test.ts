@@ -198,8 +198,6 @@ test("pinned facet is skipped by unclaimed sweep and keeps Residency.busy() unti
     facetHost: host,
     rpcStubs: { hasBorrowedRpcStubs: () => false, returnBorrowedRpcStubs: () => {} },
     connections: {
-      holdsOpenSocket: () => false,
-      keepsOpenSocket: () => false,
       release: () => {},
     },
     scriptRunsInFlight: () => 0,

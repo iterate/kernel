@@ -681,3 +681,167 @@ test(
     }
   },
 );
+
+test(
+  "loaded facet DO holds capnweb WebSocket across RPCs, pipelines InvokeHandle, and refuses guarded steps",
+  { timeout: 30_000 },
+  async () => {
+    const platform = (await import("../generated/platform-modules.js")).default as {
+      modules: Record<string, string>;
+    };
+    const hostScript = `
+      import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+      import { RpcTarget, newWebSocketRpcSession } from "./node_modules/capnweb.js";
+
+      const PLATFORM = ${JSON.stringify(platform.modules)};
+      const AUTHOR = \`
+        import { RpcTarget } from "cloudflare:workers";
+        import { newWebSocketRpcSession } from "./node_modules/capnweb.js";
+        import { InvokeHandle, walkStepsOnRpcStub } from "./node_modules/iterate/expression.js";
+
+        export class CapnwebTestFacet extends RpcTarget {
+          #caps;
+          #session;
+          constructor(caps) { super(); this.#caps = caps; }
+          self() { return this; }
+          processMindEvent() { return "LEAKED"; }
+          openShare() { return "LEAKED"; }
+          deliverEvent() { return "LEAKED"; }
+          processEvent() { return "LEAKED"; }
+          mcpCall() { return "LEAKED"; }
+          fetchAsVisitor() { return "LEAKED"; }
+          async connect(url) {
+            if (!this.#session) {
+              const res = await this.#caps.fetch(new Request(url.replace(/^wss?:/, "https:"), { headers: { upgrade: "websocket" } }));
+              res.webSocket.accept();
+              this.#session = newWebSocketRpcSession(res.webSocket);
+            }
+            const stub = this.#session;
+            return new InvokeHandle((steps) => walkStepsOnRpcStub(stub, steps), { takesTheRest: true });
+          }
+        }
+      \`;
+      const ENTRY = \`
+        import { hosts } from "./node_modules/.platform/loaded-worker.js";
+        import * as mod from "./author.js";
+        const { Stateless, Stateful } = hosts(mod);
+        export { Stateful };
+        export default Stateless;
+      \`;
+
+      class PeerChild extends RpcTarget {
+        greet(who) { return "hello " + who; }
+      }
+      class PeerMain extends RpcTarget {
+        get nested() { return new PeerChild(); }
+      }
+
+      let dials = 0;
+      export class FakeItx extends WorkerEntrypoint {
+        get() { return {}; }
+        async fetch(request) {
+          if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+            dials += 1;
+            const pair = new WebSocketPair();
+            pair[1].accept();
+            newWebSocketRpcSession(pair[1], new PeerMain());
+            return new Response(null, { status: 101, webSocket: pair[0] });
+          }
+          return new Response("ok");
+        }
+      }
+
+      export class ParentDO extends DurableObject {
+        async run() {
+          const worker = this.env.LOADER.get("capnweb-facet-proof", async () => ({
+            compatibilityDate: "${COMPATIBILITY_DATE}",
+            compatibilityFlags: ["nodejs_als"],
+            mainModule: "entry.js",
+            modules: { ...PLATFORM, "author.js": AUTHOR, "entry.js": ENTRY },
+            env: {},
+            globalOutbound: null,
+          }));
+          const cls = worker.getDurableObjectClass("Stateful", {
+            props: { iterateContextName: "/", name: "capnweb", path: "/", export: "CapnwebTestFacet" },
+          });
+          const facet = this.ctx.facets.get("capnweb", () => ({ class: cls }));
+          const itx = this.ctx.exports.FakeItx({ props: {} });
+          const first = await facet.openAndCall(itx, undefined, { chain: "c", depth: 0 }, [["connect", "wss://peer.test"], "nested", ["greet", "workerd"]]);
+          const second = await facet.callWithCause({ chain: "c", depth: 0 }, [["connect", "wss://peer.test"], "nested", ["greet", "again"]]);
+          const handle = await facet.callWithCause({ chain: "c", depth: 0 }, [["connect", "wss://peer.test"]]);
+          const handleIsStub = typeof handle === "function" || (typeof handle === "object" && handle !== null);
+          handle?.[Symbol.dispose]?.();
+          const refused = {};
+          for (const method of ["processMindEvent", "openShare", "deliverEvent", "processEvent", "mcpCall", "fetchAsVisitor"]) {
+            try {
+              await facet.callWithCause({ chain: "c", depth: 0 }, [["self"], [method]]);
+              refused[method] = "ALLOWED";
+            } catch (e) {
+              refused[method] = String(e?.message || e);
+            }
+          }
+          return { first, second, dials, handleIsStub, refused };
+        }
+      }
+
+      export default {
+        async fetch(_req, env) {
+          const id = env.PARENT.idFromName("root");
+          return Response.json(await env.PARENT.get(id).run());
+        },
+      };
+    `;
+
+    const mf = new Miniflare({
+      workers: [
+        {
+          config: {
+            name: "host",
+            compatibilityDate: COMPATIBILITY_DATE,
+            compatibilityFlags: ["nodejs_als", "allow_irrevocable_stub_storage"],
+            manifest: {
+              mainModule: "host.js",
+              modules: {
+                "host.js": { type: "esm" as const, contents: hostScript },
+                ...Object.fromEntries(
+                  Object.entries(platform.modules).map(([p, contents]) => [
+                    p,
+                    { type: "esm" as const, contents },
+                  ]),
+                ),
+              },
+            },
+            env: {
+              PARENT: { type: "durable-object", worker: "host", exportName: "ParentDO" },
+              LOADER: { type: "worker-loader" },
+            },
+            exports: {
+              ParentDO: { type: "durable-object", storage: "sqlite" },
+              FakeItx: { type: "worker" },
+            },
+          },
+        },
+      ],
+    });
+    try {
+      const res = await mf.dispatchFetch("https://host.test/");
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        first: string;
+        second: string;
+        dials: number;
+        handleIsStub: boolean;
+        refused: Record<string, string>;
+      };
+      expect(body.first).toBe("hello workerd");
+      expect(body.second).toBe("hello again");
+      expect(body.dials).toBe(1);
+      expect(body.handleIsStub).toBe(true);
+      for (const [method, msg] of Object.entries(body.refused)) {
+        expect(msg, method).toContain("is the platform's alone");
+      }
+    } finally {
+      await mf.dispose();
+    }
+  },
+);

@@ -71,13 +71,13 @@ test("the parent's bare `itx => null` binds no root of every context either: the
   }
 });
 
-test("a host's root that answers by its context (itx.connectToCapnweb) is no portable root: through a `cd` it runs at the context it is spelled on, for a caller named by the context it came from", async () => {
+test("a host's root that answers by its context (itx.tracing) is no portable root: through a `cd` it runs at the context it is spelled on, for a caller named by the context it came from", async () => {
   const mind = mindWith({});
   for (const entry of [mind.live, mind.loaded]) {
-    expect(await entry("/box/child", "itx.cd('/').connectToCapnweb('u')")).toBe(
-      '/ for /box/child: connectToCapnweb("u")',
+    expect(await entry("/box/child", "itx.cd('/').tracing('u')")).toBe(
+      '/ for /box/child: tracing("u")',
     );
-    expect(await entry("/", "itx.connectToCapnweb('u')")).toBe('/: connectToCapnweb("u")');
+    expect(await entry("/", "itx.tracing('u')")).toBe('/: tracing("u")');
   }
 });
 
@@ -230,8 +230,8 @@ function row(match: string, target: string | null): ItxExpressionRewriteRule {
 // As core/mind-worker/src/itx-host.ts registers them: `secrets` and `kv` at the root alone, and
 // `url`, `webhooks` and `minds` at every context. The harness below builds what each answers.
 const HOST_ROOTS = { secrets: false, kv: false, url: true, webhooks: true, minds: true };
-// core/mind-worker/src/library.ts: a root that only a context's object builds
-const ROOTS_OF_THEIR_CONTEXT = ["connectToCapnweb"];
+// core/mind-worker/src/context/telemetry.ts: a root that only a context's object builds
+const ROOTS_OF_THEIR_CONTEXT = ["tracing"];
 defineItxHost({
   firstPartyFacets: {},
   roots: {

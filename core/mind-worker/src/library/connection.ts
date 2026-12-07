@@ -25,29 +25,3 @@ export function subclassWithMethods<Base extends abstract new (...args: never[])
   }
   return Subclass as unknown as Base;
 }
-
-export async function responseRefusal(response: Response, what: string): Promise<Error> {
-  const reader = response.body?.getReader();
-  let snippet = "";
-  if (reader) {
-    const decoder = new TextDecoder();
-    try {
-      while (snippet.length < 300) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        snippet += decoder.decode(value, { stream: true });
-      }
-    } catch {
-      /* a body that cannot be read adds nothing to the refusal */
-    } finally {
-      reader.cancel().catch(() => undefined);
-    }
-    snippet = snippet.slice(0, 300);
-  }
-  return new Error(`${what} returned ${response.status}${snippet ? `: ${snippet}` : ""}`);
-}
-
-export async function refuseUnlessOk(response: Response, what: string): Promise<Response> {
-  if (response.ok) return response;
-  throw await responseRefusal(response, what);
-}

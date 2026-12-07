@@ -218,8 +218,7 @@ export type AlarmTrace = {
   facetWorkInFlight: number;
   liveFacets: string[];
   borrowedRpcStubs: boolean;
-  libraryHoldsSocket: boolean;
-  libraryKeepsSocket: boolean;
+  facetPinned: boolean;
 };
 
 export type Env = object;
@@ -1582,8 +1581,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       facetWorkInFlight: facets.facetWorkInFlight,
       liveFacets: facets.liveFacetNames.slice(0, 32),
       borrowedRpcStubs: this.#rpcStubs.hasBorrowedRpcStubs(),
-      libraryHoldsSocket: this.#connections.holdsOpenSocket(),
-      libraryKeepsSocket: this.#connections.keepsOpenSocket(),
+      facetPinned: this.#facetHost.hasPinnedFacet(),
     };
     // Not through `append`: a trace is not activity, and must never fail an alarm pass.
     try {

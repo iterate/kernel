@@ -26,7 +26,7 @@ type ResidencyDeps = {
     "snapshot" | "resetUnclaimedLoadedFacets" | "startFacetsTheLastIncarnationRan" | "hasPinnedFacet"
   >;
   rpcStubs: Pick<RpcStubDirectory, "hasBorrowedRpcStubs" | "returnBorrowedRpcStubs">;
-  connections: Pick<Connections, "holdsOpenSocket" | "keepsOpenSocket" | "release">;
+  connections: Pick<Connections, "release">;
   scriptRunsInFlight: () => number;
   reconcileAlarm: () => void;
   inboundCallsHeldChanged: () => void;
@@ -84,8 +84,7 @@ export class Residency {
   pinCallEnded(): void {
     this.#pinCallsInFlight -= 1;
     if (this.#pinCallsInFlight > 0) return;
-    if (!this.#deps.rpcStubs.hasBorrowedRpcStubs() && !this.#deps.connections.holdsOpenSocket())
-      return;
+    if (!this.#deps.rpcStubs.hasBorrowedRpcStubs()) return;
     this.#pinReleaseTimer = setTimeout(() => {
       this.#pinReleaseTimer = undefined;
       this.#releasePins();
@@ -125,7 +124,6 @@ export class Residency {
     return (
       this.#workInFlight() > 0 ||
       this.#pinReleaseTimer !== undefined ||
-      this.#deps.connections.keepsOpenSocket() ||
       this.#deps.facetHost.hasPinnedFacet()
     );
   }
