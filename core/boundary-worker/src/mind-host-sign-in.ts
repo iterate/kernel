@@ -4,26 +4,21 @@ export type MindHostCaller = "member" | "non-member" | "anonymous";
 
 type RequestShape = Pick<Request, "method" | "url" | "headers">;
 
-// The session cookie counts on a write or a WebSocket upgrade only from the host's own origin (an
-// absent Origin passes); a browser never sends a bearer on its own, so one always counts.
+export const isWebSocketUpgrade = (request: Pick<Request, "headers">) =>
+  request.headers.get("upgrade")?.toLowerCase() === "websocket";
+
 export function mindHostCallerOf(input: {
   authorization: { via: "bearer" | "cookie"; reachesMind: boolean } | null;
   request: RequestShape;
 }): MindHostCaller {
   const { authorization, request } = input;
   if (!authorization) return "anonymous";
-  const isWebSocketUpgrade = request.headers.get("upgrade")?.toLowerCase() === "websocket";
-  const isWrite = isWebSocketUpgrade || !["GET", "HEAD", "OPTIONS"].includes(request.method);
+  const isWrite = isWebSocketUpgrade(request) || !["GET", "HEAD", "OPTIONS"].includes(request.method);
   if (authorization.via === "cookie" && isWrite && !isSameOriginBrowserRequest(request))
     return "anonymous";
   return authorization.reachesMind ? "member" : "non-member";
 }
 
-// Only `Bearer realm="iterate"` is the platform's challenge. A 401 for a signed-in person at a
-// page that asks for anyone signed in passes. A member's starts no sign-in either: it would bring
-// the same session back. Their page load gets `app-refused`, a page that says the app's code
-// refused them; any other request of theirs gets the app's answer. `sign-in`: the mind's own
-// sign-in, on this host.
 export function mindHostSignInAnswerOf(input: {
   answer: Pick<Response, "status" | "headers">;
   request: RequestShape;
@@ -36,7 +31,7 @@ export function mindHostSignInAnswerOf(input: {
   if (caller === "member") return isDocumentNavigation(request) ? "app-refused" : null;
   if (challenge.scope === "identity" && caller === "non-member") return null;
   if (isDocumentNavigation(request)) return caller === "non-member" ? "not-a-member" : "sign-in";
-  // 403, not 401: a 401 would send an OAuth client to authorize again, for the same token.
+  // 403, not 401: a 401 would send an OAuth client to authorize again for the same token.
   if (caller === "non-member")
     return new Response("This session cannot access this mind\n", { status: 403 });
   return null;
@@ -48,15 +43,12 @@ const AUTH_PARAM = new RegExp(
 );
 const AUTH_SCHEME = new RegExp(`^(${TOKEN})(?:[ \\t]+[A-Za-z0-9._~+/-]+=*[ \\t]*(?=,|$))?`);
 
-type Challenge = { scope: string };
-
-// RFC 9110 §11.6.1's challenge list. Past where a value stops parsing it holds no challenge of ours.
-function iterateSignInChallengeOf(header: string | null): Challenge | null {
+function iterateSignInChallengeOf(header: string | null): { scope: string } | null {
   let rest = header || "";
   let scheme: string | null = null;
   let realm = false;
   let scope = "";
-  const ours = (): Challenge | null => (scheme === "bearer" && realm ? { scope } : null);
+  const ours = () => (scheme === "bearer" && realm ? { scope } : null);
   for (;;) {
     rest = rest.replace(/^[\s,]+/, "");
     if (!rest) return ours();
@@ -82,8 +74,7 @@ function iterateSignInChallengeOf(header: string | null): Challenge | null {
 }
 
 function isDocumentNavigation(request: RequestShape): boolean {
-  if (!["GET", "HEAD"].includes(request.method)) return false;
-  if (request.headers.get("upgrade")?.toLowerCase() === "websocket") return false;
+  if (!["GET", "HEAD"].includes(request.method) || isWebSocketUpgrade(request)) return false;
   const mode = request.headers.get("sec-fetch-mode");
   const destination = request.headers.get("sec-fetch-dest");
   if (!mode && !destination) return (request.headers.get("accept") ?? "").includes("text/html");

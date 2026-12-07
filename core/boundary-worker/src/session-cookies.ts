@@ -2,15 +2,10 @@ import { cookieTrimmed, cookieValueOf } from "iterate/lib";
 
 export const HOST_SESSION_COOKIE = "__Host-iterate-session";
 export const FLOW_COOKIE = "__Host-iterate-sign-in";
-/** Set by a sign-out on this host, until the next sign-in here: that sign-in asks the issuer for
- *  its account chooser, so that a person who signed out can come back as someone else. */
 export const SIGNED_OUT_COOKIE = "__Host-iterate-signed-out";
-
-/** The verifier of a host code's challenge, between its begin and its redeem (./host-session.ts). */
 export const HOST_CODE_COOKIE = "__Host-iterate-host-code";
 
-/** The boundary's own cookie names. Each is a `__Host-` name, as every cookie the platform sets
- *  is (the test pins these): ./stamp.ts `cookiesNamingNoSecret` rests on that. */
+// Every platform cookie uses `__Host-`; `withoutOutsidePlaceholders` relies on it.
 export const PLATFORM_COOKIE_NAMES = [
   HOST_SESSION_COOKIE,
   FLOW_COOKIE,
@@ -44,7 +39,6 @@ export function appCookiesOf(cookieHeader: string | null): string | null {
 export const setsSessionCookie = (setCookie: string) =>
   isSessionCookie(cookieTrimmed(setCookie.slice(0, setCookie.indexOf("="))));
 
-// `SameSite=Lax`: the issuer's redirect back is a top-level navigation from another host, and must
-// carry the flow's cookie.
+// `SameSite=Lax` so the issuer's redirect back carries the flow cookie.
 export const cookie = (name: string, value: string, maxAgeSeconds: number) =>
   `${name}=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`;

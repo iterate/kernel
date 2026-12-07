@@ -29,20 +29,16 @@ import { ITERATE_CAUSE_HEADER } from "iterate/lib";
 import { type MindHostCaller, mindHostCallerOf } from "./mind-host-sign-in.ts";
 import { appCookiesOf, sessionTokenOf } from "./session-cookies.ts";
 
-/** Our mark's header name as iterated header names are: lowercase. */
 const CAUSE_HEADER = ITERATE_CAUSE_HEADER.toLowerCase();
 
-export type Stamped = {
+type Stamped = {
   forwarded: Request;
   caller: MindHostCaller;
   email: string | null;
   answer?: Response;
-  /** A checked mind's request: no app's 401 becomes a sign-in page for it (./host-session.ts). */
   byMind?: true;
 };
 
-/** `route`: the part of the control plane the request is for, or null on a hostname of the mind's
- *  own (./http.ts `isControlPlaneRequest`). */
 export async function stampedRequest(
   request: Request,
   {
@@ -55,9 +51,6 @@ export async function stampedRequest(
     config: Pick<MindConfig, "controlPlaneHostname">;
   },
 ): Promise<Stamped> {
-  // Only the boundary stamps `x-itx-*`, and what it forwards to trusts the stamp: drop whatever a
-  // caller sent. Iterated header names are lowercase. A signed statement never reaches the code,
-  // nor does a caller's mark (the mind's own request gets its own back: ./http.ts `ownStamped`).
   const headers = new Headers(
     [...request.headers].filter(
       ([name]) =>
@@ -73,47 +66,39 @@ export async function stampedRequest(
         : mindMcpUrlOf(config.controlPlaneHostname);
     const metadataUrl = protectedResourceMetadataUrlOf(resource);
     if (url.href.split("?")[0] === metadataUrl) {
-      const answer =
-        request.method === "GET"
-          ? protectedResourceDocument(resource, controlPlaneOriginOf(config))
-          : new Response("Method not allowed\n", { status: 405 });
       return {
         forwarded: new Request(request, { headers }),
         caller: "anonymous",
         email: null,
-        answer,
+        answer:
+          request.method === "GET"
+            ? protectedResourceDocument(resource, controlPlaneOriginOf(config))
+            : new Response("Method not allowed\n", { status: 405 }),
       };
     }
-    // The control-plane hostname is not the mind's: the mind gets no cookie and no credential.
     headers.delete("cookie");
     headers.delete("authorization");
-    // A key's token is no member's: it gets no principal, so nothing that asks for one takes it.
     const identity = bearer ? await auth.whoIs(bearer, resource) : null;
     if (identity && !identity.provide) stamp(headers, identity);
-    // The boundary answers the RFC 9728 documents and this 401 itself, so a hostile mind cannot
-    // send a client to another issuer. The API's own address is a session that the boundary ends
-    // (./http.ts), and under `/api/` the rest is the mind's (signed URLs, webhooks).
-    const needsCaller = route === "mcp";
     // Read before `forwarded` is made: a new Request takes this one's body.
     const probe = route === "mcp" && !identity && (await isDiscoverProbe(request));
     return {
       forwarded: new Request(request, { headers }),
       caller: identity && !identity.provide ? "member" : "anonymous",
       email: identity?.principal.email || null,
-      ...(needsCaller &&
+      ...(route === "mcp" &&
         !identity && {
           answer: bearerChallenge(
             metadataUrl,
             Boolean(bearer),
-            route === "mcp" ? mcpHelp(request, config) : null,
+            mcpHelp(request, config),
             probe ? 400 : 401,
           ),
         }),
     };
   }
   if (route === "secrets") {
-    // A write counts a cookie only from the control-plane hostname's own origin: a mind hostname is
-    // same-site, so the issuer's cookie rides its form posts too.
+    // Mind hosts are same-site with the control plane, so require exact origin on writes.
     const write = request.method !== "GET" && request.method !== "HEAD";
     const ownOrigin = request.headers.get("origin") === controlPlaneOriginOf(config);
     const session =
@@ -144,16 +129,9 @@ export async function stampedRequest(
   const statement = request.headers.get(ITERATE_STATEMENT_HEADER);
   if (statement) return mindStamped(request, headers, statement, auth, config);
 
-  // An app's own script may send a bearer of its own beside the session cookie. GIT SENDS ITS
-  // CREDENTIAL AS BASIC, and before 2.46 knows no other way: a token as the password of Basic is
-  // read as a bearer is, whatever the username says (tools/cli/src/git.ts hands git one).
   const session = sessionTokenOf(request);
   const presented = bearer || basicPasswordOf(request.headers);
   const byBearer = presented ? await auth.whoIs(presented, url.origin) : null;
-  // A MELD'S TOKEN (iterate/simple-identity) is another mind's own, stamped as a mind's signed
-  // request is: `ITX_MIND_HEADER` alone, and neither the token nor a session reaches the app. A
-  // token of this mind's issuer has three parts; any other bearer is the app's own and asks
-  // nobody.
   if (presented && !byBearer && /^[^:\s]+:[^:\s]+:[^:\s]+$/.test(presented)) {
     const meld = await auth.mindOfToken(presented);
     if (meld) {
@@ -170,9 +148,6 @@ export async function stampedRequest(
     }
   }
   const tokenIdentity = byBearer || (session ? await auth.whoIs(session, url.origin) : null);
-  // A PERSON'S TOKEN SAYS HOW THE PERSON SIGNED IN (iterate/workers `TokenIdentity.method`), and
-  // the stamp carries it to the app (iterate/sdk `auth.person`). A token that says none is no
-  // person's, and stamps nobody.
   const identity = tokenIdentity?.method
     ? { ...tokenIdentity, method: tokenIdentity.method }
     : null;
@@ -184,19 +159,17 @@ export async function stampedRequest(
     request,
   });
   setAppCookies(headers, request.headers.get("cookie"));
-  // a token of ours never reaches the app; one that did not verify may be the app's own
+  // Unverified Authorization may be the app's own credential; only strip ours.
   if (byBearer) headers.delete("authorization");
   if (identity && caller !== "anonymous") {
     const person = personOf(
       identity.principal.actor,
       identity.principal.email || "",
-      // a guest's is the one they typed, which is all they have
       identity.name || nameInEmail(identity.principal.email || ""),
       identity.method,
       identity.mind,
     );
     headers.set(ITX_PERSON_HEADER, stampJsonOf(person));
-    // when the sign-in ends, member or not: a person's socket (sdk/auth.ts `personItx`) ends then
     headers.set(ITX_EXPIRES_HEADER, String(identity.expiresAt));
     if (caller === "member") stamp(headers, identity);
   }
@@ -208,10 +181,6 @@ export async function stampedRequest(
   };
 }
 
-/** THE STAMP OF A PERSON: a guest's and another mind's member's have no address, whatever else
- *  the token says, so no reader of the stamp takes them for a person with one (iterate/principal
- *  `Guest`, `MindPerson`). A member of another mind has the mind that vouched for them, or no
- *  stamp: a token that says "mind" and names none is a defect. */
 function personOf(
   userId: string,
   email: string,
@@ -227,9 +196,6 @@ function personOf(
   return { userId, email, name, method };
 }
 
-/** A MIND'S SIGNED REQUEST (core/auth-worker/src/mind-fetch.ts): stamped in `ITX_MIND_HEADER`
- *  alone, or a 401 of the boundary's own; a check that throws is a 503. The statement decides
- *  alone: no bearer and no session is read, and neither reaches the app. */
 async function mindStamped(
   request: Request,
   headers: Headers,
@@ -237,8 +203,6 @@ async function mindStamped(
   auth: AuthService,
   config: Pick<MindConfig, "controlPlaneHostname">,
 ): Promise<Stamped> {
-  // with the filtered headers, so no path hands on what the filter took off; built on a refusal
-  // alone, since a copy takes the body
   const refusedWith = (answer: Response): Stamped => ({
     forwarded: new Request(request, { headers }),
     caller: "anonymous",
@@ -247,7 +211,6 @@ async function mindStamped(
   });
   if (statement.length > STATEMENT_HEADER_MAX_CHARACTERS)
     return refusedWith(mindRefusal("the statement is too long"));
-  // hashed, so no print of the keys shows a statement; with this stack's hostname
   const key = await statementHashOf(
     `${config.controlPlaneHostname}\n${request.method}\n${request.url}\n${statement}`,
   );
@@ -272,11 +235,9 @@ async function mindStamped(
     );
   }
   if ("refused" in checked) return refusedWith(mindRefusal(checked.refused));
-  // the clock again, after the await
   if (Date.now() >= checked.expiresAt * 1000)
     return refusedWith(mindRefusal("the statement has expired"));
   remember(key, checked);
-  // a member's token cannot be told from the app's own without a lookup
   setAppCookies(headers, request.headers.get("cookie"));
   headers.delete("authorization");
   headers.set(ITX_MIND_HEADER, JSON.stringify(checked.principal));
@@ -289,8 +250,7 @@ async function mindStamped(
   };
 }
 
-/** The cookie header AS IT GOES TO THE APP: the reserved cookies out, then read again as egress
- *  reads it, since what is left may be a Basic credential (`withoutOutsidePlaceholders`). */
+// Re-check after stripping reserved cookies: what remains can form a Basic secret placeholder.
 function setAppCookies(headers: Headers, cookieHeader: string | null) {
   const kept = appCookiesOf(cookieHeader);
   if (kept && !headerNamesASecret(kept)) headers.set("cookie", kept);
@@ -305,7 +265,6 @@ type MindStamp = Exclude<
   { refused: string }
 >;
 
-/** What this isolate stamped, so a warm request calls no auth Worker; no refusal is kept. */
 const stampsHere = new Map<string, { stamp: MindStamp }>();
 function remember(key: string, stamp: MindStamp) {
   if (stampsHere.has(key)) return;
@@ -313,16 +272,10 @@ function remember(key: string, stamp: MindStamp) {
   if (stampsHere.size > 1_000) stampsHere.delete(stampsHere.keys().next().value ?? "");
 }
 
-/** THE BEARER TOKEN OF A REQUEST'S `Authorization` HEADER, or undefined when the header is absent
- *  or of another scheme. The scheme's name is matched in any case (RFC 9110 section 11.1): a
- *  client that writes `bearer` sent the same credential. */
 export const bearerOf = (headers: Headers) =>
   headers.get("authorization")?.match(/^Bearer +(.+)$/i)?.[1];
 
-/** THE PASSWORD OF A REQUEST'S BASIC CREDENTIAL (RFC 7617: base64 of `user:password`, split at
- *  the first colon), or undefined when the header is absent, of another scheme, or not such a
- *  pair. */
-export function basicPasswordOf(headers: Headers): string | undefined {
+function basicPasswordOf(headers: Headers): string | undefined {
   const encoded = headers.get("authorization")?.match(/^Basic +([A-Za-z0-9+/]+=*)$/i)?.[1];
   if (!encoded) return undefined;
   try {
@@ -340,7 +293,6 @@ function stamp(headers: Headers, identity: TokenIdentity) {
   headers.set(ITX_EXPIRES_HEADER, String(identity.expiresAt));
 }
 
-/** Tells a document the boundary served from one a hostile mind serves (the smoke check reads it). */
 const SERVED_BY_HEADER = "x-iterate-served-by";
 
 const protectedResourceDocument = (resource: string, issuer: string) =>
@@ -348,24 +300,21 @@ const protectedResourceDocument = (resource: string, issuer: string) =>
     headers: { "cache-control": "no-store", [SERVED_BY_HEADER]: "boundary" },
   });
 
-// `invalid_token` when a bearer came and is not live, so a client signs in again (RFC 6750 §3.1).
 const bearerChallenge = (
   metadataUrl: string,
   invalid: boolean,
-  help: { body: string; type: string } | null,
+  help: { body: string; type: string },
   status = 401,
 ) =>
-  new Response(help?.body || "Sign in to use this mind\n", {
+  new Response(help.body, {
     status,
     headers: {
       "WWW-Authenticate": `Bearer ${invalid ? 'error="invalid_token", ' : ""}resource_metadata="${metadataUrl}"`,
-      ...(help && { "content-type": help.type }),
+      "content-type": help.type,
     },
   });
 
-// An MCP client of the 2026-07-28 era probes with `server/discover` first, and a 401 there ends
-// with an SDK error that drops the body. A 400 makes it fall back to `initialize`, whose 401 starts
-// OAuth for a client that signs in, and puts this body in the error of one that does not.
+// Return 400 to `server/discover` so MCP clients fall back to `initialize` (whose 401 starts OAuth).
 async function isDiscoverProbe(request: Request) {
   if (request.method !== "POST") return false;
   const body = (await request
@@ -375,15 +324,9 @@ async function isDiscoverProbe(request: Request) {
   return body?.method === "server/discover";
 }
 
-// Claude Code runs a `headersHelper` under `sh -c`, so `$PPID` is the session's process, whose
-// file under `sessions/` names the session (Claude Code 2.1.292, 5 Dec 2026). A session that a
-// bridge started sets `ITERATE_SESSION` to its agent's path, which is not `/agents/claude/<id>`
-// (bridges claude-code-bridge hooks.ts `sessionSettings`). The header names its context
-// (core/mind-worker mcp.ts `mcpSessionOf`). No single quote: the help wraps it in one.
+// No single quotes: `mcpHelp` wraps this in single quotes for `claude mcp add-json`.
 export const SESSION_HEADER_HELPER = `s="$ITERATE_SESSION"; if [ -z "$s" ]; then f="\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$PPID.json"; id=$(sed -n "s/.*\\"sessionId\\":\\"\\([^\\"]*\\)\\".*/\\1/p" "$f" 2>/dev/null); if [ -n "$id" ]; then s="/agents/claude/$id"; fi; fi; if [ -n "$s" ]; then echo "{\\"x-iterate-session\\":\\"$s\\"}"; else echo {}; fi`;
 
-// A standard client reads only the header. A person who opens the address gets a page, and an
-// agent whose client does not sign in reads the body, so each says how to connect.
 function mcpHelp(request: Request, config: Pick<MindConfig, "controlPlaneHostname">) {
   const origin = controlPlaneOriginOf(config);
   const mcp = mindMcpUrlOf(config.controlPlaneHostname);
@@ -417,18 +360,9 @@ An iterate agent, whose itx.connectToMcp does not sign in, connects in five step
   };
 }
 
-/** No `allow-same-origin`: nothing a mind document loads is this origin's. */
+// No `allow-same-origin` and forced attachment: control-plane origin holds issuer/secret forms.
 const MIND_ANSWER_CSP =
   "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads";
-
-// The control-plane hostname is the issuer's and the secret form's origin, and the mind may be
-// hostile: no cookie, a sandbox, and never a page (a page could copy the secret form), so an attachment.
-export function httpsRedirect(request: Request): Response | undefined {
-  const url = new URL(request.url);
-  if (url.protocol !== "http:") return undefined;
-  url.protocol = "https:";
-  return Response.redirect(url.href, 308);
-}
 
 export function confinedAnswer(answer: Response): Response {
   if (answer.webSocket) return socketAnswer(answer);
@@ -439,7 +373,6 @@ export function confinedAnswer(answer: Response): Response {
     disposition ? disposition.replace(/^[^;]*/, "attachment") : "attachment",
   );
   headers.delete("set-cookie");
-  // one would sign every member out, the other would widen a service worker's reach
   headers.delete("clear-site-data");
   headers.delete("service-worker-allowed");
   headers.set("content-security-policy", MIND_ANSWER_CSP);
@@ -451,7 +384,7 @@ export function confinedAnswer(answer: Response): Response {
   });
 }
 
-// A handshake's answer may set cookies (RFC 6455): only the socket and its subprotocol reach the browser.
+// Handshake responses may set cookies; forward only the socket and subprotocol.
 export function socketAnswer(answer: Response): Response {
   const protocol = answer.headers.get("sec-websocket-protocol");
   return new Response(null, {

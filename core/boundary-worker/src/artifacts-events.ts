@@ -1,12 +1,8 @@
-// Pure (binds nothing, calls nobody) and one file, like ./mail-outcomes.ts.
 import { z } from "zod";
 import type { CloudflareEventRow } from "./cloudflare-events.ts";
 
-/** Each push keeps this many of its commits; the payload keeps Cloudflare's count of all. */
 const MAX_COMMITS = 50;
-/** git's oid for "no commit": the `before` of a new ref, the `after` of a deleted one. */
 const ZERO_OID = "0".repeat(40);
-
 const Text = z.string().nullable().catch(null);
 const Person = z.object({ name: z.string(), email: z.string() }).nullable().catch(null);
 const Commit = z.object({
@@ -19,9 +15,18 @@ const Commit = z.object({
   parents: z.array(z.string()).catch([]),
 });
 
-/** One Artifacts repo event as Cloudflare puts it on the queue (Artifacts docs, "Event
- *  subscriptions"). Only the type, the namespace and the repo name are required: every other
- *  field is read when it is there. */
+const EMPTY_PAYLOAD = {
+  ref: null,
+  before: null,
+  after: null,
+  commits: [] as unknown[],
+  totalCommitsCount: null,
+  commitsTruncated: null,
+  tokenId: null,
+  scope: null,
+  expiresAt: null,
+};
+
 const RepoEvent = z.object({
   type: z.enum([
     "cf.artifacts.repo.pushed",
@@ -43,37 +48,18 @@ const RepoEvent = z.object({
       scope: Text,
       expiresAt: Text,
     })
-    .catch({
-      ref: null,
-      before: null,
-      after: null,
-      commits: [],
-      totalCommitsCount: null,
-      commitsTruncated: null,
-      tokenId: null,
-      scope: null,
-      expiresAt: null,
-    }),
+    .catch(EMPTY_PAYLOAD),
   metadata: z.object({ eventTimestamp: Text }).catch({ eventTimestamp: null }),
 });
 
-/** The context path of an Artifacts repo: the inverse of core/mind-worker's `repoArtifactName`
- *  (src/context/cf-artifacts.ts), which joins a path's segments with `--`. A name with three or
- *  more dashes in a row has more than one path (`a---b` is `/a-/b` and `/a/-b`), so it has none
- *  here. Null for a name that no path gives. */
-export function repoPathOf(repoName: string): string | null {
+// Inverse of repoArtifactName (`--` joins segments): `---` is ambiguous (`/a-/b` vs `/a/-b`).
+function repoPathOf(repoName: string): string | null {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(repoName) || repoName.includes("---")) return null;
   const segments = repoName.split("--");
   if (segments.some((segment) => segment === "")) return null;
   return `/${segments.join("/")}`;
 }
 
-/** The rows of the table (./cloudflare-events.ts) for the Artifacts events of one repo: each
- *  becomes a fact on the repo's own context. The stack's queue gets the events of its own
- *  subscriptions alone, and each names a repo of the stack's own namespace, so no row asks which
- *  namespace an event is from. The fact's idempotency key is made from the message alone, so a
- *  redelivery lands nothing new. A clone or a fetch with no event time has nothing that tells two
- *  of them apart: it makes nothing. */
 export const artifactsRows: Record<string, CloudflareEventRow> = Object.fromEntries(
   RepoEvent.shape.type.options.map((type) => [type, artifactsRow]),
 );
@@ -82,8 +68,7 @@ function artifactsRow(body: unknown): ReturnType<CloudflareEventRow> {
   const parsed = RepoEvent.safeParse(body);
   if (!parsed.success) return null;
   const { type, source, payload, metadata } = parsed.data;
-  // A write token is a right to publish the mind with a push. A read token's making is no fact:
-  // the mind's own reads make several a minute.
+  // Ignore read tokens: the mind's own reads mint several per minute.
   if (type === "cf.artifacts.repo.token.created" && payload.scope !== "write") return null;
   const path = repoPathOf(source.repoName);
   if (!path) return null;
@@ -136,16 +121,10 @@ function pushedPayload(payload: z.infer<typeof RepoEvent>["payload"]) {
     totalCommitsCount: payload.totalCommitsCount,
     commitsTruncated: truncated,
     forced,
-    // the commit a force push left behind: push it back to bring back what it held
     ...(forced && { leftBehind: payload.before }),
   };
 }
 
-/** Whether a push moved its ref to a commit that does not hold the old one: a force push, which
- *  leaves the old commit and every commit after it behind. Cloudflare's message lists the new
- *  tip's history, so the old commit is a parent in that list unless the push was forced. A new
- *  ref or a deleted one is no force push. With a cut list that does not hold the old commit, it
- *  cannot be told: null. */
 function forcedOf(
   before: string | null,
   after: string | null,

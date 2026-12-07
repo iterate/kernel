@@ -1,10 +1,3 @@
-// mind-transport.ts — HOW THE BOUNDARY REACHES THE MIND, by the config's `topology`. The boundary
-// is one build for both: its request policy (./http.ts) and its mail handlers call a
-// `MindTransport`, and this file answers the one that the deploy made bindings for.
-//
-//   full-cloudflare                                    the mind Worker's `Mind` entrypoint, `MIND`
-//   external-mind-connects-into-cloudflare-boundary    the Durable Object `ProvidedMind`
-//                                                      (./provided-mind.ts), `PROVIDED_MIND`
 import type { MindConfig } from "iterate/mind-config";
 import { boundaryConfigOf } from "./config.ts";
 import type { Env } from "./env.ts";
@@ -15,34 +8,38 @@ export function mindTransportOf(env: Env): MindTransport {
   const { topology } = boundaryConfigOf(env);
   if (topology === "full-cloudflare") {
     const mind = bindingOf(env.MIND, "MIND", topology);
-    return {
-      fetch: (request) => mind.fetch(request),
-      append: (path, events, fromAuth) => mind.append(path, events, fromAuth),
-      runAct: (held) => mind.runAct(held),
-      receiveEmail: (mail) => mind.receiveEmail(mail),
-      emailForwardRequest: (wait) => mind.emailForwardRequest(wait),
-      emailForwardClaim: (claim) => mind.emailForwardClaim(claim),
-      api: (who) => mind.api(who),
-    };
+    return { ...baseOf(mind), fetch: (request) => mind.fetch(request) };
   }
-  // one instance: a boundary has one mind
   const provided = bindingOf(env.PROVIDED_MIND, "PROVIDED_MIND", topology).getByName("mind");
   return {
+    ...baseOf(provided),
     fetch: (request) => provided.fetch(markedRequest(request, false)),
-    append: (path, events, fromAuth) => provided.append(path, events, fromAuth),
-    runAct: (held) => provided.runAct(held),
-    receiveEmail: (mail) => provided.receiveEmail(mail),
-    emailForwardRequest: (wait) => provided.emailForwardRequest(wait),
-    emailForwardClaim: (claim) => provided.emailForwardClaim(claim),
-    api: (who) => provided.api(who),
     link: (dial) => provided.fetch(markedRequest(dial, true)),
     appendOrKeep: (path, fact) => provided.appendOrKeep(path, fact),
     linked: (after) => provided.linked(after),
   };
 }
 
-/** A deploy gives the boundary the one binding of its topology (core/alchemy). A missing one is a
- *  broken deploy, and no request can be answered without it. */
+function baseOf(
+  target: Pick<
+    MindTransport,
+    "append" | "runAct" | "receiveEmail" | "emailForwardRequest" | "emailForwardClaim" | "api"
+  >,
+) {
+  return {
+    append: (path: string, events: Parameters<MindTransport["append"]>[1], fromAuth?: boolean) =>
+      target.append(path, events, fromAuth),
+    runAct: (held: Parameters<MindTransport["runAct"]>[0]) => target.runAct(held),
+    receiveEmail: (mail: Parameters<MindTransport["receiveEmail"]>[0]) =>
+      target.receiveEmail(mail),
+    emailForwardRequest: (wait: Parameters<MindTransport["emailForwardRequest"]>[0]) =>
+      target.emailForwardRequest(wait),
+    emailForwardClaim: (claim: Parameters<MindTransport["emailForwardClaim"]>[0]) =>
+      target.emailForwardClaim(claim),
+    api: (who: Parameters<MindTransport["api"]>[0]) => target.api(who),
+  };
+}
+
 function bindingOf<Binding>(
   binding: Binding | undefined,
   name: string,
@@ -52,10 +49,6 @@ function bindingOf<Binding>(
   return binding;
 }
 
-/** `request` for `ProvidedMind`, with the mark that says a dial (./provided-mind.ts
- *  `PROVIDED_MIND_DIAL_HEADER`): set for the dial alone, and removed from everything else,
- *  whatever sent it. A dial keeps what it carried but a caller's stamps, which only the boundary
- *  writes: the object reads the dial's credential as the boundary reads any session's. */
 function markedRequest(request: Request, dial: boolean) {
   const headers = new Headers(
     dial ? [...request.headers].filter(([name]) => !name.startsWith("x-itx-")) : request.headers,

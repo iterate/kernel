@@ -31,17 +31,15 @@ import { z } from "zod";
 import { boundaryConfigOf } from "./config.ts";
 import type { Env } from "./env.ts";
 import { boundaryResponse } from "./http.ts";
+import { isWebSocketUpgrade } from "./mind-host-sign-in.ts";
 import { mindTransportOf } from "./mind-transport.ts";
 import { ownRequestHeaders } from "./own-request.ts";
 
-// The Door is an entrypoint of the boundary Worker, whose `env` holds the mind's binding too.
-/** `provided`: the Door that a mind which runs elsewhere is given (./provided-mind.ts). The stack's
- *  own binding (core/alchemy `DOOR`) sets none. */
 export type DoorProps = { provided?: true };
 
 export class Door extends WorkerEntrypoint<Env, DoorProps> implements DoorService {
   async fetch(request: Parameters<DoorService["fetch"]>[0]) {
-    // Only the Door names a secret in SECRET_USE_HEADER, and only `fetchForMind` signs.
+    // Only the Door sets SECRET_USE_HEADER, and only `fetchForMind` signs.
     const headers = new Headers(request.headers);
     headers.delete(SECRET_USE_HEADER);
     headers.delete(ITERATE_STATEMENT_HEADER);
@@ -56,19 +54,12 @@ export class Door extends WorkerEntrypoint<Env, DoorProps> implements DoorServic
       headers.set(SECRET_USE_HEADER, paths[0]);
       return this.env.SECRET_USE.fetch(new Request(outbound, { headers }));
     }
-    // A hostname of one of the mind's zones is the mind's own. No answer keeps a facts header: the
-    // mind would append what it says.
     const url = new URL(outbound.url);
-    const ownZone = zoneOf(boundaryConfigOf(this.env), url.hostname);
-    if (!ownZone) return withFacts(await fetchLeavingTheStack(this.env, outbound), []);
-    // The boundary's handler refuses a hostname that ends with a dot (421): the mind's own
-    // request goes in as the same DNS name without it.
+    if (!zoneOf(boundaryConfigOf(this.env), url.hostname))
+      return withFacts(await fetchLeavingTheStack(this.env, outbound), []);
     url.hostname = url.hostname.replace(/\.$/, "");
-    // The global `fetch` fails inside a zone of the stack: the boundary's own handler answers, in
-    // this invocation, and strips the mind's stamps. An argument, never a header, says that the
-    // request is the mind's own, so nothing from outside can say it. The mind's own request to one
-    // of its hosts is nobody's (./own-request.ts). Only the stack's own mind Worker says so: a
-    // provided mind's Door may serve a session that is not the active mind's.
+    // Global fetch fails inside the stack's own zone; hairpin via boundaryResponse.
+    // A provided mind's Door omits `{ own: true }` since it may serve an inactive session.
     return withFacts(
       await boundaryResponse(
         new Request(url, new Request(outbound, { headers: ownRequestHeaders(outbound.headers) })),
@@ -81,14 +72,10 @@ export class Door extends WorkerEntrypoint<Env, DoorProps> implements DoorServic
     );
   }
 
-  /** The built-in `itx.fetch(request, { signFor })` alone (core/itx/src/context/built-ins.ts),
-   *  which `itx.minds.get(signFor).fetch` calls (core/mind-worker/src/context/minds.ts). */
   async fetchForMind(...[signFor, request]: Parameters<DoorService["fetchForMind"]>) {
     const headers = signedRequestHeaders(request.headers);
-    // a fragment never goes on the wire, so the statement is for the URL without it
     const url = new URL(request.url);
     url.hash = "";
-    // workerd takes a URL with userinfo, which the statement would sign and the fetch would send
     if (url.username || url.password)
       throw codedError(
         "INVALID_INPUT",
@@ -104,9 +91,6 @@ export class Door extends WorkerEntrypoint<Env, DoorProps> implements DoorServic
       secretPathsReferenced(unsigned).length > 0,
     );
     if (refusal) throw codedError("INVALID_INPUT", `fetch(request, { signFor }): ${refusal}`);
-    // A MIND WITH NO KEY SIGNS NOTHING (iterate/simple-identity): its request to another mind
-    // carries the token of its meld with that mind, which the vault holds and fills in on the
-    // way out, to the hosts that the meld's secret names. The other mind stamps it as this mind.
     if (boundaryConfigOf(this.env).identity === "simple") {
       if (!isMindControlPlaneHostname(signFor))
         throw codedError(
@@ -139,7 +123,7 @@ export class Door extends WorkerEntrypoint<Env, DoorProps> implements DoorServic
       return `${signFor} is no other mind to sign a request for`;
     if (new URL(request.url).protocol !== "https:")
       return "a request to another mind goes by https";
-    if (request.headers.get("upgrade")?.toLowerCase() === "websocket")
+    if (isWebSocketUpgrade(request))
       return "a WebSocket upgrade is refused: a socket cannot come back across the signing call";
     if (namesASecret) return "a request signed for another mind names no secret";
     return undefined;
@@ -160,10 +144,8 @@ export class Door extends WorkerEntrypoint<Env, DoorProps> implements DoorServic
   }
   /* oxlint-enable iterate/mechanical-class-impl */
 
-  // THE GATE FOR ACTS, for the mind's own code. A mail is asked about by `sendEmail` below alone:
-  // through `act` the mind could spend a mail's approval and send nothing.
+  // Mail acts go through `sendEmail` alone so code cannot spend a mail approval without sending.
   async act(input: Parameters<DoorService["act"]>[0]) {
-    // as the gate reads the text: a text that is no act is the gate's to refuse
     const act = actOfText(input.text);
     if (act && isMailAct(act))
       throw codedError("FORBIDDEN", "the gate is asked about a mail by sending it, never apart");
@@ -203,9 +185,6 @@ export class Door extends WorkerEntrypoint<Env, DoorProps> implements DoorServic
     if (refused) return { sent: false as const, error: refused };
     const odd = recipientsRefusal([...message.to, ...message.cc]);
     if (odd) return { sent: false as const, error: odd };
-    // THE GATE FIRST (iterate/acts): the mail as its approver reads it is made here, from what is
-    // about to be sent, so a mind cannot have one mail approved and another sent. `free` and `go`
-    // go on: `go` is the gate's mark that a member approved this mail, set once.
     const act = await mailActOf(message);
     const broken = mailHeaderRefusal(act);
     if (broken) return { sent: false as const, error: broken };
@@ -226,8 +205,7 @@ export class Door extends WorkerEntrypoint<Env, DoorProps> implements DoorServic
               : "this mail waits for a member's approval",
         gate,
       };
-    // The headers that go are made again from the act, so none goes that an approver did not see.
-    // Our mark goes beside them: a mail leaves the stack as a request to another host does.
+    // Rebuild headers from the approved act so nothing leaves unseen by the approver.
     const headers = mailHeadersOf(act, message.headers);
     const mark = causeLeavingTheStack(message.headers[ITERATE_CAUSE_HEADER]);
     try {
@@ -250,13 +228,10 @@ export class Door extends WorkerEntrypoint<Env, DoorProps> implements DoorServic
       });
       return { sent: true as const, messageId };
     } catch (error) {
-      // The gate's `notDone` says what this gives back. It is not reached when the boundary dies
-      // in the send: that mail may have gone, so the gate's mark stays.
       if (gate.state === "go")
         await this.env.SECRETS.actNotDone(gate.digest).catch((failed: unknown) =>
           reportIssue("approval.not-given-back", failed, { digest: gate.digest }),
         );
-      // the provider's own error code (Email Sending throws an Error that carries one)
       const code = typeof error === "object" && error && "code" in error ? error.code : undefined;
       return {
         sent: false as const,
@@ -278,8 +253,7 @@ export class Door extends WorkerEntrypoint<Env, DoorProps> implements DoorServic
     return this.env.AUTH.proposeStatement(input);
   }
 
-  // Never without `mind`: a statement with none names this mind as its signer, which the Cloud
-  // trusts, and the mind's code must not make one.
+  // Never without `mind`: an untargeted statement speaks as this mind to Iterate Cloud.
   async signForMind(input: Parameters<DoorService["signForMind"]>[0]) {
     if (!input?.mind) throw codedError("INVALID_INPUT", "signForMind names the mind it is for");
     return this.env.AUTH.sign(input);
@@ -300,7 +274,6 @@ export class Door extends WorkerEntrypoint<Env, DoorProps> implements DoorServic
 
 const statementsHere = mindFetchStatements(256);
 
-/** `response` with no header that holds `statement`, which is never the code's. */
 function withoutStatement(response: Response, statement: string): Response {
   const named = [...response.headers].filter(([, value]) => value.includes(statement));
   if (!named.length) return response;
@@ -313,8 +286,6 @@ function withoutStatement(response: Response, statement: string): Response {
   });
 }
 
-/** WHY A MAIL MAY NOT LEAVE FROM `from`, or null. The sender is ONE mailbox at a zone of the
- *  mind: a text with two `@` or a display name is none, whatever its last part says. */
 export function senderRefusal(from: string, config: Pick<MindConfig, "zones">): string | null {
   if (z.email().safeParse(from).success && zoneOfMailAddress(config, from)) return null;
   return `mail leaves from one address at a zone of the mind alone: ${config.zones.join(", ")}`;
