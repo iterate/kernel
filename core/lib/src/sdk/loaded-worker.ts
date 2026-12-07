@@ -232,6 +232,7 @@ export type StatefulHost = DurableObject<Record<string, never>, StatefulHostProp
     cause: unknown,
     steps: RpcSteps,
     onBehalfOf?: OnBehalfOf,
+    callerPath?: string,
   ): Promise<unknown>;
   openAndCallAsPerson(
     itx: ItxEntrypointService,
@@ -241,7 +242,12 @@ export type StatefulHost = DurableObject<Record<string, never>, StatefulHostProp
     steps: RpcSteps,
   ): Promise<unknown>;
   fetch(request: Request): Promise<Response>;
-  callWithCause(cause: unknown, steps: RpcSteps, onBehalfOf?: OnBehalfOf): Promise<unknown>;
+  callWithCause(
+    cause: unknown,
+    steps: RpcSteps,
+    onBehalfOf?: OnBehalfOf,
+    callerPath?: string,
+  ): Promise<unknown>;
   callAsPerson(cause: unknown, onBehalfOf: OnBehalfOf, steps: RpcSteps): Promise<unknown>;
   catchUpFromLog(): Promise<void>;
   revive(): Promise<void>;
@@ -481,10 +487,11 @@ export function hosts(code: Record<string, unknown>): {
       cause: unknown,
       steps: RpcSteps,
       onBehalfOf?: OnBehalfOf,
+      callerPath?: string,
     ): Promise<unknown> {
       if (!this.#itx) this.open(itx, root);
       await this.#awaitInitGates();
-      return await this.callWithCause(cause, steps, onBehalfOf);
+      return await this.callWithCause(cause, steps, onBehalfOf, callerPath);
     }
 
     async openAndCallAsPerson(
@@ -566,14 +573,19 @@ export function hosts(code: Record<string, unknown>): {
       });
     }
 
-    callWithCause(cause: unknown, steps: RpcSteps, onBehalfOf?: OnBehalfOf): Promise<unknown> {
+    callWithCause(
+      cause: unknown,
+      steps: RpcSteps,
+      onBehalfOf?: OnBehalfOf,
+      callerPath?: string,
+    ): Promise<unknown> {
       const itx = this.#requireOpen();
       // No refusal of the platform's hooks (catchUpFromLog, revive) here: the context's own call of
       // them comes this way when it carries a cause, and this host cannot tell it from a caller's.
       // The context refuses a caller's (core/itx/src/context/facet-host.ts `#callOn`).
       return callInProgress.run({ itx }, () => {
         const target = this.#target();
-        return walkUnderCause(target, cause, steps, undefined, onBehalfOf);
+        return walkUnderCause(target, cause, steps, callerPath, onBehalfOf);
       });
     }
 

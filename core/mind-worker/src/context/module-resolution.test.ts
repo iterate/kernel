@@ -6,7 +6,11 @@ import { expect, test } from "vitest";
 import PLATFORM_MODULES from "../generated/platform-modules.js";
 import {
   createResolutionCache,
+  isMatchingModuleIdentity,
+  legacyModuleIdentityOfResolved,
   loaderModules,
+  moduleIdentityOfResolved,
+  platformWithoutEntries,
   readPackage,
   resolveModules,
   type ResolveOptions,
@@ -337,6 +341,105 @@ test("a shared resolution cache produces identical output, reuses parsed modules
   const afterEdit = await resolveModules(updated, { ...options(), mainModule: "b.ts", cache });
   expect(afterEdit.modules["shared.js"]).not.toContain("import.meta.url");
   expect(afterEdit.modules["shared.js"]).toContain("42");
+});
+
+test("code named under platform entries A loads as named under entries A+capnweb", async () => {
+  const source = {
+    "package.json": JSON.stringify({
+      main: "worker.ts",
+      dependencies: { capnweb: "0.1.0", marked: "14.0.0" },
+    }),
+    "worker.ts": [
+      'import { RpcTarget } from "capnweb";',
+      'import { marked } from "marked";',
+      'import { z } from "zod";',
+      'import { local } from "./node_modules/local.ts";',
+      'import { esmLocal } from "./node_modules/.esm/local.ts";',
+      "export default { RpcTarget, marked, z, local, esmLocal };",
+    ].join("\n"),
+    "node_modules/local.ts": "export const local = 1;\n",
+    "node_modules/.esm/local.ts": "export const esmLocal = 2;\n",
+  };
+  const fakeEsmFetch: typeof fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+    const ext = url.searchParams.get("external") ?? "";
+    const body = url.pathname.includes("capnweb")
+      ? `export class RpcTarget {} // ${url.pathname} ${ext}\n`
+      : `export const marked = (s) => s; // ${url.pathname} ${ext}\n`;
+    return new Response(body, { headers: { "content-type": "application/javascript" } });
+  };
+  const entriesA = {
+    modules: { "node_modules/zod.js": "export const z = {};\n" },
+    imports: {},
+  };
+  const entriesAPlusCapnweb = {
+    modules: {
+      ...entriesA.modules,
+      "node_modules/capnweb.js": "export class RpcTarget {}\n",
+    },
+    imports: {},
+  };
+  const baseOpts = {
+    store: { get: async () => null, put: async () => {} },
+    fetch: fakeEsmFetch,
+    where: "test",
+  };
+  const optsB = { ...baseOpts, platform: entriesAPlusCapnweb };
+  const legacyOpts = {
+    resolveOptions: optsB,
+    previousPlatforms: [platformWithoutEntries(entriesAPlusCapnweb, ["capnweb"])],
+  };
+  const resolvedA = await resolveModules(source, { ...baseOpts, platform: entriesA });
+  const resolvedB = await resolveModules(source, optsB);
+
+  expect(resolvedA.modules["node_modules/marked.js"]).not.toBe(
+    resolvedB.modules["node_modules/marked.js"],
+  );
+  const idA = await moduleIdentityOfResolved(resolvedA);
+  const idB = await moduleIdentityOfResolved(resolvedB);
+  expect(idB).toBe(idA);
+  expect(await isMatchingModuleIdentity(idA, resolvedB, legacyOpts)).toEqual({ match: true });
+
+  const legacyIdA = await legacyModuleIdentityOfResolved(resolvedA, entriesA);
+  expect(await isMatchingModuleIdentity(legacyIdA, resolvedB, legacyOpts)).toEqual({ match: true });
+
+  const changedCode = await resolveModules(
+    { ...source, "worker.ts": `${source["worker.ts"]}\nexport const extra = 1;\n` },
+    optsB,
+  );
+  expect((await isMatchingModuleIdentity(idA, changedCode, legacyOpts)).match).toBe(false);
+  expect((await isMatchingModuleIdentity(legacyIdA, changedCode, legacyOpts)).match).toBe(false);
+
+  const changedLocalNodeModule = await resolveModules(
+    { ...source, "node_modules/local.ts": "export const local = 99;\n" },
+    optsB,
+  );
+  expect((await isMatchingModuleIdentity(idA, changedLocalNodeModule, legacyOpts)).match).toBe(false);
+  expect((await isMatchingModuleIdentity(legacyIdA, changedLocalNodeModule, legacyOpts)).match).toBe(
+    false,
+  );
+
+  const changedLocalEsmFile = await resolveModules(
+    { ...source, "node_modules/.esm/local.ts": "export const esmLocal = 99;\n" },
+    optsB,
+  );
+  expect((await isMatchingModuleIdentity(idA, changedLocalEsmFile, legacyOpts)).match).toBe(false);
+
+  const changedDep = await resolveModules(
+    {
+      ...source,
+      "package.json": JSON.stringify({
+        main: "worker.ts",
+        dependencies: { capnweb: "0.1.0", marked: "15.0.0" },
+      }),
+    },
+    optsB,
+  );
+  expect((await isMatchingModuleIdentity(idA, changedDep, legacyOpts)).match).toBe(false);
+  expect((await isMatchingModuleIdentity(legacyIdA, changedDep, legacyOpts)).match).toBe(false);
+
+  const forgedLegacy = "9bbab73c00000000000000000000000000000000000000000000000000000000";
+  expect((await isMatchingModuleIdentity(forgedLegacy, resolvedB, legacyOpts)).match).toBe(false);
 });
 
 // (module (func (export "add") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add))

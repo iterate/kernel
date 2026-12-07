@@ -435,15 +435,19 @@ export function moduleNamed(source: SourceFiles, name: string, main: string): st
   return Object.hasOwn(source, inEntryRepo) ? inEntryRepo : name;
 }
 
+export type ResolvedModules = {
+  mainModule: string;
+  modules: ModuleMap;
+  ownModules: ModuleMap;
+  compatibilityFlags: string[] | undefined;
+  files: SourceFiles;
+  dependencies: Record<string, string>;
+};
+
 export async function resolveModules(
   source: SourceFiles,
   opts: ResolveOptions,
-): Promise<{
-  mainModule: string;
-  modules: ModuleMap;
-  compatibilityFlags: string[] | undefined;
-  files: SourceFiles;
-}> {
+): Promise<ResolvedModules> {
   const { where, platform, cache } = opts;
   await transpilerLoaded();
   const { entry: main, dependencies, compatibilityFlags } = readPackage(
@@ -467,6 +471,7 @@ export async function resolveModules(
   const findSourceFile = (path: string) => sourceFileAt(source, path);
   const platformUsed: string[] = [];
   const npmSpecifiers = new Set<string>();
+  const barePackages = new Set<string>();
   // `read`: every file the resolution read, as code or as text. `queued`: the files loaded as code.
   // A file can be both: a folder import reads code as text too, and another module imports it.
   const read = new Set<string>([entry]);
@@ -579,12 +584,14 @@ export async function resolveModules(
           `${where}: ${path} imports ${specifier}; import packages by name and list them in ${packageJsonPath}`,
         );
       } else {
+        const pkg = packageName(specifier);
+        barePackages.add(pkg);
         const platformModule = platformModuleOf(specifier, platform, where);
         if (platformModule) platformUsed.push(platformModule);
-        else if (Object.hasOwn(dependencies, packageName(specifier))) npmSpecifiers.add(specifier);
+        else if (Object.hasOwn(dependencies, pkg)) npmSpecifiers.add(specifier);
         else
           throw new Error(
-            `${where}: ${path} imports ${specifier}; list ${packageName(specifier)} in ${packageJsonPath} "dependencies"`,
+            `${where}: ${path} imports ${specifier}; list ${pkg} in ${packageJsonPath} "dependencies"`,
           );
         target = moduleOfSpecifier(specifier);
       }
@@ -598,6 +605,7 @@ export async function resolveModules(
     out[name] = url + rewriteSpecifiers(code, edits);
   }
 
+  const ownModules: ModuleMap = { ...out };
   if (npmSpecifiers.size) {
     const graph = await lockedDependencyGraph([...npmSpecifiers].sort(), dependencies, {
       ...opts,
@@ -613,7 +621,95 @@ export async function resolveModules(
       .filter((path) => Object.hasOwn(source, path))
       .map((path) => [path, source[path]!]),
   );
-  return { mainModule: outputName(entry), modules: out, compatibilityFlags, files };
+  const importedDependencies = Object.fromEntries(
+    [...barePackages]
+      .filter((pkg) => Object.hasOwn(dependencies, pkg))
+      .sort()
+      .map((pkg) => [pkg, dependencies[pkg]!]),
+  );
+  return {
+    mainModule: outputName(entry),
+    modules: out,
+    ownModules,
+    compatibilityFlags,
+    files,
+    dependencies: importedDependencies,
+  };
+}
+
+const OWN_MODULE_IDENTITY_PREFIX = "own:";
+
+export async function moduleIdentityOfResolved(
+  resolved: Pick<ResolvedModules, "mainModule" | "ownModules" | "compatibilityFlags" | "dependencies">,
+): Promise<string> {
+  const ownModules = Object.entries(resolved.ownModules).sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
+  const hash = await sha256Hex(
+    JSON.stringify([
+      resolved.mainModule,
+      ownModules,
+      resolved.dependencies,
+      resolved.compatibilityFlags || null,
+    ]),
+  );
+  return `${OWN_MODULE_IDENTITY_PREFIX}${hash}`;
+}
+
+export async function legacyModuleIdentityOfResolved(
+  resolved: Pick<ResolvedModules, "mainModule" | "modules" | "compatibilityFlags">,
+  platform: PlatformModules,
+): Promise<string> {
+  const graph = Object.entries(resolved.modules)
+    .filter(([name]) => !Object.hasOwn(platform.modules, name))
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return sha256Hex(
+    JSON.stringify([resolved.mainModule, graph, resolved.compatibilityFlags || null]),
+  );
+}
+
+export function platformWithoutEntries(
+  platform: PlatformModules,
+  entries: readonly string[],
+): PlatformModules {
+  const drop = new Set(entries.map(moduleOfSpecifier));
+  return {
+    modules: Object.fromEntries(Object.entries(platform.modules).filter(([k]) => !drop.has(k))),
+    imports: Object.fromEntries(Object.entries(platform.imports).filter(([k]) => !drop.has(k))),
+  };
+}
+
+export async function isMatchingModuleIdentity(
+  expected: string,
+  resolved: Pick<
+    ResolvedModules,
+    "mainModule" | "modules" | "ownModules" | "compatibilityFlags" | "dependencies" | "files"
+  >,
+  legacy?: {
+    resolveOptions: ResolveOptions;
+    previousPlatforms?: readonly PlatformModules[];
+  },
+): Promise<{ match: boolean; produced?: string }> {
+  if (expected.startsWith(OWN_MODULE_IDENTITY_PREFIX)) {
+    const produced = await moduleIdentityOfResolved(resolved);
+    return produced === expected ? { match: true } : { match: false, produced };
+  }
+  if (!legacy) return { match: false };
+  const produced = await legacyModuleIdentityOfResolved(resolved, legacy.resolveOptions.platform);
+  if (produced === expected) return { match: true };
+  for (const platform of legacy.previousPlatforms ?? []) {
+    try {
+      const prior = await resolveModules(resolved.files, {
+        ...legacy.resolveOptions,
+        platform,
+      });
+      if ((await legacyModuleIdentityOfResolved(prior, platform)) === expected)
+        return { match: true };
+    } catch {
+      // Code that cannot resolve under a prior platform set could not have been named under it.
+    }
+  }
+  return { match: false, produced };
 }
 
 function addPlatformModules(out: ModuleMap, names: string[], platform: PlatformModules): void {

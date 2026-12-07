@@ -17,14 +17,19 @@ import { z } from "zod";
 import PLATFORM_MODULES from "../generated/platform-modules.js";
 import {
   enteredThroughPlatform,
+  isMatchingModuleIdentity,
   loaderModules,
   LOADED_WORKER_MODULE,
+  moduleIdentityOfResolved,
   type ModuleMap,
+  platformWithoutEntries,
   readPackage,
   resolveModules,
   type ResolutionCache,
   type ResolveOptions,
 } from "iterate/publication-check";
+
+const PREVIOUS_PLATFORM_MODULES = [platformWithoutEntries(PLATFORM_MODULES, ["capnweb"])];
 import type { LoadedTailProps } from "./loaded-tail.ts";
 import { CODE_PRODUCTIONS, SharedProductions } from "./shared-productions.ts";
 
@@ -388,15 +393,18 @@ export async function prepareConfinedWorker(
   };
   const isTheNamedCode = async (resolved: ResolvedWorker): Promise<boolean> => {
     if (!opts.moduleIdentity || isWorkerModules(source)) return true;
-    const identity = await identityOfResolved(resolved);
-    if (identity === opts.moduleIdentity) return true;
+    const { match, produced } = await isMatchingModuleIdentity(opts.moduleIdentity, resolved, {
+      resolveOptions: resolveOptions(where, mainModule),
+      previousPlatforms: PREVIOUS_PLATFORM_MODULES,
+    });
+    if (match) return true;
     console.warn({
       event: "worker-loader.module-identity-mismatch",
       name: opts.iterateContextName,
       where,
       mainModule,
       expected: opts.moduleIdentity,
-      produced: identity,
+      produced,
     });
     return false;
   };
@@ -698,7 +706,9 @@ export async function moduleIdentityOf(
   where: string,
   cache?: ResolutionCache,
 ): Promise<string> {
-  return identityOfResolved(await resolveModules(files, resolveOptions(where, mainModule, cache)));
+  return moduleIdentityOfResolved(
+    await resolveModules(files, resolveOptions(where, mainModule, cache)),
+  );
 }
 
 // The publisher keeps the graph of each of `mainModules` where a load under its identity reads it,
@@ -731,7 +741,7 @@ export async function keepModulesOfIdentity(
           ...resolveOptions(publisher.where, mainModule, cache),
           store,
         });
-        const kvKey = await keptModulesKey(await identityOfResolved(resolved), mainModule);
+        const kvKey = await keptModulesKey(await moduleIdentityOfResolved(resolved), mainModule);
         const expiresAt = aDayFromNow();
         if (!(await isKeptForLong(kvKey)))
           await putKept(publisher, kvKey, async () => JSON.stringify(resolved.files), expiresAt);
@@ -799,13 +809,4 @@ export async function keepResolvedMemoOf(
   } catch (error) {
     moduleCacheFailed(publisher, "put")(error);
   }
-}
-
-function identityOfResolved(resolved: ResolvedWorker): Promise<string> {
-  const graph = Object.entries(resolved.modules)
-    .filter(([name]) => !Object.hasOwn(PLATFORM_MODULES.modules, name))
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return sha256Hex(
-    JSON.stringify([resolved.mainModule, graph, resolved.compatibilityFlags || null]),
-  );
 }

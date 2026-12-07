@@ -6,6 +6,7 @@
 // @ts-ignore -- without Node's types the import has none; it is typed where it is constructed
 import { AsyncLocalStorage as NodeAsyncLocalStorage } from "node:async_hooks";
 import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
+import { RpcStub as CapnwebRpcStub, RpcTarget as CapnwebRpcTarget } from "capnweb";
 import { runCausedBy } from "../cause.ts";
 import { codedError } from "../lib.ts";
 import type { StreamEvent } from "../stream/processor.ts";
@@ -35,6 +36,37 @@ const walkCaller = new (NodeAsyncLocalStorage as new <T>() => {
  *  `Caller.path`); `currentCallerPath` reads it while the walk runs. `onBehalfOf` is who asked for
  *  the call, as the context itself knows them (core/itx/src/on-behalf-of.ts `askerOf`);
  *  `currentOnBehalfOf` reads it. */
+const PLATFORM_ONLY_WALK_METHODS: ReadonlySet<string> = new Set([
+  "callWithCause",
+  "getItx",
+  "forPerson",
+  "processMindEvent",
+  "openShare",
+  "deliverEvent",
+  "mcpCall",
+  "fetchAsVisitor",
+  "keepCode",
+  "email",
+]);
+
+class HandleSentinel extends RpcTarget {}
+
+function isRestTakingHandle(
+  value: unknown,
+): value is { takesTheRest: true; invoke(steps: RpcSteps): unknown } {
+  return (
+    value instanceof CapnwebRpcTarget &&
+    (value as { takesTheRest?: unknown }).takesTheRest === true &&
+    typeof (value as { invoke?: unknown }).invoke === "function"
+  );
+}
+
+function assertStepAllowed(name: string, index: number): void {
+  if (name === "getItx") throw codedError("NOT_A_METHOD", "getItx is the code's own");
+  if (PLATFORM_ONLY_WALK_METHODS.has(name) || (index > 0 && name === "processEvent"))
+    throw codedError("NOT_A_METHOD", `${name} is the platform's alone`);
+}
+
 export function walkUnderCause(
   host: object,
   cause: unknown,
@@ -45,13 +77,16 @@ export function walkUnderCause(
   return runCausedBy(cause, () =>
     walkCaller.run({ callerPath, onBehalfOf }, async () => {
       let value: unknown = host;
-      for (const step of steps) {
+      for (const [index, step] of steps.entries()) {
+        if (isRestTakingHandle(value)) {
+          const rest = steps.slice(index);
+          for (const tail of rest)
+            assertStepAllowed(typeof tail === "string" ? tail : tail[0], index + 1);
+          value = await value.invoke(rest);
+          break;
+        }
         const [name, ...args] = typeof step === "string" ? [step] : step;
-        if (name === "callWithCause")
-          throw codedError("NOT_A_METHOD", "callWithCause is the platform's alone");
-        if (name === "getItx") throw codedError("NOT_A_METHOD", "getItx is the code's own");
-        if (name === "forPerson")
-          throw codedError("NOT_A_METHOD", "forPerson is the platform's alone");
+        assertStepAllowed(name, index);
         const member = memberRpcReaches(value, name);
         value =
           typeof step === "string"
@@ -59,6 +94,11 @@ export function walkUnderCause(
             : // a step with arguments calls its member; Reflect.apply throws on anything else
               await Reflect.apply(member as (...a: unknown[]) => unknown, value, args);
       }
+      if (value instanceof (CapnwebRpcStub as unknown as new () => object)) {
+        (value as Partial<Disposable>)[Symbol.dispose]?.();
+        return new HandleSentinel();
+      }
+      if (isRestTakingHandle(value)) return new HandleSentinel();
       return value;
     }),
   );
@@ -73,7 +113,7 @@ export const currentCallerPath = (): string | undefined => walkCaller.getStore()
 export const currentOnBehalfOf = (): OnBehalfOf | undefined => walkCaller.getStore()?.onBehalfOf;
 
 export function hasRpcReachableMethod(value: unknown, name: string): boolean {
-  if (name === "callWithCause" || name === "getItx" || name === "forPerson") return false;
+  if (PLATFORM_ONLY_WALK_METHODS.has(name) || name === "processEvent") return false;
   try {
     return typeof memberRpcReaches(value, name) === "function";
   } catch {
