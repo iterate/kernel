@@ -47,7 +47,6 @@ export default defineConfig([
       "stream/contract": "src/stream/contract.ts",
       "stream/run": "src/stream/run.ts",
       email: "src/email.ts",
-      integrations: "src/integrations.ts",
       "mind-ingress": "src/mind-ingress.ts",
       "app-description": "src/app-description.ts",
       "app-config": "src/app-config.ts",

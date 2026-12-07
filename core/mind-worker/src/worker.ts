@@ -8,7 +8,6 @@ import type { Env } from "./env.ts";
 export { IterateContextDurableObject, ItxEntrypoint } from "core-itx";
 export { EmailFacet } from "./email/durable-object.ts";
 export { LoadedWorkerTail } from "./context/loaded-tail.ts";
-export { IntegrationFacet } from "./integrations/registry.ts";
 export { MindFacet } from "./mind/durable-object.ts";
 export { ModuleResolution } from "./mind/resolution.ts";
 export { RepoFacet } from "./repo/durable-object.ts";

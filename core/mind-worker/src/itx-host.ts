@@ -6,7 +6,6 @@
 import { env } from "cloudflare:workers";
 import { contextAt, defineItxHost, type ItxHostRoot } from "core-itx";
 import { EmailContract } from "iterate/email";
-import { INTEGRATIONS_PATH, IntegrationRegistryContract } from "iterate/integrations";
 import { controlPlaneOriginOf } from "iterate/mind-config";
 import { ITERATE_CONTROL_PLANE_HOSTNAME_HEADER, ITERATE_MIND_ZONE_HEADER } from "iterate/mind-ingress";
 import { tracedModelCall } from "./agent-spans.ts";
@@ -29,12 +28,6 @@ import { URL_ROOT_DESCRIPTION, urlRoot } from "./context/url.ts";
 import { prepareConfinedWorker } from "./context/worker-loader.ts";
 import { EmailFacet } from "./email/durable-object.ts";
 import { EMAIL_PATH, emailRoot } from "./integrations/email.ts";
-import {
-  INTEGRATIONS_ROOT_DESCRIPTION,
-  IntegrationFacet,
-  integrationBirthEvents,
-  integrationsRoot,
-} from "./integrations/registry.ts";
 import { ItxAi } from "./itx-ai.ts";
 import { libraryRoots } from "./library.ts";
 import {
@@ -77,18 +70,23 @@ defineItxHost({
       },
       consumes: EmailContract.consumes,
     },
-    integration: {
-      className: "IntegrationFacet",
-      placement: {
-        where: `the mind's ${INTEGRATIONS_PATH}`,
-        mayBeHostedOn: (path) => path === INTEGRATIONS_PATH,
-      },
-      consumes: IntegrationRegistryContract.consumes,
-    },
   },
   birthEvents: (path) => [
     ...mindContextBirthEvents(config().contextFacets),
-    ...(path === "/" ? rootBirthEvents() : integrationBirthEvents(path)),
+    ...(path === "/"
+      ? rootBirthEvents()
+      : path === EMAIL_PATH
+        ? [
+            {
+              type: "events.iterate.com/itx/subscription-configured",
+              payload: {
+                name: "email",
+                target: ["itx", "builtins", "facets", ["get", "email"], "processEventBatch"],
+                consumes: [...EmailContract.consumes, "events.iterate.com/itx/woken"],
+              },
+            },
+          ]
+        : []),
   ],
   wakeEvents: () => [...PLATFORM_WAKE_EVENTS, ...contextFacetWakeEvents(config().contextFacets)],
   get metrics() {
@@ -170,7 +168,6 @@ defineItxHost({
         build: (scope) =>
           emailRoot(scope, { files: env.FILES, egress: () => env.DOOR, config: config() }),
       },
-      integrations: { description: INTEGRATIONS_ROOT_DESCRIPTION, build: integrationsRoot },
       // At every context: one with no parent link, such as `/integrations/webhooks/<name>`, finds them too.
       url: {
         description: URL_ROOT_DESCRIPTION,
