@@ -1,5 +1,5 @@
 import { codedError, errorCode } from "iterate/lib";
-import type { ItxExpression, ItxExpressionInput } from "iterate/expression";
+import { itxExpressionStepName, type ItxExpression, type ItxExpressionInput } from "iterate/expression";
 import type { FacetSpec, WorkerSource } from "iterate/api";
 import { failureKind } from "iterate/platform-retry";
 import { z } from "zod";
@@ -222,6 +222,36 @@ export type PrepareConfinedWorkerOptions = {
   kept?: KeptModules;
   where: string;
 };
+
+export function loadedCallMethod(steps: string | ItxExpression): string {
+  if (typeof steps === "string") return steps;
+  const [first, second] = steps;
+  if (typeof first === "string") {
+    const next = itxExpressionStepName(second);
+    return next ? `${first}.${next}` : first;
+  }
+  return itxExpressionStepName(first) ?? "";
+}
+
+export function warnIfLoadedCallHung(info: {
+  steps: string | ItxExpression;
+  callerPath?: string;
+  where: string;
+  loaderId?: string;
+}): (error: unknown) => never {
+  return (error: unknown): never => {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.includes("code had hung"))
+      console.warn({
+        event: "loaded-worker.call-hung",
+        method: loadedCallMethod(info.steps),
+        ...(info.callerPath && { callerPath: info.callerPath }),
+        where: info.where,
+        ...(info.loaderId && { loaderId: info.loaderId }),
+      });
+    throw error;
+  };
+}
 
 // Workerd reports the defect that poisons a cached loader entry as V8's clone-version text or an
 // opaque `internal error; reference = …`; the latter counts only when the runtime raised it.

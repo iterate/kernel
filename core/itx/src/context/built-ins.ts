@@ -74,6 +74,7 @@ import {
   isWorkerModules,
   keyScopeFor,
   namedWorkerLoad,
+  warnIfLoadedCallHung,
   type KeyScopeOf,
   type NamedWorker,
 } from "./worker-loader.ts";
@@ -884,7 +885,7 @@ export function workersRoot(deps: {
                 onBehalfOf?: OnBehalfOf,
               ): Promise<unknown>;
             };
-            const called =
+            const called = Promise.resolve(
               method === "fetch"
                 ? Reflect.apply(entrypoint.fetch, entrypoint, args)
                 : entrypoint.callWithCause(
@@ -892,7 +893,15 @@ export function workersRoot(deps: {
                     [[method, ...args]],
                     callerPath,
                     ...(asker ? [asker] : []),
-                  );
+                  ),
+            ).catch(
+              warnIfLoadedCallHung({
+                steps: method,
+                callerPath,
+                where: "workers.get",
+                loaderId,
+              }),
+            );
             if (method !== "deliverEvent") return await called;
             // A handler's own refusal is its event's failure, retried on that event's ladder, never
             // the row's, which those codes dangle or halt.

@@ -49,6 +49,7 @@ import {
   loadedIdentityChanges,
   keyScopeFor,
   namedWorkerLoad,
+  warnIfLoadedCallHung,
   type KeyScopeOf,
   type KeptModules,
   type NamedWorker,
@@ -484,9 +485,19 @@ export class FacetHost {
       try {
         if (started.openCapabilities) {
           await withTimeout(
-            started.openCapabilities().then(() => {
-              this.#openedGenerations.add(started.generation);
-            }),
+            started
+              .openCapabilities()
+              .catch(
+                warnIfLoadedCallHung({
+                  steps: "open",
+                  callerPath: this.#deps.caller().path || this.#deps.path,
+                  where: `facet "${name}"`,
+                  loaderId: started.loaderId,
+                }),
+              )
+              .then(() => {
+                this.#openedGenerations.add(started.generation);
+              }),
             watchdog.watchdogMs,
             () => `facet "${name}" open()`,
           );
@@ -1313,6 +1324,7 @@ export class FacetHost {
       facet,
       startupFailed,
       generation,
+      loaderId,
       openCapabilities,
       openAndCall,
       openAndCallAsPerson,
@@ -1321,40 +1333,37 @@ export class FacetHost {
     itxExpressionSteps: ItxExpression,
     { watchdogMs, onTimeout }: FacetCallWatchdog,
   ): Promise<unknown> {
+    const wrapped =
+      itxExpressionSteps.length === 1 && Array.isArray(itxExpressionSteps[0])
+        ? itxExpressionSteps[0]
+        : undefined;
+    const callWithCauseArgs =
+      wrapped?.[0] === "callWithCause"
+        ? (wrapped as ["callWithCause", unknown, ItxExpression, OnBehalfOf?])
+        : undefined;
+    const callAsPersonArgs =
+      wrapped?.[0] === "callAsPerson"
+        ? (wrapped as ["callAsPerson", unknown, OnBehalfOf, ItxExpression])
+        : undefined;
+    const calledSteps: ItxExpression = callWithCauseArgs
+      ? callWithCauseArgs[2]
+      : callAsPersonArgs
+        ? callAsPersonArgs[3]
+        : itxExpressionSteps;
     const invokeOnce = async (): Promise<unknown> => {
       // Every step the walk went past holds a session onto the facet, and so this actor, until disposed.
       const rpcSessionsSteppedPast: unknown[] = [];
-      const call = (async () => {
+      const rawCall = (async () => {
         if (openCapabilities && !this.#openedGenerations.has(generation)) {
           // Fast path: collapse `open(itx, root?)` + `callWithCause`/`callAsPerson` into a single DO RPC.
-          if (
-            openAndCall &&
-            itxExpressionSteps.length === 1 &&
-            Array.isArray(itxExpressionSteps[0]) &&
-            itxExpressionSteps[0][0] === "callWithCause"
-          ) {
-            const [, cause, innerSteps, onBehalfOf] = itxExpressionSteps[0] as [
-              "callWithCause",
-              unknown,
-              ItxExpression,
-              OnBehalfOf?,
-            ];
+          if (openAndCall && callWithCauseArgs) {
+            const [, cause, innerSteps, onBehalfOf] = callWithCauseArgs;
             const value = await openAndCall(cause, innerSteps, onBehalfOf);
             this.#openedGenerations.add(generation);
             return { value };
           }
-          if (
-            openAndCallAsPerson &&
-            itxExpressionSteps.length === 1 &&
-            Array.isArray(itxExpressionSteps[0]) &&
-            itxExpressionSteps[0][0] === "callAsPerson"
-          ) {
-            const [, cause, onBehalfOf, innerSteps] = itxExpressionSteps[0] as [
-              "callAsPerson",
-              unknown,
-              OnBehalfOf,
-              ItxExpression,
-            ];
+          if (openAndCallAsPerson && callAsPersonArgs) {
+            const [, cause, onBehalfOf, innerSteps] = callAsPersonArgs;
             const value = await openAndCallAsPerson(cause, onBehalfOf, innerSteps);
             this.#openedGenerations.add(generation);
             return { value };
@@ -1368,6 +1377,16 @@ export class FacetHost {
           rpcSessionsSteppedPast,
         );
       })().then((walked) => awaitAnswerReleasedIfRejected(walked.value));
+      const call = openCapabilities
+        ? rawCall.catch(
+            warnIfLoadedCallHung({
+              steps: calledSteps,
+              callerPath: this.#deps.caller().path || this.#deps.path,
+              where: `facet "${name}"`,
+              loaderId,
+            }),
+          )
+        : rawCall;
       try {
         // the label is built lazily: it prints the whole pushed batch
         return await withTimeout(
