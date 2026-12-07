@@ -11,7 +11,6 @@ import { MindConfig } from "iterate/mind-config";
 import { Log, LogLevel, Miniflare, Response } from "miniflare";
 import { serveRepos } from "./repos/server.ts";
 import { sweepSidecars } from "./sandbox-sidecars.ts";
-import { seedReposEnv } from "./seed-repos.ts";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -243,11 +242,10 @@ function sandboxEngine(): { socket: string; image: string } | { off: string } {
 }
 
 async function mindBundle() {
-  const coreDir = path.resolve(import.meta.dirname, "../..");
   const built = spawnSync("node", ["scripts/build.ts"], {
     cwd: mindDir,
     stdio: "inherit",
-    env: { ...process.env, ...seedReposEnv(coreDir) },
+    env: process.env,
   });
   if (built.status !== 0) throw new Error("core/mind-worker's build failed");
   return bundle(`${mindDir}/src/worker.ts`);

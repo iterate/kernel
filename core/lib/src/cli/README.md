@@ -165,7 +165,7 @@ What it does, in order:
    nothing.
 4. **Telemetry: no token.** The deploy makes no telemetry tables (`events`, `logs`, `spans`), and
    no bucket or Pipelines stream for them. The mind reads Cloudflare's own datasets and `metrics` through
-   `itx.telemetry.query`, with no token (`onboarding/telemetry.md` of `/repos/onboarding`). A mind
+   `itx.telemetry.query`, with no token. A mind
    whose tables an earlier deploy made with a token keeps that token in the stack's state.
 5. **Zero Trust.** An owner proves their address through Cloudflare Access, which needs the
    account's Zero Trust organization. When the account has none, the command first sets one up
@@ -237,11 +237,6 @@ What it does, in order:
    pnpm (using local `pnpm` when its major version matches `packageManager`, otherwise
    `npx --yes <packageManager>`).
    A source from before the one Alchemy script is refused, before anything changes.
-   When the source holds `core/repos/onboarding`, the command builds the mind Worker with
-   `ITERATE_SEED_REPOS` naming it, and one line says that a new mind starts with
-   `/repos/onboarding`: the setup's steps, its agent's guides and the cards of the Tasks board.
-   A new mind commits that folder as the repo's first commit at its birth, after its config. A
-   mind that has the repo already keeps it as it is.
 
 8. **The deploy**: `pnpm run deploy --stage <stage> --yes` of core/alchemy. Its output goes to
    `deploy.log` beside the config. A new state store can refuse the run that made it ("State

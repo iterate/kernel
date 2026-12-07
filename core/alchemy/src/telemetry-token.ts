@@ -93,7 +93,7 @@ export const TelemetryTokenProvider = () =>
       output
         ? Effect.succeed({ value: output.value })
         : Effect.die(
-            "This stack holds no telemetry token in its state, and a deploy takes no new one: the stack has no telemetry tables, and its mind reads Cloudflare's own datasets and metrics through itx.telemetry.query (onboarding/telemetry.md of /repos/onboarding).",
+            "This stack holds no telemetry token in its state, and a deploy takes no new one: the stack has no telemetry tables, and its mind reads Cloudflare's own datasets and metrics through itx.telemetry.query.",
           ),
     // The token was created by the person in Cloudflare's dashboard, not by the deploy.
     delete: () => Effect.void,
