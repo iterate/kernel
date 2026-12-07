@@ -683,6 +683,7 @@ export class FacetHost {
         : fetchStepsForLoadedCode(called, caller);
       const [first] = itxExpressionSteps;
       if (
+        caller.app &&
         Array.isArray(first) &&
         first[0] === "fetch" &&
         first[1] instanceof Request &&
@@ -690,7 +691,7 @@ export class FacetHost {
       )
         throw codedError(
           "FACET_NO_UPGRADE",
-          `facet "${name}": a facet answers RPC and plain HTTP, never a WebSocket — a socket terminates at the edge; reach the facet by itx expression`,
+          `facet "${name}": loaded code cannot upgrade a facet socket`,
         );
       const steps = itxExpressionSteps.map(itxExpressionStepName);
       const isFetch = steps[0] === "fetch";

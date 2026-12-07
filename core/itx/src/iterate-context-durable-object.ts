@@ -119,13 +119,17 @@ import {
   unansweredSummaryTries,
 } from "./context/awake.ts";
 import { CATALOG_WATCH_HEADER } from "./context/catalog-watch.ts";
-import { ContextActivityTracker } from "./context/context-activity-stack.ts";
+import { activeContextActivities, ContextActivityTracker } from "./context/context-activity-stack.ts";
 import {
   ContextCatalog,
   NotASummary,
   type ContextSummaryMessage,
 } from "./context/context-catalog.ts";
 import { CONTEXT_DESCRIBED_TYPE, ContextSummaryTracker } from "./context/context-summary.ts";
+import {
+  CONTEXT_AWAKE_CHANGED_TYPE,
+  CONTEXT_SUMMARY_UPDATED_TYPE,
+} from "./stream/core-events.ts";
 import { ReactiveCatalog } from "./context/reactive-catalog.ts";
 import { CarriedVerbRules } from "./context/carried-verb-rules.ts";
 import { ReadAhead } from "./context/read-ahead.ts";
@@ -1383,10 +1387,26 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     return this.#reactiveCatalog.watches(options);
   }
 
+  #emitAwakeEvent(type: string, payload: Record<string, unknown>): void {
+    if (this.#stream.versionEnded()) return;
+    try {
+      this.#stream.append({ type, ephemeral: true, payload });
+    } catch {
+    }
+  }
+
   #awakeListChanged(path: string, closing?: WebSocket): void {
+    const state = awakeContexts(this.ctx, closing).get(path);
+    const activities = state ? activeContextActivities(state.activities) : [];
+    this.#emitAwakeEvent(CONTEXT_AWAKE_CHANGED_TYPE, {
+      path,
+      awake: state
+        ? { since: state.since, ...(activities.length > 0 && { activities }) }
+        : null,
+    });
     try {
       if (!this.#reactiveCatalog.awakeWatched()) return;
-      this.#reactiveCatalog.awakeChanged(path, awakeContexts(this.ctx, closing).get(path));
+      this.#reactiveCatalog.awakeChanged(path, state);
     } catch (error) {
       reportIssue("iterate-context.reactive-catalog", error, { path });
     }
@@ -1989,7 +2009,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         setAwakeActivities(ws, kept.activities);
         if (JSON.stringify(kept.activities || []) !== JSON.stringify(saidBefore || []))
           this.#awakeListChanged(path);
-        if (kept.row) this.#reactiveCatalog.keep(kept.row);
+        if (kept.row) {
+          this.#emitAwakeEvent(CONTEXT_SUMMARY_UPDATED_TYPE, kept.row);
+          this.#reactiveCatalog.keep(kept.row);
+        }
       } catch (error) {
         if (error instanceof NotASummary) {
           answer = AWAKE_SUMMARY_REFUSED;

@@ -3,7 +3,30 @@ import type { ContextListing, ContextListOptions } from "iterate/api";
 import type { AwakeContextState } from "./awake.ts";
 import { activeContextActivities, ContextActivity } from "./context-activity-stack.ts";
 import { ContextSummary } from "./context-summary.ts";
-import { compareTextBinary, type CatalogRowInput } from "./reactive-catalog.ts";
+
+export function compareTextBinary(a: string, b: string): number {
+  if (a === b) return 0;
+  const shared = Math.min(a.length, b.length);
+  for (let i = 0; i < shared; i++) {
+    const x = a.charCodeAt(i);
+    const y = b.charCodeAt(i);
+    if (x === y) continue;
+    const xSurrogate = x >= 0xd800 && x <= 0xdfff;
+    const ySurrogate = y >= 0xd800 && y <= 0xdfff;
+    if (xSurrogate === ySurrogate) return x < y ? -1 : 1;
+    return xSurrogate ? 1 : -1;
+  }
+  return a.length < b.length ? -1 : 1;
+}
+
+export type ContextSummaryRow = {
+  path: string;
+  activeMs: number;
+  createdMs: number;
+  processors?: string[];
+  metadata?: Record<string, unknown>;
+  [field: string]: unknown;
+};
 
 const StoredContextSummary = ContextSummary.extend({
   processors: z.array(z.string()),
@@ -44,7 +67,7 @@ export class ContextCatalog {
   store(
     path: string,
     message: string,
-  ): { activities: ContextActivity[] | undefined; row: CatalogRowInput | undefined } {
+  ): { activities: ContextActivity[] | undefined; row: ContextSummaryRow | undefined } {
     let parsed: ContextSummaryMessage;
     try {
       parsed = ContextSummaryMessage.parse(JSON.parse(message));
@@ -68,7 +91,7 @@ export class ContextCatalog {
     return { activities, row: rowsWritten > 0 ? watchedRowOf(path, durable) : undefined };
   }
 
-  row(path: string): CatalogRowInput | undefined {
+  row(path: string): ContextSummaryRow | undefined {
     this.#table();
     const stored = this.#sql
       .exec<{ summary: string }>("SELECT summary FROM context_catalog WHERE path = ?", path)
@@ -77,7 +100,7 @@ export class ContextCatalog {
     return summary?.success ? watchedRowOf(path, summary.data) : undefined;
   }
 
-  rowsAfter(after: string, limit: number): CatalogRowInput[] {
+  rowsAfter(after: string, limit: number): ContextSummaryRow[] {
     this.#table();
     return this.#sql
       .exec<{ path: string; summary: string }>(
@@ -211,7 +234,7 @@ export class ContextCatalog {
 function watchedRowOf(
   path: string,
   { throughOffset: _, ...listing }: z.infer<typeof StoredContextSummary>,
-): CatalogRowInput {
+): ContextSummaryRow {
   return {
     path,
     activeMs: Date.parse(listing.lastActivityAt || listing.lastEventAt || "") || 0,

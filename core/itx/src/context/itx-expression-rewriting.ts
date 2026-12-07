@@ -148,7 +148,7 @@ export type ItxExpressionRewriteRule = {
 
 export const SOURCE_MAX_CHARS = 1 << 20;
 
-const PROXY_VERBS: readonly string[] = ["invoke", "provide", "subscribe"];
+const PROXY_VERBS: readonly string[] = ["invoke", "provide", "subscribe", "openSocket"];
 
 export function isBuiltInsRooted(call: ItxExpression): boolean {
   return call[0] === "itx" && call[1] === "builtins";

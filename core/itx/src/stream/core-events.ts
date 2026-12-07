@@ -4,6 +4,8 @@ import { z } from "zod";
 
 export const CONTEXT_ACTIVITY_PUSHED_TYPE = "events.iterate.com/itx/activity-pushed";
 export const CONTEXT_ACTIVITY_POPPED_TYPE = "events.iterate.com/itx/activity-popped";
+export const CONTEXT_SUMMARY_UPDATED_TYPE = "events.iterate.com/itx/context-summary-updated";
+export const CONTEXT_AWAKE_CHANGED_TYPE = "events.iterate.com/itx/context-awake-changed";
 
 export const CONTEXT_ACTIVITY_STACK_LIMIT = 32;
 
@@ -95,6 +97,28 @@ export const CoreEventCatalog = {
       description:
         "A context under this one exists: every context appends it to each ancestor up to its root when it wakes (iterate-context-durable-object.ts `announceToAncestors`), keyed by the child's path, so it lands once per child. The Mind processor reduces the ones on `/` into its context registry.",
       payloadSchema: z.object({ childPath: z.string().min(1) }),
+    },
+    [CONTEXT_SUMMARY_UPDATED_TYPE]: {
+      description:
+        "Ephemeral push on /awake when a context's durable summary is stored or updated.",
+      payloadSchema: z.looseObject({
+        path: z.string().startsWith("/"),
+        activeMs: z.number().int(),
+        createdMs: z.number().int(),
+      }),
+    },
+    [CONTEXT_AWAKE_CHANGED_TYPE]: {
+      description:
+        "Ephemeral push on /awake when a context opens, closes, or changes its live activities.",
+      payloadSchema: z.object({
+        path: z.string().startsWith("/"),
+        awake: z
+          .object({
+            since: z.number(),
+            activities: z.array(ContextActivity).optional(),
+          })
+          .nullable(),
+      }),
     },
   },
 };

@@ -485,15 +485,21 @@ export function hosts(code: Record<string, unknown>): {
       return this.#itx;
     }
 
-    #target(): Record<string, unknown> {
-      this.#requireOpen();
+    #target(requireOpen = true): Record<string, unknown> {
+      if (requireOpen) this.#requireOpen();
       if (this.#made) return this.#made;
       const { exported } = this.#resolveExport();
 
-      const { iterateContextName, name, path, fedByPushes, codeId } = this.ctx.props;
+      const { iterateContextName, name, path, fedByPushes, codeId, shared } = this.ctx.props;
       const capabilities: StatefulCapabilities = {
         getItx: () => itxScope(this.#requireOpen()),
-        ...(this.#root && { getRootItx: () => itxScope(this.#root!) }),
+        ...((shared || this.#root) && {
+          getRootItx: () => {
+            if (!this.#root)
+              throw new Error("FACET_NOT_OPENED: facet has not been opened with root capabilities");
+            return itxScope(this.#root);
+          },
+        }),
         fetch: (input, init) => fetchWithCause(this.#requireOpen(), input, init),
         iterateContextName,
         name,
@@ -511,11 +517,37 @@ export function hosts(code: Record<string, unknown>): {
           gate.then(remove, remove);
           return gate;
         },
+        acceptWebSocket: (ws, tags) => this.ctx.acceptWebSocket(ws, tags),
+        getWebSockets: (tag) => this.ctx.getWebSockets(tag),
+        getTags: (ws) => this.ctx.getTags(ws),
+        setWebSocketAutoResponse: (pair) => this.ctx.setWebSocketAutoResponse(pair),
         ...(fedByPushes && { fedByPushes }),
         ...(codeId !== undefined && { codeId }),
       };
 
       return (this.#made = instantiateTarget(exported, capabilities));
+    }
+
+    #runSocketHook(name: "webSocketMessage" | "webSocketClose" | "webSocketError", args: unknown[]): void {
+      const invoke = () => {
+        const target = this.#target(false);
+        const fn = target[name];
+        if (typeof fn === "function") return (fn as (...a: unknown[]) => unknown).apply(target, args);
+      };
+      const result = this.#itx ? callInProgress.run({ itx: this.#itx }, invoke) : invoke();
+      if (result instanceof Promise) this.ctx.waitUntil(result);
+    }
+
+    override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
+      this.#runSocketHook("webSocketMessage", [ws, message]);
+    }
+
+    override webSocketClose(ws: WebSocket, code: number, reason: string, wasClean: boolean): void {
+      this.#runSocketHook("webSocketClose", [ws, code, reason, wasClean]);
+    }
+
+    override webSocketError(ws: WebSocket, error: unknown): void {
+      this.#runSocketHook("webSocketError", [ws, error]);
     }
 
     override async fetch(request: Request): Promise<Response> {

@@ -87,6 +87,10 @@ export type StatefulCapabilities<Scope = IterateContextApi> = Capabilities<Scope
   sql: SqlStorage;
   kv: SyncKvStorage;
   blockConcurrencyWhile<T>(callback: () => Promise<T>): Promise<T>;
+  acceptWebSocket(ws: WebSocket, tags?: string[]): void;
+  getWebSockets(tag?: string): WebSocket[];
+  getTags(ws: WebSocket): string[];
+  setWebSocketAutoResponse(pair?: WebSocketRequestResponsePair): void;
   fedByPushes?: true;
   codeId?: string;
   getRootItx?(): IterateContextApi & Disposable;

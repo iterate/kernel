@@ -67,6 +67,7 @@ import {
   refuseLoadedCode,
   type CatalogWatchHandle,
 } from "./context/catalog-watch.ts";
+import { openSocketChannel, type SocketHandle } from "./context/socket-channel.ts";
 import { lendRefusal } from "./context/lent-names.ts";
 import { FetchRouteConfiguredPayload } from "./fetch-routes.ts";
 import type { BuiltInScope } from "./context/built-ins.ts";
@@ -577,6 +578,28 @@ export class IterateContextRpcTarget extends RpcTarget {
         payload: { name, target: null, ifConfiguredAtOffset: configuredAtOffset },
       }).catch(() => undefined),
     );
+  }
+
+  #socketSeq = 0;
+
+  async openSocket(
+    target: ItxExpressionInput,
+    onMessage: (data: string) => unknown,
+  ): Promise<SocketHandle> {
+    if (this.#caller.app)
+      throw codedError("FORBIDDEN", "openSocket is a session's call");
+    if (typeof onMessage !== "function")
+      throw codedError("INVALID_INPUT", "openSocket(target, onMessage): onMessage must be a function");
+    const steps = itxExpressionEndingInFetch(normalizedItxExpression(target));
+    return openSocketChannel({
+      dial: () =>
+        this.#dispatch(steps, [
+          new Request("https://socket.internal/", { headers: { Upgrade: "websocket" } }),
+        ]),
+      onMessage: onMessage as Parameters<typeof openSocketChannel>[0]["onMessage"],
+      register: (disposable) =>
+        this.#sessionTeardown.add(this.#sessionTeardownKey(`socket:${++this.#socketSeq}`), disposable),
+    });
   }
 
   #sessionTeardownKey(rpcStubKey: string): string {

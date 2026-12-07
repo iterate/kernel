@@ -1258,6 +1258,11 @@ export type CatalogWatches = {
   plans?: Record<string, string[]>;
 };
 
+export type SocketHandle = Disposable & {
+  send(data: string): void;
+  ended(): Promise<string>;
+};
+
 export type EntityCollectionApi<Handle> = {
   get(path: string): Handle;
   list(): Promise<{ path: string; createdAt: string }[]>;
@@ -1511,6 +1516,10 @@ export interface IterateContextApi {
     get(match: string): Promise<RewriteRuleListEntry | null>;
     resolve(call: ItxExpressionInput): string[];
   };
+  openSocket(
+    target: ItxExpressionInput,
+    onMessage: (data: string) => void | Promise<void>,
+  ): Promise<SocketHandle>;
   facets: {
     get<Facet = unknown>(name: string, spec?: FacetSpec): InvokeHandle & Facet;
     abort(name: string, reason?: string): Promise<StreamEvent>;
