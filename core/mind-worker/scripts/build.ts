@@ -100,7 +100,7 @@ export default async function build() {
   );
   writeFileSync(
     path.join(root, "src/generated/sandbox-files-tool.js"),
-    `export default ${JSON.stringify(readFileSync(path.resolve(root, "../lib/src/cli/fs.ts"), "utf8"))};\n`,
+    `export default ${JSON.stringify(readFileSync(path.resolve(root, "../../tools/cli/src/fs.ts"), "utf8"))};\n`,
   );
 }
 

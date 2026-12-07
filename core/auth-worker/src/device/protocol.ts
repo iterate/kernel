@@ -1,3 +1,4 @@
+export { sha256Hex } from "iterate/acts";
 import { z } from "zod";
 
 export const DEVICE_AUTHORIZATION_PATH = "/oauth2/device_authorization";
@@ -80,8 +81,3 @@ export function oauthError(error: string, description: string, status = 400) {
 export const RequestedFrom = z
   .object({ city: z.string().optional(), country: z.string().optional() })
   .catch({});
-
-export async function sha256Hex(text: string) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}

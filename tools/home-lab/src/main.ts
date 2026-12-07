@@ -5,7 +5,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { build } from "esbuild";
 import { COMPATIBILITY_DATE } from "iterate/compatibility-date";
-import { addressOf, mindToken } from "iterate/node";
+import { addressOf, mindToken } from "iterate-cli/node";
 import { mindApiUrlOf, mindProvideConnectResourceOf } from "iterate/mind-api";
 import { MindConfig } from "iterate/mind-config";
 import { Log, LogLevel, Miniflare, Response } from "miniflare";
@@ -42,7 +42,7 @@ const { controlPlaneHostname } = config;
 const ITERATE = { type: "text", value: JSON.stringify(config) } as const;
 const dir = path.resolve(import.meta.dirname, "../.home-lab", controlPlaneHostname);
 mkdirSync(dir, { recursive: true, mode: 0o700 });
-const mindDir = path.resolve(import.meta.dirname, "../../mind-worker");
+const mindDir = path.resolve(import.meta.dirname, "../../../core/mind-worker");
 const repos = await serveRepos({
   dir: `${dir}/repos`,
   token: kept("repos-token"),

@@ -1,4 +1,4 @@
-# core/home-lab
+# tools/home-lab
 
 The real mind Worker (`core/mind-worker`), unchanged, on your own machine in local workerd. Its
 repos are git on this machine and its sandboxes run in the local Docker. The boundary, auth and the
@@ -6,7 +6,7 @@ secrets vault stay in the cloud. Deploy the stack first, with
 `topology: "external-mind-connects-into-cloudflare-boundary"` in its config.
 
 ```sh
-# in core/home-lab, Node 26+; --port 8789 --git-port 8790 --bundle <js>
+# in tools/home-lab, Node 26+; --port 8789 --git-port 8790 --bundle <js>
 node src/main.ts <control-plane hostname> --mind-id <id> --zone <zone> --owner <email>
 ```
 

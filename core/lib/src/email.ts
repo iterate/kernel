@@ -251,16 +251,6 @@ export const EmailContract = defineProcessorContract({
         "The hop count at which a received mail of another mind's agent wakes no agent (a person appends it; the config counts no other).",
       payloadSchema: z.object({ limit: z.number().int().positive() }),
     },
-    "events.iterate.com/email/mind-peer-allowed": {
-      description:
-        "Another mind's agent at this address, or anywhere in this domain, may start an agent here by mail (a person appends it; the config counts no other).",
-      payloadSchema: z.union([z.object({ address: z.email() }), z.object({ domain: z.string() })]),
-    },
-    "events.iterate.com/email/mind-peer-removed": {
-      description:
-        "Takes back an `email/mind-peer-allowed` of the same address or domain (a person appends it).",
-      payloadSchema: z.union([z.object({ address: z.email() }), z.object({ domain: z.string() })]),
-    },
   },
   consumes: ["events.iterate.com/email/received", "events.iterate.com/email/sent"],
   emits: [],
@@ -276,6 +266,11 @@ export function nextMailHops(receivedHops: readonly number[]): number {
  *  appends the fact under it. */
 export function emailForwardedKey(raw: string, to: string): string {
   return `email/forwarded:${raw}:${to.trim().toLowerCase()}`;
+}
+
+export function bareMessageIdsOf(value: string | undefined): string[] {
+  const bracketed = [...(value || "").matchAll(/<([^<>\s]+)>/g)].map((match) => match[1]!);
+  return bracketed.length > 0 || !value?.trim() ? bracketed : [value.trim()];
 }
 
 /** The reduced threads (the contract's `stateSchema`). */

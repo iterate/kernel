@@ -1,7 +1,7 @@
 {
   // `iterate/*`, the SDK: Worker and browser code, typed against the Cloudflare types and never
   // Node's, so it cannot lean on a Node global. The Node entries and the tests are
-  // tsconfig.node.json's, and the CLI tsconfig.cli.json's.
+  // tsconfig.node.json's, and the CLI lives in tools/cli.
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "lib": ["ES2024", "ESNext.Disposable", "DOM", "DOM.Iterable"],
@@ -10,11 +10,9 @@
   },
   "include": ["src"],
   "exclude": [
-    "src/node.ts",
     "src/stream/test-support.ts",
     "src/test-support/ssh-signer.ts",
     "src/test-support/identity-log.ts",
-    "src/**/*.test.*",
-    "src/cli"
+    "src/**/*.test.*"
   ]
 }

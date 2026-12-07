@@ -2,7 +2,7 @@
 // `runProvide` (so it reconnects as `iterate provide` does), under a friendly default name.
 import { hostname } from "node:os";
 import { builtInPrompts } from "trpc-cli";
-import type { MindConnection } from "../node.ts";
+import type { MindConnection } from "./node.ts";
 import { runProvide } from "./provide.ts";
 import computer, { description } from "./use-my-computer.ts";
 

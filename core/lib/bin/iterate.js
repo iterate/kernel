@@ -15,7 +15,7 @@ const pkgRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
 // A checkout has the source and runs it; the published package has only the build.
 // ITERATE_FORCE_BUILT_PACKAGE=1 runs a checkout's build: a test of the published artifact.
-const srcPath = join(pkgRoot, "src/cli/cli.ts");
+const srcPath = join(pkgRoot, "../../tools/cli/src/cli.ts");
 const distPath = join(pkgRoot, "dist/cli.mjs");
 const forceBuiltPackage = process.env.ITERATE_FORCE_BUILT_PACKAGE === "1";
 const { runCli } = await import(!forceBuiltPackage && existsSync(srcPath) ? srcPath : distPath);

@@ -91,14 +91,6 @@ function messagesOf(error: unknown): string {
   return messages.join("\n");
 }
 
-/** Whether `error`, or a cause it wraps, is workerd's opaque "internal error; reference = …"
- *  (jsg/util.c++ `renderInternalError`): a failure hidden from JavaScript, whether the runtime's own
- *  or a defect of the code it ran (a facet whose class is not exported fails the same way), so
- *  `failureKind` reads it as `failed`. Only a caller whose callee runs no code of ours or a
- *  mind's (D1, say) can read it as the runtime's own. */
-export const isOpaqueInternalError = (error: unknown): boolean =>
-  /(^|: )internal error; reference = /m.test(messagesOf(error));
-
 export const isPlatformFailureKind = (kind: unknown): kind is PlatformFailureKind =>
   kind === "deploy-reset" || kind === "disconnected" || kind === "overloaded";
 
@@ -138,93 +130,6 @@ export function httpFailureKind(answer: unknown): FailureKind {
 }
 
 /**
- * Whether an answer is CLOUDFLARE'S OWN NOT-FOUND FOR A workers.dev HOSTNAME THE SERVER DOES NOT
- * ROUTE YET: a failure of kind `disconnected`, since the request never reached a Worker, which makes
- * it safe to send again whatever its method. A brand-new Worker's hostname reaches Cloudflare's
- * servers one by one, and a connection that lands on one that has not learned it yet gets one of
- * three answers only Cloudflare gives. The first is a 404 with `x-preview-user-error: true`, the
- * "There is nothing here yet" page, when the hostname also reads as `<alias>-<worker>`, a preview URL
- * of an existing Worker with preview URLs on (every per-commit deployment's does:
- * `<prefix>-<sha7>-os` of `os`). The others are a 404 whose body is `error code: 1042` and a 500 whose
- * body is `error code: 1104`. The page decides by its header, so `body` is read only for a small
- * plain answer; a Worker's own 404 or 500 is never one of these.
- */
-export function isNotRoutedYet(answer: {
-  status: number;
-  headers: Record<string, string | string[] | undefined>;
-  body?: string;
-}): boolean {
-  if (answer.status === 404 && answer.headers["x-preview-user-error"] === "true") return true;
-  const code = answer.body?.trim();
-  return (
-    (answer.status === 404 && code === "error code: 1042") ||
-    (answer.status === 500 && code === "error code: 1104")
-  );
-}
-
-/**
- * A Worker's `fetch`, sent again while Cloudflare answers it itself because the server it reached
- * does not route the hostname yet (`isNotRoutedYet`). The request never reached a Worker, so it is
- * sent again whatever its method, a code exchange that spends its code included, on UPSTREAM_ONCE
- * (an upstream API's `disconnected` failure), within `init.signal`. A hostname still not routed
- * throws, stamped as a lost connection, so `failureKind` reads `disconnected` across an RPC hop
- * too. Every other answer, and every other failure, comes back as it came. `name` is what the
- * `<area>.platform-failure-…` lines name for the prd fault alarm.
- */
-export function fetchResendingNotRoutedYet(input: { area: string; name: string }) {
-  return (url: string, init: RequestInit): Promise<Response> => {
-    // no query string: a signed URL's carries its signature
-    const { origin, pathname } = new URL(url);
-    const request = `${init.method || "GET"} ${origin}${pathname}`;
-    return retryPlatformFailures(
-      async () => {
-        const response = await fetch(url, init);
-        if (!(await answeredNotRoutedYet(response))) return response;
-        await response.body?.cancel();
-        throw new NotRoutedYetError(
-          `${request} answered Cloudflare's own not-found (${response.status}, cf-ray ${response.headers.get("cf-ray")}): the server it reached does not route this hostname yet`,
-        );
-      },
-      {
-        area: input.area,
-        schedule: UPSTREAM_ONCE,
-        idempotent: true,
-        kind: (error) => (error instanceof NotRoutedYetError ? "disconnected" : "failed"),
-        describe: () => ({ name: input.name, request }),
-        signal: init.signal || undefined,
-      },
-    );
-  };
-}
-
-/** Cloudflare's own not-found, stamped as workerd stamps a lost connection (`retryable`). */
-class NotRoutedYetError extends Error {
-  readonly retryable = true;
-}
-
-/** Whether `response` is Cloudflare's own not-found: known by the page's header, or by a plain
- *  answer's code, which is read from a copy so the answer itself stays unread. */
-async function answeredNotRoutedYet(response: Response) {
-  const headers = Object.fromEntries(response.headers);
-  if (isNotRoutedYet({ status: response.status, headers })) return true;
-  const plain =
-    (response.status === 404 || response.status === 500) &&
-    response.headers.get("content-type")?.startsWith("text/plain");
-  return plain
-    ? isNotRoutedYet({ status: response.status, headers, body: await response.clone().text() })
-    : false;
-}
-
-/** What a script's log line says about a failed HTTP call: its status (`network` when no answer
- *  came) and its message. */
-export function httpFailureFields(error: unknown) {
-  return {
-    status: error instanceof HttpAnswerError ? error.status : "network",
-    message: error instanceof Error ? error.message : String(error),
-  };
-}
-
-/**
  * When a call the platform failed is made again: the wait before each repeat, and whether an
  * overloaded failure is repeated too. Each wait is jittered down to between half and all of itself
  * ("equal jitter", https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/), so a
@@ -244,19 +149,6 @@ export const UPSTREAM_ONCE: Schedule = { delaysMs: [1_000], repeatsOverload: fal
 /** A relay's lend, whose connection to the Durable Object a burst of lends can drop: once now, then
  *  twice more within the four seconds the object's 10 s page timeout leaves room for. */
 export const RELAY_BURST: Schedule = { delaysMs: [0, 1_000, 3_000], repeatsOverload: false };
-/** A CI script's call on another service's API: about 17 s in all. A 429 is repeated too: the
- *  script is the caller waiting it out. */
-export const CI_HTTP: Schedule = { delaysMs: [2_000, 5_000, 10_000], repeatsOverload: true };
-/** A deploy's or a preview's call on Cloudflare's API, a wrangler command's included: two to four
- *  minutes in all. The API allows 1,200 requests per five minutes per user
- *  (https://developers.cloudflare.com/fundamentals/api/reference/limits/), which parallel preview
- *  deploys share, so a rate-limited window lasts minutes: Cloudflare has answered
- *  `Retry-After: 120`. The last wait is that long, so a direct call waits out the whole window it
- *  was asked to, and a wrangler command, which cannot see the header, runs a last time after it. */
-export const CLOUDFLARE_API: Schedule = {
-  delaysMs: [5_000, 15_000, 30_000, 75_000, 120_000],
-  repeatsOverload: true,
-};
 
 /** THE DURABLE LADDER's wait before attempt `attempt` (1-based) of a delivery that failed: 1 s·2ⁿ,
  *  capped at `capMs` (30 minutes, unless a longer ladder names its own), ±20% jitter. Durable: the
@@ -345,73 +237,6 @@ function pause(ms: number, signal: AbortSignal | undefined) {
     const timer = setTimeout(done, ms);
     signal?.addEventListener("abort", done, { once: true });
   });
-}
-
-/**
- * A script's HTTP request on another service's API, sent again as `retryPlatformFailures` makes a
- * call again, on `schedule` (CI_HTTP unless named): the first answer that is not the far side's
- * failure (a success, or an answer about the request, which is the caller's). A 5xx, a 429 or 408,
- * a connection that failed and an attempt that got no answer within `timeoutMs` (our own deadline,
- * an overload) are the far side's; the last of them is thrown, an answer's as an HttpAnswerError
- * that quotes it. Anything else `send` throws is our own, thrown at once. Only an `idempotent`
- * request is sent again, except after a 429, which the far side refused unrun (RFC 6585 §4). Each
- * retry is a `<area>.platform-failure-retry` warn naming the request (`what`). The caller's
- * `signal` aborts the attempt in flight and ends the schedule.
- */
-export async function fetchRetryingPlatformFailures(
-  what: string,
-  send: (signal: AbortSignal) => Promise<Response>,
-  options: {
-    area: string;
-    idempotent: boolean;
-    schedule?: Schedule;
-    timeoutMs?: number;
-    signal?: AbortSignal;
-  },
-): Promise<Response> {
-  const { signal, timeoutMs = 30_000 } = options;
-  return retryPlatformFailures(
-    async () => {
-      const timeout = AbortSignal.timeout(timeoutMs);
-      const response = await send(signal ? AbortSignal.any([signal, timeout]) : timeout).catch(
-        (error: unknown) => {
-          if (signal?.aborted) throw error;
-          // Stamped as workerd stamps its own timeouts (capnp's OVERLOADED, kj/exception.h), so
-          // failureKind reads an overload.
-          if (timeout.aborted)
-            throw Object.assign(new Error(`${what}: no answer within ${timeoutMs / 1_000} s`), {
-              overloaded: true,
-            });
-          // A failed connection is undici's "fetch failed", which says why only in its cause: named
-          // for its request as a failed answer is, and stamped as workerd stamps a lost connection
-          // (capnp's DISCONNECTED), so failureKind reads it. Any other throw, a TypeError of our
-          // own included (a bad URL or header), is the caller's defect, thrown as it came.
-          if (!(error instanceof TypeError && error.message === "fetch failed")) throw error;
-          const why = error.cause instanceof Error ? `: ${error.cause.message}` : "";
-          throw Object.assign(new Error(`${what}: fetch failed${why}`), { retryable: true });
-        },
-      );
-      if (!isPlatformFailureKind(httpFailureKind(response))) return response;
-      // Read to the end, so no unread answer holds its connection through the wait.
-      const text = await response.text().catch(() => "");
-      throw new HttpAnswerError(
-        `${what} answered HTTP ${response.status}: ${text.slice(0, 500)}`,
-        response,
-      );
-    },
-    {
-      area: options.area,
-      schedule: options.schedule || CI_HTTP,
-      idempotent: (error) =>
-        options.idempotent || (error instanceof HttpAnswerError && error.status === 429),
-      // An answer is read by its status; anything else the attempt threw by its stamp, and an
-      // unstamped throw is our own.
-      kind: (error) =>
-        error instanceof HttpAnswerError ? httpFailureKind(error) : failureKind(error),
-      describe: (error) => ({ request: what, ...httpFailureFields(error) }),
-      signal,
-    },
-  );
 }
 
 /** One line about a platform failure, named `<area>.<outcome>` by the one rule: a deploy's reset

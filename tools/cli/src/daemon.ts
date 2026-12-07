@@ -22,7 +22,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { newWebSocketRpcSession, RpcTarget, type RpcStub } from "capnweb";
 import { WebSocketServer } from "ws";
-import type { MindConnection, MindItx } from "../node.ts";
+import type { MindConnection, MindItx } from "./node.ts";
 import { writePrivateJson } from "./config.ts";
 import { DAEMON_FILE, type DaemonFile, readDaemonFile, runningDaemon } from "./daemon-client.ts";
 

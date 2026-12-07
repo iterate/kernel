@@ -1,4 +1,4 @@
-// client/new-version.ts — what the log client (event-log.ts) and the live-state client
+// client/new-version.ts — what the log client (stdlib ui/react/lib/event-log.ts) and the live-state client
 // (live-state.ts) both need to follow a context into its next version (`itx.newVersion`,
 // core/lib/README.md "A new version of a context"): which version an event starts, and the bounded
 // repeat of a call that the context refuses while it restarts.

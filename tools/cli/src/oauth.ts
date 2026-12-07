@@ -9,13 +9,13 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import * as oauth from "oauth4webapi";
-import { isLocalOrigin } from "../lib.ts";
+import { isLocalOrigin } from "iterate/lib";
 import {
   authorizationCodeRequest,
   authorizationServerOf,
   type DiscoveredMind,
-} from "../client/oauth.ts";
-import { standalonePage } from "../standalone-page.ts";
+} from "iterate/oauth";
+import { standalonePage } from "iterate/standalone-page";
 import type { StoredSession } from "./config.ts";
 
 /** The client this process registers as: the CLI's name, or the home lab's. */
@@ -207,7 +207,7 @@ export function sessionFromTokens(
 }
 
 /** The page the browser lands on at the redirect, in the look of the issuer's sign-in and consent
- *  pages. Its stylesheet is inline (../standalone-page.ts): it comes from the terminal's localhost. */
+ *  pages. Its stylesheet is inline (iterate/standalone-page): it comes from the terminal's localhost. */
 function redirectPage(title: string, message: string) {
   return standalonePage({ title, head: "", body: `<h1>${title}</h1><p>${message}</p>` });
 }

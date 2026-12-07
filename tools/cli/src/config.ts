@@ -3,7 +3,7 @@
 // (iterate/mind-api), the default profile and the folders mapped to one; and `sessions.json`,
 // the sign-ins, one per OAuth resource a token is for (a mind's API, the right to hand in a mind
 // that runs elsewhere). Both are written mode 600 in a folder of mode 700. The Node client
-// (../node.ts) reads and refreshes the sessions.
+// (./node.ts) reads and refreshes the sessions.
 import {
   chmodSync,
   existsSync,

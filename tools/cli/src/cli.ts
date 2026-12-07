@@ -2,7 +2,7 @@
 // what runs on this machine (a file's functions, a local port, this computer). A profile
 // (./config.ts) names one mind; `--config <name>`, a folder mapped to a profile, the default
 // profile, or the only one picks it, and `--mind <address>` overrides it for one command. Every
-// connection is the Node client's (../node.ts `connectMind`).
+// connection is the Node client's (./node.ts `connectMind`).
 import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -29,13 +29,13 @@ import {
   mindToken,
   openForSignIn,
   signInToMind,
-} from "../node.ts";
+} from "./node.ts";
 import {
   mindApiUrlOf,
   mindMcpUrlOf,
   mindProvideConnectResourceOf,
   ownSandboxOf,
-} from "../mind-api.ts";
+} from "iterate/mind-api";
 import { MCP_CLIENTS, type McpClient, mcpAddArgvOf } from "./mcp-clients.ts";
 import { connectChatgpt } from "./chatgpt.ts";
 import { isCodingAgent } from "./coding-agent.ts";
@@ -1411,7 +1411,7 @@ const launcherProcedures = {
 const PackageVersion = z.object({ version: z.string().min(1) });
 
 /** Reads this CLI package's `version` from the nearest `package.json` above `fromUrl`
- *  (works identically from `src/cli/cli.ts` and the built `dist/cli.mjs`). */
+ *  (works identically from `tools/cli/src/cli.ts` and the built `dist/cli.mjs`). */
 export function packageVersionOf(fromUrl: string = import.meta.url): string {
   for (let dir = dirname(fileURLToPath(fromUrl)); ; dir = dirname(dir)) {
     const manifest = join(dir, "package.json");

@@ -146,7 +146,7 @@ export async function stampedRequest(
 
   // An app's own script may send a bearer of its own beside the session cookie. GIT SENDS ITS
   // CREDENTIAL AS BASIC, and before 2.46 knows no other way: a token as the password of Basic is
-  // read as a bearer is, whatever the username says (core/lib/src/cli/git.ts hands git one).
+  // read as a bearer is, whatever the username says (tools/cli/src/git.ts hands git one).
   const session = sessionTokenOf(request);
   const presented = bearer || basicPasswordOf(request.headers);
   const byBearer = presented ? await auth.whoIs(presented, url.origin) : null;

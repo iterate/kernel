@@ -22,7 +22,7 @@
 // nobody there it prints the setup command and tells git to stop, so git asks for no password.
 //
 // IN A SANDBOX OF THE MIND there is no sign-in and none is needed: the CLI reaches the mind as the
-// code of the sandbox's own context (../node.ts `connectMind`), and code there may mint a token
+// code of the sandbox's own context (./node.ts `connectMind`), and code there may mint a token
 // for a repo as the mind's other code does (`itx.cfArtifacts`). So the helper answers git a write
 // token for the one repo that git names, which lasts five minutes and is kept nowhere, and the
 // host passes it on. `setup` there has git name the repo to the helper, and signs nobody in. A

@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { RpcTarget } from "capnweb";
-import type { MindConnection } from "../node.ts";
+import type { MindConnection } from "./node.ts";
 import { ProvideRefusal, type ProvideState } from "./provide-state.ts";
 
 /** What `iterate provide` reads from a file: its default export, called on every connection with

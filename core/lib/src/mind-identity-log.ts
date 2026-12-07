@@ -94,17 +94,6 @@ export type ReducedIdentities = z.infer<typeof ReducedIdentities>;
 export const identityOfMind = (identities: ReducedIdentities, mind: string) =>
   (Object.hasOwn(identities, mind) && identities[mind]) || null;
 
-/** The log of `mind` as `nextIdentity` takes it: before the genesis, a log with no head; after
- *  it, the reduced log. Null when the reduced log is no state that the check takes
- *  (`identityStateFrom`): a caller of the check narrows through this, so a state that would
- *  skip the last record's root keys never reaches it. */
-export function identityStateOf(identities: ReducedIdentities, mind: string): IdentityState | null {
-  const log = identityOfMind(identities, mind);
-  if (!log) return identityStateFrom({ expected: mind, head: null, position: 0, current: null });
-  const { head, position, current } = log;
-  return identityStateFrom({ expected: mind, head, position, current });
-}
-
 /** THE REDUCE OF AN ACCEPTED RECORD: the logs with the record folded into the log of the mind
  *  id that the event names, or undefined when the record does not continue that log. A genesis
  *  opens a log: it has no record before it and its hash is the mind id. Any later record

@@ -79,7 +79,7 @@ export class SandboxFiles extends RpcTarget {
 
   async #run<T>(args: string[]): Promise<T> {
     const out = await this.#use((container) => container.filesRun(args));
-    // `iterate fs` prints these shapes (core/lib cli/fs.ts)
+    // `iterate fs` prints these shapes (tools/cli/src/fs.ts)
     return (out ? JSON.parse(out) : undefined) as T;
   }
 }

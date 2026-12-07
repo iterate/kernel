@@ -11,38 +11,38 @@ import { hostname } from "node:os";
 import { newWebSocketRpcSession, type RpcStub } from "capnweb";
 import { ResponseBodyError } from "oauth4webapi";
 import WebSocket, { type ClientOptions } from "ws";
-import type { ControlPlaneApi, IterateContextApi } from "./api.ts";
-import { connectedMind } from "./client/connected-mind.ts";
-import { type DiscoveredMind, discoverMind } from "./client/oauth.ts";
-import { startHeartbeat } from "./client/heartbeat.ts";
-import { isCodingAgent } from "./cli/coding-agent.ts";
+import type { ControlPlaneApi, IterateContextApi } from "iterate/api";
+import { connectedMind } from "./connected-mind.ts";
+import { type DiscoveredMind, discoverMind } from "iterate/oauth";
+import { startHeartbeat } from "./heartbeat.ts";
+import { isCodingAgent } from "./coding-agent.ts";
 import {
   readSession,
   removeSession,
   withSessionsLock,
   writeSession,
   type StoredSession,
-} from "./cli/config.ts";
-import { loginFlowFor, type LoginFlow } from "./cli/device-login/flow.ts";
-import { deviceLogin, showsColors } from "./cli/device-login/index.ts";
-import { oauthLogin, refreshOAuthSession } from "./cli/oauth.ts";
-import { openPageCommand } from "./cli/open-page.ts";
-import { withTimeout } from "./lib.ts";
+} from "./config.ts";
+import { loginFlowFor, type LoginFlow } from "./device-login/flow.ts";
+import { deviceLogin, showsColors } from "./device-login/index.ts";
+import { oauthLogin, refreshOAuthSession } from "./oauth.ts";
+import { openPageCommand } from "./open-page.ts";
+import { withTimeout } from "iterate/lib";
 import {
   mindAddressOf,
   mindApiUrlOf,
   ownSandboxOf,
   SANDBOX_SESSION_REFUSED_HEADER,
   sandboxSessionRefusal,
-} from "./mind-api.ts";
+} from "iterate/mind-api";
 
 /** What `iterate provide --json` prints, one per line: parse each line with it. */
-export { ProvideState } from "./cli/provide-state.ts";
+export { ProvideState } from "./provide-state.ts";
 
 /** A local program's connection to `iterate daemon`, which holds this computer's one connection
  *  to a mind (cli/daemon.ts): lend the mind a capability, and reach the mind's `itx`. */
-export { connectDaemon, type DaemonConnection } from "./cli/daemon-client.ts";
-export type { DaemonStatus } from "./cli/daemon.ts";
+export { connectDaemon, type DaemonConnection } from "./daemon-client.ts";
+export type { DaemonStatus } from "./daemon.ts";
 
 /** Where a line for the person goes: stderr, so stdout stays a command's answer. */
 const printToStderr = (line: string) => console.error(line);

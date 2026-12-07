@@ -688,8 +688,8 @@ export function bytesToBase64(bytes: Uint8Array) {
   return btoa(binary);
 }
 
-// ── origin ── the one check that makes an ambient cookie safe to honour (app-server.ts, and the
-// boundary Worker's cookie sessions, core/boundary-worker/src/host-session.ts).
+// ── origin ── the one check that makes an ambient cookie safe to honour (the boundary Worker's
+// cookie sessions, core/boundary-worker/src/host-session.ts).
 
 /** Whether `request` may spend the cookies it carries: its `Origin` header is this origin, or absent
  *  (a non-browser client — curl, a script). A browser stamps the page's origin on every WebSocket

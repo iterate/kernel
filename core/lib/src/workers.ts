@@ -355,8 +355,8 @@ export type Verified =
  *  (iterate/mind-ingress `ITX_SOCKET_PATH`); the mind's code never sees any of it. */
 export const HOST_SESSION_PREFIX = "/.iterate/";
 
-/** A MEMBER'S SESSION ON A HOST WITH NO NAVIGATION, as a page's script gets one
- *  (./client/host-session.ts): the boundary's two paths on the host, and the issuer's one. */
+/** A MEMBER'S SESSION ON A HOST WITH NO NAVIGATION:
+ *  the boundary's two paths on the host, and the issuer's one. */
 export const HOST_CODE_BEGIN_PATH = `${HOST_SESSION_PREFIX}host-code/begin`;
 export const HOST_CODE_PATH = `${HOST_SESSION_PREFIX}host-code`;
 export const ISSUER_HOST_CODE_PATH = "/host-code";

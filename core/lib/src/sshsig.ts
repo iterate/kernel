@@ -19,6 +19,8 @@
 //   https://github.com/openssh/openssh-portable/blob/master/PROTOCOL.u2f
 // - a string, an mpint and an ECDSA signature: RFC 4251 section 5 and RFC 5656 section 3.1.2
 
+import { concat } from "./signed.ts";
+
 /** The one key a signature must be made with. */
 type SshsigKey = {
   algorithm: "Ed25519" | "P-256";
@@ -238,13 +240,3 @@ async function digest(algorithm: "SHA-256" | "SHA-512", bytes: Uint8Array<ArrayB
 
 const equal = (a: Uint8Array, b: Uint8Array) =>
   a.length === b.length && a.every((byte, index) => byte === b[index]);
-
-function concat(...parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
-  const out = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
-  let at = 0;
-  for (const part of parts) {
-    out.set(part, at);
-    at += part.length;
-  }
-  return out;
-}

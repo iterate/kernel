@@ -1,7 +1,7 @@
 // host-tokens.ts — A TOKEN FOR ONE MIND HOSTNAME, FROM A MEMBER'S OWN SESSION. A program that
 // holds a member's sign-in for the mind's API (the CLI) may need to prove that member to one of
 // the mind's own hostnames, with a credential that opens nothing else: `iterate git-credential`
-// hands one to git for `git.<zone>` (core/lib/src/cli/git.ts).
+// hands one to git for `git.<zone>` (tools/cli/src/git.ts).
 //
 //   POST /oauth2/token
 //     grant_type=urn:ietf:params:oauth:grant-type:token-exchange

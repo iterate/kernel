@@ -2,7 +2,7 @@ import { defineConfig } from "tsdown";
 
 export default defineConfig([
   {
-    entry: { node: "src/node.ts", "stream/test-support": "src/stream/test-support.ts" },
+    entry: { "stream/test-support": "src/stream/test-support.ts" },
     format: "esm",
     fixedExtension: true,
     platform: "node",
@@ -12,6 +12,18 @@ export default defineConfig([
     dts: true,
     sourcemap: true,
     clean: true,
+  },
+  {
+    entry: { node: "../../tools/cli/src/node.ts" },
+    format: "esm",
+    fixedExtension: true,
+    platform: "node",
+    target: "node22",
+    tsconfig: "../../tools/cli/tsconfig.json",
+    deps: { neverBundle: ["@cloudflare/workers-types", /^iterate\//] },
+    dts: true,
+    sourcemap: true,
+    clean: false,
   },
   {
     entry: {
@@ -36,7 +48,6 @@ export default defineConfig([
       "stream/run": "src/stream/run.ts",
       email: "src/email.ts",
       integrations: "src/integrations.ts",
-      "oauth-scopes": "src/oauth-scopes.ts",
       "mind-ingress": "src/mind-ingress.ts",
       "app-description": "src/app-description.ts",
       "app-config": "src/app-config.ts",
@@ -58,13 +69,12 @@ export default defineConfig([
     clean: false,
   },
   {
-    // The `iterate` bin's module (bin/iterate.js imports dist/cli.mjs), with the SDK modules it uses.
-    entry: { cli: "src/cli/cli.ts" },
+    entry: { cli: "../../tools/cli/src/cli.ts" },
     format: "esm",
     fixedExtension: true,
     platform: "node",
     target: "node22",
-    tsconfig: "tsconfig.cli.json",
+    tsconfig: "../../tools/cli/tsconfig.json",
     dts: false,
     sourcemap: true,
     clean: false,

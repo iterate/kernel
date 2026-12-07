@@ -38,8 +38,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual, promisify, styleText } from "node:util";
 import * as p from "@clack/prompts";
 import { z } from "zod";
-import { birthFailureOnPage } from "../lib.ts";
-import { mindAddressAsTyped, mindApiUrlOf, mindMcpNameOf, mindMcpUrlOf } from "../mind-api.ts";
+import { birthFailureOnPage } from "iterate/lib";
+import { mindAddressAsTyped, mindApiUrlOf, mindMcpNameOf, mindMcpUrlOf } from "iterate/mind-api";
 import {
   domainOfOwnerEmailPattern,
   Hostname,
@@ -48,8 +48,8 @@ import {
   zoneCoversControlPlaneHostname,
   zoneOf as zoneOfMind,
   zoneOfMailAddress,
-} from "../mind-config.ts";
-import { discoveredMind, signInToMind } from "../node.ts";
+} from "iterate/mind-config";
+import { discoveredMind, signInToMind } from "./node.ts";
 import { isCodingAgent } from "./coding-agent.ts";
 import {
   type Answer,

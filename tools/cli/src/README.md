@@ -3,8 +3,8 @@
 The `iterate` command: each call talks to one mind, addressed by its control-plane hostname
 (`iterate/mind-api`; `example.com` is read as `iterate.example.com`),
 and a machine keeps a [profile](#profiles) for each mind it uses.
-Requires Node >=22 (Node 24.7+ for creating or verifying ML-DSA-65 identity keys); no Bun runtime. It is part of the SDK's package, [`iterate`](../../README.md),
-and every connection it makes is the Node client's ([`iterate/node`](../node.ts)).
+Requires Node >=22 (Node 24.7+ for creating or verifying ML-DSA-65 identity keys); no Bun runtime. It is part of the SDK's package, [`iterate`](../../../core/lib/README.md),
+and every connection it makes is the Node client's ([`iterate/node`](./node.ts)).
 
 ```sh
 npx iterate                               # offline help
@@ -94,7 +94,7 @@ Not tried on macOS or Windows.
 
 `iterate deploy` puts a mind into your own Cloudflare account, at its own domain. It is one
 program with no model in it: it asks for the account and the domain, writes the one input of the
-stack's script ([core/alchemy](../../../alchemy/README.md)), and runs that script from this
+stack's script ([core/alchemy](../../../core/alchemy/README.md)), and runs that script from this
 computer. Its code is [deploy.ts](deploy.ts) and [cloudflare-access.ts](cloudflare-access.ts).
 
 ```sh
@@ -194,14 +194,14 @@ What it does, in order:
      the domain starts with a digit.
    - `topology: "full-cloudflare"`, and `cloudflare`: the account and the one domain.
    - `mail`: absent, unless `--mail-forward-to <address>` names where each mail to the mind is
-     forwarded as it arrived ([core/alchemy](../../../alchemy/README.md#the-one-input)). The
+     forwarded as it arrived ([core/alchemy](../../../core/alchemy/README.md#the-one-input)). The
      address must be a verified destination address of the account's Email Routing, which a
      person adds in the dashboard; while it is not, every mail to the mind fails for its sender.
      Every mail is on the log before the forward: a refused forward does not cost the mail its
      place there.
    - `cloudflare.egressGatewayWorker`: absent, unless `--egress-gateway <Worker name>` names a
      Worker of the account that carries what a mind's `itx.fetch` sends out of the stack, each
-     request with its secret in ([core/alchemy](../../../alchemy/README.md) says what does not
+     request with its secret in ([core/alchemy](../../../core/alchemy/README.md) says what does not
      go through it). With none, the stack binds no gateway and Cloudflare's own fetch sends.
    - `mindId`: for a new mind, the id of the identity that the command makes right before the
      deploy ([The mind's identity key](#the-minds-identity-key)). A mind that is there already
@@ -434,7 +434,7 @@ pnpm run destroy --stage <stage> --yes
 `<stage>` is the mind's domain with `-` for each dot (`ada-labs-com`): the folder name under
 `deploys/`. `--yes` is for a run with nobody at the terminal. What a destroy leaves (the state
 store, a `_dmarc` record, the account's Zero Trust team, the zones) is in
-[core/alchemy's README](../../../alchemy/README.md#what-a-destroy-leaves).
+[core/alchemy's README](../../../core/alchemy/README.md#what-a-destroy-leaves).
 
 ## Recover an owner
 
@@ -460,7 +460,7 @@ mind's page `/sessions`.
 ## The mind's identity key
 
 A mind's id is the SHA-256 of its first signed identity record, the genesis
-([`iterate/mind-identity`](../mind-identity.ts)). The id stays when the mind's domain, its
+([`iterate/mind-identity`](../../../core/lib/src/mind-identity.ts)). The id stays when the mind's domain, its
 Cloudflare account or its keys change. A root key that signed the genesis proves that the mind is
 yours. Its code is [identity.ts](identity.ts).
 
@@ -800,7 +800,7 @@ connection. A lost connection ends the REPL visibly; it never silently repeats y
 
 ## Development
 
-The launcher (`bin/iterate.js`) runs its own package and no other: the source (`src/cli/cli.ts`)
+The launcher (`core/lib/bin/iterate.js`) runs its own package and no other: the source (`tools/cli/src/cli.ts`)
 in a checkout, so `pnpm exec iterate` here runs the source, and the build in the published
 package, or when `ITERATE_FORCE_BUILT_PACKAGE=1`. It never hands a command to another iterate CLI
 of the working folder: git's credential helper and a service run in any folder, and must answer

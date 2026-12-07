@@ -3,7 +3,7 @@
 import { randomBytes } from "node:crypto";
 import { RpcTarget, upgradeWebSocketResponse, WebSocketPair } from "capnweb";
 import WebSocket from "ws";
-import type { MindConnection } from "../node.ts";
+import type { MindConnection } from "./node.ts";
 
 /** Headers the local dial makes itself: undici throws on the hop-by-hop ones, and `host` must be
  *  localhost's (Vite's `allowedHosts` refuses any other). */

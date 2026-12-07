@@ -17,7 +17,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import * as p from "@clack/prompts";
 import { z } from "zod";
-import { isOwnerEmail } from "../mind-config.ts";
+import { isOwnerEmail } from "iterate/mind-config";
 import { isCodingAgent } from "./coding-agent.ts";
 import {
   type Cloudflare,

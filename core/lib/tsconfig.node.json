@@ -4,11 +4,10 @@
   "extends": "./tsconfig.json",
   "compilerOptions": { "types": ["@cloudflare/workers-types/experimental", "node"] },
   "include": [
-    "src/node.ts",
     "src/stream/test-support.ts",
     "src/**/*.test.*",
     "tsdown.config.ts",
     "vitest.config.ts"
   ],
-  "exclude": ["src/cli"]
+  "exclude": []
 }

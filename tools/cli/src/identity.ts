@@ -48,7 +48,7 @@ import {
   nextIdentity,
   SignedRecord,
   signIdentityRecord,
-} from "../mind-identity.ts";
+} from "iterate/mind-identity";
 import {
   deadlineIn,
   jsonOf,
@@ -56,8 +56,8 @@ import {
   MIND_IDENTITY_PATH,
   SIGNED_RECORD_MAX_BYTES,
   textWithin,
-} from "../mind-identity-log.ts";
-import { base64url, fromBase64url, STACK_KEY_PATH } from "../signed.ts";
+} from "iterate/mind-identity-log";
+import { base64url, fromBase64url, STACK_KEY_PATH } from "iterate/signed";
 import { CONFIG_DIR } from "./config.ts";
 
 /** Where the identities of this computer's minds are. */

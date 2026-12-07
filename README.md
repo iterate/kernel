@@ -12,9 +12,10 @@ The platform behind [iterate](https://iterate.com). A **mind** is one deployment
 | `core/mind-worker`      | The mind itself: its contexts (each a Durable Object with an event log), repos, sandboxes, and the owner's config code, which it loads from the mind's `/repos/config`. |
 | `core/telemetry-worker` | Optional: events, logs and traces in the owner's account.                                                                                                               |
 | `core/itx`              | The kernel the Workers share: a context, its log, and `itx`, the handle code uses to reach a mind.                                                                      |
-| `core/lib`              | npm `iterate`: the SDK a mind's code builds on, the agents, and the `iterate` CLI.                                                                                      |
+| `core/lib`              | npm `iterate`: the SDK a mind's code builds on.                                                                                                                         |
 | `core/alchemy`          | The one Alchemy script that deploys a stack.                                                                                                                            |
-| `core/home-lab`         | Runs the mind Worker on your own machine, behind a deployed boundary.                                                                                                   |
+| `tools/cli`             | The `iterate` CLI and Node mind client (bundled into npm `iterate`'s `dist/cli.mjs` and `dist/node.mjs`).                                                               |
+| `tools/home-lab`        | Runs the mind Worker on your own machine, behind a deployed boundary.                                                                                                   |
 | `core/configs`          | The templates a new mind's config repo starts from. `default/` has its apps (agents, and a guestbook as an example of an app for end users).                            |
 
 ## Guides

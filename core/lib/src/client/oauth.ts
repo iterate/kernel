@@ -1,6 +1,18 @@
 import * as oauth from "oauth4webapi";
-import { OAuthScopes } from "../oauth-scopes.ts";
+import { z } from "zod";
 import { mindApiUrlOf } from "../mind-api.ts";
+
+const OAuthScope = z.enum(["iterate", "identity", "account", "organizations:write", "admin"]);
+const OAuthScopes = z
+  .array(OAuthScope)
+  .transform((scopes) =>
+    scopes.includes("identity") && !scopes.includes("iterate")
+      ? [...new Set(scopes)]
+      : [...new Set(["iterate", ...scopes])].filter((scope) => scope !== "identity"),
+  )
+  .refine((scopes) => !scopes.includes("identity") || scopes.length === 1, {
+    message: "`identity` is asked for alone, or beside `iterate`.",
+  });
 
 /** The platform's issuer as oauth4webapi's authorization server: its endpoints under `/oauth2`, and
  *  the `iss` it adds to every authorization response (RFC 9207), which `validateAuthResponse` then

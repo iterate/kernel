@@ -76,26 +76,6 @@ export function fieldNameOf(path: readonly PropertyKey[], { prefix }: ConfigPref
   return `${prefix} ${path.map(String).join(".")} (${configVarNameOf(path, { prefix })})`;
 }
 
-/** An HTTP(S) origin with no path or query — `new URL(v).origin === v`. */
-export const httpOrigin = z
-  .string()
-  .trim()
-  .refine((value) => {
-    if (!URL.canParse(value)) return false;
-    const url = new URL(value);
-    return url.origin === value && (url.protocol === "https:" || url.protocol === "http:");
-  }, "expected an HTTP(S) origin without a path");
-
-/** An origin a deployment may leave out (blank ⇒ the field's documented default). */
-export const optionalOrigin = z.union([z.literal(""), httpOrigin]).default("");
-
-/** A DNS name: lowercase labels, no scheme, no trailing dot, no wildcard — the wildcard is implied. */
-export const dnsName = z
-  .string()
-  .trim()
-  .toLowerCase()
-  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)*$/, "expected a DNS name");
-
 /** The override var a schema path answers to — `["urls", "os"]` → `ITERATE__URLS__OS` — the inverse
  *  of `overridesOf`, so a message names both spellings a human might have used. */
 export function configVarNameOf(path: readonly PropertyKey[], { prefix }: ConfigPrefix): string {

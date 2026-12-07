@@ -2,7 +2,7 @@
 // Cloudflare account, and so already holds everything of the mind: its databases, its code, its
 // keys at rest (./stack-key.ts). This file makes that reach usable in the clean way, and bounds
 // it: the holder writes ONE ROW to `installer_grants` through Cloudflare's D1 API (`iterate
-// installer`, core/lib/src/cli/installer.ts), as `iterate recover` writes a ticket, and from then
+// installer`, tools/cli/src/installer.ts), as `iterate recover` writes a ticket, and from then
 // until the row's end a bearer whose SHA-256 the row holds is taken as a member of the mind, at
 // the API and the MCP server. No hostname of the mind takes it: a host's stamp is a person's
 // (core/boundary-worker `stamp.ts`). Git needs none: the API makes a repo's own token.
@@ -34,7 +34,7 @@ import { configOf, type Env } from "./env.ts";
 
 export const INSTALLER_ACTOR = "iterate-installer";
 /** What every installer token begins with: no other bearer of this Worker does, so no other is
- *  hashed and looked up. core/lib/src/cli/installer.ts makes the token. */
+ *  hashed and looked up. tools/cli/src/installer.ts makes the token. */
 export const INSTALLER_TOKEN_PREFIX = "iterate-installer.";
 export const INSTALLER_END_PATH = "/installer/end";
 export const INSTALLER_APPROVE_PATH = "/installer/approve";

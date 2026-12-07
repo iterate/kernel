@@ -1,5 +1,6 @@
 // Pure (binds nothing, calls nobody) and one file, so it can move into the mind whole.
-import { emailForwardedKey } from "iterate/email";
+import { sha256Hex } from "iterate/acts";
+import { bareMessageIdsOf, emailForwardedKey } from "iterate/email";
 import { codedError, MAIL_HOPS_HEADER, mailHopsOf } from "iterate/lib";
 import type { AuthService, ReceivedEmail } from "iterate/workers";
 import PostalMime, { type Address } from "postal-mime";
@@ -592,11 +593,6 @@ function streamOf(bytes: Uint8Array) {
   });
 }
 
-function bareMessageIdsOf(value: string | undefined) {
-  const bracketed = [...(value || "").matchAll(/<([^<>\s]+)>/g)].map((match) => match[1]!);
-  return bracketed.length > 0 || !value?.trim() ? bracketed : [value.trim()];
-}
-
 function addressesOf(list: Address[] | undefined) {
   return (list || []).flatMap((entry) =>
     (entry.group || [entry]).map((mailbox) => mailbox.address),
@@ -605,11 +601,6 @@ function addressesOf(list: Address[] | undefined) {
 
 function cutBody(body: string) {
   return body.length > BODY_MAX_CHARS ? `${body.slice(0, BODY_MAX_CHARS)}\n[truncated]` : body;
-}
-
-async function sha256Hex(text: string) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 // Each field's name as written and its value in JMAP's Raw form (RFC 8621 §4.1.2.1); bytes that are

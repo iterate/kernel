@@ -4,7 +4,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   resolve: {
     alias: {
-      // app-session.ts's only platform import is the DurableObject base class.
+      // sdk/*'s only platform imports are the base classes (RpcTarget, DurableObject, etc.).
       "cloudflare:workers": fileURLToPath(
         new URL("./src/test-support/cloudflare-workers-shim.ts", import.meta.url),
       ),

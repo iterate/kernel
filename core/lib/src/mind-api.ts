@@ -111,7 +111,7 @@ export const mindMcpNameOf = (controlPlaneHostname: string) =>
   controlPlaneHostname.replace(/[^a-zA-Z0-9_-]/g, "-");
 
 /** THE OAUTH RESOURCE IDENTIFIER (RFC 8707) OF THE RIGHT TO HAND IN THE MIND: the audience of the
- *  token that a mind which runs elsewhere (core/home-lab) authenticates with at the API, where it
+ *  token that a mind which runs elsewhere (tools/home-lab) authenticates with at the API, where it
  *  gets `provideExternalMind` and nothing else (iterate/workers `ControlPlaneSession`). It is no
  *  address of its own. A token for the API is not live for it, so no member's API token hands in
  *  a mind; a token for it reaches nothing of the mind. */

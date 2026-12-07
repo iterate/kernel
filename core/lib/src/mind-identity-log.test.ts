@@ -5,7 +5,6 @@ import {
   identitiesAfterAccepted,
   identitiesAfterRefused,
   identityOfMind,
-  identityStateOf,
   publishedMindOf,
   reservedPathOf,
   textWithin,
@@ -108,36 +107,6 @@ test("a refused record sets the latest refusal of its mind id's log, and leaves 
   expect(
     identitiesAfterRefused(identities, { ...refusal, mind: "b".repeat(64) }, 8),
   ).toBeUndefined();
-});
-
-test("a mind id's reduced log is narrowed to one of the check's two forms, or to none", async () => {
-  const log = await newIdentityLog();
-  // the cast: the genesis text is a record's
-  const current = JSON.parse(log.genesis.record) as IdentityRecord;
-  // before the genesis: a log with no head
-  expect(identityStateOf({}, log.mind)).toEqual({
-    expected: log.mind,
-    head: null,
-    position: 0,
-    current: null,
-  });
-  const born = { head: log.mind, position: 1, current, refused: null };
-  expect(identityStateOf({ [log.mind]: born }, log.mind)).toEqual({
-    expected: log.mind,
-    head: log.mind,
-    position: 1,
-    current,
-  });
-  // Every state that the check refuses is none here either: the genesis as the head at
-  // another position than 1, and a head that is not the genesis at position 1.
-  const second = JSON.parse((await log.next(log.genesis)).record) as IdentityRecord;
-  const later = { head: "b".repeat(64), position: 2, current: second, refused: null };
-  expect(identityStateOf({ [log.mind]: { ...born, position: 2 } }, log.mind)).toBeNull();
-  expect(identityStateOf({ [log.mind]: { ...later, position: 1 } }, log.mind)).toBeNull();
-  expect(identityStateOf({ [log.mind]: { ...later, current } }, log.mind)).toBeNull();
-  expect(identityStateOf({ [log.mind]: later }, log.mind)).toMatchObject({ position: 2 });
-  // and a text that is no mind id has no log to check a record against
-  expect(identityStateOf({}, "iterate.example.com")).toBeNull();
 });
 
 test("a log in pages is read to its head, each page after the last record read", async () => {

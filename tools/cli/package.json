@@ -1,0 +1,38 @@
+{
+  "name": "iterate-cli",
+  "version": "0.4.1",
+  "private": true,
+  "type": "module",
+  "description": "CLI and Node client for Iterate",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "iterate": "./bin/iterate.js"
+  },
+  "exports": {
+    "./cli": "./src/cli.ts",
+    "./node": "./src/node.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@clack/prompts": "1.9.0",
+    "capnweb": "catalog:",
+    "iterate": "workspace:*",
+    "oauth4webapi": "catalog:",
+    "trpc-cli": "catalog:",
+    "uqr": "catalog:",
+    "ws": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "catalog:",
+    "@types/node": "catalog:",
+    "@types/ws": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

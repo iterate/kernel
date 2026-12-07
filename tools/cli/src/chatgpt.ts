@@ -18,8 +18,8 @@
 // are the ChatGPT integration's (the `iterate-chatgpt` package), which reads and writes the same.
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
-import type { MindItx } from "../node.ts";
-import { standalonePage } from "../standalone-page.ts";
+import type { MindItx } from "./node.ts";
+import { standalonePage } from "iterate/standalone-page";
 
 const ISSUER = "https://auth.openai.com";
 const AUTHORIZE_URL = `${ISSUER}/api/accounts/authorize`;

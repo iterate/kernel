@@ -1,5 +1,5 @@
 // provided-mind.ts — THE MIND THAT RUNS ELSEWHERE, AS THE BOUNDARY HOLDS IT
-// (`topology: "external-mind-connects-into-cloudflare-boundary"`, core/home-lab).
+// (`topology: "external-mind-connects-into-cloudflare-boundary"`, tools/home-lab).
 //
 // Such a mind dials the API's own address, `https://<controlPlaneHostname>/api`, and says on the
 // dial that it hands in a mind (iterate/mind-api `MIND_PROVIDE_EXTERNAL_MIND_HEADER`). The

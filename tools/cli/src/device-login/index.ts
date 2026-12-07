@@ -1,7 +1,7 @@
 // THE DEVICE SIGN-IN (RFC 8628) on oauth4webapi, for an issuer that offers it
 // (`device_authorization_endpoint` in its metadata): no listener, no browser on this computer.
 import * as oauth from "oauth4webapi";
-import { authorizationServerOf, type DiscoveredMind } from "../../client/oauth.ts";
+import { authorizationServerOf, type DiscoveredMind } from "iterate/oauth";
 import type { StoredSession } from "../config.ts";
 import { registerClient, requestOptions, sessionFromTokens } from "../oauth.ts";
 import { pollUntilAnswered, type PollAnswer } from "./poll.ts";

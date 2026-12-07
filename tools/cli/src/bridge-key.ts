@@ -22,7 +22,7 @@ import {
   type Statement,
   STATEMENTS_PATH,
   statementText,
-} from "../signed.ts";
+} from "iterate/signed";
 import { ProvideRefusal, type ProvideState } from "./provide-state.ts";
 
 const P256 = { name: "ECDSA", namedCurve: "P-256" } as const;

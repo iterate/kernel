@@ -7,8 +7,7 @@ What goes public as `iterate/core`: a mind's stack.
   `telemetry-worker/`. The boundary is one build for every topology: a mind that runs elsewhere
   hands itself in at the API's address (`boundary-worker/src/provided-mind.ts`).
 - `itx/` is the kernel library they share, and `alchemy/` deploys a stack.
-- `home-lab/` runs the mind Worker on your own machine.
-- `lib/` is npm `iterate`: the SDK, the agents app (`iterate/agents`) and the `iterate` CLI.
+- `lib/` is npm `iterate`: the SDK. (The `iterate` CLI and `home-lab` live outside `core/`, in `tools/`.)
 - No code of a mind is here. A mind's code lives in its own repos, which sit side by side under
   `/repos`. The deploy's config lists the repos a mind is born with and names the module that is
   its code (`repos` and `entry`, [alchemy/src/config.ts](alchemy/src/config.ts)); the mind makes

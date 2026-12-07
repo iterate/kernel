@@ -15,7 +15,7 @@ import {
   recipientsRefusal,
 } from "iterate/acts";
 import type { EmailSendInput, StreamPage } from "iterate/api";
-import { EmailContract, type EmailState, nextMailHops } from "iterate/email";
+import { bareMessageIdsOf, EmailContract, type EmailState, nextMailHops } from "iterate/email";
 import type { ItxExpression } from "iterate/expression";
 import {
   codedError,
@@ -588,9 +588,4 @@ function referencesHeaderOf(references: string[]) {
   const bracketed = references.map((id) => `<${id}>`);
   while (bracketed.length > 2 && bracketed.join(" ").length > 2000) bracketed.splice(1, 1);
   return bracketed.join(" ");
-}
-
-function bareMessageIdsOf(value: string | undefined) {
-  const bracketed = [...(value || "").matchAll(/<([^<>\s]+)>/g)].map((match) => match[1]!);
-  return bracketed.length > 0 || !value?.trim() ? bracketed : [value.trim()];
 }

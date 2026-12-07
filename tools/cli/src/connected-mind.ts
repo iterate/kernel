@@ -2,7 +2,7 @@
 // app.ts). The root of such a session answers a session to `authenticate`, and the session's
 // `mind` is the mind's own API (iterate/api `ControlPlaneApi`).
 import type { RpcStub } from "capnweb";
-import type { ControlPlaneApi, IterateContextApi } from "../api.ts";
+import type { ControlPlaneApi, IterateContextApi } from "iterate/api";
 
 /** `authenticate(token).mind`, never awaited: capnweb sends the calls on its answer with it, so
  *  the root and the session cost no round trip. With no `token`, the session is that of the

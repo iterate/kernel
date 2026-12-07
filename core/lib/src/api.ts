@@ -282,17 +282,6 @@ export type CloudClientName = { cloud: string; origin: string };
  *  does not refresh, and a member connects again. */
 export type StackClientName = { stack: "cloudflare" };
 
-/** CLOUDFLARE'S OWN OAUTH SERVER, the one behind its dashboard: where a connect through a client
- *  that a member made in the account asks and exchanges, and where its token may go. The default
- *  mind connects through Cloudflare's MCP server instead;
- *  a config of a mind's own that still connects here is held to the vault's own ceiling for
- *  Cloudflare, reads alone, as every connect to Cloudflare is. */
-export const CLOUDFLARE_OAUTH = {
-  authorizationEndpoint: "https://dash.cloudflare.com/oauth2/auth",
-  tokenEndpoint: "https://dash.cloudflare.com/oauth2/token",
-  urls: ["https://api.cloudflare.com", "https://mcp.cloudflare.com"],
-} as const;
-
 /** WHAT A MIND'S CLOUDFLARE CONNECTION MAY READ: the OAuth scopes that a connect asks for, and
  *  outside which the vault keeps no grant from Cloudflare (`grantedWithin`, and the vault's own
  *  ceiling). The list is every read of Cloudflare's MCP server's "Read only" template

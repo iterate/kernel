@@ -42,7 +42,6 @@
     "./stream/processor": "./src/stream/processor.ts",
     "./stream/contract": "./src/stream/contract.ts",
     "./stream/test-support": "./src/stream/test-support.ts",
-    "./oauth-scopes": "./src/oauth-scopes.ts",
     "./mind-ingress": "./src/mind-ingress.ts",
     "./app-description": "./src/app-description.ts",
     "./app-config": "./src/app-config.ts",
@@ -55,9 +54,11 @@
     "./stream/run": "./src/stream/run.ts",
     "./email": "./src/email.ts",
     "./integrations": "./src/integrations.ts",
-    "./node": "./src/node.ts",
+    "./node": {
+      "types": "./dist/node.d.mts",
+      "import": "./dist/node.mjs"
+    },
     "./standalone-page": "./src/standalone-page.ts",
-    "./theme.css": "./src/theme/theme.css",
     "./tokens.css": "./src/theme/tokens.css"
   },
   "publishConfig": {
@@ -139,10 +140,6 @@
         "types": "./dist/stream/test-support.d.mts",
         "import": "./dist/stream/test-support.mjs"
       },
-      "./oauth-scopes": {
-        "types": "./dist/oauth-scopes.d.mts",
-        "import": "./dist/oauth-scopes.mjs"
-      },
       "./mind-ingress": {
         "types": "./dist/mind-ingress.d.mts",
         "import": "./dist/mind-ingress.mjs"
@@ -202,7 +199,6 @@
         "types": "./dist/standalone-page.d.mts",
         "import": "./dist/standalone-page.mjs"
       },
-      "./theme.css": "./src/theme/theme.css",
       "./tokens.css": "./src/theme/tokens.css"
     }
   },
@@ -214,7 +210,7 @@
   ],
   "scripts": {
     "build": "tsdown",
-    "typecheck": "tsc -p tsconfig.json --declaration && tsc -p tsconfig.node.json && tsc -p tsconfig.cli.json",
+    "typecheck": "tsc -p tsconfig.json --declaration && tsc -p tsconfig.node.json",
     "test": "vitest run",
     "prepack": "pnpm build"
   },

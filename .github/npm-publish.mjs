@@ -103,14 +103,14 @@ export async function pack({ distTag, out }) {
     const git = (...args) => execFileSync("git", args, { cwd: checkout, encoding: "utf8" }).trim();
     const sha = git("rev-parse", "HEAD");
     // the version and `gitHead` name the commit, so the package's files must be that commit's
-    const changed = git("status", "--porcelain", "--", folder);
-    if (changed) throw new Error(`${folder} differs from ${sha}:\n${changed}`);
+    const changed = git("status", "--porcelain", "--", folder, "tools/cli");
+    if (changed) throw new Error(`${folder} or tools/cli differs from ${sha}:\n${changed}`);
     const committedAt = git("log", "-1", "--format=%cI", sha);
 
     // what the pack's build needs, by this repository's lockfile and its pnpm
     const run = (cwd, command, ...args) =>
       execFileSync(command, args, { cwd, stdio: ["ignore", process.stderr, "inherit"] });
-    run(checkout, "pnpm", "install", "--frozen-lockfile", "--filter", `${name}...`);
+    run(checkout, "pnpm", "install", "--frozen-lockfile", "--filter", `${name}...`, "--filter", "iterate-cli...");
     run(join(checkout, folder), "pnpm", "pack", "--pack-destination", join(work, "pnpm"));
     const [tarball, ...more] = readdirSync(join(work, "pnpm"));
     if (!tarball || more.length)

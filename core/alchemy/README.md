@@ -5,7 +5,7 @@ One Alchemy script that deploys one mind into its owner's own Cloudflare account
 Worker is. `alchemy.run.ts` is the entry that Alchemy's CLI runs. This file says only what the
 script does not.
 
-[`iterate deploy`](../lib/src/cli/README.md#deploy-a-mind) is the command for a person: it signs in
+[`iterate deploy`](../../tools/cli/src/README.md#deploy-a-mind) is the command for a person: it signs in
 to Cloudflare, writes the one input below and runs this script. `iterate recover` gives an owner
 with no passkey left a way back in. What follows is the deploy by hand.
 
@@ -161,7 +161,7 @@ pnpm run destroy --stage <alchemy.stageName>   # --yes with nobody at the termin
 - A command for another stage or another account than the config's is refused before it opens
   the state. This holds for a deploy and for a destroy.
 - What a sign-in or an API token must hold for a deploy is one list with a reason for each entry:
-  `STACK_SCOPES` in [cloudflare-access.ts](../lib/src/cli/cloudflare-access.ts). A sign-in's
+  `STACK_SCOPES` in [cloudflare-access.ts](../../tools/cli/src/cloudflare-access.ts). A sign-in's
   scope is an API token's permission under another spelling (`workers-scripts.write` is "Workers
   Scripts Write").
 - Telemetry tables (`events`, `logs`, `spans`, and `metrics` SQL) have three modes, read from the

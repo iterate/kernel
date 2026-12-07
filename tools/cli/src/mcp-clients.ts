@@ -13,7 +13,7 @@
 import { spawnSync } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { delimiter, join } from "node:path";
-import { mindMcpNameOf } from "../mind-api.ts";
+import { mindMcpNameOf } from "iterate/mind-api";
 
 type McpClientSpec = {
   /** The product's name, as the person knows it. */
