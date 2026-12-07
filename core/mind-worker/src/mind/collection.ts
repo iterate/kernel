@@ -5,44 +5,27 @@ import type { StreamEvent } from "iterate/stream/processor";
 import type { ItxEntrypointScope } from "core-itx";
 import type { MindState } from "./contract.ts";
 import type { RepoState } from "../repo/contract.ts";
-import {
-  entityPlural,
-  type EntityCreationAndDeletionState,
-  type EntitySlug,
-} from "./entity-lifecycle.ts";
+import type { EntityCreationAndDeletionState } from "./entity-lifecycle.ts";
 
 const TERMINAL_WAIT_MS = 30_000;
-/** WORKAROUND: Cloudflare sometimes replaces a context's Durable Object under an in-flight call, and
- *  the new instance's appends never reach the old one's waiters. Each slice is a fresh call, which
- *  reaches the active instance. Remove when a call on a replaced instance fails. */
+// WORKAROUND: Cloudflare may replace a DO under an in-flight call so new appends miss old waiters.
 const TERMINAL_WAIT_SLICE_MS = 5_000;
 
-export class EntityCollectionRpcTarget extends RpcTarget {
-  private readonly slug: EntitySlug;
+export class RepoCollectionRpcTarget extends RpcTarget {
   private readonly getItx: () => ItxEntrypointScope & Disposable;
   private readonly catalog: () => Promise<MindState>;
 
-  constructor(
-    slug: EntitySlug,
-    getItx: () => ItxEntrypointScope & Disposable,
-    catalog: () => Promise<MindState>,
-  ) {
+  constructor(getItx: () => ItxEntrypointScope & Disposable, catalog: () => Promise<MindState>) {
     super();
-    this.slug = slug;
     this.getItx = getItx;
     this.catalog = catalog;
   }
 
   async #state(context: { invoke(steps: (string | unknown[])[]): unknown }) {
-    const snapshot = await context.invoke(["itx", "facets", ["get", this.slug], ["snapshot"]]);
-    // a repo's state says whether it is archived; a state from before the field has no such key
+    const snapshot = await context.invoke(["itx", "facets", ["get", "repo"], ["snapshot"]]);
     return (snapshot as { state: EntityCreationAndDeletionState & Partial<RepoState> }).state;
   }
 
-  /** A REPO IS ARCHIVED, NEVER DELETED: `repo/archived` and `repo/restored` are facts that this
-   *  collection writes, with no request and nothing to tear down. `/` first, for the catalog, and
-   *  then the repo's own log, which closes the obligation: a call that lost its answer between the
-   *  two appends the same keyed facts again. */
   async #certifyRepo(
     context: { append(...events: object[]): unknown },
     fact: "archived" | "restored",
@@ -59,7 +42,6 @@ export class EntityCollectionRpcTarget extends RpcTarget {
     await context.append(certificate);
   }
 
-  // A wake record found after a slice timed out is an incarnation the timed-out wait never saw.
   async #terminalFact(
     context: { waitForEvent(filter: object): unknown },
     path: string,
@@ -74,7 +56,7 @@ export class EntityCollectionRpcTarget extends RpcTarget {
       if (remainingMs <= 0)
         throw codedError(
           "WAIT_TIMEOUT",
-          `${this.slug} ${path}: no ${types.join(" or ")} after offset ${afterOffset} within ${TERMINAL_WAIT_MS}ms`,
+          `repo ${path}: no ${types.join(" or ")} after offset ${afterOffset} within ${TERMINAL_WAIT_MS}ms`,
         );
       let event: StreamEvent;
       try {
@@ -93,8 +75,6 @@ export class EntityCollectionRpcTarget extends RpcTarget {
         console.warn({
           event: "iterate-context.platform-failure-wait-moved",
           namespace: "iterate-context",
-          message:
-            "the entity's context was reborn under a wait that never saw it: waited again on the active instance",
           path,
           types: types.join(","),
           waitedMs: Date.now() - started,
@@ -107,42 +87,29 @@ export class EntityCollectionRpcTarget extends RpcTarget {
   }
 
   async list(): Promise<{ path: string; createdAt: string }[]> {
-    return Object.entries((await this.catalog())[entityPlural(this.slug)]).map(([path, row]) => ({
-      path,
-      ...row,
-    }));
+    return Object.entries((await this.catalog()).repos).map(([path, row]) => ({ path, ...row }));
   }
 
-  // A creation already open is waited on, never requested again: the terminal fact is sought after
-  // the request that opened it, so a certificate landing between the read and the wait is seen.
-  // Two calls that read the same state append ONE request, keyed by the attempt it follows (the
-  // last failure's offset, or 0): the later call's append answers the earlier request, and its wait
-  // starts there. Unkeyed, a second request that landed after the certificate was a harmless fact,
-  // and its caller waited for a certificate after it until WAIT_TIMEOUT.
   async create(path: string, options: { creator: string }): Promise<{ path: string }> {
-    // A mind member at `/` reaches this facet directly, and the creator becomes a link as written.
     const parsed = z.object({ creator: z.string().startsWith("/") }).safeParse(options);
     if (!parsed.success)
       throw codedError(
         "INVALID_INPUT",
-        `${entityPlural(this.slug)}.create(${JSON.stringify(path)}): the creator must be an absolute context path`,
+        `repos.create(${JSON.stringify(path)}): the creator must be an absolute context path`,
       );
     const creator = resolveContextPath("/", parsed.data.creator);
     using itx = this.getItx();
     const context = itx.cd(path);
     const state = await this.#state(context);
-    if (state.deletion) throw new Error(`${this.slug} ${path}: deleted — not re-creatable`);
+    if (state.deletion) throw new Error(`repo ${path}: deleted — not re-creatable`);
     if (state.creation?.status === "created") {
-      // creating an archived repo restores it
       if (state.archived) await this.#certifyRepo(context, "restored", path, state.archived.offset);
       return { path };
     }
     let requestedAtOffset: number;
     if (state.creation?.status === "requested") requestedAtOffset = state.creation.offset;
     else {
-      await context.processors.enable(this.slug);
-      // Written here, never by the entity's processor from the request: whoever may append on a
-      // path may append a request, so a creator it named would be the appender's choice.
+      await context.processors.enable("repo");
       const link = {
         type: "events.iterate.com/itx/rewrite-rule-configured",
         payload: {
@@ -153,12 +120,10 @@ export class EntityCollectionRpcTarget extends RpcTarget {
         idempotencyKey: `itx@${creator}`,
       };
       const request = {
-        type: `events.iterate.com/${this.slug}/create-requested`,
+        type: "events.iterate.com/repo/create-requested",
         payload: {},
-        idempotencyKey: `${this.slug}/create-requested:${path}:${state.creation?.offset ?? 0}`,
+        idempotencyKey: `repo/create-requested:${path}:${state.creation?.offset ?? 0}`,
       };
-      // Over the loopback stub the append's answer types as an RPC result; the wire copied the
-      // committed events, which is all this reads.
       const appended = (await context.append(
         ...(creator === path ? [request] : [link, request]),
       )) as unknown as StreamEvent[];
@@ -167,11 +132,11 @@ export class EntityCollectionRpcTarget extends RpcTarget {
     const settled = await this.#terminalFact(
       context,
       path,
-      [`events.iterate.com/${this.slug}/created`, `events.iterate.com/${this.slug}/create-failed`],
+      ["events.iterate.com/repo/created", "events.iterate.com/repo/create-failed"],
       requestedAtOffset,
     );
-    if (settled.type === `events.iterate.com/${this.slug}/create-failed`)
-      throw new Error(`${this.slug} ${path}: creation failed — ${String(settled.payload?.error)}`);
+    if (settled.type === "events.iterate.com/repo/create-failed")
+      throw new Error(`repo ${path}: creation failed — ${String(settled.payload?.error)}`);
     return { path };
   }
 
@@ -179,40 +144,14 @@ export class EntityCollectionRpcTarget extends RpcTarget {
     using itx = this.getItx();
     const context = itx.cd(path);
     const state = await this.#state(context);
-    if (this.slug === "repo" && !state.deletion) {
-      if (state.creation?.status !== "created")
-        throw codedError("NOT_CREATED", `repo ${path}: not created — nothing to archive`, { path });
-      // The row stays: the archived repo is read, and restored by `create`.
-      if (!state.archived) await this.#certifyRepo(context, "archived", path, state.restoredAt ?? 0);
+    if (state.deletion) {
+      const rows = (await context.processors.list()) as unknown as { name: string }[];
+      if (rows.some((row) => row.name === "repo")) await context.processors.disable("repo");
       return { path };
     }
-    if (state.deletion?.status !== "deleted") {
-      if (state.creation?.status !== "created")
-        throw codedError("NOT_CREATED", `${this.slug} ${path}: not created — nothing to delete`, {
-          path,
-        });
-      let requestedAtOffset: number;
-      if (state.deletion?.status === "requested") requestedAtOffset = state.deletion.offset;
-      else {
-        // keyed and cast as in `create`; a death has one attempt, as nothing fails it
-        const [requested] = (await context.append({
-          type: `events.iterate.com/${this.slug}/delete-requested`,
-          payload: {},
-          idempotencyKey: `${this.slug}/delete-requested:${path}`,
-        })) as unknown as StreamEvent[];
-        requestedAtOffset = requested!.offset;
-      }
-      await this.#terminalFact(
-        context,
-        path,
-        [`events.iterate.com/${this.slug}/deleted`],
-        requestedAtOffset,
-      );
-    }
-    // The row goes last, and again on a retry: a call that lost its answer after the certificate
-    // would otherwise leave the row and the facet's storage behind.
-    const rows = (await context.processors.list()) as unknown as { name: string }[];
-    if (rows.some((row) => row.name === this.slug)) await context.processors.disable(this.slug);
+    if (state.creation?.status !== "created")
+      throw codedError("NOT_CREATED", `repo ${path}: not created — nothing to archive`, { path });
+    if (!state.archived) await this.#certifyRepo(context, "archived", path, state.restoredAt ?? 0);
     return { path };
   }
 }

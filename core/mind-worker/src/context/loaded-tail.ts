@@ -1,19 +1,11 @@
-// loaded-tail.ts — THE TAIL OF EVERY LOADED WORKER (./worker-loader.ts hands it to the Worker
-// Loader as `tails`). A loaded isolate is not this Worker's invocation, so Workers Logs has none of
-// its console lines, exceptions or CPU: this writes them to the mind Worker's own log, each with
-// `loaded` naming the code it came from. A line that the loaded code logged as one object keeps its
-// fields, so `event="issue"` finds a loaded facet's `reportIssue` as it finds the host's.
 import { WorkerEntrypoint } from "cloudflare:workers";
 
 export type LoadedTailProps = {
   where: string;
   loaderId: string;
-  // The context whose load started the isolate: a loader id that `cacheKey`, `keyScope` or a module
-  // identity names is shared, and its other contexts are not named.
   loadedBy: string;
 };
 
-// a cheap call is not logged on its own: its lines and exceptions are
 const CPU_MS_LOGGED = 10;
 
 const LEVELS = new Set(["debug", "info", "log", "warn", "error"]);

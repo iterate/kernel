@@ -1,6 +1,3 @@
-// The binding hands a session's CDP endpoint out as a Fetcher, which no caller across RPC can hold,
-// so `cdp`, `navigate` and `openPage` open the WebSocket here. The binding's account-wide listings
-// are not exposed: they would hand one mind another's sessions.
 import { z } from "zod";
 import { failureKind, retryPlatformFailures, UPSTREAM_ONCE } from "iterate/platform-retry";
 import type {
@@ -12,7 +9,6 @@ import type {
 } from "iterate/api";
 
 const CDP_TIMEOUT_MS = 30_000;
-// the binding's own default is one minute
 const OPEN_PAGE_KEEP_ALIVE_MS = 5 * 60_000;
 
 const CdpMessage = z.object({
@@ -54,7 +50,6 @@ export function cfBrowser(binding: BrowserRun): CfBrowserApi {
     fetch(input: Request | string | URL, init?: RequestInit): Promise<Response> {
       return binding.fetch(input, init);
     },
-    // A quick action only reads the page, so running it twice is safe.
     async quickAction(
       action: CfBrowserQuickAction,
       options: CfBrowserQuickActionOptions,
@@ -72,8 +67,6 @@ export function cfBrowser(binding: BrowserRun): CfBrowserApi {
         area: "browser",
         schedule: UPSTREAM_ONCE,
         idempotent: true,
-        // Browser Run's own timeout (code 6002) on inline HTML is the service's, never the page's;
-        // a `url` page's timeout may be that site's.
         kind: (error) =>
           "html" in options &&
           /"code":6002\b/.test(error instanceof Error ? error.message : String(error))
@@ -94,7 +87,6 @@ export function cfBrowser(binding: BrowserRun): CfBrowserApi {
       try {
         return await navigate(binding, sessionId, url, {});
       } catch (error) {
-        // the caller has no id to close it by
         await binding.closeSession(sessionId).catch(() => undefined);
         throw error;
       }
@@ -115,7 +107,6 @@ export function cfBrowser(binding: BrowserRun): CfBrowserApi {
     getLiveView: (sessionId, options) => binding.getLiveView(sessionId, options),
     async limits() {
       const { activeSessions, ...limits } = await binding.limits();
-      // the ids are every session of the account: only how many there are leaves here
       return { ...limits, activeSessions: activeSessions.length };
     },
     devtools: {
@@ -132,7 +123,6 @@ export function cfBrowser(binding: BrowserRun): CfBrowserApi {
 type CdpConnection = {
   targetId: string;
   send(method: string, params: Record<string, unknown>, timeoutMs: number): Promise<unknown>;
-  // null when none arrives within `timeoutMs`; ask before the command that causes it
   event(method: string, timeoutMs: number): Promise<unknown>;
   close(): void;
 };
@@ -147,7 +137,6 @@ async function connect(
     sessionId,
     target === "browser" ? undefined : { targetId: target },
   );
-  // the host is never dialled: the Fetcher is pinned to the session
   const response = await webSocket.fetch("https://browser-run.invalid", {
     headers: { Upgrade: "websocket" },
   });

@@ -1,11 +1,3 @@
-// Every request a container makes is the mind's own `itx.fetch`, as a call, never a request to
-// the context's `fetch`: that one routes on headers, and a container controls every header it sends.
-// Both resolve `itx.fetch` on the sandbox's context, so a rule there for `itx.fetch` sees
-// every request, handshakes included: that rule is how a mind limits one sandbox (contract.ts says
-// how to write it). Its target passes a socket on only through `env.ITX.fetch`, never over RPC.
-// One request is answered here and not sent: a sandbox's own session with the mind's API
-// (./own-session.ts), and only for a sandbox that no such rule limits. A request that a sandbox
-// with such a rule gets no good answer to is recorded on its log (./failed-requests.ts).
 import { WorkerEntrypoint } from "cloudflare:workers";
 import {
   contextAt,
@@ -17,6 +9,7 @@ import {
 } from "core-itx";
 import { SANDBOX_SESSION_REFUSED_HEADER } from "iterate/mind-api";
 import { mindWorkerConfigOf } from "../config.ts";
+import { concatBytes } from "../bytes.ts";
 import type { Env } from "../env.ts";
 import type { SandboxContainer } from "./container.ts";
 import { failedRequestOf } from "./failed-requests.ts";
@@ -32,7 +25,6 @@ import {
 
 export const CONTAINER_CALLBACK_PREFIX = "/.iterate/container-callback/";
 
-/** Its props name the sandbox's context, which the container cannot reach. */
 export class SandboxEgress extends WorkerEntrypoint<Env, { iterateContextName: string }> {
   override async fetch(request: Request): Promise<Response> {
     const { path } = DurableObjectNameCodec.parse(this.ctx.props.iterateContextName);
@@ -49,9 +41,6 @@ export class SandboxEgress extends WorkerEntrypoint<Env, { iterateContextName: s
     }
     const filter = await this.#filter(path);
     if (!filter) return this.#session(path);
-    // The rule's own target may add a bearer, so the request still goes. With none, the boundary's
-    // 401 says why the sandbox got no session of its own. So does a request that cannot go at all
-    // (a masked `itx.fetch`): a dropped connection would say nothing.
     console.info({ event: "sandbox.session-refused", path, filter });
     const answer = await this.#send(request, path).catch((error: unknown) => {
       console.warn({ event: "sandbox.session-refused-send-failed", path, error: String(error) });
@@ -84,11 +73,9 @@ export class SandboxEgress extends WorkerEntrypoint<Env, { iterateContextName: s
       principal: null,
       path,
     });
-    // the context's `fetch` answers the `Response` it was given
     return withKnownLength(answer as Response, request);
   }
 
-  /** Why this sandbox gets no session of its own, or null (./own-session.ts `egressFilterOf`). */
   async #filter(path: string): Promise<string | null> {
     return egressFilterOf(await this.#rules(path));
   }
@@ -101,20 +88,12 @@ export class SandboxEgress extends WorkerEntrypoint<Env, { iterateContextName: s
   }
 
   get #container(): DurableObjectStub<SandboxContainer> {
-    // `ctx.exports` holds what the Worker's main module exports, and is typed from that module.
-    // The module exports this class, so this file cannot name its type: the cast names the one
-    // class that is used here (./container.ts, exported by ../worker.ts), which is safe because
-    // the sandbox's facet reaches the same namespace by the same name.
     const { SandboxContainer } = this.ctx.exports as unknown as {
       SandboxContainer: DurableObjectNamespace<SandboxContainer>;
     };
     return SandboxContainer.getByName(this.ctx.props.iterateContextName);
   }
 
-  /** A failed request of a sandbox that a rule filters becomes a fact on its log, once for each
-   *  distinct request of a run (./failed-requests.ts). Never waited for, and it fails no request:
-   *  the answer goes to the container as it is. A sandbox that sends through the mind's own fetch
-   *  leaves none: its failures are the service's. */
   #recordFailed(path: string, request: Request, answer: Response | { error: unknown }): void {
     const failed = failedRequestOf(request, answer);
     if (!failed) return;
@@ -136,11 +115,8 @@ export class SandboxEgress extends WorkerEntrypoint<Env, { iterateContextName: s
     );
   }
 
-  /** The mind's API as the code of the sandbox's own context, for as long as the socket lives. No
-   *  credential ends it: a rule that lands later does (`sessionWatch`). */
   async #session(path: string): Promise<Response> {
     const container = this.#container;
-    // Never waited for: a stamp that fails or does not answer delays no session and skips no check.
     const used = () =>
       container.used().catch((error: unknown) => {
         console.warn({ event: "sandbox.session-not-stamped", path, error: String(error) });
@@ -173,8 +149,6 @@ export class SandboxEgress extends WorkerEntrypoint<Env, { iterateContextName: s
     });
   }
 
-  /** workerd's RPC cannot carry a Response that holds a socket, so a handshake takes the context's
-   *  `fetch`. That one believes `x-itx-*` stamps, so the container's are dropped and ours set. */
   async #upgrade(request: Request, path: string): Promise<Response> {
     const headers = new Headers(request.headers);
     for (const name of [...headers.keys()])
@@ -183,8 +157,6 @@ export class SandboxEgress extends WorkerEntrypoint<Env, { iterateContextName: s
     headers.set(ITX_EXPRESSION_FETCH_HEADER, encodeFetchExpression(["itx"]));
     const answer = await contextAt(path).fetch(new Request(request, { headers }));
     if (answer.status !== 101 || !answer.webSocket) return answer;
-    // The interception adds its own hop-by-hop `Upgrade` and `Connection`; two of each is refused by
-    // a strict client such as Node's WebSocket.
     const answered = new Headers(answer.headers);
     answered.delete("upgrade");
     answered.delete("connection");
@@ -201,10 +173,6 @@ export function isContainerCallback(request: Request, controlPlaneHostname: stri
 
 const BUFFER_UP_TO_BYTES = 32 * 1024 * 1024;
 
-/** The interception answers a response of unknown length close-delimited, which `apt` reads as an
- *  empty file, so the length is learned, up to BUFFER_UP_TO_BYTES; an event stream must not wait.
- *  `fetch` decodes gzip and Brotli but keeps the compressed `Content-Length`, so a decoded body has no
- *  known length. */
 async function withKnownLength(response: Response, request: Request): Promise<Response> {
   const { status, headers, body } = response;
   const bodiless =
@@ -237,13 +205,7 @@ async function withKnownLength(response: Response, request: Request): Promise<Re
   for (;;) {
     const { done, value } = await reader.read();
     if (done) {
-      const whole = new Uint8Array(size);
-      let at = 0;
-      for (const chunk of held) {
-        whole.set(chunk, at);
-        at += chunk.byteLength;
-      }
-      const known = answer(whole);
+      const known = answer(concatBytes(held));
       known.headers.set("content-length", String(size));
       return known;
     }

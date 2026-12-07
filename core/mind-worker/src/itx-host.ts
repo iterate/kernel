@@ -1,8 +1,3 @@
-// itx-host.ts — THE MIND'S ITX HOST: what the kernel of core/itx is told about this Worker. Its
-// first-party facets, each context's birth events, the root's record of each deploy, the way out
-// for a context's requests, the vault's gate for acts, and the roots that the mind adds to every
-// `itx`. ./worker.ts imports this module for
-// its effect: `defineItxHost` runs once, when the Worker's code is evaluated.
 import { env } from "cloudflare:workers";
 import { contextAt, defineItxHost, type ItxHostRoot } from "core-itx";
 import { controlPlaneOriginOf } from "iterate/mind-config";
@@ -39,20 +34,15 @@ import { MindFacet } from "./mind/durable-object.ts";
 import { RepoFacet } from "./repo/durable-object.ts";
 import { CONTAINER_ROOT_DESCRIPTION, containerRoot } from "./sandbox/root.ts";
 
-// The functions that need a binding or the config read the Worker's env through
-// `cloudflare:workers` when called.
 const config = () => mindWorkerConfigOf(env);
 
 defineItxHost({
-  // the mind's name for itself: what `itx.whoami()` answers, and what an AI Gateway is told
   get mindSlug() {
     return config().controlPlaneHostname;
   },
-  // the mind's id, which a move to another hostname does not change
   get mindId() {
     return config().mindId;
   },
-  // The repo's row is unfiltered: its at-head pass lands a push that is owed.
   firstPartyFacets: {
     mind: {
       className: "MindFacet",
@@ -69,8 +59,6 @@ defineItxHost({
   get metrics() {
     return env.TELEMETRY_METRICS;
   },
-  // Where the control plane is, from this Worker's own config: no visitor and no loaded code can
-  // name another hostname as the mind's issuer (iterate/sdk `auth.controlPlaneHostname`).
   loadedCodeRequestHeaders: () => ({
     [ITERATE_CONTROL_PLANE_HOSTNAME_HEADER]: config().controlPlaneHostname,
     [ITERATE_MIND_ZONE_HEADER]: config().zones[0]!,
@@ -79,12 +67,8 @@ defineItxHost({
     signFor
       ? env.DOOR.fetchForMind(signFor, request)
       : sendRecordingSecretFacts(request, env.DOOR, (secretPath) => contextAt(secretPath), path),
-  // The vault's gate for acts. The kernel asks for the verb rules on each call a context resolves
-  // by its own table: kept a few seconds, so a new rule holds within that time.
   acts: gateOf(() => env.DOOR),
   loader: { prepareConfinedWorker },
-  // A getter: the bindings are read when the kernel first reads the roots, never during module
-  // evaluation.
   get roots(): Record<string, ItxHostRoot> {
     return {
       ...telemetryRoots(() => env.DOOR),
@@ -97,7 +81,6 @@ defineItxHost({
           list: () => env.DOOR.memberList(),
         }),
       },
-      // At every context: an entry is the calling context's own, so a call reaches no other's.
       cache: {
         description: CACHE_ROOT_DESCRIPTION,
         build: (scope) => cacheRoot(scope, config().mindId),
@@ -117,7 +100,6 @@ defineItxHost({
       ai: {
         description:
           'Workers AI, verbatim: `ai.run(model, inputs, options?)` · `ai.models({ search?, task? })`; files as Markdown: `ai.toMarkdown({ name, blob } | [ … ], { conversionOptions? })` → { name, mimeType, format, tokens, data } (or `format: "error"`) for PDF, Office (docx, xlsx), ODF, CSV, HTML, XML and pictures (described), `blob` the bytes or a text, or `{ name, data }` with base64, at most 10 MiB a call; `ai.toMarkdown().supported()` lists the formats; web search through AI Gateway, billed to its credits: `ai.websearch({ gatewayId: "default", query, provider?: "ceramic" | "exa" | "linkup", limit? })` → { items: [{ url, title, description? }] }; AI Gateway: `ai.gateway(id).run(request)` · `getLog(logId)` · `patchLog(logId, { score?, feedback? })` · `getUrl(provider?)`',
-        // each call through an AI Gateway names the mind and the calling context to it
         build: (scope) =>
           new ItxAi(env.AI, { mindSlug: config().controlPlaneHostname, path: scope.path }),
       },
@@ -150,7 +132,6 @@ defineItxHost({
         build: (scope) =>
           emailRoot(scope, { files: env.FILES, egress: () => env.DOOR, config: config() }),
       },
-      // At every context: one with no parent link, such as `/integrations/webhooks/<name>`, finds them too.
       url: {
         description: URL_ROOT_DESCRIPTION,
         build: () => urlRoot(config()),
@@ -184,7 +165,6 @@ const mindR2 = (scope: Parameters<typeof r2Root>[0]) =>
     secret: async () => config().signingKey.exposeSecret(),
   });
 
-/** The loader's memos and module locks share MIND_KV under their own prefixes. */
 const KV_PREFIX = "itx-kv/";
 
 function kvRoot(kv: KVNamespace) {

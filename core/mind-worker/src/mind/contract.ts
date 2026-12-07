@@ -17,23 +17,17 @@ const EventCause = z.object({
   parent: z.string().optional(),
 });
 
-/** The mind Worker's config, as `mind/configured` carries it: the fields that every Worker of the
- *  mind gets, the repos the mind is born with and its entry, and the kernel's commit. The key is
- *  the string "REDACTED" and is kept as it comes. */
 const MindConfigured = MindConfig.safeExtend({
   ...MindRepos.shape,
   kernel: z.object({ commit: z.string(), dirty: z.boolean() }),
 }).loose();
 
-/** The commit of each repo in a tree of the mind's code, by the repo's path (core/lib/src/publication-check/tree.ts). */
 const TreeCommits = z.record(z.string(), z.string().min(1));
 
-/** The commit fact that asked for a publication: a push or a commit on a repo's `main`. */
 const PublicationTrigger = z.object({ path: z.string(), commitOid: z.string().min(1) });
 
 export const MindContract = defineProcessorContract({
   slug: "mind",
-  // The engine reuses a checkpoint reduced under the same version: bump it to re-reduce every root.
   version: "4",
   description:
     "The mind: where its own creation stands, the identity logs that it was given (the signed records accepted for each mind id, side by side), the catalog of every repo born under it (from the certificates cross-posted to /), the publication of its config repo, and the image its sandboxes start on.",
@@ -42,29 +36,19 @@ export const MindContract = defineProcessorContract({
       .object({
         status: z.enum(["requested", "created", "failed"]),
         offset: z.number().int().positive(),
-        // what the last try that failed reported, kept while the mind is not created: the page
-        // of a mind with no site says it (the facet's `birthFailure`)
         error: z.string().optional(),
       })
       .nullable()
       .default(null),
-    // the mind's config, as the latest `mind/configured` says it; null before the first one
     configured: MindConfigured.nullable().default(null),
-    // Every identity log that the root was given, each under its mind id, never emptied. The
-    // mind's own identity is the log under its config's `mindId` (iterate/mind-identity-log
-    // `identityOfMind`). A projection of the auth Worker's rows: nothing is decided by it.
     identities: ReducedIdentities.default({}),
     repos: z.record(z.string(), z.object({ createdAt: z.string() })).default({}),
-    // The newest commit that the root was told of, for each repo directly under /repos: every
-    // commit while the mind is being born, then only one that asked for a publication.
     repoTips: z
       .record(
         z.string(),
         z.object({ commitOid: z.string().min(1), offset: z.number().int().positive() }),
       )
       .default({}),
-    // The newest commit fact that asked for a publication, owed still or settled already: an
-    // older one that is still owed was overtaken.
     newestAsking: z
       .object({
         path: z.string(),
@@ -73,8 +57,6 @@ export const MindContract = defineProcessorContract({
       })
       .nullable()
       .default(null),
-    // The commit facts whose publication is owed: oldest first, each with the fact's cause, which
-    // its publication runs under. Only a commit of a repo that the mind's code may load from.
     unpublishedCommits: z
       .array(
         z.object({
@@ -85,13 +67,8 @@ export const MindContract = defineProcessorContract({
         }),
       )
       .default([]),
-    // the platform's give-up included
     lastPublicationFactOffset: z.number().int().positive().nullable().default(null),
-    // The tree the mind runs: the commit of each repo that its code loads from. Null before the
-    // first publication. Not the tips while a publication is owed or was refused.
     published: z.object({ commits: TreeCommits }).nullable().default(null),
-    // The last publication was refused. Until one is admitted, a commit of any repo may be what
-    // mends it, so each one asks for a publication.
     publicationRefused: z.boolean().default(false),
   }),
   events: {
@@ -137,10 +114,6 @@ export const MindContract = defineProcessorContract({
         commits: TreeCommits,
         generation: z.number().int().positive(),
         modules: WorkerManifest.shape.modules,
-        /** The methods of a config's default export (iterate/sdk) that the entry module's class lacks,
-         *  as the probe read its prototype; absent when it has both. Published all the same: a
-         *  request then gets a 501 page, and an event is taken as handled. `email` is read and
-         *  never written: a log can hold it. */
         missing: z.array(z.enum(["fetch", "processEvent", "email"])).optional(),
       }),
     },
@@ -151,8 +124,6 @@ export const MindContract = defineProcessorContract({
         trigger: PublicationTrigger,
         generation: z.number().int().positive(),
         error: z.string(),
-        /** A newer commit asked for a publication before this one was looked at: nothing was
-         *  found wrong with this commit. */
         superseded: z.literal(true).optional(),
         unavailable: z.literal(true).optional(),
       }),

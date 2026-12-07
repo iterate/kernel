@@ -9,7 +9,6 @@ const FileUrlClaims = z.object({
   key: z.string().min(1),
   method: z.enum(["GET", "PUT"]),
   exp: z.number().int().positive(),
-  /** The context whose log gets an upload's `itx/file-set`; without it, `/`. */
   recordOn: z.string().startsWith("/").optional(),
 });
 
@@ -43,12 +42,9 @@ export async function signedFileUrl(input: {
   return { url: url.href, expiresAt: new Date(exp * 1000).toISOString() };
 }
 
-// The token is the whole authorization, so every refusal is terse. The URL is on the platform's
-// origin, so a stored HTML or SVG file runs sandboxed: an opaque origin, no cookie to spend.
 export async function serveMindFileRequest(input: {
   bucket: R2Bucket;
   secret: string;
-  /** `context`: the log the link was signed for (`recordOn`), else `/`. */
   recordUpload: (
     file: { path: string; size: number; contentType: string; etag: string },
     context: string,
@@ -79,8 +75,6 @@ async function fileAnswer(input: Parameters<typeof serveMindFileRequest>[0]) {
 
   if (claims.method === "PUT") {
     const contentType = request.headers.get("content-type") || "application/octet-stream";
-    // R2 takes a stream only at a known length, and a body that crossed a provided mind's
-    // session has none: the request's own length gives it one.
     const length = Number(request.headers.get("content-length") ?? NaN);
     const body =
       request.body && Number.isSafeInteger(length)
@@ -94,7 +88,6 @@ async function fileAnswer(input: Parameters<typeof serveMindFileRequest>[0]) {
     );
     return Response.json({ path, contentType, size: object.size });
   }
-  // Handed the headers regardless, the bucket reports a range on a whole-object read too.
   const rangeHeader = request.headers.get("range");
   const object = await input.bucket.get(key, rangeHeader ? { range: request.headers } : {});
   if (!object) return new Response("Not found\n", { status: 404 });

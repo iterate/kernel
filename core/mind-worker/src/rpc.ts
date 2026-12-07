@@ -1,6 +1,3 @@
-// rpc.ts — THE MIND AS THE BOUNDARY CALLS IT: the `Mind` entrypoint, which is `MindTarget`
-// (iterate/workers). The boundary alone holds a binding to it. A mind that runs elsewhere (a home
-// lab) answers the same four calls over its socket.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { contextAt, implicitRootsAt, sessionContext } from "core-itx";
 import { requestWithOwnedBody } from "core-itx/request-body";
@@ -20,28 +17,18 @@ import { LenderRoot } from "./lender-root.ts";
 import { appendAsPlatform } from "./platform-append.ts";
 
 export class Mind extends WorkerEntrypoint<Env> implements MindTarget {
-  // Every call of the boundary makes one of these, so the first call that an isolate gets also
-  // records the mind's config on its log, when it changed (./config-record.ts).
   constructor(ctx: ExecutionContext, env: Env) {
     super(ctx, env);
     ctx.waitUntil(configRecorded(env));
   }
 
-  // The body goes on to the config's Worker, or a context, which may answer without reading it:
-  // this invocation reads it itself (core-itx/request-body).
   fetch(request: Parameters<MindTarget["fetch"]>[0]) {
     return mindResponse(requestWithOwnedBody(request, "mind"), this.env, this.ctx);
   }
 
-  /** THE MIND FOR ONE SESSION OF THE CONTROL PLANE'S API. The boundary ended the session and
-   *  learned who it is (iterate/workers `ApiCaller`); only the boundary reaches this entrypoint,
-   *  so `who` is trusted as it stands. This invocation lives for as long as the boundary holds
-   *  the answer, and what the session lent ends with it (core-itx `sessionContext`). */
   api(who: Parameters<MindTarget["api"]>[0]) {
     if ("principal" in who)
       return sessionContext(this.ctx, { ...who, principal: memberPrincipalOf(who.principal) });
-    // A key is no principal. Its lend is its own act in the log, through its key, and the root
-    // below is all that it reaches.
     const { lender } = who;
     return new LenderRoot(
       sessionContext(this.ctx, { principal: { actor: lender.actor }, grant: lender.key }),
@@ -50,9 +37,6 @@ export class Mind extends WorkerEntrypoint<Env> implements MindTarget {
     );
   }
 
-  /** Only the boundary reaches this entrypoint, so what it appends is the platform's, which the
-   *  kernel refuses from any other caller. A signed statement is its signer's: only the auth
-   *  Worker's answer names one, and each is appended under its own signer. */
   async append(...[path, events, fromAuth]: Parameters<MindTarget["append"]>) {
     const signed = fromAuth ? events.filter((event) => event.source?.signer) : [];
     const own = events.filter((event) => !signed.includes(event));

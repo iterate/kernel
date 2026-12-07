@@ -1,9 +1,8 @@
-// The builders are plans, not binding objects: workerd's transformer is a class capnweb cannot carry,
-// and the platform replays a returned RpcTarget's expression on every later verb. So a builder holds
-// only its source and steps, and touches the binding once per terminal verb.
+// Builders hold plans, not workerd transformers (which cannot cross capnweb RPC).
 import { RpcTarget } from "capnweb";
 import { codedError } from "iterate/lib";
 import type { ItxHostRootContext } from "core-itx";
+import { readStreamUpTo } from "../bytes.ts";
 import type {
   CfImageSource,
   FileHandle,
@@ -13,10 +12,8 @@ import type {
   IterateContextApi,
 } from "iterate/api";
 
-// the binding's own limit for one input: an image, an overlay, a font
 const IMAGE_MAX_BYTES = 20 * 1024 * 1024;
 
-// `ImagesError` codes that say the caller's image or options are wrong (Cloudflare's troubleshooting table)
 const INPUT_FAULT_CODES: ReadonlySet<number> = new Set([9401, 9402, 9412, 9413, 9520, 9523]);
 
 type Deps = {
@@ -136,14 +133,12 @@ async function refusingBadInput<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-// Locked the moment it arrives: capnweb cancels an unread stream argument when its call returns, and
-// a replayed chain hands the same stream again.
+// Lock stream on arrival: capnweb cancels unread stream args on return, and replayed chains re-pass them.
 const streamsSeen = new WeakMap<
   ReadableStream<Uint8Array>,
   { held: ReadableStream<Uint8Array>; bytes?: Promise<Uint8Array> }
 >();
 
-// never read at `input` time, which a replayed chain runs once per verb
 function bytesOf(image: CfImageSource, deps: Deps): Bytes {
   if (image instanceof Uint8Array) return fits(image);
   if (image instanceof ArrayBuffer) return fits(new Uint8Array(image));
@@ -194,8 +189,6 @@ function isFileSource(value: unknown): value is FileSource {
 }
 const filesSeen = new WeakMap<object, FileSource>();
 
-// A file handle stub is disposed when the call that carried it returns, and a replayed chain hands
-// the same stub again: duplicated the moment it arrives.
 function heldFile(file: FileSource): FileSource {
   let held = filesSeen.get(file);
   if (!held) {
@@ -236,26 +229,10 @@ function tooLarge(what: string) {
   );
 }
 
-async function boundedBytesOf(what: string, body: ReadableStream<Uint8Array>): Promise<Uint8Array> {
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (let read = await reader.read(); !read.done; read = await reader.read()) {
-    size += read.value.byteLength;
-    if (size > IMAGE_MAX_BYTES) {
-      await reader.cancel();
-      throw tooLarge(what);
-    }
-    chunks.push(read.value);
-  }
-  const bytes = new Uint8Array(size);
-  let at = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, at);
-    at += chunk.byteLength;
-  }
-  return bytes;
-}
+const boundedBytesOf = (what: string, body: ReadableStream<Uint8Array>) =>
+  readStreamUpTo(body, IMAGE_MAX_BYTES, () => {
+    throw tooLarge(what);
+  });
 
 function streamOf(bytes: Uint8Array): ReadableStream<Uint8Array> {
   return new Response(bytes).body!;
@@ -264,7 +241,6 @@ function streamOf(bytes: Uint8Array): ReadableStream<Uint8Array> {
 export const IMAGES_ROOT_DESCRIPTION =
   'Cloudflare Images, the binding\'s own chain: `images.input(src).transform({ width: 800 }).draw(overlay, opts).output({ format: "image/webp" }).response()` (one round trip; also `.image()`, `.contentType()`, and `.writeTo(itx.files.get(path))`), `images.text(content, { font: { url } })`, `images.info(src)` (free). A `src` is bytes, a ReadableStream, an http(s) URL (fetched by the platform through egress), or a mind file: its path `"/images/a.jpg"` (in a script) or `itx.files.get(path)`; `writeTo` takes the same; at most 20 MB. Each transformation is billed once per month per unique image and parameters';
 
-// A file's key is its path without the leading slash, as library.ts `fileKey` makes it.
 export function mindImages(
   binding: ImagesBinding,
   context: Pick<ItxHostRootContext, "egress">,

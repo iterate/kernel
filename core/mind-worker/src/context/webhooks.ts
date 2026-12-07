@@ -11,6 +11,7 @@ import { codedError, errorCode } from "iterate/lib";
 import { mindApiUrlOf } from "iterate/mind-api";
 import { Webhook } from "standardwebhooks";
 import { z } from "zod";
+import { readStreamUpTo, toHex } from "../bytes.ts";
 
 export const WEBHOOKS_PATH = "/api/webhooks";
 
@@ -144,22 +145,19 @@ const webhookSecretOf = async (
     ),
   )}`;
 
+const TOO_LARGE = Symbol("too-large");
+
 async function bodyWithin(request: Request, limit: number): Promise<Uint8Array | null> {
   if (Number(request.headers.get("content-length") || 0) > limit) return null;
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for await (const chunk of request.body || []) {
-    size += chunk.byteLength;
-    if (size > limit) return null;
-    chunks.push(chunk);
+  if (!request.body) return new Uint8Array();
+  try {
+    return await readStreamUpTo(request.body, limit, () => {
+      throw TOO_LARGE;
+    });
+  } catch (error) {
+    if (error === TOO_LARGE) return null;
+    throw error;
   }
-  const body = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return body;
 }
 
 async function hmacSha256Hex(key: string, payload: string) {
@@ -171,5 +169,5 @@ async function hmacSha256Hex(key: string, payload: string) {
     ["sign"],
   );
   const signature = await crypto.subtle.sign("HMAC", cryptoKey, new TextEncoder().encode(payload));
-  return [...new Uint8Array(signature)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return toHex(new Uint8Array(signature));
 }

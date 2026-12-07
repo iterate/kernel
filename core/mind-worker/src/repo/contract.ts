@@ -1,14 +1,12 @@
 import { z } from "zod";
 import { defineProcessorContract } from "iterate/stream/processor";
-import { EntityCreationAndDeletionState, entityLifecycle } from "../mind/entity-lifecycle.ts";
+import { EntityCreationAndDeletionState, repoLifecycle } from "../mind/entity-lifecycle.ts";
 
 export const CommitCompleted = z.object({
   path: z.string().min(1),
   commitOid: z.string().min(1),
   message: z.string(),
   changedPaths: z.array(z.string()),
-  /** The commit changed more than `changedPaths` names, or what it changed could not be read: a
-   *  reader takes it as a change of any path. */
   changedPathsCut: z.literal(true).optional(),
 });
 export type CommitCompleted = z.infer<typeof CommitCompleted>;
@@ -33,10 +31,7 @@ export const RepoPushed = z.object({
   ),
   totalCommitsCount: z.number().nullable(),
   commitsTruncated: z.boolean().nullable(),
-  /** A force push: the ref moved to a commit that does not hold `before`. Null when the
-   *  boundary could not tell (a cut list of commits); absent in facts made before it was read. */
   forced: z.boolean().nullable().optional(),
-  /** The commit a force push left behind, with every commit after it: push it back to restore. */
   leftBehind: z.string().optional(),
 });
 const PushNotPublished = z.object({ commitOid: z.string(), error: z.string() });
@@ -48,18 +43,10 @@ const RepoToken = z.object({
 
 export const RepoState = EntityCreationAndDeletionState.extend({
   origin: z.string().nullable().default(null),
-  /** The commit that the newest `repo/pushed` put on main: owed its `repo/commit-completed` until
-   *  one has landed for it or for a newer tip. */
   mainPushedTo: z.string().nullable().default(null),
-  /** The offset of that `repo/pushed` on the repo's log: each push is owed on its own, so a force
-   *  push back to a commit pushed before is owed again. */
   mainPushedAt: z.number().nullable().default(null),
-  /** Set by `repo/archived` and cleared by `repo/restored`: an archived repo is read and not
-   *  written. A state reduced before the field existed has no such key. */
   archived: z.object({ offset: z.number().int().positive() }).nullable().default(null),
-  /** The offset of the newest `repo/restored`: the next archiving is keyed by it. */
   restoredAt: z.number().nullable().default(null),
-  /** Main's newest `repo/commit-completed`, with its offset on the repo's log. */
   tip: CommitCompleted.omit({ path: true })
     .extend({ offset: z.number().int().positive() })
     .nullable()
@@ -67,7 +54,7 @@ export const RepoState = EntityCreationAndDeletionState.extend({
 });
 export type RepoState = z.infer<typeof RepoState>;
 
-const lifecycle = entityLifecycle("repo");
+const lifecycle = repoLifecycle();
 const PathPayload = z.object({ path: z.string().min(1) });
 
 export const RepoContract = defineProcessorContract({
@@ -136,6 +123,4 @@ export const RepoContract = defineProcessorContract({
   },
 });
 
-/** The author of a commit nobody asked for by name: the seed, a template's update, a member's own
- *  commit that names no author. */
 export const PLATFORM_AUTHOR = { email: "config@iterate.com", name: "iterate" };

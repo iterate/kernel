@@ -1,43 +1,17 @@
-// mcp-skill-frontmatter.ts — THE YAML OF A `SKILL.md`'s FRONTMATTER, AS JSON (./mcp-skills.ts
-// serves it).
-//
-// WHAT IT READS is the part of YAML that the Agent Skills specification's fields need:
-//
-//   name: a-plain-value            description: "quoted" or 'quoted'
-//   description: >-                (also `>`, `|`, `|-`: a block of indented lines)
-//     Two lines that are
-//     one sentence.
-//   metadata:                      (a map of plain or quoted values, one level)
-//     author: acme
-//   allowed-tools:                 (a list of plain or quoted values)
-//     - Read
-//
-// WHAT IT REFUSES, WITH THE LINE: everything else, and every plain value that some YAML parser
-// reads as something other than a string (`true`, `1.0`, `2026-01-01`, `no`). A client compares
-// the frontmatter it parses from `SKILL.md` with the one this server lists, so a value read
-// differently here would make the client drop the skill. A refused skill is not served, and
-// `skills/list` says why: quote the value, and it is served.
-//
-// ./mcp-skills.test.ts has its samples.
-
 type Value = string | string[] | Record<string, string>;
 type Read<T> = { value: T } | { why: string };
 
-// A plain value that a YAML 1.1 or 1.2 parser may read as null, a boolean, a number or a date.
 const NOT_A_STRING =
   /^(~|null|true|false|yes|no|on|off|y|n|[-+]?(\.\d+|\d[\d_,]*(\.[\d_]*)?(e[-+]?\d+)?)|0x[\da-f_]+|0o?[0-7_]+|0b[01_]+|[-+]?\.(inf|nan)|[-+]?\d+(:\d+)+(\.\d*)?|\d{4}-\d\d?-\d\d?.*)$/i;
 
-/** One value on one line: double-quoted, single-quoted, or plain. */
 function scalar(text: string): Read<string> {
   if (text.startsWith('"')) {
     if (!/^"(?:[^"\\]|\\.)*"$/.test(text))
       return { why: "a double-quoted value must end the line" };
     try {
-      // a JSON string means the same in YAML; YAML's other escapes are refused
       const value: unknown = JSON.parse(text);
       if (typeof value === "string") return { value };
     } catch {
-      // refused below
     }
     return { why: 'a double-quoted value may use the escapes \\" \\\\ \\n \\t \\uXXXX alone' };
   }
@@ -52,7 +26,6 @@ function scalar(text: string): Read<string> {
   return { value: text };
 }
 
-/** The lines under `key: |` or `key: >`, with `-` when the last line break is left off. */
 function block(lines: string[], header: string): Read<string> {
   if (lines.length === 0) return { value: "" };
   if (lines[0] === "") return { why: "a block must not begin with an empty line" };
@@ -68,7 +41,6 @@ function block(lines: string[], header: string): Read<string> {
   let text = content[0];
   if (header.startsWith("|")) text = content.join("\n");
   else {
-    // folded: a line break is a space, and an empty line is a line break
     let empty = 0;
     for (const line of content.slice(1)) {
       if (line === "") empty += 1;
@@ -81,7 +53,6 @@ function block(lines: string[], header: string): Read<string> {
   return { value: header.endsWith("-") ? text : `${text}\n` };
 }
 
-/** The frontmatter's YAML as a JSON object, or why this reader refuses it. */
 export function readFrontmatter(yaml: string): Read<Record<string, Value>> {
   const lines = yaml.split(/\r?\n/);
   const frontmatter: Record<string, Value> = {};
@@ -100,7 +71,6 @@ export function readFrontmatter(yaml: string): Read<Record<string, Value>> {
     if (Object.hasOwn(frontmatter, key)) return refuse(`the key ${key} is there twice`);
     // an assignment to this key would set the object's prototype, not a field
     if (key === "__proto__") return refuse("the key __proto__ is not read");
-    // the lines that belong to this key: indented, empty, or the items of a list
     const first = at + 1;
     let end = first;
     while (end < lines.length && /^([ \t]|- |-$|$)/.test(lines[end])) end += 1;

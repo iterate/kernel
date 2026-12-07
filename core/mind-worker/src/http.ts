@@ -1,7 +1,3 @@
-// http.ts — THE MIND'S ANSWER TO A REQUEST. Every request comes from the boundary, which has
-// stamped who asks. A request on the control-plane hostname is for the platform's own paths (a signed
-// file URL, a webhook, MCP). A request on any other hostname goes to the mind's own
-// host, which is the config's worker.
 import { z } from "zod";
 import {
   type Caller,
@@ -9,6 +5,7 @@ import {
   contextAt,
   fetchUpgradeLegResponse,
   serveHostRequest,
+  sha256Hex,
   withRequestTrace,
 } from "core-itx";
 import { ITERATE_CAUSE_HEADER, releasedAnswer } from "iterate/lib";
@@ -23,26 +20,16 @@ import { WEBHOOKS_PATH, serveWebhook } from "./context/webhooks.ts";
 import type { Env } from "./env.ts";
 import { appendAsPlatform } from "./platform-append.ts";
 
-// THE MIND'S MCP SERVER IS LOADED WITH THE FIRST REQUEST THAT IS FOR IT, not with the Worker. A
-// WebSocket upgrade is answered by a new isolate nearly every time (Cloudflare, 4 Dec 2026: 20 of
-// 23 sampled `/itx` upgrades at one colo), and a new isolate evaluates all that the Worker imports
-// before it answers: the MCP SDK's server was about 60 ms of that, for a request that is no MCP.
+// Lazy-loaded so non-MCP requests (e.g. /itx WebSocket upgrades) skip evaluating the MCP SDK.
 const mcp = () => import("./mcp.ts");
 
 let clientVersion: string | undefined;
 
-/** `/.iterate/client.js` IS A SMALL MODULE THAT RE-EXPORTS THE CLIENT AT ITS CONTENT ADDRESS,
- *  `/.iterate/client.js?v=<12 hex of its SHA-256>`, which is kept for good: a deploy that changes the
- *  client changes that address. The small module keeps the address that pages import (stdlib
- *  ui/live/facet.js) for five minutes, as the client was. Any other `?v` gets the client as before. */
 export async function clientModuleResponse(request: Request): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD")
     return new Response("Method not allowed\n", { status: 405, headers: { allow: "GET, HEAD" } });
   const { default: code } = await import("./generated/client-module.js");
-  if (!clientVersion) {
-    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(code)));
-    clientVersion = [...hash.slice(0, 6)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  }
+  if (!clientVersion) clientVersion = (await sha256Hex(code)).slice(0, 12);
   const asked = new URL(request.url).searchParams.get("v");
   const body =
     asked === null ? `export * from "${CLIENT_MODULE_PATH}?v=${clientVersion}";\n` : code;
@@ -57,17 +44,14 @@ export async function clientModuleResponse(request: Request): Promise<Response> 
 }
 
 export async function mindResponse(request: Request, env: Env, ctx: ExecutionContext) {
-  // the leg of a lent stub's upgrade, which the boundary dials for a session that ends there
   const leg = fetchUpgradeLegResponse(request);
   if (leg) return leg;
   const config = mindWorkerConfigOf(env);
   const url = new URL(request.url);
-  /** A signed file URL of this mind, read here: what a `run` shows its caller as images. */
   const readSignedFile = (signedUrl: string) =>
     serveMindFileRequest({
       bucket: env.FILES,
       secret: config.signingKey.exposeSecret(),
-      // a read: nothing is uploaded
       recordUpload: () => Promise.resolve(),
       request: new Request(signedUrl),
     });
@@ -80,7 +64,6 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
       request: host.request,
       caller: { ...stampedCallerOf(request), cause: withRequestTrace(host.cause) },
       itxSessions: true,
-      // asked only for the page of a mind with no site, which says why the mind is not born
       birthFailure: async () =>
         z
           .string()
@@ -94,17 +77,9 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
           ),
       mcpRun: async (message, caller) =>
         (await mcp()).serveMcpRun(message, caller, readSignedFile),
-      mcpServer: async (asked, caller, server, call) =>
-        (await mcp()).serveAppMcp(asked, caller, {
-          ...server,
-          controlPlaneOrigin: controlPlaneOriginOf(config),
-          config: call,
-        }),
     });
   }
-  // Of the control plane, the boundary sends the mind the API and MCP alone.
   const route = controlPlaneRouteOf(url);
-  // The signature is the permission, so a signed file URL is answered before any bearer check.
   if (route === "api" && url.pathname.startsWith(FILES_PATH))
     return serveMindFileRequest({
       bucket: env.FILES,
@@ -121,7 +96,6 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
     return serveWebhook(request, config.signingKey.exposeSecret());
   if (route === "api") {
     if (request.method === "GET" && url.pathname === "/api/_skeleton") {
-      // a member alone: each run writes a fact and sends requests out
       if (!stampedCallerOf(request).principal)
         return new Response("Sign in\n", {
           status: 401,
@@ -129,12 +103,9 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
         });
       return Response.json(await skeletonChecks(request, env, controlPlaneOriginOf(config)));
     }
-    // the API itself is a session that the boundary ends: `Mind.api` (./rpc.ts) is the mind's part
     return new Response("Not found\n", { status: 404 });
   }
   if (route === "mcp") {
-    // THE MIND'S PART OF ITS OWN SERVER: the method of the config's class that the deploy's config
-    // names (`mcpTarget`), called as the member who asks. Absent: the defaults.
     const { mcpTarget } = config;
     const caller = stampedCallerOf(request);
     return (await mcp()).serveMcp(
@@ -145,7 +116,6 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
             contextAt("/").invoke(
               ["itx", "config", ["mcpCall", mcpTarget, [client], method, args]],
               [],
-              // the platform's MCP server asks: the one caller that reaches `mcpCall`
               { ...caller, mcpServer: true },
             )
         : undefined,
@@ -175,8 +145,6 @@ const birthSource: BirthSource = {
     )) as Awaited<ReturnType<BirthSource["next"]>>,
 };
 
-/** A request to one of the mind's hosts, and its cause. The mind's own request resumes its chain;
- *  any other begins one, and its mark goes no further (core/itx/src/cause.ts). */
 export function hostRequestOf(request: Request): { request: Request; cause: Caller["cause"] } {
   const cause = causeOfOwnRequest(request.headers, new URL(request.url).hostname);
   if (cause || !request.headers.has(ITERATE_CAUSE_HEADER)) return { request, cause };
@@ -185,15 +153,12 @@ export function hostRequestOf(request: Request): { request: Request; cause: Call
   return { request: new Request(request, { headers }), cause: undefined };
 }
 
-/** No secret material: core/alchemy/scripts/smoke.ts reads these. */
 async function skeletonChecks(request: Request, env: Env, controlPlaneOrigin: string) {
   const door = env.DOOR;
   return {
     principal: stampedCallerOf(request).principal,
-    /** The boundary removes a cookie on the control-plane hostname. */
     cookieReached: request.headers.has("cookie"),
     egressFetchStatus: (await door.fetch(new Request("https://example.com/"))).status,
-    // the issuer's own document: its `/` redirects to the mind's home URL
     authThroughEgressStatus: (
       await door.fetch(new Request(`${controlPlaneOrigin}/.well-known/oauth-authorization-server`))
     ).status,
@@ -203,7 +168,6 @@ async function skeletonChecks(request: Request, env: Env, controlPlaneOrigin: st
         ? 1
         : 0,
     emailEventCount: (await contextAt("/integrations/email").read()).events.length,
-    /** Of a type only the platform may append, which the default config's cases pass over. */
     platformFactOffset: (
       await appendAsPlatform("/skeleton/platform-fact", [
         { type: "events.iterate.com/webhook/received", payload: { skeleton: true } },

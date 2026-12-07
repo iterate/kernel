@@ -5,7 +5,6 @@ import type { StreamEventInput } from "iterate/stream/processor";
 import { signedFileUrl } from "./file-urls.ts";
 import { hopCaller } from "./hop-caller.ts";
 
-// A script's result has no event of its own: the run's settlement already names it.
 const SCRIPT_RESULT_FILE = /\/script-results\/[^/]+$/;
 
 export function r2Root(
@@ -14,8 +13,6 @@ export function r2Root(
   { controlPlaneHostname, secret }: { controlPlaneHostname: string; secret: () => Promise<string> },
 ): IterateContextApi["r2"] {
   const { path } = context;
-  // What a context writes lands on its log, so no file is loose. The write comes first, so a crash
-  // between the two leaves a file with no fact.
   type FileEvent = Pick<StreamEventInput, "source"> &
     (
       | {
@@ -85,8 +82,6 @@ export function r2Root(
   };
 }
 
-/** The log a signed upload's fact lands on, when the link names one: the caller's own context or
- *  one beneath it, so a context that was handed `r2` writes on no log above or beside itself. */
 function recordOnOf(context: Pick<ItxHostRootContext, "caller" | "path">, named: string): string {
   const origin = hopCaller(context).path || context.path;
   const absolute = typeof named === "string" ? resolveContextPath(origin, named) : "";
@@ -105,7 +100,6 @@ function r2ObjectRecord(object: R2Object): R2ObjectRecord {
     size: object.size,
     etag: object.etag,
     httpEtag: object.httpEtag,
-    // the hex forms: the class holds ArrayBuffers, which do not cross the wire
     checksums: object.checksums.toJSON() as Record<string, string>,
     uploaded: object.uploaded.toISOString(),
     httpMetadata: object.httpMetadata || {},

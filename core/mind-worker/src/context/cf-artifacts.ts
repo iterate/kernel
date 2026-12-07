@@ -1,4 +1,3 @@
-// A proxy to the binding, by the repo's path: git itself lives in the repo facet (../repo/).
 import { RpcTarget } from "capnweb";
 import { failureKind, retryPlatformFailures, UPSTREAM_ONCE } from "iterate/platform-retry";
 import type {
@@ -10,7 +9,6 @@ import type {
 import { errorCode } from "iterate/lib";
 import { unavailableError } from "core-itx";
 
-// typed to what this proxy calls; `list` is unfiltered
 export interface ArtifactsNamespace {
   create(name: string, options?: { setDefaultBranch?: string }): Promise<ArtifactCreateResult>;
   get(name: string): Promise<ArtifactRepoHandle>;
@@ -20,7 +18,6 @@ interface ArtifactCreateResult {
   token: string;
 }
 interface ArtifactRepoHandle {
-  // a method: the handle is a Workers-RPC stub, whose data fields do not cross the wire
   info(): Promise<{ remote: string }>;
   createToken(scope: "read" | "write", ttlSeconds: number): Promise<ArtifactToken>;
   listTokens(): Promise<{ tokens: ArtifactTokenInfo[]; total: number }>;
@@ -31,9 +28,6 @@ interface ArtifactListResult {
   cursor?: string;
 }
 
-// An RpcTarget, so a client can pipeline `get(path).createToken(…)` across the /api hop. It holds
-// the repo's name, never the binding's handle: a kept handle holds this actor's session to Artifacts
-// open until the next deploy. `fork(name)` is withheld: it takes a raw name.
 class ScopedArtifactRepoRpcTarget extends RpcTarget implements CfArtifactRepoApi {
   readonly #namespace: ArtifactsNamespace;
   readonly #name: string;
@@ -49,10 +43,6 @@ class ScopedArtifactRepoRpcTarget extends RpcTarget implements CfArtifactRepoApi
       ),
     );
   }
-  // The tokens of this repo that still open it, and never a token's text: Artifacts has none after
-  // the mint. A token that ended, by its date or by `revokeToken`, is not in the list (measured on
-  // a dev mind, 26 Nov 2026). Each row is copied field by field, so a field that Artifacts adds
-  // later does not leave the mind unread.
   async listTokens() {
     const { tokens, total } = await retryingOnePlatformFailure("listTokens", this.#name, () =>
       withArtifactRepoHandle(this.#namespace, this.#name, "listTokens", (handle) =>
@@ -70,12 +60,6 @@ class ScopedArtifactRepoRpcTarget extends RpcTarget implements CfArtifactRepoApi
       total,
     };
   }
-  // BY ITS ID ALONE. The binding takes a token's text too, and this refuses one, so that no caller
-  // learns to pass a token here: a script's source is on the caller's log before this runs, and
-  // nothing here can take a token out of it. The handle is this repo's, so an id of another
-  // repo's token is not found here: false. SAFE TO RUN TWICE: Artifacts answers true again for a
-  // token that has ended (measured on a dev mind, 26 Nov 2026), so a second attempt after a lost
-  // answer says the same as the first would have.
   async revokeToken(id: string) {
     if (typeof id !== "string" || !TOKEN_ID.test(id) || id.startsWith("art_"))
       throw refusal(
@@ -95,11 +79,8 @@ class ScopedArtifactRepoRpcTarget extends RpcTarget implements CfArtifactRepoApi
   }
 }
 
-/** A token's id as a caller may write it: short, and with no character of a token's text that an
- *  id has not (`?`, `=`). What an id of Artifacts looks like is Artifacts' to say. */
 const TOKEN_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
-// The handle and the answer object each keep this actor's session to Artifacts open until disposed.
 async function withArtifactRepoHandle<T>(
   namespace: ArtifactsNamespace,
   name: string,
@@ -117,11 +98,8 @@ async function withArtifactRepoHandle<T>(
   }
 }
 
-// twice the slowest healthy answer measured (200 creates at once, each within 9.7 s)
 const ARTIFACTS_ANSWER_MS = 20_000;
 
-// A call Artifacts leaves unanswered is lost, not refused, so the kind is `disconnected`. A binding
-// call cannot be cancelled and may still land: a late answer is released on arrival.
 function answeredInTime<T>(call: string, answer: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const refused = new Promise<never>((_, reject) => {
@@ -142,7 +120,6 @@ function release(value: unknown) {
   (value as Partial<Disposable> | null | undefined)?.[Symbol.dispose]?.();
 }
 
-// `/repos/config` → `repos--config`. Injective because a segment may not contain `--`.
 function repoArtifactName(path: string): string {
   const segments = path.split("/").filter((segment) => segment !== "");
   if (segments.length === 0) throw refusal("the mind's root context is not a repo");
@@ -161,24 +138,17 @@ function repoArtifactName(path: string): string {
 
 const refusal = (message: string) => new Error(`itx.cfArtifacts: ${message}`);
 
-// API error 10200. A call left unanswered is UNAVAILABLE, naming a repo whose name may hold the digits.
 const isRepoNotFound = (error: unknown): boolean =>
   errorCode(error) !== "UNAVAILABLE" &&
   /not found|10200/i.test(String((error as { message?: unknown })?.message ?? error));
 
 const isRepoBeingCreated = (error: unknown) => /currently being created/i.test(String(error));
 
-/** API error 10201. Taken is not there: Artifacts deletes asynchronously, and until a deletion lands
- *  its name answers `create` "already exists" while `get` answers "not found". */
 const isRepoAlreadyThere = (error: unknown): boolean =>
   /already exists/i.test(error instanceof Error ? error.message : String(error));
 
-/** A create can answer 10400 after ~13.5 s and hold the name 3–13 s more (measured), and a deletion
- *  frees its name a few seconds after the delete. Counted from the answer that first found it taken. */
 const TAKEN_NAME_WAIT_MS = 20_000;
 
-// Only for a verb that is safe to run twice: a read, a token, a delete (a second one answers "not
-// found"), a create (a name its failed attempt took reads as created: `isRetry`).
 function retryingOnePlatformFailure<T>(
   verb: string,
   name: string,
@@ -189,7 +159,6 @@ function retryingOnePlatformFailure<T>(
     area: "cfartifacts",
     schedule: UPSTREAM_ONCE,
     idempotent: true,
-    // Artifacts' 10400 ("An internal error occurred.") arrives unstamped
     kind: (error) =>
       errorCode(error) !== "UNAVAILABLE" &&
       /An internal error occurred|\b10400\b/.test(
@@ -209,7 +178,6 @@ export function mindScopedArtifacts(input: { namespace: ArtifactsNamespace }): C
   return {
     create: async (path) => {
       const name = repoArtifactName(path);
-      // a handle and a token: either may be where the binding says "not found" or "being created"
       const reads = () =>
         retryingOnePlatformFailure("probe", name, () =>
           withArtifactRepoHandle(input.namespace, name, "createToken", (handle) =>
@@ -222,7 +190,6 @@ export function mindScopedArtifacts(input: { namespace: ArtifactsNamespace }): C
             },
           ),
         );
-      // Create first, then read only a name the create found taken: it counts as the repo once it reads.
       let takenSince = 0;
       let created = false;
       for (let round = 1, waitMs = 1000; ; round++, waitMs = Math.min(waitMs * 2, 4000)) {
@@ -232,7 +199,6 @@ export function mindScopedArtifacts(input: { namespace: ArtifactsNamespace }): C
             return { created: true, taken: false };
           } catch (error) {
             if (!isRepoAlreadyThere(error) && !isRepoBeingCreated(error)) throw error;
-            // after a failed create, the name may be taken by that create, landed all the same
             return { created: isRetry, taken: true };
           }
         });
@@ -269,7 +235,6 @@ export function mindScopedArtifacts(input: { namespace: ArtifactsNamespace }): C
         ...(page.cursor !== undefined && { cursor: page.cursor }),
       };
     },
-    // No code of a mind deletes an Artifacts repo: a wrong call would lose it for good.
     delete: async (path) => {
       throw refusal(
         `delete(${JSON.stringify(path)}) is not implemented: itx.repos.delete(path) archives a repo and deletes nothing, and whoever owns the Cloudflare account deletes an Artifacts repo with Cloudflare's own API`,

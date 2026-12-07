@@ -1,7 +1,3 @@
-// birth-stream.ts — WHERE A MIND'S BIRTH STANDS, AS IT CHANGES, at `/.iterate/birth` on each of its
-// hosts (iterate/mind-ingress `BIRTH_STATUS_PATH`), for whoever asks: a deploy that holds no
-// credential of the new mind follows its birth here and asks nothing again. Read-only, and THE
-// STATUS ALONE: no path, no id and no error's text, since anyone may read it.
 import { errorCode } from "iterate/lib";
 
 type Creation = { status: "requested" | "created" | "failed"; offset: number };
@@ -9,16 +5,13 @@ export type BirthStatus = { status: Creation["status"] | "unborn" };
 type BirthEvent = { type: string; offset: number };
 
 export type BirthSource = {
-  /** Reads the root, which starts the birth as the first request to a page of the mind does. */
   start(): Promise<unknown>;
   creation(): Promise<Creation | null>;
-  /** The next `mind/created` or `mind/create-failed` after `afterOffset`; WAIT_TIMEOUT when none. */
   next(afterOffset: number): Promise<BirthEvent>;
 };
 
 const CREATED = "events.iterate.com/mind/created";
 export const BIRTH_EVENT_TYPES = [CREATED, "events.iterate.com/mind/create-failed"];
-/** A stream ends after this; a reader that still waits asks again. */
 const STREAM_MS = 15 * 60_000;
 
 export function birthStatusResponse(
@@ -67,4 +60,3 @@ export function birthStatusResponse(
     },
   });
 }
-

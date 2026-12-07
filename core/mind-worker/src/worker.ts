@@ -1,10 +1,6 @@
-// worker.ts — THE MIND'S WORKER. It composes the itx host (./itx-host.ts, imported for its
-// effect), the entrypoint that the boundary calls (./rpc.ts, which answers requests through
-// ./http.ts) and the classes that Cloudflare makes by name.
 import "./itx-host.ts";
 import type { Env } from "./env.ts";
 
-// `ctx.exports` mints a loopback or a first-party facet's class only for an export of the main module.
 export { IterateContextDurableObject, ItxEntrypoint } from "core-itx";
 export { LoadedWorkerTail } from "./context/loaded-tail.ts";
 export { MindFacet } from "./mind/durable-object.ts";

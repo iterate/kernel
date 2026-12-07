@@ -1,9 +1,6 @@
 import { sha256Hex, type ItxHostRootContext } from "core-itx";
 import { codedError } from "iterate/lib";
 
-// Cloudflare's Cache API is not yet supported for dynamically-loaded workers (its own words, 6 Dec
-// 2026), so the mind Worker offers loaded code a match and put of text by key in it.
-
 const MAX_AGE_MOST = 7 * 24 * 60 * 60;
 const KEY_CHARS_MOST = 1024;
 const BODY_CHARS_MOST = 1 << 20;
@@ -14,7 +11,6 @@ export const CACHE_ROOT_DESCRIPTION =
 export type CacheEntry = { body: string; contentType: string };
 
 export function cacheRoot(scope: ItxHostRootContext, mindId: string) {
-  // on a host that no request from outside names, so nothing but this root answers from it
   const urlOf = async (key: unknown) => {
     if (typeof key !== "string" || !key || key.length > KEY_CHARS_MOST)
       throw codedError(

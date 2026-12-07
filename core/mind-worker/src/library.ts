@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { InvokeHandle, print, type ItxExpression } from "iterate/expression";
 import { codedError, resolveContextPath } from "iterate/lib";
-import type { EventInput, ProcessorContract, StreamEvent } from "iterate/stream/processor";
+import type { EventInput, StreamEvent } from "iterate/stream/processor";
 import type {
   EntityCollectionApi,
   FileHandle,
@@ -9,39 +9,23 @@ import type {
   IterateContextApi,
 } from "iterate/api";
 import type { Caller, ItxHostRoot, LibraryItx } from "core-itx";
+import { decodeBase64 } from "./bytes.ts";
 import { RepoContract } from "./repo/contract.ts";
-import { commitFilesToRemote } from "./repo/remote-commit.ts";
 import type { RepoFacet, repoVerbs } from "./repo/durable-object.ts";
-import type { EntitySlug } from "./mind/entity-lifecycle.ts";
 
-/** The one host root the library reads, which the kernel's `LibraryItx` does not name. */
 type FilesItx = LibraryItx & Pick<IterateContextApi, "r2">;
-
-type EntityRoot<Handle> = EntityCollectionApi<InvokeHandle & Handle>;
-
-type EntityHandle<Facet, Verbs extends keyof Facet, Contract> = Pick<Facet, Verbs> & {
-  append(...events: EventInput<Contract>[]): Promise<StreamEvent[]>;
-};
-
-/** A connector answers nothing where no `connections` are kept (the stateless resolver), so a call
- *  to one is sent to the context, which keeps its connection open. */
+type RepoRoot = EntityCollectionApi<
+  InvokeHandle &
+    Pick<RepoFacet, (typeof repoVerbs)[number]> & {
+      append(...events: EventInput<typeof RepoContract>[]): Promise<StreamEvent[]>;
+    }
+>;
 
 export const libraryRoots = {
   repos: {
     description:
       "git on Artifacts; `/repos/config` is the mind's code: `repos.get(path).readFile(f)` · `commitFiles({ message, changes, parent? })` with whole files (edit the text in your script: `replace`, a regex) · `repos.list()` · `repos.delete(path)` ARCHIVES the repo and deletes nothing: it leaves the list, is still read and takes no write, and `repos.create(path)` restores it",
-    build: (
-      scope,
-    ): EntityRoot<EntityHandle<RepoFacet, (typeof repoVerbs)[number], typeof RepoContract>> =>
-      entityRoot(scope.itx, scope, "repo", "repos", RepoContract),
-  },
-  git: {
-    description:
-      'one commit on a git remote\'s main, with no repo of this mind: `git.commitFiles({ remote, message, changes })` reads the tip, changes whole files (`{ path, content }` or `{ path, delete: true }`) and pushes, never forced: a commit that landed meanwhile refuses it, so call again. `remote` is an https git URL whose userinfo may hold a secret placeholder (`https://x:getSecret("/secrets/<name>")@host/repo.git`), never a token. Answers `{ commitOid, parent, changedPaths }`. A remote with no commit is refused',
-    build: ({ itx }): IterateContextApi["git"] => ({
-      commitFiles: (input) =>
-        commitFilesToRemote({ ...input, fetch: (request) => itx.fetch(request) }),
-    }),
+    build: (scope): RepoRoot => reposRoot(scope.itx, scope),
   },
   files: {
     description:
@@ -51,7 +35,6 @@ export const libraryRoots = {
       list: async (prefix = "") => {
         const records: FileRecord[] = [];
         for (let cursor: string | undefined; ;) {
-          // R2 lists no content type unless asked: without it every file reads as octet-stream
           const page = await withR2(itx).r2.list({
             prefix: fileKey(prefix),
             cursor,
@@ -66,81 +49,59 @@ export const libraryRoots = {
   },
 } satisfies Record<string, ItxHostRoot>;
 
-/** `./x` from a child, answered at the root through its link, is the child's `./x`. */
 const originOf = (caller: Caller, ownPath: string): string => caller.path || ownPath;
 
 const isStrictlyBeneath = (origin: string, absolute: string): boolean =>
   absolute !== origin && absolute.startsWith(origin === "/" ? "/" : `${origin}/`);
 
-/** The collection's verbs answer exactly these shapes, so the wire's copy is asserted, not re-validated. */
-function entityRoot<Handle>(
+function reposRoot(
   itx: LibraryItx,
-  /** Read when a handle is made: its later dispatches arrive with no ambient caller. */
   deps: { caller: () => Caller; path: string },
-  name: EntitySlug,
-  collection: "repos",
-  contract: EntityContract,
-): EntityRoot<Handle> {
-  // Creating and deleting reach the whole mind, as `get` and `list` do: an agent makes `/repos/x`.
+): RepoRoot {
   const absoluteOf = (path: string) => {
     const origin = originOf(deps.caller(), deps.path);
     return { origin, absolute: resolveContextPath(origin, path) };
   };
   return {
-    get: (path) =>
-      entityHandle(itx, path, name, contract, deps.caller(), deps.path) as InvokeHandle & Handle,
+    get: (path) => repoHandle(itx, path, deps.caller(), deps.path) as ReturnType<RepoRoot["get"]>,
     list: () =>
-      mindFacet(itx, [[collection], ["list"]]) as Promise<{ path: string; createdAt: string }[]>,
-    // The saga writes the parent link `itx ⇒ itx.builtins.cd(creator)` on the new context. A link
-    // from a context to itself or to one beneath it would close a cycle, so that alone is refused.
+      mindFacet(itx, [["repos"], ["list"]]) as Promise<{ path: string; createdAt: string }[]>,
     create: async (path) => {
       const { origin, absolute } = absoluteOf(path);
       if (absolute === origin || isStrictlyBeneath(absolute, origin))
         throw codedError(
           "FORBIDDEN",
-          `${collection}.create(${JSON.stringify(path)}) from ${JSON.stringify(origin)}: a context creates neither itself nor its own ancestor`,
+          `repos.create(${JSON.stringify(path)}) from ${JSON.stringify(origin)}: a context creates neither itself nor its own ancestor`,
         );
-      return mindFacet(itx, [[collection], ["create", absolute, { creator: origin }]]) as Promise<{
+      return mindFacet(itx, [["repos"], ["create", absolute, { creator: origin }]]) as Promise<{
         path: string;
       }>;
     },
     delete: async (path) =>
-      mindFacet(itx, [[collection], ["delete", absoluteOf(path).absolute]]) as Promise<{
+      mindFacet(itx, [["repos"], ["delete", absoluteOf(path).absolute]]) as Promise<{
         path: string;
       }>,
   };
 }
 
-// The library's hops are spelled at the fixed point (`itx.builtins.cd`), so a jailed context, where
-// `itx.cd` is masked, still reaches the entity and `/`. The typed `append` alone goes as the caller's.
-
+// Spelled at the fixed point (`itx.builtins.cd`) so a jailed context still reaches the repo and `/`.
 async function mindFacet(itx: LibraryItx, steps: ItxExpression): Promise<unknown> {
-  // two dotted calls, never one chain: the root's handle in-process is a value
   const context = await itx.builtins.cd("/");
   return context.invoke(["facets", ["get", "mind"], ...steps]);
 }
 
-type EntityContract = Pick<ProcessorContract, "payloadSchemaFor">;
-
-// A handle types as the facet it dispatches to by assertion: the runtime guarantees the facet name is
-// that class (first-party-facets.ts), which the type system cannot see.
-
-function entityHandle(
+function repoHandle(
   itx: LibraryItx,
   path: string,
-  name: string,
-  contract: EntityContract,
   caller: Caller,
   ownPath: string,
 ): InvokeHandle {
   const dispatch = async (itxExpressionSteps: ItxExpression) => {
-    // two dotted calls, never one chain; the path means the caller's `./x`
     const entityPath = resolveContextPath(originOf(caller, ownPath), path);
     const [first, ...rest] = itxExpressionSteps;
     if (Array.isArray(first) && first[0] === "append" && rest.length === 0) {
       const [, ...events] = first;
       const parsed = events.map((event) => {
-        // wire-fed: a handle's steps carry no validation
         const input = z
           .object({
             type: z.string(),
@@ -150,15 +111,13 @@ function entityHandle(
             ephemeral: z.literal(true).optional(),
           })
           .parse(event);
-        const schema = contract.payloadSchemaFor(input.type);
+        const schema = RepoContract.payloadSchemaFor(input.type);
         if (!schema)
           throw new Error(
-            `${name}.append: ${JSON.stringify(input.type)} is not an event the ${name} contract owns`,
+            `repo.append: ${JSON.stringify(input.type)} is not an event the repo contract owns`,
           );
         return { ...input, payload: schema.parse(input.payload ?? {}) };
       });
-      // The hop is the library's, so the entity's context never learns that loaded code wrote: the
-      // platform's keys are refused here (core-itx caller.ts `refusePlatformIdempotencyKeys`).
       if (caller.app)
         for (const { idempotencyKey } of parsed)
           if (
@@ -172,27 +131,22 @@ function entityHandle(
       return (await itx.cd(entityPath)).invoke([["append", ...parsed]]);
     }
     const context = await itx.builtins.cd(entityPath);
-    // A repo's remote is reached through the caller's own `itx.fetch`, never the repo's, so a caller
-    // that may not fetch reaches no remote, and no mind secret, through a repo.
-    if (name === "repo" && Array.isArray(first) && (first[0] === "pull" || first[0] === "push")) {
+    if (Array.isArray(first) && (first[0] === "pull" || first[0] === "push")) {
       const callerContext = await itx.builtins.cd(originOf(caller, ownPath));
       return context.invoke([
         "facets",
-        ["get", name],
+        ["get", "repo"],
         [first[0], first[1], (request: Request) => callerContext.invoke([["fetch", request]])],
         ...rest,
       ]);
     }
-    return context.invoke(["facets", ["get", name], ...itxExpressionSteps]);
+    return context.invoke(["facets", ["get", "repo"], ...itxExpressionSteps]);
   };
   return new InvokeHandle(dispatch);
 }
 
-// The R2 key is the path without its leading slash, so `itx.r2.list()` shows the same objects.
-
 const fileKey = (path: string): string => path.replace(/^\/+/, "");
 
-/** A string is base64, with or without a `data:` prefix, never raw text. A `data:` URL's own content type wins. */
 function fileBytes(data: Uint8Array | ArrayBuffer | string): {
   bytes: Uint8Array;
   contentType?: string;
@@ -201,16 +155,11 @@ function fileBytes(data: Uint8Array | ArrayBuffer | string): {
     return { bytes: data instanceof Uint8Array ? data : new Uint8Array(data) };
   const dataUrl = /^data:([^;,]*)(?:;[^,]*)?,(.*)$/s.exec(data);
   const base64 = dataUrl ? dataUrl[2]! : data;
-  let binary: string;
-  try {
-    binary = atob(base64.replace(/\s+/g, ""));
-  } catch {
+  const bytes = decodeBase64(base64.replace(/\s+/g, ""), () => {
     throw new Error(
       "files.get(path).put: a string `data` is base64 or a `data:` URL, and this one is neither; for text pass bytes: `data: new TextEncoder().encode(text)`",
     );
-  }
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  });
   return { bytes, ...(dataUrl?.[1] && { contentType: dataUrl[1] }) };
 }
 
@@ -256,7 +205,6 @@ function fileHandle(itx: FilesItx, path: string): InvokeHandle & FileHandle {
         `files.get(path): one of put({ contentType, data }) · bytes() · head() · delete() · url({ method?, expiresInSeconds? }), got ${print(itxExpressionSteps)}`,
       );
     const [verb, ...args] = step as [keyof FileHandle, ...unknown[]];
-    // wire-fed: an InvokeHandle's steps carry no validation
     return (verbs[verb] as (...verbArgs: unknown[]) => unknown)(...args);
   }) as InvokeHandle & FileHandle;
 }

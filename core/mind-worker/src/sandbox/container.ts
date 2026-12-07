@@ -4,6 +4,7 @@ import { codedError } from "iterate/lib";
 import { sandboxVariablesOf } from "iterate/mind-api";
 import { z } from "zod";
 import { mindWorkerConfigOf } from "../config.ts";
+import { readStreamUpTo } from "../bytes.ts";
 import { FailedRequestsOfARun, type SandboxRequestFailed } from "./failed-requests.ts";
 import { imageToStart } from "./image.ts";
 
@@ -141,22 +142,10 @@ const kill = (process: ExecProcess) => {
   if (!exited.has(process)) process.kill();
 };
 
-async function readUpTo(stream: ReadableStream<Uint8Array>, limit: number): Promise<Uint8Array> {
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  const reader = stream.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > limit) {
-      await reader.cancel().catch(() => undefined);
-      throw new Error(`a command printed more than ${limit} bytes: write it to a file`);
-    }
-    chunks.push(value);
-  }
-  return new Uint8Array(await new Blob(chunks).arrayBuffer());
-}
+const readUpTo = (stream: ReadableStream<Uint8Array>, limit: number) =>
+  readStreamUpTo(stream, limit, () => {
+    throw new Error(`a command printed more than ${limit} bytes: write it to a file`);
+  });
 
 export class SandboxContainer extends DurableObject {
   #calls = new Map<number, number>();
@@ -489,7 +478,6 @@ export class SandboxContainer extends DurableObject {
         try {
           to.send(event.data);
         } catch {
-          // closing
         }
       });
       const end = (code: number, reason: string) => {
@@ -497,7 +485,6 @@ export class SandboxContainer extends DurableObject {
         try {
           to.close(code, reason);
         } catch {
-          // closing
         }
       };
       from.addEventListener("close", (event) =>

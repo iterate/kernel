@@ -2,18 +2,10 @@ import { codedError } from "iterate/lib";
 
 export const CLOUDFLARE_MANAGED_IMAGE = "cloudflare/debian-trixie";
 
-/** The one registry Cloudflare starts a Durable Object's Container from, the account's own. */
 const CLOUDFLARE_REGISTRY = "registry.cloudflare.com/";
 
 const listed = (names: string[]) => names.map((name) => JSON.stringify(name)).join(", ");
 
-/** The image for a start that names `name`, among the stack's named images (`ctx.container.images`).
- *  A name is the Cloudflare-managed image, a named image of the stack, or an image of the account's
- *  registry; any other fails here, with the stack's own names: Cloudflare's answer to it is only
- *  "internal error". With no name: the stack's named image when it has exactly one, and the
- *  Cloudflare-managed image when it has none. With several, no one of them is the default, so the
- *  start fails and asks for a name: taking the Cloudflare-managed image there would leave the
- *  stack's images without a word. */
 export function imageToStart(named: Record<string, string>, name?: string): string {
   const names = Object.keys(named);
   if (!name) {
