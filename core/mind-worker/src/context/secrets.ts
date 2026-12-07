@@ -1,4 +1,4 @@
-import { stampCaller, type ItxHostRootContext } from "core-itx";
+import { stampCaller, type ItxHostRootContext, type SecretArgPlace } from "core-itx";
 import { env, waitUntil } from "cloudflare:workers";
 import type { SecretOperation, SecretRefresh, SecretUses, StackClientName } from "iterate/api";
 import { codedError, releasedAnswer, reportIssue } from "iterate/lib";
@@ -29,6 +29,14 @@ export const SECRETS_ROOT_DESCRIPTION =
 
 /** How many calls of the vault one `refreshGrants()` makes: each refreshes twenty grants. */
 const MOST_REFRESH_CALLS = 50;
+
+/** The arguments of `secretsRoot` that hold a secret's value (core-itx `ItxHostRoot.secretArgs`). */
+export const SECRET_ARGS = {
+  set: [[1]],
+  beginOAuth: [[1, "clientSecret"]],
+  seal: [[1, "plaintext"]],
+  verifyEquals: [[1, "value"]],
+} as const satisfies Record<string, readonly SecretArgPlace[]>;
 
 export function secretsRoot(context: ItxHostRootContext, egress: Door) {
   const record = async <T>(answer: Promise<SecretAnswer<T> | SecretRefusal>): Promise<T> => {

@@ -102,6 +102,52 @@ test("a rule for a verb of the host's own root holds a script's call of it, and 
   expect(mind.ran).toEqual(["/: set c", "/: set e"]);
 });
 
+test("a secret's value in a held call is its fingerprint in the act's text, and the call that waits is done with the value", async () => {
+  const mind = mindWith([{ verb: "itx.vault.*" }]);
+  mind.gate.answer = () => ({ state: "go", digest: "d", facts: [] });
+
+  await mind.at("/").invoke("itx.vault.keep", "a", { token: "s3cret", note: "n" });
+  await mind.at("/").invoke("itx.vault.keep", "a", { token: "s3cret", note: "n" });
+  await mind.at("/").invoke("itx.vault.keep", "a", { token: "other", note: "n" });
+
+  const texts = mind.asked.map((ask) => ask.text);
+  expect({
+    ran: mind.ran,
+    shown: texts.some((text) => text.includes("s3cret")),
+    held: mind.held()[0],
+    asks: texts.length,
+    sameValueSameText: texts[0] === texts[1],
+    otherValueOtherText: texts[0] !== texts[2],
+  }).toEqual({
+    ran: ["/: keep a s3cret", "/: keep a s3cret", "/: keep a other"],
+    shown: false,
+    held: {
+      act: "itx.vault.keep",
+      args: [
+        "a",
+        { token: expect.stringMatching(/^withheld secret, sha256:[0-9a-f]{64}$/), note: "n" },
+      ],
+      at: "/",
+      resolved: expect.any(String),
+      withheld: true,
+      from: "/",
+    },
+    asks: 3,
+    sameValueSameText: true,
+    otherValueOtherText: true,
+  });
+});
+
+test("a held call with a secret's value that nobody approved while it waited says to call it again", async () => {
+  const mind = mindWith([{ verb: "itx.vault.keep" }]);
+  mind.gate.answer = () => ({ state: "waiting", digest: "d", facts: [] });
+
+  await expect(mind.at("/").invoke("itx.vault.keep", "a", { token: "s3cret" })).rejects.toThrow(
+    "It carries a secret's value, which is not kept: it is done only while its caller waits, so call it again.",
+  );
+  expect(mind.ran).toEqual([]);
+});
+
 test("a rule without exceptConfig holds both the published config and a worker it loaded", async () => {
   const mind = mindWith([{ verb: "itx.agents.delete" }]);
 
@@ -423,7 +469,13 @@ function rejects(): GateAnswer {
 defineItxHost({
   firstPartyFacets: {},
   // a root of the host's own, implicit at `/` alone, as the mind Worker's `secrets` is
-  roots: { vault: { description: "a root of the host", build: () => undefined } },
+  roots: {
+    vault: {
+      description: "a root of the host",
+      build: () => undefined,
+      secretArgs: { keep: [[1, "token"]] },
+    },
+  },
   acts: {
     verbRules: async () => {
       if (now.unread) throw now.unread;
@@ -458,7 +510,11 @@ function mindWith(rules: ActRule[]) {
       rewriteRules: () => rows[path]!,
       builtIns: {
         facets: { get: () => collection },
-        vault: { set: (name: string) => ran.push(`${path}: set ${name}`) },
+        vault: {
+          set: (name: string) => ran.push(`${path}: set ${name}`),
+          keep: (name: string, value: { token: string }) =>
+            ran.push(`${path}: keep ${name} ${value.token}`),
+        },
         rpcStubs: {
           get: () => ({
             send: (...sent: unknown[]) =>

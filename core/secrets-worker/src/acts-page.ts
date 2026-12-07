@@ -19,7 +19,7 @@ import {
   type ProposedRule,
   type ProposedSecretRule,
 } from "./acts-gate.ts";
-import { summaryOf } from "./acts-gate.ts";
+import { isWithheld, summaryOf } from "./acts-gate.ts";
 import { type ApprovalRule, isTightening } from "./approval.ts";
 import { escaped } from "./callback-page.ts";
 
@@ -83,7 +83,9 @@ export function heldActs(gate: Gate): string {
           ? " Approved: it is being done now. If it stays here, it is done when it is asked for again."
           : row.waited
             ? " Whoever asked waits for your answer now."
-            : " Whoever asked stopped waiting. If you approve, it is done then, and they get the result.";
+            : isWithheld(row.text)
+              ? " Whoever asked stopped waiting. It carries a secret's value, which is not kept here, so it cannot be done now."
+              : " Whoever asked stopped waiting. If you approve, it is done then, and they get the result.";
       return `<fieldset id="act-${escaped(row.digest)}">
 <legend><label><input type="checkbox" data-pick="${escaped(row.digest)}" disabled> ${escaped(act ? summaryOf(act) : "An act this page cannot read")}</label></legend>
 <dl class="facts" data-parts></dl>

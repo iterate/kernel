@@ -110,6 +110,31 @@ test("an act approved after its caller stopped waiting is named for the mind to 
   expect(await gate.act({ text: MAIL })).toMatchObject({ state: "held" });
 });
 
+test("an act with a secret's value withheld is done only while its caller waits: the wait's end drops it, and a member approves it no more", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const { gate, decide } = vault();
+  await gate.setRules({ rules: [{ verb: "itx.secrets.set" }], by: member });
+  const withheld = JSON.stringify({
+    act: "itx.secrets.set",
+    args: ["/secrets/a", "withheld secret, sha256:00", {}],
+    withheld: true,
+  });
+  const { digest } = (await gate.act({ text: withheld })) as { digest: string };
+  // held and not yet waited for: nobody can do it after an approval
+  expect(await decide(MEMBER, { type: ACT_APPROVED, about: [digest] })).toEqual({
+    result: { error: "an act it names carries a secret's value, and its caller stopped waiting" },
+    facts: [],
+  });
+  const waited = gate.act({ text: withheld, wait: true });
+  await waiting(gate);
+  await vi.advanceTimersByTimeAsync(5 * 60_000);
+  expect(await waited).toMatchObject({ state: "waiting" });
+  expect((await gate.state()).held).toEqual([]);
+  expect(await decide(MEMBER, { type: ACT_APPROVED, about: [digest] })).toMatchObject({
+    result: { error: "an act it names does not wait here" },
+  });
+});
+
 test("a mail the mail service refused keeps its approval; a verb, and a mail nobody approved, get none back", async () => {
   const { gate, decide } = vault();
   await gate.setRules({ rules: [{ verb: "email.send" }, { verb: "itx.whatsapp.*" }], by: member });

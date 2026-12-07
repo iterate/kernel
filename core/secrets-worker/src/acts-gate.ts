@@ -167,6 +167,8 @@ export class ActsGate extends DurableObject<Env> {
     if (row.state === "waiting" && wait) {
       await this.#settled(digest, HOLD_MS);
       row = this.ctx.storage.kv.get<HeldAct>(key) ?? row;
+      // its text cannot do it: once its caller stops waiting, nothing can
+      if (row.state === "waiting" && isWithheld(text)) this.ctx.storage.kv.delete(key);
     }
     if (row.state === "done") return { state: "done", digest, facts: [] };
     if (row.state === "rejected")
@@ -372,6 +374,11 @@ export class ActsGate extends DurableObject<Env> {
       return refuse("an act it names does not wait here");
     const reason = statement.payload?.reason;
     const approved = statement.type === ACT_APPROVED;
+    if (
+      approved &&
+      held.some((row) => isWithheld(row.text) && !this.#waiting.get(row.digest)?.size)
+    )
+      return refuse("an act it names carries a secret's value, and its caller stopped waiting");
     if (!approved && (typeof reason !== "string" || !reason.trim()))
       return refuse("a rejection names its reason");
     for (const row of held)
@@ -482,6 +489,12 @@ function proposedRuleOf(given: unknown): ActRule | ProposedSecretRule {
 
 const problemsOf = (error: { issues: { message: string }[] }) =>
   error.issues.map((issue) => issue.message).join("; ");
+
+/** Whether a secret's value in the act is only its fingerprint (iterate/acts `VerbAct`). */
+export function isWithheld(text: string): boolean {
+  const act = actOfText(text);
+  return !!act && !isMailAct(act) && !!act.withheld;
+}
 
 /** One line for a list: who a mail goes to and its subject, or the verb. */
 export function summaryOf(act: Act): string {

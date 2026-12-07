@@ -19,6 +19,7 @@ import { IMAGES_ROOT_DESCRIPTION, mindImages } from "./context/images.ts";
 import { r2Root } from "./context/r2.ts";
 import { CACHE_ROOT_DESCRIPTION, cacheRoot } from "./context/cache.ts";
 import {
+  SECRET_ARGS,
   SECRETS_ROOT_DESCRIPTION,
   secretsRoot,
   sendRecordingSecretFacts,
@@ -152,6 +153,7 @@ defineItxHost({
       secrets: {
         description: SECRETS_ROOT_DESCRIPTION,
         build: (scope) => secretsRoot(scope, env.DOOR),
+        secretArgs: SECRET_ARGS,
       },
       approvals: {
         description: APPROVALS_ROOT_DESCRIPTION,

@@ -151,7 +151,9 @@ export type MailAct = z.infer<typeof MailAct>;
  *  limits. `byRow` says that a stored row's run asked (a subscription's delivery, the ingress
  *  row for a request): an approval that comes late is done as a row's run is, and what it writes
  *  is checked as loaded code's is. `resolved` is the kernel's mark of what the name was then (a hash): the same name on
- *  another function is another act. */
+ *  another function is another act. `withheld` says that a secret's value in the arguments is
+ *  only its fingerprint (`withheldValue`): the text cannot do the act, so only the caller that
+ *  waits does it, and no late approval does. */
 const VerbAct = z.strictObject({
   act: z.string().startsWith("itx."),
   args: z.array(z.unknown()),
@@ -159,7 +161,13 @@ const VerbAct = z.strictObject({
   byLoadedCode: z.literal(true).optional(),
   byRow: z.literal(true).optional(),
   resolved: z.string().optional(),
+  withheld: z.literal(true).optional(),
 });
+
+/** What a held act's text has in place of a secret's value: the SHA-256 of the value's JSON. It
+ *  says which value a member approves, never what it is. */
+export const withheldValue = async (value: unknown): Promise<string> =>
+  `withheld secret, sha256:${await sha256Hex(JSON.stringify(value))}`;
 export type VerbAct = z.infer<typeof VerbAct>;
 
 const Act = z.union([MailAct, VerbAct]);

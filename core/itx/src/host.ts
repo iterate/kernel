@@ -69,7 +69,13 @@ export type ItxHostRoot = {
    *  out), so it is no portable root: a call of it through a `cd` is sent to that context, and
    *  the caller's own resolver never walks it. */
   ofItsContext?: boolean;
+  /** WHERE A VERB OF IT TAKES A SECRET'S VALUE: by verb, each such argument as its index and
+   *  then the keys inside it (`set: [[1]]`, `beginOAuth: [[1, "clientSecret"]]`). A held call's
+   *  text has a fingerprint in each place (./context/held-verbs.ts `withheldAct`). */
+  secretArgs?: Record<string, readonly SecretArgPlace[]>;
 };
+
+export type SecretArgPlace = readonly [number, ...string[]];
 
 export type ItxHostRootContext = Pick<
   BuildBuiltInsDeps,

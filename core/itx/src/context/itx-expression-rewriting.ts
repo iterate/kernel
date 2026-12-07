@@ -28,7 +28,7 @@ import type { StreamEventInput } from "iterate/stream/processor";
 import { crossingOneMore, newChain, recordRefusal, type Cause } from "../cause.ts";
 import { actsAsConfig, isConfigPointerMatch, sha256Hex, type Caller } from "../caller.ts";
 import { ScheduledAppendInput } from "../stream/scheduled-appends.ts";
-import { itxHost } from "../host.ts";
+import { itxHost, type SecretArgPlace } from "../host.ts";
 import { unavailableError } from "../unavailable.ts";
 import {
   callOn,
@@ -37,7 +37,7 @@ import {
   itxHandleReferenceOf,
 } from "./dispatch.ts";
 import { withVerbRules } from "./carried-verb-rules.ts";
-import { calledNameOf, heldVerbOf, rulesWithRowsUnder } from "./held-verbs.ts";
+import { calledNameOf, heldVerbOf, rulesWithRowsUnder, withheldAct } from "./held-verbs.ts";
 import { SNAPSHOT_REREADS, StaleTable, type RuleSnapshot } from "./rule-snapshots.ts";
 
 // Apart from the scope on purpose: the core reduce and the DO's `list()` read it, and neither may
@@ -1369,13 +1369,17 @@ export class ItxExpressionResolver {
     // approval, which calls the act's name, makes the same text.
     const named =
       (await by.read(normalizedItxExpression(held.act))) ?? calledNameOf(route.fixedPoint);
-    const text = actText({
-      ...held,
-      at: by.readAt,
-      ...(caller.app && { byLoadedCode: true as const }),
-      ...(caller.runsRow && { byRow: true as const }),
-      resolved: await sha256Hex(print(named)),
-    });
+    const act = await withheldAct(
+      {
+        ...held,
+        at: by.readAt,
+        ...(caller.app && { byLoadedCode: true as const }),
+        ...(caller.runsRow && { byRow: true as const }),
+        resolved: await sha256Hex(print(named)),
+      },
+      secretArgsOf(named),
+    );
+    const text = actText(act);
     if (approved === text) return approved;
     if (approved) throw changed(held.act);
     const from = caller.path || this.#path;
@@ -1406,7 +1410,9 @@ export class ItxExpressionResolver {
         ? `${held.act}: ${answer.by} rejected this call: ${answer.reason} (${where})`
         : answer.state === "done"
           ? `${held.act}: this exact call was done before, for a member's one approval: a new call differs (${where})`
-          : `${held.act} waits for a member's approval, at ${where}. It can be approved for a day. When it is, it is done then, and this context gets an event that says so (${ACT_DONE}): do not call it again.`,
+          : act.withheld
+            ? `${held.act} waited for a member's approval, at ${where}, and got none. It carries a secret's value, which is not kept: it is done only while its caller waits, so call it again.`
+            : `${held.act} waits for a member's approval, at ${where}. It can be approved for a day. When it is, it is done then, and this context gets an event that says so (${ACT_DONE}): do not call it again.`,
       { digest: answer.digest, state: answer.state },
     );
   }
@@ -1737,4 +1743,14 @@ function sentWhole(
   }
   const root = itxExpressionStepName(fixedPoint[2]) || "";
   return root !== "cd" && root !== "workers" && !roots().portable.has(root);
+}
+
+/** Where the verb that a held call's name reads as takes a secret's value: a verb of a host's
+ *  root is read as `itx.builtins.<root>.<verb>`. */
+function secretArgsOf(named: ItxExpression): readonly SecretArgPlace[] {
+  const [itx, builtins, root, verb] = named;
+  if (named.length !== 4 || itx !== "itx" || builtins !== "builtins") return [];
+  if (typeof root !== "string" || typeof verb !== "string") return [];
+  const places = itxHost().roots?.[root]?.secretArgs;
+  return places && Object.hasOwn(places, verb) ? places[verb]! : [];
 }

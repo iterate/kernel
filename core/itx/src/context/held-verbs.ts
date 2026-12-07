@@ -3,7 +3,7 @@
 // another rule that points at it, or the lent stub by its key. So a call is compared where its
 // context has resolved it: the call's own resolved expression against the resolved expression of
 // each rule's verb. A call that ends at the same place is held, whatever it was called.
-import { type ActRule, EMAIL_SEND, type VerbAct, verbActOf } from "iterate/acts";
+import { type ActRule, EMAIL_SEND, type VerbAct, verbActOf, withheldValue } from "iterate/acts";
 import {
   containsItxExpressionHole,
   isItxExpressionHole,
@@ -14,6 +14,7 @@ import {
   print,
 } from "iterate/expression";
 import { codedError, jsonEqual } from "iterate/lib";
+import type { SecretArgPlace } from "../host.ts";
 
 /** WHAT A CALL'S NAME IS RIGHT NOW: the resolved call with the arguments of its last step taken
  *  off. A rule and an act name a verb as its owner writes it, and the mind's table says what that
@@ -311,3 +312,32 @@ function heldAs(
   }
   return null;
 }
+
+/** A SECRET'S VALUE NEVER WAITS IN A HELD CALL'S TEXT: the gate keeps that text for a day, and
+ *  every member reads it. Each place where the verb takes one (core-itx `ItxHostRoot.secretArgs`)
+ *  gets the value's fingerprint, and the act is marked `withheld` (iterate/acts `VerbAct`). The
+ *  fingerprint is the same for the same value, so the call that waits makes the same text again
+ *  when it is approved. */
+export async function withheldAct(
+  act: VerbAct,
+  places: readonly SecretArgPlace[],
+): Promise<VerbAct> {
+  const args = structuredClone(act.args);
+  let withheld = false;
+  for (const place of places) {
+    const key = place.at(-1)!;
+    const owner = place
+      .slice(0, -1)
+      .reduce<unknown>(
+        (value, step) => (value instanceof Object ? at(value)[step] : undefined),
+        args,
+      );
+    if (!(owner instanceof Object) || !Object.hasOwn(owner, key)) continue;
+    at(owner)[key] = await withheldValue(at(owner)[key]);
+    withheld = true;
+  }
+  return withheld ? { ...act, args, withheld: true } : act;
+}
+
+// plain JSON: a list or an object, read and written by index or by key
+const at = (value: object) => value as Record<string | number, unknown>;

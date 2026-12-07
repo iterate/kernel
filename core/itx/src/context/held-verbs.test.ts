@@ -1,7 +1,7 @@
 import { ActRule } from "iterate/acts";
 import type { ItxExpression } from "iterate/expression";
 import { expect, test } from "vitest";
-import { calledNameOf, heldVerbOf, refuseMoreArguments } from "./held-verbs.ts";
+import { calledNameOf, heldVerbOf, refuseMoreArguments, withheldAct } from "./held-verbs.ts";
 
 // where the mind's rule `itx.whatsapp` points: the stub a bridge lent
 const STUB: ItxExpression = ["itx", "builtins", "rpcStubs", ["get", "k1"]];
@@ -370,3 +370,21 @@ function held(verbs: readonly string[], resolved: ItxExpression, extraArgs: unkn
               : null,
   );
 }
+
+test("a secret's value is withheld at each place the verb takes one, and an act with none there is as it was", async () => {
+  const act = { act: "itx.secrets.set", args: ["/secrets/a", { token: "s3cret" }, { urls: [] }] };
+  const withheld = await withheldAct(act, [[1], [2, "clientSecret"]]);
+  expect({ withheld, untouched: act.args[1], none: await withheldAct(act, [[3]]) }).toEqual({
+    withheld: {
+      ...act,
+      args: [
+        "/secrets/a",
+        expect.stringMatching(/^withheld secret, sha256:[0-9a-f]{64}$/),
+        { urls: [] },
+      ],
+      withheld: true,
+    },
+    untouched: { token: "s3cret" },
+    none: act,
+  });
+});

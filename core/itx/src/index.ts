@@ -4,6 +4,7 @@ export {
   type ItxHostRoot,
   type ItxHostRootContext,
   type LibraryItx,
+  type SecretArgPlace,
 } from "./host.ts";
 export { IterateContextDurableObject } from "./iterate-context-durable-object.ts";
 export {
