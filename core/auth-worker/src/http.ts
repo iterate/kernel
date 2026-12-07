@@ -1,4 +1,5 @@
 import { MIND_IDENTITY_PATH } from "iterate/mind-identity-log";
+import { failureKind, isPlatformFailureKind } from "iterate/platform-retry";
 import { KEY_TOKEN_PATH, STATEMENTS_PATH } from "iterate/signed";
 import { accessSignInResponse } from "./access-sign-in.ts";
 import { signInOf } from "./asking-app.ts";
@@ -83,7 +84,17 @@ export async function authResponse(
   env: Env,
   ctx: ExecutionContext,
 ) {
-  const answer = await answerOf(asked, env, ctx);
+  const answer = await answerOf(asked, env, ctx).catch((error) => {
+    if (!isPlatformFailureKind(failureKind(error))) throw error;
+    // a platform blip that outlasted its retry: a page that says so, not the boundary's bare 500
+    const { pathname, search } = new URL(asked.url);
+    return errorPage(
+      "We could not reach our store just now. Try again in a few seconds.",
+      503,
+      new Headers({ "retry-after": "5" }),
+      [{ href: `${pathname}${search}`, label: "Try again" }],
+    );
+  });
   return takesNoTag(new URL(asked.url).pathname) ? withoutTag(answer) : answer;
 }
 

@@ -1,8 +1,10 @@
+import { idempotentBatch } from "./util.ts";
+
 export async function userOf(
   db: D1Database,
   email: string,
 ): Promise<{ id: string; email: string }> {
-  const [, found] = await db.batch<{ id: string; email: string }>([
+  const [, found] = await idempotentBatch<{ id: string; email: string }>(db, [
     db
       .prepare("insert into users (id, email) values (?1, ?2) on conflict (email) do nothing")
       .bind(`user_${crypto.randomUUID().replaceAll("-", "")}`, email),

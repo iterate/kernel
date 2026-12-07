@@ -20,8 +20,10 @@ import { seeOther } from "./util.ts";
 
 const GUEST_SIGN_IN_PATH = "/sign-in/guest";
 
-export const guestFormHref = (env: Env, next: string) =>
-  `${issuerOf(env)}${GUEST_SIGN_IN_PATH}?${new URLSearchParams({ next })}`;
+// the form posts to its own address, so that a page of the issuer's for a failed POST leads back
+const guestFormPath = (next: string) => `${GUEST_SIGN_IN_PATH}?${new URLSearchParams({ next })}`;
+
+export const guestFormHref = (env: Env, next: string) => `${issuerOf(env)}${guestFormPath(next)}`;
 
 export const GUESTS_PER_TEN_MINUTES = 120;
 export const GUEST_SESSIONS_PER_TEN_MINUTES = 600;
@@ -199,7 +201,7 @@ function formPage(
       body: `<h1>${text(`Join ${app.name}`)}</h1>
       <p class="center muted">You come in as a guest. The others here see the name you type.</p>
       ${error ? `<p class="center" role="alert"><strong>${text(error)}</strong></p>` : ""}
-      <form method="post" action="${GUEST_SIGN_IN_PATH}" class="stack">
+      <form method="post" action="${text(guestFormPath(next))}" class="stack">
         <input type="hidden" name="state" value="${text(state)}">
         <input type="hidden" name="next" value="${text(next)}">${
           again
