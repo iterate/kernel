@@ -394,13 +394,9 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
           migrations: relative(process.cwd(), core("auth-worker/migrations")),
         }),
         OAUTH_KV: yield* Cloudflare.KV.Namespace("AuthKv", { title: names.authKv }),
-        // The auth Worker mails a sign-in code from the zone of the app that a person signs in
-        // to, and its own self-test: from these addresses alone.
+        // The auth Worker mails a sign-in code from the zone of the app that a person signs in to.
         SEND_EMAIL: yield* Cloudflare.Email.SendEmail("AUTH_SEND_EMAIL", {
-          allowedSenderAddresses: [
-            ...zones.map((zone) => `sign-in@${zone}`),
-            `self-test@${zones[0]}`,
-          ],
+          allowedSenderAddresses: zones.map((zone) => `sign-in@${zone}`),
         }),
       },
     });

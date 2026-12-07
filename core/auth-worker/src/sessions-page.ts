@@ -102,7 +102,6 @@ async function sessionsPage(env: Env, session: PersonSession): Promise<Response>
   return page({
     title: `Sessions at ${mind}`,
     wide: true,
-    tag: true,
     imageOrigin: logoOriginsOf([...access, ...allowed]),
     body: `<div class="page-head">
         <h1>Where you are signed in</h1>

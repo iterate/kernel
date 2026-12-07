@@ -55,16 +55,8 @@ import {
   notMemberPage,
   signInPage,
   SIGN_OUT_PATH,
-  takesNoTag,
-  withoutTag,
 } from "./pages.ts";
-import {
-  outsideReserved,
-  pageEventsResponse,
-  senderOf,
-} from "./page-events.ts";
 import { passkeySignInResponse } from "./passkey-sign-in.ts";
-import { selfTestResponse } from "./self-test.ts";
 import {
   INSTALLER_APPROVE_PATH,
   INSTALLER_END_PATH,
@@ -95,7 +87,7 @@ export async function authResponse(
       [{ href: `${pathname}${search}`, label: "Try again" }],
     );
   });
-  return takesNoTag(new URL(asked.url).pathname) ? withoutTag(answer) : answer;
+  return answer;
 }
 
 async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
@@ -109,13 +101,6 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
       ? await withKnownResource(env, asked)
       : asked;
   const get = request.method === "GET" || request.method === "HEAD";
-  // WHAT CORE'S PAGE TAG SENDS (./page-events.ts): a 204 whose facts the boundary appends
-  const pageEvents = await pageEventsResponse(
-    request,
-    () => senderOf(env, request),
-    (records) => outsideReserved(env.DB, records),
-  );
-  if (pageEvents) return pageEvents;
   if (pathname === AUTHORIZE_ENDPOINT) return authorizeResponse(env, request);
   if (pathname === TOKEN_ENDPOINT && request.method === "POST")
     return (
@@ -174,8 +159,6 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
       },
     });
   }
-  const selfTest = await selfTestResponse(env, request);
-  if (selfTest) return selfTest;
   if (pathname === SIGN_IN_PATH && get) {
     const next = url.searchParams.get("next") || "/";
     const signIn = await signInOf(env, next);

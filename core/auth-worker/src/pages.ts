@@ -3,7 +3,6 @@ import { PLAIN_PAGE_ICON_SRC, plainPageCssHash, standalonePage } from "iterate/s
 import { type AskingApp, appTile } from "./asking-app.ts";
 import { clientTile, knownMarkOf, shownLogoOf } from "./client-mark.ts";
 import type { MindMark } from "./mind-mark.ts";
-import { PAGE_TAG_SCRIPT } from "./page-tag.ts";
 import { text } from "./util.ts";
 
 export { type Fact, factsTable } from "iterate/standalone-page";
@@ -40,11 +39,10 @@ export function page(
     centered?: boolean;
     imageOrigin?: string;
     mindMark?: MindMark | null;
-    tag?: true;
   },
   headers = new Headers(),
 ): Response {
-  const nonce = (input.script || input.style || input.tag) && crypto.randomUUID();
+  const nonce = (input.script || input.style) && crypto.randomUUID();
   headers.set("content-type", "text/html; charset=utf-8");
   headers.set("cache-control", "no-store");
   headers.set(
@@ -55,20 +53,17 @@ export function page(
       input.style
         ? `style-src ${plainPageCssHash} 'nonce-${nonce}'`
         : `style-src ${plainPageCssHash}`,
-      // the tag's beacon goes to this origin's `/.page-events`, as a page's own script's calls do
-      ...(input.script || input.tag ? [`script-src 'nonce-${nonce}'`, "connect-src 'self'"] : []),
+      ...(input.script ? [`script-src 'nonce-${nonce}'`, "connect-src 'self'"] : []),
       `img-src ${[PLAIN_PAGE_ICON_SRC, input.imageOrigin, input.mindMark?.origin].filter(Boolean).join(" ")}`,
     ].join("; "),
   );
   headers.set("x-frame-options", "DENY");
   // same-origin, not no-referrer: under no-referrer browsers send Origin: null on form POST.
   headers.set("referrer-policy", "same-origin");
-  // the tag first, so that it sees what the page's own script throws
-  const tag = input.tag ? `<script nonce="${nonce}">${PAGE_TAG_SCRIPT}</script>` : "";
   const script = input.script
     ? `<script nonce="${nonce}">${STATUS_SCRIPT}${input.script}</script>`
     : "";
-  const body = `${input.body}${tag}${script}`;
+  const body = `${input.body}${script}`;
   return new Response(
     standalonePage({
       title: input.title,
@@ -232,46 +227,10 @@ export function errorPage(
     {
       title: "You can't continue",
       status,
-      tag: true,
       body: `<h1>You can't continue</h1><p>${text(message)}</p><p>${ways}</p>`,
     },
     headers,
   );
-}
-
-const NO_TAG_PATHS = [
-  "/sign-in",
-  "/oauth2",
-  "/keys",
-  "/members",
-  "/minds",
-  "/sign-out",
-  "/statements",
-];
-
-export const takesNoTag = (pathname: string) =>
-  NO_TAG_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));
-
-export async function withoutTag(answer: Response): Promise<Response> {
-  if (!answer.headers.get("content-type")?.startsWith("text/html") || !answer.body) return answer;
-  const html = await answer.text();
-  const end = html.indexOf(`${PAGE_TAG_SCRIPT}</script>`);
-  const start = end < 0 ? -1 : html.lastIndexOf("<script nonce=", end);
-  const headers = new Headers(answer.headers);
-  let kept = html;
-  if (start >= 0) {
-    kept = html.slice(0, start) + html.slice(end + PAGE_TAG_SCRIPT.length + "</script>".length);
-    const policy = headers.get("content-security-policy");
-    if (policy && !kept.includes("<script"))
-      headers.set(
-        "content-security-policy",
-        policy
-          .split("; ")
-          .filter((part) => !/^(script|connect)-src /.test(part))
-          .join("; "),
-      );
-  }
-  return new Response(kept, { status: answer.status, statusText: answer.statusText, headers });
 }
 
 export const SIGN_OUT_PATH = "/sign-out";
@@ -337,7 +296,6 @@ export function notMemberPage(input: { mind: string; email: string; here?: strin
   return page({
     title: "You can't continue",
     status: 403,
-    tag: true,
     body: `<h1>You can't continue</h1>
       <p><strong>${text(input.email)}</strong> is not a member of ${text(input.mind)}. Ask an owner to add you.</p>
       <div>${otherAccountForm(input.here || "/")}</div>`,
