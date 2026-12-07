@@ -3,6 +3,7 @@ import { ITERATE_VISITOR_HEADER } from "iterate/mind-ingress";
 import { isMindControlPlaneHostname, isMindId } from "iterate/signed";
 import { z } from "zod";
 import type { StreamEvent, StreamEventInput } from "iterate/stream/processor";
+import { RUN_DEADLINE_MS } from "iterate/stream/run";
 import {
   normalizedItxExpression,
   print,
@@ -890,18 +891,24 @@ export function workersRoot(deps: {
   };
 }
 
-function visitorOfHandedFetch(
-  visitor: Pick<Caller, "principal" | "grant" | "person"> | undefined,
+export function visitorOfHandedFetch(
+  visitor: Pick<Caller, "principal" | "grant" | "person" | "memberRequest"> | undefined,
   request: Request,
   now: number,
 ): { member?: MemberOfRequest; person?: PersonOfRequest } {
   if (!visitor) return {};
-  const { principal, grant, person } = visitor;
+  const { principal, grant, person, memberRequest } = visitor;
   const appPage = new URL(request.url).hostname;
   const endsAt = now + VISITOR_OF_REQUEST_MS;
   return {
     ...(principal && {
-      member: { principal, ...(grant && { grant }), ...(person && { person }), appPage, endsAt },
+      member: {
+        principal,
+        ...(grant && { grant }),
+        ...(person && { person }),
+        ...(!memberRequest && { appPage }),
+        endsAt: memberRequest ? now + RUN_DEADLINE_MS + 60_000 : endsAt,
+      },
     }),
     ...(person && {
       person: { principal, ...(grant && { grant }), person, appPage, endsAt },
@@ -923,7 +930,7 @@ export function memberOfWorkerCall(
   };
 }
 type VisitorOfRequest = { member: MemberOfRequest } | { person: PersonOfRequest };
-const VISITOR_OF_REQUEST_MS = 5 * 60_000;
+export const VISITOR_OF_REQUEST_MS = 5 * 60_000;
 
 async function visitorTokenOfHandoff(caller: Caller): Promise<string | undefined> {
   const { signingSecret } = itxHost();

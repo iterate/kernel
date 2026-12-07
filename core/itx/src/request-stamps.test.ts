@@ -355,6 +355,32 @@ test("neither a member's reach nor a person's view goes to a fetch of a fetch ro
   expect(personsGiven.slice(-3)).toEqual([null, null, null]);
 });
 
+test("an app-page member handle ends at 5 min with appPage; only serveHostRequest({ memberRequest: true }) gets 11 min without appPage", async () => {
+  membersGiven.length = 0;
+  const caller = { principal: MEMBER_OF_FILE(), grant: "grant_1", memberRequest: true as const };
+  const t0 = Date.now();
+  await (
+    await serveHostRequest({ ctx, request: new Request("https://guestbook.example.org/post"), caller })
+  ).text();
+  const t1 = Date.now();
+  await (
+    await serveHostRequest({
+      ctx,
+      request: new Request("https://iterate.example.com/mcp"),
+      caller: { principal: MEMBER_OF_FILE(), grant: "grant_1" },
+      memberRequest: true,
+    })
+  ).text();
+  const t2 = Date.now();
+  const [appProps, cpProps] = membersGiven as { member: { appPage?: string; endsAt: number } }[];
+  expect(appProps!.member.appPage).toBe("guestbook.example.org");
+  expect(appProps!.member.endsAt).toBeGreaterThanOrEqual(t0 + 5 * 60_000);
+  expect(appProps!.member.endsAt).toBeLessThanOrEqual(t1 + 5 * 60_000);
+  expect(cpProps!.member.appPage).toBeUndefined();
+  expect(cpProps!.member.endsAt).toBeGreaterThanOrEqual(t1 + 11 * 60_000);
+  expect(cpProps!.member.endsAt).toBeLessThanOrEqual(t2 + 11 * 60_000);
+});
+
 test("the signed visitor is on the Request that the ingress hands over, and on nothing that the app sends on: not out of the stack, and not to another loaded worker", async () => {
   egressedVisitors.length = 0;
   const answer = await serveHostRequest({

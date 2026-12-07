@@ -11,6 +11,7 @@ import {
   installPrototypeInvokeFallback,
 } from "iterate/expression";
 import type { EventCopyTarget, FetchRouteInput, IterateContextApi } from "iterate/api";
+import type { MemberRunOptions } from "iterate/sdk";
 import type { Principal } from "iterate/principal";
 import type { StreamEvent, StreamEventInput } from "iterate/stream/processor";
 import { newChain, parseCause, type Cause } from "./cause.ts";
@@ -20,14 +21,19 @@ import {
   registerPipelinedRpcBrand,
   registerRpcSessionBrand,
 } from "./context/dispatch.ts";
-import type { Caller, MemberOfRequest, PersonOfRequest } from "./caller.ts";
+import {
+  MEMBER_RUN_PATH_PREFIX,
+  type Caller,
+  type MemberOfRequest,
+  type PersonOfRequest,
+} from "./caller.ts";
 import {
   activeTraceparent,
   requestWithTraceparent,
   stampActiveSpan,
 } from "./handoff.ts";
 import type { IterateContextDurableObject, Env } from "./iterate-context-durable-object.ts";
-import { contexts } from "./host.ts";
+import { contextAt, contexts } from "./host.ts";
 import {
   ITX_EXPRESSION_FETCH_HEADER,
   encodeFetchExpression,
@@ -723,6 +729,10 @@ export class ItxEntrypoint extends cloudflareWorkers.WorkerEntrypoint<
     return personViewOfRequest({ ctx: this.ctx, visitor: person, path, options });
   }
 
+  memberRun(options: MemberRunOptions, cause?: unknown): Promise<unknown> {
+    return executeMemberRun(this.ctx.props.member, options, parseCause(cause));
+  }
+
   #caller(address: DurableObjectAddress, cause: Cause | undefined): Caller {
     const { onBehalfOf, member, person } = this.ctx.props;
     if (member) return memberCallerOf(member, cause, Date.now());
@@ -765,6 +775,81 @@ export function memberCallerOf(
     ...(appPage && { via: { appPage } }),
     cause: cause || newChain("a member's request"),
   };
+}
+
+const ensuredRunRoots = new Set<string>();
+
+function sanitizeRunSlug(raw: string): string {
+  return (
+    raw
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 64) || "default"
+  );
+}
+
+async function ensureRunParentRoot(path: string): Promise<void> {
+  if (ensuredRunRoots.has(path)) return;
+  await contextAt(path).invoke(
+    [
+      "itx",
+      "builtins",
+      [
+        "append",
+        {
+          type: "events.iterate.com/itx/rewrite-rule-configured",
+          idempotencyKey: "run-parent-root",
+          payload: {
+            match: "itx",
+            target: ["itx", ["cd", "/"]],
+            description: "Run context inherits the mind root's capabilities",
+          },
+        },
+      ],
+    ],
+    [],
+    { principal: null, platform: true },
+  );
+  ensuredRunRoots.add(path);
+}
+
+export async function executeMemberRun(
+  member: MemberOfRequest | undefined,
+  options: MemberRunOptions,
+  cause?: Cause,
+): Promise<unknown> {
+  if (!member)
+    throw codedError("FORBIDDEN", "memberRun: this handle serves no member's request");
+  const caller = memberCallerOf(member, cause, Date.now());
+  const rawPath =
+    options.path ??
+    (options.pathPrefix
+      ? `${options.pathPrefix.replace(/\/+$/, "")}/${sanitizeRunSlug(member.principal.actor)}`
+      : undefined);
+  if (!rawPath) throw codedError("INVALID_INPUT", "memberRun: pass `path` or `pathPrefix`");
+  const { path } = DurableObjectNameCodec.address(rawPath);
+  if (!path.startsWith(MEMBER_RUN_PATH_PREFIX))
+    throw codedError(
+      "FORBIDDEN",
+      `memberRun: path ${JSON.stringify(path)} must be under ${MEMBER_RUN_PATH_PREFIX}`,
+    );
+  if (options.inheritRoot) await ensureRunParentRoot(path);
+  const session =
+    typeof options.session === "string" && /^\/[^@]+$/.test(options.session.trim())
+      ? options.session.trim()
+      : undefined;
+  const hasTurn = options.turn !== undefined;
+  const runOptions = {
+    ...(hasTurn && { turn: options.turn }),
+    ...(session && { session }),
+  };
+  return contextAt(path).invoke(
+    ["itx", ["run", options.script, ...(hasTurn || session ? [runOptions] : [])]],
+    [],
+    caller,
+  );
 }
 
 export async function statelessExpressionFetch(

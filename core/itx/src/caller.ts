@@ -18,6 +18,7 @@ export type Caller = {
   mind?: MindPrincipal;
   via?: { appPage: string };
   memberEndsAt?: number;
+  memberRequest?: true;
   path?: string;
   app?: true;
   config?: true;
@@ -84,6 +85,7 @@ export const ITX_GRANT_HEADER = "x-itx-grant";
 export const ITX_APP_HEADER = "x-itx-app";
 export const ITX_CALLER_PATH_HEADER = "x-itx-caller-path";
 export const ITX_RUNS_ROW_HEADER = "x-itx-runs-row";
+export const MEMBER_RUN_PATH_PREFIX = "/mcp/runs/";
 
 export function stampCaller<E extends { source?: StreamEventInput["source"] }>(
   event: E,

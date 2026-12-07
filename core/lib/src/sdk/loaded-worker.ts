@@ -24,6 +24,7 @@ import { itxScope } from "./itx-scope.ts";
 import { callMcpTarget } from "./mcp.ts";
 import type {
   ItxEntrypointService,
+  MemberRunOptions,
   ShareOpened,
   StatefulCapabilities,
   StatelessCapabilities,
@@ -35,7 +36,9 @@ export type StatelessHostProps = {
   props?: unknown;
   commits?: Record<string, string>;
   onBehalfOf?: OnBehalfOf;
-  member?: ItxEntrypointService;
+  member?: ItxEntrypointService & {
+    memberRun?(options: MemberRunOptions, cause?: unknown): Promise<unknown>;
+  };
   person?: { personView(path: string, options?: unknown): Promise<unknown> };
 };
 
@@ -267,6 +270,12 @@ export function hosts(code: Record<string, unknown>): {
       const capabilities: StatelessCapabilities = {
         getItx: () => itxScope(itx),
         getMemberItx: () => (member ? itxScope(member) : null),
+        memberRun: (options) =>
+          member?.memberRun
+            ? member.memberRun(options, currentCause())
+            : Promise.reject(
+                codedError("FORBIDDEN", "memberRun: this request has no verified member"),
+              ),
         getPersonItx: (path, options) =>
           (person ? person.personView(path, options) : Promise.resolve(null)) as never,
         fetch: (input, init) => fetchWithCause(itx, input, init),

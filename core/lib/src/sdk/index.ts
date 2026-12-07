@@ -57,8 +57,18 @@ export type Capabilities<Scope = IterateContextApi> = {
   fetch(input: Request | string | URL, init?: RequestInit): Promise<Response>;
 };
 
+export type MemberRunOptions = {
+  script: string;
+  path?: string;
+  pathPrefix?: string;
+  turn?: string;
+  session?: string;
+  inheritRoot?: boolean;
+};
+
 export type StatelessCapabilities<Scope = IterateContextApi> = Capabilities<Scope> & {
   getMemberItx(): (Scope & Disposable) | null;
+  memberRun?(options: MemberRunOptions): Promise<unknown>;
   getPersonItx<View = unknown>(
     path: string,
     options?: { admits?: string; threads?: true },

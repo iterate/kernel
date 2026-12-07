@@ -47,6 +47,7 @@ export async function serveHostRequest(args: {
   unserved?: (reason: "no-ingress" | "no-rule" | "stub-offline") => Response;
   birthFailure?: () => Promise<string | null>;
   itxSessions?: true;
+  memberRequest?: true;
   mcpRun?: (message: Request, caller: Caller) => Promise<Response>;
   mcpServer?: (
     request: Request,
@@ -56,6 +57,7 @@ export async function serveHostRequest(args: {
   ) => Promise<Response>;
 }): Promise<Response> {
   const { ctx, caller, unserved } = args;
+  if (args.memberRequest && !caller.principal) return new Response("Sign in\n", { status: 401 });
   const namespace = contexts();
   let { request } = args;
   if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
@@ -80,7 +82,7 @@ export async function serveHostRequest(args: {
   try {
     const reach = contextReach({ namespace, ctx });
     const { routing, rules } = await reach.snapshotOf("/");
-    const route = matchFetchRoute(routing.fetchRoutes, request);
+    const route = args.memberRequest ? null : matchFetchRoute(routing.fetchRoutes, request);
     const { pathname } = new URL(request.url);
     if (pathname === ITX_SOCKET_PATH && (route || !args.itxSessions))
       return new Response("Not found\n", { status: 404 });
@@ -131,10 +133,13 @@ export async function serveHostRequest(args: {
         ? request.clone()
         : undefined;
     const serveToken = crypto.randomUUID();
-    const answer = await resolverUnder({ ...caller, runsRow: true, serveToken }).invoke(
-      ingress,
-      request,
-    );
+    const { memberRequest: _callerMemberRequest, ...baseCaller } = caller;
+    const answer = await resolverUnder({
+      ...baseCaller,
+      runsRow: true,
+      serveToken,
+      ...(args.memberRequest && { memberRequest: true }),
+    }).invoke(ingress, request);
     if (
       unserved &&
       answer instanceof Response &&
