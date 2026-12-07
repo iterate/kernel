@@ -1,7 +1,9 @@
 import { calculatePKCECodeChallenge, generateRandomCodeVerifier } from "oauth4webapi";
 import { expect, test } from "vitest";
 import { z } from "zod";
+import { cookieOf } from "./cookies.ts";
 import type { Env } from "./env.ts";
+import { hostCodeResponse, hostSessionOf } from "./host-code.ts";
 import { hostTokenResponse, TOKEN_EXCHANGE_GRANT } from "./host-tokens.ts";
 import { keyTokenIdentity } from "./key-tokens.ts";
 import { type GrantProps, oauthHelpers, tokenEndpointResponse } from "./oauth.ts";
@@ -109,6 +111,59 @@ test("any other grant type is the library's to answer", async () => {
   const stack = stackOf();
   const request = tokenRequest({ grant_type: "refresh_token", refresh_token: "x", client_id: "y" });
   expect(await hostTokenResponse(stack, request)).toBeNull();
+});
+
+test("host-code grants a member a silent session on a public host of the mind's zone", async () => {
+  const kv = new Map<string, string>();
+  const publicHost = "https://blog.example.com";
+  kv.set(
+    "iterate-app-description:blog.example.com",
+    JSON.stringify({ name: "Blog", icon: null, members: false, signIn: ["email", "passkey"], allowedEmails: null, askAfter: Date.now() + 60_000 }),
+  );
+  const stack = stackOf({}, kv);
+  const expiresAt = Date.now() + 3600_000;
+  const seenMarks = new Set<string>();
+  (stack as unknown as { DB: unknown }).DB = {
+    prepare: (sql: string) => ({
+      bind: (...args: unknown[]) => ({
+        sql,
+        args,
+        first: async () =>
+          sql.includes("from browser_sessions")
+            ? { method: "passkey", last_seen_at: Date.now(), expires_at: expiresAt }
+            : null,
+        run: async () => ({ meta: { changes: 1 } }),
+      }),
+    }),
+    batch: async (stmts: Array<{ sql: string; args: unknown[] }>) =>
+      stmts.map((s) => {
+        if (s.sql.includes("insert into statements")) {
+          const mark = String(s.args[0]);
+          const added = !seenMarks.has(mark);
+          seenMarks.add(mark);
+          return { meta: { changes: added ? 1 : 0 } };
+        }
+        return { results: [{}], meta: { changes: 0 } };
+      }),
+  };
+  const sessionHeader = (await cookieOf(stack, { id: "user_owner", email: OWNER }, "session_1", 3600)).split(";")[0]!;
+  const verifier = generateRandomCodeVerifier();
+  const challenge = await calculatePKCECodeChallenge(verifier);
+  const codeAnswer = await hostCodeResponse(
+    stack,
+    new Request(`${ISSUER}/host-code`, {
+      method: "POST",
+      headers: { origin: publicHost, cookie: sessionHeader },
+      body: new URLSearchParams({ challenge }),
+    }),
+  );
+  expect(codeAnswer.status).toBe(200);
+  expect(codeAnswer.headers.get("access-control-allow-origin")).toBe(publicHost);
+  const { code } = z.object({ code: z.string().min(1) }).parse(await codeAnswer.json());
+  const session = await hostSessionOf(stack, ctx, { code, verifier, origin: publicHost });
+  expect(session?.token).toBeTruthy();
+  expect(await whoIs(stack, session!.token, publicHost)).toMatchObject({ member: true, principal: { actor: "user_owner", email: OWNER } });
+  expect(await hostSessionOf(stack, ctx, { code, verifier, origin: publicHost })).toBeNull();
 });
 
 const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;

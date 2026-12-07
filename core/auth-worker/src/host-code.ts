@@ -15,7 +15,7 @@ import { calculatePKCECodeChallenge, generateRandomCodeVerifier } from "oauth4we
 import type { Facts } from "iterate/facts";
 import { z } from "zod";
 import { AccountFacts } from "./account-facts.ts";
-import { type AskingApp, appOf } from "./asking-app.ts";
+import { appOf } from "./asking-app.ts";
 import { hostSignInCode, once, type SignedIn } from "./authorize.ts";
 import {
   clearMemberHintCookie,
@@ -39,13 +39,6 @@ import { userOf } from "./users.ts";
 
 const CODE_SECONDS = 60;
 const AUDIENCE = "host-code";
-
-/** WHICH HOSTS GIVE A MEMBER A SESSION WITH NO PRESS: those whose app says that it is for the
- *  mind's members. On any other host every script of every page could open the member's session
- *  there, so such a host still asks by a navigation, which the member sees. A page of such a host
- *  shows a member's things in an iframe of a members' host of the mind, which gets its session
- *  here. `() => true` is every host. */
-const givesWithNoPress = (app: Pick<AskingApp, "members">) => app.members;
 
 const Claims = z.object({
   sub: z.string().min(1),
@@ -84,7 +77,6 @@ export async function hostCodeResponse(env: Env, request: Request): Promise<Resp
   }
   const app = await appOf(env, origin);
   if (!app) return refused("too_many", 429);
-  if (!givesWithNoPress(app)) return refused("host", 403);
   const code = await signed(env, AUDIENCE, {
     email: session.email,
     session: session.id,
@@ -117,8 +109,6 @@ export async function hostSessionOf(
   if (!(await once(env, `host-code:${jti}`, exp * 1000))) return null;
   const session = await passkeySessionById(env, { session: id, userId: sub, email });
   if (!session || !(await isMemberSession(env, session))) return null;
-  const app = await appOf(env, hostResource);
-  if (!app || !givesWithNoPress(app)) return null;
   return hostTokenOf(env, ctx, session, hostResource);
 }
 
