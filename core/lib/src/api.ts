@@ -2657,8 +2657,6 @@ export interface IterateContextApi {
      *  `events.iterate.com/itx/facet-aborted { name, reason?, callerPath?, app? }` event;
      *  `NO_FACET` for a name never hosted here. */
     abort(name: string, reason?: string): Promise<StreamEvent>;
-    /** Hold or release an in-memory residency pin for a loaded facet while it keeps a socket open. */
-    pin(name: string, pinned: boolean): Promise<void>;
   };
   subscriptions: {
     list(): SubscriptionListEntry[];

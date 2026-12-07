@@ -15,6 +15,5 @@ export const PLATFORM_ENTRIES = [
   "iterate/principal",
   "iterate/standalone-page",
   "iterate/strip-types",
-  "capnweb",
   "zod",
 ] as const;

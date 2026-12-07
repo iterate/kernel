@@ -171,12 +171,7 @@ type MaterializedFacet = {
   recordLoadedIdentity?: () => void;
   loaderId?: string;
   openCapabilities?: () => Promise<void>;
-  openAndCall?: (
-    cause: unknown,
-    steps: ItxExpression,
-    onBehalfOf?: OnBehalfOf,
-    callerPath?: string,
-  ) => Promise<unknown>;
+  openAndCall?: (cause: unknown, steps: ItxExpression, onBehalfOf?: OnBehalfOf) => Promise<unknown>;
   openAndCallAsPerson?: (
     cause: unknown,
     onBehalfOf: OnBehalfOf,
@@ -201,8 +196,6 @@ export class FacetHost {
   readonly #deps: FacetHostDeps;
   // in memory on purpose: a facet this incarnation did not start is not its to count
   readonly #liveFacetNames = new Set<string>();
-  // in-memory residency pins held by loaded facets (e.g. an open outbound socket)
-  readonly #pinnedFacets = new Set<string>();
   // loaded facet generations that have had `open(itx, root?)` called in this incarnation
   readonly #openedGenerations = new WeakSet<FacetGeneration>();
   // read once per incarnation: the loader's identity-keyed content hash then runs once per source
@@ -268,20 +261,6 @@ export class FacetHost {
       facetWorkInFlight: this.#facetWorkInFlight,
       liveFacetNames: [...this.#liveFacetNames],
     };
-  }
-
-  pin(name: string, pinned: boolean): void {
-    if (typeof name !== "string" || !name || typeof pinned !== "boolean")
-      throw codedError(
-        "INVALID_INPUT",
-        "itx.facets.pin(name, pinned): name the facet and pass a boolean",
-      );
-    if (pinned) this.#pinnedFacets.add(name);
-    else this.#pinnedFacets.delete(name);
-  }
-
-  hasPinnedFacet(): boolean {
-    return this.#pinnedFacets.size > 0;
   }
 
   restarts(name: string): number {
@@ -386,12 +365,7 @@ export class FacetHost {
   async resetUnclaimedLoadedFacets(): Promise<string[]> {
     const reset = Array.from(this.#deps.ctx.storage.kv.list({ prefix: "facet-ran:" }), ([key]) =>
       key.slice("facet-ran:".length),
-    ).filter(
-      (name) =>
-        !firstPartyFacetClassOf(name) &&
-        !this.#facetClaims.has(name) &&
-        !this.#pinnedFacets.has(name),
-    );
+    ).filter((name) => !firstPartyFacetClassOf(name) && !this.#facetClaims.has(name));
     await this.#restartAll(
       "quiet",
       reset.map((name) => ({
@@ -979,12 +953,11 @@ export class FacetHost {
         `facet "${name}": ${JSON.stringify(firstName)} is a platform-internal hook`,
       );
     const withCause = Boolean(cause && firstName !== "fetch");
-    const callerPath = this.#deps.caller().path || this.#deps.path;
     return await this.#call(
       materialized,
       name,
       withCause
-        ? [["callWithCause", cause, itxExpressionSteps, onBehalfOf, callerPath]]
+        ? [["callWithCause", cause, itxExpressionSteps, ...(onBehalfOf ? [onBehalfOf] : [])]]
         : itxExpressionSteps,
       watchdog,
     );
@@ -1220,12 +1193,7 @@ export class FacetHost {
         };
     const openAndCall = firstPartyClassName
       ? undefined
-      : async (
-          cause: unknown,
-          steps: ItxExpression,
-          onBehalfOf?: OnBehalfOf,
-          callerPath?: string,
-        ) => {
+      : async (cause: unknown, steps: ItxExpression, onBehalfOf?: OnBehalfOf) => {
           const opener = facet as unknown as {
             openAndCall?: (
               itx: Fetcher,
@@ -1233,7 +1201,6 @@ export class FacetHost {
               cause: unknown,
               steps: ItxExpression,
               onBehalfOf?: OnBehalfOf,
-              callerPath?: string,
             ) => Promise<unknown>;
           };
           if (typeof opener.openAndCall === "function") {
@@ -1242,8 +1209,7 @@ export class FacetHost {
               sharedFacet ? this.#deps.itxEntrypoint(true, name) : undefined,
               cause,
               steps,
-              onBehalfOf,
-              callerPath,
+              ...(onBehalfOf ? [onBehalfOf] : []),
             );
           }
           await openCapabilities!();
@@ -1253,10 +1219,9 @@ export class FacetHost {
                 cause: unknown,
                 steps: ItxExpression,
                 onBehalfOf?: OnBehalfOf,
-                callerPath?: string,
               ): Promise<unknown>;
             }
-          ).callWithCause(cause, steps, onBehalfOf, callerPath);
+          ).callWithCause(cause, steps, ...(onBehalfOf ? [onBehalfOf] : []));
         };
     const openAndCallAsPerson = firstPartyClassName
       ? undefined
@@ -1374,7 +1339,7 @@ export class FacetHost {
         : undefined;
     const callWithCauseArgs =
       wrapped?.[0] === "callWithCause"
-        ? (wrapped as ["callWithCause", unknown, ItxExpression, OnBehalfOf?, string?])
+        ? (wrapped as ["callWithCause", unknown, ItxExpression, OnBehalfOf?])
         : undefined;
     const callAsPersonArgs =
       wrapped?.[0] === "callAsPerson"
@@ -1392,8 +1357,8 @@ export class FacetHost {
         if (openCapabilities && !this.#openedGenerations.has(generation)) {
           // Fast path: collapse `open(itx, root?)` + `callWithCause`/`callAsPerson` into a single DO RPC.
           if (openAndCall && callWithCauseArgs) {
-            const [, cause, innerSteps, onBehalfOf, callerPath] = callWithCauseArgs;
-            const value = await openAndCall(cause, innerSteps, onBehalfOf, callerPath);
+            const [, cause, innerSteps, onBehalfOf] = callWithCauseArgs;
+            const value = await openAndCall(cause, innerSteps, onBehalfOf);
             this.#openedGenerations.add(generation);
             return { value };
           }
@@ -1551,7 +1516,6 @@ export class FacetHost {
     const generation = this.#facetGeneration(name);
     if (expectedGeneration && expectedGeneration !== generation) return;
     this.#liveFacetNames.delete(name);
-    this.#pinnedFacets.delete(name);
     try {
       this.#deps.ctx.facets.abort(name, reason);
     } catch {
@@ -1606,7 +1570,6 @@ export class FacetHost {
     this.#loaderIdByName.delete(name);
     this.#ranThisIncarnation.delete(name);
     this.#liveFacetNames.delete(name);
-    this.#pinnedFacets.delete(name);
   }
 }
 

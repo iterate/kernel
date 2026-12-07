@@ -23,7 +23,7 @@ type ResidencyDeps = {
   name: string;
   facetHost: Pick<
     FacetHost,
-    "snapshot" | "resetUnclaimedLoadedFacets" | "startFacetsTheLastIncarnationRan" | "hasPinnedFacet"
+    "snapshot" | "resetUnclaimedLoadedFacets" | "startFacetsTheLastIncarnationRan"
   >;
   rpcStubs: Pick<RpcStubDirectory, "hasBorrowedRpcStubs" | "returnBorrowedRpcStubs">;
   connections: Pick<Connections, "holdsOpenSocket" | "keepsOpenSocket" | "release">;
@@ -125,8 +125,7 @@ export class Residency {
     return (
       this.#workInFlight() > 0 ||
       this.#pinReleaseTimer !== undefined ||
-      this.#deps.connections.keepsOpenSocket() ||
-      this.#deps.facetHost.hasPinnedFacet()
+      this.#deps.connections.keepsOpenSocket()
     );
   }
 
