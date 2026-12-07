@@ -31,11 +31,15 @@ import {
   sessionWatch,
 } from "./own-session.ts";
 
+export const CONTAINER_CALLBACK_PREFIX = "/.iterate/container-callback/";
+
 /** Its props name the sandbox's context, which the container cannot reach. */
 export class SandboxEgress extends WorkerEntrypoint<Env, { iterateContextName: string }> {
   override async fetch(request: Request): Promise<Response> {
     const { path } = DurableObjectNameCodec.parse(this.ctx.props.iterateContextName);
     const { controlPlaneHostname } = mindWorkerConfigOf(this.env);
+    if (isContainerCallback(request, controlPlaneHostname))
+      return this.#containerCallback(path, request);
     const job = endedJobOf(request, controlPlaneHostname);
     if (job !== null) return this.#jobEnded(path, job);
     const printing = jobOutputOf(request, controlPlaneHostname);
@@ -65,6 +69,17 @@ export class SandboxEgress extends WorkerEntrypoint<Env, { iterateContextName: s
       status: 401,
       headers,
     });
+  }
+
+  async #containerCallback(path: string, request: Request): Promise<Response> {
+    const facet = await this.#container.callbackFacet();
+    if (!facet) return new Response("no callback facet configured\n", { status: 404 });
+    const answer = await contextAt(path).invoke(
+      ["itx", "builtins", "facets", ["get", facet], ["fetch", request]],
+      [],
+      { principal: null, path },
+    );
+    return answer instanceof Response ? answer : new Response(null, { status: 204 });
   }
 
   /** A job of the sandbox says that it ended (container.ts RUN_JOB). The sandbox's facet reads the
@@ -213,6 +228,13 @@ export class SandboxEgress extends WorkerEntrypoint<Env, { iterateContextName: s
     answered.delete("connection");
     return new Response(null, { status: 101, webSocket: answer.webSocket, headers: answered });
   }
+}
+
+export function isContainerCallback(request: Request, controlPlaneHostname: string): boolean {
+  const url = new URL(request.url);
+  return (
+    url.hostname === controlPlaneHostname && url.pathname.startsWith(CONTAINER_CALLBACK_PREFIX)
+  );
 }
 
 /** The job that a container's request says ended, or null for any other request. */

@@ -1767,6 +1767,32 @@ export type SandboxContainerApi = InvokeHandle & {
   invoke(steps: ItxExpression): Promise<any>;
 };
 
+export type ContainerRootApi = {
+  start(
+    options?: SandboxContainerStartOptions & { callbackFacet?: string },
+  ): Promise<{ image?: string } | null>;
+  stop(reason?: string): Promise<void>;
+  destroy(reason?: string): Promise<void>;
+  erase(): Promise<void>;
+  exec(
+    command: string[],
+    options?: {
+      cwd?: string;
+      env?: Record<string, string>;
+      user?: string;
+      stdin?: string | Uint8Array;
+      timeoutMs?: number;
+    },
+  ): Promise<{ exitCode: number; stdout: Uint8Array; stderr: Uint8Array }>;
+  invoke(steps: ItxExpression): Promise<any>;
+  snapshotContainer(options?: { name?: string }): Promise<SandboxSnapshot>;
+  defaults(env: Record<string, string>): Promise<void>;
+  imageOf(name?: string): Promise<string>;
+  usedAt(): Promise<number | null>;
+  portOpen(port: number): Promise<boolean>;
+  getTcpPort(port: number): { fetch(request: Request): Promise<Response> };
+};
+
 /** `itx.sandboxes.get(path)`: a Linux container whose writable root filesystem is kept as a
  *  snapshot (core/mind-worker/src/sandbox). `exec` and every call of `files` start the container
  *  when none runs, from the snapshot last taken, on `standard-1` unless `start({ instance })` says
@@ -2953,6 +2979,8 @@ export interface IterateContextApi {
   repos: EntityCollectionApi<RepoHandle>;
   /** Linux containers whose filesystem is kept as a snapshot: `create(path)` once, then `get(path).exec(["make", "test"])`. */
   sandboxes: EntityCollectionApi<SandboxHandle>;
+  /** Thin container primitive scoped to the calling context. */
+  container: ContainerRootApi;
   /** Workers AI's binding (`ItxAiApi`), under this context's capability rules. */
   ai: ItxAiApi;
   /** Cloudflare Browser Run. */

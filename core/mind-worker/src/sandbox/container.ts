@@ -120,6 +120,7 @@ export type SandboxStartOptions = {
   env?: Record<string, string>;
   instance?: ContainerStartupOptions["instance"];
   labels?: Record<string, string>;
+  callbackFacet?: string;
 };
 
 /** `timeoutMs` stands for the `signal` that cannot cross an RPC. */
@@ -256,10 +257,16 @@ export class SandboxContainer extends DurableObject {
       void ctx.blockConcurrencyWhile(() => container.setInactivityTimeout(INACTIVITY_BACKSTOP_MS));
     void ctx.blockConcurrencyWhile(async () => {
       this.#defaults = (await ctx.storage.get<Record<string, string>>("env")) || {};
+      this.#callbackFacet = (await ctx.storage.get<string>("callbackFacet")) || null;
       this.#jobs = new Map(
         Object.entries((await ctx.storage.get<Record<string, SandboxJob>>("jobs")) || {}),
       );
     });
+  }
+
+  #callbackFacet: string | null = null;
+  async callbackFacet(): Promise<string | null> {
+    return this.#callbackFacet;
   }
 
   /** A command's own env wins. */
@@ -465,6 +472,10 @@ export class SandboxContainer extends DurableObject {
    *  disk without a word. */
   async begin(options: SandboxStartOptions = {}): Promise<{ image?: string } | null> {
     await this.#touch();
+    if (options.callbackFacet !== undefined && options.callbackFacet !== this.#callbackFacet) {
+      this.#callbackFacet = options.callbackFacet;
+      await this.ctx.storage.put("callbackFacet", options.callbackFacet);
+    }
     const container = this.#container;
     if (container.running) {
       await container.setInactivityTimeout(INACTIVITY_BACKSTOP_MS);
@@ -472,7 +483,7 @@ export class SandboxContainer extends DurableObject {
     }
     this.#forgetTheContainer();
     const began = Date.now();
-    const { image, containerSnapshot, ...rest } = options;
+    const { image, containerSnapshot, callbackFacet: _callbackFacet, ...rest } = options;
     const runs = containerSnapshot
       ? { containerSnapshot }
       : { image: imageToStart(container.images, image) };
@@ -662,6 +673,11 @@ export class SandboxContainer extends DurableObject {
       clearTimeout(timer);
       void socket.close().catch(() => undefined);
     }
+  }
+
+  async portOpen(port: number): Promise<boolean> {
+    if (!this.ctx.container?.running) return false;
+    return this.#portOpen(port);
   }
 
   /** The requests that find a port closed share one run of its command. */
@@ -959,6 +975,7 @@ export class SandboxContainer extends DurableObject {
   }
 
   async erase(): Promise<void> {
+    this.#callbackFacet = null;
     await this.destroy("sandbox deleted");
     await this.ctx.storage.deleteAll();
   }

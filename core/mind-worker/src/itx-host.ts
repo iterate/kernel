@@ -40,6 +40,7 @@ import { MindContract } from "./mind/contract.ts";
 import { MindFacet } from "./mind/durable-object.ts";
 import { RepoFacet } from "./repo/durable-object.ts";
 import { SandboxFacet } from "./sandbox/durable-object.ts";
+import { CONTAINER_ROOT_DESCRIPTION, containerRoot } from "./sandbox/root.ts";
 
 // The functions that need a binding or the config read the Worker's env through
 // `cloudflare:workers` when called.
@@ -126,6 +127,12 @@ defineItxHost({
         description: CACHE_ROOT_DESCRIPTION,
         build: (scope) => cacheRoot(scope, config().mindId),
         everyContext: true,
+      },
+      container: {
+        description: CONTAINER_ROOT_DESCRIPTION,
+        build: (scope) => containerRoot(scope),
+        everyContext: true,
+        ofItsContext: true,
       },
       kv: {
         description:
