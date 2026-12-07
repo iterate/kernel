@@ -24,6 +24,7 @@ declare global {
        *  containers. */
       SANDBOX_CONTAINER: DurableObjectNamespace<SandboxContainer>;
       BROWSER: BrowserRun;
+      IMAGES: ImagesBinding;
     }
     // Types `ctx.exports`.
     interface GlobalProps {

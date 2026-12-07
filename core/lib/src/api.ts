@@ -1099,6 +1099,40 @@ export type CfBrowserApi = {
   };
 };
 
+export type CfImageSource =
+  | Uint8Array
+  | ArrayBuffer
+  | ReadableStream<Uint8Array>
+  | string
+  | URL
+  | Pick<FileHandle, "bytes">;
+
+export type CfImagesFile = Pick<FileHandle, "put"> | string;
+
+export type CfImageTransformer = {
+  transform(transform: ImageTransform): CfImageTransformer;
+  draw(image: CfImageSource, options?: ImageDrawOptions): CfImageTransformer;
+  output(options: ImageOutputOptions): Promise<CfImageTransformationResult>;
+};
+
+export type CfImageTransformationResult = {
+  response(options?: ImageTransformationResponseOptions): Promise<Response>;
+  contentType(): Promise<string>;
+  image(
+    options?: ImageTransformationOutputOptions,
+  ): Promise<ReadableStream<Uint8Array>>;
+  writeTo(file: CfImagesFile): Promise<FileRecord>;
+};
+
+export type CfImagesApi = {
+  info(
+    image: CfImageSource,
+    options?: ImageInputOptions,
+  ): Promise<ImageInfoResponse>;
+  input(image: CfImageSource, options?: ImageInputOptions): CfImageTransformer;
+  text(content: string, options: TextOptions): CfImageTransformer;
+};
+
 /** A token for an Artifacts repo's git remote. `id` names it to `revokeToken` and in
  *  `listTokens`, and opens nothing. */
 export interface ArtifactToken {
@@ -2899,6 +2933,8 @@ export interface IterateContextApi {
   ai: ItxAiApi;
   /** Cloudflare Browser Run. */
   browser: CfBrowserApi;
+  /** Cloudflare Images: `info` and `transform` over image bytes. */
+  images: CfImagesApi;
   /** Cloudflare Artifacts, mind-scoped (`repos` is the friendlier surface). */
   cfArtifacts: CfArtifactsApi;
   /** ONE COMMIT ON A GIT REMOTE'S `main`, with no repo of this mind: nothing is kept here, no

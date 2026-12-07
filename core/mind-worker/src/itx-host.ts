@@ -16,6 +16,7 @@ import { BROWSER_ROOT_DESCRIPTION, cfBrowser } from "./context/browser.ts";
 import { mindScopedArtifacts } from "./context/cf-artifacts.ts";
 import { MINDS_ROOT_DESCRIPTION, mindsRoot } from "./context/minds.ts";
 import { gateOf } from "./context/held-verb-rules.ts";
+import { IMAGES_ROOT_DESCRIPTION, mindImages } from "./context/images.ts";
 import { r2Root } from "./context/r2.ts";
 import { CACHE_ROOT_DESCRIPTION, cacheRoot } from "./context/cache.ts";
 import {
@@ -159,6 +160,10 @@ defineItxHost({
         build: (scope) => approvalsRoot(scope, env.DOOR, controlPlaneOriginOf(config())),
       },
       browser: { description: BROWSER_ROOT_DESCRIPTION, build: () => cfBrowser(env.BROWSER) },
+      images: {
+        description: IMAGES_ROOT_DESCRIPTION,
+        build: (scope) => mindImages(env.IMAGES, scope, mindR2(scope)),
+      },
       email: {
         description:
           "the mind's mail, on /integrations/email: `email.send({ from, to, subject, text | html, cc?, attachments?: [{ path }], inReplyToOffset? })`; `from` is required, any address at one of the mind's zones (`new URL(await itx.url()).hostname` is the first zone)",
