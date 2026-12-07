@@ -305,7 +305,8 @@ empty version: `itx.cd(path).newVersion()` starts an agent over.
 ## Pruning a context's old runs
 
 `itx.pruneSettledRuns({ afterOffset?, beforeOffset?, limit?, budgetMs? })` deletes the old settled
-`itx/run-requested` and `itx/run-settled` rows of the context it is called on;
+`itx/run-requested` and `itx/run-settled` rows of the context it is called on, and each
+`itx/woken` whose next row is another `itx/woken` (a wake that wrote nothing);
 `itx.cd(path).pruneSettledRuns()` prunes another. It is for a member's own session, the mind's
 published config and the platform: a script, an MCP `run` among them, is refused. One call stops
 at `limit` rows or `budgetMs` (one second when not given) and holds the context that long. Go on
