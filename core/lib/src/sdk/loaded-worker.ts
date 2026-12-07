@@ -26,6 +26,7 @@ import {
   loopLimitOf,
   PERSON_METHOD_MAX_CHARS,
   reportIssue,
+  thrownAsAnswer,
 } from "../lib.ts";
 import type { ScannedRange, StreamEvent, StreamEventInput } from "../stream/processor.ts";
 import {
@@ -330,10 +331,22 @@ export function hosts(code: Record<string, unknown>): {
       });
     }
 
-    // `onBehalfOf`: who asked, as the context says it beside the call (core/itx/src/on-behalf-of.ts
-    // `askerOfWorkerCall`). It lives in the walk of this one call (`walkUnderCause`), never on
-    // this instance or its props: one instance answers many callers at once.
-    callWithCause(
+    // Throws are answered as data (`thrownAsAnswer`), never rejected across the stateless JSRPC
+    // hop, where Cloudflare's edge logs every rejection as "code had hung" (#238, #279).
+    async callWithCause(
+      cause: unknown,
+      steps: RpcSteps,
+      callerPath?: string,
+      asker?: OnBehalfOf,
+    ): Promise<unknown> {
+      try {
+        return await this.#runCallWithCause(cause, steps, callerPath, asker);
+      } catch (error) {
+        return thrownAsAnswer(error);
+      }
+    }
+
+    #runCallWithCause(
       cause: unknown,
       steps: RpcSteps,
       callerPath?: string,
@@ -344,8 +357,6 @@ export function hosts(code: Record<string, unknown>): {
       return callInProgress.run({ itx }, () => {
         const target = this.#makeTarget();
         const first = steps[0];
-        // Platform-owned `deliverEvent` and `mcpCall` dispatch on the target, wrapped in
-        // `walkUnderCause` so `callerPath()` and `currentCause()` work inside them.
         if (steps.length === 1 && Array.isArray(first)) {
           if (first[0] === "deliverEvent") {
             const event = first[1] as StreamEvent;
@@ -376,8 +387,6 @@ export function hosts(code: Record<string, unknown>): {
               onBehalfOf,
             );
           }
-          // A thing that declares `static signedBy = "member"` opens only for a share that a
-          // member's key signed: the kernel says whether it was, the thing says whether it must be.
           if (first[0] === "openShare") {
             const [, opened, { signed }] = first as [string, ShareOpened, { signed: boolean }];
             const { exported } = this.#resolveExport();

@@ -1,4 +1,4 @@
-import { codedError, errorCode } from "iterate/lib";
+import { codedError, errorCode, unwrapThrownAnswer } from "iterate/lib";
 import { itxExpressionStepName, type ItxExpression, type ItxExpressionInput } from "iterate/expression";
 import type { FacetSpec, WorkerSource } from "iterate/api";
 import { failureKind } from "iterate/platform-retry";
@@ -233,17 +233,24 @@ export function loadedCallMethod(steps: string | ItxExpression): string {
   return itxExpressionStepName(first) ?? "";
 }
 
-export function warnIfLoadedCallHung(info: {
+export type LoadedCallInfo = {
   steps: string | ItxExpression;
   callerPath?: string;
   where: string;
   loaderId?: string;
-}): (error: unknown) => never {
+};
+
+export function warnOnLoadedCallError(info: LoadedCallInfo): (error: unknown) => never {
   return (error: unknown): never => {
     const message = error instanceof Error ? error.message : String(error);
-    if (message.includes("code had hung"))
+    const event = message.includes("code had hung")
+      ? "loaded-worker.call-hung"
+      : message.includes("is no method Workers RPC would reach")
+        ? "loaded-worker.no-method"
+        : undefined;
+    if (event)
       console.warn({
-        event: "loaded-worker.call-hung",
+        event,
         method: loadedCallMethod(info.steps),
         ...(info.callerPath && { callerPath: info.callerPath }),
         where: info.where,
@@ -251,6 +258,26 @@ export function warnIfLoadedCallHung(info: {
       });
     throw error;
   };
+}
+
+export async function awaitLoadedCall<T>(
+  call: T | PromiseLike<T>,
+  info: LoadedCallInfo,
+): Promise<T> {
+  const warn = warnOnLoadedCallError(info);
+  let answer: T;
+  try {
+    answer = await call;
+  } catch (error) {
+    (call as Partial<Disposable> | null | undefined)?.[Symbol.dispose]?.();
+    throw warn(error);
+  }
+  const thrown = unwrapThrownAnswer(answer);
+  if (thrown) {
+    (answer as Partial<Disposable>)[Symbol.dispose]?.();
+    throw warn(thrown.error);
+  }
+  return answer;
 }
 
 // Workerd reports the defect that poisons a cached loader entry as V8's clone-version text or an

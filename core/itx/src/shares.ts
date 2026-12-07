@@ -20,7 +20,7 @@ import { newChain, type Cause } from "./cause.ts";
 import { sha256Hex } from "./caller.ts";
 import { DurableObjectNameCodec } from "./context/paths.ts";
 import { contextReach } from "./context/stateless-context.ts";
-import { isLoadedWorkerPlatformFailure, warnIfLoadedCallHung } from "./context/worker-loader.ts";
+import { awaitLoadedCall, isLoadedWorkerPlatformFailure } from "./context/worker-loader.ts";
 import { contextAt, contexts, itxEntrypointFor, itxLoader, shareSessionEntrypoint } from "./host.ts";
 import { disposeRpcStub } from "./context/rpc-stubs.ts";
 import { IterateContextRpcTarget } from "./iterate-context.ts";
@@ -135,16 +135,10 @@ export async function openShare(args: {
       share: path,
       itx: shareSessionEntrypoint(ctx, root, { principal, share: path }),
     };
-    const main = await thing
-      .callWithCause(cause, [["openShare", opened, { signed: share.signed }]])
-      .catch(
-        warnIfLoadedCallHung({
-          steps: "openShare",
-          callerPath: path,
-          where: "a share",
-          loaderId: prepared.loaderId,
-        }),
-      );
+    const main = await awaitLoadedCall(
+      thing.callWithCause(cause, [["openShare", opened, { signed: share.signed }]]),
+      { steps: "openShare", callerPath: path, where: "a share", loaderId: prepared.loaderId },
+    );
     if (main == null)
       throw codedError("NOT_A_METHOD", `${path}: ${repo}'s ${className}.open() answered no target`);
     return { main, share };

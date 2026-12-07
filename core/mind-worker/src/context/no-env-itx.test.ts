@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { Miniflare } from "miniflare";
 import { COMPATIBILITY_DATE } from "iterate/compatibility-date";
+import { unwrapThrownAnswer } from "iterate/lib";
 import { expect, test } from "vitest";
 
 const sdkFile = (rel: string) => fileURLToPath(new URL(`../../../lib/src/${rel}`, import.meta.url).href);
@@ -55,6 +56,9 @@ export class PureStatelessClass extends RpcTarget {
   async ping() {
     using itx = this.getItx();
     return { who: await itx.whoami() };
+  }
+  boom() {
+    throw new TypeError("bad input");
   }
 }
 
@@ -516,8 +520,12 @@ test(
         exportName: "PureStatelessClass",
         method: "getItx",
       });
-      expect(leakedGetItx.ok).toBe(false);
-      expect(leakedGetItx.error).toContain("getItx");
+      expect(leakedGetItx.ok).toBe(true);
+      expect(unwrapThrownAnswer(leakedGetItx.value)?.error).toMatchObject({
+        code: "NOT_A_METHOD",
+        remote: true,
+        message: expect.stringContaining("getItx"),
+      });
 
       const leakedField = await call({
         action: "stateless",
@@ -526,7 +534,22 @@ test(
         exportName: "PureStatelessClass",
         method: "secretField",
       });
-      expect(leakedField.ok).toBe(false);
+      expect(leakedField.ok).toBe(true);
+      expect((unwrapThrownAnswer(leakedField.value)?.error as Error).message).toContain(
+        "is no method Workers RPC would reach",
+      );
+
+      const boom = await call({
+        action: "stateless",
+        doName: "a",
+        who: "/ctx/a",
+        exportName: "PureStatelessClass",
+        method: "boom",
+      });
+      expect(boom.ok).toBe(true);
+      const boomErr = unwrapThrownAnswer(boom.value)?.error as Error & { remote?: boolean };
+      expect(boomErr).toBeInstanceOf(TypeError);
+      expect(boomErr).toMatchObject({ message: "bad input", remote: true });
 
       // 3. Two contexts share the SAME loaderId for stateful facets with isolated sync SQLite + KV
       const fa = await call({ action: "facet", doName: "a", who: "/ctx/a", withRoot: true, text: "buy milk" });

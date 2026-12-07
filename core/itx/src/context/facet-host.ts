@@ -49,7 +49,7 @@ import {
   loadedIdentityChanges,
   keyScopeFor,
   namedWorkerLoad,
-  warnIfLoadedCallHung,
+  warnOnLoadedCallError,
   type KeyScopeOf,
   type KeptModules,
   type NamedWorker,
@@ -488,7 +488,7 @@ export class FacetHost {
             started
               .openCapabilities()
               .catch(
-                warnIfLoadedCallHung({
+                warnOnLoadedCallError({
                   steps: "open",
                   callerPath: this.#deps.caller().path || this.#deps.path,
                   where: `facet "${name}"`,
@@ -1379,7 +1379,7 @@ export class FacetHost {
       })().then((walked) => awaitAnswerReleasedIfRejected(walked.value));
       const call = openCapabilities
         ? rawCall.catch(
-            warnIfLoadedCallHung({
+            warnOnLoadedCallError({
               steps: calledSteps,
               callerPath: this.#deps.caller().path || this.#deps.path,
               where: `facet "${name}"`,

@@ -345,6 +345,102 @@ export async function releasedAnswer<T>(call: PromiseLike<T>): Promise<T> {
   return copy;
 }
 
+const THROWN_KEY = "$iterateThrown";
+const BUILTIN_ERRORS: Record<string, ErrorConstructor> = {
+  Error,
+  TypeError,
+  RangeError,
+  SyntaxError,
+  ReferenceError,
+  URIError,
+  EvalError,
+};
+type SerializedThrown =
+  | {
+      error: true;
+      name: string;
+      message: string;
+      stack?: string;
+      code?: unknown;
+      data?: unknown;
+      retryable?: true;
+      overloaded?: true;
+    }
+  | { error: false; value: unknown };
+
+function cloneable(value: unknown): unknown {
+  try {
+    return structuredClone(value);
+  } catch {
+    return undefined;
+  }
+}
+
+export function thrownAsAnswer(caught: unknown): Record<string, unknown> {
+  try {
+    if (caught instanceof Error) {
+      const { code, data, retryable, overloaded } = caught as {
+        code?: unknown;
+        data?: unknown;
+        retryable?: unknown;
+        overloaded?: unknown;
+      };
+      const clonedCode = code !== undefined ? cloneable(code) : undefined;
+      const clonedData = data !== undefined ? cloneable(data) : undefined;
+      return {
+        [THROWN_KEY]: {
+          error: true,
+          name: String(caught.name || "Error"),
+          message: String(caught.message),
+          ...(typeof caught.stack === "string" && { stack: caught.stack }),
+          ...(clonedCode !== undefined && { code: clonedCode }),
+          ...(clonedData !== undefined && { data: clonedData }),
+          ...(retryable === true && { retryable: true }),
+          ...(overloaded === true && { overloaded: true }),
+        } satisfies SerializedThrown,
+      };
+    }
+    try {
+      return { [THROWN_KEY]: { error: false, value: structuredClone(caught) } satisfies SerializedThrown };
+    } catch {
+      return { [THROWN_KEY]: { error: false, value: String(caught) } satisfies SerializedThrown };
+    }
+  } catch {
+    return {
+      [THROWN_KEY]: { error: true, name: "Error", message: "loaded worker threw an unreadable error" } satisfies SerializedThrown,
+    };
+  }
+}
+
+export function unwrapThrownAnswer(answer: unknown): { error: unknown } | undefined {
+  if (
+    !answer ||
+    typeof answer !== "object" ||
+    Object.getPrototypeOf(answer) !== Object.prototype ||
+    !Object.hasOwn(answer, THROWN_KEY)
+  )
+    return undefined;
+  const payload = (answer as Record<string, unknown>)[THROWN_KEY];
+  if (!payload || typeof payload !== "object" || !("error" in payload)) return undefined;
+  const thrown = payload as SerializedThrown;
+  if (!thrown.error) return { error: cloneable(thrown.value) };
+  const Ctor = Object.hasOwn(BUILTIN_ERRORS, thrown.name) ? BUILTIN_ERRORS[thrown.name]! : Error;
+  const err = new Ctor(thrown.message);
+  if (thrown.name && err.name !== thrown.name) err.name = thrown.name;
+  if (thrown.stack !== undefined) err.stack = thrown.stack;
+  const code = thrown.code !== undefined ? cloneable(thrown.code) : undefined;
+  const data = thrown.data !== undefined ? cloneable(thrown.data) : undefined;
+  return {
+    error: Object.assign(err, {
+      remote: true,
+      ...(code !== undefined && { code }),
+      ...(data !== undefined && { data }),
+      ...(thrown.retryable && { retryable: true }),
+      ...(thrown.overloaded && { overloaded: true }),
+    }),
+  };
+}
+
 // ── patch ── the LiveView-style delta that rides every live-state change event. `diff` runs at
 // the PRODUCER (the processor's reduce, the mini-app helper's set) where old and new value are
 // both in hand; the stream forwards the ops verbatim; only CLIENTS apply them. The format is an

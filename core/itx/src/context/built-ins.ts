@@ -68,13 +68,13 @@ import { StaleTable } from "./rule-snapshots.ts";
 import { admitRowsOfCall, namesAWorker } from "./itx-expression-rewriting.ts";
 import {
   assertFacetSourceWithinCeiling,
+  awaitLoadedCall,
   commitsOfSource,
   contentHashOfWorkerModules,
   isLoadedWorkerPlatformFailure,
   isWorkerModules,
   keyScopeFor,
   namedWorkerLoad,
-  warnIfLoadedCallHung,
   type KeyScopeOf,
   type NamedWorker,
 } from "./worker-loader.ts";
@@ -885,7 +885,7 @@ export function workersRoot(deps: {
                 onBehalfOf?: OnBehalfOf,
               ): Promise<unknown>;
             };
-            const called = Promise.resolve(
+            const called = awaitLoadedCall(
               method === "fetch"
                 ? Reflect.apply(entrypoint.fetch, entrypoint, args)
                 : entrypoint.callWithCause(
@@ -894,13 +894,7 @@ export function workersRoot(deps: {
                     callerPath,
                     ...(asker ? [asker] : []),
                   ),
-            ).catch(
-              warnIfLoadedCallHung({
-                steps: method,
-                callerPath,
-                where: "workers.get",
-                loaderId,
-              }),
+              { steps: method, callerPath, where: "workers.get", loaderId },
             );
             if (method !== "deliverEvent") return await called;
             // A handler's own refusal is its event's failure, retried on that event's ladder, never
