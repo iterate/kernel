@@ -1,108 +1,63 @@
-// lib.ts — the pure helpers every layer shares, one platform-neutral file (it rides the SDK bundle
-// and the Node unit tests, so no cloudflare:workers here):
-//   errors  — `codedError` / `errorCode` / `reportIssue` / `forwardIssues`: THE machine-readable
-//             error channel
-//   release — `releaseRpcSessions`: dispose the Workers-RPC values a round trip reached
-//   patch   — `diff` / `applyPatch` / `jsonEqual`: the live-state delta (an RFC 6902 subset)
-//   timeout — `withTimeout`: a promise raced against a deadline (code TIMEOUT)
-//   bytes   — `bytesToBase64`: bytes to base64 without overflowing the call stack
-//   origin  — `isSameOriginBrowserRequest`: may a request spend the cookies it carries;
-//             `cookieValueOf`: one cookie out of a `Cookie` header;
-//             `sameOriginPath`, `isLocalOrigin`, `resolveContextPath`: origins and paths
-//   http    — `matchesIfNoneMatch`: RFC 9110's weak comparison of an If-None-Match header
-//   environment — `deploymentEnvironment`, `environmentTitle`, `environmentFaviconHref`: which
-//             deployment (a PR's preview, local dev, production) a page is on, in its browser tab
-//   silence — `ITX_SILENCE`: when the kernel ends a session's silent socket
-
-// ── errors ── THE machine-readable error channel, after cloudflare-os
-// (workshop-shared/src/api.ts: plain Error + a `code` own-property via Object.assign, read with
-// `"code" in error`). Why this shape and no other: capnweb coerces custom error NAMES to a
-// builtin whitelist and drops subclass identity, but preserves ALL own enumerable properties
-// across the wire (verified at runtime against @iterate-com/capnweb 0.10.0) — and with
-// enhanced_error_serialization (our compat date) own props usually survive native Workers-RPC hops
-// too (contexts call each other with `invokeSafe`: core/itx/src/iterate-context-durable-object.ts says why).
-// So: never classify by `name`, `instanceof`, or message regex across a hop; check the code.
-// Human messages stay verbatim and greppable — the code rides beside them, never instead.
-// workerd's own stamped flags (`.retryable`, `.overloaded`, `.durableObjectReset`) ride the same
-// own-property channel. What a failure is, and whether it is asked again, is one model
-// (docs/engineering-invariants.md#failures-and-retries): a code is an expected outcome, never
-// repeated; the platform's own failure crosses a hop as UNAVAILABLE; and "never retry this" is a
-// code (PERMANENT_FAILURE, or the refusal's own), never an invented `retryable: false`.
-
-/** The stable machine-readable codes — SCREAMING_SNAKE, defined once, both ends import this. */
 type ErrorCode =
-  | "SCHEDULE_LIMIT" // bounded pending/failed scheduled batches per context
-  | "WATCH_LIMIT" // itx.contexts.watch: the session holds its 64 watches, or the mind's catalog its 512 different live queries (core/itx/src/context/reactive-catalog.ts `CATALOG_LIMITS`): dispose a watch first
+  | "SCHEDULE_LIMIT"
+  | "WATCH_LIMIT"
   | "INVALID_INPUT"
-  | "IDENTITY_CONFLICT" // verified login cannot replace another linked identity
-  | "GRANT_NOT_FOUND" // a caller may revoke only a grant in their own inventory
-  | "SECRET_NOT_SET" // itx.secrets.delete of a path that holds no secret: already gone, or never set; or a set that a delete came in during, whose value is not kept
-  | "NOT_CREATED" // a verb or delete on an agent, repo, workspace or sandbox whose path has no creation certificate (never created, or its create is still running or failed): create it first; `data` is { path }; never retried
-  | "NO_ITX_EXPRESSION_MATCH" // no rewrite rule matches the call (default-deny)
+  | "IDENTITY_CONFLICT"
+  | "GRANT_NOT_FOUND"
+  | "SECRET_NOT_SET"
+  | "NOT_CREATED"
+  | "NO_ITX_EXPRESSION_MATCH"
   | "IDEMPOTENCY_CONFLICT"
-  | "OFFSET_CONFLICT" // an input's expected `offset` is not the offset it would land at
-  | "EVENT_TOO_LARGE" // one event's serialized body is over the append ceiling (stream.ts EVENT_BODY_MAX_CHARS)
-  | "REDUCE_CHECKPOINT_TOO_LARGE" // a reduce's state exceeds the 7.5 MB UTF-8 byte ceiling of one storage cell (stream/processor.ts REDUCE_CHECKPOINT_STATE_MAX_BYTES)
-  | "EVENT_UNREADABLE" // a stored row's body is not JSON — `data.offset` names it (stream.ts read)
+  | "OFFSET_CONFLICT"
+  | "EVENT_TOO_LARGE"
+  | "REDUCE_CHECKPOINT_TOO_LARGE"
+  | "EVENT_UNREADABLE"
   | "STREAM_PAUSED"
-  | "INVALID_CONTEXT" // a context name / mind id the codec refuses (core/itx/src/context/paths.ts `DurableObjectNameCodec`) — coded, so it survives the hop
-  | "EXPRESSION_TOO_LONG" // a STRING itx expression over ITX_EXPRESSION_STRING_MAX_CHARS — pass the parsed form
-  | "FACET_SOURCE_TOO_LARGE" // a facet's literal source, or a rule's target, over 1 MiB (worker-loader.ts FACET_SOURCE_MAX_CHARS) — refused on entry
-  | "INVALID_CREDENTIALS" // authenticate(): the admin secret did not match, or the credentials named no known kind
-  | "UNAUTHENTICATED" // authenticate({ type: "from-server-cookie" }): no session cookie on the request, or a cross-origin browser's request
-  | "FORBIDDEN" // minds.get(mind): outside the session's reach (a grant narrowed to other minds, or the user is no member of its org); create on a narrowed grant; grants/consent on a session that carries none; organizations.get outside the session's memberships; `cd` in the global namespace (a global context is reached by identity, never by path); a first-party facet off the context the platform hosts it on, or loaded code in the global namespace (core/itx/src/first-party-facets.ts `assertFacetPlacement`)
-  | "MIND_NAME_TAKEN" // minds.create({ mind }): a mind of that slug exists in another org; minds.rename(mind, { slug }): another mind holds the slug
-  | "RPC_STUB_OFFLINE" // the rpc stub a row names is neither borrowed nor pager-backed right now — or its lend ended mid-call (recalled, returned, broken; the relay re-codes)
-  | "NOT_A_METHOD" // the dotted path's terminal segment is not callable on the target
-  | "NO_SERVICE" // itx.services.<name>: the stack's config binds no service of that name (core/alchemy config `services`); `provideEgressGateway` on a stack that names no egress gateway
-  | "NO_SANDBOXES_YET" // a sandbox's start, command, file or container call on a stack with no container (core/alchemy config `mind.containers: false`, for an account without Workers Paid): never retried
-  | "NO_FACET" // no facet of that name has been loaded into this context
-  | "FACET_ABORTED" // the facet instance this call ran on was reset by `itx.facets.abort` (core/itx/src/context/facet-host.ts) — its next call starts it fresh
-  | "FACET_RESTARTED" // the facet instance this call ran on was restarted by the platform under it — its source or loader identity changed, or another call on it timed out (core/itx/src/context/facet-host.ts) — its next call runs on the new instance
-  | "FACET_NO_UPGRADE" // a WebSocket upgrade aimed at a facet: a facet answers RPC and plain HTTP, never a socket — sockets terminate at the edge (core/itx/src/context/facet-host.ts)
-  | "WAIT_TIMEOUT" // waitForEvent expired with no matching event committed
-  | "NOT_FAST_FORWARD" // a repo's pull or push without `force` where neither main contains the other (core/mind-worker/src/repo/durable-object.ts) — `data` is { ours, theirs }
-  | "TIMEOUT" // lib.ts withTimeout: the call did not answer within its deadline
-  | "GONE" // a target that says it is gone for good (an HTTP webhook's 410): the delivery halts its row, which an operator's resume reopens
-  | "CALL_SESSION_ENDED" // a call's signalling step: the SFU answered 410 for the page's own session, which is gone for good; the page makes its connection and its session anew
-  | "LOOP_LIMIT" // code reacting to code too many hand-offs deep (core/itx/src/cause.ts): the act is refused for good, never retried
-  | "UNAVAILABLE" // the platform failed the call, not the caller: `data` is { kind, retryAfterMs } — a deploy's reset ("deploy-reset"), a lost connection ("disconnected") or an overload ("overloaded"); an idempotent call may be asked again after retryAfterMs, and an HTTP edge answers it 503 with that Retry-After
-  | "NOT_FORWARDABLE" // a received mail's forward (core/boundary-worker/src/mail.ts): Cloudflare forwards no mail whose sender it did not prove
-  | "FORWARDED_BEFORE" // a received mail's forward: this mail went to that address before, or its X-Forwarded-To names it
-  | "REFUSED" // a received mail's forward: Cloudflare refused it for another reason, its words in the message (an address that is no verified destination)
-  | "EXPIRED" // a received mail's forward after its delivery ended: the original is no longer there to forward
-  | "PERMANENT_FAILURE"; // a failure no repeat can change (a subscriber's poison event): a delivery halts on it at once instead of climbing its retry ladder (core/itx/src/stream/subscription-delivery.ts); a processor's work in flight that died with its host five times, whose revive is refused and recorded as `itx/work-failed` (stream/processor.ts)
-// (There is no separate boundary-validation library: the append method's own runtime guards
-// throw plain Errors; a client is JUST capnweb, so malformed args surface as ordinary errors.)
+  | "INVALID_CONTEXT"
+  | "EXPRESSION_TOO_LONG"
+  | "FACET_SOURCE_TOO_LARGE"
+  | "INVALID_CREDENTIALS"
+  | "UNAUTHENTICATED"
+  | "FORBIDDEN"
+  | "MIND_NAME_TAKEN"
+  | "RPC_STUB_OFFLINE"
+  | "NOT_A_METHOD"
+  | "NO_SERVICE"
+  | "NO_SANDBOXES_YET"
+  | "NO_FACET"
+  | "FACET_ABORTED"
+  | "FACET_RESTARTED"
+  | "FACET_NO_UPGRADE"
+  | "WAIT_TIMEOUT"
+  | "NOT_FAST_FORWARD"
+  | "TIMEOUT"
+  | "GONE"
+  | "CALL_SESSION_ENDED"
+  | "LOOP_LIMIT"
+  | "UNAVAILABLE"
+  | "NOT_FORWARDABLE"
+  | "FORWARDED_BEFORE"
+  | "REFUSED"
+  | "EXPIRED"
+  | "PERMANENT_FAILURE";
 
-/** A plain Error carrying `code` (+ optional `data`) as own enumerable properties. */
 export function codedError(code: ErrorCode, message: string, data?: unknown): Error {
   return Object.assign(new Error(message), data === undefined ? { code } : { code, data });
 }
 
-/** The code of an error that crossed any number of hops — undefined for uncoded errors. */
 export function errorCode(error: unknown): ErrorCode | undefined {
   return typeof error === "object" && error && "code" in error
     ? ((error as { code: unknown }).code as ErrorCode)
     : undefined;
 }
 
-/** THE HOP COUNT OF MAIL BETWEEN MINDS. `itx.email.send` writes it on every mail beside
- *  `Auto-Submitted`, and the boundary reads it on a received mail whose sender is proven: so a
- *  mind's agent can answer another mind's agent, and the two stop at a limit (the mind's config, iterate/email `nextMailHops`). */
 export const MAIL_HOPS_HEADER = "X-Iterate-Mail-Hops";
 
-/** The header's value as a hop count: a positive whole number in digits, else null. */
 export function mailHopsOf(value: string | undefined): number | null {
   const digits = value?.trim() ?? "";
   return /^[1-9]\d{0,8}$/.test(digits) ? Number(digits) : null;
 }
 
-/** THE PAGE OF A MIND WITH NO SITE: what every host of a mind answers, with 404, while its root
- *  has no ingress, which a mind's birth sets. `birthFailure` is what the last failed try of the
- *  birth reported: one line of at most 500 characters, so a deploy that waits for the mind can
- *  say why it is not born (`birthFailureOnPage`). The page is public: the words are the birth's
- *  own error, in which a remote is written with no credential. */
 export function noSitePage(birthFailure?: string | null): string {
   const page =
     "This mind has no site yet: its config worker's fetch serves this page once the mind defines one\n";
@@ -111,33 +66,15 @@ export function noSitePage(birthFailure?: string | null): string {
 }
 const BIRTH_FAILED = "The mind's birth failed: ";
 
-/** The birth's failure that `noSitePage` wrote on `page`, or none. */
 export function birthFailureOnPage(page: string): string | undefined {
   const line = page.split("\n").find((each) => each.startsWith(BIRTH_FAILED));
   return line?.slice(BIRTH_FAILED.length).trim() || undefined;
 }
 
-// WHAT ONE CALL OF A PERSON METHOD CARRIES THROUGH A PERSON'S VIEW (core/itx person-context.ts),
-// each way, and what it answers through a share's session: at most 8 MiB of JSON (the ceiling of
-// one event, core/itx stream.ts `EVENT_BODY_MAX_CHARS`, which is the bound on a message through
-// the view).
 export const PERSON_METHOD_MAX_CHARS = 8 * 1024 * 1024;
 
-/** OUR MARK (core/itx/src/cause.ts): what the platform sends — a request, a mail — carries the cause of
- *  the code that sent it here, as JSON; only the mind's own request to the host that its fetch
- *  named resumes its chain with it (`causeOfOwnRequest` says which redirect is such a fetch). */
 export const ITERATE_CAUSE_HEADER = "X-Iterate-Cause";
-/** THE MIND'S OWN REQUEST, as the boundary says it to the mind Worker: a request that the mind's
- *  code sent to a host of its own zones, which never left the stack. Only the boundary writes it,
- *  after it strips every `x-itx-*` header and every mark; with it, our mark for the host that the
- *  code's fetch named resumes its chain. */
 export const ITX_OWN_HEADER = "x-itx-own";
-/** OUR MARK AS IT LEAVES THE STACK, in a request to a host that is not the stack's own, or in a
- *  mail: the counts and when the chain began. No stack reads it at its edge today (a request from
- *  outside begins a chain): it leaves for the day one does. What began the chain and the event it
- *  runs for name the stack's own contexts (`<path>@<offset>`), and stay behind, as does the host
- *  that egress names for the mind's own request (`to`). Null for no mark, and for one that the
- *  kernel did not write. */
 export function causeLeavingTheStack(mark: string | null | undefined): string | null {
   if (!mark) return null;
   let cause: unknown;
@@ -151,7 +88,6 @@ export function causeLeavingTheStack(mark: string | null | undefined): string | 
   const count = (value: unknown) =>
     typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
   if (count(depth) === undefined) return null;
-  // the kernel's chains are `<time> with <what began it> ~<nonce>` (core/itx/src/cause.ts `newChain`)
   const [, began, nonce] =
     (typeof chain === "string" && /^(\S+) with .* (~\S+)$/s.exec(chain)) || [];
   return JSON.stringify({
@@ -162,7 +98,6 @@ export function causeLeavingTheStack(mark: string | null | undefined): string | 
   });
 }
 
-/** `request` as it leaves the stack: with our mark as `causeLeavingTheStack` gives it. */
 export function leavingTheStack(request: Request): Request {
   const mark = request.headers.get(ITERATE_CAUSE_HEADER);
   if (!mark) return request;
@@ -173,27 +108,10 @@ export function leavingTheStack(request: Request): Request {
   return new Request(request, { headers });
 }
 
-/** A STACK'S EGRESS GATEWAY: a Worker of the owner's that gets each request as it leaves the
- *  stack, WITH ITS SECRET IN IT. The stack's deploy binds it to the vault and the boundary as
- *  `EGRESS_GATEWAY` (core/alchemy/src/config.ts `egressGatewayWorker`, which says what goes
- *  through it and what does not), so it is trusted as the vault is: only a deploy binds one, and
- *  nothing in a mind can.
- *
- *  What a gateway must do: send exactly the request that it gets, over `https:` alone, and follow
- *  no redirect. Fail closed: a request that it did not carry is a 502 before the answer's head,
- *  and an error in the body's stream after it; it never sends another way and never sends twice.
- *  Answer as the platform's fetch does: the head first, a streamed body, a WebSocket upgrade as a
- *  101 with its socket. */
 export type EgressGateway = { fetch(request: Request, init?: RequestInit): Promise<Response> };
 
-/** What the last hop reads of a Worker's variables: the gateway's service binding, which the
- *  vault and the boundary of a stack have when its deploy names a gateway, and not otherwise. */
 export type EgressGatewayEnv = { EGRESS_GATEWAY?: EgressGateway };
 
-/** THE LAST HOP of a request that leaves the stack, after every check: the stack's egress gateway
- *  and nothing else, or for a stack with no gateway the platform's fetch with the caller's
- *  `init`. A gateway that throws, or that answers its own error, is the request's failure:
- *  nothing sends the request another way. A gateway follows no redirect. */
 export function fetchLeavingTheStack(
   env: EgressGatewayEnv,
   request: Request,
@@ -205,18 +123,13 @@ export function fetchLeavingTheStack(
     : fetch(leaving, init);
 }
 
-/** What marks a 508 as an act refused past the loop limit (core/itx/src/unavailable.ts). */
 export const LOOP_LIMIT_HEADER = "iterate-loop-limit";
 
-/** The loop guard counts speed, not age (core/itx/src/cause.ts): a chain loses a step every this long. */
 export const STEP_FORGIVEN_EVERY_MS = 2 * 60_000;
 
-/** THE ONE +1: `cause` one hand-off deeper, less a step for every STEP_FORGIVEN_EVERY_MS since its
- *  `at`, whose remainder it keeps. Work that waits keeps pace with the clock and never goes deep. */
 export function oneStepDeeper<Cause extends { depth: number; at?: number }>(cause: Cause) {
   const now = Date.now();
   const since = cause.at ?? now;
-  // never below 0: a cause minted on another machine can carry a clock a moment ahead of this one
   const forgiven = Math.max(0, Math.floor((now - since) / STEP_FORGIVEN_EVERY_MS));
   const depth = Math.max(0, cause.depth - forgiven);
   return {
@@ -226,25 +139,14 @@ export function oneStepDeeper<Cause extends { depth: number; at?: number }>(caus
   };
 }
 
-/** An answer refused past the loop limit — a 508 marked so — as the LOOP_LIMIT refusal it is,
- *  already recorded where it was met; none for any other answer. */
 export async function loopLimitOf(answer: Response): Promise<Error | undefined> {
   if (answer.status !== 508 || !answer.headers.has(LOOP_LIMIT_HEADER)) return undefined;
   return codedError("LOOP_LIMIT", (await answer.text()).trim(), { recorded: true });
 }
 
-// reportIssue — the ONE exit for unexpected failures (cloudflare-os error-reporting.ts, minus
-// its private Reporter Worker): one bounded console.error line; query event="issue" in Workers
-// Logs. A host forwards issues elsewhere too by `forwardIssues(forward)` (to an error tracker,
-// say) — capture sites never change. Deliberately NO cloudflare:workers
-// import: this file rides the platform-neutral SDK bundle. Reporting must never disturb the
-// caller — armored end to end; worst case it prints nothing.
-
-// Bounds verbatim from cloudflare-os: hostile strings get clipped, never explode a log line.
 const MAX = { message: 1024, stack: 16_384, string: 256, attributeKeys: 32 } as const;
-type Scalar = string | number | boolean | null; // attribute values stay queryable scalars
+type Scalar = string | number | boolean | null;
 
-/** One reported issue as `reportIssue` prints it, and the value that was caught. */
 export type Issue = {
   failureSite: string;
   caught: unknown;
@@ -252,13 +154,10 @@ export type Issue = {
 };
 let forwardIssue: ((issue: Issue) => void) | undefined;
 
-/** Also hand every issue to `forward` (one per isolate; the last call wins). It runs inside
- *  `reportIssue`'s armor: a throw is swallowed. */
 export function forwardIssues(forward: (issue: Issue) => void): void {
   forwardIssue = forward;
 }
 
-/** Print ONE bounded console.error line for an unexpected failure; never throws. */
 export function reportIssue(
   failureSite: string,
   caught: unknown,
@@ -272,8 +171,6 @@ export function reportIssue(
         typeof value === "string" ? value.slice(0, MAX.string) : value;
     }
     const code = errorCode(caught);
-    // The thrown value, bounded — name/message/stack read off an Error; an arbitrary object is
-    // never walked.
     const error =
       caught instanceof Error
         ? {
@@ -285,7 +182,7 @@ export function reportIssue(
           ? { type: "ObjectThrown" }
           : { type: `${typeof caught}Thrown`, message: String(caught).slice(0, MAX.message) };
     console.error({
-      ...bounded, // fixed keys spread last so an attribute can never shadow them
+      ...bounded,
       event: "issue",
       failureSite: failureSite.slice(0, MAX.string),
       code,
@@ -293,42 +190,23 @@ export function reportIssue(
     });
     forwardIssue?.({ failureSite, caught, attributes: bounded });
   } catch {
-    // Reporting must never disturb the caller — swallow and move on.
   }
 }
 
-// ── release ── a Workers-RPC value (a stub, a call's promise) keeps its session, and the actor at
-// its far end, open until disposed.
-
-/** Release each of `rpcSessions`, the last first. The answer they served is already in, so a release
- *  that throws is reported, never made the call's failure. */
 export function releaseRpcSessions(rpcSessions: readonly unknown[]): void {
   for (const rpcSession of [...rpcSessions].reverse())
     try {
-      // A session-brand value or an RPC result object carries a disposer; a void call's undefined
-      // answer, or a plain value, has nothing to release.
       (rpcSession as Partial<Disposable> | undefined)?.[Symbol.dispose]?.();
     } catch (error) {
       reportIssue("itx-expression.release-rpc-session", error);
     }
 }
 
-/** AN ANSWER FROM ANOTHER WORKER, COPIED AND RELEASED. An answer that crosses Workers RPC holds its
- *  call's session open until its disposer runs, and behind that session every session the callee
- *  opened to answer. Left alone, each stays open for as long as the code that holds the answer
- *  lives: until the Worker is replaced, or for a socket's whole life. Enough of them fill the
- *  callee's memory, and a Worker over its memory limit ends every call that waits in it. For
- *  plain data the caller keeps a copy and lets the session go.
- *
- *  A CALL THAT IS REFUSED HOLDS ITS SESSION TOO, and there is no answer to release: the call's own
- *  promise carries the disposer then. So `call` is the call as it was made, not a promise made
- *  from it: a wrapper (`Promise.resolve(call)`, an `async` function's return) has no disposer. */
 export async function releasedAnswer<T>(call: PromiseLike<T>): Promise<T> {
   let held: T;
   try {
     held = await call;
   } catch (error) {
-    // workerd puts the disposer on the promise of a call across Workers; a plain promise has none
     (call as Partial<Disposable>)[Symbol.dispose]?.();
     throw error;
   }
@@ -337,10 +215,8 @@ export async function releasedAnswer<T>(call: PromiseLike<T>): Promise<T> {
   try {
     copy = structuredClone(held);
   } catch {
-    return held; // not plain data: whoever reads it releases it
+    return held;
   }
-  // workerd puts the disposer on what a call across Workers answers; the answer's own type, plain
-  // data, does not name it
   (held as Partial<Disposable>)[Symbol.dispose]?.();
   return copy;
 }
@@ -441,12 +317,6 @@ export function unwrapThrownAnswer(answer: unknown): { error: unknown } | undefi
   };
 }
 
-// ── patch ── the LiveView-style delta that rides every live-state change event. `diff` runs at
-// the PRODUCER (the processor's reduce, the mini-app helper's set) where old and new value are
-// both in hand; the stream forwards the ops verbatim; only CLIENTS apply them. The format is an
-// RFC 6902 subset (add / replace / remove, JSON-Pointer paths) so any off-the-shelf json-patch
-// library applies our patch payloads — we invent no wire format, we just never emit the exotic ops.
-
 export type PatchOp =
   | { op: "add"; path: string; value: unknown }
   | { op: "replace"; path: string; value: unknown }
@@ -458,10 +328,6 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 const escape = (seg: string | number): string =>
   String(seg).replaceAll("~", "~0").replaceAll("/", "~1");
 
-/** Structural deep-equal over plain JSON values — order-insensitive, unbudgeted (JSON is acyclic).
- *  THE one deep-equal: the live-state diff's "don't emit" test AND the idempotency-body compare
- *  (re-exported through stream/processor.ts). The `Object.hasOwn(b, k)` guard is load-bearing — without
- *  it, two objects with the same key COUNT but different key SETS compare equal. */
 export function jsonEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (Array.isArray(a) && Array.isArray(b))
@@ -476,35 +342,17 @@ export function jsonEqual(a: unknown, b: unknown): boolean {
   return false;
 }
 
-/** Structural diff `a → b`, or undefined when deep-equal (the producer's "don't emit" signal).
- *  Objects recurse per key; arrays get the chat-log fast paths (pure append → `add …/-` ops,
- *  pure tail-truncate → `remove` ops) and are replaced wholesale on any middle divergence —
- *  the LiveView trade: optimize the growing log, full-render the rewrite.
- *  The diff is over what the wire will carry, which is JSON: undefined-valued keys vanish, Dates
- *  become their ISO strings, array holes become null. Diffing what you didn't normalize is how a
- *  Date change goes silent.
- *  IT COSTS BY THE CHANGE, not by the value: a part that is the SAME object on both sides is the
- *  same JSON and is never read (a producer builds a new value around what it did not change), and
- *  plain JSON data is walked as it is. Only a member that JSON would change (see `plain`) takes
- *  the stringify→parse round trip, and so does each value that goes into an op. */
 export function diff(a: unknown, b: unknown): PatchOp[] | undefined {
   if (Object.is(a, b)) return undefined;
   if (plain(a) && plain(b)) return walk(a, b, "");
   return walk(json(a), json(b), "");
 }
 
-/** `v` as the wire carries it. Stringify can itself return undefined (a bare function,
- *  toJSON() → undefined) — parse would then throw SyntaxError('"undefined" is not valid JSON');
- *  treat those as absent. */
 const json = (v: unknown): unknown => {
   const s = JSON.stringify(v);
   return s ? (JSON.parse(s) as unknown) : undefined;
 };
 
-/** Whether JSON carries `v` as it is, as far as `v` itself says (its members answer for
- *  themselves): null, a string, a boolean, a finite number, an array, or an object literal with no
- *  toJSON. NOT plain: undefined, a function, a symbol, a BigInt, NaN and the infinities, a Date, a
- *  Map, any instance of a class. */
 function plain(v: unknown): boolean {
   if (typeof v !== "object") {
     return typeof v === "string" || typeof v === "boolean" || Number.isFinite(v);
@@ -516,10 +364,6 @@ function plain(v: unknown): boolean {
   return proto === Object.prototype || !proto;
 }
 
-/** A plain array as `walk` and `same` may read it beside `other`: itself when each member is
- *  plain, else a copy with each member that is not plain as the wire carries it (null when the
- *  wire has nothing for it; a hole is one of these). A member that is the same object at its
- *  place in `other` is not looked at: it is the same there, whatever the wire makes of it. */
 function items(v: unknown[], other: unknown[]): unknown[] {
   const asIs = (m: unknown, i: number) => (i < other.length && Object.is(m, other[i])) || plain(m);
   let at = 0;
@@ -528,8 +372,6 @@ function items(v: unknown[], other: unknown[]): unknown[] {
   return Array.from(v, (m, i) => (asIs(m, i) ? m : (json(m) ?? null)));
 }
 
-/** The same for a plain object, with its keys (read once: a large object's keys are most of what
- *  a small change costs). A member that the round trip leaves nothing of is no key of the copy. */
 function fields(
   v: Record<string, unknown>,
   other: Record<string, unknown>,
@@ -538,11 +380,8 @@ function fields(
     (Object.is(m, other[k]) && Object.hasOwn(other, k)) || plain(m);
   const keys = Object.keys(v);
   if (keys.every((k) => asIs(v[k], k))) return [v, keys];
-  // fromEntries defines each key, so a key "__proto__" stays a key
   const copy = Object.fromEntries(
     keys.flatMap((k) => {
-      // a member that is as it is stays, even one that the wire has nothing for (undefined,
-      // the same in `other`): `other` keeps it too, whether it is read as it is or copied
       const kept = asIs(v[k], k);
       const m = kept ? v[k] : json(v[k]);
       return !kept && m === undefined ? [] : [[k, m]];
@@ -551,7 +390,6 @@ function fields(
   return [copy, Object.keys(copy)];
 }
 
-/** `jsonEqual` of what the wire carries of two plain values. */
 function same(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (Array.isArray(a) && Array.isArray(b)) {
@@ -562,11 +400,9 @@ function same(a: unknown, b: unknown): boolean {
     const [[ra, ka], [rb, kb]] = [fields(a, b), fields(b, a)];
     return ka.length === kb.length && ka.every((k) => Object.hasOwn(rb, k) && same(ra[k], rb[k]));
   }
-  return a === b; // -0 and 0 are one number on the wire
+  return a === b;
 }
 
-/** The ops `a → b` of two plain values. A value in an op goes through the round trip: only its
- *  top is known to be plain. */
 function walk(a: unknown, b: unknown, path: string): PatchOp[] | undefined {
   if (Object.is(a, b)) return undefined;
   if (Array.isArray(a) && Array.isArray(b)) {
@@ -600,8 +436,6 @@ function walk(a: unknown, b: unknown, path: string): PatchOp[] | undefined {
   return a === b ? undefined : [{ op: "replace", path, value: json(b) }];
 }
 
-/** Apply a patch non-mutatingly (clone-then-mutate). The client half of `diff` — exported
- *  through the SDK so subscribers need no third-party json-patch dependency. */
 export function applyPatch<T>(doc: T, ops: PatchOp[]): T {
   let root: unknown = structuredClone(doc);
   for (const op of ops) {
@@ -614,9 +448,6 @@ export function applyPatch<T>(doc: T, ops: PatchOp[]): T {
       .slice(1)
       .split("/")
       .map((s) => s.replaceAll("~1", "/").replaceAll("~0", "~"));
-    // Patches arrive over the wire. "__proto__" is refused outright (assigning it invokes the
-    // prototype setter, not a property write); other prototype members ("constructor", …) are
-    // ordinary keys — traversal below is own-property-only, so the chain is never walked.
     for (const s of segs)
       if (s === "__proto__") throw new Error(`applyPatch: refusing __proto__ in path ${op.path}`);
     const last = segs.pop()!;
@@ -642,13 +473,6 @@ export function applyPatch<T>(doc: T, ops: PatchOp[]): T {
   }
   return root as T;
 }
-
-// ── timeout ── race a promise against a deadline. The timer is CLEARED on every exit: a leaked
-// timer per call would pin a Durable Object awake. A loss rejects with code TIMEOUT so a caller can
-// tell "took too long" from the call's own failure (the DO's facet watchdog aborts the facet on it).
-//
-// `what` may be a THUNK: a label whose construction is expensive (the facet watchdog prints the whole
-// pushed batch) is built ONLY when the deadline is actually lost, off the per-call hot path.
 
 export async function withTimeout<T>(
   promise: Promise<T>,
@@ -677,9 +501,6 @@ export async function withTimeout<T>(
   }
 }
 
-// ── bytes ──
-
-/** Bytes to base64, chunked so a long buffer cannot overflow the call stack's argument list. */
 export function bytesToBase64(bytes: Uint8Array) {
   let binary = "";
   for (let index = 0; index < bytes.length; index += 0x8000) {
@@ -688,14 +509,6 @@ export function bytesToBase64(bytes: Uint8Array) {
   return btoa(binary);
 }
 
-// ── origin ── the one check that makes an ambient cookie safe to honour (the boundary Worker's
-// cookie sessions, core/boundary-worker/src/host-session.ts).
-
-/** Whether `request` may spend the cookies it carries: its `Origin` header is this origin, or absent
- *  (a non-browser client — curl, a script). A browser stamps the page's origin on every WebSocket
- *  handshake, every cross-site fetch and every form POST, so a foreign origin means a foreign site
- *  drove the request with the visitor's cookie riding along. A malformed `Origin` (the literal
- *  `null` of a sandboxed document included) is foreign. */
 export function isSameOriginBrowserRequest(request: Pick<Request, "url" | "headers">): boolean {
   const origin = request.headers.get("origin");
   // oxlint-disable-next-line iterate/simple-truthiness-check -- security: only a truly absent Origin (non-browser client) is trusted; an empty "" Origin header must stay foreign, which a truthiness check would wrongly accept
@@ -707,12 +520,8 @@ export function isSameOriginBrowserRequest(request: Pick<Request, "url" | "heade
   }
 }
 
-/** A cookie pair or name without the space and tab that a `Cookie` header allows around it, and
- *  nothing else: `trim()` also takes a non-breaking or other Unicode space, which makes another
- *  name on the wire read as a protected one. */
 export const cookieTrimmed = (text: string) => text.replace(/^[ \t]+|[ \t]+$/g, "");
 
-/** The value of the cookie `name` in a `Cookie` header, or null. */
 export function cookieValueOf(cookieHeader: string | null, name: string): string | null {
   for (const part of (cookieHeader || "").split(";")) {
     const separator = part.indexOf("=");
@@ -723,11 +532,6 @@ export function cookieValueOf(cookieHeader: string | null, name: string): string
   return null;
 }
 
-/** `next` as a path on `origin`, else "/" — a redirect never leaves the host: `//evil.example`,
- *  `/\evil.example` and an absolute URL all resolve to a foreign origin and fall back to "/". So
- *  does a same-origin path that parses to one starting `//` (`/.//evil.example`, `/..//…`,
- *  `/%2e//…`, `/a/..//…`), which a browser reads in a `Location` as another host. The auth Worker's
- *  sign-in redirects use it too (core/auth-worker/src/email-sign-in.ts, passkey-sign-in.ts). */
 export function sameOriginPath(next: string, origin: string): string {
   try {
     const url = new URL(next, origin);
@@ -739,7 +543,6 @@ export function sameOriginPath(next: string, origin: string): string {
   }
 }
 
-/** Only plain HTTP loopback origins use development login and client registration. */
 export function isLocalOrigin(origin: string) {
   const url = new URL(origin);
   return (
@@ -750,10 +553,6 @@ export function isLocalOrigin(origin: string) {
   );
 }
 
-/** Resolve a `cd` target against a context's own path — the one resolver every `cd` (the edge
- *  method, the built-in root, the library's relative handles) shares. Absolute ("/agents/x") stands alone; relative
- *  ("agents/x", "../inbox", ".") joins onto `base`. `.` and `..` resolve; the root cannot be
- *  escaped ("/.." is "/"). The result is canonical: leading slash, no trailing slash but for "/". */
 export function resolveContextPath(basePath: string, contextPath: string): string {
   const segments: string[] = [];
   for (const seg of `${contextPath.startsWith("/") ? "" : basePath}/${contextPath}`.split("/")) {
@@ -764,11 +563,6 @@ export function resolveContextPath(basePath: string, contextPath: string): strin
   return `/${segments.join("/")}`;
 }
 
-// ── http ──
-
-/** Whether an `If-None-Match` header matches `etag`, by RFC 9110 13.1.2: a list of entity tags or
- *  "*", compared weakly. Cloudflare sends a strong tag as `W/"…"` once it compresses the answer,
- *  so an exact string compare never matches what a browser sends back. */
 export function matchesIfNoneMatch(header: string | null, etag: string): boolean {
   if (header === null) return false;
   if (header.trim() === "*") return true;
@@ -778,9 +572,6 @@ export function matchesIfNoneMatch(header: string | null, etag: string): boolean
   return false;
 }
 
-/** The names a mind has, of what `whoami` answered (api.ts says which mind has which), for the
- *  metadata of a request to the AI Gateway. A name the mind does not have gets no key: the
- *  binding's metadata takes no undefined value, and a spend rule partitions on the keys it finds. */
 export function mindNamesOf(who: { mindId?: string; mindSlug?: string }): {
   mindId?: string;
   mindSlug?: string;
@@ -793,6 +584,4 @@ export function mindNamesOf(who: { mindId?: string; mindSlug?: string }): {
   };
 }
 
-/** When the kernel ends a session's silent socket (core/itx/src/end-when-silent.ts says why these
- *  numbers): a client that sends no beat of its own sizes its waits from them. */
 export const ITX_SILENCE = { checkEveryMs: 10_000, silentMs: 20_000, answerWithinMs: 10_000 } as const;

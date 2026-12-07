@@ -1,7 +1,3 @@
-// files.ts — AN APP'S FILES, SERVED WITH NO BUILD. A config's module imports them (`import index
-// from "./index.html"`, `import files from "./public/"`: the loader makes a file its text or its
-// bytes, and a folder every file under it by path) and hands them here from its `fetch`.
-
 import { matchesIfNoneMatch } from "../lib.ts";
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -36,10 +32,8 @@ const CONTENT_TYPES: Record<string, string> = {
   xml: "application/xml",
 };
 
-/** A file as the loader hands it over: its text, or its bytes when it is not text. */
 export type FileContent = string | Uint8Array;
 
-/** One tag per content, worked out once: a file is the same object for the isolate's life. */
 const tagsByBytes = new WeakMap<Uint8Array, string>();
 const tagsByText = new Map<string, string>();
 
@@ -59,8 +53,6 @@ function tagOf(content: FileContent): string {
   return tag;
 }
 
-/** One bundle tag per `files` map, so `/_v/<bundleTag>/<path>` serves immutable assets and keeps
- *  every relative ES module import (`./foo.js`) under the same immutable prefix. */
 const bundleTagCache = new Map<string, string>();
 const rewrittenIndexCache = new Map<string, string>();
 const VERSIONED_PREFIX = "_v/";
@@ -92,12 +84,6 @@ function rewriteIndexAssets(
   const cacheKey = `${immutablePrefix ? "p" : "q"}:${bundleTag}:${unquotedTag(html)}`;
   const cached = rewrittenIndexCache.get(cacheKey);
   if (cached) return cached;
-  // Rewrite root-relative `href="/file"` and `src="/file"` for files present in `app.files`
-  // (excluding sw.js / manifest / icon) so browsers cache them immutably:
-  // - Default (`?v=<bundleTag>`): preserves the single-segment pathname for apps whose routers
-  //   only forward `/<file>.<ext>` to `serveFiles` (e.g. Meet).
-  // - `immutablePrefix: true` (`/_v/<bundleTag>/<file>`): for apps that forward all paths to
-  //   `serveFiles`, so relative ES module imports (`./foo.js`) also inherit the prefix.
   const rewritten = html.replace(
     /\b(href|src)="\/([^"?#]+)"/g,
     (match, attr: string, file: string) => {
@@ -118,11 +104,6 @@ function rewriteIndexAssets(
   return rewritten;
 }
 
-/** THE ANSWER TO A REQUEST FOR ONE OF AN APP'S FILES. A path that names a file of `files` gets that
- *  file, typed by its extension. Versioned requests (`?v=<bundleTag>` or `/_v/<bundleTag>/<file>`)
- *  carry `private, max-age=31536000, immutable` when `<bundleTag>` matches the current bundle, so
- *  repeat loads hit disk cache with zero network requests. Set `immutablePrefix: true` when the
- *  caller forwards all paths to `serveFiles` so relative ES module imports also inherit the prefix. */
 export function serveFiles(
   request: Request,
   app: { index?: string; files?: Record<string, FileContent>; immutablePrefix?: boolean },
@@ -159,7 +140,6 @@ export function serveFiles(
     request.headers.get("sec-fetch-mode") === "navigate" ||
     (request.headers.get("accept") || "").includes("text/html");
   const rawContent = named ? app.files![path] : navigation || !path ? app.index : undefined;
-  // an empty file is a file, and an empty page a page
   if (typeof rawContent !== "string" && !(rawContent instanceof Uint8Array))
     return new Response("Not found\n", { status: 404 });
   const content =
@@ -168,7 +148,6 @@ export function serveFiles(
       : rawContent;
   const extension = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
   const headers = {
-    // `index` answers for a path that names no file, whatever the path's extension
     "content-type": named
       ? CONTENT_TYPES[extension] || "application/octet-stream"
       : CONTENT_TYPES.html!,

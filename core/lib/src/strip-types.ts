@@ -1,14 +1,4 @@
 /// <reference path="./sucrase-internals.d.ts" />
-// strip-types.ts — THE ONE TYPE STRIPPER: the kernel's tree loader strips a `.ts` file of a mind's
-// repo with it (core/lib/src/publication-check/module-resolution.ts), and a loaded Worker imports it
-// to serve TypeScript as the loader would run it (`import { stripTypes } from "iterate/strip-types"`).
-//
-// Sucrase (410 KB) is imported at the first ask, not with the module: an isolate that strips
-// nothing never evaluates it.
-//
-// ONLY ERASABLE TYPESCRIPT IS STRIPPED. Sucrase compiles an enum and a parameter property to
-// runtime code and drops a namespace or an ambient body with all the code in it, so a file with
-// one of those is refused with each construct and its line, before anything is stripped.
 
 type Sucrase = {
   transform: (typeof import("sucrase/dist/index.js"))["transform"];
@@ -29,13 +19,8 @@ async function loadSucrase(): Promise<Sucrase> {
   return { transform, parse, TokenType, ContextualKeyword };
 }
 
-// Node names a CommonJS module's exports on its namespace; the platform's esbuild bundle has
-// them on `default` alone.
 const commonJs = <T>(namespace: T): T => (namespace as { default?: T }).default ?? namespace;
 
-/** The stripper, once sucrase is loaded. It throws what sucrase throws for code that does not
- *  parse as TypeScript, and a `NotErasableTypeScript` error for TypeScript whose types cannot just
- *  be taken out. `filePath` names the file in either error. */
 export async function typeStripper(): Promise<(code: string, filePath?: string) => string> {
   const loaded = (sucrase ??= await loadSucrase());
   return (code, filePath) => {
@@ -49,8 +34,6 @@ export async function typeStripper(): Promise<(code: string, filePath?: string) 
   };
 }
 
-/** `code` with its types taken out, and nothing else changed: no JSX, no module or syntax
- *  transform. */
 export async function stripTypes(code: string, filePath?: string): Promise<string> {
   return (await typeStripper())(code, filePath);
 }
@@ -109,7 +92,7 @@ function notErasable(s: Sucrase, code: string, filePath: string | undefined): Fo
     try {
       withJsx = s.parse(code, true, true, false);
     } catch {
-      return []; // not TypeScript at all: the transform throws sucrase's own error
+      return [];
     }
     const tag = withJsx.tokens.find((t) => t.type === tt.jsxTagStart);
     return [

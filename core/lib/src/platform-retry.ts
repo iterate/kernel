@@ -1,26 +1,9 @@
-// platform-retry.ts — THE FAILURE MODEL, in one module: what kind of failure a call met
-// (`failureKind`, `httpFailureKind`), and whether and when the call is made again
-// (`retryPlatformFailures` on one of the named schedules, or a durable ladder's rung). The policy
-// and the sources it rests on: docs/engineering-invariants.md#failures-and-retries.
-
 import { codedError } from "./lib.ts";
 
-/** The five kinds of failure (docs/engineering-invariants.md#failures-and-retries): an expected
- *  outcome, coded (`refused`); a deploy's reset of a Durable Object or of D1 (`deploy-reset`);
- *  capnp's DISCONNECTED, "re-establish connections and try again" (`disconnected`); capnp's
- *  OVERLOADED, "should NOT be repeated immediately as this may simply exacerbate the problem"
- *  (`overloaded`; both kj/exception.h); anything else, our own defects included (`failed`). The hop
- *  that first sees a failure decides its kind, and the kind rides on as code UNAVAILABLE's
- *  `data.kind`, which Workers RPC and capnweb both keep. */
 export type FailureKind = "refused" | PlatformFailureKind | "failed";
 
-/** A failure of the platform's own: the kinds code UNAVAILABLE carries. */
 export type PlatformFailureKind = "deploy-reset" | "disconnected" | "overloaded";
 
-/** How long a caller waits before asking again after each platform failure: the `retryAfterMs` of
- *  code UNAVAILABLE and an edge answer's `Retry-After`. A deploy's reset and a lost connection are
- *  over by the time a person asks again. An overload is not: 10 s lets a burst drain before its
- *  callers come back ("scheduling to retry the operation much later", capnp rpc.capnp). */
 export const RETRY_AFTER_MS: Record<PlatformFailureKind, number> = {
   "deploy-reset": 1_000,
   disconnected: 1_000,
@@ -30,13 +13,8 @@ export const RETRY_AFTER_MS: Record<PlatformFailureKind, number> = {
 export const unavailableError = (kind: PlatformFailureKind, message: string) =>
   codedError("UNAVAILABLE", message, { kind, retryAfterMs: RETRY_AFTER_MS[kind] });
 
-/** A failure's kind, read off what workerd and our own code stamp on it, then off the messages
- *  Cloudflare documents for failures that arrive without the stamp. */
 export function failureKind(error: unknown): FailureKind {
   if (!(error instanceof Object)) return "failed";
-  // The own properties a hop stamps: iterate/lib's `code` and `data`, and workerd's flags
-  // (jsg/util.c++ `addAdditionalInfo`: DISCONNECTED → `retryable`, OVERLOADED → `overloaded`).
-  // Asserted, not parsed: each is only compared, so an error without them reads as unstamped.
   const stamped = error as {
     code?: unknown;
     data?: { kind?: unknown };
@@ -54,25 +32,6 @@ export function failureKind(error: unknown): FailureKind {
   return "failed";
 }
 
-/** The messages of a failure whose flags do not reach the caller, read as Cloudflare's own retry
- *  example reads them (https://developers.cloudflare.com/d1/best-practices/retry-queries/): D1's
- *  binding builds its error from the database's answer
- *  (https://developers.cloudflare.com/d1/observability/debug-d1/#error-list), and a storage reset
- *  is stamped by the type the storage failed with, which may be FAILED (workerd io/actor-cache.c++:
- *  "Pass through exception type"). A storage timeout is OVERLOADED (workerd io/worker.c++
- *  `makeTimeoutPromise`). A call on a Durable Object instance Cloudflare shut down, to host the
- *  object elsewhere or to update its runtime, fails with "this Durable Object instance is no longer
- *  active. Reconnect or retry the request." once it touches storage, and the next call reaches the
- *  instance that replaced it
- *  (https://developers.cloudflare.com/durable-objects/concepts/durable-object-lifecycle/#shutdown-behavior).
- *  Workers KV's binding quotes the HTTP status the KV service answered ("KV PUT failed: 429 Too Many
- *  Requests", workerd api/kv.c++ `checkForErrorStatus`), read as `httpFailureKind` reads a status:
- *  KV allows one write per key per second (https://developers.cloudflare.com/kv/platform/limits/). */
-/** A reset that a caller asked a context for (`itx.abort()`, `itx.newVersion()`): the runtime
- *  rejects every other call in flight with the reset's own message, which the kernel words
- *  (core/itx/src/context/built-ins.ts `abort`, iterate-context-durable-object.ts
- *  `#startNewVersion`). It is an expected reset, as a deploy's is: the next call reaches the new
- *  incarnation. */
 const ASKED_RESET_MESSAGE =
   /^itx\.(abort\(\) reset the context|newVersion\(\) started a new version of) /m;
 const OVERLOADED_MESSAGE =
@@ -80,8 +39,6 @@ const OVERLOADED_MESSAGE =
 const DISCONNECTED_MESSAGE =
   /Network connection lost|storage\b.*\bcaused object to be reset|this Durable Object instance is no longer active|Replica disconnected|transient issue on remote node|client disconnected|KV [A-Z]+ failed: 5\d\d\b/;
 
-/** A failure's message and those of the causes it wraps, one per line: sqlfu wraps a D1 error, whose
- *  cause is the binding's own. */
 function messagesOf(error: unknown): string {
   const messages: string[] = [];
   for (let cause = error, depth = 0; cause instanceof Error && depth < 3; depth++) {
@@ -94,9 +51,6 @@ function messagesOf(error: unknown): string {
 export const isPlatformFailureKind = (kind: unknown): kind is PlatformFailureKind =>
   kind === "deploy-reset" || kind === "disconnected" || kind === "overloaded";
 
-/** An HTTP answer that is not a success: its status is what `httpFailureKind` reads, and its
- *  `Retry-After` how long the far side asked to be left alone, which `retryPlatformFailures`
- *  honors. */
 export class HttpAnswerError extends Error {
   readonly status: number;
   readonly retryAfterMs: number | undefined;
@@ -107,7 +61,6 @@ export class HttpAnswerError extends Error {
   }
 }
 
-/** A `Retry-After` in ms: delay-seconds, or an HTTP-date (RFC 9110 §10.2.3). */
 function retryAfterMs(header: string | null): number | undefined {
   if (!header) return undefined;
   const seconds = Number(header);
@@ -116,10 +69,6 @@ function retryAfterMs(header: string | null): number | undefined {
   return Number.isFinite(untilMs) ? Math.max(untilMs, 0) : undefined;
 }
 
-/** A failed HTTP call's kind: a 429 or 408 is the far side asking for a slower pace (overloaded), a
- *  5xx or a connection that failed before any answer (`fetch` rejects with a TypeError) is the far
- *  side's failure (disconnected), any other status an answer about the request (refused). Anything
- *  else is read as `failureKind` reads it: a timeout or an abort of the caller's own is `failed`. */
 export function httpFailureKind(answer: unknown): FailureKind {
   const status =
     answer instanceof Response || answer instanceof HttpAnswerError ? answer.status : undefined;
@@ -129,49 +78,15 @@ export function httpFailureKind(answer: unknown): FailureKind {
   return failureKind(answer);
 }
 
-/**
- * When a call the platform failed is made again: the wait before each repeat, and whether an
- * overloaded failure is repeated too. Each wait is jittered down to between half and all of itself
- * ("equal jitter", https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/), so a
- * burst's repeats spread out. A `Retry-After` longer than a wait replaces it, up to the schedule's
- * longest wait, so no wait runs past that.
- */
 export type Schedule = { delaysMs: readonly number[]; repeatsOverload: boolean };
 
-/** One repeat, now: capnp's answer to DISCONNECTED, "disconnect and start over" (rpc.capnp): on a
- *  fresh Durable Object stub, since "many exceptions leave the DurableObjectStub in a broken state"
- *  (https://developers.cloudflare.com/durable-objects/best-practices/error-handling/). A second
- *  failure is capnp's OVERLOADED, and the caller's. */
 export const ONCE_NOW: Schedule = { delaysMs: [0], repeatsOverload: false };
-/** One repeat a second later: an upstream service's passing internal error (Artifacts' 10400,
- *  Browser Run's 6002 on inline HTML, a git remote's 5xx), fine a moment later. */
 export const UPSTREAM_ONCE: Schedule = { delaysMs: [1_000], repeatsOverload: false };
-/** A relay's lend, whose connection to the Durable Object a burst of lends can drop: once now, then
- *  twice more within the four seconds the object's 10 s page timeout leaves room for. */
 export const RELAY_BURST: Schedule = { delaysMs: [0, 1_000, 3_000], repeatsOverload: false };
 
-/** THE DURABLE LADDER's wait before attempt `attempt` (1-based) of a delivery that failed: 1 s·2ⁿ,
- *  capped at `capMs` (30 minutes, unless a longer ladder names its own), ±20% jitter. Durable: the
- *  rung is written down and an alarm fires it, so an overloaded failure is repeated here and never
- *  in the call. */
 export const durableLadderDelayMs = (attempt: number, capMs = 30 * 60_000) =>
   Math.round(Math.min(1_000 * 2 ** (attempt - 1), capMs) * (0.8 + Math.random() * 0.4));
 
-/**
- * `attempt`, made again after each of the schedule's waits while it fails with a platform failure
- * and running it twice is running it once (`idempotent`). An overloaded failure is repeated only by
- * a schedule that `repeatsOverload`; every other kind (a refusal, our own defect) is thrown at once.
- * `idempotent` may read the failure: a request the far side refused unrun is safe to send again.
- * Recovery is bounded: the last failure is thrown, and once the caller's `signal` aborts no repeat
- * starts and no wait runs on.
- *
- * Each repeat logs one line, and so does giving up on an idempotent call the platform still fails
- * (`logPlatformFailure`): `<area>.deploy-reset-retry` at info, `<area>.platform-failure-retry` at
- * warn, then `<area>.…-gave-up`. A call that is not idempotent is made once, and a platform failure
- * that ends it logs `<area>.…-not-repeated`: the caller alone can send it again, and without the
- * line a lost message leaves no trace. `describe` says what else a line carries: the call's `name`,
- * which the prd fault alarm groups by, and what it named.
- */
 export async function retryPlatformFailures<T>(
   attempt: () => Promise<T>,
   options: {
@@ -222,11 +137,9 @@ export async function retryPlatformFailures<T>(
   }
 }
 
-/** A schedule's wait, jittered down to between half and all of itself (`Schedule`). */
 export const jitteredMs = (delayMs: number) =>
   Math.round(delayMs / 2 + (Math.random() * delayMs) / 2);
 
-/** `ms` of waiting, cut short when `signal` aborts. */
 function pause(ms: number, signal: AbortSignal | undefined) {
   return new Promise<void>((resolve) => {
     const done = () => {
@@ -239,10 +152,6 @@ function pause(ms: number, signal: AbortSignal | undefined) {
   });
 }
 
-/** One line about a platform failure, named `<area>.<outcome>` by the one rule: a deploy's reset
- *  is expected, `<area>.deploy-reset-<action>` at info; any other is the platform's failure,
- *  `<area>.platform-failure-<action>` at warn, which the prd fault alarm counts
- *  (scripts/ci/prd-fault-alarm.ts). */
 export function logPlatformFailure(
   area: string,
   action: string,

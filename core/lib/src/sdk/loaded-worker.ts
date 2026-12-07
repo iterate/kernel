@@ -1,20 +1,3 @@
-// sdk/loaded-worker.ts — THE PLATFORM HOST FOR EVERY LOADED MODULE.
-// `enteredThroughPlatform` (core/lib/src/publication-check/module-resolution.ts) generates
-// `node_modules/.platform/entry.js`, which imports `hosts(code)` from here and exports:
-//   - `default` (`Stateless`, a `WorkerEntrypoint`) for `itx.workers.get` and `itx.run`
-//   - `Stateful` (a `DurableObject`) for `itx.facets.get`
-//
-// Capabilities NEVER travel in `env` (`env: {}`, `globalOutbound: null`):
-//   - `Stateless` receives `{ itx, export, props }` in `this.ctx.props`.
-//   - `Stateful` receives plain-JSON identity in `this.ctx.props` and `{ itx, root? }` via
-//     `open(itx, root?)` (Cloudflare's edge refuses Fetchers inside DO facet `props`).
-//
-// Author modules export either:
-//   - a pure `RpcTarget` class `new Export(capabilities)`
-//   - a factory function `(capabilities) => target`
-// Anything else is refused by name: a `WorkerEntrypoint` or `DurableObject` subclass (the forms
-// before capabilities, which read `env` and `ctx`) and a plain `{ fetch }` object.
-
 import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 // @ts-ignore -- workerd hands node:async_hooks under nodejs_als; SDK is typed without @types/node
 import { AsyncLocalStorage as NodeAsyncLocalStorage } from "node:async_hooks";
@@ -51,11 +34,8 @@ export type StatelessHostProps = {
   export?: string;
   props?: unknown;
   commits?: Record<string, string>;
-  // A share's session: who every call of this instance is for, when the call names nobody.
   onBehalfOf?: OnBehalfOf;
-  // The member whose request this `fetch` serves: their own reach (`getMemberItx`).
   member?: ItxEntrypointService;
-  // The person whose request this `fetch` serves: their view of one context (`getPersonItx`).
   person?: { personView(path: string, options?: unknown): Promise<unknown> };
 };
 
@@ -74,8 +54,6 @@ const AsyncLocalStorage = NodeAsyncLocalStorage as new <T>() => {
   getStore(): T | undefined;
 };
 
-// THE CALL IN PROGRESS: whose egress an ambient `fetch()` routes through (since `globalOutbound` is
-// `null`). Outside a call, ambient `fetch()` throws — use the `fetch` capability or `itx.fetch`.
 const callInProgress = new AsyncLocalStorage<{ itx: ItxEntrypointService }>();
 
 let fetchPatched = false;
@@ -106,12 +84,9 @@ async function fetchWithCause(
   return answer;
 }
 
-// Call `carryCauseOnFetch()` first so `cause.ts` sets `loaded = true` (newest-cause tracking),
-// then replace `globalThis.fetch` with our per-call `AsyncLocalStorage` egress patch.
 carryCauseOnFetch();
 installAmbientFetchPatch();
 
-/** The refusal of an export in a form from before capabilities, or undefined for one that loads. */
 function refusalOf(exported: unknown, exportName: string): Error | undefined {
   const asFunction = "export default () => ({ fetch(request) { … } })";
   const asClass = "export default class extends RpcTarget { constructor(caps) { super(); … } }";
@@ -127,7 +102,6 @@ function refusalOf(exported: unknown, exportName: string): Error | undefined {
   if (exported.prototype instanceof WorkerEntrypoint)
     return refuse("extends WorkerEntrypoint", asClass);
   if (exported.prototype instanceof DurableObject) return refuse("extends DurableObject", asClass);
-  // made with `new` alone, so a call of it as a factory would throw "cannot be invoked without 'new'"
   if (!(exported.prototype instanceof RpcTarget) && /^class\b/.test(Function.prototype.toString.call(exported)))
     return refuse("is a class that extends no RpcTarget", asClass);
   return undefined;
@@ -168,10 +142,6 @@ const STATELESS_PLATFORM_METHODS = new Set([
   "openShare",
 ]);
 
-/** A PERSON METHOD'S ANSWER, AS ANY CALLER OF IT GETS IT: the copy of the JSON that it is,
- *  within `PERSON_METHOD_MAX_CHARS`. Whoever reaches a person method (a person's view, a share's
- *  thing through its session's handle) gets no stub, no function and no instance of a class: each
- *  would be a reach into the facet that its class did not list. */
 export function personAnswerOf(answer: unknown, call: string): unknown {
   if (answer === undefined) return undefined;
   let json = "";
@@ -212,9 +182,6 @@ function isJsonNode(value: unknown): boolean {
   }
 }
 
-/** What `hosts(code)` answers, written out: the two classes have private members, and a class
- *  with them cannot be an inferred type in the package's declarations (TS4094 fails the build of
- *  `dist`, which `tsc` without `--declaration` does not see). */
 export type StatelessHost = WorkerEntrypoint<Record<string, never>, StatelessHostProps> & {
   fetch(request: Request): Promise<Response>;
   callWithCause(
@@ -253,6 +220,16 @@ export type StatefulHost = DurableObject<Record<string, never>, StatefulHostProp
   revive(): Promise<void>;
 };
 
+function instantiateTarget<Caps>(exported: unknown, capabilities: Caps): Record<string, unknown> {
+  const fn = exported as { prototype?: unknown };
+  if (fn.prototype instanceof RpcTarget) {
+    const Ctor = exported as new (caps: Caps) => Record<string, unknown>;
+    return new Ctor(capabilities);
+  }
+  const factory = exported as (caps: Caps) => Record<string, unknown>;
+  return factory(capabilities) ?? {};
+}
+
 export function hosts(code: Record<string, unknown>): {
   Stateless: new (
     ...args: ConstructorParameters<
@@ -286,13 +263,10 @@ export function hosts(code: Record<string, unknown>): {
 
       const refusal = refusalOf(exported, exportName);
       if (refusal) throw refusal;
-      // the cast: `refusalOf` let it through, so it is a function
-      const made = exported as { prototype?: unknown };
 
       const capabilities: StatelessCapabilities = {
         getItx: () => itxScope(itx),
         getMemberItx: () => (member ? itxScope(member) : null),
-        // the cast: the view is the platform's stub, of whatever shape the caller names
         getPersonItx: (path, options) =>
           (person ? person.personView(path, options) : Promise.resolve(null)) as never,
         fetch: (input, init) => fetchWithCause(itx, input, init),
@@ -302,13 +276,7 @@ export function hosts(code: Record<string, unknown>): {
         onBehalfOf: () => currentOnBehalfOf() ?? onBehalfOf,
       };
 
-      // Pure `RpcTarget` class or factory function `(capabilities) => target`.
-      if (made.prototype instanceof RpcTarget) {
-        const Ctor = exported as new (caps: StatelessCapabilities) => Record<string, unknown>;
-        return new Ctor(capabilities);
-      }
-      const factory = exported as (caps: StatelessCapabilities) => Record<string, unknown>;
-      return factory(capabilities) ?? {};
+      return instantiateTarget(exported, capabilities);
     }
 
     override async fetch(request: Request): Promise<Response> {
@@ -337,8 +305,7 @@ export function hosts(code: Record<string, unknown>): {
       });
     }
 
-    // Throws are answered as data (`thrownAsAnswer`), never rejected across the stateless JSRPC
-    // hop, where Cloudflare's edge logs every rejection as "code had hung" (#238, #279).
+    // Return thrown errors as data across stateless JSRPC hops so workerd does not log hung code.
     async callWithCause(
       cause: unknown,
       steps: RpcSteps,
@@ -464,9 +431,6 @@ export function hosts(code: Record<string, unknown>): {
         throw codedError("INVALID_INPUT", "open requires an ItxEntrypoint");
       this.#itx = itx;
       this.#root = root;
-      // Construct the author's target here inside `open()` so any `blockConcurrencyWhile(...)`
-      // gate started by the constructor holds the very next RPC call (just as when workerd
-      // constructed the class directly).
       callInProgress.run({ itx }, () => this.#target());
     }
 
@@ -513,10 +477,9 @@ export function hosts(code: Record<string, unknown>): {
     }
 
     #target(): Record<string, unknown> {
-      const itx = this.#requireOpen();
+      this.#requireOpen();
       if (this.#made) return this.#made;
       const { exported } = this.#resolveExport();
-      const fn = exported as { prototype?: unknown };
 
       const { iterateContextName, name, path, fedByPushes, codeId } = this.ctx.props;
       const capabilities: StatefulCapabilities = {
@@ -532,30 +495,18 @@ export function hosts(code: Record<string, unknown>): {
         blockConcurrencyWhile: (callback) => {
           const gate = this.ctx.blockConcurrencyWhile(callback);
           this.#initGates.push(gate);
-          gate.then(
-            () => {
-              const idx = this.#initGates.indexOf(gate);
-              if (idx >= 0) this.#initGates.splice(idx, 1);
-            },
-            () => {
-              const idx = this.#initGates.indexOf(gate);
-              if (idx >= 0) this.#initGates.splice(idx, 1);
-            },
-          );
+          const remove = () => {
+            const idx = this.#initGates.indexOf(gate);
+            if (idx >= 0) this.#initGates.splice(idx, 1);
+          };
+          gate.then(remove, remove);
           return gate;
         },
         ...(fedByPushes && { fedByPushes }),
         ...(codeId !== undefined && { codeId }),
       };
 
-      if (fn.prototype instanceof RpcTarget) {
-        const Ctor = exported as new (caps: StatefulCapabilities) => Record<string, unknown>;
-        this.#made = new Ctor(capabilities);
-      } else {
-        const factory = exported as (caps: StatefulCapabilities) => Record<string, unknown>;
-        this.#made = factory(capabilities) ?? {};
-      }
-      return this.#made;
+      return (this.#made = instantiateTarget(exported, capabilities));
     }
 
     override async fetch(request: Request): Promise<Response> {

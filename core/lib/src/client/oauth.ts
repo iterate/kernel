@@ -14,9 +14,6 @@ const OAuthScopes = z
     message: "`identity` is asked for alone, or beside `iterate`.",
   });
 
-/** The platform's issuer as oauth4webapi's authorization server: its endpoints under `/oauth2`, and
- *  the `iss` it adds to every authorization response (RFC 9207), which `validateAuthResponse` then
- *  requires. The CLI's description of the platform it signs in to. */
 export function authorizationServer(issuer: string): oauth.AuthorizationServer {
   return {
     issuer,
@@ -27,8 +24,6 @@ export function authorizationServer(issuer: string): oauth.AuthorizationServer {
   };
 }
 
-/** The same code/PKCE parameters for browser login and a console-minted token. The authorization
- *  endpoint is the issuer's `/oauth2/auth` unless the caller discovered another. */
 export async function authorizationCodeRequest(input: {
   issuer: string;
   authorizationEndpoint?: string;
@@ -54,9 +49,6 @@ export async function authorizationCodeRequest(input: {
   return { url, state, verifier };
 }
 
-/** A MIND AS A CLIENT FINDS IT from its address (mind-api.ts): its API origin, which is the
- *  resource every token for it names, and the issuer its API trusts, with the endpoints that
- *  issuer publishes. Plain data, so a browser session can store it. */
 export type DiscoveredMind = {
   address: string;
   resource: string;
@@ -66,15 +58,11 @@ export type DiscoveredMind = {
     token: string;
     revocation?: string;
     registration?: string;
-    /** RFC 8628's device authorization endpoint, when the issuer offers the device flow. */
     deviceAuthorization?: string;
   };
-  /** The issuer adds `iss` to every authorization response (RFC 9207): the callback then requires
-   *  it. */
   issParameter: boolean;
 };
 
-/** The discovered issuer as oauth4webapi's authorization server. */
 export function authorizationServerOf(mind: DiscoveredMind): oauth.AuthorizationServer {
   return {
     issuer: mind.issuer,
@@ -87,15 +75,6 @@ export function authorizationServerOf(mind: DiscoveredMind): oauth.Authorization
   };
 }
 
-/** FIND A MIND'S ISSUER from its address, by standards alone:
- *   1. the API's protected-resource metadata (RFC 9728) for `https://<address>/api`, whose
- *      `resource` must be that URL exactly, and whose first `authorization_servers` entry is the
- *      issuer. A default mind's issuer is `https://<address>`: that is its convention, and no
- *      rule here. A mind names the issuer it chose, on any https host;
- *   2. that issuer's authorization-server metadata (RFC 8414), whose `issuer` must be the issuer
- *      exactly, and whose endpoints are the ones the sign-in uses.
- *  Every URL is https, except an issuer or endpoint on a local origin when `local` (an app in local
- *  development). An error is a sentence a person can act on. */
 export async function discoverMind(
   address: string,
   options: { local?: boolean } = {},
@@ -145,7 +124,6 @@ export async function discoverMind(
       };
     return { error: `${issuerHost}, the sign-in provider of ${address}, could not be reached.` };
   }
-  // oauth4webapi compares the two as URLs; the issuer identifier must be the same string
   if (as.issuer !== issuer)
     return { error: `${issuerHost}, the sign-in provider of ${address}, does not answer as one.` };
   const {

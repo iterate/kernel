@@ -1,7 +1,3 @@
-// A bare import loads as `node_modules/<specifier>.js`: `iterate/*` and `zod` from this deployment's
-// own build, anything else from esm.sh, its graph crawled once per dependency set and locked in the
-// module store. A pkg.pr.new ref that is not a full commit is refused: a lock cannot follow a moving
-// ref without asking pkg.pr.new on every cold start.
 import { parse } from "es-module-lexer/js";
 import { z } from "zod";
 import { sha256Hex } from "../acts.ts";
@@ -26,26 +22,17 @@ function pkgPrNewBuildOf(version: string) {
 
 const isPkgPrNewCommit = (ref: string) => /^[0-9a-f]{40}$/.test(ref);
 
-// Code alone: a module's name → its JavaScript.
 export type CodeModules = Record<string, string>;
-// A Wasm binary, as base64 so that a resolution stays JSON (the resolved memo, the module identity).
-// The loader hands its bytes to the Worker Loader as `{ wasm }`, which compiles them: an import of
-// it is a `WebAssembly.Module`. Loaded code cannot compile bytes itself ("Wasm code generation
-// disallowed by embedder").
 export type WasmModule = { wasm: string };
 export type ModuleMap = Record<string, string | WasmModule>;
 
-// A source as authored: a file is its text, or `{ base64 }` when it is not text (the repo facet's
-// `files()`).
 export type SourceFiles = Record<string, string | { base64: string }>;
 
 export type PlatformModules = {
   modules: CodeModules;
-  // esbuild's metafile
   imports: Record<string, string[]>;
 };
 
-// values are immutable
 export type ModuleStore = {
   get(key: string): Promise<string | null>;
   put(key: string, value: string): Promise<void>;
@@ -63,9 +50,6 @@ type CachedFileModule = {
   code: string;
 };
 
-/** Cache of transpiled/parsed source files and static file modules, so resolving many entry
- *  modules against the same tree transforms and parses each file at most once. An entry is used
- *  only for the text it was made from, so one cache may serve the trees of many publications. */
 export type ResolutionCache = {
   parsed: Map<string, AnalyzedSourceFile>;
   fileModules: Map<string, CachedFileModule>;
@@ -81,29 +65,19 @@ export type ResolveOptions = {
   fetch: typeof fetch;
   where: string;
   nodejsCompat?: boolean;
-  // in place of package.json's `main`; its dependencies are still package.json's
   mainModule?: string;
   cache?: ResolutionCache;
 };
 
-// For a source whose package.json names no `main`, in order: a config repo seeded without `main`,
-// and loaded worker source.
 const ENTRY_FILES = ["worker.ts", "worker.js", "index.ts", "index.js"];
 
-// esm.sh's bundler cannot find these, and refuses (404) a package that imports one unless it is named
 const WORKERD_BUILTINS = ["cloudflare:email", "cloudflare:sockets", "cloudflare:workers"];
 
 const isRelative = (specifier: string) => specifier.startsWith("./") || specifier.startsWith("../");
 
-/** A FILE OF ANOTHER REPO OF THE MIND IS NAMED AS A PACKAGE: `@repos/<repo>/<path>`. A repo's
- *  package.json calls the repo `@repos/<repo>`, and a repo that imports from it lists it under
- *  "dependencies" as the folder next door (`"@repos/stdlib": "../stdlib"`), which an install on a
- *  laptop links. Here, in a tree where each repo is a folder at the root (./tree.ts), the name
- *  is the path `<repo>/<path>`. Undefined for any other specifier. */
 const REPOS_SCOPE = "@repos/";
 const pathInRepos = (specifier: string) =>
   specifier.startsWith(REPOS_SCOPE) ? specifier.slice(REPOS_SCOPE.length) : undefined;
-/** Whether a path under `@repos/` stays where it says: no `.` and no `..` in it. */
 const staysInRepos = (path: string) =>
   path.split("/").every((part) => part !== "." && part !== "..");
 
@@ -135,8 +109,6 @@ function joinPath(fromModule: string, specifier: string): string {
   return out.join("/");
 }
 
-/** Whether `specifier`, read in `fromModule`, names a path above the source's root. `joinPath`
- *  stops at the root, so without this check `../../x.ts` in `a/b.ts` would load `x.ts`. */
 function climbsAboveRoot(fromModule: string, specifier: string): boolean {
   let depth = fromModule.split("/").length - 1;
   for (const part of specifier.split("/")) {
@@ -147,12 +119,6 @@ function climbsAboveRoot(fromModule: string, specifier: string): boolean {
   return false;
 }
 
-/** A FOLDER THAT IS A PACKAGE OF ITS OWN SAYS SO IN ITS package.json: `"iterate": { "importable":
- *  false }`. Such a folder has its own packages and its own build (a React source that a bundler
- *  turns into the file a page loads), and no code outside it imports its source. In a tree of
- *  repos (./tree.ts) a repo that is not the entry's comes without the files of such a folder:
- *  only its package.json is there, which is how the refusal below knows why a file is missing. A
- *  package.json that says nothing of it, or is not JSON, is a folder like any other. */
 export function isOwnPackage(packageJson: unknown): boolean {
   if (typeof packageJson !== "string" || !packageJson.includes('"importable"')) return false;
   try {
@@ -164,9 +130,6 @@ export function isOwnPackage(packageJson: unknown): boolean {
   }
 }
 
-/** The folder above `path` that is a package of its own (`isOwnPackage`) and came without its
- *  files, below a repo's root: a repo's root package.json is the repo's, and never makes the repo
- *  such a package. The entry repo's package of its own came whole, and is a folder like any other. */
 function leftOutPackageAbove(source: SourceFiles, path: string): string | undefined {
   const parts = path.split("/");
   for (let depth = 2; depth < parts.length; depth++) {
@@ -183,7 +146,6 @@ function leftOutPackageAbove(source: SourceFiles, path: string): string | undefi
 const notImportable = (dir: string) =>
   `which is in ${dir}, a package of its own that is no part of an importer's tree (${dir}/package.json says "iterate": { "importable": false }): move the module out of ${dir}, or take that line out of its package.json. An import that is only a type is fine`;
 
-/** The code file that an import of `path` loads from `source`, as a bundler would find it. */
 function sourceFileAt(source: SourceFiles, path: string): string | undefined {
   const candidates = [path, `${path}.ts`, `${path}.js`, `${path}/index.ts`, `${path}/index.js`];
   if (path.endsWith(".js")) candidates.push(path.replace(/\.js$/, ".ts"));
@@ -194,7 +156,6 @@ function sourceFileAt(source: SourceFiles, path: string): string | undefined {
 
 type SpecifierEdit = { specifier: string; start: number; end: number; dynamic: boolean };
 
-// static specifiers are unquoted spans, dynamic ones include their quotes
 function rewriteSpecifiers(code: string, edits: SpecifierEdit[]): string {
   let out = code;
   for (const edit of [...edits].sort((a, b) => b.start - a.start))
@@ -205,8 +166,6 @@ function rewriteSpecifiers(code: string, edits: SpecifierEdit[]): string {
   return out;
 }
 
-// An `import()` of a computed specifier is left as written: packages do it on purpose (pi-ai's
-// `importNodeModule` keeps bundlers off `node:fs` and catches the rejection).
 function analyzeImports(
   code: string,
   name: string,
@@ -237,9 +196,6 @@ function importsOf(code: string, name: string, where: string): SpecifierEdit[] {
   return analyzeImports(code, name, where).imports;
 }
 
-// THE STRIPPER IS LOADED WITH THE FIRST TREE THAT IS RESOLVED, not with the Worker: sucrase's 410 KB
-// are evaluated in every new isolate otherwise, and an isolate that serves a socket or a page of a
-// mind whose code is loaded already transpiles nothing (core/mind-worker src/http.ts).
 let strip: Awaited<ReturnType<typeof typeStripper>> | undefined;
 async function transpilerLoaded(): Promise<void> {
   strip ??= await typeStripper();
@@ -255,8 +211,6 @@ function stripTypes(code: string, name: string, where: string): string {
   }
 }
 
-/** A source file as JavaScript, with its imports. With a cache, a file whose text is the text
- *  that the cache holds is neither transpiled nor parsed again. `name` is what an error calls it. */
 function analyzedFile(
   path: string,
   authored: string,
@@ -336,7 +290,6 @@ function platformPackages(platform: PlatformModules): string[] {
   ].sort();
 }
 
-// a subpath of a platform package it does not ship is refused: a second copy would break the one
 function platformModuleOf(
   specifier: string,
   platform: PlatformModules,
@@ -356,15 +309,6 @@ function platformModuleOf(
   return undefined;
 }
 
-// `files` is the part of `source` the resolution read: resolving it alone answers what resolving
-// `source` answers. A change that reads more of `source` bumps LOADED_CODE_FORMAT (worker-loader.ts).
-// A FILE IMPORT. A relative import of a file that is not code loads it as a module whose default
-// export is its text, or its bytes (a `Uint8Array`) when it is not text. An import that ends in `/`
-// loads every file under that folder as one object, path → text or bytes: code there is text too,
-// since it is a page's, not this worker's.
-// A WASM IMPORT. A relative import of a `.wasm` file that is not text loads it as a compiled
-// `WebAssembly.Module` (`import kernel from "./kernel.wasm"`, as Wrangler has it). A folder import
-// still gives its bytes: those are a page's.
 const isWasmFile = (path: string, content: string | { base64: string }) =>
   path.endsWith(".wasm") && typeof content !== "string";
 const fileModuleName = (path: string) => `${path}.file.js`;
@@ -380,12 +324,6 @@ function fileModule(content: string | { base64: string }): string {
   ].join("\n");
 }
 
-/** THE REPOS THAT THE CODE REACHED FROM `entry` IMPORTS FROM, each as its folder at the root of
- *  `source` and with the first file found importing from it. It follows the imports that name a
- *  repo (`@repos/<repo>/<path>`) and the relative ones, through the files that `source` holds: a
- *  repo with no file in `source` is still named, which is how the mind learns that the entry's
- *  graph needs a repo it has not read yet (./tree.ts). A relative import stays in its own
- *  repo: one that leaves it is refused here, at a publication, with the name to write. */
 export async function importedTopFolders(
   source: SourceFiles,
   entry: string,
@@ -404,7 +342,6 @@ export async function importedTopFolders(
     for (const { specifier } of analyzedFile(path, authored, path, where, cache).imports) {
       const named = pathInRepos(specifier);
       if (!named && !isRelative(specifier)) continue;
-      // a name that is no path of a repo is the loader's to refuse (`resolveModules`)
       if (named && !staysInRepos(named)) continue;
       const joined = named || joinPath(path, specifier);
       const folder = joined.split("/")[0]!;
@@ -423,12 +360,6 @@ export async function importedTopFolders(
   return [...folders].map(([folder, importedBy]) => ({ folder, importedBy }));
 }
 
-/** A MODULE'S NAME WITH NO REPO'S FOLDER IS THE ENTRY REPO'S. The tree of a mind's repos holds
- *  each file under its repo's folder (`config/apps/agents/backend.ts`). A mind whose code was
- *  written as one repo names its modules from that repo's root (`apps/agents/backend.ts`), in
- *  rows that outlive every commit. So a name that is no file of the source is looked for in the
- *  folder of the source's main module, and found there it is that file. A name that is a file
- *  is that file, whatever the entry's folder holds. */
 export function moduleNamed(source: SourceFiles, name: string, main: string): string {
   if (Object.hasOwn(source, name) || !main.includes("/")) return name;
   const inEntryRepo = `${main.slice(0, main.indexOf("/"))}/${name}`;
@@ -472,8 +403,6 @@ export async function resolveModules(
   const platformUsed: string[] = [];
   const npmSpecifiers = new Set<string>();
   const barePackages = new Set<string>();
-  // `read`: every file the resolution read, as code or as text. `queued`: the files loaded as code.
-  // A file can be both: a folder import reads code as text too, and another module imports it.
   const read = new Set<string>([entry]);
   const queued = new Set<string>([entry]);
   const queue = [entry];
@@ -482,7 +411,6 @@ export async function resolveModules(
       throw new Error(`${where}: ${from} and another file both load as ${name}`);
     out[name] = code;
   };
-  // under the file's own name: every code module's name ends in `.js`, so no other module has it
   const loadWasm = (file: string): string => {
     read.add(file);
     const content = source[file]!;
@@ -524,9 +452,6 @@ export async function resolveModules(
     addModule(name, [...lines, `export default {`, ...entries, `};`, ``].join("\n"), dir);
     return name;
   };
-  // Yields to the event loop every 8 freshly-parsed files so a large resolution inside a Durable
-  // Object never blocks incoming RPCs long enough to trigger overload. A count, since a Worker's
-  // clock stands still between calls with no I/O.
   let parsedSinceYield = 0;
   while (queue.length) {
     const path = queue.pop()!;
@@ -554,7 +479,6 @@ export async function resolveModules(
           throw new Error(`${where}: ${path} imports ${specifier}, which is no path of a repo`);
         if (!named && climbsAboveRoot(path, specifier))
           throw new Error(`${where}: ${path} imports ${specifier}, which is above the source's root`);
-        // a repo's name is a path from the root of the tree; a relative one is from this file
         const joined = named ? joinPath("", named) : joinPath(path, specifier);
         const file = specifier.endsWith("/") ? undefined : findSourceFile(joined);
         if (specifier.endsWith("/")) {
@@ -597,8 +521,6 @@ export async function resolveModules(
       }
       edits.push({ ...edit, specifier: relativeSpecifier(name, target) });
     }
-    // workerd's `import.meta` is empty: an author's module that reads it gets the `url` it has in
-    // Node or a bundler, `file:///<its path in the source>`.
     const url = hasImportMeta
       ? `import.meta.url = ${JSON.stringify(new URL(path, "file:///").href)}; `
       : "";
@@ -706,7 +628,6 @@ export async function isMatchingModuleIdentity(
       if ((await legacyModuleIdentityOfResolved(prior, platform)) === expected)
         return { match: true };
     } catch {
-      // Code that cannot resolve under a prior platform set could not have been named under it.
     }
   }
   return { match: false, produced };
@@ -721,8 +642,6 @@ function addPlatformModules(out: ModuleMap, names: string[], platform: PlatformM
   }
 }
 
-// What the Worker Loader takes: code as it is, and a Wasm binary as its bytes, which the loader
-// compiles (loaded code cannot: "Wasm code generation disallowed by embedder").
 export function loaderModules(modules: ModuleMap): WorkerLoaderWorkerCode["modules"] {
   return Object.fromEntries(
     Object.entries(modules).map(([name, module]) => [
@@ -737,9 +656,6 @@ export function loaderModules(modules: ModuleMap): WorkerLoaderWorkerCode["modul
 export const LOADED_WORKER_MODULE = "node_modules/.platform/loaded-worker.js";
 export const LOADED_ENTRY_MODULE = "node_modules/.platform/entry.js";
 
-// Wraps every loaded worker's main module in a generated platform entry that exports `default`
-// (`Stateless`, a `WorkerEntrypoint`) and `Stateful` (a `DurableObject`), keeping the author's
-// main module untouched (so its line numbers never shift).
 export function enteredThroughPlatform(
   resolved: { mainModule: string; modules: ModuleMap; compatibilityFlags?: string[] },
   platform: PlatformModules,
@@ -780,15 +696,12 @@ async function lockedDependencyGraph(
     specifiers,
     ranges: Object.fromEntries(packages.map((name) => [name, dependencies[name]!])),
     externals: [...WORKERD_BUILTINS, ...platformPackages(opts.platform)],
-    // the two modes must not share a stored graph: the store is shared across every mind
     nodejsCompat: opts.nodejsCompat === true,
   };
-  // The prefix names the lock's shape and the rewrite rules: a change to either is a new prefix.
   const key = `module-lock-3/${await sha256Hex(JSON.stringify(lockInput))}`;
   const stored = await opts.store.get(key);
   if (stored) return JSON.parse(stored) as DependencyGraph;
   const graph = await resolveFromEsm(lockInput, bases, "https://esm.sh", opts);
-  // KV allows one write per key per second: a 429 says another resolution wrote the lock.
   await opts.store.put(key, JSON.stringify(graph)).catch((error: unknown) => {
     const kind = failureKind(error);
     if (!isPlatformFailureKind(kind)) throw error;
@@ -802,14 +715,12 @@ async function lockedDependencyGraph(
   return graph;
 }
 
-// synchronous, so an import is rewritten before its target arrives
 function esmModuleName(url: URL): string {
   const path = url.pathname.replace(/\.m?js$/, "");
   const query = url.search ? `~${url.search.slice(1).replace(/[^\w.=@-]+/g, "_")}` : "";
   return `node_modules/.esm${path}${query}.js`.replace(/\/+/g, "/");
 }
 
-// esm.sh does not read an npm alias itself: asked for `/react@npm:preact@10`, it serves react.
 function esmPackageBase(name: string, version: string, where: string): string {
   if (version.startsWith("npm:")) {
     const alias = version.slice("npm:".length).match(/^((?:@[^/@]+\/)?[^/@]+)(?:@([^:/]+))?$/);
@@ -832,8 +743,6 @@ function esmPackageBase(name: string, version: string, where: string): string {
   return `/pr/${build.owner}/${build.repo}/${build.name}@${build.ref}`;
 }
 
-// esm.sh out of reach, too slow or answering 5xx, 429 or 408 is the platform's failure: a
-// publication meets it again rather than refusing the commit.
 async function fetchModuleText(url: string, fetchFn: typeof fetch): Promise<string> {
   let response: Response;
   try {
@@ -865,8 +774,6 @@ function prSelfImportOf(specifier: string, importer: URL): string | undefined {
   return `/pr/${pr[1]}@${pr[2]}/${specifier.slice(pr[1]!.length + 1)}`;
 }
 
-// esm.sh spells a package's import of its own export bare when the package is external: a platform
-// package an alias loads from npm, whose own modules are the aliased version's.
 function npmSelfImportOf(specifier: string, importer: URL): string | undefined {
   const own = importer.pathname.match(/^\/((?:@[^/]+\/)?[^/@]+)@([^/]+)\//);
   if (!own || packageName(specifier) !== own[1]) return undefined;
@@ -888,8 +795,6 @@ async function resolveFromEsm(
   const inFlight = new Set<Promise<void>>();
   const failures: Error[] = [];
 
-  // One module per URL: wanted under another name, that name re-exports it, never a second copy,
-  // whose classes would be other classes.
   const load = (href: string, name: string): void => {
     const loadedAs = started.get(href);
     if (loadedAs) {
@@ -955,7 +860,6 @@ async function resolveFromEsm(
   return { modules, platformModules: [...platformModules].sort() };
 }
 
-// `export *` leaves a default out
 function aliasModule(name: string, loadedAs: string, code: string): string {
   const target = JSON.stringify(relativeSpecifier(name, loadedAs));
   const hasDefault = parse(code)[1].some((exported) => exported.n === "default");

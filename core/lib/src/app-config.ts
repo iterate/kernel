@@ -1,29 +1,7 @@
-// app-config.ts — THE PREFIXED CONFIG MECHANISM: how a Worker of ours reads what differs between
-// deployments of the same code. ONE JSON object under a prefix of the Worker's own — the apps'
-// `ITERATE_APP`, for one — checked against the Worker's own zod schema; loud on anything
-// malformed, naming the field. A value left out takes its schema's default.
-//
-// Any key can also be set ALONE as a var: the name, then the path, `__` before every segment and
-// each segment in SNAKE_CASE: `ITERATE__URLS__OS`, `ITERATE__SECRETS_ENCRYPTION__KEY`,
-// `ITERATE_APP__URLS__OS`. The parser merges it on top of the object, so a deployment's vars and its
-// secrets compose, and a laptop's gitignored `.dev.vars` names one local origin without restating
-// the rest. A blank var is unset. A key the schema does not name, in the object or as a var, is
-// warned about loudly and dropped, never silently kept. A var under the prefix with ONE underscore
-// (`ITERATE_CONTEXT`, a binding, or the apps' `ITERATE_APP`) is not the config's.
-//
-// The apps' schema is in packages/shared/src/start-app-config.ts.
-
 import { z } from "zod";
 
-/** Which config: the object's variable, and the prefix of every one-field variable
- *  (`<prefix>__<PATH>`). */
 export type ConfigPrefix = { prefix: string };
 
-/** Parse `schema` out of `env` (a worker env, or any record — only `<prefix>` and the
- *  `<prefix>__*` keys are read; a blank one is unset). Pure. A malformed field throws naming
- *  itself in both spellings (`fieldNameOf`); a key the schema does not name is warned about, named
- *  the same way, and dropped. Unknown keys are tolerated because parallel branches add keys; a key
- *  one branch adds must not fail another's deploy — owner decision 2026-09-26. */
 export function parseAppConfigVars<Schema extends z.ZodTypeAny>(
   env: object,
   schema: Schema,
@@ -32,10 +10,6 @@ export function parseAppConfigVars<Schema extends z.ZodTypeAny>(
   return parseAppConfig(appConfigInputOf(env, config), schema, config);
 }
 
-/** The config's object as `env` gives it, before the schema: `<prefix>` with every `<prefix>__*`
- *  override merged on top, the deeper path last. `<prefix>` is the object as JSON text (a plain
- *  variable) or the object itself (a Workers JSON binding). Pure. What `parseAppConfigVars`
- *  parses. */
 export function appConfigInputOf(env: object, { prefix }: ConfigPrefix): Record<string, unknown> {
   const configEnv: Record<string, string> = {};
   let boundObject: PlainObject | undefined;
@@ -51,8 +25,6 @@ export function appConfigInputOf(env: object, { prefix }: ConfigPrefix): Record<
   );
 }
 
-/** Parse `schema` out of the config's object, `raw` (`appConfigInputOf`'s, or a config file's).
- *  Pure. Fails and warns as `parseAppConfigVars` does. */
 export function parseAppConfig<Schema extends z.ZodTypeAny>(
   raw: unknown,
   schema: Schema,
@@ -70,14 +42,10 @@ export function parseAppConfig<Schema extends z.ZodTypeAny>(
   }
 }
 
-/** Where a field came from, for a message: its path in the object and its var spelling —
- *  `ITERATE urls.os (ITERATE__URLS__OS)`. */
 export function fieldNameOf(path: readonly PropertyKey[], { prefix }: ConfigPrefix): string {
   return `${prefix} ${path.map(String).join(".")} (${configVarNameOf(path, { prefix })})`;
 }
 
-/** The override var a schema path answers to — `["urls", "os"]` → `ITERATE__URLS__OS` — the inverse
- *  of `overridesOf`, so a message names both spellings a human might have used. */
 export function configVarNameOf(path: readonly PropertyKey[], { prefix }: ConfigPrefix): string {
   return [
     prefix,
@@ -89,8 +57,6 @@ export function configVarNameOf(path: readonly PropertyKey[], { prefix }: Config
   ].join("__");
 }
 
-/** Warn, loudly, once per key, about a key the schema does not name — in the object or a
- *  `<prefix>__*` override, checked once on the merged config; the schema's parse then drops it. */
 function warnUnknownKeys(raw: unknown, schema: z.ZodTypeAny, path: string[], prefix: string): void {
   for (const unknownPath of unknownKeysOf(raw, schema, path))
     console.warn(
@@ -98,10 +64,7 @@ function warnUnknownKeys(raw: unknown, schema: z.ZodTypeAny, path: string[], pre
     );
 }
 
-/** The paths in `raw` that `schema` does not name: what a parse drops. Walks the plain objects and
- *  each element of an array; a record accepts any key. */
 export function unknownKeysOf(raw: unknown, schema: z.ZodTypeAny, path: string[] = []): string[][] {
-  // unwrap() and shape hand back loosely typed schemas; the walk checks each with instanceof
   let current = schema;
   while (
     current instanceof z.ZodDefault ||
@@ -128,7 +91,6 @@ function isPlainObject(value: unknown): value is PlainObject {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-/** The object itself (`<prefix>`); blank ⇒ `{}`. */
 function objectOf(value: string | undefined, prefix: string): PlainObject {
   if (!value?.trim()) return {};
   let parsed: unknown;
@@ -141,12 +103,6 @@ function objectOf(value: string | undefined, prefix: string): PlainObject {
   return parsed;
 }
 
-/** The `<prefix>__*` overrides as one nested object: `__` separates path segments and each
- *  segment's SNAKE_CASE becomes camelCase (`ITERATE__LOGIN__METHODS__EMAIL_CODE__FROM` → `login.methods.emailCode.from`).
- *  A value that reads as JSON (`true`, `false`, `null`, an object, an array, a quoted string) is
- *  parsed; anything else is the string itself. The shallower path goes first, so a field
- *  (`ITERATE__CUSTOM_HOSTNAMES__CLOUDFLARE_API_TOKEN`) lands on the object its parent sets
- *  (`ITERATE__CUSTOM_HOSTNAMES`) whatever order the environment lists them in. */
 function overridesOf(configEnv: Record<string, string>, prefix: string): PlainObject {
   const overrides: PlainObject = {};
   const depth = (key: string) => key.split("__").length;
@@ -194,8 +150,6 @@ function overrideValueOf(value: string): unknown {
   }
 }
 
-/** `overrides` over `base`, plain objects merged key by key; anything else replaced whole, and an
- *  undefined override leaves the base's value (at any depth). */
 export function deepMerge(base: PlainObject, overrides: PlainObject): PlainObject {
   const merged = { ...base };
   for (const [key, value] of Object.entries(overrides)) {
@@ -208,8 +162,6 @@ export function deepMerge(base: PlainObject, overrides: PlainObject): PlainObjec
   return merged;
 }
 
-/** A secret config value: `exposeSecret()` hands it over. Printing, logging or serialising it
- *  shows only "REDACTED", so a dump of a config never leaks it. */
 export class Redacted<T> {
   #value: T;
   constructor(value: T) {
@@ -229,7 +181,6 @@ export class Redacted<T> {
   }
 }
 
-/** `schema`'s value as a `Redacted`: how a config's schema marks a secret field. */
 export function redacted<Schema extends z.ZodTypeAny>(schema: Schema) {
   return schema.transform((value): Redacted<z.output<Schema>> => new Redacted(value));
 }

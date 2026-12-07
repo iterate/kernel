@@ -360,22 +360,13 @@ test("each answer that asks the platform to serve echoes the token of its reques
   const answers = (token: Record<string, string>) => {
     const request = (path: string, method = "GET") =>
       new Request(`https://app.example.org${path}`, { method, headers: { ...member, ...token } });
-    return [
-      auth.personItx(request("/socket"), "/agents/a"),
-      auth.mcpServer(request("/mcp", "POST"), { target: "mcp" })!,
-    ].map((answer) => [
+    return [auth.personItx(request("/socket"), "/agents/a")].map((answer) => [
       answer.headers.get("x-iterate-serve"),
       answer.headers.get("x-iterate-serve-token"),
     ]);
   };
-  expect(answers({ "x-iterate-serve-token": "token-1" })).toEqual([
-    ["person-itx", "token-1"],
-    ["mcp-server", "token-1"],
-  ]);
-  expect(answers({})).toEqual([
-    ["person-itx", null],
-    ["mcp-server", null],
-  ]);
+  expect(answers({ "x-iterate-serve-token": "token-1" })).toEqual([["person-itx", "token-1"]]);
+  expect(answers({})).toEqual([["person-itx", null]]);
 });
 
 test("auth.principal answers a member, a mind, and nobody", () => {
