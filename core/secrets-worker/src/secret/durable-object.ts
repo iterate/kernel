@@ -1,5 +1,3 @@
-// The authority over one secret. The mind's `/secrets/<name>` context is its record, which the
-// mind's own code can withhold from or forge into, so nothing here reads it.
 import { DurableObject, env } from "cloudflare:workers";
 import type {
   CloudClientName,
@@ -151,10 +149,8 @@ import {
 
 type Current = StoredSecret;
 
-/** The nonce of a secret that the stack made: it has no cell, and it is never refreshed. */
 const STACK_NONCE = "stack";
 
-// Per fixed minute, in memory: an eviction resets them. `verifyHmac` is not counted.
 const OPERATIONS_PER_MINUTE = 300;
 const FALSE_VERIFICATIONS_PER_MINUTE = 20;
 
@@ -172,7 +168,6 @@ const useOf = ({
   bodyFields,
 });
 
-// `from` is the kernel's claim, never checked.
 export type HeldRow = {
   digest: string;
   text: string;
@@ -188,16 +183,12 @@ export const HOLD_MS = 5 * 60_000;
 
 export const MAX_WAITING = 50;
 
-// A later approval serves an identical retry for a day.
 const HELD_ROW_MS = 24 * 60 * 60_000;
 
-// Each statement type is also the type of the fact it leaves.
 export const APPROVED = "events.iterate.com/secret/request-approved";
 export const REJECTED = "events.iterate.com/secret/request-rejected";
 export const RULE_CONFIGURED = "events.iterate.com/secret/approval-rule-configured";
 
-// `basedOn`: the version the attempt began on; a write since ends it. `ended`: the provider's
-// `error` when its callback came with one (`recordOAuthError`).
 type PendingAttempt = PendingSecretOAuth & {
   basedOn: number;
   authorizationUrl: string;
@@ -232,7 +223,6 @@ const CollectField = z.object({
   multiline: z.boolean().optional(),
   public: z.boolean().optional(),
   placeholder: z.string().trim().min(1).max(120).optional(),
-  // HTML's pattern attribute, which the browser compiles with the `v` flag
   pattern: z
     .string()
     .min(1)
@@ -250,7 +240,6 @@ const CollectField = z.object({
 
 const CollectInput = z.object({
   egress: z.object({ urls: z.array(z.string()) }),
-  // the form's Markdown takes time that grows faster than its length on a hostile line
   description: z.string().max(4000).optional(),
   fields: z
     .array(CollectField)
@@ -271,7 +260,6 @@ const CollectInput = z.object({
   anyoneWithLink: z.boolean().optional(),
 });
 
-// It arrives untyped.
 const SecretHmacVerificationInput = z.object({
   payload: z.union([z.string(), z.instanceof(Uint8Array)]),
   signature: z.string(),
@@ -282,31 +270,22 @@ const SecretHmacVerificationInput = z.object({
 const deletedWhileStored = (path: string) =>
   `secret ${path}: it was deleted while this value was being stored, and the value is not kept. Set it again if it is still wanted`;
 
-/** What came of a refresh on word (`refreshGrant`). */
 export type GrantRefresh =
   | { outcome: "refreshed" | "fresh" | "not-a-brokered-grant" }
   | { outcome: "failed"; error: string; answerLost?: true };
-/** When a refresh on word last brought new tokens, and for how long a grant is fresh after it. */
 const GRANT_REFRESHED_AT = "grant-refreshed-at";
 const GRANT_FRESH_MS = 60 * 60_000;
-/** When a status that the secret's refresh names (`refresh.statuses`) last started a refresh.
- *  Such a status may be the request's own fault (a 400 for a bad body), and a provider's refresh
- *  token works once: one refresh in this time, whatever came of it. A 401 is not counted. */
 const STATUS_REFRESH_AT = "status-refresh-at";
 const STATUS_REFRESH_MS = 10 * 60_000;
-/** How far ahead an export's proof may name its end (`#exportSealed`). */
 const EXPORT_PROOF_MS = 5 * 60_000;
-/** How often one refresh on word asks while no answer comes: once more, with the same token. */
 const GRANT_TRIES = 2;
 
 class RefreshFailed extends Error {
   readonly facts: SecretFact[];
   readonly lent: Facts;
-  /** No answer came (../secrets.ts `RefreshUnanswered`): the provider did not refuse. */
   readonly answerLost: boolean;
-  /** One more try at once may help: no answer came, and the answer did not say "not at once". */
   readonly askAgain: boolean;
-  // Not parameter properties: erasable syntax only, as in secrets.ts.
+  // Erasable syntax: no parameter properties.
   constructor(message: string, facts: SecretFact[], lent: Facts, unanswered?: RefreshUnanswered) {
     super(message);
     this.facts = facts;
@@ -324,21 +303,17 @@ class LendRefused extends Error {
   }
 }
 
-// The page's `form-action` must name `redirectOrigin`: a browser holds a form's redirect to it.
 export type CollectionForm = Pick<
   Collecting,
   "urls" | "description" | "fields" | "use" | "anyoneWithLink"
 > & { redirectOrigin?: string };
 
-/** A use refused because the refresh it needed failed at the provider: not the caller's mistake. */
 class RefreshFailedRefusal extends SecretRefused {}
 
 export class SecretDurableObject extends DurableObject<Env> {
-  // a warm use by proxy awaits nothing but its dispatch: the opened proxy and the statements
   #proxyOpened: { nonce: string; proxy: SecretProxy } | undefined;
   #statements = mindFetchStatements(64);
-  // Single-flight per cell: callers who 401 together share one mint. A caller holding a newer cell
-  // queues behind the running one.
+  // Single-flight refresh per cell nonce; newer callers queue behind an in-flight mint.
   #refreshing: { nonce: string; promise: Promise<SecretFact[]> } | undefined;
 
   #minute = { start: 0, operations: 0, falseVerifications: 0 };
@@ -356,7 +331,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     return this.ctx.storage.kv.get<Current>("current");
   }
 
-  // Never goes back.
   #version(): number {
     return this.ctx.storage.kv.get<number>("version") ?? 0;
   }
@@ -365,14 +339,10 @@ export class SecretDurableObject extends DurableObject<Env> {
     return configOf(this.env).atRestKey.exposeSecret();
   }
 
-  /** What the stack holds at this path, when the path is one whose value the deploy made
-   *  (../stack-secrets.ts): the config is its value, and this object's storage is not read. */
   #stackSecret(path: string) {
     return stackSecretOf(configOf(this.env).cloudflareRealtime, path);
   }
 
-  // The pages' own calls and another secret's `clientSecretFor` are this Worker's alone: no door
-  // outside it reaches them.
   async secret(path: string, verb: string, input: unknown): Promise<unknown> {
     const stack = this.#stackSecret(this.#pathOf(path));
     if (stack) {
@@ -407,7 +377,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     return (verbs[verb as SecretVerb] as (input: unknown) => Promise<unknown>)(input);
   }
 
-  // Material always travels with its complete policy: a value never inherits a pin or a strategy.
   async #set(path: string, input: unknown): Promise<SecretAnswer<{ path: string }>> {
     this.#pathOf(path);
     if (!isRecord(input))
@@ -444,10 +413,7 @@ export class SecretDurableObject extends DurableObject<Env> {
     return this.#drop(path, this.#current());
   }
 
-  /** A DELETE ONLY OF A SECRET BY PROXY, decided with no await between the look and the delete:
-   *  anything else (a value, a write that reserved a later version, a live OAuth attempt or key
-   *  form, nothing) stays, and the answer says `deleted: false`. An attempt or a form that lapsed,
-   *  by the test their own calls use, blocks nothing, and the delete removes it as `delete` does. */
+  // Synchronous look-and-drop so a concurrent write/attempt cannot race between check and delete.
   async #deleteIfProxy(path: string): Promise<SecretAnswer<{ path: string; deleted: boolean }>> {
     this.#pathOf(path);
     const held = this.#current();
@@ -464,18 +430,13 @@ export class SecretDurableObject extends DurableObject<Env> {
     return { result: { path, deleted: true }, facts };
   }
 
-  /** The delete itself: its first part is synchronous, so a check just before it holds. */
   async #drop(path: string, held: Current | undefined): Promise<SecretAnswer<{ path: string }>> {
-    // A write that reserved its version before this delete, and still seals, is earlier than the
-    // delete: `#write` reads this and keeps no value of it.
+    // Fence any in-flight #write that reserved an earlier version before its seal finishes.
     this.ctx.storage.kv.put("deleted-through", this.#version());
     for (const key of ["current", "pending", "completed", "collecting"])
       this.ctx.storage.kv.delete(key);
     await this.keepListed(path);
-    // THE FACT SAYS WHAT THE OBJECT IS WHEN THE CALL ENDS. The call to the vault's list lets
-    // another call of this object in: a set that landed meanwhile is the later word, and its own
-    // fact says that the secret is set. A fact of this delete, which could land in the log after
-    // that one, would say that the secret is gone.
+    // Re-check after await: a concurrent set may have landed and emitted its own set fact.
     const events: SecretFact[] =
       held && !this.#current()
         ? [{ type: "events.iterate.com/secret/deleted", payload: { path } }]
@@ -489,8 +450,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     const current = this.#current();
     if (!current) return { path, set: false };
     const { cell } = current;
-    // whose client refreshes it: an iterate Cloud's, by the Cloud's name for the client, and the
-    // Cloud's origin as the secret keeps it
     const client = cell.refresh && "client" in cell.refresh ? cell.refresh.client : undefined;
     const cloud = client && "cloud" in client ? client : undefined;
     return {
@@ -506,23 +465,15 @@ export class SecretDurableObject extends DurableObject<Env> {
     };
   }
 
-  // `proof` is an HMAC under the at-rest key of the path and the cell, checked before anything opens.
-  // The import writes over any value held: the old mind may have rotated a refresh token since.
-  /** A SEALED CELL, TAKEN IN: one that this vault handed out (`exportSealed`), which opens under
-   *  this stack's own key with its own binding and comes back with the use and the public fields
-   *  it had. */
   async #importSealed(
     path: string,
-    // the JSON text the proof was made over: its bytes, not its keys' order, crossed every hop
     cell: string,
     proof: string,
   ): Promise<SecretAnswer<{ path: string }>> {
     this.#pathOf(path);
     const sealed = StoredSecret.parse(JSON.parse(cell));
     const { nonce } = sealed.cell;
-    // The proof first: a call that proves nothing keeps nothing. Were the cell's nonce kept before
-    // this check, a caller with no key could name a cell and shut its own import out for good, and
-    // fill this object with nonces.
+    // Check proof before recording nonce so an unauthenticated caller cannot burn a valid cell's nonce.
     if (
       !(await secretsEqual(proof, await hmacSha256Hex(this.#key(), JSON.stringify([path, cell]))))
     )
@@ -530,8 +481,7 @@ export class SecretDurableObject extends DurableObject<Env> {
         "FORBIDDEN",
         `secrets.importSealed: no proof under the at-rest key for ${path}`,
       );
-    // A proof is good for ever, so each proven cell imports once. Read and kept with no await
-    // between, so two imports of one cell cannot both pass; kept by `delete`.
+    // Single-use nonce; checked and recorded with no await between.
     const imported = this.ctx.storage.kv.get<string[]>("imported-nonces") || [];
     if (imported.includes(nonce))
       throw codedError(
@@ -546,10 +496,7 @@ export class SecretDurableObject extends DurableObject<Env> {
       let publicFields: Record<string, string> | undefined;
       try {
         record = await this.#recordOf(path, sealed.cell);
-        // `PUBLIC` IS BESIDE THE CELL AND OUTSIDE ITS SEAL, so whoever changes a backup can write
-        // another. Each field is taken only when the material has it with that very value. A
-        // changed copy can then neither say another value, nor name a secret field to make it
-        // public: it would have to know that field's value.
+        // `public` is outside the AEAD seal, so verify every value matches the decrypted material.
         if (sealed.public) {
           if ("proxy" in record) throw new Error("a secret by proxy has no public fields");
           const given = Object.entries(sealed.public);
@@ -573,13 +520,7 @@ export class SecretDurableObject extends DurableObject<Env> {
       });
       return { result: { path }, facts: [{ path, events: [fact] }] };
     } catch (error) {
-      // A CELL WHOSE VALUE IS NOT STORED WAS NOT IMPORTED, and its nonce is free again: it did
-      // not open, or its write failed, or a delete took the value while it was written. A changed
-      // copy has the true cell's nonce, and a restore holds no other copy of a cell: neither a
-      // damaged copy tried first nor a write that failed may shut the cell out for good. The
-      // guard reads what the object holds now, not what this import stored: a set that lands
-      // while a failing import is in flight keeps the nonce of a cell that was not imported.
-      // A proxy refused over a set or a rule stored nothing, whatever the version says.
+      // Release the nonce if nothing from this import was actually stored.
       if ((this.#current()?.cell.version ?? 0) <= versionBefore || refusedProxy)
         this.ctx.storage.kv.put(
           "imported-nonces",
@@ -591,12 +532,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     }
   }
 
-  /** THE STORED CELL, HANDED OUT FOR A BACKUP, as the text that `importSealed` takes back. It is
-   *  ciphertext, which only the at-rest key opens, and it goes to a caller that proves that key
-   *  alone: so no ciphertext waits elsewhere for a day when the key leaks. The proof names the
-   *  time it ends, a few minutes ahead at most: a proof passes the mind's Worker and may stay in
-   *  a log, and one that was read there pulls nothing on a later day. It writes nothing here,
-   *  and one fact says that the cell left. */
   async #exportSealed(
     path: string,
     proof: string,
@@ -604,7 +539,6 @@ export class SecretDurableObject extends DurableObject<Env> {
   ): Promise<SecretAnswer<{ sealed: string }>> {
     this.#pathOf(path);
     const now = Date.now();
-    // a number alone: text would pass the comparisons below as the number it spells
     if (!(typeof until === "number" && until > now && until <= now + EXPORT_PROOF_MS))
       throw codedError(
         "FORBIDDEN",
@@ -645,8 +579,6 @@ export class SecretDurableObject extends DurableObject<Env> {
       refusedProxy?: () => void;
     },
   ): Promise<SecretFact> {
-    // A SECRET MADE TO SIGN HOLDS A P-256 KEY AND NOTHING ELSE, and says its public half, however
-    // it was made: a key generated here, collected from a person, set or imported.
     if ("material" in record && record.operations.includes("signStatement")) {
       if (record.refresh)
         throw codedError("INVALID_INPUT", `secrets: ${path} is made to sign, so it has no refresh`);
@@ -655,15 +587,9 @@ export class SecretDurableObject extends DurableObject<Env> {
           throw codedError("INVALID_INPUT", `secrets: ${path}: ${error.message}`);
         },
       );
-      // Kept in the material too, so an exported cell's public fields are its material's. These
-      // two are its only public fields: a caller's `public` could name `privateKey`.
       record = { ...record, material };
       publicFields = { publicKey, keyId };
     }
-    // `empty`: no write since the last delete, one still in flight included. Read with the version
-    // below and no await between, so no write can come in after the check. A proxy is set only
-    // so; a later value's set takes the higher version, so the owner's own key always wins.
-    // a rule outlives a delete, and no rule holds a proxy: every use would be refused
     if ("proxy" in record && this.#rule()) {
       refusedProxy?.();
       throw codedError(
@@ -671,6 +597,7 @@ export class SecretDurableObject extends DurableObject<Env> {
         `secrets.set with proxy: ${path} has an approval rule, which no use by proxy can pass; clear the rule first`,
       );
     }
+    // No await between empty/proxy check and version reservation below.
     if (
       (empty || "proxy" in record) &&
       this.#version() > (this.ctx.storage.kv.get<number>("deleted-through") ?? 0)
@@ -683,18 +610,11 @@ export class SecretDurableObject extends DurableObject<Env> {
           : `secrets: ${path} holds a value; delete it first`,
       );
     }
-    // reserved before the seal awaits, so two writes in flight never share a version
     const version = this.#version() + 1;
     this.ctx.storage.kv.put("version", version);
-    // Into the vault's list before the value is stored, so the list never lacks a set secret. It
-    // is awaited here, before the check below: between that check and the store nothing awaits.
     await this.env.APPROVALS.getByName(SET).add(path);
     const cell = await this.#sealCell(path, record, version);
-    // A DELETE THAT CAME IN WHILE THE SEAL AWAITED IS THE LATER WORD. With no value held, this
-    // write would store its own and undo the delete. It stores nothing and says so, and no fact
-    // says the secret was set.
     if (version <= (this.ctx.storage.kv.get<number>("deleted-through") ?? 0)) {
-      // this write's early row in the vault's list goes with it
       await this.keepListed(path);
       throw codedError("SECRET_NOT_SET", deletedWhileStored(path));
     }
@@ -711,18 +631,12 @@ export class SecretDurableObject extends DurableObject<Env> {
     });
     await this.keepListed(path);
     const fact = await this.#setFact(path, record, publicFields, imported, by);
-    // As above, after the last await: a delete that came in while the list was written is the
-    // later word. The value is gone, so no fact says that the secret was set.
     if (version <= (this.ctx.storage.kv.get<number>("deleted-through") ?? 0))
       throw codedError("SECRET_NOT_SET", deletedWhileStored(path));
     return fact;
   }
 
-  /** THE VAULT'S LIST OF SET SECRETS SAYS WHAT THIS OBJECT IS (../secret-list.ts). The object
-   *  writes its own row, and reads itself again after the write has landed: a set and a delete
-   *  that cross each write once, in either order, and whichever lands last is checked by its own
-   *  writer, which writes again when the object changed meanwhile. So the list ends as the
-   *  object is. The vault's `listSecrets` calls it for a path whose row and object disagree. */
+  // Loop until the index matches #current(), handling concurrent set/delete crossings.
   async keepListed(path: string): Promise<void> {
     this.#pathOf(path);
     const list = this.env.APPROVALS.getByName(SET);
@@ -780,7 +694,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     return { context: path, urls, refresh, version, nonce, material, ...use };
   }
 
-  /** A cell of this path, opened with this stack's key: it opens only as what it was sealed as. */
   async #recordOf(path: string, cell: SealedCell): Promise<SecretRecord | ProxiedSecretRecord> {
     const material = await decryptSecretMaterial(
       cell.material,
@@ -807,7 +720,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     return record;
   }
 
-  // one cell that does not open fails no list and no daily refresh
   async #proxyDescribed(path: string, current: Current) {
     try {
       return { proxy: await this.#openProxy(path, current) };
@@ -838,8 +750,7 @@ export class SecretDurableObject extends DurableObject<Env> {
     }
   }
 
-  // `verifyHmac` is the public webhook door's: anyone can make it answer false, so it is not counted
-  // and only a true answer leaves a fact; else a stranger could shut the secret and fill its log.
+  // `verifyHmac` is uncounted and skips false facts so public webhooks cannot rate-limit or flood the log.
   async #operate<T>(
     path: string,
     verb: SecretOperation,
@@ -847,8 +758,7 @@ export class SecretDurableObject extends DurableObject<Env> {
   ): Promise<SecretAnswer<T> | SecretRefusal> {
     this.#pathOf(path);
     const current = this.#current();
-    // an answer, not a throw: a thrown error ends each hop that it crosses (Secrets, the Door) as
-    // an exception, which Cloudflare logs as "had hung" (5 Dec 2026)
+    // Return a refusal instead of throwing so RPC hops do not log "had hung" exceptions.
     if (!current)
       return {
         refused: { code: "SECRET_NOT_SET", message: `${verb}: ${path} holds no material` },
@@ -859,10 +769,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     if (now - this.#minute.start >= 60_000)
       this.#minute = { start: now, operations: 0, falseVerifications: 0 };
     const counted = verb !== "verifyHmac";
-    // A SECRET THAT WAITS FOR APPROVAL SIGNS NOTHING ON THE SIDE. A rule holds the requests that
-    // leave with the secret. A signature or a shared secret made from it here would leave in a
-    // request of the mind's own, which the rule never sees. To check a signature, and to read a
-    // public key, sends nothing as the secret.
     const signs =
       verb === "signHmac" ||
       verb === "signWithKey" ||
@@ -990,14 +896,11 @@ export class SecretDurableObject extends DurableObject<Env> {
     const material = await generatedSigningMaterial();
     const { publicKey, keyId } = await signingKeyOf(material);
     const record = normalizeSecretRecord(material, {
-      // never sent anywhere (`fetch` refuses a signing secret), and pinned all the same
       urls: [controlPlaneOriginOf(configOf(this.env))],
       operations: ["signStatement"],
       statementPaths: options.statementPaths,
     });
-    // a key that other minds trust is never replaced by a slip: delete it first, on purpose
     const fact = await this.#write(path, record, { empty: true });
-    // a write that began while this one was sealed is the later word, and its value is what is kept
     if (this.#current()?.public?.keyId !== keyId)
       throw codedError(
         "SECRET_NOT_SET",
@@ -1014,9 +917,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     return Buffer.from(node, "hex");
   }
 
-  // Only this Worker calls it, on the object of a meld's secret (iterate/simple-identity
-  // `meldSecretPathOf`): the meld's access token, for another secret's request to `origin`. The
-  // pin binds this use as it binds every other, and a token that has ended is refreshed first.
   async meldTokenFor(
     path: string,
     input: { borrower: string; origin: string },
@@ -1073,16 +973,12 @@ export class SecretDurableObject extends DurableObject<Env> {
     return { result: token, facts };
   }
 
-  /** WHAT A MIND WITH NO KEY SENDS IN A STATEMENT'S PLACE (iterate/simple-identity): the token
-   *  of its meld with the mind at `mind`, for the request to `url`. An id names no meld: the
-   *  other mind is named by its control-plane hostname. Throws why not, for the caller. */
   async #meldBearer(mind: string, url: string, lent?: Facts): Promise<string> {
     if (!isMindControlPlaneHostname(mind))
       throw new SecretRefused(
         `itx.fetch: this mind has no key and signs nothing: name the other mind by its control-plane hostname, not ${mind}, so that this mind's meld with it is found`,
       );
     const meld = meldSecretPathOf(mind);
-    // RPC's stub types cannot say which answer the object gives
     const answer = (await this.env.SECRET.getByName(meld).meldTokenFor(meld, {
       borrower: this.ctx.id.name || "",
       origin: new URL(url).origin,
@@ -1093,7 +989,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     return answer.result;
   }
 
-  // Only this Worker calls it. The pin binds this use as it binds every other.
   async clientSecretFor(
     path: string,
     input: { borrower: string; origin: string; field?: string },
@@ -1113,8 +1008,7 @@ export class SecretDurableObject extends DurableObject<Env> {
       : refreshOnly
         ? `secrets: ${refreshOnly}`
         : this.#rule()
-          ? // a secret that waits for approval is spent with one alone
-            `secrets: ${path} has an approval rule, so it is lent to no other secret's token request`
+          ? `secrets: ${path} has an approval rule, so it is lent to no other secret's token request`
           : current.cell.operations?.includes("signStatement")
             ? `secrets: ${path} is a signing key, so it is lent to no other secret`
             : lendTo && !lendTo.includes(borrower)
@@ -1158,9 +1052,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     );
   }
 
-  /** A fetch toward the broker of the secret's own Cloud: `client` is what the secret (or the
-   *  attempt that makes it) keeps, never what a call names. A request for any other origin
-   *  throws before anything is signed or sent (../cloud-client.ts `brokered`). */
   #brokered(
     client: CloudClientName,
     asks: "token" | "installation-token" | "ask",
@@ -1189,7 +1080,6 @@ export class SecretDurableObject extends DurableObject<Env> {
           "INVALID_INPUT",
           `secrets: the client secret getSecret("${reference.path}") names ${path} itself — collect the client secret into a secret of its own`,
         );
-      // RPC's stub types cannot say which answer the object gives
       const answer = (await this.env.SECRET.getByName(reference.path).clientSecretFor(
         reference.path,
         { borrower: path, origin: new URL(tokenEndpoint).origin, field: reference.field },
@@ -1206,14 +1096,12 @@ export class SecretDurableObject extends DurableObject<Env> {
     this.#pathOf(path);
     const config = configOf(this.env);
     const controlPlaneOrigin = controlPlaneOriginOf(config);
-    // `next` may be on the control-plane hostname, or on any hostname of any zone of the mind
     const next = isRecord(options) && typeof options.next === "string" ? options.next : null;
     const nextOrigin = next && URL.canParse(next) ? new URL(next) : null;
     const mindOrigin =
       nextOrigin?.protocol === "https:" && zoneOf(config, nextOrigin.hostname)
         ? nextOrigin.origin
         : null;
-    // a client of an iterate Cloud's: the caller names the Cloud, by its origin
     const client = isRecord(options) && isRecord(options.client) ? options.client : null;
     const origin =
       typeof client?.cloud === "string"
@@ -1222,7 +1110,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     const cloud = origin
       ? { ...(await cloudClientOf(origin, String(client?.cloud))), origin }
       : null;
-    // the stack makes no OAuth client at Cloudflare: a config that names it is told the way
     if (client && "stack" in client)
       throw codedError(
         "INVALID_INPUT",
@@ -1234,7 +1121,6 @@ export class SecretDurableObject extends DurableObject<Env> {
       cloud,
     );
     const nonce = crypto.randomUUID();
-    // a placeholder that cannot resolve is refused now, before a human is sent to consent
     try {
       await this.#clientSecretOf(path)(normalized.clientSecret, normalized.tokenEndpoint);
     } catch (error) {
@@ -1242,7 +1128,6 @@ export class SecretDurableObject extends DurableObject<Env> {
       return { refused: { code: "FORBIDDEN", message: error.message }, facts: error.facts };
     }
     const { pending, authorizationUrl } = await beginSecretOAuth(normalized, {
-      // a Cloud client's one redirect URI is the Cloud's callback, which sends the code on here
       redirectUri: cloud?.redirectUri || `${controlPlaneOrigin}${SECRET_OAUTH_CALLBACK_PATH}`,
       state: stateOf({ path, nonce }),
       nonce,
@@ -1281,7 +1166,6 @@ export class SecretDurableObject extends DurableObject<Env> {
       use,
       anyoneWithLink,
       straightToProvider,
-      // the Cloud's page says which accounts' installations the mind asks for
       ...(cloud && {
         returnTo: callback,
         beginAt:
@@ -1292,7 +1176,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     };
   }
 
-  // Never a token, a cell or the provider's URL.
   async #oauthResult(path: string, input: { nonce: string }): Promise<SecretOAuthResult> {
     this.#pathOf(path);
     const nonce = String(input?.nonce || "");
@@ -1311,11 +1194,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     };
   }
 
-  /** THE PROVIDER'S CALLBACK CAME WITH `error` (RFC 6749 §4.1.2.1). `access_denied` is the person's
-   *  no: `declined`. Any other error is the provider's or the client's fault: `failed`. The attempt
-   *  keeps it, so `oauthResult` says so at once rather than `pending` until the attempt runs out.
-   *  The attempt stays: a consent on the same link later still completes it. Who may end it so is
-   *  who may complete it. The `secret/oauth-ended` fact tells the mind's code. */
   async recordOAuthError(
     path: string,
     input: { nonce: string; error: string; by: PageCaller },
@@ -1326,7 +1204,6 @@ export class SecretDurableObject extends DurableObject<Env> {
       throw new Error("no pending attempt matches this callback — begin again");
     if (!pending.options.anyoneWithLink && !input.by?.member)
       throw new Error("only a member of the mind, signed in, may answer this attempt");
-    // the provider's word, from a URL: kept short
     const error = String(input.error).slice(0, 200);
     const status = error === "access_denied" ? "declined" : "failed";
     this.ctx.storage.kv.put<PendingAttempt>("pending", {
@@ -1339,7 +1216,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     };
   }
 
-  // A stale or foreign callback fails without touching the live attempt.
   async completeOAuth(
     path: string,
     input: { code: string; nonce: string; by: PageCaller; cloudProof?: string },
@@ -1349,7 +1225,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     const pending = this.ctx.storage.kv.get<PendingAttempt>("pending");
     if (!pending || pending.nonce !== input.nonce)
       throw new Error("no pending attempt matches this callback — begin again");
-    // the page admitted the browser; this holds whatever called
     if (!pending.options.anyoneWithLink && !by?.member)
       throw new Error("only a member of the mind, signed in, may complete this attempt");
     if (pending.until <= Date.now()) {
@@ -1367,7 +1242,6 @@ export class SecretDurableObject extends DurableObject<Env> {
       input.code,
       async (exchange) => {
         const { cloud } = pending.options;
-        // a Cloud's broker checks its own origin
         const allowed = !!cloud || originPinned(exchange.url, pending.options.urls);
         if (!allowed)
           throw new Error(`the token endpoint ${new URL(exchange.url).origin} is outside the pin`);
@@ -1387,9 +1261,7 @@ export class SecretDurableObject extends DurableObject<Env> {
       this.#clientSecretOf(path),
       input.cloudProof,
     );
-    // A REFUSAL BEFORE ANYTHING IS KEPT (`#refuseGrant`): the new tokens go nowhere.
     const refuse = (words: string) => this.#refuseGrant(path, pending, input.nonce, record, words);
-    // the ceiling: only scopes of the list, and the answer must name them
     const ceiling = grantCeilingOf(pending.options.grantedWithin, [
       pending.options.tokenEndpoint,
       ...pending.options.urls,
@@ -1406,7 +1278,6 @@ export class SecretDurableObject extends DurableObject<Env> {
             authorization: `Bearer ${secretMaterialStringOf(record.material, "accessToken")}`,
             ...(lookup.body && {
               "content-type": "application/json",
-              // an MCP server takes a request that accepts both
               accept: "application/json, text/event-stream",
             }),
           },
@@ -1437,7 +1308,6 @@ export class SecretDurableObject extends DurableObject<Env> {
       return refuse(
         `The grant is for ${account ? `"${account.id}"` : "an account that was not named"}, and this connection is for ${expected} alone. Nothing was kept. Connect again, and choose only that account.`,
       );
-    // a write, or a newer attempt, that landed while the provider was answering wins
     if (
       this.#version() !== pending.basedOn ||
       this.ctx.storage.kv.get<PendingAttempt>("pending")?.nonce !== input.nonce
@@ -1456,11 +1326,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     return { result: { next: pending.options.next, scopes }, facts: [{ path, events: [fact] }] };
   }
 
-  /** A GRANT THAT THE VAULT REFUSED: nothing is kept. The attempt ends with the words that the
-   *  person's page shows, unless a newer attempt took its place while the provider answered; the
-   *  refused tokens go back to the provider when the connect named its revocation endpoint
-   *  (RFC 7009); and the `secret/grant-refused` fact tells the mind's code, with
-   *  `secret/oauth-ended` when the attempt ended so. */
   async #refuseGrant(
     path: string,
     pending: PendingAttempt,
@@ -1494,15 +1359,12 @@ export class SecretDurableObject extends DurableObject<Env> {
     };
   }
 
-  /** RFC 7009: the refresh token, then the access token, given back at the connect's revocation
-   *  endpoint. True when the provider took each; false when there is no endpoint or one failed. */
   async #revoke(
     path: string,
     options: PendingSecretOAuth["options"],
     material: SecretMaterial,
   ): Promise<boolean> {
     const endpoint = options.revocationEndpoint;
-    // the refused tokens go back to the provider that issued them, and to no other host
     if (
       !endpoint ||
       options.cloud ||
@@ -1591,7 +1453,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     const collecting = this.#collecting(input.nonce);
     if (!collecting)
       throw new Error("this link was used already, or it lapsed — ask for a new one");
-    // the page admitted the browser; this holds whatever called
     if (!collecting.anyoneWithLink && !input.by?.member)
       throw new Error("only a member of the mind, signed in, may fill this form");
     let material: SecretMaterial;
@@ -1642,12 +1503,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     console.info({ event: "secret.approval-rule-configured", path, rule });
   }
 
-  /** THE REQUESTS THAT ARE HELD HERE, as every reader gets them: the page, the count of those
-   *  that wait, a member's approval and a wait call. A row ends with its day. It ends also once
-   *  its request can leave no more (../body-placement.ts `leavesAsRead`, the rule of `fetch`):
-   *  the secret was given again since the request was held to fill its body, or the secret names
-   *  a body field now for a request that was held to fill none. Such a row is deleted here, as
-   *  one whose day ended is: the same request, sent again, is a new one. */
   #heldRows(): HeldRow[] {
     const now = Date.now();
     const cell = this.#current()?.cell;
@@ -1656,28 +1511,12 @@ export class SecretDurableObject extends DurableObject<Env> {
       return leavesAsRead(held.fills, cell?.version, fieldsToFill(cell?.bodyFields, held));
     };
     const rows: HeldRow[] = [];
-    // its day first: the text of a row whose day ended is not read
     for (const [key, row] of this.ctx.storage.kv.list<HeldRow>({ prefix: "held:" }))
       if (row.until > now && canLeave(row.text)) rows.push(row);
       else this.ctx.storage.kv.delete(key);
     return rows;
   }
 
-  /** A PERSON'S GRANT THAT THE ITERATE CLOUD BROKERS, REFRESHED ON WORD. A refresh runs otherwise
-   *  only after the provider refused the token (the retry in `#fetchWithSecret`);
-   *  ../grant-refresh.ts says why such a grant needs one on word. The answer says what came of it:
-   *  - `refreshed`: the provider gave a new token, and the secret holds it;
-   *  - `failed`: the refresh did not end well, with the error's words. The secret is as it was:
-   *    a refused refresh deletes nothing, and the Cloud ends what the person connected;
-   *  - `failed` with `answerLost`: no decision of the provider came (../secrets.ts
-   *    `RefreshUnanswered`). One more try is made at once with the same token, unless the
-   *    answer was 429 or 504: the Cloud may hold the answer that was lost on its way here;
-   *  - `fresh`: a refresh on word brought new tokens within the last hour. A provider's refresh
-   *    token works once, and each refresh risks an answer that is lost: one is not spent for
-   *    nothing;
-   *  - `not-a-brokered-grant`: nothing is set here, or what is set is no such grant, or it holds
-   *    no refresh token, so nothing is there to refresh.
-   *  A refresh that runs already for a use is joined, never doubled. */
   async refreshGrant(path: string): Promise<SecretAnswer<GrantRefresh>> {
     this.#pathOf(path);
     const current = this.#current();
@@ -1691,12 +1530,9 @@ export class SecretDurableObject extends DurableObject<Env> {
       return { result: { outcome: "not-a-brokered-grant" }, facts: [] };
     const last = this.ctx.storage.kv.get<number>(GRANT_REFRESHED_AT) ?? 0;
     if (Date.now() - last < GRANT_FRESH_MS) return { result: { outcome: "fresh" }, facts: [] };
-    // A provider that gave no refresh token gave a token that does not end (a Slack workspace
-    // that does not rotate its tokens). A failure each day would say that a good grant is broken.
     const { material } = await this.#open(path, current);
     if (!isRecord(material) || typeof material.refreshToken !== "string")
       return { result: { outcome: "not-a-brokered-grant" }, facts: [] };
-    // the facts of a try whose answer was lost, kept for the answer of the try after it
     const lost: SecretFact[] = [];
     for (let tries = 1; ; tries += 1)
       try {
@@ -1720,8 +1556,6 @@ export class SecretDurableObject extends DurableObject<Env> {
       }
   }
 
-  /** `bodyFields`: the secret's own (iterate/api `SecretUses`). With a rule, a request that fills
-   *  one waits whatever the rule names (`fetch`), which the approvals page says in words. */
   async approvals(
     path: string,
   ): Promise<{ rule: ApprovalRule | null; held: HeldRow[]; bodyFields?: SecretBodyField[] }> {
@@ -1732,7 +1566,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     return { rule: this.#rule(), held, bodyFields: this.#current()?.cell.bodyFields };
   }
 
-  // A loosening needs a signed statement.
   async tightenRule(
     path: string,
     input: { rule: unknown; by: { userId: string; email: string } },
@@ -1757,7 +1590,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     };
   }
 
-  // A statement the auth Worker refused is a log line alone, since anyone can send one.
   async decide(path: string, envelope: Envelope): Promise<SecretAnswer<{ error?: string }>> {
     this.#pathOf(path);
     const verified = await this.env.AUTH.verify(envelope);
@@ -1787,7 +1619,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     if (statement.path !== path) return refuse(`the statement is about ${statement.path}`);
     if (!verified.signer.member)
       return refuse("only a member's key approves, rejects or changes a rule");
-    // as a sign-in asks: a passkey that checked nobody is anyone's who holds the device
     if (verified.signer.userVerified === false)
       return refuse("the passkey did not check that it is you, by a PIN, a fingerprint or a face");
     if (statement.type === RULE_CONFIGURED) {
@@ -1830,9 +1661,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     );
   }
 
-  // A call with new bytes is answered `held` at once, so the mind's log hears of it. The wait call
-  // names a digest; nothing else it carries is read. `fills`: what the secret fills in the
-  // request's body now. The answer's is what the request was held with.
   async #hold(
     path: string,
     request: Request,
@@ -1853,7 +1681,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     const key = `held:${digest}`;
     if (row.state === "waiting") {
       await this.#settled(digest, HOLD_MS);
-      // as every reader gets it (`#heldRows`): a row that ended while this call waited is no row
       row = find(digest);
       if (!row) throw ended(digest);
     }
@@ -1913,7 +1740,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     const rows = this.#heldRows();
     const kept = rows.find((held) => held.digest === digest);
     if (kept) return kept;
-    // each row keeps a body of up to `HELD_BODY_LIMIT` for a day
     if (rows.filter((held) => held.state === "waiting").length >= MAX_WAITING)
       throw new HeldAnswer(
         429,
@@ -1966,11 +1792,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     this.#waiting.delete(digest);
   }
 
-  // Every refusal goes to the caller, never to the destination: a 403 when the vault's own rules
-  // refuse the request as it is written (the pin, the placement, a secret that is not set), and a
-  // 502 when a refresh the request needed failed at its provider. A 403 is the caller's to fix, so
-  // it is no error line in the Workers' logs; a failed refresh is one. A substituted value is cut
-  // out of the answer's headers; the body goes back as the host sent it.
   override async fetch(incoming: Request): Promise<Response> {
     const path = this.#pathOf(incoming.headers.get(SECRET_USE_HEADER) ?? "");
     const headers = new Headers(incoming.headers);
@@ -1981,17 +1802,12 @@ export class SecretDurableObject extends DurableObject<Env> {
     const facts: SecretFact[] = [];
     const lent: Facts = [];
     const substituted = new Set<string>();
-    // whether this request's body holds the value, and whether the request was sent
     let bodyFilled = false;
     let dispatched = false;
     const answered = (response: Response, own?: VaultAnswerKind) =>
       answerOf(response, [{ path, events: facts }, ...lent], substituted, own);
-    // An ask of the Cloud uses no value of the secret: nothing is substituted or pinned. It is
-    // still a request that the secret's connection makes, so the secret's rule holds it as any
-    // other. Asked of the request that is sent: a wait call sends the stored text.
     const stack = this.#stackSecret(path);
     const askFor = (sent: Request) => {
-      // a secret that the stack made has no connection: whatever this object stored is not read
       const connected = stack ? undefined : this.#current()?.cell.refresh;
       return askOf(
         sent,
@@ -2001,23 +1817,17 @@ export class SecretDurableObject extends DurableObject<Env> {
       );
     };
     let held: { digest: string; release?: () => void; fills?: HeldFills } | undefined;
-    // read below, and only for a rule that names strings of the body
     let body: string | null = null;
     const upgrades = upgradesOf(request);
     let proxied: string | undefined;
-    // cancelled on a refusal: workerd reports a body a Durable Object left unread
     let unread: Request | undefined;
-    // the request's copy for its one retry after a refresh: it holds the other half of the body
     let retry: Request | null = null;
-    // The pin is checked at every read: after a refresh it may have moved.
-    // `version`: of the stored cell. A refresh keeps it; a value that is given again has a new one.
     const read = async (): Promise<
       | { nonce: string; version: number; record: SecretRecord }
       | { nonce: string; proxy: SecretProxy; proxied: string }
       | null
     > => {
       proxied = undefined;
-      // a secret that the stack made is the config's, and one that it did not make is not set
       const current = stack ? undefined : this.#current();
       const held = stack
         ? "record" in stack && {
@@ -2032,7 +1842,6 @@ export class SecretDurableObject extends DurableObject<Env> {
           };
       if (!held) return null;
       if (!originPinned(request.url, held.urls)) throw pinRefusal(path, request.url, held.urls);
-      // only a stored cell goes by proxy: a secret that the stack made never does
       if (current?.cell.byProxy) {
         if (secretPathsIn(request.url).length)
           throw new SecretRefused(
@@ -2043,7 +1852,6 @@ export class SecretDurableObject extends DurableObject<Env> {
           throw new SecretRefused(
             `itx.fetch: ${path} goes by proxy, and ${target.hostname} is no host to send it to`,
           );
-        // `proxiedUrlOf` cuts the href at the origin's length, and the origin leaves out userinfo
         if (target.username || target.password)
           throw new SecretRefused(
             `itx.fetch: ${path} goes by proxy, and a use by proxy takes no credentials in its URL: send them in a header`,
@@ -2057,8 +1865,6 @@ export class SecretDurableObject extends DurableObject<Env> {
         throw new SecretRefused(
           `itx.fetch: the secret ${path} is a signing key: it signs (signStatement) and is never sent`,
         );
-      // a secret placed in headers alone is never spliced into a URL, where a host may log it,
-      // redirect with it or quote it back
       if (record.placement === "header" && secretPathsIn(request.url).length)
         throw new SecretRefused(placementRefusal(path));
       return { nonce: held.nonce, version: current?.cell.version ?? 0, record };
@@ -2077,14 +1883,11 @@ export class SecretDurableObject extends DurableObject<Env> {
         status,
         ...(held && { digest: held.digest }),
         proxy: proxied,
-        // only of a request that left: a refusal after the fill sent the value nowhere
         ...(bodyFilled && dispatched && { inBody: true as const }),
       },
     });
-    // `nonce`: a use by proxy leaves only for the cell it read
     const send = async (outbound: Request, retried: boolean, nonce?: string) => {
-      // No await from here to the dispatch: a rule set while this request was being prepared (a
-      // refresh can take seconds) holds it too.
+      // No await from here to dispatch: re-check rules/nonce atomically before releasing.
       if (nonce && this.#current()?.cell.nonce !== nonce)
         throw new HeldAnswer(
           409,
@@ -2092,15 +1895,6 @@ export class SecretDurableObject extends DurableObject<Env> {
           `itx.fetch: ${path} was set again while this request was being signed for its proxy; send it again`,
         );
       const ruleNow = this.#rule();
-      // WITH A RULE, WHAT SAYS WHAT A REQUEST IS LEAVES AS THE RULE READ IT. A rule reads a
-      // request as it is written, and a placeholder in a header is a field of the secret by now.
-      // So two things are read once more, of the request that leaves: whether it opens a
-      // WebSocket, where no rule reads what the socket then carries, and the methods that a
-      // host may take it for (`methodsOf`). A request that arrives under a rule with a
-      // placeholder in such a header is refused there, before a member is asked; here the same
-      // holds for a rule that was set since, and for a request that waited. The rest of what a
-      // rule reads cannot change: no placeholder moves a host, a path with one is never a free
-      // path, and a body that is filled always waits.
       if (ruleNow && upgradesOf(outbound)) throw new SecretRefused(noWebSocket(path));
       if (ruleNow && JSON.stringify(methodsOf(outbound)) !== JSON.stringify(methodsOf(request)))
         throw new SecretRefused(noPlaceholder(path, "a header that names another method"));
@@ -2116,7 +1910,6 @@ export class SecretDurableObject extends DurableObject<Env> {
         );
       held?.release?.();
       if (held) held.release = undefined;
-      // the record no mind can drop, written before the request leaves
       console.info({
         event: "secret.used",
         path,
@@ -2135,16 +1928,7 @@ export class SecretDurableObject extends DurableObject<Env> {
     try {
       unread = request;
       let ask = askFor(request);
-      // an ask goes to the Cloud, outside the secret's pinned hosts: no value is read for it
       let stored = ask ? null : await read();
-      // A REQUEST THAT FILLS ONE OF THE SECRET'S BODY FIELDS (../body-placement.ts): few are. Its
-      // body is read first, within the limit of a held request, and one with no place to fill
-      // is refused before a member is asked about it. (What the placeholder names is asked when
-      // the request leaves: another secret's is held first, and refused then.) From here on the
-      // body is its parse written again, and its content type the one type that it names:
-      // as it will leave but for the value, so a rule reads, a member approves and the host
-      // gets one text. The caller sends the body as slowly as it likes, so the secret is read
-      // again after it: one that was deleted or given again meanwhile sends nothing.
       let fills: HeldFills | undefined;
       const fillable =
         stored && "record" in stored && !waitFor
@@ -2166,13 +1950,9 @@ export class SecretDurableObject extends DurableObject<Env> {
         if (!stored || !("record" in stored) || stored.version !== fills.version)
           throw new HeldAnswer(409, "refused", givenAgain(path));
       }
-      // A wait call is held whatever the rule says now: what it may send is the stored text alone.
       const rule = this.#rule();
       if (stored && "proxy" in stored && (rule || waitFor))
         throw new SecretRefused(`itx.fetch: ${proxyHoldsNoRule(path)}`);
-      // As it is written, before a member is asked: a WebSocket, and a placeholder in a header
-      // that says what the request is. No rule can read what such a header will say, and an
-      // approval of the request could never send it. `send` reads both again as it leaves.
       if (rule && upgrades) throw new SecretRefused(noWebSocket(path));
       const filled =
         rule &&
@@ -2180,7 +1960,6 @@ export class SecretDurableObject extends DurableObject<Env> {
           headerNamesASecret(request.headers.get(name) || ""),
         );
       if (filled) throw new SecretRefused(noPlaceholder(path, `its ${filled} header`));
-      // (a request that fills waits whatever its body holds: nothing to read for)
       if (
         (stored || ask) &&
         !waitFor &&
@@ -2189,12 +1968,6 @@ export class SecretDurableObject extends DurableObject<Env> {
         ruleNames(rule, methodsOf(request), request.url)
       )
         body = await bodyTextOf(request);
-      // WITH A RULE, THE VALUE GOES INTO A BODY ONLY IN A REQUEST THAT A MEMBER APPROVED, whatever
-      // the rule names (`fills`): a host that shows the value back gives it to the mind's code,
-      // which could then send what the rule holds with no secrets Worker between. The request
-      // is held with the fields that it fills and the secret's version, and leaves only so
-      // (below). `send` refuses a filled body that this did not hold: one of a rule that was
-      // set after this.
       if (
         (stored || ask) &&
         (waitFor || (rule && (fills || ruleMatches(rule, methodsOf(request), request.url, body))))
@@ -2211,19 +1984,16 @@ export class SecretDurableObject extends DurableObject<Env> {
       if (stored && "proxy" in stored) {
         unread = await this.#byProxy(request, stored.proxy, stored.proxied, upgrades, lent);
         substituted.add(unread.headers.get(ITERATE_STATEMENT_HEADER) ?? "");
-        // a mind with no key sent its meld's token in the statement's place
         if (configOf(this.env).identity === "simple")
           substituted.add(bearerOf(unread.headers.get("authorization")));
         return answered(await send(unread, false, stored.nonce));
       }
       if (ask) {
-        // a request that was held to fill a body is no ask: the secret was connected anew since
         if (held?.fills) throw new HeldAnswer(409, "refused", givenAgain(path));
-        // every header that names the secret is taken off: the Cloud gets no placeholder
         const bare = new Headers(request.headers);
         for (const [name, value] of request.headers)
           if (headerNamesASecret(value)) bare.delete(name);
-        // no await from the mark to the dispatch, as in `send`
+        // No await between release and dispatch.
         held?.release?.();
         if (held) held.release = undefined;
         console.info({
@@ -2242,7 +2012,6 @@ export class SecretDurableObject extends DurableObject<Env> {
         return answered(response);
       }
       let valued = stored;
-      // Refused here too, not only at egress: this object is the boundary that holds the bytes.
       const resolve = (named: string, field: string | undefined) => {
         if (named !== path)
           throw new SecretRefused(
@@ -2252,7 +2021,6 @@ export class SecretDurableObject extends DurableObject<Env> {
         if (refreshOnly) throw new SecretRefused(`itx.fetch: ${refreshOnly}`);
         return valued?.record.material || null;
       };
-      // The cast: workers-types' Request<Cf> against the bare Request the pure half takes.
       retry = valued?.record.refresh ? (request.clone() as unknown as Request) : null;
       const refreshed = async () => {
         try {
@@ -2266,30 +2034,17 @@ export class SecretDurableObject extends DurableObject<Env> {
           return cause instanceof Error ? cause : new Error(String(cause));
         }
       };
-      // An access token whose material says that it has ended is refreshed before the request
-      // goes: a provider may answer an ended token with a status that starts no refresh here. A
-      // refresh that fails is in the facts, and the request goes once with what the secret holds:
-      // its answer starts no second refresh.
       let refreshFailed = false;
       if (retry && valued && accessTokenEnded(valued.record.material)) {
         refreshFailed = Boolean(await refreshed());
         valued = await readValue();
       }
-      // At most two attempts: a mintable miss, or a 401 or a status that the refresh names from
-      // the pinned host, mints, then one retry.
       for (let attempt = 0; ; attempt += 1) {
         const last = attempt > 0 || !retry || !valued || refreshFailed;
         let outbound: Request;
         try {
-          // the body first, by the request's headers as written: a placeholder is no content type
           let written = attempt ? retry! : request;
           const toFill = fieldsToFill(valued?.record.bodyFields, request);
-          // A REQUEST LEAVES WITH WHAT ITS FIRST READ FOUND, OR NOT AT ALL
-          // (../body-placement.ts `leavesAsRead`): some fields to fill, from one version of the
-          // secret, or none. For a request that waited, that is what a member approved. A held
-          // request that can leave no more is held no more (`#heldRows`), so this refuses only
-          // a request whose secret was given again while the request was on its way: while its
-          // body arrived, during a refresh, or right after a member's approval.
           if (!leavesAsRead(held ? held.fills : fills, valued?.version, toFill))
             throw new HeldAnswer(409, "refused", givenAgain(path));
           if (toFill.length) {
@@ -2312,7 +2067,6 @@ export class SecretDurableObject extends DurableObject<Env> {
           valued = await readValue();
           continue;
         }
-        // the body is this request's now: a refusal in `send` cancels it there
         unread = outbound;
         const response = await send(outbound, attempt > 0);
         const starts = !last && this.#startsRefresh(response.status, valued?.record.refresh);
@@ -2328,14 +2082,8 @@ export class SecretDurableObject extends DurableObject<Env> {
           : error instanceof RefreshFailedRefusal
             ? 502
             : 403;
-      // only a use that was dispatched names the digest of the request that waited
       held = undefined;
-      // Each body that nothing reads any more is cancelled: of the request that holds the
-      // caller's body now, and of its copy for the retry. By the Streams standard the cancel of
-      // one half of a copied body settles only with the other's. So the cancels are awaited
-      // when they will settle: there is no copy, or both halves are cancelled here. One half
-      // alone is cancelled with no wait: a host that took the other half may never end it, and
-      // nothing below depends on the cancel.
+      // Only await stream cancels when there is no tee'd copy or both halves are cancelled here.
       const unreadBodies = [unread, retry].flatMap(
         (left) => (left && !left.bodyUsed && left.body) || [],
       );
@@ -2361,7 +2109,6 @@ export class SecretDurableObject extends DurableObject<Env> {
   }
 
   #statementFor(mind: string, method: string, proxied: string): Promise<string> {
-    // any fault of the stack's in signing, the auth Worker's RPC included, is a 503, reported
     const unsigned = (error: unknown) => {
       reportIssue("secret-proxy.statement-unsigned", error, { mind });
       return new HeldAnswer(
@@ -2377,7 +2124,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     const from = configOf(this.env).controlPlaneHostname;
     return this.#statements(sign, { from, mind, method, url: proxied }).catch((error: unknown) => {
       if (error instanceof HeldAnswer) throw error;
-      // the memo's length check alone is a 414
       if (errorCode(error) === "INVALID_INPUT")
         throw new HeldAnswer(
           414,
@@ -2388,8 +2134,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     });
   }
 
-  /** A use by proxy as it goes to the proxy: no header that names a secret, the statement added,
-   *  the body streamed unread (nothing signs it). */
   async #byProxy(
     request: Request,
     proxy: SecretProxy,
@@ -2400,8 +2144,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     const headers = signedRequestHeaders(request.headers);
     for (const [name, value] of request.headers)
       if (headerNamesASecret(value)) headers.delete(name);
-    // A MIND WITH NO KEY signs nothing: its meld with the proxy's mind says who asks, as a
-    // bearer. A credential of the request's own in that header cannot go beside it.
     if (configOf(this.env).identity === "simple") {
       if (headers.has("authorization"))
         throw new SecretRefused(
@@ -2416,22 +2158,18 @@ export class SecretDurableObject extends DurableObject<Env> {
         ITERATE_STATEMENT_HEADER,
         await this.#statementFor(proxy.mind, request.method, proxied),
       );
-    // workerd refuses a body on a GET or a HEAD (as iterate-context-durable-object.ts rebuilds one)
     const bodyless = request.method === "GET" || request.method === "HEAD";
     return new Request(proxied, {
       method: request.method,
       headers,
       body: bodyless ? null : request.body,
-      // not for an upgrade, whose socket outlives the request that opened it
+      // Omit signal on WebSocket upgrades so the socket can outlive the handshake.
       signal: upgrades ? undefined : request.signal,
-      // Node (undici) needs it for a streamed body; RequestInit does not declare it
+      // Node/undici requires duplex for streamed bodies; RequestInit omits it.
       duplex: "half",
     } as RequestInit);
   }
 
-  /** Whether an answer's status starts a refresh: a 401, or a status that the secret's refresh
-   *  names, once in `STATUS_REFRESH_MS`. The time is kept before the refresh runs: a refresh
-   *  that the provider refuses is not asked again by each request that follows. */
   #startsRefresh(status: number, refresh: SecretRefresh | null | undefined): boolean {
     if (status === 401) return true;
     if (!refresh?.statuses?.includes(status)) return false;
@@ -2454,8 +2192,7 @@ export class SecretDurableObject extends DurableObject<Env> {
     return promise;
   }
 
-  // A stale mint must never resurrect material a write replaced: the cell's nonce fences it. A mint
-  // is sealed at the same version.
+  // Nonce fences stale refreshes from overwriting a newer write.
   async #doRefresh(path: string, nonce: string): Promise<SecretFact[]> {
     const current = this.#current();
     if (current?.cell.nonce !== nonce) return [];
@@ -2476,7 +2213,6 @@ export class SecretDurableObject extends DurableObject<Env> {
           accessToken: await this.#githubInstallationToken(path, refresh, record, pinnedDispatch),
         };
       else if (refresh.kind === "worker")
-        // The cast: the generated `ctx.exports` types do not see ../worker.ts's entrypoints.
         next = await runExchangeCode({
           loader: this.env.LOADER,
           pinnedOutbound: (
@@ -2490,13 +2226,10 @@ export class SecretDurableObject extends DurableObject<Env> {
           material: record.material,
         });
       else if (provenanceRefusal(refresh.tokenEndpoint, urls))
-        // a record older than the rule: the scope answer would be another host's word
         throw new Error(
           `${refresh.kind}: ${provenanceRefusal(refresh.tokenEndpoint, urls)}: the grant is not refreshed. Connect again.`,
         );
       else if (refresh.client && "stack" in refresh.client)
-        // A grant through the stack's own client at Cloudflare: the stack holds no such client's
-        // secret, so it cannot refresh. A member connects again.
         throw new Error(
           "this grant went through the stack's own OAuth client at Cloudflare, which the stack no longer has: connect again (the default template's cloudflareConnect)",
         );
@@ -2519,7 +2252,6 @@ export class SecretDurableObject extends DurableObject<Env> {
         [
           {
             type: "events.iterate.com/secret/refreshed",
-            // `answerLost` on every failed refresh: false says that the provider refused
             payload: { kind: refresh.kind, ok: false, error: message, answerLost },
           },
         ],
@@ -2530,7 +2262,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     const before = this.#current();
     if (before?.cell.nonce !== nonce) return [];
     const cell = await this.#sealCell(path, { ...record, material: next }, before.cell.version);
-    // again, after the seal awaited
     const now = this.#current();
     if (now?.cell.nonce !== nonce) return [];
     this.ctx.storage.kv.put<Current>("current", { ...now, cell });
@@ -2543,22 +2274,17 @@ export class SecretDurableObject extends DurableObject<Env> {
     ];
   }
 
-  // `appId` and `privateKey` may each be a placeholder naming another secret, read at every mint as
-  // a client secret is.
   async #githubInstallationToken(
     path: string,
     refresh: Extract<SecretRefresh, { kind: "github-app-installation" }>,
     record: SecretRecord,
     pinnedDispatch: (request: Request) => Promise<Response>,
   ): Promise<string> {
-    // iterate Cloud's App key stays at the Cloud, which mints the token
     if ("cloud" in refresh.client) {
       const { cloud, origin } = refresh.client;
       const client = await cloudClientOf(origin, cloud);
       const { installationTokenEndpoint } = client;
       if (!installationTokenEndpoint) throw new Error(`${refresh.kind}: ${cloud} is no GitHub App`);
-      // here and not at `set`, so it holds for every cell, an imported one too, and asks nothing
-      // of the Cloud before a write takes its version
       const refusal = cloudPinRefusal(record.urls, client);
       if (refusal) throw new Error(`${refresh.kind}: ${refusal}`);
       const minted = await this.#brokered(
@@ -2605,7 +2331,6 @@ export class SecretDurableObject extends DurableObject<Env> {
   }
 }
 
-// A hostile mind may set it to anything: shown as a claim, never checked.
 function claimedOrigin(cause: string | null): string | undefined {
   if (!cause) return undefined;
   try {
@@ -2617,7 +2342,7 @@ function claimedOrigin(cause: string | null): string | undefined {
         .replace(/ ~\S+$/, "")
         .slice(0, 200);
   } catch {
-    // not the kernel's JSON
+    // ignore non-JSON cause
   }
   return cause.slice(0, 200);
 }
@@ -2629,7 +2354,6 @@ const sentBefore = (digest: string) =>
     `itx.fetch: this request (${digest}) was approved and sent once already; identical bytes are sent once`,
   );
 
-// the proxy's URL, then the target's host, path and query (an empty `?` kept)
 const proxiedUrlOf = (proxy: SecretProxy, target: URL) => {
   const written = new URL(target);
   written.hash = "";
@@ -2646,26 +2370,21 @@ const unopened = (path: string) =>
 const tooLarge = (path: string) =>
   `itx.fetch: a request with ${path} waits for approval, and its body may be at most ${HELD_BODY_LIMIT / 1024 / 1024} MiB`;
 
-/** Whether a request asks for a WebSocket, as the runtime reads its `Upgrade` header: this one
- *  word in any letter case, and nothing else in the value. A value such as `websocket, h2c`
- *  leaves as a plain request with no `Upgrade` header (local workerd, measured 2026-11-21). */
 const upgradesOf = (request: { headers: Headers }) =>
   request.headers.get("upgrade")?.toLowerCase() === "websocket";
 
 const noWebSocket = (path: string) =>
   `itx.fetch: ${path} has an approval rule, so it opens no WebSocket`;
 
-/** `where`: the header that would be filled, as the caller reads it. */
 const noPlaceholder = (path: string, where: string) =>
   `itx.fetch: ${path} has an approval rule, which reads a request as it is written: ${where} takes no placeholder`;
 
-/** A request whose body the secret fills, and a secret that is no longer the one it was for. */
 const givenAgain = (path: string) =>
   `itx.fetch: ${path} was given again or deleted since this request arrived, and its value goes into this request's body; send the request again`;
 
 const bearerOf = (authorization: string | null) => authorization?.replace(/^Bearer /, "") ?? "";
 
-// `VAULT_ANSWER_HEADER` is the vault's alone: an upstream's copy goes. A 101 keeps its socket.
+// Strip any upstream VAULT_ANSWER_HEADER; preserve WebSocket on 101.
 function answerOf(
   response: Response,
   facts: Facts,
@@ -2680,7 +2399,7 @@ function answerOf(
     if (name === VAULT_ANSWER_HEADER) continue;
     let clean = value;
     for (const secret of secrets)
-      // a shorter value would cut ordinary text, a length or a date, out of a header
+      // Skip short secrets so ordinary header tokens/dates are not redacted.
       if (secret.length >= 8)
         for (const spelling of [secret, encodeURIComponent(secret)])
           clean = clean.replaceAll(spelling, "[redacted]");
@@ -2706,8 +2425,7 @@ function answerOf(
 
 const UPSTREAM_ANSWER_MS = 50_000;
 
-// No redirect is followed: it would carry a substituted secret to another origin. The runtime's own
-// error quotes the URL, which may carry the secret. No abort signal: an upgrade's socket outlives it.
+// Never follow redirects (could leak secret to another origin) or quote the raw error (may quote URL).
 const dispatch = async (request: Request, place = "the pinned host"): Promise<Response> => {
   const { origin } = new URL(request.url);
   let overdue: ReturnType<typeof setTimeout> | undefined;
@@ -2728,10 +2446,8 @@ const dispatch = async (request: Request, place = "the pinned host"): Promise<Re
       }),
     ]);
   } catch (error) {
-    // The origin and the error's code, when it has one. The error's own text may quote the URL.
     console.error({ event: "secret.send-failed", origin, code: errorCode(error) });
     const unreachable = `itx.fetch: ${place} ${origin} could not be reached`;
-    // a proxy's failure is a gateway's
     throw place === "the pinned host"
       ? new SecretRefused(unreachable)
       : new HeldAnswer(502, "refused", unreachable);
@@ -2740,7 +2456,6 @@ const dispatch = async (request: Request, place = "the pinned host"): Promise<Re
   }
 };
 
-/** An attempt's end with no secret set, as a fact on the secret's log. */
 function oauthEnded(nonce: string, status: "declined" | "failed", error: string): SecretFact {
   return { type: "events.iterate.com/secret/oauth-ended", payload: { nonce, status, error } };
 }

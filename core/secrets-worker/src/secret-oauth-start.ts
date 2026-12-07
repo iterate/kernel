@@ -9,8 +9,6 @@ import { secretsEqual, sha256Hex } from "./secrets.ts";
 
 export const SECRET_OAUTH_START_PATH = "/secrets/oauth/start";
 
-// `__Host-itx-`: only the platform's own pages set it. Named by the start, the secret and the
-// attempt, so concurrent starts never overwrite each other.
 const startCookieNameOf = async (start: string, path: string, nonce: string) =>
   `__Host-itx-oauth-start-${(await sha256Hex(JSON.stringify([start, path, nonce]))).slice(0, 16)}`;
 const cookieAttributes = "HttpOnly; Secure; SameSite=Lax; Path=/";
@@ -38,12 +36,7 @@ type StartTarget = {
   use: Parameters<typeof useLines>[0];
   anyoneWithLink: boolean;
   straightToProvider?: true;
-  // For a client of iterate Cloud's: the provider's `state` is this URL as base64url, a dot, then
-  // the attempt's own state, which iterate Cloud's callback relies on.
   returnTo?: string;
-  // And iterate Cloud's own page, where the person confirms once, before the provider: it says
-  // which deployment gets access, and to which accounts when the link names them (`?accounts=`;
-  // internal-packages/cloud-clients `begin`). This page is then not shown.
   beginAt?: string;
 };
 
@@ -64,12 +57,7 @@ export async function secretOAuthStart(
   const given = url.searchParams.get("start");
   const began = !!given && (await startedHere(request, given, path, nonce));
   const start = began ? given : base64url(crypto.getRandomValues(new Uint8Array(16)));
-  // as long as an attempt may live: secret-oauth.ts SECRET_OAUTH_TTL_MS
   const bound = `${await startCookieNameOf(start, path, nonce)}=${start}; ${cookieAttributes}; Max-Age=3600`;
-  // ONE PAGE TO CONFIRM ON: this one, the Cloud's (`beginAt`) or the provider's
-  // (`straightToProvider`; core/lib/src/api.ts says when). For the other two, this browser is bound
-  // to the attempt here and goes straight on. Neither knows how the mind will use the secret, so an
-  // unusual use is said here first.
   const unusual = useLines(target.use, false);
   const confirmedElsewhere = !!target.beginAt || target.straightToProvider === true;
   if (!began && (!confirmedElsewhere || unusual)) {

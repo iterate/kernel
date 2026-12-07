@@ -18,10 +18,9 @@ export class PinnedOutbound extends WorkerEntrypoint<EgressGatewayEnv, { urls: s
         headers: { [REFUSED_HEADER]: origin },
       });
     console.info({ event: "secret.exchange-request", origin });
-    // an exchange carries the secret's material: it leaves as every request of the vault does
     const response = await fetchLeavingTheStack(this.env, request, { redirect: "manual" });
     if (!response.headers.has(REFUSED_HEADER)) return response;
-    // an upstream's own copy of the header must not fail its secret's refresh
+    // Strip upstream's own copy so it cannot trigger a false pin-refusal.
     const headers = new Headers(response.headers);
     headers.delete(REFUSED_HEADER);
     return new Response(response.body, { status: response.status, headers });
@@ -47,7 +46,6 @@ for (const method of Object.keys(console)) console[method] = () => {};
 addEventListener("unhandledrejection", (event) => event.preventDefault());
 `;
 
-// Answers a value, never a throw.
 const JAIL = `
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { refused, pinnedFetch } from "./prelude.js";
@@ -81,13 +79,10 @@ const EXCHANGE_LIMITS = { cpuMs: 1_000, subRequests: 16 };
 
 const JAIL_COMPATIBILITY_FLAGS = ["no_nodejs_compat", "no_nodejs_compat_v2"];
 
-// Part of every jail's id.
 const JAIL_CODE = [COMPATIBILITY_DATE, JAIL_COMPATIBILITY_FLAGS, EXCHANGE_LIMITS, JAIL, PRELUDE];
 
-// The Error's message holds no string of the material.
 export async function runExchangeCode(input: {
   loader: WorkerLoader;
-  // the code's whole egress
   pinnedOutbound: Fetcher;
   context: string;
   urls: string[];
@@ -95,8 +90,7 @@ export async function runExchangeCode(input: {
   material: SecretMaterial;
 }): Promise<Record<string, unknown>> {
   const { urls, source, material } = input;
-  // Every distinct id is a billed Dynamic Worker. Worker Loader rebuilds an isolate under the same
-  // id after a deploy, so the id never names the deployment.
+  // Never include deployment id: each distinct id is a billed Dynamic Worker.
   const id = `secret-exchange:${await sha256Hex(JSON.stringify([JAIL_CODE, input.context, urls, source]))}`;
   const worker = input.loader.get(id, () => ({
     compatibilityDate: COMPATIBILITY_DATE,

@@ -1,17 +1,3 @@
-// acts-gate.ts — THE GATE FOR ACTS THAT ARE NOT A SECRET'S REQUEST: a mail, and a call of a named
-// verb (iterate/acts). One object for the whole mind. It keeps the rules, the switch that says
-// whether rules still change with no signature, the rules an agent proposed, and each held act as
-// one exact text. A secret's request with a rule is held by the secret's own object
-// (./secret/durable-object.ts), in the same way.
-//
-// WHO ASKS. The boundary, before it sends a mail: so a mail is held even from a mind Worker
-// that is hostile. The kernel, before it runs a verb a rule names: so a verb is held from the
-// mind's agents and loaded code, and not from a mind Worker that is itself hostile, which holds
-// the stub it would call.
-//
-// OPEN AT BIRTH. Until a member locks the gate with a signed statement, a member's session and the
-// mind's own code set, loosen and remove rules with no signature. Locked, a member's session may
-// only tighten, the mind's code may only propose, and anything else is a member's signed statement.
 import { DurableObject } from "cloudflare:workers";
 import {
   ACT_APPROVED,
@@ -41,10 +27,8 @@ import { ApprovalRule } from "./approval.ts";
 import type { Env } from "./env.ts";
 import type { Signer } from "./secret/contract.ts";
 
-/** The one object's name. */
 export const GATE = "gate";
 
-/** `from` is the caller's claim of where the act began: never checked. */
 export type HeldAct = {
   digest: string;
   text: string;
@@ -56,10 +40,6 @@ export type HeldAct = {
   reason?: string;
 };
 
-/** A RULE FOR A REQUEST WITH A SECRET, AS THE MIND'S CODE PROPOSES IT: the secret's path, and the
- *  rule as a member would save it (./approval.ts `ApprovalRule`). The gate keeps it beside the
- *  proposed rules for acts and puts it in force never: a member signs it as the secret's own rule
- *  (the secret's object, `decide`), and only then it holds a request. */
 export type ProposedSecretRule = ApprovalRule & { secret: string };
 export const isSecretRule = (rule: ActRule | ProposedSecretRule): rule is ProposedSecretRule =>
   "secret" in rule;
@@ -71,7 +51,6 @@ export type ProposedRule = {
   at: number;
 };
 
-/** Who changes the rules with no signature: a member's session on the page, or the mind's code. */
 export type RuleWriter = { member: { userId: string; email: string } } | { mind: string };
 
 export type GateFacts = GateAnswer["facts"];
@@ -79,14 +58,10 @@ export type GateState = {
   locked: boolean;
   rules: ActRule[];
   proposed: ProposedRule[];
-  /** What waits, or was approved and is not done yet. `waited`: a caller waits for it now. */
   held: (HeldAct & { waited: boolean })[];
 };
-/** `run`: the ids of acts a member approved whose caller stopped waiting. The mind does them now:
- *  `approved(id)` gives each one's text. */
 export type GateDecision = { error?: string; run?: string[] };
 
-// As a secret's hold: a caller waits five minutes, and the act stays approvable for a day.
 const HOLD_MS = 5 * 60_000;
 const KEPT_MS = 24 * 60 * 60_000;
 const MOST_WAITING = 50;
@@ -108,8 +83,6 @@ export class ActsGate extends DurableObject<Env> {
     };
   }
 
-  /** WHAT THE GATE SAYS OF AN ACT (iterate/acts `GateAnswer`). The first sight of an act a rule
-   *  holds answers `held` at once, so the mind's log hears of it. A call with `wait` then waits. */
   async act(input: {
     text: string;
     from?: string;
@@ -128,12 +101,9 @@ export class ActsGate extends DurableObject<Env> {
     const digest = await sha256Hex(text);
     const key = `held:${digest}`;
     let row = this.#held().find((held) => held.digest === digest);
-    // The config's own act that no rule holds for it is free, and leaves what waits as it is: the
-    // same text may wait for an agent that sent it.
     if (input.byConfig && !this.#rules().some((rule) => ruleHolds(rule, act, true)))
       return { state: "free", facts: [] };
     const ruled = this.#rules().some((rule) => ruleHolds(rule, act));
-    // the rules as they are now: a rule taken away frees what waited under it
     if (row?.state === "waiting" && !ruled) {
       this.ctx.storage.kv.delete(key);
       row = undefined;
@@ -193,16 +163,13 @@ export class ActsGate extends DurableObject<Env> {
     return { state: "go", digest, facts: [] };
   }
 
-  /** An act a member approved that is not done yet, for the mind to do: null when it is none. */
   async approved(digest: string): Promise<{ digest: string; text: string; from?: string } | null> {
     const row = this.#held().find((held) => held.digest === digest);
     if (row?.state !== "approved") return null;
     return { digest, text: row.text, from: row.from };
   }
 
-  /** AN APPROVED MAIL THAT DID NOT GO: the boundary's, when the mail service refused the mail the
-   *  gate let go. The member's yes stands again, so the same mail goes when it is sent again. A
-   *  verb gets no approval back: one that failed may have acted. */
+  // Only mail approvals are restored on delivery failure; a verb may already have acted.
   async notDone(digest: string): Promise<void> {
     const key = `held:${digest}`;
     const row = this.ctx.storage.kv.get<HeldAct>(key);
@@ -212,8 +179,6 @@ export class ActsGate extends DurableObject<Env> {
     console.info({ event: "approval.act-given-back", digest });
   }
 
-  /** The rules, changed with no signature: by anyone while the gate is open, and by a member's
-   *  session when the change only holds more. */
   async setRules(input: {
     rules: unknown;
     by: RuleWriter;
@@ -236,7 +201,6 @@ export class ActsGate extends DurableObject<Env> {
     return { rules, facts: factsOf({ type: RULE_SET, payload: { rules, by: input.by } }) };
   }
 
-  /** A rule the mind's code asks for. It is no rule until a member signs it. */
   async propose(input: {
     rule: unknown;
     from?: string;
@@ -267,8 +231,6 @@ export class ActsGate extends DurableObject<Env> {
     };
   }
 
-  /** A member signed a secret's rule that names a proposal (the secret's own object took the
-   *  statement): the proposal is done when it was for that secret and is that rule. */
   async proposalTaken(id: string, secret: string, rule: unknown): Promise<{ facts: GateFacts }> {
     const proposal = this.ctx.storage.kv.get<ProposedRule>(`proposed:${id}`);
     if (!proposal || !isSecretRule(proposal.rule) || proposal.rule.secret !== secret)
@@ -278,8 +240,6 @@ export class ActsGate extends DurableObject<Env> {
     if (!signed.success || JSON.stringify(signed.data) !== JSON.stringify(proposed))
       return { facts: [] };
     this.ctx.storage.kv.delete(`proposed:${id}`);
-    // the rule's own fact, with its signature, is on the secret's log: this one says that the
-    // proposal is open no more
     return {
       facts: factsOf({
         type: RULE_PROPOSAL_SIGNED,
@@ -288,8 +248,6 @@ export class ActsGate extends DurableObject<Env> {
     };
   }
 
-  /** A member says no to a proposed rule, with the session alone: nothing was in force, and
-   *  nothing is let through. Answers no fact for a proposal that is not there. */
   async rejectProposal(input: {
     id: string;
     by: { userId: string; email: string };
@@ -306,8 +264,6 @@ export class ActsGate extends DurableObject<Env> {
     };
   }
 
-  /** A member's signed statement: an approval or a rejection of held acts, the rules, or the lock.
-   *  A statement the auth Worker refused is a log line alone, since anyone can send one. */
   async decide(envelope: Envelope): Promise<{ result: GateDecision; facts: GateFacts }> {
     const verified = await this.env.AUTH.verify(envelope);
     if ("refused" in verified) {
@@ -336,7 +292,6 @@ export class ActsGate extends DurableObject<Env> {
       return refuse(`the statement is about ${statement.path}, not ${APPROVALS_CONTEXT}`);
     if (!verified.signer.member)
       return refuse("only a member's key approves, rejects, changes a rule or locks");
-    // as a sign-in asks: a passkey that checked nobody is anyone's who holds the device
     if (verified.signer.userVerified === false)
       return refuse("the passkey did not check that it is you, by a PIN, a fingerprint or a face");
     if (statement.type === GATE_LOCKED || statement.type === GATE_UNLOCKED) {
@@ -351,8 +306,6 @@ export class ActsGate extends DurableObject<Env> {
         return refuse(error instanceof Error ? error.message : String(error));
       }
       this.#setRules(rules);
-      // the proposal this takes up, when the page named one: the fact names it, so that a reader
-      // of the log knows which proposals are open
       const proposal = statement.payload?.proposal;
       if (typeof proposal !== "string") return done(RULE_SET, { rules });
       const asked = this.ctx.storage.kv.get<ProposedRule>(`proposed:${proposal}`);
@@ -446,8 +399,6 @@ export class ActsGate extends DurableObject<Env> {
   }
 }
 
-/** The context that asked for a proposal, for the fact that ends it: whoever reads the log tells
- *  the asker what a member decided, with no proposal's fact to look up. */
 const askerOf = (proposal: ProposedRule | undefined) =>
   proposal?.from ? { from: proposal.from } : {};
 
@@ -463,15 +414,11 @@ function rulesOf(given: unknown): ActRule[] {
     if (!parsed.success) throw codedError("INVALID_INPUT", problemsOf(parsed.error));
     return parsed.data;
   });
-  // one rule a verb: a second would say the same or less
   const byVerb = new Map(rules.map((rule) => [rule.verb, rule]));
   return [...byVerb.values()].sort((a, b) => (a.verb < b.verb ? -1 : 1));
 }
 
-/** What the mind's code may propose: a rule for an act, or with `secret` a rule for a request
- *  with that secret. */
 function proposedRuleOf(given: unknown): ActRule | ProposedSecretRule {
-  // the fields of what was given, by name: `secret` says which kind of rule it is
   const fields = new Map<string, unknown>(Object.entries(Object(given)));
   const secret = fields.get("secret");
   if (secret === undefined) {
@@ -490,13 +437,11 @@ function proposedRuleOf(given: unknown): ActRule | ProposedSecretRule {
 const problemsOf = (error: { issues: { message: string }[] }) =>
   error.issues.map((issue) => issue.message).join("; ");
 
-/** Whether a secret's value in the act is only its fingerprint (iterate/acts `VerbAct`). */
 export function isWithheld(text: string): boolean {
   const act = actOfText(text);
   return !!act && !isMailAct(act) && !!act.withheld;
 }
 
-/** One line for a list: who a mail goes to and its subject, or the verb. */
 export function summaryOf(act: Act): string {
   if (isMailAct(act)) return `Mail to ${[...act.to, ...act.cc].join(", ")}: ${act.subject}`;
   return act.act;

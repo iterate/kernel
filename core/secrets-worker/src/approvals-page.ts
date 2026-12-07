@@ -1,18 +1,3 @@
-// approvals-page.ts — THE PAGE WHERE A MEMBER'S KEY SIGNS, at /secrets/approvals of the platform's
-// origin. A passkey's prompt does not show what it signs, so a member trusts this page to show
-// it, and the mind's code, which may be hostile, has no part in the page:
-// - The vault serves it. The boundary sends /secrets of the platform's origin here before the
-//   mind sees a request, and an answer of the mind on that origin is an attachment in a sandbox.
-// - It loads nothing from elsewhere: one script, by a nonce, and fetches to its own origin.
-// - What the mind supplies is data, written as text: an act's text, a proposed rule, a name. The
-//   words that say what a rule holds are made here.
-// - No value comes from the page's address but `?digest=`, which ticks the one held row it names.
-// - A press that was made on another origin, for another relying party or for another statement
-//   is refused (iterate/signed `verifySignature`), and a statement counts once.
-// The first two steps of core/alchemy/scripts/act-approval-proof.ts show this on a stack.
-//
-// The page's script hashes each stored text itself and offers approval only when that hash is the
-// digest. The signature is the credential, so the statements route asks for no session.
 import { APPROVALS_CONTEXT, RUN_ACTS_HEADER } from "iterate/acts";
 import type { SecretBodyField } from "iterate/api";
 import { withFacts } from "iterate/facts";
@@ -54,7 +39,6 @@ const SECRET_APPROVALS_PATH = "/secrets/approvals";
 const STATEMENTS_PATH = `${SECRET_APPROVALS_PATH}/statements`;
 const RULES_PATH = `${SECRET_APPROVALS_PATH}/rules`;
 
-// Shapes alone: the auth Worker checks the rest.
 const EnvelopeInput = z.object({
   statement: z.string(),
   signature: z.discriminatedUnion("format", [
@@ -91,7 +75,6 @@ type ApprovalsDeps = {
       envelope: Envelope,
     ): Promise<SecretAnswer<{ error?: string }>>;
   };
-  /** The gate for a mail and for a verb's call (./acts-gate.ts). */
   gate: {
     state(): Promise<GateState>;
     setRules(input: {
@@ -113,7 +96,6 @@ type ApprovalsDeps = {
   };
 };
 
-/** The page and its two POST routes. */
 export const isApprovalsPath = (pathname: string) =>
   pathname === SECRET_APPROVALS_PATH ||
   pathname === STATEMENTS_PATH ||
@@ -143,9 +125,6 @@ export async function secretApprovals(
       String(form.get(name) ?? "")
         .split(/[\s,]+/)
         .filter(Boolean);
-    // ONE FORM FOR ONE SECRET. "A new rule" is for a secret that has none. For a secret with a
-    // rule its Save would change that rule, which this form does not show: the rule's own block
-    // shows it, in words.
     if (form.get("new") && (await deps.secretOf(path).approvals(path)).rule)
       return plainPage(
         request,
@@ -180,8 +159,6 @@ export async function secretApprovals(
       );
     }
   }
-  // The rules for acts, by a member's session alone. The gate says when that is not enough, and
-  // the page then signs the same rules.
   if (pathname === ACT_RULES_PATH && request.method === "POST") {
     const body = z
       .object({ rules: z.unknown() })
@@ -203,7 +180,6 @@ export async function secretApprovals(
       );
     }
   }
-  // A member's no to a proposed rule. The session alone: a proposal holds nothing.
   if (pathname === PROPOSALS_PATH && request.method === "POST") {
     const body = z
       .object({ reject: z.string() })
@@ -221,12 +197,10 @@ export async function secretApprovals(
   return new Response("Method not allowed", { status: 405 });
 }
 
-/** A statement that sets a secret's rule and names the proposal it takes up. */
 const SignedRule = z.object({
   payload: z.object({ proposal: z.string(), rule: z.unknown() }),
 });
 
-// The secret's object checks the path again once the statement is verified.
 async function statement(
   request: Request,
   deps: ApprovalsDeps,
@@ -246,8 +220,6 @@ async function statement(
   if (path === APPROVALS_CONTEXT) {
     const { result, facts } = await deps.gate.decide(envelope);
     if (result.error) return withFacts(refuse(result.error, 403), facts);
-    // Acts whose caller stopped waiting: the boundary hands them to the mind, which does them now.
-    // By their ids: an act's text does not fit a header.
     const headers = result.run?.length
       ? { [RUN_ACTS_HEADER]: result.run.join(",") }
       : undefined;
@@ -258,8 +230,6 @@ async function statement(
   const answer = await deps.secretOf(path).decide(path, envelope);
   if (answer.result.error)
     return withFacts(refuse(answer.result.error, 403), answer.facts);
-  // A rule that a member signed for a proposal: the gate, which kept the proposal, is told. The
-  // secret's own object verified the statement and took the rule; the gate compares it again.
   const signed = SignedRule.safeParse(JSON.parse(envelope.statement));
   const taken = signed.success
     ? await deps.gate.proposalTaken(
@@ -274,7 +244,6 @@ async function statement(
   ]);
 }
 
-// The script shows a request's parts, from the text it hashed.
 async function page(request: Request, deps: ApprovalsDeps): Promise<Response> {
   const secrets: {
     path: string;
@@ -367,9 +336,6 @@ function summaryOf(text: string): string {
   return `${held.method} ${held.url}`;
 }
 
-/** WHAT A MEMBER RELEASES WITH A HELD REQUEST WHOSE BODY THE SECRET FILLS, in words, or "": the
- *  fields that the request was held with (./approval.ts `HeldRequest.fills`). Its body does not
- *  say it: a placeholder there reads the same in a request that fills nothing. */
 function filledInWords(path: string, text: string): string {
   const fills = fillsOfText(text)?.fields || [];
   return fills.length
@@ -377,12 +343,6 @@ function filledInWords(path: string, text: string): string {
     : "";
 }
 
-/** A rule's form: a secret's own rule, or "A new rule" with no path. NO VALUE OF A FORM COMES
- *  FROM THE PAGE'S ADDRESS: a member saves or signs what the page shows, so what it shows is the
- *  vault's own or what the member typed. A rule that someone else wants is a proposal, which the
- *  vault keeps with who asked (./acts-gate.ts `propose`). `bodyFields`: the secret's own. A
- *  request that fills one waits whatever the rule names (./secret/durable-object.ts `fetch`), and
- *  the block says so under the rule's own words. */
 export function ruleForm(
   path: string,
   rule: Pick<
@@ -398,8 +358,6 @@ export function ruleForm(
     required = "required",
   ) =>
     `<label>${label} <input name="${name}" value="${escaped(value)}" size="44" ${required}></label>`;
-  // THE RULE IN WORDS, ABOVE ITS FIELDS: what waits and what stays free, as a proposed rule's row
-  // says it. The page's script says them again from the fields as a member types.
   const words =
     path && rule ? secretRuleInWords({ ...rule, secret: path }) : "";
   return `<form method="post" action="${RULES_PATH}" class="stack" data-rule${path ? ` id="${escaped(ruleBlockId(path))}"` : ""}>
@@ -421,20 +379,12 @@ ${field("freePaths", "Paths that never wait (optional)", rule?.freePaths?.join("
   }</form>`;
 }
 
-/** The id of the block of a secret's own rule, which "A new rule" leads to. */
 const ruleBlockId = (path: string) => `rule-${path}`;
 
-/** WHAT A RULE'S FORM SAYS ABOVE ITS FIELDS AS A MEMBER TYPES. `typed` is the fields' rule in
- *  words, or nothing while they name no secret, method or host. The saved rule's words stay while
- *  the fields are that rule; a rule that differs is marked, so a member reads what a press saves
- *  or signs. It runs in the page: the script below carries its source. */
 export const wordsAsTyped = (saved: string, typed: string) =>
   typed && typed !== saved ? `Not saved yet: ${typed}` : saved;
 
-/** WHICH HELD ROW IS TICKED WHEN THE PAGE OPENS: the one the page's link names (`?digest=`), when
- *  the page's own hash of the row's text is its id. No other row: one press of Approve signs for
- *  every ticked row, and a member has read the row a link brought them to, not the rows under it.
- *  It runs in the page: the script below carries its source, for held requests and held acts. */
+// Inlined into SCRIPT via .toString(); only the ?digest= row starts checked.
 export const tickedAtOpen = (
   digest: string,
   good: boolean,

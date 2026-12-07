@@ -13,7 +13,6 @@ import {
 import { markdownHtml } from "./markdown.ts";
 import type { CollectionForm } from "./secret/durable-object.ts";
 
-// The form is on the platform's origin, so the value never passes through the mind.
 export const SECRET_COLLECT_PATH = "/secrets/collect";
 
 type CollectionObject = {
@@ -66,8 +65,6 @@ export async function secretCollect(
   return formPage(request, path, form);
 }
 
-// The page's one script, by its nonce: the eye shows or hides a field's value, and the form is sent
-// once. The browser checks the fields first; a press or an Enter while it is sent does nothing.
 export const SCRIPT = `
 for (const button of document.querySelectorAll("button.reveal")) {
   // with scripts off the eye is hidden: it would do nothing
@@ -116,12 +113,10 @@ function formPage(request: Request, path: string, form: CollectionForm): Respons
         ? `<textarea ${attributes} rows="6"></textarea>`
         : field.public
           ? `<input type="text" ${attributes}>`
-          : // Lucide's eye and eye-off, in the text's colour
-            `<div class="reveal-field"><input type="password" ${attributes}><button type="button" class="reveal" hidden aria-label="Show ${escaped(field.label)}" aria-pressed="false" aria-controls="${id}"><svg class="shows" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg><svg class="hides" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg></button></div>`;
+          : `<div class="reveal-field"><input type="password" ${attributes}><button type="button" class="reveal" hidden aria-label="Show ${escaped(field.label)}" aria-pressed="false" aria-controls="${id}"><svg class="shows" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg><svg class="hides" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg></button></div>`;
       const note = field.public
         ? "<small>Not a secret: the mind reads it from its list of secrets.</small>"
         : "";
-      // one field with no words of the agent's own: "Value" says nothing a person can see
       const label = form.fields
         ? `<label for="${id}">${escaped(field.label)}</label>`
         : `<label for="${id}" class="sr-only">${escaped(field.label)}</label>`;
@@ -142,7 +137,6 @@ function formPage(request: Request, path: string, form: CollectionForm): Respons
         ? [{ label: "After Save", value: `opens ${escaped(new URL(form.redirectOrigin).host)}` }]
         : []),
     ]),
-    // after the page's own line, and marked as the words of the mind's code, which may say anything
     form.description
       ? `<div class="stack"><p class="muted">The mind's code says:</p><blockquote class="prose">${markdownHtml(form.description)}</blockquote></div>`
       : "",

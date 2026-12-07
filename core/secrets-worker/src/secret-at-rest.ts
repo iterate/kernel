@@ -1,7 +1,3 @@
-// The ciphertext is bound, as AES-GCM additional data, to the secret's path, pin, strategy, use,
-// version and the write's nonce: a copy opens nowhere else. A secret by proxy seals its proxy as
-// its material, and the mark `byProxy` is in the binding: a cell whose mark was taken off or put
-// on opens nowhere, so no proxy is ever read from bytes that this stack did not seal.
 import type { SecretMaterial, SecretRefresh } from "iterate/api";
 
 export type EncryptedMaterial = {
@@ -57,11 +53,9 @@ export async function decryptSecretMaterial(
   return JSON.parse(new TextDecoder().decode(plain));
 }
 
-// Every stored cell opens only with these exact bytes. Sets are sorted so that the same binding
-// read back from storage gives the same bytes.
+// Stored cells open only with these exact AAD bytes; sets are sorted for determinism.
 function additionalDataOf(binding: MaterialBinding): Uint8Array<ArrayBuffer> {
   const urls = [...new Set(binding.urls)].sort();
-  // an undefined field is absent from a strategy that came through JSON
   const refresh = binding.refresh
     ? Object.entries(binding.refresh)
         .filter(([, value]) => value !== undefined)
@@ -81,17 +75,13 @@ function additionalDataOf(binding: MaterialBinding): Uint8Array<ArrayBuffer> {
           binding.use.placement,
           [...new Set(binding.use.operations)].sort(),
           binding.use.lendTo && [...new Set(binding.use.lendTo)].sort(),
-          // named, and only when the secret has them: absent is any path
           ...(binding.use.statementPaths
             ? [{ statementPaths: [...new Set(binding.use.statementPaths)].sort() }]
             : []),
-          // named, and only when the secret has them: absent is no body. A cell that gets a body
-          // field, or loses one, opens nowhere, so no field is added to a value that is stored.
           ...(binding.use.bodyFields
             ? [
                 {
                   bodyFields: binding.use.bodyFields
-                    // a field of a form says so: a JSON field binds the same bytes as before
                     .map(({ method, url, field, form }) =>
                       JSON.stringify(form ? [method, url, field, "form"] : [method, url, field]),
                     )
@@ -99,7 +89,6 @@ function additionalDataOf(binding: MaterialBinding): Uint8Array<ArrayBuffer> {
                 },
               ]
             : []),
-          // named, and only for a secret by proxy: a value's cell binds the same bytes as before
           ...(binding.use.byProxy ? [{ byProxy: true }] : []),
         ],
       ]),

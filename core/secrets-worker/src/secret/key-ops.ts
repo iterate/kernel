@@ -1,5 +1,3 @@
-// Operations on a secret's stored private keys that never return the key: only a shared secret, a
-// public key or a signature leaves, and none of them reveals the private.
 import * as curve25519 from "curve25519-js";
 import type { SecretMaterial } from "iterate/api";
 import { codedError } from "iterate/lib";
@@ -59,22 +57,18 @@ export function x25519PublicKey(privateRaw: Uint8Array): Promise<Uint8Array> {
   return x25519SharedSecret(privateRaw, base);
 }
 
-// XEdDSA with libsignal's own primitive (`Curve.sign`), deterministic like libsignal-node, so
-// WhatsApp's check accepts the signature.
+// XEdDSA via libsignal's deterministic Curve.sign.
 export function x25519Sign(privateRaw: Uint8Array, message: Uint8Array): Uint8Array {
   if (privateRaw.length !== 32)
     throw new Error(`key-ops: an X25519 private key is 32 bytes, got ${privateRaw.length}`);
   return curve25519.sign(privateRaw, message, undefined);
 }
 
-// Validated: these arrive on an untrusted expression.
 const Hex = z.string().regex(/^([0-9a-fA-F]{2})*$/, "even-length hex");
-// `field` is a dotted path into the secret's material, such as "noiseKey.private".
 export const SecretKeyField = z.object({ field: z.string().min(1) });
 export const SecretKeyAgreement = z.object({ field: z.string().min(1), peerPublicHex: Hex });
 export const SecretKeySignature = z.object({ field: z.string().min(1), messageHex: Hex });
 
-// A P-256 signing key's material and public fields: `generateSigningKey` in core/lib api.ts.
 const P256 = { name: "ECDSA", namedCurve: "P-256" } as const;
 const SigningMaterial = z.object({ privateKey: z.string() });
 const PrivateJwk = z.object({
@@ -85,7 +79,6 @@ const PrivateJwk = z.object({
   d: z.string().min(1),
 });
 
-/** The P-256 JWK at `privateKey` of a signing secret's material, or undefined. */
 function privateJwkOf(material: unknown) {
   const held = SigningMaterial.safeParse(material);
   try {
@@ -95,7 +88,6 @@ function privateJwkOf(material: unknown) {
   }
 }
 
-/** The key at `privateKey` of a signing secret's material, or a refusal that quotes none of it. */
 export async function signingKeyOf(material: unknown) {
   const jwk = privateJwkOf(material);
   if (!jwk)
@@ -113,15 +105,11 @@ export async function signingKeyOf(material: unknown) {
   if (!(spki instanceof ArrayBuffer)) throw new Error("key-ops: an spki export answers bytes");
   const publicKey = base64url(new Uint8Array(spki));
   const keyId = await keyIdOf(publicKey);
-  // `material`: what the secret keeps, the JWK's key fields alone beside its public half and id
   const text = JSON.stringify({ kty, crv, x, y, d });
   return { privateKey, publicKey, keyId, material: { privateKey: text, publicKey, keyId } };
 }
 
-/** A new key's material: made here, so its private half is never anywhere else. */
 export async function generatedSigningMaterial(): Promise<{ privateKey: string }> {
-  // the casts: ECDSA makes a pair, and a "jwk" export answers a JsonWebKey; the generated types
-  // answer every algorithm's and every format's
   const pair = (await crypto.subtle.generateKey(P256, true, ["sign", "verify"])) as CryptoKeyPair;
   const { kty, crv, x, y, d } = (await crypto.subtle.exportKey(
     "jwk",
@@ -137,11 +125,9 @@ export const SecretStatementInput = z.object({
   type: z.string().min(1),
   payload: z.record(z.string(), z.unknown()).optional(),
   about: z.array(z.string().min(1)).optional(),
-  // a mind takes a statement that ends within a day (core/auth-worker keys.ts)
   expiresInSeconds: z.number().int().min(1).max(DAY_SECONDS).optional(),
 });
 
-/** The statement `input` asks for, signed by the key at `privateKey` of `material`: `at` is now. */
 export async function signedStatement(
   material: unknown,
   input: z.infer<typeof SecretStatementInput>,
@@ -156,9 +142,6 @@ export async function signedStatement(
   );
 }
 
-/** A statement's path is inside one of `paths`, by whole segments, as a mind reads a key's paths
- *  (core/auth-worker key-rules.ts), and has no empty, `.` or `..` segment: the mind resolves those,
- *  so `/integrations/../secrets/x` would land outside. */
 export function underStatementPaths(path: string, paths: readonly string[]): boolean {
   const segments = path.split("/").slice(1);
   if (segments.some((segment) => !segment || segment === "." || segment === "..")) return false;
@@ -168,10 +151,6 @@ export function underStatementPaths(path: string, paths: readonly string[]): boo
   });
 }
 
-// ── keys derived from a secret's: `derive` of the HMAC operations, `seal` and `unseal`, as core/lib
-// api.ts `SecretKeyDerivation` says ──
-
-/** The 32-byte key HKDF-SHA256 derives for `info`, or null where the material holds no key. */
 async function derivedKey(material: SecretMaterial, field: string | undefined, info: string) {
   const d = privateJwkOf(material)?.d;
   const text = secretMaterialStringOf(material, field);
@@ -184,7 +163,6 @@ async function derivedKey(material: SecretMaterial, field: string | undefined, i
   return new Uint8Array(await crypto.subtle.deriveBits(bits, root, 256));
 }
 
-/** The HMAC key `signHmac` and `verifyHmac` take: the string at `field`, or the key derived from it. */
 export async function hmacKeyOf(
   material: SecretMaterial,
   input: { field?: string; derive?: { info: string } },
@@ -209,8 +187,6 @@ async function sealKeyOf(material: SecretMaterial, field: string | undefined, in
   return crypto.subtle.importKey("raw", bytes, "AES-GCM", false, ["encrypt", "decrypt"]);
 }
 
-/** `sealed.<iv>.<ciphertext>`, each base64url: AES-256-GCM, a random 12-byte IV, no additional
- *  data. The iterate Cloud's sealed values have this form. */
 export async function sealedText(
   material: SecretMaterial,
   { info, plaintext, field }: z.infer<typeof SecretSealInput>,

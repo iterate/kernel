@@ -1,5 +1,3 @@
-// No fact carries the value, sealed or not, and no reduce reads them: a mind may withhold or
-// forge a fact in its own log, and the object never takes its word.
 import { z } from "zod";
 import {
   SECRET_OPERATIONS,
@@ -18,30 +16,20 @@ export const SecretRefreshKind = z.enum([
 ] satisfies SecretRefresh["kind"][]);
 export type SecretRefreshKind = z.infer<typeof SecretRefreshKind>;
 
-/** A refresh strategy as a cell holds it: each kind with exactly the fields that
- *  ../secrets.ts `normalizeSecretRecord` and ../secret-oauth.ts `completeSecretOAuth` write. */
 const CloudClientName = z.strictObject({
   cloud: z.string().min(1),
-  /** The Cloud's own address, kept since the secret was made (../cloud-client.ts). */
   origin: z
     .url({ protocol: /^https$/ })
     .refine((url) => URL.parse(url)?.origin === url, "an origin, with no path"),
 });
-/** More statuses of the pinned host that start a refresh (iterate/api `SecretRefresh`), as
- *  ../secrets.ts `refreshStatusesOf` wrote them. */
 const statuses = z.array(z.number().int()).min(1).optional();
 const StoredRefresh: z.ZodType<SecretRefresh> = z.union([
   z.strictObject({
     kind: z.literal("oauth-refresh-token"),
     tokenEndpoint: z.url({ protocol: /^https$/ }),
     clientAuth: z.enum(["client_secret_basic", "client_secret_post", "none"]),
-    /** The grant's scope ceiling, checked again at each refresh (../secret-oauth.ts). */
     grantedWithin: z.array(z.string().min(1)).optional(),
-    /** RFC 8707: the resource the grant is for, sent again at each refresh (../secret-oauth.ts). */
     resource: z.string().min(1).optional(),
-    /** The iterate Cloud's client that brokers the refresh, and that Cloud's origin, when the
-     *  grant was connected through one (../cloud-client.ts). Or the stack's own client at
-     *  Cloudflare, which the stack does not make: such a grant is read, and does not refresh. */
     client: z
       .union([CloudClientName, z.strictObject({ stack: z.literal("cloudflare") })])
       .optional(),
@@ -57,11 +45,6 @@ const StoredRefresh: z.ZodType<SecretRefresh> = z.union([
   z.strictObject({ kind: z.literal("worker"), source: z.string().min(1), statuses }),
 ]);
 
-/** A SECRET AS ITS OBJECT STORES IT, and as `exportSealed` hands it out and `importSealed` takes
- *  it back: the sealed cell, and the values of its public fields. STRICT: a cell with a field
- *  that this code does not write, or without one that it does, is no cell. A cell also opens only
- *  with the exact bytes it was sealed with (../secret-at-rest.ts). `public` is not in the seal:
- *  an import takes it only when it matches the opened material. */
 export const StoredSecret = z.strictObject({
   cell: z.strictObject({
     context: z.string().min(1),
@@ -74,15 +57,11 @@ export const StoredSecret = z.strictObject({
       iv: z.string().min(1),
       ciphertext: z.string().min(1),
     }),
-    /** The sealed material is the proxy, and the mark is in the binding (../secret-at-rest.ts). */
     byProxy: z.literal(true).optional(),
     placement: z.enum(["header", "url"]),
     operations: z.array(z.enum(SECRET_OPERATIONS)),
-    /** Null: every secret of the mind. */
     lendTo: z.array(z.string()).nullable(),
     statementPaths: z.array(z.string()).optional(),
-    /** The fields of JSON or form request bodies that the value may go into (iterate/api
-     *  `SecretBodyField`), as ../secrets.ts `secretUseOf` wrote them. In the binding. */
     bodyFields: z
       .array(
         z.strictObject({
@@ -119,33 +98,21 @@ export type SecretFact =
       };
     }
   | { type: "events.iterate.com/secret/deleted"; payload: { path: string } }
-  // a consent that the vault refused (its ceiling, or its account): nothing was kept. `nonce`
-  // names the attempt; `revoked`: the provider took the refused tokens back (RFC 7009).
   | {
       type: "events.iterate.com/secret/grant-refused";
       payload: { nonce: string; reason: string; revoked: boolean };
     }
-  // an attempt that ended with no secret set: the person's no at the provider (`declined`), or the
-  // provider's error or the vault's refusal (`failed`). `nonce` names the attempt; `error`: the
-  // provider's word, or the vault's. A consent on the same link later may still complete it.
   | {
       type: "events.iterate.com/secret/oauth-ended";
       payload: { nonce: string; status: "declined" | "failed"; error: string };
     }
-  // the sealed cell left the vault, for a caller that proved the at-rest key
   | { type: "events.iterate.com/secret/exported"; payload: { path: string } }
-  // `answerLost`, on a refresh that failed: true when no answer came, so the provider may have
-  // issued tokens that never arrived; false when the provider refused.
   | {
       type: "events.iterate.com/secret/refreshed";
       payload: { kind: SecretRefreshKind; ok: boolean; error?: string; answerLost?: boolean };
     }
-  // The request as received: its placeholders, never a value.
   | {
       type: "events.iterate.com/secret/used";
-      // `proxy`: for a secret by proxy, the URL the request went to. `inBody`: the request left
-      // with the value in a field of its JSON body (../body-placement.ts), where a host may
-      // keep it.
       payload: {
         method: string;
         url: string;
@@ -155,12 +122,10 @@ export type SecretFact =
         inBody?: true;
       };
     }
-  // Never an input or an output of the operation.
   | {
       type: "events.iterate.com/secret/operated";
       payload: { verb: string; outcome: "answered" | "refused"; borrower?: string };
     }
-  // `from` is the kernel's claim, not verified.
   | {
       type: "events.iterate.com/secret/approval-requested";
       payload: { digest: string; method: string; url: string; bodyStart: string; from?: string };

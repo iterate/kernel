@@ -6,8 +6,6 @@ import { PLAIN_PAGE_ICON_SRC, plainPageCssHash, standalonePage } from "iterate/s
 export const escaped = (text: string) =>
   text.replace(/[&<>"]/g, (character) => `&#${character.charCodeAt(0)};`);
 
-// `body` is HTML the caller escaped. The page names its mind by `mind`, or else by the request's
-// hostname: the control plane's, the one host where the vault's pages answer.
 export function plainPage(
   request: Request,
   status: number,
@@ -15,11 +13,8 @@ export function plainPage(
   {
     formAction = "'none'",
     scriptNonce,
-    // a page a person works in (the approvals), where the others are the narrow card of one question
     wide = false,
-    // what the browser's tab says: a page a person keeps open names itself
     title = "iterate",
-    // a page whose script fetches from its own origin (the approvals); no other page may fetch
     connects = false,
     mind = new URL(request.url).hostname,
   }: {
@@ -107,7 +102,6 @@ export function useLines(
 ): string {
   return [
     use.placement === "url" ? "<p>It may be placed in a URL.</p>" : "",
-    // one sentence for each body field, for a person: where the value goes, and what that costs
     ...(use.bodyFields?.length
       ? [
           "<p>It may also be sent inside the body of a request. A secret that is sent in a body is not kept from this mind's own code if that service shows it back. So give it only the reach that you would give the mind itself.</p>",

@@ -1,7 +1,3 @@
-// acts-page.ts — THE PART OF /secrets/approvals FOR ACTS (./acts-gate.ts): a mail, and a call of a
-// verb, that wait for a member's yes, and their rules. As for a held request, the page's script
-// shows each act from the text it hashed itself, and offers approval only when that hash is the
-// act's id. One column and plain controls: a member approves from a phone.
 import {
   ACT_APPROVED,
   ACT_REJECTED,
@@ -24,7 +20,6 @@ import { type ApprovalRule, isTightening } from "./approval.ts";
 import { escaped } from "./callback-page.ts";
 
 export const ACT_RULES_PATH = "/secrets/approvals/act-rules";
-/** A member's no to a proposed rule, by the page's own post with the session. */
 export const PROPOSALS_PATH = "/secrets/approvals/proposals";
 
 type Gate = {
@@ -46,7 +41,6 @@ const ruleInWords = ({ verb, to, notTo, exceptConfig }: ActRule) =>
       : `A call of ${verb}`) +
   (exceptConfig ? ", unless this mind's published config or an app that it loads does it" : "");
 
-/** What a proposed rule for a request with a secret holds, and what stays free, in words. */
 export function secretRuleInWords({
   secret,
   methods,
@@ -60,7 +54,6 @@ export function secretRuleInWords({
     : "";
   const free = [
     jsonStrings?.length ? "a request whose JSON body holds none of them" : "",
-    // a path that ends with / frees what is under it, another one itself alone (./approval.ts)
     ...(freePaths || []).map((path) =>
       path.endsWith("/")
         ? `a request to a path under ${path}, whatever its body`
@@ -71,7 +64,6 @@ export function secretRuleInWords({
   return `${which}${body}. What stays free: ${free.join("; ")}.`;
 }
 
-/** The acts that wait: one group each, newest first. Empty when none waits. */
 export function heldActs(gate: Gate): string {
   const held = gate.held.toSorted((a, b) => b.at - a.at);
   if (!held.length) return "";
@@ -97,12 +89,6 @@ export function heldActs(gate: Gate): string {
   return `<section data-acts><h2>Mail and calls</h2>${groups}<p class="actions"><button type="button" data-approve>Approve with passkey</button> <button type="button" class="link" data-reject>Reject with passkey</button></p></section>`;
 }
 
-/** THE RULES THAT WAIT FOR A MEMBER'S YES: what an agent or the mind's code proposed. Each is a
- *  row as a held act's is, in the same place: tick it, read it, approve or reject. A proposal is
- *  no rule and holds nothing until a member approves it with a key. The row has the rule in
- *  words and its exact text, who asked and when. `ruleNowOf` answers the rule that a secret has
- *  now: an approved rule for a secret takes that rule's place, so the row says it, in the same
- *  words, and a signature never makes a rule hold less unseen. */
 export function proposedRules(
   gate: Gate,
   ruleNowOf: (secret: string) => ApprovalRule | null | undefined = () => null,
@@ -125,10 +111,6 @@ ${holdsLess ? `<p data-holds-less><strong>After this, less waits than now.</stro
   return `<section data-proposals id="proposed"><h2>Proposed rules</h2>${rows}<p class="actions"><button type="button" data-approve>Approve with passkey</button> <button type="button" class="link" data-reject>Reject</button></p></section>`;
 }
 
-/** WHAT AN APPROVED PROPOSAL TAKES AWAY. A proposed rule comes in the place of the rule that is
- *  there for the same thing: a secret has one rule, and the rules for acts have one for each
- *  verb (the page's script signs the present rules with this one in that verb's place). So a
- *  proposal can make less wait than now, and its row says so before a member signs it. */
 function whatASecretRuleReplaces(
   rule: ProposedSecretRule,
   now: ApprovalRule | null | undefined,
@@ -151,7 +133,6 @@ function whatAnActRuleReplaces(rule: ActRule, rules: ActRule[]) {
   };
 }
 
-/** The rules for acts, and the lock. */
 export function actRules(gate: Gate): string {
   const rules = gate.rules
     .map(
@@ -174,12 +155,6 @@ ${rules ? `<ul>${rules}</ul>` : `<p><strong>No rules:</strong> every mail and ev
 <p class="actions"><button type="submit">Add the rule</button></p></form>`;
 }
 
-/** THE LOCK OF THE RULES FOR MAIL AND CALLS: how they stand in one line, a button beside it, and
- *  the dialog that the button opens. The dialog says what the press means before the passkey
- *  asks, and its own button signs: so Lock and Unlock each take two deliberate presses, and a
- *  second press where the first was undoes nothing. The dialog is in the page's HTML from the
- *  start (the browser's own <dialog>), closed. One lock button on the page: the one for how
- *  the rules stand now. */
 function lock(locked: boolean): string {
   const state = locked
     ? `<p><strong>These rules are locked.</strong> This mind's agents and code can only propose a rule. A change that lets more through takes a passkey.</p><button type="button" class="outline" data-opens="lock-dialog">Unlock these rules</button>`
@@ -204,7 +179,6 @@ function lock(locked: boolean): string {
 </dialog>`;
 }
 
-/** What the script reads beside the page's own data. */
 export const actsData = (gate: Gate) => ({
   acts: gate.held.map(({ digest, text }) => ({ digest, text })),
   gate: { locked: gate.locked, rules: gate.rules, proposed: gate.proposed },
@@ -212,10 +186,7 @@ export const actsData = (gate: Gate) => ({
   actsPath: APPROVALS_CONTEXT,
 });
 
-/** WHAT THE APPROVER READS OF A MAIL'S BODY: each part that goes, the text and the HTML. Most
- *  mail programs show the HTML part when there is one, so a mail with a harmless text and another
- *  HTML would be read as one thing here and as another by its recipient. It runs in the page: the
- *  script below carries its source. */
+// Inlined into ACTS_SCRIPT via .toString().
 export const mailBodiesOf = (act: {
   text: string | null;
   html: string | null;
@@ -234,8 +205,7 @@ export const mailBodiesOf = (act: {
   ...(act.text || act.html ? [] : [{ label: "", body: "(no text)" }]),
 ];
 
-// Runs after the page's own script (./approvals-page.ts): `data`, `enc`, `sha256`, `hex`, `sign`,
-// `fail`, `wanted`, `tickedAtOpen`, `factRow` and `noneChosen` are its.
+// Runs after approvals-page.ts SCRIPT and shares its helpers.
 export const ACTS_SCRIPT = `
 const mailBodiesOf = ${mailBodiesOf.toString()};
 for (const held of data.acts) {

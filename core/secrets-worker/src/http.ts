@@ -1,6 +1,3 @@
-// http.ts — THE SECRETS WORKER'S ANSWER TO A REQUEST: the pages and endpoints of the vault that a
-// person's browser reaches through the boundary (a secret's OAuth start and callback, the page that
-// collects a secret's value, the approvals pages).
 import { SECRET_OAUTH_CALLBACK_PATH, SECRET_PATH } from "iterate/secret-placeholder";
 import { INDEX } from "./approvals-index.ts";
 import { isApprovalsPath, secretApprovals } from "./approvals-page.ts";

@@ -1,16 +1,3 @@
-// stack-secrets.ts — THE SECRETS THAT THE STACK MADE: two fixed paths whose value is in this
-// Worker's config, not in a secret's storage. The deploy made a Realtime SFU app and a TURN key at
-// Cloudflare (core/alchemy src/realtime.ts), and this Worker alone holds their secrets
-// (./config.ts `cloudflareRealtime`). Each path answers as a secret that is set, pinned to
-// Cloudflare's Realtime API, with its id public; or, when the deploy made none, as not set, with
-// the deploy's reason. Those paths and fields are what the call apps read:
-//
-//   /secrets/cloudflare-realtime-sfu   { appId, appSecret }, appId public
-//   /secrets/cloudflare-turn           { keyId, apiToken },  keyId public
-//
-// The value is the stack's: a mind's code reads it and uses it, and does not set, delete, import,
-// connect or collect it (./secret/durable-object.ts refuses those verbs at the two paths). A new
-// deploy that makes another app or key changes it, with nothing to write.
 import { codedError } from "iterate/lib";
 import type { SecretDescription } from "iterate/workers";
 import type { secretsConfigOf } from "./config.ts";
@@ -25,9 +12,6 @@ export const TURN_PATH = "/secrets/cloudflare-turn";
 /** The paths whose value the stack made. */
 export const STACK_SECRET_PATHS: readonly string[] = [REALTIME_SFU_PATH, TURN_PATH];
 
-/** WHAT THE STACK HOLDS AT `path`: undefined for a path that is not the stack's; `{ refusal }`
- *  when the deploy made nothing there; else the secret's record, as a set secret's would open,
- *  and its public fields. */
 export function stackSecretOf(
   held: ReturnType<typeof secretsConfigOf>["cloudflareRealtime"],
   path: string,
@@ -59,7 +43,6 @@ export function stackSecretOf(
   };
 }
 
-/** `describe` of a stack secret's path. */
 export function stackSecretDescription(
   held: NonNullable<ReturnType<typeof stackSecretOf>>,
   path: string,
@@ -78,7 +61,6 @@ export function stackSecretDescription(
   };
 }
 
-/** The refusal of a verb that would change, or read out, a stack secret. */
 export const stackSecretRefusal = (path: string, verb: string) =>
   codedError(
     "FORBIDDEN",

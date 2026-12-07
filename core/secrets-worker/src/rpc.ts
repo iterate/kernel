@@ -1,6 +1,3 @@
-// rpc.ts — THE VAULT AS THE STACK'S OTHER WORKERS CALL IT: the `Secrets` entrypoint, which is
-// `SecretsService` (iterate/workers), and `SecretUse`, which egress alone binds for a request that
-// names a secret.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { releasedAnswer } from "iterate/lib";
 import { SECRET_PATH, SECRET_USE_HEADER } from "iterate/secret-placeholder";
@@ -20,17 +17,14 @@ export class Secrets extends WorkerEntrypoint<Env> implements SecretsService {
     return secretsResponse(request, this.env);
   }
 
-  /* oxlint-disable iterate/mechanical-class-impl -- a generic method: `Parameters<>` of the contract would lose `V`, which ties each verb to its input and its answer */
+  /* oxlint-disable iterate/mechanical-class-impl -- generic V links verb to input and answer */
   secret<V extends SecretVerb>(path: string, verb: V, input: SecretVerbs[V]["input"]) {
-    // the object answers the verb's own answer; RPC's stub types cannot say which
     return secretObject(this.env, path).secret(path, verb, input) as Promise<
       SecretVerbs[V]["answer"]
     >;
   }
   /* oxlint-enable iterate/mechanical-class-impl */
 
-  /** The secrets that are set, in one call (./secret-list.ts), with the stack's own when its
-   *  deploy made them (./stack-secrets.ts). */
   async listSecrets() {
     const set = this.env.APPROVALS.getByName(SET);
     return listSetSecrets({
@@ -38,7 +32,6 @@ export class Secrets extends WorkerEntrypoint<Env> implements SecretsService {
       secretOf: (path) => {
         const secret = secretObject(this.env, path);
         return {
-          // copied and let go at once: a list asks many objects in one call of this Worker
           describe: (asked) => releasedAnswer(secret.secret(asked, "describe", undefined)),
           keepListed: (asked) => secret.keepListed(asked),
         };
@@ -46,22 +39,18 @@ export class Secrets extends WorkerEntrypoint<Env> implements SecretsService {
     });
   }
 
-  /** The iterate Cloud at `origin` and the clients it publishes (./cloud-client.ts). */
   async cloud(origin: Parameters<SecretsService["cloud"]>[0]) {
     return cloudOffered(cloudOriginOf(origin, "secrets.cloud"));
   }
 
-  /** Always false: the stack makes no OAuth client at Cloudflare (iterate/api `hasStackClient`). */
   async hasStackClient(_name: Parameters<SecretsService["hasStackClient"]>[0]) {
     return false;
   }
 
-  /** The persons' grants that the Cloud brokers, refreshed on word (./grant-refresh.ts). */
   async refreshGrants(after?: Parameters<SecretsService["refreshGrants"]>[0]) {
     return refreshBrokeredGrants(
       {
         set: () => this.listSecrets(),
-        // copied and let go at once, as a list's answers are
         refresh: (path) => releasedAnswer(secretObject(this.env, path).refreshGrant(path)),
       },
       after,

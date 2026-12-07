@@ -50,7 +50,6 @@ export async function secretOAuthCallback(
     } catch (error) {
       return callbackPage(request, 400, error instanceof Error ? error.message : String(error));
     }
-    // the attempt's end, as a fact for the mind's code
     const { result, facts } = ended;
     if (result.status === "declined")
       return withFacts(
@@ -89,7 +88,6 @@ export async function secretOAuthCallback(
       `Storing the tokens for ${state.path} failed: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  // the vault refused the grant and kept nothing: its words, and its fact
   if ("refused" in answer)
     return withFacts(
       callbackPage(

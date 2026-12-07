@@ -1,5 +1,3 @@
-// Material goes in; nothing comes out except a request to a pinned host. A credential never
-// appears in an error message.
 export { sha256Hex } from "iterate/acts";
 import { createPrivateKey } from "node:crypto";
 import { createAppAuth } from "@octokit/auth-app";
@@ -26,17 +24,14 @@ import {
 import { z } from "zod";
 import { SecretRefreshKind } from "./secret/contract.ts";
 
-// `urls` are origins, never empty: a secret is always pinned.
 export type SecretRecord = {
   material: SecretMaterial;
   urls: string[];
   refresh: SecretRefresh | null;
 } & SecretUse;
 
-/** A secret by proxy as its object writes it: no value, no refresh, a header placeholder. */
 export type ProxiedSecretRecord = { proxy: SecretProxy; urls: string[]; refresh: null } & SecretUse;
 
-/** The record of a `set` with `proxy`; a field given as undefined counts as not given. */
 export function proxiedSecretRecordOf(input: Record<string, unknown>): ProxiedSecretRecord {
   const parsed = ProxiedSetInput.safeParse(
     Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)),
@@ -63,7 +58,6 @@ const ProxiedSetInput = z.strictObject({
   placement: z.literal("header").optional(),
 });
 
-/** A SECRET PROXY ON EVERY WAY IN: a `set`, and a cell marked `byProxy` at each opening. */
 export function secretProxyOf(value: unknown): SecretProxy {
   const refuse = (sentence: string) =>
     codedError("INVALID_INPUT", `secrets: a secret by proxy: ${sentence}`);
@@ -90,18 +84,15 @@ export function secretProxyOf(value: unknown): SecretProxy {
   return { mind, url };
 }
 
-// `lendTo` null is every path: a secret's only when its maker says `lendTo: null` outright.
+// `lendTo: null` allows every secret of the mind; `[]` allows none.
 export type SecretUse = {
   placement: "header" | "url";
   operations: SecretOperation[];
   lendTo: string[] | null;
-  /** Absent: a statement it signs may name any path. */
   statementPaths?: string[];
-  /** Absent: its value goes into no body (./body-placement.ts). */
   bodyFields?: SecretBodyField[];
 };
 
-/** `urls`: the origins of the secret's pin, at one of which each body field is. */
 export function secretUseOf(
   options:
     | {
@@ -159,12 +150,6 @@ export function secretUseOf(
   };
 }
 
-/** A SECRET'S BODY FIELDS AS ITS MAKER NAMED THEM (iterate/api `SecretBodyField`), each written
- *  one way, or undefined for none. The URL is taken only as a URL writes itself, with a path of
- *  plain parts and no query: the request's own URL is compared with it letter by letter, and a
- *  `%` or a `..` that a host may read as another path matches nothing (./approval.ts `pathIsFree`
- *  holds a free path to the same). The field is a path of object keys: no index of a list. Of a
- *  form (`form: true`) it is one name. */
 function bodyFieldsOf(given: unknown, urls: readonly string[]): SecretBodyField[] | undefined {
   if (given === undefined) return undefined;
   const parsed = BodyFields.safeParse(given);
@@ -192,7 +177,6 @@ function bodyFieldsOf(given: unknown, urls: readonly string[]): SecretBodyField[
       ...(form ? { form } : {}),
     });
   }
-  // one body is read one way: a request's fields are all of its JSON, or all of its form
   for (const { method, url, form } of fields.values())
     if (
       [...fields.values()].some(
@@ -205,7 +189,6 @@ function bodyFieldsOf(given: unknown, urls: readonly string[]): SecretBodyField[
   return fields.size ? [...fields.values()] : undefined;
 }
 
-// Each string has a length: the entries are sealed with the value and read at every use.
 const BodyFields = z
   .array(
     z.strictObject({
@@ -229,7 +212,6 @@ const BodyFields = z
   )
   .max(10);
 
-// Exchange code is sealed in the record beside the material; a login is a few requests, not a bundle.
 const EXCHANGE_SOURCE_MAX_CHARS = 64 * 1024;
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -248,9 +230,6 @@ export function clientAuthOf(value: unknown): ClientAuth {
   return known;
 }
 
-/** A CLOUD'S ADDRESS, AS A CALLER NAMED IT: an exact `https:` origin, as `new URL(…).origin`
- *  spells it, with no path, query or trailing slash. Anything else is refused, in words that
- *  name `what` was asked. */
 export function cloudOriginOf(origin: unknown, what: string): string {
   const url = typeof origin === "string" ? URL.parse(origin) : null;
   if (!url || url.protocol !== "https:" || url.origin !== origin)
@@ -268,8 +247,6 @@ export function originsOf(urls: unknown): string[] {
 
 const REFRESH_STATUSES_MAX = 8;
 
-/** `refresh.statuses` as a cell keeps it: the statuses besides 401 that start a refresh, each a
- *  client or server error, in order and once. Undefined when none is named. */
 export function refreshStatusesOf(statuses: unknown): { statuses?: number[] } {
   if (statuses === undefined) return {};
   if (
@@ -280,7 +257,6 @@ export function refreshStatusesOf(statuses: unknown): { statuses?: number[] } {
     throw new Error(
       `secrets: refresh.statuses is a list of at most ${REFRESH_STATUSES_MAX} statuses from 400 to 599, got ${JSON.stringify(statuses)}`,
     );
-  // a 401 starts a refresh for every secret: it is not kept
   const named = [...new Set<number>(statuses)].filter((status) => status !== 401);
   return named.length ? { statuses: named.sort((a, b) => a - b) } : {};
 }
@@ -309,7 +285,6 @@ export function normalizeSecretRecord(
   const use = secretUseOf(options, urls);
   let refresh: SecretRefresh | null = null;
   if (options?.refresh) {
-    // The one place a strategy kind is admitted from untyped input.
     const parsedKind = isRecord(options.refresh)
       ? SecretRefreshKind.safeParse(options.refresh.kind)
       : undefined;
@@ -334,7 +309,6 @@ export function normalizeSecretRecord(
     }
     const endpointKey = kind === "oauth-refresh-token" ? "tokenEndpoint" : "apiOrigin";
     const endpoint = new URL(String(strategy[endpointKey]));
-    // a refresh sends a refresh token, a client secret or an App's signature there
     if (endpoint.protocol !== "https:")
       throw new Error(`secrets: refresh.${endpointKey} must be an https URL`);
     if (!urls.includes(endpoint.origin))
@@ -355,10 +329,8 @@ export function normalizeSecretRecord(
       };
     } else {
       const installationId = String(strategy.installationId ?? "");
-      // it lands in a URL path: GitHub's ids are digits, a fake's a slug
       if (!/^[a-zA-Z0-9_-]+$/.test(installationId))
         throw new Error("secrets: refresh.installationId is GitHub's id ([a-zA-Z0-9_-]+)");
-      // iterate Cloud's App key stays at the Cloud, whose origin the secret keeps from here on
       const cloud = typeof client?.cloud === "string" ? client.cloud : "";
       if (!cloud && client?.mind !== "github")
         throw new Error(
@@ -378,7 +350,6 @@ export function normalizeSecretRecord(
   return { material, urls, refresh, ...use };
 }
 
-// A public field's value rides the `secret/set` fact: it must be a short identifier.
 const PUBLIC_FIELDS_MAX = 10;
 const PUBLIC_FIELD_MAX_CHARS = 1024;
 
@@ -412,7 +383,6 @@ function secretPlaceholderOf(value: string): { path: string; field?: string } | 
   return field ? { path, field } : { path };
 }
 
-// A placeholder with anything around it is refused: it is neither a value nor a reference.
 export function clientSecretReferenceOf(
   clientSecret: string,
 ): { path: string; field?: string } | null {
@@ -424,24 +394,16 @@ export function clientSecretReferenceOf(
   );
 }
 
-// Answered to the caller, never the destination. `mintable`: a refresh strategy can fill the miss.
 export class SecretRefused extends Error {
   readonly mintable: boolean;
-  // Not a parameter property: this module keeps to erasable syntax.
+  // Erasable syntax: no parameter properties.
   constructor(message: string, mintable = false) {
     super(message);
     this.mintable = mintable;
   }
 }
 
-/** WHAT EACH KIND OF REFRESH READS OF ITS SECRET'S MATERIAL to make a new access token, as the
- *  schema that the refresh itself reads the material with. Those fields are the refresh's alone:
- *  of a secret that has the refresh, no placeholder and no lend gives one out
- *  (`refreshOnlyFieldRefusal`). So a refresh token, one that iterate Cloud sealed too, goes to
- *  its token endpoint and nowhere else, and a client secret or an App's key goes only where the
- *  refresh sends it. A new kind has the rule once it has its entry, which the type requires.
- *  `worker`: the exchange code is the secret's maker's own and is handed the material whole. The
- *  platform reads no field for it, so it can name none. */
+// Keys listed here are reserved for the secret's refresh and never substituted or lent.
 export const REFRESH_READS = {
   "oauth-refresh-token": z.object({
     refreshToken: z.string().min(1),
@@ -452,9 +414,6 @@ export const REFRESH_READS = {
   worker: z.object({}),
 } satisfies Record<SecretRefresh["kind"], z.ZodObject>;
 
-/** Why `field` of the secret at `path` is given to its refresh alone, or null: a field that the
- *  secret's kind of refresh reads (`REFRESH_READS`), or one under it. Asked before a placeholder
- *  is put into a request and before a secret is lent, so nothing is sent. */
 export function refreshOnlyFieldRefusal(
   refresh: SecretRefresh | null,
   path: string,
@@ -485,17 +444,11 @@ function secretFieldOf(
   return value;
 }
 
-/** How a placeholder's secret is read. `field`: the one the placeholder names. A resolver refuses
- *  a field that is not given out. Null: no secret is stored. */
 export type SecretResolver = (
   path: string,
   field: string | undefined,
 ) => Promise<SecretMaterial | null> | SecretMaterial | null;
 
-/** THE VALUE THAT ONE PLACEHOLDER STANDS FOR, wherever it sits in a request: the whole stored
- *  string, one field of a JSON secret, or a GitHub App's JWT. `match` is a match of
- *  `SECRET_PLACEHOLDER`, `where` names its place for a refusal, and `url` is the request's. A
- *  placeholder with no stored secret throws to the caller, never the destination. */
 export async function secretValueOf(
   match: RegExpMatchArray,
   where: string,
@@ -519,16 +472,11 @@ export async function secretValueOf(
   );
 }
 
-// The URL and the headers. In the URL the value is one component, so it can never add a query or
-// a fragment. The body is not read here: ./body-placement.ts fills it, at a field that the secret
-// names.
 export async function substituteMindSecrets(
   request: Request,
   resolve: SecretResolver,
-  // every spelling of each value put in: what an answer must not carry back
   substitutedValues?: Set<string>,
 ): Promise<Request> {
-  // null: no placeholder in it
   const substitute = async (value: string, where: string, encode: boolean) => {
     if (!value.includes("getSecret(")) return null;
     let out = "";
@@ -558,7 +506,6 @@ export async function substituteMindSecrets(
     const credentialHeader = inCredential
       ? `Basic ${btoa(String.fromCharCode(...new TextEncoder().encode(inCredential)))}`
       : null;
-    // a credential goes as base64, the spelling an answer that echoes it would carry back
     if (credentialHeader) substitutedValues?.add(credentialHeader.slice("Basic ".length));
     const substituted = credentialHeader || (await substitute(value, `header "${name}"`, false));
     // oxlint-disable-next-line iterate/simple-truthiness-check -- substitute() returns null for "no placeholder here"; a substituted-to-empty header ("") is a real change and must be written, not skipped
@@ -572,7 +519,6 @@ export async function substituteMindSecrets(
 
 const GITHUB_API_ORIGIN = "https://api.github.com";
 
-// The JWT goes to GitHub's API alone, in the one header GitHub reads it from; the key never leaves.
 async function githubAppJwtOf(
   material: SecretMaterial,
   placeholder: string,
@@ -593,7 +539,6 @@ async function githubAppJwtOf(
   });
 }
 
-/** A GitHub App's JWT (RS256, ten minutes), what GitHub mints an installation token for. */
 export async function githubAppJwt(appId: string, privateKeyPem: string): Promise<string> {
   // GitHub hands out PKCS#1 keys; @octokit/auth-app signs with WebCrypto here, which takes PKCS#8
   const privateKey = createPrivateKey(privateKeyPem).export({ type: "pkcs8", format: "pem" });
@@ -601,7 +546,6 @@ export async function githubAppJwt(appId: string, privateKeyPem: string): Promis
   return token;
 }
 
-// An object with no field named, a field on a string, or no string at it: no key, nothing verifies.
 export function secretMaterialStringOf(material: SecretMaterial, field?: string): string | null {
   if (!field) return typeof material === "string" ? material : null;
   let value: unknown = material;
@@ -609,7 +553,6 @@ export function secretMaterialStringOf(material: SecretMaterial, field?: string)
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
-// Hashed first, so the time depends on neither where they differ nor how long they are.
 export async function secretsEqual(a: string, b: string): Promise<boolean> {
   const digest = (text: string) => crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   const [left, right] = await Promise.all([digest(a), digest(b)]);
@@ -632,7 +575,6 @@ export async function hmacSha256Hex(
   return [...new Uint8Array(signature)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-// `key`: the string at the field, or a derived key (secret/key-ops.ts `hmacKeyOf`); null is none.
 export async function verifySecretHmac(
   key: string | Uint8Array | null,
   input: SecretHmacVerification,
@@ -645,7 +587,6 @@ export async function verifySecretHmac(
 
 export const SecretKeyDerivationInput = z.object({ info: z.string().min(1) });
 
-// It arrives untyped.
 export const SecretHmacSigningInput = z.object({
   payload: z.union([z.string(), z.instanceof(Uint8Array)]),
   field: z.string().min(1).optional(),
@@ -673,7 +614,6 @@ export async function verifySecretEquals(
   return secretsEqual(input.value, expected);
 }
 
-// So an app that forwards a visitor's headers cannot be made to mail a credential to a stranger.
 export function originPinned(url: string, urls: string[]): boolean {
   return urls.includes(new URL(url).origin);
 }
@@ -689,7 +629,6 @@ async function jsonRecordOf(response: Response): Promise<Record<string, unknown>
   return isRecord(body) ? body : {};
 }
 
-// A client with no secret is sent as `none`, whatever it declared. A param with no value is not sent.
 export function oauthTokenRequest(input: {
   tokenEndpoint: string;
   clientId: string;
@@ -715,14 +654,8 @@ export function oauthTokenRequest(input: {
   });
 }
 
-/** The material's field that says when its access token ends, as an ISO time: what the token
- *  endpoint's `expires_in` gave. The secret's object refreshes a token that has ended before it
- *  sends a request (./secret/durable-object.ts), because not every provider answers an ended
- *  token with 401: Cloudflare answers 403. */
 const ACCESS_TOKEN_EXPIRES_AT = "accessTokenExpiresAt";
 
-/** Whether `material` says that its access token has ended, or ends within `marginMs`. Material
- *  that names no end is never ended here: a 401 is then what starts its refresh. */
 export function accessTokenEnded(material: unknown, now = Date.now(), marginMs = 60_000): boolean {
   if (!isRecord(material)) return false;
   const at = material[ACCESS_TOKEN_EXPIRES_AT];
@@ -747,27 +680,17 @@ export async function oauthTokensOf(
   };
 }
 
-// Resolves a placeholder (`clientSecretReferenceOf`) for the request alone.
 export type ClientSecretOf = (clientSecret: string, tokenEndpoint: string) => Promise<string>;
 
-/** A REFRESH REQUEST THAT GOT NO ANSWER: no decision of the provider came back. The request
- *  failed on its way, or the answer was 408, 429 or 5xx. Where the request left, the provider may
- *  have issued the new tokens, and a refresh token that works once is then spent: only a later
- *  try with the same token tells. A refusal is an answer, and is never this.
- *  `notAtOnce`: one more request at once would do harm, and the caller's next run asks again.
- *  A 429 says that the far side gets too many requests. A 504 says that the Cloud's call to
- *  the provider still goes on: the Cloud keeps its late answer for the same token, and a second
- *  call now would show the provider a token that is in use. */
 export class RefreshUnanswered extends Error {
   readonly notAtOnce: boolean;
-  // Not a parameter property: erasable syntax only.
+  // Erasable syntax: no parameter properties.
   constructor(message: string, notAtOnce = false) {
     super(message);
     this.notAtOnce = notAtOnce;
   }
 }
 
-// RFC 6749 §6. `ceiling`: the scopes that the grant is held to (./secret-oauth.ts `grantCeilingOf`).
 export async function refreshSecretMaterial(
   refresh: Extract<SecretRefresh, { kind: "oauth-refresh-token" }>,
   material: SecretMaterial | null,
@@ -790,7 +713,6 @@ export async function refreshSecretMaterial(
     params: {
       grant_type: "refresh_token",
       refresh_token: refreshToken,
-      // RFC 8707: the resource that the authorization request named (./secret-oauth.ts)
       resource: refresh.resource,
     },
   });
@@ -804,8 +726,6 @@ export async function refreshSecretMaterial(
       `${refresh.kind}: the token endpoint answered ${response.status}`,
       response.status === 429 || response.status === 504,
     );
-  // THE CEILING HOLDS AT EACH REFRESH, closed on what the answer does not say: an answer that
-  // names a scope outside it, or names none, is refused, and its tokens are not kept.
   if (ceiling && response.ok) {
     const answer: unknown = await response
       .clone()
@@ -825,8 +745,6 @@ export async function refreshSecretMaterial(
         `${refresh.kind}: the token endpoint answered scopes beyond the grant's ceiling (${outside.join(", ")}): the new tokens were not kept`,
       );
   }
-  // The client secret stays as held: a placeholder, never the value it resolved to. The end of
-  // the old access token goes: the new answer names the new token's end, or none.
   const { [ACCESS_TOKEN_EXPIRES_AT]: _ended, ...kept } = record;
   return { ...kept, ...(await oauthTokensOf(response, refresh.kind)) };
 }
