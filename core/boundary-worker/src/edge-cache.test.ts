@@ -211,3 +211,51 @@ test("member pages are never stored in the edge cache and a visitor never gets a
   await h2.flush();
   expect(store2.size).toBe(0);
 });
+
+test("timed HIT restores origin Cache-Control and ETag when edge cache overrides TTL or drops ETag", async () => {
+  const { store } = installCache();
+  let originCalls = 0;
+  const { env, ctx, mind, flush } = makeHarness(async () => {
+    originCalls += 1;
+    return new Response("<html>PUBLIC-ABOUT</html>", {
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "public, max-age=300",
+        etag: '"site-abc.stamp1"',
+      },
+    });
+  });
+
+  const first = await boundaryResponse(new Request("https://mind.example/about"), env, ctx, mind);
+  await flush();
+  expect(first.status).toBe(200);
+  expect(first.headers.get("cache-control")).toBe("public, max-age=300");
+  expect(store.size).toBe(1);
+
+  // Simulate Cloudflare zone Browser Cache TTL rewriting stored Cache-Control to 14400 and dropping ETag.
+  for (const entry of store.values()) {
+    entry.headers = entry.headers
+      .filter(([name]) => name !== "etag")
+      .map(([name, value]) => (name === "cache-control" ? [name, "public, max-age=14400"] : [name, value]));
+  }
+
+  const hit = await boundaryResponse(new Request("https://mind.example/about"), env, ctx, mind);
+  expect(hit.status).toBe(200);
+  expect(hit.headers.get("x-iterate-edge-cache")).toBe("hit");
+  expect(hit.headers.get("cache-control")).toBe("public, max-age=300");
+  expect(hit.headers.get("etag")).toBe('"site-abc.stamp1"');
+  expect(hit.headers.get("x-iterate-edge-cache-control")).toBeNull();
+  expect(hit.headers.get("x-iterate-edge-etag")).toBeNull();
+  expect(originCalls).toBe(1);
+
+  const cond = await boundaryResponse(
+    new Request("https://mind.example/about", { headers: { "if-none-match": 'W/"site-abc.stamp1"' } }),
+    env,
+    ctx,
+    mind,
+  );
+  expect(cond.status).toBe(304);
+  expect(cond.headers.get("cache-control")).toBe("public, max-age=300");
+  expect(cond.headers.get("etag")).toBe('"site-abc.stamp1"');
+  expect(originCalls).toBe(1);
+});

@@ -175,9 +175,11 @@ const wantsJson = (request: Request) =>
   (request.headers.get("accept") ?? "").toLowerCase().includes("application/json");
 
 // Bump to orphan all previously cached entries in one deploy.
-const EDGE_CACHE_GENERATION = "3";
+const EDGE_CACHE_GENERATION = "4";
 const EDGE_CACHE_HEADER = "x-iterate-edge-cache";
 const EDGE_VARY_HEADER = "x-iterate-edge-vary";
+const EDGE_CACHE_CONTROL_HEADER = "x-iterate-edge-cache-control";
+const EDGE_ETAG_HEADER = "x-iterate-edge-etag";
 
 const edgeCacheKeyOf = (url: URL) =>
   new Request(
@@ -216,8 +218,14 @@ async function edgeCachedPublic(
     const restoredVary = headers.get(EDGE_VARY_HEADER);
     headers.delete(EDGE_VARY_HEADER);
     if (restoredVary) headers.set("vary", restoredVary);
+    const restoredCc = headers.get(EDGE_CACHE_CONTROL_HEADER);
+    headers.delete(EDGE_CACHE_CONTROL_HEADER);
+    if (hitKind === "timed") headers.set("cache-control", restoredCc ?? "no-cache");
+    const restoredEtag = headers.get(EDGE_ETAG_HEADER);
+    headers.delete(EDGE_ETAG_HEADER);
+    if (!headers.has("etag") && restoredEtag) headers.set("etag", restoredEtag);
     headers.set(EDGE_CACHE_HEADER, "hit");
-    const etag = hit.headers.get("etag");
+    const etag = headers.get("etag");
     if (etag && matchesIfNoneMatch(request.headers.get("if-none-match"), etag))
       return new Response(null, { status: 304, headers });
     if (request.method === "HEAD") return new Response(null, { status: 200, headers });
@@ -228,10 +236,16 @@ async function edgeCachedPublic(
   if (request.method === "GET" && !own && (kind === "immutable" || (kind === "timed" && anonymous && !wantsJson(request)))) {
     const clone = answer.clone();
     let toStore = clone;
-    if (kind === "timed" && varyNames(clone).includes("cookie")) {
+    if (kind === "timed") {
       const headers = new Headers(clone.headers);
-      headers.set(EDGE_VARY_HEADER, headers.get("vary")!);
-      headers.delete("vary");
+      const cc = headers.get("cache-control");
+      if (cc) headers.set(EDGE_CACHE_CONTROL_HEADER, cc);
+      const etag = headers.get("etag");
+      if (etag) headers.set(EDGE_ETAG_HEADER, etag);
+      if (varyNames(clone).includes("cookie")) {
+        headers.set(EDGE_VARY_HEADER, headers.get("vary")!);
+        headers.delete("vary");
+      }
       toStore = new Response(clone.body, { status: clone.status, headers });
     }
     ctx.waitUntil(cache.put(cacheKey, toStore).catch(() => undefined));
