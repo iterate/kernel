@@ -21,7 +21,13 @@ import { awaitLoadedCall, isLoadedWorkerPlatformFailure } from "./context/worker
 import { contextAt, contexts, itxEntrypointFor, itxLoader, shareSessionEntrypoint } from "./host.ts";
 import { disposeRpcStub } from "./context/rpc-stubs.ts";
 import { IterateContextRpcTarget } from "./iterate-context.ts";
-import { blockWatchOf, PERSON_BLOCKED, PERSON_UNBLOCKED, principalOf } from "./person-context.ts";
+import {
+  ADMITTED_GUEST_SOCKET_MS,
+  blockWatchOf,
+  PERSON_BLOCKED,
+  PERSON_UNBLOCKED,
+  principalOf,
+} from "./person-context.ts";
 import { MAX_TIMER_MS, refuseNonSessionUpgrade, SessionTeardown, serveSession } from "./session.ts";
 
 async function readShare(path: string, cause: Cause): Promise<Share | undefined> {
@@ -154,7 +160,8 @@ export function shareItxSession(args: {
   if (shareProblem(path)) return new Response(`${shareProblem(path)}\n`, { status: 404 });
   return serveSession(ctx, {
     caller: { principal: null },
-    endsAt,
+    endsAt:
+      person.method === "guest" ? Math.max(endsAt, Date.now() + ADMITTED_GUEST_SOCKET_MS) : endsAt,
     endReason: "the sign-in for this session ended: sign in again",
     path,
     root: (context, teardown, end) => new ShareDoor({ ctx, path, person, context, teardown, end }),

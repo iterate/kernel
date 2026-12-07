@@ -25,7 +25,6 @@ import {
   MEMBER_RUN_PATH_PREFIX,
   type Caller,
   type MemberOfRequest,
-  type PersonOfRequest,
 } from "./caller.ts";
 import {
   activeTraceparent,
@@ -65,7 +64,7 @@ import type { BuiltInScope } from "./context/built-ins.ts";
 import { statelessResolverFor } from "./context/stateless-context.ts";
 import { DurableObjectNameCodec, type DurableObjectAddress } from "./context/paths.ts";
 import { SessionTeardown } from "./session.ts";
-import { isLiveCallbackOf, personViewOfRequest, type PersonContextRpcTarget } from "./person-context.ts";
+import { isLiveCallbackOf } from "./person-context.ts";
 import { contextStub } from "./context-stub.ts";
 import { expressionFetchErrorAnswer } from "./unavailable.ts";
 
@@ -634,7 +633,6 @@ export class ItxEntrypoint extends cloudflareWorkers.WorkerEntrypoint<
     loadedByConfig?: true;
     onBehalfOf?: { principal: Principal; share: string };
     member?: MemberOfRequest;
-    person?: PersonOfRequest;
     processor?: { name: string; path: string };
   }
 > {
@@ -677,24 +675,13 @@ export class ItxEntrypoint extends cloudflareWorkers.WorkerEntrypoint<
     );
   }
 
-  personView(path: unknown, options?: unknown): Promise<PersonContextRpcTarget> {
-    const { person } = this.ctx.props;
-    if (!person)
-      return Promise.reject(
-        codedError("FORBIDDEN", "personView: this handle serves no person's request"),
-      );
-    return personViewOfRequest({ ctx: this.ctx, visitor: person, path, options });
-  }
-
   memberRun(options: MemberRunOptions, cause?: unknown): Promise<unknown> {
     return executeMemberRun(this.ctx.props.member, options, parseCause(cause));
   }
 
   #caller(address: DurableObjectAddress, cause: Cause | undefined): Caller {
-    const { onBehalfOf, member, person } = this.ctx.props;
+    const { onBehalfOf, member } = this.ctx.props;
     if (member) return memberCallerOf(member, cause, Date.now());
-    if (person)
-      throw codedError("FORBIDDEN", "a person's handle answers personView(path) alone");
     return {
       principal: null,
       cause: cause || newChain("loaded code"),

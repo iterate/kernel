@@ -5,7 +5,7 @@ import type { StreamEventInput } from "iterate/stream/processor";
 import { codedError } from "iterate/lib";
 import { reachableContext } from "./context-stub.ts";
 import { DurableObjectNameCodec } from "./context/paths.ts";
-import type { MemberOfRequest, PersonOfRequest } from "./caller.ts";
+import type { MemberOfRequest } from "./caller.ts";
 import type { BuildBuiltInsDeps, BuiltInScope } from "./context/built-ins.ts";
 import type { PrepareConfinedWorkerOptions } from "./context/worker-loader.ts";
 import type { IterateContextDurableObject } from "./iterate-context-durable-object.ts";
@@ -97,7 +97,7 @@ export function itxEntrypointFor(
   ctx: DurableObjectState | ExecutionContext,
   iterateContextName: string,
   config?: boolean,
-  visitor?: { member: MemberOfRequest } | { person: PersonOfRequest },
+  visitor?: { member: MemberOfRequest },
   processor?: { name: string; path: string },
   loadedByConfig?: boolean,
 ): Fetcher {

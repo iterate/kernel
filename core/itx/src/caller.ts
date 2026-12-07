@@ -46,14 +46,6 @@ export type MemberOfRequest = {
   appPage?: string;
   endsAt: number;
 };
-
-export type PersonOfRequest = {
-  principal: MemberPrincipal | null;
-  grant?: string;
-  person: Person;
-  appPage: string;
-  endsAt: number;
-};
 export const byPublishedConfig = (caller: Pick<Caller, "config" | "runsRow">): boolean =>
   caller.config === true && !caller.runsRow;
 

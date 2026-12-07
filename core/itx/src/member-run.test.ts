@@ -35,7 +35,6 @@ test("visitorOfHandedFetch keeps app-page member handles at 5 min and extends on
     endsAt: now + 5 * 60_000,
   });
   expect(appHanded.member?.endsAt).toBe(now + VISITOR_OF_REQUEST_MS);
-  expect(appHanded.person?.endsAt).toBe(now + VISITOR_OF_REQUEST_MS);
 
   const cpReq = new Request("https://iterate.example.com/mcp", { method: "POST" });
   const cpHanded = visitorOfHandedFetch(
@@ -50,7 +49,6 @@ test("visitorOfHandedFetch keeps app-page member handles at 5 min and extends on
     endsAt: now + RUN_DEADLINE_MS + 60_000,
   });
   expect(cpHanded.member?.appPage).toBeUndefined();
-  expect(cpHanded.person?.endsAt).toBe(now + VISITOR_OF_REQUEST_MS);
 
   // Signed visitor token handed to fetchAsVisitor never carries memberRequest.
   const token = await visitorToken(

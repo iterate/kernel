@@ -526,6 +526,66 @@ test("every call of a thread's view asks first whether the thread is born, a rea
   expect(asPerson).toHaveBeenCalledTimes(1);
 });
 
+test("uninvited visitor contract: every allowed and refused call on the restricted person view", async () => {
+  const { target, context, asPerson } = view(BOB.actor, async () => {}, BOB, {
+    ringable: async () => [{ actor: ADA.actor, name: "ada" }],
+    followRepo: async () => "repo-handle",
+  });
+  context.invoke.mockImplementation(async (call: unknown) => {
+    const expr = call as unknown[];
+    if (expr[2] === "kv") {
+      const key = (expr[3] as unknown[])[1];
+      if (key === PERSON_READS_KEY)
+        return JSON.stringify({ kv: ["agent-kinds"], repos: { "/repos/config": ["agent-kinds/agent.ts"] } });
+      return key === "agent-kinds" ? '{"agent":"agent-kinds/agent.ts"}' : null;
+    }
+    if (expr[2] === "processors") return [{ name: "presence", personAppends: ["presence/status"] }];
+    if (Array.isArray(expr[2]) && expr[2][0] === "readEvents")
+      return { events: [ADAS_EVENT], atHead: true, scannedThroughOffset: 4 };
+    if (expr[2] === "repos") return "export default {};";
+    return "answer";
+  });
+  const liveCb = Object.assign(() => {}, { dup: () => liveCb, itxLivenessProbe: () => true });
+
+  // Allowed calls on own context
+  expect(target.whoami()).toEqual({ path: PATH, principal: BOB, pageName: pageNameOf(BOB) });
+  expect(target.cd(PATH)).toBe(target);
+  expect(await target.readEvents(0, 10)).toEqual({ events: [ADAS_EVENT_AS_READ], atHead: true, scannedThroughOffset: 4 });
+  expect(await target.subscribe({ consumes: ["*"], target: liveCb })).toBe("handle");
+  expect(await target.subscriptions.list()).toBe("answer");
+  expect(await target.rpcStubs.list()).toBe("answer");
+  expect(await target.facets.get("visitor").snapshot()).toBe("answer");
+  expect(await target.facets.get("visitor").liveSnapshot()).toBe("answer");
+  expect(await target.facets.get("visitor").liveChangesSince(0)).toBe("answer");
+  expect(await target.invoke("itx.facets.get('visitor').liveSnapshot()")).toBe("answer");
+  expect(await target.invoke(["itx", "facets", ["get", "visitor"], ["readContext", "/public/a"]])).toBe("as the person");
+  expect(await target.append(presenceStatus({}))).toBe("as the person");
+  expect(await target.files.get(`${PATH}/a.png`).url()).toBe("answer");
+  expect(await target.kv.get("agent-kinds")).toBe('{"agent":"agent-kinds/agent.ts"}');
+  expect(await target.repos.get("/repos/config").readFile("agent-kinds/agent.ts")).toBe("export default {};");
+  expect(await target.agents.get(PATH).message("hi")).toBe("as the person");
+  expect(await target.provide(`${pageNameOf(BOB)}.tab1`, {})).toBe("handle");
+  expect(await target.ringable()).toEqual([{ actor: ADA.actor, name: "ada" }]);
+  expect(await target.cd("/repos/config").subscribe({ consumes: ["events.iterate.com/repo/commit-completed"], target: liveCb })).toBe("repo-handle");
+
+  // Refused calls on the restricted person view
+  expect(refusalOf(() => target.cd("/other"))).toBe("FORBIDDEN");
+  expect(refusalOf(() => target.cd(`${PATH}/child`))).toBe("FORBIDDEN");
+  expect(refusalOf(() => target.files.get("/other/a.png"))).toBe("FORBIDDEN");
+  expect(refusalOf(() => target.files.get(`${PATH}/../other/a.png`))).toBe("FORBIDDEN");
+  await expect(target.kv.get("secret-key")).rejects.toMatchObject({ code: "FORBIDDEN" });
+  await expect(target.repos.get("/repos/config").readFile("worker.ts")).rejects.toMatchObject({ code: "FORBIDDEN" });
+  expect(refusalOf(() => target.invoke("itx.cd('/other').readEvents()"))).toBe("FORBIDDEN");
+  expect(refusalOf(() => target.invoke(["itx", "secrets", ["list"]]))).toBe("FORBIDDEN");
+  await expect(target.append({ type: "unlisted/event", payload: {} })).rejects.toMatchObject({ code: "FORBIDDEN" });
+  expect(refusalOf(() => target.provide("itx.page.other.tab1", {}))).toBe("FORBIDDEN");
+  expect(refusalOf(() => target.provide(`${pageNameOf(BOB)}.tab1`, "not-a-stub"))).toBe("FORBIDDEN");
+  expect(refusalOf(() => target.subscribe({ target: "not-a-callback" }))).toBe("FORBIDDEN");
+  expect(refusalOf(() => target.cd("/repos/config").subscribe({ consumes: ["*"], target: liveCb }))).toBe("FORBIDDEN");
+  expect(refusalOf(() => target.agents.get("/other").message("hi"))).toBe("FORBIDDEN");
+  expect(asPerson).toHaveBeenCalledTimes(3);
+});
+
 function view(
   viewer?: string,
   gate?: () => Promise<void>,

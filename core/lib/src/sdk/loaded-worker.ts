@@ -38,7 +38,6 @@ export type StatelessHostProps = {
   member?: ItxEntrypointService & {
     memberRun?(options: MemberRunOptions, cause?: unknown): Promise<unknown>;
   };
-  person?: { personView(path: string, options?: unknown): Promise<unknown> };
 };
 
 export type StatefulHostProps = {
@@ -242,7 +241,7 @@ export function hosts(code: Record<string, unknown>): {
     }
 
     #makeTarget(): Record<string, unknown> {
-      const { itx, props, commits, onBehalfOf, member, person } = this.ctx.props;
+      const { itx, props, commits, onBehalfOf, member } = this.ctx.props;
       const { exported, exportName } = this.#resolveExport();
       const hold = this.ctx.waitUntil.bind(this.ctx);
       const waitUntil = (promise: Promise<unknown>) =>
@@ -265,8 +264,6 @@ export function hosts(code: Record<string, unknown>): {
             : Promise.reject(
                 codedError("FORBIDDEN", "memberRun: this request has no verified member"),
               ),
-        getPersonItx: (path, options) =>
-          (person ? person.personView(path, options) : Promise.resolve(null)) as never,
         fetch: (input, init) => fetchWithCause(itx, input, init),
         props,
         commits: commits ?? {},

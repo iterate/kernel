@@ -25,11 +25,10 @@ import {
   type Principal,
 } from "iterate/principal";
 import { z } from "zod";
-import type { Caller, PersonOfRequest } from "./caller.ts";
+import type { Caller } from "./caller.ts";
 import { newChain } from "./cause.ts";
 import { AWAKE_CONTEXT_PATH } from "./context/awake.ts";
 import { DurableObjectNameCodec } from "./context/paths.ts";
-import { stampCallerHeaders } from "./context/rpc-stubs.ts";
 import { contexts, itxHost } from "./host.ts";
 import { IterateContextRpcTarget } from "./iterate-context.ts";
 import { mintOnBehalfOf } from "./on-behalf-of.ts";
@@ -706,64 +705,9 @@ export async function personItxSession(args: {
       ? "this socket was open for 4 hours: open the page again"
       : "the sign-in for this session ended: sign in again",
     onFrame: guestOnFrame({ guest, admission: admission.onFrame, block: block.onFrame }),
-    root: (context, teardown) => personViewsOf(parts, context, teardown, { live: true }),
+    root: (context, teardown) => personViewsOf(parts, context, teardown),
   });
 }
-
-export async function personViewOfRequest(args: {
-  ctx: ExecutionContext;
-  visitor: PersonOfRequest;
-  path: unknown;
-  options?: unknown;
-}): Promise<PersonContextRpcTarget> {
-  const { ctx, visitor } = args;
-  if (Date.now() >= visitor.endsAt)
-    throw codedError(
-      "FORBIDDEN",
-      "this person's view was for one request of theirs, and has ended: call getPersonItx() in the request that you serve",
-    );
-  const path = canonicalPathOf(typeof args.path === "string" ? args.path : null);
-  if (!path)
-    throw codedError(
-      "INVALID_INPUT",
-      `getPersonItx(path): no canonical path: ${JSON.stringify(args.path)}`,
-    );
-  const { admits, threads } = wireInput(
-    PersonViewOptions,
-    args.options ?? {},
-    "getPersonItx(path, { admits?, threads? })",
-  );
-  const headers = new Headers();
-  const { principal, grant, person } = visitor;
-  stampCallerHeaders(headers, { principal, grant, person });
-  const request = new Request(`https://${visitor.appPage}/`, { headers });
-  const parts = personViewParts({ ctx, request, person, path, admits, threads });
-  if (parts.guest && (await parts.block.blockedNow())) throw codedError("FORBIDDEN", ACCESS_ENDED);
-  let admitted: Promise<void> | undefined;
-  const teardown = new SessionTeardown();
-  return personViewsOf(
-    parts,
-    new IterateContextRpcTarget(
-      contexts(),
-      DurableObjectNameCodec.address("/"),
-      teardown,
-      (promise) => ctx.waitUntil(promise),
-      { principal: null },
-    ),
-    teardown,
-    { live: false, entered: () => (admitted ??= parts.admission.gate()) },
-  );
-}
-
-const PersonViewOptions = z
-  .object({ admits: z.string().max(100).optional(), threads: z.boolean().optional() })
-  .strict();
-
-const noLiveView = () =>
-  codedError(
-    "NOT_A_METHOD",
-    "a person's view for one request subscribes to nothing and lends nothing: open the page's socket for that (auth.personItx)",
-  );
 
 type PersonViewParts = ReturnType<typeof personViewParts>;
 
@@ -848,7 +792,6 @@ function personViewsOf(
   parts: PersonViewParts,
   context: IterateContextRpcTarget,
   teardown: SessionTeardown,
-  { live, entered }: { live: boolean; entered?: Admitted },
 ): PersonContextRpcTarget {
   const { ctx, path, onBehalfOf, asPersonAt, asThePersonReads, admission, threads, listed } = parts;
   const viewOf = (at: string, ends: SessionTeardown, under?: Under) => {
@@ -883,26 +826,21 @@ function personViewsOf(
       onBehalfOf.principal,
       {
         invoke: (call, ...callArgs) => reads.invoke(call, ...callArgs),
-        subscribe: live ? (input) => holder.subscribe(input) : () => Promise.reject(noLiveView()),
-        provide: live
-          ? (name, target, options) => lender.provide(name, target, options)
-          : () => Promise.reject(noLiveView()),
+        subscribe: (input) => holder.subscribe(input),
+        provide: (name, target, options) => lender.provide(name, target, options),
       },
       asPersonAt(at),
       asThePersonReads,
       admission.gate,
-      live ? { ...under, followRepo } : under,
+      { ...under, followRepo },
     );
   };
-  const ringable = async () => {
-    await entered?.();
-    return ringableOf(await context.cd(path).invoke(["itx", "builtins", "members", ["list"]]));
-  };
+  const ringable = async () =>
+    ringableOf(await context.cd(path).invoke(["itx", "builtins", "members", ["list"]]));
   const startAgent = () => context.invoke(["itx", "agents", ["create", path]]);
-  if (!threads) return viewOf(path, teardown, { entered, ringable, startAgent });
+  if (!threads) return viewOf(path, teardown, { ringable, startAgent });
   const open = new Map<number, PersonContextRpcTarget>();
   return viewOf(path, teardown, {
-    entered,
     ringable,
     startAgent,
     thread: (anchor) => {
@@ -914,12 +852,7 @@ function personViewsOf(
       teardown.add(`thread:${anchor}`, { dispose: () => ends.disposeAll() });
       const born = threadBornOf(at, listed);
       const view = viewOf(at, ends, {
-        entered: entered
-          ? async () => {
-              await entered();
-              await born();
-            }
-          : born,
+        entered: born,
         contextRows: () => context.cd(path).invoke(["itx", "builtins", "processors", ["list"]]),
       });
       open.set(anchor, view);

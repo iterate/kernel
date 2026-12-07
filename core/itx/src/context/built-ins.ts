@@ -26,7 +26,6 @@ import {
   stampCaller,
   type Caller,
   type MemberOfRequest,
-  type PersonOfRequest,
 } from "../caller.ts";
 import { askerOfWorkerCall, verifyOnBehalfOf, type OnBehalfOf } from "../on-behalf-of.ts";
 import { TARGET_FAILURE_CODES } from "../stream/subscription-delivery.ts";
@@ -808,9 +807,6 @@ export function workersRoot(deps: {
                 ...(handed.member && {
                   member: deps.itxEntrypoint(false, { member: handed.member }),
                 }),
-                ...(handed.person && {
-                  person: deps.itxEntrypoint(false, { person: handed.person }),
-                }),
                 ...(spec.className && { export: spec.className }),
                 ...(spec.props !== undefined && { props: spec.props }),
                 commits: commitsOfSource(worker.source),
@@ -880,7 +876,7 @@ export function visitorOfHandedFetch(
   visitor: Pick<Caller, "principal" | "grant" | "person" | "memberRequest"> | undefined,
   request: Request,
   now: number,
-): { member?: MemberOfRequest; person?: PersonOfRequest } {
+): { member?: MemberOfRequest } {
   if (!visitor) return {};
   const { principal, grant, person, memberRequest } = visitor;
   const appPage = new URL(request.url).hostname;
@@ -895,15 +891,12 @@ export function visitorOfHandedFetch(
         endsAt: memberRequest ? now + RUN_DEADLINE_MS + 60_000 : endsAt,
       },
     }),
-    ...(person && {
-      person: { principal, ...(grant && { grant }), person, appPage, endsAt },
-    }),
   };
 }
 export function memberOfWorkerCall(
   caller: Caller,
   now: number,
-): { member?: MemberOfRequest; person?: PersonOfRequest } {
+): { member?: MemberOfRequest } {
   const { principal, grant, person, via, runsRow, memberEndsAt } = caller;
   if (!principal || runsRow) return {};
   const appPage = via?.appPage;
@@ -911,10 +904,9 @@ export function memberOfWorkerCall(
   const member = { principal, ...(grant && { grant }), ...(person && { person }), endsAt };
   return {
     member: { ...member, ...(appPage && { appPage }) },
-    ...(person && appPage && { person: { ...member, person, appPage } }),
   };
 }
-type VisitorOfRequest = { member: MemberOfRequest } | { person: PersonOfRequest };
+type VisitorOfRequest = { member: MemberOfRequest };
 export const VISITOR_OF_REQUEST_MS = 5 * 60_000;
 
 async function visitorTokenOfHandoff(caller: Caller): Promise<string | undefined> {

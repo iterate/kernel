@@ -315,34 +315,6 @@ test(
   },
 );
 
-// A PERSON'S VIEW FOR ONE REQUEST (iterate/sdk `getPersonItx`): the socket's view, read over
-// HTTP. It reads as the person reads, holds nothing live, and asks the facet that the app names
-// before its first call, reads among them.
-test(
-  "a person's view for one request reads as the person reads, subscribes to nothing and lends nothing, and is refused when the facet the app names does not admit them or its time ended",
-  { timeout: 60_000 },
-  async () => {
-    await using runtime = await mind();
-    const member = session<Member>(runtime, "/member").itx;
-    await member.cd(ROOM).append({ type: "demo/said", payload: { n: 1 } });
-    const asked = async (query: string) =>
-      (await runtime.dispatchFetch(`http://mind.example/request-view${query}`)).json();
-    const noLive = { refused: "NOT_A_METHOD" };
-    expect(await asked("")).toMatchObject({
-      read: { types: expect.arrayContaining(["demo/said"]), addresses: false },
-      subscribe: noLive,
-      provide: noLive,
-    });
-    // a member reads every address, as in their own session
-    expect(await asked("?as=member")).toMatchObject({ read: { addresses: true } });
-    // a facet that does not answer yes refuses the read itself, not only a write
-    expect(await asked("?admits=nobody")).toMatchObject({ read: { refused: "FORBIDDEN" } });
-    // and a member is never asked
-    expect(await asked("?as=member&admits=nobody")).toMatchObject({ read: { addresses: true } });
-    expect(await asked("?ended")).toEqual({ made: "FORBIDDEN" });
-  },
-);
-
 // A FACET'S LIVE STATE (core/itx/src/person-context.ts `asAPersonReads`): its seed is read as the
 // guest reads it, and so is what changed since a revision. A patch made against the whole state
 // that writes an address comes with no patch, and the page reads the seed again.

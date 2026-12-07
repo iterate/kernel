@@ -74,10 +74,6 @@ export type MemberRunOptions = {
 export type StatelessCapabilities<Scope = IterateContextApi> = Capabilities<Scope> & {
   getMemberItx(): (Scope & Disposable) | null;
   memberRun?(options: MemberRunOptions): Promise<unknown>;
-  getPersonItx<View = unknown>(
-    path: string,
-    options?: { admits?: string; threads?: true },
-  ): Promise<(View & Disposable) | null>;
   props?: unknown;
   commits: Readonly<Record<string, string>>;
   waitUntil(promise: Promise<unknown>): void;
