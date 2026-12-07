@@ -272,12 +272,22 @@ test("a guest appends a type that a processor's row of the context lists, with e
     { name: "frame", personAppends: [FRAME_ARRANGED, FRAME_CELEBRATED] },
     { name: "presence", personAppends: ["presence/status"] },
     { name: "activity", personAppends: [liveActivity({}).type, liveActivityEnded({}).type] },
+    {
+      name: "work",
+      personAppends: [
+        { type: "work/control", payload: { content: "stop", policy: { mode: "stop" } } },
+      ],
+    },
   ]);
   await target.append({ type: FRAME_ARRANGED, idempotencyKey: "k1", payload: { arrangement: "tiles" } });
   await target.append({ type: FRAME_CELEBRATED, ephemeral: true });
   await target.append(presenceStatus({ marks: ["voice"] }));
   await target.append(liveActivity({ doing: "speaking" }));
   await target.append(liveActivityEnded({}));
+  await target.append({
+    type: "work/control",
+    payload: { policy: { mode: "stop" }, content: "stop" },
+  });
   // equality, not a match: no field beyond the rebuilt ones, and no second argument (`call`)
   expect(asPerson.mock.calls).toEqual([
     [["itx", "builtins", ["append", { type: FRAME_ARRANGED, idempotencyKey: "k1", payload: { arrangement: "tiles" } }]]],
@@ -285,10 +295,20 @@ test("a guest appends a type that a processor's row of the context lists, with e
     [["itx", "builtins", ["append", presenceStatus({ marks: ["voice"] })]]],
     [["itx", "builtins", ["append", liveActivity({ doing: "speaking" })]]],
     [["itx", "builtins", ["append", liveActivityEnded({})]]],
+    [
+      [
+        "itx",
+        "builtins",
+        [
+          "append",
+          { type: "work/control", payload: { policy: { mode: "stop" }, content: "stop" } },
+        ],
+      ],
+    ],
   ]);
   // each asks the rows, at the platform's fixed point
   expect(context.invoke.mock.calls).toEqual(
-    Array(5).fill([["itx", "builtins", "processors", ["list"]]]),
+    Array(6).fill([["itx", "builtins", "processors", ["list"]]]),
   );
 });
 
@@ -297,11 +317,25 @@ test("a type that no processor's row lists is refused, logged, and nothing is ap
   const { target, asPerson } = viewWithRows([
     { name: "agent" },
     { name: "chat", personAppends: ["chat/said"] },
+    {
+      name: "work",
+      personAppends: [
+        { type: "work/control", payload: { content: "stop", policy: { mode: "stop" } } },
+      ],
+    },
   ]);
   for (const event of [
     { type: FRAME_ARRANGED, payload: { arrangement: "tiles" } },
     presenceStatus({}),
     liveActivity({}),
+    { type: "work/control", payload: { content: "other", policy: { mode: "stop" } } },
+    { type: "work/control", payload: { content: "stop", policy: { mode: "stop" }, extra: true } },
+    {
+      type: "work/control",
+      payload: { content: "stop", policy: { mode: "stop", extra: true } },
+    },
+    { type: "work/control", payload: { policy: { mode: "stop" } } },
+    { type: "work/control" },
     { type: "events.iterate.com/agent/message-received", payload: {} },
     {
       type: "events.iterate.com/agent/context-added",
@@ -521,7 +555,7 @@ function view(
 
 /** A guest's view whose context's processors' rows are `rows`. */
 function viewWithRows(
-  rows: { name: string; personAppends?: string[] }[],
+  rows: { name: string; personAppends?: (string | { type: string; payload: Record<string, unknown> })[] }[],
   gate?: () => Promise<void>,
   under?: ConstructorParameters<typeof PersonContextRpcTarget>[6],
 ) {

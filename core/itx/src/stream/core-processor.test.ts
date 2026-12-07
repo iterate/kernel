@@ -100,7 +100,10 @@ test("an append of a row with no `target` is refused in words that name the fiel
 
 test("a processor's row keeps the types a person may append, and refuses the kernel's own", () => {
   const frame = ["itx", "builtins", "facets", ["get", "frame"], "processEventBatch"];
-  const personAppends = ["events.iterate.com/frame/arranged", "presence/status"];
+  const personAppends = [
+    "events.iterate.com/frame/arranged",
+    { type: "work/control", payload: { action: { kind: "stop" } } },
+  ];
   const event = {
     type: "events.iterate.com/itx/subscription-configured",
     payload: { name: "frame", target: frame, personAppends },
@@ -111,6 +114,8 @@ test("a processor's row keeps the types a person may append, and refuses the ker
   expect(rowOf({ name: "sub-1", target: frame }, {})).not.toHaveProperty("personAppends");
   for (const refused of [
     ["events.iterate.com/itx/rewrite-rule-configured"],
+    [{ type: "events.iterate.com/itx/rewrite-rule-configured", payload: {} }],
+    [{ type: "work/control", payload: { extra: "x" }, bogus: true }],
     [""],
     "presence/status",
     Array.from({ length: 51 }, (_, i) => `t${i}`),

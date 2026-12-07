@@ -1,14 +1,15 @@
 import { codedError } from "iterate/lib";
 import type { ItxExpression } from "iterate/expression";
-import type { FacetSpec, RepoFacetRef } from "iterate/api";
+import type { FacetSpec, PersonAppendRule, RepoFacetRef } from "iterate/api";
 import { z } from "zod";
+import { PersonAppends } from "../stream/core-processor.ts";
 
 /** One facet as a repo declares it: `{ "iterate": { "facets": { "<facet>": … } } }` of its package.json. */
 const DeclaredFacet = z.strictObject({
   className: z.string().min(1),
   mainModule: z.string().min(1).optional(),
   consumes: z.array(z.string().min(1)).optional(),
-  personAppends: z.array(z.string().min(1)).optional(),
+  personAppends: PersonAppends,
 });
 
 const RepoFacetRefInput = z.strictObject({
@@ -25,7 +26,7 @@ export const isRepoFacetRef = (spec: unknown): spec is RepoFacetRef =>
 export async function facetSpecFromRepo(
   input: unknown,
   read: (call: ItxExpression) => Promise<unknown>,
-): Promise<FacetSpec & { consumes?: string[]; personAppends?: string[] }> {
+): Promise<FacetSpec & { consumes?: string[]; personAppends?: PersonAppendRule[] }> {
   const ref = RepoFacetRefInput.safeParse(input);
   if (!ref.success)
     throw codedError(

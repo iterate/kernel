@@ -10,7 +10,13 @@ import {
   type ItxExpressionInput,
   InvokeHandle,
 } from "iterate/expression";
-import type { CatalogWatches, FacetSpec, IterateContextApi, ReadEventsOptions } from "iterate/api";
+import type {
+  CatalogWatches,
+  FacetSpec,
+  IterateContextApi,
+  PersonAppendRule,
+  ReadEventsOptions,
+} from "iterate/api";
 import { failureKind, ONCE_NOW, retryPlatformFailures } from "iterate/platform-retry";
 import type { Cause } from "../cause.ts";
 import {
@@ -433,7 +439,7 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
         const firstPartyClassName = firstPartyFacetClassOf(name);
         const { personAppends, ...given } = (spec ?? {}) as FacetSpec & {
           consumes?: string[];
-          personAppends?: string[];
+          personAppends?: PersonAppendRule[];
         };
         // Keyed by content, the key the loader gives it anyway: the same code again appends nothing.
         const loaded =

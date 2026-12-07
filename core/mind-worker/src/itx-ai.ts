@@ -6,7 +6,6 @@ import { unavailableError } from "core-itx";
 import { codedError, mindNamesOf } from "iterate/lib";
 import { httpFailureKind } from "iterate/platform-retry";
 import type { ItxAiGateway, ItxMarkdownDocument, ItxWebSearchAnswer } from "iterate/api";
-import { traceModelCall } from "./agent-spans.ts";
 
 /** AI Search's own ceiling for a file it converts with OCR, and under a third of a Workers RPC
  *  message's 32 MiB, since the bytes cross two hops. */
@@ -48,23 +47,7 @@ export class ItxAi extends RpcTarget {
           },
         }
       : given;
-    const send = () => this.#ai.run(model, inputs, options);
-    // an agent's request that says so in its metadata (`context: "agent-turn"`) gets traced
-    const metadata = options?.gateway?.metadata;
-    if (!options?.returnRawResponse || metadata?.context !== "agent-turn") return send();
-    const slash = model.indexOf("/");
-    return traceModelCall(
-      {
-        path: String(metadata.streamPath),
-        provider: slash > 0 ? model.slice(0, slash) : "workers-ai",
-        model: model.slice(slash + 1),
-      },
-      async () => {
-        const raw: unknown = await send();
-        if (raw instanceof Response) return raw;
-        throw new Error(`model ${model}: Workers AI did not answer with the raw response`);
-      },
-    );
+    return this.#ai.run(model, inputs, options);
   }
 
   models(params?: AiModelsSearchParams): Promise<AiModelsSearchObject[]> {

@@ -159,12 +159,16 @@ export type SubscriptionListEntry = {
    *  `call`), with how they came (`via`). Code that ran for someone (a script's run, a facet's
    *  call) names no holder. Never read from the payload. */
   heldBy?: { principal: Principal; via?: { appPage: string } };
-  /** Set on a processor's row that lets a person's view append in this context: the event types
-   *  that the processor's contract takes from a person (`processors.enable(name, { personAppends })`).
-   *  The view appends one such event, stamped `onBehalfOf` the person, with no principal
+  /** Set on a processor's row that lets a person's view append in this context: event types or
+   *  `{ type, payload }` exact-match rules (`processors.enable(name, { personAppends })`).
+   *  The view appends one matching event, stamped `onBehalfOf` the person, with no principal
    *  (iterate/sdk `auth.personItx`). */
-  personAppends?: string[];
+  personAppends?: PersonAppendRule[];
 };
+
+/** Either any payload of that event type, or `{ type, payload }` matching only a payload
+ *  deep-equal to `payload` (same keys, no extra key, at every depth). */
+export type PersonAppendRule = string | { type: string; payload: Record<string, unknown> };
 
 /** A `subscribe` target that copies each event onto the log of the context at `path`. `type`
  *  replaces the event's type in the copy, and can't be an `itx/*` type, since a copy is never one of
@@ -2120,6 +2124,20 @@ export type EntityCollectionApi<Handle> = {
  *  `IterateContextApiWith<"myApp">`. */
 export interface InstalledAppRoots {}
 
+export type ItxSpanAttributes = Record<string, string | number | boolean | undefined>;
+export type ItxSpanSpec = { name: string; attributes?: ItxSpanAttributes };
+export interface ItxTracingApi {
+  startSpan(spec: ItxSpanSpec | readonly ItxSpanSpec[]): Promise<string>;
+  updateSpan(
+    id: string,
+    update: { name?: string; attributes?: ItxSpanAttributes; index?: number },
+  ): Promise<void>;
+  endSpan(
+    id: string,
+    finish?: { attributes?: ItxSpanAttributes; errorType?: string; index?: number },
+  ): Promise<void>;
+}
+
 /** What `itx.telemetry.query` answers: the rows, the SQL that ran for the mind, and an optional
  *  plain notice (a table query on a stack with no telemetry tables answers no rows and a notice).
  *  `truncated` is there when the answer holds the 1,000 rows that are the most one query
@@ -2742,8 +2760,8 @@ export interface IterateContextApi {
     enable(
       name: string,
       spec?:
-        | (FacetSpec & { consumes?: string[]; personAppends?: string[] })
-        | { consumes?: string[]; personAppends?: string[] }
+        | (FacetSpec & { consumes?: string[]; personAppends?: PersonAppendRule[] })
+        | { consumes?: string[]; personAppends?: PersonAppendRule[] }
         | RepoFacetRef,
     ): Promise<{ name: string }>;
     disable(name: string): Promise<void>;
@@ -2968,6 +2986,8 @@ export interface IterateContextApi {
   telemetry: {
     query(sql: string, options?: { hours?: number }): Promise<TelemetryRows>;
   };
+  /** Host tracing spans for loaded code (whose own `cloudflare:workers` spans are dropped). */
+  tracing: ItxTracingApi;
   /** WHO IS A MEMBER OF THE MIND NOW, as the stack's sign-in knows it: the addresses its config
    *  names and the members an owner added. `has(email)` answers true or false. The mind's own
    *  code asks it to decide whose words from outside, such as a chat message, are a member's. */

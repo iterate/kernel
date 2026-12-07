@@ -21,6 +21,7 @@ import type {
 import type {
   EventCopyTarget,
   FacetSpec,
+  PersonAppendRule,
   RewriteRuleConfigured,
   SubscriptionListEntry,
 } from "iterate/api";
@@ -260,7 +261,7 @@ export type Subscription = {
   halted?: { afterOffset: number; attempts: number; error?: string };
   resumed?: { afterOffset?: number; offset?: number; atOffset: number };
   heldBy?: SubscriptionListEntry["heldBy"];
-  personAppends?: string[];
+  personAppends?: PersonAppendRule[];
 };
 
 export type CoreState = {
@@ -358,7 +359,7 @@ export function subscriptionRowFromEvent(
   const copyTarget = CopyTarget.safeParse(payload.target);
   const copy = copyTarget.success ? copyTarget.data : undefined;
   const filter = payload.filter as string | undefined;
-  const personAppends = payload.personAppends as string[] | undefined;
+  const personAppends = payload.personAppends as PersonAppendRule[] | undefined;
   const configuredTarget: ItxExpression = copy
     ? ["itx", ["cd", copy.path]]
     : normalizedItxExpression(payload.target as ItxExpressionInput);
@@ -647,19 +648,30 @@ const FilterExpression = z
   .min(1)
   .optional();
 
-// The types that a person's view may append in the row's context (../person-context.ts
-// `append`). Never the kernel's own: a person writes no row, no rule and no schedule.
-const PersonAppends = z
-  .array(
-    z
-      .string()
-      .min(1)
-      .max(200)
-      .refine((type) => !type.startsWith("events.iterate.com/itx/"), {
-        error: "a person appends no `itx/*` event",
+const PersonAppendType = z
+  .string()
+  .min(1)
+  .max(200)
+  .refine((type) => !type.startsWith("events.iterate.com/itx/"), {
+    error: "a person appends no `itx/*` event",
+  });
+
+export const PersonAppendRuleSchema = z.union([
+  PersonAppendType,
+  z.strictObject({
+    type: PersonAppendType,
+    payload: z
+      .record(z.string(), z.json())
+      .refine((value) => JSON.stringify(value).length <= 2_000, {
+        error: "a personAppends payload match is at most 2000 characters of JSON",
       }),
-    { error: "a row's `personAppends` is a list of event types" },
-  )
+  }),
+]);
+
+export const PersonAppends = z
+  .array(PersonAppendRuleSchema, {
+    error: "a row's `personAppends` is a list of event types or `{ type, payload }` rules",
+  })
   .max(50)
   .optional();
 
@@ -670,7 +682,7 @@ function normalizeSubscriptionConfigured(input: {
   afterOffset?: number;
   ordered?: boolean;
   filter?: string;
-  personAppends?: string[];
+  personAppends?: PersonAppendRule[];
   ifConfiguredAtOffset?: number;
 }): Record<string, unknown> {
   const name = parseSubscriptionName(input.name);

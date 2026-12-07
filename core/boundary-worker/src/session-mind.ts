@@ -26,9 +26,7 @@
 //   upstream's 101 ─► every hop's `fetch` answer, unaccepted ─► HERE ─capnweb─► client
 //
 // Each hop hands on the socket it was answered, and a close of either end closes the other: workerd
-// joins a socket that a `fetch` answers unaccepted, and the one hop that accepts it, the mind
-// Worker's trace of a model's socket in the context (core/mind-worker agent-spans.ts), relays
-// each close. For the socket's life these stay open: this invocation (the client's session, whose
+// joins a socket that a `fetch` answers unaccepted. For the socket's life these stay open: this invocation (the client's session, whose
 // end closes the socket), the mind Worker's invocation that answered the dial, the context's
 // Durable Object (`/`, or the path of a `cd`), the Door's invocation, and for a secret's
 // placeholder the secret's Durable Object in the secrets Worker, which makes the upstream's fetch.

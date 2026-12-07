@@ -8,7 +8,6 @@ import { contextAt, defineItxHost, type ItxHostRoot } from "core-itx";
 import { EmailContract } from "iterate/email";
 import { controlPlaneOriginOf } from "iterate/mind-config";
 import { ITERATE_CONTROL_PLANE_HOSTNAME_HEADER, ITERATE_MIND_ZONE_HEADER } from "iterate/mind-ingress";
-import { tracedModelCall } from "./agent-spans.ts";
 import { mindWorkerConfigOf } from "./config.ts";
 import { APPROVALS_ROOT_DESCRIPTION, approvalsRoot } from "./context/approvals.ts";
 import { BROWSER_ROOT_DESCRIPTION, cfBrowser } from "./context/browser.ts";
@@ -102,9 +101,7 @@ defineItxHost({
   egress: (request, { path, signFor }) =>
     signFor
       ? env.DOOR.fetchForMind(signFor, request)
-      : tracedModelCall(request, path, () =>
-          sendRecordingSecretFacts(request, env.DOOR, (secretPath) => contextAt(secretPath), path),
-        ),
+      : sendRecordingSecretFacts(request, env.DOOR, (secretPath) => contextAt(secretPath), path),
   // The vault's gate for acts. The kernel asks for the verb rules on each call a context resolves
   // by its own table: kept a few seconds, so a new rule holds within that time.
   acts: gateOf(() => env.DOOR),

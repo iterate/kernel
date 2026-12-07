@@ -30,8 +30,8 @@
 // (`{ path, principal, pageName }`; a guest is `{ kind: "guest", actor, name }`). `provide` lends a live
 // stub of the page to the context, as a member's page lends its tab (`itx.page.<person>.<tab>`).
 //
-// WHAT THE VIEW APPENDS. One event whose type a processor's row of the context lists
-// (`processors.enable(name, { personAppends })`), or the stop of an answer. A thread's view takes
+// WHAT THE VIEW APPENDS. One event matching a rule a processor's row of the context lists
+// (`processors.enable(name, { personAppends })`). A thread's view takes
 // what a row of the thread or of its context lists.
 //
 // WHAT THE VIEW READS OF KV AND REPOS. Userspace declares which KV keys and repo files a person's
@@ -52,6 +52,7 @@ import {
 import {
   codedError,
   errorCode,
+  jsonEqual,
   PERSON_METHOD_MAX_CHARS,
   releaseRpcSessions,
   resolveContextPath,
@@ -162,15 +163,7 @@ const SubscribeInput = z
     target: z.unknown(),
   })
   .strict();
-const StopOfAnAnswer = z.tuple([
-  z.object({
-    type: z.literal("events.iterate.com/agent/context-added"),
-    payload: z.looseObject({
-      llmRequestPolicy: z.looseObject({ behaviour: z.literal("interrupt-current-request") }),
-    }),
-  }),
-]);
-// One event of a contract: its type a row lists, its payload the contract's to read.
+// One event of a contract: its type (and optional exact payload) a row lists.
 const PersonAppend = z.tuple([
   z.strictObject({
     type: z.string().min(1).max(200),
@@ -198,21 +191,10 @@ const MessageInput = z.union([
     .strict(),
 ]);
 
-/** The chat's stop of an answer, in the platform's own words (WHAT THE VIEW APPENDS, above). */
-const STOP_OF_AN_ANSWER = {
-  type: "events.iterate.com/agent/context-added",
-  payload: {
-    role: "developer",
-    content: "The user interrupted the in-progress response from the web chat.",
-    actor: { type: "user" },
-    llmRequestPolicy: { behaviour: "interrupt-current-request" },
-  },
-};
-
 /** A value as the view's person reads it: `asAPersonReads` for them, or as it is for a member. */
 type Reads = (value: unknown) => unknown;
 
-/** Before the view's own writes (a message to the agent, the stop of an answer, a lend): throws
+/** Before the view's own writes (a message to the agent, an append, a lend): throws
  *  when the person no longer reaches the context (`admissionOf`). A facet's person method
  *  is the facet's own to refuse, and an ephemeral append writes nothing to the log. */
 type Admitted = () => Promise<void>;
@@ -541,15 +523,11 @@ export class PersonContextRpcTarget extends RpcTarget {
 
   /** WHAT THE VIEW APPENDS, above. */
   append(...events: unknown[]): Promise<unknown> {
-    if (StopOfAnAnswer.safeParse(events).success)
-      return this.#admitted().then(() =>
-        this.#asPerson(["itx", "builtins", ["append", STOP_OF_AN_ANSWER]]),
-      );
     const parsed = PersonAppend.safeParse(events);
     if (!parsed.success)
       throw codedError(
         "FORBIDDEN",
-        "append on a person's view takes one event alone, { type, payload?, ephemeral?, idempotencyKey? }: one whose type a processor's row of the context lets a person append (processors.enable(name, { personAppends })), or the chat's stop of an answer (an events.iterate.com/agent/context-added with llmRequestPolicy.behaviour interrupt-current-request)",
+        "append on a person's view takes one event alone, { type, payload?, ephemeral?, idempotencyKey? }: one matching a processor's row of the context (processors.enable(name, { personAppends }))",
       );
     const [{ type, payload, ephemeral, idempotencyKey }] = parsed.data;
     const sent = personArgumentsOf([payload]);
@@ -572,7 +550,7 @@ export class PersonContextRpcTarget extends RpcTarget {
         this.#context.invoke(["itx", "builtins", "processors", ["list"]]),
         this.#contextRows?.(),
       ]);
-      if (!rows.some((each) => personAppendsOf(each).has(type))) {
+      if (!rows.some((each) => personMayAppend(each, type, json))) {
         console.warn({
           event: "person-append.refused",
           namespace: "person-context",
@@ -1502,14 +1480,23 @@ export function ringableOf(members: unknown): { actor: string; name: string }[] 
     : [];
 }
 
-/** The types that the processors' rows of a context let a person append, from `processors.list()`. */
-function personAppendsOf(rows: unknown): Set<string> {
-  const types = new Set<string>();
-  if (Array.isArray(rows))
-    for (const row of rows as { personAppends?: unknown }[])
-      if (Array.isArray(row?.personAppends))
-        for (const type of row.personAppends) if (typeof type === "string") types.add(type);
-  return types;
+function personMayAppend(rows: unknown, type: string, payload: unknown): boolean {
+  if (!Array.isArray(rows)) return false;
+  for (const row of rows as { personAppends?: unknown }[]) {
+    if (!Array.isArray(row?.personAppends)) continue;
+    for (const rule of row.personAppends) {
+      if (typeof rule === "string" && rule === type) return true;
+      if (
+        isJsonObject(rule) &&
+        rule.type === type &&
+        isJsonObject(rule.payload) &&
+        isJsonObject(payload) &&
+        jsonEqual(payload, rule.payload)
+      )
+        return true;
+    }
+  }
+  return false;
 }
 
 /** THE PAGE'S LIVE CALLBACK, which gets each batch of events as the person reads it. The kernel's
