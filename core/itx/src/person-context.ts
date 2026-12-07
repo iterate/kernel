@@ -176,6 +176,7 @@ const PersonAppend = z.tuple([
     type: z.string().min(1).max(200),
     payload: z.unknown().optional(),
     ephemeral: z.boolean().optional(),
+    idempotencyKey: z.string().min(1).max(200).optional(),
   }),
 ]);
 // A message's options on a person's view: its idempotency key alone (iterate/agents `AgentMessageOptions`).
@@ -548,9 +549,9 @@ export class PersonContextRpcTarget extends RpcTarget {
     if (!parsed.success)
       throw codedError(
         "FORBIDDEN",
-        "append on a person's view takes one event alone, { type, payload?, ephemeral? }: one whose type a processor's row of the context lets a person append (processors.enable(name, { personAppends })), or the chat's stop of an answer (an events.iterate.com/agent/context-added with llmRequestPolicy.behaviour interrupt-current-request)",
+        "append on a person's view takes one event alone, { type, payload?, ephemeral?, idempotencyKey? }: one whose type a processor's row of the context lets a person append (processors.enable(name, { personAppends })), or the chat's stop of an answer (an events.iterate.com/agent/context-added with llmRequestPolicy.behaviour interrupt-current-request)",
       );
-    const [{ type, payload, ephemeral }] = parsed.data;
+    const [{ type, payload, ephemeral, idempotencyKey }] = parsed.data;
     const sent = personArgumentsOf([payload]);
     if (!sent || sent.functions || sent.chars > PERSON_METHOD_MAX_CHARS)
       throw codedError(
@@ -563,6 +564,7 @@ export class PersonContextRpcTarget extends RpcTarget {
     const event = {
       type,
       ...(ephemeral && { ephemeral }),
+      ...(idempotencyKey && { idempotencyKey }),
       ...(json !== null && { payload: json }),
     };
     return (async () => {

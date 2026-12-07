@@ -273,14 +273,14 @@ test("a guest appends a type that a processor's row of the context lists, with e
     { name: "presence", personAppends: ["presence/status"] },
     { name: "activity", personAppends: [liveActivity({}).type, liveActivityEnded({}).type] },
   ]);
-  await target.append({ type: FRAME_ARRANGED, payload: { arrangement: "tiles" } });
+  await target.append({ type: FRAME_ARRANGED, idempotencyKey: "k1", payload: { arrangement: "tiles" } });
   await target.append({ type: FRAME_CELEBRATED, ephemeral: true });
   await target.append(presenceStatus({ marks: ["voice"] }));
   await target.append(liveActivity({ doing: "speaking" }));
   await target.append(liveActivityEnded({}));
   // equality, not a match: no field beyond the rebuilt ones, and no second argument (`call`)
   expect(asPerson.mock.calls).toEqual([
-    [["itx", "builtins", ["append", { type: FRAME_ARRANGED, payload: { arrangement: "tiles" } }]]],
+    [["itx", "builtins", ["append", { type: FRAME_ARRANGED, idempotencyKey: "k1", payload: { arrangement: "tiles" } }]]],
     [["itx", "builtins", ["append", { type: FRAME_CELEBRATED, ephemeral: true }]]],
     [["itx", "builtins", ["append", presenceStatus({ marks: ["voice"] })]]],
     [["itx", "builtins", ["append", liveActivity({ doing: "speaking" })]]],
