@@ -20,9 +20,6 @@ import { WEBHOOKS_PATH, serveWebhook } from "./context/webhooks.ts";
 import type { Env } from "./env.ts";
 import { appendAsPlatform } from "./platform-append.ts";
 
-// Lazy-loaded so non-MCP requests (e.g. /itx WebSocket upgrades) skip evaluating the MCP SDK.
-const mcp = () => import("./mcp.ts");
-
 let clientVersion: string | undefined;
 
 export async function clientModuleResponse(request: Request): Promise<Response> {
@@ -48,13 +45,6 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
   if (leg) return leg;
   const config = mindWorkerConfigOf(env);
   const url = new URL(request.url);
-  const readSignedFile = (signedUrl: string) =>
-    serveMindFileRequest({
-      bucket: env.FILES,
-      secret: config.signingKey.exposeSecret(),
-      recordUpload: () => Promise.resolve(),
-      request: new Request(signedUrl),
-    });
   if (!isControlPlaneHostname(config, url.hostname)) {
     if (url.pathname === CLIENT_MODULE_PATH) return clientModuleResponse(request);
     if (url.pathname === BIRTH_STATUS_PATH) return birthStatusResponse(request, birthSource);
@@ -75,8 +65,6 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
               { principal: null, platform: true },
             ),
           ),
-      mcpRun: async (message, caller) =>
-        (await mcp()).serveMcpRun(message, caller, readSignedFile),
     });
   }
   const route = controlPlaneRouteOf(url);
@@ -106,20 +94,15 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
     return new Response("Not found\n", { status: 404 });
   }
   if (route === "mcp") {
-    const { mcpTarget } = config;
     const caller = stampedCallerOf(request);
-    return (await mcp()).serveMcp(
-      request,
-      readSignedFile,
-      mcpTarget
-        ? (client, method, args) =>
-            contextAt("/").invoke(
-              ["itx", "config", ["mcpCall", mcpTarget, [client], method, args]],
-              [],
-              { ...caller, mcpServer: true },
-            )
-        : undefined,
-    );
+    if (!caller.principal) return new Response("Sign in\n", { status: 401 });
+    const host = hostRequestOf(request);
+    return serveHostRequest({
+      ctx,
+      request: host.request,
+      caller: { ...caller, cause: withRequestTrace(host.cause) },
+      memberRequest: true,
+    });
   }
   return new Response("Not found\n", { status: 404 });
 }

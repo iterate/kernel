@@ -7,10 +7,10 @@ const WORDS = ["agent-ui", "llmRequestPolicy", "llm-request", "widget", "mcp"].m
 const STDLIB_IMP = /\b(?:from|import|require)\b[^;\n]*["'][^"']*stdlib[^"']*["']/i;
 const MCP_ALLOW = new Set(
   `core/alchemy/src/retired-cloudflare-oauth-client.ts core/auth-worker/src/access-list.ts core/auth-worker/src/authorize.ts core/auth-worker/src/device/page.ts core/auth-worker/src/device/start.ts
-   core/auth-worker/src/sessions-page.ts core/boundary-worker/src/stamp.ts core/itx/src/caller.ts core/itx/src/context/built-ins.ts
-   core/itx/src/serve-host.ts core/lib/src/api.ts core/lib/src/mind-api.ts core/lib/src/sdk/auth.ts core/lib/src/sdk/index.ts
+    core/auth-worker/src/sessions-page.ts core/boundary-worker/src/stamp.ts core/itx/src/caller.ts core/itx/src/context/built-ins.ts
+    core/lib/src/api.ts core/lib/src/mind-api.ts core/lib/src/sdk/auth.ts core/lib/src/sdk/index.ts
    core/lib/src/sdk/loaded-worker.ts core/lib/src/sdk/mcp.ts core/lib/src/signed.ts core/mind-worker/src/http.ts
-   core/mind-worker/src/mcp-skills.ts core/mind-worker/src/mcp.ts core/secrets-worker/src/secret/durable-object.ts`.trim().split(/\s+/),
+   core/secrets-worker/src/secret/durable-object.ts`.trim().split(/\s+/),
 );
 const RP = new Set(["", "(", ",", "=", ":", "[", "!", "&", "|", "?", ";", "{", "}", "\n", "~", "^", "+", "-", "*", "%", "<", ">", "return", "case", "throw", "in", "of", "typeof"]);
 const strip = (s) => {

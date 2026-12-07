@@ -598,30 +598,7 @@ function narrowOut(request: Request) {
   );
 }
 
-/** What an app's own MCP server hands over: one `tools/call` of `run`. */
-function runMessage() {
-  return JSON.stringify({
-    jsonrpc: "2.0",
-    id: 7,
-    method: "tools/call",
-    params: { name: "run", arguments: { script: "async (itx) => itx.whoami()" } },
-  });
-}
-
 const MEMBER = { actor: OWNER.userId, email: OWNER.email };
-
-/** How many chunks the kernel took of `endlessMessage`. */
-let endlessChunksPulled = 0;
-
-/** A body of 64 KiB chunks that never ends. */
-function endlessMessage() {
-  return new ReadableStream<Uint8Array>({
-    pull(controller) {
-      endlessChunksPulled += 1;
-      controller.enqueue(new Uint8Array(64 * 1024).fill(32));
-    },
-  });
-}
 
 /** `WebSocketPair` and the answer that holds one end, which Node has not got: each pair made from
  *  here on, its two ends joined in memory. */
@@ -668,29 +645,6 @@ function askItx(path: string, headers: Record<string, string>) {
   });
 }
 
-/** A request to an app that asks for an MCP run, with the host's run handler recorded. */
-async function askMcpRun(
-  init: RequestInit,
-  caller: Parameters<typeof serveHostRequest>[0]["caller"],
-) {
-  const ran: { message: unknown; headers: Record<string, string>; caller: unknown }[] = [];
-  const answer = await serveHostRequest({
-    ctx,
-    request: new Request("https://mcp.example.org/asks-mcp-run", init),
-    caller,
-    itxSessions: true,
-    mcpRun: async (message, as) => {
-      ran.push({
-        message: await message.json(),
-        headers: Object.fromEntries(message.headers),
-        caller: as,
-      });
-      return new Response("ran");
-    },
-  });
-  return { status: answer.status, body: await answer.text(), answer, ran };
-}
-
 /** The last Request that a loaded worker's `fetch` got here. */
 let lastRequest: Request | undefined;
 
@@ -715,19 +669,9 @@ function answerOf(request: Request) {
       visitor: request.headers.get(VISITOR_TOKEN),
       token: request.headers.get(SERVE_TOKEN),
     });
-  if (request.headers.has("x-test-serve")) return passedOn(request, token);
   if (pathname === "/sends-on") return sendsOn(request);
   if (pathname === "/asks-itx")
     return new Response(null, { headers: { "x-iterate-serve": "itx", [SERVE_TOKEN]: token } });
-  if (pathname === "/asks-mcp-run") {
-    const asked = request.headers.get("x-test-message");
-    // a stream with no length and no end; and the request's own body, sent back as it came
-    const message =
-      asked === "endless" ? endlessMessage() : asked === "long" ? request.body : asked;
-    return new Response(message || runMessage(), {
-      headers: { "x-iterate-serve": "mcp-run", [SERVE_TOKEN]: token },
-    });
-  }
   if (pathname === "/asks-person-itx")
     return new Response(null, {
       headers: {
@@ -827,27 +771,6 @@ const personsGiven: (object | null)[] = [];
 
 /** The signed visitor on each Request that the host's egress got here. */
 const egressedVisitors: (string | null)[] = [];
-
-/** The token of the last request that the app at `/passes-on` got. */
-let earlierToken = "";
-
-/** AN APP THAT PASSES ON AN ANSWER IT GOT FROM ELSEWHERE, as it is: a run's message under the
- *  headers that ask for the handoff `x-test-serve` names, with the token that `x-test-token`
- *  names. None of them is this request's: the app's code never asked. */
-function passedOn(request: Request, token: string) {
-  const serve = request.headers.get("x-test-serve") || "";
-  const sent = { none: null, forged: crypto.randomUUID(), earlier: earlierToken }[
-    request.headers.get("x-test-token") || "none"
-  ];
-  earlierToken = token;
-  return new Response(serve === "mcp-server" ? JSON.stringify({ target: "mcp" }) : runMessage(), {
-    headers: {
-      "x-iterate-serve": serve,
-      "x-iterate-serve-context": "/",
-      ...(sent && { [SERVE_TOKEN]: sent }),
-    },
-  });
-}
 
 /** The handoff token on each Request that the host's egress got here. */
 const egressedTokens: (string | null)[] = [];

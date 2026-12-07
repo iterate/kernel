@@ -1,5 +1,4 @@
 import { errorCode, noSitePage } from "iterate/lib";
-import { z } from "zod";
 import { stampedExpiryOf } from "iterate/principal";
 import {
   ITERATE_SERVE_ADMITS_HEADER,
@@ -48,13 +47,6 @@ export async function serveHostRequest(args: {
   birthFailure?: () => Promise<string | null>;
   itxSessions?: true;
   memberRequest?: true;
-  mcpRun?: (message: Request, caller: Caller) => Promise<Response>;
-  mcpServer?: (
-    request: Request,
-    caller: Caller,
-    server: MCPServerAsked,
-    call: (client: unknown, method: string, args: unknown[]) => Promise<unknown>,
-  ) => Promise<Response>;
 }): Promise<Response> {
   const { ctx, caller, unserved } = args;
   if (args.memberRequest && !caller.principal) return new Response("Sign in\n", { status: 401 });
@@ -128,10 +120,6 @@ export async function serveHostRequest(args: {
       request.headers.get("upgrade")?.toLowerCase() === "websocket"
     )
       return await itxSession(args);
-    const forMcpServer =
-      args.mcpServer && MCP_SERVER_PATHS.has(new URL(request.url).pathname)
-        ? request.clone()
-        : undefined;
     const serveToken = crypto.randomUUID();
     const { memberRequest: _callerMemberRequest, ...baseCaller } = caller;
     const answer = await resolverUnder({
@@ -154,29 +142,6 @@ export async function serveHostRequest(args: {
       answer.headers.get(ITERATE_SERVE_TOKEN_HEADER) === serveToken
         ? answer.headers.get(ITERATE_SERVE_HEADER)
         : null;
-    const mcpServer = args.mcpServer && forMcpServer && asks === "mcp-server" && args.mcpServer;
-    // Never awaited: cancelling one tee branch settles only when the other branch ends.
-    if (!mcpServer) forMcpServer?.body?.cancel().catch(() => {});
-    if (mcpServer && forMcpServer) {
-      const asked = MCPServerAsked.safeParse(await answer.json().catch(() => null));
-      if (!asked.success) {
-        forMcpServer.body?.cancel().catch(() => {});
-        return new Response("This app asked for an MCP server and named no method for it\n", {
-          status: 502,
-          headers: { "Cache-Control": "no-store" },
-        });
-      }
-      const { target } = asked.data;
-      const config = resolverUnder({ ...caller, runsRow: true, mcpServer: true });
-      return await mcpServer(forMcpServer, caller, asked.data, (client, method, callArgs) =>
-        config.invoke([
-          ...routing.ingressTarget!,
-          ["mcpCall", target, [client], method, callArgs],
-        ] as never),
-      );
-    }
-    if (args.mcpRun && asks === "mcp-run")
-      return await mcpRunAnswer({ ...args, mcpRun: args.mcpRun }, answer);
     const serve = args.itxSessions && asks;
     if (serve === "person-itx") {
       const path = answer.headers.get(ITERATE_SERVE_CONTEXT_HEADER);
@@ -201,19 +166,6 @@ export async function serveHostRequest(args: {
   }
 }
 
-const MCP_SERVER_PATHS: ReadonlySet<string> = new Set([
-  "/mcp",
-  "/.well-known/oauth-protected-resource",
-  "/.well-known/oauth-protected-resource/mcp",
-]);
-
-const MCPServerAsked = z.object({
-  target: z.string().regex(/^[A-Za-z_$][\w$]{0,63}$/),
-  for: z.enum(["members", "people"]).default("members"),
-  name: z.string().min(1).max(64).optional(),
-});
-export type MCPServerAsked = z.infer<typeof MCPServerAsked>;
-
 const SERVE_HEADERS = [
   ITERATE_SERVE_HEADER,
   ITERATE_SERVE_TOKEN_HEADER,
@@ -237,94 +189,6 @@ const withoutServeHeader =
       }),
     );
   };
-
-const MAX_MCP_RUN_MESSAGE_BYTES = 1024 * 1024;
-
-async function mcpRunAnswer(
-  args: {
-    request: Request;
-    caller: Caller;
-    mcpRun: (message: Request, caller: Caller) => Promise<Response>;
-  },
-  answer: Response,
-): Promise<Response> {
-  const { request, caller } = args;
-  const refuse = async (body: string, status: number, headers?: Record<string, string>) => {
-    await answer.body?.cancel();
-    return new Response(body, { status, headers: { "Cache-Control": "no-store", ...headers } });
-  };
-  if (!caller.principal)
-    return refuse("Sign in\n", 401, { "WWW-Authenticate": 'Bearer realm="iterate"' });
-  if (request.method !== "POST") return refuse("Method not allowed\n", 405, { allow: "POST" });
-  const message = await textUpTo(answer, MAX_MCP_RUN_MESSAGE_BYTES);
-  if (!message)
-    return new Response("This app's MCP run is too long\n", {
-      status: 502,
-      headers: { "Cache-Control": "no-store" },
-    });
-  const body = message.text;
-  if (!isMcpRunMessage(body))
-    return new Response("This app asked for an MCP run with no call of the tool `run`\n", {
-      status: 502,
-      headers: { "Cache-Control": "no-store" },
-    });
-  const url = new URL(request.url);
-  return args.mcpRun(mcpRunRequest(url, body, request.headers.get("mcp-protocol-version")), {
-    ...caller,
-    via: { appPage: url.hostname },
-  });
-}
-
-export function mcpRunRequest(url: URL, body: string, protocolVersion: string | null): Request {
-  const headers = new Headers({
-    "content-type": "application/json",
-    accept: "application/json, text/event-stream",
-    "mcp-method": "tools/call",
-    "mcp-name": "run",
-  });
-  if (protocolVersion) headers.set("mcp-protocol-version", protocolVersion);
-  return new Request(url, { method: "POST", headers, body });
-}
-
-function isMcpRunMessage(body: string): boolean {
-  let message: unknown;
-  try {
-    message = JSON.parse(body);
-  } catch {
-    return false;
-  }
-  const call = message as {
-    id?: unknown;
-    method?: unknown;
-    params?: { name?: unknown; arguments?: { script?: unknown } };
-  } | null;
-  return Boolean(
-    call &&
-    !Array.isArray(call) &&
-    (typeof call.id === "string" || typeof call.id === "number") &&
-    call.method === "tools/call" &&
-    call.params?.name === "run" &&
-    typeof call.params.arguments?.script === "string",
-  );
-}
-
-async function textUpTo(answer: Response, limit: number): Promise<{ text: string } | undefined> {
-  if (!answer.body) return { text: "" };
-  const reader = answer.body.getReader();
-  const decoder = new TextDecoder();
-  let read = 0;
-  let text = "";
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return { text: text + decoder.decode() };
-    read += value.byteLength;
-    if (read > limit) {
-      await reader.cancel();
-      return undefined;
-    }
-    text += decoder.decode(value, { stream: true });
-  }
-}
 
 async function itxSession(args: {
   ctx: ExecutionContext;
