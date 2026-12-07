@@ -27,6 +27,7 @@ import {
   signerOf,
   signScript,
 } from "./signed-change.ts";
+import { noStoreJson as json } from "./util.ts";
 
 /** What an owner signs to take a member's keys away, and to make a member's sign-in link. */
 const MEMBER_KEYS_REMOVED = "events.iterate.com/account/member-keys-removed";
@@ -826,9 +827,6 @@ for (const button of document.querySelectorAll("button[data-copy]")) {
     }
   });
 }`;
-
-const json = (value: unknown, status: number) =>
-  Response.json(value, { status, headers: { "cache-control": "no-store" } });
 
 /** EVERYTHING A PERSON HOLDS HERE ENDS: every grant (./oauth.ts `endGrantsOf`) and every
  *  browser's session at the issuer (./cookies.ts `endSessions`). */

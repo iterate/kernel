@@ -164,10 +164,6 @@ function within(who: "member" | "outside", error: boolean): boolean {
   if (error) spent.errors += 1;
   return true;
 }
-/** For the tests: a new minute. */
-export function resetBounds(): void {
-  minute = -1;
-}
 
 /** THE HOST'S FIRST LABEL: `iterate` for `iterate.example.com`. */
 const appOf = (hostname: string) => hostname.split(".")[0]!.slice(0, 40);
@@ -421,10 +417,6 @@ export async function pageEventsResponse(
 // day, and asks D1 nothing (`spentDay`): a flood after the day is full costs no database work.
 /** The UTC day whose budget this isolate saw full, or null. */
 let spentDay: string | null = null;
-/** For the tests: an isolate that has seen no full day. */
-export function resetSpentDay(): void {
-  spentDay = null;
-}
 /** Reserve `records` records from outside in today's budget: true when they fit. It throws when
  *  the database cannot be asked. */
 export async function outsideReserved(

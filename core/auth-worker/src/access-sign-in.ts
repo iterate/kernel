@@ -28,6 +28,7 @@ import { isMember } from "./members.ts";
 import { errorPage } from "./pages.ts";
 import { signInHref } from "./sign-in.ts";
 import { userOf } from "./users.ts";
+import { seeOther } from "./util.ts";
 
 /** What the Worker reads of a token's claims, beyond those that jose checks. `type` is `app` for
  *  a token of an application; a person's sign-in names an `email`, a service token's none. */
@@ -72,23 +73,19 @@ export async function accessSignInResponse(env: Env, request: Request) {
     const signedIn = await devMindSessionCookie(env, request, claims.data.email);
     if ("refused" in signedIn) return refusal("no owner of a dev mind", signedIn.refused);
     console.info({ event: "auth.cloudflare-access-proof", outcome: "dev mind" });
-    const headers = new Headers({ location: next, "cache-control": "no-store" });
+    const headers = new Headers();
     for (const cookie of signedIn.cookies) headers.append("set-cookie", cookie);
-    return signedIn.facts.on(new Response(null, { status: 303, headers }));
+    return signedIn.facts.on(seeOther(next, headers));
   }
   const opened = await enrolmentCookie(env, request, claims.data.email, "cloudflare-access");
   // an address that is no owner's, or an owner who has or had a passkey: the page says which
   if ("refused" in opened) return refusal("no owner with no passkey yet", opened.refused);
   console.info({ event: "auth.cloudflare-access-proof", outcome: "proven" });
   return opened.facts.on(
-    new Response(null, {
-      status: 303,
-      headers: {
-        location: `${FIRST_PASSKEY_PATH}?${new URLSearchParams({ next })}`,
-        "set-cookie": opened.setCookie,
-        "cache-control": "no-store",
-      },
-    }),
+    seeOther(
+      `${FIRST_PASSKEY_PATH}?${new URLSearchParams({ next })}`,
+      new Headers({ "set-cookie": opened.setCookie }),
+    ),
   );
 }
 

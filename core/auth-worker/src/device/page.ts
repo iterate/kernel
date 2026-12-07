@@ -11,6 +11,7 @@ import { mindMarkOf } from "../mind-mark.ts";
 import { signInHref } from "../sign-in.ts";
 import { CALLBACK_PATH, normalizeUserCode, VERIFICATION_PATH } from "./protocol.ts";
 import { type DeviceRequest, deviceStore } from "./store.ts";
+import { seeOther } from "../util.ts";
 
 const OUTCOMES = {
   approved: "The device is signed in. You can close this page.",
@@ -279,6 +280,3 @@ function resourceInWords(env: Env, resource: string) {
     return "to run the mind from that computer";
   return "the mind's API";
 }
-
-const seeOther = (location: string) =>
-  new Response(null, { status: 303, headers: { location, "cache-control": "no-store" } });

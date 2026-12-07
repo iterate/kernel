@@ -10,6 +10,7 @@ import { appTile } from "./asking-app.ts";
 import { clientTile, shownLogoOf } from "./client-mark.ts";
 import { configOf, type Env } from "./env.ts";
 import { type ClientWithAccess, mindHostResourceOf, type SignIn } from "./oauth.ts";
+import { text } from "./util.ts";
 
 /** A form's hidden fields that name what its button ends: one sign-in, or all of one client. */
 export type Ends = { signIn: string } | { client: string };
@@ -136,9 +137,6 @@ const metaLine = (badges: string, parts: string[]) =>
 
 const actionPhrase = (word: "Sign out" | "Revoke", name: string) =>
   word === "Sign out" ? `Sign out of ${name}` : `Revoke ${name}`;
-
-const text = (value: string) =>
-  value.replace(/[&<>"']/g, (character) => `&#${character.charCodeAt(0)};`);
 
 const nameOf = (client: ClientWithAccess) => client.name || "An app";
 

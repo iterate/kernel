@@ -34,11 +34,9 @@ import { isMemberSession } from "./members.ts";
 import { endAccess, sessionsByClientOf } from "./oauth.ts";
 import { errorPage, page, SIGN_OUT_PATH, text } from "./pages.ts";
 import { signInHref } from "./sign-in.ts";
+import { seeOther } from "./util.ts";
 
 export const SESSIONS_PATH = "/sessions";
-
-const seeOther = (location: string) =>
-  new Response(null, { status: 303, headers: { location, "cache-control": "no-store" } });
 
 export async function sessionsResponse(env: Env, request: Request): Promise<Response | null> {
   if (new URL(request.url).pathname !== SESSIONS_PATH) return null;
@@ -91,10 +89,13 @@ export const minute = (at: number) =>
  *  too, Chrome says Safari, and an iPhone says "like Mac OS X". */
 export function browserNameOf(userAgent: string): string {
   const { browser, system } = parsedAgent(userAgent);
-  if (browser && system) return `${browser.name} on ${system.name}`;
-  if (browser) return browser.name;
-  return system ? `A browser on ${system.name}` : "A browser";
+  return formatBrowser(browser, system);
 }
+
+const formatBrowser = (browser?: { name: string }, system?: { name: string }) =>
+  browser && system
+    ? `${browser.name} on ${system.name}`
+    : browser?.name || (system ? `A browser on ${system.name}` : "A browser");
 
 async function sessionsPage(env: Env, session: PersonSession): Promise<Response> {
   const mind = configOf(env).controlPlaneHostname;
@@ -197,8 +198,8 @@ function installerItem(installer: { id: string; madeBy: string; endsAt: number }
 
 function browserItem(browser: SessionRow, current: string, now: number): string {
   const here = browser.id === current;
-  const name = browserNameOf(browser.userAgent);
   const { browser: kind, system } = parsedAgent(browser.userAgent);
+  const name = formatBrowser(kind, system);
   const iconKey = kind?.key || system?.device || "unknown";
   const method = browser.byAccess
     ? "Cloudflare Access"

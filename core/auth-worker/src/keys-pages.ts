@@ -33,6 +33,7 @@ import {
   signScript,
 } from "./signed-change.ts";
 import { stackKeyOf, stackKeyResponse } from "./stack-key.ts";
+import { noStoreJson as json, seeOther } from "./util.ts";
 
 const KEYS_PATH = "/keys";
 const KEYS_JSON_PATH = "/keys.json";
@@ -337,9 +338,7 @@ async function passkeyAdded(env: Env, request: Request, session: Session): Promi
     payload: { key, label: name, format: "webauthn", at, ...signerOf(change) },
     idempotencyKey: `account/key-added:${key}`,
   });
-  return facts.on(
-    Response.json({ key, label: name }, { headers: { "cache-control": "no-store" } }),
-  );
+  return facts.on(json({ key, label: name }));
 }
 
 /** A MEMBER'S OWN PASSKEY ENDS THE ONES FROM BEFORE THE ADDRESS WAS A MEMBER (../migrations/0016):
@@ -689,9 +688,6 @@ function onward(next: string | null, facts: AccountFacts, title: string, body: s
   );
 }
 
-const seeOther = (location: string) =>
-  new Response(null, { status: 303, headers: { location, "cache-control": "no-store" } });
-
 // null for the stack's own key too
 async function p256KeyIdOf(env: Env, publicKey: string): Promise<string | null> {
   try {
@@ -702,6 +698,3 @@ async function p256KeyIdOf(env: Env, publicKey: string): Promise<string | null> 
   const key = await keyIdOf(publicKey);
   return key === (await stackKeyOf(env)).key ? null : key;
 }
-
-const json = (body: unknown, status = 200) =>
-  Response.json(body, { status, headers: { "cache-control": "no-store" } });

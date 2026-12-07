@@ -104,6 +104,7 @@ import { AUTHORIZE_ENDPOINT, mindHostResourceOf } from "./oauth.ts";
 import { appSignIn, errorPage, page, text } from "./pages.ts";
 import { stackKeyOf } from "./stack-key.ts";
 import { userOf } from "./users.ts";
+import { noStoreJson, seeOther } from "./util.ts";
 
 export const MIND_RETURN_PATH = `${MIND_FORM_PATH}/return`;
 /** Where B asks which app of this mind a sign-in is for (./vouch.ts). */
@@ -279,19 +280,17 @@ async function start(
       code_challenge: await challengeOf(verifier),
       code_challenge_method: "S256",
     }).toString();
-    return new Response(null, {
-      status: 303,
-      headers: {
-        location: at.href,
+    return seeOther(
+      at.href,
+      new Headers({
         "set-cookie": await mindFormCookie(env, {
           ...waits,
           ...(sign.app && { app: sign.app.host }),
           state,
           verifier,
         }),
-        "cache-control": "no-store",
-      },
-    });
+      }),
+    );
   }
   if (!(await vouchesHere(hostname))) {
     console.info({ event: "auth.mind-sign-in-refused", reason: "older-release" });
@@ -306,14 +305,12 @@ async function start(
     state,
     nonce,
   }).toString();
-  return new Response(null, {
-    status: 303,
-    headers: {
-      location: at.href,
+  return seeOther(
+    at.href,
+    new Headers({
       "set-cookie": await mindFormCookie(env, { ...waits, app: sign.app.host, state, nonce }),
-      "cache-control": "no-store",
-    },
-  });
+    }),
+  );
 }
 
 /** WHICH APP OF THIS MIND `host` IS, for B's Continue page (./vouch.ts): B asks this issuer,
@@ -327,10 +324,7 @@ async function appNamed(env: Env, host: string): Promise<Response> {
   const app = resource ? await appOf(env, resource) : null;
   if (!app?.signIn.includes("mind"))
     return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
-  return Response.json(
-    { host: app.host, name: app.name.slice(0, APP_NAME_MAX) },
-    { headers: { "cache-control": "no-store" } },
-  );
+  return noStoreJson({ host: app.host, name: app.name.slice(0, APP_NAME_MAX) });
 }
 
 /** Whether the mind at `hostname` has the vouch route: a release before it answers 404 there. */

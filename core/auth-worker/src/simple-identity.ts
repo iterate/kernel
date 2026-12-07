@@ -30,6 +30,7 @@ import { z } from "zod";
 import { personSessionOf } from "./cookies.ts";
 import { configOf, type Env } from "./env.ts";
 import { memberOfToken } from "./oauth.ts";
+import { noStoreJson as json } from "./util.ts";
 
 export const OWNER_PROOF_PATH = "/owners/proof";
 
@@ -37,8 +38,6 @@ type Read = (hostname: string) => Promise<SimpleIdentity | Refused>;
 /** What a test replaces: how another mind's document is read. */
 export type Deps = { read?: Read };
 
-const json = (body: unknown, status = 200) =>
-  Response.json(body, { status, headers: { "cache-control": "no-store" } });
 const refused = (error: string, description: string, status = 400) =>
   json({ error, error_description: description }, status);
 const notFound = () =>

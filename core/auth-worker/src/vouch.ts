@@ -53,6 +53,7 @@ import {
 import { errorPage, notMemberPage, page, text } from "./pages.ts";
 import { signInHref } from "./sign-in.ts";
 import { signedByStack } from "./stack-key.ts";
+import { seeOther } from "./util.ts";
 
 /** A's state and nonce: its own random text, short. */
 const TOKEN = /^[A-Za-z0-9_-]{16,128}$/;
@@ -101,14 +102,12 @@ async function opened(env: Env, request: Request, url: URL): Promise<Response> {
     return notMemberPage({ mind: own.controlPlaneHostname, email: session.email });
   if (!OWN_FETCH_SITES.includes(request.headers.get("sec-fetch-site") || ""))
     return errorPage(`Open this from ${own.controlPlaneHostname}'s own page.`, 403);
-  return new Response(null, {
-    status: 303,
-    headers: {
-      location: to.href,
+  return seeOther(
+    to.href,
+    new Headers({
       "set-cookie": await vouchIntentCookie(env, { app: to.host, user: session.userId }),
-      "cache-control": "no-store",
-    },
-  });
+    }),
+  );
 }
 
 /** The ask in `parameters`, from the member signed in on `request`: the page, the sign-in, or with

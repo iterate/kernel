@@ -4,7 +4,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { decodeFacts, FACTS_HEADER } from "iterate/facts";
-import { errorCode } from "iterate/lib";
 import { identityHashOf, type SignedRecord } from "iterate/mind-identity";
 import {
   base64url,
@@ -12,20 +11,16 @@ import {
   keyIdOf,
   signedMlDsa65,
   signedP256,
-  statementOf,
   statementText,
-  verifySignature,
 } from "iterate/signed";
 import { expect, test, vi } from "vitest";
 import { newIdentityLog } from "../../lib/src/test-support/identity-log.ts";
 import { identityIntakeResponse } from "./identity.ts";
-import { enrolledHere, mindKeyOf, mindSignerOf } from "./minds.ts";
-import { signedByStack, signedDeliveryByStack, stackKeyResponse } from "./stack-key.ts";
+import { stackKeyResponse } from "./stack-key.ts";
 import { statementsResponse } from "./statements.ts";
 import { sqliteStack, stackKeyPair } from "./test-support/index.ts";
 
 const MIND = "iterate.example.com";
-const SITE = { origin: `https://${MIND}`, rpId: MIND };
 const P256 = { name: "ECDSA", namedCurve: "P-256" } as const;
 const NOTE = "events.iterate.com/test/note-added";
 

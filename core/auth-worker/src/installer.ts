@@ -31,6 +31,7 @@ import { mindApiUrlOf, mindMcpUrlOf } from "iterate/mind-api";
 import type { TokenIdentity } from "iterate/workers";
 import { sha256Hex } from "./device/protocol.ts";
 import { configOf, type Env } from "./env.ts";
+import { noStoreJson } from "./util.ts";
 
 export const INSTALLER_ACTOR = "iterate-installer";
 /** What every installer token begins with: no other bearer of this Worker does, so no other is
@@ -139,14 +140,7 @@ export async function installerEndResponse(
   const token =
     request.headers.get("authorization")?.match(/^Bearer +(.+)$/i)?.[1] || "";
   const row = await liveRow(env, token);
-  if (!row)
-    return Response.json(
-      { error: "invalid_token" },
-      { status: 401, headers: { "cache-control": "no-store" } },
-    );
+  if (!row) return noStoreJson({ error: "invalid_token" }, 401);
   await endInstallers(env, INSTALLER_ACTOR, row.hash.slice(0, 16));
-  return Response.json(
-    { ended: true },
-    { headers: { "cache-control": "no-store" } },
-  );
+  return noStoreJson({ ended: true });
 }

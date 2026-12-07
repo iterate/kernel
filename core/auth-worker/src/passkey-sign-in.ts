@@ -6,6 +6,7 @@ import { clientOf, TOO_MANY } from "./device/limits.ts";
 import { configOf, type Env, homeOf, issuerOf } from "./env.ts";
 import { honouredNext } from "./key-rules.ts";
 import { verifiedStatement } from "./keys.ts";
+import { noStoreJson as json } from "./util.ts";
 
 const PASSKEY_SIGN_IN_PATH = "/sign-in/passkey";
 const CHALLENGE_PATH = `${PASSKEY_SIGN_IN_PATH}/challenge`;
@@ -119,9 +120,4 @@ async function passkeyIdOf(env: Env, credentialId: string): Promise<string | nul
 function refused(reason: string) {
   console.info({ event: "auth.passkey-sign-in-refused", reason });
   return json({ error: `The passkey did not sign you in: ${reason}.` }, 403);
-}
-
-function json(body: unknown, status = 200, headers = new Headers()) {
-  headers.set("cache-control", "no-store");
-  return Response.json(body, { status, headers });
 }

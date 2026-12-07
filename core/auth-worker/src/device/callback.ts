@@ -4,6 +4,7 @@ import { type Env, issuerOf } from "../env.ts";
 import { oauthHelpers } from "../oauth.ts";
 import { VERIFICATION_PATH } from "./protocol.ts";
 import { type DeviceRequest, deviceStore } from "./store.ts";
+import { seeOther } from "../util.ts";
 
 export async function deviceCallbackResponse(env: Env, request: Request) {
   const url = new URL(request.url);
@@ -16,13 +17,9 @@ export async function deviceCallbackResponse(env: Env, request: Request) {
       : null;
   const outcome = (to: "approved" | "declined" | "failed") =>
     facts.on(
-      new Response(null, {
-        status: 303,
-        headers: {
-          location: `${VERIFICATION_PATH}?${new URLSearchParams({ outcome: to, ...(device?.letIn && { kind: "let-in" }) })}`,
-          "cache-control": "no-store",
-        },
-      }),
+      seeOther(
+        `${VERIFICATION_PATH}?${new URLSearchParams({ outcome: to, ...(device?.letIn && { kind: "let-in" }) })}`,
+      ),
     );
   const code = url.searchParams.get("code");
   const codeGrant = code ? grantOfCode(code) : null;

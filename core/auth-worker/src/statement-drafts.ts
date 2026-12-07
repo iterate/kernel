@@ -17,6 +17,7 @@ import { type Fact, factsTable, page, text } from "./pages.ts";
 import { SIGN_HELPERS } from "./signed-change.ts";
 import { verifiedStatement } from "./keys.ts";
 import { admittedStatement, MOST_PAYLOAD_BYTES } from "./statements.ts";
+import { noStoreJson } from "./util.ts";
 
 const SIGN_STATEMENT_PATH = "/statements/sign";
 
@@ -405,7 +406,7 @@ async function pressed(env: Env, request: Request): Promise<Response> {
   // which gave the link learns of the signature with no word from the person. It names where the
   // signed event is, never its payload. `asked_from` is the mind's word about itself.
   const asker = draft.asked_from && canonicalPath(draft.asked_from) ? draft.asked_from : null;
-  return withFacts(Response.json({ ...admitted.answer, next: draft.next }, { headers: NO_STORE }), [
+  return withFacts(noStoreJson({ ...admitted.answer, next: draft.next }), [
     ...admitted.facts,
     ...(asker
       ? [
@@ -428,16 +429,11 @@ async function pressed(env: Env, request: Request): Promise<Response> {
  *  the logs must not be able to open the page with it. */
 const markOf = async (id: string) => (await statementHashOf(id)).slice(0, 8);
 
-const NO_STORE = { "cache-control": "no-store" };
-
 const LINK_CLOSED = "Not signed: this link was used, or its 24 hours are over. Ask for a new link.";
 
 /** `reason` for a program; `say`, when there is one, is the sentence for the person who pressed:
  *  what happened and what to do next. */
 function refused(status: number, reason: string, draft?: string, say?: string) {
   console.info({ event: "auth.statement-refused", draft, reason });
-  return Response.json(say ? { refused: reason, say } : { refused: reason }, {
-    status,
-    headers: NO_STORE,
-  });
+  return noStoreJson(say ? { refused: reason, say } : { refused: reason }, status);
 }

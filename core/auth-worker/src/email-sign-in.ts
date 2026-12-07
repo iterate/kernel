@@ -51,6 +51,7 @@ import { appSignIn, errorPage, page, passkeySignIn, text } from "./pages.ts";
 import { isMember } from "./members.ts";
 import { signInHref } from "./sign-in.ts";
 import { userOf } from "./users.ts";
+import { seeOther } from "./util.ts";
 
 const EMAIL_SIGN_IN_PATH = "/sign-in/email";
 const CODE_PATH = `${EMAIL_SIGN_IN_PATH}/code`;
@@ -143,11 +144,7 @@ export async function emailSignInResponse(env: Env, request: Request) {
 }
 
 /** The way back for a sign-in that does not name "email": its own sign-in page. */
-const toSignIn = (next: string) =>
-  new Response(null, {
-    status: 303,
-    headers: { location: signInHref(next), "cache-control": "no-store" },
-  });
+const toSignIn = (next: string) => seeOther(signInHref(next));
 
 /** The mind's own line above a form: what a code gives. It is on the page of an outside client's
  *  sign-in to an app, which is headed with the mind's name. An app's own page leaves it out: its
@@ -251,14 +248,7 @@ async function start(env: Env, request: Request) {
   // after the answer, so every address is answered alike and in the same time
   if (row.mailed) waitUntil(mailCode(env, email, code, signIn.app));
   else console.info({ event: "email-sign-in.not-mailed" });
-  return new Response(null, {
-    status: 303,
-    headers: {
-      location: CODE_PATH,
-      "set-cookie": cookie(id, LIFETIME_SECONDS),
-      "cache-control": "no-store",
-    },
-  });
+  return seeOther(CODE_PATH, new Headers({ "set-cookie": cookie(id, LIFETIME_SECONDS) }));
 }
 
 /** THE MAIL COMES FROM WHERE THE PERSON IS. `app` is the app whose own sign-in the code is for:
@@ -385,10 +375,10 @@ async function finish(env: Env, request: Request) {
   });
   // The session's cookie, the code's own cookie cleared, and on to where the sign-in was for: the
   // address that was checked when the code was asked for.
-  const headers = new Headers({ location: challenge.next, "cache-control": "no-store" });
+  const headers = new Headers();
   headers.append("set-cookie", setCookie);
   headers.append("set-cookie", cookie("", 0));
-  return facts.on(new Response(null, { status: 303, headers }));
+  return facts.on(seeOther(challenge.next, headers));
 }
 
 /** WHY A RIGHT CODE SIGNS IN NO MEMBER, in words that say what does, and the link under them.
@@ -419,15 +409,7 @@ async function memberRefusal(env: Env, email: string, next: string) {
   return { words, link };
 }
 
-const restart = () =>
-  new Response(null, {
-    status: 303,
-    headers: {
-      location: EMAIL_SIGN_IN_PATH,
-      "set-cookie": cookie("", 0),
-      "cache-control": "no-store",
-    },
-  });
+const restart = () => seeOther(EMAIL_SIGN_IN_PATH, new Headers({ "set-cookie": cookie("", 0) }));
 
 const cookie = (id: string, maxAgeSeconds: number) =>
   `${COOKIE}=${id}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`;

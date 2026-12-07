@@ -4,11 +4,10 @@ import { type AskingApp, appTile } from "./asking-app.ts";
 import { clientTile, knownMarkOf, shownLogoOf } from "./client-mark.ts";
 import type { MindMark } from "./mind-mark.ts";
 import { PAGE_TAG_SCRIPT } from "./page-tag.ts";
+import { text } from "./util.ts";
 
 export { type Fact, factsTable } from "iterate/standalone-page";
-
-export const text = (value: string) =>
-  value.replace(/[&<>"']/g, (character) => `&#${character.charCodeAt(0)};`);
+export { text };
 
 /** One page. `wide` is a page a person reads or works in (the keys, the members);
  *  without it the page is the narrow card of one question and one action. */

@@ -1,5 +1,6 @@
 export { sha256Hex } from "iterate/acts";
 import { z } from "zod";
+import { noStoreJson } from "../util.ts";
 
 export const DEVICE_AUTHORIZATION_PATH = "/oauth2/device_authorization";
 export const VERIFICATION_PATH = "/oauth2/device";
@@ -71,12 +72,8 @@ export async function formOf(request: Request) {
   );
 }
 
-export function oauthError(error: string, description: string, status = 400) {
-  return Response.json(
-    { error, error_description: description },
-    { status, headers: { "cache-control": "no-store" } },
-  );
-}
+export const oauthError = (error: string, description: string, status = 400) =>
+  noStoreJson({ error, error_description: description }, status);
 
 export const RequestedFrom = z
   .object({ city: z.string().optional(), country: z.string().optional() })

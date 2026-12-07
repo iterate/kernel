@@ -17,8 +17,7 @@
 // The list of a person's sign-ins (/sessions, and an owner's /members) draws the same tile, small:
 //   clientTile(client, { small: true })
 
-const text = (value: string) =>
-  value.replace(/[&<>"']/g, (character) => `&#${character.charCodeAt(0)};`);
+import { initialsOf, text } from "./util.ts";
 
 const MARKS = {
   claude: {
@@ -127,7 +126,5 @@ export function clientTile(
   const logo = shownLogoOf(client);
   if (logo)
     return `<div class="${tile}" data-client-mark="logo"><img src="${text(logo.href)}" alt="" referrerpolicy="no-referrer"></div>`;
-  // the first two letters or digits of the name
-  const initials = [...client.name.replace(/[^\p{L}\p{N}]/gu, "")].slice(0, 2).join("");
-  return `<div class="${tile}" data-client-mark="initials">${text(initials.toUpperCase() || "?")}</div>`;
+  return `<div class="${tile}" data-client-mark="initials">${text(initialsOf(client.name))}</div>`;
 }

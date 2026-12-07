@@ -9,15 +9,13 @@ import {
   identityOfMind,
   IdentityRecordAccepted,
   IdentityRecordRefused,
-  publishedMindOf,
 } from "iterate/mind-identity-log";
 import type { StreamEventInput } from "iterate/stream/processor";
 import { memoryStream } from "iterate/stream/test-support";
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import { identityIntakeAnswer } from "../../boundary-worker/src/identity-delivery.ts";
 import { newIdentityLog, newRootKey } from "../../lib/src/test-support/identity-log.ts";
 import type { Env } from "./env.ts";
-import { authResponse } from "./http.ts";
 import {
   identityFactsDelivered,
   identityFactsToDeliver,
@@ -346,50 +344,6 @@ function foldedBy({
 /** How many rows the stack's database has in `table`, which may end with a `where`. */
 function rowsIn({ db }: Pick<MindWithStack, "db">, table: string) {
   return db.prepare(`select count(*) as rows from ${table}`).get()?.rows;
-}
-
-/** `env` whose first statement that contains `sql` runs `step` once, after the statement's own
- *  work or `"before"` it: what another request does in the middle of this one. */
-function withStep(
-  env: Env,
-  sql: string,
-  step: () => Promise<void>,
-  when: "after" | "before" = "after",
-): Env {
-  let stepped = false;
-  const once = async () => {
-    if (stepped) return;
-    stepped = true;
-    await step();
-  };
-  const interleaved = (statement: D1PreparedStatement): D1PreparedStatement =>
-    ({
-      ...statement,
-      bind: (...values: unknown[]) => interleaved(statement.bind(...values)),
-      first: async () => {
-        const row = await statement.first();
-        await once();
-        return row;
-      },
-      all: async () => {
-        if (when === "before") await once();
-        return statement.all();
-      },
-      run: async () => {
-        await once();
-        return statement.run();
-      },
-      // the cast: of a prepared statement, the Worker calls these four members alone
-    }) as D1PreparedStatement;
-  return {
-    ...env,
-    DB: {
-      ...env.DB,
-      prepare: (text: string) =>
-        text.includes(sql) ? interleaved(env.DB.prepare(text)) : env.DB.prepare(text),
-    },
-    // the cast: the fake database has the members that the Worker calls, as in `sqliteStack`
-  } as Env;
 }
 
 /** `env` whose writes of an accepted record wait until two of them are asked for: two requests

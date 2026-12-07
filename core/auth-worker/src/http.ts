@@ -27,11 +27,7 @@ import { vouchResponse } from "./vouch.ts";
 import { isDevMind } from "./dev-mind.ts";
 import { firstPasskeyResponse } from "./enrolment.ts";
 import { configOf, type Env, homeOf, issuerOf } from "./env.ts";
-import {
-  identityIntakeResponse,
-  identityLogResponse,
-  identityOf,
-} from "./identity.ts";
+import { identityIntakeResponse, identityLogResponse } from "./identity.ts";
 import {
   OWNER_PROOF_PATH,
   mindClientResponse,
@@ -81,6 +77,7 @@ import { mindMarkOf } from "./mind-mark.ts";
 import { AFTER_SIGN_OUT, SIGN_IN_PATH, signOutResponse } from "./sign-in.ts";
 import { statementDraftsResponse } from "./statement-drafts.ts";
 import { statementsResponse } from "./statements.ts";
+import { noStoreJson } from "./util.ts";
 import { whoIs } from "./who-is.ts";
 
 /** THE ANSWER, with core's page tag taken out of it where a person signs in, grants access,
@@ -260,20 +257,13 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
  *  installer's one consent (./installer.ts, ./authorize.ts `installerApproves`). The answer holds
  *  a code, for whoever holds the token: no cookie of any browser is read. */
 async function installerApproveResponse(env: Env, request: Request): Promise<Response> {
-  const headers = { "cache-control": "no-store" };
   const installer = await installerOf(env, request);
-  if (!installer) return Response.json({ error: "invalid_token" }, { status: 401, headers });
+  if (!installer) return noStoreJson({ error: "invalid_token" }, 401);
   const body = (await request.json().catch(() => null)) as { request?: unknown } | null;
   if (typeof body?.request !== "string" || body.request.length > 4096)
-    return Response.json(
-      { error: "invalid_request", error_description: "send { request }" },
-      { status: 400, headers },
-    );
+    return noStoreJson({ error: "invalid_request", error_description: "send { request }" }, 400);
   const answer = await installerApproves(env, body.request, installer);
   return "refused" in answer
-    ? Response.json(
-        { error: "access_denied", error_description: answer.refused },
-        { status: 403, headers },
-      )
-    : Response.json(answer, { headers });
+    ? noStoreJson({ error: "access_denied", error_description: answer.refused }, 403)
+    : noStoreJson(answer);
 }

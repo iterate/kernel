@@ -59,6 +59,7 @@ import { admissionWindowOf, admitted } from "./device/limits.ts";
 import { configOf, type Env, issuerOf } from "./env.ts";
 import { appSignIn, errorPage, otherAccountForm, page, text } from "./pages.ts";
 import { userOf } from "./users.ts";
+import { seeOther } from "./util.ts";
 
 const GUEST_SIGN_IN_PATH = "/sign-in/guest";
 
@@ -135,12 +136,12 @@ async function made(env: Env, request: Request): Promise<Response> {
     payload: { userId: user.id, name, app: app.host, at: Date.now() },
     idempotencyKey: `account/guest-signed-in/${user.id}`,
   });
-  const headers = new Headers({ location: shown.next, "cache-control": "no-store" });
+  const headers = new Headers();
   headers.append("set-cookie", await guestCookie(env, { id: user.id, key: user.email, name }));
   headers.append("set-cookie", clearGuestFormCookie);
   // one way at a time: a mind's session in this browser ends, so authorize takes this guest
   headers.append("set-cookie", clearMindCookie);
-  return facts.on(new Response(null, { status: 303, headers }));
+  return facts.on(seeOther(shown.next, headers));
 }
 
 /** THE FORM'S ANSWER CAME WITHOUT THE FORM'S COOKIE, OR WITH ANOTHER STATE: the form was open
@@ -212,11 +213,7 @@ async function heldBefore(
     );
   const guest = await guestOf(env, request);
   if (guest?.blocked) return guestRefusal("blocked", app.host, guest.userId);
-  if (guest)
-    return new Response(null, {
-      status: 303,
-      headers: { location: next, "cache-control": "no-store" },
-    });
+  if (guest) return seeOther(next);
   return null;
 }
 

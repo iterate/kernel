@@ -17,6 +17,7 @@ import { jwtVerify, SignJWT } from "jose";
 import { z } from "zod";
 import { configOf, type Env, issuerOf } from "./env.ts";
 import { UNKNOWN_KEY, verifiedStatement } from "./keys.ts";
+import { noStoreJson as json } from "./util.ts";
 
 const TOKEN_SECONDS = 3600;
 const FRESH_MS = 5 * 60_000;
@@ -117,6 +118,3 @@ function refused(error: "invalid_client" | "invalid_grant" | "invalid_scope", de
   console.info({ event: "auth.key-token-refused", error, description });
   return json({ error, error_description: description }, error === "invalid_client" ? 401 : 400);
 }
-
-const json = (body: unknown, status = 200) =>
-  Response.json(body, { status, headers: { "cache-control": "no-store" } });

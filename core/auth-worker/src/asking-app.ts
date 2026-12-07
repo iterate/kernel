@@ -60,6 +60,7 @@ import {
   mindHostResourceOf,
   oauthHelpers,
 } from "./oauth.ts";
+import { initialsOf, text } from "./util.ts";
 
 export type AskingApp = {
   /** The app's hostname, in one of the mind's zones. */
@@ -77,9 +78,6 @@ export type AskingApp = {
   /** Whose address a mailed code signs in to the app (`takesAddress`), or null: any address. */
   allowedEmails: AllowedEmails | null;
 };
-
-const text = (value: string) =>
-  value.replace(/[&<>"']/g, (character) => `&#${character.charCodeAt(0)};`);
 
 /** HOW A PERSON SIGNS IN TO THE CONTROL PLANE ITSELF, and for a client of the mind's API or its
  *  MCP server: a member's passkey, and nothing else. The mailed code is for the people of the
@@ -356,6 +354,5 @@ export function appTile(
   const tile = small ? "tile small" : "tile";
   if (app.icon)
     return `<div class="${tile}" data-app-mark="icon"><img src="${text(app.icon)}" alt="" referrerpolicy="no-referrer"></div>`;
-  const initials = [...app.name.replace(/[^\p{L}\p{N}]/gu, "")].slice(0, 2).join("");
-  return `<div class="${tile}" data-app-mark="initials">${text(initials.toUpperCase() || "?")}</div>`;
+  return `<div class="${tile}" data-app-mark="initials">${text(initialsOf(app.name))}</div>`;
 }

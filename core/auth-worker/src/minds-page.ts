@@ -22,6 +22,7 @@ import { notMemberPage, page, text } from "./pages.ts";
 import { minute } from "./sessions-page.ts";
 import { signInHref } from "./sign-in.ts";
 import { signScript } from "./signed-change.ts";
+import { seeOther } from "./util.ts";
 
 export const MINDS_PATH = "/minds";
 const PUBLISHED_PATH = "/minds/published";
@@ -59,13 +60,7 @@ export async function mindsPageResponse(env: Env, request: Request): Promise<Res
     const query = new URLSearchParams();
     if (prefill.domain) query.set("domain", prefill.domain);
     if (prefill.expectedMind) query.set("mind", prefill.expectedMind);
-    return new Response(null, {
-      status: 303,
-      headers: {
-        location: signInHref(query.size ? `${MINDS_PATH}?${query}` : MINDS_PATH),
-        "cache-control": "no-store",
-      },
-    });
+    return seeOther(signInHref(query.size ? `${MINDS_PATH}?${query}` : MINDS_PATH));
   }
   const mind = configOf(env).controlPlaneHostname;
   if (!member) return notMemberPage({ mind, email: session.email });

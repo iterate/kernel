@@ -40,6 +40,7 @@ import { page, text } from "./pages.ts";
 import { SIGN_HELPERS } from "./signed-change.ts";
 import { stackKeyOf } from "./stack-key.ts";
 import { userOf } from "./users.ts";
+import { noStoreJson as json } from "./util.ts";
 
 export const FIRST_PASSKEY_PATH = "/keys/first";
 const LINK_PATH = `${FIRST_PASSKEY_PATH}/link`;
@@ -337,18 +338,17 @@ async function firstPasskeyAdded(
     payload: { method: "passkey", key, session: made.session, at },
   });
   console.info({ event: "auth.first-passkey-added", userId: session.userId });
-  const headers = new Headers({ "set-cookie": made.setCookie, "cache-control": "no-store" });
+  const headers = new Headers({ "set-cookie": made.setCookie });
   headers.append("set-cookie", made.hint);
   return facts.on(
-    Response.json(
-      // where the browser goes on: the `next` the page was given, checked again here, else the
-      // mind's homepage
+    json(
       {
         key,
         label,
         next: explicitFirstPasskeyNext(input.data.next || null, env) || homepageOf(env),
       },
-      { headers },
+      200,
+      headers,
     ),
   );
 }
@@ -446,8 +446,3 @@ else fetch("${LINK_PATH}", {
   (answer) => answered(answer.ok),
   () => { statusRefused(status, "This site could not be reached. Reload the page to try again."); },
 );`;
-
-function json(body: unknown, status = 200, headers = new Headers()) {
-  headers.set("cache-control", "no-store");
-  return Response.json(body, { status, headers });
-}
