@@ -104,7 +104,9 @@ Cloudflare Access is signed in at once, with no passkey (core/auth-worker/src/de
 holds only on a mind where no passkey was ever added, which the mind decides once, at the first
 sign-in under the field: every mind in use has a passkey, so on such a mind the field opens
 nothing, then or later. A deploy without it ends every session that it opened. Such a session
-signs nothing, so adding a member or a key, or letting in a device, still asks for a passkey.
+signs nothing, so adding a member or a key still asks for a passkey. Signing in a device
+(`iterate login`) is the one thing it confirms with no press, while nobody in the mind ever added
+a passkey: the first one ends that, for good.
 `iterate deploy --dev-mind` sets it for a new mind.
 
 Every Worker of the stack keeps every log line and, by default, every trace in Cloudflare's own

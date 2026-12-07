@@ -1,7 +1,8 @@
 import { jsonEqual } from "iterate/lib";
 import { mindMcpUrlOf, mindProvideConnectResourceOf } from "iterate/mind-api";
 import { AccountFacts } from "../account-facts.ts";
-import { sessionOf } from "../cookies.ts";
+import { type Session, sessionOf } from "../cookies.ts";
+import { confirmsWithoutPasskey } from "../dev-mind.ts";
 import { configOf, type Env, issuerOf } from "../env.ts";
 import { isMember } from "../members.ts";
 import { clientTile } from "../client-mark.ts";
@@ -76,7 +77,8 @@ export async function devicePageResponse(env: Env, request: Request) {
       (device.status === "confirmed" && device.confirmedBy === session.userId));
   if (!found || !waits)
     return enter(mind, userCode, "No device is waiting for this code. It may have expired.");
-  if (request.method === "GET") return await confirm(env, userCode, device, session.email);
+  const keyless = await confirmsWithoutPasskey(env);
+  if (request.method === "GET") return await confirm(env, userCode, device, session.email, keyless);
 
   if (form?.get("action") === "decline") {
     await store.put(found.key, {
@@ -88,26 +90,24 @@ export async function devicePageResponse(env: Env, request: Request) {
     console.info({ event: "device-login.denied", clientId: device.clientId });
     return seeOther(`${VERIFICATION_PATH}?outcome=declined${device.letIn ? "&kind=let-in" : ""}`);
   }
-  // The session alone, or a page that posts this form for the member, continues nothing.
-  const press = await signedChangeBy(env, form?.get("signed"), DEVICE_CONFIRMED, session.email);
-  const refused =
-    "refused" in press
-      ? `${press.refused}. To continue takes a press of your passkey.`
-      : jsonEqual(press.payload, pressPayloadOf(userCode, device))
-        ? null
-        : "the signed statement is for another request.";
-  if (refused || "refused" in press)
+  // The session alone, or a page that posts this form for the member, continues nothing: but on a
+  // dev mind that never had a passkey, where the session is all there is (../dev-mind.ts).
+  const proof = keyless
+    ? ({ devMind: true } as const)
+    : await pressOf(env, form, userCode, device, session);
+  if ("refused" in proof)
     return await confirm(
       env,
       userCode,
       device,
       session.email,
-      `The device is not signed in: ${refused}`,
+      keyless,
+      `The device is not signed in: ${proof.refused}`,
     );
   const facts = new AccountFacts();
   facts.add(session.userId, {
     type: DEVICE_CONFIRMED,
-    payload: { ...pressPayloadOf(userCode, device), ...signerOf(press) },
+    payload: { ...pressPayloadOf(userCode, device), ...proof },
     idempotencyKey: `account/device-confirmed/${found.key}`,
   });
   await store.put(found.key, { ...device, status: "confirmed", confirmedBy: session.userId });
@@ -124,6 +124,22 @@ export async function devicePageResponse(env: Env, request: Request) {
     resource: device.resource,
   });
   return facts.on(seeOther(`/oauth2/auth?${authorize}`));
+}
+
+/** The member's passkey's press of this very request, as the fact records it. */
+async function pressOf(
+  env: Env,
+  form: FormData | null,
+  userCode: string,
+  device: DeviceRequest,
+  session: Session,
+) {
+  const press = await signedChangeBy(env, form?.get("signed"), DEVICE_CONFIRMED, session.email);
+  if ("refused" in press)
+    return { refused: `${press.refused}. To continue takes a press of your passkey.` };
+  if (!jsonEqual(press.payload, pressPayloadOf(userCode, device)))
+    return { refused: "the signed statement is for another request." };
+  return signerOf(press);
 }
 
 function enter(mind: string, typed = "", error?: string) {
@@ -147,6 +163,7 @@ async function confirm(
   userCode: string,
   device: DeviceRequest,
   email: string,
+  keyless: boolean,
   error?: string,
 ) {
   const mind = configOf(env).controlPlaneHostname;
@@ -159,15 +176,19 @@ async function confirm(
       <form method="post" class="actions" data-press="${text(JSON.stringify(pressPayloadOf(userCode, device)))}">
         <input type="hidden" name="user_code" value="${text(userCode)}">
         <button type="submit" name="action" value="decline" class="secondary">Decline</button>
-        <button type="submit" data-continue>Continue with passkey</button>
-        <input type="hidden" name="action" value="" data-action><input type="hidden" name="signed" value="">
+        ${
+          keyless
+            ? `<button type="submit" name="action" value="confirm">Continue</button>`
+            : `<button type="submit" data-continue>Continue with passkey</button>
+        <input type="hidden" name="action" value="" data-action><input type="hidden" name="signed" value="">`
+        }
       </form>
-      <p id="status" class="muted" role="status">Your passkey signs this request.</p>
+      <p id="status" class="muted" role="status">${keyless ? "A dev mind: nobody here has a passkey, so your session confirms this." : "Your passkey signs this request."}</p>
       <div class="muted">Signed in as ${text(email)}. Not you? ${otherAccountForm(`${VERIFICATION_PATH}?${new URLSearchParams({ user_code: userCode })}`)}</div>`;
   const shown = {
     mindMark: await mindMarkOf(env),
     status: error ? 403 : 200,
-    script: `${signScript(mind)}${PRESS_SCRIPT}`,
+    script: keyless ? undefined : `${signScript(mind)}${PRESS_SCRIPT}`,
   };
   const note = (words: string) => `<span class="note">${text(words)}</span>`;
   const reach = {

@@ -13,3 +13,14 @@ export async function isDevMind(env: Env): Promise<boolean> {
   ]);
   return decided?.results[0]?.allowed === 1;
 }
+
+/** WHETHER A MEMBER'S SESSION ALONE CONFIRMS WHAT A PASSKEY'S PRESS SIGNS ELSEWHERE: on a dev mind
+ *  where no passkey was ever added, there is no key to press. A row of `keys` is never deleted, so
+ *  the first passkey of the mind ends it for good. A mind with no `devMind` never has it. */
+export async function confirmsWithoutPasskey(env: Env): Promise<boolean> {
+  if (!(await isDevMind(env))) return false;
+  const passkey = await env.DB.prepare(
+    "select 1 from keys where format = 'webauthn' limit 1",
+  ).first();
+  return !passkey;
+}

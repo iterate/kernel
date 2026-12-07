@@ -55,7 +55,8 @@ export type AccountFact = (
     }
   | {
       type: "events.iterate.com/account/device-confirmed";
-      payload: SignedBy & {
+      // `devMind`: confirmed by a dev mind's session with no passkey to press (./dev-mind.ts)
+      payload: (SignedBy | { devMind: true }) & {
         userCode: string;
         clientId: string;
         clientName: string;
