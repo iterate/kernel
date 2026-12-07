@@ -6,7 +6,6 @@ import type { Env } from "./env.ts";
 
 // `ctx.exports` mints a loopback or a first-party facet's class only for an export of the main module.
 export { IterateContextDurableObject, ItxEntrypoint } from "core-itx";
-export { EmailFacet } from "./email/durable-object.ts";
 export { LoadedWorkerTail } from "./context/loaded-tail.ts";
 export { MindFacet } from "./mind/durable-object.ts";
 export { ModuleResolution } from "./mind/resolution.ts";

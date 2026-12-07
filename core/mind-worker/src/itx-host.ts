@@ -5,7 +5,6 @@
 // its effect: `defineItxHost` runs once, when the Worker's code is evaluated.
 import { env } from "cloudflare:workers";
 import { contextAt, defineItxHost, type ItxHostRoot } from "core-itx";
-import { EmailContract } from "iterate/email";
 import { controlPlaneOriginOf } from "iterate/mind-config";
 import { ITERATE_CONTROL_PLANE_HOSTNAME_HEADER, ITERATE_MIND_ZONE_HEADER } from "iterate/mind-ingress";
 import { mindWorkerConfigOf } from "./config.ts";
@@ -27,8 +26,7 @@ import { PLATFORM_WAKE_EVENTS, telemetryRoots } from "./context/telemetry.ts";
 import { URL_ROOT_DESCRIPTION, urlRoot } from "./context/url.ts";
 import { WEBHOOKS_ROOT_DESCRIPTION, webhooksRoot } from "./context/webhooks.ts";
 import { prepareConfinedWorker } from "./context/worker-loader.ts";
-import { EmailFacet } from "./email/durable-object.ts";
-import { EMAIL_PATH, emailRoot } from "./integrations/email.ts";
+import { emailRoot } from "./integrations/email.ts";
 import { ItxAi } from "./itx-ai.ts";
 import { libraryRoots } from "./library.ts";
 import {
@@ -62,31 +60,10 @@ defineItxHost({
       consumes: MindContract.consumes,
     },
     repo: { className: "RepoFacet" },
-    email: {
-      className: "EmailFacet",
-      placement: {
-        where: `the mind's ${EMAIL_PATH}`,
-        mayBeHostedOn: (path) => path === EMAIL_PATH,
-      },
-      consumes: EmailContract.consumes,
-    },
   },
   birthEvents: (path) => [
     ...mindContextBirthEvents(config().contextFacets),
-    ...(path === "/"
-      ? rootBirthEvents()
-      : path === EMAIL_PATH
-        ? [
-            {
-              type: "events.iterate.com/itx/subscription-configured",
-              payload: {
-                name: "email",
-                target: ["itx", "builtins", "facets", ["get", "email"], "processEventBatch"],
-                consumes: [...EmailContract.consumes, "events.iterate.com/itx/woken"],
-              },
-            },
-          ]
-        : []),
+    ...(path === "/" ? rootBirthEvents() : []),
   ],
   wakeEvents: () => [...PLATFORM_WAKE_EVENTS, ...contextFacetWakeEvents(config().contextFacets)],
   get metrics() {
@@ -169,7 +146,7 @@ defineItxHost({
       },
       email: {
         description:
-          "the mind's mail, on /integrations/email: `email.send({ from, to, subject, text | html, cc?, attachments?: [{ path }], inReplyToOffset? })`; `from` is required, any address at one of the mind's zones (`new URL(await itx.url()).hostname` is the first zone)",
+          "the mind's mail, on /integrations/email: `email.send({ from, to, subject, text | html, cc?, replyTo?, inReplyTo?, references?, hops?, attachments?: [{ path, filename? }] })`; `from` is required, any address at one of the mind's zones (`new URL(await itx.url()).hostname` is the first zone)",
         build: (scope) =>
           emailRoot(scope, { files: env.FILES, egress: () => env.DOOR, config: config() }),
       },

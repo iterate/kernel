@@ -1470,10 +1470,7 @@ export type FileHandle = {
   }): Promise<{ url: string; expiresAt: string }>;
 };
 
-/** `itx.email.send`: one message from an address of the mind's. `inReplyToOffset` names a
- *  message on the mind's `/integrations/email` and answers it in its thread: its recipients,
- *  `Re:` subject and threading headers are the defaults. Each attachment is a mind file
- *  (`itx.files`). */
+/** `itx.email.send`: thin send primitive from an address at one of the mind's zones. */
 export type EmailSendInput = {
   from: string;
   to?: string | string[];
@@ -1485,7 +1482,6 @@ export type EmailSendInput = {
   inReplyTo?: string;
   references?: string[];
   hops?: number;
-  inReplyToOffset?: number;
   attachments?: { path: string; filename?: string }[];
 };
 
