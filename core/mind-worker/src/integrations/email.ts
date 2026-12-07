@@ -221,6 +221,10 @@ const SendInput = z.object({
   subject: z.string().optional(),
   text: z.string().optional(),
   html: z.string().optional(),
+  replyTo: z.string().optional(),
+  inReplyTo: z.string().optional(),
+  references: z.array(z.string()).optional(),
+  hops: z.number().int().positive().optional(),
   inReplyToOffset: z.number().int().positive().optional(),
   attachments: z.array(z.object({ path: z.string(), filename: z.string().optional() })).optional(),
 });
@@ -286,29 +290,36 @@ async function sendEmail(
   const answered = request.inReplyToOffset
     ? await answeredMessageOf(scope.emailContext, request.inReplyToOffset, scope.caller)
     : null;
-  const hops = request.inReplyToOffset
-    ? await hopsOfAnswer(scope.emailContext, request.inReplyToOffset, scope.caller)
-    : 1;
+  const hops =
+    request.hops ??
+    (request.inReplyToOffset
+      ? await hopsOfAnswer(scope.emailContext, request.inReplyToOffset, scope.caller)
+      : 1);
   const to = request.to ? [request.to].flat() : answered?.to || [];
   const cc = request.cc ? [request.cc].flat() : answered?.cc || [];
   const subject = request.subject || answered?.subject || "";
   const from = senderOf(request.from, scope.config);
-  // A mind has no name of its own: the name a mail shows is the sender's own, before the `@`.
   const fromName = from.slice(0, from.indexOf("@"));
+  const replyTo = request.replyTo?.trim() || null;
+  const inReplyTo = request.inReplyTo
+    ? (bareMessageIdsOf(request.inReplyTo)[0] ?? null)
+    : (answered?.inReplyTo ?? null);
+  const references = request.references
+    ? request.references.flatMap((id) => bareMessageIdsOf(id))
+    : (answered?.references ?? []);
   if (to.length + cc.length === 0 || !(request.text || request.html))
     throw codedError(
       "INVALID_INPUT",
       "itx.email.send: name a recipient (`to`, `cc`, or `inReplyToOffset`) and a `text` or `html` body",
     );
-  // as the boundary asks, said here in the caller's own words
   const odd =
     recipientsRefusal([...to, ...cc]) ||
     mailHeaderRefusal({
       subject,
       fromName,
-      replyTo: null,
-      inReplyTo: null,
-      references: null,
+      replyTo,
+      inReplyTo: inReplyTo ? `<${inReplyTo}>` : null,
+      references: references.length ? referencesHeaderOf(references) : null,
     });
   if (odd) throw codedError("INVALID_INPUT", `itx.email.send: ${odd}`);
   const attachments = await Promise.all(
@@ -346,7 +357,6 @@ async function sendEmail(
     if (key && reserved) await scope.emailContext.releaseSend(key);
     reserved = false;
   };
-  const references = answered?.references || [];
   const message = {
     from: { email: from, name: fromName },
     to,
@@ -358,10 +368,9 @@ async function sendEmail(
       "Auto-Submitted": "auto-generated",
       [MAIL_HOPS_HEADER]: String(hops),
       ...(scope.caller.cause && { [ITERATE_CAUSE_HEADER]: causeHeader(scope.caller.cause) }),
-      ...(answered?.inReplyTo && {
-        "In-Reply-To": `<${answered.inReplyTo}>`,
-        References: referencesHeaderOf(references),
-      }),
+      ...(replyTo && { "Reply-To": replyTo }),
+      ...(inReplyTo && { "In-Reply-To": `<${inReplyTo}>` }),
+      ...(references.length > 0 && { References: referencesHeaderOf(references) }),
     },
     attachments: attachments.map(({ filename, contentType, content, path }) => ({
       filename,
@@ -422,7 +431,7 @@ async function sendEmail(
       subject,
       text: request.text || null,
       html: request.html || null,
-      inReplyTo: answered?.inReplyTo || null,
+      inReplyTo,
       references,
       attachments: attachments.map(({ content: _bytes, ...attachment }) => attachment),
     },

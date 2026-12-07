@@ -1475,14 +1475,16 @@ export type FileHandle = {
  *  `Re:` subject and threading headers are the defaults. Each attachment is a mind file
  *  (`itx.files`). */
 export type EmailSendInput = {
-  /** The sender: any address at one of the mind's zones (`agent@example.com`). There is no
-   *  default: a send that names none is refused, and so is any other address. */
   from: string;
   to?: string | string[];
   cc?: string | string[];
   subject?: string;
   text?: string;
   html?: string;
+  replyTo?: string;
+  inReplyTo?: string;
+  references?: string[];
+  hops?: number;
   inReplyToOffset?: number;
   attachments?: { path: string; filename?: string }[];
 };
