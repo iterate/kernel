@@ -42,7 +42,7 @@ export function page(
   },
   headers = new Headers(),
 ): Response {
-  const nonce = (input.script || input.style) && crypto.randomUUID();
+  const nonce = crypto.randomUUID();
   headers.set("content-type", "text/html; charset=utf-8");
   headers.set("cache-control", "no-store");
   headers.set(
@@ -53,7 +53,8 @@ export function page(
       input.style
         ? `style-src ${plainPageCssHash} 'nonce-${nonce}'`
         : `style-src ${plainPageCssHash}`,
-      ...(input.script ? [`script-src 'nonce-${nonce}'`, "connect-src 'self'"] : []),
+      `script-src 'nonce-${nonce}'`,
+      "connect-src 'self'",
       `img-src ${[PLAIN_PAGE_ICON_SRC, input.imageOrigin, input.mindMark?.origin].filter(Boolean).join(" ")}`,
     ].join("; "),
   );
@@ -74,6 +75,7 @@ export function page(
       mark: input.mark,
       mindMark: input.mindMark?.html,
       centered: input.centered,
+      reporter: nonce,
     }),
     {
       status: input.status ?? 200,

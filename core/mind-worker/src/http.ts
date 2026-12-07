@@ -93,15 +93,15 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
     }
     return new Response("Not found\n", { status: 404 });
   }
-  if (route === "mcp") {
+  if (route === "mcp" || route === "page-events") {
     const caller = stampedCallerOf(request);
-    if (!caller.principal) return new Response("Sign in\n", { status: 401 });
+    if (route === "mcp" && !caller.principal) return new Response("Sign in\n", { status: 401 });
     const host = hostRequestOf(request);
     return serveHostRequest({
       ctx,
       request: host.request,
       caller: { ...caller, cause: withRequestTrace(host.cause) },
-      memberRequest: true,
+      ...(route === "mcp" ? { memberRequest: true } : { ingressOnly: true }),
     });
   }
   return new Response("Not found\n", { status: 404 });

@@ -27,6 +27,15 @@ export function factsTable(rows: Fact[]): string {
   return `<dl class="facts">${rows.map(row).join("")}</dl>`;
 }
 
+const KEEP_PAGE_ERRORS =
+  `(function(w){if(w.__pageEvents)return;var q=w.__pageEvents={early:[]};q.keep=function(e){q.early.length<20&&q.early.push(e)};` +
+  `w.addEventListener("error",q.keep,true);w.addEventListener("unhandledrejection",q.keep)})(window)`;
+
+export function pageReporterHead(nonce?: string): string {
+  const attr = nonce ? ` nonce="${nonce}"` : "";
+  return `<script${attr}>${KEEP_PAGE_ERRORS}</script><script${attr} async fetchpriority="low" src="/.page.js"></script>`;
+}
+
 export function standalonePage(input: {
   title: string;
   head: string;
@@ -37,6 +46,7 @@ export function standalonePage(input: {
   centered?: boolean;
   mind?: string;
   mindMark?: string;
+  reporter?: boolean | string;
 }) {
   const own = input.mindMark || MARK;
   const head = input.asker
@@ -49,5 +59,8 @@ export function standalonePage(input: {
     : input.asker || input.centered
       ? ' class="centered"'
       : "";
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapedText(input.title)}</title>${ICON}<style>${plainPageCss}</style>${input.head}</head><body><main${card}>${head}${input.body}</main></body></html>`;
+  const reporter = input.reporter
+    ? pageReporterHead(typeof input.reporter === "string" ? input.reporter : undefined)
+    : "";
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">${reporter}<meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapedText(input.title)}</title>${ICON}<style>${plainPageCss}</style>${input.head}</head><body><main${card}>${head}${input.body}</main></body></html>`;
 }

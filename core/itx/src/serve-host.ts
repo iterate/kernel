@@ -47,6 +47,7 @@ export async function serveHostRequest(args: {
   birthFailure?: () => Promise<string | null>;
   itxSessions?: true;
   memberRequest?: true;
+  ingressOnly?: true;
 }): Promise<Response> {
   const { ctx, caller, unserved } = args;
   if (args.memberRequest && !caller.principal) return new Response("Sign in\n", { status: 401 });
@@ -74,7 +75,8 @@ export async function serveHostRequest(args: {
   try {
     const reach = contextReach({ namespace, ctx });
     const { routing, rules } = await reach.snapshotOf("/");
-    const route = args.memberRequest ? null : matchFetchRoute(routing.fetchRoutes, request);
+    const route =
+      args.memberRequest || args.ingressOnly ? null : matchFetchRoute(routing.fetchRoutes, request);
     const { pathname } = new URL(request.url);
     if (pathname === ITX_SOCKET_PATH && (route || !args.itxSessions))
       return new Response("Not found\n", { status: 404 });

@@ -26,6 +26,7 @@ import {
 } from "iterate/signed";
 import type { AuthService, TokenIdentity } from "iterate/workers";
 import { ITERATE_CAUSE_HEADER } from "iterate/lib";
+import { standalonePage } from "iterate/standalone-page";
 import { type MindHostCaller, mindHostCallerOf } from "./mind-host-sign-in.ts";
 import { appCookiesOf, sessionTokenOf } from "./session-cookies.ts";
 
@@ -97,12 +98,23 @@ export async function stampedRequest(
         }),
     };
   }
-  if (route === "secrets") {
+  if (route === "secrets" || route === "page-events") {
     // Mind hosts are same-site with the control plane, so require exact origin on writes.
     const write = request.method !== "GET" && request.method !== "HEAD";
     const ownOrigin = request.headers.get("origin") === controlPlaneOriginOf(config);
+    const cookie = request.headers.get("cookie");
     const session =
-      !write || ownOrigin ? await auth.browserSession(request.headers.get("cookie")) : null;
+      route === "secrets"
+        ? !write || ownOrigin
+          ? await auth.browserSession(cookie)
+          : null
+        : request.method === "POST" && ownOrigin && cookie
+          ? await auth.browserSession(cookie).catch(() => null)
+          : null;
+    if (route === "page-events") {
+      headers.delete("cookie");
+      headers.delete("authorization");
+    }
     if (session) {
       const person = personOf(
         session.userId,
@@ -335,13 +347,12 @@ function mcpHelp(request: Request, config: Pick<MindConfig, "controlPlaneHostnam
   if (request.method === "GET" && request.headers.get("accept")?.includes("text/html"))
     return {
       type: "text/html; charset=utf-8",
-      body: `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>MCP server</title>
-<style>body{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem}code{background:rgb(136 136 136 / 13%);padding:0 .25em;border-radius:4px;word-break:break-all}</style>
-<h1>MCP server</h1>
-<p>This is this mind's MCP server.</p>
-<p>In Claude: Settings, Connectors, Add custom connector, this address: <code>${mcp}</code></p>
-<p>In Claude Code: <code>${add}</code></p>
-`,
+      body: standalonePage({
+        title: "MCP server",
+        head: "",
+        body: `<h1>MCP server</h1><p>This is this mind's MCP server.</p><p>In Claude: Settings, Connectors, Add custom connector, this address: <code>${mcp}</code></p><p>In Claude Code: <code>${add}</code></p>`,
+        reporter: true,
+      }),
     };
   return {
     type: "text/plain; charset=utf-8",

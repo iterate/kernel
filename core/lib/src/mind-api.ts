@@ -83,9 +83,14 @@ export function protectedResourceMetadataUrlOf(resource: string) {
   return `${origin}/.well-known/oauth-protected-resource${pathname === "/" ? "" : pathname}`;
 }
 
-export type ControlPlaneRoute = "auth" | "secrets" | "api" | "mcp";
+export const PAGE_REPORTER_SCRIPT_PATH = "/.page.js";
+export const PAGE_REPORTER_EVENTS_PATH = "/.page-events";
+
+export type ControlPlaneRoute = "auth" | "secrets" | "api" | "mcp" | "page-events";
 
 export function controlPlaneRouteOf(url: URL): ControlPlaneRoute {
+  if (url.pathname === PAGE_REPORTER_SCRIPT_PATH || url.pathname === PAGE_REPORTER_EVENTS_PATH)
+    return "page-events";
   const under = (prefix: string) =>
     url.pathname === prefix || url.pathname.startsWith(`${prefix}/`);
   for (const route of ["api", "mcp"] as const)

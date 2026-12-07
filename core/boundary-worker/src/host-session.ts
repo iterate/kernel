@@ -291,6 +291,7 @@ function signedOutPage(request: Request) {
       title: "Signed out",
       head: '<meta http-equiv="refresh" content="0;url=/">',
       body: `<h1>Signed out</h1><p>You are signed out of ${host}.</p><p><a href="/">Sign in again</a></p>`,
+      reporter: true,
     }),
     { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } },
   );
@@ -356,6 +357,7 @@ function plainPage(title: string, message: string, status: number, setCookie?: s
       title,
       head: "",
       body: `<h1>${title}</h1><p>${htmlEscaped(message)}</p>${after}`,
+      reporter: true,
     }),
     { status, headers },
   );

@@ -15,20 +15,16 @@ export function plainPage(
     scriptNonce,
     wide = false,
     title = "iterate",
-    connects = false,
     mind = new URL(request.url).hostname,
   }: {
     formAction?: string;
     scriptNonce?: string;
     wide?: boolean;
     title?: string;
-    connects?: boolean;
     mind?: string;
   } = {},
 ): Response {
-  const script = scriptNonce
-    ? `script-src 'nonce-${scriptNonce}'; ${connects ? "connect-src 'self'; " : ""}`
-    : "";
+  const nonce = scriptNonce || crypto.randomUUID();
   return new Response(
     standalonePage({
       title,
@@ -36,13 +32,14 @@ export function plainPage(
       body,
       wide,
       mind,
+      reporter: nonce,
     }),
     {
       status,
       headers: {
         "content-type": "text/html; charset=utf-8",
         "cache-control": "no-store",
-        "content-security-policy": `default-src 'none'; ${script}style-src ${plainPageCssHash}; img-src 'self' ${PLAIN_PAGE_ICON_SRC}; base-uri 'none'; form-action ${formAction}; frame-ancestors 'none'`,
+        "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; style-src ${plainPageCssHash}; img-src 'self' ${PLAIN_PAGE_ICON_SRC}; base-uri 'none'; form-action ${formAction}; frame-ancestors 'none'`,
         "x-frame-options": "DENY",
         // Not `no-referrer`: under it a form's POST sends `Origin: null`, and the boundary counts a
         // member's cookie on a write only from this origin, so the member would arrive signed out.

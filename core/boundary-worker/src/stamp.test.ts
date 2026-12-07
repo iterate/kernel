@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { controlPlaneRouteOf } from "iterate/mind-api";
 import { stampedPersonOf } from "iterate/principal";
 import type { AuthService, TokenIdentity } from "iterate/workers";
 import { expect, test } from "vitest";
@@ -351,4 +352,49 @@ test("the MCP help's headersHelper names the session's agent path when its bridg
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("control-plane page-events strips credentials and stamps browser session only on same-origin POST", async () => {
+  expect(controlPlaneRouteOf(new URL("https://iterate.example.com/.page.js"))).toBe("page-events");
+  expect(controlPlaneRouteOf(new URL("https://iterate.example.com/.page-events"))).toBe("page-events");
+  const auth = {
+    browserSession: async () => ({
+      userId: "user_1",
+      email: "ada@example.com",
+      member: true,
+      method: "passkey",
+      expiresAt: 2_000_000_000,
+    }),
+  } as unknown as AuthService;
+  const creds = { cookie: "__Host-iterate-session=s", authorization: "Bearer b" };
+  const script = await stampedRequest(new Request("https://iterate.example.com/.page.js", { headers: creds }), {
+    auth,
+    route: "page-events",
+    config,
+  });
+  expect(script.caller).toBe("anonymous");
+  expect(script.forwarded.headers.get("cookie")).toBeNull();
+  expect(script.forwarded.headers.get("authorization")).toBeNull();
+  const sameOrigin = await stampedRequest(
+    new Request("https://iterate.example.com/.page-events", {
+      method: "POST",
+      headers: { ...creds, origin: "https://iterate.example.com" },
+      body: "{}",
+    }),
+    { auth, route: "page-events", config },
+  );
+  expect(sameOrigin).toMatchObject({ caller: "member", email: "ada@example.com" });
+  expect(sameOrigin.forwarded.headers.get("cookie")).toBeNull();
+  expect(sameOrigin.forwarded.headers.get("authorization")).toBeNull();
+  expect(sameOrigin.forwarded.headers.get("x-itx-principal")).not.toBeNull();
+  const crossOrigin = await stampedRequest(
+    new Request("https://iterate.example.com/.page-events", {
+      method: "POST",
+      headers: { ...creds, origin: "https://evil.example" },
+      body: "{}",
+    }),
+    { auth, route: "page-events", config },
+  );
+  expect(crossOrigin.caller).toBe("anonymous");
+  expect(crossOrigin.forwarded.headers.get("x-itx-principal")).toBeNull();
 });

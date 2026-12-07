@@ -323,7 +323,6 @@ async function page(request: Request, deps: ApprovalsDeps): Promise<Response> {
     {
       formAction: "'self'",
       scriptNonce: nonce,
-      connects: true,
       wide: true,
       title: "Approvals",
       mind: deps.mind,
