@@ -57,8 +57,7 @@
       "types": "./dist/node.d.mts",
       "import": "./dist/node.mjs"
     },
-    "./standalone-page": "./src/standalone-page.ts",
-    "./tokens.css": "./src/theme/tokens.css"
+    "./standalone-page": "./src/standalone-page.ts"
   },
   "publishConfig": {
     "access": "public",
@@ -192,14 +191,12 @@
       "./standalone-page": {
         "types": "./dist/standalone-page.d.mts",
         "import": "./dist/standalone-page.mjs"
-      },
-      "./tokens.css": "./src/theme/tokens.css"
+      }
     }
   },
   "files": [
     "bin",
     "dist",
-    "src/theme",
     "README.md"
   ],
   "scripts": {

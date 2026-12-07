@@ -1,7 +1,7 @@
-// Written by `node core/lib/scripts/plain-page-css.ts` from tokens.css and plain-page.css.
+// Written by `node core/lib/scripts/plain-page-css.ts` from plain-page.css.
 // Edit those, then run it.
 
-/** tokens.css and plain-page.css: the text of a plain page's one `<style>`. */
+/** plain-page.css: the text of a plain page's one `<style>`. */
 export const plainPageCss = `:root {
 color-scheme: light;
 --radius: 0.625rem;
