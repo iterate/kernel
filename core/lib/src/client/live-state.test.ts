@@ -229,9 +229,36 @@ test("a seed read that fails with NO_FACET clears the store; any other failure k
   await connection.dispose();
 });
 
+test("the connection's name is the row's name as the context answered it, and the new row's after a new subscribe", async () => {
+  const minted = harness({ mint: true });
+  const connecting = connectLiveState(minted.itx, {
+    key: "k",
+    name: "call-1",
+    readSeed: minted.readSeed,
+  });
+  await settle();
+  minted.seedReads[0]({ rev: 1, state: { n: 1 } });
+  const connection = await connecting;
+  expect(connection.name).toBe("sub-1");
+  minted.rows[0].end("dropped");
+  await settle();
+  expect(connection.name).toBe("sub-2");
+  await connection.dispose();
+
+  const kept = harness();
+  const keeping = connectLiveState(kept.itx, {
+    key: "k",
+    name: "call-1",
+    readSeed: kept.readSeed,
+  });
+  await settle();
+  kept.seedReads[0]({ rev: 1, state: { n: 1 } });
+  expect((await keeping).name).toBe("call-1");
+});
+
 const hosted = { type: "events.iterate.com/itx/facet-hosted", payload: { name: "k" } };
 
-function harness() {
+function harness(opts: { mint?: true } = {}) {
   const rows: {
     consumes: string[] | undefined;
     deliver: (events: unknown[], range: unknown) => void;
@@ -250,6 +277,9 @@ function harness() {
       const row = { consumes: input.consumes, deliver: input.target, disposed: false, end };
       rows.push(row);
       return {
+        // a person's view ignores the asked name and mints its own; over RPC a property answers
+        // as a promise
+        ...(opts.mint && { name: Promise.resolve(`sub-${rows.length}`) }),
         [Symbol.dispose]() {
           row.disposed = true;
         },

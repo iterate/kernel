@@ -167,6 +167,10 @@ export type LiveStateItx = {
  *  server-side subscription (the handle's disposer; the session's end does the same). */
 export type LiveStateConnection<S> = {
   store: LiveStateStore<S>;
+  /** The subscription row's name as the context answered it, which can differ from the `name`
+   *  asked for: a person's view mints its own. A new subscribe (a new version, a row that ended)
+   *  answers a new one. */
+  readonly name: string | undefined;
   /** Unsubscribe on the server and stop reducing deltas. Safe to call more than once. */
   dispose(): Promise<void>;
 };
@@ -239,6 +243,7 @@ export async function connectLiveState<S>(
   let healWantedAgain = false; // a gap seen WHILE a heal was in flight: the seed may predate it
   let disposed = false;
   let subscription: { [Symbol.dispose](): void } | undefined;
+  let rowName: string | undefined;
   /** How many later versions of the context the connection has followed: a row's delivery and a
    *  seed read begun in an earlier version answer into nothing. */
   let versions = 0;
@@ -379,10 +384,12 @@ export async function connectLiveState<S>(
       () => disposed || versions !== of,
     );
     if (!handle) return false;
+    const name = (await handle.name) ?? opts.name;
     if (disposed || versions !== of) {
       disposeRow(handle);
       return false;
     }
+    rowName = name;
     subscription = handle;
     // The row can end on the context's side while the session lives (the handle says so): the
     // connection subscribes again and reads what it missed. A handle that does not say, or a
@@ -462,6 +469,9 @@ export async function connectLiveState<S>(
   }
   return {
     store,
+    get name() {
+      return rowName;
+    },
     async dispose() {
       if (disposed) return;
       disposed = true;
