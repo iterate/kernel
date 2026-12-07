@@ -21,7 +21,6 @@ import {
 } from "iterate/expression";
 import type { ActRule } from "iterate/acts";
 import type {
-  CatalogWatches,
   ContextListing,
   ContextListOptions,
   ReadEventsOptions,
@@ -118,7 +117,6 @@ import {
   setAwakeActivities,
   unansweredSummaryTries,
 } from "./context/awake.ts";
-import { CATALOG_WATCH_HEADER } from "./context/catalog-watch.ts";
 import { activeContextActivities, ContextActivityTracker } from "./context/context-activity-stack.ts";
 import {
   ContextCatalog,
@@ -130,7 +128,6 @@ import {
   CONTEXT_AWAKE_CHANGED_TYPE,
   CONTEXT_SUMMARY_UPDATED_TYPE,
 } from "./stream/core-events.ts";
-import { ReactiveCatalog } from "./context/reactive-catalog.ts";
 import { CarriedVerbRules } from "./context/carried-verb-rules.ts";
 import { ReadAhead } from "./context/read-ahead.ts";
 import { egress } from "./context/egress.ts";
@@ -1371,20 +1368,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   });
 
   readonly #contextCatalog = new ContextCatalog(this.ctx.storage.sql);
-  readonly #reactiveCatalog = new ReactiveCatalog(this.ctx.storage.sql, this.ctx, {
-    awake: () => awakeContexts(this.ctx),
-    seed: (after, limit) => this.#contextCatalog.rowsAfter(after, limit),
-    row: (path) => this.#contextCatalog.row(path),
-  });
 
   listContexts(options: ContextListOptions): ContextListing[] {
     this.#nameActiveSpan();
     return this.#contextCatalog.list(options, awakeContexts(this.ctx));
-  }
-
-  catalogWatches(options: { verify?: boolean; plans?: boolean }): CatalogWatches {
-    this.#nameActiveSpan();
-    return this.#reactiveCatalog.watches(options);
   }
 
   #emitAwakeEvent(type: string, payload: Record<string, unknown>): void {
@@ -1404,12 +1391,6 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         ? { since: state.since, ...(activities.length > 0 && { activities }) }
         : null,
     });
-    try {
-      if (!this.#reactiveCatalog.awakeWatched()) return;
-      this.#reactiveCatalog.awakeChanged(path, state);
-    } catch (error) {
-      reportIssue("iterate-context.reactive-catalog", error, { path });
-    }
   }
 
   #traceAlarm(
@@ -1930,13 +1911,6 @@ export class IterateContextDurableObject extends DurableObject<Env> {
           );
         return awake;
       }
-      if (
-        request.headers.has(CATALOG_WATCH_HEADER) &&
-        !request.headers.has(ITX_EXPRESSION_FETCH_HEADER)
-      )
-        return this.#durableObjectAddress.path === AWAKE_CONTEXT_PATH
-          ? this.#reactiveCatalog.acceptWatchWebSocket()
-          : new Response(`only ${AWAKE_CONTEXT_PATH} accepts a watch socket\n`, { status: 404 });
     }
     const kind = fromLoadedCode ? "loaded" : "other";
     const wake = { cause: "call", caller: kind, call: "fetch" } as const;
@@ -2009,10 +1983,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         setAwakeActivities(ws, kept.activities);
         if (JSON.stringify(kept.activities || []) !== JSON.stringify(saidBefore || []))
           this.#awakeListChanged(path);
-        if (kept.row) {
-          this.#emitAwakeEvent(CONTEXT_SUMMARY_UPDATED_TYPE, kept.row);
-          this.#reactiveCatalog.keep(kept.row);
-        }
+        if (kept.row) this.#emitAwakeEvent(CONTEXT_SUMMARY_UPDATED_TYPE, kept.row);
       } catch (error) {
         if (error instanceof NotASummary) {
           answer = AWAKE_SUMMARY_REFUSED;
@@ -2032,8 +2003,6 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       }
       return;
     }
-    if (this.#reactiveCatalog.isWatchWebSocket(ws))
-      return this.#reactiveCatalog.handleWatchMessage(ws, message);
     this.#inboundRequestInOneTurn("webSocketMessage");
     this.#rpcStubFetch.handleWebSocketMessage(ws, message);
   }
@@ -2049,8 +2018,6 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       this.#awakeListChanged(awakeContextOf(ws).path, ws);
       return;
     }
-    if (this.#reactiveCatalog.isWatchWebSocket(ws))
-      return this.#reactiveCatalog.handleWatchClose(ws);
     this.#inboundRequestInOneTurn("webSocketClose");
     if (this.#rpcStubFetch.handleWebSocketClose(ws, code, reason)) return;
     this.#rpcStubs.rpcStubPagerClosed(ws, code);

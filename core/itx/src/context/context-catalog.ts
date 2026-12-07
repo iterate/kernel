@@ -91,30 +91,6 @@ export class ContextCatalog {
     return { activities, row: rowsWritten > 0 ? watchedRowOf(path, durable) : undefined };
   }
 
-  row(path: string): ContextSummaryRow | undefined {
-    this.#table();
-    const stored = this.#sql
-      .exec<{ summary: string }>("SELECT summary FROM context_catalog WHERE path = ?", path)
-      .toArray()[0];
-    const summary = stored && StoredContextSummary.safeParse(JSON.parse(stored.summary));
-    return summary?.success ? watchedRowOf(path, summary.data) : undefined;
-  }
-
-  rowsAfter(after: string, limit: number): ContextSummaryRow[] {
-    this.#table();
-    return this.#sql
-      .exec<{ path: string; summary: string }>(
-        "SELECT path, summary FROM context_catalog WHERE path > ? ORDER BY path LIMIT ?",
-        after,
-        limit,
-      )
-      .toArray()
-      .flatMap(({ path, summary }) => {
-        const stored = StoredContextSummary.safeParse(JSON.parse(summary));
-        return stored.success ? [watchedRowOf(path, stored.data)] : [];
-      });
-  }
-
   list(
     options: ContextListOptions,
     awake: ReadonlyMap<string, AwakeContextState>,

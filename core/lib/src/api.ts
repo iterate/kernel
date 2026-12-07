@@ -1182,82 +1182,6 @@ export type ContextListing = {
   activities?: ContextActivity[];
 };
 
-export type CatalogOrder = "active" | "created" | "path";
-
-export type CatalogQuery = {
-  where?: Record<string, string | number | boolean>;
-  under?: string;
-  childrenOf?: string;
-  order?: CatalogOrder;
-  limit?: number;
-  keys?: string[];
-  awake?: true;
-};
-
-export type CatalogRow = Omit<ContextListing, "awake" | "activities"> & {
-  activeMs: number;
-  createdMs: number;
-  rev: number;
-};
-
-export type CatalogFieldsRow = { path: string } & Partial<
-  Omit<CatalogRow & CatalogAwakeRow, "path">
->;
-
-export type CatalogAwakeRow = {
-  path: string;
-  since: number;
-  activities?: ContextActivity[];
-};
-
-export type CatalogCursor = {
-  gen: string;
-  rev: number;
-  q: string;
-  bound?: [at: number, path: string] | null;
-  have?: string[];
-};
-
-export type CatalogFrame<Row = CatalogRow> = {
-  gen: string;
-  rev: number;
-  more?: true;
-} & (
-  | { type: "reset"; q: string; full: boolean; rows: Row[] }
-  | { type: "resume"; q: string; full: boolean; ids: string[]; rows: Row[] }
-  | { type: "change"; from: number; del: string[]; rows: Row[] }
-);
-
-export type CatalogStatusFrame = {
-  type: "status";
-  catalog: "redialing";
-  gen: string;
-  rev: number;
-  since: number;
-  dials: number;
-  failure?: string;
-};
-
-export type CatalogWatches = {
-  active: boolean;
-  gen: string;
-  rev: number;
-  rows: number;
-  sockets: number;
-  awake: number;
-  windows: {
-    query: string;
-    size: number;
-    bound: [at: number, path: string] | null;
-    rev: number;
-    watchers: number;
-  }[];
-  owed: number;
-  counters: Record<string, number>;
-  faults?: string[];
-  plans?: Record<string, string[]>;
-};
-
 export type SocketHandle = Disposable & {
   send(data: string): void;
   ended(): Promise<string>;
@@ -1539,29 +1463,6 @@ export interface IterateContextApi {
   };
   contexts: {
     list(options?: ContextListOptions): Promise<ContextListing[]>;
-    watch<
-      Query extends CatalogQuery,
-      Fields extends readonly string[] | undefined = undefined,
-      Status extends true | undefined = undefined,
-    >(
-      query: Query,
-      onFrame: (
-        frame:
-          | CatalogFrame<
-              Fields extends readonly string[]
-                ? CatalogFieldsRow
-                : Query extends { awake: true }
-                  ? CatalogAwakeRow
-                  : CatalogRow
-            >
-          | (Status extends true ? CatalogStatusFrame : never),
-      ) => void,
-      options?: { cursor?: CatalogCursor; fields?: Fields; group?: string; status?: Status },
-    ): Promise<{ ended(): Promise<string>; [Symbol.dispose](): void }>;
-    watches(options?: {
-      verify?: boolean;
-      plans?: boolean;
-    }): Promise<CatalogWatches>;
   };
   processors: {
     enable(

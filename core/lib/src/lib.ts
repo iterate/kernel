@@ -1,6 +1,5 @@
 type ErrorCode =
   | "SCHEDULE_LIMIT"
-  | "WATCH_LIMIT"
   | "INVALID_INPUT"
   | "IDENTITY_CONFLICT"
   | "GRANT_NOT_FOUND"

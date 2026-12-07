@@ -12,7 +12,6 @@ import {
   InvokeHandle,
 } from "iterate/expression";
 import type {
-  CatalogWatches,
   FacetSpec,
   IterateContextApi,
   PersonAppendRule,
@@ -55,7 +54,6 @@ import { unavailableError } from "../unavailable.ts";
 import { requestWithOwnedBody } from "../request-body.ts";
 import { facetSpecOf, hostedFacetMarkerOf } from "../stream/core-processor.ts";
 import { AWAKE_CONTEXT_PATH } from "./awake.ts";
-import { catalogWatchTicket, refuseLoadedCode, type CatalogWatchTicket } from "./catalog-watch.ts";
 import { DurableObjectNameCodec } from "./paths.ts";
 import { requestScriptRun } from "./run.ts";
 import { FacetHandle, RpcStubHandle, materializeItxHandleReference } from "./dispatch.ts";
@@ -111,9 +109,7 @@ export interface BuiltInScope {
     lend(rpcStubKey: string): RpcStubLendTicket;
   };
   rewriteRules: IterateContextApi["rewriteRules"];
-  contexts: Omit<IterateContextApi["contexts"], "watch"> & {
-    watch(query: unknown, options?: unknown): Promise<CatalogWatchTicket>;
-  };
+  contexts: IterateContextApi["contexts"];
   facets: Omit<IterateContextApi["facets"], "get"> & {
     get(name: string, spec?: FacetSpec): FacetHandle;
   };
@@ -470,17 +466,6 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
         contexts()
           .getByName(DurableObjectNameCodec.stringify(AWAKE_CONTEXT_PATH))
           .listContexts(options || {}),
-      watch: async (query, options) => {
-        refuseLoadedCode(deps.caller(), "watch");
-        return catalogWatchTicket(query, options);
-      },
-      watches: async (options) => {
-        refuseLoadedCode(deps.caller(), "watches");
-        // The cast: workerd's RPC types read a window's bound, a pair, as a list.
-        return (await contexts()
-          .getByName(DurableObjectNameCodec.stringify(AWAKE_CONTEXT_PATH))
-          .catalogWatches(options || {})) as unknown as CatalogWatches;
-      },
     },
     workers: workersRoot({
       path,

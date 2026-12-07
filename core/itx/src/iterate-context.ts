@@ -58,15 +58,6 @@ import {
   type ItxExpressionResolver,
 } from "./context/itx-expression-rewriting.ts";
 import { FETCH_UPGRADE_CONTEXT_HEADER, type LentFetchHolder } from "./context/fetch-upgrade.ts";
-import { AWAKE_CONTEXT_PATH } from "./context/awake.ts";
-import {
-  CATALOG_WATCH_HEADER,
-  CatalogWatchRelay,
-  catalogWatchRelayOf,
-  isCatalogWatchTicket,
-  refuseLoadedCode,
-  type CatalogWatchHandle,
-} from "./context/catalog-watch.ts";
 import { openSocketChannel, type SocketHandle } from "./context/socket-channel.ts";
 import { lendRefusal } from "./context/lent-names.ts";
 import { FetchRouteConfiguredPayload } from "./fetch-routes.ts";
@@ -247,8 +238,6 @@ export class IterateContextRpcTarget extends RpcTarget {
     const lend = rpcStubsLendOf(expression, args);
     if (lend) return this.#lendRpcStub(lend);
     if (this.#reachedThrough) return this.#reachedThrough(expression.slice(1), args);
-    const watch = contextsWatchOf(expression, args);
-    if (watch) return this.#watchContexts(watch);
     const answer = await this.#dispatch(expression, args);
     if (!(answer instanceof Response)) return answer;
     const refused = await loopLimitOf(answer);
@@ -284,48 +273,6 @@ export class IterateContextRpcTarget extends RpcTarget {
         this.#contextFetchRequest(terminalFetch.steps, terminalFetch.request),
       );
     return this.#invokeOnDurableObject(itxExpression, args);
-  }
-
-  async #watchContexts(watch: {
-    root: ItxExpression;
-    query: unknown;
-    onFrame: unknown;
-    options: unknown;
-  }): Promise<CatalogWatchHandle> {
-    refuseLoadedCode(this.#caller, "watch");
-    if (typeof watch.onFrame !== "function")
-      throw codedError(
-        "INVALID_INPUT",
-        "contexts.watch(query, onFrame, options?): onFrame is the function that each frame goes to",
-      );
-    const ticket = await this.#dispatch(
-      [
-        ...watch.root,
-        watch.options === undefined
-          ? ["watch", watch.query]
-          : ["watch", watch.query, watch.options],
-      ],
-      [],
-    );
-    if (!isCatalogWatchTicket(ticket))
-      throw codedError(
-        "NOT_A_METHOD",
-        "contexts.watch: what answers `contexts` at this context is not the mind's catalog",
-      );
-    return catalogWatchRelayOf(
-      this.#sessionTeardown,
-      () =>
-        new CatalogWatchRelay({
-          dial: () =>
-            this.#contextNamespace
-              .getByName(DurableObjectNameCodec.stringify(AWAKE_CONTEXT_PATH))
-              .fetch("https://catalog-watch/", {
-                headers: { Upgrade: "websocket", [CATALOG_WATCH_HEADER]: "1" },
-              }),
-          waitUntil: this.#waitUntil,
-        }),
-      (relay) => this.#sessionTeardown.add("catalog-watch", relay),
-    ).watch(ticket, watch.onFrame as Parameters<CatalogWatchRelay["watch"]>[1]);
   }
 
   async #lendRpcStub(lend: {
@@ -622,19 +569,6 @@ function rpcStubsLendOf(
   if (given.length !== 2)
     throw codedError("INVALID_INPUT", "rpcStubs.lend(key, stub) takes a key and a live stub");
   return { root, rpcStubKey: given[0], stub: given[1] };
-}
-
-function contextsWatchOf(
-  expression: ItxExpression,
-  args: unknown[],
-): { root: ItxExpression; query: unknown; onFrame: unknown; options: unknown } | undefined {
-  const last = expression.at(-1);
-  const root = expression.slice(0, -1);
-  if (!last || itxExpressionStepName(last) !== "watch" || root.at(-1) !== "contexts")
-    return undefined;
-  if (root.length !== (root[1] === "builtins" ? 3 : 2)) return undefined;
-  const [query, onFrame, options] = typeof last === "string" ? args : [...last.slice(1), ...args];
-  return { root, query, onFrame, options };
 }
 
 export function sessionContext(
