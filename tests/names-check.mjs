@@ -3,7 +3,7 @@ import path from "node:path";
 
 const CODE_EXT = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts"]);
 const SKIP_DIR = new Set(["node_modules", "dist", "build", "generated", ".git", "vendor", "test", "tests", "__tests__", "test-support", "e2e"]);
-const WORDS = ["agent-ui", "llmRequestPolicy", "widget", "mcp"].map((w) => [w, new RegExp(`\\b${w}\\b`, "i")]);
+const WORDS = ["agent-ui", "llmRequestPolicy", "llm-request", "widget", "mcp"].map((w) => [w, new RegExp(`\\b${w}\\b`, "i")]);
 const STDLIB_IMP = /\b(?:from|import|require)\b[^;\n]*["'][^"']*stdlib[^"']*["']/i;
 const MCP_ALLOW = new Set(
   `core/alchemy/src/retired-cloudflare-oauth-client.ts core/auth-worker/src/access-list.ts core/auth-worker/src/authorize.ts core/auth-worker/src/device/page.ts core/auth-worker/src/device/start.ts

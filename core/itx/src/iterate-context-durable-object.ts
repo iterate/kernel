@@ -119,14 +119,7 @@ import {
   unansweredSummaryTries,
 } from "./context/awake.ts";
 import { CATALOG_WATCH_HEADER } from "./context/catalog-watch.ts";
-import {
-  ContextActivityReport,
-  ContextActivityTracker,
-  describeFetchActivity,
-  describeItxCallActivity,
-  describeScriptRunActivity,
-  withTrackedActivity,
-} from "./context/context-activity-stack.ts";
+import { ContextActivityTracker } from "./context/context-activity-stack.ts";
 import {
   ContextCatalog,
   NotASummary,
@@ -821,8 +814,6 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     { code, turn: claimedTurn, session: claimedSession }: RunRequested,
     requester: Requester | undefined,
   ): Promise<void> {
-    const runActivity = describeScriptRunActivity(requestOffset);
-    this.#activityStack.push(runActivity.entry, { runOffset: runActivity.runOffset });
     const cause = this.#stream.coreReducedState.scriptRuns[requestOffset]?.cause;
     const settle = (settlement: RunSettlement) => {
       if (!this.#stream.coreReducedState.scriptRuns[requestOffset]) return;
@@ -889,7 +880,6 @@ export class IterateContextDurableObject extends DurableObject<Env> {
           path: this.#durableObjectAddress.path,
         });
     } finally {
-      this.#activityStack.pop({ key: runActivity.entry.key });
       this.#scriptRunsInFlight.delete(requestOffset);
     }
   }
@@ -1048,17 +1038,6 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     caller: () => this.#caller,
     verbRulesAhead: () =>
       this.#carriedVerbRules.take(this.#caller) ?? this.#verbRulesAhead.take(),
-    ...(this.#durableObjectAddress.path !== "/" && {
-      wrapActivity: (expression, caller, run) =>
-        withTrackedActivity(
-          describeItxCallActivity(expression, this.#durableObjectAddress.path, caller),
-          {
-            push: (entry, createdAt) => this.#activityStack.push(entry, { createdAt }),
-            pop: (key) => this.#activityStack.pop({ key }),
-          },
-          run,
-        ),
-    }),
   });
 
   async #startNewVersion(
@@ -1993,41 +1972,11 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   }
 
   #egress(request: Request, options?: { signFor?: string }): Promise<Response> {
-    const run = () =>
-      egress(request, {
-        cause: this.#caller.cause,
-        path: this.#durableObjectAddress.path,
-        ...options,
-      });
-    if (this.#durableObjectAddress.path === "/") return run();
-    return withTrackedActivity(
-      describeFetchActivity(request, options),
-      {
-        push: (entry, createdAt) => this.#activityStack.push(entry, { createdAt }),
-        pop: (key) => this.#activityStack.pop({ key }),
-      },
-      run,
-    );
-  }
-
-  reportActivity(rawReport: unknown): void {
-    this.#nameActiveSpan();
-    if (
-      this.#durableObjectAddress.path === "/" ||
-      this.#stream.highestDurableOffset() === 0 ||
-      !this.#stream.woken()
-    )
-      return;
-    const parsed = ContextActivityReport.safeParse(rawReport);
-    if (!parsed.success) return;
-    if (parsed.data.kind === "push") {
-      this.#activityStack.push(parsed.data.entry, {
-        createdAt: parsed.data.createdAt,
-        runOffset: parsed.data.runOffset,
-      });
-      return;
-    }
-    this.#activityStack.pop({ key: parsed.data.key });
+    return egress(request, {
+      cause: this.#caller.cause,
+      path: this.#durableObjectAddress.path,
+      ...options,
+    });
   }
 
   webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {

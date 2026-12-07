@@ -879,9 +879,6 @@ export class ItxExpressionResolver {
   readonly #caller: () => Caller;
   readonly #reach: ResolverReach;
   readonly #verbRulesAhead: (() => Promise<readonly ActRule[]> | undefined) | undefined;
-  readonly #wrapActivity:
-    | ((expression: ItxExpression, caller: Caller, run: () => Promise<unknown>) => Promise<unknown>)
-    | undefined;
 
   constructor(args: {
     builtIns: Record<string, unknown> | (() => Record<string, unknown>);
@@ -890,11 +887,6 @@ export class ItxExpressionResolver {
     caller: () => Caller;
     reach: ResolverReach;
     verbRulesAhead?: () => Promise<readonly ActRule[]> | undefined;
-    wrapActivity?: (
-      expression: ItxExpression,
-      caller: Caller,
-      run: () => Promise<unknown>,
-    ) => Promise<unknown>;
   }) {
     const { builtIns } = args;
     this.#buildBuiltIns = typeof builtIns === "function" ? builtIns : () => builtIns;
@@ -903,7 +895,6 @@ export class ItxExpressionResolver {
     this.#caller = args.caller;
     this.#reach = args.reach;
     this.#verbRulesAhead = args.verbRulesAhead;
-    this.#wrapActivity = args.wrapActivity;
   }
 
   #admit(expression: ItxExpression): void {
@@ -932,24 +923,14 @@ export class ItxExpressionResolver {
   }
 
   async #invoked(call: ItxExpressionInput, extraArgs: unknown[], approved?: string) {
-    const run = async () => {
-      try {
-        return (await this.#dispatch(call, extraArgs, approved)).value;
-      } catch (error) {
-        recordRefusal(error, (cause, message) =>
-          this.#reach.recordLoopLimit(this.#path, cause, message),
-        );
-        throw error;
-      }
-    };
-    if (!this.#wrapActivity) return run();
-    const expression = normalizedItxExpression(call);
-    const last = expression.at(-1);
-    const fullExpression: ItxExpression =
-      extraArgs.length > 0 && typeof last === "string" && expression.length > 1
-        ? [...expression.slice(0, -1), [last, ...extraArgs]]
-        : expression;
-    return this.#wrapActivity(fullExpression, this.#caller(), run);
+    try {
+      return (await this.#dispatch(call, extraArgs, approved)).value;
+    } catch (error) {
+      recordRefusal(error, (cause, message) =>
+        this.#reach.recordLoopLimit(this.#path, cause, message),
+      );
+      throw error;
+    }
   }
 
   async refuseHeldVerb(name: ItxExpression): Promise<void> {

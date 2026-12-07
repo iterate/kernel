@@ -10,12 +10,6 @@ import {
   callContext,
   workersRoot,
 } from "./built-ins.ts";
-import {
-  type ContextActivityReport,
-  describeFetchActivity,
-  describeItxCallActivity,
-  withTrackedActivity,
-} from "./context-activity-stack.ts";
 import { egress } from "./egress.ts";
 import { ItxExpressionResolver } from "./itx-expression-rewriting.ts";
 import { DurableObjectNameCodec, type DurableObjectAddress } from "./paths.ts";
@@ -123,31 +117,12 @@ export function statelessResolverFor(args: {
     ctx: args.ctx,
   });
   const context = reach.contextOf;
-  const trackActivities = path !== "/";
-  let activityReportChain: Promise<unknown> = Promise.resolve();
-  const sendActivityReport = (report: ContextActivityReport) => {
-    const contextName = DurableObjectNameCodec.stringify(path);
-    activityReportChain = activityReportChain
-      .then(() => args.namespace.getByName(contextName).reportActivity(report))
-      .catch(() => undefined);
-    args.ctx.waitUntil(activityReportChain);
-  };
-  const activityHooks = {
-    push: (entry: Extract<ContextActivityReport, { kind: "push" }>["entry"], createdAt: string) =>
-      sendActivityReport({ kind: "push", entry, createdAt }),
-    pop: (key: string) => sendActivityReport({ kind: "pop", key }),
-  };
   const resolverUnder = (callerNow: Caller): ItxExpressionResolver => {
     const build = (): Record<string, unknown> => ({
       ...buildPortableBuiltIns({
         path,
         context,
-        egress: (request, options) => {
-          const run = () => egress(request, { cause: callerNow.cause, path, ...options });
-          return trackActivities
-            ? withTrackedActivity(describeFetchActivity(request, options), activityHooks, run)
-            : run();
-        },
+        egress: (request, options) => egress(request, { cause: callerNow.cause, path, ...options }),
         afterTheAnswer: (work) => args.ctx.waitUntil(work),
         caller: () => callerNow,
         invokeAs: (callerThere, call) => resolverUnder(callerThere).invoke(call),
@@ -160,14 +135,6 @@ export function statelessResolverFor(args: {
       builtIns: build,
       path,
       caller: () => callerNow,
-      ...(trackActivities && {
-        wrapActivity: (expression, callCaller, run) =>
-          withTrackedActivity(
-            describeItxCallActivity(expression, path, callCaller),
-            activityHooks,
-            run,
-          ),
-      }),
     });
     return resolver;
   };
