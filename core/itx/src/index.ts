@@ -22,6 +22,7 @@ export type { MCPServerAsked } from "./serve-host.ts";
 export {
   actsAsConfig,
   byPublishedConfig,
+  refuseNonPlatformWrites,
   sha256Hex,
   signClaims,
   stampCaller,

@@ -580,9 +580,6 @@ export function hosts(code: Record<string, unknown>): {
       callerPath?: string,
     ): Promise<unknown> {
       const itx = this.#requireOpen();
-      // No refusal of the platform's hooks (catchUpFromLog, revive) here: the context's own call of
-      // them comes this way when it carries a cause, and this host cannot tell it from a caller's.
-      // The context refuses a caller's (core/itx/src/context/facet-host.ts `#callOn`).
       return callInProgress.run({ itx }, () => {
         const target = this.#target();
         return walkUnderCause(target, cause, steps, callerPath, onBehalfOf);

@@ -25,6 +25,7 @@ import {
 } from "./context/secrets.ts";
 import { PLATFORM_WAKE_EVENTS, telemetryRoots } from "./context/telemetry.ts";
 import { URL_ROOT_DESCRIPTION, urlRoot } from "./context/url.ts";
+import { WEBHOOKS_ROOT_DESCRIPTION, webhooksRoot } from "./context/webhooks.ts";
 import { prepareConfinedWorker } from "./context/worker-loader.ts";
 import { EmailFacet } from "./email/durable-object.ts";
 import { EMAIL_PATH, emailRoot } from "./integrations/email.ts";
@@ -172,6 +173,12 @@ defineItxHost({
         description: URL_ROOT_DESCRIPTION,
         build: () => urlRoot(config()),
         everyContext: true,
+      },
+      webhooks: {
+        description: WEBHOOKS_ROOT_DESCRIPTION,
+        build: (scope) => webhooksRoot(scope, config()),
+        everyContext: true,
+        ofItsContext: true,
       },
       minds: {
         description: MINDS_ROOT_DESCRIPTION,

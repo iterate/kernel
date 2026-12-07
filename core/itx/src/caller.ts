@@ -268,7 +268,6 @@ const PLATFORM_FACT_TYPES: ReadonlySet<string> = new Set([
   "events.iterate.com/email/send-failed",
   "events.iterate.com/email/delivery-failed",
   "events.iterate.com/webhook/received",
-  "events.iterate.com/mcp/webhook-received",
   // what Cloudflare said of a repo; a push to the config repo's main publishes the mind
   "events.iterate.com/repo/pushed",
   "events.iterate.com/repo/cloned",

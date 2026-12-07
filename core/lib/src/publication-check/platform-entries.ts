@@ -15,6 +15,9 @@ export const PLATFORM_ENTRIES = [
   "iterate/principal",
   "iterate/standalone-page",
   "iterate/strip-types",
+  "iterate/secret-placeholder",
+  "@modelcontextprotocol/client",
+  "@modelcontextprotocol/client/ext/skills",
   "capnweb",
   "zod",
 ] as const;

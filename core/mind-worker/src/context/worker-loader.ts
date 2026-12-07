@@ -29,7 +29,14 @@ import {
   type ResolveOptions,
 } from "iterate/publication-check";
 
-const PREVIOUS_PLATFORM_MODULES = [platformWithoutEntries(PLATFORM_MODULES, ["capnweb"])];
+const PREVIOUS_PLATFORM_MODULES = [
+  platformWithoutEntries(PLATFORM_MODULES, [
+    "capnweb",
+    "iterate/secret-placeholder",
+    "@modelcontextprotocol/client",
+    "@modelcontextprotocol/client/ext/skills",
+  ]),
+];
 import type { LoadedTailProps } from "./loaded-tail.ts";
 import { CODE_PRODUCTIONS, SharedProductions } from "./shared-productions.ts";
 

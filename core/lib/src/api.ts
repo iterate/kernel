@@ -1179,6 +1179,20 @@ export interface CfArtifactsApi {
   delete(path: string): Promise<never>;
 }
 
+/** Input to `itx.webhooks.endpoint(...)`: an ordinary event type, an opaque key, and optional
+ *  static fields or inbound header copies merged beside `body` on each verified delivery. */
+export type WebhookEndpointOptions = {
+  type: string;
+  key: string;
+  payload?: Record<string, unknown>;
+  headers?: Record<string, string>;
+};
+
+export type WebhookEndpoint = {
+  url: string;
+  secret: string;
+};
+
 /** `connectToMcp`'s options: headers every request carries (`getSecret(…)` placeholders substitute
  *  at egress). A CREDENTIAL NAMES A SECRET, AND NOTHING BESIDE IT:
  *  `{ authorization: 'Bearer getSecret("/secrets/x")' }`, and each pair of a `cookie` likewise.
@@ -3041,6 +3055,10 @@ export interface IterateContextApi {
       signerEmail?: string;
       next?: string;
     }): Promise<{ draft: string; signAt: string; expires: number }>;
+  };
+  /** Signed inbound webhook endpoints for this context: verified POSTs append an ordinary event. */
+  webhooks: {
+    endpoint(options: WebhookEndpointOptions): Promise<WebhookEndpoint>;
   };
   /** An MCP server over Streamable HTTP, through this context's egress; its events subscribed to
    *  land on this context. */

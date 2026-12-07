@@ -19,6 +19,7 @@ import { stampedCallerOf } from "iterate/principal";
 import { BIRTH_EVENT_TYPES, birthStatusResponse, type BirthSource } from "./birth-stream.ts";
 import { mindWorkerConfigOf } from "./config.ts";
 import { FILES_PATH, serveMindFileRequest } from "./context/file-urls.ts";
+import { WEBHOOKS_PATH, serveWebhook } from "./context/webhooks.ts";
 import type { Env } from "./env.ts";
 import { MCP_WEBHOOK_PATH, serveMcpWebhook } from "./integrations/mcp.ts";
 import { appendAsPlatform } from "./platform-append.ts";
@@ -117,6 +118,8 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
         ),
       request,
     });
+  if (route === "api" && url.pathname === WEBHOOKS_PATH)
+    return serveWebhook(request, config.signingKey.exposeSecret());
   if (route === "api" && url.pathname === MCP_WEBHOOK_PATH)
     return serveMcpWebhook(request, config.signingKey.exposeSecret());
   if (route === "api") {
@@ -206,7 +209,7 @@ async function skeletonChecks(request: Request, env: Env, controlPlaneOrigin: st
     /** Of a type only the platform may append, which the default config's cases pass over. */
     platformFactOffset: (
       await appendAsPlatform("/skeleton/platform-fact", [
-        { type: "events.iterate.com/mcp/webhook-received", payload: { skeleton: true } },
+        { type: "events.iterate.com/webhook/received", payload: { skeleton: true } },
       ])
     )[0]?.offset,
   };

@@ -41,7 +41,7 @@ async function platformModules() {
             contents:
               (args.path === "zod" ? `export { default } from "zod";` : "") +
               ` export * from ${JSON.stringify(args.path)};`,
-            resolveDir: sdkDir,
+            resolveDir: args.path.startsWith("@modelcontextprotocol/") ? root : sdkDir,
             loader: "js",
           }));
         },
@@ -52,7 +52,7 @@ async function platformModules() {
     format: "esm",
     platform: "neutral",
     mainFields: ["module", "main"],
-    conditions: ["workerd"],
+    conditions: ["workerd", "browser"],
     target: "es2022",
     minify: true,
     write: false,
