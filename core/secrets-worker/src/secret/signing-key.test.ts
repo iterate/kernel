@@ -145,7 +145,7 @@ test("a secret not made with signStatement is refused, and one made with it answ
   await secret.secret(PATH, "set", {
     material: { privateKey: JSON.stringify(await privateJwk()) },
     urls: ["https://iterate.example.com"],
-    operations: ["publicKeyOf"],
+    operations: ["signHmac"],
   });
   expect(await secret.secret(PATH, "signStatement", STATEMENT)).toMatchObject({
     refused: { code: "FORBIDDEN", message: expect.stringContaining("was not made to answer it") },

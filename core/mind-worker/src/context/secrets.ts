@@ -93,9 +93,6 @@ export function secretsRoot(context: ItxHostRootContext, egress: Door) {
     signHmac: operated("signHmac"),
     verifyHmac: operated("verifyHmac"),
     verifyEquals: operated("verifyEquals"),
-    deriveSharedSecret: operated("deriveSharedSecret"),
-    publicKeyOf: operated("publicKeyOf"),
-    signWithKey: operated("signWithKey"),
     signStatement: (path: string, input: unknown) => record(call("signStatement", path, input)),
     generateSigningKey: (path: string, options: unknown) =>
       record(call("generateSigningKey", path, options ?? {})),

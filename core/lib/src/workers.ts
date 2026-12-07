@@ -246,9 +246,6 @@ export type SecretVerbs = {
   signHmac: { input: unknown; answer: SecretAnswer<string> | SecretRefusal };
   verifyHmac: { input: unknown; answer: SecretAnswer<boolean> | SecretRefusal };
   verifyEquals: { input: unknown; answer: SecretAnswer<boolean> | SecretRefusal };
-  deriveSharedSecret: { input: unknown; answer: SecretAnswer<string> | SecretRefusal };
-  publicKeyOf: { input: unknown; answer: SecretAnswer<string> | SecretRefusal };
-  signWithKey: { input: unknown; answer: SecretAnswer<string> | SecretRefusal };
   signStatement: { input: unknown; answer: SecretAnswer<Envelope> | SecretRefusal };
   seal: { input: unknown; answer: SecretAnswer<string> | SecretRefusal };
   unseal: { input: unknown; answer: SecretAnswer<string> | SecretRefusal };

@@ -497,9 +497,6 @@ importers:
       '@octokit/auth-app':
         specifier: 8.3.1
         version: 8.3.1
-      curve25519-js:
-        specifier: 0.0.4
-        version: 0.0.4
       iterate:
         specifier: workspace:*
         version: link:../lib
@@ -2253,9 +2250,6 @@ packages:
 
   csstype@3.2.3:
     resolution: {integrity: sha512-z1HGKcYy2xA8AGQfwrn0PAy+PB7X/GSj3UVJW9qKyn43xWa+gl5nXmU4qqLMRzWVLFC8KusUX8T/0kCiOYpAIQ==}
-
-  curve25519-js@0.0.4:
-    resolution: {integrity: sha512-axn2UMEnkhyDUPWOwVKBMVIzSQy2ejH2xRGy1wq81dqRwApXfIzfbE3hIX0ZRFBIihf/KDqK158DLwESu4AK1w==}
 
   data-urls@7.0.0:
     resolution: {integrity: sha512-23XHcCF+coGYevirZceTVD7NdJOqVn+49IHyxgszm+JIiHLoB2TkmPtsYkNWT1pvRSGkc35L6NHs0yHkN2SumA==}
@@ -4492,8 +4486,6 @@ snapshots:
     optional: true
 
   csstype@3.2.3: {}
-
-  curve25519-js@0.0.4: {}
 
   data-urls@7.0.0(@noble/hashes@2.2.0):
     dependencies:

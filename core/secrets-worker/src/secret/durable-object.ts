@@ -131,9 +131,6 @@ import { runExchangeCode } from "./exchange-jail.ts";
 import {
   generatedSigningMaterial,
   hmacKeyOf,
-  SecretKeyAgreement,
-  SecretKeyField,
-  SecretKeySignature,
   SecretSealInput,
   SecretStatementInput,
   SecretUnsealInput,
@@ -142,9 +139,6 @@ import {
   signingKeyOf,
   underStatementPaths,
   unsealedText,
-  x25519PublicKey,
-  x25519SharedSecret,
-  x25519Sign,
 } from "./key-ops.ts";
 
 type Current = StoredSecret;
@@ -364,9 +358,6 @@ export class SecretDurableObject extends DurableObject<Env> {
       signHmac: (input) => this.#signHmac(path, input),
       verifyHmac: (input) => this.#verifyHmac(path, input),
       verifyEquals: (input) => this.#verifyEquals(path, input),
-      deriveSharedSecret: (input) => this.#deriveSharedSecret(path, input),
-      publicKeyOf: (input) => this.#publicKeyOf(path, input),
-      signWithKey: (input) => this.#signWithKey(path, input),
       signStatement: (input) => this.#signStatement(path, input),
       generateSigningKey: (input) => this.#generateSigningKey(path, input),
       seal: (input) => this.#seal(path, input),
@@ -769,12 +760,7 @@ export class SecretDurableObject extends DurableObject<Env> {
     if (now - this.#minute.start >= 60_000)
       this.#minute = { start: now, operations: 0, falseVerifications: 0 };
     const counted = verb !== "verifyHmac";
-    const signs =
-      verb === "signHmac" ||
-      verb === "signWithKey" ||
-      verb === "deriveSharedSecret" ||
-      verb === "signStatement" ||
-      verb === "seal";
+    const signs = verb === "signHmac" || verb === "signStatement" || verb === "seal";
     const refusal = !record.operations.includes(verb)
       ? {
           code: "FORBIDDEN" as const,
@@ -839,33 +825,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     return this.#operate(path, "verifyEquals", (material) => verifySecretEquals(material, parsed));
   }
 
-  #deriveSharedSecret(path: string, input: unknown) {
-    const { field, peerPublicHex } = SecretKeyAgreement.parse(input);
-    return this.#operate(path, "deriveSharedSecret", async (material) => {
-      const shared = await x25519SharedSecret(
-        this.#privateAt(material, field),
-        Buffer.from(peerPublicHex, "hex"),
-      );
-      return Buffer.from(shared).toString("hex");
-    });
-  }
-
-  #publicKeyOf(path: string, input: unknown) {
-    const { field } = SecretKeyField.parse(input);
-    return this.#operate(path, "publicKeyOf", async (material) =>
-      Buffer.from(await x25519PublicKey(this.#privateAt(material, field))).toString("hex"),
-    );
-  }
-
-  #signWithKey(path: string, input: unknown) {
-    const { field, messageHex } = SecretKeySignature.parse(input);
-    return this.#operate(path, "signWithKey", async (material) =>
-      Buffer.from(
-        x25519Sign(this.#privateAt(material, field), Buffer.from(messageHex, "hex")),
-      ).toString("hex"),
-    );
-  }
-
   #signStatement(path: string, input: unknown) {
     const statement = SecretStatementInput.parse(input);
     const paths = this.#current()?.cell.statementPaths;
@@ -907,14 +866,6 @@ export class SecretDurableObject extends DurableObject<Env> {
         `generateSigningKey: a later write to ${path} replaced the key before it was kept`,
       );
     return { result: { path, publicKey, keyId }, facts: [{ path, events: [fact] }] };
-  }
-
-  #privateAt(material: SecretMaterial, field: string): Uint8Array {
-    let node: unknown = material;
-    for (const part of field.split(".")) node = isRecord(node) ? node[part] : undefined;
-    if (typeof node !== "string")
-      throw codedError("INVALID_INPUT", `key-ops: material has no hex key at "${field}"`);
-    return Buffer.from(node, "hex");
   }
 
   async meldTokenFor(
