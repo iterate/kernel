@@ -42,6 +42,7 @@ import { AccessTeam } from "./access-team.ts";
 import { ArtifactsNamespace } from "./artifacts-namespace.ts";
 import { ArtifactsRepoSubscription } from "./artifacts-repo-subscription.ts";
 import { kernelCommit } from "./kernel-commit.ts";
+import { mindWorkerOutput } from "./mind-chunks.ts";
 import { CatalogTablesOfSinks } from "./catalog-tables-of-sinks.ts";
 import { type MindConfig, namesOf } from "./config.ts";
 import { bindAnalyticsSql } from "./analytics-sql-binding.ts";
@@ -529,6 +530,7 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
         ...sharedWorkerProps,
         name: names.mind,
         main: core("mind-worker/src/worker.ts"),
+        build: { output: mindWorkerOutput },
         // allow_irrevocable_stub_storage: loaded code stores its ITX stub and replays it
         compatibility: {
           date: COMPATIBILITY_DATE,
