@@ -373,14 +373,16 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
       main: core("auth-worker/src/worker.ts"),
       compatibility: { date: COMPATIBILITY_DATE, flags: [STRICTLY_PUBLIC, ML_DSA] },
       env: {
-        // the shared config, and whose tokens prove an owner's address: the team's, for the
-        // application above
+        // the shared config, whose tokens prove an owner's address: the team's, for the
+        // application above, and whether that proof alone signs an owner in
         ITERATE: Output.all(accessTeam.teamDomain, ownerEmailProof.aud).pipe(
           Output.map(([cloudflareAccessTeamDomain, cloudflareAccessAudienceTag]) =>
             JSON.stringify({
               ...sharedConfigOf(config),
               cloudflareAccessTeamDomain,
               cloudflareAccessAudienceTag,
+              // absent on any other mind: JSON leaves it out, so its variable is as it was
+              devMind: config.devMind,
             }),
           ),
         ),

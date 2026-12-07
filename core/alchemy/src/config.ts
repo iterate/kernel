@@ -39,6 +39,11 @@ export const MindConfig = z
      *  added: an owner's block of that address on `/members` ends that one person
      *  (core/auth-worker/src/members.ts `isMember`). Absent: no pattern. */
     ownerEmailPatterns: z.array(OwnerEmailPattern).optional(),
+    /** A DEV MIND, for tests: an owner's proof of their address through Cloudflare Access signs
+     *  them in, with no passkey (core/auth-worker/src/dev-mind.ts). It holds on a mind where no
+     *  passkey was ever added, so it is for a new mind: on a mind in use it opens nothing, and the
+     *  mind stays as it was. Absent: every owner adds a passkey. */
+    devMind: z.literal(true).optional(),
     /** The method of the config worker's class that answers the mind's part of its own MCP
      *  server (iterate/mind-config `mcpTarget`): "mcp" in the default config. Absent: the
      *  platform's defaults answer. */

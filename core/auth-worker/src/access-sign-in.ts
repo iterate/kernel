@@ -6,7 +6,8 @@
 // (https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/).
 //
 //   GET /sign-in/access   the token names an owner: the one session that may add the first
-//                         passkey (./enrolment.ts), then that page
+//                         passkey (./enrolment.ts), then that page. On a dev mind (./dev-mind.ts):
+//                         the owner's session, with no passkey, then `next`
 //
 // THE SIGNATURE IS THE GUARANTEE, NOT THE EDGE: the Worker checks the token itself, against the
 // keys that the account's team publishes, so a request that reached it some other way proves
@@ -17,10 +18,16 @@
 // seat of the account's team.
 import { createRemoteJWKSet, errors, jwtVerify } from "jose";
 import { z } from "zod";
+import { AccountFacts } from "./account-facts.ts";
+import { isOwner } from "./config.ts";
+import { sessionCookie } from "./cookies.ts";
+import { isDevMind } from "./dev-mind.ts";
 import { enrolmentCookie, FIRST_PASSKEY_PATH } from "./enrolment.ts";
 import { configOf, type Env, explicitFirstPasskeyNext, homepageOf } from "./env.ts";
+import { isMember } from "./members.ts";
 import { errorPage } from "./pages.ts";
 import { signInHref } from "./sign-in.ts";
+import { userOf } from "./users.ts";
 
 /** What the Worker reads of a token's claims, beyond those that jose checks. `type` is `app` for
  *  a token of an application; a person's sign-in names an `email`, a service token's none. */
@@ -61,6 +68,14 @@ export async function accessSignInResponse(env: Env, request: Request) {
       claims instanceof errors.JOSEError ? claims.message : "no token of a person's sign-in",
       `This is no proof of an email address that Cloudflare Access made for ${mind}. Sign in again.`,
     );
+  if (await isDevMind(env)) {
+    const signedIn = await devMindSessionCookie(env, request, claims.data.email);
+    if ("refused" in signedIn) return refusal("no owner of a dev mind", signedIn.refused);
+    console.info({ event: "auth.cloudflare-access-proof", outcome: "dev mind" });
+    const headers = new Headers({ location: next, "cache-control": "no-store" });
+    for (const cookie of signedIn.cookies) headers.append("set-cookie", cookie);
+    return signedIn.facts.on(new Response(null, { status: 303, headers }));
+  }
   const opened = await enrolmentCookie(env, request, claims.data.email, "cloudflare-access");
   // an address that is no owner's, or an owner who has or had a passkey: the page says which
   if ("refused" in opened) return refusal("no owner with no passkey yet", opened.refused);
@@ -75,6 +90,29 @@ export async function accessSignInResponse(env: Env, request: Request) {
       },
     }),
   );
+}
+
+/** A DEV MIND'S OWNER, whom Cloudflare Access proved: a member's session with no passkey
+ *  (./dev-mind.ts), and the member's hint, or the refusal's words. */
+export async function devMindSessionCookie(
+  env: Env,
+  request: Request,
+  email: string,
+): Promise<{ cookies: string[]; facts: AccountFacts } | { refused: string }> {
+  const mind = configOf(env).controlPlaneHostname;
+  if (!isOwner(configOf(env), email) || !(await isMember(env, email)))
+    return {
+      refused: `${email} is not an owner of ${mind}, and Cloudflare Access signs in an owner alone.`,
+    };
+  const user = await userOf(env.DB, email);
+  const { setCookie, hint, session } = await sessionCookie(env, request, user, null);
+  console.info({ event: "auth.signed-in", method: "dev-mind", userId: user.id });
+  const facts = new AccountFacts();
+  facts.add(user.id, {
+    type: "events.iterate.com/account/signed-in",
+    payload: { method: "dev-mind", session, at: Date.now() },
+  });
+  return { cookies: [setCookie, hint], facts };
 }
 
 // One reader of the team's keys for an isolate. jose keeps the keys for ten minutes, and reads

@@ -12,6 +12,9 @@ const SignedIn = z.union([
     session,
     at: z.number(),
   }),
+  // an owner of a dev mind whom Cloudflare Access proved: a member's session with no passkey
+  // (./dev-mind.ts)
+  z.object({ method: z.literal("dev-mind"), session, at: z.number() }),
   // a mailed code that proved the address of a person who is no member (./email-sign-in.ts)
   z.object({ method: z.literal("email"), session, at: z.number() }),
   // another mind vouched that this person is its member (./mind-sign-in.ts): that mind's id and

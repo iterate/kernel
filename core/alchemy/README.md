@@ -99,6 +99,14 @@ passkey that they added, whatever their mail provider does: an owner blocks that
 there. `iterate deploy --owner-email-patterns none` takes the pattern away for everyone. A mail or a Slack message from a verified address
 at the domain counts as a member's. Absent: the owners are `ownerEmails` alone.
 
+`"devMind": true` makes a dev mind, for tests: an owner who proves their address through
+Cloudflare Access is signed in at once, with no passkey (core/auth-worker/src/dev-mind.ts). It
+holds only on a mind where no passkey was ever added, which the mind decides once, at the first
+sign-in under the field: every mind in use has a passkey, so on such a mind the field opens
+nothing, then or later. A deploy without it ends every session that it opened. Such a session
+signs nothing, so adding a member or a key, or letting in a device, still asks for a passkey.
+`iterate deploy --dev-mind` sets it for a new mind.
+
 Every Worker of the stack keeps every log line and, by default, every trace in Cloudflare's own
 Workers Logs. `"telemetry": { "traceSampling": 0.1 }` keeps the trace of one request in ten (from 0
 to 1; Cloudflare's head sampling rate). `iterate deploy --trace-sampling 0.1` writes it, and

@@ -472,6 +472,12 @@ const launcherProcedures = {
           .describe(
             "More owners by pattern: *@<domain> makes EVERY address at exactly that domain an owner, who proves the address with Cloudflare and adds a passkey; a comma between two; none takes them away. Name a domain only when its mail is the company's own (default: none; for a mind that is there already: what it has)",
           ),
+        devMind: z
+          .boolean()
+          .optional()
+          .describe(
+            "For a new mind: a dev mind, for tests. An owner who proves their address with Cloudflare is signed in with no passkey. It holds on a mind where no passkey was ever added, so it is refused over a mind that is there and is no dev mind",
+          ),
         mcpTarget: z
           .string()
           .optional()

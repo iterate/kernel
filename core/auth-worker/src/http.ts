@@ -24,6 +24,7 @@ import { emailAddressPage, emailSignInResponse } from "./email-sign-in.ts";
 import { guestFormHref, guestSignInResponse } from "./guest-sign-in.ts";
 import { mindSignInResponse } from "./mind-sign-in.ts";
 import { vouchResponse } from "./vouch.ts";
+import { isDevMind } from "./dev-mind.ts";
 import { firstPasskeyResponse } from "./enrolment.ts";
 import { configOf, type Env, homeOf, issuerOf } from "./env.ts";
 import {
@@ -211,6 +212,7 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
       noPasskeyYet: !(await env.DB.prepare(
         `select 1 from keys where format = 'webauthn' and outsider = 0 limit 1`,
       ).first()),
+      devMind: await isDevMind(env),
     });
   }
   const members = await membersResponse(env, request, (token, resource) =>

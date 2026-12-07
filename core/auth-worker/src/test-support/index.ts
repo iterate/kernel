@@ -9,7 +9,10 @@ import { identityKeyIdOf } from "iterate/mind-identity";
 import { base64url, keyIdOf } from "iterate/signed";
 import type { Env } from "../env.ts";
 
-export const configVars = (config: Partial<MindConfig> = {}) => ({
+/** The config a test may set: the mind's, and whether it is a dev mind (../dev-mind.ts). */
+type TestConfig = MindConfig & { devMind: true };
+
+export const configVars = (config: Partial<TestConfig> = {}) => ({
   ITERATE: JSON.stringify({
     mindId: "a".repeat(64),
     controlPlaneHostname: "iterate.example.com",
@@ -90,7 +93,7 @@ export async function keyRows(
 /** A STACK ON SQLITE IN MEMORY, made by the Worker's own migrations, so that the Worker's SQL
  *  runs as written: D1, a KV for the pages' challenges and the OAuth library's store, and a mail
  *  binding that keeps what it was given in `mailed`. `config` goes over `configVars`' mind. */
-export function sqliteStack(config: Partial<MindConfig> = {}) {
+export function sqliteStack(config: Partial<TestConfig> = {}) {
   const db = new DatabaseSync(":memory:");
   const folder = new URL("../../migrations/", import.meta.url).pathname;
   for (const name of readdirSync(folder).sort()) db.exec(readFileSync(`${folder}${name}`, "utf8"));
@@ -148,7 +151,7 @@ export function sqliteStack(config: Partial<MindConfig> = {}) {
   };
   /** The Worker's `env` with `config` over the stack's own: the same database after a deploy
    *  that changed the config. */
-  const envOf = (over: Partial<MindConfig> = {}) =>
+  const envOf = (over: Partial<TestConfig> = {}) =>
     // the cast: of D1, KV and mail, the Worker calls only these members
     ({ ...configVars({ ...config, ...over }), ...bindings }) as unknown as Env;
   return { env: envOf(), envOf, db, mailed };

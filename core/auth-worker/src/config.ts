@@ -23,6 +23,9 @@ const ownFields = {
   /** The audience tag of the stack's one Access application, on the control plane's
    *  `/sign-in/access`: a token of the team for any other application proves nothing here. */
   cloudflareAccessAudienceTag: z.string().min(1),
+  /** A dev mind: an owner whom Cloudflare Access proved is signed in with no passkey, on a mind
+   *  where no passkey was ever added (./dev-mind.ts). Absent: every owner adds a passkey. */
+  devMind: z.literal(true).optional(),
 };
 
 /** The Worker's config out of its variables: `ITERATE`, with the two facts of Cloudflare Access

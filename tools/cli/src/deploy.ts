@@ -106,6 +106,8 @@ export type DeployInput = {
   /** more owners by pattern, `*@<domain>` with commas between; `none` takes them away
    *  (`deployConfigOf`) */
   ownerEmailPatterns?: string;
+  /** a new mind is a dev mind (`deployConfigOf`) */
+  devMind?: boolean;
   /** the method of the config's class that answers the mind's part of its own MCP server;
    *  `none` takes it away (`deployConfigOf`) */
   mcpTarget?: string;
@@ -195,7 +197,8 @@ type DeployedMind = z.infer<typeof DeployedConfig> & {
  *  there removes it, so that every trace is kept. So does `ownerEmailPatterns`, the config's
  *  field of that name (`*@<domain>`, commas or spaces between), and `none` there removes it. So
  *  does `mcpTarget`, the config's field of that name (a method's name), and `none` there
- *  removes it.
+ *  removes it. `devMind` makes a new mind a dev mind, and is refused over a mind that is there
+ *  and is none.
  *
  *  `zones` is the mind's WHOLE list of zones (commas or spaces between), and replaces what the
  *  mind has: the stack then makes each new zone's records, routes and mail, and deletes those
@@ -431,6 +434,7 @@ export function deployConfigOf(answers: {
   owner?: string;
   extraOwners?: readonly string[];
   ownerEmailPatterns?: string;
+  devMind?: boolean;
   mcpTarget?: string;
   contextFacets?: string;
   controlPlaneHostname?: string;
@@ -518,6 +522,10 @@ export function deployConfigOf(answers: {
     );
   // a mind that is there starts from its deploy's whole config: only what a flag names changes
   const kept = deployed?.deployConfig;
+  if (answers.devMind && deployed && !kept?.devMind)
+    throw new Error(
+      `--dev-mind is for a new mind, and the mind at ${deployed.controlPlaneHostname} is there already: a dev mind is one where no passkey was ever added. Destroy the mind and deploy it again with --dev-mind.`,
+    );
   const forwardTo = answers.mailForwardTo;
   if (forwardTo === "")
     throw new Error("--mail-forward-to is empty: give an address, or none to stop the forward.");
@@ -563,6 +571,7 @@ export function deployConfigOf(answers: {
     entry: kept?.entry || STARTING_ENTRY,
     // the patterns are what the flag says, else what the mind has; `none` takes them away
     ...(patterns && { ownerEmailPatterns: named.length ? named : undefined }),
+    ...(answers.devMind && { devMind: true as const }),
     // the MCP target is what the flag says, else what the mind has; `none` takes it away
     ...(mcpTarget && { mcpTarget: mcpTarget === "none" ? undefined : mcpTarget }),
     ...(answers.contextFacets && {
@@ -3166,6 +3175,7 @@ export async function deployMind(input: DeployInput) {
       controlPlaneHostname: input.controlPlaneHostname,
       egressGateway: input.egressGateway,
       ownerEmailPatterns: input.ownerEmailPatterns,
+      devMind: input.devMind,
       mcpTarget: input.mcpTarget,
       contextFacets: input.contextFacets,
       mailForwardTo: input.mailForwardTo,

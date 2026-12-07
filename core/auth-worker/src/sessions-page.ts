@@ -200,7 +200,11 @@ function browserItem(browser: SessionRow, current: string, now: number): string 
   const name = browserNameOf(browser.userAgent);
   const { browser: kind, system } = parsedAgent(browser.userAgent);
   const iconKey = kind?.key || system?.device || "unknown";
-  const method = browser.method === "passkey" ? "Passkey" : "Email code";
+  const method = browser.byAccess
+    ? "Cloudflare Access"
+    : browser.method === "passkey"
+      ? "Passkey"
+      : "Email code";
   const metaParts = [method, ...browserActivityOf(browser, here, now)]
     .map((part) => `<span class="meta-item">${part}</span>`)
     .join(" ");

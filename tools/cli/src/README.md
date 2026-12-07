@@ -189,6 +189,11 @@ What it does, in order:
      (a comma between two; `none` takes them away). A pattern makes every address at exactly
      that domain an owner: the person proves the address with Cloudflare Access and adds a
      passkey. The domain must not be the mind's own.
+   - `devMind`: absent, unless `--dev-mind` makes a new mind a dev mind, for tests: an owner who
+     proves their address with Cloudflare Access is signed in with no passkey. It holds on a mind
+     where no passkey was ever added, so the flag is refused over a mind that is there and is none.
+     With `--owner dev-mind-owner@iterate.com` or `--owner-email-patterns '*@iterate.com'`, a
+     person or an agent of iterate signs in by the code that Cloudflare mails there.
    - `alchemy.stageName`, the middle of every resource's name (`iterate-<stage>-auth`): never
      asked. It is the domain with `-` for each dot, cut to 32 characters, with `z` first when
      the domain starts with a digit.

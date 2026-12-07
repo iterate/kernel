@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { AccountFacts } from "./account-facts.ts";
 import { isBlocked } from "./blocked.ts";
 import { zoneOf } from "iterate/mind-config";
+import { DEV_MIND_ALLOWED } from "./dev-mind.ts";
 import { configOf, type Env, issuerOf } from "./env.ts";
 
 // A browser's session at the issuer is a row of `browser_sessions` (../migrations/0011), and its
@@ -17,6 +18,8 @@ import { configOf, type Env, issuerOf } from "./env.ts";
 //
 //   a passkey's            ("passkey") a member's session, which ends with the passkey that opened
 //                          it. Membership is checked again on every use. `sessionOf` answers it.
+//                          On a dev mind an owner's has no key (./dev-mind.ts), and ends when the
+//                          deploy turns the dev mind off.
 //   a mailed code's        ("email") a mailed code proved the address of a person who was no
 //                          member (./email-sign-in.ts). An app of the mind with users of its own
 //                          takes it, when the app names "email". It is never a member's, whatever
@@ -76,13 +79,14 @@ export type PersonSession = Session & {
 };
 
 /** A NEW SESSION OF A PASSKEY: its row, and the cookie that holds the row's id. `key` is the id
- *  of the passkey that opened it: the session ends with the key. `request` is the sign-in's, for
- *  its User-Agent. `hint`: the member's hint cookie, which the answer sets beside it. */
+ *  of the passkey that opened it: the session ends with the key. Null for a dev mind's owner
+ *  (./dev-mind.ts). `request` is the sign-in's, for its User-Agent. `hint`: the member's hint
+ *  cookie, which the answer sets beside it. */
 export async function sessionCookie(
   env: Env,
   request: Request,
   user: { id: string; email: string },
-  key: string,
+  key: string | null,
 ): Promise<{ setCookie: string; hint: string; session: string }> {
   const session = newSessionId();
   const now = Date.now();
@@ -229,7 +233,7 @@ async function liveSessionOf(
   const row = await env.DB.prepare(
     `select s.method, s.last_seen_at, s.expires_at from browser_sessions s
      where s.id = ?1 and s.user_id = ?2 and s.ended_at is null and s.expires_at > ?3
-       and s.method = ?4 and ${LIVE_PERSON_SESSION}`,
+       and s.method = ?4 and ${livePersonSession(env)}`,
   )
     .bind(claims.session, claims.userId, now, kind === "email" ? "email" : "passkey")
     .first<{ method: SignInMethod; last_seen_at: number; expires_at: number }>();
@@ -255,11 +259,14 @@ export const passkeySessionById = (
  *  or a passkey's whose key is not removed. So a row that answers it has a `SignInMethod` for
  *  its `method`, and a session that may add a first passkey (./enrolment.ts) never answers. A
  *  passkey that was added while its owner was no member opens no session (../migrations/0016,
- *  ./passkey-sign-in.ts): a row of one is nobody's. */
-const LIVE_PERSON_SESSION = `(s.method = 'email' or (s.method = 'passkey' and exists
+ *  ./passkey-sign-in.ts): a row of one is nobody's. A row with no key is a dev mind's owner's
+ *  (./dev-mind.ts), and lives while the mind is one. */
+const livePersonSession = (env: Env) => `(s.method = 'email' or (s.method = 'passkey' and (exists
          (select 1 from keys k
            where k.id = s.key_id and k.user_id = s.user_id and k.revoked_at is null
-             and k.outsider = 0)))`;
+             and k.outsider = 0)${keylessSession(env)})))`;
+const keylessSession = (env: Env) =>
+  configOf(env).devMind ? ` or (s.key_id is null and ${DEV_MIND_ALLOWED})` : "";
 
 /** THE BROWSER'S SESSION OF A PASSKEY, the one kind that can be a member's: what every page of
  *  the control plane asks, but the few that take anyone (`personSessionOf`). */
@@ -332,10 +339,11 @@ export async function endSessions(
 }
 
 /** A person's live sessions, newest first, as /sessions lists them. `method`: as on
- *  `PersonSession`. */
+ *  `PersonSession`. `byAccess`: 1 for a dev mind's owner's, which no passkey opened. */
 export type SessionRow = {
   id: string;
   method: SignInMethod;
+  byAccess: 0 | 1;
   userAgent: string;
   createdAt: number;
   lastSeenAt: number;
@@ -347,11 +355,11 @@ export async function liveSessionsOf(
   reach: Reach,
 ): Promise<SessionRow[]> {
   const { results } = await env.DB.prepare(
-    `select s.id, s.method, s.user_agent as userAgent, s.created_at as createdAt,
-            s.last_seen_at as lastSeenAt
+    `select s.id, s.method, s.key_id is null and s.method = 'passkey' as byAccess,
+            s.user_agent as userAgent, s.created_at as createdAt, s.last_seen_at as lastSeenAt
      from browser_sessions s
      where s.user_id = ?1 and s.ended_at is null and s.expires_at > ?2
-       and ${LIVE_PERSON_SESSION}
+       and ${livePersonSession(env)}
        ${within(reach, "s.method")}
      order by s.created_at desc`,
   )

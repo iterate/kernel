@@ -142,7 +142,8 @@ export function appSignIn(app: AskingApp, { heading }: { heading?: string } = {}
  *  yet (./access-sign-in.ts); an app for anyone has not: Access is for owners alone.
  *  `noPasskeyYet`: nobody in the mind ever had a passkey, so no browser holds one to ask for. The
  *  page with the owner's way then has it as its main button, asks for nothing as it opens, and
- *  keeps the passkey's button below. */
+ *  keeps the passkey's button below. `devMind`: so has a dev mind's, whose owner's way signs in
+ *  with no passkey (./dev-mind.ts). */
 export function signInPage(input: {
   mind: string;
   mindMark?: MindMark | null;
@@ -155,10 +156,12 @@ export function signInPage(input: {
   offersMind?: boolean;
   asksAtOpen: boolean;
   noPasskeyYet: boolean;
+  devMind: boolean;
 }) {
   const { mind, next } = input;
   const forOwners = !input.app || input.app.members;
-  const first = input.noPasskeyYet && forOwners;
+  const devMind = input.devMind && forOwners;
+  const first = (input.noPasskeyYet || input.devMind) && forOwners;
   const passkey = passkeySignIn(next, {
     alone: !first,
     asksAtOpen: input.asksAtOpen && !first,
@@ -175,13 +178,19 @@ export function signInPage(input: {
     (input.offersEmail ? way("/sign-in/email", "Sign in with your email address") : "") +
     (input.offersGuest ? way("/sign-in/guest", "Come in as a guest") : "") +
     (input.offersMind ? way("/sign-in/mind", "Sign in with your mind") : "");
-  const firstPasskey = first
-    ? `<p class="muted">Nobody has a passkey here yet. An owner proves their email address with Cloudflare, and then adds the first one.</p>
+  const ownersWay = devMind
+    ? `<p class="muted">A dev mind: an owner proves their email address with Cloudflare, and is signed in with no passkey.</p>
+      <form method="get" action="/sign-in/access" class="stack">
+        <input type="hidden" name="next" value="${text(next)}">
+        <button type="submit">Sign in with Cloudflare</button>
+      </form>`
+    : first
+      ? `<p class="muted">Nobody has a passkey here yet. An owner proves their email address with Cloudflare, and then adds the first one.</p>
       <form method="get" action="/sign-in/access" class="stack">
         <input type="hidden" name="next" value="${text(next)}">
         <button type="submit">Set up your first passkey</button>
       </form>`
-    : "";
+      : "";
   const ownerProof =
     forOwners && !first
       ? `<p class="muted">An owner with no passkey yet: <a href="${text(`/sign-in/access?${new URLSearchParams({ next })}`)}">prove your email address with Cloudflare</a>, and then add one.</p>`
@@ -193,7 +202,7 @@ export function signInPage(input: {
     centered: true,
     imageOrigin: asking?.imageOrigin,
     body: `${asking?.heading || `<h1>Sign in to ${text(mind)}</h1>`}
-      ${firstPasskey}${passkey.body}
+      ${ownersWay}${passkey.body}
       ${email}${ownerProof}${asking?.about || ""}`,
     script: passkey.script,
   });
