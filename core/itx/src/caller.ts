@@ -198,6 +198,7 @@ export function stampCaller<E extends { source?: StreamEventInput["source"] }>(
   // A signed statement the platform carries in is its signer's word, never the platform's.
   if (caller.platform && caller.signer) source.signer = caller.signer;
   else if (caller.platform) source.platform = true;
+  if (byPublishedConfig(caller)) source.config = true;
   if (caller.copiedFrom) source.copiedFrom = caller.copiedFrom;
   const stamped = { ...event, source };
   // `signed` stays only beside the signer the auth Worker verified: a writer's own copy, which

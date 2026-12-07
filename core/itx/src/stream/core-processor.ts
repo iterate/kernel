@@ -567,14 +567,16 @@ function reduceCoreEvent(
       // The same row again moves no version, so no snapshot another context holds is invalidated.
       // The same lend by another lender is a new row: the stored lender is who holds the name.
       const lentBy = typeof payload.lentBy === "string" ? { lentBy: payload.lentBy } : {};
+      const byConfig = event.source.config === true ? { byConfig: true as const } : {};
       if (
         existing &&
         jsonEqual(existing.target, target) &&
         existing.description === description.description &&
-        existing.lentBy === lentBy.lentBy
+        existing.lentBy === lentBy.lentBy &&
+        existing.byConfig === byConfig.byConfig
       )
         return undefined;
-      return withRule({ match: matchPrefix, target, ...description, ...lentBy });
+      return withRule({ match: matchPrefix, target, ...description, ...lentBy, ...byConfig });
     }
 
     case "events.iterate.com/itx/subscription-configured": {

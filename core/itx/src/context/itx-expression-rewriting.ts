@@ -153,6 +153,7 @@ export type ItxExpressionRewriteRule = {
   description?: string;
   // The grant that lent the row's stub (`RewriteRuleConfigured.lentBy`): a mask has none.
   lentBy?: string;
+  byConfig?: true;
 };
 
 // Every context that resolves through the table reads a rule's target in a snapshot.
@@ -320,6 +321,7 @@ export function resolveItxExpression(
   rules: () => readonly ItxExpressionRewriteRule[],
   call: ItxExpression,
   implicitRoots: ReadonlySet<string>,
+  onRule?: (rule: ItxExpressionRewriteRule) => void,
 ): ItxExpression[] {
   const chain: ItxExpression[] = [call];
   let current = call;
@@ -343,6 +345,7 @@ export function resolveItxExpression(
           "NO_ITX_EXPRESSION_MATCH",
           `${JSON.stringify(print(current))} is masked: the rule at ${JSON.stringify(print(winner.rule.match))} is null (default-deny; provide a target)`,
         );
+      onRule?.(winner.rule);
       current = applyItxExpressionRewriteRule(winner.rule.target, winner.match);
       chain.push(current);
       continue;
@@ -406,6 +409,30 @@ function runsThePublishedConfig(
     const target = withoutBuiltIns(rule.target);
     return jsonEqual(target, steps.slice(0, target.length));
   });
+}
+
+function workerGetStepOfConfigRule(
+  rule: ItxExpressionRewriteRule,
+): { cd?: string; getStep: [string, ...unknown[]] } | null {
+  if (!rule.byConfig || !rule.target) return null;
+  const steps = withoutBuiltIns(rule.target);
+  let i = 0;
+  let cd: string | undefined;
+  const first = steps[0];
+  if (Array.isArray(first) && first[0] === "cd" && first.length === 2 && typeof first[1] === "string") {
+    cd = first[1];
+    i = 1;
+  }
+  const getStep = steps[i + 1];
+  if (
+    steps[i] !== "workers" ||
+    !Array.isArray(getStep) ||
+    getStep[0] !== "get" ||
+    getStep.length !== 2 ||
+    containsItxExpressionHole(getStep)
+  )
+    return null;
+  return { cd, getStep };
 }
 
 // The target is stored parsed: it may carry a whole facet source, which the reduce must never
@@ -491,7 +518,10 @@ export function rulesChangeNeedsCommitWait(
 ): boolean {
   if (before === after) return false;
   const changed = Object.entries(before).some(
-    ([key, old]) => !after[key] || !jsonEqual(old.target, after[key].target),
+    ([key, old]) =>
+      !after[key] ||
+      !jsonEqual(old.target, after[key].target) ||
+      (old.byConfig && !after[key].byConfig),
   );
   // A new row takes only what already answered here: a bare null takes every implicit row, a bare
   // link only names that answered nothing, any other row the calls its match claims.
@@ -842,6 +872,7 @@ export async function describeRewriteRules(args: {
     target: rule.target && print(rule.target, { holes: true }),
     description: rule.description,
     lentBy: rule.lentBy,
+    ...(rule.byConfig && { byConfig: true as const }),
     context: ownPath,
   }));
   const claimed = new Set(own.map((row) => row.match));
@@ -917,7 +948,13 @@ type ResolverReach = {
     args: unknown[],
     caller: Caller,
   ) => Promise<unknown>;
-  workersOf: (path: string, caller: Caller, hops: number, vouched: boolean) => unknown;
+  workersOf: (
+    path: string,
+    caller: Caller,
+    hops: number,
+    vouched: boolean,
+    byConfigRow?: boolean,
+  ) => unknown;
 };
 
 // THE TABLES THAT A CALL'S ROUTE READ ARE READ TOGETHER THE NEXT TIME. A route reads one table to
@@ -1520,10 +1557,12 @@ export class ItxExpressionResolver {
     let at = this.#path;
     let entered = expression;
     let cause = caller.cause || newChain("a call");
+    let configChosenGet: ItxExpression[number] | undefined;
     for (let hops = 0; ; hops++) {
       const liveRules = at === this.#path ? this.#rewriteRules : undefined;
       let fixedPoint: ItxExpression = ["itx", "builtins", ...withoutBuiltIns(entered)];
       let rules: readonly ItxExpressionRewriteRule[] = [];
+      let hopConfigWorker: { cd?: string; getStep: [string, ...unknown[]] } | undefined;
       // A host's root of every context (`url`, `webhooks`, `minds`) reads the table too: loaded
       // code's call of it that ends in `fetch` comes here, and the context's own mask must hold.
       const enteredRoot = itxExpressionStepName(withoutBuiltIns(entered)[0]) || "";
@@ -1557,7 +1596,15 @@ export class ItxExpressionResolver {
           rules = snapshot.rules;
         }
         try {
-          fixedPoint = resolveItxExpression(() => rules, entered, implicitRootsAt(at)).at(-1)!;
+          fixedPoint = resolveItxExpression(
+            () => rules,
+            entered,
+            implicitRootsAt(at),
+            (rule) => {
+              hopConfigWorker = workerGetStepOfConfigRule(rule) ?? undefined;
+              configChosenGet = undefined;
+            },
+          ).at(-1)!;
         } catch (error) {
           if (errorCode(error) !== "NO_ITX_EXPRESSION_MATCH") throw error;
           if (hops === 0 && !liveRules) return remembered({ route: own(), validUntil, rules });
@@ -1575,12 +1622,14 @@ export class ItxExpressionResolver {
         if (fixedPoint.length > 3 && Array.isArray(cdStep) && cdStep[0] === "cd") {
           if (typeof cdStep[1] !== "string")
             throw codedError("INVALID_INPUT", `cd takes a path, got ${JSON.stringify(cdStep[1])}`);
+          configChosenGet = hopConfigWorker?.cd === cdStep[1] ? hopConfigWorker.getStep : undefined;
           at = resolveContextPath(origin, cdStep[1]);
           entered = ["itx", ...fixedPoint.slice(3)];
           cause = crossingOneMore(cause, JSON.stringify(print(expression)));
           continue;
         }
       }
+      if (hopConfigWorker && !hopConfigWorker.cd) configChosenGet = hopConfigWorker.getStep;
       const root = itxExpressionStepName(fixedPoint[2]) || "";
       const portable = roots().portable.has(root);
       const ownIdentity =
@@ -1588,10 +1637,23 @@ export class ItxExpressionResolver {
       // The worker the config pointer names is vouched for, so it loads that way at this context's
       // own hop 0 too.
       const vouched = root === "workers" && runsThePublishedConfig(rules, fixedPoint);
+      const byConfigRow =
+        root === "workers" &&
+        !vouched &&
+        !!configChosenGet &&
+        jsonEqual(fixedPoint[3], configChosenGet);
       const route =
-        root === "workers" && (vouched || !(liveRules && hops === 0))
+        root === "workers" && (vouched || byConfigRow || !(liveRules && hops === 0))
           ? walked(
-              { workers: this.#reach.workersOf(at, { ...caller, path: origin }, hops, vouched) },
+              {
+                workers: this.#reach.workersOf(
+                  at,
+                  { ...caller, path: origin },
+                  hops,
+                  vouched,
+                  byConfigRow,
+                ),
+              },
               fixedPoint,
               at,
             )

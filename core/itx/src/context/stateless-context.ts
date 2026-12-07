@@ -79,7 +79,13 @@ export function contextReach(args: {
         throw error;
       });
     },
-    workersOf: (path: string, caller: Caller, hops: number, vouched: boolean) => {
+    workersOf: (
+      path: string,
+      caller: Caller,
+      hops: number,
+      vouched: boolean,
+      byConfigRow?: boolean,
+    ) => {
       // Read per call: a row's target is resolved once and called for each delivery.
       const cause = () => {
         const now = ambient().cause;
@@ -102,6 +108,7 @@ export function contextReach(args: {
         delivery: () => ambient().delivery,
         cause,
         vouched,
+        byConfigRow,
       });
     },
   };

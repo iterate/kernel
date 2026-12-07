@@ -960,6 +960,7 @@ export type StreamEventInput = {
      *  what a processor folding an account's or an organization's facts requires — a client can
      *  append any type to a context it holds, never this. */
     platform?: true;
+    config?: true;
     /** THE KEY THAT SIGNED IT: the event is a signed statement (`signed`) whose signature the auth
      *  Worker verified, naming who holds the key and the key's id. Stamped only where the auth
      *  Worker's own answer is appended (caller.ts `Caller.signer`); a writer's own is dropped.

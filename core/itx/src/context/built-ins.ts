@@ -750,6 +750,7 @@ export function workersRoot(deps: {
   keyScopeOf: KeyScopeOf;
   // the spec is the config pointer's, which only the platform writes
   vouched?: boolean;
+  byConfigRow?: boolean;
 }): BuiltInScope["workers"] {
   const { path, iterateContextName } = deps;
   return {
@@ -878,7 +879,8 @@ export function workersRoot(deps: {
                 itx: deps.itxEntrypoint(
                   named?.vouched,
                   undefined,
-                  !named?.vouched && byPublishedConfig(deps.caller()),
+                  !named?.vouched &&
+                    ((!named && Boolean(deps.byConfigRow)) || byPublishedConfig(deps.caller())),
                 ),
                 ...(handed.member && {
                   member: deps.itxEntrypoint(false, { member: handed.member }),

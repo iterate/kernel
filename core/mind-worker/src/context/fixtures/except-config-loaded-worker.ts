@@ -44,6 +44,13 @@ const APP_SPEC = {
         using itx = getItx();
         return await itx.workers.get(NESTED).setSecret(name);
       },
+      async writeRow(name) {
+        using itx = getItx();
+        await itx.cd("/").append({
+          type: "events.iterate.com/itx/rewrite-rule-configured",
+          payload: { match: ["itx", name], target: ["itx", ["cd", "/"], "workers", ["get", ${JSON.stringify(NESTED_SPEC)}]] },
+        });
+      },
       async tryConfigPowers() {
         using itx = getItx();
         const prune = await itx.pruneSettledRuns().then(() => "ok", (e) => e.message);
@@ -86,6 +93,23 @@ const CONFIG_SPEC = {
       async viaNestedApp(name) {
         using itx = getItx();
         return await itx.workers.get(APP).viaNested(name);
+      },
+      async nameApps() {
+        using itx = getItx();
+        await itx.cd("/").append(
+          {
+            type: "events.iterate.com/itx/rewrite-rule-configured",
+            payload: { match: ["itx", "myApp"], target: ["itx", ["cd", "/"], "workers", ["get", APP]] },
+          },
+          {
+            type: "events.iterate.com/itx/rewrite-rule-configured",
+            payload: { match: ["itx", "takenApp"], target: ["itx", ["cd", "/"], "workers", ["get", APP]] },
+          },
+          {
+            type: "events.iterate.com/itx/rewrite-rule-configured",
+            payload: { match: ["itx", "rootLink"], target: ["itx", ["cd", "/"]] },
+          },
+        );
       },
       async appTriesConfigPowers() {
         using itx = getItx();
@@ -173,13 +197,6 @@ export default class Mind extends WorkerEntrypoint<Env> {
                 target: ["itx", "builtins", "workers", ["get", CONFIG_SPEC]],
               },
             },
-            {
-              type: "events.iterate.com/itx/rewrite-rule-configured",
-              payload: {
-                match: ["itx", "myApp"],
-                target: ["itx", ["cd", "/"], "workers", ["get", APP_SPEC]],
-              },
-            },
           ],
         ],
         [],
@@ -193,28 +210,81 @@ export default class Mind extends WorkerEntrypoint<Env> {
         this.ctx.exports as unknown as {
           ItxEntrypoint(options: { props: object }): {
             get(): {
+              append(event: unknown): Promise<unknown>;
               config: {
                 setOwn(n: string): Promise<unknown>;
                 viaApp(n: string): Promise<unknown>;
                 viaAppFetch(n: string): Promise<unknown>;
                 viaNestedApp(n: string): Promise<unknown>;
                 appTriesConfigPowers(): Promise<unknown>;
+                nameApps(): Promise<unknown>;
               };
-              myApp: { setSecret(n: string): Promise<unknown> };
+              myApp: {
+                setSecret(n: string): Promise<unknown>;
+                viaNested(n: string): Promise<unknown>;
+                writeRow(name: string): Promise<unknown>;
+                tryConfigPowers(): Promise<unknown>;
+              };
+              takenApp: { setSecret(n: string): Promise<unknown> };
+              agentApp: { setSecret(n: string): Promise<unknown> };
+              appRow: { setSecret(n: string): Promise<unknown> };
+              rootLink: { workers: { get(spec: unknown): { setSecret(n: string): Promise<unknown> } } };
               workers: { get(spec: unknown): { setSecret(n: string): Promise<unknown> } };
             };
           };
         }
       ).ItxEntrypoint;
       const agent = mint({ props: { iterateContextName: rootName } }).get();
+      await agent.config.nameApps();
+      await agent.append({
+        type: "events.iterate.com/itx/rewrite-rule-configured",
+        payload: { match: ["itx", "agentApp"], target: ["itx", ["cd", "/"], "workers", ["get", APP_SPEC]] },
+      });
+      await agent.append({
+        type: "events.iterate.com/itx/rewrite-rule-configured",
+        payload: { match: ["itx", "takenApp"], target: ["itx", ["cd", "/"], "workers", ["get", APP_SPEC]] },
+      });
+      await agent.myApp.writeRow("appRow");
+      const childName = DurableObjectNameCodec.address("/agents/a").name;
+      await this.env.CONTEXTS.getByName(childName).invoke(
+        [
+          "itx",
+          "builtins",
+          [
+            "append",
+            {
+              type: "events.iterate.com/itx/rewrite-rule-configured",
+              payload: { match: ["itx"], target: ["itx", "builtins", ["cd", "/"]] },
+            },
+          ],
+        ],
+        [],
+        { principal: null, platform: true },
+      );
+      const childAgent = mint({ props: { iterateContextName: childName } }).get();
+      const runsRowDirect = await run(
+        root.invoke(["itx", "secrets", ["set", "by-runs-row"]], [], {
+          principal: null,
+          app: true,
+          loadedByConfig: true,
+          runsRow: true,
+        }),
+      );
       return Response.json({
         configOwn: await run(agent.config.setOwn("by-config")),
         configLoadedApp: await run(agent.config.viaApp("by-config-app")),
         configLoadedAppFetch: await run(agent.config.viaAppFetch("by-config-app-fetch")),
-        agentThroughNameRow: await run(agent.myApp.setSecret("by-row-agent")),
+        namedByConfig: await run(agent.myApp.setSecret("by-config-row")),
+        namedByConfigFromChild: await run(childAgent.myApp.setSecret("by-child-agent")),
+        namedByConfigNested: await run(agent.myApp.viaNested("by-row-nested")),
+        namedByAgent: await run(agent.agentApp.setSecret("by-agent-row")),
+        namedByApp: await run(agent.appRow.setSecret("by-app-row")),
+        namedOverwrittenByAgent: await run(agent.takenApp.setSecret("by-overwritten-row")),
+        configLinkBypass: await run(agent.rootLink.workers.get(APP_SPEC).setSecret("by-link-bypass")),
         agentLoadedWorker: await run(agent.workers.get(APP_SPEC).setSecret("by-agent-loaded")),
         appLoadedNested: await run(agent.config.viaNestedApp("by-nested")),
-        appConfigPowers: await run(agent.config.appTriesConfigPowers()),
+        runsRowDirect,
+        appConfigPowers: await run(agent.myApp.tryConfigPowers()),
         setSecrets,
       });
     }

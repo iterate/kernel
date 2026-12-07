@@ -107,6 +107,7 @@ export type RewriteRuleListEntry = {
   description?: string;
   /** Who lent the row's stub (`RewriteRuleConfigured.lentBy`). */
   lentBy?: string;
+  byConfig?: true;
   context: string;
 };
 

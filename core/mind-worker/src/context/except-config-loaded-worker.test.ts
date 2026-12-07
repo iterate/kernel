@@ -22,7 +22,7 @@ async function bundled(entry: string): Promise<string> {
 }
 
 test(
-  "exceptConfig frees the published config and a worker it loads, and holds row, agent, and nested worker calls",
+  "exceptConfig frees config, config-loaded workers, and config-written name rows, and holds agent/app rows, nested workers, and runsRow",
   { timeout: 60_000 },
   async () => {
     const [worker, sdk] = await Promise.all([
@@ -68,9 +68,16 @@ test(
         configOwn: { ok: boolean; value?: string };
         configLoadedApp: { ok: boolean; value?: string };
         configLoadedAppFetch: { ok: boolean; value?: string };
-        agentThroughNameRow: { ok: boolean; error?: string };
+        namedByConfig: { ok: boolean; value?: string };
+        namedByConfigFromChild: { ok: boolean; value?: string };
+        namedByConfigNested: { ok: boolean; error?: string };
+        namedByAgent: { ok: boolean; error?: string };
+        namedByApp: { ok: boolean; error?: string };
+        namedOverwrittenByAgent: { ok: boolean; error?: string };
+        configLinkBypass: { ok: boolean; error?: string };
         agentLoadedWorker: { ok: boolean; error?: string };
         appLoadedNested: { ok: boolean; error?: string };
+        runsRowDirect: { ok: boolean; error?: string };
         appConfigPowers: {
           ok: boolean;
           value?: { prune: string; asVisitor: string; builtinRow: string };
@@ -81,17 +88,32 @@ test(
       expect(result.configOwn).toEqual({ ok: true, value: "set:by-config" });
       expect(result.configLoadedApp).toEqual({ ok: true, value: "set:by-config-app" });
       expect(result.configLoadedAppFetch).toEqual({ ok: true, value: "set:by-config-app-fetch" });
-      expect(result.agentThroughNameRow.ok).toBe(false);
-      expect(result.agentThroughNameRow.error).toContain("itx.secrets.set: a member rejected this call");
-      expect(result.agentLoadedWorker.ok).toBe(false);
-      expect(result.agentLoadedWorker.error).toContain("itx.secrets.set: a member rejected this call");
-      expect(result.appLoadedNested.ok).toBe(false);
-      expect(result.appLoadedNested.error).toContain("itx.secrets.set: a member rejected this call");
+      expect(result.namedByConfig).toEqual({ ok: true, value: "set:by-config-row" });
+      expect(result.namedByConfigFromChild).toEqual({ ok: true, value: "set:by-child-agent" });
+      for (const held of [
+        result.namedByConfigNested,
+        result.namedByAgent,
+        result.namedByApp,
+        result.namedOverwrittenByAgent,
+        result.configLinkBypass,
+        result.agentLoadedWorker,
+        result.appLoadedNested,
+        result.runsRowDirect,
+      ]) {
+        expect(held.ok).toBe(false);
+        expect(held.error).toContain("itx.secrets.set: a member rejected this call");
+      }
       expect(result.appConfigPowers.ok).toBe(true);
       expect(result.appConfigPowers.value?.prune).toContain("is refused");
       expect(result.appConfigPowers.value?.asVisitor).toContain("only the mind's published config calls it");
       expect(result.appConfigPowers.value?.builtinRow).toContain("builtins");
-      expect(result.setSecrets).toEqual(["by-config", "by-config-app", "by-config-app-fetch"]);
+      expect(result.setSecrets).toEqual([
+        "by-config",
+        "by-config-app",
+        "by-config-app-fetch",
+        "by-config-row",
+        "by-child-agent",
+      ]);
     } finally {
       await runtime.dispose();
     }
