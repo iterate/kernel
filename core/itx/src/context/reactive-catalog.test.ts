@@ -402,13 +402,11 @@ class Client {
 
   #receive(raw: string) {
     const message = JSON.parse(raw);
-    if (message.hello) return;
     this.messages += 1;
     if (message.error) {
       this.refusals.push({ kind: message.kind, error: message.error });
       return void this.errors.push(message.error);
     }
-    if (message.unsubscribed) return;
     if (message.sub) {
       const sub = this.subs.get(message.sub)!;
       if (message.reset) sub.rows = new Map(message.reset.map((row: ModelRow) => [row.path, row]));

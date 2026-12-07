@@ -26,7 +26,7 @@ const WATCH_SOCKET_TAG = "catalog-watch";
 
 export class CatalogRefusal extends Error {}
 
-export class CatalogLimit extends Error {}
+class CatalogLimit extends Error {}
 
 function wellFormed(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
@@ -205,7 +205,6 @@ function queryName(query: Query): string {
   return (hash >>> 0).toString(36);
 }
 
-/** What a watcher holds of a query (iterate/api `CatalogCursor`). */
 const WatcherCursor = z.object({
   gen: z.string(),
   rev: z.number(),
@@ -257,8 +256,6 @@ type PendingFrame = {
   put: [string, string][];
 };
 
-/** What a watch socket remembers through a hibernation: its id, and its queries by the name the
- *  watcher gave each. */
 const WatchAttachment = z.object({ sid: z.string(), subs: z.record(z.string(), z.number()) });
 
 const WatchRequest = z.object({
@@ -297,8 +294,6 @@ export class ReactiveCatalog {
 
   #owed = false;
 
-  // What follows is memory that a hibernation drops. Each is read again when it is first needed:
-  // the windows from `rcat_window`, the sockets from their attachments.
   #windows: Map<number, LiveWindow> | undefined;
   #windowIdByKey = new Map<string, number>();
   #rangeWindowsByFact = new Map<string, Set<number>>();
@@ -1050,7 +1045,6 @@ export class ReactiveCatalog {
     }
   }
 
-  /** The upgrade of a watch socket: the object's end is accepted with the hibernation API. */
   acceptWatchWebSocket(): Response {
     const pair = new WebSocketPair();
     try {
@@ -1069,7 +1063,6 @@ export class ReactiveCatalog {
     const sid = crypto.randomUUID().slice(0, 12);
     ws.serializeAttachment({ sid, subs: {} } satisfies z.infer<typeof WatchAttachment>);
     this.#sockets?.set(sid, { ws, subs: new Map() });
-    this.#send(ws, JSON.stringify({ hello: { gen: this.#gen, rev: this.#rev } }));
   }
 
   isWatchWebSocket(ws: WebSocket): boolean {
@@ -1099,7 +1092,6 @@ export class ReactiveCatalog {
       socket.subs.delete(request.sub);
       ws.serializeAttachment({ sid, subs: Object.fromEntries(socket.subs) });
       if (windowId !== undefined) this.#unwatch(windowId, sid, request.sub);
-      this.#send(ws, JSON.stringify({ sub: request.sub, unsubscribed: true }));
     } catch (error) {
       const kind =
         error instanceof CatalogRefusal
@@ -1247,7 +1239,7 @@ export class ReactiveCatalog {
     return faults;
   }
 
-  watches(options: { verify?: boolean; plans?: boolean } = {}): CatalogWatches {
+  watches(options: { verify?: boolean } = {}): CatalogWatches {
     const windows = [...this.#loadWindows().values()];
     const sockets = this.#loadSockets();
     return {
@@ -1273,46 +1265,7 @@ export class ReactiveCatalog {
         : 0,
       counters: { ...this.counters },
       ...(options.verify && { faults: this.verify() }),
-      ...(options.plans && { plans: this.#plans() }),
     };
-  }
-
-  #plans(): Record<string, string[]> {
-    const plan = ({ sql, args }: Statement) =>
-      this.#sql
-        .exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...args)
-        .toArray()
-        .map((row) => row.detail);
-    const plans: Record<string, string[]> = {};
-    const at: SortKey = [1_000, "/t"];
-    for (const order of Object.keys(ORDER_INDEX) as CatalogOrder[]) {
-      const queries: Record<string, RangeQuery> = {
-        "no fact": { kind: "range", predicates: [], order, limit: 50 },
-        "one fact": { kind: "range", predicates: [["status", "open"]], order, limit: 50 },
-        "two facts": {
-          kind: "range",
-          predicates: [
-            ["priority", "high"],
-            ["status", "open"],
-          ],
-          order,
-          limit: 50,
-        },
-      };
-      for (const [facts, query] of Object.entries(queries)) {
-        plans[`${order}, ${facts}: the window`] = plan(this.#windowSql(query, 0));
-        plans[`${order}, ${facts}: the follower (the backfill)`] = plan(
-          this.#followerSql(query, 0, at),
-        );
-        plans[`${order}, ${facts}: the row above the bound`] = plan(this.#edgeSql(query, 0, at));
-        plans[`${order}, ${facts}: the last matching row`] = plan(this.#edgeSql(query, 0, null));
-      }
-    }
-    plans["rows by key"] = plan({
-      sql: `SELECT ${ROW_COLUMNS} FROM rcat_row r WHERE r.path IN (SELECT value FROM json_each(?))`,
-      args: ["[]"],
-    });
-    return plans;
   }
 }
 

@@ -352,11 +352,7 @@ export class CatalogWatchRelay {
         const pause = Math.min(ROUND_PAUSE_MS * 2 ** (round - 1), ROUND_PAUSE_MOST_MS);
         await asked(unwanted, Date.now() + pause);
       }
-      const redialed = await redial(
-        this.#dial as () => Promise<DialAnswer & { webSocket?: WebSocket | null }>,
-        unwanted,
-        REDIAL_ROUND_MS,
-      );
+      const redialed = await redial(this.#dial, unwanted, REDIAL_ROUND_MS);
       if (!redialed) throw unavailableError("disconnected", "contexts.watch: the session ended");
       away.dials += redialed.dials;
       if (!("gaveUp" in redialed)) {
