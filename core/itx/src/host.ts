@@ -1,5 +1,3 @@
-// The kernel reads `CONTEXTS` and `CF_VERSION_METADATA` from the host Worker's env by name. One
-// Worker has one host: `defineItxHost` runs once, at module scope, before it serves anything.
 import { env } from "cloudflare:workers";
 import type { ActRule, GateAnswer } from "iterate/acts";
 import type { Principal } from "iterate/principal";
@@ -15,37 +13,16 @@ import type { ReachableContext } from "./stream/stream.ts";
 
 export interface ItxHost {
   mindSlug?: string;
-  /** The mind's id, which stays when its hostname changes: what `itx.whoami()` answers as
-   *  `mindId`. */
   mindId?: string;
-  /** Appended in the same batch as the birth and first wake records. */
   birthEvents?(path: string): readonly StreamEventInput[];
-  /** Asked at every wake of a context, its birth too. Each has an idempotency key and lands once
-   *  per context: what a host starts to want later reaches the contexts that exist
-   *  (./stream/wake-events.ts). */
   wakeEvents?(path: string): readonly StreamEventInput[];
-  /** Without it, a run's writes are attributed to nobody. */
   signingSecret?(): Promise<string>;
   firstPartyFacets: Record<string, FirstPartyFacet>;
-  /** A name of the kernel's own roots is refused. */
   roots?: Record<string, ItxHostRoot>;
-  /** A host with a loader exports `ItxEntrypoint`. */
   loader?: ItxLoader;
   metrics?: Pick<AnalyticsEngineDataset, "writeDataPoint">;
-  /** WHAT THE HOST SAYS ON EVERY REQUEST THAT LOADED CODE GETS: headers by name, set over
-   *  whatever the request carried, each time the kernel hands one to a loaded worker, a facet of
-   *  loaded code or a lent stub (./context/rpc-stubs.ts `requestForLoadedCode`). A request that
-   *  leaves through the egress keeps none of them. The mind Worker says where the control plane
-   *  is. */
   loadedCodeRequestHeaders?(): Record<string, string>;
-  /** Every outbound `itx.fetch`, after the kernel stripped its headers and stamped the cause.
-   *  `signFor`: the host sends the request as this mind's signed request to that other mind
-   *  (the built-in `fetch`'s own second argument alone, ./context/built-ins.ts). */
   egress?(request: Request, from: { path: string; signFor?: string }): Promise<Response>;
-  /** THE GATE FOR ACTS (iterate/acts): with it, a call of a verb that an approval rule names
-   *  waits until a member approves it (./context/held-verbs.ts). `verbRules` is asked on every
-   *  call a context resolves by its own table, so the host keeps it cheap. A host that does not
-   *  know the rules rejects, and the call fails: an empty list says that no verb is held. */
   acts?: {
     verbRules(): Promise<readonly ActRule[]>;
     ask(input: { text: string; from?: string; wait?: boolean }): Promise<GateAnswer>;
@@ -55,23 +32,14 @@ export interface ItxHost {
 export type FirstPartyFacet = {
   className: string;
   placement?: { where: string; mayBeHostedOn(path: string): boolean };
-  /** The row's filter when its enable names none; without it, every durable event. */
   consumes?: readonly string[];
 };
 
 export type ItxHostRoot = {
   description: string;
-  /** Undefined where it cannot be built (no `scope.connections`): the call goes to its context. */
   build(scope: ItxHostRootContext): unknown;
-  /** Otherwise implicit at `/` alone. */
   everyContext?: boolean;
-  /** It answers by the context it is spelled on (what that context keeps, what its table lets
-   *  out), so it is no portable root: a call of it through a `cd` is sent to that context, and
-   *  the caller's own resolver never walks it. */
   ofItsContext?: boolean;
-  /** WHERE A VERB OF IT TAKES A SECRET'S VALUE: by verb, each such argument as its index and
-   *  then the keys inside it (`set: [[1]]`, `beginOAuth: [[1, "clientSecret"]]`). A held call's
-   *  text has a fingerprint in each place (./context/held-verbs.ts `withheldAct`). */
   secretArgs?: Record<string, readonly SecretArgPlace[]>;
 };
 
@@ -88,7 +56,6 @@ export interface ItxLoader {
   prepareConfinedWorker(options: PrepareConfinedWorkerOptions): Promise<{
     loaderId: string;
     load(): WorkerStub;
-    // writes what a load would write to the module cache, with no load (`workers.get(spec).keepCode`)
     keep?(): Promise<{ modules: string; ms: number; shared?: true }>;
     retire(): void;
   }>;
@@ -96,7 +63,6 @@ export interface ItxLoader {
 
 let definedHost: ItxHost | undefined;
 
-// Two hosts in one Worker would be two kernels over one namespace.
 export function defineItxHost(host: ItxHost): void {
   if (definedHost) throw new Error("defineItxHost: this Worker already defined its host");
   definedHost = host;
@@ -127,17 +93,11 @@ export function itxLoader(needs: string): ItxLoader {
 
 const itxEntrypointsByCtx = new WeakMap<object, Map<string, Fetcher>>();
 
-// Minted once per `ctx` and context: the loader keeps a dead id's recovery per stub
-// (core/mind-worker worker-loader.ts `loaderIdGenerations`), so every load of `ctx` shares one.
 export function itxEntrypointFor(
   ctx: DurableObjectState | ExecutionContext,
   iterateContextName: string,
-  // the loopback of the mind's published config: its calls are `Caller.config`
   config?: boolean,
-  // a member's own reach at the mind's root, or a person's view of one context, for the one
-  // request they sent: minted for it alone
   visitor?: { member: MemberOfRequest } | { person: PersonOfRequest },
-  // the facet whose own handle this is: what it appends to its context keeps `source.processor`
   processor?: { name: string; path: string },
   loadedByConfig?: boolean,
 ): Fetcher {
@@ -174,8 +134,6 @@ export function itxEntrypointFor(
   return stub;
 }
 
-/** A SHARE'S SESSION'S OWN HANDLE (./shares.ts `openShare`): what it appends is stamped with the
- *  person and the share, and its facet calls are the person's. Minted for each session, never kept. */
 export function shareSessionEntrypoint(
   ctx: DurableObjectState | ExecutionContext,
   iterateContextName: string,

@@ -5,7 +5,6 @@ import { z } from "zod";
 export const CONTEXT_ACTIVITY_PUSHED_TYPE = "events.iterate.com/itx/activity-pushed";
 export const CONTEXT_ACTIVITY_POPPED_TYPE = "events.iterate.com/itx/activity-popped";
 
-/** Maximum number of live items retained on a context's activity stack; older items drop off the bottom. */
 export const CONTEXT_ACTIVITY_STACK_LIMIT = 32;
 
 const ContextActivityTag = z.string().trim().min(1).max(40);
@@ -44,7 +43,6 @@ export const CoreEventCatalog = {
     "events.iterate.com/itx/ingress-configured": {
       description:
         "Where the mind's hosts go: an itx expression, or null for nowhere. The core's control event: the append validates it, the core's reduce keeps it, and the edge reads it from the root's snapshot (stream/core-processor.ts). The Mind saga points it at the mind's published config, `itx.config`, once.",
-      // Stored as the parsed expression: the append boundary normalizes a string target.
       payloadSchema: z.object({ target: z.array(z.unknown()).nullable() }),
     },
     "events.iterate.com/itx/file-set": {

@@ -1,5 +1,3 @@
-// A caller's itx expression reaches a facet only through `handle`, checked against the methods its
-// class lists; the platform's own calls take `callFacetAsPlatform`, which no walk can land on.
 import { z } from "zod";
 import {
   codedError,
@@ -63,22 +61,15 @@ import { criticalSectionDeadline } from "./critical-section-deadline.ts";
 // loaded facet started in an alarm-woken incarnation can reject at start. Remove when it is fixed.
 const isFacetStartPlatformFailure = (error: unknown): error is Error =>
   error instanceof Error &&
-  // a coded rejection is a hop below's, classified there
   errorCode(error) === undefined &&
   (error.message.includes("Unable to deserialize cloned data") ||
     error.message.startsWith("internal error; reference = "));
-/** A call that never answers would hold the pins' release, and with it this actor, forever. */
 const FACET_CALL_WATCHDOG_MS = 60_000;
-// Workaround for a platform defect: on the edge, a facet stopped after writes can reset its
-// context on the next commit unless started first. It still stood on 5 Dec 2026 (9 of 10 contexts
-// reset with no birth start): re-test with ../../probes/facet-abort-storage-reset.js before you
-// narrow what a birth starts.
+// Workaround: start facets at birth so a stopped facet does not reset the DO on the next commit (probe: facet-abort-storage-reset.js).
 const FACET_START_WATCHDOG_MS = 10_000;
-/** A stored value is at most 2 MB, counted two bytes a character. */
 const KEPT_MODULES_MAX_BYTES = 1_800_000;
 type FacetClaim = { at: number; cause?: Cause };
 
-// A late failure may only retire its own run. `endedBy` says what a call still in flight rejects with.
 type FacetGeneration = {
   endedBy?: { code: "FACET_ABORTED" | "FACET_RESTARTED" | "NO_FACET"; message: string };
 };
@@ -100,15 +91,12 @@ const FACET_CALL_WATCHDOG: FacetCallWatchdog = {
   watchdogMs: FACET_CALL_WATCHDOG_MS,
   onTimeout: "restart",
 };
-// `onBehalfOf`: who asked, which the facet's `onBehalfOf()` answers. `byPerson`: a person's view asked.
 type FacetCallOptions = {
   byItxExpression?: boolean;
   cause?: Cause;
   onBehalfOf?: OnBehalfOf;
   byPerson?: boolean;
 };
-// A call from loaded code never restarts the quiet clock. Past the ~10 s eviction and the pins'
-// 30 s release, so a used context costs one extra alarm wake per quiet period.
 export const UNCLAIMED_FACET_SWEEP_AFTER_QUIET_MS = 60_000;
 
 type FacetHostDeps = {
@@ -126,17 +114,13 @@ type FacetHostDeps = {
   loadedFacetMaterialized: () => void;
   deliveriesQueuedFor: (name: string) => Promise<unknown>;
   cause: () => Cause | undefined;
-  // Who makes the call that is running: what a loaded facet's `fetch` is told of who asks.
   caller: () => Caller;
-  // The cause of a caller's own call to `<facet>.<method>`: a promise only when it must be signed.
   causeOfCall: (call: string) => Cause | undefined | Promise<Cause | undefined>;
   activitiesSnapshot?: () => ContextActivity[];
   activitiesLiveSnapshot?: () => { rev: number; state: ContextActivity[] };
-  // a share's context alone (./share-live-state.ts)
   shareLiveState?: Pick<ShareLiveState, "liveSnapshot" | "liveChangesSince">;
 };
 
-// answered from the processor's reduce, after the deliveries its context owes it
 const PROCESSOR_READS: ReadonlySet<string> = new Set([
   "snapshot",
   "liveSnapshot",
@@ -184,7 +168,6 @@ type MaterializedFacet = {
   ) => Promise<unknown>;
 };
 
-/** Platform-internal hooks that must never be invoked by caller `itx` expressions on a facet. */
 const FACET_INTERNAL_METHODS: ReadonlySet<string> = new Set([
   "callWithCause",
   "openAndCall",
@@ -199,22 +182,14 @@ const FACET_INTERNAL_METHODS: ReadonlySet<string> = new Set([
 
 export class FacetHost {
   readonly #deps: FacetHostDeps;
-  // in memory on purpose: a facet this incarnation did not start is not its to count
   readonly #liveFacetNames = new Set<string>();
-  // in-memory residency pins held by loaded facets (e.g. an open outbound socket)
   readonly #pinnedFacets = new Set<string>();
-  // loaded facet generations that have had `open(itx, root?)` called in this incarnation
   readonly #openedGenerations = new WeakSet<FacetGeneration>();
-  // read once per incarnation: the loader's identity-keyed content hash then runs once per source
   readonly #facetStartupMemoByName = new Map<string, FacetSpec>();
   readonly #facetGenerationByName = new Map<string, FacetGeneration>();
-  // the next recovery starts after this one, so no restart aborts another recovery's retry mid-call
   readonly #facetRecoveryByName = new Map<string, Promise<void>>();
-  // aborting a facet mid-reduce is the stall a reduce would have to repair from the log
   #facetWorkInFlight = 0;
   readonly #facetClaims = new Map<string, FacetClaim>();
-  // A kv row each, so the backoff survives the eviction between two passes: else a facet that
-  // cannot be revived would cost a wake every 40 s for good.
   readonly #facetReviveFailures = new Map<string, number>();
   readonly #facetAddressByFacetHandle = new WeakMap<
     FacetHandle,
@@ -224,7 +199,6 @@ export class FacetHost {
   readonly #namedWorkerInstalled = new Map<string, NamedWorkerStarted>();
   readonly #ranThisIncarnation = new Set<string>();
   readonly #materializedThisIncarnation = new Set<string>();
-  // read once per incarnation and written through: this host is their only writer
   readonly #rows = new Map<string, unknown>();
   #row<T>(key: string): T | undefined {
     if (!this.#rows.has(key)) this.#rows.set(key, this.#deps.ctx.storage.kv.get(key));
@@ -243,8 +217,6 @@ export class FacetHost {
     this.#deps = deps;
     for (const [key, n] of deps.ctx.storage.kv.list({ prefix: "facet-claim-failures:" }))
       this.#facetReviveFailures.set(key.slice("facet-claim-failures:".length), n as number);
-    // A first-party facet's claim the last incarnation left is due at this birth: its attempt ran
-    // in an incarnation that is over. A loaded facet's claim is its author's, kept as written.
     const bornAt = Date.now();
     for (const [key, row] of deps.ctx.storage.kv.list({ prefix: "facet-claim:" })) {
       const name = key.slice("facet-claim:".length);
@@ -291,7 +263,6 @@ export class FacetHost {
   claim(name: string, at: number | null, cause?: Cause): void {
     this.#facetRevived(name);
     this.#claimFacetAlarm(name, at, cause);
-    // a release can land after the facet's deletion took its memo
     if (
       firstPartyFacetClassOf(name) ||
       this.#deps.ctx.storage.kv.get(`facet:${name}`) !== undefined
@@ -299,7 +270,6 @@ export class FacetHost {
       this.#markRan(name);
   }
 
-  // Each claim is spent before its revive: a claim is one revive, never a standing order.
   async reviveDueClaims(): Promise<void> {
     for (const [name, { at, cause }] of [...this.#facetClaims]) {
       if (at > Date.now()) continue;
@@ -308,9 +278,7 @@ export class FacetHost {
         await this.callFacetAsPlatform(name, [["revive"]], cause);
         this.#facetRevived(name);
       } catch (error) {
-        // The version ended meanwhile: the next incarnation deletes this facet and its claim.
         if (this.#deps.stream.versionEnded()) return;
-        // Cut off by an abort or a platform restart: the fresh instance is owed the same revive, now.
         const code = errorCode(error);
         if (code === "FACET_ABORTED" || code === "FACET_RESTARTED") {
           this.#claimFacetAlarm(name, Date.now(), cause);
@@ -324,7 +292,6 @@ export class FacetHost {
           continue;
         }
         reportIssue("iterate-context.revive", error, { name, path: this.#deps.path });
-        // A revive that threw spent nothing: the claim is put back, later each time.
         if (errorCode(error) === "NO_FACET") continue;
         const failures = this.#facetReviveFailed(name);
         this.#claimFacetAlarm(
@@ -336,7 +303,6 @@ export class FacetHost {
     }
   }
 
-  // `ctx.facets.abort` needs nothing from the facet, so one that would never answer resets too.
   async abort(name: string, reason: string | undefined): Promise<void> {
     // oxlint-disable-next-line iterate/simple-truthiness-check -- name arrives as a client-authored itx expression argument; the static string type is the API contract, not a runtime guarantee
     if (typeof name !== "string")
@@ -354,9 +320,6 @@ export class FacetHost {
     );
   }
 
-  // Every facet that may have written since its last start is started before this incarnation
-  // writes anything (FACET_START_WATCHDOG_MS). A facet outlives its context's eviction, billed, so a
-  // loaded, unclaimed one is reset first.
   async startFacetsTheLastIncarnationRan(): Promise<{
     reset: string[];
     startMs: Map<string, number>;
@@ -439,7 +402,6 @@ export class FacetHost {
 
   #stopsNotStarted = 0;
   readonly #writesAfterStarts: (() => void)[] = [];
-  // a write that may come at any moment waits until no facet is between its stop and its start
   async #betweenStopsAndStarts<T>(work: () => Promise<T>): Promise<T> {
     this.#stopsNotStarted++;
     try {
@@ -454,9 +416,6 @@ export class FacetHost {
     else write();
   }
 
-  // Kept here because ITX_KV's memo expires: at the root, a birth's call for the config's code would
-  // loop (the producer mints its git token through the root's rules, which answer after the birth).
-  // A keep comes a turn after its load, so it keeps only while the facet's identity is that load's.
   #keptModulesOf(name: string, memo: FacetSpec, loaderIdOf: () => string | undefined): KeptModules {
     const row = `facet:${name}:modules`;
     type Kept = { key: string; files: WorkerModules };
@@ -470,7 +429,6 @@ export class FacetHost {
         this.#writeOutsideStarts(() => {
           if (this.#facetStartupMemoByName.get(name) !== memo) return;
           if (this.#loaderIdByName.get(name) !== loaderIdOf()) return;
-          // never thrown: the write may run where a throw resets the object (`#restartAll`)
           try {
             this.#deps.ctx.storage.kv.put(row, { key, files } satisfies Kept);
           } catch (error) {
@@ -486,8 +444,6 @@ export class FacetHost {
     };
   }
 
-  // A loaded facet's new identity is recorded only once it started, so nothing is written before.
-  // Never throws.
   async #start(
     name: string,
     why: string,
@@ -548,7 +504,6 @@ export class FacetHost {
       }
     };
     try {
-      // a start that lost the race runs on, and is not counted as a start
       await Promise.race([
         start(),
         deadline.then(() => {
@@ -562,9 +517,6 @@ export class FacetHost {
       return true;
     } catch (error) {
       if (errorCode(error) === "NO_FACET") return true;
-      // A start refused for its code (no such module or class, or an export of a refused form)
-      // never ran it, and every later start is refused the same way until the code changes: so
-      // no birth starts it again. A call or a push starts it, and its start marks it once more.
       if (errorCode(error) === "INVALID_INPUT") {
         owed.push(() => this.#forgetRan(name));
         console.info({
@@ -634,8 +586,6 @@ export class FacetHost {
     );
   }
 
-  // The memo is the only place a materialization reads the source from, so without this a
-  // re-enable with new source would keep running the old code.
   refreshFacetStartupMemosFromHostingConfigurations(committedEvents: StreamEvent[]): void {
     for (const event of committedEvents) {
       if (event.type !== "events.iterate.com/itx/subscription-configured") continue;
@@ -650,18 +600,11 @@ export class FacetHost {
         if (!spec || firstPartyFacetClassOf(spec.name)) continue;
         this.#facetStartupMemoFor(spec.name, spec as FacetSpec);
       } catch (error) {
-        // The row landed; a memo that cannot be written now is the next call's to recover or refuse.
         reportIssue("iterate-context.facet-startup-memo", error, { name, path: this.#deps.path });
       }
     }
   }
 
-  /** A FACET IS HOSTED FROM NOW, OR HOSTED ANEW: the context says so, in one ephemeral
-   *  `itx/facet-hosted { name }` for each name of a turn, after the turn. A row that hosts it was
-   *  configured, or a class was loaded into it (`facets.get(name, spec)`, a new spec or a changed
-   *  one). What it is for: a reader whose call answered `NO_FACET` waits for this, and asks
-   *  nothing meanwhile (iterate/client `connectLiveState`). Ephemeral: the rows and the stored
-   *  spec are the record, and this is the moment alone. */
   #sayHosted(name: string): void {
     if (this.#hostedToSay.size === 0)
       queueMicrotask(() => {
@@ -675,14 +618,12 @@ export class FacetHost {
               payload: { name: hosted },
             });
           } catch {
-            // a paused stream, or a version that ended: the reader's next read finds the facet
           }
       });
     this.#hostedToSay.add(name);
   }
   readonly #hostedToSay = new Set<string>();
 
-  // The first-party facets this context hosts: each keeps resources outside it (a repo, a sandbox).
   firstPartyFacetsHosted(): string[] {
     const ran = Array.from(this.#deps.ctx.storage.kv.list({ prefix: "facet-ran:" }), ([key]) =>
       key.slice("facet-ran:".length),
@@ -695,19 +636,13 @@ export class FacetHost {
     );
   }
 
-  // A new version's: every facet this context's storage knows goes, with its storage and its rows,
-  // whether or not this incarnation started it. Answers their names.
   deleteEveryFacet(): string[] {
     const names = new Set(this.#liveFacetNames);
     for (const prefix of ["facet-ran:", "facet-claim:", "facet-claim-failures:"])
       for (const [key] of this.#deps.ctx.storage.kv.list({ prefix }))
         names.add(key.slice(prefix.length));
-    // A facet whose start was cut off may have storage and no `facet-ran:` row yet: its spec row
-    // (`facet:<name>`, the one row under the prefix that holds a class name) names it.
     for (const [key, row] of this.#deps.ctx.storage.kv.list({ prefix: "facet:" }))
       if (Object.hasOwn(Object(row), "className")) names.add(key.slice("facet:".length));
-    // The core reduce's name is no facet, though a claim may name it: its claim and failure count
-    // go, and nothing else.
     if (names.delete(CoreContract.slug)) {
       this.#claimFacetAlarm(CoreContract.slug, null);
       this.#facetRevived(CoreContract.slug);
@@ -722,8 +657,6 @@ export class FacetHost {
     return [...names];
   }
 
-  // Done after the commit and before the append returns: only the pre-commit state knows what the
-  // removed row targeted. A row that only addressed a running facet deletes nothing.
   deleteFacetsWhoseHostingSubscriptionWasRemoved(
     committedEvents: StreamEvent[],
     subscriptionsBeforeCommit: CoreState["subscriptions"],
@@ -743,18 +676,11 @@ export class FacetHost {
 
   handle(name: string, spec?: FacetSpec): FacetHandle {
     const facetHandle = new FacetHandle((called) => {
-      // A person's view asks as a caller with no principal that names a person. Its call is
-      // held to the facet's person methods (`#callOn`), and is not counted
-      // (./facet-public-methods.ts).
       const caller = this.#deps.caller();
       const person = caller.principal ? undefined : caller.onBehalfOf?.principal;
-      // A first-party facet is the Worker's own code. Loaded code's `fetch` is told who asks by
-      // the call's caller, never by the Request that the calling code built.
       const itxExpressionSteps = firstPartyFacetClassOf(name)
         ? called
         : fetchStepsForLoadedCode(called, caller);
-      // A facet never answers a WebSocket: a socket a facet held would die with it, unseen by the
-      // parent (1006). Refused before the memo, so an upgrade materializes nothing.
       const [first] = itxExpressionSteps;
       if (
         Array.isArray(first) &&
@@ -766,11 +692,9 @@ export class FacetHost {
           "FACET_NO_UPGRADE",
           `facet "${name}": a facet answers RPC and plain HTTP, never a WebSocket — a socket terminates at the edge; reach the facet by itx expression`,
         );
-      // a `fetch` carries the mark alone, which names nobody
       const steps = itxExpressionSteps.map(itxExpressionStepName);
       const isFetch = steps[0] === "fetch";
       const callName = `${name}.${steps.join(".")}`.slice(0, 200);
-      // who asked, by the kernel's own record of this call
       const onBehalfOf = isFetch ? undefined : askerOf(caller, `${this.#deps.path}#${callName}`);
       const call = (cause: Cause | undefined) =>
         this.#callFacet(name, spec, itxExpressionSteps, {
@@ -797,7 +721,6 @@ export class FacetHost {
     return facetAddress.name;
   }
 
-  // Checked against no list, and no walk can land on it.
   async callFacetAsPlatform(
     facet: string | FacetHandle,
     itxExpressionSteps: ItxExpression,
@@ -811,7 +734,6 @@ export class FacetHost {
     return this.#callFacet(facetAddress.name, facetAddress.spec, itxExpressionSteps, { cause });
   }
 
-  // Facet stubs are non-transferable, so the walk happens where the stub lives.
   async #callFacet(
     name: string,
     spec: FacetSpec | undefined,
@@ -824,7 +746,6 @@ export class FacetHost {
         "itx.facets.get(name, spec?): name the facet; pass { source, className } to load and host it",
       );
     if (itxExpressionSteps.length === 0) throw new Error(`facet: name a method`);
-    // the core reduce answers at its facet-shaped address with a synthesized view: it is no facet
     if (name === CoreContract.slug) {
       if (spec) throw new Error(`"${name}" is the core reduce — never a facet name`);
       if (byPerson)
@@ -879,18 +800,14 @@ export class FacetHost {
       throw new Error(
         `facet "${name}" is first-party — hosted from this worker's own ${firstPartyClassName}, never a loaded source; call itx.facets.get("${name}") without a spec`,
       );
-    // First-party facets never offer a person view — refuse before starting the facet.
     if (firstPartyClassName && byPerson)
       throw codedError("FORBIDDEN", `facet "${name}": does not offer a person view`);
-    // a first-party class runs with the Worker's real env, so only where the host places it
     assertFacetPlacement(name, this.#deps.path);
     const facetStartupMemo = firstPartyClassName
       ? undefined
       : this.#facetStartupMemoFor(name, spec);
-    // a processor's read holds every commit acknowledged before it
     if (PROCESSOR_READS.has(itxExpressionStepName(itxExpressionSteps[0]) ?? ""))
       await this.#deps.deliveriesQueuedFor(name);
-    // a `fetch` carries the cause on its Request, the one channel a socket rides
     const [first, ...rest] = itxExpressionSteps;
     if (cause && Array.isArray(first) && first[0] === "fetch" && first[1] instanceof Request)
       itxExpressionSteps = [
@@ -904,7 +821,6 @@ export class FacetHost {
       const materialized = await this.#materialize(name, firstPartyClassName, facetStartupMemo, {
         platformStart: false,
       }).catch((error: unknown) => {
-        // as a birth's refused start does (`#start`): the code never ran in this incarnation
         if (errorCode(error) === "INVALID_INPUT" && !this.#materializedThisIncarnation.has(name))
           this.#forgetRan(name);
         throw error;
@@ -990,9 +906,6 @@ export class FacetHost {
     );
   }
 
-  // At most one retry on a replacement a peer put in place, and one restart for this call, so a
-  // single failure never becomes a restart per call in flight. A replacement can be good for exactly
-  // one call (seen on prd), so the second attempt may fail the same way.
   async #recover(
     name: string,
     firstPartyClassName: string | undefined,
@@ -1021,7 +934,6 @@ export class FacetHost {
         this.#abortFacetIfRunning(name, "platform failure at facet start — restarting");
         failedOn.retireLoadedIdentity?.();
         const restarts = this.restarts(name) + 1;
-        // written once the attempt ran, as its loaded identity is: nothing between abort and start
         owed.push(() => this.#deps.ctx.storage.kv.put(`facet:${name}:restarts`, restarts));
         console.warn({
           event: "facet.platform-failure-retry",
@@ -1060,14 +972,12 @@ export class FacetHost {
     );
   }
 
-  // A facet's class is minted only when it starts: a running one never touches the loader.
   async #materialize(
     name: string,
     firstPartyClassName: string | undefined,
     facetStartupMemo: FacetSpec | undefined,
     { platformStart }: { platformStart: boolean },
   ): Promise<MaterializedFacet> {
-    // `fedByPushes` is read as the class is minted, and never taken back while the facet runs.
     let codeId = this.#deps.deployId;
     let sharedFacet = false;
     const propsAtStart = () =>
@@ -1097,8 +1007,6 @@ export class FacetHost {
         (worker) => ({ worker }),
         (error: unknown) => ({ error }),
       );
-      // A live facet outlasts a name it cannot read right now (the platform failed the read, not the
-      // rule): it keeps the identity it has.
       const liveLoaderId = this.#liveFacetNames.has(name)
         ? this.#loaderIdByName.get(name)
         : undefined;
@@ -1129,16 +1037,12 @@ export class FacetHost {
           },
         );
         preparedLoaderId = loaderId;
-        // a deploy is other code to work in flight, even one that keeps the loaded identity
         codeId = JSON.stringify([this.#deps.deployId, loaderId]);
-        // A removal or reconfigure may have landed while that awaited: a stale call must neither
-        // resurrect a deleted facet as an orphan nor abort the newer one. The memo's identity is the check.
         if (this.#facetStartupMemoByName.get(name) !== memo)
           throw codedError(
             "NO_FACET",
             `facet "${name}" was deleted or reconfigured while its source resolved`,
           );
-        // a newer publication was installed meanwhile: the facet only moves forward
         if (worker.started) {
           if ((this.#namedWorkerStarted(name, memo)?.generation ?? 0) > worker.started.generation)
             return this.#materialize(name, firstPartyClassName, facetStartupMemo, {
@@ -1151,7 +1055,6 @@ export class FacetHost {
         const recordedLoaderId = this.#row<string>(`facet:${name}:loader-id`);
         const previousLoaderId = this.#loaderIdByName.get(name) ?? recordedLoaderId;
         this.#loaderIdByName.set(name, loaderId);
-        // a restart whose start failed leaves the facet stopped, and this call is its start
         let started = true;
         if (previousLoaderId && previousLoaderId !== loaderId) {
           console.info({
@@ -1303,8 +1206,6 @@ export class FacetHost {
     };
   }
 
-  // Only a manifest the platform vouches for counts, and a facet never loads a worker older than the
-  // one it last started under: two readers a publication apart would restart it back and forth.
   async #workerOf(name: string, memo: FacetSpec): Promise<FacetWorker> {
     if (!namesAWorker(memo))
       return {
@@ -1386,11 +1287,9 @@ export class FacetHost {
         ? callAsPersonArgs[3]
         : itxExpressionSteps;
     const invokeOnce = async (): Promise<unknown> => {
-      // Every step the walk went past holds a session onto the facet, and so this actor, until disposed.
       const rpcSessionsSteppedPast: unknown[] = [];
       const rawCall = (async () => {
         if (openCapabilities && !this.#openedGenerations.has(generation)) {
-          // Fast path: collapse `open(itx, root?)` + `callWithCause`/`callAsPerson` into a single DO RPC.
           if (openAndCall && callWithCauseArgs) {
             const [, cause, innerSteps, onBehalfOf, callerPath] = callWithCauseArgs;
             const value = await openAndCall(cause, innerSteps, onBehalfOf, callerPath);
@@ -1423,18 +1322,15 @@ export class FacetHost {
           )
         : rawCall;
       try {
-        // the label is built lazily: it prints the whole pushed batch
         return await withTimeout(
           call,
           watchdogMs,
-          // secret calls can carry material or operator credentials: never in a timeout message
           () =>
             name === "secret" ? 'facet "secret"' : `facet "${name}" ${print(itxExpressionSteps)}`,
         );
       } catch (error) {
         if (errorCode(error) === "TIMEOUT") {
           if (onTimeout === "leave")
-            // a late answer's disposer references the facet, so it is disposed when it comes
             void call.then(
               (answer) => (answer as Partial<Disposable> | undefined)?.[Symbol.dispose]?.(),
               () => {},
@@ -1457,8 +1353,6 @@ export class FacetHost {
     try {
       result = await invokeOnce();
     } catch (error) {
-      // If Cloudflare evicted and restarted the facet container underneath this generation,
-      // forget the opened flag and retry once so `open()` re-delivers capabilities.
       if (
         openCapabilities &&
         error instanceof Error &&
@@ -1485,7 +1379,6 @@ export class FacetHost {
     return result;
   }
 
-  // Synchronous, so nothing slips in between the checks.
   #facetStartupMemoFor(name: string, spec: FacetSpec | undefined): FacetSpec {
     let facetStartupMemo =
       this.#facetStartupMemoByName.get(name) ??
@@ -1493,7 +1386,6 @@ export class FacetHost {
     if (spec) {
       assertFacetSourceWithinCeiling(spec, `facet "${name}"`);
       const storedSpec = facetSpecOf(spec);
-      // replaced only when it changed: an unchanged spec keeps the loader's identity-keyed hash
       if (!facetStartupMemo || JSON.stringify(facetStartupMemo) !== JSON.stringify(storedSpec)) {
         this.#deps.ctx.storage.kv.put(`facet:${name}`, storedSpec);
         facetStartupMemo = storedSpec;
@@ -1501,8 +1393,6 @@ export class FacetHost {
       }
     }
     if (!facetStartupMemo) {
-      // A hosting row keeps no source in core state: recovered once from the durable log event that
-      // configured it.
       const row = Object.values(this.#deps.stream.coreReducedState.subscriptions).find(
         (candidate) => candidate.hostedFacet?.name === name,
       );
@@ -1577,9 +1467,6 @@ export class FacetHost {
     return generation;
   }
 
-  // The runtime aborts the facet it deletes, ending an unreleased call session on it `exception` with
-  // no line; the prd fault alarm reads that summary in this Durable Object as this deletion's. A
-  // facet with no class known never started from a memo here, so no runtime line names its class.
   #deleteFacet(name: string, className: string | undefined): void {
     if (name === CoreContract.slug)
       throw new Error(`"${name}" is the core reduce — always on, never a facet`);
@@ -1610,5 +1497,4 @@ export class FacetHost {
   }
 }
 
-// `normalizeControlEvent` parses the target at the append boundary, so every committed event has it.
 type SubscriptionConfiguredPayload = { name: string; target: ItxExpression | null };

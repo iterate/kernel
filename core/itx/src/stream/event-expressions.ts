@@ -1,18 +1,13 @@
-// Synchronous: the delivery loop checks a filter inside the commit hook, where it can't await.
 import jsonata from "@mmkal/jsonata/sync";
 import type { StreamEvent } from "iterate/stream/processor";
 import { z } from "zod";
 
 const EXPRESSION_MAX_CHARS = 1024;
-// Steps, not time: `Date.now()` doesn't move during a synchronous turn on Workers.
 const EVALUATION_MAX_STEPS = 10_000;
 
-// Expressions are a mind's code in an isolate other minds share. Path steps read inherited
-// properties, so a name on Object.prototype (or $eval/$lookup building one) could pollute it.
 const NAMES_ON_OBJECT_PROTOTYPE: ReadonlySet<unknown> = new Set(
   Object.getOwnPropertyNames(Object.prototype),
 );
-// Regular expressions, ranges and $pad can do unbounded work in one step the step limit can't see.
 const FORBIDDEN_FUNCTIONS: ReadonlySet<unknown> = new Set(["eval", "lookup", "pad"]);
 
 function describeForbiddenNode(node: object, seen = new Set<object>()): string | undefined {
@@ -30,7 +25,6 @@ function describeForbiddenNode(node: object, seen = new Set<object>()): string |
   return undefined;
 }
 
-// JSONata throws plain objects with a message, not Errors.
 const messageOf = (error: unknown): string => (error as Error)?.message || String(error);
 
 let stepsLeft = 0;
@@ -57,19 +51,16 @@ export function compileEventExpression(text: string): jsonata.Expression {
     throw new Error(
       `the expression ${JSON.stringify(text)} may not use ${forbidden}: it runs in the platform's isolate`,
     );
-  // JSONata's own hook, called on every step. Its typings only allow string keys.
   expression.assign(Symbol.for("jsonata.__evaluate_entry") as unknown as string, countStep);
   if (compiledExpressions.size >= 500) compiledExpressions.clear();
   compiledExpressions.set(text, expression);
   return expression;
 }
 
-// Compiled again inside the `try`: a later deploy may forbid what the row's configuring allowed.
 function evaluate(text: string, event: StreamEvent): { value: unknown } | { error: Error } {
   try {
     const expression = compileEventExpression(text);
     stepsLeft = EVALUATION_MAX_STEPS; // safe as a global: the evaluation is synchronous, so nothing else runs before it ends
-    // A fresh scope: rows share compiled expressions, so a top-level `$x := …` must not leak.
     return { value: expression.evaluate(event, {}) };
   } catch (error) {
     return {
@@ -88,8 +79,6 @@ export function evaluateFilter(
   return { passes: answer.value === true };
 }
 
-// Parsing builds a fresh JSON object: it drops the extra properties JSONata puts on a sequence and
-// refuses a function.
 const CopyPayload = z.record(z.string(), z.json());
 
 export function evaluatePayload(

@@ -59,8 +59,6 @@ export function contextReach(args: {
       args.ctx.waitUntil(stubOf(path).recordLoopLimit(cause, message)),
     snapshotOf,
     heldSnapshotOf: (path: string) => ruleSnapshots.held(nameOf(path)),
-    // Kept alive: a read that its request does not wait for must still answer, because the next
-    // call of this ctx takes the read that is under way, and every request its snapshot.
     snapshotAhead: (path: string) =>
       args.ctx.waitUntil(snapshotOf(path).catch(() => undefined)),
     located: (path: string, expression: ItxExpression, callArgs: unknown[], caller: Caller) => {
@@ -73,7 +71,6 @@ export function contextReach(args: {
         path,
         () => ambient().delivery,
       ).catch((error: unknown) => {
-        // the table that the context answered in place of running the call
         if (error instanceof StaleTable && error.table)
           ruleSnapshots.put(nameOf(path), error.table, sentAt);
         throw error;
@@ -86,7 +83,6 @@ export function contextReach(args: {
       vouched: boolean,
       byConfigRow?: boolean,
     ) => {
-      // Read per call: a row's target is resolved once and called for each delivery.
       const cause = () => {
         const now = ambient().cause;
         return now && hops ? crossingOneMore(now, path, hops) : now;
@@ -97,7 +93,6 @@ export function contextReach(args: {
         itxEntrypoint: (config, visitor, loadedByConfig) =>
           itxEntrypointFor(args.ctx, nameOf(path), config, visitor, undefined, loadedByConfig),
         invoke: (call) => loadedCodeAt(path, cause())(call),
-        // The producer runs as the loaded code of the context whose rule names it, not of `path`.
         namedWorker: async (source) => {
           const { at, spec, vouched } = await resolverAt(path, cause()).namedWorker(source);
           return { spec, vouched, invoke: (call) => loadedCodeAt(at, cause())(call) };
@@ -128,12 +123,7 @@ export function statelessResolverFor(args: {
     ctx: args.ctx,
   });
   const context = reach.contextOf;
-  // Root (`/`) is the mind's config/router, never an agent with a watched live activity stack:
-  // skip `reportActivity` RPCs to `/` entirely so router/config calls never spam the root DO.
   const trackActivities = path !== "/";
-  // Ordered per-resolver delivery so a fast `pop` never overtakes its preceding `push`. Best-effort
-  // and rollover-safe: an awake context running an older release during a deploy lacks the method
-  // and ignores it cleanly.
   let activityReportChain: Promise<unknown> = Promise.resolve();
   const sendActivityReport = (report: ContextActivityReport) => {
     const contextName = DurableObjectNameCodec.stringify(path);
@@ -147,8 +137,6 @@ export function statelessResolverFor(args: {
       sendActivityReport({ kind: "push", entry, createdAt }),
     pop: (key: string) => sendActivityReport({ kind: "pop", key }),
   };
-  // No `connections`: a resolver lives one round trip, so a connector root is sent to the
-  // context, whose residency holds and releases them.
   const resolverUnder = (callerNow: Caller): ItxExpressionResolver => {
     const build = (): Record<string, unknown> => ({
       ...buildPortableBuiltIns({
@@ -183,8 +171,6 @@ export function statelessResolverFor(args: {
     });
     return resolver;
   };
-  // The library's hops go as the platform's (no `app`). Cast: InvokeHandle's declared type lacks
-  // the dotted members its prototype fallback serves.
   const { app: _loadedCode, ...libraryCaller } = caller;
   const libraryItx = new InvokeHandle((steps) =>
     resolverUnder({ ...libraryCaller, libraryHop: true }).invoke(["itx", ...steps]),

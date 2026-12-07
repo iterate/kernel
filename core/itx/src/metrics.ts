@@ -1,5 +1,3 @@
-// Indexed by path so a busy context cannot crowd a quiet one out of the sample. Queries read the
-// blobs by position, so the layout only grows at the end.
 export function metrics(
   dataset: Pick<AnalyticsEngineDataset, "writeDataPoint"> | undefined,
   path: string,
@@ -12,7 +10,6 @@ export function metrics(
         doubles: Array.isArray(value) ? value : [value],
       });
     } catch (error) {
-      // past an invocation's 250 data points `writeDataPoint` throws, and the point is lost
       if (droppedDataPointWarned) return;
       droppedDataPointWarned = true;
       console.warn({

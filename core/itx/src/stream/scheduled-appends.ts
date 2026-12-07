@@ -5,7 +5,6 @@ const keyPart = z.string().min(1);
 const normalizedKey = keyPart
   .max(200, "normalized schedule key exceeds 200 characters")
   .refine((value) => !(value in Object.prototype));
-// Scope is naming, not access control: the context-wide API can inspect and cancel every schedule.
 export const ScheduleKey = z
   .union([keyPart, z.tuple([keyPart, keyPart])])
   .transform((value) => (typeof value === "string" ? value : JSON.stringify(value)))
@@ -14,7 +13,6 @@ export const ScheduleReceipt = z.object({
   key: normalizedKey,
   scheduledAtOffset: z.number().int().positive(),
 });
-// After the epoch: the native alarm refuses a time at or before it (and clamps a past one to now).
 const instant = z.iso
   .datetime({ offset: true })
   .refine((value) => Date.parse(value) > 0, "invalid instant");
@@ -23,8 +21,6 @@ const delay = z
   .int()
   .min(0)
   .max(365 * 24 * 60 * 60 * 1000);
-// A scheduled resume must not release a paused stream. The platform's own records are refused by
-// `normalizeControlEvent` (core-processor.ts), which runs over every scheduled event.
 const operatorControlEvents = new Set([
   "events.iterate.com/itx/paused",
   "events.iterate.com/itx/resumed",
@@ -43,7 +39,6 @@ const EventBody = z.strictObject({
   metadata: z.record(z.string(), z.json()).optional(),
 });
 
-// Bounded so the core checkpoint and its live-state updates stay small.
 export const ScheduledAppendInput = z
   .strictObject({
     key: ScheduleKey,
@@ -80,7 +75,6 @@ export type ScheduledAppend = z.output<typeof ScheduledAppendInput> & {
   failure?: { error: string; offset: number };
 };
 
-// Pure: replay never reads the clock. Payloads were parsed by `normalizeControlEvent` before storage.
 export function reduceScheduledAppends(
   schedules: Record<string, ScheduledAppend>,
   event: StreamEvent,

@@ -1,23 +1,7 @@
-// handoff.ts — Advisory W3C traceparent handoff and bounded remote-actor frames across fetch,
-// globalOutbound, Workers RPC, and Cap'n Web.
 import * as cloudflareWorkers from "cloudflare:workers";
 import type { Caller } from "./caller.ts";
 import { newChain, type Cause } from "./cause.ts";
 
-export type TraceContext = {
-  /** Validated inbound W3C traceparent from an external actor/client (attribute only). */
-  readonly remoteTrace?: string;
-  /** Optional W3C tracestate (ASCII, <= 512 bytes), kept only beside a valid traceparent. */
-  readonly tracestate?: string;
-};
-
-/** Advisory wire subset accepted over Cap'n Web (`withContext(wire)`). Never touches authority. */
-export type WireContext = {
-  readonly traceparent?: string;
-  readonly tracestate?: string;
-};
-
-/** Clock-skew-free tracing frame reported by any external actor (iframe, browser, ESP32, HA). */
 export type RemoteFrame = {
   readonly name: string;
   readonly startOffsetMs: number;
@@ -33,14 +17,12 @@ export type SanitizedRemoteFrames = {
 };
 
 const TRACEPARENT_RE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/;
-const PRINTABLE_ASCII_RE = /^[\x20-\x7e]+$/;
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-/** Validates a W3C `traceparent` string, rejecting malformed or all-zero trace/span IDs. */
-export function parseTraceparent(
+function parseTraceparent(
   raw: unknown,
 ): { traceparent: string; traceId: string; spanId: string; traceFlags: string } | undefined {
   if (typeof raw !== "string") return undefined;
@@ -54,7 +36,6 @@ export function parseTraceparent(
   return { traceparent: trimmed, traceId: traceId!, spanId: spanId!, traceFlags: traceFlags! };
 }
 
-/** Formats a Cloudflare Workers `SpanContext` into a valid W3C `traceparent`, or undefined if unsampled/zero. */
 export function formatTraceparent(
   spanContext: { traceId?: string; spanId?: string; traceFlags?: number } | null | undefined,
 ): string | undefined {
@@ -63,7 +44,6 @@ export function formatTraceparent(
   return parseTraceparent(`00-${spanContext.traceId}-${spanContext.spanId}-${flags}`)?.traceparent;
 }
 
-/** Reads the active Cloudflare Workers span context as a W3C `traceparent`, when available. */
 export function activeTraceparent(): string | undefined {
   try {
     const span = cloudflareWorkers.tracing?.getActiveSpan?.();
@@ -73,45 +53,12 @@ export function activeTraceparent(): string | undefined {
   }
 }
 
-/** THE CAUSE OF A HOST REQUEST: its chain begins at the host, whether a trace samples it or not,
- *  and a sampled one carries the request's trace id. Loaded code's calls run in traces of their
- *  own (a loaded Worker's spans are dropped, and Cloudflare's tracing takes no parent), so each
- *  span of theirs is stamped with the id that finds the request (`stampActiveSpan`). */
 export function withRequestTrace(cause: Cause | undefined, origin = "a request"): Cause {
   const begun = cause ?? newChain(origin);
   const trace = activeTraceparent()?.split("-")[1];
   return trace ? { ...begun, trace } : begun;
 }
 
-/** Extracts ONLY a valid W3C `traceparent` (and optional `tracestate` when `traceparent` is valid). */
-export function sanitizeWireContext(input: unknown): WireContext {
-  if (!isPlainRecord(input)) return {};
-  const parsed = parseTraceparent(input.traceparent);
-  if (!parsed) return {};
-  const tracestate =
-    typeof input.tracestate === "string" &&
-    input.tracestate.length > 0 &&
-    input.tracestate.length <= 512 &&
-    PRINTABLE_ASCII_RE.test(input.tracestate)
-      ? input.tracestate
-      : undefined;
-  return { traceparent: parsed.traceparent, tracestate };
-}
-
-/** Merges an untrusted `WireContext` into a `Caller` without ever touching authority fields. */
-export function mergeWireContextIntoCaller(caller: Caller, input: unknown): Caller {
-  const wire = sanitizeWireContext(input);
-  if (!wire.traceparent) return caller;
-  return {
-    ...caller,
-    trace: {
-      remoteTrace: wire.traceparent,
-      tracestate: wire.tracestate || caller.trace?.tracestate,
-    },
-  };
-}
-
-/** Bounds and prefixes untrusted tracing frames from any external actor (iframe, ESP32, HA, CLI). */
 export function sanitizeRemoteFrames(raw: unknown): SanitizedRemoteFrames {
   if (!Array.isArray(raw)) return { frames: [], dropped: 0, busyMs: 0 };
   const frames: RemoteFrame[] = [];
@@ -161,8 +108,6 @@ export function sanitizeRemoteFrames(raw: unknown): SanitizedRemoteFrames {
   return { frames, dropped, busyMs: Math.round(busyMs * 1000) / 1000 };
 }
 
-/** Unwraps `{ __iterateRemoteFrames, result }` ONLY from plain JSON objects.
- *  Never triggers Proxy traps (`in` / `get`) on Cap'n Web stubs, Workers RPC stubs, or host objects. */
 export function unwrapRemoteFrames(
   raw: unknown,
 ): { frames: unknown[]; result: unknown } | undefined {
@@ -174,7 +119,6 @@ export function unwrapRemoteFrames(
   return { frames: envelope.__iterateRemoteFrames, result: envelope.result };
 }
 
-/** Attaches W3C `traceparent` to an outbound Request unless already set or a WebSocket upgrade. */
 export function requestWithTraceparent(request: Request, traceparent: string | undefined): Request {
   if (!traceparent || request.headers.has("traceparent") || request.headers.has("upgrade")) {
     return request;
@@ -184,7 +128,6 @@ export function requestWithTraceparent(request: Request, traceparent: string | u
   return new Request(request, { headers });
 }
 
-/** Stamps non-PII handoff metadata onto the currently active Cloudflare Workers span. */
 export function stampActiveSpan(path: string, caller?: Caller): void {
   try {
     const span = cloudflareWorkers.tracing?.getActiveSpan?.();
@@ -204,11 +147,9 @@ export function stampActiveSpan(path: string, caller?: Caller): void {
                 : "anonymous";
       if (caller.cause?.chain) attrs["iterate.cause_chain"] = caller.cause.chain.slice(0, 128);
       if (caller.cause?.depth !== undefined) attrs["iterate.cause_depth"] = caller.cause.depth;
-      if (caller.trace?.remoteTrace) attrs["iterate.remote_trace"] = caller.trace.remoteTrace;
       if (caller.cause?.trace) attrs["iterate.request_trace"] = caller.cause.trace;
     }
     span.setAttributes(attrs);
   } catch {
-    // Active span stamping is best-effort observability and must never break a call.
   }
 }

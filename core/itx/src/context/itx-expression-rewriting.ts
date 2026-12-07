@@ -1,5 +1,3 @@
-// The platform's own spellings are rooted at `itx.builtins`, so a user's row at `itx.facets` or
-// `itx.rpcStubs` redirects the user's calls and nothing else.
 import {
   codedError,
   errorCode,
@@ -40,8 +38,6 @@ import { withVerbRules } from "./carried-verb-rules.ts";
 import { calledNameOf, heldVerbOf, rulesWithRowsUnder, withheldAct } from "./held-verbs.ts";
 import { SNAPSHOT_REREADS, StaleTable, type RuleSnapshot } from "./rule-snapshots.ts";
 
-// Apart from the scope on purpose: the core reduce and the DO's `list()` read it, and neither may
-// import the scope. built-ins.ts asserts these keys and `keyof BuiltInScope` are the same set.
 const BUILT_IN_ROOT_DESCRIPTIONS = {
   whoami: "who this context is: `itx.whoami()` → { path }",
   fetchRoutes:
@@ -77,8 +73,6 @@ const BUILT_IN_ROOT_DESCRIPTIONS = {
 
 export type BuiltInRoot = keyof typeof BUILT_IN_ROOT_DESCRIPTIONS;
 
-// A context's own roots, implicit in every context: nothing else could `append` or `abort` mean at
-// `/agents/x`. Every other root is implicit at the mind root only.
 const CONTEXT_ROOTS = [
   "whoami",
   "append",
@@ -99,8 +93,6 @@ const CONTEXT_ROOTS = [
   "run",
 ] as const satisfies readonly BuiltInRoot[];
 
-// A security surface: a root belongs here only if it answers identically at every context of a
-// mind but for whom it names as the caller.
 const PORTABLE_ROOTS = ["fetch"] as const satisfies readonly BuiltInRoot[];
 
 function roots() {
@@ -146,17 +138,14 @@ export function implicitRootsAt(path: string): ReadonlySet<string> {
   return path === "/" ? roots().builtIn : roots().context;
 }
 
-// A `null` target is a mask: the row matches like any other and refuses the call.
 export type ItxExpressionRewriteRule = {
   match: ItxExpressionPrefix;
   target: ItxExpression | null;
   description?: string;
-  // The grant that lent the row's stub (`RewriteRuleConfigured.lentBy`): a mask has none.
   lentBy?: string;
   byConfig?: true;
 };
 
-// Every context that resolves through the table reads a rule's target in a snapshot.
 export const SOURCE_MAX_CHARS = 1 << 20;
 
 const PROXY_VERBS: readonly string[] = ["invoke", "provide", "subscribe"];
@@ -200,7 +189,6 @@ function matchItxExpressionPrefix(
 const pinnedArgCount = (match: ItxExpressionPrefix): number =>
   match.reduce<number>((n, step) => n + (Array.isArray(step) ? step.length - 1 : 0), 0);
 
-// A mask row competes like any other.
 function pickItxExpressionRewriteRule(
   rules: readonly ItxExpressionRewriteRule[],
   call: ItxExpression,
@@ -257,24 +245,15 @@ function fillItxExpressionHoles(
   );
 }
 
-/** A RULE'S VERB AS A CALL WHOSE ARGUMENTS ARE NOT KNOWN: the name, called with a hole. A row whose
- *  target has an `@` resolves a name only when it is called, and puts the call's arguments where
- *  the `@` is. Resolved this way, the target keeps what the row pins and has the hole where the
- *  arguments go, which is what a call is compared against (./held-verbs.ts). */
 function verbWithAHole(verb: ItxExpression): ItxExpression {
   const last = verb.at(-1);
   return typeof last === "string" ? [...verb.slice(0, -1), [last, { "@": true }]] : verb;
 }
 
-/** WHAT A RULE'S VERB IS: the name as it resolves, or, when its row fills in the call's arguments,
- *  the call with the hole in it. `called` is the name resolved as a call with a hole. A row with no
- *  `@` only hands the arguments on, so `called` is then `name` called with the hole and no more:
- *  the name is the verb. Any other `called` has what the row pins around the hole. */
 function filledInOrName(
   name: ItxExpression | null,
   called: ItxExpression | null,
 ): ItxExpression | null {
-  // The cast: `mergeHoleKept` changes objects among a call's arguments only, so steps stay steps.
   const withHole = called && (called.map(mergeHoleKept) as ItxExpression);
   if (!name || !called) return withHole || name;
   const last = name.at(-1);
@@ -285,13 +264,9 @@ function filledInOrName(
   return jsonEqual(called, handedOn) ? name : withHole;
 }
 
-/** A `...@` of a row merges the argument's keys into its own object. Read with the hole as the
- *  argument (`verbWithAHole`), that object holds the hole's one key, `"@"`, beside the row's keys:
- *  it is written back as the `...@` it was, so the call is still one with a hole. */
 function mergeHoleKept(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(mergeHoleKept);
   if (!(value instanceof Object) || isItxExpressionHole(value)) return value;
-  // The cast: an object that is no list, off a parsed expression, so its keys are strings.
   const { "@": hole, ...pinned } = value as Record<string, unknown>;
   const kept = Object.fromEntries(Object.entries(pinned).map(([k, v]) => [k, mergeHoleKept(v)]));
   return hole === true ? { ...kept, [ITX_EXPRESSION_MERGE_KEY]: true } : kept;
@@ -315,8 +290,6 @@ function applyItxExpressionRewriteRule(
     : [...target, ["", ...unpinnedArgs], ...stepsAfterMatch];
 }
 
-// `rules` is a thunk, read at most once and not at all when the call is already builtins-rooted:
-// a fixed-point dispatch never materializes the table.
 export function resolveItxExpression(
   rules: () => readonly ItxExpressionRewriteRule[],
   call: ItxExpression,
@@ -336,8 +309,6 @@ export function resolveItxExpression(
     const implicit = current[0] === "itx" && !!root && implicitRoots.has(root);
     const winner =
       current[0] === "itx" ? pickItxExpressionRewriteRule((rulesList ||= rules()), current) : null;
-    // A bare row with a target yields to an implicit row (the context's own log stays its own under
-    // a parent link); a bare null yields to nothing: one row denies all.
     const yields = !!winner && winner.rule.match.length === 1 && !!winner.rule.target && implicit;
     if (winner && !yields) {
       if (!winner.rule.target)
@@ -374,7 +345,6 @@ export function fixedPointOf(
   }
 }
 
-// Answered by a resolver that speaks for that context, where the call is, never by a call to it.
 const IDENTITY_ROOTS: ReadonlySet<string> = new Set(["whoami"]);
 
 export function entersOwnRoot(call: ItxExpression): boolean {
@@ -388,8 +358,6 @@ export function entersOwnRoot(call: ItxExpression): boolean {
   );
 }
 
-/** Whether the call's root is one that a resolver builds wherever it runs: `fetch`, and each root
- *  of the host's. A host's root of every context (`url`) is such a root and an own root both. */
 export function entersPortableRoot(call: ItxExpression): boolean {
   return roots().portable.has(itxExpressionStepName(withoutBuiltIns(call)[0]) || "");
 }
@@ -397,8 +365,6 @@ export function entersPortableRoot(call: ItxExpression): boolean {
 const withoutBuiltIns = (call: ItxExpression): ItxExpression =>
   isBuiltInsRooted(call) ? call.slice(2) : call.slice(1);
 
-// Only the platform writes a config pointer, so a spec reached through it is the platform's and its
-// manifest counts.
 function runsThePublishedConfig(
   rules: readonly ItxExpressionRewriteRule[],
   fixedPoint: ItxExpression,
@@ -435,8 +401,6 @@ function workerGetStepOfConfigRule(
   return { cd, getStep };
 }
 
-// The target is stored parsed: it may carry a whole facet source, which the reduce must never
-// re-parse through the string codec (its 2 KiB cap).
 export function normalizeRewriteRuleConfigured(
   payload: RewriteRuleConfigured & { ifTarget?: ItxExpressionInput | null },
 ): {
@@ -493,8 +457,6 @@ export function normalizeRewriteRuleConfigured(
       "FACET_SOURCE_TOO_LARGE",
       `a rewrite rule's target is ${chars} chars, over the ${SOURCE_MAX_CHARS}-char ceiling — every context that resolves through this table reads it in a snapshot: load the source from a producer expression with a cacheKey`,
     );
-  // `ifTarget` is normalized as `target` is: the reduce compares it with the stored parsed target,
-  // so a string `ifTarget` would never match.
   if (!("ifTarget" in payload))
     return { match: matchPrefix, target: targetExpression, ...description, ...lender };
   // oxlint-disable-next-line iterate/simple-truthiness-check -- a PRESENT key with an undefined value (reachable over capnweb, never JSON) is malformed and refused loudly here; folding it into the null sentinel would silently turn a handle's undo into a mask-lift
@@ -508,8 +470,6 @@ export function normalizeRewriteRuleConfigured(
   return { match: matchPrefix, target: targetExpression, ...description, ...lender, ifTarget };
 }
 
-// Yes when it removes or changes a name that already answered here; no when it only adds a new name
-// or changes a description. A name re-added while its removal's fence is pending waits it out.
 export function rulesChangeNeedsCommitWait(
   before: Readonly<Record<string, ItxExpressionRewriteRule>>,
   after: Readonly<Record<string, ItxExpressionRewriteRule>>,
@@ -523,8 +483,6 @@ export function rulesChangeNeedsCommitWait(
       !jsonEqual(old.target, after[key].target) ||
       (old.byConfig && !after[key].byConfig),
   );
-  // A new row takes only what already answered here: a bare null takes every implicit row, a bare
-  // link only names that answered nothing, any other row the calls its match claims.
   const rulesBefore = Object.values(before);
   return (
     changed ||
@@ -539,8 +497,6 @@ export function rulesChangeNeedsCommitWait(
   );
 }
 
-// A row whose target lives in this context is not taken away: an older snapshot sends the call
-// here, where the live table resolves it. Nor is a mask, which answered nothing.
 export function namesTakenAway(
   before: Readonly<Record<string, ItxExpressionRewriteRule>>,
   after: Readonly<Record<string, ItxExpressionRewriteRule>>,
@@ -554,8 +510,6 @@ export function namesTakenAway(
     .map(([, old]) => old.match);
 }
 
-// Decided against one frozen table, so the answer never depends on the order rows were configured.
-// A fetch route goes with its stub: a dangling route still takes its host (a 404 for every visitor).
 export function rowsNamingRpcStub(args: {
   rpcStubKey: string;
   rules: readonly ItxExpressionRewriteRule[];
@@ -584,8 +538,6 @@ export function rowsNamingRpcStub(args: {
     return !afterwards || names(afterwards);
   };
   return {
-    // a compare-and-set: a `provide` that lands at the same match in the detach window owns the row
-    // with a different target, and is left untouched
     ruleUnsets: unsetRules.map((rule) => ({
       match: rule.match,
       ifTarget: rule.target!,
@@ -599,12 +551,9 @@ export function rowsNamingRpcStub(args: {
   };
 }
 
-// Loaded code's input, or a row's target, is walled as it will resolve: never the fixed point, and
-// a signing secret only at the mind root. A producer is walled at the context the walk reached.
 function admitLoadedCodeExpression(
   expression: ItxExpression,
   from: string,
-  // the published config's own call: the rows it carries are its own to write (`admitRowsOfCall`)
   rowsAreTheConfigs = false,
 ): void {
   let at = from;
@@ -617,7 +566,6 @@ function admitLoadedCodeExpression(
       );
     if (Array.isArray(step))
       for (const arg of step.slice(1)) {
-        // a receiver that verifies a signature trusts the event as the whole mind's
         if (at !== "/" && typeof arg === "object" && !!arg && "signingSecret" in arg)
           throw codedError(
             "FORBIDDEN",
@@ -628,11 +576,6 @@ function admitLoadedCodeExpression(
           if (sourceExpression && namesAWorker(arg)) admitWorkerName(sourceExpression);
           else if (sourceExpression) admitLoadedCodeExpression(sourceExpression, at);
         }
-        // A ROW IN A CALL'S ARGUMENTS IS A ROW. A row's target such as
-        // `itx.append({ type: rewrite-rule-configured, payload: … })` writes that row when the
-        // row runs. So the row is checked here, where loaded code names it: in an event, in a
-        // list of events, or in a schedule's. A row that is made only when the row runs is
-        // checked then (`admitRowsOfCall`).
         if (!rowsAreTheConfigs) for (const event of rowEventsIn(arg)) admitLoadedCodeRow(event, at);
       }
     if (Array.isArray(step) && step[0] === "cd" && typeof step[1] === "string")
@@ -640,14 +583,9 @@ function admitLoadedCodeExpression(
   }
 }
 
-/** The events of the kernel's own namespace in a call's argument, however deep: each may be a row
- *  (`admitLoadedCodeRow` says which types are). */
 function rowEventsIn(arg: unknown, depth = 0): { type: string; payload?: unknown }[] {
   if (!(typeof arg === "object" && !!arg) || depth > 8) return [];
-  // Bytes have an entry for each byte, and no event: a 3 MB file in a call cost four seconds and
-  // several hundred MB of the isolate that every script shares (6 Dec 2026).
   if (ArrayBuffer.isView(arg)) return [];
-  // the argument's fields by name: whatever it is, an event has a `type` that is a string
   const fields = new Map<string, unknown>(Object.entries(arg));
   const type = fields.get("type");
   const own =
@@ -659,10 +597,6 @@ function rowEventsIn(arg: unknown, depth = 0): { type: string; payload?: unknown
 
 type WorkerSpecShape = { source?: unknown; cacheKey?: unknown };
 
-// A `source` names or produces a worker only as an itx expression: the resolver reaches nothing
-// from any other root, and every host reads a source through it. Anything else under a `source`
-// key is the callee's own data, such as the page script of CDP's
-// `Page.addScriptToEvaluateOnNewDocument({ source })`, and no host can load it as a worker.
 function workerSourceExpressionOf(source: ItxExpressionInput): ItxExpression | null {
   try {
     const expression = normalizedItxExpression(source);
@@ -678,14 +612,11 @@ const isSourceSpec = (arg: unknown): arg is WorkerSpecShape & { source: ItxExpre
   "source" in arg &&
   (typeof arg.source === "string" || Array.isArray(arg.source));
 
-// An empty source expression names no worker. The wall and every host read a spec by this alone.
 export const namesAWorker = <Spec extends WorkerSpecShape>(
   spec: Spec,
 ): spec is Spec & { source: ItxExpressionInput } =>
   !spec.cacheKey && (typeof spec.source === "string" || Array.isArray(spec.source));
 
-// A name only reads rules, so the worker it names, and the authority its producer runs with, are
-// what a rule says, never what the name spells.
 function admitWorkerName(name: ItxExpression): void {
   for (const step of name.slice(1)) {
     const readsRules =
@@ -700,10 +631,6 @@ function admitWorkerName(name: ItxExpression): void {
   }
 }
 
-// Otherwise a jail granted `itx.append` would write itself `itx.x ⇒ itx.builtins.cd('/').x`. A
-// removal is refused: it hands the name back to what lies beneath, a jail's null or a parent link.
-// An ingress row is a row too: its target answers the next request on the mind's hosts, as the
-// person who makes that request, so loaded code names no built-in there either.
 export function admitLoadedCodeRow(
   event: { type: string; payload?: unknown },
   landsAt: string,
@@ -731,24 +658,16 @@ export function admitLoadedCodeRow(
     );
   const target = payload?.target;
   if (!target) return;
-  // a live object is checked when it is lent; a copy target's path may be anywhere in the mind
   if (typeof target !== "string" && !Array.isArray(target)) return;
   const expression = normalizedItxExpression(target as ItxExpressionInput, { holes: true });
   if (isOwnLendRow(event, expression)) return;
   admitLoadedCodeExpression(expression, landsAt);
 }
 
-/** THE ONE ROW AT A LENT STUB THAT LOADED CODE WRITES: the row that `provide` and `subscribe`
- *  write for it when it lends a live object (../iterate-context.ts). A rule whose target is the
- *  stub under the rule's own match, or a subscription whose target is the stub under its own
- *  name: the `get` and its one key, with nothing after it. A stub under any other key is another
- *  lender's, which this context's rows may keep from its code; and an ingress row is written by
- *  neither verb. */
 function isOwnLendRow(event: { type: string; payload?: unknown }, target: ItxExpression): boolean {
   const lent = builtInsGetStep(target, "rpcStubs");
   if (!lent || lent.length !== 2 || target.length !== 4) return false;
   const [, key] = lent;
-  // the row's fields by name: a row that loaded code wrote may hold anything
   const fields = new Map<string, unknown>(Object.entries(Object(event.payload)));
   if (event.type === "events.iterate.com/itx/subscription-configured") {
     const name = fields.get("name");
@@ -758,24 +677,12 @@ function isOwnLendRow(event: { type: string; payload?: unknown }, target: ItxExp
   const match = fields.get("match");
   if (typeof match !== "string" && !Array.isArray(match)) return false;
   try {
-    // as `provide` makes the key: one spelling for every spelling of the match
     return key === canonicalItxExpressionPrefix(match);
   } catch {
     return false;
   }
 }
 
-/** WHOSE ROWS ARE CHECKED: loaded code's, and those of a call that runs a stored row's target
- *  (`Caller.runsRow`). Loaded code may have written the row that runs, and the check on each row
- *  it writes does not see what two rows make together: a rule with a hole, and a call that fills
- *  it, are a row with a built-in target only when the call runs. No check of spellings closes
- *  that, so the row is checked here, where it is written.
- *
- *  THE PUBLISHED CONFIG'S OWN ROWS ARE NOT (`Caller.config`): the config is the mind's own code,
- *  and a row with a built-in target is how it builds a jail whose names reach exactly what it
- *  grants, `itx.cloud2.state ⇒ itx.builtins.cd('/').config.cloud2(id, 'state', @)` under a bare
- *  `itx ⇒ null`. A script it runs, a worker it loads, and the jail's own code are other callers,
- *  and are checked. A row the config writes when one of its rows runs is checked too. */
 export function admitRowsOfCall(
   caller: Caller,
   events: readonly { type: string; payload?: unknown }[],
@@ -785,8 +692,6 @@ export function admitRowsOfCall(
   for (const event of events) admitLoadedCodeRow(event, landsAt);
 }
 
-// While a context's table holds its bare `itx ⇒ null`, only a member's session (a principal) may
-// re-point or remove it: anything else would bring back `cd`, and with it the whole mind.
 export function refuseLiftingAJail(
   events: readonly StreamEventInput[],
   rules: Readonly<Record<string, ItxExpressionRewriteRule>>,
@@ -804,7 +709,6 @@ export function refuseLiftingAJail(
   }
 }
 
-// A bare `itx ⇒ cd(<self>)` row is a loop no depth budget can see: every hop is a fresh resolve.
 export function refuseSelfLoopRow(
   row: { match: ItxExpression; target: ItxExpression | null },
   ownPath: string,
@@ -853,12 +757,8 @@ export function rpcStubKeysNamed(args: {
   return keys;
 }
 
-// Also how many bare links `rewriteRules.list()` follows: a list that stopped sooner would leave out
-// names a call from the same context reaches.
 export const REWRITE_BUDGET = 32;
 
-// Behind a bare row that hops (`itx ⇒ itx.builtins.cd(path)`), that context's list minus what this
-// one's rows claim. A bare null denies all: nothing implicit, nothing inherited.
 export async function describeRewriteRules(args: {
   rules: readonly ItxExpressionRewriteRule[];
   implicitRoots: ReadonlySet<string>;
@@ -915,8 +815,6 @@ export async function describeRewriteRules(args: {
     return rows;
   const there = resolveContextPath(ownPath, cdStep[1]);
   if (there === ownPath) return rows;
-  // An inherited row is shown iff a call spelled like it would reach that context: the most specific
-  // own row claiming it is the link itself, and the link yields to no implicit row here.
   const forwarded = (spelling: string): boolean => {
     if (spelling === "itx") return false;
     let call: ItxExpression;
@@ -936,11 +834,9 @@ export async function describeRewriteRules(args: {
 type ResolverReach = {
   recordLoopLimit: (path: string, cause: Cause, message: string) => void;
   snapshotOf: (path: string) => Promise<Pick<RuleSnapshot, "rules" | "readAt" | "expiresAt">>;
-  /** The snapshot last read of a context's table, ended or not, when one is kept. */
   heldSnapshotOf?: (
     path: string,
   ) => Pick<RuleSnapshot, "rules" | "version" | "readAt" | "expiresAt"> | undefined;
-  /** A read of a context's table that this call does not wait for, and that still answers. */
   snapshotAhead?: (path: string) => void;
   located: (
     path: string,
@@ -957,13 +853,6 @@ type ResolverReach = {
   ) => unknown;
 };
 
-// THE TABLES THAT A CALL'S ROUTE READ ARE READ TOGETHER THE NEXT TIME. A route reads one table to
-// learn whose table is next, so a call through three contexts waited for three reads, one after
-// the other, whenever their snapshots had ended: the caller's, the root's, then a context's that
-// the read wakes. A route begins the reads its last one made, by where it starts and its first
-// step, and then routes as before: each hop takes the read that is under way (`ruleSnapshots`),
-// and a table the route no longer crosses was read for nothing. A snapshot lasts from when its
-// read was sent, as before.
 const tablesCrossed = new Map<string, readonly string[]>();
 
 function rememberCrossed(crossing: string, paths: readonly string[]): void {
@@ -980,7 +869,6 @@ function crossingOf(path: string, expression: ItxExpression): string {
 }
 
 export class ItxExpressionResolver {
-  // built on first use: a call routed to a context walks none of them
   get #builtIns(): Record<string, unknown> {
     return (this.#builtInsBuilt ??= this.#buildBuiltIns());
   }
@@ -1001,8 +889,6 @@ export class ItxExpressionResolver {
     path: string;
     caller: () => Caller;
     reach: ResolverReach;
-    /** The read of the gate's verb rules that the context began before this call asked
-     *  (./read-ahead.ts), when there is one to take. */
     verbRulesAhead?: () => Promise<readonly ActRule[]> | undefined;
     wrapActivity?: (
       expression: ItxExpression,
@@ -1020,11 +906,8 @@ export class ItxExpressionResolver {
     this.#wrapActivity = args.wrapActivity;
   }
 
-  // On the input only: the rows a call rewrites through are the owner's grants and are never checked.
   #admit(expression: ItxExpression): void {
     const caller = this.#caller();
-    // A trusted cd hop stamps `path` after the whole input passed this check; the rest now holds
-    // the owner's rewrites, which are not rejected again at their destination.
     if (caller.app && !caller.path)
       admitLoadedCodeExpression(expression, this.#path, caller.config === true);
   }
@@ -1036,18 +919,10 @@ export class ItxExpressionResolver {
     return resolveItxExpression(this.#rewriteRules, expression, implicitRootsAt(this.#path));
   }
 
-  // A call that crosses a `cd` keeps resolving with the next context's table instead of being
-  // forwarded, so no context sits on the path of another's traffic.
-  // Live `extraArgs` fold into a call that ends in a name before resolving, so a mask refuses
-  // `invoke("itx.kv.get", "k")` exactly as it refuses `itx.kv.get("k")`.
   async invoke(call: ItxExpressionInput, ...extraArgs: unknown[]): Promise<unknown> {
     return this.#invoked(call, extraArgs);
   }
 
-  // THE ONE CALL THAT COMES WITH AN APPROVED ACT'S TEXT (`Caller.approvedAct`): the call that does
-  // an act a member approved after its caller stopped waiting, or a call that another context
-  // sent on after its approval. The text is for this call alone. It is given by hand, and the
-  // caller that the walk and every call made on the way see does not carry it.
   async invokeApproved(
     approved: string,
     call: ItxExpressionInput,
@@ -1077,23 +952,16 @@ export class ItxExpressionResolver {
     return this.#wrapActivity(fullExpression, this.#caller(), run);
   }
 
-  // A CALL THAT NOBODY WAITS FOR IS REFUSED WHEN AN APPROVAL RULE NAMES IT. A subscription's
-  // delivery reads its target's head here and then calls the head's function itself, past
-  // `#dispatch`, so `#heldUntilApproved` never sees that call. There is no caller who could wait
-  // for a member either: every batch of events would ask again. So a row whose target is a held
-  // verb delivers nothing, and its delivery halts with this. `name` is what the delivery calls.
   async refuseHeldVerb(name: ItxExpression): Promise<void> {
     const gate = itxHost().acts;
     if (!gate) return;
     const verbRules = await gate.verbRules();
     if (verbRules.length === 0) return;
-    // as a call of the name with one argument, which is what a delivery makes of it
     const { route, rules } = await this.#route(name, [null]);
     let table = rules;
     let called: ItxExpression;
     if (route.kind === "walked") called = route.fixedPoint;
     else {
-      // sent on: asked with the table of the context it goes to
       table = (await this.#reach.snapshotOf(route.at)).rules;
       try {
         called = resolveItxExpression(() => table, route.expression, implicitRootsAt(route.at)).at(
@@ -1110,8 +978,6 @@ export class ItxExpressionResolver {
       );
   }
 
-  // `validUntil`: until the first snapshot it read expires. `routedTo` moves when a rule re-points
-  // what the target names.
   async evaluate(
     call: ItxExpression,
   ): Promise<{ value: unknown; validUntil: number; routedTo: string }> {
@@ -1120,8 +986,6 @@ export class ItxExpressionResolver {
     return { value, validUntil, routedTo: JSON.stringify([route.at, ran]) };
   }
 
-  // A worker's name, routed to a rule whose target is exactly `itx.builtins.workers.get(spec)`; its
-  // manifest counts only when that rule is the config pointer (`vouched`).
   async namedWorker(
     call: ItxExpressionInput,
   ): Promise<{ at: string; spec: unknown; vouched: boolean; validUntil: number }> {
@@ -1157,18 +1021,9 @@ export class ItxExpressionResolver {
     };
   }
 
-  // WHAT A PRODUCER'S FILES ARE NAMED BY WHEN THE PRODUCER IS A CALL OF THE PUBLISHED CONFIG
-  // (`itx.config.appTree({ app })`): the context that holds the config pointer and the call past
-  // it, hashed. Every context whose table routes the producer there gets the same answer, so the
-  // loader scopes the caller's `cacheKey` by this in place of the context
-  // (`PrepareConfinedWorkerOptions.keyScope`), and all of them share one loaded worker. Only the
-  // platform writes a config pointer, so no context's own rule gives a producer this name. The
-  // pointer's spec is no part of it: under a `cacheKey` the caller says when the code changes.
-  // undefined: any other producer, whose key stays its context's own.
   async publishedConfigCall(
     call: ItxExpressionInput,
   ): Promise<{ scope: string | undefined; validUntil: number }> {
-    // a producer that no rule matches is refused when it runs, not here
     const routed = await this.#route(call, []).catch((error: unknown) => {
       if (errorCode(error) !== "NO_ITX_EXPRESSION_MATCH") throw error;
       return undefined;
@@ -1189,36 +1044,22 @@ export class ItxExpressionResolver {
     };
   }
 
-  // A snapshot may expire while the next is read: the route is resolved again, a bounded number of times.
-  // `approved`: the text of the act that this call is said to be (`invokeApproved`).
   async #dispatch(call: ItxExpressionInput, extraArgs: unknown[], approved?: string) {
-    // the contexts whose table this call reads before it is sent there (`StaleTable`)
     const readFirst = new Set<string>();
     for (let routes = 0; routes < SNAPSHOT_REREADS; routes++) {
-      // The gate's read begins with the route's (./read-ahead.ts), and this call takes it: a call
-      // asked the gate only after every table had answered. A context's own read is taken first.
       const gate = itxHost().acts;
       const verbRulesAhead =
         gate && !this.#verbRulesAhead && !this.#caller().platform ? gate.verbRules() : undefined;
-      // a read that fails and that this call does not take fails nothing
       verbRulesAhead?.catch(() => undefined);
       const routed = await this.#route(call, extraArgs, readFirst);
       const { route, rules } = routed;
       let { validUntil } = routed;
       if (Date.now() >= validUntil) continue;
-      // Every call that is walked here, whoever walks it: a context's own object, or a resolver
-      // with no object behind it (a script's, an agent's, loaded code's), which walks a worker's
-      // verb and a portable root itself. A call that is sent on is walked, and so asked about,
-      // where it arrives.
       if (route.kind === "walked") {
         const waited = !approved;
         approved = await this.#heldUntilApproved(route, rules, approved, verbRulesAhead);
-        // The wait is minutes long, and the table may have moved under it: the call is routed
-        // again, and must still be the act the member approved.
         if (approved && waited) continue;
       }
-      // An approved text goes on with a call that is sent on: the context where the call arrives
-      // says whether the call still is that act.
       const unasked =
         route.kind === "located" && !approved
           ? await this.#facetHandleUnasked(call, route, verbRulesAhead)
@@ -1238,8 +1079,6 @@ export class ItxExpressionResolver {
             ),
           );
         } catch (error) {
-          // The context did not run the call: its table is not the one that routed the call
-          // here. The call is routed again, by the table as it is now.
           if (!(error instanceof StaleTable) || !route.caller.ifTable) throw error;
           readFirst.add(route.at);
           continue;
@@ -1254,22 +1093,11 @@ export class ItxExpressionResolver {
     );
   }
 
-  /** The snapshot of a context's table that is kept and has ended: `StaleTable` says what a call
-   *  may do with it. */
   #endedSnapshotOf(path: string) {
     const held = this.#reach.heldSnapshotOf?.(path);
     return held && Date.now() >= held.expiresAt ? held : undefined;
   }
 
-  // `facets.get(name)` THAT WOULD BE SENT TO A CONTEXT IS ANSWERED HERE WHEN THE CONTEXT WOULD
-  // ANSWER A HANDLE AND NOTHING ELSE. A facet's handle does nothing until a method of it is called
-  // (./facet-host.ts `handle`), and the context answers it as the caller's own expression
-  // (./dispatch.ts `itxAnswerDetachedFromSession`): so the hop that asked for it carried nothing
-  // back, and each `facets.get(name).method()` cost two calls of the context. The method's call is
-  // sent whole, as before, and the context's table, its hold and its caller checks read it there.
-  // Answered here only when the context's table, read as a snapshot, leaves the name as the
-  // built-in, and no approval rule holds it: a row that sends `facets` elsewhere, a mask that
-  // refuses it, and a held name all go to the context, which answers as it did.
   async #facetHandleUnasked(
     call: ItxExpressionInput,
     route: { at: string; expression: ItxExpression; extraArgs: unknown[]; caller: Caller },
@@ -1288,15 +1116,9 @@ export class ItxExpressionResolver {
     )
       return undefined;
     try {
-      // the route did not read this table: the next one begins its read with its own
       const crossing = crossingOf(this.#path, normalizedItxExpression(call));
       const crossed = tablesCrossed.get(crossing) || [];
       if (!crossed.includes(route.at)) rememberCrossed(crossing, [...crossed, route.at]);
-      // A HANDLE IS ANSWERED BY THE TABLE LAST READ, ENDED OR NOT, and the table is read beside
-      // the answer: the read woke the context, and the handle waited for it, before the method's
-      // call went the same way. A handle does nothing, and each call of it is sent whole to the
-      // context, whose table as it is then reads it: so a table that has changed since lets
-      // through no call, and the handle stands only until the read has had time to answer.
       const ended = this.#reach.snapshotAhead && this.#endedSnapshotOf(route.at);
       if (ended) this.#reach.snapshotAhead?.(route.at);
       const snapshot = ended || (await this.#reach.snapshotOf(route.at));
@@ -1324,15 +1146,6 @@ export class ItxExpressionResolver {
     }
   }
 
-  // A VERB AN APPROVAL RULE NAMES WAITS FOR A MEMBER'S YES (./held-verbs.ts, the host's `acts`).
-  // Asked by both readings of a rule's name (`#heldBy`), so every name for one function meets the
-  // same rule. The platform's own calls are not held, and the published config's own are held only
-  // by a rule without `exceptConfig` (iterate/acts `ActRule`). An act that a member
-  // approved after its caller stopped waiting is no platform's call: it comes with the approved
-  // text (`invokeApproved`), and runs only when the call is still that act. A CALL THAT COMES WITH
-  // AN APPROVED TEXT AND IS NOT HELD NOW IS REFUSED: its name went to a function that no rule
-  // names, or its rule is gone, and the member read another call. Answers the act's text once a
-  // member approved it, and nothing for a call that no rule names.
   async #heldUntilApproved(
     route: { fixedPoint: ItxExpression; extraArgs: unknown[]; at: string },
     rules: readonly ItxExpressionRewriteRule[],
@@ -1363,10 +1176,6 @@ export class ItxExpressionResolver {
     }
     const { held } = by;
     if ("refused" in held) throw codedError("FORBIDDEN", held.refused);
-    // The act's marks (iterate/acts `VerbAct`): the context that read its name, whether loaded
-    // code asked, and what that context reads the name as now. The last is of the act's name, not
-    // of the call as it is spelled: every spelling of one function is one act, and a late
-    // approval, which calls the act's name, makes the same text.
     const named =
       (await by.read(normalizedItxExpression(held.act))) ?? calledNameOf(route.fixedPoint);
     const act = await withheldAct(
@@ -1383,7 +1192,6 @@ export class ItxExpressionResolver {
     if (approved === text) return approved;
     if (approved) throw changed(held.act);
     const from = caller.path || this.#path;
-    // The gate's facts are the platform's own, on the context it names.
     const record = (facts: { path: string; events: StreamEventInput[] }[]) =>
       Promise.all(
         facts.map(({ path, events }) =>
@@ -1417,12 +1225,6 @@ export class ItxExpressionResolver {
     );
   }
 
-  // THE CALL AS AN ACT THAT A RULE HOLDS, AND WHO READ THE RULE'S NAME. A rule's name is read
-  // twice. First by the table that resolved the call, the table of `at`. Then from the mind's
-  // root, where a member writes it, through every context its rows cross (`#readFromRoot`): the
-  // root's `itx.agents` is a facet of `/agents`, the call is walked there, and the table there has
-  // no name `itx.agents`. `readAt` is the context whose table read the name that holds the call,
-  // and `read` reads any name as that context does, at `at`.
   async #heldBy(
     memberRules: readonly ActRule[],
     called: ItxExpression,
@@ -1430,15 +1232,11 @@ export class ItxExpressionResolver {
     at: string,
     rules: readonly ItxExpressionRewriteRule[],
   ) {
-    // A rule holds the rows under its name too (./held-verbs.ts `rulesWithRowsUnder`): the rows
-    // of this table, and of the root's, where a row may send a call on to here.
     const rootRows = at === "/" ? [] : await this.#rowsOf("/");
     const verbRules = rulesWithRowsUnder(
       memberRules,
       [...rules, ...rootRows].map((row) => row.match),
     );
-    // A name is read twice, as it is written and as a call with a hole (`verbWithAHole`): the
-    // second reading shows a row that fills in the call's arguments (`filledInOrName`).
     const readHere = (verb: ItxExpression) => {
       const read = (spelled: ItxExpression) => {
         try {
@@ -1479,16 +1277,11 @@ export class ItxExpressionResolver {
     return held ? { held, readAt: "/", read: readFromRoot } : null;
   }
 
-  // WHERE A RULE'S NAME ENDS WHEN THE MIND'S ROOT READS IT, and what it is there: resolved by the
-  // root's table and by the table of each context that a `cd` in a row sends it on to, as a call
-  // of that name from the root is routed, without calling any of them. Null when a table on the
-  // way has no row for it.
   async #readFromRoot(
     verb: ItxExpression,
   ): Promise<{ at: string; fixedPoint: ItxExpression } | null> {
     let at = "/";
     let entered = verb;
-    // a row that sends a name back where it came from ends here, as a name that no rule reads
     for (let hops = 0; hops < 8; hops++) {
       const rules = await this.#rowsOf(at);
       let fixedPoint: ItxExpression;
@@ -1511,19 +1304,12 @@ export class ItxExpressionResolver {
     return null;
   }
 
-  // A context's rows: this context's own table, or another's snapshot.
   async #rowsOf(path: string): Promise<readonly ItxExpressionRewriteRule[]> {
     return path === this.#path && this.#rewriteRules
       ? this.#rewriteRules()
       : (await this.#reach.snapshotOf(path)).rules;
   }
 
-  // Admitted whole, as its caller made it, then resolved through every context its chain crosses
-  // without calling any of them. A located call's `Caller.path` marks its input as already admitted.
-  // `readFirst`: given by a call that will be sent, and so may be routed to a context by the
-  // table last read of it, ended or not (`StaleTable`); it names the contexts whose table is read
-  // first all the same. A route that is only read (a worker's name, a subscription's target) is
-  // by snapshots that have not ended.
   async #route(call: ItxExpressionInput, extraArgs: unknown[], readFirst?: ReadonlySet<string>) {
     let expression = normalizedItxExpression(call);
     const last = expression.at(-1);
@@ -1545,8 +1331,6 @@ export class ItxExpressionResolver {
         caller: callerThere,
       }) as const;
     const own = () => located(this.#path, expression, caller);
-    // `tablesCrossed`: forgotten until this route has answered, so a route that is refused
-    // begins no reads the next time
     const crossing = crossingOf(this.#path, expression);
     const crossedBefore = tablesCrossed.get(crossing) || [];
     tablesCrossed.delete(crossing);
@@ -1569,17 +1353,10 @@ export class ItxExpressionResolver {
       let fixedPoint: ItxExpression = ["itx", "builtins", ...withoutBuiltIns(entered)];
       let rules: readonly ItxExpressionRewriteRule[] = [];
       let hopConfigWorker: { cd?: string; getStep: [string, ...unknown[]] } | undefined;
-      // A host's root of every context (`url`, `webhooks`, `minds`) reads the table too: loaded
-      // code's call of it that ends in `fetch` comes here, and the context's own mask must hold.
       const enteredRoot = itxExpressionStepName(withoutBuiltIns(entered)[0]) || "";
       if (liveRules || !entersOwnRoot(entered) || roots().portable.has(enteredRoot)) {
         if (liveRules) rules = liveRules();
         else if (!isBuiltInsRooted(entered)) {
-          // The last context of a route, by the table last read of it: no read, and the call
-          // says which table routed it. Only a call that would be sent there whole: a table that
-          // sends it on, or names a worker, is read. The route stands for as long as a read of
-          // the table sent now would: the context that runs the call says that the table is this
-          // one, and keeps it as long as it keeps a table that was read (`rulesSnapshot`).
           const ended =
             readFirst && hops > 0 && at !== this.#path && !readFirst.has(at)
               ? this.#endedSnapshotOf(at)
@@ -1614,8 +1391,6 @@ export class ItxExpressionResolver {
         } catch (error) {
           if (errorCode(error) !== "NO_ITX_EXPRESSION_MATCH") throw error;
           if (hops === 0 && !liveRules) return remembered({ route: own(), validUntil, rules });
-          // A refusal the snapshots gave stands only as long as they do. Refusing the config
-          // pointer, which only a publication writes, means the mind has published no config.
           if (hops > 0 && error instanceof Error)
             Object.assign(error, {
               validUntil,
@@ -1640,8 +1415,6 @@ export class ItxExpressionResolver {
       const portable = roots().portable.has(root);
       const ownIdentity =
         IDENTITY_ROOTS.has(root) && at === this.#path && Object.hasOwn(this.#builtIns, root);
-      // The worker the config pointer names is vouched for, so it loads that way at this context's
-      // own hop 0 too.
       const vouched = root === "workers" && runsThePublishedConfig(rules, fixedPoint);
       const byConfigRow =
         root === "workers" &&
@@ -1675,8 +1448,6 @@ export class ItxExpressionResolver {
     }
   }
 
-  // A session-holding value the walk steps past would hold its far end, and this actor, open until
-  // the next deploy; the answer is the caller's unless it rejects.
   async #walk(
     builtIns: Record<string, unknown>,
     fixedPoint: ItxExpression,
@@ -1709,9 +1480,6 @@ export class ItxExpressionResolver {
   }
 }
 
-/** The caller of a call that is sent to a context, with the gate's rules that this call's
- *  resolver read beside its route (./carried-verb-rules.ts): the context does not read them
- *  again. A read that failed brings nothing, and the context says what is wrong. */
 async function bringingVerbRules(
   caller: Caller,
   verbRulesAhead: Promise<readonly ActRule[]> | undefined,
@@ -1724,12 +1492,8 @@ async function bringingVerbRules(
   }
 }
 
-// A handle that was answered by a table whose snapshot had ended (`#facetHandleUnasked`) stands
-// for as long as the read beside it may take.
 const ENDED_TABLE_HANDLE_MS = 1_000;
 
-/** Whether `rules`, the table of the context `at` that is not the resolver's own, leave a call
- *  to be sent to that context whole: `#route` says which calls it walks or sends further. */
 function sentWhole(
   rules: readonly ItxExpressionRewriteRule[],
   entered: ItxExpression,
@@ -1745,8 +1509,6 @@ function sentWhole(
   return root !== "cd" && root !== "workers" && !roots().portable.has(root);
 }
 
-/** Where the verb that a held call's name reads as takes a secret's value: a verb of a host's
- *  root is read as `itx.builtins.<root>.<verb>`. */
 function secretArgsOf(named: ItxExpression): readonly SecretArgPlace[] {
   const [itx, builtins, root, verb] = named;
   if (named.length !== 4 || itx !== "itx" || builtins !== "builtins") return [];

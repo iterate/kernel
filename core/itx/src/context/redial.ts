@@ -1,10 +1,3 @@
-// Every deploy resets every Durable Object and cuts sockets to it; the invocation holding the other
-// end outlives the reset. A throw or a 5xx means not ready yet; any other non-socket answer refuses.
-//
-// A re-dial runs under `waitUntil`. When the session that wanted it ends, the invocation ends too,
-// and the runtime gives what is left 30 seconds, then cuts it with a warning. So a re-dial that
-// is `unwanted` stops at once: it is asked while a dial is pending and between two dials, never
-// only when a wait has run out.
 type DialAnswer = { status: number; webSocket?: WebSocket | null; body?: ReadableStream | null };
 
 export async function redial<Answer extends DialAnswer>(
@@ -34,7 +27,6 @@ export async function redial<Answer extends DialAnswer>(
   }
 }
 
-/** Resolves when `unwanted` says so or at `until` (epoch ms), whichever is first: true for unwanted. */
 export async function asked(unwanted: () => boolean, until: number): Promise<boolean> {
   while (!unwanted()) {
     const left = until - Date.now();
@@ -44,7 +36,6 @@ export async function asked(unwanted: () => boolean, until: number): Promise<boo
   return true;
 }
 
-/** One dial: its socket, why it brought none, or null when the re-dial became unwanted meanwhile. */
 async function dialOnce<Answer extends DialAnswer>(
   dial: () => Promise<Answer>,
   unwanted: () => boolean,
@@ -59,7 +50,6 @@ async function dialOnce<Answer extends DialAnswer>(
   let answered = false;
   let answer: Answer | boolean;
   try {
-    // `asked` stops asking once the dial answered: `true` unwanted, `false` out of time
     answer = await Promise.race([
       dialing.finally(() => (answered = true)),
       asked(() => answered || unwanted(), deadline),
@@ -72,7 +62,6 @@ async function dialOnce<Answer extends DialAnswer>(
     };
   }
   if (typeof answer === "boolean") {
-    // never dial again beside a pending dial: a socket it brings late would replace a later one
     void dialing.then(
       (late) => late.webSocket && closeAbandoned(late.webSocket, true),
       () => {},

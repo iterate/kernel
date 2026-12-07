@@ -15,7 +15,6 @@ import { relayedCloseCode, truncateCloseReason } from "./websocket-close.ts";
 
 export const FETCH_UPGRADE_SOCKET_HEADER = "x-itx-fetch-upgrade";
 export const FETCH_UPGRADE_EYEBALL_HEADER = "x-itx-fetch-upgrade-eyeball";
-// The edge's ask; the transport strips it before the provider sees the Request.
 export const FETCH_UPGRADE_RESUMABLE_HEADER = "x-itx-fetch-upgrade-resumable";
 const FETCH_UPGRADE_RESUME_HEADER = "x-itx-fetch-upgrade-resume";
 const FetchUpgradeResume = z.object({
@@ -38,28 +37,14 @@ type FetchUpgradeMarker = {
   headers: [name: string, value: string][];
 };
 
-// A browser that asked for a subprotocol fails the handshake on a 101 that names none. The runtime
-// negotiates extensions and the accept key itself.
 const FETCH_UPGRADE_RESPONSE_HEADERS = ["sec-websocket-protocol"];
 
 export type RpcStubFetchTransport = {
   fetch(upgradeId: string, itxExpressionSteps: ItxExpression, request: Request): Promise<unknown>;
 };
 
-/** Beside `FETCH_UPGRADE_SOCKET_HEADER` on a leg that is dialled from outside the mind's Worker:
- *  the name of the context's Durable Object that serves the upgrade. */
 export const FETCH_UPGRADE_CONTEXT_HEADER = "x-itx-fetch-upgrade-context";
 
-/** A LENT STUB'S `fetch`, MADE WHERE THE LENDER'S OWN SESSION ENDS. A session of the API ends in
- *  the boundary, and the mind holds a lent stub as a Workers RPC stub of the boundary's. A
- *  `Response` that holds a WebSocket cannot be returned over Workers RPC ("Could not serialize
- *  object of type "WebSocket"", workerd 1.20261116.1), so the mind cannot call such a stub's
- *  `fetch` itself. It calls the holder, which is in the invocation that holds the lender's
- *  socket: the holder makes the fetch there (`dialRpcStubFetch`), and dials the leg for a socket
- *  into the mind through the mind's own `fetch` (`fetchUpgradeLegRequest`).
- *
- *  `context`: the name of the context's Durable Object, for that leg. The answer is what
- *  `dialRpcStubFetch` answers: a `Response` with no socket, or its marker of an upgrade. */
 export type LentFetchHolder = {
   dup(): LentFetchHolder;
   fetch(
@@ -70,10 +55,6 @@ export type LentFetchHolder = {
   ): Promise<unknown>;
 };
 
-/** THE LEG'S DIAL, AS A REQUEST FOR THE MIND'S `fetch`: a socket crosses a Worker's boundary
- *  through a method named `fetch`, and through no other. `leg` is the dial as the splice makes
- *  it (`dialRpcStubFetch`), with the upgrade's id on it. Only the boundary sends one: it removes
- *  every `x-itx-*` header from a request that comes from outside. */
 export function fetchUpgradeLegRequest(context: string, url: string, leg?: RequestInit): Request {
   const headers = new Headers(leg?.headers);
   headers.set(FETCH_UPGRADE_CONTEXT_HEADER, context);
@@ -90,8 +71,6 @@ type ClientWebSocket = {
   ): void;
 };
 
-// A native provider's socket answer still dies on its own RPC leg. A fix must not hand the
-// upgradeId over in the Request headers: a provider that forwards its Request would smuggle it back.
 export async function dialRpcStubFetch(
   providerFetch: (request: Request) => Promise<unknown>,
   request: Request,
@@ -111,8 +90,6 @@ export async function dialRpcStubFetch(
   };
   const providerSocket = response?.webSocket;
   if (!providerSocket) return response as unknown as Response;
-  // Leg first, listeners second, accept last: accepting before the leg's round trip would drop a
-  // frame the provider sends at once (a server hello). The DO serves this upgrade mid-dial.
   const dialLeg = () =>
     durableObjectStub().fetch("https://fetch-upgrade.internal/", {
       headers: { Upgrade: "websocket", [FETCH_UPGRADE_SOCKET_HEADER]: upgradeId },
@@ -120,7 +97,6 @@ export async function dialRpcStubFetch(
   const legResponse = await dialLeg();
   const leg = legResponse.webSocket;
   if (!leg) throw new Error(`fetch-upgrade leg returned ${legResponse.status} without a WebSocket`);
-  // Before `accept()`: the runtime's default is a Blob, and `send(blob)` writes "[object Blob]".
   (leg as { binaryType?: string }).binaryType = "arraybuffer";
   leg.accept();
   if (resumable) {
@@ -128,7 +104,6 @@ export async function dialRpcStubFetch(
       side: "leg",
       upgradeId,
       local: providerSocket as unknown as SpliceSocket,
-      // the provider's socket closes without a status when the tunnel's session ends
       localGoneReason: "tunnel disconnected",
       socket: leg,
       deployId: legResponse.headers.get(FETCH_UPGRADE_DEPLOY_ID_HEADER),
@@ -156,7 +131,6 @@ function wire(from: ClientWebSocket, to: ClientWebSocket): void {
     try {
       to.send(ev.data as string | ArrayBuffer);
     } catch {
-      // peer closing: its close event tears the pair down
     }
   });
   from.addEventListener("close", (ev) => {
@@ -168,17 +142,11 @@ function wire(from: ClientWebSocket, to: ClientWebSocket): void {
   });
 }
 
-/** LOADED CODE'S OWN SOCKET, HELD IN THIS INVOCATION. Passed on as it is, the socket leaves this
- *  invocation, which then ends, and Cloudflare cancels the loaded worker that this invocation
- *  loaded 30 s later: the socket, and every lend that the code made from it, with it (iterate.com,
- *  5 Dec 2026). Relayed here, the socket keeps this invocation, and so the loaded worker, while it
- *  is open. */
 export function holdSocketAnswer(answer: Response): Response {
   const socket = answer.webSocket as unknown as (ClientWebSocket & { binaryType?: string }) | null;
   if (answer.status !== 101 || !socket) return answer;
   const pair = new WebSocketPair();
   const visitor = pair[1] as unknown as ClientWebSocket & { binaryType?: string };
-  // Before `accept()`: the runtime's default is a Blob, and `send(blob)` writes "[object Blob]".
   socket.binaryType = visitor.binaryType = "arraybuffer";
   wire(socket, visitor);
   wire(visitor, socket);
@@ -222,7 +190,6 @@ export class RpcStubFetchServer {
   readonly #ctx: Pick<DurableObjectState, "acceptWebSocket" | "getWebSockets">;
   readonly #deployId: string;
   readonly #path: string;
-  // read per answer: the wake record lands after construction
   readonly #contextAbortedOffset: () => number | null;
 
   constructor(
@@ -275,8 +242,6 @@ export class RpcStubFetchServer {
     return new Response(null, { status: 101, webSocket: pair[0], headers: answerHeaders });
   }
 
-  // The upgradeId, an unguessable UUID, is the only thing that gates a leg. The newest socket of a
-  // side wins: an older one is replaced, closed without closing its peer.
   acceptFetchUpgradeLeg(request: Request): Response | null {
     const legUpgradeId = request.headers.get(FETCH_UPGRADE_SOCKET_HEADER);
     const eyeballUpgradeId = request.headers.get(FETCH_UPGRADE_EYEBALL_HEADER);
@@ -308,7 +273,6 @@ export class RpcStubFetchServer {
     try {
       peer.send(data);
     } catch {
-      // peer closing: its close event tears the pair down
     }
     return true;
   }
@@ -332,7 +296,6 @@ export class RpcStubFetchServer {
     return true;
   }
 
-  // undefined: not ours; null: peer gone, or this socket was replaced
   #peerOf(ws: WebSocket): WebSocket | null | undefined {
     const upgrade = (ws.deserializeAttachment() as Partial<FetchUpgradeAttachment> | null)
       ?.fetchUpgrade;

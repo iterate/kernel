@@ -1,13 +1,3 @@
-// context-activity-stack.ts — A CONTEXT'S IN-MEMORY STACK OF LIVE ACTIVITIES.
-//
-// Activities represent what a context is actively doing right now (fetching an HTTP endpoint,
-// running a script, waiting on an LLM response, messaging another agent, reading or committing a
-// repo, calling an MCP server). The stack lives strictly in RAM on `IterateContextDurableObject`
-// and on the open `AwakeSocket` attachment to `/awake`:
-// - If the context sleeps, crashes, or evicts, both RAM and its `/awake` socket close together, so
-//   stale activities can never stick in SQLite (`context_catalog`).
-// - Open browser tabs subscribe via `itx.facets.get("activities").liveSnapshot()` and receive
-//   `events.iterate.com/itx/live-state-changed` deltas from `LiveState`.
 import { z } from "zod";
 import { itxExpressionStepName, type ItxExpression } from "iterate/expression";
 import { jsonEqual, resolveContextPath } from "iterate/lib";
@@ -55,7 +45,6 @@ const RunSettledActivityPayload = z.object({
   requestOffset: z.number().int().positive(),
 });
 
-/** RPC payload sent from `statelessResolverFor` to an awake context's `reportActivity`. */
 export const ContextActivityReport = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("push"),
@@ -75,14 +64,12 @@ type StoredContextActivity = {
   runOffset?: number;
 };
 
-/** Whether `item` has not yet reached its `expiresAt` at `nowMs`. */
 function isContextActivityLive(item: ContextActivity, nowMs: number): boolean {
   if (!item.expiresAt) return true;
   const expiresAtMs = Date.parse(item.expiresAt);
   return !Number.isFinite(expiresAtMs) || expiresAtMs > nowMs;
 }
 
-/** Active items from `items` at `nowMs`, preserving LIFO order (`stack[0]` is newest). */
 export function activeContextActivities(
   items: readonly ContextActivity[] | undefined,
   nowMs = Date.now(),
@@ -175,7 +162,6 @@ export class ContextActivityTracker {
     this.#onChanged?.();
   }
 
-  /** Folds committed stream events (both durable and ephemeral) into the live stack. */
   committed(events: readonly StreamEvent[], ownPath: string, nowMs = Date.now()): void {
     let touched = false;
     for (const event of events) {
@@ -309,7 +295,6 @@ function cleanHttpTarget(rawUrl: string): {
     if (!parsed.hostname) return null;
     const shortPath =
       parsed.pathname && parsed.pathname !== "/" ? truncateText(parsed.pathname, 36) : "";
-    // Strips userinfo, query parameters, and hash fragments so credentials/tokens never enter live state.
     const cleanUrl = `${parsed.origin}${parsed.pathname}`.slice(0, 500);
     return { host: parsed.hostname, shortPath, cleanUrl };
   } catch {
@@ -317,7 +302,6 @@ function cleanHttpTarget(rawUrl: string): {
   }
 }
 
-/** Builds the live activity item for an outbound `itx.fetch` / egress call. */
 export function describeFetchActivity(
   request: { url: string; method?: string },
   options?: { signFor?: string },
@@ -339,7 +323,6 @@ export function describeFetchActivity(
   };
 }
 
-/** Builds the live activity item for an `itx.run` script execution on this context. */
 export function describeScriptRunActivity(requestOffset: number): {
   entry: ContextActivityPushedEntry;
   runOffset: number;
@@ -370,11 +353,8 @@ const PASSIVE_CONTEXT_ROOTS: ReadonlySet<string> = new Set([
 const PASSIVE_FACET_METHODS: ReadonlySet<string> = new Set([
   "snapshot",
   "liveSnapshot",
-  "listPublicMethods",
 ]);
 
-/** Builds a concise live activity item for an outbound `itx` expression call, or `null` for
- *  local housekeeping, passive reads, or calls already covered by `fetch` / `run` hooks. */
 export function describeItxCallActivity(
   expression: ItxExpression,
   ownPath: string,
@@ -390,7 +370,6 @@ export function describeItxCallActivity(
   const first = steps[0]!;
   const root = itxExpressionStepName(first);
   if (!root || PASSIVE_CONTEXT_ROOTS.has(root)) return null;
-  // Local `fetch` and `run` have dedicated hooks (`describeFetchActivity`, `describeScriptRunActivity`).
   if (root === "fetch" || root === "run") return null;
 
   const origin = caller.path || ownPath;
@@ -602,7 +581,6 @@ function describeCrossContextCall(
     const facetMethod = itxExpressionStepName(callStep) || "";
     if (PASSIVE_FACET_METHODS.has(facetMethod)) return null;
   }
-  // A bare handle step with no call on the end returns a handle synchronously without remote work.
   const last = rest.at(-1)!;
   if (!Array.isArray(last)) return null;
 
@@ -623,15 +601,8 @@ function describeCrossContextCall(
   };
 }
 
-/** AN ACTIVITY THAT ENDS SOONER IS NEVER SHOWN. A pill that a page would draw for less is a
- *  flicker, and showing it is not free: each push and each pop is a live-state delta to every
- *  watcher and a message on the context's awake socket, and from a stateless resolver a call to
- *  the context besides. On 1 Dec 2026 that was two extra calls and four deltas for one facet's
- *  2 ms call of another context's facet. */
 export const ACTIVITY_SHOWN_AFTER_MS = 200;
 
-/** Pushes `entry` once `work()` has run for `ACTIVITY_SHOWN_AFTER_MS`, with the time it started,
- *  and pops its key when `work()` settles. Work that settles sooner pushes and pops nothing. */
 export async function withTrackedActivity<T>(
   entry: ContextActivityPushedEntry | null,
   hooks: {

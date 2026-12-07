@@ -1,9 +1,7 @@
-// Cloudflare sometimes holds an alarm 19–58 s; any `setAlarm()` releases it (github.com/iterate/
-// do-alarm-held-repro). Remove the overdue watch when fixed (scripts/ci/prd-fault-alarm.ts).
+import { MAX_TIMER_MS } from "./session.ts";
+
 const ALARM_OVERDUE_AFTER_MS = 5_000;
 export const ALARM_MAX_REARMS = 3;
-// setTimeout overflows signed 32-bit int past 2^31 - 1 ms (~24.85 days) and fires immediately.
-const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 const ALARM_RETRY_MAX_MS = 5 * 60_000;
 
 type OverdueAlarm = {
@@ -22,14 +20,11 @@ type AlarmCoordinatorDeps = {
 };
 
 export class AlarmCoordinator {
-  // What the sources want; after a re-arm, storage holds the re-arm's `now` instead.
   #armedAt: number | null = null;
-  // A time written in the past is due when written (the runtime clamps it to now).
   #writtenAt: number | null = null;
   #rearms = 0;
   #passInProgress = false;
   #lastPassStartedAt: number | null = null;
-  // An overdue alarm after a thrown pass is the runtime's retry; re-arming would defeat its backoff.
   #passThrew = false;
   #passFailures = 0;
   #retryNotBefore: number | null = null;
@@ -53,14 +48,11 @@ export class AlarmCoordinator {
     };
   }
 
-  // Once, before the first commit can reconcile.
   restore(at: number | null) {
     this.#armedAt = at;
   }
 
-  // Nothing is written while the work runs. If the pass throws, arm a fallback alarm directly:
-  // workerd retries a throwing alarm() only a limited number of times and then drops it. Only let
-  // the error reach workerd's retry if arming the fallback itself fails.
+  // Arm a fallback alarm directly on throw: workerd drops alarm() after limited retries.
   async pass(
     work: () => Promise<void>,
   ): Promise<{ ok: true } | { ok: false; error: unknown; retryAt: number; failures: number }> {
@@ -123,7 +115,6 @@ export class AlarmCoordinator {
     this.watch();
   }
 
-  // A pending timer holds off eviction, so none runs while the actor is idle.
   watch(): void {
     const checkAt = this.#overdueCheckAt();
     if (checkAt === null || !this.#deps.held()) return this.#stopOverdueTimer();
@@ -135,7 +126,7 @@ export class AlarmCoordinator {
         this.#overdueTimer = undefined;
         this.#rearmIfStillOverdue(Date.now());
       },
-      Math.min(MAX_TIMEOUT_MS, Math.max(0, checkAt - Date.now())),
+      Math.min(MAX_TIMER_MS, Math.max(0, checkAt - Date.now())),
     );
   }
 

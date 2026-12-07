@@ -1,8 +1,3 @@
-// context-catalog.ts — THE MIND'S CATALOG OF ITS CONTEXTS: one SQLite row per context, in the
-// storage of the context that accepts the awake sockets (awake.ts). A row is the newest summary
-// its context sent (context-summary.ts). A list joins the rows with the open sockets, so "awake"
-// and live `activities` are never stored in SQLite: when a socket closes, both vanish at once.
-// A watched query reads a copy of these rows, kept beside them (reactive-catalog.ts).
 import { z } from "zod";
 import type { ContextListing, ContextListOptions } from "iterate/api";
 import type { AwakeContextState } from "./awake.ts";
@@ -10,20 +5,16 @@ import { activeContextActivities, ContextActivity } from "./context-activity-sta
 import { ContextSummary } from "./context-summary.ts";
 import { compareTextBinary, type CatalogRowInput } from "./reactive-catalog.ts";
 
-/** Durable fields stored in SQLite `context_catalog.summary` (never live `activities`). */
 const StoredContextSummary = ContextSummary.extend({
   processors: z.array(z.string()),
   storageBytes: z.number().int().nonnegative(),
 });
 
-/** What a context sends over its awake socket: its durable summary plus live in-memory activities. */
 export const ContextSummaryMessage = StoredContextSummary.extend({
   activities: z.array(ContextActivity).optional(),
 });
 export type ContextSummaryMessage = z.infer<typeof ContextSummaryMessage>;
 
-/** A message on an awake socket that is no summary: saying it again would be refused again. Any
- *  other failure of `store` is the catalog's own, and the summary is owed. */
 export class NotASummary extends Error {}
 
 export class ContextCatalog {
@@ -36,7 +27,6 @@ export class ContextCatalog {
 
   #table(): void {
     if (this.#tableMade) return;
-    // `active_at` is what a list sorts by: the newest activity, or the newest event without one
     this.#sql.exec(
       `CREATE TABLE IF NOT EXISTS context_catalog (
          path TEXT PRIMARY KEY,
@@ -51,11 +41,6 @@ export class ContextCatalog {
     this.#tableMade = true;
   }
 
-  /** Keeps the durable part of `message` as `path`'s row unless the row is of a later offset, and
-   *  returns the live `activities` carried on the message so the caller can attach them to the
-   *  open awake socket (never SQLite). `row` is the row as a watched query serves it, when the
-   *  message was kept: the copy beside this table takes it (reactive-catalog.ts). A message that
-   *  is no summary is refused with `NotASummary`. */
   store(
     path: string,
     message: string,
@@ -83,8 +68,6 @@ export class ContextCatalog {
     return { activities, row: rowsWritten > 0 ? watchedRowOf(path, durable) : undefined };
   }
 
-  /** One context's row as a watched query serves it: what the copy settles a write from that it
-   *  could not make. Undefined when the catalog has none, or one that no longer parses. */
   row(path: string): CatalogRowInput | undefined {
     this.#table();
     const stored = this.#sql
@@ -94,8 +77,6 @@ export class ContextCatalog {
     return summary?.success ? watchedRowOf(path, summary.data) : undefined;
   }
 
-  /** A page of the rows, in path order, after the path `after`: what the copy for watched queries
-   *  is first filled from. A row that no longer parses as a summary is left out. */
   rowsAfter(after: string, limit: number): CatalogRowInput[] {
     this.#table();
     return this.#sql
@@ -111,9 +92,6 @@ export class ContextCatalog {
       });
   }
 
-  /** The contexts that match, the most recently active first. `awake` is the open sockets, by
-   *  path, with their live in-memory activities. Sleeping contexts never carry `activities`.
-   *  With `after`, the matches whose path is after it, in path order (SQLite's BINARY). */
   list(
     options: ContextListOptions,
     awake: ReadonlyMap<string, AwakeContextState>,
@@ -225,15 +203,11 @@ export class ContextCatalog {
       return page([...extraAwakeMatches, ...listed]);
     }
 
-    // An awake context with no row at all: one that has a row past this page is not one.
     const unlisted = candidates.filter((path) => !storedByPath.has(path)).map(toUnlistedAwake);
     return page([...unlisted, ...listed]);
   }
 }
 
-/** A context's row as a watched query serves it (iterate/api `CatalogRow`): its listing, and the
- *  two times that the orders sort by, as numbers. The order `active` is this table's own order:
- *  the newest activity, or the newest event without one. A context with no time yet sorts last. */
 function watchedRowOf(
   path: string,
   { throughOffset: _, ...listing }: z.infer<typeof StoredContextSummary>,

@@ -4,7 +4,6 @@ import type { FacetSpec, PersonAppendRule, RepoFacetRef } from "iterate/api";
 import { z } from "zod";
 import { PersonAppends } from "../stream/core-processor.ts";
 
-/** One facet as a repo declares it: `{ "iterate": { "facets": { "<facet>": … } } }` of its package.json. */
 const DeclaredFacet = z.strictObject({
   className: z.string().min(1),
   mainModule: z.string().min(1).optional(),
@@ -18,11 +17,9 @@ const RepoFacetRefInput = z.strictObject({
   commitOid: z.string().regex(/^[0-9a-f]{40}$/).optional(),
 });
 
-// A claim on the shape alone: `facetSpecFromRepo` checks the fields.
 export const isRepoFacetRef = (spec: unknown): spec is RepoFacetRef =>
   typeof spec === "object" && spec !== null && "repo" in spec;
 
-/** `read` runs as the caller, so a caller that cannot read the repo cannot enable its facet. */
 export async function facetSpecFromRepo(
   input: unknown,
   read: (call: ItxExpression) => Promise<unknown>,

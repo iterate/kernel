@@ -1,34 +1,21 @@
-// context-summary.ts — WHAT A CONTEXT SAYS ABOUT ITSELF: a few facts folded from its own log, which
-// it sends down its awake socket (awake.ts) so the mind can list its contexts without waking them.
-// Every fact is a fold of durable events in offset order, so a summary that is lost or behind is
-// made again from the log.
 import { z } from "zod";
 import type { StreamEvent } from "iterate/stream/processor";
 import { CoreEventCatalog } from "../stream/core-events.ts";
 
-/** A context's own word about what it is for: the newest one stands. An absent field keeps what
- *  stood; `null` clears it. `metadata` folds key by key by the same rule. */
 export const CONTEXT_DESCRIBED_TYPE = "events.iterate.com/itx/described";
 const ContextDescribed = CoreEventCatalog.events[CONTEXT_DESCRIBED_TYPE].payloadSchema;
 
-/** More distinct event types than this are counted under `EVENT_TYPES_OMITTED`. */
 const EVENT_TYPES_MAX = 200;
 export const EVENT_TYPES_OMITTED = "…";
-/** A `metadata` that would print longer is not taken: the summary crosses a socket at every wake. */
 const METADATA_MAX_CHARS = 4_000;
 
 export const ContextSummary = z.object({
-  /** The offset the fold has reached. An ephemeral takes an offset too, so this is no count. */
   throughOffset: z.number().int().nonnegative(),
-  /** How many durable events the fold has seen. */
   eventCount: z.number().int().nonnegative(),
   createdAt: z.string().optional(),
   lastEventAt: z.string().optional(),
-  /** The newest event that is not the kernel's own (`itx/*`): a wake alone is no activity. */
   lastActivityAt: z.string().optional(),
-  /** How many durable events of each type the log holds. */
   eventTypes: z.record(z.string(), z.number()),
-  /** The last few types that are not the kernel's own, newest last. */
   recentTypes: z.array(z.string()),
   description: z.string().optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
@@ -42,8 +29,6 @@ export const EMPTY_CONTEXT_SUMMARY: ContextSummary = {
   recentTypes: [],
 };
 
-/** `summary` with `events` folded in. The events are durable, in offset order, and start right
- *  after `summary.throughOffset`: one that does not is the caller's to read again from the log. */
 export function foldContextSummary(
   summary: ContextSummary,
   events: readonly Pick<StreamEvent, "offset" | "type" | "createdAt" | "payload">[],
@@ -82,8 +67,6 @@ export function foldContextSummary(
   return next;
 }
 
-/** `metadata` with `change` folded in key by key: an absent key keeps its value, null clears it. A
- *  record that would print longer than the catalog keeps is not taken: what stood stays. */
 function foldMetadata(
   metadata: ContextSummary["metadata"],
   change: Record<string, unknown>,
@@ -97,22 +80,17 @@ function foldMetadata(
   return JSON.stringify(next).length > METADATA_MAX_CHARS ? metadata : next;
 }
 
-/** How many events one catch-up reads at most: a context with a long log that never had a summary
- *  reaches its head over several wakes, each a bounded read. */
 export const CATCH_UP_MAX_EVENTS = 5_000;
 const STORAGE_KEY = "context-summary";
 
 type ContextSummaryTrackerDeps = {
   kv: Pick<SyncKvStorage, "get" | "put">;
-  /** A page of durable events after `afterOffset` (the stream's own `read`). */
   read: (
     afterOffset: number,
     limit: number,
   ) => { events: StreamEvent[]; scannedThroughOffset: number; atHead: boolean };
 };
 
-/** One per context: the summary in memory, folded at each commit once it has reached the head,
- *  read from and written to the context's own kv. */
 export class ContextSummaryTracker {
   readonly #deps: ContextSummaryTrackerDeps;
   #summary: ContextSummary | undefined;
@@ -131,8 +109,6 @@ export class ContextSummaryTracker {
     return this.#summary;
   }
 
-  /** A commit's fresh events, in order. Before the summary has reached the head they are left to
-   *  `current`, which reads them from the log. An ephemeral is in no log and in no summary. */
   committed(events: readonly StreamEvent[]): void {
     if (!this.#atHead) return;
     this.#summary = foldContextSummary(
@@ -141,15 +117,12 @@ export class ContextSummaryTracker {
     );
   }
 
-  /** A new version of the context: the summary is of that version's own log, folded from its
-   *  start at the next `current`. */
   startOver(): void {
     this.#summary = EMPTY_CONTEXT_SUMMARY;
     this.#storedThroughOffset = -1;
     this.#atHead = false;
   }
 
-  /** The summary as far as one bounded catch-up brings it, stored when it moved. */
   current(): ContextSummary {
     let summary = this.#loaded();
     for (let read = 0; !this.#atHead && read < CATCH_UP_MAX_EVENTS;) {

@@ -8,15 +8,12 @@ import {
 } from "iterate/expression";
 import { codedError, releaseRpcSessions } from "iterate/lib";
 
-// Promise brands the walk threads unawaited, so a chain pipelines into one round trip. Registered
-// at boot (iterate-context.ts), not imported here: Node unit tests run this module.
 const PIPELINED_RPC_BRANDS: (abstract new (...args: never[]) => unknown)[] = [];
 export function registerPipelinedRpcBrand(brand: abstract new (...args: never[]) => unknown): void {
   PIPELINED_RPC_BRANDS.push(brand);
 }
 const pipelined = (v: unknown): boolean => PIPELINED_RPC_BRANDS.some((b) => v instanceof b);
 
-// Workers-RPC brands whose values hold a session, and the actor at its far end, until disposed.
 const RPC_SESSION_BRANDS: (abstract new (...args: never[]) => unknown)[] = [];
 export function registerRpcSessionBrand(brand: abstract new (...args: never[]) => unknown): void {
   RPC_SESSION_BRANDS.push(brand);
@@ -37,16 +34,12 @@ export async function awaitAnswerReleasedIfRejected(answer: unknown): Promise<un
   }
 }
 
-// A local function's own `call`, `apply` and `bind` call it under a name that is not its step, so
-// no approval rule (./held-verbs.ts) or mask reads that call. A stub's or a handle's `call` is a
-// remote name, not one of these, and walks on (iterate/expression `RESERVED_SEGMENT_NAMES`).
 const FUNCTION_PROTOTYPE_CALLS: ReadonlySet<unknown> = new Set([
   Function.prototype.apply,
   Function.prototype.bind,
   Function.prototype.call,
 ]);
 
-// `constructor` would hand out the class itself.
 function stepGet(value: object, key: string): unknown {
   if (key === "__proto__" || key === "constructor" || key === "prototype") return undefined;
   const found = Reflect.get(value, key);
@@ -59,14 +52,11 @@ function stepGet(value: object, key: string): unknown {
 export async function walkSteps(
   start: { value: unknown; receiver: unknown },
   steps: ItxExpression,
-  // collects the session-holding values walked past (never the start or the answer), for the owner
-  // to release once the answer is in
   rpcSessionsSteppedPast?: unknown[],
 ): Promise<{ value: unknown; receiver: unknown }> {
   let { value, receiver } = start;
   for (const [stepIndex, step] of steps.entries()) {
     if (!pipelined(value)) value = await value;
-    // a facet, or a handle that says so, takes the rest of the walk in one call (under the cause)
     const name = typeof step === "string" ? step : step[0];
     if (
       (value instanceof FacetHandle || (value instanceof InvokeHandle && value.takesTheRest)) &&
@@ -85,7 +75,6 @@ export async function walkSteps(
     } else {
       const [method, ...args] = step;
       if (method === "") {
-        // the anonymous call step: call the value itself
         value = callOn(value, receiver, args);
         receiver = undefined;
         if (!pipelined(value)) value = await value;
@@ -115,8 +104,6 @@ export class FacetHandle extends InvokeHandle {}
 
 export class RpcStubHandle extends InvokeHandle {}
 
-// A handle answered as a live stub would hold the context's actor resident while the caller keeps
-// it, so the context answers the caller's expression instead and the caller mints its own handle.
 const ITX_HANDLE_REFERENCE_KEY = "$itxHandleExpression";
 type ItxHandleReference = { [ITX_HANDLE_REFERENCE_KEY]: ItxExpression };
 
@@ -129,8 +116,6 @@ const isItxHandleReference = (value: unknown): value is ItxHandleReference =>
 const isRpcResultWithDisposer = (value: unknown): value is Disposable =>
   typeof (value as Partial<Disposable> | null | undefined)?.[Symbol.dispose] === "function";
 
-// A careless caller disposes nothing, so nothing of the call's session may outlive the call: a live
-// result becomes its expression; data from a hop below is copied and released, as it holds the actor.
 export function itxAnswerDetachedFromSession(
   result: unknown,
   call: ItxExpressionInput,
@@ -165,7 +150,6 @@ export function itxAnswerDetachedFromSession(
   return copy;
 }
 
-/** What a context answers for a call that ends in a handle: the caller mints the handle itself. */
 export const itxHandleReferenceOf = (expression: ItxExpression): unknown => ({
   [ITX_HANDLE_REFERENCE_KEY]: expression,
 });

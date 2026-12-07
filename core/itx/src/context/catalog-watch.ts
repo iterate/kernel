@@ -1,30 +1,3 @@
-// catalog-watch.ts — THE SESSION'S END OF A WATCH OF THE CATALOG (`itx.contexts.watch`). A client
-// holds a capnweb callback and nothing else: its frames ride the connection that its session has
-// already. This file is what stands between that callback and the object that owns the rows:
-//
-//   client ─capnweb, the session's one connection─► the session's end (../iterate-context.ts)
-//   the session's end ─ONE hibernated WebSocket for all of the session's watches─► /awake
-//   /awake (reactive-catalog.ts) ─a message for each write─► here ─`onFrame(frame)`─► client
-//
-// The socket is dialled at the session's first watch and closed with its last one, or with the
-// session. It is the kernel's own dial into the context that accepts the awake sockets, as a
-// context's awake socket is (awake.ts): no client, no loaded code and no other Worker can open one.
-// The callback's stub lives here, in the stateless Worker, never in a Durable Object, so /awake
-// hibernates under any number of watchers.
-//
-// A SOCKET THAT ENDS UNDER A LIVE SESSION (a deploy resets every Durable Object) is dialled again,
-// and every watch is asked again with no cursor: each watcher gets a `reset` frame with the whole
-// answer. A frame that does not follow the one before (`from`) is treated the same way. The dial
-// goes on, backing off, for as long as the session has a watch: an outage of the catalog of any
-// length ends no watch, and a watcher that asked for it (`status: true`) gets a `status` frame
-// while it lasts. Only a catalog that refuses the dial ends every watch, and its handle's
-// `ended()` says why.
-//
-// A WATCH THAT NAMES ITS FIELDS (`options.fields`) is cut down here, never in the catalog: the
-// catalog keeps one window for a query, whoever watches it and whatever each watcher reads. This
-// end sends such a watcher each row as its path and the named fields, and keeps what it sent for
-// each path. A change of the catalog that changes none of those fields of any row, and takes no
-// row out, sends the watcher nothing.
 import { RpcTarget } from "capnweb";
 import { z } from "zod";
 import type { CatalogCursor, CatalogFrame, CatalogQuery, CatalogStatusFrame } from "iterate/api";
@@ -39,23 +12,14 @@ import {
   RPC_STUB_PAGER_KEEPALIVE_RESPONSE,
 } from "./rpc-stubs.ts";
 
-/** On a request to the context that accepts the awake sockets: the upgrade of a watch socket. */
 export const CATALOG_WATCH_HEADER = "x-itx-catalog-watch";
 
-/** One round of dials of a socket that dropped, as long as a lent stub's pager
- *  (rpc-stub-relay.ts). A watcher that asked for it gets a `status` frame after each round. */
 const REDIAL_ROUND_MS = 60_000;
-/** The pause between two rounds: from the first, doubled up to the most. */
 const ROUND_PAUSE_MS = 15_000;
 const ROUND_PAUSE_MOST_MS = 30_000;
-/** A subscribe that the catalog does not answer in this time fails. The first watch of a mind
- *  waits for the catalog's first fill, a page of 500 rows at a time. */
 const ANSWER_DEADLINE_MS = 60_000;
-/** The runtime answers a keepalive for /awake, which sleeps on (the Durable Object's
- *  `setWebSocketAutoResponse`). Three in a row unanswered: the socket is dead, with no close. */
 const KEEPALIVE_EVERY_MS = 5_000;
 
-/** The most fields that a watch names, and the most characters of one name. */
 const FIELDS_LIMIT = 32;
 const FIELD_CHARS = 120;
 const GROUP_CHARS = 64;
@@ -68,7 +32,6 @@ const WatchOptions = z
         z
           .string()
           .max(FIELD_CHARS)
-          // a field of the row, or one key of a field that is an object: `metadata.status`
           .refine((name) => !name.startsWith(".") && !name.endsWith(".") && name.length > 0),
       )
       .min(1)
@@ -79,10 +42,6 @@ const WatchOptions = z
   })
   .optional();
 
-/** The fields that a watch names, in one form: each field of the row once, by name, the
- *  path first, with the keys that it is cut down to (`metadata.status` and `metadata.tags` are
- *  `["metadata", ["status", "tags"]]`), or with none for the whole field. The path is in every
- *  row, named or not. */
 type RowFields = [field: string, keys?: string[]][];
 
 function rowFields(names: readonly string[]): RowFields {
@@ -91,16 +50,12 @@ function rowFields(names: readonly string[]): RowFields {
     const dot = name.indexOf(".");
     const field = dot < 0 ? name : name.slice(0, dot);
     const keys = fields.get(field);
-    // the whole field is named too: it wins
     if (dot < 0 || keys === null) fields.set(field, null);
     else fields.set(field, (keys || new Set()).add(name.slice(dot + 1)));
   }
   return [...fields].map(([field, keys]) => (keys ? [field, [...keys]] : [field]));
 }
 
-/** A row cut down to the fields that its watcher names. A field that the row lacks is absent,
- *  and so is a key that the field lacks. Two rows that agree in every named field have the same
- *  JSON. */
 function cutRow(row: unknown, fields: RowFields): Record<string, unknown> {
   const whole = (typeof row === "object" && row) || {};
   const cut: Record<string, unknown> = {};
@@ -116,10 +71,6 @@ function cutRow(row: unknown, fields: RowFields): Record<string, unknown> {
   return cut;
 }
 
-/** WHAT THE BUILT-IN `contexts.watch(query, options)` ANSWERS: the query, checked, for the
- *  session's end, which alone holds a callback and a socket. The built-in is reached through a
- *  context's own table, as `contexts.list` is, so who may list may watch. A ticket is data: it
- *  opens nothing, and whoever else reads one has what it sent. */
 export type CatalogWatchTicket = {
   $itxCatalogWatch: {
     query: CatalogQuery;
@@ -130,11 +81,6 @@ export type CatalogWatchTicket = {
   };
 };
 
-/** WHO MAY WATCH, AND WHO MAY ASK WHAT IS WATCHED: a session that is no code's (a member's, or
- *  the platform's own). Loaded code is refused, whatever its table lets through: `watches()`
- *  names the paths and the facts that other sessions ask for, which a rule that narrows
- *  `contexts.list` for some code does not narrow. The boundary is here, by the caller, and not by
- *  the name `contexts`. */
 export function refuseLoadedCode(caller: Pick<Caller, "app">, call: "watch" | "watches"): void {
   if (caller.app)
     throw codedError(
@@ -159,7 +105,6 @@ export function catalogWatchTicket(query: unknown, options: unknown): CatalogWat
   }
   return {
     $itxCatalogWatch: {
-      // checked above, and again by the catalog itself, which trusts no ticket
       query: query as CatalogQuery,
       cursor: parsed.data?.cursor as CatalogCursor | undefined,
       fields: parsed.data?.fields,
@@ -174,9 +119,6 @@ export function isCatalogWatchTicket(value: unknown): value is CatalogWatchTicke
   return typeof value === "object" && value !== null && "$itxCatalogWatch" in value;
 }
 
-/** What `itx.contexts.watch` answers: a handle whose dispose ends the watch. `ended()` settles
- *  when the watch ends in any other way, with the reason: the session ended, or the catalog could
- *  not be reached again. */
 export class CatalogWatchHandle extends RpcTarget {
   readonly #end: () => void;
   readonly #ended: Promise<string>;
@@ -193,7 +135,6 @@ export class CatalogWatchHandle extends RpcTarget {
   }
 }
 
-/** A watcher's callback as this end holds it: a stub of the client's function, or the function. */
 type FrameCallback = ((frame: CatalogFrame<unknown> | CatalogStatusFrame) => unknown) & {
   dup?(): FrameCallback;
 };
@@ -201,21 +142,12 @@ type FrameCallback = ((frame: CatalogFrame<unknown> | CatalogStatusFrame) => unk
 type Watch = {
   query: CatalogQuery;
   onFrame: FrameCallback;
-  /** `more` on a frame of a write says that a later frame of that write goes to a watch of this
-   *  group. The watches that name none are one group. */
   group: string | undefined;
   status: boolean;
-  /** Of the watch's last frame: a change must follow it. */
   gen: string;
   rev: number;
-  /** Of a watch that names its fields: the fields, each path's row as the watcher has it (its
-   *  JSON), and the revision of the last frame that went to the watcher. A change says that it
-   *  follows that one, since the frames between changed nothing that the watcher reads. */
   cut?: { fields: RowFields; sent: Map<string, string>; rev: number };
-  /** Its query went to the catalog on a socket: a socket that takes that one's place asks it
-   *  again. A watch that still waits for the first socket sends its query itself. */
   asked: boolean;
-  /** Settles the call that made the watch, at the catalog's first answer or its refusal. */
   answered?: {
     resolve: () => void;
     reject: (error: Error) => void;
@@ -224,7 +156,6 @@ type Watch = {
   end: (reason: string) => void;
 };
 
-/** What the catalog sends down a watch socket (reactive-catalog.ts, "THE WIRE"). */
 const SocketMessage = z.union([
   z.object({
     sub: z.string(),
@@ -242,7 +173,6 @@ const SocketMessage = z.union([
     d: z.array(
       z.tuple([z.string(), z.number(), z.number(), z.array(z.string()), z.array(z.string())]),
     ),
-    /** More of the same write comes in the next message. */
     more: z.literal(true).optional(),
   }),
   z.object({
@@ -254,7 +184,6 @@ const SocketMessage = z.union([
 
 type DialAnswer = { status: number; webSocket?: WebSocket | null; body?: ReadableStream | null };
 
-/** ONE SESSION'S WATCHES, over one socket into the catalog. */
 export class CatalogWatchRelay {
   readonly #dial: () => Promise<DialAnswer>;
   readonly #waitUntil: (work: Promise<unknown>) => void;
@@ -264,12 +193,9 @@ export class CatalogWatchRelay {
   #keepalive: ReturnType<typeof setInterval> | undefined;
   #names = 0;
   #over = false;
-  /** The frames of a write that the catalog sends in several messages: they go when its last
-   *  message has come, as one batch. */
   #heldFrames: { sub: string; watch: Watch; frame: CatalogFrame<unknown> }[] = [];
 
   constructor(deps: {
-    /** The upgrade request to the context that accepts the awake sockets. */
     dial: () => Promise<DialAnswer>;
     waitUntil: (work: Promise<unknown>) => void;
   }) {
@@ -277,15 +203,9 @@ export class CatalogWatchRelay {
     this.#waitUntil = deps.waitUntil;
   }
 
-  /** Asks the catalog to keep answering the ticket's query. Resolves when `onFrame` has RETURNED
-   *  from the first frame, the answer: a watcher that awaits the call has the answer. Waiting for
-   *  the function's return is what makes that true for a session that ends in another Worker,
-   *  where the call's answer and a call of the function travel apart, in no order. Rejects with
-   *  the catalog's reason when it refuses the query. */
   async watch(ticket: CatalogWatchTicket, onFrame: FrameCallback): Promise<CatalogWatchHandle> {
     if (this.#over) throw unavailableError("disconnected", "contexts.watch: the session ended");
     const { query, cursor, fields, group, status } = ticket.$itxCatalogWatch;
-    // dup first: the stub is the call's alone, and a watch outlives the call
     const callback = onFrame.dup ? onFrame.dup() : onFrame;
     const sub = `w${(this.#names += 1).toString(36)}`;
     let settleEnded = (_reason: string) => {};
@@ -312,7 +232,6 @@ export class CatalogWatchRelay {
       },
     };
     this.#watches.set(sub, watch);
-    // capnweb's death signal for the client's stub: the watch has nobody to tell
     (callback as { onRpcBroken?: (broken: () => void) => void }).onRpcBroken?.(() =>
       this.#drop(sub, "the watcher's session broke"),
     );
@@ -323,7 +242,6 @@ export class CatalogWatchRelay {
           resolve,
           reject,
           timer: setTimeout(
-            // our own deadline is an overload: the caller may ask again later, never at once
             () =>
               reject(unavailableError("overloaded", "contexts.watch: the catalog did not answer")),
             ANSWER_DEADLINE_MS,
@@ -340,7 +258,6 @@ export class CatalogWatchRelay {
     return new CatalogWatchHandle(() => this.#drop(sub, "the watcher ended it"), ended);
   }
 
-  /** The session's end: every watch ends with it, and the socket closes. Final. */
   dispose(): void {
     this.#over = true;
     for (const watch of [...this.#watches.values()]) watch.end("the session ended");
@@ -353,7 +270,6 @@ export class CatalogWatchRelay {
     try {
       this.#socket?.send(JSON.stringify({ op: "unsubscribe", sub }));
     } catch {
-      // a socket that is closing takes its queries with it
     }
     watch.end(reason);
   }
@@ -361,7 +277,6 @@ export class CatalogWatchRelay {
   #closeSocket(): void {
     clearInterval(this.#keepalive);
     this.#keepalive = undefined;
-    // the rest of a write that this socket was sending does not come: its watches are asked again
     this.#heldFrames = [];
     const socket = this.#socket;
     this.#socket = undefined;
@@ -384,12 +299,10 @@ export class CatalogWatchRelay {
     this.#keepalive = setInterval(() => {
       if (this.#socket !== socket) return;
       if (unanswered >= 3) return this.#lost(socket, "its keepalives went unanswered");
-      // counted before the send: a send that throws is a keepalive that nobody answers
       unanswered += 1;
       try {
         socket.send(RPC_STUB_PAGER_KEEPALIVE_REQUEST);
       } catch {
-        // closing: its close event, or three unanswered keepalives, dials again
       }
     }, KEEPALIVE_EVERY_MS);
     socket.addEventListener("message", (event) => {
@@ -403,9 +316,6 @@ export class CatalogWatchRelay {
     socket.addEventListener("error", () => gone({ reason: "it failed" }));
   }
 
-  /** The socket ended under watches that live: dial again, and ask every query again. A watch
-   *  that starts meanwhile waits for this dial (`#open`), and dials none of its own: two sockets
-   *  of one session would each get the frames of the watches that were asked on it. */
   #lost(socket: WebSocket, why: string): void {
     if (this.#socket !== socket) return;
     this.#closeSocket();
@@ -413,8 +323,6 @@ export class CatalogWatchRelay {
     void this.#reach(why).catch(() => {});
   }
 
-  /** The socket, dialled until the catalog answers, the session has no watch left, or the catalog
-   *  refuses the dial. `dropped` says why a socket that was there is gone. */
   #reach(dropped?: string): Promise<WebSocket> {
     const reaching = this.#dialUntilReached(dropped).then((socket) => {
       this.#attach(socket);
@@ -483,8 +391,6 @@ export class CatalogWatchRelay {
         });
   }
 
-  /** The watcher's next frame is the whole answer: it holds a frame that the catalog's next one
-   *  does not follow, or none that this socket knows of. */
   #askAgain(sub: string): void {
     const watch = this.#watches.get(sub);
     if (!watch) return;
@@ -493,7 +399,6 @@ export class CatalogWatchRelay {
     try {
       this.#socket?.send(JSON.stringify({ op: "subscribe", sub, query: watch.query }));
     } catch {
-      // closing: the socket's end dials again and asks again
     }
   }
 
@@ -502,7 +407,6 @@ export class CatalogWatchRelay {
     try {
       message = SocketMessage.parse(JSON.parse(raw));
     } catch {
-      // the catalog's greeting, and its word that a query is taken off: nothing for a watcher
       return;
     }
     if ("error" in message) {
@@ -510,9 +414,6 @@ export class CatalogWatchRelay {
       if (!watch) return;
       if (!watch.answered) return watch.end(message.error);
       clearTimeout(watch.answered.timer);
-      // Each kind has its own code, so that a watcher knows what to do: write another query,
-      // dispose a watch, or read the catalog in another way (`contexts.list`). The catalog's own
-      // failure has no code: it is a defect, and the catalog reported it.
       const text = `contexts.watch: ${message.error}`;
       watch.answered.reject(
         message.kind === "query"
@@ -527,7 +428,6 @@ export class CatalogWatchRelay {
       const rows = new Map(message.rows.map((row) => [row.path, row]));
       for (const [sub, from, rev, del, put] of message.d) {
         const watch = this.#watches.get(sub);
-        // a watch that waits for its answer takes no change: the answer is newer than it
         if (!watch || watch.rev < 0) continue;
         if (watch.gen !== message.gen || watch.rev !== from) {
           this.#askAgain(sub);
@@ -547,10 +447,6 @@ export class CatalogWatchRelay {
             frame: { type: "change", gen: message.gen, ...change },
           });
       }
-      // ONE WRITE IS ONE BATCH, however many messages the catalog cut it into: its frames go
-      // when the last message has come. `more` is over the frames that go, within a group: the
-      // last one of a group to go ends its batch, whatever the catalog held for a watch that is
-      // gone or is asked again.
       if (message.more) return;
       const batch = this.#heldFrames.filter(({ sub, watch }) => this.#watches.get(sub) === watch);
       this.#heldFrames = [];
@@ -565,8 +461,6 @@ export class CatalogWatchRelay {
     watch.gen = message.gen;
     watch.rev = message.rev;
     const head = { gen: message.gen, rev: message.rev, q: message.q, full: message.full };
-    // the whole answer: what this end kept of the answer before is void. After a `resume` it
-    // knows the rows of the frame alone, and the first change of any other row goes on.
     if (watch.cut) watch.cut = { fields: watch.cut.fields, sent: new Map(), rev: message.rev };
     const answer = this.#cutRows(watch, message.reset || message.put || []);
     const handed = this.#send(
@@ -577,8 +471,6 @@ export class CatalogWatchRelay {
     );
     const { answered } = watch;
     if (!answered) return;
-    // the call that made the watch settles when the watcher's function has returned from this
-    // frame; until then the watch's end, or the deadline, still rejects it
     void handed.then(() => {
       if (watch.answered !== answered) return;
       clearTimeout(answered.timer);
@@ -587,8 +479,6 @@ export class CatalogWatchRelay {
     });
   }
 
-  /** The rows of a frame as their watcher gets them: whole, or cut down to the fields that it
-   *  names. Of those, only the rows that differ from what the watcher has. */
   #cutRows(watch: Watch, rows: unknown[]): unknown[] {
     const { cut } = watch;
     if (!cut) return rows;
@@ -604,8 +494,6 @@ export class CatalogWatchRelay {
     return changed;
   }
 
-  /** A change as its watcher gets it. For a watch that names its fields: nothing, when no row
-   *  left the answer and no named field of a row changed. */
   #cutChange<Change extends { from: number; rev: number; del: string[]; rows: unknown[] }>(
     watch: Watch,
     change: Change,
@@ -620,14 +508,10 @@ export class CatalogWatchRelay {
     return { ...change, from, rows };
   }
 
-  /** One frame to one watcher: settles when the watcher's function has returned from it, or
-   *  thrown. A change waits for nobody: the catalog's next frame goes when it comes, and a
-   *  function that throws is its own page's fault. */
   #send(watch: Watch, frame: CatalogFrame<unknown> | CatalogStatusFrame): Promise<void> {
     try {
       return Promise.resolve(watch.onFrame(frame)).then(disposeRpcStub, () => {});
     } catch {
-      // a stub that broke: its `onRpcBroken` ends the watch
       return Promise.resolve();
     }
   }
@@ -635,8 +519,6 @@ export class CatalogWatchRelay {
 
 const relays = new WeakMap<object, CatalogWatchRelay>();
 
-/** The one relay of a session: every context that the session reaches by `cd` shares its
- *  teardown, and so shares the socket. `register` puts the relay's end into that teardown. */
 export function catalogWatchRelayOf(
   session: object,
   make: () => CatalogWatchRelay,

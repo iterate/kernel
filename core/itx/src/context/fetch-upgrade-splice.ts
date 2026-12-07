@@ -1,16 +1,11 @@
-// Each end is the platform's own stateless invocation, which outlives a DO reset (every deploy): it
-// numbers its frames, keeps them until acknowledged, re-dials after a drop and resends the rest.
 import { redial } from "./redial.ts";
 import { DROPPED_CLOSE_CODE, relayedCloseCode, truncateCloseReason } from "./websocket-close.ts";
 
 const FETCH_UPGRADE_RESUME_DEADLINE_MS = 30_000;
-/** The runtime resets a context again after a deploy's first reset (seen 5 s to 90 s later). */
 const DEPLOY_SETTLE_MS = 180_000;
 const FETCH_UPGRADE_UNACKED_MAX_BYTES = 16 * 1024 * 1024;
 const ACK_EVERY_BYTES = 256 * 1024;
 
-// Wire, all binary: data [1 text|2 binary][seq f64][payload]; resume [3][received f64][1 reply|0 ask];
-// ack [4][received f64]; close [5][code u16][reason]. A DO socket closed without `close` is a drop.
 const KIND = { text: 1, binary: 2, resume: 3, ack: 4, close: 5 } as const;
 
 export const FETCH_UPGRADE_DEPLOY_ID_HEADER = "x-itx-deploy-id";
@@ -51,7 +46,6 @@ type FetchUpgradeSpliceEvent =
       type: "local-gone";
       side: FetchUpgradeSide;
       upgradeId: string;
-      // undefined: it failed
       code: number | undefined;
     };
 
@@ -86,7 +80,6 @@ export class FetchUpgradeSpliceEnd {
     side: FetchUpgradeSide;
     upgradeId: string;
     local: SpliceSocket;
-    // given when the local socket's far side is gone (closed with no status, or failed)
     localGoneReason: string;
     socket: SpliceSocket;
     deployId: string | null;
@@ -112,14 +105,11 @@ export class FetchUpgradeSpliceEnd {
       else this.#endLocally(code, reason);
     });
     this.#local.addEventListener("error", () => this.#localGone(undefined));
-    // The first socket waits for the other end as a re-dialed one does: the relay's leg is up
-    // before the edge's socket exists, and neither end may wait forever.
     this.#downSince = Date.now();
     this.#armDeadline();
     this.#attach(input.socket);
   }
 
-  // A binary message the runtime hands over as a Blob is read first; every later message waits.
   #pending: Promise<void> | null = null;
   #inOrder(data: unknown, handle: (data: unknown) => void): void {
     if (!this.#pending && !(data instanceof Blob)) return handle(data);
@@ -156,7 +146,6 @@ export class FetchUpgradeSpliceEnd {
     this.#sendOnSocket(frame.buffer);
   }
 
-  // Said in-band once the splice is whole, after everything sent before it.
   #endLocally(code: number | undefined, reason: string | undefined): void {
     if (this.#ended || this.#closeFrame) return;
     const reasonBytes = new TextEncoder().encode(truncateCloseReason(reason || ""));
@@ -168,8 +157,6 @@ export class FetchUpgradeSpliceEnd {
     if (this.#downSince === null) this.#sendClose();
   }
 
-  // Left open, the runtime's pump of the visitor's socket waits on it for good and fails the edge's
-  // invocation as "hung".
   #localGone(code: number | undefined): void {
     if (this.#ended || this.#closeFrame) return;
     this.#report({ type: "local-gone", side: this.#side, upgradeId: this.#upgradeId, code });
@@ -214,7 +201,6 @@ export class FetchUpgradeSpliceEnd {
     if (kind === KIND.text || kind === KIND.binary) {
       if (bytes.byteLength < 9) return;
       const seq = view.getFloat64(1);
-      // a resend of a frame already delivered, or a live frame that overtook an earlier one's resend
       if (seq !== this.#receivedThrough + 1) return;
       this.#receivedThrough = seq;
       const payload = bytes.subarray(9);
@@ -223,7 +209,6 @@ export class FetchUpgradeSpliceEnd {
           kind === KIND.text ? new TextDecoder().decode(payload) : payload.slice().buffer,
         );
       } catch {
-        // the local socket is closing: its close ends this end
       }
       this.#receivedSinceAck += 1;
       this.#bytesSinceAck += bytes.byteLength;
@@ -272,11 +257,9 @@ export class FetchUpgradeSpliceEnd {
     try {
       this.#socket?.send(frame);
     } catch {
-      // the DO socket is closing: its close starts the re-dial, and the frame is still kept
     }
   }
 
-  // The first resume after the first socket is the start, not a recovery.
   #resumed(): void {
     if (this.#downSince === null) return;
     const downMs = Date.now() - this.#downSince;
@@ -374,7 +357,6 @@ export class FetchUpgradeSpliceEnd {
   }
 }
 
-// Accept the DO socket in `splice` too: its frames wait unread until then.
 export function visitorEndOfSplice(splice: (local: WebSocket) => void): WebSocket {
   const pair = new WebSocketPair();
   pair[1].accept();
@@ -409,7 +391,6 @@ function closeQuietly(socket: SpliceSocket | null, code: number, reason: string)
   }
 }
 
-// The prd fault alarm pages on a burst of `platform-failure` heals.
 export function reportFetchUpgradeSpliceEvent(event: FetchUpgradeSpliceEvent): void {
   const { type, side, ...fields } = event;
   if (type === "local-gone") {

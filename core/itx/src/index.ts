@@ -17,11 +17,9 @@ export { verifyOnBehalfOf } from "./on-behalf-of.ts";
 export { sessionContext } from "./iterate-context.ts";
 export { serveSession } from "./session.ts";
 export { joinShare, openShare, shareItxSession } from "./shares.ts";
-export { fetchUpgradeLegResponse, mcpRunRequest, serveHostRequest } from "./serve-host.ts";
-export type { MCPServerAsked } from "./serve-host.ts";
+export { fetchUpgradeLegResponse, serveHostRequest } from "./serve-host.ts";
 export {
   actsAsConfig,
-  byPublishedConfig,
   refuseNonPlatformWrites,
   sha256Hex,
   signClaims,
@@ -29,22 +27,7 @@ export {
   verifyClaims,
   type Caller,
 } from "./caller.ts";
-export {
-  activeTraceparent,
-  withRequestTrace,
-  formatTraceparent,
-  mergeWireContextIntoCaller,
-  parseTraceparent,
-  requestWithTraceparent,
-  sanitizeRemoteFrames,
-  sanitizeWireContext,
-  stampActiveSpan,
-  unwrapRemoteFrames,
-  type RemoteFrame,
-  type SanitizedRemoteFrames,
-  type TraceContext,
-  type WireContext,
-} from "./handoff.ts";
+export { withRequestTrace } from "./handoff.ts";
 export {
   causeHeader,
   causeOfOwnRequest,
@@ -54,7 +37,7 @@ export {
   type Cause,
 } from "./cause.ts";
 export { unavailableError } from "./unavailable.ts";
-export { admitRowsOfCall, implicitRootsAt } from "./context/itx-expression-rewriting.ts";
+export { implicitRootsAt } from "./context/itx-expression-rewriting.ts";
 export { lendRefusal, nameIsFree } from "./context/lent-names.ts";
 export { DurableObjectNameCodec } from "./context/paths.ts";
 export {

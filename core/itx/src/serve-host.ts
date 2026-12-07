@@ -26,17 +26,9 @@ import { contexts } from "./host.ts";
 import { statelessExpressionFetch } from "./iterate-context.ts";
 import { personItxSession } from "./person-context.ts";
 import { shareItxSession } from "./shares.ts";
-import { serveSession } from "./session.ts";
+import { refuseNonSessionUpgrade, serveSession } from "./session.ts";
 import { expressionFetchErrorAnswer, failedPageAnswer } from "./unavailable.ts";
 
-/** A SOCKET DIALLED INTO A CONTEXT FROM OUTSIDE THE MIND'S WORKER, or null when `request` is none:
- *  it goes to the context that the dial names, and its answer holds the socket. Two dials:
- *    - the leg of a lent stub's upgrade (./context/fetch-upgrade.ts `LentFetchHolder`). The
- *      upgrade's id, which the context made and gave to the holder alone, admits a leg there;
- *    - the upgrade of a session's `itx.fetch` (./iterate-context.ts `fetchUpgradeDial`), which
- *      the context answers as that `fetch`, for the caller that the dial names.
- *  Only the boundary sends either: it removes every `x-itx-*` header from a request that comes
- *  from outside. Ask before any routing by hostname or path: a dial has neither. */
 export function fetchUpgradeLegResponse(request: Request): Promise<Response> | null {
   const context = request.headers.get(FETCH_UPGRADE_CONTEXT_HEADER);
   if (!context) return null;
@@ -48,25 +40,14 @@ export function fetchUpgradeLegResponse(request: Request): Promise<Response> | n
   return contexts().getByName(context).fetch(request);
 }
 
-// Served where it arrived, never through the root's Durable Object: the root's snapshot says where
-// it goes. `unserved` answers whenever nothing serves the ingress.
 export async function serveHostRequest(args: {
   ctx: ExecutionContext;
   request: Request;
   caller: Caller;
   unserved?: (reason: "no-ingress" | "no-rule" | "stub-offline") => Response;
-  // What the last failed try of the mind's birth reported, for the page of a mind with no site
-  // (`noSitePage`). A read that fails says nothing, and the page is as without it.
   birthFailure?: () => Promise<string | null>;
-  // The host whose own loaded config worker answers: it has the page's itx (`itxSession`), and
-  // only its answer may ask for a session, a member's itx or a person's view of one context
-  // (./person-context.ts).
   itxSessions?: true;
-  // Answers one MCP `tools/call` of `run` as `caller` (the mind Worker's own handler). Only with
-  // it may the config worker's answer ask for such a run (`mcpRunAnswer`).
   mcpRun?: (message: Request, caller: Caller) => Promise<Response>;
-  // Serves a whole MCP server whose class the config worker's answer named (`mcpServerAnswer`).
-  // `call` is one call of that class, on the config that answered.
   mcpServer?: (
     request: Request,
     caller: Caller,
@@ -82,9 +63,6 @@ export async function serveHostRequest(args: {
     headers.set(FETCH_UPGRADE_RESUMABLE_HEADER, "1");
     request = new Request(request, { headers });
   }
-  // A lent stub's WebSocket is held here, not by the context: the visitor gets this invocation's
-  // own socket and never sees a frame of the splice's wire. Loaded code's own socket is held here
-  // too (`holdSocketAnswer`).
   const held = (answer: Response) => {
     const spliced = spliceEyeballAnswer(answer, (path) =>
       namespace.getByName(DurableObjectNameCodec.address(path).name),
@@ -104,7 +82,6 @@ export async function serveHostRequest(args: {
     const { routing, rules } = await reach.snapshotOf("/");
     const route = matchFetchRoute(routing.fetchRoutes, request);
     const { pathname } = new URL(request.url);
-    // A route's target is loaded code that may ask for no session, so its host has no itx.
     if (pathname === ITX_SOCKET_PATH && (route || !args.itxSessions))
       return new Response("Not found\n", { status: 404 });
     if (route?.authRequirement && !caller.principal)
@@ -115,8 +92,6 @@ export async function serveHostRequest(args: {
     if (route)
       return withoutServeHeader(held)(
         await statelessExpressionFetch(
-          // The route's target runs as loaded code that names no member. The visitor's person, and
-          // another mind that asks, are the boundary's word, so they go with the call.
           resolverUnder({
             principal: null,
             app: true,
@@ -129,7 +104,6 @@ export async function serveHostRequest(args: {
           JSON.stringify(route.target),
         ),
       );
-    // A snapshot read does not bear the root, so one log read does: its birth events start the mind.
     if (!routing.ingressTarget) {
       ctx.waitUntil(reach.contextOf("/").read(0, 1));
       if (unserved) return unserved("no-ingress");
@@ -138,19 +112,13 @@ export async function serveHostRequest(args: {
     }
     label = JSON.stringify(routing.ingressTarget);
     const ingress = itxExpressionEndingInFetch(routing.ingressTarget);
-    // Refused here, so an unpublished mind costs the root no call per request.
     resolveItxExpression(() => rules, ingress, implicitRootsAt("/"));
-    // THE PAGE'S ITX IS ANSWERED HERE, AND THE MIND'S CODE IS NOT CALLED FOR IT: that call was
-    // most of the time a page waited for its socket.
     if (pathname === ITX_SOCKET_PATH) {
       const share = new URL(request.url).searchParams.get("share");
       return share === null
         ? await itxSession(args)
         : shareItxSession({ ctx, request: args.request, path: share });
     }
-    // A GRACE PATH, to go once no mind's page dials it: `/itx` is what pages dialled before
-    // `ITX_SOCKET_PATH` (a mind born from an older config template, a page on an older stdlib
-    // build). Only a member's upgrade is taken: `/itx` of anyone else is the app's.
     if (
       args.itxSessions &&
       pathname === "/itx" &&
@@ -158,17 +126,10 @@ export async function serveHostRequest(args: {
       request.headers.get("upgrade")?.toLowerCase() === "websocket"
     )
       return await itxSession(args);
-    // An MCP server that the config's answer may ask the platform to serve reads the client's own
-    // message: a copy of the request, taken only on a path where such a server answers.
     const forMcpServer =
       args.mcpServer && MCP_SERVER_PATHS.has(new URL(request.url).pathname)
         ? request.clone()
         : undefined;
-    // The ingress row's target is run as the person who asks, and as a row's run
-    // (`Caller.runsRow`): a member's request writes no row that loaded code could not write.
-    // ONLY THIS REQUEST'S OWN ANSWER MAY ASK FOR A HANDOFF. The token is on the Request that the
-    // ingress row's target gets, and on nothing that code sends on; an answer asks (`asks`) only
-    // with it. So an answer that the config worker passes on from elsewhere asks for nothing.
     const serveToken = crypto.randomUUID();
     const answer = await resolverUnder({ ...caller, runsRow: true, serveToken }).invoke(
       ingress,
@@ -189,9 +150,7 @@ export async function serveHostRequest(args: {
         ? answer.headers.get(ITERATE_SERVE_HEADER)
         : null;
     const mcpServer = args.mcpServer && forMcpServer && asks === "mcp-server" && args.mcpServer;
-    // Never awaited: the copy is one branch of a tee, and its cancellation settles only when the
-    // other branch, which the config's `fetch` got, is cancelled or ends. An answer must not
-    // wait for a sender's upload.
+    // Never awaited: cancelling one tee branch settles only when the other branch ends.
     if (!mcpServer) forMcpServer?.body?.cancel().catch(() => {});
     if (mcpServer && forMcpServer) {
       const asked = MCPServerAsked.safeParse(await answer.json().catch(() => null));
@@ -203,8 +162,6 @@ export async function serveHostRequest(args: {
         });
       }
       const { target } = asked.data;
-      // The class is the config's own, called as its `fetch` was: as the one who asks, and as a
-      // row's run.
       const config = resolverUnder({ ...caller, runsRow: true, mcpServer: true });
       return await mcpServer(forMcpServer, caller, asked.data, (client, method, callArgs) =>
         config.invoke([
@@ -235,22 +192,16 @@ export async function serveHostRequest(args: {
       return unserved("no-rule");
     }
     if (unserved && code === "RPC_STUB_OFFLINE") return unserved("stub-offline");
-    // a person's own page load gets words; every other caller the answer as it is
     return await failedPageAnswer(args.request, expressionFetchErrorAnswer(error, label, "/"), error);
   }
 }
 
-/** Where an app's MCP server answers on its host: the server, and RFC 9728's document for it
- *  (iterate/sdk `auth.mcpServer`). */
 const MCP_SERVER_PATHS: ReadonlySet<string> = new Set([
   "/mcp",
   "/.well-known/oauth-protected-resource",
   "/.well-known/oauth-protected-resource/mcp",
 ]);
 
-/** What a config worker's answer says of the MCP server it asks for (iterate/sdk
- *  `auth.mcpServer`): the method of its class that answers the server's class, who may connect,
- *  and the server's name. */
 const MCPServerAsked = z.object({
   target: z.string().regex(/^[A-Za-z_$][\w$]{0,63}$/),
   for: z.enum(["members", "people"]).default("members"),
@@ -266,7 +217,6 @@ const SERVE_HEADERS = [
   ITERATE_SERVE_THREADS_HEADER,
 ];
 
-// The headers are the platform's to act on: no answer that goes on to a browser keeps them.
 const withoutServeHeader =
   (next: (answer: Response) => Response) =>
   (answer: Response): Response => {
@@ -283,17 +233,8 @@ const withoutServeHeader =
     );
   };
 
-// The script of a run, and the message around it: past this the app's answer is no run.
 const MAX_MCP_RUN_MESSAGE_BYTES = 1024 * 1024;
 
-// ONE `run` OF THE CONFIG'S OWN MCP SERVER, AS THE MEMBER WHO ASKS (iterate/sdk `auth.mcpRun`). The
-// config worker's answer asked for it and holds the message; it named no caller. As for a
-// member's itx below, the caller is the one the boundary stamped on the Request this invocation
-// was given: a member, on a POST. Another mind and a person who is no member are no principal,
-// and get the answer nobody gets. The message must be one `tools/call` of `run`, so the answer can
-// ask for nothing but what the mind's own /mcp does for that member. The run's record is marked
-// with the host it came through (`via.appPage`), and what the script appends names the member
-// and the host as who it was for (`onBehalfOf`).
 async function mcpRunAnswer(
   args: {
     request: Request;
@@ -310,8 +251,6 @@ async function mcpRunAnswer(
   if (!caller.principal)
     return refuse("Sign in\n", 401, { "WWW-Authenticate": 'Bearer realm="iterate"' });
   if (request.method !== "POST") return refuse("Method not allowed\n", 405, { allow: "POST" });
-  // The length is counted in bytes as they arrive, whatever the answer says of its length: the
-  // read stops at the first chunk that crosses the limit.
   const message = await textUpTo(answer, MAX_MCP_RUN_MESSAGE_BYTES);
   if (!message)
     return new Response("This app's MCP run is too long\n", {
@@ -331,10 +270,6 @@ async function mcpRunAnswer(
   });
 }
 
-/** THE REQUEST OF ONE `run`, of the platform's own making: the URL, how the client reads an
- *  answer, the protocol version the client spoke, and the two headers that MCP from 2026-07-28 on
- *  asks beside a `tools/call` (`Mcp-Method`, `Mcp-Name`), which `body` was checked to match
- *  (`isMcpRunMessage`). Nothing else of the member's request goes on. */
 export function mcpRunRequest(url: URL, body: string, protocolVersion: string | null): Request {
   const headers = new Headers({
     "content-type": "application/json",
@@ -346,7 +281,6 @@ export function mcpRunRequest(url: URL, body: string, protocolVersion: string | 
   return new Request(url, { method: "POST", headers, body });
 }
 
-/** Whether `body` is one JSON-RPC `tools/call` of the tool `run`, with an id and a script. */
 function isMcpRunMessage(body: string): boolean {
   let message: unknown;
   try {
@@ -369,8 +303,6 @@ function isMcpRunMessage(body: string): boolean {
   );
 }
 
-/** An answer's body as text, or nothing when it is past `limit` bytes: the read is cancelled at
- *  the chunk that crosses it. */
 async function textUpTo(answer: Response, limit: number): Promise<{ text: string } | undefined> {
   if (!answer.body) return { text: "" };
   const reader = answer.body.getReader();
@@ -389,15 +321,6 @@ async function textUpTo(answer: Response, limit: number): Promise<{ text: string
   }
 }
 
-// A MEMBER'S OWN ITX, FOR THE PAGE THEY ARE ON: the upgrade of the page's own path
-// (`ITX_SOCKET_PATH`, and the grace path `/itx`). The caller is the one the boundary stamped on
-// the Request this invocation was given, so nothing user code built or altered is read. EVERY HOST
-// THAT THE CONFIG WORKER SERVES HAS IT, whatever that code would answer: a script of any page of
-// such a host, in a member's browser, can open it.
-// A principal on a mind host is a member: another mind is `caller.mind`, never a principal
-// (iterate/principal `principalStampOf`), so it gets the refusal below. The session is the
-// host's own: a WebSocket upgrade from that origin, ended when the stamp ends, and marked, so what
-// the page appends says it came through a page of the mind's code.
 async function itxSession(args: {
   ctx: ExecutionContext;
   request: Request;
@@ -411,18 +334,12 @@ async function itxSession(args: {
       status: 401,
       headers: { "WWW-Authenticate": 'Bearer realm="iterate"', "Cache-Control": "no-store" },
     });
-  if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
-    return new Response("Open this path as a WebSocket: it is the page's itx.\n", {
-      status: 426,
-      headers: { upgrade: "websocket" },
-    });
-  if (request.headers.get("origin") !== url.origin)
-    return new Response("This socket opens from a page of this host alone\n", { status: 403 });
+  const refused = refuseNonSessionUpgrade(request, url.origin, "the page's itx");
+  if (refused) return refused;
   return serveSession(args.ctx, {
     caller: { ...caller, via: { appPage: url.hostname } },
     endsAt,
     endReason: "the sign-in for this session ended: sign in again",
-    // A page asks `itx.config.<method>` many times a minute: none of it runs in the root's object.
     stateless: true,
   });
 }

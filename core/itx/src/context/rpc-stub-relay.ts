@@ -26,13 +26,10 @@ import {
   SUBSCRIPTION_ENDED_CLOSE_REASON,
 } from "./rpc-stubs.ts";
 
-/** All prd pager re-dials were answered within ~6 s; the tenfold headroom keeps a slow deploy's
- *  reset from ending a lend. */
 const RPC_STUB_PAGER_REDIAL_DEADLINE_MS = 60_000;
 
 export type IterateContextDurableObjectStub = DurableObjectStub<IterateContextDurableObject>;
 
-// On the wire a callable stub Proxy (`typeof === "function"`): nothing structural can inspect it.
 export type ClientRpcStub = { dup(): ClientRpcStub; [k: string]: unknown };
 
 class LentRpcStub extends WorkersRpcTarget {
@@ -41,11 +38,8 @@ class LentRpcStub extends WorkersRpcTarget {
   // Shared by every page of one pager, because capnweb has no `offRpcBroken`. Set before the dup is
   // disposed, and capnweb fires onRpcBroken before rejecting, so a caught call sees the reason.
   #lendEnded: { reason: string | null };
-  // minted per dial: a stub that saw a reset replays it
   #durableObjectStub: () => IterateContextDurableObjectStub;
-  // Set for a lend whose lender's session ends in another Worker: that Worker makes the fetch.
   #throughHolder: ThroughHolder | undefined;
-  // The lender's session, when it ends in this Worker (`whileClientAnswers`).
   #sessionPeer: (() => SessionPeer | undefined) | undefined;
   constructor(
     clientRpcStub: ClientRpcStub,
@@ -64,8 +58,6 @@ class LentRpcStub extends WorkersRpcTarget {
     this.#sessionPeer = sessionPeer;
   }
 
-  // capnweb throws a raw, uncoded error when the lend ended mid-call: re-coded here, where the break
-  // is local, so the code crosses the Workers-RPC hop. A genuine app error propagates untouched.
   #recodeIfLendEnded(e: unknown, what: string): never {
     if (this.#lendEnded.reason)
       throw codedError("RPC_STUB_OFFLINE", `the lent rpc stub ${this.#lendEnded.reason} ${what}`);
@@ -96,7 +88,6 @@ class LentRpcStub extends WorkersRpcTarget {
                   forwardedRequest,
                   through.context,
                 );
-              // the steps stop short of the terminal `fetch`: the receiver is what serves it
               const receiver = (await walkStepsOnRpcStub(
                 this.#clientRpcStub,
                 itxExpressionSteps,
@@ -153,10 +144,7 @@ class LentRpcStub extends WorkersRpcTarget {
   }
 }
 
-// A call that fails is the caller's to report: the context hears the rejection and decides. So
-// the span says how the call ended in attributes and never `recordException`s: Cloudflare writes
-// each recorded exception as an error log line, and a lend that ended mid-call (a closed tab, a
-// client that stopped answering) is an everyday end, not a fault of this Worker.
+// Record outcome in attributes, never recordException (offline lends are normal, not Worker errors).
 export async function withRemoteSpan<T>(
   kind: "rpc" | "fetch",
   rpcStubKey: string,
@@ -193,15 +181,6 @@ export async function withRemoteSpan<T>(
   });
 }
 
-// A client whose network vanished without a close would stay open at the edge until TCP gives up
-// (12 to 16 minutes), so an unanswered call is followed by a probe; no answer to it fails the call.
-//
-// WHO IS AT FAULT. `sessionPeer` is the lender's session, when its socket ends in this Worker. A
-// peer that sent no frame at all since the probe went away: a page that its person left, which
-// the browser keeps frozen with its socket open (./session.ts `endSilent`). Nothing failed, so
-// the session ends with its one info line, and its other calls in flight add none. A peer whose
-// frames still come, with the call and the probe unanswered, is a fault on the way of the call:
-// that stays the warning, as does every call of a session that ends in another Worker.
 export async function whileClientAnswers(
   clientRpcStub: ClientRpcStub,
   rpcStubKey: string,
@@ -222,7 +201,6 @@ export async function whileClientAnswers(
   };
   const startedAt = Date.now();
   while ((await within(settled, 10_000)) === "silent") {
-    // a capnweb stub answers every member name as a remote callable: the rejection is the answer
     const probedAt = Date.now();
     const probe = Promise.resolve()
       .then(() => (clientRpcStub.itxLivenessProbe as () => Promise<unknown>)())
@@ -247,32 +225,20 @@ export async function whileClientAnswers(
   return await call;
 }
 
-/** Where a lent stub's `fetch` is made when the lender's session ends in another Worker
- *  (./fetch-upgrade.ts `LentFetchHolder`), and the context that the lend is at, by the name of
- *  its Durable Object. */
 type ThroughHolder = { holder: LentFetchHolder; context: string };
 
-// The lend is the session's, not the socket's: a pager that closes with neither side having ended
-// the lend is re-dialed, and the DO's attach re-appends `appendEvents` as a reconnect.
 export async function lendRpcStubOverPager(
-  // Minted per use, never held: a DurableObjectStub that saw a reset replays it on every later call.
   durableObjectStub: () => IterateContextDurableObjectStub,
   clientRpcStub: ClientRpcStub,
   rpcStubKey: string,
   appendEvents: StreamEventInput[],
   waitUntil: (p: Promise<unknown>) => void,
-  // Who lends: sent at every dial, so a redial sets the rows again with the same stamp.
   lenderStamp: LenderStamp,
-  // The lender this lend may take the name's lend from, at the first dial (rpc-stubs.ts
-  // `appendAtAttach`). Sent at each redial too, where the context does not check it.
   onlyFrom?: string,
-  // The holder is its caller's for the call alone, as the stub is: the lend keeps a dup of each.
   through?: ThroughHolder,
-  // The lender's session, when it ends in this Worker: read at each call (`whileClientAnswers`).
   sessionPeer?: () => SessionPeer | undefined,
   device?: true,
 ): Promise<{ dispose(): void; lendEnded: Promise<string>; headOffset: number | undefined }> {
-  // dup first: a value that is not a stub fails here, before any socket
   const sessionRpcStub = clientRpcStub.dup();
   const throughHolder = through && { ...through, holder: through.holder.dup() };
   const lendEnded: { reason: string | null } = { reason: null };
@@ -280,7 +246,6 @@ export async function lendRpcStubOverPager(
     durableObjectStub().fetch("https://rpc-stub-pager.internal/", {
       headers: {
         Upgrade: "websocket",
-        // URI-encoded: a header is a ByteString, and a key or an event is not
         [RPC_STUB_PAGER_WEBSOCKET_HEADER]: encodeURIComponent(
           JSON.stringify({
             rpcStubKey,
@@ -316,7 +281,6 @@ export async function lendRpcStubOverPager(
       refusal?.code ? { code: refusal.code } : {},
     );
   }
-  // The one place the session's dup is disposed; the reason is set first so a call walking it re-codes.
   let resolveLendEnded = (_reason: string) => {};
   const lendEndedPromise = new Promise<string>((resolve) => (resolveLendEnded = resolve));
   const disposeSessionRpcStub = (reason: string) => {
@@ -325,8 +289,6 @@ export async function lendRpcStubOverPager(
     disposeRpcStub(throughHolder?.holder);
     resolveLendEnded(lendEnded.reason);
   };
-  // A relay's connection to the DO can drop under a burst of lends, failing every lend in flight:
-  // lent again on RELAY_BURST. Re-lending a key replaces its stub, so a repeat is harmless.
   const answerPage = async (): Promise<void> => {
     try {
       await retryPlatformFailures(
@@ -369,13 +331,10 @@ export async function lendRpcStubOverPager(
     let answeredAt = Date.now();
     let unanswered = 0;
     let retired = false;
-    // A deploy resets the DO, but this end may hear no close for a minute. Counted in keepalives sent,
-    // never wall time, so an isolate that stalls does not read its own stall as the DO's silence.
     const keepalive = setInterval(() => {
       if (unanswered >= 3) {
         retired = true;
         clearInterval(keepalive);
-        // re-dial before closing: a DO that was only slow sees a swap, never a detach
         waitUntil(
           redialPager({
             code: 4000,
@@ -391,12 +350,10 @@ export async function lendRpcStubOverPager(
         );
         return;
       }
-      // counted before the send: a send that throws is a keepalive the DO never answers
       unanswered += 1;
       try {
         ws.send(RPC_STUB_PAGER_KEEPALIVE_REQUEST);
       } catch {
-        // closing: its close event, or three unanswered keepalives, takes it out of service
       }
     }, 500);
     ws.addEventListener("message", (event: MessageEvent) => {
@@ -416,7 +373,6 @@ export async function lendRpcStubOverPager(
       clearInterval(keepalive);
       if (retired) return;
       retired = true;
-      // the lender ended it, or the DO replaced it with a newer pager: the lend is over
       if (lendEnded.reason || event.code === 1000) {
         disposeSessionRpcStub(
           event.reason === SUBSCRIPTION_ENDED_CLOSE_REASON
@@ -428,8 +384,6 @@ export async function lendRpcStubOverPager(
       waitUntil(redialPager({ code: event.code, reason: event.reason, answeredAt }));
     });
   };
-  // A session that is ending often loses its pager a moment before its end reaches this lend, so a
-  // drop is logged only once the session proved live. The failure is an error: prd's alarm pages.
   const redialPager = async (dropped: {
     code: number;
     reason: string;
@@ -470,7 +424,6 @@ export async function lendRpcStubOverPager(
   };
   pagerWebSocket.accept();
   attachPager(pagerWebSocket);
-  // capnweb's death signal: close the pager now, or the presence list lies until a page times out.
   (sessionRpcStub as { onRpcBroken?: (cb: () => void) => void }).onRpcBroken?.(() => {
     lendEnded.reason = "went offline (its client session broke)";
     try {
@@ -479,7 +432,6 @@ export async function lendRpcStubOverPager(
       // already closing
     }
   });
-  // Absent from a context that still runs older code: no mark, never 0, which reads a whole log.
   const headOffsetHeader = response.headers.get(RPC_STUB_PAGER_HEAD_OFFSET_HEADER);
   return {
     dispose: () => {

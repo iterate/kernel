@@ -1,46 +1,3 @@
-// person-context.ts — A SIGNED-IN PERSON'S LIVE VIEW OF ONE CONTEXT (iterate/sdk `auth.personItx`):
-// the socket a page of the mind's own host opens for someone who need not be a member, rooted at
-// the one context the app's answer named. The root is a fixed set of calls, each spelled at the
-// platform's fixed point (`itx.builtins`), so no rewrite rule of the context changes what it
-// reaches, and it never hands out the context's own `itx`.
-//
-// WHO CALLS. The person is no member, so the calls carry no principal: the caller is the kernel's
-// own unnamed one, which the platform vouches for here because this class spells every call
-// itself. Reads go as that caller. A subscription goes as that caller with the person beside it
-// (`onBehalfOf`, no `call` and no `run`): the context stamps the row's event with it, so the
-// subscription names who holds the callback (`heldBy`). Its lease is the session's, and ends with
-// it. The calls that speak to the context carry the person beside them, as a member's page does:
-// a token on the call's cause that names them (on-behalf-of.ts), which every append it makes
-// verifies and stamps as `source.onBehalfOf`. Each says who asked or holds, never what they may do.
-//
-// A PERSON METHOD. A facet may offer a person some methods: those of the object that its
-// `forPerson(asked)` answers (iterate/sdk). The view takes one such call as an expression and
-// sends it as the person, who is then named twice: on the kernel's own record of the call
-// (`Caller.onBehalfOf`), which holds the call to what the facet offers a person and is what the
-// facet's `onBehalfOf()` answers (./context/facet-host.ts `handle`); and on the token, for the
-// stamp of what the facet appends. A person who is no member is named there by what another
-// person's view reads of them (`asAFacetIsTold`), so no address of theirs reaches a facet's code.
-// The arguments are JSON within one bound (`PERSON_METHOD_MAX_CHARS`), and functions of the page
-// among them, each a live stub that the facet may call and keep (`personArgumentsOf`). What the
-// facet says to such a function is the facet's own word, and is not read as the view's answers
-// are (`asAPersonReads`). The answer is JSON within the same bound: no stub of the facet crosses
-// to the page.
-//
-// WHO THE PERSON IS, AND WHAT THEY LEND. `whoami()` answers the person as this socket knows them
-// (`{ path, principal, pageName }`; a guest is `{ kind: "guest", actor, name }`). `provide` lends a live
-// stub of the page to the context, as a member's page lends its tab (`itx.page.<person>.<tab>`).
-//
-// WHAT THE VIEW APPENDS. One event matching a rule a processor's row of the context lists
-// (`processors.enable(name, { personAppends })`). A thread's view takes
-// what a row of the thread or of its context lists.
-//
-// WHAT THE VIEW READS OF KV AND REPOS. Userspace declares which KV keys and repo files a person's
-// view may read in the mind's KV under `person/reads` (`{ kv: string[], repos: Record<string, string[]> }`).
-// `cd("/repos/<name>").subscribe({ consumes: ["events.iterate.com/repo/commit-completed"], target })`
-// follows live commit notifications of any repo from its log's head.
-//
-// THE THREADS UNDER IT, when the app's answer says `threads`: `<path>/t/<offset>`, one level deep.
-// No read gives birth to a thread (`threadBornOf`).
 import { RpcTarget } from "capnweb";
 import type { ContextListing, ContextListOptions, ReadEventsOptions } from "iterate/api";
 import {
@@ -77,15 +34,12 @@ import { contexts, itxHost } from "./host.ts";
 import { IterateContextRpcTarget } from "./iterate-context.ts";
 import { mintOnBehalfOf } from "./on-behalf-of.ts";
 import { pageNameOf } from "./page-name.ts";
-import { SessionTeardown, serveSession } from "./session.ts";
+import { refuseNonSessionUpgrade, SessionTeardown, serveSession } from "./session.ts";
 import { validateReadOptions } from "./stream/stream.ts";
 import { unavailableError } from "./unavailable.ts";
 
 export { pageNameOf };
 
-/** What the view reaches of its context: reads as the session's caller, which names nobody, a
- *  subscription as that caller with the person beside it (WHO CALLS, above), and a lend whose
- *  lender is the person (`lenderOf`). */
 type ContextReach = Pick<IterateContextRpcTarget, "invoke" | "subscribe"> & {
   provide(
     name: string,
@@ -93,24 +47,15 @@ type ContextReach = Pick<IterateContextRpcTarget, "invoke" | "subscribe"> & {
     options: { description?: string; onlyFromItself: true },
   ): Promise<unknown>;
 };
-/** One call at the context that names the person as who asked; `call` names a facet call.
- *  `personMethod`: the call is one of a facet's person methods (A PERSON METHOD, above). */
 type CallAsPerson = (
   expression: ItxExpression,
   call?: string,
   personMethod?: true,
 ) => Promise<unknown>;
 
-/** How often a person's socket asks the named facet whether the person still reaches the
- *  context, at most (`admissionOf`). */
 export const ADMITS_EVERY_MS = 5_000;
-/** How long a guest's socket lasts at most, when a facet is asked whether the guest still
- *  reaches the context (`socketEndOf`). */
 export const ADMITTED_GUEST_SOCKET_MS = 4 * 60 * 60_000;
-/** How often such a socket reads whether an owner blocked its guest, at most (`blockWatchOf`). */
 export const BLOCK_EVERY_MS = 60_000;
-/** How long a socket waits at most before it asks the facet again after asks that failed: the
- *  wait doubles from `ADMITS_EVERY_MS` with each failure in a row (`admissionOf`). */
 export const ADMITS_RETRY_MAX_MS = 60_000;
 export const PERSON_BLOCKED = "events.iterate.com/account/person-blocked";
 export const PERSON_UNBLOCKED = "events.iterate.com/account/person-unblocked";
@@ -130,8 +75,6 @@ const FacetCall = z.tuple([
   z.tuple([z.string().min(1).max(100)], z.unknown()),
 ]);
 
-// A lend's options on a person's view. `onlyFromItself` is how every lend of the view is made:
-// a page may say it, and cannot unsay it.
 const ProvideOptions = z
   .object({
     onlyFromItself: z.literal(true).optional(),
@@ -152,18 +95,14 @@ const ReadEventsArgs = z.tuple([
     .strict()
     .optional(),
 ]);
-// The page's own `name` is not taken: a name the context's processors hold would be replaced.
 const SubscribeInput = z
   .object({
     name: z.string().optional(),
     consumes: z.array(z.string()).optional(),
-    // where the page's read ended: the callback gets what came after it (a snapshot's offset, a
-    // reconnect's cursor). No new reach: `readEvents` gives the person the same offsets.
     afterOffset: z.number().int().nonnegative().optional(),
     target: z.unknown(),
   })
   .strict();
-// One event of a contract: its type (and optional exact payload) a row lists.
 const PersonAppend = z.tuple([
   z.strictObject({
     type: z.string().min(1).max(200),
@@ -172,7 +111,6 @@ const PersonAppend = z.tuple([
     idempotencyKey: z.string().min(1).max(200).optional(),
   }),
 ]);
-// A message's options on a person's view: its idempotency key alone (iterate/agents `AgentMessageOptions`).
 const MessageOptions = z
   .object({ key: z.string().min(1).max(200).optional() })
   .strict()
@@ -191,24 +129,10 @@ const MessageInput = z.union([
     .strict(),
 ]);
 
-/** A value as the view's person reads it: `asAPersonReads` for them, or as it is for a member. */
 type Reads = (value: unknown) => unknown;
 
-/** Before the view's own writes (a message to the agent, an append, a lend): throws
- *  when the person no longer reaches the context (`admissionOf`). A facet's person method
- *  is the facet's own to refuse, and an ephemeral append writes nothing to the log. */
 type Admitted = () => Promise<void>;
 
-/** What a view of a thread adds to a view of the app's own context, and what the latter has of
- *  its threads (THE THREADS UNDER IT, above).
- *  `entered`: before EVERY call of a thread's view into the thread's context, a read among them:
- *  throws while the thread is not born (`threadBornOf`). The view of the app's own context has
- *  none: the app named a context that is.
- *  `thread`: the view of the thread on the message at that offset.
- *  `contextRows`: a thread's: the processors' rows of the context it hangs on (WHAT THE VIEW
- *  APPENDS, above).
- *  `ringable`: the app's own context's: the mind's members (WHOM THE PERSON MAY RING, above).
- *  `startAgent`: the app's own context's: starts the mind's agent there (A FIRST WORD, above). */
 type Under = {
   entered?: Admitted;
   thread?: (anchor: number) => PersonContextRpcTarget;
@@ -218,8 +142,6 @@ type Under = {
   followRepo?: (repo: string, input: { consumes: string[]; target: unknown }) => Promise<unknown>;
 };
 
-/** A page's live callback as capnweb hands it over: a callable stub (context/rpc-stub-relay.ts
- *  `ClientRpcStub`). */
 type LiveCallback = ((events: unknown, range: unknown) => unknown) & {
   dup(): LiveCallback;
   itxLivenessProbe(): unknown;
@@ -241,10 +163,6 @@ export class PersonContextRpcTarget extends RpcTarget {
   readonly #reads: Reads;
   readonly #entered: Admitted | undefined;
 
-  /** `who`: the person, as `whoami()` answers them and as their page name is made.
-   *  `reads`: how the person reads each answer and each batch of events (WHAT THE PERSON READS
-   *  OF OTHER PEOPLE, above). It wraps each call into the context here, so no method below
-   *  can leave it out. */
   constructor(
     path: string,
     who: Principal,
@@ -265,14 +183,12 @@ export class PersonContextRpcTarget extends RpcTarget {
     this.#followRepo = under.followRepo;
     this.#reads = reads;
     this.#entered = under.entered;
-    // Before each call into the context, here, so no method below can leave it out.
     const { entered } = under;
     this.#context = {
       invoke: async (call, ...args) => {
         await entered?.();
         return reads(await context.invoke(call, ...args));
       },
-      // what the context's callers say to the page's stub is theirs to say, as to a member's page
       provide: entered
         ? async (...lend) => {
             await entered();
@@ -282,13 +198,11 @@ export class PersonContextRpcTarget extends RpcTarget {
       subscribe: (input) => {
         const lent = {
           ...input,
-          // the view's own `subscribe` lets a live callback alone through
           target: readingCallback(input.target as LiveCallback, reads),
         };
         return entered ? entered().then(() => context.subscribe(lent)) : context.subscribe(lent);
       },
     };
-    // A person method's answer is made JSON first (`jsonAnswerOf`), so the reading walks plain data.
     this.#asPerson = async (...call) => {
       const [, name, personMethod] = call;
       await entered?.();
@@ -329,24 +243,16 @@ export class PersonContextRpcTarget extends RpcTarget {
     })();
   }
 
-  /** The mind's members, as a person reads people (WHOM THE PERSON MAY RING, above). */
   ringable(): Promise<{ actor: string; name: string }[]> {
     if (!this.#ringable)
       throw codedError("FORBIDDEN", "ringable() is a call of the view of the app's own context");
     return this.#ringable();
   }
 
-  /** Who this socket's person is, the one context it reaches, and the name under which they lend
-   *  (WHO THE PERSON IS, above). `pageName` is the one source of that name: a page lends under
-   *  what it reads here, so no copy of `pageNameOf` in a page's code can come to disagree with
-   *  it and have every lend refused. */
   whoami(): { path: string; principal: Principal; pageName: string } {
     return { path: this.#path, principal: this.#who, pageName: pageNameOf(this.#who) };
   }
 
-  /** Lends a live stub of the page under the person's own page name
-   *  (`itx.page.<person>.<tab>`, `pageNameOf`), until the handle is disposed of or the session
-   *  ends. The lend takes the name only from itself, said or not (WHAT THEY LEND, above). */
   provide(name: unknown, target: unknown, options?: unknown): Promise<unknown> {
     const { description } =
       wireInput(
@@ -361,13 +267,10 @@ export class PersonContextRpcTarget extends RpcTarget {
         "FORBIDDEN",
         `provide on a person's view lends under the person's own page name alone: ${own}.<tab>`,
       );
-    // a row (an expression, or the null that removes one) is the context's own to write
     const isLiveStub = !!target && typeof target !== "string" && !Array.isArray(target);
     if (!isLiveStub)
       throw codedError("FORBIDDEN", "provide on a person's view lends a live stub alone");
     return this.#admitted().then(() =>
-      // The cast: the check above left an object or a function, which is what capnweb hands
-      // over for a stub, and the kernel's lend refuses anything else.
       this.#context.provide(lent, target as Parameters<ContextReach["provide"]>[1], {
         ...(description && { description }),
         onlyFromItself: true,
@@ -382,8 +285,6 @@ export class PersonContextRpcTarget extends RpcTarget {
     return this.#context.invoke(["itx", "builtins", ["readEvents", ...parsed]]);
   }
 
-  /** A live callback alone, under a name the kernel mints, from `afterOffset` on when the page
-   *  names one (else from the log's end, as the kernel's own `subscribe` has it). */
   subscribe(input: unknown) {
     const { consumes, afterOffset, target } = wireInput(
       SubscribeInput,
@@ -392,8 +293,6 @@ export class PersonContextRpcTarget extends RpcTarget {
     );
     if (!isLiveCallbackOf(target))
       throw codedError("FORBIDDEN", "subscribe on a person's view takes a live callback alone");
-    // The cast: the check above left an object or a function, which is what capnweb hands over for
-    // a stub, and the kernel's lend refuses anything else.
     return this.#context.subscribe({
       consumes,
       ...(afterOffset !== undefined && { afterOffset }),
@@ -521,7 +420,6 @@ export class PersonContextRpcTarget extends RpcTarget {
     );
   }
 
-  /** WHAT THE VIEW APPENDS, above. */
   append(...events: unknown[]): Promise<unknown> {
     const parsed = PersonAppend.safeParse(events);
     if (!parsed.success)
@@ -587,14 +485,11 @@ export class PersonContextRpcTarget extends RpcTarget {
 
   get agents(): AgentsRpcTarget {
     return new AgentsRpcTarget((path, input, options) => {
-      // a thread's agent takes words by the thread's own view
       const at = this.#viewAt(path, "agents.get");
       if (at !== this) return at.agents.get(at.#path).message(input, options);
       const words = wireInput(MessageInput, input, "agents.get(path).message(input, { key? })");
       const { key } =
         wireInput(MessageOptions, options, "agents.get(path).message(input, { key? })") ?? {};
-      // The facet named `agent` of this context takes the words: `message(input, from, options)`.
-      // The sender is a person, as on a member's page: `/`. A key makes a retry land once.
       const message: [string, ...unknown[]] = key
         ? ["message", words, "/", { key }]
         : ["message", words, "/"];
@@ -603,7 +498,6 @@ export class PersonContextRpcTarget extends RpcTarget {
           ["itx", "builtins", "facets", ["get", "agent"], message],
           `${this.#path}#agent.message`,
         );
-      // the checks above throw at once; the question to the facet comes after them
       return this.#admitted().then(() =>
         send().catch(async (error: unknown) => {
           if (errorCode(error) !== "NO_FACET" || !this.#startAgent) throw error;
@@ -702,7 +596,6 @@ class KvRpcTarget extends RpcTarget {
     super();
     this.#get = get;
   }
-  /** The key's text, or null while the mind has none. */
   async get(key: unknown): Promise<unknown> {
     return await this.#get(key);
   }
@@ -725,7 +618,6 @@ class RepoRpcTarget extends RpcTarget {
     super();
     this.#readFile = readFile;
   }
-  /** The file's text, or null for a file that the repo does not have. */
   readFile(path: unknown): Promise<unknown> {
     return this.#readFile(path);
   }
@@ -737,7 +629,6 @@ class FilesRpcTarget extends RpcTarget {
     super();
     this.#get = get;
   }
-  /** Refused here, for a file outside the view. */
   get(file: unknown): FileUrlRpcTarget {
     return this.#get(file);
   }
@@ -749,7 +640,6 @@ class FileUrlRpcTarget extends RpcTarget {
     super();
     this.#url = url;
   }
-  /** A signed download URL, with its default lifetime. */
   url(): Promise<unknown> {
     return this.#url();
   }
@@ -772,25 +662,16 @@ class AgentRpcTarget extends RpcTarget {
     super();
     this.#message = message;
   }
-  /** `options`: `{ key }` alone, which makes a retry land once (iterate/agents `AgentMessageOptions`). */
   message(input: unknown, options?: unknown): Promise<unknown> {
     return this.#message(input, options);
   }
 }
 
-/** A PERSON'S SOCKET (iterate/sdk `auth.personItx`). The config worker's answer asked for it and
- *  named the context; it named no caller and handed over no Request. The person is the one the
- *  boundary stamped on the Request this invocation was given, so nothing user code built or
- *  altered is read. As a member's socket (serve-host.ts `itxSession`): a WebSocket upgrade from
- *  this origin alone, ended when the person's sign-in ends; a guest's whose reach a facet is
- *  asked about lasts longer (`socketEndOf`). */
 export async function personItxSession(args: {
   ctx: ExecutionContext;
   request: Request;
   path: string | null;
-  /** The facet the answer named to ask `admits()` (`admissionOf`), or none. */
   admits?: string | null;
-  /** The answer said that the socket also reaches the context's threads (THE THREADS UNDER IT). */
   threads?: boolean;
 }): Promise<Response> {
   const { ctx, request } = args;
@@ -805,13 +686,8 @@ export async function personItxSession(args: {
         "Cache-Control": "no-store",
       },
     });
-  if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
-    return new Response("Open this path as a WebSocket: it is the page's view of one context.\n", {
-      status: 426,
-      headers: { upgrade: "websocket" },
-    });
-  if (request.headers.get("origin") !== url.origin)
-    return new Response("This socket opens from a page of this host alone\n", { status: 403 });
+  const nonUpgrade = refuseNonSessionUpgrade(request, url.origin, "the page's view of one context");
+  if (nonUpgrade) return nonUpgrade;
   const path = canonicalPathOf(args.path);
   if (!path)
     return new Response(
@@ -820,12 +696,7 @@ export async function personItxSession(args: {
     );
   const { admits, threads } = args;
   const parts = personViewParts({ ctx, request, person, path, admits, threads });
-  // EVERY GUEST'S SOCKET READS WHETHER AN OWNER BLOCKED THE GUEST, with a facet named or with
-  // none. A guest's sign-in lasts 4 hours since 1 Dec 2026 (core/auth-worker oauth.ts), and an
-  // open socket asks the auth Worker nothing: without this, a socket with no facet named would
-  // outlive a block by up to 4 hours (it was 15 minutes).
   const { guest, admittedGuest, admission, block } = parts;
-  // a guest who is blocked gets no socket, whatever the upgrade's stamp says
   if (guest && (await block.blockedNow()))
     return new Response("Your access ended\n", { status: 403 });
   return serveSession(ctx, {
@@ -839,13 +710,6 @@ export async function personItxSession(args: {
   });
 }
 
-/** A PERSON'S VIEW OF ONE CONTEXT FOR ONE REQUEST of theirs that loaded code serves (iterate/sdk
- *  `getPersonItx`): the socket's view (`personItxSession`), but for the length of a request. It
- *  reads, and calls what a facet offers a person, as the socket does; it subscribes to nothing
- *  and lends nothing, which an open socket alone holds. `admits` is asked once, before its first
- *  call, and a guest whom an owner blocked gets no view. `path`, `admits` and `threads` are the
- *  app's word, as in its answer of `auth.personItx`: the app decides that this person may have
- *  that context. */
 export async function personViewOfRequest(args: {
   ctx: ExecutionContext;
   visitor: PersonOfRequest;
@@ -903,9 +767,6 @@ const noLiveView = () =>
 
 type PersonViewParts = ReturnType<typeof personViewParts>;
 
-/** WHAT A PERSON'S VIEW OF `path` IS MADE OF, for the visitor that `request` stamps: who they are
- *  to the context and to a facet, how they read, the admission that `admits` names, and the
- *  threads. The socket's (`personItxSession`) and a request's (`personViewOfRequest`) alike. */
 function personViewParts(args: {
   ctx: ExecutionContext;
   request: Request;
@@ -919,7 +780,6 @@ function personViewParts(args: {
   const onBehalfOf = { principal: principalOf(person), via: { appPage: url.hostname } };
   const { member, ...toAFacet } = { ...onBehalfOf, ...asAFacetIsTold(request, person) };
   const asThePersonReads = readsOf(request, person);
-  /** A call as the person at `at`: the context, or a thread of it. */
   const asPersonAt =
     (at: string): CallAsPerson =>
     async (expression, call, personMethod) => {
@@ -931,8 +791,6 @@ function personViewParts(args: {
       const caller: Caller = {
         principal: null,
         cause: { ...newChain("a person's page"), onBehalfOf: token },
-        // The kernel's own record that a person asks, and whether they are a member: it holds the
-        // call to person methods. The mark is here alone, never on the token.
         ...(personMethod && { onBehalfOf: { ...asked, member } }),
       };
       return new IterateContextRpcTarget(
@@ -954,16 +812,12 @@ function personViewParts(args: {
         true,
       ),
   });
-  // the app's word is the whole admission to the threads: no facet is asked about one
   const threads = args.threads ? threadsOf(path) : undefined;
-  /** The mind's catalog, asked as `itx.contexts.list` asks it: by a method that records no wake
-   *  (./context/awake.ts), and of no thread's own context. */
   const listed = (options: ContextListOptions) =>
     contexts()
       .getByName(DurableObjectNameCodec.stringify(AWAKE_CONTEXT_PATH))
       .listContexts(options) as Promise<ContextListing[]>;
   const admittedGuest = person.method === "guest" && !!admission.onFrame;
-  // the guest's own context, where the auth Worker writes a block of them
   const ofThePerson = new IterateContextRpcTarget(
     contexts(),
     DurableObjectNameCodec.address(`/users/${person.userId}`),
@@ -990,9 +844,6 @@ function personViewParts(args: {
   };
 }
 
-/** The view of the context that `parts` names, at the top of `context`, which reads as nobody.
- *  `live`: a socket's, whose lends and subscriptions end with `teardown`; a request's has none.
- *  `entered`: before each call of every view into its context. */
 function personViewsOf(
   parts: PersonViewParts,
   context: IterateContextRpcTarget,
@@ -1000,11 +851,8 @@ function personViewsOf(
   { live, entered }: { live: boolean; entered?: Admitted },
 ): PersonContextRpcTarget {
   const { ctx, path, onBehalfOf, asPersonAt, asThePersonReads, admission, threads, listed } = parts;
-  /** The view of the context at `at`, whose subscriptions and lends end with `ends`. */
   const viewOf = (at: string, ends: SessionTeardown, under?: Under) => {
     const reads = context.cd(at);
-    // The kernel's own code names the person here, so no signed token is needed, and a redial
-    // hours later stamps the same holder.
     const holder = new IterateContextRpcTarget(
       contexts(),
       DurableObjectNameCodec.address(at),
@@ -1012,7 +860,6 @@ function personViewsOf(
       (promise) => ctx.waitUntil(promise),
       { principal: null, onBehalfOf },
     );
-    // the person's lends: who lends is the person, and a lend ends with this session
     const lender = new IterateContextRpcTarget(
       contexts(),
       DurableObjectNameCodec.address(at),
@@ -1051,11 +898,8 @@ function personViewsOf(
     await entered?.();
     return ringableOf(await context.cd(path).invoke(["itx", "builtins", "members", ["list"]]));
   };
-  // the mind's agents app is the root's row `itx.agents`, not a built-in (A FIRST WORD, above)
   const startAgent = () => context.invoke(["itx", "agents", ["create", path]]);
   if (!threads) return viewOf(path, teardown, { entered, ringable, startAgent });
-  // One view for a thread, made at its first `cd`. Its subscriptions and lends are its own
-  // and end with the session, as the context's do.
   const open = new Map<number, PersonContextRpcTarget>();
   return viewOf(path, teardown, {
     entered,
@@ -1066,7 +910,6 @@ function personViewsOf(
       if (held) return held;
       const at = threads.pathOf(anchor);
       const ends = new SessionTeardown();
-      // the thread's lends are the same socket's: a call on one reads the same peer
       ends.peer = teardown.peer;
       teardown.add(`thread:${anchor}`, { dispose: () => ends.disposeAll() });
       const born = threadBornOf(at, listed);
@@ -1087,16 +930,12 @@ function personViewsOf(
 
 const THREAD_ANCHOR = /^[1-9]\d{0,15}$/;
 
-/** THE THREADS OF THE CONTEXT AT `root`: how a thread's path is made from a message's offset, or
- *  nothing when `root` is itself a thread, which has none (one level). */
 function threadsOf(root: string): { pathOf(anchor: number): string } | undefined {
   const [anchor, t] = root.split("/").reverse();
   if (t === "t" && THREAD_ANCHOR.test(anchor || "")) return undefined;
   return { pathOf: (anchor) => `${root === "/" ? "" : root}/t/${anchor}` };
 }
 
-/** The offset of the message that the thread at `path` hangs on, when `path` is a thread of the
- *  context at `root`: `<root>/t/<n>` exactly, by its plain path or one relative to `root`. */
 export function threadUnder(root: string, path: unknown): number | undefined {
   const threads = threadsOf(root);
   if (!threads || typeof path !== "string") return undefined;
@@ -1111,15 +950,6 @@ export function threadUnder(root: string, path: unknown): number | undefined {
   return Number(anchor);
 }
 
-/** WHETHER THE THREAD AT `path` IS BORN, asked before each call into its context (NO READ GIVES
- *  BIRTH TO A THREAD, above): it throws `NOT_CREATED` while the thread is not. `list` is the
- *  mind's catalog, which answers from its own rows and wakes no context. A thread is born when
- *  its row holds an event that is not the kernel's own (`lastActivityAt`): a context that a
- *  read once made holds its birth record alone, and is no thread. A yes stands for
- *  the socket; a no is asked again at the next call, once for the calls that wait together.
- *  THE CATALOG IS BEHIND A CONTEXT'S LOG by up to about a second (./context/awake.ts): a page
- *  that opens a thread right after its first reply may get one `NOT_CREATED`, and asks again.
- *  The row is looked for among the 1,000 most recently active contexts at and under the thread. */
 export function threadBornOf(
   path: string,
   list: (options: ContextListOptions) => Promise<ContextListing[]>,
@@ -1141,9 +971,6 @@ export function threadBornOf(
   };
 }
 
-/** WHAT A PERSON'S SOCKET ASKS AT ITS FRAMES: the facet's word when one is named (`admissionOf`),
- *  and for a guest, with a facet or with none, whether an owner blocked them (`blockWatchOf`).
- *  A reason it answers ends the socket. None for a person who is no guest and names no facet. */
 export function guestOnFrame(args: {
   guest: boolean;
   admission?: () => Promise<string | void>;
@@ -1154,21 +981,6 @@ export function guestOnFrame(args: {
   return async () => (await admission?.()) || (await block());
 }
 
-/** WHEN A PERSON'S SOCKET ENDS AT THE LATEST. A sign-in's end ends the socket. One case differs:
- *  a GUEST whose reach a facet is asked about (`admissionOf`: the app's answer named `admits`).
- *  A guest's sign-in on an app's host is renewed only by a page load
- *  (core/auth-worker/src/guest-sign-in.ts). It lasted 15 minutes until 1 Dec 2026, so its end
- *  cut every guest out of a call four times an hour, while the call's own check said that the
- *  guest was still in; it lasts 4 hours now, and this rule still holds a socket that was opened
- *  late in a sign-in. For such a socket the
- *  facet's answer is what ends it (asked on the socket's traffic at most every `ADMITS_EVERY_MS`,
- *  and a session with no traffic is probed, which is traffic): a link that ends, ends the socket.
- *  The sign-in's renewal is not asked while the socket is open, so the socket itself reads
- *  whether an owner blocked the guest (`blockWatchOf`): a block ends it about a minute and a
- *  half later, at the latest. The bound is 4 hours, as long as a member's relay credentials
- *  last in a call.
- *  A member, a person who proved an address, and a guest's socket with no facet named end with
- *  the sign-in, as before; such a guest's socket reads the block too (`guestOnFrame`). */
 export function socketEndOf(args: {
   signInEndsAt: number;
   admittedGuest: boolean;
@@ -1177,25 +989,6 @@ export function socketEndOf(args: {
   return args.admittedGuest ? args.now + ADMITTED_GUEST_SOCKET_MS : args.signInEndsAt;
 }
 
-/** A BLOCK ENDS A GUEST'S OPEN SOCKET. An owner's block ends the guest's tokens at once, and a
- *  socket that outlives the sign-in asks for no token again. The auth Worker writes a block, and
- *  its end, on the guest's own context (`/users/<id>`, core/auth-worker/src/members.ts), and
- *  `read` reads that log from an offset on. Whether the guest is blocked is what the log says
- *  last: no clock is compared. ONLY THE PLATFORM'S OWN FACT COUNTS (`source.platform`, which the
- *  mind Worker stamps on what the auth Worker's answer carries and on nothing else): anyone who
- *  can append to the mind can write an event of these types on that context, and such an event
- *  neither ends a guest's socket nor hides an owner's block from it.
- *  - `blockedNow` reads the log at the open: a guest who is blocked gets no socket, also when the
- *    upgrade was stamped a moment before the block.
- *  - `onFrame` reads on the socket's traffic, at most every `BLOCK_EVERY_MS`. A socket has a frame
- *    every 30 to 40 s or is ended (./end-when-silent.ts), so a block ends the session about a
- *    minute and a half after it is in the log, at the latest. It is final.
- *  - A READ THAT FAILS SAYS NOTHING, however many fail in a row: a mind that is overloaded puts
- *    no guest out of a call. The block alone ends the session, at the first read that answers.
- *  What this cannot see: a block whose fact never reached the mind (the auth Worker's facts are
- *  delivered best effort, iterate/facts), and a block while no read answers. Such a guest's
- *  socket ends by the facet's no or the socket's own bound (`socketEndOf`), and they come in
- *  nowhere again. */
 export function blockWatchOf(args: {
   read: (afterOffset: number) => Promise<unknown>;
   now?: () => number;
@@ -1219,14 +1012,10 @@ export function blockWatchOf(args: {
   let ended = false;
   const look = async () => {
     askedAt = now();
-    // at most 10 pages a look: a log longer than that is read on at the next one
     for (let pages = 0; pages < 10; pages += 1) {
       const page = Page.safeParse(await args.read(after).catch(() => null));
-      // a read that failed: what was read before stands, and the next look reads from there
       if (!page.success) return;
       for (const event of page.data.events) {
-        // the platform's own append alone (core/itx/src/caller.ts stamps it, and nobody else
-        // can): a fact of these types that a member or loaded code wrote says nothing here
         if (event.source?.platform !== true) continue;
         if (event.type === PERSON_BLOCKED) blocked = true;
         else if (event.type === PERSON_UNBLOCKED) blocked = false;
@@ -1250,19 +1039,6 @@ export function blockWatchOf(args: {
   };
 }
 
-/** ADMITS: whether a person who is no member still reaches the context, by the facet the app's
- *  answer named (iterate/sdk `auth.personItx`, `admits`). `ask` calls that facet's person method
- *  `admits()` as the person. `gate` asks before each of the view's own writes and refuses on a no;
- *  `onFrame` asks on the socket's traffic at most every `ADMITS_EVERY_MS` and ends the session on a
- *  no. A NO IS AN ANSWER: any answer but `true`. It is final, and so is a name that is no facet's
- *  name. AN ASK THAT FAILS (a throw: an overload, a timeout, a lost connection) IS NO ANSWER, once
- *  the facet has said yes on this socket: it ends nothing, however many fail in a row, and the
- *  socket asks again after a wait that doubles up to `ADMITS_RETRY_MAX_MS`. The write that asked
- *  is refused as `UNAVAILABLE`, to be sent again: no write goes through without a yes. What then
- *  ends the socket of a guest whose facet cannot be asked is an owner's block (`blockWatchOf`) or
- *  the socket's own bound (`socketEndOf`). BEFORE THE FIRST YES A THROW IS A NO: a facet that is
- *  not there, or has no `admits()`, never leaves a socket open. A member, or an answer that named
- *  no facet, is never asked: then there is no `onFrame`, and the gate lets every write through. */
 export function admissionOf(args: {
   facet: string | null | undefined;
   member: boolean;
@@ -1272,12 +1048,10 @@ export function admissionOf(args: {
   const now = args.now || Date.now;
   const named = !args.member && !!args.facet;
   const facet = named && FACET_NAME.test(args.facet!) ? args.facet! : null;
-  // a name that is no facet's name is a no: a typo in an app never leaves the socket open
   let refused = named && !facet;
   let askedAt = now();
   let saidYes = false;
   let failures = 0;
-  /** `true`, `false` (a no, final), or nothing: the ask failed after a yes, and says nothing. */
   const admitted = async (): Promise<boolean | undefined> => {
     if (refused) return false;
     if (!facet) return true;
@@ -1285,8 +1059,6 @@ export function admissionOf(args: {
       (answer) => ({ answer }),
       (error: unknown) => (errorCode(error) === "FORBIDDEN" ? { answer: false } : undefined),
     );
-    // a no only ever sets it: an answer that comes later, from a check that started earlier,
-    // never clears it
     if (refused) return false;
     if (asked?.answer === true) {
       saidYes = true;
@@ -1320,34 +1092,21 @@ export function admissionOf(args: {
   };
 }
 
-/** HOW THE VIEW'S PERSON READS. The boundary stamps a principal beside the person for a member
- *  alone (core/boundary-worker/src/stamp.ts): a member reads here what they read in their own
- *  session. Anyone else, a guest among them, reads as `asAPersonReads` says. */
 export function readsOf(request: Request, person: Person): Reads {
   return stampedCallerOf(request).principal
     ? (value) => value
     : (value) => asAPersonReads(value, person.userId);
 }
 
-/** WHO A FACET IS TOLD ASKED, for a person method. A member is told whole, as in their own
- *  session, and marked a member: the boundary stamps a principal beside the person for a member
- *  alone (`readsOf`). Anyone else is told as another person's view reads them (`asAPersonReads`):
- *  their id, their name, and whether they are a guest. The token of such a call holds the same
- *  principal, because loaded code can read the token on its cause, and never the mark. */
 export function asAFacetIsTold(
   request: Request,
   person: Person,
 ): { principal: Principal; member?: true } {
   const principal = principalOf(person);
   if (stampedCallerOf(request).principal) return { principal, member: true };
-  // No viewer is "": the person is read as someone else reads them. The cast: `asAPersonReads`
-  // answers `unknown`, and of a principal it keeps `actor` and drops or adds only optional fields.
   return { principal: asAPersonReads(principal, "") as Principal };
 }
 
-/** ONE VALUE OF A JSON WALK: a leaf that JSON holds (text, a finite number, a boolean, null), an
- *  absent value, which JSON leaves out, or an array or a plain object, whose members the walk
- *  visits next. A guard and no schema: it runs for every value of up to 8 MiB that a person sent. */
 function isJsonNode(value: unknown): boolean {
   switch (typeof value) {
     case "string":
@@ -1357,18 +1116,12 @@ function isJsonNode(value: unknown): boolean {
     case "number":
       return Number.isFinite(value);
     case "object":
-      // null, an array, or a plain object; never an instance of a class (bytes, a stream, a date
-      // that has no text)
       return !value || Array.isArray(value) || isJsonObject(value);
     default:
       return false;
   }
 }
 
-/** A value's JSON text, or "" when it is not what JSON holds: text, finite numbers, booleans,
- *  null, and arrays and plain objects of these, with no cycle and no depth that the runtime cannot
- *  walk. As JSON has it, an absent value is left out of an object and is null in an array, and a
- *  date is its text. */
 function jsonOf(value: unknown): string {
   try {
     const json = JSON.stringify(value, (_key, item: unknown) => {
@@ -1377,12 +1130,10 @@ function jsonOf(value: unknown): string {
     });
     return json || "";
   } catch {
-    // the replacer's refusal, or the runtime's own of a cycle or of too deep a value
     return "";
   }
 }
 
-/** A function among a person method's arguments, while the rest is measured as JSON. */
 class FunctionOfThePage {
   readonly sent: unknown;
   constructor(sent: unknown) {
@@ -1390,15 +1141,6 @@ class FunctionOfThePage {
   }
 }
 
-/** A PERSON METHOD'S ARGUMENTS, AS THE FACET GETS THEM: the view's own copy of what JSON holds
- *  (`isJsonNode`), with each function of the page in its place, and the characters of its JSON,
- *  in which a function counts as a null. Nothing when a value is anything else (bytes, a stream,
- *  an instance of a class), or has a cycle or a depth that the runtime cannot walk. As JSON has
- *  it, an absent value is left out of an object and is null in an array.
- *  A function is what capnweb hands over for a callback or a target of the page: a callable stub.
- *  It is never read here, not even by `JSON.stringify`, which asks every object for a `toJSON`
- *  and so would call the page. It goes to the facet as a member's goes, and lasts as long: the
- *  session lets it go when the call returns, unless the facet kept it (`dup()`). */
 function personArgumentsOf(
   methodArgs: unknown[],
 ): { args: unknown[]; chars: number; functions: number } | undefined {
@@ -1424,7 +1166,6 @@ function personArgumentsOf(
     above.delete(value);
     return copy;
   };
-  /** Each function back in its place, in the copy itself. */
   const withFunctions = (value: unknown): unknown => {
     if (value instanceof FunctionOfThePage) return value.sent;
     if (Array.isArray(value)) return value.map(withFunctions);
@@ -1433,24 +1174,17 @@ function personArgumentsOf(
     return value;
   };
   try {
-    // the cast: `copyOf` of an array answers an array
     const copy = copyOf(methodArgs, true) as unknown[];
     const json = JSON.stringify(copy, (_key, item: unknown) =>
       item instanceof FunctionOfThePage ? null : item,
     );
-    // With no function, the arguments as their JSON says them, as before functions crossed.
     if (!functions) return { args: JSON.parse(json), chars: json.length, functions };
     return { args: copy.map(withFunctions), chars: json.length, functions };
   } catch {
-    // not what a person's call carries, a cycle, or too deep a value for the runtime's stack
     return undefined;
   }
 }
 
-/** A PERSON METHOD'S ANSWER, AS THE PAGE GETS IT: the JSON it is, within the bound of the
- *  arguments. Anything else (a stub, a stream, a function, a cycle) is refused in words and logged
- *  for the facet's author, who alone can change it: a stub would be a reach into the facet that
- *  its class did not list. `call` is `<path>#<facet>.<method>`. */
 function jsonAnswerOf(answer: unknown, call: string): unknown {
   if (answer === undefined) return undefined;
   const json = jsonOf(answer);
@@ -1465,11 +1199,9 @@ function jsonAnswerOf(answer: unknown, call: string): unknown {
     message: refusal,
     call,
   });
-  // a plain error: the fault is the facet's, not the page's input
   throw new Error(refusal);
 }
 
-/** The mind's members (`members.list()`) as a person reads people: an id and a name. */
 export function ringableOf(members: unknown): { actor: string; name: string }[] {
   return Array.isArray(members)
     ? (members as { userId?: unknown; email?: unknown }[]).flatMap(({ userId, email }) =>
@@ -1499,11 +1231,7 @@ function personMayAppend(rows: unknown, type: string, payload: unknown): boolean
   return false;
 }
 
-/** THE PAGE'S LIVE CALLBACK, which gets each batch of events as the person reads it. The kernel's
- *  lend dups the stub, probes it, hears it break and disposes of it
- *  (context/rpc-stub-relay.ts): each of these goes to the page's own stub. */
-/** As the kernel's own `subscribe` tells a live callback: reading `path` on a stub gives a stub. */
-function isLiveCallbackOf(target: unknown): boolean {
+export function isLiveCallbackOf(target: unknown): boolean {
   return (
     !!target &&
     typeof target !== "string" &&
@@ -1530,23 +1258,13 @@ function canonicalPathOf(path: string | null): string | null {
   }
 }
 
-/** WHO LENDS WHAT A PERSON'S VIEW LENDS: nobody the context knows as a member (no principal), the
- *  person beside it, and a lender's id that is the person's, where a member's lend has their
- *  OAuth grant and a key's its key. The id is what the rule's `lentBy` holds, and what a lend
- *  that takes its name only from itself is compared by (./context/rpc-stubs.ts
- *  `appendAtAttach`): the same person lends again from a new socket, and nobody else takes the
- *  name while that lend holds. It stamps nothing: a grant is stamped beside a principal alone
- *  (./caller.ts `stampCaller`). */
 export function lenderOf(onBehalfOf: { principal: Principal; via: { appPage: string } }): Caller {
   return { principal: null, grant: `person:${onBehalfOf.principal.actor}`, onBehalfOf };
 }
 
-/** `name`, given as text or as steps, as one dotted name when it is under `own` (`<own>.<a
- *  name>`, and any names after it); else nothing. A step that is a call (`get('x')`) is no name. */
 function nameUnder(name: unknown, own: string): string | undefined {
   if (typeof name !== "string" && !Array.isArray(name)) return undefined;
   try {
-    // the cast: the parse throws for what is no expression
     const steps = parseItxExpressionPrefix(name as ItxExpression);
     const ownSteps = own.split(".");
     const under =
@@ -1559,12 +1277,8 @@ function nameUnder(name: unknown, own: string): string | undefined {
   }
 }
 
-/** The person as `onBehalfOf` names who asked: the auth Worker's user id is a principal's actor.
- *  Their name goes with them, as text to show beside what they did. A guest has no address, and
- *  is marked as one: the name is all that says who they are, and it is their own claim. */
 export function principalOf(person: Person): Principal {
   if (person.method === "guest") return { actor: person.userId, name: person.name, kind: "guest" };
-  // a member of another mind has no address here: their name is that mind's hostname
   if (person.method === "mind") return { actor: person.userId, name: person.name };
   return {
     actor: person.userId,

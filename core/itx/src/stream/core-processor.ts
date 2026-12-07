@@ -1,7 +1,3 @@
-// The core reduce: a pure fold the Stream runs inline at every commit, because its readers
-// (Stream.append, the dispatcher, the delivery loop) are synchronous. `normalizeControlEvent` parses
-// every control event's payload before it is stored, so the fold casts what it reads.
-
 import {
   itxExpressionStepName,
   normalizedItxExpression,
@@ -56,7 +52,6 @@ import {
 
 type HostingFacetSpec = {
   name: string;
-  // Absent for a first-party facet: its class is this worker's own.
   source?: unknown;
   className: string;
   cacheKey?: string;
@@ -64,8 +59,6 @@ type HostingFacetSpec = {
   shared?: boolean;
 };
 
-// Only a target resolved to the fixed point carries the spec, and only in the raw log event: the
-// reduce elides the source.
 export function facetSpecFromHostingTarget(
   resolvedTarget: ItxExpression,
 ): HostingFacetSpec | undefined {
@@ -75,7 +68,6 @@ export function facetSpecFromHostingTarget(
   if (getStep.length === 2 && firstPartyClassName)
     return { name: getStep[1], className: firstPartyClassName };
   if (getStep.length >= 3 && typeof getStep[2] === "object" && getStep[2] !== null)
-    // A malformed caller-authored spec is copied as it is and fails where the facet host loads it.
     return { name: getStep[1], ...facetSpecOf(getStep[2] as FacetSpec) };
   return undefined;
 }
@@ -96,8 +88,6 @@ export const facetSpecOf = ({
   ...(shared === true && { shared: true }),
 });
 
-// The spec less its source, so a 100 KB processor does not ride the checkpoint. A worker's name is
-// short and says which code the facet runs, so it is kept.
 export function hostedFacetMarkerOf(
   spec: HostingFacetSpec,
 ): NonNullable<Subscription["hostedFacet"]> {
@@ -132,8 +122,6 @@ const committedFixedPoints = new WeakMap<
   { rules: object; roots: ReadonlySet<string>; fixedPoint: ItxExpression | undefined }
 >();
 
-// Stores the original spelling less the spec, never the resolution: a target re-resolves at every
-// delivery.
 function elideHostedFacetSource(
   target: ItxExpression,
   resolvedTarget: ItxExpression | undefined,
@@ -167,16 +155,12 @@ function elideHostedFacetSource(
   };
 }
 
-// A facet or a lent rpc stub keeps its own progress, so the stream keeps no cursor for it. Decided
-// from the rules alone, never by evaluating the target: a fresh incarnation classifies every row
-// before anything runs.
 export function targetOwnsProgress(state: CoreState, row: Subscription): boolean {
   const resolved = resolveThroughCommittedState(state, row.target);
   if (!resolved) return false;
   return !!(builtInsGetStep(resolved, "facets") || builtInsGetStep(resolved, "rpcStubs"));
 }
 
-// A client's lent callback: the stub under `rpcStubs.get(key)`. From the rules alone, as above.
 export function targetIsLentCallback(state: CoreState, row: Subscription): boolean {
   const resolved = resolveThroughCommittedState(state, row.target);
   return !!resolved && !!builtInsGetStep(resolved, "rpcStubs");
@@ -190,9 +174,6 @@ export function targetIsAnotherService(state: CoreState, row: Subscription): boo
   );
 }
 
-// The facet host tells a facet whether any row pushes it (`fedByPushes`), and its engine then trusts
-// the head until the next push. So this must never name a row the delivery loop does not push
-// (subscription-delivery.ts `#evaluateItxExpressionTargetHead`).
 export function rowsPushingFacet(state: CoreState, facetName: string) {
   return Object.entries(state.subscriptions)
     .filter(([, row]) => {
@@ -204,8 +185,6 @@ export function rowsPushingFacet(state: CoreState, facetName: string) {
     .map(([name]) => name);
 }
 
-// A table is copied once per batch and mutated from then on, so a batch of N events is O(rows + N)
-// (test/vitest/os/memory-budget.test.ts). The set never holds a table the caller handed in.
 type DraftTables = WeakSet<object> | undefined;
 function draftOf<Table extends object>(table: Table, draftTables: DraftTables): Table {
   if (draftTables?.has(table)) return table;
@@ -214,8 +193,6 @@ function draftOf<Table extends object>(table: Table, draftTables: DraftTables): 
   return draft;
 }
 
-// The delivery loop re-resolves at every push and the removal effect trusts the marker, so every
-// rule commit re-derives the marker of each row that is not builtins-rooted.
 function withHostedFacetMarkersFollowingRules(
   state: CoreState,
   draftTables: DraftTables,
@@ -241,13 +218,10 @@ function withHostedFacetMarkersFollowingRules(
 
 export type Subscription = {
   target: ItxExpression;
-  // Absent: every durable event. Naming a type opts its ephemerals in.
   consumes?: string[];
   configuredAtOffset: number;
-  // Where cursor delivery starts; absent means `configuredAtOffset`.
   afterOffset?: number;
   ordered?: false;
-  // On a copy row, `target` is `itx.cd(path)`, evaluated only to check that the rules still reach it.
   copy?: EventCopyTarget;
   filter?: string;
   hostedFacet?: {
@@ -267,28 +241,21 @@ export type Subscription = {
 export type CoreState = {
   path?: string;
   createdAt?: string;
-  // Absent: 1. `itx.newVersion` starts the next at the same path, with this state empty.
   version?: number;
-  // The offset of this version's `itx/created`; absent: the log's start.
   versionStartedAtOffset?: number;
   incarnation?: number;
   contextAbortedOffset?: number;
   wokenAfterContextAbortedOffset?: number;
   paused: { reason: string } | null;
   itxExpressionRewriteRules: Record<string, ItxExpressionRewriteRule>;
-  // The offset of the last commit that changed the rules, fetch routes or ingress: the version that
-  // names a snapshot (context/rule-snapshots.ts). A write that changes nothing leaves it.
   snapshotVersion: number;
   subscriptions: Record<string, Subscription>;
   ingressTarget: ItxExpression | null;
   fetchRoutes: FetchRouteTable;
   schedules: Record<string, ScheduledAppend>;
-  // By the request's offset. A restart never re-runs one: the wake record settles it `interrupted`.
   scriptRuns: Record<number, { requestedAt: string; cause?: Cause }>;
 };
 
-// The tables are plain records indexed by name, so a key of Object.prototype would write the
-// prototype. `core` is the core reduce: a row of that name would be undeliverable.
 const SUBSCRIPTION_NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
 function parseSubscriptionName(name: string): string {
   // oxlint-disable-next-line iterate/simple-truthiness-check -- runtime validation of a name carried in an untrusted event payload (the `: string` type is a claim); the typeof guards the pattern test and prototype-pollution check below
@@ -305,12 +272,6 @@ function parseSubscriptionName(name: string): string {
 
 export const CoreContract = {
   slug: "core",
-  // A bump re-reduces the log from offset 0 in the DO constructor. Bump it whenever a reducer
-  // reads an event otherwise: a table that the old reducer kept is not this one's. 19: an
-  // `itx/created` of a version above 1 starts the state over; a reducer that reads it as a path
-  // alone keeps the earlier version's tables. Measured on 18 Nov 2026 with a local copy of
-  // the reduce: iterate.com's root (94,420 events, 284 MiB) re-reduces in 0.7 s of CPU, its
-  // largest context (2.7 GiB) in 6 s.
   version: "19.0.0",
   events: { ...CoreEventCatalog.events, ...RunEventCatalog.events },
   initialState: (): CoreState => ({
@@ -325,8 +286,6 @@ export const CoreContract = {
   }),
 };
 
-// A throwing event goes to `onError` and is skipped. The reduce touches a draft only after
-// everything that can throw, so the state handed in is never mutated.
 export function reduceCoreEventBatch(
   events: StreamEvent[],
   state: CoreState,
@@ -343,9 +302,6 @@ export function reduceCoreEventBatch(
   return state;
 }
 
-// Builds a subscription row from a normalized `events.iterate.com/itx/subscription-configured`
-// event (with a non-null `target`). Shared between the core reduce (durable subscriptions) and
-// `SubscriptionDelivery` (in-memory live-callback subscriptions).
 export function subscriptionRowFromEvent(
   state: CoreState,
   event: StreamEvent,
@@ -367,10 +323,6 @@ export function subscriptionRowFromEvent(
     configuredTarget,
     resolveThroughState(state, configuredTarget),
   );
-  // A live callback's row names who lent the callback, by the platform's stamp on its event
-  // (the attach stamps it with the lender: rpc-stubs.ts `lenderStamp`), never by the payload.
-  // A member's own session, or a person's one-context view (`onBehalfOf` with neither `run`
-  // nor `call`). Code that ran for someone holds its callback itself: they have no page here.
   const { principal, onBehalfOf } = event.source;
   const personsView =
     onBehalfOf && !onBehalfOf.run && !onBehalfOf.call ? onBehalfOf : undefined;
@@ -410,9 +362,6 @@ export function subscriptionRowFromEvent(
   };
 }
 
-// `undefined` keeps the state: the host detects change by identity, so a no-op must not return a
-// fresh object (it would rewrite the checkpoint and publish a live-state delta). Ephemeral control
-// events are ignored: they would vanish from any rebuild.
 function reduceCoreEvent(
   { event, state }: ReduceArgs<CoreState>,
   draftTables?: DraftTables,
@@ -460,15 +409,7 @@ function reduceCoreEvent(
     }
     case "events.iterate.com/itx/created": {
       const version = payload.version;
-      // A new version: nothing derived from the earlier one stands. `snapshotVersion` moves so a
-      // rules snapshot that another isolate holds reads as old.
       if (typeof version === "number" && version > 1) {
-        // What holds the context's code is not the context's own state, and stays: a mask (a
-        // jail's bare `itx ⇒ null` among them), and a rule at one of the context's own verbs
-        // (`itx.cd` pointed at a broker, `itx.run` at a jail), which narrows what every context
-        // has. Loaded code can remove neither. A grant is the context's state and goes: the bare
-        // `itx` with a target (the parent link), and a rule at any other name. Under a jail every
-        // rule with a target is a grant, at an own verb too: the bare null gave that verb nothing.
         const rules = state.itxExpressionRewriteRules;
         const jailed = !!rules.itx && !rules.itx.target;
         const ownVerbs = implicitRootsAt(payload.path as string);
@@ -487,8 +428,6 @@ function reduceCoreEvent(
           versionStartedAtOffset: event.offset,
           snapshotVersion: event.offset,
           itxExpressionRewriteRules: holds,
-          // A deliberate reset, as `itx/aborted` is: the version's first `woken` moves it to
-          // `wokenAfterContextAbortedOffset`, so an upgrade the restart cut reads as this reset.
           contextAbortedOffset: event.offset,
         };
       }
@@ -513,7 +452,6 @@ function reduceCoreEvent(
       return { ...state, paused: null };
 
     case "events.iterate.com/itx/rewrite-rule-configured": {
-      // The match is stored parsed: a second string parse would throw on one over the codec cap.
       const matchPrefix = parseItxExpressionPrefix(payload.match as ItxExpressionInput);
       const matchString = print(matchPrefix);
       const existing = state.itxExpressionRewriteRules[matchString];
@@ -527,7 +465,6 @@ function reduceCoreEvent(
           draftTables,
         );
       };
-      // A handle's compare-and-set delete: a no-op once a replacement owns the match. Never a mask.
       if ("ifTarget" in payload)
         return existing && jsonEqual(existing.target, payload.ifTarget)
           ? withRule(undefined)
@@ -535,8 +472,6 @@ function reduceCoreEvent(
       const description =
         typeof payload.description === "string" ? { description: payload.description } : {};
       if (payload.target === null) {
-        // A mask where an implicit row or a stored shorter row would answer the match; a plain
-        // deletion anywhere else.
         const root = matchPrefix.length === 1 ? undefined : itxExpressionStepName(matchPrefix[1]);
         const answeredBeneath =
           matchPrefix.length === 1 ||
@@ -553,8 +488,6 @@ function reduceCoreEvent(
         return withRule({ match: matchPrefix, target: null, ...description });
       }
       const target = normalizedItxExpression(payload.target as ItxExpressionInput, { holes: true });
-      // A target that restates the implicit row of its match deletes the row, unless a bare `itx`
-      // mask stands: then the same spelling is a grant through the wall and is stored.
       const wall =
         matchPrefix.length > 1 && state.itxExpressionRewriteRules["itx"]?.target === null;
       const isImplicitRow =
@@ -565,8 +498,6 @@ function reduceCoreEvent(
             implicitRoots.has(matchPrefix[1]);
       if (!wall && isImplicitRow && jsonEqual(target, ["itx", "builtins", ...matchPrefix.slice(1)]))
         return existing ? withRule(undefined) : undefined;
-      // The same row again moves no version, so no snapshot another context holds is invalidated.
-      // The same lend by another lender is a new row: the stored lender is who holds the name.
       const lentBy = typeof payload.lentBy === "string" ? { lentBy: payload.lentBy } : {};
       const byConfig = event.source.config === true ? { byConfig: true as const } : {};
       if (
@@ -624,14 +555,10 @@ function reduceCoreEvent(
   }
 }
 
-// Leaves out the original's `offset` (append would land the copy at it) and its `source`, which
-// `copiedFrom` replaces.
 export type EventCopy = Pick<StreamEvent, "type" | "payload" | "metadata"> & {
   copiedFrom: EventCopiedFrom;
 };
 
-// A copy is never an `itx/*` event: deliveries run as the kernel, so a copied rewrite rule or
-// subscription row would skip the check on what loaded code may write (`admitLoadedCodeRow`).
 const CopyTarget = z.strictObject({
   type: z
     .string()
@@ -700,8 +627,6 @@ function normalizeSubscriptionConfigured(input: {
     throw new Error(
       "a subscription needs a `target`: an itx expression, { path } for a copy, or null to remove the row",
     );
-  // Stored parsed: a target can carry a facet's whole source, which the reduce must never re-parse
-  // through the string codec (its 2 KiB cap). A copy target is the one object target.
   const copy =
     input.target && typeof input.target === "object" && !Array.isArray(input.target)
       ? CopyTarget.parse(input.target)
@@ -752,12 +677,9 @@ function normalizeIngressConfigured(input: unknown): { target: ItxExpression | n
   return { target: expression };
 }
 
-// The platform appends these straight through `Stream.append`; `normalizeControlEvent` refuses them
-// from anyone else, so no caller can forge who a context is, a halt, or a run's settlement.
 export const STREAM_RECORD_TYPES = new Set<string>([
   "events.iterate.com/itx/created",
   "events.iterate.com/itx/started-over",
-  // the name of `itx/started-over` in the logs that hold an earlier border: a reader takes it as one
   "events.iterate.com/itx/version-ended",
   "events.iterate.com/itx/woken",
   "events.iterate.com/itx/subscription-delivery-halted",
@@ -771,7 +693,6 @@ export const STREAM_RECORD_TYPES = new Set<string>([
 export function normalizeControlEvent(event: StreamEventInput, ownPath: string): StreamEventInput {
   if (STREAM_RECORD_TYPES.has(event.type))
     throw new Error(`${event.type} is the platform's own record: it cannot be appended`);
-  // Checked, never rewritten: an idempotent retry compares the stored payload with `jsonEqual`.
   if (event.type === "events.iterate.com/itx/paused") {
     z.strictObject({ reason: z.string().optional() }).optional().parse(event.payload);
     return event;
@@ -800,7 +721,6 @@ export function normalizeControlEvent(event: StreamEventInput, ownPath: string):
     if (event.ephemeral) throw new Error("a fetch route must be durable");
     return { ...event, payload: FetchRouteConfiguredPayload.parse(event.payload) };
   }
-  // `String(…)`: a non-string type is Stream.append's to refuse, with its own message.
   if (String(event.type).startsWith("events.iterate.com/itx/schedule-")) {
     if (event.ephemeral) throw new Error("scheduled append control events must be durable");
     if (event.type === "events.iterate.com/itx/schedule-set") {
@@ -840,8 +760,6 @@ export function normalizeControlEvent(event: StreamEventInput, ownPath: string):
     return { ...event, payload };
   }
   if (event.type === "events.iterate.com/itx/rewrite-rule-configured") {
-    // The reduce keys its compare-and-set off `"ifTarget" in payload`, so the key passes through
-    // only when the caller sent one.
     const payload = event.payload as RewriteRuleConfigured & {
       ifTarget?: ItxExpressionInput | null;
     };

@@ -17,14 +17,11 @@ export type WaitForEventAt = (
   givenUp: AbortSignal,
 ) => Promise<StreamEvent>;
 
-// The script is spliced verbatim into the module below: the caller's own code in its own confined
-// isolate. The runner cannot cancel a Workers-RPC call, so the loaded `run()` gives up on its own.
 function runScriptModule(script: string) {
   return {
     "package.json": '{"main":"worker.js"}',
     "worker.js": [
       "export default ({ getItx }) => ({ run: () => run(getItx) });",
-      // the script on lines of its own, ended by our `;`: its own trailing `;` or line comment is harmless
       `const script =\n${script}\n;`,
       "async function run(getItx) {",
       "  let deadline;",
@@ -48,16 +45,12 @@ function runScriptModule(script: string) {
 }
 
 export async function executeScript(itx: LibraryItx, code: string): Promise<unknown> {
-  // Two dotted calls, never one chain: in-process the record hands the worker's handle back as a
-  // value, so `run` is its own dispatch on it, as a remote holder's would be.
   const worker = (await itx.builtins.workers.get({ source: runScriptModule(code) })) as unknown as {
     run(): Promise<unknown>;
   };
   return worker.run();
 }
 
-// A returned value is released once serialized: it holds its callee, or this context, open. The
-// value only, never also its promise: they share one disposer, and a second call throws.
 export async function runSettlementOf(execution: Promise<unknown>): Promise<RunSettlement> {
   const startedAt = Date.now();
   try {
@@ -66,7 +59,6 @@ export async function runSettlementOf(execution: Promise<unknown>): Promise<RunS
         try {
           return JSON.stringify(value);
         } finally {
-          // a disposer that throws never fails the run: the release is housekeeping
           try {
             (value as Partial<Disposable> | null | undefined)?.[Symbol.dispose]?.();
           } catch {
@@ -94,13 +86,9 @@ export async function runSettlementOf(execution: Promise<unknown>): Promise<RunS
   }
 }
 
-// Cloudflare replaces a Durable Object's instance under running calls, and a wait held there never
-// sees what the new instance commits; a fresh stub reaches it, whose wake record settles the run.
 const SCRIPT_RUN_WAIT_SLICE_MS = 5_000;
-// A call whose instance was shut down mid-call can be left with no answer at all.
 const SCRIPT_RUN_SLICE_ANSWER_MS = 4 * SCRIPT_RUN_WAIT_SLICE_MS;
 
-// Plain data under one key, so it crosses every hop as it is.
 const ScriptRunRequested = z.object({
   $itxScriptRunRequested: z.object({
     path: z.string().startsWith("/"),
@@ -124,7 +112,6 @@ export async function requestScriptRun(
       "INVALID_INPUT",
       'itx.run(script, { turn, session }): turn names one event, "<context path>@<offset>", and session one context, "<context path>"',
     );
-  // The kernel's own log traffic, at the fixed point: a jail's bare null must not wall the runner.
   const [requested] = await itx.builtins.append({
     type: "events.iterate.com/itx/run-requested",
     payload: asked.data,

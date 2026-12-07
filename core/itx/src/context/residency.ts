@@ -1,6 +1,3 @@
-// Everything here is in memory on purpose: it watches the incarnation that armed it, and a fresh
-// one has nothing to watch.
-import type { Connections } from "./connections.ts";
 import { UNCLAIMED_FACET_SWEEP_AFTER_QUIET_MS, type FacetHost } from "./facet-host.ts";
 import type { RpcStubDirectory } from "./rpc-stubs.ts";
 
@@ -26,7 +23,6 @@ type ResidencyDeps = {
     "snapshot" | "resetUnclaimedLoadedFacets" | "startFacetsTheLastIncarnationRan" | "hasPinnedFacet"
   >;
   rpcStubs: Pick<RpcStubDirectory, "hasBorrowedRpcStubs" | "returnBorrowedRpcStubs">;
-  connections: Pick<Connections, "release">;
   scriptRunsInFlight: () => number;
   reconcileAlarm: () => void;
   inboundCallsHeldChanged: () => void;
@@ -40,8 +36,6 @@ export class Residency {
   }
 
   #inboundCallsInFlight = 0;
-  // A call from loaded code does not move this clock: a facet that calls its own context often
-  // would otherwise never be quiet, and never reset.
   #lastOutsideActivityEndedAt: number | null = null;
 
   inboundCallStarted(): void {
@@ -67,11 +61,7 @@ export class Residency {
     this.#lastOutsideActivityEndedAt = Date.now();
   }
 
-  // Borrowed stubs and open sockets keep the actor resident on the edge (workerd#6800), so a timer
-  // releases them. A pending timer itself holds off eviction and hibernation, billed. A pin call
-  // is a use of them: a library hop, a call of a lent stub, and every call into the context until
-  // its answer's body has ended (iterate-context-durable-object.ts `invoke`), so that nothing is
-  // let go while an answer still arrives over it.
+  // Borrowed stubs keep the DO resident (workerd#6800); release after 30 s idle.
   #pinReleaseTimer: ReturnType<typeof setTimeout> | undefined;
   #pinCallsInFlight = 0;
 
@@ -91,10 +81,8 @@ export class Residency {
     }, 30_000);
   }
 
-  // Never a facet: it does not hold this actor, and an abort could kill an attempt for nothing.
   #releasePins(): void {
     this.#deps.rpcStubs.returnBorrowedRpcStubs();
-    this.#deps.connections.release();
   }
 
   #unclaimedFacetSweepArmedFor: number | null = null;
@@ -118,8 +106,6 @@ export class Residency {
     );
   }
 
-  /** Work in flight, pins this actor still waits to release, or a socket its holder keeps open:
-   *  what its awake socket lasts as long as (awake.ts). */
   busy(): boolean {
     return (
       this.#workInFlight() > 0 ||
@@ -155,7 +141,6 @@ export class Residency {
   #facetsResetAtBirth: string[] = [];
   #facetStartMsAtBirth = new Map<string, number>();
 
-  // Runs once in the DO's constructor, before it serves or writes anything.
   async resetUnclaimedFacetsAtBirth(): Promise<void> {
     const { reset, startMs } = await this.#deps.facetHost.startFacetsTheLastIncarnationRan();
     this.#facetsResetAtBirth = reset;

@@ -50,8 +50,6 @@ export function expressionFetchErrorAnswer(
       itxExpression,
       ...(path && { path }),
     });
-  // The prd fault alarm (scripts/ci/prd-fault-alarm.ts) matches these events: an offline stub and
-  // a deploy reset are expected and logged at info; any other platform failure is counted.
   const kind = failureKind(error);
   if (status === 502 || kind === "deploy-reset")
     console.info({
@@ -75,12 +73,6 @@ export function expressionFetchErrorAnswer(
   });
 }
 
-/** THE PAGE A PERSON'S BROWSER SHOWS when the mind's site failed: a 500 answer to the browser's
- *  own navigation (`sec-fetch-dest: document`) says the error in words, and that the mind tries to
- *  record it: a throw of the config's code is the SDK's `mind/code-failed`, the kernel's own is
- *  its issue line. It promises no record: the SDK's bounds drop a fact, and an append can fail.
- *  Every other answer, and every other caller, gets `answer` byte for byte: an agent's script
- *  reads "expression fetch error: " in it. */
 export async function failedPageAnswer(
   request: Request,
   answer: Response,

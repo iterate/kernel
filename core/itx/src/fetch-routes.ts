@@ -32,8 +32,6 @@ const UrlPatternInit = z
     { message: "url is not a URLPattern" },
   );
 
-// A matcher names at least one condition: no caller means "every request" by an empty one, and a
-// table entry with no condition that this kernel knows (an older reducer's field) matches nothing.
 function namesACondition({ url, headers }: { url?: object; headers?: object }): boolean {
   return Object.keys(url || {}).length > 0 || Object.keys(headers || {}).length > 0;
 }
@@ -79,7 +77,6 @@ const FetchRouteTarget = z
     { message: "target's fetch takes no args: the request is its one" },
   );
 
-// Also checked at the append boundary (stream/core-processor.ts `normalizeControlEvent`).
 export const FetchRouteConfiguredPayload = z
   .strictObject({
     fetchRouteName: FetchRouteName,
@@ -105,8 +102,6 @@ export type FetchRouteTable = Record<
 
 export type FetchRoute = FetchRouteTable[string] & { fetchRouteName: string };
 
-// `writable` is the core reduce's draft, so a page of facts copies the table once: a copy per fact
-// is O(routes²), a reboot loop against the CPU limit. A malformed payload is skipped, never thrown.
 export function reduceFetchRouteConfigured(
   table: FetchRouteTable,
   event: { offset: number; payload?: unknown },

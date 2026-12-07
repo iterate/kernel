@@ -1,6 +1,3 @@
-// shares.ts — A SHARE, OPENED: the kernel's reads and writes of a share's log, by the rules of
-// iterate/shares. A raw append writes share/created and share/ended: what a share may be is
-// checked here, when one is opened.
 import { RpcStub, RpcTarget } from "capnweb";
 import { normalizedItxExpression } from "iterate/expression";
 import { codedError, errorCode } from "iterate/lib";
@@ -25,7 +22,7 @@ import { contextAt, contexts, itxEntrypointFor, itxLoader, shareSessionEntrypoin
 import { disposeRpcStub } from "./context/rpc-stubs.ts";
 import { IterateContextRpcTarget } from "./iterate-context.ts";
 import { blockWatchOf, PERSON_BLOCKED, PERSON_UNBLOCKED, principalOf } from "./person-context.ts";
-import { SessionTeardown, serveSession } from "./session.ts";
+import { MAX_TIMER_MS, refuseNonSessionUpgrade, SessionTeardown, serveSession } from "./session.ts";
 
 async function readShare(path: string, cause: Cause): Promise<Share | undefined> {
   const events: StreamEvent[] = [];
@@ -42,14 +39,9 @@ async function readShare(path: string, cause: Cause): Promise<Share | undefined>
   return shareOf(path, events);
 }
 
-// One answer for a share that is not there and one that is not theirs: a holder learns nothing of
-// another's share.
 const refused = (path: string) =>
   codedError("FORBIDDEN", `${path}: there is no share of yours here, or it has ended`);
 
-/** A PERSON JOINS A SHARE TO A LINK with the link's secret. Of a link "once", the first who
- *  joins holds it, and no one after them. For the platform's session (K2) to call: it names the
- *  person, so it is offered on no itx. */
 export async function joinShare(args: {
   path: string;
   secret: string;
@@ -68,7 +60,6 @@ export async function joinShare(args: {
   const joined = {
     type: SHARE_JOINED,
     payload: { person: principalOf(person) },
-    // of a link "once", a second person's join is a conflict: only one is ever written
     idempotencyKey: to.link === "once" ? "share/joined" : `share/joined:${person.userId}`,
   };
   await contextAt(path)
@@ -81,12 +72,6 @@ export async function joinShare(args: {
   return now;
 }
 
-/** THE TARGET THAT A SHARE'S SESSION SERVES to `person`: the share's thing, loaded from its
- *  repo's tip, opened with `open({ args, person, share, itx })` (iterate/sdk `ShareOpened`). Its
- *  constructor gets the mind's itx, for its own acts; `itx` here is the session's, whose appends
- *  are stamped with the person and the share and whose facet calls are the person's.
- *  It runs in the Worker that asks, never in a context: a stub that came back through a Durable
- *  Object would send every one of the page's calls through it. For the platform's session (K2). */
 export async function openShare(args: {
   ctx: ExecutionContext | DurableObjectState;
   path: string;
@@ -116,7 +101,6 @@ export async function openShare(args: {
   });
   const principal: Principal = principalOf(person);
   try {
-    // the cast: the loaded host is known here by its props alone
     const thing = (
       prepared.load().getEntrypoint as unknown as (
         name: undefined,
@@ -148,15 +132,6 @@ export async function openShare(args: {
   }
 }
 
-// The longest delay a timer takes (2^31 − 1 ms).
-const MAX_TIMER_MS = 2 ** 31 - 1;
-
-/** A PERSON'S SOCKET OF A SHARE (`/.iterate/itx?share=<path>` of a host that serves a member's
- *  socket, ./serve-host.ts): its main is a door, `whoami()`, `open()` and `join(secret)`, and the
- *  last two answer the share's thing's target. So a link's secret never goes in a URL. The person
- *  is the one the boundary stamped on the upgrade, and the socket opens from a page of this host
- *  alone. It closes when their sign-in ends, at the share's `until`, and at a share/ended that
- *  counts, which a live subscription of the share's log pushes. */
 export function shareItxSession(args: {
   ctx: ExecutionContext;
   request: Request;
@@ -174,13 +149,8 @@ export function shareItxSession(args: {
         "Cache-Control": "no-store",
       },
     });
-  if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
-    return new Response("Open this path as a WebSocket: it is a share's socket.\n", {
-      status: 426,
-      headers: { upgrade: "websocket" },
-    });
-  if (request.headers.get("origin") !== url.origin)
-    return new Response("This socket opens from a page of this host alone\n", { status: 403 });
+  const nonUpgrade = refuseNonSessionUpgrade(request, url.origin, "a share's socket");
+  if (nonUpgrade) return nonUpgrade;
   if (shareProblem(path)) return new Response(`${shareProblem(path)}\n`, { status: 404 });
   return serveSession(ctx, {
     caller: { principal: null },
@@ -217,7 +187,6 @@ class ShareDoor extends RpcTarget {
     return this.open();
   }
   open() {
-    // one target for the socket: a second open answers the first's
     return (this.#opened ??= this.#open().catch((error: unknown) => {
       this.#opened = undefined;
       throw error;
@@ -225,7 +194,6 @@ class ShareDoor extends RpcTarget {
   }
   async #open() {
     const { ctx, path, person, context, teardown, end } = this.#args;
-    // the person's own context, where the auth Worker writes a block of them
     const ofThePerson = new IterateContextRpcTarget(
       contexts(),
       DurableObjectNameCodec.address(`/users/${person.userId}`),
@@ -250,7 +218,6 @@ class ShareDoor extends RpcTarget {
       teardown.add("share/until", { dispose: () => clearTimeout(timer) });
     };
     if (until !== null) arm(until);
-    // From the log's start: an end that came after the open's read is not missed.
     await context
       .subscribe({
         consumes: [SHARE_ENDED],
@@ -265,7 +232,6 @@ class ShareDoor extends RpcTarget {
         teardown.dispose("share/main");
         throw error;
       });
-    // Only the platform's own fact counts, as `blockWatchOf` reads it; the last one says.
     let blocked = false;
     await ofThePerson
       .subscribe({
@@ -275,7 +241,6 @@ class ShareDoor extends RpcTarget {
           for (const { type, source } of events)
             if (source.platform === true) blocked = type === PERSON_BLOCKED;
           if (blocked) end(1008, "your access ended");
-          // the cast: a capnweb stub of a callback, as a page's live callback is
         }) as never,
       })
       .catch((error: unknown) => {

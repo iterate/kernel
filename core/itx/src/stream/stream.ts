@@ -1,7 +1,3 @@
-// An ephemeral takes an offset but is never stored, so a later incarnation, which resumes from the
-// last durable mark, may hand its offset to a durable. So `read()` never proves a scan past the
-// durable mark, and nothing a reader persists can name an ephemeral's offset.
-
 import { codedError, errorCode, reportIssue } from "iterate/lib";
 import type { ItxExpressionInput } from "iterate/expression";
 import type { ReadEventsOptions, StreamPage, WaitForEventFilter } from "iterate/api";
@@ -32,10 +28,7 @@ import {
   type CoreState,
 } from "./core-processor.ts";
 
-// In JS chars. Workers RPC caps one message at 32 MiB, and a 128 MiB isolate holds about four
-// copies of a body while it reads it back.
 const EVENT_BODY_MAX_CHARS = 8 * 1024 * 1024;
-// In UTF-8 bytes as SQLite counts them. A page always carries at least one row.
 const READ_PAGE_BUDGET_BYTES = 8 * 1024 * 1024;
 const CURSORS_SOON_PER_STATEMENT = 500;
 export const READ_SCAN_BUDGET_ROWS = 5_000;
@@ -82,13 +75,9 @@ export function validateReadOptions(options: ReadEventsOptions): void {
       "readEvents: options.before must be true or a non-negative integer",
     );
 }
-// This incarnation's recent ephemerals, in serialized JS chars, oldest out first. An event over the
-// whole budget is kept alone until the next arrives.
 export const RECENT_EPHEMERALS_BUDGET_CHARS = 1024 * 1024;
-// U+001F, a control character: the first character of every stored key of a version above 1.
 const VERSION_KEY_MARK = "\u001f";
 
-// A paused stream must still accept its own resume, record its wake, be reset and learn its children.
 const PAUSE_EXEMPT_EVENT_TYPES = new Set([
   ...STREAM_RECORD_TYPES,
   "events.iterate.com/itx/paused",
@@ -97,13 +86,9 @@ const PAUSE_EXEMPT_EVENT_TYPES = new Set([
   "events.iterate.com/itx/facet-aborted",
   "events.iterate.com/itx/schedule-cancelled",
   "events.iterate.com/itx/child-created",
-  // the platform's record of an act that already left: a pause must not hide it, and only the
-  // platform appends it (../caller.ts `PLATFORM_FACT_TYPES`)
   "events.iterate.com/itx/signed-request-sent",
 ]);
 
-// In memory only. A call on an instance the platform replaced never sees the new one's appends and
-// times out, so a caller that must not miss a fact waits in slices.
 type WaitForEventWaiter = {
   matches: (event: StreamEvent) => boolean;
   afterOffset: number;
@@ -120,17 +105,12 @@ interface StreamDeps {
   storage: DurableObjectStorageSlice;
   path: string;
   birthEvents?: readonly StreamEventInput[];
-  // Asked at every wake, the birth too: each lands once (./wake-events.ts).
   wakeEvents?: () => readonly StreamEventInput[];
-  // Once per offset-advancing commit, ephemerals included, after the waiters settle.
   onCommit: (freshEvents: StreamEvent[], afterOffset: number, throughOffset: number) => void;
   wakeRecordDetail?: () => Record<string, unknown>;
-  // The `context.woken` log line's alone: how long the constructor held the first call.
   wakeLogDetail?: () => Record<string, unknown>;
-  // A wake said with no record (`announceOwedWake`): what the record's commit would have started.
   wakeSaid?: () => void;
   cause?: () => Cause | undefined;
-  // A fan-out lease names the deploy, so a lease that other code left behind is no death of its call.
   deployId?: string;
 }
 
@@ -144,9 +124,7 @@ export class Stream {
   readonly #wakeLogDetail: StreamDeps["wakeLogDetail"];
   readonly #wakeSaid: StreamDeps["wakeSaid"];
   readonly #ambientCause: StreamDeps["cause"];
-  // Ephemerals included: an ephemeral-only batch advances this alone.
   #highestAssignedOffset: number;
-  // The core checkpoint's offset, so there is no separate mark to write.
   #highestDurableOffset: number;
   readonly #waitForEventWaiters: WaitForEventWaiter[] = [];
   readonly #recentEphemerals: { event: StreamEvent; chars: number }[] = [];
@@ -165,9 +143,7 @@ export class Stream {
     this.#wakeLogDetail = deps.wakeLogDetail;
     this.#wakeSaid = deps.wakeSaid;
     this.#ambientCause = deps.cause;
-    // Read whatever version wrote it: a version bump still recovers the head.
     const checkpoint = this.storage.reduceCheckpoints.read<CoreState>(CoreContract.slug);
-    // The log is the truth and the checkpoint its cache: a lost checkpoint is re-derived, never fatal.
     const highestDurableOffset = checkpoint
       ? checkpoint.reducedThroughOffset
       : this.storage.highestEventOffset();
@@ -187,13 +163,11 @@ export class Stream {
     } else {
       this.#coreReducedState = CoreContract.initialState();
       this.#coreReducedThroughOffset = 0;
-      // In the DO constructor a page that did not fit the isolate would be a reboot loop.
       while (this.#coreReducedThroughOffset < this.#highestDurableOffset) {
         let page: StreamPage;
         try {
           page = this.read(this.#coreReducedThroughOffset, 500);
         } catch (error) {
-          // An unreadable row must not brick the context on every wake: report it and skip it.
           if (errorCode(error) !== "EVENT_UNREADABLE") throw error;
           const { offset } = (error as { data: { offset: number } }).data;
           reportIssue("stream.core-rereduce", error, { offset, path: this.#path });
@@ -213,14 +187,10 @@ export class Stream {
 
   #wakeRecorded = false;
 
-  // A fresh store's birth is always a call's: nothing has an alarm before it exists. A version's
-  // first wake is its birth too, with its `created` on the log already.
   appendBirthRecord(cause?: Cause, wake: Wake = { cause: "call" }): void {
     const versionStart = this.atVersionStart();
     if (this.#highestDurableOffset !== 0 && !versionStart) return;
     this.#owedBirth = undefined;
-    // An ephemeral that an unborn context pushed took an offset: `created` is still offset 1, which
-    // a reach by id reads (iterate-context-durable-object.ts `iterateContextAddressOf`).
     if (!versionStart) this.#highestAssignedOffset = 0;
     const source = cause && { cause };
     this.append(
@@ -238,8 +208,6 @@ export class Stream {
     this.#appendOwedAtWake(source);
   }
 
-  // Nothing is on the log after this version's `created`: the version's birth record is owed
-  // (`appendBirthRecord`, `appendWakeRecord`).
   atVersionStart(): boolean {
     const { versionStartedAtOffset } = this.#coreReducedState;
     return (
@@ -247,13 +215,8 @@ export class Stream {
     );
   }
 
-  // The next incarnation empties what the earlier version left (`owesEmptying`) and is born, so
-  // nothing of this incarnation may land after the `created`: every append after it is refused,
-  // as a deploy's reset refuses a call (asked again once, logged at info): the restart is meant.
   #refusalAfterNewVersion: string | undefined;
 
-  // The version's storage still holds what the earlier version left: the marker of the emptying
-  // (`StreamStorage.emptiedVersion`) is behind the state's version.
   owesEmptying(): boolean {
     return (this.#coreReducedState.version ?? 1) > this.storage.emptiedVersion();
   }
@@ -262,8 +225,6 @@ export class Stream {
     return this.#refusalAfterNewVersion !== undefined;
   }
 
-  // An offset names one event of this path for ever, so the log goes on: the next version starts
-  // at the `created` this appends, with an empty state (core-processor.ts).
   startNewVersion(
     ended: { reason?: string; callerPath?: string; app?: true },
     source: StreamEventInput["source"],
@@ -280,14 +241,11 @@ export class Stream {
       subscriptions,
       itxExpressionRewriteRules,
     } = this.#coreReducedState;
-    // What the version held, by name: a schedule that ends with it stays on the log.
     const held = {
       schedules: Object.keys(schedules),
       subscriptions: Object.keys(subscriptions),
       rewriteRules: Object.keys(itxExpressionRewriteRules),
     };
-    // In `finally`: the state moves when the batch commits, before `onCommit`, so a hook that
-    // throws after the commit still leaves the refusal in place.
     try {
       const committed = this.append(
         ...this.#interruptedRunSettlements(
@@ -311,11 +269,8 @@ export class Stream {
     }
   }
 
-  // Every run the last incarnation left open is settled `interrupted` in the same batch: a run is
-  // never re-run.
   appendWakeRecord(wake: Wake, cause?: Cause): void {
     if (this.#wakeRecorded) return;
-    // the wake has its record already, owed: the first entry names the wake
     if (this.#owedWake) return this.settleOwedWakeRecord();
     this.#refuseWakePastLimit(wake, cause);
     this.#writeWakeRecord(wake, cause);
@@ -334,7 +289,6 @@ export class Stream {
   #logWake(wake: Wake, cause?: Cause): void {
     if (this.#wakeLogged) return;
     this.#wakeLogged = true;
-    // Workers Logs stamps a Durable Object's RPC call with no ray: the chain's ray joins it to the edge.
     console.log({
       event: "context.woken",
       path: this.#path,
@@ -363,31 +317,12 @@ export class Stream {
     this.#appendOwedAtWake(cause && { cause });
   }
 
-  // A WAKE RECORD THAT NOTHING WAITS FOR IS OWED, NOT WRITTEN, WHEN THE CALL ENTERS. A write holds
-  // everything the context sends after it until the write is confirmed, the call of a facet and
-  // the call's answer too: some 25 ms of the first call after a wake (measured 1 Dec 2026 on
-  // iterate.com), for a record that the call does not read. So the first call's entry takes the
-  // record's words and `settleOwedWakeRecord` writes them before the first durable event that
-  // anything appends (`append`), so the record is still the first of its incarnation on the log.
-  // A WAKE THAT ONLY READS STORES NO RECORD (6 Dec 2026: /chat held 10,406 records, 10,032 of
-  // them a loaded reader's `readEvents`, each read a wake and each wake a row that the next whole
-  // read read again): `announceOwedWake` says it to the context (`wakeSaid`), which gives each
-  // facet row its at-head pass, and the record stays owed to the incarnation's first durable append.
-  //
-  // Owed only when the record is all that the wake writes. A birth, a version's start, a run to
-  // settle and a host's wake event that the context has not had are written at the entry as
-  // before: the call may read what they change. A facet that the birth reset is words of the
-  // record alone, so it is owed with them: every wake of a context with a loaded, unclaimed facet
-  // has one (each repo's, 4 Dec 2026: 43 ms of its first call).
   #owedWake: { wake: Wake; cause?: Cause } | undefined;
 
-  /** True: the record is owed (or there already). False: the wake writes more than its record, and
-   *  the caller records it now (`appendWakeRecord`). */
   oweWakeRecord(wake: Wake, cause?: Cause): boolean {
     if (this.#wakeRecorded || this.#owedWake) return true;
     if (this.#highestDurableOffset === 0 || this.atVersionStart()) return false;
     if (Object.keys(this.#coreReducedState.scriptRuns).length > 0) return false;
-    // the record moves the abort's offset to where a spliced upgrade reads it (core-processor.ts)
     if (this.#coreReducedState.contextAbortedOffset !== undefined) return false;
     try {
       const owed = eventsOwedAtWake(
@@ -405,12 +340,8 @@ export class Stream {
     return true;
   }
 
-  // A READ, A WAIT OR A FOLLOW OF A CONTEXT THAT WAS NEVER BORN DOES NOT BEAR IT (Jonas, 4 Dec
-  // 2026: "it's a realtime event driven system"): its birth is owed, and the first batch that
-  // holds a durable event writes it first. An ephemeral alone bears nothing: a follow's row is one.
   #owedBirth: { wake: Wake; cause?: Cause } | undefined;
 
-  /** True: the store is fresh, and its birth is owed to the first durable append. */
   oweBirthRecord(wake: Wake, cause?: Cause): boolean {
     if (this.#highestDurableOffset !== 0) return false;
     this.#refuseWakePastLimit(wake, cause);
@@ -420,7 +351,6 @@ export class Stream {
 
   #owedWakeAnnounced = false;
 
-  /** Says the owed wake once, with no event: it stays owed to the first durable append. */
   announceOwedWake(): void {
     const owed = this.#owedWake;
     if (!owed || this.#owedWakeAnnounced || this.#refusalAfterNewVersion) return;
@@ -429,7 +359,6 @@ export class Stream {
     this.#wakeSaid?.();
   }
 
-  /** Writes the owed record. Nothing after a new version: the next incarnation is born. */
   settleOwedWakeRecord(): void {
     const owed = this.#owedWake;
     if (!owed) return;
@@ -438,7 +367,6 @@ export class Stream {
     this.#writeWakeRecord(owed.wake, owed.cause);
   }
 
-  /** This incarnation has a wake, written or owed. */
   woken(): boolean {
     return this.#wakeRecorded || this.#owedWake !== undefined;
   }
@@ -455,11 +383,6 @@ export class Stream {
     }));
   }
 
-  /** The host's wake events that this context has not had (./wake-events.ts), appended AFTER the
-   *  wake record and by themselves: a host's event that the stream refuses (a pause that came
-   *  between, a payload the reducer throws on) must never fail a wake, or the context could not
-   *  be reached at all, its own resume included. They go to the log as birth events do, with no
-   *  `normalizeControlEvent`: a host's event that needs it must come normalized. */
   #appendOwedAtWake(source: StreamEventInput["source"]): void {
     try {
       const owed = eventsOwedAtWake(
@@ -500,7 +423,6 @@ export class Stream {
     }
   }
 
-  // Not after a new version: the refusal of a call in that one turn is no loop.
   recordLoopLimit(cause: Cause, error: string): void {
     if (this.versionEnded()) return;
     const idempotencyKey = `itx/loop-limit:${cause.chain}`;
@@ -558,8 +480,6 @@ export class Stream {
     return { offset: this.#coreReducedThroughOffset, state: this.#coreReducedState };
   }
 
-  // Synchronous end to end, and every refusal happens before a single write. The marks move only
-  // after the transaction returns, so a throw leaves them true.
   append(...events: StreamEventInput[]): StreamEvent[] {
     if (this.#refusalAfterNewVersion)
       throw unavailableError("deploy-reset", this.#refusalAfterNewVersion);
@@ -570,7 +490,6 @@ export class Stream {
         throw new Error("append: every event needs a non-empty type");
     }
     const durable = events.some((event) => !event.ephemeral);
-    // first of its incarnation on the log, whenever it is written (`oweWakeRecord`)
     if (durable) this.settleOwedWakeRecord();
     if (this.#owedBirth && durable) {
       const { wake, cause } = this.#owedBirth;
@@ -629,8 +548,6 @@ export class Stream {
         committedEvents.push(existingEvent);
         continue;
       }
-      // The kernel alone writes a key with the mark of a later version (`#keyInVersion`). A key
-      // that the log holds is echoed above; no new one lands.
       if (eventInput.idempotencyKey?.startsWith(VERSION_KEY_MARK))
         throw codedError(
           "INVALID_INPUT",
@@ -638,7 +555,6 @@ export class Stream {
         );
       if (paused && !PAUSE_EXEMPT_EVENT_TYPES.has(eventInput.type))
         throw codedError("STREAM_PAUSED", `stream paused: ${paused.reason}`);
-      // Past the loop limit the platform's records still land.
       if (!STREAM_RECORD_TYPES.has(eventInput.type))
         this.#refusePastLoopLimit(cause, `an append of ${eventInput.type} to ${this.#path}`);
       const offset = throughOffset + 1;
@@ -649,7 +565,6 @@ export class Stream {
           { expected: expectedOffset, actual: offset },
         );
       throughOffset = offset;
-      // Measured for an ephemeral too: it rides every push over the same 32 MiB RPC.
       const serializedBody = JSON.stringify({ ...eventInput, createdAt });
       if (serializedBody.length > EVENT_BODY_MAX_CHARS)
         throw codedError(
@@ -672,7 +587,6 @@ export class Stream {
       else freshDurables.push({ event: committedEvent, serializedBody });
     }
     if (freshEvents.length === 0) return committedEvents;
-    // Folded here, before any write: `reduceCoreEventBatch` skips a throwing event, never refuses.
     if (freshEvents.some((event) => event.type === "events.iterate.com/itx/schedule-set")) {
       const scheduledAppends = freshEvents.reduce(
         reduceScheduledAppends,
@@ -696,14 +610,12 @@ export class Stream {
         );
     }
     if (freshDurables.length === 0) {
-      // An ephemeral-only batch leaves SQLite untouched.
       this.#highestAssignedOffset = throughOffset;
     } else {
       let reducedState = this.#coreReducedState;
       this.storage.transactionSync(() => {
         for (const { event, serializedBody } of freshDurables)
           this.storage.insertEvent(event.offset, serializedBody, event.idempotencyKey || null);
-        // Into a local: a failed write must leave no phantom core state in memory.
         reducedState = this.#reduceEventsIntoCoreReducedState(freshEvents, reducedState);
         this.storage.reduceCheckpoints.write(
           CoreContract.slug,
@@ -718,7 +630,6 @@ export class Stream {
       this.#highestAssignedOffset = throughOffset;
       this.#highestDurableOffset = throughOffset;
     }
-    // Only once the batch has landed: a refusal would leave a phantom at an offset a later batch reuses.
     for (const { event, chars } of freshEphemerals) this.#rememberEphemeral(event, chars);
     this.#resolveWaitForEventWaiters(freshEvents); // waiters first: onCommit may append again (a nested commit)
     this.#onCommit(freshEvents, afterOffset, throughOffset);
@@ -765,21 +676,13 @@ export class Stream {
     events.sort((a, b) => a.offset - b.offset);
   }
 
-  // `scannedThroughOffset` never names an ephemeral: persist it, never an event's offset.
-  // Synchronous: the stream's own single-turn scans call it inline.
   read(
     afterOffset = 0,
     limit = 500,
     options: ReadEventsOptions = {},
   ): StreamPage {
     validateReadOptions(options);
-    // At most 1000: the object overhead of tiny events, which the byte budget cannot see.
     limit = Math.min(Math.max(1, limit), 1000);
-    // A read from the start (a processor's catch-up, a cursor row with `afterOffset: 0`, the
-    // summary) is of this version: it begins at this version's `created`. A positive `afterOffset`
-    // is taken as given, whatever version it is in, since an offset names one event of the path
-    // for ever: a point read answers that event, and a reader from an earlier offset reads on
-    // into this version.
     const floor =
       afterOffset <= 0 && !options.allVersions
         ? (this.#coreReducedState.versionStartedAtOffset ?? 1) - 1
@@ -789,13 +692,11 @@ export class Stream {
     const versionFields = version && version > 1 ? { version, versionStartedAtOffset } : {};
 
     if (options.types === undefined && options.before === undefined) {
-      // No durable row is past the mark: a reader at the head asks SQLite nothing.
       const { rows, nextRowDidNotFit } =
         floor >= highestDurableOffset
           ? { rows: [], nextRowDidNotFit: false }
           : this.storage.readEventPage(floor, limit, READ_PAGE_BUDGET_BYTES);
       const events = rows.map((row) => this.#parseStoredEvent(row));
-      // An exact-`limit` page whose last row is the durable mark is at the head too.
       const lastOffset = events.length ? events[events.length - 1].offset : floor;
       const atHead =
         !nextRowDidNotFit && (events.length < limit || lastOffset >= highestDurableOffset);
@@ -913,7 +814,6 @@ export class Stream {
     let pages = 0;
     let readEvents = 0;
     let waiter!: WaitForEventWaiter;
-    // Register before the first yield: a live ephemeral cannot be recovered from the durable log.
     const waiting = new Promise<StreamEvent>((resolve, reject) => {
       waiter = {
         matches,
@@ -959,7 +859,6 @@ export class Stream {
         });
     });
     try {
-      // Search older history until the deadline; keep a live match already received by then.
       return await Promise.race([
         history.then((found) => found ?? waiting),
         waiting.then((event) => history.then((found) => found ?? event)),
@@ -972,7 +871,6 @@ export class Stream {
     }
   }
 
-  // An explicit afterOffset ahead of the head must not be satisfied by an earlier fresh event.
   #resolveWaitForEventWaiters(freshEvents: StreamEvent[]): void {
     for (const event of freshEvents) {
       if (this.#waitForEventWaiters.length === 0) return;
@@ -985,7 +883,6 @@ export class Stream {
     }
   }
 
-  // None while paused: pause holds every scheduled append.
   nextScheduledAppendAt(): number | null {
     if (this.#coreReducedState.paused) return null;
     let earliest: number | null = null;
@@ -997,19 +894,6 @@ export class Stream {
     return earliest;
   }
 
-  /** Deletes old settled `itx/run-requested` and `itx/run-settled` rows (and their chunks), and
-   *  each `itx/woken` whose next row is another `itx/woken` (a wake that wrote nothing, whose
-   *  record `appendWakeRecord` no longer stores), in one bounded batch. Never touches offsets
-   *  >= head - 100, any in-flight scriptRun, anything past the core reducer checkpoint, or
-   *  anything a reader in `readers` has still to read, so MAX(offset) and live state never move
-   *  and no cursor finds a row gone. `heldBy` names the reader that set the bound.
-   *
-   *  ONE CALL HOLDS THE CONTEXT FOR A BOUNDED TIME: it stops at `limit` rows, at `budgetMs` of the
-   *  clock (`PRUNE_DEFAULT_BUDGET_MS` when not given), or at `PRUNE_SCAN_BUDGET_CHARS` of bodies
-   *  read, whichever is first, and `stoppedBy` then says which. The count of characters is there
-   *  because a Worker's clock stands still between calls with no I/O. A row is whole, so one call
-   *  takes at least the time of its largest row. `scannedThroughOffset` is where the next call
-   *  goes on. */
   pruneSettledRuns(
     input?: { afterOffset?: number; beforeOffset?: number; limit?: number; budgetMs?: number },
     readers: readonly { name: string; readThroughOffset: number }[] = [],
@@ -1079,8 +963,6 @@ export const PRUNED_TYPES: readonly string[] = [
   WAKE_TYPE,
 ];
 
-// The row's own type, never a text match alone: an event of another type may carry a pruned
-// event in its payload.
 function prunedTypeOf(body: string): string | undefined {
   if (!PRUNED_TYPES.some((type) => body.includes(type))) return undefined;
   let type: unknown;
@@ -1092,12 +974,10 @@ function prunedTypeOf(body: string): string | undefined {
   return PRUNED_TYPES.includes(type as string) ? (type as string) : undefined;
 }
 
-// What one `pruneSettledRuns` call may take of the context's one thread (`Stream.pruneSettledRuns`).
 export const PRUNE_DEFAULT_BUDGET_MS = 1_000;
 const PRUNE_MAX_BUDGET_MS = 5_000;
 export const PRUNE_SCAN_BUDGET_CHARS = 8 * 1024 * 1024;
 
-// A SQLite TEXT cell caps around 2 MB (SQLITE_TOOBIG).
 const EVENT_CHUNK_SIZE = 512 * 1024;
 
 export type SubscriptionCursor = {
@@ -1107,10 +987,7 @@ export type SubscriptionCursor = {
   resumeAppliedAtOffset?: number;
   failingOffsets?: number[];
   parkedProbes?: number;
-  // Kept across incarnations so a re-point while the context slept is seen by the next one.
   route?: string;
-  // A facet's row has a cursor only while a push to it failed: the alarm owes the facet a catch-up
-  // from the log, after `confirmedOffset` (subscription-delivery.ts `#oweFacetCatchUp`).
   facetCatchUpOwed?: true;
 };
 
@@ -1118,7 +995,6 @@ export type FanOutDeliveryRecord = {
   offset: number;
   attempt: number;
   nextAttemptAtMs: number | null;
-  // Stored as the deploy's id, so a lease another deploy left is none.
   leased: boolean;
   error: string | null;
 };
@@ -1130,13 +1006,9 @@ class StreamStorage {
   readonly #sql: SqlStorageHandle;
   readonly reduceCheckpoints: ReduceCheckpointTable;
   readonly incarnation: number;
-  // The context's version (`Stream` keeps it): an idempotency key counts within its version.
   version = 1;
 
   readonly #deployId: string;
-  // A commit pumps every fan-out row of the context in one turn, and each reads the same page from
-  // the same offset: the page is read once. Kept for the turn alone (it may be 8 MB, and many
-  // objects share an isolate); any write of the log lets it go sooner.
   #lastPage:
     | {
         afterOffset: number;
@@ -1145,14 +1017,11 @@ class StreamStorage {
         page: { rows: StoredEventRow[]; nextRowDidNotFit: boolean };
       }
     | undefined;
-  // Cursors of rows that only moved past events they do not take: written together, in one
-  // statement, after the turn (`writeSubscriptionCursorSoon`).
   readonly #cursorsSoon = new Map<string, SubscriptionCursor>();
   constructor(storage: DurableObjectStorageSlice, deployId: string) {
     this.#deployId = deployId;
     this.#storage = storage;
     this.#sql = storage.sql;
-    // The other tables only on a virgin store: they are never dropped.
     this.#sql.exec(
       "CREATE TABLE IF NOT EXISTS stream_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     );
@@ -1195,7 +1064,6 @@ class StreamStorage {
     this.incarnation = (prior ? Number(prior.value) : 0) + 1;
   }
 
-  // The version whose emptying is done (`Stream.owesEmptying`); absent: 1, which owes none.
   emptiedVersion(): number {
     const row = this.#sql
       .exec<{ value: string }>("SELECT value FROM stream_meta WHERE key = 'emptied_version'")
@@ -1221,7 +1089,6 @@ class StreamStorage {
     try {
       return this.#storage.transactionSync(closure);
     } catch (error) {
-      // a page read inside the transaction may hold rows that it undid
       this.#lastPage = undefined;
       throw error;
     }
@@ -1234,7 +1101,6 @@ class StreamStorage {
     return row?.offset === null || row?.offset === undefined ? 0 : Number(row.offset);
   }
 
-  // A cut never splits a surrogate pair: a lone surrogate becomes U+FFFD on the SQLite TEXT bind.
   insertEvent(offset: number, serializedBody: string, idempotencyKey: string | null): void {
     this.#lastPage = undefined;
     const storedKey = idempotencyKey ? this.#keyInVersion(idempotencyKey) : null;
@@ -1457,9 +1323,6 @@ class StreamStorage {
     return { rows, lastScannedOffset, nextRowDidNotFit, exhausted, stoppedBy };
   }
 
-  // The scan ends before the deletes begin: no row is deleted under an open cursor. The scan has
-  // half of the time, so the rows it finds can be deleted in the same call. Each does one row at
-  // least, so a call always moves on.
   pruneSettledRuns(input: {
     afterOffset: number;
     beforeOffset: number;
@@ -1482,7 +1345,6 @@ class StreamStorage {
     let scannedChars = 0;
     let lastOffset = input.afterOffset;
     let stoppedBy: "time" | "size" | undefined;
-    // a wake record, deleted once the next row is another: its incarnation wrote nothing
     let readOnlyWake: number | undefined;
     for (const row of this.#sql.exec<{ offset: number; body: string }>(
       "SELECT offset, body FROM events WHERE offset > ? AND offset < ? ORDER BY offset ASC LIMIT ?",
@@ -1526,7 +1388,6 @@ class StreamStorage {
           this.#sql.exec("DELETE FROM events WHERE offset = ?", offset);
           deleted += 1;
           if (deleted < toDelete.length && input.now() >= deadline) {
-            // the rows after this one were read and are kept: the next call reads them again
             stoppedBy = "time";
             lastOffset = offset;
             break;
@@ -1570,9 +1431,6 @@ class StreamStorage {
     );
   }
 
-  /** For a cursor whose loss costs a read and no delivery: a row that moved past events it does not
-   *  take, and made no call. A death before the write reads those events again, and skips them
-   *  again. A later write or delete of the same row's cursor takes its place. */
   writeSubscriptionCursorSoon(name: string, cursor: SubscriptionCursor): void {
     if (this.#cursorsSoon.size === 0) queueMicrotask(() => this.#writeCursorsSoon());
     this.#cursorsSoon.set(name, cursor);
@@ -1582,8 +1440,6 @@ class StreamStorage {
     if (this.#cursorsSoon.size === 0) return;
     const rows = [...this.#cursorsSoon].map(([name, cursor]) => [name, JSON.stringify(cursor)]);
     this.#cursorsSoon.clear();
-    // In parts: a bound string of Durable Object SQLite is at most 8 MB, and a cursor row is some
-    // hundred characters, so one part is far below it however many rows a log has.
     for (let start = 0; start < rows.length; start += CURSORS_SOON_PER_STATEMENT) {
       const part = rows.slice(start, start + CURSORS_SOON_PER_STATEMENT);
       try {
@@ -1657,22 +1513,16 @@ class StreamStorage {
     this.#sql.exec("DELETE FROM subscription_deliveries");
   }
 
-  // A later version's key is stored under the mark and its version, so each key is free again in
-  // the next version. No caller's key begins with the mark: `append` refuses one, and the first
-  // new version refuses a log that holds one. Version 1 is stored as it is, as every log's keys
-  // are that never had a second version.
   #keyInVersion(idempotencyKey: string): string {
     return this.version === 1
       ? idempotencyKey
       : `${VERSION_KEY_MARK}v${this.version}${VERSION_KEY_MARK}${idempotencyKey}`;
   }
 
-  // In version 1 the kernel stores no key under the mark: one that the log holds is a caller's.
   holdsKeyWithVersionMark(): boolean {
     return (
       this.#sql
         .exec(
-          // every key that begins with the mark: from U+001F up to, and not, U+0020
           "SELECT 1 FROM events WHERE idempotency_key >= ? AND idempotency_key < ? LIMIT 1",
           VERSION_KEY_MARK,
           "\u0020",
@@ -1681,7 +1531,6 @@ class StreamStorage {
     );
   }
 
-  // An empty cell is the chunked marker: a real body is never empty JSON.
   #reassembleBody(offset: number, cell: string): string {
     if (cell !== "") return cell;
     return this.#sql
