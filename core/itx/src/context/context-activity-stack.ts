@@ -398,19 +398,6 @@ export function describeItxCallActivity(
   if (root === "agents") {
     return describeAgentsCall(steps.slice(1), origin);
   }
-  if (root === "connectToMcp") {
-    const rawUrl = Array.isArray(first) && typeof first[1] === "string" ? first[1] : undefined;
-    const target = rawUrl ? cleanHttpTarget(rawUrl) : null;
-    const hostLabel = target ? ` ${target.host}` : "";
-    return {
-      key: mintActivityKey("mcp"),
-      text: truncateText(`Calling MCP${hostLabel}`, 160),
-      icon: "mcp",
-      ...(target && { url: target.cleanUrl }),
-      tags: ["mcp"],
-      ttlMs: 120_000,
-    };
-  }
   if (root === "repos" || root === "sandboxes") {
     return describeEntityCollectionCall(root, steps.slice(1), origin);
   }

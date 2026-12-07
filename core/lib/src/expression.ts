@@ -317,7 +317,7 @@ type InvokeTarget = {
 /** Names that must NEVER become dynamic capability segments — a dispatcher answering them would turn
  *  a plain property probe into a live capability call. Enforced at the prototype-chain hop and at
  *  every depth of the path proxies it hands out, and by the library's connectors, which never grow
- *  a method by one of these names (core/mind-worker/src/library/connection.ts). Two kinds, one set: */
+ *  a method by one of these names. Two kinds, one set: */
 export const RESERVED_SEGMENT_NAMES: ReadonlySet<string> = new Set([
   // JS/RPC protocol machinery a framework or capnweb probes on any object (`then` above all: an
   // instance must never look thenable, or every `await` of it would resolve a capability).

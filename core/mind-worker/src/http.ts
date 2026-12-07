@@ -21,7 +21,6 @@ import { mindWorkerConfigOf } from "./config.ts";
 import { FILES_PATH, serveMindFileRequest } from "./context/file-urls.ts";
 import { WEBHOOKS_PATH, serveWebhook } from "./context/webhooks.ts";
 import type { Env } from "./env.ts";
-import { MCP_WEBHOOK_PATH, serveMcpWebhook } from "./integrations/mcp.ts";
 import { appendAsPlatform } from "./platform-append.ts";
 
 // THE MIND'S MCP SERVER IS LOADED WITH THE FIRST REQUEST THAT IS FOR IT, not with the Worker. A
@@ -120,8 +119,6 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
     });
   if (route === "api" && url.pathname === WEBHOOKS_PATH)
     return serveWebhook(request, config.signingKey.exposeSecret());
-  if (route === "api" && url.pathname === MCP_WEBHOOK_PATH)
-    return serveMcpWebhook(request, config.signingKey.exposeSecret());
   if (route === "api") {
     if (request.method === "GET" && url.pathname === "/api/_skeleton") {
       // a member alone: each run writes a fact and sends requests out
