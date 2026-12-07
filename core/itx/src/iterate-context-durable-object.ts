@@ -79,7 +79,7 @@ import {
 } from "./context/rpc-stubs.ts";
 import { RpcStubFetchServer } from "./context/fetch-upgrade.ts";
 import { waitForEventOnContext } from "./context-stub.ts";
-import { Stream, type ReachableContext } from "./stream/stream.ts";
+import { PRUNED_TYPES, Stream, type ReachableContext } from "./stream/stream.ts";
 import { ALARM_MAX_REARMS, AlarmCoordinator } from "./alarm-coordinator.ts";
 import { ancestorPathsOf, DurableObjectNameCodec } from "./context/paths.ts";
 import { expressionFetchErrorAnswer } from "./unavailable.ts";
@@ -1097,10 +1097,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     connections: this.#connections,
     pruneSettledRuns: (input) => {
       const dbBytesBefore = this.ctx.storage.sql.databaseSize;
-      const { readers, unknown } = this.#subscriptionDelivery.readersOf([
-        "events.iterate.com/itx/run-requested",
-        "events.iterate.com/itx/run-settled",
-      ]);
+      const { readers, unknown } = this.#subscriptionDelivery.readersOf(PRUNED_TYPES);
       const result = this.#stream.pruneSettledRuns(input, readers);
       const dbBytesAfter = this.ctx.storage.sql.databaseSize;
       return {

@@ -2420,7 +2420,8 @@ export interface IterateContextApi {
    *  workspace, mail, integrations), whose resources are outside the context. Another context of
    *  the mind: `itx.cd(path).newVersion()`. A rewrite rule masks it like any name. */
   newVersion(reason?: string): Promise<StreamEvent>;
-  /** Deletes old settled `itx/run-requested` and `itx/run-settled` rows of THIS context's log, to
+  /** Deletes old settled `itx/run-requested` and `itx/run-settled` rows of THIS context's log,
+   *  and each `itx/woken` whose next row is another `itx/woken` (a wake that wrote nothing), to
    *  give its storage back. Another context of the mind: `itx.cd(path).pruneSettledRuns()`. It
    *  never deletes the newest 100 offsets, a run that is not settled, or a row that a
    *  subscription of the context has still to read (`heldBy` names the reader that set the

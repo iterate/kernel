@@ -205,7 +205,7 @@ export interface BuildBuiltInsDeps {
     safeBeforeOffset: number;
     // the subscription whose unread events set `safeBeforeOffset`
     heldBy?: string;
-    // facets that take run events and keep their own progress, which the prune cannot see
+    // facets that take pruned events and keep their own progress, which the prune cannot see
     readersNotChecked?: string[];
     dbBytesBefore: number;
     dbBytesAfter: number;

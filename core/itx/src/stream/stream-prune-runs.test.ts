@@ -170,6 +170,32 @@ test("pruneSettledRuns deletes nothing a reader has still to read, and names the
   expect(free.heldBy).toBeUndefined();
 });
 
+test("pruneSettledRuns deletes a wake record whose next row is another wake record, across the end of a page, and keeps a wake that wrote", () => {
+  const { stream, typesLeft } = freshStream();
+  const wake = (incarnation: number) => ({
+    type: "events.iterate.com/itx/woken",
+    payload: { incarnation, cause: "call" },
+  });
+  stream.append(wake(1));
+  stream.append(wake(2), { type: "app/written" });
+  for (let i = 3; i <= 5; i++) stream.append(wake(i));
+  stream.append({ type: "app/written" });
+  for (let i = 0; i < 110; i++) stream.append({ type: "app/tail", payload: { i } });
+  const incarnations = () =>
+    stream.storage
+      .readEventPage(0, 500, 10_000_000)
+      .rows.map((row) => JSON.parse(row.body) as { type: string; payload: { incarnation: number } })
+      .filter((event) => event.type === "events.iterate.com/itx/woken")
+      .map((event) => event.payload.incarnation);
+
+  // the first page ends at incarnation 3's record, whose next row it has not read
+  const first = stream.pruneSettledRuns({ limit: 4 });
+  expect(first).toMatchObject({ deleted: 2, scannedThroughOffset: 4 });
+  expect(stream.pruneSettledRuns({ afterOffset: 4 }).deleted).toBe(1);
+  expect(incarnations()).toEqual([2, 5]);
+  expect(typesLeft().filter((type) => type === "app/written")).toHaveLength(2);
+});
+
 /** A clock that moves `stepMs` each time it is read. */
 const clockOf = (stepMs: number) => {
   let at = 0;

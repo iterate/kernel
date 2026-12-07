@@ -997,11 +997,12 @@ export class Stream {
     return earliest;
   }
 
-  /** Deletes old settled `itx/run-requested` and `itx/run-settled` rows (and their chunks) in one
-   *  bounded batch. Never touches offsets >= head - 100, any in-flight scriptRun, anything past
-   *  the core reducer checkpoint, or anything a reader in `readers` has still to read, so
-   *  MAX(offset) and live state never move and no cursor finds a row gone. `heldBy` names the
-   *  reader that set the bound.
+  /** Deletes old settled `itx/run-requested` and `itx/run-settled` rows (and their chunks), and
+   *  each `itx/woken` whose next row is another `itx/woken` (a wake that wrote nothing, whose
+   *  record `appendWakeRecord` no longer stores), in one bounded batch. Never touches offsets
+   *  >= head - 100, any in-flight scriptRun, anything past the core reducer checkpoint, or
+   *  anything a reader in `readers` has still to read, so MAX(offset) and live state never move
+   *  and no cursor finds a row gone. `heldBy` names the reader that set the bound.
    *
    *  ONE CALL HOLDS THE CONTEXT FOR A BOUNDED TIME: it stops at `limit` rows, at `budgetMs` of the
    *  clock (`PRUNE_DEFAULT_BUDGET_MS` when not given), or at `PRUNE_SCAN_BUDGET_CHARS` of bodies
@@ -1070,10 +1071,26 @@ type DurableObjectStorageSlice = {
   transactionSync<T>(closure: () => T): T;
 };
 
-const RUN_ROW_TYPES: readonly string[] = [
+const WAKE_TYPE = "events.iterate.com/itx/woken";
+
+export const PRUNED_TYPES: readonly string[] = [
   "events.iterate.com/itx/run-requested",
   "events.iterate.com/itx/run-settled",
+  WAKE_TYPE,
 ];
+
+// The row's own type, never a text match alone: an event of another type may carry a pruned
+// event in its payload.
+function prunedTypeOf(body: string): string | undefined {
+  if (!PRUNED_TYPES.some((type) => body.includes(type))) return undefined;
+  let type: unknown;
+  try {
+    type = (JSON.parse(body) as { type?: unknown }).type;
+  } catch {
+    return undefined;
+  }
+  return PRUNED_TYPES.includes(type as string) ? (type as string) : undefined;
+}
 
 // What one `pruneSettledRuns` call may take of the context's one thread (`Stream.pruneSettledRuns`).
 export const PRUNE_DEFAULT_BUDGET_MS = 1_000;
@@ -1465,6 +1482,8 @@ class StreamStorage {
     let scannedChars = 0;
     let lastOffset = input.afterOffset;
     let stoppedBy: "time" | "size" | undefined;
+    // a wake record, deleted once the next row is another: its incarnation wrote nothing
+    let readOnlyWake: number | undefined;
     for (const row of this.#sql.exec<{ offset: number; body: string }>(
       "SELECT offset, body FROM events WHERE offset > ? AND offset < ? ORDER BY offset ASC LIMIT ?",
       input.afterOffset,
@@ -1474,21 +1493,15 @@ class StreamStorage {
       const offset = Number(row.offset);
       scanned += 1;
       lastOffset = offset;
+      let type: string | undefined;
       if (!input.skipOffsets.has(offset)) {
-        // The row's own type, never a text match alone: an event of another type may carry a run
-        // event in its payload.
         const body = this.#reassembleBody(offset, String(row.body));
         scannedChars += body.length;
-        if (RUN_ROW_TYPES.some((type) => body.includes(type))) {
-          let type: unknown;
-          try {
-            type = (JSON.parse(body) as { type?: unknown }).type;
-          } catch {
-            type = undefined;
-          }
-          if (RUN_ROW_TYPES.includes(type as string)) toDelete.push(offset);
-        }
+        type = prunedTypeOf(body);
       }
+      if (type === WAKE_TYPE && readOnlyWake !== undefined) toDelete.push(readOnlyWake);
+      readOnlyWake = type === WAKE_TYPE ? offset : undefined;
+      if (type !== undefined && type !== WAKE_TYPE) toDelete.push(offset);
       if (scanned >= input.limit) break;
       if (scannedChars >= PRUNE_SCAN_BUDGET_CHARS) stoppedBy = "size";
       else if (input.now() >= scanDeadline) stoppedBy = "time";
@@ -1502,6 +1515,8 @@ class StreamStorage {
         atEnd: true,
       };
     }
+    if (readOnlyWake !== undefined && this.#typeAfter(readOnlyWake) === WAKE_TYPE)
+      toDelete.push(readOnlyWake);
     let deleted = 0;
     if (toDelete.length > 0) {
       this.#lastPage = undefined;
@@ -1526,6 +1541,16 @@ class StreamStorage {
       atEnd: !stoppedBy && scanned < input.limit,
       ...(stoppedBy && { stoppedBy }),
     };
+  }
+
+  #typeAfter(offset: number): string | undefined {
+    const row = this.#sql
+      .exec<{ offset: number; body: string }>(
+        "SELECT offset, body FROM events WHERE offset > ? ORDER BY offset ASC LIMIT 1",
+        offset,
+      )
+      .toArray()[0];
+    return row && prunedTypeOf(this.#reassembleBody(Number(row.offset), String(row.body)));
   }
 
   listSubscriptionCursors(): [name: string, cursor: SubscriptionCursor][] {
