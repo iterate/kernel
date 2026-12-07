@@ -9,7 +9,6 @@ import {
 } from "iterate/mind-identity-log";
 import { defineProcessorContract, type ProcessorState } from "iterate/stream/processor";
 import { RepoContract } from "../repo/contract.ts";
-import { SandboxContract } from "../sandbox/contract.ts";
 
 const EventCause = z.object({
   chain: z.string(),
@@ -56,7 +55,6 @@ export const MindContract = defineProcessorContract({
     // `identityOfMind`). A projection of the auth Worker's rows: nothing is decided by it.
     identities: ReducedIdentities.default({}),
     repos: z.record(z.string(), z.object({ createdAt: z.string() })).default({}),
-    sandboxes: z.record(z.string(), z.object({ createdAt: z.string() })).default({}),
     // The newest commit that the root was told of, for each repo directly under /repos: every
     // commit while the mind is being born, then only one that asked for a publication.
     repoTips: z
@@ -95,7 +93,6 @@ export const MindContract = defineProcessorContract({
     // The last publication was refused. Until one is admitted, a commit of any repo may be what
     // mends it, so each one asks for a publication.
     publicationRefused: z.boolean().default(false),
-    sandboxImage: z.string().min(1).nullable().default(null),
   }),
   events: {
     "events.iterate.com/mind/create-requested": {
@@ -174,13 +171,8 @@ export const MindContract = defineProcessorContract({
         }),
       }),
     },
-    "events.iterate.com/mind/sandbox-image-configured": {
-      description:
-        "The image a sandbox of the mind starts on when its start names no image and it has no snapshot to restore: `cloudflare/debian-trixie`, the name of an image of the stack, or a digest-pinned image of the account's own registry (`registry.cloudflare.com/<account>/<repository>@sha256:<digest>`). The latest one wins; `null` gives back the stack's default: its named image when its config names exactly one, else `cloudflare/debian-trixie`.",
-      payloadSchema: z.object({ image: z.string().min(1).nullable() }),
-    },
   },
-  processorDeps: [RepoContract, SandboxContract, CoreEventCatalog],
+  processorDeps: [RepoContract, CoreEventCatalog],
   consumes: [
     "events.iterate.com/mind/create-requested",
     "events.iterate.com/mind/created",
@@ -192,13 +184,10 @@ export const MindContract = defineProcessorContract({
     "events.iterate.com/repo/deleted",
     "events.iterate.com/repo/archived",
     "events.iterate.com/repo/restored",
-    "events.iterate.com/sandbox/created",
-    "events.iterate.com/sandbox/deleted",
     "events.iterate.com/repo/commit-completed",
     "events.iterate.com/mind/publication-requested",
     "events.iterate.com/mind/worker-updated",
     "events.iterate.com/mind/worker-update-failed",
-    "events.iterate.com/mind/sandbox-image-configured",
   ],
   emits: [
     "events.iterate.com/mind/create-requested",

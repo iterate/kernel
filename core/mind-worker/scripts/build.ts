@@ -1,7 +1,7 @@
 // Writes the git-ignored modules under src/generated: core/alchemy's `deploy` runs it first,
 // so the Worker that Alchemy bundles carries this checkout's SDK. It carries no code of a mind:
 // a mind's code comes from its repos.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { build as esbuild } from "esbuild";
@@ -97,10 +97,6 @@ export default async function build() {
   writeFileSync(
     path.join(root, "src/generated/client-module.js"),
     `export default ${JSON.stringify(await clientModule())};\n`,
-  );
-  writeFileSync(
-    path.join(root, "src/generated/sandbox-files-tool.js"),
-    `export default ${JSON.stringify(readFileSync(path.resolve(root, "../../tools/cli/src/fs.ts"), "utf8"))};\n`,
   );
 }
 

@@ -10,11 +10,10 @@ import {
 } from "iterate/stream/processor";
 import type { ItxEntrypointScope } from "core-itx";
 
-export type EntitySlug = "repo" | "sandbox";
+export type EntitySlug = "repo";
 
 const PLURALS = {
   repo: "repos",
-  sandbox: "sandboxes",
 } as const;
 
 export function entityPlural<const Slug extends EntitySlug>(slug: Slug): (typeof PLURALS)[Slug] {

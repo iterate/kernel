@@ -198,17 +198,6 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
         const { [event.payload.path]: _gone, ...repos } = state.repos;
         return { ...state, repos };
       }
-      case "events.iterate.com/sandbox/created":
-        if (state.sandboxes[event.payload.path]) return undefined;
-        return {
-          ...state,
-          sandboxes: { ...state.sandboxes, [event.payload.path]: { createdAt: event.createdAt } },
-        };
-      case "events.iterate.com/sandbox/deleted": {
-        if (!state.sandboxes[event.payload.path]) return undefined;
-        const { [event.payload.path]: _gone, ...sandboxes } = state.sandboxes;
-        return { ...state, sandboxes };
-      }
       // The commit's own fact on `/` is what a log from before `mind/publication-requested`
       // holds: the repo's facet wrote it here for every commit, and the rule was applied here.
       case "events.iterate.com/repo/commit-completed":
@@ -264,8 +253,6 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
           publicationRefused: unavailable || superseded ? state.publicationRefused : true,
         };
       }
-      case "events.iterate.com/mind/sandbox-image-configured":
-        return { ...state, sandboxImage: event.payload.image };
       default:
         return undefined;
     }

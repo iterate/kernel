@@ -19,7 +19,6 @@ import { SANDBOX_SESSION_REFUSED_HEADER } from "iterate/mind-api";
 import { mindWorkerConfigOf } from "../config.ts";
 import type { Env } from "../env.ts";
 import type { SandboxContainer } from "./container.ts";
-import { SANDBOX_JOB_ENDED_PATH, SANDBOX_JOB_OUTPUT_PATH } from "./contract.ts";
 import { failedRequestOf } from "./failed-requests.ts";
 import {
   asHeaderValue,
@@ -40,10 +39,6 @@ export class SandboxEgress extends WorkerEntrypoint<Env, { iterateContextName: s
     const { controlPlaneHostname } = mindWorkerConfigOf(this.env);
     if (isContainerCallback(request, controlPlaneHostname))
       return this.#containerCallback(path, request);
-    const job = endedJobOf(request, controlPlaneHostname);
-    if (job !== null) return this.#jobEnded(path, job);
-    const printing = jobOutputOf(request, controlPlaneHostname);
-    if (printing !== null) return this.#jobOutput(path, printing, request);
     if (!asksForOwnSession(request, controlPlaneHostname)) {
       const answer = await this.#send(request, path).catch((error: unknown) => {
         this.#recordFailed(path, request, { error });
@@ -80,39 +75,6 @@ export class SandboxEgress extends WorkerEntrypoint<Env, { iterateContextName: s
       { principal: null, path },
     );
     return answer instanceof Response ? answer : new Response(null, { status: 204 });
-  }
-
-  /** A job of the sandbox says that it ended (container.ts RUN_JOB). The sandbox's facet reads the
-   *  end from the job's own files and records it: the request holds a name alone, and it is
-   *  answered here, whatever rule filters what the sandbox sends. */
-  async #jobEnded(path: string, job: string): Promise<Response> {
-    await contextAt(path).invoke(
-      ["itx", "builtins", "facets", ["get", "sandbox"], ["jobEnded", job]],
-      [],
-      { principal: null, path },
-    );
-    return new Response(null, { status: 204 });
-  }
-
-  /** A job's pump (jobs.ts OUTPUT_PUMP) sends a batch of what the job printed. Answered here, as
-   *  an end is: the facet bounds it and appends it as ephemeral events. */
-  async #jobOutput(path: string, job: string, request: Request): Promise<Response> {
-    if (Number(request.headers.get("content-length")) > JOB_OUTPUT_BODY_LIMIT)
-      return new Response(null, { status: 413 });
-    const body = await request.text();
-    if (body.length > JOB_OUTPUT_BODY_LIMIT) return new Response(null, { status: 413 });
-    let batch: unknown;
-    try {
-      batch = JSON.parse(body);
-    } catch {
-      return new Response(null, { status: 400 });
-    }
-    await contextAt(path).invoke(
-      ["itx", "builtins", "facets", ["get", "sandbox"], ["jobOutput", job, batch]],
-      [],
-      { principal: null, path },
-    );
-    return new Response(null, { status: 204 });
   }
 
   async #send(request: Request, path: string): Promise<Response> {
@@ -236,26 +198,6 @@ export function isContainerCallback(request: Request, controlPlaneHostname: stri
     url.hostname === controlPlaneHostname && url.pathname.startsWith(CONTAINER_CALLBACK_PREFIX)
   );
 }
-
-/** The job that a container's request says ended, or null for any other request. */
-export function endedJobOf(request: Request, controlPlaneHostname: string): string | null {
-  return jobOf(request, controlPlaneHostname, SANDBOX_JOB_ENDED_PATH);
-}
-
-/** The job whose output a container's request carries, or null for any other request. */
-export function jobOutputOf(request: Request, controlPlaneHostname: string): string | null {
-  return jobOf(request, controlPlaneHostname, SANDBOX_JOB_OUTPUT_PATH);
-}
-
-function jobOf(request: Request, controlPlaneHostname: string, path: string): string | null {
-  if (request.method !== "POST") return null;
-  const url = new URL(request.url);
-  if (url.hostname !== controlPlaneHostname || url.pathname !== path) return null;
-  return url.searchParams.get("job");
-}
-
-/** A batch of at most JOB_OUTPUT_HELD_CHARACTERS, each escaped in JSON at most six times over. */
-const JOB_OUTPUT_BODY_LIMIT = 128 * 1024;
 
 const BUFFER_UP_TO_BYTES = 32 * 1024 * 1024;
 

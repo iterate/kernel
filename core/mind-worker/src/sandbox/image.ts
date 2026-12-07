@@ -1,6 +1,6 @@
-// Which image a start runs, as Cloudflare takes it.
 import { codedError } from "iterate/lib";
-import { CLOUDFLARE_MANAGED_IMAGE } from "./contract.ts";
+
+export const CLOUDFLARE_MANAGED_IMAGE = "cloudflare/debian-trixie";
 
 /** The one registry Cloudflare starts a Durable Object's Container from, the account's own. */
 const CLOUDFLARE_REGISTRY = "registry.cloudflare.com/";

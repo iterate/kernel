@@ -102,9 +102,6 @@ export class MindFacet extends StreamProcessorDurableObject<
   repos(): EntityCollectionRpcTarget {
     return this.#collection("repo");
   }
-  sandboxes(): EntityCollectionRpcTarget {
-    return this.#collection("sandbox");
-  }
   /** What the last failed try of the mind's birth reported (`mind/create-failed`), while the mind
    *  is not created; else null. The page of a mind with no site says it (the mind Worker's
    *  http.ts), so a deploy can say why a new mind was not born. */
@@ -117,13 +114,6 @@ export class MindFacet extends StreamProcessorDurableObject<
    *  says it to anyone (birth-stream.ts). */
   async creation(): Promise<MindState["creation"]> {
     return (await this.snapshot()).state.creation;
-  }
-
-  /** The image that `events.iterate.com/mind/sandbox-image-configured` names, else null. Here and
-   *  not by a path into the snapshot: the state of a root reduced before the field existed has no
-   *  such key, and a path to a missing key fails the call. */
-  async sandboxImage(): Promise<string | null> {
-    return (await this.snapshot()).state.sandboxImage ?? null;
   }
 
   /** A REPO'S FACET TELLS THE ROOT OF A COMMIT ON ITS MAIN, before it writes the commit's fact on

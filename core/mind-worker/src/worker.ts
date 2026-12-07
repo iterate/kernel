@@ -13,7 +13,6 @@ export { ModuleResolution } from "./mind/resolution.ts";
 export { RepoFacet } from "./repo/durable-object.ts";
 export { Mind } from "./rpc.ts";
 export { SandboxContainer } from "./sandbox/container.ts";
-export { SandboxFacet } from "./sandbox/durable-object.ts";
 export { SandboxEgress } from "./sandbox/egress.ts";
 
 export default {

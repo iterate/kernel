@@ -3,9 +3,16 @@ import { DurableObjectNameCodec, type ItxHostRootContext } from "core-itx";
 import { requestWithOwnedBody } from "core-itx/request-body";
 import type { ContainerRootApi } from "iterate/api";
 import { z } from "zod";
-import type { SandboxContainer } from "./container.ts";
-import { SandboxInstance } from "./contract.ts";
-import { SANDBOX_PORT_HEADER } from "./ports.ts";
+import { SANDBOX_PORT_HEADER, type SandboxContainer } from "./container.ts";
+
+const SandboxInstance = z.union([
+  z.enum(["lite", "standard-1", "standard-2", "standard-3", "standard-4"]),
+  z.object({
+    vcpu: z.number().positive(),
+    memoryMib: z.number().positive(),
+    diskMb: z.number().positive(),
+  }),
+]);
 
 export const CONTAINER_ROOT_DESCRIPTION =
   "A Linux container scoped to the calling context: `container.start(options?)` · `stop(reason?)` · `destroy(reason?)` · `erase()` · `exec(argv, options?)` · `invoke(steps)` · `snapshotContainer(options?)` · `defaults(env)` · `imageOf(name?)` · `usedAt()` · `portOpen(port)` · `getTcpPort(port).fetch(request)`.";
