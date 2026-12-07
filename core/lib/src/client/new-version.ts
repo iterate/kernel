@@ -26,19 +26,6 @@ export const STARTED_OVER_TYPES = [
   "events.iterate.com/itx/version-ended",
 ] as const;
 
-const VersionEnded = z.object({
-  type: z.enum(STARTED_OVER_TYPES),
-  payload: z.object({ version: z.number() }),
-});
-
-/** The version that `event` ends, when it is an `itx/started-over` (or the earlier `itx/version-ended`); else undefined. The kernel
- *  sends it to a row only as the last batch of a row of that version. */
-export function versionEndedBy(event: unknown): number | undefined {
-  const parsed = VersionEnded.safeParse(event);
-  return parsed.success ? parsed.data.payload.version : undefined;
-}
-
-/** The `data` that code `UNAVAILABLE` carries: `{ kind, retryAfterMs }` (lib.ts `ErrorCode`). */
 const UnavailableError = z.object({ data: z.object({ retryAfterMs: z.number() }) });
 
 /** `call`, made again while the context refuses it with code `UNAVAILABLE` (it restarts for a new

@@ -411,7 +411,7 @@ export function describeItxCallActivity(
       ttlMs: 120_000,
     };
   }
-  if (root === "repos" || root === "sandboxes" || root === "workspaces") {
+  if (root === "repos" || root === "sandboxes") {
     return describeEntityCollectionCall(root, steps.slice(1), origin);
   }
   if (root === "git") {
@@ -548,7 +548,7 @@ function describeAgentsCall(
 }
 
 function describeEntityCollectionCall(
-  collection: "repos" | "sandboxes" | "workspaces",
+  collection: "repos" | "sandboxes",
   rest: ItxExpression,
   origin: string,
 ): ContextActivityPushedEntry | null {
@@ -560,7 +560,7 @@ function describeEntityCollectionCall(
   if (!rawTarget) return null;
   const targetPath = resolveContextPath(origin, rawTarget);
   const tag =
-    collection === "repos" ? "repo" : collection === "sandboxes" ? "sandbox" : "workspace";
+    collection === "repos" ? "repo" : "sandbox";
   if (method === "create" || method === "delete") {
     const verbLabel = method === "create" ? "Creating" : "Deleting";
     return {

@@ -9,7 +9,6 @@ import {
 } from "iterate/mind-identity-log";
 import { defineProcessorContract, type ProcessorState } from "iterate/stream/processor";
 import { RepoContract } from "../repo/contract.ts";
-import { WorkspaceContract } from "../workspace/contract.ts";
 import { SandboxContract } from "../sandbox/contract.ts";
 
 const EventCause = z.object({
@@ -57,7 +56,6 @@ export const MindContract = defineProcessorContract({
     // `identityOfMind`). A projection of the auth Worker's rows: nothing is decided by it.
     identities: ReducedIdentities.default({}),
     repos: z.record(z.string(), z.object({ createdAt: z.string() })).default({}),
-    workspaces: z.record(z.string(), z.object({ createdAt: z.string() })).default({}),
     sandboxes: z.record(z.string(), z.object({ createdAt: z.string() })).default({}),
     // The newest commit that the root was told of, for each repo directly under /repos: every
     // commit while the mind is being born, then only one that asked for a publication.
@@ -182,7 +180,7 @@ export const MindContract = defineProcessorContract({
       payloadSchema: z.object({ image: z.string().min(1).nullable() }),
     },
   },
-  processorDeps: [RepoContract, WorkspaceContract, SandboxContract, CoreEventCatalog],
+  processorDeps: [RepoContract, SandboxContract, CoreEventCatalog],
   consumes: [
     "events.iterate.com/mind/create-requested",
     "events.iterate.com/mind/created",
@@ -194,8 +192,6 @@ export const MindContract = defineProcessorContract({
     "events.iterate.com/repo/deleted",
     "events.iterate.com/repo/archived",
     "events.iterate.com/repo/restored",
-    "events.iterate.com/workspace/created",
-    "events.iterate.com/workspace/deleted",
     "events.iterate.com/sandbox/created",
     "events.iterate.com/sandbox/deleted",
     "events.iterate.com/repo/commit-completed",

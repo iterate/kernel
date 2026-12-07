@@ -4,7 +4,7 @@
 import { codedError, errorCode } from "iterate/lib";
 import { asAPersonReads } from "iterate/principal";
 import { expect, test, vi } from "vitest";
-import { PERSON_METHOD_MAX_CHARS } from "./context/facet-public-methods.ts";
+import { PERSON_METHOD_MAX_CHARS } from "iterate/lib";
 import {
   ADMITS_EVERY_MS,
   ADMITS_RETRY_MAX_MS,

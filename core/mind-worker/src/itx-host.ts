@@ -16,7 +16,6 @@ import { BROWSER_ROOT_DESCRIPTION, cfBrowser } from "./context/browser.ts";
 import { mindScopedArtifacts } from "./context/cf-artifacts.ts";
 import { MINDS_ROOT_DESCRIPTION, mindsRoot } from "./context/minds.ts";
 import { gateOf } from "./context/held-verb-rules.ts";
-import { IMAGES_ROOT_DESCRIPTION, mindImages } from "./context/images.ts";
 import { r2Root } from "./context/r2.ts";
 import { CACHE_ROOT_DESCRIPTION, cacheRoot } from "./context/cache.ts";
 import {
@@ -26,7 +25,6 @@ import {
 } from "./context/secrets.ts";
 import { PLATFORM_WAKE_EVENTS, telemetryRoots } from "./context/telemetry.ts";
 import { URL_ROOT_DESCRIPTION, urlRoot } from "./context/url.ts";
-import { WEBHOOKS_ROOT_DESCRIPTION, webhooksRoot } from "./context/webhooks.ts";
 import { prepareConfinedWorker } from "./context/worker-loader.ts";
 import { EmailFacet } from "./email/durable-object.ts";
 import { EMAIL_PATH, emailRoot } from "./integrations/email.ts";
@@ -47,7 +45,6 @@ import { MindContract } from "./mind/contract.ts";
 import { MindFacet } from "./mind/durable-object.ts";
 import { RepoFacet } from "./repo/durable-object.ts";
 import { SandboxFacet } from "./sandbox/durable-object.ts";
-import { WorkspaceFacet } from "./workspace/durable-object.ts";
 
 // The functions that need a binding or the config read the Worker's env through
 // `cloudflare:workers` when called.
@@ -70,7 +67,6 @@ defineItxHost({
       consumes: MindContract.consumes,
     },
     repo: { className: "RepoFacet" },
-    workspace: { className: "WorkspaceFacet" },
     sandbox: { className: "SandboxFacet" },
     email: {
       className: "EmailFacet",
@@ -163,11 +159,6 @@ defineItxHost({
         build: (scope) => approvalsRoot(scope, env.DOOR, controlPlaneOriginOf(config())),
       },
       browser: { description: BROWSER_ROOT_DESCRIPTION, build: () => cfBrowser(env.BROWSER) },
-      // over a second `itx.r2` of the context's: what a write lands is the same
-      images: {
-        description: IMAGES_ROOT_DESCRIPTION,
-        build: (scope) => mindImages(env.IMAGES, scope, mindR2(scope)),
-      },
       email: {
         description:
           "the mind's mail, on /integrations/email: `email.send({ from, to, subject, text | html, cc?, attachments?: [{ path }], inReplyToOffset? })`; `from` is required, any address at one of the mind's zones (`new URL(await itx.url()).hostname` is the first zone)",
@@ -179,11 +170,6 @@ defineItxHost({
       url: {
         description: URL_ROOT_DESCRIPTION,
         build: () => urlRoot(config()),
-        everyContext: true,
-      },
-      webhooks: {
-        description: WEBHOOKS_ROOT_DESCRIPTION,
-        build: (scope) => webhooksRoot(scope, config().controlPlaneHostname),
         everyContext: true,
       },
       minds: {

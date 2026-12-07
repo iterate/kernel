@@ -102,9 +102,6 @@ export class MindFacet extends StreamProcessorDurableObject<
   repos(): EntityCollectionRpcTarget {
     return this.#collection("repo");
   }
-  workspaces(): EntityCollectionRpcTarget {
-    return this.#collection("workspace");
-  }
   sandboxes(): EntityCollectionRpcTarget {
     return this.#collection("sandbox");
   }

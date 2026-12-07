@@ -502,10 +502,6 @@ export const CLOUDFLARE_READ_SCOPES = [
   "zone.read",
 ] as const;
 
-/** Reads excluded from `CLOUDFLARE_READ_SCOPES`: none — `CLOUDFLARE_READ_SCOPES` matches
- *  Cloudflare MCP's full "Read only" template so the consent page shows standard read-only access. */
-export const CLOUDFLARE_READS_LEFT_OUT: Record<string, string> = {};
-
 /** How the secret's facet re-mints an expired credential, in its own trusted code: the
  *  exchange reads this secret's own material, POSTs to an endpoint within the pin, and writes the
  *  answer back into the material — `accessToken` (and a rotated `refreshToken`). Triggered on a 401
@@ -766,29 +762,7 @@ export type SecretEqualsVerification = {
   field?: string;
 };
 
-/** EVERY PROVIDER AN INTEGRATION CONNECTS, spelled once: a connection to one is the log
- *  `/integrations/<provider>/<connection>` and the secret `/secrets/<provider>-<connection>`. The
- *  kinds below are read off it. */
-export const INTEGRATION_PROVIDERS = [
-  "slack",
-  "google",
-  "cloudflare",
-  "github",
-  "x",
-] as const;
-export type IntegrationProvider = (typeof INTEGRATION_PROVIDERS)[number];
-
-/** Each provider's name as a person reads it, wherever a page or a message names one. */
-export const INTEGRATION_PROVIDER_NAMES = {
-  slack: "Slack",
-  google: "Google",
-  cloudflare: "Cloudflare",
-  github: "GitHub",
-  x: "X",
-} as const satisfies Record<IntegrationProvider, string>;
-
-/** The providers a person signs in with, each through iterate's app there. */
-export type SignInProvider = Exclude<IntegrationProvider, "slack" | "x">;
+export type IntegrationProvider = "slack" | "google" | "cloudflare" | "github" | "x";
 
 /** Whose OAuth app a secret's `beginOAuth` goes through when it is not a client passed in the
  *  clear: one of an iterate Cloud's by its name there (`github`, `google`, `x`) and that Cloud's
@@ -1125,56 +1099,6 @@ export type CfBrowserApi = {
   };
 };
 
-/** Where an `itx.images` image comes from: its bytes, a `ReadableStream` of them, an http(s) URL
- *  (fetched by the platform through the mind's egress, so the bytes never visit you), a mind
- *  file's path (`"/images/photo.jpg"`), or a file handle (`itx.files.get(path)`). A script uses the
- *  path: its `itx.files.get(path)` is a promise it must `await` before it can pass the handle on.
- *  At most 20 MB, the Images binding's own limit. */
-export type CfImageSource =
-  | Uint8Array
-  | ArrayBuffer
-  | ReadableStream<Uint8Array>
-  | string
-  | URL
-  | Pick<FileHandle, "bytes">;
-
-/** A file `itx.images` writes into: its path (`"/images/small.jpg"`) or `itx.files.get(path)`. */
-export type CfImagesFile = Pick<FileHandle, "put"> | string;
-
-/** What `itx.images.input(…)` and `.text(…)` answer, and every `.transform(…)` and `.draw(…)` on it:
- *  the Images binding's `ImageTransformer`, a plan nothing has run yet. `draw`'s overlay is any
- *  `CfImageSource`. Chain freely: `input(x).transform(a).output(o).response()` is one round trip. */
-export type CfImageTransformer = {
-  transform(transform: ImageTransform): CfImageTransformer;
-  draw(image: CfImageSource, options?: ImageDrawOptions): CfImageTransformer;
-  output(options: ImageOutputOptions): Promise<CfImageTransformationResult>;
-};
-
-/** The binding's `ImageTransformationResult`. The image is made when `response`, `image` or
- *  `writeTo` runs (and again each time you call one, which Images bills once per unique image and
- *  parameters per month); `contentType` is the output format and runs nothing. */
-export type CfImageTransformationResult = {
-  response(options?: ImageTransformationResponseOptions): Promise<Response>;
-  contentType(): Promise<string>;
-  image(
-    options?: ImageTransformationOutputOptions,
-  ): Promise<ReadableStream<Uint8Array>>;
-  /** The image into a file, without visiting the caller; answers the stored file's record. */
-  writeTo(file: CfImagesFile): Promise<FileRecord>;
-};
-
-/** `itx.images`: the Cloudflare Images binding (`env.IMAGES`), same method names and options, over
- *  `CfImageSource`s. `info` is free; every unique transformation is billed once a month. Not wrapped
- *  yet: `hosted`. A caller's non-image fails as `INVALID_INPUT`. */
-export type CfImagesApi = {
-  info(
-    image: CfImageSource,
-    options?: ImageInputOptions,
-  ): Promise<ImageInfoResponse>;
-  input(image: CfImageSource, options?: ImageInputOptions): CfImageTransformer;
-  text(content: string, options: TextOptions): CfImageTransformer;
-};
-
 /** A token for an Artifacts repo's git remote. `id` names it to `revokeToken` and in
  *  `listTokens`, and opens nothing. */
 export interface ArtifactToken {
@@ -1469,39 +1393,6 @@ export interface McpConnectionApi {
   close(): Promise<void>;
 }
 
-/** `connectToOpenApi`'s options: the base URL requests go to (default: the document's first
- *  server), and headers every request carries. */
-export type OpenApiConnectOptions = {
-  baseUrl?: string;
-  headers?: Record<string, string>;
-};
-
-/** An OpenAPI 3 document — only `openapi`, `servers` and `paths` are read. */
-export type OpenApiDocument = {
-  openapi: string;
-  servers?: Array<{ url?: string }>;
-  paths?: Record<string, Record<string, unknown>>;
-};
-
-/** One operation an OpenAPI connection grew a method for. */
-export type OpenApiOperation = {
-  operationId: string;
-  method: string;
-  path: string;
-  parameters: Array<{ name: string; in: string; required?: boolean }>;
-  hasRequestBody: boolean;
-  summary?: string;
-};
-
-/** `itx.connectToOpenApi(specOrUrl)`: an OpenAPI 3 service. Besides these, one method per
- *  `operationId` (dotted spelling, untyped here), each taking one input object. */
-export interface OpenApiConnectionApi {
-  operations(): OpenApiOperation[];
-  /** The input object's fields become path, query and header parameters, the rest the JSON body;
-   *  the answer is JSON when the response says so, else its text. */
-  call(operationId: string, input?: Record<string, unknown>): Promise<unknown>;
-}
-
 /** `connectToCapnweb`'s options: headers for the session's requests, and the transport — a
  *  WebSocket session (default) or one HTTP batch per chain. */
 export type CapnwebConnectOptions = {
@@ -1726,51 +1617,6 @@ export type RepoHandle = InvokeHandle & {
    *  overwrites the remote's). `remote` defaults to origin. */
   push(options?: { remote?: string; force?: boolean }): Promise<RepoSyncResult>;
   /** Append the repo's own events on its context; its lifecycle facts are the collection's. */
-  append(...events: StreamEventInput[]): Promise<StreamEvent[]>;
-};
-
-/** One overlay entry as a workspace's `gitStatus` reports it, against its mount at HEAD. */
-export type WorkspaceChange = {
-  path: string;
-  change: "added" | "deleted" | "modified";
-};
-/** One mount as `gitStatus` reports it: its path, its repo, and the overlay's changes under it. */
-export type WorkspaceMountStatus = {
-  path: string;
-  repo: string;
-  changes: WorkspaceChange[];
-};
-/** `itx.workspaces.get(path)`: a private overlay over the mind's repos, each repo mounted at its
- *  path (core/mind-worker/src/workspace). Reads see the overlay, then the mounted repo's tip. */
-export type WorkspaceHandle = InvokeHandle & {
-  mounts(): Promise<Record<string, { repo: string }>>;
-  /** The overlay's copy (a deletion reads null), else the mounted repo's file at its tip. */
-  readFile(path: string): Promise<string | null>;
-  /** The mounted repo's file at its tip whatever the overlay says. */
-  readBase(path: string): Promise<string | null>;
-  writeFile(path: string, content: string): Promise<void>;
-  /** False when the path was not a file of the merged view. */
-  deleteFile(path: string): Promise<boolean>;
-  /** Drop the overlay's entry at `path`. */
-  revert(path: string): Promise<void>;
-  listAllFiles(): Promise<string[]>;
-  gitStatus(): Promise<{
-    mounts: WorkspaceMountStatus[];
-    unmounted: WorkspaceChange[];
-  }>;
-  /** Commit the overlay's changes under one mount (`scope`, needed when several are dirty). */
-  gitCommit(input: {
-    message: string;
-    scope?: string;
-    author?: { name: string; email: string };
-  }): Promise<{
-    commitOid: string | null;
-    mount: string;
-    repo: string;
-    changedPaths: string[];
-  }>;
-  gitLog(input?: { scope?: string; limit?: number }): Promise<RepoLogEntry[]>;
-  /** Append the workspace's own events on its context; its lifecycle facts are the collection's. */
   append(...events: StreamEventInput[]): Promise<StreamEvent[]>;
 };
 
@@ -2922,24 +2768,6 @@ export interface IterateContextApi {
       keepCode(): Promise<{ modules: "resolved-memo" | "transformed"; ms: number; shared?: true }>;
     };
   };
-  /** HTTP WEBHOOKS, the target of a fan-out row that sends each event to another server, Stripe's
-   *  way: `webhooks.get({ url, signingSecret? }).deliverEvent` POSTs the event as JSON from this
-   *  context through its own `itx.fetch` (a context that may not fetch sends nothing), with
-   *  `iterate-event-id: <mindId><path>@<offset>` (repeats share it) and, given a signing secret (a secret
-   *  path pinned to `url`'s origin), `iterate-timestamp` and `iterate-signature: v1=<hex
-   *  HMAC-SHA256 of "<timestamp>.<body>">`. A 2xx acks; any other status retries on the event's own
-   *  ladder (~44 h); a 410 halts the row until a resume. `deliverEvent` is the delivery loop's call
-   *  alone. A signature vouches for the MIND, not a context: a receiver checks the body's `path`,
-   *  and loaded code names a signing secret only at the mind's root. */
-  webhooks: {
-    get(spec: {
-      url: string;
-      signingSecret?: string;
-      /** The MCP Events subscription it delivers: each event as an `event.appended` occurrence,
-       *  signed per Standard Webhooks with `signingSecret` (our MCP server's `events/subscribe`). */
-      mcpSubscription?: string;
-    }): InvokeHandle;
-  };
   /** ANOTHER MIND THAT LETS THIS ONE IN, as a row's target:
    *  `minds.get("<domain>").deliverEvents` (or `deliverEvent` on a fan-out row) signs each event
    *  with this mind's key and posts it to that mind, which adds it under
@@ -3065,15 +2893,12 @@ export interface IterateContextApi {
    *  terminal fact — created, or create-failed thrown), `delete(path)` the deletion saga (the
    *  request, `deleted` cross-posted to `/`, the row disabled). A relative `path` means the caller's. */
   repos: EntityCollectionApi<RepoHandle>;
-  workspaces: EntityCollectionApi<WorkspaceHandle>;
   /** Linux containers whose filesystem is kept as a snapshot: `create(path)` once, then `get(path).exec(["make", "test"])`. */
   sandboxes: EntityCollectionApi<SandboxHandle>;
   /** Workers AI's binding (`ItxAiApi`), under this context's capability rules. */
   ai: ItxAiApi;
   /** Cloudflare Browser Run. */
   browser: CfBrowserApi;
-  /** Cloudflare Images: `info` and `transform` over image bytes. */
-  images: CfImagesApi;
   /** Cloudflare Artifacts, mind-scoped (`repos` is the friendlier surface). */
   cfArtifacts: CfArtifactsApi;
   /** ONE COMMIT ON A GIT REMOTE'S `main`, with no repo of this mind: nothing is kept here, no
@@ -3175,11 +3000,6 @@ export interface IterateContextApi {
     url: string,
     options?: McpConnectOptions,
   ): Promise<McpConnectionApi>;
-  /** An OpenAPI 3 service from its document or the URL of one, through this context's egress. */
-  connectToOpenApi(
-    specOrUrl: string | OpenApiDocument,
-    options?: OpenApiConnectOptions,
-  ): Promise<OpenApiConnectionApi>;
   /** A remote capnweb API's main object — a WebSocket session through egress (default) or one
    *  HTTP batch per chain (`{ transport: "batch" }`). */
   connectToCapnweb(

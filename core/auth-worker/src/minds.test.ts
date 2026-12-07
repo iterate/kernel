@@ -22,7 +22,7 @@ import { identityIntakeResponse } from "./identity.ts";
 import { enrolledHere, mindKeyOf, mindSignerOf } from "./minds.ts";
 import { signedByStack, signedDeliveryByStack, stackKeyResponse } from "./stack-key.ts";
 import { statementsResponse } from "./statements.ts";
-import { sqliteStack, stackKeyPair } from "./test-support.ts";
+import { sqliteStack, stackKeyPair } from "./test-support/index.ts";
 
 const MIND = "iterate.example.com";
 const SITE = { origin: `https://${MIND}`, rpId: MIND };

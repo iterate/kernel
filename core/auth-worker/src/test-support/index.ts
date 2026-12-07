@@ -7,7 +7,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { MindConfig } from "iterate/mind-config";
 import { identityKeyIdOf } from "iterate/mind-identity";
 import { base64url, keyIdOf } from "iterate/signed";
-import type { Env } from "./env.ts";
+import type { Env } from "../env.ts";
 
 export const configVars = (config: Partial<MindConfig> = {}) => ({
   ITERATE: JSON.stringify({
@@ -92,7 +92,7 @@ export async function keyRows(
  *  binding that keeps what it was given in `mailed`. `config` goes over `configVars`' mind. */
 export function sqliteStack(config: Partial<MindConfig> = {}) {
   const db = new DatabaseSync(":memory:");
-  const folder = new URL("../migrations/", import.meta.url).pathname;
+  const folder = new URL("../../migrations/", import.meta.url).pathname;
   for (const name of readdirSync(folder).sort()) db.exec(readFileSync(`${folder}${name}`, "utf8"));
   const statementOf = (sql: string, bound: SQLInputValue[] = []) => {
     const execute = () => {

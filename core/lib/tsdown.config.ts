@@ -16,12 +16,7 @@ export default defineConfig([
   {
     entry: {
       sdk: "src/sdk/index.ts",
-      app: "src/app.ts",
-      "app-server": "src/app-server.ts",
-      "app-session": "src/app-session.ts",
       client: "src/client/live-state.ts",
-      "event-log": "src/client/event-log.ts",
-      "host-session": "src/client/host-session.ts",
       api: "src/api.ts",
       lib: "src/lib.ts",
       expression: "src/expression.ts",
@@ -47,7 +42,6 @@ export default defineConfig([
       "app-config": "src/app-config.ts",
       "mind-config": "src/mind-config.ts",
       "compatibility-date": "src/compatibility-date.ts",
-      "package-builds": "src/package-builds.ts",
       "platform-retry": "src/platform-retry.ts",
       "publication-check": "src/publication-check/index.ts",
       "strip-types": "src/strip-types.ts",

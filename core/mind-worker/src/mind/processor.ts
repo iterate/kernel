@@ -198,17 +198,6 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
         const { [event.payload.path]: _gone, ...repos } = state.repos;
         return { ...state, repos };
       }
-      case "events.iterate.com/workspace/created":
-        if (state.workspaces[event.payload.path]) return undefined;
-        return {
-          ...state,
-          workspaces: { ...state.workspaces, [event.payload.path]: { createdAt: event.createdAt } },
-        };
-      case "events.iterate.com/workspace/deleted": {
-        if (!state.workspaces[event.payload.path]) return undefined;
-        const { [event.payload.path]: _gone, ...workspaces } = state.workspaces;
-        return { ...state, workspaces };
-      }
       case "events.iterate.com/sandbox/created":
         if (state.sandboxes[event.payload.path]) return undefined;
         return {

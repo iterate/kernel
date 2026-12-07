@@ -25,7 +25,7 @@ import {
   identityLogResponse,
   identityOf,
 } from "./identity.ts";
-import { sqliteStack } from "./test-support.ts";
+import { sqliteStack } from "./test-support/index.ts";
 
 const MIND_HOSTNAME = "iterate.example.com";
 const LOG_URL = `https://${MIND_HOSTNAME}/.well-known/iterate`;

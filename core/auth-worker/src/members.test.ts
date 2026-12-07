@@ -1,10 +1,10 @@
 import { base64url, keyIdOf, signedP256, statementText } from "iterate/signed";
 import { expect, test } from "vitest";
-import { browserSessionsFake } from "./browser-sessions-fake.ts";
+import { browserSessionsFake } from "./test-support/browser-sessions-fake.ts";
 import { sessionCookie } from "./cookies.ts";
 import type { Env } from "./env.ts";
 import { memberList, membersResponse } from "./members.ts";
-import { configVars, keyRows, sqliteStack, stackKeyPair } from "./test-support.ts";
+import { configVars, keyRows, sqliteStack, stackKeyPair } from "./test-support/index.ts";
 
 const LINK = "events.iterate.com/account/member-link-made";
 const REMOVE_KEYS = "events.iterate.com/account/member-keys-removed";

@@ -7,7 +7,7 @@ import {
 } from "iterate/signed";
 import { expect, test } from "vitest";
 import type { Env } from "./env.ts";
-import { configVars, stackKeyPair } from "./test-support.ts";
+import { configVars, stackKeyPair } from "./test-support/index.ts";
 import { keyTokenIdentity, keyTokenResponse } from "./key-tokens.ts";
 
 const MIND = "iterate.example.com";

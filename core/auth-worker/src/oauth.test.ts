@@ -20,7 +20,7 @@ import {
   withKnownResource,
   hostClientOf,
 } from "./oauth.ts";
-import { configVars } from "./test-support.ts";
+import { configVars } from "./test-support/index.ts";
 import { whoIs } from "./who-is.ts";
 
 const NOW = Date.UTC(2026, 10, 12);

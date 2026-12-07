@@ -16,7 +16,6 @@ export { Mind } from "./rpc.ts";
 export { SandboxContainer } from "./sandbox/container.ts";
 export { SandboxFacet } from "./sandbox/durable-object.ts";
 export { SandboxEgress } from "./sandbox/egress.ts";
-export { WorkspaceFacet } from "./workspace/durable-object.ts";
 
 export default {
   fetch: () => new Response("Not found", { status: 404 }),

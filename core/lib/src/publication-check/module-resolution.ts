@@ -6,7 +6,6 @@ import { parse } from "es-module-lexer/js";
 import { z } from "zod";
 import { sha256Hex } from "../acts.ts";
 import { codedError } from "../lib.ts";
-import { isPkgPrNewCommit, pkgPrNewBuildOf } from "../package-builds.ts";
 import {
   failureKind,
   httpFailureKind,
@@ -15,6 +14,17 @@ import {
   unavailableError,
 } from "../platform-retry.ts";
 import { NotErasableTypeScript, typeStripper } from "../strip-types.ts";
+
+function pkgPrNewBuildOf(version: string) {
+  if (!version.startsWith("https://pkg.pr.new/")) return undefined;
+  const [owner, repo, ...rest] = new URL(version).pathname.slice(1).split("/");
+  const listed = rest.join("/");
+  const at = listed.indexOf("@", 1);
+  if (!owner || !repo || at < 0 || at === listed.length - 1) return undefined;
+  return { owner, repo, name: listed.slice(0, at), ref: listed.slice(at + 1) };
+}
+
+const isPkgPrNewCommit = (ref: string) => /^[0-9a-f]{40}$/.test(ref);
 
 // Code alone: a module's name → its JavaScript.
 export type CodeModules = Record<string, string>;

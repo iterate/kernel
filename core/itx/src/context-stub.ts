@@ -230,10 +230,6 @@ const IDEMPOTENT_CALLS: ReadonlySet<string> = new Set([
   ...["tip", "readFile", "modules", "listFiles", "log", "branches", "origin"].map(
     (verb) => `repos.get.${verb}`,
   ),
-  "workspaces.list",
-  ...["mounts", "readFile", "readBase", "listAllFiles", "gitStatus", "gitLog"].map(
-    (verb) => `workspaces.get.${verb}`,
-  ),
   "sandboxes.list",
 ]);
 

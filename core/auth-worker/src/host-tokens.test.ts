@@ -5,7 +5,7 @@ import type { Env } from "./env.ts";
 import { hostTokenResponse, TOKEN_EXCHANGE_GRANT } from "./host-tokens.ts";
 import { keyTokenIdentity } from "./key-tokens.ts";
 import { type GrantProps, oauthHelpers, tokenEndpointResponse } from "./oauth.ts";
-import { configVars } from "./test-support.ts";
+import { configVars } from "./test-support/index.ts";
 import { whoIs } from "./who-is.ts";
 
 const ISSUER = "https://iterate.example.com";

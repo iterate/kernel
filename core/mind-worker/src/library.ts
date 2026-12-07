@@ -15,14 +15,10 @@ import { DurableObjectNameCodec, type Caller, type ItxHostRoot, type LibraryItx 
 import { RepoContract } from "./repo/contract.ts";
 import { commitFilesToRemote } from "./repo/remote-commit.ts";
 import type { RepoFacet, repoVerbs } from "./repo/durable-object.ts";
-import { WorkspaceContract } from "./workspace/contract.ts";
-import type { WorkspaceFacet, workspaceVerbs } from "./workspace/durable-object.ts";
 import { SandboxContract } from "./sandbox/contract.ts";
 import type { SandboxFacet, sandboxVerbs } from "./sandbox/durable-object.ts";
 import type { EntitySlug } from "./mind/entity-lifecycle.ts";
 import { connectionOfContext } from "./library/capnweb.ts";
-import { connectToOpenApi } from "./library/openapi.ts";
-import { WORKSPACES_ROOT_DESCRIPTION } from "./workspace/contract.ts";
 import { SANDBOXES_ROOT_DESCRIPTION } from "./sandbox/contract.ts";
 import type { SandboxContainer } from "./sandbox/container.ts";
 import { egressRuleOfStart, ruleThenStart } from "./sandbox/egress-rule.ts";
@@ -52,16 +48,6 @@ function portDomainOf(): string {
 }
 
 export const libraryRoots = {
-  connectToOpenApi: {
-    description:
-      "a live OpenAPI handle: one method per operationId, `call(operationId, input)` too",
-    build: ({ itx, connections }) =>
-      connections &&
-      (((specOrUrl, options) =>
-        connections.memoized(["openapi", specOrUrl, options], "nothing", () =>
-          connectToOpenApi(itx, specOrUrl, options),
-        )) satisfies IterateContextApi["connectToOpenApi"]),
-  },
   connectToCapnweb: {
     description:
       "a live capnweb handle: `itx.connectToCapnweb(url)`, dotted calls pipelined; the context lets its socket go 30 s after the last call, and `{ keep: true }` keeps it open until `close()`, the context awake and billed meanwhile",
@@ -108,14 +94,6 @@ export const libraryRoots = {
       commitFiles: (input) =>
         commitFilesToRemote({ ...input, fetch: (request) => itx.fetch(request) }),
     }),
-  },
-  workspaces: {
-    description: WORKSPACES_ROOT_DESCRIPTION,
-    build: (
-      scope,
-    ): EntityRoot<
-      EntityHandle<WorkspaceFacet, (typeof workspaceVerbs)[number], typeof WorkspaceContract>
-    > => entityRoot(scope.itx, scope, "workspace", "workspaces", WorkspaceContract),
   },
   sandboxes: {
     description: SANDBOXES_ROOT_DESCRIPTION,
@@ -177,7 +155,7 @@ function entityRoot<Handle>(
   /** Read when a handle is made: its later dispatches arrive with no ambient caller. */
   deps: { caller: () => Caller; path: string },
   name: EntitySlug,
-  collection: "repos" | "workspaces" | "sandboxes",
+  collection: "repos" | "sandboxes",
   contract: EntityContract,
 ): EntityRoot<Handle> {
   // Creating and deleting reach the whole mind, as `get` and `list` do: an agent makes `/repos/x`.

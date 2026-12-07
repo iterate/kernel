@@ -15,7 +15,24 @@ import { mindApiUrlOf } from "iterate/mind-api";
 import { Webhook } from "standardwebhooks";
 import { z } from "zod";
 import { mindWorkerConfigOf } from "../config.ts";
-import { bodyWithin } from "./webhooks.ts";
+
+async function bodyWithin(request: Request, limit: number): Promise<Uint8Array | null> {
+  if (Number(request.headers.get("content-length") || 0) > limit) return null;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of request.body || []) {
+    size += chunk.byteLength;
+    if (size > limit) return null;
+    chunks.push(chunk);
+  }
+  const body = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
+}
 
 export const MCP_WEBHOOK_PATH = "/api/mcp-webhook";
 

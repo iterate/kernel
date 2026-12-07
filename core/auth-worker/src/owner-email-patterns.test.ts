@@ -7,7 +7,7 @@ import { enrolmentCookie } from "./enrolment.ts";
 import type { Env } from "./env.ts";
 import { authResponse } from "./http.ts";
 import { isMember, isMemberSession } from "./members.ts";
-import { sqliteStack } from "./test-support.ts";
+import { sqliteStack } from "./test-support/index.ts";
 import { userOf } from "./users.ts";
 
 const OWNER = "ada@adas-mail.example";

@@ -2,7 +2,7 @@ import type { ItxHostRoot } from "core-itx";
 import { codedError } from "iterate/lib";
 import type { StreamEvent } from "iterate/stream/processor";
 import type { Door } from "iterate/workers";
-import { assertDeliveryCaller } from "./webhooks.ts";
+import { assertDeliveryCaller } from "./hop-caller.ts";
 
 export const telemetryRoots = (egress: () => Pick<Door, "queryTelemetry" | "sendEvents">) =>
   ({

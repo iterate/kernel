@@ -21,7 +21,6 @@ import { mindWorkerConfigOf } from "./config.ts";
 import { FILES_PATH, serveMindFileRequest } from "./context/file-urls.ts";
 import type { Env } from "./env.ts";
 import { MCP_WEBHOOK_PATH, serveMcpWebhook } from "./integrations/mcp.ts";
-import { serveWebhook, WEBHOOKS_PATH } from "./integrations/webhooks.ts";
 import { appendAsPlatform } from "./platform-append.ts";
 
 // THE MIND'S MCP SERVER IS LOADED WITH THE FIRST REQUEST THAT IS FOR IT, not with the Worker. A
@@ -118,8 +117,6 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
         ),
       request,
     });
-  // a webhook's signature is the permission
-  if (route === "api" && url.pathname.startsWith(WEBHOOKS_PATH)) return serveWebhook(request);
   if (route === "api" && url.pathname === MCP_WEBHOOK_PATH)
     return serveMcpWebhook(request, config.signingKey.exposeSecret());
   if (route === "api") {

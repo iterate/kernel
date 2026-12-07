@@ -49,7 +49,13 @@ import {
   normalizedItxExpression,
   parseItxExpressionPrefix,
 } from "iterate/expression";
-import { codedError, errorCode, releaseRpcSessions, resolveContextPath } from "iterate/lib";
+import {
+  codedError,
+  errorCode,
+  PERSON_METHOD_MAX_CHARS,
+  releaseRpcSessions,
+  resolveContextPath,
+} from "iterate/lib";
 import {
   asAPersonReads,
   isJsonObject,
@@ -64,7 +70,6 @@ import { z } from "zod";
 import type { Caller, PersonOfRequest } from "./caller.ts";
 import { newChain } from "./cause.ts";
 import { AWAKE_CONTEXT_PATH } from "./context/awake.ts";
-import { PERSON_METHOD_MAX_CHARS } from "./context/facet-public-methods.ts";
 import { DurableObjectNameCodec } from "./context/paths.ts";
 import { stampCallerHeaders } from "./context/rpc-stubs.ts";
 import { contexts, itxHost } from "./host.ts";
