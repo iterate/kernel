@@ -9,7 +9,12 @@ import {
 } from "core-itx";
 import { ITERATE_CAUSE_HEADER, releasedAnswer } from "iterate/lib";
 import { controlPlaneRouteOf } from "iterate/mind-api";
-import { BIRTH_STATUS_PATH, SDK_MODULE_PATH, TICKET_REDEEM_PATH } from "iterate/mind-ingress";
+import {
+  BIRTH_STATUS_PATH,
+  CAPNWEB_SCRIPT_PATH,
+  SDK_MODULE_PATH,
+  TICKET_REDEEM_PATH,
+} from "iterate/mind-ingress";
 import { isControlPlaneHostname, controlPlaneOriginOf } from "iterate/mind-config";
 import { stampedCallerOf } from "iterate/principal";
 import { BIRTH_EVENT_TYPES, birthStatusResponse, type BirthSource } from "./birth-stream.ts";
@@ -25,8 +30,6 @@ let sdkVersion: string | undefined;
 /** `/sdk.js` serves the minimal kernel Layer-0 browser SDK (`globalThis.iterate`, Cap'n Web,
  *  Clerk-style OAuth PKCE, uniform `mountFrame`), re-exporting its immutable `?v=<hash>` address. */
 export async function sdkModuleResponse(request: Request): Promise<Response> {
-  if (request.method !== "GET" && request.method !== "HEAD")
-    return new Response("Method not allowed\n", { status: 405, headers: { allow: "GET, HEAD" } });
   const { default: code } = await import("./generated/sdk-module.js");
   if (!sdkVersion) {
     const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(code)));
@@ -34,11 +37,22 @@ export async function sdkModuleResponse(request: Request): Promise<Response> {
   }
   const asked = new URL(request.url).searchParams.get("v");
   const body = asked === null ? `export * from "${SDK_MODULE_PATH}?v=${sdkVersion}";\n` : code;
+  return platformScript(request, body, asked === sdkVersion);
+}
+
+/** `/capnweb.js` serves the SDK's Cap'n Web as a classic script (`globalThis.__capnweb`). */
+export async function capnwebScriptResponse(request: Request): Promise<Response> {
+  const { default: code } = await import("./generated/capnweb-script.js");
+  return platformScript(request, code, false);
+}
+
+function platformScript(request: Request, body: string, immutable: boolean): Response {
+  if (request.method !== "GET" && request.method !== "HEAD")
+    return new Response("Method not allowed\n", { status: 405, headers: { allow: "GET, HEAD" } });
   return new Response(request.method === "HEAD" ? null : body, {
     headers: {
       "content-type": "text/javascript; charset=utf-8",
-      "cache-control":
-        asked === sdkVersion ? "public, max-age=31536000, immutable" : "public, max-age=300",
+      "cache-control": immutable ? "public, max-age=31536000, immutable" : "public, max-age=300",
       "access-control-allow-origin": "*",
       "cross-origin-resource-policy": "cross-origin",
     },
@@ -69,8 +83,9 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
           ),
     });
   }
-  // Control-plane served platform assets (`/sdk.js`, `/birth`) with CORS `*`.
+  // Control-plane served platform assets (`/sdk.js`, `/capnweb.js`, `/birth`) with CORS `*`.
   if (url.pathname === SDK_MODULE_PATH) return sdkModuleResponse(request);
+  if (url.pathname === CAPNWEB_SCRIPT_PATH) return capnwebScriptResponse(request);
   if (url.pathname === BIRTH_STATUS_PATH) return birthStatusResponse(request, birthSource);
   const route = controlPlaneRouteOf(url);
   if (route === "api" && url.pathname.startsWith(FILES_PATH))

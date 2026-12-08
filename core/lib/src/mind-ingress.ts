@@ -9,6 +9,10 @@ export const ITERATE_VISITOR_HEADER = "x-iterate-visitor";
  *  CORS `*` and immutable content-addressed `?v=<hash>` caching. */
 export const SDK_MODULE_PATH = "/sdk.js";
 
+/** The Cap'n Web of `SDK_MODULE_PATH` as a classic script (`globalThis.__capnweb`), for a frame
+ *  whose bootstrap runs before any module: `https://iterate.<domain>/capnweb.js`, CORS `*`. */
+export const CAPNWEB_SCRIPT_PATH = "/capnweb.js";
+
 /** WHERE A MIND'S BIRTH STANDS, as a stream of server-sent events on the control-plane hostname
  *  (`https://iterate.<domain>/birth`): `{ status: "unborn" | "requested" | "failed" | "created" }`. */
 export const BIRTH_STATUS_PATH = "/birth";
