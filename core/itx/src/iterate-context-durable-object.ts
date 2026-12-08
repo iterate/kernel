@@ -23,6 +23,7 @@ import type { ActRule } from "iterate/acts";
 import type {
   ContextListing,
   ContextListOptions,
+  PersonsPolicy,
   ReadEventsOptions,
   RewriteRuleListEntry,
   StreamPage,
@@ -52,7 +53,6 @@ import {
   turnProblem,
   type OnBehalfOf,
 } from "./on-behalf-of.ts";
-import { ShareLiveState } from "./context/share-live-state.ts";
 import { normalizeControlEvent, type CoreState } from "./stream/core-processor.ts";
 import {
   callerOfStampedRequest,
@@ -514,7 +514,6 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       });
       this.#contextSummary.committed(events);
       this.#activityStack.committed(events, this.#durableObjectAddress.path);
-      this.#shareLiveState?.committed(events);
       if (events.some((event) => !event.ephemeral && event.type === CONTEXT_DESCRIBED_TYPE))
         this.#awakeSocket.activityChanged();
       const woken = events.find((event) => event.type === "events.iterate.com/itx/woken");
@@ -647,9 +646,15 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   #tableUnless(ifVersion?: string): RulesSnapshotAnswer {
     this.#nameActiveSpan();
     this.#residency.inboundCallInOneTurn();
-    const { snapshotVersion, itxExpressionRewriteRules, fetchRoutes, ingressTarget } =
+    const { snapshotVersion, itxExpressionRewriteRules, fetchRoutes, ingressTarget, subscriptions } =
       this.#stream.coreReducedState;
     const rules = Object.values(itxExpressionRewriteRules);
+    const personFacets: Record<string, PersonsPolicy> = {};
+    for (const row of Object.values(subscriptions)) {
+      if (row.hostedFacet && row.persons && !firstPartyFacetClassOf(row.hostedFacet.name)) {
+        personFacets[row.hostedFacet.name] = row.persons;
+      }
+    }
     const { path } = this.#durableObjectAddress;
     const unpublishedRoot = path === "/" && !rules.some(({ match }) => isConfigPointerMatch(match));
     const ttlMs = unpublishedRoot ? UNPUBLISHED_ROOT_SNAPSHOT_TTL_MS : SNAPSHOT_TTL_MS;
@@ -659,7 +664,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       this.ctx.storage.kv.put("life", (life = crypto.randomUUID()));
     const version = `${life || "unborn"}:${snapshotVersion}`;
     if (ifVersion === version) return { version, ttlMs };
-    return { version, rules, routing: { fetchRoutes, ingressTarget }, ttlMs };
+    return { version, rules, routing: { fetchRoutes, ingressTarget }, personFacets, ttlMs };
   }
 
   #inboundRequestInOneTurn(call: string, cause?: Cause): void {
@@ -1255,20 +1260,6 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     ];
   }
 
-  readonly #shareLiveState = ShareLiveState.at({
-    path: this.#durableObjectAddress.path,
-    sink: {
-      append: (event) => {
-        if (this.#stream.versionEnded()) return;
-        try {
-          this.#stream.append(event);
-        } catch {
-        }
-      },
-    },
-    read: (afterOffset) => this.#stream.read(afterOffset, 1000),
-  });
-
   readonly #facetHost = new FacetHost({
     ctx: this.ctx,
     deployId: deployId(),
@@ -1292,7 +1283,6 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     causeOfCall: (call) => this.#causeNamingCaller(call),
     activitiesSnapshot: () => this.#activityStack.active(),
     activitiesLiveSnapshot: () => this.#activityStack.liveSnapshot(),
-    shareLiveState: this.#shareLiveState,
   });
 
   #causeNamingCaller(call: string): Cause | undefined | Promise<Cause | undefined> {
@@ -1484,6 +1474,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         ...(s.heldBy && { heldBy: s.heldBy }),
         // oxlint-disable-next-line iterate/simple-truthiness-check -- an absent field stays absent on the wire
         ...(s.personAppends && { personAppends: s.personAppends }),
+        // oxlint-disable-next-line iterate/simple-truthiness-check -- an absent field stays absent on the wire
+        ...(s.persons && { persons: s.persons }),
       };
     });
   }

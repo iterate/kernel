@@ -148,11 +148,6 @@ function stampIn<T>(headers: Headers, name: string, schema: z.ZodType<T>): T | u
   return schema.parse(JSON.parse(stamped));
 }
 
-export function stampedExpiryOf(request: Request): number | null {
-  const seconds = Number(request.headers.get(ITX_EXPIRES_HEADER));
-  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : null;
-}
-
 export function stampedCallerOf(request: Request): {
   principal: MemberPrincipal | null;
   mind: MindPrincipal | undefined;
@@ -196,63 +191,4 @@ export function serviceCallerOf(value: unknown): ServiceCaller {
     "INVALID_INPUT",
     `not a mind's call: the first argument is no ServiceCaller (${parsed.error.message})`,
   );
-}
-
-export function asAPersonReads(value: unknown, viewer: string): unknown {
-  if (Array.isArray(value)) {
-    const read = value.map((item) => asAPersonReads(item, viewer));
-    if (read.every((item, index) => item === value[index])) return value;
-    return read;
-  }
-  if (!isJsonObject(value) || value.actor === viewer) return value;
-  const someone = namesSomeone(value);
-  const ofTheViewer = isJsonObject(value.principal) && value.principal.actor === viewer;
-  const read: Record<string, unknown> = {};
-  for (const [key, field] of Object.entries(value)) {
-    const theirsAlone =
-      key === "lentBy" ||
-      (someone && (key === "email" || key === "impersonatedBy")) ||
-      (key === "grant" && !ofTheViewer);
-    if (!theirsAlone) read[key] = asAPersonReads(field, viewer);
-  }
-  if (someone && typeof value.email === "string" && typeof value.name !== "string") {
-    const name = nameInEmail(value.email);
-    if (name) read.name = name;
-  }
-  if (
-    isLiveStateDelta(value) &&
-    (read.patch !== value.patch || value.patch.some(patchesWhatAPersonDoesNotRead))
-  )
-    read.patch = null;
-  const same =
-    Object.keys(read).length === Object.keys(value).length &&
-    Object.entries(read).every(([key, field]) => field === value[key]);
-  if (same) return value;
-  return read;
-}
-
-export function isJsonObject(value: unknown): value is Record<string, unknown> {
-  // oxlint-disable-next-line iterate/simple-truthiness-check -- a guard over `unknown`: the value has no declared type to trust
-  if (!value || typeof value !== "object") return false;
-  const prototype: unknown = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-
-const namesSomeone = (value: Record<string, unknown>) => typeof value.actor === "string";
-
-const isLiveStateDelta = (
-  value: Record<string, unknown>,
-): value is Record<string, unknown> & { patch: unknown[] } =>
-  Array.isArray(value.patch) &&
-  typeof value.from === "number" &&
-  (typeof value.to === "number" || typeof value.rev === "number");
-
-const PatchOperation = z.object({ path: z.string() });
-
-function patchesWhatAPersonDoesNotRead(operation: unknown): boolean {
-  const parsed = PatchOperation.safeParse(operation);
-  if (!parsed.success) return true;
-  return parsed.data.path
-    .split("/")
-    .some((key) => ["email", "impersonatedBy", "grant", "lentBy"].includes(key));
 }

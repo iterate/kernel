@@ -19,6 +19,7 @@ import {
 } from "./context/secrets.ts";
 import { PLATFORM_WAKE_EVENTS, telemetryRoots } from "./context/telemetry.ts";
 import { URL_ROOT_DESCRIPTION, urlRoot } from "./context/url.ts";
+import { TICKETS_ROOT_DESCRIPTION, ticketsRoot } from "./context/tickets.ts";
 import { WEBHOOKS_ROOT_DESCRIPTION, webhooksRoot } from "./context/webhooks.ts";
 import { prepareConfinedWorker } from "./context/worker-loader.ts";
 import { emailRoot } from "./integrations/email.ts";
@@ -140,6 +141,12 @@ defineItxHost({
       webhooks: {
         description: WEBHOOKS_ROOT_DESCRIPTION,
         build: (scope) => webhooksRoot(scope, config()),
+        everyContext: true,
+        ofItsContext: true,
+      },
+      tickets: {
+        description: TICKETS_ROOT_DESCRIPTION,
+        build: (scope) => ticketsRoot(scope, { signingKey: config().signingKey, kv: env.MIND_KV }),
         everyContext: true,
         ofItsContext: true,
       },

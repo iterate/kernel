@@ -259,6 +259,8 @@ const SecretHmacVerificationInput = z.object({
   signature: z.string(),
   field: z.string().min(1).optional(),
   derive: SecretKeyDerivationInput.optional(),
+  algorithm: z.enum(["SHA-256", "SHA-1"]).optional(),
+  encoding: z.enum(["hex", "base64"]).optional(),
 });
 
 const deletedWhileStored = (path: string) =>

@@ -27,8 +27,12 @@ import {
 import type { AuthService, TokenIdentity } from "iterate/workers";
 import { ITERATE_CAUSE_HEADER } from "iterate/lib";
 import { standalonePage } from "iterate/standalone-page";
-import { type MindHostCaller, mindHostCallerOf } from "./mind-host-sign-in.ts";
-import { appCookiesOf, sessionTokenOf } from "./session-cookies.ts";
+import { appCookiesOf } from "./session-cookies.ts";
+
+export type MindHostCaller = "member" | "non-member" | "anonymous";
+
+export const isWebSocketUpgrade = (request: Request) =>
+  request.headers.get("upgrade")?.toLowerCase() === "websocket";
 
 const CAUSE_HEADER = ITERATE_CAUSE_HEADER.toLowerCase();
 
@@ -141,7 +145,8 @@ export async function stampedRequest(
   const statement = request.headers.get(ITERATE_STATEMENT_HEADER);
   if (statement) return mindStamped(request, headers, statement, auth, config);
 
-  const session = sessionTokenOf(request);
+  // A request on a mind host authenticates only via a verified Bearer token (or Basic password,
+  // which git sends before 2.46) — never via a boundary host session cookie.
   const presented = bearer || basicPasswordOf(request.headers);
   const byBearer = presented ? await auth.whoIs(presented, url.origin) : null;
   if (presented && !byBearer && /^[^:\s]+:[^:\s]+:[^:\s]+$/.test(presented)) {
@@ -159,21 +164,16 @@ export async function stampedRequest(
       };
     }
   }
-  const tokenIdentity = byBearer || (session ? await auth.whoIs(session, url.origin) : null);
-  const identity = tokenIdentity?.method
-    ? { ...tokenIdentity, method: tokenIdentity.method }
-    : null;
-  const caller = mindHostCallerOf({
-    authorization: identity && {
-      via: byBearer ? "bearer" : "cookie",
-      reachesMind: identity.member,
-    },
-    request,
-  });
+  const identity = byBearer?.method ? { ...byBearer, method: byBearer.method } : null;
+  const caller: MindHostCaller = identity
+    ? identity.member
+      ? "member"
+      : "non-member"
+    : "anonymous";
   setAppCookies(headers, request.headers.get("cookie"));
   // Unverified Authorization may be the app's own credential; only strip ours.
   if (byBearer) headers.delete("authorization");
-  if (identity && caller !== "anonymous") {
+  if (identity) {
     const person = personOf(
       identity.principal.actor,
       identity.principal.email || "",
@@ -185,15 +185,14 @@ export async function stampedRequest(
     headers.set(ITX_EXPIRES_HEADER, String(identity.expiresAt));
     if (caller === "member") stamp(headers, identity);
   }
-  const signedIn = identity && caller !== "anonymous" ? identity : null;
   return {
     forwarded: new Request(request, { headers }),
     caller,
-    email: signedIn?.principal.email || null,
+    email: identity?.principal.email || null,
   };
 }
 
-function personOf(
+export function personOf(
   userId: string,
   email: string,
   name: string,

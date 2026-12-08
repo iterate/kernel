@@ -1,10 +1,12 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { contextAt, implicitRootsAt, sessionContext } from "core-itx";
+import { contextAt, implicitRootsAt, personRoot, sessionContext } from "core-itx";
 import { requestWithOwnedBody } from "core-itx/request-body";
 import { memberPrincipalOf } from "iterate/principal";
 import type { MindTarget } from "iterate/workers";
 import { runApprovedAct } from "./approved-acts.ts";
+import { mindWorkerConfigOf } from "./config.ts";
 import { configRecorded } from "./config-record.ts";
+import { verifyTicketSession } from "./context/tickets.ts";
 import type { Env } from "./env.ts";
 import { mindResponse } from "./http.ts";
 import {
@@ -29,12 +31,20 @@ export class Mind extends WorkerEntrypoint<Env> implements MindTarget {
   api(who: Parameters<MindTarget["api"]>[0]) {
     if ("principal" in who)
       return sessionContext(this.ctx, { ...who, principal: memberPrincipalOf(who.principal) });
+    if ("person" in who) return personRoot(this.ctx, who);
     const { lender } = who;
     return new LenderRoot(
       sessionContext(this.ctx, { principal: { actor: lender.actor }, grant: lender.key }),
       lender,
       implicitRootsAt("/"),
     );
+  }
+
+  async verifyTicketSession(token: string) {
+    return await verifyTicketSession(token, {
+      signingKey: mindWorkerConfigOf(this.env).signingKey,
+      kv: this.env.MIND_KV,
+    });
   }
 
   async append(...[path, events, fromAuth]: Parameters<MindTarget["append"]>) {

@@ -31,7 +31,7 @@ import { z } from "zod";
 import { boundaryConfigOf } from "./config.ts";
 import type { Env } from "./env.ts";
 import { boundaryResponse } from "./http.ts";
-import { isWebSocketUpgrade } from "./mind-host-sign-in.ts";
+import { isWebSocketUpgrade } from "./stamp.ts";
 import { mindTransportOf } from "./mind-transport.ts";
 import { ownRequestHeaders } from "./own-request.ts";
 

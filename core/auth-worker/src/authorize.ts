@@ -5,20 +5,16 @@ import {
   CimdFetchError,
 } from "@cloudflare/workers-oauth-provider";
 import { cookieValueOf } from "iterate/lib";
-import { mindMcpUrlOf, mindProvideConnectResourceOf } from "iterate/mind-api";
+import { mindApiUrlOf, mindMcpUrlOf, mindProvideConnectResourceOf } from "iterate/mind-api";
 import { MELD_SCOPE, MIND_SIGN_IN_SCOPE, mindOfClient } from "iterate/simple-identity";
 import { AccountFacts } from "./account-facts.ts";
 import { appOf, appTakes, askingAppOf } from "./asking-app.ts";
 import {
-  clearGuestCookie,
   clearMindChoiceCookie,
   clearMindCookie,
   clearMindFreshCookie,
   clearSessionCookies,
   endThisSession,
-  guestCookie,
-  guestOf,
-  memberHintCookie,
   MIND_FRESH_COOKIE,
   mindChoiceCookie,
   mindChoiceOf,
@@ -33,10 +29,9 @@ import {
   AUTHORIZE_ENDPOINT,
   type GrantProps,
   grantedScopes,
-  hostCallbackOf,
-  hostClientOf,
   oauthHelpers,
   type SignInMetadata,
+  identityResourceOf,
   mindHostResourceOf,
 } from "./oauth.ts";
 import { INSTALLER_USER } from "./installer.ts";
@@ -44,8 +39,7 @@ import { isMemberSession } from "./members.ts";
 import { mindMarkOf } from "./mind-mark.ts";
 import { CHOICE_FIELD, chooserPage, consentPage, errorPage, notMemberPage } from "./pages.ts";
 import { signInHref } from "./sign-in.ts";
-import { admitted, TOO_MANY } from "./device/limits.ts";
-import { GUEST_SESSIONS_PER_TEN_MINUTES, guestRefusal } from "./guest-sign-in.ts";
+import { TOO_MANY } from "./device/limits.ts";
 import { mindPersonName, mindSignInHref } from "./mind-sign-in.ts";
 import { CALLBACK_PATH as DEVICE_CALLBACK_PATH } from "./device/protocol.ts";
 import { deviceStore } from "./device/store.ts";
@@ -91,25 +85,39 @@ type Choice = { as: "mind" | "person"; person: string; user: string; app: string
 
 async function describe(env: Env, request: Request, choice?: Choice) {
   const config = configOf(env);
-  const hostResource = mindHostResourceOf(
-    config,
-    new URL(request.url).searchParams.get("resource"),
-  );
-  const helpers = oauthHelpers(env, hostResource);
+  const askedResource = new URL(request.url).searchParams.get("resource");
+  const mindHost = mindHostResourceOf(config, askedResource);
+  const identityResource = identityResourceOf(config, askedResource);
+  const isExternalIdentity = Boolean(identityResource && !mindHost);
+  const helpers = oauthHelpers(env, identityResource);
   const parsed = await helpers.parseAuthRequest(request);
   if (parsed.codeChallengeMethod !== "S256" || !parsed.codeChallenge)
     return Response.redirect(
       authorizationErrorRedirect(parsed, "invalid_request", "PKCE with S256 is required."),
       302,
     );
-  const scope = grantedScopes(parsed.scope, Boolean(hostResource));
+  // Identity-scoped resources (mind hostnames and external origins): redirect_uri must stay on
+  // the exact origin the token is bound to.
+  if (
+    identityResource &&
+    (!URL.canParse(parsed.redirectUri) || new URL(parsed.redirectUri).origin !== identityResource)
+  )
+    return Response.redirect(
+      authorizationErrorRedirect(
+        parsed,
+        "invalid_request",
+        "An app's redirect_uri must match its resource origin.",
+      ),
+      302,
+    );
+  const scope = grantedScopes(parsed.scope, Boolean(identityResource));
   if (!scope)
     return Response.redirect(
       authorizationErrorRedirect(
         parsed,
         "invalid_scope",
-        hostResource
-          ? "A mind hostname grants only `identity`."
+        identityResource
+          ? "An app origin grants only `identity`."
           : "The mind's API and MCP server grant only `iterate`.",
       ),
       302,
@@ -127,8 +135,6 @@ async function describe(env: Env, request: Request, choice?: Choice) {
     );
   const authRequest = { ...parsed, scope };
   const { prompt, here } = promptOf(new URL(request.url));
-  // a hostname's own sign-in: the code goes to ingress on that host alone, and is not a consent
-  const hostSignIn = hostResource && authRequest.redirectUri === hostCallbackOf(hostResource);
   // Anyone signed in: a mind hostname takes a person who is no member (`grantRefusal`).
   const person = await personSessionOf(env, request);
   if (clientMind && mindScope === "meld") {
@@ -168,57 +174,40 @@ async function describe(env: Env, request: Request, choice?: Choice) {
         302,
       );
   }
-  const takesPerson = !person || !hostResource || (await hostTakes(env, hostResource, person));
+  // External Clerk-style origins accept email or passkey (`tokenIdentity` strips `member: false`).
+  const takesPerson = !person
+    ? true
+    : mindHost
+      ? await hostTakes(env, mindHost, person)
+      : isExternalIdentity
+        ? person.method === "passkey" || person.method === "email"
+        : true;
   if (takesPerson === null) return errorPage(TOO_MANY, 429);
   let session: SignedIn | null = null;
-  // whether this request spent the fresh mark, which answers a `select_account` too
-  let fresh = false;
   if (choice) {
-    if (!hostSignIn || new URL(hostResource).host !== choice.app) return choiceEnded();
+    if (!mindHost || new URL(mindHost).host !== choice.app) return choiceEnded();
     if (choice.as === "person") {
       if (person?.userId !== choice.person || !takesPerson) return choiceEnded();
       session = person;
     } else {
-      const mind = await mindPersonAt(env, hostResource, request);
+      const mind = await mindPersonAt(env, mindHost, request);
       if (mind?.userId !== choice.user) return choiceEnded();
       session = mind;
     }
   } else if (person && takesPerson) session = person;
-  else if (hostSignIn && person) {
-    const mind = await mindPersonAt(env, hostResource, request);
-    fresh = Boolean(
-      mind &&
-      (await freshAnswers(env, request, mind.userId, new URL(hostResource).host, here, true)),
-    );
-    if (fresh) session = mind;
-  } else if (hostSignIn)
-    session =
-      (await guestAt(env, hostResource, request)) ||
-      (await mindPersonAt(env, hostResource, request));
-  const guest = session?.method === "guest";
-  // a member of another mind, as a guest: a cookie of their own, with no session row
-  const cookieOnly = guest || session?.method === "mind";
+  const cookieOnly = session?.method === "mind";
   const signIn = `${issuerOf(env)}${signInHref(here)}`;
   if (!session) return Response.redirect(signIn, 302);
-  const answered =
-    prompt === "select_account" &&
-    hostSignIn &&
-    session.method === "mind" &&
-    (fresh || (await freshAnswers(env, request, session.userId, new URL(hostResource).host, here)));
-  const asked = answered ? null : prompt;
+  const asked = prompt;
   const offer =
-    asked === "select_account" && hostSignIn && !cookieOnly
-      ? await mindOffer(env, request, hostResource, here, session.userId)
+    asked === "select_account" && mindHost && !cookieOnly
+      ? await mindOffer(env, request, mindHost, here, session.userId)
       : null;
   if (asked === "login" || (asked && cookieOnly)) {
     const facts = new AccountFacts();
     if (!cookieOnly) await endThisSession(env, request, facts);
     const headers = new Headers({ location: signIn, "cache-control": "no-store" });
-    const cleared = guest
-      ? [clearGuestCookie]
-      : cookieOnly
-        ? [clearMindCookie]
-        : clearSessionCookies(env);
+    const cleared = cookieOnly ? [clearMindCookie] : clearSessionCookies(env);
     for (const one of cleared) headers.append("set-cookie", one);
     return facts.on(new Response(null, { status: 302, headers }));
   }
@@ -229,46 +218,52 @@ async function describe(env: Env, request: Request, choice?: Choice) {
       email: session.email,
       here,
       app: (await isMemberSession(env, session)) ? null : await askingAppOf(env, here),
-      signedOutOf: hostSignIn ? new URL(hostResource).host : undefined,
       mindHostname: offer?.hostname,
       headers: offer
         ? new Headers({ "set-cookie": offer.cookie, "cache-control": "no-store" })
         : undefined,
     });
-  const refused = await grantRefusal(env, session, hostResource, here);
+  const refused = await grantRefusal(env, session, identityResource, here);
   if (refused) return refused;
-  if (hostSignIn && guest) {
-    if (
-      !(await admitted(
-        env,
-        "guest-session",
-        request,
-        GUEST_SESSIONS_PER_TEN_MINUTES,
-        session.userId,
-      ))
-    )
-      return guestRefusal("session-rate", new URL(hostResource).host);
-    const { redirectTo } = await complete(env, session, authRequest, hostResource);
-    return new Response(null, {
-      status: 302,
-      headers: {
-        location: redirectTo,
-        "set-cookie": await guestCookie(env, {
-          id: session.userId,
-          key: session.email,
-          name: session.name || "",
-        }),
-        "cache-control": "no-store",
-      },
-    });
+  const isCrossSite = request.headers.get("sec-fetch-site") === "cross-site";
+  // A member already signed into the mind at `iterate.<zone>` needs no consent click to sign in to
+  // one of this mind's own hostnames (`scope=identity`, exact root `redirect_uri` on that host):
+  // it grants host-scoped `PersonRoot` only (never root `mind`) and returns straight back to the site.
+  if (
+    !isCrossSite &&
+    mindHost &&
+    !clientMind &&
+    scope.length === 1 &&
+    scope[0] === "identity" &&
+    authRequest.redirectUri === `${mindHost}/` &&
+    (await isMemberSession(env, session))
+  ) {
+    const client = await helpers.lookupClient(authRequest.clientId);
+    return approve(env, session, authRequest, client, new Headers());
   }
-  // a hostname's own sign-in: the code goes to ingress on that host alone, and is not a consent
-  if (hostSignIn) {
-    const { redirectTo } = await complete(env, session, authRequest, hostResource);
-    const headers = new Headers({ location: redirectTo });
-    // a session from before the hint existed gains it here
-    if (await isMemberSession(env, session)) headers.set("set-cookie", memberHintCookie(env));
-    return new Response(null, { status: 302, headers });
+  // A declared same-zone `for: "members"` app (`/.well-known/iterate-app` says `members: true`)
+  // requesting `scope=iterate` on the mind API with exact root `redirect_uri` also auto-approves
+  // for a signed-in member. Public same-zone hosts and external hosts still require consent.
+  if (
+    !isCrossSite &&
+    !mindHost &&
+    !identityResource &&
+    !clientMind &&
+    authRequest.resource === mindApiUrlOf(config.controlPlaneHostname) &&
+    scope.length === 1 &&
+    scope[0] === "iterate" &&
+    URL.canParse(authRequest.redirectUri)
+  ) {
+    const redirectMindHost = mindHostResourceOf(config, new URL(authRequest.redirectUri).origin);
+    if (
+      redirectMindHost &&
+      authRequest.redirectUri === `${redirectMindHost}/` &&
+      (await isMemberSession(env, session)) &&
+      (await appOf(env, redirectMindHost))?.members === true
+    ) {
+      const client = await helpers.lookupClient(authRequest.clientId);
+      return approve(env, session, authRequest, client, new Headers());
+    }
   }
   // describe first: a failed lookup leaves nothing in KV
   const details = await helpers.describeConsent(authRequest);
@@ -280,7 +275,7 @@ async function describe(env: Env, request: Request, choice?: Choice) {
     mind: config.controlPlaneHostname,
     mindMark: await mindMarkOf(env),
     resource: resourceInWords(env, authRequest.resource),
-    host: hostResource ? new URL(hostResource).host : undefined,
+    host: identityResource ? new URL(identityResource).host : undefined,
     asksAsMind: clientMind && mindScope ? { hostname: clientMind.hostname, for: mindScope } : null,
     here,
     headers: consent.headers,
@@ -322,11 +317,15 @@ async function decide(env: Env, request: Request) {
   }
   const approved = await helpers.approveConsent(request, handle);
   // the resource is the one the consent was begun with, kept by the library: the form names none
-  const hostResource = mindHostResourceOf(configOf(env), approved.request.resource);
-  const refused = await grantRefusal(env, session, hostResource, "/");
+  const config = configOf(env);
+  const mindHost = mindHostResourceOf(config, approved.request.resource);
+  const identityResource = identityResourceOf(config, approved.request.resource);
+  const refused = await grantRefusal(env, session, identityResource, "/");
   if (refused) return refused;
   // the session may be another than the one that the consent page was shown to
-  if (hostResource && !(await hostTakes(env, hostResource, session)))
+  if (mindHost && !(await hostTakes(env, mindHost, session)))
+    return errorPage("This app does not take the way you signed in. Start again from the app.");
+  if (identityResource && !mindHost && session.method !== "passkey" && session.method !== "email")
     return errorPage("This app does not take the way you signed in. Start again from the app.");
   const client = await helpers.lookupClient(approved.request.clientId);
   return approve(env, session, approved.request, client, approved.headers);
@@ -357,7 +356,7 @@ export async function installerApproves(
   const url = URL.canParse(asked) ? new URL(asked) : null;
   if (!url || url.origin !== issuerOf(env) || url.pathname !== AUTHORIZE_ENDPOINT)
     return { refused: "`request` is this mind's own authorization endpoint with its query" };
-  if (mindHostResourceOf(config, url.searchParams.get("resource")))
+  if (identityResourceOf(config, url.searchParams.get("resource")))
     return { refused: "a hostname's sign-in is a person's" };
   const helpers = oauthHelpers(env, null);
   let parsed: AuthRequest;
@@ -413,15 +412,6 @@ async function mindPersonAt(
     mind: person.mind,
     until: person.expiresAt,
   };
-}
-
-async function guestAt(env: Env, hostResource: string, request: Request): Promise<SignedIn | null> {
-  const app = await appOf(env, hostResource);
-  if (!app?.signIn.includes("guest")) return null;
-  const guest = await guestOf(env, request);
-  return guest && !guest.blocked
-    ? { userId: guest.userId, email: guest.email, method: "guest", name: guest.name }
-    : null;
 }
 
 async function freshAnswers(
@@ -584,51 +574,20 @@ async function complete(
   return { redirectTo, grantId: grantIdOf(redirectTo), props };
 }
 
-export async function hostSignInCode(
-  env: Env,
-  session: SignedIn,
-  hostResource: string,
-  challenge: string,
-) {
-  const query = new URLSearchParams({
-    response_type: "code",
-    client_id: await hostClientOf(env, new URL(hostResource).host),
-    redirect_uri: hostCallbackOf(hostResource),
-    resource: hostResource,
-    scope: "identity",
-    state: "host-code",
-    code_challenge: challenge,
-    code_challenge_method: "S256",
-  });
-  const authRequest = await oauthHelpers(env, hostResource).parseAuthRequest(
-    new Request(`${issuerOf(env)}${AUTHORIZE_ENDPOINT}?${query}`),
-  );
-  const { redirectTo } = await complete(
-    env,
-    session,
-    { ...authRequest, scope: ["identity"] },
-    hostResource,
-  );
-  return {
-    clientId: authRequest.clientId,
-    code: new URL(redirectTo).searchParams.get("code") || "",
-  };
-}
-
 async function approve(
   env: Env,
-  session: PersonSession,
+  session: SignedIn,
   authRequest: AuthRequest,
   client: AskingClient,
   headers: Headers,
 ) {
   const clientName = client?.clientName;
-  const hostResource = mindHostResourceOf(configOf(env), authRequest.resource);
+  const identityResource = identityResourceOf(configOf(env), authRequest.resource);
   const { redirectTo, grantId, props } = await complete(
     env,
     session,
     authRequest,
-    hostResource,
+    identityResource,
     client,
   );
   const facts = new AccountFacts();

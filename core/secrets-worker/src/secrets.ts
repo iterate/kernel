@@ -559,20 +559,28 @@ export async function secretsEqual(a: string, b: string): Promise<boolean> {
   return crypto.subtle.timingSafeEqual(left, right);
 }
 
-export async function hmacSha256Hex(
+export async function hmacBytes(
   key: string | Uint8Array,
   payload: string | Uint8Array,
-): Promise<string> {
+  algorithm: "SHA-256" | "SHA-1" = "SHA-256",
+): Promise<Uint8Array> {
   const cryptoKey = await crypto.subtle.importKey(
     "raw",
     typeof key === "string" ? new TextEncoder().encode(key) : new Uint8Array(key),
-    { name: "HMAC", hash: "SHA-256" },
+    { name: "HMAC", hash: algorithm },
     false,
     ["sign"],
   );
   const bytes = typeof payload === "string" ? new TextEncoder().encode(payload) : payload;
-  const signature = await crypto.subtle.sign("HMAC", cryptoKey, bytes as BufferSource);
-  return [...new Uint8Array(signature)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return new Uint8Array(await crypto.subtle.sign("HMAC", cryptoKey, bytes as BufferSource));
+}
+
+export async function hmacSha256Hex(
+  key: string | Uint8Array,
+  payload: string | Uint8Array,
+): Promise<string> {
+  const bytes = await hmacBytes(key, payload, "SHA-256");
+  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 export async function verifySecretHmac(
@@ -580,9 +588,20 @@ export async function verifySecretHmac(
   input: SecretHmacVerification,
 ): Promise<boolean> {
   if (!key) return false;
-  const signature = input.signature.trim().toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(signature)) return false;
-  return secretsEqual(await hmacSha256Hex(key, input.payload), signature);
+  const algorithm = input.algorithm ?? "SHA-256";
+  const raw = input.signature.trim();
+  const encoding =
+    input.encoding ?? (algorithm === "SHA-1" && !/^[0-9a-fA-F]{40}$/.test(raw) ? "base64" : "hex");
+  const digest = await hmacBytes(key, input.payload, algorithm);
+  if (encoding === "base64") {
+    const expected = btoa(String.fromCharCode(...digest));
+    return secretsEqual(expected, raw);
+  }
+  const signature = raw.toLowerCase();
+  const hexLen = algorithm === "SHA-1" ? 40 : 64;
+  if (signature.length !== hexLen || !/^[0-9a-f]+$/.test(signature)) return false;
+  const expected = [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return secretsEqual(expected, signature);
 }
 
 export const SecretKeyDerivationInput = z.object({ info: z.string().min(1) });

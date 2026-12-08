@@ -20,7 +20,11 @@ import { expect, test, vi } from "vitest";
 import { controlPlaneApiResponse } from "./control-plane-api.ts";
 
 const CONTROL_PLANE = "https://iterate.example.com";
+const PETSHOP_ORIGIN = "https://petshop.example.com";
 const MEMBER = "a-member's-token";
+const HOST_CUSTOMER = "a-petshop-customer's-token";
+const HOST_MEMBER = "a-petshop-member's-token";
+const HOST_GUEST = "a-petshop-guest's-token";
 const KEY = "a-key's-token";
 const HOME_LAB = "the-home-lab's-token";
 const PROVIDER_KEY = "a-provider-key's-token";
@@ -64,6 +68,125 @@ test("the cookie of a person who is no member opens no session", async () => {
     code: "UNAUTHENTICATED",
   });
   expect(stack).toMatchObject({ apis: [] });
+});
+
+test("cross-origin authenticate() with no token ignores the control-plane cookie and opens an anonymous PersonRoot", async () => {
+  const stack = stackOf();
+  // Even if the browser sends the same-site control-plane cookie on a cross-origin WS from demo,
+  // the cookie is ignored and auth.browserSession is never called: zero D1 writes, zero member power.
+  const { api } = stack.dial({ cookie: COOKIE, origin: "https://demo.example.com" });
+  const mind = api.authenticate().mind;
+  expect(await mind.whoami()).toEqual({ path: "/" });
+  expect(stack.cookies).toEqual([]);
+  // Never copy an unverified Origin header into `via` for anonymous callers.
+  expect(stack.apis).toEqual([{ person: null, member: false, via: null }]);
+  // Boundary-level narrowing: person sessions cannot call provide, fetch, or readEvents
+  await expect(Promise.resolve(mind.readEvents(0, 1))).rejects.toMatchObject({ code: "FORBIDDEN" });
+  await expect(
+    Promise.resolve(mind.provide("itx.x", new (class extends RpcTarget {})() as never)),
+  ).rejects.toMatchObject({ code: "FORBIDDEN" });
+  // cd(path) is forwarded for admitted paths
+  expect(await mind.cd("/apps/garple").whoami()).toEqual({ path: "/" });
+});
+
+test("host-scoped identity tokens open PersonRoot for non-members, members (without whole-mind itx), and guests, bound to Origin", async () => {
+  const stack = stackOf();
+
+  // 1. Registered non-member customer on petshop.example.com
+  const customerMind = stack
+    .dial({ origin: PETSHOP_ORIGIN })
+    .api.authenticate(HOST_CUSTOMER).mind;
+  expect(await customerMind.whoami()).toEqual({ path: "/" });
+  expect(stack.apis.at(-1)).toEqual({
+    person: {
+      userId: "user_bob",
+      email: "bob@customers.example",
+      name: "bob",
+      method: "email",
+    },
+    member: false,
+    via: "petshop.example.com",
+  });
+  await expect(Promise.resolve(customerMind.readEvents(0, 1))).rejects.toMatchObject({
+    code: "FORBIDDEN",
+  });
+  expect(await customerMind.cd("/apps/petshop").whoami()).toEqual({ path: "/" });
+
+  // 2. Mind member with a petshop-scoped identity token STILL gets PersonRoot (member: true), NEVER full itx
+  const shopAdminMind = stack
+    .dial({ origin: PETSHOP_ORIGIN })
+    .api.authenticate(HOST_MEMBER).mind;
+  expect(await shopAdminMind.whoami()).toEqual({ path: "/" });
+  expect(stack.apis.at(-1)).toEqual({
+    person: {
+      userId: "user_ada",
+      email: "ada@example.com",
+      name: "ada",
+      method: "passkey",
+    },
+    member: true,
+    via: "petshop.example.com",
+  });
+  await expect(Promise.resolve(shopAdminMind.readEvents(0, 1))).rejects.toMatchObject({
+    code: "FORBIDDEN",
+  });
+  await expect(
+    Promise.resolve(shopAdminMind.provide("itx.x", new (class extends RpcTarget {})() as never)),
+  ).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+  // 3. Guest token has empty email and member: false
+  const guestMind = stack
+    .dial({ origin: PETSHOP_ORIGIN })
+    .api.authenticate(HOST_GUEST).mind;
+  expect(await guestMind.whoami()).toEqual({ path: "/" });
+  expect(stack.apis.at(-1)).toEqual({
+    person: { userId: "user_guest", email: "", name: "Guest Alice", method: "guest" },
+    member: false,
+    via: "petshop.example.com",
+  });
+
+  // 4. Same host-scoped token presented from a DIFFERENT origin is refused (origin-bound audience!)
+  const wrongOrigin = stack.dial({ origin: "https://evil.example.com" }).api;
+  await expect(Promise.resolve(wrongOrigin.authenticate(HOST_MEMBER))).rejects.toMatchObject({
+    code: "UNAUTHENTICATED",
+  });
+  // And with no Origin header at all, host-scoped token is refused too
+  const noOrigin = stack.dial().api;
+  await expect(Promise.resolve(noOrigin.authenticate(HOST_MEMBER))).rejects.toMatchObject({
+    code: "UNAUTHENTICATED",
+  });
+});
+
+test("external Clerk-mode origins never inherit member: true on PersonRoot", async () => {
+  const stack = stackOf();
+  const extMind = stack
+    .dial({ origin: "https://cool-app.outside.test" })
+    .api.authenticate("external-member-token").mind;
+  expect(await extMind.whoami()).toEqual({ path: "/" });
+  expect(stack.apis.at(-1)).toMatchObject({
+    person: { userId: "user_ada", email: "ada@example.com", method: "passkey" },
+    member: false,
+    via: "cool-app.outside.test",
+  });
+});
+
+test("golden ticket session tokens (itgs_) verify through mind.verifyTicketSession and open ticketed PersonRoot", async () => {
+  const stack = stackOf();
+  const guestMind = stack
+    .dial({ origin: "https://meet.example.com" })
+    .api.authenticate("itgs_valid").mind;
+  expect(await guestMind.whoami()).toEqual({ path: "/" });
+  expect(stack.apis.at(-1)).toEqual({
+    person: { userId: "guest:tkt_1:abc", email: "", name: "Ada", method: "guest" },
+    member: false,
+    via: "meet.example.com",
+    ticket: { id: "tkt_1", path: "/apps/meet", facets: ["room"] },
+  });
+  // Invalid or revoked ticket session is refused without falling back to auth.whoIs
+  const bad = stack.dial({ origin: "https://meet.example.com" }).api;
+  await expect(Promise.resolve(bad.authenticate("itgs_revoked"))).rejects.toMatchObject({
+    code: "UNAUTHENTICATED",
+  });
 });
 
 test("a token in the call is the one credential asked about: a live cookie beside a dead token opens nothing", async () => {
@@ -339,6 +462,47 @@ function stackOf(
   const auth: Pick<AuthService, "whoIs" | "browserSession" | "fetch"> = {
     whoIs: async (token, resource) => {
       asked.push([token, resource]);
+      if (token === HOST_CUSTOMER) {
+        if (resource !== PETSHOP_ORIGIN) return null;
+        return {
+          principal: { actor: "user_bob", email: "bob@customers.example" },
+          grant: "grant_customer",
+          expiresAt: expiresAt(),
+          member: false,
+          method: "email",
+        };
+      }
+      if (token === HOST_MEMBER) {
+        if (resource !== PETSHOP_ORIGIN) return null;
+        return {
+          principal: { actor: "user_ada", email: "ada@example.com" },
+          grant: "grant_shop_admin",
+          expiresAt: expiresAt(),
+          member: true,
+          method: "passkey",
+        };
+      }
+      if (token === "external-member-token") {
+        if (resource !== "https://cool-app.outside.test") return null;
+        return {
+          principal: { actor: "user_ada", email: "ada@example.com" },
+          grant: "grant_external",
+          expiresAt: expiresAt(),
+          member: true,
+          method: "passkey",
+        };
+      }
+      if (token === HOST_GUEST) {
+        if (resource !== PETSHOP_ORIGIN) return null;
+        return {
+          principal: { actor: "user_guest" },
+          grant: "grant_guest",
+          expiresAt: expiresAt(),
+          member: false,
+          method: "guest",
+          name: "Guest Alice",
+        };
+      }
       const audience = {
         [MEMBER]: "/api",
         [KEY]: "/api",
@@ -383,6 +547,19 @@ function stackOf(
     fetch: async () => Response.json({ keys: ["the stack's published key"] }),
   };
   const mind = {
+    verifyTicketSession: async (token: string) =>
+      token === "itgs_valid"
+        ? {
+            person: {
+              userId: "guest:tkt_1:abc",
+              email: "" as const,
+              name: "Ada",
+              method: "guest" as const,
+            },
+            ticket: { id: "tkt_1", path: "/apps/meet", facets: ["room"] },
+            endsAt: Date.now() + 3_600_000,
+          }
+        : null,
     api: async (who: ApiCaller) => {
       apis.push(who);
       if (state.mindIsAway)

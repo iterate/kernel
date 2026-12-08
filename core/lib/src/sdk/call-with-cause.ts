@@ -2,11 +2,22 @@
 import { AsyncLocalStorage as NodeAsyncLocalStorage } from "node:async_hooks";
 import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 import { RpcStub as CapnwebRpcStub, RpcTarget as CapnwebRpcTarget } from "capnweb";
+import type { GoldenTicket } from "../api.ts";
 import { runCausedBy } from "../cause.ts";
 import { codedError } from "../lib.ts";
+import type { Principal } from "../principal.ts";
 import type { StreamEvent } from "../stream/processor.ts";
 
 export type OnBehalfOf = NonNullable<StreamEvent["source"]["onBehalfOf"]> & { member?: true };
+
+/** WHO ASKED FOR A `forPerson(asked)` CALL: either a signed-in person (`OnBehalfOf`) or an
+ *  anonymous visitor (`principal: null`, `member: false`), optionally bearing a `GoldenTicket`. */
+export type PersonAsked = Omit<OnBehalfOf, "principal" | "member" | "via"> & {
+  principal: Principal | null;
+  member?: boolean;
+  via?: { appPage: string } | null;
+  ticket?: GoldenTicket;
+};
 
 export type RpcSteps = (string | [string, ...unknown[]])[];
 
@@ -29,6 +40,8 @@ const PLATFORM_ONLY_WALK_METHODS: ReadonlySet<string> = new Set([
 ]);
 
 class HandleSentinel extends RpcTarget {}
+
+export const isHandleSentinel = (value: unknown): boolean => value instanceof HandleSentinel;
 
 function isRestTakingHandle(
   value: unknown,

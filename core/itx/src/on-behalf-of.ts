@@ -64,9 +64,8 @@ export function askerOf(caller: Caller, call: string): OnBehalfOf | undefined {
   if (principal)
     return { principal, grant, via, call, ...(!grant?.startsWith("key:") && { member: true }) };
   if (!onBehalfOf) return undefined;
-  const { principal: person, grant: held, via: page, member } = onBehalfOf;
-  const share = held?.startsWith("share:") ? { grant: held } : {};
-  return { principal: person, ...share, via: page, call, member };
+  const { principal: person, via: page, member } = onBehalfOf;
+  return { principal: person, via: page, call, member };
 }
 
 export async function askerOfWorkerCall(

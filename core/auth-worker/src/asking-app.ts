@@ -6,11 +6,9 @@ import { admitted } from "./device/limits.ts";
 import { configOf, type Env, issuerOf } from "./env.ts";
 import {
   AUTHORIZE_ENDPOINT,
-  hostCallbackOf,
-  keptHostClientOf,
+  externalIdentityResourceOf,
   knownResourceOf,
   mindHostResourceOf,
-  oauthHelpers,
 } from "./oauth.ts";
 import { initialsOf, text } from "./util.ts";
 
@@ -35,19 +33,32 @@ export async function signInOf(
   mailedCode: Pick<AskingApp, "name" | "allowedEmails"> | null;
 } | null> {
   const authorization = hostAuthorizationIn(env, next);
-  if (!authorization) return { app: null, methods: CONTROL_PLANE_SIGN_IN, mailedCode: null };
+  if (!authorization) {
+    const ext = externalAuthorizationIn(env, next);
+    if (ext) {
+      // External Clerk-style origins let people sign in with email or passkey; `tokenIdentity`
+      // always strips `member: false` for external resources.
+      const host = new URL(ext).host;
+      return {
+        app: null,
+        methods: ["email", "passkey"],
+        mailedCode: { name: host, allowedEmails: null },
+      };
+    }
+    return { app: null, methods: CONTROL_PLANE_SIGN_IN, mailedCode: null };
+  }
   const app = await appOf(env, authorization.origin);
   if (!app) return null;
   return {
-    app: (await isOwnSignIn(env, authorization)) ? app : null,
-    methods: app.signIn,
+    app,
+    methods: app.signIn.filter((m) => m !== "guest"),
     mailedCode: app,
   };
 }
 
 export async function askingAppOf(env: Env, next: string): Promise<AskingApp | null> {
   const authorization = hostAuthorizationIn(env, next);
-  if (!authorization || !(await isOwnSignIn(env, authorization))) return null;
+  if (!authorization) return null;
   return appOf(env, authorization.origin);
 }
 
@@ -78,25 +89,20 @@ function hostAuthorizationIn(env: Env, next: string) {
   return origin ? { origin, parameters: url.searchParams } : null;
 }
 
-async function isOwnSignIn(
-  env: Env,
-  { origin, parameters }: { origin: string; parameters: URLSearchParams },
-) {
-  if (parameters.get("redirect_uri") !== hostCallbackOf(origin)) return false;
-  const client = await keptHostClientOf(env, new URL(origin).host);
-  return Boolean(client) && client === parameters.get("client_id");
+function externalAuthorizationIn(env: Env, next: string): string | null {
+  const issuer = issuerOf(env);
+  if (!URL.canParse(next, issuer)) return null;
+  const url = new URL(next, issuer);
+  if (url.origin !== issuer || url.pathname !== AUTHORIZE_ENDPOINT) return null;
+  const asked = url.searchParams.get("resource");
+  return asked ? externalIdentityResourceOf(configOf(env), knownResourceOf(env, asked)) : null;
 }
 
 export async function appOf(env: Env, origin: string): Promise<AskingApp | null> {
   const { host } = new URL(origin);
   const key = `iterate-app-description:${host}`;
   let kept = inThisShape(await env.OAUTH_KV.get<Kept & DomainsRow>(key, "json"));
-  if (
-    !kept &&
-    !(await keptHostClientOf(env, host)) &&
-    !(await admitted(env, "host-client", new Request(origin)))
-  )
-    return null;
+  if (!kept && !(await admitted(env, "host-client", new Request(origin)))) return null;
   if (!kept || kept.askAfter <= Date.now()) {
     const document = `${origin}${APP_DESCRIPTION_PATH}`;
     const heard = await fetch(document, {
@@ -119,10 +125,6 @@ export async function appOf(env: Env, origin: string): Promise<AskingApp | null>
     await env.OAUTH_KV.put(key, JSON.stringify(kept), { expirationTtl: 24 * 3600 }).catch((error) =>
       reportIssue("asking-app.not-kept", error, { host }),
     );
-    if (heard)
-      await keepOnClient(env, origin, { name: kept.name || host, icon: kept.icon }).catch((error) =>
-        reportIssue("asking-app.client-not-kept", error, { host }),
-      );
   }
   return {
     host,
@@ -149,16 +151,6 @@ function inThisShape(row: (Kept & DomainsRow) | null): Kept | null {
 }
 
 type Kept = typeof NOTHING & { askAfter: number };
-
-async function keepOnClient(env: Env, origin: string, said: { name: string; icon: string | null }) {
-  const clientId = await keptHostClientOf(env, new URL(origin).host);
-  if (!clientId) return;
-  const helpers = oauthHelpers(env, origin);
-  const client = await helpers.lookupClient(clientId);
-  if (!client || (client.clientName === said.name && (client.logoUri || null) === said.icon))
-    return;
-  await helpers.updateClient(clientId, { clientName: said.name, logoUri: said.icon || undefined });
-}
 
 const NOTHING: {
   name: string | null;

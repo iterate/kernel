@@ -1,8 +1,7 @@
 import { mindMcpUrlOf, mindProvideConnectResourceOf } from "iterate/mind-api";
-import { appTile } from "./asking-app.ts";
 import { clientTile, shownLogoOf } from "./client-mark.ts";
 import { configOf, type Env } from "./env.ts";
-import { type ClientWithAccess, mindHostResourceOf, type SignIn } from "./oauth.ts";
+import { type ClientWithAccess, identityResourceOf, type SignIn } from "./oauth.ts";
 import { text } from "./util.ts";
 
 export type Ends = { signIn: string } | { client: string };
@@ -20,7 +19,6 @@ export function clientsWithAccess(
 export function logoOriginsOf(clients: ClientWithAccess[]): string | undefined {
   const origins = new Set(
     clients.flatMap((client) => {
-      if (client.host) return ownIconOf(client) ? [client.host] : [];
       const logo = shownLogoOf(client);
       return logo ? [logo.origin] : [];
     }),
@@ -51,10 +49,9 @@ function clientRow(
   whose?: string,
 ): string {
   const name = nameOf(client);
-  const word = client.host ? "Sign out" : "Revoke";
   const ofWhom = whose ? ` of ${whose}` : "";
   const origin = clientOriginWords(client);
-  const summaries = client.signIns.map((signIn) => signInReachParts(env, client, signIn));
+  const summaries = client.signIns.map((signIn) => signInReachParts(env, signIn));
   const uniqueKeys = [...new Set(summaries.map((item) => item.key))];
   const sharedReach = uniqueKeys.length === 1 ? summaries[0]! : null;
 
@@ -68,7 +65,7 @@ function clientRow(
         <div class="meta-line"><div class="meta-track">${metaLine(reach.badges, [reach.target, origin])}</div></div>
         <div class="meta-line"><div class="meta-track">${metaItems(timesOf(only!, now))}</div></div>
       </div>
-      ${end({ signIn: only!.id }, word, `${actionPhrase(word, name)}${ofWhom}`)}
+      ${end({ signIn: only!.id }, "Revoke", `Revoke ${name}${ofWhom}`)}
     </li>`;
   }
 
@@ -91,7 +88,7 @@ function clientRow(
       const started = pastLabel(signIn.createdAt * 1000, now);
       return `<li data-access="${text(signIn.id)}">
             <span class="meta-line"><span class="meta-track">${line}</span></span>
-            ${end({ signIn: signIn.id }, word, `${actionPhrase(word, name)} sign-in from ${started}${ofWhom}`)}
+            ${end({ signIn: signIn.id }, "Revoke", `Revoke ${name} sign-in from ${started}${ofWhom}`)}
           </li>`;
     })
     .join("");
@@ -102,7 +99,7 @@ function clientRow(
       <div class="row-meta">
         <div class="meta-line"><div class="meta-track">${summaryLine}</div></div>
       </div>
-      ${end({ client: client.clientId }, `${word} all ${client.signIns.length}`, `${word} all ${client.signIns.length} sign-ins of ${name}${ofWhom}`)}
+      ${end({ client: client.clientId }, `Revoke all ${client.signIns.length}`, `Revoke all ${client.signIns.length} sign-ins of ${name}${ofWhom}`)}
       <details class="access-details">
         <summary>${client.signIns.length} sign-ins</summary>
         <ul class="access-sessions">${items}</ul>
@@ -119,34 +116,21 @@ const metaItems = (parts: string[]) =>
 const metaLine = (badges: string, parts: string[]) =>
   [badges, metaItems(parts)].filter(Boolean).join(" ");
 
-const actionPhrase = (word: "Sign out" | "Revoke", name: string) =>
-  word === "Sign out" ? `Sign out of ${name}` : `Revoke ${name}`;
-
 const nameOf = (client: ClientWithAccess) => client.name || "An app";
 
-const ownIconOf = (client: ClientWithAccess) =>
-  client.host &&
-  URL.canParse(client.logoUri || "") &&
-  new URL(client.logoUri!).origin === client.host
-    ? client.logoUri!
-    : null;
-
 const tileOf = (client: ClientWithAccess) =>
-  client.host
-    ? appTile({ name: nameOf(client), icon: ownIconOf(client) }, { small: true })
-    : clientTile(
-        {
-          name: nameOf(client),
-          redirectUri: client.redirectUri || "",
-          redirectHost: client.goesTo || "",
-          logoUri: client.logoUri,
-          clientDomain: client.clientDomain,
-        },
-        { small: true },
-      );
+  clientTile(
+    {
+      name: nameOf(client),
+      redirectUri: client.redirectUri || "",
+      redirectHost: client.goesTo || "",
+      logoUri: client.logoUri,
+      clientDomain: client.clientDomain,
+    },
+    { small: true },
+  );
 
 function clientOriginWords(client: ClientWithAccess): string {
-  if (client.host) return "This mind&#39;s page";
   if (client.device) return "Device sign-in";
   return client.goesTo ? `goes to ${text(client.goesTo)}` : "";
 }
@@ -156,7 +140,7 @@ const SCOPE_LABELS: Record<string, { label: string; strong: boolean }> = {
   identity: { label: "Identity only", strong: false },
 };
 
-function signInReachParts(env: Env, client: ClientWithAccess, signIn: SignIn) {
+function signInReachParts(env: Env, signIn: SignIn) {
   const badges = signIn.scopes
     .map((scope) => {
       const known = SCOPE_LABELS[scope];
@@ -165,9 +149,7 @@ function signInReachParts(env: Env, client: ClientWithAccess, signIn: SignIn) {
     })
     .join(" ");
   const rawTarget = reachTargetOf(env, signIn);
-  // A host app whose title is already its hostname needs no second copy of that hostname.
-  const target = client.host && rawTarget === nameOf(client) ? "" : text(rawTarget);
-  return { key: `${signIn.scopes.join(",")}|${rawTarget}`, badges, target };
+  return { key: `${signIn.scopes.join(",")}|${rawTarget}`, badges, target: text(rawTarget) };
 }
 
 function reachTargetOf(env: Env, signIn: SignIn): string {
@@ -177,7 +159,7 @@ function reachTargetOf(env: Env, signIn: SignIn): string {
   if (resource === mindMcpUrlOf(config.controlPlaneHostname)) return "MCP";
   if (resource === mindProvideConnectResourceOf(config.controlPlaneHostname))
     return "Hands in this mind";
-  const host = mindHostResourceOf(config, resource);
+  const host = identityResourceOf(config, resource);
   if (!host) return new URL(resource).pathname;
   const { pathname } = new URL(resource);
   return pathname.length > 1 ? `${new URL(host).host}${pathname}` : new URL(host).host;

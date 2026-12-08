@@ -12,26 +12,22 @@ where (?2 is null or (select count(*) from admissions
       < ?4
 returning 1 as admitted`;
 
-export const admissionWindowOf = (now: number) => Math.floor(now / WINDOW_MS);
-
 export function clientOf(request: Request): string {
   return request.headers.get("cf-connecting-ip") || "no-address";
 }
 
 export async function admitted(
   env: Env,
-  kind: "device" | "registration" | "host-client" | "guest" | "guest-session" | "mind",
+  kind: "device" | "registration" | "host-client" | "mind",
   request: Request,
   stackBound = 120,
-  guest?: string,
 ) {
   const now = Date.now();
-  const client =
-    kind === "guest-session" ? guest || null : kind === "host-client" ? null : clientOf(request);
+  const client = kind === "host-client" ? null : clientOf(request);
   // a second admission row after a lost answer only spends quota
   const [, added] = await idempotentBatch(env.DB, [
     env.DB.prepare("delete from admissions where created_at <= ?1").bind(now - WINDOW_MS),
-    env.DB.prepare(ADMIT).bind(kind, client, now, stackBound, kind === "guest-session" ? 6 : 20),
+    env.DB.prepare(ADMIT).bind(kind, client, now, stackBound, 20),
   ]);
   const allowed = Boolean(added?.results[0]);
   if (!allowed) console.warn({ event: "auth.admission-refused", kind });

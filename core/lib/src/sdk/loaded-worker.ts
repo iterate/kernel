@@ -1,7 +1,9 @@
 import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
+import { RpcStub as CapnwebRpcStub } from "capnweb";
 // @ts-ignore -- workerd hands node:async_hooks under nodejs_als; SDK is typed without @types/node
 import { AsyncLocalStorage as NodeAsyncLocalStorage } from "node:async_hooks";
 import { carryCauseOnFetch, causeMarkOf, causeOfRequest, currentCause, runCausedBy } from "../cause.ts";
+import { ITERATE_FACET_SOCKET_EDGE_HEADER } from "../mind-ingress.ts";
 import {
   codedError,
   errorCode,
@@ -15,16 +17,17 @@ import type { ScannedRange, StreamEvent, StreamEventInput } from "../stream/proc
 import {
   currentOnBehalfOf,
   hasRpcReachableMethod,
+  isHandleSentinel,
   walkUnderCause,
   type OnBehalfOf,
+  type PersonAsked,
   type RpcSteps,
 } from "./call-with-cause.ts";
 import { codeFailedFact, scrubbedError, type CodeFailedWhere } from "./code-failed.ts";
-import { itxScope } from "./itx-scope.ts";
+import { isItxScope, itxScope } from "./itx-scope.ts";
 import type {
   ItxEntrypointService,
   MemberRunOptions,
-  ShareOpened,
   StatefulCapabilities,
   StatelessCapabilities,
 } from "./index.ts";
@@ -34,7 +37,6 @@ export type StatelessHostProps = {
   export?: string;
   props?: unknown;
   commits?: Record<string, string>;
-  onBehalfOf?: OnBehalfOf;
   member?: ItxEntrypointService & {
     memberRun?(options: MemberRunOptions, cause?: unknown): Promise<unknown>;
   };
@@ -196,7 +198,7 @@ export type StatefulHost = DurableObject<Record<string, never>, StatefulHostProp
     itx: ItxEntrypointService,
     root: ItxEntrypointService | undefined,
     cause: unknown,
-    onBehalfOf: OnBehalfOf,
+    onBehalfOf: OnBehalfOf | PersonAsked,
     steps: RpcSteps,
   ): Promise<unknown>;
   fetch(request: Request): Promise<Response>;
@@ -206,7 +208,11 @@ export type StatefulHost = DurableObject<Record<string, never>, StatefulHostProp
     onBehalfOf?: OnBehalfOf,
     callerPath?: string,
   ): Promise<unknown>;
-  callAsPerson(cause: unknown, onBehalfOf: OnBehalfOf, steps: RpcSteps): Promise<unknown>;
+  callAsPerson(
+    cause: unknown,
+    onBehalfOf: OnBehalfOf | PersonAsked,
+    steps: RpcSteps,
+  ): Promise<unknown>;
   catchUpFromLog(): Promise<void>;
   revive(): Promise<void>;
 };
@@ -241,7 +247,7 @@ export function hosts(code: Record<string, unknown>): {
     }
 
     #makeTarget(): Record<string, unknown> {
-      const { itx, props, commits, onBehalfOf, member } = this.ctx.props;
+      const { itx, props, commits, member } = this.ctx.props;
       const { exported, exportName } = this.#resolveExport();
       const hold = this.ctx.waitUntil.bind(this.ctx);
       const waitUntil = (promise: Promise<unknown>) =>
@@ -268,7 +274,7 @@ export function hosts(code: Record<string, unknown>): {
         props,
         commits: commits ?? {},
         waitUntil,
-        onBehalfOf: () => currentOnBehalfOf() ?? onBehalfOf,
+        onBehalfOf: () => currentOnBehalfOf(),
       };
 
       return instantiateTarget(exported, capabilities);
@@ -321,7 +327,7 @@ export function hosts(code: Record<string, unknown>): {
       asker?: OnBehalfOf,
     ): Promise<unknown> {
       const { itx } = this.ctx.props;
-      const onBehalfOf = asker ?? this.ctx.props.onBehalfOf;
+      const onBehalfOf = asker;
       return callInProgress.run({ itx }, () => {
         const target = this.#makeTarget();
         const first = steps[0];
@@ -354,16 +360,6 @@ export function hosts(code: Record<string, unknown>): {
               callerPath,
               onBehalfOf,
             );
-          }
-          if (first[0] === "openShare") {
-            const [, opened, { signed }] = first as [string, ShareOpened, { signed: boolean }];
-            const { exported } = this.#resolveExport();
-            if ((exported as { signedBy?: unknown }).signedBy === "member" && !signed)
-              throw codedError(
-                "FORBIDDEN",
-                "this thing is shared only by a share/created that a member signed",
-              );
-            return walkUnderCause(target, cause, [["open", opened]], callerPath, onBehalfOf);
           }
         }
         return walkUnderCause(target, cause, steps, callerPath, onBehalfOf);
@@ -426,7 +422,7 @@ export function hosts(code: Record<string, unknown>): {
       itx: ItxEntrypointService,
       root: ItxEntrypointService | undefined,
       cause: unknown,
-      onBehalfOf: OnBehalfOf,
+      onBehalfOf: OnBehalfOf | PersonAsked,
       steps: RpcSteps,
     ): Promise<unknown> {
       if (!this.#itx) this.open(itx, root);
@@ -509,6 +505,16 @@ export function hosts(code: Record<string, unknown>): {
       const itx = this.#requireOpen();
       return await callInProgress.run({ itx }, async () => {
         const target = this.#target();
+        if (
+          request.headers.get(ITERATE_FACET_SOCKET_EDGE_HEADER) === "1" &&
+          (target.constructor as { acceptsEdgeSockets?: boolean })?.acceptsEdgeSockets !== true &&
+          (target as { acceptsEdgeSockets?: boolean }).acceptsEdgeSockets !== true
+        ) {
+          return new Response(
+            `facet ${JSON.stringify(this.ctx.props.name)} does not opt in to edge WebSockets (set static acceptsEdgeSockets = true)\n`,
+            { status: 403 },
+          );
+        }
         const serve = target.fetch;
         if (typeof serve !== "function")
           throw new Error(`facet ${JSON.stringify(this.ctx.props.name)} has no fetch method`);
@@ -535,7 +541,7 @@ export function hosts(code: Record<string, unknown>): {
 
     async callAsPerson(
       cause: unknown,
-      onBehalfOf: OnBehalfOf,
+      onBehalfOf: OnBehalfOf | PersonAsked,
       steps: RpcSteps,
     ): Promise<unknown> {
       const itx = this.#requireOpen();
@@ -557,7 +563,7 @@ export function hosts(code: Record<string, unknown>): {
           );
         }
         const view = await runCausedBy(cause, () =>
-          (forPerson as (asked: OnBehalfOf) => unknown).call(target, onBehalfOf),
+          (forPerson as (asked: OnBehalfOf | PersonAsked) => unknown).call(target, onBehalfOf),
         );
         if (
           !view ||
@@ -576,7 +582,32 @@ export function hosts(code: Record<string, unknown>): {
             `facet ${JSON.stringify(this.ctx.props.name)}: ${JSON.stringify(method)} is not offered to a person`,
           );
         }
-        const answer = await walkUnderCause(view, cause, steps, undefined, onBehalfOf);
+        const walkAsker = onBehalfOf.principal ? (onBehalfOf as OnBehalfOf) : undefined;
+        const answer = await walkUnderCause(view, cause, steps, undefined, walkAsker);
+        // Verified member callers (origin-bound via `persons.via` in PersonRoot) and ticketed
+        // guests may receive narrowed RpcTarget capabilities (e.g. a live subscription handle),
+        // but never the facet itself, `itx`, `getItx()`, or an RPC stub.
+        const allowStubs =
+          ("member" in onBehalfOf && onBehalfOf.member === true) ||
+          ("ticket" in onBehalfOf && Boolean(onBehalfOf.ticket));
+        if (allowStubs) {
+          if (
+            answer === target ||
+            answer === itx ||
+            (this.#root && answer === this.#root) ||
+            isItxScope(answer) ||
+            isHandleSentinel(answer) ||
+            answer instanceof (RpcStub as unknown as new () => object) ||
+            answer instanceof (CapnwebRpcStub as unknown as new () => object)
+          ) {
+            (answer as { [Symbol.dispose]?: () => void } | null)?.[Symbol.dispose]?.();
+            throw codedError(
+              "FORBIDDEN",
+              `facet ${JSON.stringify(this.ctx.props.name)}: ${method} may not return the facet itself, itx, or an RPC stub`,
+            );
+          }
+          return answer;
+        }
         return personAnswerOf(answer, `facet ${JSON.stringify(this.ctx.props.name)}: ${method}`);
       });
     }

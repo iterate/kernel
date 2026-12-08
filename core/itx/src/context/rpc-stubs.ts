@@ -1,6 +1,6 @@
 import { failureKind } from "iterate/platform-retry";
 import { codedError, errorCode, ITERATE_CAUSE_HEADER, ITX_OWN_HEADER } from "iterate/lib";
-import { ITERATE_SERVE_TOKEN_HEADER, ITERATE_VISITOR_HEADER } from "iterate/mind-ingress";
+import { ITERATE_VISITOR_HEADER } from "iterate/mind-ingress";
 import { ITERATE_STATEMENT_HEADER } from "iterate/signed";
 import {
   ITX_EXPIRES_HEADER,
@@ -656,8 +656,6 @@ export function requestForLoadedCode(
   });
   for (const [name, value] of Object.entries(itxHost().loadedCodeRequestHeaders?.() || {}))
     headers.set(name, value);
-  headers.delete(ITERATE_SERVE_TOKEN_HEADER);
-  if (caller.serveToken) headers.set(ITERATE_SERVE_TOKEN_HEADER, caller.serveToken);
   if (visitor) headers.set(ITERATE_VISITOR_HEADER, visitor);
   return new Request(request, { headers });
 }

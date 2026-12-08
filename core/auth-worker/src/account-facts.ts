@@ -70,14 +70,6 @@ export type AccountFact = (
       payload: { key: string; label: string; actor?: string; at: number; removedBy?: string };
     }
   | {
-      type: "events.iterate.com/account/guest-signed-in";
-      payload: { userId: string; name?: string; app: string; at: number };
-    }
-  | {
-      type: "events.iterate.com/account/guest-refused";
-      payload: { reason: "rate" | "session-rate" | "blocked"; app: string; at: number };
-    }
-  | {
       type: "events.iterate.com/account/sign-in-vouched";
       payload: { mind: string; hostname: string; at: number };
     }

@@ -19,40 +19,55 @@ const signedIn: TokenIdentity = {
   method: "email",
 };
 
-test.for<{ name: string; headers: Record<string, string> }>([
-  { name: "the session cookie", headers: { cookie: "__Host-iterate-session=t" } },
-  { name: "a bearer", headers: { authorization: "Bearer t" } },
-])(
-  "by $name, the person is stamped with how they signed in, and a stamp the caller sent is dropped",
-  async ({ headers }) => {
-    const request = new Request("https://app.example.com/", {
-      headers: {
-        ...headers,
-        "x-itx-person": JSON.stringify({ userId: "user_2", method: "passkey" }),
-      },
-    });
-    const auth = { whoIs: async () => signedIn } as unknown as AuthService;
-    const stamped = await stampedRequest(request, { auth, route: null, config });
-    expect(JSON.parse(stamped.forwarded.headers.get("x-itx-person")!)).toEqual({
-      userId: "user_1",
-      email: "ada@elsewhere.example",
-      name: "ada",
-      method: "email",
-    });
-    // the app reads it through the SDK
-    expect(stampedPersonOf(stamped.forwarded)).toMatchObject({ method: "email" });
-    expect(stamped).toMatchObject({ caller: "non-member" });
-    // a person who is no member gets when the sign-in ends, and no principal
-    expect(stamped.forwarded.headers.get("x-itx-expires")).toBe("2000000000");
-    expect(stamped.forwarded.headers.get("x-itx-principal")).toBeNull();
-  },
-);
+test("by a bearer, the person is stamped with how they signed in, and a stamp the caller sent is dropped", async () => {
+  const request = new Request("https://app.example.com/", {
+    headers: {
+      authorization: "Bearer t",
+      "x-itx-person": JSON.stringify({ userId: "user_2", method: "passkey" }),
+    },
+  });
+  const auth = { whoIs: async () => signedIn } as unknown as AuthService;
+  const stamped = await stampedRequest(request, { auth, route: null, config });
+  expect(JSON.parse(stamped.forwarded.headers.get("x-itx-person")!)).toEqual({
+    userId: "user_1",
+    email: "ada@elsewhere.example",
+    name: "ada",
+    method: "email",
+  });
+  // the app reads it through the SDK
+  expect(stampedPersonOf(stamped.forwarded)).toMatchObject({ method: "email" });
+  expect(stamped).toMatchObject({ caller: "non-member" });
+  // a person who is no member gets when the sign-in ends, and no principal
+  expect(stamped.forwarded.headers.get("x-itx-expires")).toBe("2000000000");
+  expect(stamped.forwarded.headers.get("x-itx-principal")).toBeNull();
+});
 
-test("a member's passkey is stamped on the person, beside the principal", async () => {
+test("legacy __Host-iterate-session cookies on a mind host are stripped and stamp nobody", async () => {
+  const asked: string[] = [];
+  const auth = {
+    whoIs: async (token: string) => {
+      asked.push(token);
+      return { ...signedIn, member: true, method: "passkey" as const };
+    },
+  } as unknown as AuthService;
+  const stamped = await stampedRequest(
+    new Request("https://app.example.com/", {
+      headers: { cookie: "__Host-iterate-session=stale; app=kept" },
+    }),
+    { auth, route: null, config },
+  );
+  expect(asked).toEqual([]);
+  expect(stamped).toMatchObject({ caller: "anonymous", email: null });
+  expect(stamped.forwarded.headers.get("x-itx-principal")).toBeNull();
+  expect(stamped.forwarded.headers.get("x-itx-person")).toBeNull();
+  expect(stamped.forwarded.headers.get("cookie")).toBe("app=kept");
+});
+
+test("a member's passkey bearer is stamped on the person, beside the principal", async () => {
   const member: TokenIdentity = { ...signedIn, member: true, method: "passkey" };
   const auth = { whoIs: async () => member } as unknown as AuthService;
   const stamped = await stampedRequest(
-    new Request("https://app.example.com/", { headers: { cookie: "__Host-iterate-session=t" } }),
+    new Request("https://app.example.com/", { headers: { authorization: "Bearer t" } }),
     { auth, route: null, config },
   );
   expect(stampedPersonOf(stamped.forwarded)).toEqual({
@@ -158,7 +173,7 @@ test("a guest is stamped a person with the name they typed, no address and no pr
   };
   const auth = { whoIs: async () => guest } as unknown as AuthService;
   const request = new Request("https://app.example.com/", {
-    headers: { cookie: "__Host-iterate-session=t" },
+    headers: { authorization: "Bearer t" },
   });
   const stamped = await stampedRequest(request, { auth, route: null, config });
   const header = stamped.forwarded.headers.get("x-itx-person")!;
@@ -187,7 +202,7 @@ test("a guest's token that names an address is stamped a guest with none", async
   };
   const auth = { whoIs: async () => guest } as unknown as AuthService;
   const request = new Request("https://app.example.com/", {
-    headers: { cookie: "__Host-iterate-session=t" },
+    headers: { authorization: "Bearer t" },
   });
   const stamped = await stampedRequest(request, { auth, route: null, config });
   expect(stampedPersonOf(stamped.forwarded)).toEqual({
@@ -213,7 +228,7 @@ test("a member of another mind is stamped with that mind, no address and no prin
   };
   const auth = { whoIs: async () => vouched } as unknown as AuthService;
   const request = new Request("https://app.example.com/", {
-    headers: { cookie: "__Host-iterate-session=t" },
+    headers: { authorization: "Bearer t" },
   });
   const stamped = await stampedRequest(request, { auth, route: null, config });
   expect(stampedPersonOf(stamped.forwarded)).toEqual({
@@ -227,37 +242,8 @@ test("a member of another mind is stamped with that mind, no address and no prin
   expect(stamped.forwarded.headers.get("x-itx-principal")).toBeNull();
 });
 
-// WHO REACHES AN APP'S HANDOFF AS A MEMBER (iterate/sdk `auth.mcpRun`, `auth.personItx`): the kernel
-// serves a run or a session for the member that this stamp names, and for nobody else
-// (core/itx/src/serve-host.ts). So these are the ways a member's stamp must NOT come about.
 const memberIdentity: TokenIdentity = { ...signedIn, member: true, method: "passkey" };
 const HOST = "https://mcp.example.com";
-
-test.for<{ from: string; origin: string | null; caller: string }>([
-  {
-    from: "a page on another host of the same mind",
-    origin: "https://tasks.example.com",
-    caller: "anonymous",
-  },
-  { from: "another site's page", origin: "https://evil.example", caller: "anonymous" },
-  { from: "the host's own page", origin: HOST, caller: "member" },
-  { from: "a client that is no browser", origin: null, caller: "member" },
-])("a member's session cookie on a POST from $from stamps $caller", async ({ origin, caller }) => {
-  const auth = { whoIs: async () => memberIdentity } as unknown as AuthService;
-  const stamped = await stampedRequest(
-    new Request(`${HOST}/mcp`, {
-      method: "POST",
-      headers: { cookie: "__Host-iterate-session=t", ...(origin && { origin }) },
-      body: "{}",
-    }),
-    { auth, route: null, config },
-  );
-  expect({
-    caller: stamped.caller,
-    principal: stamped.forwarded.headers.has("x-itx-principal"),
-    person: stamped.forwarded.headers.has("x-itx-person"),
-  }).toEqual({ caller, principal: caller === "member", person: caller === "member" });
-});
 
 test("a bearer is asked for this host's own origin alone: a member's token for another host, or for the mind's own /mcp, stamps nobody here", async () => {
   const asked: string[] = [];

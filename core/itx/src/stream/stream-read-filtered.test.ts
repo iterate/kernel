@@ -1,9 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { errorCode } from "iterate/lib";
-import { asAPersonReads } from "iterate/principal";
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import { defineItxHost } from "../host.ts";
-import { PersonContextRpcTarget } from "../person-context.ts";
 import { CoreContract } from "./core-processor.ts";
 import { READ_SCAN_BUDGET_BYTES, READ_SCAN_BUDGET_ROWS, Stream } from "./stream.ts";
 
@@ -47,30 +45,6 @@ function freshStream() {
     onCommit: () => {},
   });
   return { db, stream };
-}
-
-function personViewOf(stream: Stream) {
-  const context = {
-    invoke: vi.fn(async (expression: unknown) => {
-      const [, , call] = expression as [string, string, [string, ...unknown[]]];
-      const [method, afterOffset, limit, options] = call;
-      if (method !== "readEvents") throw new Error(`unexpected method: ${method}`);
-      return stream.read(
-        afterOffset as number | undefined,
-        limit as number | undefined,
-        options as Parameters<Stream["read"]>[2],
-      );
-    }),
-    subscribe: vi.fn(),
-    provide: vi.fn(),
-  };
-  return new PersonContextRpcTarget(
-    "/agents/example",
-    { actor: "user_2", name: "eve" },
-    context as never,
-    vi.fn(),
-    (value) => asAPersonReads(value, "user_2"),
-  );
 }
 
 test("plain read without types or before answers the exact legacy shape", () => {

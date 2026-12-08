@@ -4,7 +4,6 @@ import { MEMBER_HINT_COOKIE, type SignInMethod } from "iterate/principal";
 import { jwtVerify, SignJWT } from "jose";
 import { z } from "zod";
 import type { AccountFacts } from "./account-facts.ts";
-import { isBlocked } from "./blocked.ts";
 import { zoneOf } from "iterate/mind-config";
 import { DEV_MIND_ALLOWED } from "./dev-mind.ts";
 import { configOf, type Env, issuerOf } from "./env.ts";
@@ -179,11 +178,6 @@ async function liveSessionOf(
   };
 }
 
-export const passkeySessionById = (
-  env: Env,
-  named: { session: string; userId: string; email: string },
-) => liveSessionOf(env, named, "session");
-
 const livePersonSession = (env: Env) => `(s.method = 'email' or (s.method = 'passkey' and (exists
          (select 1 from keys k
            where k.id = s.key_id and k.user_id = s.user_id and k.revoked_at is null
@@ -285,54 +279,7 @@ export const clearSessionCookies = (env: Env) => [
   clearMemberHintCookie(env),
 ];
 
-const GUEST_COOKIE = "__Host-iterate-auth-guest-session";
-const GUEST_SECONDS = 30 * 24 * 3600;
-const GUEST_FORM_COOKIE = "__Host-iterate-auth-guest-form";
-const GUEST_FORM_SECONDS = 10 * 60;
-
 export const GUEST_KEY_PREFIX = "guest:";
-
-export async function guestCookie(env: Env, guest: { id: string; key: string; name: string }) {
-  const token = await signed(env, "guest-session", { key: guest.key, name: guest.name })
-    .setSubject(guest.id)
-    .setExpirationTime(`${GUEST_SECONDS}s`)
-    .sign(keyOf(env));
-  return cookie(GUEST_COOKIE, token, GUEST_SECONDS);
-}
-
-export async function guestOf(
-  env: Env,
-  request: Request,
-): Promise<{ userId: string; email: string; name: string; blocked: boolean } | null> {
-  const claims = await claimsOf(env, request, GUEST_COOKIE, "guest-session");
-  const key = z.string().startsWith(GUEST_KEY_PREFIX).safeParse(claims?.key);
-  const name = z.string().min(1).safeParse(claims?.name);
-  if (!claims?.sub || !key.success || !name.success) return null;
-  return {
-    userId: claims.sub,
-    email: key.data,
-    name: name.data,
-    blocked: await isBlocked(env, key.data),
-  };
-}
-
-export async function guestFormCookie(env: Env, form: { next: string; state: string }) {
-  const token = await signed(env, "guest-form", form)
-    .setExpirationTime(`${GUEST_FORM_SECONDS}s`)
-    .sign(keyOf(env));
-  return cookie(GUEST_FORM_COOKIE, token, GUEST_FORM_SECONDS);
-}
-
-export async function guestFormOf(env: Env, request: Request) {
-  const form = z
-    .object({ next: z.string(), state: z.string().min(1) })
-    .safeParse(await claimsOf(env, request, GUEST_FORM_COOKIE, "guest-form"));
-  if (!form.success) return null;
-  return form.data;
-}
-
-export const clearGuestFormCookie = cookie(GUEST_FORM_COOKIE, "", 0);
-export const clearGuestCookie = cookie(GUEST_COOKIE, "", 0);
 
 const MIND_COOKIE = "__Host-iterate-auth-mind-session";
 const MIND_SESSION_SECONDS = 24 * 3600;

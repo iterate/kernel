@@ -24,11 +24,11 @@
   },
   "exports": {
     "./sdk": "./src/sdk/index.ts",
+    "./browser-sdk": "./src/client/browser-sdk.ts",
     "./api": "./src/api.ts",
     "./lib": "./src/lib.ts",
     "./expression": "./src/expression.ts",
     "./principal": "./src/principal.ts",
-    "./shares": "./src/shares.ts",
     "./workers": "./src/workers.ts",
     "./mind-api": "./src/mind-api.ts",
     "./facts": "./src/facts.ts",
@@ -80,10 +80,6 @@
       "./principal": {
         "types": "./dist/principal.d.mts",
         "import": "./dist/principal.mjs"
-      },
-      "./shares": {
-        "types": "./dist/shares.d.mts",
-        "import": "./dist/shares.mjs"
       },
       "./workers": {
         "types": "./dist/workers.d.mts",

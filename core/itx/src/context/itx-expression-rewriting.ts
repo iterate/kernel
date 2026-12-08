@@ -646,7 +646,17 @@ export function admitLoadedCodeRow(
     event.type !== "events.iterate.com/itx/ingress-configured"
   )
     return;
-  const payload = event.payload as { target?: unknown } | undefined;
+  const payload = event.payload as { target?: unknown; persons?: unknown } | undefined;
+  if (
+    event.type === "events.iterate.com/itx/subscription-configured" &&
+    payload &&
+    Object.hasOwn(payload, "persons") &&
+    payload.persons !== undefined
+  )
+    throw codedError(
+      "FORBIDDEN",
+      "loaded code sets no `persons` policy on a facet row: only a member session or the published mind config may expose a facet on PersonRoot",
+    );
   if (
     event.type === "events.iterate.com/itx/rewrite-rule-configured" &&
     payload &&

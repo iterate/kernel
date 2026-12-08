@@ -8,12 +8,17 @@ export function mindTransportOf(env: Env): MindTransport {
   const { topology } = boundaryConfigOf(env);
   if (topology === "full-cloudflare") {
     const mind = bindingOf(env.MIND, "MIND", topology);
-    return { ...baseOf(mind), fetch: (request) => mind.fetch(request) };
+    return {
+      ...baseOf(mind),
+      fetch: (request) => mind.fetch(request),
+      verifyTicketSession: (token) => mind.verifyTicketSession!(token),
+    };
   }
   const provided = bindingOf(env.PROVIDED_MIND, "PROVIDED_MIND", topology).getByName("mind");
   return {
     ...baseOf(provided),
     fetch: (request) => provided.fetch(markedRequest(request, false)),
+    verifyTicketSession: (token) => provided.verifyTicketSession!(token),
     link: (dial) => provided.fetch(markedRequest(dial, true)),
     appendOrKeep: (path, fact) => provided.appendOrKeep(path, fact),
     linked: (after) => provided.linked(after),

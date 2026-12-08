@@ -8,7 +8,7 @@ import {
 } from "core-itx/fetch-upgrade";
 import { RESERVED_SEGMENT_NAMES, walkStepsOnRpcStub } from "iterate/expression";
 import { codedError, loopLimitOf } from "iterate/lib";
-import { isWebSocketUpgrade } from "./mind-host-sign-in.ts";
+import { isWebSocketUpgrade } from "./stamp.ts";
 
 export type MindApiStub = Partial<Disposable> & {
   provide(match: unknown, target: unknown, options: unknown, lentFetch?: object): unknown;
@@ -23,21 +23,29 @@ const neverForwarded = (name: string) =>
 
 type FetchInMind = (request: Request) => Promise<Response>;
 
+export type SessionMindMode = "member" | "key" | "person";
+
 export class SessionMind extends RpcTarget {
   readonly #mind: MindApiStub;
   readonly #fetchInMind: FetchInMind;
-  readonly #ofKey: boolean;
+  readonly #mode: SessionMindMode;
   readonly #ownsStub: boolean;
 
-  constructor(mind: MindApiStub, fetchInMind: FetchInMind, ofKey: boolean, ownsStub = false) {
+  constructor(
+    mind: MindApiStub,
+    fetchInMind: FetchInMind,
+    mode: SessionMindMode | boolean,
+    ownsStub = false,
+  ) {
     super();
     this.#mind = mind;
     this.#fetchInMind = fetchInMind;
-    this.#ofKey = ofKey;
+    this.#mode = typeof mode === "boolean" ? (mode ? "key" : "member") : mode;
     this.#ownsStub = ownsStub;
   }
 
   provide(match: unknown, target: unknown, options?: unknown) {
+    if (this.#mode === "person") throw personsNames("provide");
     if (!(target instanceof RpcStub)) return this.#mind.provide(match, target, options || {});
     return this.#mind.provide(
       match,
@@ -48,7 +56,8 @@ export class SessionMind extends RpcTarget {
   }
 
   async fetch(...args: unknown[]) {
-    if (this.#ofKey) throw keysNames("fetch");
+    if (this.#mode === "key") throw keysNames("fetch");
+    if (this.#mode === "person") throw personsNames("fetch");
     const [request] = args;
     if (!(args.length === 1 && request instanceof Request && isWebSocketUpgrade(request)))
       return this.#mind.fetch(...args);
@@ -58,9 +67,14 @@ export class SessionMind extends RpcTarget {
     return answer;
   }
 
-  cd(path: unknown) {
-    if (this.#ofKey) throw keysNames("cd");
-    return new SessionMind(this.#mind.cd(path), this.#fetchInMind, false, true);
+  cd(path: unknown): SessionMind | Promise<SessionMind> {
+    if (this.#mode === "key") throw keysNames("cd");
+    if (this.#mode === "person") {
+      return Promise.resolve(this.#mind.cd(path)).then(
+        (sub) => new SessionMind(sub, this.#fetchInMind, "person", true),
+      );
+    }
+    return new SessionMind(this.#mind.cd(path), this.#fetchInMind, "member", true);
   }
 
   [Symbol.dispose]() {
@@ -77,10 +91,17 @@ export class SessionMind extends RpcTarget {
           if (typeof name === "symbol" || name in target || neverForwarded(name))
             return Reflect.get(target, name, receiver);
           if (!(#mind in receiver)) return undefined;
-          if (receiver.#ofKey && name !== "whoami")
+          if (receiver.#mode === "key" && name !== "whoami")
             return () => {
               throw keysNames(name);
             };
+          if (receiver.#mode === "person") {
+            const allowed = name === "whoami" || (receiver.#ownsStub && name === "facets");
+            if (!allowed)
+              return () => {
+                throw personsNames(name);
+              };
+          }
           return (receiver.#mind as unknown as Record<string, unknown>)[name];
         },
       }),
@@ -92,6 +113,12 @@ const keysNames = (name: string) =>
   codedError(
     "FORBIDDEN",
     `a key's session has whoami and provide, and nothing else of the mind: no ${name}`,
+  );
+
+const personsNames = (name: string) =>
+  codedError(
+    "FORBIDDEN",
+    `a person's session reaches only whoami and admitted facets via cd(path): no ${name}`,
   );
 
 class LentFetch extends RpcTarget implements Omit<LentFetchHolder, "dup"> {

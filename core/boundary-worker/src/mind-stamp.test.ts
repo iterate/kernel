@@ -168,7 +168,7 @@ test("a refused statement is the boundary's 401, and a check that throws its 503
     let forwarded = 0;
     const response = await mindHostResponse(
       signed(),
-      { auth, config, recordFacts: (sent: Response) => sent },
+      { auth, config },
       async () => {
         forwarded += 1;
         return new Response("the app");
@@ -193,7 +193,7 @@ test("an app's 401 for a mind's request is the app's answer, never a sign-in pag
         body: null,
       },
     ),
-    { auth, config, recordFacts: (sent: Response) => sent },
+    { auth, config },
     async () =>
       new Response("members only", {
         status: 401,
@@ -248,7 +248,6 @@ function authAnswering(answer: unknown) {
         method: "passkey",
       };
     },
-    hostClient: async () => "client-1",
   };
   // the cast: the boundary reads only these methods of the auth Worker
   return { auth: auth as unknown as AuthService, asked };

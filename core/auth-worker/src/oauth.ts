@@ -5,13 +5,12 @@ import {
   type TokenExchangeCallbackOptions,
   type TokenExchangeCallbackResult,
 } from "@cloudflare/workers-oauth-provider";
-import { codedError } from "iterate/lib";
 import { mindApiUrlOf } from "iterate/mind-api";
 import { type MindConfig, controlPlaneOriginOf, zoneOf } from "iterate/mind-config";
 import { SignInMethod } from "iterate/principal";
 import { INSTALLER_USER } from "./installer.ts";
 import { MELD_SCOPE, MIND_SIGN_IN_SCOPE, simpleMindIdOf } from "iterate/simple-identity";
-import { HOST_SESSION_PREFIX, type TokenIdentity } from "iterate/workers";
+import type { TokenIdentity } from "iterate/workers";
 import { z } from "zod";
 import { AccountFacts } from "./account-facts.ts";
 import { appOf } from "./asking-app.ts";
@@ -26,6 +25,7 @@ import { configOf, type Env, issuerOf } from "./env.ts";
 export const AUTHORIZE_ENDPOINT = "/oauth2/auth";
 export const TOKEN_ENDPOINT = "/oauth2/token";
 export const CLIENT_REGISTRATION_ENDPOINT = "/oauth2/register";
+export const USERINFO_ENDPOINT = "/oauth2/userinfo";
 
 const OAuthScope = z.enum(["iterate", "identity"]);
 const MIND_SCOPES = [MELD_SCOPE, MIND_SIGN_IN_SCOPE];
@@ -54,6 +54,33 @@ export function mindHostResourceOf(
   return resource;
 }
 
+/** An external origin (Clerk-style third-party app or local dev server) that may obtain an
+ *  origin-scoped `identity` token — NEVER `iterate` scope and NEVER whole-mind authority.
+ *  Accepts `https://<host>(:port)` and loopback `http://localhost(:port)` / `http://127.0.0.1(:port)`. */
+export function externalIdentityResourceOf(
+  config: Pick<MindConfig, "controlPlaneHostname" | "zones">,
+  resource: string | null | undefined,
+) {
+  if (!resource || !URL.canParse(resource)) return null;
+  const url = new URL(resource);
+  if (url.origin !== resource) return null;
+  if (url.origin === controlPlaneOriginOf(config)) return null;
+  if (mindHostResourceOf(config, resource)) return null;
+  const isHttps = url.protocol === "https:";
+  const isLoopbackHttp =
+    url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1");
+  if (!isHttps && !isLoopbackHttp) return null;
+  return resource;
+}
+
+/** Any origin that may hold a scoped `identity` token: a mind hostname OR an external origin. */
+export function identityResourceOf(
+  config: Pick<MindConfig, "controlPlaneHostname" | "zones">,
+  resource: string | null | undefined,
+) {
+  return mindHostResourceOf(config, resource) ?? externalIdentityResourceOf(config, resource);
+}
+
 export function knownResourceOf(env: Env, resource: string): string {
   const config = configOf(env);
   if (tokenAudiencesOf(config).includes(resource) || !URL.canParse(resource)) return resource;
@@ -79,33 +106,6 @@ export async function withKnownResource(env: Env, request: Request): Promise<Req
     headers: request.headers,
     body: form.toString(),
   });
-}
-
-export const hostCallbackOf = (hostResource: string) =>
-  `${hostResource}${HOST_SESSION_PREFIX}callback`;
-
-const hostClientKeyOf = (host: string) => `iterate-host-client:${host}`;
-
-export const keptHostClientOf = (env: Env, host: string) => env.OAUTH_KV.get(hostClientKeyOf(host));
-
-export async function hostClientOf(env: Env, host: string): Promise<string> {
-  const hostResource = mindHostResourceOf(configOf(env), `https://${host}`);
-  if (!hostResource) throw codedError("INVALID_INPUT", `${host} is not a hostname of this mind`);
-  const key = hostClientKeyOf(new URL(hostResource).host);
-  const kept = await env.OAUTH_KV.get(key);
-  if (kept) return kept;
-  if (!(await admitted(env, "host-client", new Request(hostResource))))
-    throw codedError("FORBIDDEN", TOO_MANY);
-  const { clientId } = await oauthHelpers(env, hostResource).createClient({
-    clientName: new URL(hostResource).host,
-    clientUri: hostResource,
-    redirectUris: [hostCallbackOf(hostResource)],
-    tokenEndpointAuthMethod: "none",
-    grantTypes: ["authorization_code"],
-    responseTypes: ["code"],
-  });
-  await env.OAUTH_KV.put(key, clientId);
-  return clientId;
 }
 
 const GrantFields = z.strictObject({
@@ -216,9 +216,10 @@ export async function tokenIdentity(
 ): Promise<TokenIdentity | null> {
   if (new TextEncoder().encode(token).byteLength > 256) return null;
   const config = configOf(env);
-  const hostResource = mindHostResourceOf(config, resource);
-  if (!hostResource && !tokenAudiencesOf(config).includes(resource)) return null;
-  const validated = await authorizationServer(env, { hostResource }).validateToken(
+  const mindHost = mindHostResourceOf(config, resource);
+  const identityResource = identityResourceOf(config, resource);
+  if (!identityResource && !tokenAudiencesOf(config).includes(resource)) return null;
+  const validated = await authorizationServer(env, { hostResource: identityResource }).validateToken(
     resource,
     token,
     env,
@@ -232,13 +233,14 @@ export async function tokenIdentity(
   const expiresAt = deadline
     ? Math.min(validated.expiresAt, Math.floor(deadline / 1000))
     : validated.expiresAt;
+  const isExternalIdentity = Boolean(identityResource && !mindHost);
   const member = await grantIsMembers(env, props.data);
-  if (expiresAt * 1000 <= Date.now() || (!hostResource && !member)) return null;
-  // a member is never blocked, so only a mind hostname's token asks
-  if (!member && (await isBlocked(env, props.data.email))) return null;
+  if (expiresAt * 1000 <= Date.now() || (!identityResource && !member)) return null;
+  // a member is never blocked, so only a host/external identity token asks
+  if ((!member || isExternalIdentity) && (await isBlocked(env, props.data.email))) return null;
   // a guest has a name and no address: the key of their row stays here
   if (props.data.method === "guest") {
-    if (!hostResource || !(await appOf(env, hostResource))?.signIn.includes("guest")) return null;
+    if (!mindHost || !(await appOf(env, mindHost))?.signIn.includes("guest")) return null;
     return {
       principal: { actor: props.data.userId },
       grant: props.data.grantId,
@@ -250,7 +252,7 @@ export async function tokenIdentity(
   }
   if (props.data.method === "mind") {
     const { mind, name } = props.data;
-    if (!hostResource || !mind || !(await appOf(env, hostResource))?.signIn.includes("mind"))
+    if (!mindHost || !mind || !(await appOf(env, mindHost))?.signIn.includes("mind"))
       return null;
     return {
       principal: { actor: props.data.userId },
@@ -266,7 +268,8 @@ export async function tokenIdentity(
     principal: { actor: props.data.userId, email: props.data.email },
     grant: props.data.grantId,
     expiresAt,
-    member,
+    // External (Clerk-mode) origins never inherit mind-member authority.
+    member: isExternalIdentity ? false : member,
     method: props.data.method,
   };
 }
@@ -347,7 +350,7 @@ async function grantLifetime(
   if (!parsed.success || parsed.data.userId !== input.userId)
     throw refused("props_invalid", "The session is no longer active.");
   const grant = parsed.data;
-  const hostResource = mindHostResourceOf(configOf(env), input.resource);
+  const hostResource = identityResourceOf(configOf(env), input.resource);
   // a mind's grant is for the API alone, and stands by its own rule
   if (grant.clientMind && (hostResource || !(await mindGrantStands(env, grant))))
     throw refused("mind-grant-ended", "The session is no longer active.");
@@ -415,7 +418,7 @@ export async function tokenEndpointResponse(env: Env, request: Request, ctx: Exe
   const facts = new AccountFacts();
   const resource = form?.get("resource");
   const server = authorizationServer(env, {
-    hostResource: mindHostResourceOf(configOf(env), typeof resource === "string" ? resource : null),
+    hostResource: identityResourceOf(configOf(env), typeof resource === "string" ? resource : null),
     facts,
   });
   const token = form?.get("token");
@@ -461,7 +464,6 @@ export type SignIn = {
   resource?: string;
   redirectUri?: string;
   goesTo?: string;
-  host?: string;
   device: boolean;
   scopes: string[];
   logoUri?: string;
@@ -482,16 +484,9 @@ export const SignInMetadata = z.object({
 });
 export type SignInMetadata = z.infer<typeof SignInMetadata>;
 
-function hostOfOwnCallback(env: Env, redirectUri: string | undefined) {
-  if (!redirectUri || !URL.canParse(redirectUri)) return undefined;
-  const host = mindHostResourceOf(configOf(env), new URL(redirectUri).origin);
-  return host && redirectUri === hostCallbackOf(host) ? host : undefined;
-}
-
 export type ClientWithAccess = {
   clientId: string;
   name: string;
-  host?: string;
   redirectUri?: string;
   goesTo?: string;
   device: boolean;
@@ -512,19 +507,13 @@ export async function sessionsByClientOf(
       client.signIns.push(signIn);
       continue;
     }
-    const own = signIn.host
-      ? await oauthHelpers(env, signIn.host)
-          .lookupClient(signIn.clientId)
-          .catch(() => null)
-      : null;
     clients.set(signIn.clientId, {
       clientId: signIn.clientId,
-      name: signIn.host ? own?.clientName || new URL(signIn.host).host : signIn.clientName,
-      host: signIn.host,
+      name: signIn.clientName,
       redirectUri: signIn.redirectUri,
       goesTo: signIn.goesTo,
       device: signIn.device,
-      logoUri: signIn.host ? own?.logoUri : signIn.logoUri,
+      logoUri: signIn.logoUri,
       clientDomain: signIn.clientDomain,
       signIns: [signIn],
     });
@@ -564,9 +553,8 @@ async function signInsOf(env: Env, userId: string, reach: Reach): Promise<SignIn
       const metadata = SignInMetadata.safeParse(grant.metadata);
       if (reach !== "all" && metadata.data?.method !== reach) continue;
       const renewedAt = grant.expiresAt && grant.expiresAt - SESSION_IDLE_SECONDS;
-      const host = hostOfOwnCallback(env, grant.redirectUri);
       const renews =
-        !host && !metadata.data?.until && !!renewedAt && renewedAt >= grant.createdAt - 60;
+        !metadata.data?.until && !!renewedAt && renewedAt >= grant.createdAt - 60;
       signIns.push({
         id: grant.id,
         userId,
@@ -581,7 +569,6 @@ async function signInsOf(env: Env, userId: string, reach: Reach): Promise<SignIn
         goesTo: URL.canParse(grant.redirectUri || "")
           ? new URL(grant.redirectUri!).host
           : undefined,
-        host,
         device: grant.redirectUri === `${issuerOf(env)}${DEVICE_CALLBACK_PATH}`,
         scopes: grant.scope,
         logoUri: metadata.data?.logoUri,
@@ -590,7 +577,7 @@ async function signInsOf(env: Env, userId: string, reach: Reach): Promise<SignIn
           ? new URL(grant.clientId).hostname
           : undefined,
         createdAt: grant.createdAt,
-        endsAt: host ? grant.createdAt + HOST_ACCESS_TOKEN_SECONDS : grant.expiresAt,
+        endsAt: grant.expiresAt,
         renews,
         renewedAt: renews && renewedAt && renewedAt > grant.createdAt + 60 ? renewedAt : undefined,
         until: metadata.data?.until,

@@ -1,5 +1,4 @@
 import { isSameOriginBrowserRequest } from "../lib.ts";
-import { isMindControlPlaneHostname } from "../signed.ts";
 import {
   type AddressedPerson,
   type Guest,
@@ -12,17 +11,12 @@ import {
 import {
   ITERATE_CONTROL_PLANE_HOSTNAME_HEADER,
   ITERATE_MIND_ZONE_HEADER,
-  ITERATE_SERVE_ADMITS_HEADER,
-  ITERATE_SERVE_THREADS_HEADER,
   ITERATE_SERVE_CONTEXT_HEADER,
+  ITERATE_SERVE_FACET_HEADER,
   ITERATE_SERVE_HEADER,
+  ITERATE_SERVE_META_HEADER,
   ITERATE_SERVE_TOKEN_HEADER,
 } from "../mind-ingress.ts";
-
-function asks(request: Request, serve: string): Record<string, string> {
-  const token = request.headers.get(ITERATE_SERVE_TOKEN_HEADER);
-  return { [ITERATE_SERVE_HEADER]: serve, ...(token && { [ITERATE_SERVE_TOKEN_HEADER]: token }) };
-}
 
 export const auth = {
   require(request: Request): Response | null {
@@ -44,43 +38,41 @@ export const auth = {
     return signIn('Bearer realm="iterate", scope="identity"');
   },
   person: personOf,
-  mindSignIn(request: Request, hostname: string): Response {
-    const mind = hostname.trim().toLowerCase();
-    if (!isMindControlPlaneHostname(mind))
-      return new Response("That is no mind's address.\n", {
-        status: 400,
-        headers: { "Cache-Control": "no-store" },
-      });
-    const next = new URL(request.url);
-    next.searchParams.delete("mind");
-    const to = new URL(`https://${auth.controlPlaneHostname(request)}/sign-in/mind`);
-    to.search = new URLSearchParams({ mind, next: next.href }).toString();
-    return new Response(null, {
-      status: 302,
-      headers: { location: to.href, "Cache-Control": "no-store" },
-    });
-  },
-  mcpRun(request: Request, message: McpRunMessage): Response {
-    return auth.require(request) || Response.json(message, { headers: asks(request, "mcp-run") });
-  },
-  personItx(
+  /** Hand an inbound edge WebSocket upgrade directly to a facet's `fetch(request)` (which calls
+   *  `caps.acceptWebSocket` and must opt in with `static acceptsEdgeSockets = true`).
+   *  Requires a verified person + same-origin check by default; pass `{ public: true }` only for
+   *  app-authenticated server-to-server WebSocket callbacks (e.g. Twilio / Cloudflare SFU), which
+   *  still refuse cross-site browser requests carrying `Origin` or `Sec-Fetch-Site`. */
+  facetSocket(
     request: Request,
-    path: string,
-    options: PersonOptions & { admits?: string; threads?: true } = {},
+    target: { path: string; facet: string; meta?: unknown; public?: true },
   ): Response {
-    return (
-      auth.requirePerson(request, options) ||
-      new Response("Open this path as a WebSocket: it is the page's view of one context.\n", {
+    if (!target.public) {
+      const denied = auth.requirePerson(request);
+      if (denied) return denied;
+    } else if (request.headers.has("origin") || request.headers.has("sec-fetch-site")) {
+      const refused = crossSiteRefusal(request);
+      if (refused) return refused;
+    }
+    const token = request.headers.get(ITERATE_SERVE_TOKEN_HEADER);
+    if (!token) {
+      return new Response("facetSocket: only valid on a WebSocket upgrade.\n", {
         status: 426,
-        headers: {
-          upgrade: "websocket",
-          ...asks(request, "person-itx"),
-          [ITERATE_SERVE_CONTEXT_HEADER]: path,
-          ...(options.admits && { [ITERATE_SERVE_ADMITS_HEADER]: options.admits }),
-          ...(options.threads && { [ITERATE_SERVE_THREADS_HEADER]: "1" }),
-        },
-      })
-    );
+        headers: { upgrade: "websocket" },
+      });
+    }
+    const meta = target.meta === undefined ? undefined : JSON.stringify(target.meta);
+    return new Response("Open this path as a WebSocket.\n", {
+      status: 426,
+      headers: {
+        upgrade: "websocket",
+        [ITERATE_SERVE_HEADER]: "facet-socket",
+        [ITERATE_SERVE_TOKEN_HEADER]: token,
+        [ITERATE_SERVE_CONTEXT_HEADER]: target.path,
+        [ITERATE_SERVE_FACET_HEADER]: target.facet,
+        ...(meta !== undefined && { [ITERATE_SERVE_META_HEADER]: meta }),
+      },
+    });
   },
   controlPlaneHostname(request: Request): string {
     const controlPlaneHostname = request.headers.get(ITERATE_CONTROL_PLANE_HOSTNAME_HEADER);
@@ -112,17 +104,6 @@ export const auth = {
       return new Response(null, { status: 307, headers: { location: "/.iterate/sign-out" } });
     return null;
   },
-};
-
-export type McpRunMessage = {
-  jsonrpc: "2.0";
-  id: string | number;
-  method: "tools/call";
-  params: {
-    name: "run";
-    arguments: { script: string; turn?: string };
-    _meta?: Record<string, unknown>;
-  };
 };
 
 type PersonOptions = { guests?: boolean; minds?: boolean };

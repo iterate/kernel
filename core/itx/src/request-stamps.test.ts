@@ -4,25 +4,17 @@
 // the Request said and whichever way `fetch` was called.
 import { env } from "cloudflare:workers";
 import { ITERATE_CAUSE_HEADER, ITX_OWN_HEADER, LOOP_LIMIT_HEADER } from "iterate/lib";
-import type { ItxExpression } from "iterate/expression";
 import { stampedCallerOf } from "iterate/principal";
 import { auth } from "iterate/sdk";
-import { newWebSocketRpcSession } from "capnweb";
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import { DurableObjectNameCodec } from "./context/paths.ts";
-import {
-  fetchStepsForLoadedCode,
-  parseFetchExpression,
-  RpcStubDirectory,
-  visitorToken,
-} from "./context/rpc-stubs.ts";
+import { parseFetchExpression, visitorToken } from "./context/rpc-stubs.ts";
 import { statelessResolverFor } from "./context/stateless-context.ts";
 import { defineItxHost } from "./host.ts";
 import { causeOfOwnRequest, newChain, parseCause } from "./cause.ts";
 import { signClaims } from "./caller.ts";
 import {
   IterateContextRpcTarget,
-  memberCallerOf,
   statelessExpressionFetch,
   type IterateContextNamespace,
 } from "./iterate-context.ts";
@@ -30,7 +22,6 @@ import { serveHostRequest } from "./serve-host.ts";
 import { SessionTeardown } from "./session.ts";
 
 const CONTROL_PLANE_HOSTNAME = "x-iterate-control-plane-hostname";
-const SERVE_TOKEN = "x-iterate-serve-token";
 const VISITOR_TOKEN = "x-iterate-visitor";
 const SIGNING_SECRET = "the signing secret of this file's host";
 const OWNER = {
@@ -214,75 +205,36 @@ test("a request stamped with another mind reaches the config worker's fetch as t
   });
 });
 
-// With the host's sessions on, an app that ASKS the kernel for a person's view still gets
-// nothing for a mind: the kernel reads who asks from the request it
-// holds, and a mind is neither a member nor a person.
-test("/.iterate/itx is never the mind's code's: nobody gets 401, a plain GET 426, a route's host and a host with no sessions 404", async () => {
+// `/.iterate/itx` is no longer intercepted as a root `itx` socket on mind hosts: the boundary
+// returns 404 for unknown `/.iterate/*` paths, and `serveHostRequest` itself never upgrades
+// `/.iterate/itx` or `/itx` to a root `itx` session (all sessions use `wss://iterate.<domain>/api`).
+test("/.iterate/itx is no longer intercepted by serveHostRequest as a root itx socket", async () => {
   lastRequest = undefined;
   const origin = "https://guestbook.example.org";
   const ask = async (
     url: string,
     headers: Record<string, string>,
     caller: Parameters<typeof serveHostRequest>[0]["caller"],
-    itxSessions?: true,
-  ) =>
-    (await serveHostRequest({ ctx, request: new Request(url, { headers }), caller, itxSessions }))
-      .status;
+  ) => (await serveHostRequest({ ctx, request: new Request(url, { headers }), caller })).status;
   const upgrade = { upgrade: "websocket", origin, "x-itx-expires": "2000000000" };
   const here = "https://guestbook.example.org/.iterate/itx";
+  // None of these are upgraded to 101 or answered with 426 by serveHostRequest — the app's own
+  // handler (200 in this fixture) handles it instead of granting root `itx`.
   expect({
-    nobody: await ask(here, upgrade, { principal: null }, true),
-    person: await ask(here, upgrade, { principal: null, person: VISITOR }, true),
-    mind: await ask(here, upgrade, { principal: null, mind: MIND_OF_FILE() }, true),
-    get: await ask(here, { "x-itx-expires": "2000000000" }, { principal: MEMBER }, true),
-    noSessions: await ask(here, upgrade, { principal: MEMBER }),
+    nobody: await ask(here, upgrade, { principal: null }),
+    member: await ask(here, upgrade, { principal: MEMBER }),
+    graceItx: await ask("https://guestbook.example.org/itx", upgrade, { principal: MEMBER }),
     routed: await ask(
       "https://routed.example.org/.iterate/itx",
       { ...upgrade, origin: "https://routed.example.org" },
       { principal: MEMBER },
-      true,
     ),
-    lastRequest,
   }).toEqual({
-    nobody: 401,
-    person: 401,
-    mind: 401,
-    get: 426,
-    noSessions: 404,
-    routed: 404,
-    lastRequest: undefined,
+    nobody: 200,
+    member: 200,
+    graceItx: 200,
+    routed: 200,
   });
-});
-
-// `/itx` stays the app's for everyone else: a person who is no member gets what the app answers
-// there (a person's view, iterate/sdk `auth.personItx`), and so does a member's plain GET, a
-// member on a host that serves no sessions, and a member on a route's host.
-test("the handoff token is on the Request that the ingress hands over, and on nothing that the app sends on: not out of the stack, and not to another loaded worker", async () => {
-  egressedTokens.length = 0;
-  const answer = await serveHostRequest({
-    ctx,
-    request: new Request("https://mcp.example.org/sends-on", {
-      headers: { [SERVE_TOKEN]: "a caller's own" },
-    }),
-    caller: { principal: MEMBER },
-  });
-  const { got, nextGot } = (await answer.json()) as { got: string; nextGot: string };
-  expect({ got, nextGot, egressedTokens }).toEqual({
-    got: expect.stringMatching(/^[0-9a-f-]{36}$/),
-    nextGot: "",
-    egressedTokens: [null],
-  });
-});
-
-test("a fetch route's target gets no handoff token, whatever the request carried", async () => {
-  const answer = await serveHostRequest({
-    ctx,
-    request: new Request("https://routed.example.org/token", {
-      headers: { [SERVE_TOKEN]: "a caller's own" },
-    }),
-    caller: { principal: MEMBER },
-  });
-  expect(await answer.text()).toBe("");
 });
 
 test("a fetch route for members refuses another mind with the answer that nobody gets", async () => {
@@ -336,9 +288,8 @@ test("another mind's request that the config hands on is a mind's in the app, ne
   });
 });
 
-test("neither a member's reach nor a person's view goes to a fetch of a fetch route's target, of loaded code or of a member's own call", async () => {
+test("a member's reach goes neither to a fetch of a fetch route's target, of loaded code nor of a member's own call", async () => {
   membersGiven.length = 0;
-  personsGiven.length = 0;
   const member = { principal: MEMBER_OF_FILE(), grant: "grant_1", person: OWNER };
   await (
     await serveHostRequest({ ctx, request: new Request("https://routed.example.org/post"), caller: member })
@@ -352,7 +303,6 @@ test("neither a member's reach nor a person's view goes to a fetch of a fetch ro
   });
   await asMember.invoke(["itx", "workers", ["get", SPEC], ["fetch", forgedRequest()]]);
   expect(membersGiven).toEqual([null, null, null]);
-  expect(personsGiven.slice(-3)).toEqual([null, null, null]);
 });
 
 test("an app-page member handle ends at 5 min with appPage; only serveHostRequest({ memberRequest: true }) gets 11 min without appPage", async () => {
@@ -408,31 +358,6 @@ test("a fetch route's target gets no signed visitor, whatever the request carrie
   expect(await answer.text()).toBe("");
 });
 
-function lentStub() {
-  const served: Request[] = [];
-  const invoked: ItxExpression[] = [];
-  const stubs = new RpcStubDirectory({
-    ctx: { acceptWebSocket: () => {}, getWebSockets: () => [] },
-    onPresence: () => {},
-    unsetWhatNamesRpcStub: () => {},
-    rpcStubFetch: {
-      serve: async (_stub: unknown, _steps: ItxExpression, request: Request) => {
-        served.push(request);
-        return answerOf(request);
-      },
-    } as never,
-    appendEvents: () => {},
-  });
-  stubs.lendRpcStub({
-    rpcStubKey: "itx.bridge",
-    stub: {
-      fetch: async () => new Response("a lender's fetch is reached through the transport"),
-      invoke: async (steps) => void invoked.push(steps),
-    },
-  });
-  return { stubs, served, invoked };
-}
-
 // The one host of this file: it loads a worker that answers the stamps on its Request, and says
 // where the control plane is.
 defineItxHost({
@@ -441,7 +366,6 @@ defineItxHost({
   signingSecret: async () => SIGNING_SECRET,
   egress: async (request: Request) => {
     egressed.push(request.headers.get(ITERATE_CAUSE_HEADER));
-    egressedTokens.push(request.headers.get(SERVE_TOKEN));
     egressedVisitors.push(request.headers.get(VISITOR_TOKEN));
     return new Response("out");
   },
@@ -452,11 +376,10 @@ defineItxHost({
         ({
           getEntrypoint: (
             _: unknown,
-            { props }: { props: { member?: { minted: object }; person?: { minted: object } } },
+            { props }: { props: { member?: { minted: object } } },
           ) => ({
             fetch: async (request: Request) => {
               membersGiven.push(props.member?.minted ?? null);
-              personsGiven.push(props.person?.minted ?? null);
               return answerOf(request);
             },
           }),
@@ -600,86 +523,26 @@ function narrowOut(request: Request) {
 
 const MEMBER = { actor: OWNER.userId, email: OWNER.email };
 
-/** `WebSocketPair` and the answer that holds one end, which Node has not got: each pair made from
- *  here on, its two ends joined in memory. */
-function socketPairs() {
-  const pairs: { client: EventTarget; server: EventTarget }[] = [];
-  const end = (other: () => EventTarget) =>
-    Object.assign(new EventTarget(), {
-      readyState: 1,
-      accept: () => {},
-      send: (data: string) =>
-        queueMicrotask(() => other().dispatchEvent(new MessageEvent("message", { data }))),
-      close: () => {},
-    });
-  vi.stubGlobal(
-    "WebSocketPair",
-    class {
-      0: EventTarget = end(() => this[1]);
-      1: EventTarget = end(() => this[0]);
-      constructor() {
-        pairs.push({ client: this[0], server: this[1] });
-      }
-    },
-  );
-  const Answer = Response;
-  vi.stubGlobal(
-    "Response",
-    new Proxy(Answer, {
-      construct: (target, [body, init]: [BodyInit | null, ResponseInit]) =>
-        init?.status === 101 ? ({ status: 101 } as Response) : new target(body, init),
-    }),
-  );
-  return pairs;
-}
-
-/** A member's WebSocket upgrade of `path` on the config's host, with `headers` beside it. */
-function askItx(path: string, headers: Record<string, string>) {
-  return serveHostRequest({
-    ctx,
-    request: new Request(`https://guestbook.example.org${path}`, {
-      headers: { upgrade: "websocket", "x-itx-expires": "2000000000", ...headers },
-    }),
-    caller: { principal: MEMBER, grant: "grant_owner", person: OWNER },
-    itxSessions: true,
-  });
-}
-
 /** The last Request that a loaded worker's `fetch` got here. */
 let lastRequest: Request | undefined;
 
 /** What a loaded worker's `fetch` answers here: the stamps on the Request it got. */
 function answerOf(request: Request) {
   lastRequest = request;
-  // an app that asks the kernel for a session in its answer's place, with no guard of its own
   const { hostname, pathname } = new URL(request.url);
   // the narrow fetch of `/narrow`: an outside host goes on to the built-in fetch, an own one not
   if (hostname === "outside.example") return narrowOut(request);
   if (hostname === "own.example.org")
     return new Response("narrow: not an allowed host", { status: 403 });
   if (pathname === "/act") return actOutbound(request);
-  // what iterate/sdk `auth` answers: what is asked, beside the token of this request
-  const token = request.headers.get(SERVE_TOKEN) || "";
-  if (pathname === "/token") return new Response(token);
   if (pathname === "/visitor") return new Response(request.headers.get(VISITOR_TOKEN) || "");
   if (pathname === "/hands-on") return handsOn(request);
   if (pathname === "/seen")
     return Response.json({
       stamps: stampsIn(request),
       visitor: request.headers.get(VISITOR_TOKEN),
-      token: request.headers.get(SERVE_TOKEN),
     });
   if (pathname === "/sends-on") return sendsOn(request);
-  if (pathname === "/asks-itx")
-    return new Response(null, { headers: { "x-iterate-serve": "itx", [SERVE_TOKEN]: token } });
-  if (pathname === "/asks-person-itx")
-    return new Response(null, {
-      headers: {
-        "x-iterate-serve": "person-itx",
-        "x-iterate-serve-context": "/",
-        [SERVE_TOKEN]: token,
-      },
-    });
   return Response.json(stampsIn(request));
 }
 
@@ -766,17 +629,12 @@ async function handsOn(request: Request) {
 /** What each loaded worker's `fetch` here got as its member's reach (`ItxEntrypoint`'s props), or
  *  null. */
 const membersGiven: (object | null)[] = [];
-/** The same, of a person's view (`ItxEntrypoint`'s `person` prop). */
-const personsGiven: (object | null)[] = [];
 
 /** The signed visitor on each Request that the host's egress got here. */
 const egressedVisitors: (string | null)[] = [];
 
-/** The handoff token on each Request that the host's egress got here. */
-const egressedTokens: (string | null)[] = [];
-
 /** An app that sends its own Request on, headers and all: out of the stack, and to another
- *  loaded worker, whose answer is the token it got. */
+ *  loaded worker, whose answer is the signed visitor it got. */
 async function sendsOn(request: Request) {
   const resolver = statelessResolverFor({
     namespace,
@@ -790,12 +648,6 @@ async function sendsOn(request: Request) {
     new Request("https://out.example/", { headers: request.headers }),
     "itx.fetch",
   );
-  const next = await resolver.invoke([
-    "itx",
-    "workers",
-    ["get", SPEC],
-    ["fetch", new Request("https://guestbook.example.org/token", { headers: request.headers })],
-  ]);
   const nextVisitor = await resolver.invoke([
     "itx",
     "workers",
@@ -803,8 +655,6 @@ async function sendsOn(request: Request) {
     ["fetch", new Request("https://guestbook.example.org/visitor", { headers: request.headers })],
   ]);
   return Response.json({
-    got: request.headers.get(SERVE_TOKEN),
-    nextGot: await (next as Response).text(),
     gotVisitor: request.headers.get(VISITOR_TOKEN),
     nextGotVisitor: (await (nextVisitor as Response).text()) || null,
   });

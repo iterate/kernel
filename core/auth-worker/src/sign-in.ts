@@ -1,6 +1,5 @@
 import { AccountFacts } from "./account-facts.ts";
 import {
-  clearGuestCookie,
   clearMindCookie,
   clearSessionCookies,
   endThisSession,
@@ -25,8 +24,6 @@ export async function signOutResponse(env: Env, request: Request) {
   await endThisSession(env, request, facts);
   const headers = new Headers();
   for (const cleared of clearSessionCookies(env)) headers.append("set-cookie", cleared);
-  // the guest this browser was ends too (./guest-sign-in.ts)
-  headers.append("set-cookie", clearGuestCookie);
   headers.append("set-cookie", clearMindCookie);
   return facts.on(seeOther(`${signInHref(next)}&${AFTER_SIGN_OUT}=1`, headers));
 }

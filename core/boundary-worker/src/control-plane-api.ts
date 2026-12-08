@@ -14,6 +14,7 @@ import {
   mindProvideConnectResourceOf,
 } from "iterate/mind-api";
 import { controlPlaneOriginOf, type MindConfig } from "iterate/mind-config";
+import { nameInEmail } from "iterate/principal";
 import { STACK_KEY_PATH } from "iterate/signed";
 import {
   type ApiCaller,
@@ -24,16 +25,16 @@ import {
 } from "iterate/workers";
 import { z } from "zod";
 import type { MindTransport } from "./http.ts";
-import { isWebSocketUpgrade } from "./mind-host-sign-in.ts";
 import { type MindApiStub, SessionMind } from "./session-mind.ts";
-import { bearerOf } from "./stamp.ts";
+import { bearerOf, isWebSocketUpgrade, personOf } from "./stamp.ts";
 
 export type ConnectStub = RpcStub<Parameters<ControlPlaneSession["provideExternalMind"]>[0]>;
 
 type ControlPlaneApiHost = {
   auth: Pick<AuthService, "whoIs" | "browserSession" | "fetch">;
-  config: Pick<MindConfig, "controlPlaneHostname" | "topology" | "mindId">;
-  mind?: Pick<MindTransport, "api" | "fetch" | "linked">;
+  config: Pick<MindConfig, "controlPlaneHostname" | "topology" | "mindId"> &
+    Partial<Pick<MindConfig, "zones">>;
+  mind?: Pick<MindTransport, "api" | "fetch" | "linked" | "verifyTicketSession">;
   egressGatewayProviders?: Pick<EgressGatewayProviders, "lease">;
   handIn?: (session: ApiSession) => (connect: ConnectStub) => Promise<void>;
 };
@@ -265,8 +266,9 @@ class ControlPlaneRpcTarget extends RpcTarget {
           .then(() => stub.sessionLives())
           .catch(mindChanged);
       }, MIND_ASKED_EVERY_MS);
+      const mode = "lender" in who ? "key" : "person" in who ? "person" : "member";
       return {
-        mind: new SessionMind(stub, (request) => mind.fetch(request), "lender" in who),
+        mind: new SessionMind(stub, (request) => mind.fetch(request), mode),
         release: () => {
           clearInterval(asked);
           stub[Symbol.dispose]?.();
@@ -337,8 +339,25 @@ class ControlPlaneSessionRpcTarget extends RpcTarget {
 
 const EgressLeaseInput = z.strictObject({ link: z.string().min(1).max(128).optional() }).optional();
 
+const ANONYMOUS_SESSION_MS = 60 * 60 * 1000;
+
+function originOf(headers: Headers): string | null {
+  const origin = headers.get("origin");
+  if (!origin) return null;
+  const parsed = URL.parse(origin);
+  if (!parsed || (parsed.protocol !== "https:" && parsed.protocol !== "http:")) return null;
+  return parsed.origin;
+}
+
+function originHostOf(headers: Headers): string | null {
+  const origin = originOf(headers);
+  if (!origin) return null;
+  const parsed = URL.parse(origin);
+  return parsed?.hostname ? parsed.hostname.toLowerCase() : null;
+}
+
 async function credentialOf(
-  { headers, auth, config }: Pick<RootDeps, "headers" | "auth" | "config">,
+  { headers, auth, config, mind }: Pick<RootDeps, "headers" | "auth" | "config" | "mind">,
   token: string | undefined,
 ): Promise<{
   who?: ApiCaller | { providerKey: { id: string; token: string } };
@@ -346,6 +365,20 @@ async function credentialOf(
 } | null> {
   const bearer = token || bearerOf(headers);
   if (bearer) {
+    if (bearer.startsWith("itgs_")) {
+      if (!mind?.verifyTicketSession) return null;
+      const verified = await mind.verifyTicketSession(bearer);
+      if (!verified) return null;
+      return {
+        who: {
+          person: verified.person,
+          member: false,
+          via: originHostOf(headers),
+          ticket: verified.ticket,
+        },
+        endsAt: verified.endsAt,
+      };
+    }
     const identity = await auth.whoIs(bearer, mindApiUrlOf(config.controlPlaneHostname));
     if (identity?.provide === EGRESS_GATEWAY_KEY_NAME)
       return {
@@ -372,16 +405,62 @@ async function credentialOf(
       bearer,
       mindProvideConnectResourceOf(config.controlPlaneHostname),
     );
-    return provider && { endsAt: provider.expiresAt * 1000 };
+    if (provider) return { endsAt: provider.expiresAt * 1000 };
+    // A host-scoped OAuth token (`resource = https://<app-host>`, `scope = identity`) is bound to
+    // the WebSocket's Origin and opens `PersonRoot` — never whole-mind `itx`, even for a member.
+    const origin = originOf(headers);
+    if (origin && origin !== controlPlaneOriginOf(config)) {
+      const hostIdentity = await auth.whoIs(bearer, origin);
+      if (hostIdentity && hostIdentity.method && !hostIdentity.provide) {
+        const person = personOf(
+          hostIdentity.principal.actor,
+          hostIdentity.principal.email || "",
+          hostIdentity.name || nameInEmail(hostIdentity.principal.email || ""),
+          hostIdentity.method,
+          hostIdentity.mind,
+        );
+        const via = originHostOf(headers);
+        const zones =
+          config.zones && config.zones.length > 0
+            ? config.zones
+            : [config.controlPlaneHostname.replace(/^iterate\./i, "")];
+        const isOwnMindHost = Boolean(
+          via &&
+            zones.some((z) => {
+              const zone = z.toLowerCase();
+              return via === zone || via.endsWith(`.${zone}`);
+            }),
+        );
+        return {
+          who: {
+            person,
+            // External Clerk-mode origins never inherit member authority on PersonRoot.
+            member: isOwnMindHost ? hostIdentity.member : false,
+            via,
+          },
+          endsAt: hostIdentity.expiresAt * 1000,
+        };
+      }
+    }
+    return null;
   }
   // Never fall back to cookie if Authorization is present; require exact control-plane Origin for cookies.
   if (headers.has("authorization")) return null;
-  if (headers.get("origin") !== controlPlaneOriginOf(config)) return null;
-  const session = await auth.browserSession(headers.get("cookie"));
-  if (!session?.member) return null;
+  if (headers.get("origin") === controlPlaneOriginOf(config) && headers.get("cookie")) {
+    const session = await auth.browserSession(headers.get("cookie"));
+    if (session?.member) {
+      return {
+        who: { principal: { actor: session.userId, email: session.email } },
+        endsAt: Math.min(session.expiresAt * 1000, Date.now() + COOKIE_SESSION_MS),
+      };
+    }
+    if (session) return null;
+  }
+  // True anonymous connection (cross-origin or unauthenticated): zero D1 rows, zero guest sessions,
+  // and `via: null` so an unverified Origin header is never trusted.
   return {
-    who: { principal: { actor: session.userId, email: session.email } },
-    endsAt: Math.min(session.expiresAt * 1000, Date.now() + COOKIE_SESSION_MS),
+    who: { person: null, member: false, via: null },
+    endsAt: Date.now() + ANONYMOUS_SESSION_MS,
   };
 }
 

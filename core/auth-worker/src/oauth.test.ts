@@ -2,15 +2,18 @@ import { OAuthAuthorizationServer } from "@cloudflare/workers-oauth-provider";
 import { calculatePKCECodeChallenge, generateRandomCodeVerifier } from "oauth4webapi";
 import { expect, test } from "vitest";
 import { z } from "zod";
-import { promptOf } from "./authorize.ts";
+import { authorizeResponse, promptOf } from "./authorize.ts";
+import { cookieOf } from "./cookies.ts";
 import { CALLBACK_PATH as DEVICE_CALLBACK_PATH } from "./device/protocol.ts";
 import type { Env } from "./env.ts";
 import {
   AUTHORIZE_ENDPOINT,
   CLIENT_REGISTRATION_ENDPOINT,
+  externalIdentityResourceOf,
   grantedScopes,
   grantLifetimeOf,
   type GrantProps,
+  identityResourceOf,
   knownResourceOf,
   mindHostResourceOf,
   oauthHelpers,
@@ -18,9 +21,9 @@ import {
   TOKEN_ENDPOINT,
   tokenEndpointResponse,
   withKnownResource,
-  hostClientOf,
 } from "./oauth.ts";
 import { configVars } from "./test-support/index.ts";
+import { authResponse } from "./http.ts";
 import { whoIs } from "./who-is.ts";
 
 const NOW = Date.UTC(2026, 10, 12);
@@ -71,48 +74,6 @@ test.for([
     expect(grantedScopes(requested, host)).toEqual(granted);
   },
 );
-
-test("a hostname's sign-in client is made once, and new ones are counted: a refused one stores nothing", async () => {
-  const kv = new Map<string, string>();
-  let admit = true;
-  let asked = 0;
-  const stack = {
-    ...env,
-    OAUTH_KV: {
-      get: async (key: string, type?: unknown) => {
-        const kept = kv.get(key);
-        return kept && type ? JSON.parse(kept) : kept || null;
-      },
-      put: async (key: string, value: string) => void kv.set(key, value),
-    },
-    DB: {
-      prepare: (sql: string) => ({ bind: (...bound: unknown[]) => ({ sql, bound }) }),
-      // the admission's two statements: the sweep, then the count that admits or not
-      batch: async (statements: { bound: unknown[] }[]) => {
-        asked += 1;
-        expect(statements[1]!.bound.slice(0, 2)).toEqual(["host-client", null]);
-        return [{}, { results: admit ? [{ admitted: 1 }] : [] }];
-      },
-    },
-  } as unknown as Env;
-  const first = await hostClientOf(stack, "guestbook.example.com");
-  expect(first).toEqual(expect.any(String));
-  // the same host again asks nobody: its client is kept
-  expect(await hostClientOf(stack, "guestbook.example.com")).toBe(first);
-  expect(asked).toBe(1);
-  // past the stack's count, a name nobody saw before gets no client and no row
-  admit = false;
-  const rows = [...kv.keys()];
-  await expect(hostClientOf(stack, "made-up-1234.example.com")).rejects.toThrow(
-    "Too many sign-ins",
-  );
-  expect([...kv.keys()]).toEqual(rows);
-  // the host that has its client still signs in
-  expect(await hostClientOf(stack, "guestbook.example.com")).toBe(first);
-  await expect(hostClientOf(stack, "elsewhere.test")).rejects.toThrow(
-    "not a hostname of this mind",
-  );
-});
 
 // the one thing these read of the stack: its config
 const env = configVars({ ownerEmails: ["owner@elsewhere.test"] }) as unknown as Env;
@@ -626,3 +587,275 @@ const tokenRequest = (form: Record<string, string>) =>
 
 const tokenAnswer = (stack: Env, form: Record<string, string>) =>
   tokenEndpointResponse(stack, tokenRequest(form), ctx);
+
+test("GET /oauth2/userinfo verifies host-scoped identity tokens for members and non-members and enforces resource + CORS", async () => {
+  const stack = stackOf();
+  const customer = TokenAnswer.parse(
+    await (
+      await exchanged(stack, HOST, {
+        userId: "user_cust",
+        email: "customer@buyers.test",
+        method: "email",
+        standingByMethod: true,
+      })
+    ).answer.json(),
+  );
+  const member = TokenAnswer.parse(
+    await (
+      await exchanged(stack, HOST, {
+        userId: "user_mem",
+        email: OWNER,
+        method: "passkey",
+        standingByMethod: true,
+      })
+    ).answer.json(),
+  );
+
+  // Non-member customer: member=false, CORS reflected only when Origin === resource
+  const r1 = await authResponse(
+    new Request(`${ISSUER}/oauth2/userinfo?resource=${encodeURIComponent(HOST)}`, {
+      headers: { authorization: `Bearer ${customer.access_token}`, origin: HOST },
+    }),
+    stack,
+    ctx,
+  );
+  expect(r1.status).toBe(200);
+  expect(r1.headers.get("access-control-allow-origin")).toBe(HOST);
+  expect(await r1.json()).toMatchObject({
+    sub: "user_cust",
+    userId: "user_cust",
+    name: "customer",
+    email: "customer@buyers.test",
+    member: false,
+    method: "email",
+    resource: HOST,
+  });
+
+  // Member with passkey host token: member=true
+  const r2 = await authResponse(
+    new Request(`${ISSUER}/oauth2/userinfo?resource=${encodeURIComponent(HOST)}`, {
+      headers: { authorization: `Bearer ${member.access_token}` },
+    }),
+    stack,
+    ctx,
+  );
+  expect(r2.status).toBe(200);
+  expect(r2.headers.get("access-control-allow-origin")).toBeNull();
+  expect(await r2.json()).toMatchObject({
+    sub: "user_mem",
+    name: "owner",
+    email: OWNER,
+    member: true,
+    method: "passkey",
+    resource: HOST,
+  });
+
+  // Wrong resource returns 401
+  const r3 = await authResponse(
+    new Request(`${ISSUER}/oauth2/userinfo?resource=${encodeURIComponent("https://other.example.com")}`, {
+      headers: { authorization: `Bearer ${member.access_token}` },
+    }),
+    stack,
+    ctx,
+  );
+  expect(r3.status).toBe(401);
+
+  // Missing bearer returns 401
+  const r4 = await authResponse(new Request(`${ISSUER}/oauth2/userinfo`), stack, ctx);
+  expect(r4.status).toBe(401);
+});
+
+test("external origins (Clerk mode) get origin-scoped identity tokens + CORS /oauth2/userinfo, never API scope", async () => {
+  const config = { controlPlaneHostname: "iterate.example.com", zones: ["example.com"] };
+  expect(externalIdentityResourceOf(config, "https://cool-app.vercel.app")).toBe(
+    "https://cool-app.vercel.app",
+  );
+  expect(externalIdentityResourceOf(config, "http://localhost:4321")).toBe("http://localhost:4321");
+  expect(externalIdentityResourceOf(config, "http://127.0.0.1:4321")).toBe("http://127.0.0.1:4321");
+  expect(externalIdentityResourceOf(config, "http://insecure.example")).toBeNull();
+  expect(externalIdentityResourceOf(config, "https://iterate.example.com")).toBeNull();
+  expect(externalIdentityResourceOf(config, "https://guestbook.example.com")).toBeNull();
+  expect(identityResourceOf(config, "https://cool-app.vercel.app")).toBe(
+    "https://cool-app.vercel.app",
+  );
+
+  const stack = stackOf();
+  const externalOrigin = "https://cool-app.vercel.app";
+  const tokenRes = TokenAnswer.parse(
+    await (
+      await exchanged(stack, externalOrigin, {
+        userId: "user_ext",
+        email: "ada@external.test",
+        method: "email",
+        standingByMethod: true,
+      })
+    ).answer.json(),
+  );
+
+  // Validates for its own external origin, never for the mind's API or another origin
+  expect(await whoIs(stack, tokenRes.access_token, externalOrigin)).toMatchObject({
+    principal: { actor: "user_ext", email: "ada@external.test" },
+    member: false,
+    method: "email",
+  });
+  expect(await whoIs(stack, tokenRes.access_token, `${ISSUER}/api`)).toBeNull();
+  expect(await whoIs(stack, tokenRes.access_token, "https://evil.example")).toBeNull();
+
+  // /oauth2/userinfo reflects CORS only for the matching external Origin
+  const infoRes = await authResponse(
+    new Request(`${ISSUER}/oauth2/userinfo`, {
+      headers: { authorization: `Bearer ${tokenRes.access_token}`, origin: externalOrigin },
+    }),
+    stack,
+    ctx,
+  );
+  expect(infoRes.status).toBe(200);
+  expect(infoRes.headers.get("access-control-allow-origin")).toBe(externalOrigin);
+  expect(await infoRes.json()).toMatchObject({
+    sub: "user_ext",
+    email: "ada@external.test",
+    member: false,
+    resource: externalOrigin,
+  });
+
+  // Cross-origin request from another origin gets 401 (token bound to cool-app) and never CORS-reflects for another resource
+  const evilRes = await authResponse(
+    new Request(`${ISSUER}/oauth2/userinfo`, {
+      headers: { authorization: `Bearer ${tokenRes.access_token}`, origin: "https://evil.example" },
+    }),
+    stack,
+    ctx,
+  );
+  expect(evilRes.status).toBe(401);
+
+  const evilForVictim = await authResponse(
+    new Request(`${ISSUER}/oauth2/userinfo?resource=${encodeURIComponent(externalOrigin)}`, {
+      headers: { authorization: `Bearer ${tokenRes.access_token}`, origin: "https://evil.example" },
+    }),
+    stack,
+    ctx,
+  );
+  expect(evilForVictim.headers.get("access-control-allow-origin")).toBeNull();
+});
+
+test("blocked non-member loses access immediately in whoIs/tokenIdentity", async () => {
+  let blocked = false;
+  const kv = new Map<string, string>();
+  const stack = {
+    ...stackOf({}, kv),
+    DB: {
+      prepare: (sql: string) => ({
+        bind: () => ({
+          first: async () => (sql.includes("from blocked") && blocked ? { 1: 1 } : null),
+        }),
+      }),
+    },
+  } as unknown as Env;
+  const cust = TokenAnswer.parse(
+    await (
+      await exchanged(stack, HOST, {
+        userId: "user_cust",
+        email: "customer@buyers.test",
+        method: "email",
+        standingByMethod: true,
+      })
+    ).answer.json(),
+  );
+  expect(await whoIs(stack, cust.access_token, HOST)).toMatchObject({ member: false });
+  blocked = true;
+  expect(await whoIs(stack, cust.access_token, HOST)).toBeNull();
+});
+
+test("zero-consent redirect applies to declared same-zone for:members apps on exact root redirect; public, subpath, cross-site, and external apps show consent", async () => {
+  const kv = new Map<string, string>();
+  const now = Date.now();
+  const stack = {
+    ...stackOf({}, kv),
+    DB: {
+      prepare: (sql: string) => ({
+        bind: () => ({
+          first: async () =>
+            sql.includes("from browser_sessions")
+              ? { method: "passkey", last_seen_at: now, expires_at: now + 3_600_000 }
+              : null,
+        }),
+      }),
+    },
+  } as unknown as Env;
+
+  // Cache mind mark + app descriptions: view.example.com is `for: "members"`, guestbook is public
+  await stack.OAUTH_KV.put(
+    "iterate-mind-mark",
+    JSON.stringify({ icon: null, home: null, askAfter: now + 60_000 }),
+  );
+  await stack.OAUTH_KV.put(
+    "iterate-app-description:view.example.com",
+    JSON.stringify({ name: "View", icon: null, members: true, signIn: ["passkey"], askAfter: now + 60_000 }),
+  );
+  await stack.OAUTH_KV.put(
+    "iterate-app-description:guestbook.example.com",
+    JSON.stringify({ name: "Guestbook", icon: null, members: false, signIn: ["email", "passkey"], askAfter: now + 60_000 }),
+  );
+
+  const rawCookie = (await cookieOf(stack, { id: owner.userId, email: OWNER }, "sess_1", 3600)).split(";")[0]!;
+  const helpers = oauthHelpers(stack);
+  const askAuth = async (
+    redirectUri: string,
+    resource: string,
+    scope: string,
+    extraHeaders: Record<string, string> = {},
+  ) => {
+    const { clientId } = await helpers.createClient({
+      clientName: "Test App",
+      redirectUris: [redirectUri],
+      tokenEndpointAuthMethod: "none",
+      grantTypes: ["authorization_code", "refresh_token"],
+      responseTypes: ["code"],
+    });
+    const query = new URLSearchParams({
+      response_type: "code",
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      resource,
+      scope,
+      state: "st_1",
+      code_challenge: await calculatePKCECodeChallenge(generateRandomCodeVerifier()),
+      code_challenge_method: "S256",
+    });
+    return authorizeResponse(
+      stack,
+      new Request(`${ISSUER}/oauth2/auth?${query}`, {
+        headers: { cookie: rawCookie, ...extraHeaders },
+      }),
+    );
+  };
+
+  // 1. Declared same-zone `for: "members"` app at exact root redirect -> instant 302 with code
+  const autoMember = await askAuth("https://view.example.com/", API, "iterate");
+  expect(autoMember.status).toBe(302);
+  const autoLoc = new URL(autoMember.headers.get("location")!);
+  expect(autoLoc.origin + autoLoc.pathname).toBe("https://view.example.com/");
+  expect(autoLoc.searchParams.get("code")).toBeTruthy();
+
+  // 2. Public same-zone host (`members: false`) requesting API -> consent page (200 HTML)
+  const pubHost = await askAuth("https://guestbook.example.com/", API, "iterate");
+  expect(pubHost.status).toBe(200);
+  expect(await pubHost.text()).toContain('name="decision" value="allow"');
+
+  // 3. Same-zone `for: "members"` app with subpath redirect OR cross-site -> consent page (200)
+  const subpath = await askAuth("https://view.example.com/callback", API, "iterate");
+  expect(subpath.status).toBe(200);
+  const crossSite = await askAuth("https://view.example.com/", API, "iterate", {
+    "sec-fetch-site": "cross-site",
+  });
+  expect(crossSite.status).toBe(200);
+
+  // 4. External host requesting API -> consent page (200)
+  const extHost = await askAuth("https://evil.outside.test/", API, "iterate");
+  expect(extHost.status).toBe(200);
+
+  // 5. Same-zone host `scope=identity` with mismatched redirect_uri origin -> invalid_request redirect
+  const mismatch = await askAuth("https://other.example.com/", HOST, "identity");
+  expect(mismatch.status).toBe(302);
+  expect(new URL(mismatch.headers.get("location")!).searchParams.get("error")).toBe("invalid_request");
+});

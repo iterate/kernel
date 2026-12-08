@@ -77,9 +77,17 @@ test(
         betaMsgs: { path?: string; type?: string; subscribed?: string }[];
         socketsBeforeClose: number;
         socketsAfterClose: number;
+        edgeStatus: number;
+        edgeDeniedStatus: number;
+        edgeMeta: string | null;
+        edgeBinaryLen: number;
       };
       expect(data.socketsBeforeClose).toBe(2);
       expect(data.socketsAfterClose).toBe(0);
+      expect(data.edgeStatus).toBe(101);
+      expect(data.edgeDeniedStatus).toBe(403);
+      expect(JSON.parse(data.edgeMeta ?? "null")).toEqual({ leg: "phone:abc" });
+      expect(data.edgeBinaryLen).toBe(4);
       expect(
         data.alphaMsgs.some(
           (m) => m.path === "/alpha/one" && m.type === "events.iterate.com/itx/context-awake-changed",

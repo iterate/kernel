@@ -55,7 +55,7 @@ const PLATFORM_NAMES = new Set([
   ...["subscriptions", "processors", "workers", "run", "newVersion"],
   ...["connectToOpenApi", "connectToCapnweb", "connectToMcp", "repos", "workspaces", "sandboxes", "container"],
   ...["files", "kv", "ai", "cfArtifacts", "r2", "secrets", "approvals", "browser", "images", "git"],
-  ...["email", "integrations", "url", "webhooks", "minds", "telemetry", "platformHook"],
+  ...["email", "integrations", "url", "webhooks", "tickets", "minds", "telemetry", "platformHook"],
   "agents",
   EGRESS_GATEWAY_KEY_NAME,
 ]);

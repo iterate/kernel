@@ -62,6 +62,9 @@ function scopeFetch(
 
 const scopeRoots = new WeakMap<object, () => unknown>();
 
+export const isItxScope = (value: unknown): boolean =>
+  typeof value === "function" && scopeRoots.has(value);
+
 type CapnwebStub = { onRpcBroken(callback: () => void): void };
 
 type LiveLend = { answered: unknown[]; forget(): void };

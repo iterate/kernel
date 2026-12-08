@@ -15,6 +15,7 @@ import type {
   FacetSpec,
   IterateContextApi,
   PersonAppendRule,
+  PersonsPolicy,
   ReadEventsOptions,
 } from "iterate/api";
 import { failureKind, ONCE_NOW, retryPlatformFailures } from "iterate/platform-retry";
@@ -396,10 +397,17 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
           ? await facetSpecFromRepo(input, (call) => deps.invokeAs(deps.caller(), call))
           : input;
         const firstPartyClassName = firstPartyFacetClassOf(name);
-        const { personAppends, ...given } = (spec ?? {}) as FacetSpec & {
+        const { personAppends, persons, ...given } = (spec ?? {}) as FacetSpec & {
           consumes?: string[];
           personAppends?: PersonAppendRule[];
+          persons?: PersonsPolicy;
         };
+        if (persons && deps.caller().app && !deps.caller().config) {
+          throw codedError(
+            "FORBIDDEN",
+            `processors.enable(${JSON.stringify(name)}): loaded code may not set a \`persons\` admission policy (only a member session or the published mind config may)`,
+          );
+        }
         const loaded =
           spec && !given.cacheKey && isWorkerModules(given.source)
             ? { ...given, cacheKey: contentHashOfWorkerModules(given.source) }
@@ -429,7 +437,8 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
         if (
           jsonEqual(existing, requested) &&
           jsonEqual(row?.consumes ?? null, consumes || null) &&
-          jsonEqual(row?.personAppends ?? null, personAppends || null)
+          jsonEqual(row?.personAppends ?? null, personAppends || null) &&
+          jsonEqual(row?.persons ?? null, persons || null)
         )
           return { name };
         await append({
@@ -446,6 +455,8 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
             consumes,
             // oxlint-disable-next-line iterate/simple-truthiness-check -- an absent list stays absent on the row
             ...(personAppends && { personAppends }),
+            // oxlint-disable-next-line iterate/simple-truthiness-check -- an absent policy stays absent on the row
+            ...(persons && { persons }),
           },
         });
         return { name };
@@ -745,7 +756,7 @@ export function workersRoot(deps: {
         const handed =
           method === "fetch"
             ? visitorOfHandedFetch(
-                visitor ?? (deps.caller().serveToken ? deps.caller() : undefined),
+                visitor ?? (deps.caller().ingressHandoff ? deps.caller() : undefined),
                 args[0] as Request,
                 Date.now(),
               )
@@ -911,7 +922,7 @@ export const VISITOR_OF_REQUEST_MS = 5 * 60_000;
 
 async function visitorTokenOfHandoff(caller: Caller): Promise<string | undefined> {
   const { signingSecret } = itxHost();
-  if (!caller.serveToken || !signingSecret) return undefined;
+  if (!caller.ingressHandoff || !signingSecret) return undefined;
   return visitorToken(caller, await signingSecret(), Date.now());
 }
 

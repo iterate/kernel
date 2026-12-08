@@ -359,6 +359,45 @@ test("an HMAC with derive is under the key derived for its info, from a signing 
   }
 });
 
+test("verifyHmac supports SHA-1 with base64 signatures (Twilio X-Twilio-Signature) without revealing the key", async () => {
+  const { createHmac } = await import("node:crypto");
+  const { secret } = vault("/secrets/twilio");
+  const authToken = "12345";
+  const payload =
+    "https://mycompany.com/myapp.php?foo=1&bar=2CallSidCA1234567890ABCDECaller+14158675310Digits1234From+14158675310To+18005551212";
+  const expectedSig = createHmac("sha1", authToken).update(payload).digest("base64");
+  await secret.secret("/secrets/twilio", "set", {
+    material: { authToken },
+    urls: ["https://api.twilio.com"],
+    operations: ["verifyHmac"],
+  });
+  expect(
+    await secret.secret("/secrets/twilio", "verifyHmac", {
+      field: "authToken",
+      algorithm: "SHA-1",
+      encoding: "base64",
+      payload,
+      signature: expectedSig,
+    }),
+  ).toMatchObject({ result: true });
+  expect(
+    await secret.secret("/secrets/twilio", "verifyHmac", {
+      field: "authToken",
+      algorithm: "SHA-1",
+      payload,
+      signature: expectedSig,
+    }),
+  ).toMatchObject({ result: true });
+  expect(
+    await secret.secret("/secrets/twilio", "verifyHmac", {
+      field: "authToken",
+      algorithm: "SHA-1",
+      payload,
+      signature: "AAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    }),
+  ).toMatchObject({ result: false });
+});
+
 test("an appJwt placeholder sends a GitHub App JWT to api.github.com's Authorization header alone, and never the key", async () => {
   const logged = vi.spyOn(console, "info");
   const sent: string[] = [];

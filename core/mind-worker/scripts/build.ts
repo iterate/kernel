@@ -74,11 +74,29 @@ async function platformModules() {
   return { modules, imports };
 }
 
+/** Minimal kernel Layer-0 browser SDK (`iterate/browser-sdk`, served at `SDK_MODULE_PATH`). */
+async function sdkModule() {
+  const bundled = await esbuild({
+    entryPoints: [createRequire(import.meta.url).resolve("iterate/browser-sdk")],
+    bundle: true,
+    format: "esm",
+    platform: "browser",
+    target: "es2022",
+    minify: true,
+    write: false,
+  });
+  return bundled.outputFiles[0]!.text;
+}
+
 export default async function build() {
   mkdirSync(path.join(root, "src/generated"), { recursive: true });
   writeFileSync(
     path.join(root, "src/generated/platform-modules.js"),
     `export default ${JSON.stringify(await platformModules())};\n`,
+  );
+  writeFileSync(
+    path.join(root, "src/generated/sdk-module.js"),
+    `export default ${JSON.stringify(await sdkModule())};\n`,
   );
 }
 

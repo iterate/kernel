@@ -15,7 +15,7 @@ import {
   type ItxExpression,
   type ItxExpressionInput,
 } from "iterate/expression";
-import type { FacetProps, StreamProcessorDurableObject } from "iterate/sdk";
+import type { FacetProps, PersonAsked, StreamProcessorDurableObject } from "iterate/sdk";
 import type { ContextActivity, FacetSpec, WorkerSource } from "iterate/api";
 import { failureKind, isPlatformFailureKind } from "iterate/platform-retry";
 import type { Caller } from "../caller.ts";
@@ -35,7 +35,6 @@ import {
 import { itxLoader } from "../host.ts";
 import type { Stream } from "../stream/stream.ts";
 import { CONTEXT_ACTIVITIES_FACET } from "./context-activity-stack.ts";
-import { SHARE_FACET, type ShareLiveState } from "./share-live-state.ts";
 import {
   walkSteps,
   awaitAnswerReleasedIfRejected,
@@ -94,7 +93,7 @@ const FACET_CALL_WATCHDOG: FacetCallWatchdog = {
 type FacetCallOptions = {
   byItxExpression?: boolean;
   cause?: Cause;
-  onBehalfOf?: OnBehalfOf;
+  onBehalfOf?: OnBehalfOf | PersonAsked;
   byPerson?: boolean;
 };
 export const UNCLAIMED_FACET_SWEEP_AFTER_QUIET_MS = 60_000;
@@ -118,7 +117,6 @@ type FacetHostDeps = {
   causeOfCall: (call: string) => Cause | undefined | Promise<Cause | undefined>;
   activitiesSnapshot?: () => ContextActivity[];
   activitiesLiveSnapshot?: () => { rev: number; state: ContextActivity[] };
-  shareLiveState?: Pick<ShareLiveState, "liveSnapshot" | "liveChangesSince">;
 };
 
 const PROCESSOR_READS: ReadonlySet<string> = new Set([
@@ -163,7 +161,7 @@ type MaterializedFacet = {
   ) => Promise<unknown>;
   openAndCallAsPerson?: (
     cause: unknown,
-    onBehalfOf: OnBehalfOf,
+    onBehalfOf: OnBehalfOf | PersonAsked,
     steps: ItxExpression,
   ) => Promise<unknown>;
 };
@@ -677,7 +675,9 @@ export class FacetHost {
   handle(name: string, spec?: FacetSpec): FacetHandle {
     const facetHandle = new FacetHandle((called) => {
       const caller = this.#deps.caller();
-      const person = caller.principal ? undefined : caller.onBehalfOf?.principal;
+      const byPerson = Boolean(
+        !caller.principal && (caller.onBehalfOf?.principal || caller.personCall),
+      );
       const itxExpressionSteps = firstPartyFacetClassOf(name)
         ? called
         : fetchStepsForLoadedCode(called, caller);
@@ -696,13 +696,24 @@ export class FacetHost {
       const steps = itxExpressionSteps.map(itxExpressionStepName);
       const isFetch = steps[0] === "fetch";
       const callName = `${name}.${steps.join(".")}`.slice(0, 200);
-      const onBehalfOf = isFetch ? undefined : askerOf(caller, `${this.#deps.path}#${callName}`);
+      const callId = `${this.#deps.path}#${callName}`;
+      const onBehalfOf: OnBehalfOf | PersonAsked | undefined = isFetch
+        ? undefined
+        : caller.personCall && !caller.principal
+          ? {
+              principal: caller.personCall.principal,
+              member: caller.personCall.member,
+              via: caller.personCall.via ? { appPage: caller.personCall.via } : null,
+              ...(caller.personCall.ticket && { ticket: caller.personCall.ticket }),
+              call: callId,
+            }
+          : askerOf(caller, callId);
       const call = (cause: Cause | undefined) =>
         this.#callFacet(name, spec, itxExpressionSteps, {
           byItxExpression: true,
           cause,
           onBehalfOf,
-          byPerson: Boolean(person),
+          byPerson,
         });
       const cause = isFetch ? this.#deps.cause() : this.#deps.causeOfCall(callName);
       return cause instanceof Promise ? cause.then(call) : call(cause);
@@ -771,24 +782,6 @@ export class FacetHost {
             value: {
               snapshot: () => this.#deps.activitiesSnapshot?.() ?? [],
               liveSnapshot: () => this.#deps.activitiesLiveSnapshot?.() ?? { rev: 0, state: [] },
-            },
-            receiver: undefined,
-          },
-          itxExpressionSteps,
-        )
-      ).value;
-    }
-    const share = name === SHARE_FACET ? this.#deps.shareLiveState : undefined;
-    if (share) {
-      if (spec) throw new Error(`"${name}" is this share's own state — never a facet name here`);
-      if (byPerson)
-        throw codedError("FORBIDDEN", `facet "${name}": does not offer a person view`);
-      return (
-        await walkSteps(
-          {
-            value: {
-              liveSnapshot: () => share.liveSnapshot(),
-              liveChangesSince: (rev: number) => share.liveChangesSince(rev),
             },
             receiver: undefined,
           },
@@ -1164,13 +1157,13 @@ export class FacetHost {
         };
     const openAndCallAsPerson = firstPartyClassName
       ? undefined
-      : async (cause: unknown, onBehalfOf: OnBehalfOf, steps: ItxExpression) => {
+      : async (cause: unknown, onBehalfOf: OnBehalfOf | PersonAsked, steps: ItxExpression) => {
           const opener = facet as unknown as {
             openAndCallAsPerson?: (
               itx: Fetcher,
               root: Fetcher | undefined,
               cause: unknown,
-              onBehalfOf: OnBehalfOf,
+              onBehalfOf: OnBehalfOf | PersonAsked,
               steps: ItxExpression,
             ) => Promise<unknown>;
           };
@@ -1188,7 +1181,7 @@ export class FacetHost {
             facet as unknown as {
               callAsPerson(
                 cause: unknown,
-                onBehalfOf: OnBehalfOf,
+                onBehalfOf: OnBehalfOf | PersonAsked,
                 steps: ItxExpression,
               ): Promise<unknown>;
             }
@@ -1280,7 +1273,7 @@ export class FacetHost {
         : undefined;
     const callAsPersonArgs =
       wrapped?.[0] === "callAsPerson"
-        ? (wrapped as ["callAsPerson", unknown, OnBehalfOf, ItxExpression])
+        ? (wrapped as ["callAsPerson", unknown, OnBehalfOf | PersonAsked, ItxExpression])
         : undefined;
     const calledSteps: ItxExpression = callWithCauseArgs
       ? callWithCauseArgs[2]

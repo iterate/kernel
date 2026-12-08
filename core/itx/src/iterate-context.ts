@@ -12,7 +12,6 @@ import {
 } from "iterate/expression";
 import type { EventCopyTarget, FetchRouteInput, IterateContextApi } from "iterate/api";
 import type { MemberRunOptions } from "iterate/sdk";
-import type { Principal } from "iterate/principal";
 import type { StreamEvent, StreamEventInput } from "iterate/stream/processor";
 import { newChain, parseCause, type Cause } from "./cause.ts";
 import {
@@ -64,9 +63,17 @@ import type { BuiltInScope } from "./context/built-ins.ts";
 import { statelessResolverFor } from "./context/stateless-context.ts";
 import { DurableObjectNameCodec, type DurableObjectAddress } from "./context/paths.ts";
 import { SessionTeardown } from "./session.ts";
-import { isLiveCallbackOf } from "./person-context.ts";
 import { contextStub } from "./context-stub.ts";
 import { expressionFetchErrorAnswer } from "./unavailable.ts";
+
+function isLiveCallbackOf(target: unknown): boolean {
+  return (
+    !!target &&
+    typeof target !== "string" &&
+    !Array.isArray(target) &&
+    typeof (target as { path?: unknown }).path !== "string"
+  );
+}
 
 export type IterateContextNamespace = DurableObjectNamespace<IterateContextDurableObject>;
 type WaitUntil = (p: Promise<unknown>) => void;
@@ -631,7 +638,6 @@ export class ItxEntrypoint extends cloudflareWorkers.WorkerEntrypoint<
     platform?: true;
     config?: true;
     loadedByConfig?: true;
-    onBehalfOf?: { principal: Principal; share: string };
     member?: MemberOfRequest;
     processor?: { name: string; path: string };
   }
@@ -680,14 +686,11 @@ export class ItxEntrypoint extends cloudflareWorkers.WorkerEntrypoint<
   }
 
   #caller(address: DurableObjectAddress, cause: Cause | undefined): Caller {
-    const { onBehalfOf, member } = this.ctx.props;
+    const { member } = this.ctx.props;
     if (member) return memberCallerOf(member, cause, Date.now());
     return {
       principal: null,
       cause: cause || newChain("loaded code"),
-      ...(onBehalfOf && {
-        onBehalfOf: { principal: onBehalfOf.principal, grant: `share:${onBehalfOf.share}` },
-      }),
       ...(this.ctx.props.processor && { processor: this.ctx.props.processor }),
       ...(this.ctx.props.platform
         ? { path: address.path }

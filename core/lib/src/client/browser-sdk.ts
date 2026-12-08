@@ -1,0 +1,592 @@
+// Minimal kernel Layer-0 browser SDK (`https://iterate.<domain>/sdk.js`).
+import * as capnweb from "capnweb";
+import type { GoldenTicket } from "../api.ts";
+import { TICKET_REDEEM_PATH } from "../mind-ingress.ts";
+import {
+  createReconnectingRpcSession,
+  ITX_SESSION,
+  itxSessionOf,
+  type ConnectionSnapshot,
+  type ReconnectingRpcController,
+} from "./reconnecting-rpc.ts";
+
+export * from "./reconnecting-rpc.ts";
+export { capnweb };
+export { RpcTarget, RpcStub, newMessagePortRpcSession, newWebSocketRpcSession } from "capnweb";
+const { RpcTarget, RpcStub, newMessagePortRpcSession, newWebSocketRpcSession } = capnweb;
+
+function inferSdkUrls() {
+  try {
+    const raw = typeof import.meta?.url === "string" ? import.meta.url : "";
+    if (/^https?:/i.test(raw)) {
+      const u = new URL(raw);
+      return { sdkOrigin: u.origin, sdkModuleUrl: u.href, apiWsUrl: `${u.origin.replace(/^http/i, "ws")}/api` };
+    }
+  } catch {}
+  return { sdkOrigin: "", sdkModuleUrl: "", apiWsUrl: "" };
+}
+
+export const { sdkOrigin, sdkModuleUrl, apiWsUrl } = inferSdkUrls();
+
+type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+type LocationLike = {
+  href: string; origin: string; pathname: string; search: string; hash: string;
+  hostname?: string; protocol?: string; host?: string; assign(url: string): void;
+};
+type HistoryLike = { replaceState(data: unknown, unused: string, url?: string | URL | null): void };
+type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+type AnyRecord = Record<string, unknown>;
+
+export interface GuestProfile { userId: string; name: string; method: "guest"; ticket: GoldenTicket; }
+export interface TicketOptions { controlPlaneOrigin?: string; sessionStore?: StorageLike | null; locationObj?: LocationLike; }
+export interface RedeemTicketOptions extends TicketOptions { name?: string; fetchImpl?: FetchLike; }
+export interface UserInfo {
+  sub: string; userId: string; name: string; email?: string; member: boolean; method: string;
+  mind?: { id: string; hostname: string; userId: string }; resource: string; expiresAt: number;
+}
+export interface EnsureTokenOptions {
+  controlPlaneOrigin?: string; resource?: string; scope?: string; clientName?: string;
+  redirectUri?: string; returnTo?: string; prompt?: "login" | "select_account"; interactive?: boolean;
+  storage?: StorageLike | null; flowStorage?: StorageLike | null; fetchImpl?: FetchLike;
+  locationObj?: LocationLike; historyObj?: HistoryLike;
+}
+export type SignInOptions = Omit<EnsureTokenOptions, "interactive" | "historyObj">;
+
+type StoredToken = {
+  access_token?: string; refresh_token?: string; client_id?: string;
+  expires_at?: number; resource?: string; scope?: string;
+};
+type StoredFlow = {
+  clientId?: string; redirectUri?: string; tokenEndpoint?: string; verifier?: string;
+  state?: string; resource?: string; scope?: string; returnTo?: string;
+};
+type StoredTicketSession = { access_token: string; expires_at: number; guest: GuestProfile };
+type ConnectOpts = {
+  token?: string; url?: string;
+  resolveToken?: () => Promise<string | undefined>;
+  onAuthEnded?: (info: { code?: number; reason?: string }) => boolean | Promise<boolean>;
+};
+
+const defaultLoc = () => (typeof location !== "undefined" ? (location as unknown as LocationLike) : undefined);
+const defaultHist = () => (typeof history !== "undefined" ? (history as unknown as HistoryLike) : undefined);
+const safeStore = (get: () => Storage | undefined): StorageLike | null => { try { return get() ?? null; } catch { return null; } };
+const defaultLocal = () => safeStore(() => (typeof localStorage !== "undefined" ? localStorage : undefined));
+const defaultSession = () => safeStore(() => (typeof sessionStorage !== "undefined" ? sessionStorage : undefined));
+
+const pageOriginOf = (loc?: LocationLike) =>
+  !loc ? "" : loc.origin && loc.origin !== "null" ? loc.origin : loc.protocol && loc.host && /^https?:$/i.test(loc.protocol) ? `${loc.protocol}//${loc.host}` : "";
+
+const base64url = (bytes: Uint8Array) =>
+  btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join("")).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+const readJson = <T = AnyRecord>(s: StorageLike | null | undefined, key: string): T | null => {
+  try { const raw = s?.getItem(key); return raw ? (JSON.parse(raw) as T) : null; } catch { return null; }
+};
+const writeJson = (s: StorageLike | null | undefined, key: string, val: unknown) => {
+  try { if (val == null) s?.removeItem(key); else s?.setItem(key, JSON.stringify(val)); } catch {}
+};
+
+const cleanOriginOf = (origin?: string) => {
+  const chosen = (origin || sdkOrigin || "").replace(/\/+$/, "");
+  if (!chosen) throw new Error("controlPlaneOrigin is required");
+  return chosen;
+};
+
+const defaultApiWsUrl = (loc?: { hostname?: string; protocol?: string }) => {
+  if (apiWsUrl) return apiWsUrl;
+  const host = loc?.hostname || "", parts = host.split("."), proto = loc?.protocol === "http:" ? "ws:" : "wss:";
+  return parts.length >= 2 ? `${proto}//iterate.${parts.slice(-2).join(".")}/api` : `${proto}//${host || "localhost"}/api`;
+};
+
+const tokenKey = (cp: string, res: string) => (res === `${cp}/api` ? `iterate:api-token:${cp}` : `iterate:token:${cp}:${res}`);
+const clientKey = (cp: string, uri: string) => `iterate:oauth-client:${cp}:${uri}`;
+const flowKey = (cp: string, res: string) => `iterate:oauth-flow:${cp}:${res}`;
+const ticketKey = (cp: string, page: string) => `iterate:ticket:${cp}:${page}`;
+const isApiToken = (cp: string, res: string, scope?: string) => scope === "iterate" || res === `${cp}/api`;
+
+const envOf = (o: EnsureTokenOptions = {}) => {
+  const loc = o.locationObj ?? defaultLoc();
+  return {
+    storage: o.storage === undefined ? defaultLocal() : o.storage,
+    flowStorage: o.flowStorage === undefined ? defaultSession() : o.flowStorage,
+    fetchImpl: o.fetchImpl ?? globalThis.fetch.bind(globalThis),
+    loc,
+    hist: o.historyObj ?? defaultHist(),
+  };
+};
+
+// Whole-mind `iterate`-scope tokens live in memory + sessionStorage ONLY (never localStorage, never refresh_token).
+const memoryApiTokens = new Map<string, StoredToken>();
+const sanitizeApiToken = (t: StoredToken): StoredToken => ({
+  access_token: t.access_token, client_id: t.client_id, expires_at: t.expires_at, resource: t.resource, scope: t.scope,
+});
+
+function readStoredToken(cp: string, res: string, storage: StorageLike | null, flowStorage: StorageLike | null, scope?: string): StoredToken | null {
+  const key = tokenKey(cp, res);
+  if (!isApiToken(cp, res, scope)) return readJson<StoredToken>(storage, key);
+  const inMem = memoryApiTokens.get(key);
+  if (inMem) return inMem;
+  const fromSession = readJson<StoredToken>(flowStorage, key);
+  if (!fromSession) return null;
+  const sanitized = sanitizeApiToken(fromSession);
+  memoryApiTokens.set(key, sanitized);
+  return sanitized;
+}
+
+function writeStoredToken(cp: string, res: string, val: StoredToken | null, storage: StorageLike | null, flowStorage: StorageLike | null, scope?: string) {
+  const key = tokenKey(cp, res);
+  if (!isApiToken(cp, res, scope)) { writeJson(storage, key, val); return; }
+  writeJson(storage, key, null);
+  if (val == null) { memoryApiTokens.delete(key); writeJson(flowStorage, key, null); return; }
+  const sanitized = sanitizeApiToken(val);
+  memoryApiTokens.set(key, sanitized);
+  writeJson(flowStorage, key, sanitized);
+}
+
+const ticketSlot = (opts: TicketOptions = {}, requireOrigin = false) => {
+  const cp = requireOrigin ? cleanOriginOf(opts.controlPlaneOrigin) : (opts.controlPlaneOrigin || sdkOrigin || "").replace(/\/+$/, "");
+  return {
+    cp,
+    store: opts.sessionStore === undefined ? defaultSession() : opts.sessionStore,
+    key: cp ? ticketKey(cp, pageOriginOf(opts.locationObj ?? defaultLoc())) : "",
+  };
+};
+
+function readStoredTicketSession(opts: TicketOptions = {}): StoredTicketSession | null {
+  const { store, key } = ticketSlot(opts);
+  if (!key) return null;
+  const stored = readJson<StoredTicketSession>(store, key);
+  if (!stored?.access_token || !stored.guest || Number(stored.expires_at) <= Date.now() + 5_000) {
+    if (stored) writeJson(store, key, null);
+    return null;
+  }
+  return stored;
+}
+
+async function exchangeTicket(ticket: string, opts: RedeemTicketOptions = {}) {
+  if (typeof ticket !== "string" || !ticket.trim()) throw new Error("ticket is required");
+  const { cp: cleanOrigin, store, key } = ticketSlot(opts, true);
+  const fetchImpl = opts.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  const res = await fetchImpl(`${cleanOrigin}${TICKET_REDEEM_PATH}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ticket: ticket.trim(), ...(opts.name !== undefined && { name: opts.name }) }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(body?.error || `Ticket redemption failed (${res.status})`);
+  }
+  const data = (await res.json()) as { access_token?: string; expires_in?: number; guest?: GuestProfile };
+  if (!data?.access_token || !data?.guest) throw new Error("Ticket redemption response missing access_token or guest");
+  const expires_at = Date.now() + Math.max(1, Number(data.expires_in) || 3600) * 1000;
+  writeJson(store, key, { access_token: data.access_token, expires_at, guest: data.guest } satisfies StoredTicketSession);
+  return { access_token: data.access_token, expires_at, guest: data.guest, cleanOrigin };
+}
+
+export const guest = (opts: TicketOptions = {}): GuestProfile | null => readStoredTicketSession(opts)?.guest ?? null;
+
+export function clearTicket(opts: TicketOptions = {}): { ok: true } {
+  const { store, key } = ticketSlot(opts);
+  if (key) writeJson(store, key, null);
+  return { ok: true };
+}
+
+export async function redeemTicket(ticket: string, opts: RedeemTicketOptions = {}): Promise<{ guest: GuestProfile; mind: unknown }> {
+  const g = globalThis as unknown as { iterate?: { redeemTicket?: (t: string, o?: RedeemTicketOptions) => Promise<{ guest: GuestProfile; mind: unknown }> } };
+  if (typeof g.iterate?.redeemTicket === "function" && !opts.fetchImpl && !opts.sessionStore && !opts.locationObj) {
+    return await g.iterate.redeemTicket(ticket, opts);
+  }
+  const exchanged = await exchangeTicket(ticket, opts);
+  return { guest: exchanged.guest, mind: null };
+}
+
+const cleanUrlParams = (loc: LocationLike, hist: HistoryLike | undefined, params: string[]) => {
+  const cleaned = new URL(loc.href);
+  for (const p of params) cleaned.searchParams.delete(p);
+  hist?.replaceState?.(null, "", cleaned.pathname + cleaned.search + cleaned.hash);
+};
+
+export async function handleOAuthCallback(opts: Omit<EnsureTokenOptions, "interactive"> = {}): Promise<{
+  token: string; resource: string; returnTo?: string;
+} | null> {
+  const { storage, flowStorage, fetchImpl, loc, hist } = envOf(opts);
+  if (!loc) return null;
+  const sp = new URL(loc.href).searchParams;
+  const code = sp.get("code"), state = sp.get("state"), oauthError = sp.get("error"), oauthErrorDesc = sp.get("error_description");
+  if (!code && !oauthError) return null;
+
+  const cleanOrigin = cleanOriginOf(opts.controlPlaneOrigin);
+  const resolvedResource = opts.resource || pageOriginOf(loc);
+  const apiResource = `${cleanOrigin}/api`;
+  const primaryKey = flowKey(cleanOrigin, resolvedResource), apiKey = flowKey(cleanOrigin, apiResource);
+  let fKey = primaryKey;
+  let flow = readJson<StoredFlow>(flowStorage, primaryKey) || (!isApiToken(cleanOrigin, resolvedResource) ? readJson<StoredFlow>(storage, primaryKey) : null);
+  if (!flow && resolvedResource !== apiResource) {
+    const apiFlow = readJson<StoredFlow>(flowStorage, apiKey);
+    if (apiFlow) { fKey = apiKey; flow = apiFlow; }
+  }
+
+  if (oauthError) {
+    if (!flow || (state && flow.state && state !== flow.state)) return null;
+    writeJson(flowStorage, fKey, null);
+    writeJson(storage, fKey, null);
+    if (oauthError === "invalid_client" && flow.redirectUri) writeJson(storage, clientKey(cleanOrigin, flow.redirectUri), null);
+    cleanUrlParams(loc, hist, ["error", "error_description", "state"]);
+    throw new Error(`OAuth sign-in error: ${oauthErrorDesc || oauthError}`);
+  }
+  if (!code || !state || !flow || flow.state !== state || !flow.verifier || !flow.clientId || !flow.redirectUri) return null;
+
+  writeJson(flowStorage, fKey, null);
+  writeJson(storage, fKey, null);
+  const flowResource = flow.resource || resolvedResource;
+  const tokenRes = await fetchImpl(flow.tokenEndpoint || `${cleanOrigin}/oauth2/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code", code, redirect_uri: flow.redirectUri,
+      client_id: flow.clientId, code_verifier: flow.verifier, resource: flowResource,
+    }),
+  });
+  if (!tokenRes.ok) {
+    const errText = await tokenRes.text();
+    if (errText.includes("invalid_client")) writeJson(storage, clientKey(cleanOrigin, flow.redirectUri), null);
+    throw new Error(`OAuth token exchange failed (${tokenRes.status}): ${errText}`);
+  }
+  const tokens = (await tokenRes.json()) as { access_token?: string; refresh_token?: string; expires_in?: number };
+  if (!tokens?.access_token) throw new Error("OAuth token response missing access_token");
+
+  const flowScope = flow.scope || (flowResource === apiResource ? "iterate" : "identity");
+  writeStoredToken(cleanOrigin, flowResource, {
+    access_token: tokens.access_token, refresh_token: tokens.refresh_token || "", client_id: flow.clientId,
+    expires_at: Date.now() + Math.max(60, Number(tokens.expires_in) || 3600) * 1000, resource: flowResource, scope: flowScope,
+  }, storage, flowStorage, flowScope);
+
+  const targetReturn = flow.returnTo?.startsWith("/") ? flow.returnTo : "";
+  if (targetReturn) hist?.replaceState?.(null, "", targetReturn);
+  else cleanUrlParams(loc, hist, ["code", "state"]);
+  return { token: tokens.access_token, resource: flowResource, returnTo: targetReturn || undefined };
+}
+
+export async function ensureApiToken(opts: EnsureTokenOptions = {}): Promise<{ token: string; resource: string; returnTo?: string } | null> {
+  const { storage, flowStorage, fetchImpl, loc, hist } = envOf(opts);
+  const cleanOrigin = cleanOriginOf(opts.controlPlaneOrigin);
+  const resolvedResource = opts.resource || `${cleanOrigin}/api`;
+  const resolvedScope = opts.scope || (resolvedResource === `${cleanOrigin}/api` ? "iterate" : "identity");
+
+  if (loc) {
+    const done = await handleOAuthCallback({ controlPlaneOrigin: cleanOrigin, resource: resolvedResource, storage, flowStorage, fetchImpl, locationObj: loc, historyObj: hist });
+    if (done) return done;
+  }
+
+  const cached = readStoredToken(cleanOrigin, resolvedResource, storage, flowStorage, resolvedScope);
+  if (cached?.access_token && Number(cached.expires_at) > Date.now() + 30_000) {
+    return { token: cached.access_token, resource: resolvedResource };
+  }
+
+  if (!isApiToken(cleanOrigin, resolvedResource, resolvedScope) && cached?.refresh_token && cached.client_id) {
+    try {
+      const refreshRes = await fetchImpl(`${cleanOrigin}/oauth2/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: cached.refresh_token, client_id: cached.client_id, resource: resolvedResource }),
+      });
+      if (refreshRes.ok) {
+        const refreshed = (await refreshRes.json()) as { access_token?: string; refresh_token?: string; expires_in?: number };
+        if (refreshed?.access_token) {
+          writeStoredToken(cleanOrigin, resolvedResource, {
+            access_token: refreshed.access_token, refresh_token: refreshed.refresh_token || cached.refresh_token,
+            client_id: cached.client_id, expires_at: Date.now() + Math.max(60, Number(refreshed.expires_in) || 3600) * 1000,
+            resource: resolvedResource, scope: resolvedScope,
+          }, storage, flowStorage, resolvedScope);
+          return { token: refreshed.access_token, resource: resolvedResource };
+        }
+      }
+      if (refreshRes.status === 400 || refreshRes.status === 401) {
+        const errText = await refreshRes.text().catch(() => "");
+        writeStoredToken(cleanOrigin, resolvedResource, null, storage, flowStorage, resolvedScope);
+        if (errText.includes("invalid_client") && loc) {
+          writeJson(storage, clientKey(cleanOrigin, opts.redirectUri || `${pageOriginOf(loc)}/`), null);
+        }
+      }
+    } catch {}
+  }
+
+  if (opts.interactive === false || !loc) return null;
+
+  const metaRes = await fetchImpl(`${cleanOrigin}/.well-known/oauth-authorization-server`);
+  if (!metaRes.ok) throw new Error(`OAuth metadata discovery failed (${metaRes.status})`);
+  const meta = (await metaRes.json()) as { authorization_endpoint?: string; token_endpoint?: string; registration_endpoint?: string };
+  if (!meta.authorization_endpoint || !meta.token_endpoint || !meta.registration_endpoint) {
+    throw new Error("OAuth metadata missing required endpoints");
+  }
+
+  // Pin redirect_uri to `${origin}/` unless explicitly overridden (one client per origin).
+  const resolvedRedirectUri = opts.redirectUri || `${pageOriginOf(loc)}/`;
+  const cKey = clientKey(cleanOrigin, resolvedRedirectUri);
+  let savedClient = readJson<{ clientId?: string }>(storage, cKey);
+  if (!savedClient?.clientId) {
+    const label = opts.clientName || (typeof document !== "undefined" && document.title) || loc.hostname || "Iterate App";
+    const regRes = await fetchImpl(meta.registration_endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        client_name: label, redirect_uris: [resolvedRedirectUri],
+        grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none",
+      }),
+    });
+    if (!regRes.ok) throw new Error(`OAuth client registration failed (${regRes.status}): ${await regRes.text()}`);
+    const reg = (await regRes.json()) as { client_id?: string };
+    if (!reg?.client_id) throw new Error("OAuth registration missing client_id");
+    savedClient = { clientId: reg.client_id };
+    writeJson(storage, cKey, savedClient);
+  }
+
+  const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
+  const challenge = base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
+  const state = base64url(crypto.getRandomValues(new Uint8Array(16)));
+  const returnTo = opts.returnTo?.startsWith("/") ? opts.returnTo : `${loc.pathname}${loc.search}${loc.hash}`;
+  const fKey = flowKey(cleanOrigin, resolvedResource);
+  const flowRecord: StoredFlow = {
+    clientId: savedClient.clientId, redirectUri: resolvedRedirectUri, tokenEndpoint: meta.token_endpoint,
+    verifier, state, resource: resolvedResource, scope: resolvedScope, returnTo,
+  };
+  writeJson(flowStorage, fKey, flowRecord);
+  if (!flowStorage && !isApiToken(cleanOrigin, resolvedResource, resolvedScope)) writeJson(storage, fKey, flowRecord);
+
+  const authParams = new URLSearchParams({
+    response_type: "code", client_id: savedClient.clientId!, redirect_uri: resolvedRedirectUri,
+    scope: resolvedScope, state, code_challenge: challenge, code_challenge_method: "S256", resource: resolvedResource,
+  });
+  if (opts.prompt) authParams.set("prompt", opts.prompt);
+  loc.assign(`${meta.authorization_endpoint}?${authParams.toString()}`);
+  return null;
+}
+
+export async function signIn(opts: SignInOptions = {}): Promise<void> {
+  const loc = opts.locationObj ?? defaultLoc();
+  if (!loc) throw new Error("signIn() requires a browser location");
+  const pageOrigin = pageOriginOf(loc);
+  await ensureApiToken({
+    ...opts, locationObj: loc, resource: opts.resource || pageOrigin,
+    scope: opts.scope ?? "identity", redirectUri: opts.redirectUri || `${pageOrigin}/`, interactive: true,
+  });
+}
+
+export async function getToken(opts: Omit<EnsureTokenOptions, "interactive"> = {}): Promise<string | null> {
+  const loc = opts.locationObj ?? defaultLoc();
+  const res = await ensureApiToken({ ...opts, locationObj: loc, resource: opts.resource || pageOriginOf(loc), scope: opts.scope ?? "identity", interactive: false });
+  return res?.token || null;
+}
+
+export async function getUser(opts: Omit<EnsureTokenOptions, "interactive"> = {}): Promise<UserInfo | null> {
+  const { storage, flowStorage, fetchImpl, loc, hist } = envOf(opts);
+  const cleanOrigin = cleanOriginOf(opts.controlPlaneOrigin);
+  const resolvedResource = opts.resource || pageOriginOf(loc);
+  if (!resolvedResource) return null;
+  const token = await getToken({ controlPlaneOrigin: cleanOrigin, resource: resolvedResource, storage, flowStorage, fetchImpl, locationObj: loc, historyObj: hist });
+  if (!token) return null;
+  const res = await fetchImpl(`${cleanOrigin}/oauth2/userinfo?resource=${encodeURIComponent(resolvedResource)}`, { headers: { authorization: `Bearer ${token}` } });
+  if (res.status === 401 || res.status === 403) { writeStoredToken(cleanOrigin, resolvedResource, null, storage, flowStorage); return null; }
+  if (!res.ok) return null;
+  const body = (await res.json().catch(() => null)) as UserInfo | null;
+  return body && typeof body.userId === "string" ? body : null;
+}
+
+export async function signOut(opts: Pick<EnsureTokenOptions, "controlPlaneOrigin" | "resource" | "storage" | "flowStorage" | "fetchImpl"> = {}): Promise<{ ok: true }> {
+  const { storage, flowStorage, fetchImpl } = envOf(opts);
+  const cleanOrigin = cleanOriginOf(opts.controlPlaneOrigin);
+  const resolvedResource = opts.resource || pageOriginOf(defaultLoc());
+  if (!resolvedResource) return { ok: true };
+  const cached = readStoredToken(cleanOrigin, resolvedResource, storage, flowStorage);
+  writeStoredToken(cleanOrigin, resolvedResource, null, storage, flowStorage);
+  const revokeToken = cached?.refresh_token || cached?.access_token;
+  if (revokeToken && cached?.client_id) {
+    await fetchImpl(`${cleanOrigin}/oauth2/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token: revokeToken, client_id: cached.client_id }),
+    }).catch(() => {});
+  }
+  return { ok: true };
+}
+
+export function createPageActor() {
+  const provided = new Map<string, unknown>();
+  const watchers = new Set<(names: string[]) => void>();
+  const waiters = new Map<string, Set<(target: unknown) => void>>();
+  const names = () => [...provided.keys()];
+
+  class PageActor extends RpcTarget {
+    itxLivenessProbe() { return true; }
+    capabilities() { return names(); }
+    get(name: string) { return provided.get(name) ?? null; }
+    when(name: string): Promise<unknown> {
+      if (provided.has(name)) return Promise.resolve(provided.get(name));
+      return new Promise((resolve) => {
+        let set = waiters.get(name);
+        if (!set) waiters.set(name, (set = new Set()));
+        set.add(resolve);
+      });
+    }
+    watch(onChange: (names: string[]) => void) {
+      watchers.add(onChange);
+      try { onChange(names()); } catch {}
+      return { dispose: () => { watchers.delete(onChange); } };
+    }
+  }
+
+  return {
+    actor: new PageActor(),
+    provide<T>(name: string, target: T): T {
+      provided.set(name, target);
+      const pending = waiters.get(name);
+      if (pending) {
+        waiters.delete(name);
+        for (const resolve of pending) { try { resolve(target); } catch {} }
+      }
+      const list = names();
+      for (const fn of watchers) { try { fn(list); } catch {} }
+      return target;
+    },
+  };
+}
+
+function installGlobalIterateFacade() {
+  const g = globalThis as unknown as AnyRecord;
+  if (g.iterate) return g.iterate;
+
+  const { actor, provide } = createPageActor();
+  const connectionWatchers = new Set<(snap: ConnectionSnapshot) => void>();
+  let activeController: ReconnectingRpcController | null = null;
+  let activeCaps: { mind: unknown; session: ReconnectingRpcController } | null = null;
+  let stopWatch: (() => void) | null = null;
+  let connectPromise: Promise<{ caps: AnyRecord; actor: typeof actor; controller: ReconnectingRpcController }> | null = null;
+  let connectGen = 0;
+  const idle: ConnectionSnapshot = Object.freeze({ epoch: 0, state: "opening" });
+
+  const notifyWatchers = () => {
+    const snap = activeController?.session.get() ?? idle;
+    for (const fn of [...connectionWatchers]) { try { fn(snap); } catch {} }
+  };
+
+  function disconnect() {
+    connectGen += 1;
+    try { stopWatch?.(); } catch {}
+    try { activeController?.dispose(); } catch {}
+    stopWatch = activeController = activeCaps = connectPromise = null;
+    notifyWatchers();
+  }
+
+  async function openConnection(myGen: number, opts: ConnectOpts = {}) {
+    const wsUrl = opts.url || apiWsUrl || defaultApiWsUrl(defaultLoc());
+    const effectiveCpOrigin = sdkOrigin || (() => {
+      try { const u = new URL(wsUrl); return `${u.protocol === "ws:" ? "http:" : "https:"}//${u.host}`; } catch { return ""; }
+    })();
+    const resolveToken = opts.resolveToken ?? (async () => {
+      if (opts.token) return opts.token;
+      if (effectiveCpOrigin && defaultLoc()) {
+        const oauthToken = await getToken({ controlPlaneOrigin: effectiveCpOrigin }).catch(() => null);
+        if (oauthToken) return oauthToken;
+        const ticketSession = readStoredTicketSession({ controlPlaneOrigin: effectiveCpOrigin });
+        if (ticketSession?.access_token) return ticketSession.access_token;
+      }
+      return undefined;
+    });
+
+    let lastUsedToken = await resolveToken(), reauthAttempted = false;
+    if (myGen !== connectGen) return connectPromise ?? { caps: activeCaps || {}, actor, controller: activeController! };
+
+    const controller = createReconnectingRpcSession({
+      url: wsUrl,
+      localMain: actor,
+      createRpcSession: (ws, local) => newWebSocketRpcSession(ws as unknown as WebSocket, local),
+      enter: async (rpc) => {
+        const currentToken = await resolveToken();
+        lastUsedToken = currentToken;
+        const root = rpc as { authenticate(t?: string): { mind: unknown } & PromiseLike<unknown> };
+        const authCall = currentToken ? root.authenticate(currentToken) : root.authenticate();
+        return { main: authCall.mind, verify: Promise.resolve(authCall).then(() => { reauthAttempted = false; }) };
+      },
+      heartbeat: async (rpc) => {
+        const root = rpc as { about?: () => Promise<unknown> };
+        if (typeof root.about === "function") await root.about();
+      },
+      onAuthEnded: opts.onAuthEnded ?? (async () => {
+        if (lastUsedToken?.startsWith("itgs_")) {
+          if (effectiveCpOrigin) clearTicket({ controlPlaneOrigin: effectiveCpOrigin });
+          return false;
+        }
+        if (opts.token) return false;
+        if (!lastUsedToken) { if (reauthAttempted) return false; reauthAttempted = true; return true; }
+        const storage = defaultLocal(), origin = pageOriginOf(defaultLoc());
+        if (effectiveCpOrigin && storage && origin) {
+          const tKey = tokenKey(cleanOriginOf(effectiveCpOrigin), origin);
+          const cached = readJson<StoredToken>(storage, tKey);
+          if (cached?.refresh_token) {
+            writeJson(storage, tKey, { ...cached, expires_at: 0 });
+            return Boolean(await getToken({ controlPlaneOrigin: effectiveCpOrigin }).catch(() => null));
+          }
+          writeJson(storage, tKey, null);
+        }
+        return false;
+      }),
+    });
+    if (myGen !== connectGen) {
+      try { controller.dispose(); } catch {}
+      return connectPromise ?? { caps: activeCaps || {}, actor, controller: activeController! };
+    }
+    activeController = controller;
+    activeCaps = { mind: controller.itx, session: controller };
+    stopWatch = controller.session.watch(notifyWatchers);
+    notifyWatchers();
+    return { caps: activeCaps, actor, controller };
+  }
+
+  const facade = {
+    origin: sdkOrigin, sdkUrl: sdkModuleUrl, apiWsUrl, capnweb, createReconnectingRpcSession,
+    ITX_SESSION, itxSessionOf, RpcTarget, RpcStub, newMessagePortRpcSession,
+    get caps() { return activeCaps; },
+    get mind() { return activeCaps?.mind ?? null; },
+    get actor() { return actor; },
+    get connection(): ConnectionSnapshot { return activeController?.session.get() ?? idle; },
+    getState: () => activeController?.getState() ?? null,
+    onConnectionChange(fn: (snap: ConnectionSnapshot) => void) {
+      connectionWatchers.add(fn);
+      try { fn(activeController?.session.get() ?? idle); } catch {}
+      return () => { connectionWatchers.delete(fn); };
+    },
+    reconnect: () => activeController?.retry(),
+    disconnect,
+    ready: () => (connectPromise ??= openConnection(++connectGen)),
+    connect(opts: ConnectOpts = {}) {
+      if (!connectPromise || opts.token || opts.url || opts.resolveToken) {
+        if (activeController || connectPromise) disconnect();
+        connectPromise = openConnection(++connectGen, opts);
+      }
+      return connectPromise;
+    },
+    ensureApiToken, signIn, getToken, user: getUser, handleCallback: handleOAuthCallback, guest, provide,
+    async signOut(opts?: Pick<EnsureTokenOptions, "controlPlaneOrigin" | "resource" | "storage" | "flowStorage" | "fetchImpl">) {
+      disconnect();
+      return await signOut(opts);
+    },
+    async redeemTicket(ticket: string, opts?: RedeemTicketOptions) {
+      const exchanged = await exchangeTicket(ticket, opts);
+      const connected = await facade.connect({ token: exchanged.access_token, url: `${exchanged.cleanOrigin.replace(/^http/i, "ws")}/api` });
+      return { guest: exchanged.guest, mind: connected.caps.mind };
+    },
+    clearTicket(opts?: TicketOptions) {
+      disconnect();
+      return clearTicket(opts);
+    },
+  };
+
+  Object.defineProperty(globalThis, "iterate", { value: facade, writable: false, configurable: true });
+  return facade;
+}
+
+const isSrcdocIframe =
+  typeof window !== "undefined" && typeof location !== "undefined" &&
+  (location.href === "about:srcdoc" || location.protocol === "about:") && window.self !== window.top;
+
+if (typeof document !== "undefined" && !isSrcdocIframe) installGlobalIterateFacade();

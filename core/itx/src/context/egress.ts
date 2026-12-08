@@ -1,5 +1,4 @@
 import { ITERATE_CAUSE_HEADER } from "iterate/lib";
-import { ITERATE_SERVE_TOKEN_HEADER } from "iterate/mind-ingress";
 import { parseCause, causeHeader, refuseActPastLimit, type Cause } from "../cause.ts";
 import { itxHost } from "../host.ts";
 import { FETCH_UPGRADE_RESUMABLE_HEADER } from "./fetch-upgrade.ts";
@@ -19,7 +18,6 @@ export function egress(
   stampCallerHeaders(headers, null);
   for (const name of Object.keys(itxHost().loadedCodeRequestHeaders?.() || {}))
     headers.delete(name);
-  headers.delete(ITERATE_SERVE_TOKEN_HEADER);
   if (cause) headers.set(ITERATE_CAUSE_HEADER, causeHeader(cause, new URL(request.url).hostname));
   headers.delete(FETCH_UPGRADE_RESUMABLE_HEADER);
   if (!headers.has("user-agent")) headers.set("user-agent", "iterate");

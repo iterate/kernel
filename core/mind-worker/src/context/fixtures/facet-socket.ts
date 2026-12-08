@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { defineItxHost, sessionContext } from "core-itx";
+import { defineItxHost, serveHostRequest, sessionContext } from "core-itx";
 import type { IterateContextDurableObject } from "core-itx";
 import { z } from "zod";
 
@@ -16,6 +16,7 @@ const bindings = () => env as unknown as Env;
 const FACET_CODE = `
 import { RpcTarget } from "cloudflare:workers";
 export class PushFacet extends RpcTarget {
+  static acceptsEdgeSockets = true;
   #caps;
   constructor(caps) {
     super();
@@ -27,12 +28,21 @@ export class PushFacet extends RpcTarget {
       return new Response("upgrade required", { status: 426 });
     }
     const pair = new WebSocketPair();
+    const meta = request.headers.get("x-iterate-facet-socket-meta");
     this.#caps.acceptWebSocket(pair[1], ["watch"]);
-    pair[1].serializeAttachment({ prefix: "" });
+    pair[1].serializeAttachment({ prefix: "", meta });
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
   webSocketMessage(ws, raw) {
+    if (typeof raw !== "string") {
+      ws.send(raw);
+      return;
+    }
     const msg = JSON.parse(String(raw));
+    if (msg.echoMeta) {
+      ws.send(JSON.stringify({ meta: ws.deserializeAttachment()?.meta ?? null }));
+      return;
+    }
     if (msg.prefix) {
       ws.serializeAttachment({ prefix: msg.prefix });
       ws.send(JSON.stringify({ subscribed: msg.prefix }));
@@ -56,6 +66,9 @@ export class PushFacet extends RpcTarget {
   catchUpFromLog() {}
   sockets() { return this.#caps.getWebSockets("watch").length; }
 }
+export class ClosedFacet extends RpcTarget {
+  fetch() { return new Response("should not be reached from edge", { status: 200 }); }
+}
 `;
 
 defineItxHost({
@@ -77,7 +90,7 @@ defineItxHost({
             modules: {
               ...files,
               "__sdk__.js": bindings().SDK,
-              "__host__.js": `import * as code from "./${entry}"; import { hosts } from "./__sdk__.js"; export const { Stateless, Stateful } = hosts(code);`,
+              "__host__.js": `import * as code from "./${entry}"; import { hosts } from "./__sdk__.js"; export const { Stateless, Stateful } = hosts(code); export default Stateless;`,
             },
             globalOutbound: null,
           })),
@@ -104,6 +117,11 @@ export default {
         "events.iterate.com/itx/context-summary-updated",
         "events.iterate.com/itx/context-awake-changed",
       ],
+    });
+    await root.cd("/awake").processors.enable("closed", {
+      ...spec,
+      className: "ClosedFacet",
+      consumes: [],
     });
     await root.append({
       type: "events.iterate.com/itx/rewrite-rule-configured",
@@ -161,6 +179,94 @@ export default {
     await new Promise((r) => setTimeout(r, 50));
     const socketsAfterClose = await root.invoke(["itx", "watcher", ["sockets"]]);
 
-    return Response.json({ alphaMsgs, betaMsgs, socketsBeforeClose, socketsAfterClose });
+    // Also prove edge WebSocket handoff security: opted-in facet succeeds (101), non-opted-in facet refused (403)
+    const APP_CODE = `
+      export default () => ({
+        fetch(request) {
+          const url = new URL(request.url);
+          const facet = url.searchParams.get("facet") || "push";
+          const token = request.headers.get("x-iterate-serve-token");
+          return new Response("upgrade", {
+            status: 426,
+            headers: {
+              upgrade: "websocket",
+              "x-iterate-serve": "facet-socket",
+              "x-iterate-serve-token": token || "",
+              "x-iterate-serve-context": "/awake",
+              "x-iterate-serve-facet": facet,
+              "x-iterate-serve-meta": JSON.stringify({ leg: "phone:abc" }),
+            },
+          });
+        },
+      });
+    `;
+    await root.append({
+      type: "events.iterate.com/itx/rewrite-rule-configured",
+      payload: {
+        match: "itx.edgeApp",
+        target: ["itx", "workers", ["get", { source: { "app.js": APP_CODE }, mainModule: "app.js", cacheKey: "edge-app-v1" }]],
+      },
+    });
+    await root.append({
+      type: "events.iterate.com/itx/ingress-configured",
+      payload: { target: ["itx", "edgeApp"] },
+    });
+    const edgeReq = new Request("https://media.example/ws/tok", {
+      headers: {
+        Upgrade: "websocket",
+        "x-iterate-facet-socket-meta": JSON.stringify({ leg: "spoofed" }),
+      },
+    });
+    const edgeRes = await serveHostRequest({
+      ctx,
+      request: edgeReq,
+      caller: { principal: null },
+    });
+    let edgeMeta: string | null = null;
+    let edgeBinaryLen = 0;
+    if (edgeRes.status === 101 && edgeRes.webSocket) {
+      const ews = edgeRes.webSocket;
+      ews.accept();
+      const got = new Promise<void>((resolve) => {
+        ews.addEventListener("message", (ev) => {
+          if (typeof ev.data === "string") {
+            edgeMeta = (JSON.parse(ev.data) as { meta?: string | null }).meta ?? null;
+          } else {
+            edgeBinaryLen =
+              ev.data instanceof ArrayBuffer
+                ? ev.data.byteLength
+                : ev.data instanceof Blob
+                  ? ev.data.size
+                  : ArrayBuffer.isView(ev.data)
+                    ? ev.data.byteLength
+                    : 0;
+            resolve();
+          }
+        });
+      });
+      ews.send(JSON.stringify({ echoMeta: true }));
+      ews.send(new Uint8Array([1, 2, 3, 4]).buffer);
+      await got;
+      ews.close(1000, "done");
+    }
+
+    const deniedRes = await serveHostRequest({
+      ctx,
+      request: new Request("https://media.example/ws/tok?facet=closed", {
+        headers: { Upgrade: "websocket" },
+      }),
+      caller: { principal: null },
+    });
+
+    return Response.json({
+      alphaMsgs,
+      betaMsgs,
+      socketsBeforeClose,
+      socketsAfterClose,
+      edgeStatus: edgeRes.status,
+      edgeDeniedStatus: deniedRes.status,
+      edgeMeta,
+      edgeBinaryLen,
+    });
   },
 };

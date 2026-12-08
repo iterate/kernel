@@ -5,7 +5,7 @@ import { isHostOnlyCookiePair } from "iterate/secret-placeholder";
 import type { AuthService } from "iterate/workers";
 import { expect, test } from "vitest";
 import { boundaryResponse, type MindTransport } from "./http.ts";
-import { PLATFORM_COOKIE_NAMES, sessionTokenOf } from "./session-cookies.ts";
+import { appCookiesOf, PLATFORM_COOKIE_NAMES } from "./session-cookies.ts";
 
 const PLACEHOLDER = 'getSecret("/secrets/openai")';
 
@@ -110,18 +110,14 @@ test("the fallback keeps a __Host- pair alone, which no other hostname can set, 
     expect(isHostOnlyCookiePair(pair)).toBe(false);
 });
 
-test("a non-breaking space before __Host- is another name on the wire: it is no __Host- pair and no session; space and tab around a pair are trimmed", () => {
+test("a non-breaking space before __Host- is another name on the wire: it is no __Host- pair; space and tab around a pair are trimmed", () => {
   const nbsp = "\u00a0";
   expect(isHostOnlyCookiePair(`${nbsp}__Host-iterate-session=v`)).toBe(false);
   expect(isHostOnlyCookiePair(" \t__Host-iterate-session=v")).toBe(true);
-  const planted = new Request("https://app.example.com/", {
-    headers: { cookie: `${nbsp}__Host-iterate-session=planted` },
-  });
-  expect(sessionTokenOf(planted)).toBe(null);
-  const own = new Request("https://app.example.com/", {
-    headers: { cookie: "app=1;\t__Host-iterate-session=own " },
-  });
-  expect(sessionTokenOf(own)).toBe("own");
+  expect(appCookiesOf("app=1;\t__Host-iterate-session=own ")).toBe("app=1");
+  expect(appCookiesOf(`${nbsp}__Host-iterate-session=planted`)).toBe(
+    `${nbsp}__Host-iterate-session=planted`,
+  );
 });
 
 test("on the control plane the auth Worker's session survives a split placeholder beside it; two __Host- pairs a host planted itself leave no cookie", async () => {
@@ -140,20 +136,22 @@ test("on the control plane the auth Worker's session survives a split placeholde
   expect(own.reachedAuth[0]).not.toHaveProperty("cookie");
 });
 
-test("a planted cookie never signs a member out: when what is left still names a secret, only the __Host- pairs that name none stay", async () => {
-  const session = "__Host-iterate-session=member-token";
+test("a planted cookie never interferes with bearer auth: reserved __Host- pairs are stripped while bearer authentication stays stamped", async () => {
+  const session = "__Host-iterate-session=stale-cookie";
   for (const [cookie, arrives] of [
     // one planted pair goes alone, as before
     [`${session}; app=kept; tossed=${PLACEHOLDER}`, "app=kept"],
     // a placeholder split over two planted pairs
     [`${session}; app=kept; x=getSecret("/secrets/openai", { field: "a;b" })`, undefined],
-    // a planted Basic form, which names a secret once the session is out
+    // a planted Basic form, which names a secret once the reserved cookie is out
     [`Basic ${btoa(`u:${PLACEHOLDER}`)}; ${session}`, undefined],
   ] as const) {
     const stack = stackOf({ member: true });
-    await stack.answered("https://app.example.com/", { headers: { cookie } });
+    await stack.answered("https://app.example.com/", {
+      headers: { cookie, authorization: "Bearer member-token" },
+    });
     expect({ cookie, arrives: stack.reached[0]?.headers.cookie }).toEqual({ cookie, arrives });
-    // the member is still signed in, by their own session alone
+    // the member is signed in by their bearer token alone
     expect(stack.reached[0]?.headers).toHaveProperty("x-itx-principal");
     expect(stack).toMatchObject({ tokens: ["member-token"] });
   }

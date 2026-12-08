@@ -160,7 +160,7 @@ test("member pages are never stored in the edge cache and a visitor never gets a
 
   // 1. Member loads page first: MUST NOT enter edge cache.
   const memberRes = await boundaryResponse(
-    new Request("https://blog.mind.example/", { headers: { cookie: "__Host-iterate-session=member-tok" } }),
+    new Request("https://blog.mind.example/", { headers: { authorization: "Bearer member-tok" } }),
     env,
     ctx,
     mind,
@@ -184,7 +184,7 @@ test("member pages are never stored in the edge cache and a visitor never gets a
 
   // 3. Member loads page again while public cache is warm: MUST NOT get visitor's cached HTML.
   const memberAgain = await boundaryResponse(
-    new Request("https://blog.mind.example/", { headers: { cookie: "__Host-iterate-session=member-tok" } }),
+    new Request("https://blog.mind.example/", { headers: { authorization: "Bearer member-tok" } }),
     env,
     ctx,
     mind,
@@ -203,7 +203,7 @@ test("member pages are never stored in the edge cache and a visitor never gets a
     }),
   );
   await boundaryResponse(
-    new Request("https://dash.mind.example/", { headers: { cookie: "__Host-iterate-session=member-tok" } }),
+    new Request("https://dash.mind.example/", { headers: { authorization: "Bearer member-tok" } }),
     h2.env,
     h2.ctx,
     h2.mind,

@@ -1,6 +1,7 @@
 import type { ActRule, GateAnswer } from "./acts.ts";
 import type {
   ControlPlaneSessionApi,
+  GoldenTicket,
   SecretBodyField,
   SecretOperation,
   SecretProxy,
@@ -9,15 +10,31 @@ import type {
   TelemetryRows,
 } from "./api.ts";
 import type { Facts } from "./facts.ts";
-import type { Lender, Principal, SignInMethod } from "./principal.ts";
+import type { Lender, Person, Principal, SignInMethod } from "./principal.ts";
 import type { Envelope, Statement } from "./signed.ts";
 import type { StreamEvent, StreamEventInput } from "./stream/processor.ts";
 
-export type ApiCaller = { principal: Principal; grant?: string } | { lender: Lender };
+/** A person (or anonymous visitor, `person: null`) reaching the mind through `PersonRoot`:
+ *  `member` says whether they are a member of this mind, and `via` is the verified origin hostname
+ *  they dialled from (or null when unverified/none). */
+export type PersonApiCaller = {
+  person: Person | null;
+  member: boolean;
+  via: string | null;
+  ticket?: GoldenTicket;
+};
+
+export type ApiCaller =
+  | { principal: Principal; grant?: string }
+  | { lender: Lender }
+  | PersonApiCaller;
 
 export interface MindTarget {
   fetch(request: Request): Promise<Response>;
   api(who: ApiCaller): unknown;
+  verifyTicketSession?(
+    token: string,
+  ): Promise<{ person: Person; ticket: GoldenTicket; endsAt: number } | null>;
   append(path: string, events: StreamEventInput[], fromAuth?: boolean): Promise<void>;
   receiveEmail(mail: ReceivedEmail): Promise<{ offset: number } | void>;
   emailForwardRequest(wait: {
@@ -104,16 +121,6 @@ export const MIND_TAKEN_OVER_CLOSE_CODE = 4001;
 export interface AuthService {
   fetch(request: Request): Promise<Response>;
   whoIs(token: string, resource: string): Promise<TokenIdentity | null>;
-  hostClient(host: string): Promise<string>;
-  hostSession(input: {
-    code: string;
-    verifier: string;
-    origin: string;
-  }): Promise<{ token: string; expiresIn: number } | null>;
-  guestSession(input: { origin: string; address: string | null }): Promise<
-    | { token: string; expiresIn: number; facts: Facts }
-    | { refused: "host" | "rate" | "session-rate"; facts: Facts }
-  >;
   isMember(email: string): Promise<boolean>;
   memberList(): Promise<{ userId: string; email: string }[]>;
   browserSession(cookie: string | null): Promise<{
@@ -181,13 +188,6 @@ export type Verified =
       statement: Statement;
     }
   | { refused: string };
-
-export const HOST_SESSION_PREFIX = "/.iterate/";
-
-export const HOST_CODE_BEGIN_PATH = `${HOST_SESSION_PREFIX}host-code/begin`;
-export const HOST_CODE_PATH = `${HOST_SESSION_PREFIX}host-code`;
-export const ISSUER_HOST_CODE_PATH = "/host-code";
-export const GUEST_SESSION_PATH = `${HOST_SESSION_PREFIX}guest`;
 
 export type SecretAnswer<T> = { result: T; facts: Facts };
 

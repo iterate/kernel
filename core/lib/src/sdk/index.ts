@@ -1,5 +1,6 @@
 import { DurableObject, RpcTarget } from "cloudflare:workers";
 import type {
+  GoldenTicket,
   InstalledAppRoots,
   IterateContextApi,
   IterateContextApiWith,
@@ -23,6 +24,7 @@ import {
   currentOnBehalfOf,
   walkUnderCause,
   type OnBehalfOf,
+  type PersonAsked,
   type RpcSteps,
 } from "./call-with-cause.ts";
 import { itxScope } from "./itx-scope.ts";
@@ -37,14 +39,7 @@ export type McpClient = {
 };
 export { auth };
 export { itxScope };
-export type { OnBehalfOf };
-
-export type ShareOpened = {
-  args: unknown;
-  person: Principal;
-  share: string;
-  itx: ItxEntrypointService;
-};
+export type { GoldenTicket, OnBehalfOf, PersonAsked };
 
 export function callerPath(): string {
   const path = currentCallerPath();

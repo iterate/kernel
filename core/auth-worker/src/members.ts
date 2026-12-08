@@ -279,9 +279,7 @@ async function accessOfMembers(
   const members: { email: string; clients: ClientWithAccess[] }[] = [];
   for (const person of results) {
     if (!(await isMember(env, person.email))) continue;
-    const clients = (await sessionsByClientOf(env, person.id, "all")).filter(
-      (client) => !client.host,
-    );
+    const clients = await sessionsByClientOf(env, person.id, "all");
     if (clients.length) members.push({ email: person.email, clients });
   }
   return members;

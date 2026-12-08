@@ -138,18 +138,10 @@ test("a guest passes no guard that did not ask for guests: a name, no address, n
   const request = workerRequest("GET", { "x-itx-person": JSON.stringify(stamp) });
   expect(auth.person(request)).toBeNull();
   expect(auth.requirePerson(request)).toMatchObject({ status: 403 });
-  expect(auth.personItx(request, "/agents/a")).toMatchObject({ status: 403 });
   expect(auth.require(request)).toMatchObject({ status: 401 });
   // a route that takes guests says so at its call
   expect(auth.person(request, { guests: true })).toEqual(stamp);
   expect(auth.requirePerson(request, { guests: true })).toBeNull();
-  expect(
-    auth.personItx(
-      workerRequest("GET", { upgrade: "websocket", "x-itx-person": JSON.stringify(stamp) }),
-      "/agents/a",
-      { guests: true },
-    ),
-  ).toMatchObject({ status: 426 });
 });
 
 // A member's passkey session counts at every app: at a route that takes guests, a member is the
@@ -206,23 +198,6 @@ test("a member of another mind passes no guard that did not ask for minds", () =
     ).toThrow();
 });
 
-// The way to a person's own mind: to the issuer at the control-plane hostname, back to this URL
-// without its `mind` parameter, where the route then answers the sign-in challenge.
-test("mindSignIn sends the person to the issuer's way, and back to the page without mind=", () => {
-  const request = new Request("https://cloud.example.com/mind?mind=x&tab=credit", {
-    headers: { "x-iterate-control-plane-hostname": "iterate.example.com" },
-  });
-  const answer = auth.mindSignIn(request, " Iterate.Other.Example ");
-  expect(answer).toMatchObject({ status: 302 });
-  const to = new URL(answer.headers.get("location")!);
-  expect([to.origin, to.pathname]).toEqual(["https://iterate.example.com", "/sign-in/mind"]);
-  expect(Object.fromEntries(to.searchParams)).toEqual({
-    mind: "iterate.other.example",
-    next: "https://cloud.example.com/mind?tab=credit",
-  });
-  expect(auth.mindSignIn(request, "not a host")).toMatchObject({ status: 400 });
-});
-
 // What a member's page of the UI kit asks of its app's host: the shell's three /.auth/ answers
 // (its socket is the platform's `/.iterate/itx`), for the mind whose control-plane hostname the boundary stamped. Any other path is the
 // app's. The app here is on a second zone of the mind: its issuer is still the control-plane hostname,
@@ -259,43 +234,6 @@ test("mindZone reads the zone the platform said, and throws on a request it did 
   expect(() => auth.mindZone(at({}))).toThrow("x-iterate-mind-zone");
 });
 
-// A person's view of one context: the app names the context, the platform serves the socket.
-test("personItx asks the platform to serve a signed-in person's socket, rooted at the path", () => {
-  const answer = auth.personItx(
-    workerRequest("GET", { upgrade: "websocket", ...person }),
-    "/agents/a",
-  );
-  expect(answer).toMatchObject({ status: 426 });
-  expect(answer.headers.get("x-iterate-serve")).toBe("person-itx");
-  expect(answer.headers.get("x-iterate-serve-context")).toBe("/agents/a");
-  expect(answer.headers.has("x-iterate-serve-threads")).toBe(false);
-  // the context's threads too, by the same socket, when the app says so
-  const withThreads = auth.personItx(
-    workerRequest("GET", { upgrade: "websocket", ...person }),
-    "/agents/a",
-    { admits: "call", threads: true },
-  );
-  expect(withThreads.headers.get("x-iterate-serve-admits")).toBe("call");
-  expect(withThreads.headers.get("x-iterate-serve-threads")).toBe("1");
-});
-
-test.for<{ name: string; headers: Record<string, string>; status: number }>([
-  { name: "signed out", headers: { upgrade: "websocket" }, status: 401 },
-  {
-    name: "a person from another origin",
-    headers: { upgrade: "websocket", origin: "https://evil.example", ...person },
-    status: 403,
-  },
-])(
-  "personItx refuses $name → $status, and asks the platform for nothing",
-  ({ headers, status }) => {
-    const answer = auth.personItx(workerRequest("GET", headers), "/agents/a");
-    expect(answer).toMatchObject({ status });
-    expect(answer.headers.has("x-iterate-serve")).toBe(false);
-    expect(answer.headers.has("x-iterate-serve-context")).toBe(false);
-  },
-);
-
 // ANOTHER MIND IS NO MEMBER. Its stamp gets the answer that nobody gets, from the member guard
 // and from the member's own `itx`; `auth.principal` names it, for an app that serves other minds.
 const MIND = { actor: "ab".repeat(32), kind: "mind", hostname: "iterate.peer.example" };
@@ -309,64 +247,6 @@ test.for(["GET", "POST"])("a %s stamped with a mind gets the 401 that nobody get
     challenge: mind?.headers.get("WWW-Authenticate"),
   }).toEqual({ status: nobody?.status, challenge: nobody?.headers.get("WWW-Authenticate") });
   expect(mind?.status).toBe(401);
-});
-
-test("an MCP run is handed over for a member alone: the message, and the header that asks", async () => {
-  const message = {
-    jsonrpc: "2.0" as const,
-    id: 7,
-    method: "tools/call" as const,
-    params: { name: "run" as const, arguments: { script: "async (itx) => itx.whoami()" } },
-  };
-  const member = { "x-itx-principal": JSON.stringify({ actor: "user_1", email: "a@example.com" }) };
-  const handed = auth.mcpRun(
-    workerRequest("POST", { ...member, "x-iterate-serve-token": "token-1" }),
-    message,
-  );
-  expect({
-    status: handed.status,
-    serve: handed.headers.get("x-iterate-serve"),
-    token: handed.headers.get("x-iterate-serve-token"),
-    body: await handed.json(),
-  }).toEqual({ status: 200, serve: "mcp-run", token: "token-1", body: message });
-  // nobody, another mind, another site's page, and a page on another host of the same mind
-  // (same-site, so the browser sends the session cookie)
-  for (const headers of [
-    {},
-    byMind,
-    { ...member, origin: "https://evil.example" },
-    { ...member, origin: `https://sibling.${new URL(workerRequest("POST", {}).url).hostname}` },
-  ]) {
-    const refused = auth.mcpRun(
-      workerRequest("POST", { ...headers, "x-iterate-serve-token": "token-1" }),
-      message,
-    );
-    expect(refused.headers.get("x-iterate-serve")).toBeNull();
-    expect(refused.headers.get("x-iterate-serve-token")).toBeNull();
-    expect(refused.status).toBeGreaterThanOrEqual(401);
-  }
-});
-
-test("each answer that asks the platform to serve echoes the token of its request, and none where the request has none", () => {
-  const member = {
-    "x-itx-principal": JSON.stringify({ actor: "user_1", email: "a@example.com" }),
-    "x-itx-person": JSON.stringify({
-      userId: "user_1",
-      email: "a@example.com",
-      name: "a",
-      method: "passkey",
-    }),
-  };
-  const answers = (token: Record<string, string>) => {
-    const request = (path: string, method = "GET") =>
-      new Request(`https://app.example.org${path}`, { method, headers: { ...member, ...token } });
-    return [auth.personItx(request("/socket"), "/agents/a")].map((answer) => [
-      answer.headers.get("x-iterate-serve"),
-      answer.headers.get("x-iterate-serve-token"),
-    ]);
-  };
-  expect(answers({ "x-iterate-serve-token": "token-1" })).toEqual([["person-itx", "token-1"]]);
-  expect(answers({})).toEqual([["person-itx", null]]);
 });
 
 test("auth.principal answers a member, a mind, and nobody", () => {
@@ -399,3 +279,33 @@ test("a request that carries only x-itx-mind is nobody to a reader that knows on
 function workerRequest(method: string, headers: Record<string, string>) {
   return new Request("https://worker.example/x", { method, headers });
 }
+
+test("auth.facetSocket requires a person by default, refuses cross-site browsers even with public:true, and hands off server-to-server upgrades", () => {
+  const unauth = auth.facetSocket(
+    workerRequest("GET", { upgrade: "websocket", "x-iterate-serve-token": "tok-1" }),
+    { path: "/calls/demo", facet: "call" },
+  );
+  expect(unauth.status).toBe(401);
+
+  const crossSitePublic = auth.facetSocket(
+    workerRequest("GET", {
+      upgrade: "websocket",
+      origin: "https://evil.example",
+      "x-iterate-serve-token": "tok-1",
+    }),
+    { path: "/calls/demo", facet: "call", public: true },
+  );
+  expect(crossSitePublic.status).toBe(403);
+
+  const serverToServer = auth.facetSocket(
+    workerRequest("GET", {
+      upgrade: "websocket",
+      "x-iterate-serve-token": "tok-1",
+    }),
+    { path: "/calls/demo", facet: "call", meta: { leg: "phone:abc" }, public: true },
+  );
+  expect(serverToServer.status).toBe(426);
+  expect(serverToServer.headers.get("x-iterate-serve")).toBe("facet-socket");
+  expect(serverToServer.headers.get("x-iterate-serve-token")).toBe("tok-1");
+  expect(serverToServer.headers.get("x-iterate-serve-facet")).toBe("call");
+});

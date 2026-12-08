@@ -4,7 +4,7 @@ import type { Verified } from "iterate/workers";
 import { tokenAudiencesOf } from "../config.ts";
 import { configOf, type Env, issuerOf } from "../env.ts";
 import { personKeyRefusal, verifiedStatement } from "../keys.ts";
-import { authorizationServer, oauthHelpers } from "../oauth.ts";
+import { authorizationServer, oauthHelpers, USERINFO_ENDPOINT } from "../oauth.ts";
 import {
   CALLBACK_PATH,
   DEVICE_AUTHORIZATION_PATH,
@@ -38,6 +38,7 @@ export async function metadataResponse(env: Env, request: Request, ctx: Executio
   return Response.json(
     {
       ...metadata,
+      userinfo_endpoint: `${issuerOf(env)}${USERINFO_ENDPOINT}`,
       device_authorization_endpoint: `${issuerOf(env)}${DEVICE_AUTHORIZATION_PATH}`,
       grant_types_supported: [...grants, DEVICE_CODE_GRANT],
     },

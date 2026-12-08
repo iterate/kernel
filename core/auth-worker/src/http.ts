@@ -1,5 +1,7 @@
+import { mindApiUrlOf } from "iterate/mind-api";
 import { MIND_IDENTITY_PATH } from "iterate/mind-identity-log";
 import { failureKind, isPlatformFailureKind } from "iterate/platform-retry";
+import { nameInEmail } from "iterate/principal";
 import { KEY_TOKEN_PATH, STATEMENTS_PATH } from "iterate/signed";
 import { accessSignInResponse } from "./access-sign-in.ts";
 import { signInOf } from "./asking-app.ts";
@@ -20,7 +22,6 @@ import {
 } from "./device/start.ts";
 import { TOO_MANY } from "./device/limits.ts";
 import { emailAddressPage, emailSignInResponse } from "./email-sign-in.ts";
-import { guestFormHref, guestSignInResponse } from "./guest-sign-in.ts";
 import { mindSignInResponse } from "./mind-sign-in.ts";
 import { vouchResponse } from "./vouch.ts";
 import { isDevMind } from "./dev-mind.ts";
@@ -35,8 +36,6 @@ import {
   simpleIdentityResponse,
 } from "./simple-identity.ts";
 import { MIND_CLIENT_PATH, MIND_MEMBER_PATH } from "iterate/simple-identity";
-import { ISSUER_HOST_CODE_PATH } from "iterate/workers";
-import { hostCodeResponse } from "./host-code.ts";
 import { hostTokenResponse } from "./host-tokens.ts";
 import { keyTokenResponse } from "./key-tokens.ts";
 import { keysPagesResponse } from "./keys-pages.ts";
@@ -46,9 +45,13 @@ import {
   AUTHORIZE_ENDPOINT,
   authorizationServer,
   CLIENT_REGISTRATION_ENDPOINT,
+  externalIdentityResourceOf,
+  identityResourceOf,
+  knownResourceOf,
   withKnownResource,
   tokenEndpointResponse,
   TOKEN_ENDPOINT,
+  USERINFO_ENDPOINT,
 } from "./oauth.ts";
 import {
   errorPage,
@@ -102,6 +105,7 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
       : asked;
   const get = request.method === "GET" || request.method === "HEAD";
   if (pathname === AUTHORIZE_ENDPOINT) return authorizeResponse(env, request);
+  if (pathname === USERINFO_ENDPOINT) return userinfoResponse(env, request);
   if (pathname === TOKEN_ENDPOINT && request.method === "POST")
     return (
       (await devicePollResponse(env, request, ctx)) ||
@@ -163,12 +167,9 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
     const next = url.searchParams.get("next") || "/";
     const signIn = await signInOf(env, next);
     if (!signIn) return errorPage(TOO_MANY, 429);
-    // a guest comes in by an app's own sign-in alone (./guest-sign-in.ts)
     const methods = signIn.app
-      ? signIn.methods
+      ? signIn.methods.filter((m) => m !== "guest")
       : signIn.methods.filter((m) => m !== "guest" && m !== "mind");
-    if (methods[0] === "guest")
-      return Response.redirect(guestFormHref(env, next), 302);
     // a member of another mind comes in by an app's own sign-in alone (./mind-sign-in.ts)
     if (methods[0] === "mind")
       return Response.redirect(
@@ -183,7 +184,6 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
       next,
       app: signIn.app,
       offersEmail: methods.includes("email"),
-      offersGuest: methods.includes("guest"),
       offersMind: methods.includes("mind"),
       asksAtOpen: !url.searchParams.has(AFTER_SIGN_OUT),
       noPasskeyYet: !(await env.DB.prepare(
@@ -198,8 +198,6 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
   if (members) return members;
   const emailSignIn = await emailSignInResponse(env, request);
   if (emailSignIn) return emailSignIn;
-  const guestSignIn = await guestSignInResponse(env, request);
-  if (guestSignIn) return guestSignIn;
   const mindSignIn = await mindSignInResponse(env, request);
   if (mindSignIn) return mindSignIn;
   const vouch = await vouchResponse(env, request);
@@ -210,8 +208,6 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
   if (passkeySignIn) return passkeySignIn;
   if (pathname === SIGN_OUT_PATH && request.method === "POST")
     return signOutResponse(env, request);
-  if (pathname === ISSUER_HOST_CODE_PATH && request.method === "POST")
-    return hostCodeResponse(env, request);
   const firstPasskey = await firstPasskeyResponse(env, request);
   if (firstPasskey) return firstPasskey;
   if (pathname === KEY_TOKEN_PATH && request.method === "POST")
@@ -243,4 +239,70 @@ async function installerApproveResponse(env: Env, request: Request): Promise<Res
   return "refused" in answer
     ? noStoreJson({ error: "access_denied", error_description: answer.refused }, 403)
     : noStoreJson(answer);
+}
+
+/** `GET /oauth2/userinfo` with `Authorization: Bearer <token>` and optional `?resource=<origin>`:
+ *  verifies a live OAuth access token for `resource` (defaulting to `Origin` or the mind's API
+ *  resource) and returns the caller's identity (`sub`, `userId`, `name`, `email?`, `member`,
+ *  `method`, `resource`, `expiresAt`). Used by app Workers in `fetch(request)` and SPAs to inspect
+ *  a host-scoped `identity` token without any kernel shadow paths on the app host. */
+async function userinfoResponse(env: Env, request: Request): Promise<Response> {
+  const config = configOf(env);
+  const url = new URL(request.url);
+  const origin = request.headers.get("origin");
+  const allowedOrigin = origin ? identityResourceOf(config, origin) : null;
+  const corsHeaders = (matchOrigin: string | null) => {
+    const h = new Headers({ "cache-control": "no-store", vary: "Origin" });
+    if (matchOrigin) {
+      h.set("access-control-allow-origin", matchOrigin);
+      h.set("access-control-allow-methods", "GET, OPTIONS");
+      h.set("access-control-allow-headers", "authorization");
+    }
+    return h;
+  };
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: corsHeaders(allowedOrigin) });
+  }
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return new Response("Method not allowed\n", { status: 405, headers: { allow: "GET, HEAD, OPTIONS" } });
+  }
+  const authHeader = request.headers.get("authorization") || "";
+  const match = /^Bearer\s+(\S+)$/i.exec(authHeader.trim());
+  const bearer = match?.[1];
+  const askedResource =
+    url.searchParams.get("resource") ||
+    allowedOrigin ||
+    mindApiUrlOf(config.controlPlaneHostname);
+  const resource = knownResourceOf(env, askedResource);
+  // Only reflect CORS when the caller's Origin matches the verified token's resource.
+  const headers = corsHeaders(allowedOrigin && allowedOrigin === resource ? allowedOrigin : null);
+  if (!bearer) {
+    headers.set("www-authenticate", 'Bearer realm="iterate"');
+    return Response.json({ error: "invalid_token" }, { status: 401, headers });
+  }
+  const identity = await whoIs(env, bearer, resource);
+  if (!identity || !identity.method || identity.provide) {
+    headers.set("www-authenticate", 'Bearer realm="iterate", error="invalid_token"');
+    return Response.json({ error: "invalid_token" }, { status: 401, headers });
+  }
+  const email =
+    identity.method === "guest" || identity.method === "mind"
+      ? ""
+      : identity.principal.email || "";
+  const name = identity.name || nameInEmail(email);
+  const isExternalResource = Boolean(externalIdentityResourceOf(config, resource));
+  return Response.json(
+    {
+      sub: identity.principal.actor,
+      userId: identity.principal.actor,
+      name,
+      ...(email ? { email } : {}),
+      member: isExternalResource ? false : identity.member,
+      method: identity.method,
+      ...(identity.mind ? { mind: identity.mind } : {}),
+      resource,
+      expiresAt: identity.expiresAt,
+    },
+    { status: 200, headers },
+  );
 }

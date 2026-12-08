@@ -20,7 +20,6 @@ import { z } from "zod";
 import { AccountFacts } from "./account-facts.ts";
 import { type AskingApp, appOf, askingAppOf } from "./asking-app.ts";
 import {
-  clearGuestCookie,
   clearMindFormCookie,
   MIND_FORM_PATH,
   MIND_KEY_PREFIX,
@@ -343,8 +342,6 @@ async function signedIn(
     await mindSessionCookie(env, { id: user.id, key: user.email, mind, meld: !form.app }),
   );
   headers.append("set-cookie", clearMindFormCookie);
-  // one way at a time: authorize reads a guest's cookie before this one
-  headers.append("set-cookie", clearGuestCookie);
   if (form.app)
     headers.append(
       "set-cookie",

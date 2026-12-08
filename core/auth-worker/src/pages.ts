@@ -103,7 +103,6 @@ export function signInPage(input: {
   next: string;
   app: AskingApp | null;
   offersEmail: boolean;
-  offersGuest: boolean;
   offersMind?: boolean;
   asksAtOpen: boolean;
   noPasskeyYet: boolean;
@@ -127,7 +126,6 @@ export function signInPage(input: {
       </form>`;
   const email =
     (input.offersEmail ? way("/sign-in/email", "Sign in with your email address") : "") +
-    (input.offersGuest ? way("/sign-in/guest", "Come in as a guest") : "") +
     (input.offersMind ? way("/sign-in/mind", "Sign in with your mind") : "");
   const ownersWay = devMind
     ? `<p class="muted">A dev mind: an owner proves their email address with Cloudflare, and is signed in with no passkey.</p>

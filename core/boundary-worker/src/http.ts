@@ -7,6 +7,7 @@ import {
 } from "iterate/mind-api";
 import { isControlPlaneHostname } from "iterate/mind-config";
 import { MIND_IDENTITY_PATH } from "iterate/mind-identity-log";
+import { BIRTH_STATUS_PATH, SDK_MODULE_PATH, TICKET_REDEEM_PATH } from "iterate/mind-ingress";
 import { ITERATE_CAUSE_HEADER, ITX_OWN_HEADER, matchesIfNoneMatch } from "iterate/lib";
 import { withoutOutsidePlaceholders } from "iterate/secret-placeholder";
 import type { MindTarget } from "iterate/workers";
@@ -15,9 +16,8 @@ import { controlPlaneApiResponse } from "./control-plane-api.ts";
 import type { DoorEnv } from "./env.ts";
 import { mindHostResponse } from "./host-session.ts";
 import { identityIntakeAnswer } from "./identity-delivery.ts";
-import { isWebSocketUpgrade } from "./mind-host-sign-in.ts";
-import { appCookiesOf, sessionTokenOf } from "./session-cookies.ts";
-import { confinedAnswer, stampedRequest } from "./stamp.ts";
+import { appCookiesOf } from "./session-cookies.ts";
+import { confinedAnswer, isWebSocketUpgrade, stampedRequest } from "./stamp.ts";
 
 export type MindTransport = Pick<
   MindTarget,
@@ -28,6 +28,7 @@ export type MindTransport = Pick<
   | "emailForwardRequest"
   | "emailForwardClaim"
   | "api"
+  | "verifyTicketSession"
 > & {
   link?(dial: Request): Promise<Response>;
   appendOrKeep?(path: string, fact: PlatformFact): Promise<void>;
@@ -66,7 +67,7 @@ export async function boundaryResponse(
   };
   if (!isControlPlaneHostname(config, url.hostname))
     return edgeCachedPublic(request, url, ctx, own === true, () =>
-      mindHostResponse(request, { auth: env.AUTH, config, recordFacts }, (forwarded) =>
+      mindHostResponse(request, { auth: env.AUTH, config }, (forwarded) =>
         mind.fetch(own ? ownStamped(forwarded, request) : forwarded),
       ),
     );
@@ -97,6 +98,28 @@ export async function boundaryResponse(
       [...request.headers].filter(([name]) => !name.startsWith("x-itx-") && name !== "cookie"),
     );
     return env.EGRESS_GATEWAY_PROVIDERS.fetch(new Request(request, { headers }));
+  }
+  // Platform-served assets & ticket redemption live on the control plane (`iterate.<domain>`)
+  // with CORS `*` rather than shadowing non-control-plane hosts. No userland code runs here.
+  if (
+    url.pathname === SDK_MODULE_PATH ||
+    url.pathname === BIRTH_STATUS_PATH ||
+    url.pathname === TICKET_REDEEM_PATH
+  ) {
+    const headers = new Headers(
+      [...request.headers].filter(
+        ([name]) => !name.startsWith("x-itx-") && name !== "cookie" && name !== "authorization",
+      ),
+    );
+    const answer = await mind.fetch(new Request(request, { headers }));
+    const outHeaders = new Headers(answer.headers);
+    outHeaders.delete("set-cookie");
+    outHeaders.set("x-content-type-options", "nosniff");
+    return new Response(answer.body, {
+      status: answer.status,
+      statusText: answer.statusText,
+      headers: outHeaders,
+    });
   }
   const { forwarded, answer } = await stampedRequest(request, {
     auth: env.AUTH,
@@ -153,11 +176,7 @@ function publicCacheKind(response: Response): "immutable" | "timed" | null {
 }
 
 function isAnonymousRequest(request: Request): boolean {
-  if (
-    request.headers.has("authorization") ||
-    request.headers.has("iterate-auth-statement") ||
-    sessionTokenOf(request)
-  )
+  if (request.headers.has("authorization") || request.headers.has("iterate-auth-statement"))
     return false;
   const appCookies = appCookiesOf(request.headers.get("cookie"));
   return !appCookies || appCookies.split(";").every((part) => part.trim() === "iterate-member=1");
@@ -203,7 +222,7 @@ async function edgeCachedPublic(
     return fetchOrigin();
   const cache = (globalThis as { caches?: { default?: Cache } }).caches?.default;
   if (!cache) return fetchOrigin();
-  if (url.pathname.startsWith("/.iterate/") || url.pathname.startsWith("/.well-known/"))
+  if (url.pathname.startsWith("/.iterate/edge-cache/") || url.pathname.startsWith("/.well-known/"))
     return fetchOrigin();
   const anonymous = isAnonymousRequest(request);
   const canUseTimed = anonymous && !wantsFresh(request) && !wantsJson(request);
