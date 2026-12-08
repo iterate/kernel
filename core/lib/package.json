@@ -29,6 +29,7 @@
     "./lib": "./src/lib.ts",
     "./expression": "./src/expression.ts",
     "./principal": "./src/principal.ts",
+    "./proof": "./src/proof.ts",
     "./workers": "./src/workers.ts",
     "./mind-api": "./src/mind-api.ts",
     "./facts": "./src/facts.ts",

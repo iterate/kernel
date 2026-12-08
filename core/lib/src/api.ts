@@ -871,7 +871,9 @@ export interface ControlPlaneApi {
       "full-cloudflare" | "external-mind-connects-into-cloudflare-boundary";
     stackKey: unknown;
   }>;
-  authenticate(token?: string): ControlPlaneSessionApi;
+  /** One token, or a list of a person's tokens that open one session together (a visitor's
+   *  `itan_` beside a sign-in's): each is proved, and the session ends with the first to end. */
+  authenticate(token?: string | string[]): ControlPlaneSessionApi;
 }
 
 export interface ControlPlaneSessionApi {

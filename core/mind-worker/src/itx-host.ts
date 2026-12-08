@@ -8,7 +8,6 @@ import { APPROVALS_ROOT_DESCRIPTION, approvalsRoot } from "./context/approvals.t
 import { BROWSER_ROOT_DESCRIPTION, cfBrowser } from "./context/browser.ts";
 import { mindScopedArtifacts } from "./context/cf-artifacts.ts";
 import { MINDS_ROOT_DESCRIPTION, mindsRoot } from "./context/minds.ts";
-import { gateOf } from "./context/held-verb-rules.ts";
 import { IMAGES_ROOT_DESCRIPTION, mindImages } from "./context/images.ts";
 import { r2Root } from "./context/r2.ts";
 import { CACHE_ROOT_DESCRIPTION, cacheRoot } from "./context/cache.ts";
@@ -73,7 +72,6 @@ defineItxHost({
     signFor
       ? env.DOOR.fetchForMind(signFor, request)
       : sendRecordingSecretFacts(request, env.DOOR, (secretPath) => contextAt(secretPath), path),
-  acts: gateOf(() => env.DOOR),
   loader: { prepareConfinedWorker },
   get roots(): Record<string, ItxHostRoot> {
     return {

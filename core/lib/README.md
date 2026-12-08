@@ -429,7 +429,7 @@ that the boundary kept for a mind that runs elsewhere while it was away (`iterat
 | `organization`            | none: the namespace is allowed, and no code defines one |
 | `mind`, `repo`, `sandbox` | `core/mind-worker/src/mind/contract.ts`; `repo` and `sandbox` also in stdlib's `repo/contract.ts` and `sandbox/contract.ts` |
 | `secret`                  | `core/secrets-worker/src/secret/contract.ts` |
-| `approval`                | `core/lib/src/acts.ts` (the acts a gate holds for a member's yes, and their rules) |
+| `approval`                | `core/lib/src/acts.ts` (the mail a gate holds for a member's yes, and its rule) |
 | `mind-meld`               | `core/auth-worker/src/statements.ts` (the rule that lets another mind add events here) |
 | `email`                   | `core/lib/src/email.ts` |
 | `mcp`                     | stdlib's `mcp-facet.ts` (what the connection of `itx.connectToMcp` tells its context: a webhook delivery, a subscription that ended, a task that settled) |

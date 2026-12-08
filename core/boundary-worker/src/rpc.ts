@@ -1,8 +1,6 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import {
-  actOfText,
   actText,
-  isMailAct,
   mailActOf,
   mailHeaderRefusal,
   mailHeadersOf,
@@ -143,14 +141,6 @@ export class Door extends WorkerEntrypoint<Env, DoorProps> implements DoorServic
     return this.env.SECRETS.secret(path, verb, input);
   }
   /* oxlint-enable iterate/mechanical-class-impl */
-
-  // Mail acts go through `sendEmail` alone so code cannot spend a mail approval without sending.
-  async act(input: Parameters<DoorService["act"]>[0]) {
-    const act = actOfText(input.text);
-    if (act && isMailAct(act))
-      throw codedError("FORBIDDEN", "the gate is asked about a mail by sending it, never apart");
-    return this.env.SECRETS.act(input);
-  }
 
   async actRules() {
     return this.env.SECRETS.actRules();

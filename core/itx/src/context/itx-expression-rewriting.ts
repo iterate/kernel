@@ -3,7 +3,6 @@ import {
   errorCode,
   jsonEqual,
   releaseRpcSessions,
-  reportIssue,
   resolveContextPath,
 } from "iterate/lib";
 import type { RewriteRuleConfigured, RewriteRuleListEntry } from "iterate/api";
@@ -21,12 +20,11 @@ import {
   type ItxExpressionInput,
   type ItxExpressionPrefix,
 } from "iterate/expression";
-import { actOfText, type ActRule, actText } from "iterate/acts";
 import type { StreamEventInput } from "iterate/stream/processor";
 import { crossingOneMore, newChain, recordRefusal, type Cause } from "../cause.ts";
-import { actsAsConfig, isConfigPointerMatch, sha256Hex, type Caller } from "../caller.ts";
+import { isConfigPointerMatch, sha256Hex, type Caller } from "../caller.ts";
 import { ScheduledAppendInput } from "../stream/scheduled-appends.ts";
-import { itxHost, type SecretArgPlace } from "../host.ts";
+import { itxHost } from "../host.ts";
 import { unavailableError } from "../unavailable.ts";
 import {
   callOn,
@@ -34,9 +32,15 @@ import {
   awaitAnswerReleasedIfRejected,
   itxHandleReferenceOf,
 } from "./dispatch.ts";
-import { withVerbRules } from "./carried-verb-rules.ts";
-import { calledNameOf, heldVerbOf, rulesWithRowsUnder, withheldAct } from "./held-verbs.ts";
 import { SNAPSHOT_REREADS, StaleTable, type RuleSnapshot } from "./rule-snapshots.ts";
+
+export function refuseMoreArguments(finder: string, more: readonly unknown[]): void {
+  if (more.length > 0)
+    throw codedError(
+      "INVALID_INPUT",
+      `${finder} takes no argument after its own, and got ${more.length} more`,
+    );
+}
 
 const BUILT_IN_ROOT_DESCRIPTIONS = {
   whoami: "who this context is: `itx.whoami()` → { path }",
@@ -884,7 +888,6 @@ export class ItxExpressionResolver {
   readonly #path: string;
   readonly #caller: () => Caller;
   readonly #reach: ResolverReach;
-  readonly #verbRulesAhead: (() => Promise<readonly ActRule[]> | undefined) | undefined;
 
   constructor(args: {
     builtIns: Record<string, unknown> | (() => Record<string, unknown>);
@@ -892,7 +895,6 @@ export class ItxExpressionResolver {
     path: string;
     caller: () => Caller;
     reach: ResolverReach;
-    verbRulesAhead?: () => Promise<readonly ActRule[]> | undefined;
   }) {
     const { builtIns } = args;
     this.#buildBuiltIns = typeof builtIns === "function" ? builtIns : () => builtIns;
@@ -900,7 +902,6 @@ export class ItxExpressionResolver {
     this.#path = args.path;
     this.#caller = args.caller;
     this.#reach = args.reach;
-    this.#verbRulesAhead = args.verbRulesAhead;
   }
 
   #admit(expression: ItxExpression): void {
@@ -917,52 +918,14 @@ export class ItxExpressionResolver {
   }
 
   async invoke(call: ItxExpressionInput, ...extraArgs: unknown[]): Promise<unknown> {
-    return this.#invoked(call, extraArgs);
-  }
-
-  async invokeApproved(
-    approved: string,
-    call: ItxExpressionInput,
-    extraArgs: unknown[],
-  ): Promise<unknown> {
-    return this.#invoked(call, extraArgs, approved);
-  }
-
-  async #invoked(call: ItxExpressionInput, extraArgs: unknown[], approved?: string) {
     try {
-      return (await this.#dispatch(call, extraArgs, approved)).value;
+      return (await this.#dispatch(call, extraArgs)).value;
     } catch (error) {
       recordRefusal(error, (cause, message) =>
         this.#reach.recordLoopLimit(this.#path, cause, message),
       );
       throw error;
     }
-  }
-
-  async refuseHeldVerb(name: ItxExpression): Promise<void> {
-    const gate = itxHost().acts;
-    if (!gate) return;
-    const verbRules = await gate.verbRules();
-    if (verbRules.length === 0) return;
-    const { route, rules } = await this.#route(name, [null]);
-    let table = rules;
-    let called: ItxExpression;
-    if (route.kind === "walked") called = route.fixedPoint;
-    else {
-      table = (await this.#reach.snapshotOf(route.at)).rules;
-      try {
-        called = resolveItxExpression(() => table, route.expression, implicitRootsAt(route.at)).at(
-          -1,
-        )!;
-      } catch {
-        return;
-      }
-    }
-    if (await this.#heldBy(verbRules, called, route.extraArgs, route.at, table))
-      throw codedError(
-        "PERMANENT_FAILURE",
-        `${JSON.stringify(print(name))} waits for a member's approval when it is called, so a subscription does not deliver to it: nobody is there to wait`,
-      );
   }
 
   async evaluate(
@@ -1031,26 +994,15 @@ export class ItxExpressionResolver {
     };
   }
 
-  async #dispatch(call: ItxExpressionInput, extraArgs: unknown[], approved?: string) {
+  async #dispatch(call: ItxExpressionInput, extraArgs: unknown[]) {
     const readFirst = new Set<string>();
     for (let routes = 0; routes < SNAPSHOT_REREADS; routes++) {
-      const gate = itxHost().acts;
-      const verbRulesAhead =
-        gate && !this.#verbRulesAhead && !this.#caller().platform ? gate.verbRules() : undefined;
-      verbRulesAhead?.catch(() => undefined);
       const routed = await this.#route(call, extraArgs, readFirst);
-      const { route, rules } = routed;
+      const { route } = routed;
       let { validUntil } = routed;
       if (Date.now() >= validUntil) continue;
-      if (route.kind === "walked") {
-        const waited = !approved;
-        approved = await this.#heldUntilApproved(route, rules, approved, verbRulesAhead);
-        if (approved && waited) continue;
-      }
       const unasked =
-        route.kind === "located" && !approved
-          ? await this.#facetHandleUnasked(call, route, verbRulesAhead)
-          : undefined;
+        route.kind === "located" ? await this.#facetHandleUnasked(call, route) : undefined;
       if (unasked && Date.now() >= unasked.validUntil) continue;
       let value: unknown;
       if (unasked) value = unasked.value;
@@ -1060,10 +1012,7 @@ export class ItxExpressionResolver {
             route.at,
             route.expression,
             route.extraArgs,
-            await bringingVerbRules(
-              approved ? { ...route.caller, approvedAct: approved } : route.caller,
-              verbRulesAhead,
-            ),
+            route.caller,
           );
         } catch (error) {
           if (!(error instanceof StaleTable) || !route.caller.ifTable) throw error;
@@ -1088,7 +1037,6 @@ export class ItxExpressionResolver {
   async #facetHandleUnasked(
     call: ItxExpressionInput,
     route: { at: string; expression: ItxExpression; extraArgs: unknown[]; caller: Caller },
-    verbRulesAhead: Promise<readonly ActRule[]> | undefined,
   ): Promise<{ value: unknown; validUntil: number } | undefined> {
     const { expression } = route;
     const get = expression[2];
@@ -1115,15 +1063,6 @@ export class ItxExpressionResolver {
         implicitRootsAt(route.at),
       ).at(-1)!;
       if (print(fixedPoint) !== print(["itx", "builtins", "facets", get])) return undefined;
-      const gate = itxHost().acts;
-      if (gate && !route.caller.platform) {
-        const verbRules = await (verbRulesAhead ?? gate.verbRules());
-        if (
-          verbRules.length > 0 &&
-          (await this.#heldBy(verbRules, fixedPoint, [], route.at, snapshot.rules))
-        )
-          return undefined;
-      }
       return {
         value: itxHandleReferenceOf(expression),
         validUntil: ended ? Date.now() + ENDED_TABLE_HANDLE_MS : snapshot.expiresAt,
@@ -1131,168 +1070,6 @@ export class ItxExpressionResolver {
     } catch {
       return undefined; // the context says what is wrong
     }
-  }
-
-  async #heldUntilApproved(
-    route: { fixedPoint: ItxExpression; extraArgs: unknown[]; at: string },
-    rules: readonly ItxExpressionRewriteRule[],
-    approved: string | undefined,
-    verbRulesAhead?: Promise<readonly ActRule[]>,
-  ): Promise<string | undefined> {
-    const gate = itxHost().acts;
-    const caller = this.#caller();
-    if (caller.platform) return undefined;
-    const changed = (name: string) =>
-      codedError(
-        "FORBIDDEN",
-        `${name} changed while it waited for a member's approval: call it again`,
-      );
-    const allVerbRules = gate
-      ? await (this.#verbRulesAhead?.() ?? verbRulesAhead ?? gate.verbRules())
-      : [];
-    const verbRules = actsAsConfig(caller)
-      ? allVerbRules.filter((rule) => !rule.exceptConfig)
-      : allVerbRules;
-    const by =
-      verbRules.length > 0
-        ? await this.#heldBy(verbRules, route.fixedPoint, route.extraArgs, route.at, rules)
-        : null;
-    if (!gate || !by) {
-      if (approved) throw changed(actOfText(approved)?.act || "the approved call");
-      return undefined;
-    }
-    const { held } = by;
-    if ("refused" in held) throw codedError("FORBIDDEN", held.refused);
-    const named =
-      (await by.read(normalizedItxExpression(held.act))) ?? calledNameOf(route.fixedPoint);
-    const act = await withheldAct(
-      {
-        ...held,
-        at: by.readAt,
-        ...(caller.app && { byLoadedCode: true as const }),
-        ...(caller.runsRow && { byRow: true as const }),
-        resolved: await sha256Hex(print(named)),
-      },
-      secretArgsOf(named),
-    );
-    const text = actText(act);
-    if (approved === text) return approved;
-    if (approved) throw changed(held.act);
-    const from = caller.path || this.#path;
-    const record = (facts: { path: string; events: StreamEventInput[] }[]) =>
-      Promise.all(
-        facts.map(({ path, events }) =>
-          this.#reach
-            .located(path, ["itx", "builtins", ["append", ...events]], [], {
-              principal: null,
-              platform: true,
-            })
-            .catch((error: unknown) => reportIssue("approval.facts-not-recorded", error, { path })),
-        ),
-      );
-    let answer = await gate.ask({ text, from });
-    if (answer.state === "held") {
-      await record(answer.facts);
-      answer = await gate.ask({ text, from, wait: true });
-    }
-    if (answer.state === "free") return undefined;
-    if (answer.state === "go") return text;
-    await record(answer.facts);
-    const where = `/secrets/approvals?digest=${answer.digest} on the platform's origin`;
-    throw codedError(
-      "FORBIDDEN",
-      answer.state === "rejected"
-        ? `${held.act}: ${answer.by} rejected this call: ${answer.reason} (${where})`
-        : answer.state === "done"
-          ? `${held.act}: this exact call was done before, for a member's one approval: a new call differs (${where})`
-          : `${held.act} waited for a member's approval, at ${where}, and got none. A call is done only while its caller waits: call it again when a member can approve it.`,
-      { digest: answer.digest, state: answer.state },
-    );
-  }
-
-  async #heldBy(
-    memberRules: readonly ActRule[],
-    called: ItxExpression,
-    extraArgs: readonly unknown[],
-    at: string,
-    rules: readonly ItxExpressionRewriteRule[],
-  ) {
-    const rootRows = at === "/" ? [] : await this.#rowsOf("/");
-    const verbRules = rulesWithRowsUnder(
-      memberRules,
-      [...rules, ...rootRows].map((row) => row.match),
-    );
-    const readHere = (verb: ItxExpression) => {
-      const read = (spelled: ItxExpression) => {
-        try {
-          return resolveItxExpression(() => rules, spelled, implicitRootsAt(at)).at(-1)!;
-        } catch {
-          return null;
-        }
-      };
-      return filledInOrName(read(verb), read(verbWithAHole(verb)));
-    };
-    const readFromRoot = async (verb: ItxExpression) => {
-      const [name, called] = await Promise.all([
-        this.#readFromRoot(verb),
-        this.#readFromRoot(verbWithAHole(verb)),
-      ]);
-      const here = (read: typeof name) => (read?.at === at ? read.fixedPoint : null);
-      return filledInOrName(here(name), here(called));
-    };
-    const names: ItxExpression[] = [];
-    const here = heldVerbOf(verbRules, called, extraArgs, (verb) => {
-      names.push(verb);
-      return readHere(verb);
-    });
-    if (here)
-      return { held: here, readAt: at, read: async (verb: ItxExpression) => readHere(verb) };
-    const fromRoot = new Map<string, ItxExpression>();
-    for (const verb of names) {
-      const read = await readFromRoot(verb);
-      if (read) fromRoot.set(print(verb), read);
-    }
-    if (fromRoot.size === 0) return null;
-    const held = heldVerbOf(
-      verbRules,
-      called,
-      extraArgs,
-      (verb) => fromRoot.get(print(verb)) ?? null,
-    );
-    return held ? { held, readAt: "/", read: readFromRoot } : null;
-  }
-
-  async #readFromRoot(
-    verb: ItxExpression,
-  ): Promise<{ at: string; fixedPoint: ItxExpression } | null> {
-    let at = "/";
-    let entered = verb;
-    for (let hops = 0; hops < 8; hops++) {
-      const rules = await this.#rowsOf(at);
-      let fixedPoint: ItxExpression;
-      try {
-        fixedPoint = resolveItxExpression(() => rules, entered, implicitRootsAt(at)).at(-1)!;
-      } catch {
-        return null;
-      }
-      const cdStep = fixedPoint[2];
-      if (
-        fixedPoint.length <= 3 ||
-        !Array.isArray(cdStep) ||
-        cdStep[0] !== "cd" ||
-        typeof cdStep[1] !== "string"
-      )
-        return { at, fixedPoint };
-      at = resolveContextPath("/", cdStep[1]);
-      entered = ["itx", ...fixedPoint.slice(3)];
-    }
-    return null;
-  }
-
-  async #rowsOf(path: string): Promise<readonly ItxExpressionRewriteRule[]> {
-    return path === this.#path && this.#rewriteRules
-      ? this.#rewriteRules()
-      : (await this.#reach.snapshotOf(path)).rules;
   }
 
   async #route(call: ItxExpressionInput, extraArgs: unknown[], readFirst?: ReadonlySet<string>) {
@@ -1465,18 +1242,6 @@ export class ItxExpressionResolver {
   }
 }
 
-async function bringingVerbRules(
-  caller: Caller,
-  verbRulesAhead: Promise<readonly ActRule[]> | undefined,
-): Promise<Caller> {
-  if (!verbRulesAhead || caller.platform) return caller;
-  try {
-    return withVerbRules(caller, await verbRulesAhead);
-  } catch {
-    return caller;
-  }
-}
-
 const ENDED_TABLE_HANDLE_MS = 1_000;
 
 function sentWhole(
@@ -1492,12 +1257,4 @@ function sentWhole(
   }
   const root = itxExpressionStepName(fixedPoint[2]) || "";
   return root !== "cd" && root !== "workers" && !roots().portable.has(root);
-}
-
-function secretArgsOf(named: ItxExpression): readonly SecretArgPlace[] {
-  const [itx, builtins, root, verb] = named;
-  if (named.length !== 4 || itx !== "itx" || builtins !== "builtins") return [];
-  if (typeof root !== "string" || typeof verb !== "string") return [];
-  const places = itxHost().roots?.[root]?.secretArgs;
-  return places && Object.hasOwn(places, verb) ? places[verb]! : [];
 }

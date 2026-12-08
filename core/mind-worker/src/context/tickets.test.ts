@@ -1,5 +1,11 @@
 import { describe, expect, test } from "vitest";
-import { serveTicketRedeem, ticketsRoot, verifyTicketSession } from "./tickets.ts";
+import {
+  serveAnonymousSession,
+  serveTicketRedeem,
+  ticketsRoot,
+  verifyAnonymousSession,
+  verifyTicketSession,
+} from "./tickets.ts";
 
 const SIGNING_KEY = "test-mind-signing-key-0123456789";
 
@@ -129,5 +135,52 @@ describe("golden tickets primitive", () => {
       deps,
     );
     expect(afterRevoke.status).toBe(403);
+  });
+
+  test("stateless anonymous sessions (itan_) mint for own-zone origins with zero KV, preserve browserId, and refuse foreign origins", async () => {
+    const signingKey = "test-signing-secret-0123456789abcdef";
+    const zones = ["example.com"];
+
+    const bad = await serveAnonymousSession(
+      new Request("https://iterate.example.com/api/anonymous", {
+        method: "POST",
+        headers: { origin: "https://evil.other.com", "content-type": "application/json" },
+        body: JSON.stringify({}),
+      }),
+      { signingKey, zones },
+    );
+    expect(bad.status).toBe(403);
+
+    const browserId = "0123456789abcdef0123456789abcdef";
+    const ok = await serveAnonymousSession(
+      new Request("https://iterate.example.com/api/anonymous", {
+        method: "POST",
+        headers: { origin: "https://shop.example.com", "content-type": "application/json" },
+        body: JSON.stringify({ browserId }),
+      }),
+      { signingKey, zones },
+    );
+    expect(ok.status).toBe(200);
+    const body = (await ok.json()) as {
+      access_token: string;
+      browserId: string;
+      person: { userId: string; method: string };
+    };
+    expect(body.access_token.startsWith("itan_")).toBe(true);
+    expect(body.browserId).toBe(browserId);
+    expect(body.person).toEqual({
+      userId: `anon:${browserId}`,
+      email: "",
+      name: "Visitor",
+      method: "anonymous",
+    });
+
+    const verified = await verifyAnonymousSession(body.access_token, { signingKey });
+    expect(verified).toMatchObject({
+      browserId,
+      via: "shop.example.com",
+      person: { userId: `anon:${browserId}`, email: "", name: "Visitor", method: "anonymous" },
+    });
+    expect(await verifyAnonymousSession(body.access_token, { signingKey: "wrong-key" })).toBeNull();
   });
 });

@@ -61,7 +61,6 @@ test.for([
     ["jo@notx.org"],
     false,
   ],
-  ["a verb's rule", { verb: "itx.whatsapp.sendMessage" }, ["jo@example.net"], false],
 ] as const)("a mail rule holds %s", async ([, rule, to, held]) => {
   const act = await mailActOf(mail({ to: [...to] }));
   expect(ruleHolds(ActRule.parse(rule), act)).toBe(held);
@@ -93,18 +92,14 @@ test("a rule with notTo holds a mail with any recipient outside its patterns, a 
   ]).toEqual([false, false, true, true, true, true]);
 });
 
-test("a rule with exceptConfig holds an act for everyone but the published config itself", async () => {
+test("a rule with exceptConfig holds a mail for everyone but the published config itself", async () => {
   const send = await mailActOf(mail());
-  const call = { act: "itx.secrets.set", args: ["/secrets/a", "value"] };
-  const mailRule = ActRule.parse({ verb: "email.send", exceptConfig: true });
-  const verbRule = ActRule.parse({ verb: "itx.secrets.set", exceptConfig: true });
+  const rule = ActRule.parse({ verb: "email.send", exceptConfig: true });
   expect([
-    ruleHolds(mailRule, send),
-    ruleHolds(mailRule, send, true),
-    ruleHolds(verbRule, call),
-    ruleHolds(verbRule, call, true),
-    ruleHolds(ActRule.parse({ verb: "itx.secrets.set" }), call, true),
-  ]).toEqual([true, false, true, false, true]);
+    ruleHolds(rule, send),
+    ruleHolds(rule, send, true),
+    ruleHolds(ActRule.parse({ verb: "email.send" }), send, true),
+  ]).toEqual([true, false, true]);
 });
 
 test("a rule that names an address holds the same mailbox with a tag, and no other mailbox", async () => {
@@ -162,33 +157,16 @@ test("the mail that goes has the act's own three headers and no other that its s
   );
 });
 
-test("a verb's rule holds that verb and every name under it, with .* or without", () => {
-  const send = { act: "itx.whatsapp.sendMessage", args: ["jo"] };
-  const under = { act: "itx.whatsapp.sendMessage.now", args: ["jo"] };
-  const itself = { act: "itx.whatsapp", args: ["jo"] };
-  expect([
-    ruleHolds(ActRule.parse({ verb: "itx.whatsapp.sendMessage" }), send),
-    ruleHolds(ActRule.parse({ verb: "itx.whatsapp.*" }), send),
-    ruleHolds(ActRule.parse({ verb: "itx.whatsapp.sendMessage" }), under),
-    ruleHolds(ActRule.parse({ verb: "itx.whatsapp.*" }), itself),
-    ruleHolds(ActRule.parse({ verb: "itx.whatsapp.send" }), send),
-    ruleHolds(ActRule.parse({ verb: "itx.whats.*" }), send),
-    ruleHolds(ActRule.parse({ verb: "email.send" }), send),
-  ]).toEqual([true, true, true, true, false, false, false]);
-});
-
 test("rulesTighten permits tightening and refuses loosening", () => {
   const parsed = (rules: readonly unknown[]) => rules.map((r) => ActRule.parse(r));
   expect([
     rulesTighten(parsed([{ verb: "email.send", to: ["*@a.com"] }]), parsed([{ verb: "email.send" }])),
-    rulesTighten(parsed([{ verb: "itx.x.y" }]), parsed([{ verb: "itx.x.*" }])),
     rulesTighten(parsed([{ verb: "email.send", notTo: ["*@a.com", "*@b.com"] }]), parsed([{ verb: "email.send", notTo: ["*@a.com"] }])),
-    rulesTighten(parsed([{ verb: "itx.x.y", exceptConfig: true }]), parsed([{ verb: "itx.x.y" }])),
+    rulesTighten(parsed([{ verb: "email.send", exceptConfig: true }]), parsed([{ verb: "email.send" }])),
     rulesTighten(parsed([{ verb: "email.send" }]), parsed([{ verb: "email.send", to: ["*@a.com"] }])),
-    rulesTighten(parsed([{ verb: "itx.x.*" }]), parsed([{ verb: "itx.x.y" }])),
     rulesTighten(parsed([{ verb: "email.send", notTo: ["*@a.com"] }]), parsed([{ verb: "email.send", notTo: ["*@a.com", "*@b.com"] }])),
-    rulesTighten(parsed([{ verb: "itx.x.y" }]), parsed([{ verb: "itx.x.y", exceptConfig: true }])),
-  ]).toEqual([true, true, true, true, false, false, false, false]);
+    rulesTighten(parsed([{ verb: "email.send" }]), parsed([{ verb: "email.send", exceptConfig: true }])),
+  ]).toEqual([true, true, true, false, false, false]);
 });
 
 function mail(

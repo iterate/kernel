@@ -2,15 +2,11 @@
 import { AsyncLocalStorage as NodeAsyncLocalStorage } from "node:async_hooks";
 import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 import { RpcStub as CapnwebRpcStub, RpcTarget as CapnwebRpcTarget } from "capnweb";
-import type { PersonApiCaller } from "../workers.ts";
 import { runCausedBy } from "../cause.ts";
 import { codedError } from "../lib.ts";
 import type { StreamEvent } from "../stream/processor.ts";
 
 export type OnBehalfOf = NonNullable<StreamEvent["source"]["onBehalfOf"]> & { member?: true };
-
-/** Who the kernel proved is connecting to the mind (`config.forPerson(person, itx)`). */
-export type PersonAsked = PersonApiCaller;
 
 export type RpcSteps = (string | [string, ...unknown[]])[];
 
@@ -22,7 +18,7 @@ const walkCaller = new (NodeAsyncLocalStorage as new <T>() => {
 const PLATFORM_ONLY_WALK_METHODS: ReadonlySet<string> = new Set([
   "callWithCause",
   "getItx",
-  "forPerson",
+  "narrowMind",
   "openPerson",
   "processMindEvent",
   "openShare",

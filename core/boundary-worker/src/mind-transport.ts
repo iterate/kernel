@@ -12,6 +12,7 @@ export function mindTransportOf(env: Env): MindTransport {
       ...baseOf(mind),
       fetch: (request) => mind.fetch(request),
       verifyTicketSession: (token) => mind.verifyTicketSession!(token),
+      verifyAnonymousSession: (token) => mind.verifyAnonymousSession!(token),
     };
   }
   const provided = bindingOf(env.PROVIDED_MIND, "PROVIDED_MIND", topology).getByName("mind");
@@ -19,6 +20,7 @@ export function mindTransportOf(env: Env): MindTransport {
     ...baseOf(provided),
     fetch: (request) => provided.fetch(markedRequest(request, false)),
     verifyTicketSession: (token) => provided.verifyTicketSession!(token),
+    verifyAnonymousSession: (token) => provided.verifyAnonymousSession!(token),
     link: (dial) => provided.fetch(markedRequest(dial, true)),
     appendOrKeep: (path, fact) => provided.appendOrKeep(path, fact),
     linked: (after) => provided.linked(after),

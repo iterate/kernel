@@ -7,6 +7,7 @@ import {
 } from "capnweb";
 import { endWhenSilent } from "core-itx/end-when-silent";
 import { codedError, withTimeout } from "iterate/lib";
+import { proofsFromCaller, redactCredential, type Credential, type Proof } from "iterate/proof";
 import {
   EGRESS_GATEWAY_KEY_NAME,
   MIND_EGRESS_GATEWAY_PATH,
@@ -34,7 +35,7 @@ type ControlPlaneApiHost = {
   auth: Pick<AuthService, "whoIs" | "browserSession" | "fetch" | "mindOfToken">;
   config: Pick<MindConfig, "controlPlaneHostname" | "topology" | "mindId"> &
     Partial<Pick<MindConfig, "zones">>;
-  mind?: Pick<MindTransport, "api" | "fetch" | "linked" | "verifyTicketSession">;
+  mind?: Pick<MindTransport, "api" | "fetch" | "linked" | "verifyTicketSession" | "verifyAnonymousSession">;
   egressGatewayProviders?: Pick<EgressGatewayProviders, "lease">;
   handIn?: (session: ApiSession) => (connect: ConnectStub) => Promise<void>;
 };
@@ -174,21 +175,34 @@ class ControlPlaneRpcTarget extends RpcTarget {
   }
 
   async authenticate(...given: [token?: unknown]) {
-    const [token] = given;
+    const [raw] = given;
     if (this.#authenticating)
       throw codedError(
         "INVALID_INPUT",
         "this socket has its session: open another socket for another credential",
       );
-    if (token !== undefined && (typeof token !== "string" || !token))
-      throw codedError(
-        "INVALID_INPUT",
-        "authenticate takes a token, a text that is not empty, or no argument at all",
-      );
+    let credentials: Credential[] | undefined;
+    if (raw !== undefined) {
+      if (typeof raw === "string" && raw) {
+        credentials = [redactCredential({ scheme: "bearer", token: raw })];
+      } else if (
+        Array.isArray(raw) &&
+        raw.length > 0 &&
+        raw.length <= 8 &&
+        raw.every((t) => typeof t === "string" && t.length > 0)
+      ) {
+        credentials = raw.map((token) => redactCredential({ scheme: "bearer", token }));
+      } else {
+        throw codedError(
+          "INVALID_INPUT",
+          "authenticate takes a token, an array of tokens, or no argument at all",
+        );
+      }
+    }
     this.#authenticating = true;
     this.#deps.authenticating();
     try {
-      const credential = await credentialOf(this.#deps, token);
+      const credential = await credentialsOf(this.#deps, credentials);
       if (!credential)
         throw codedError("UNAUTHENTICATED", "no live credential of this mind: sign in again");
       const { mind, handIn, authenticated } = this.#deps;
@@ -358,6 +372,49 @@ function originHostOf(headers: Headers): string | null {
   return parsed?.hostname ? parsed.hostname.toLowerCase() : null;
 }
 
+async function credentialsOf(
+  deps: Pick<RootDeps, "headers" | "auth" | "config" | "mind">,
+  credentials: readonly Credential[] | undefined,
+): Promise<{
+  who?: ApiCaller | { providerKey: { id: string; token: string } };
+  endsAt: number;
+} | null> {
+  if (!credentials || credentials.length === 0) return await credentialOf(deps, undefined);
+  if (credentials.length === 1) {
+    const raw = credentials[0]!.exposeSecret();
+    return await credentialOf(deps, raw.scheme === "bearer" ? raw.token : undefined);
+  }
+  const verified = await Promise.all(
+    credentials.map((cred) => {
+      const raw = cred.exposeSecret();
+      return credentialOf(deps, raw.scheme === "bearer" ? raw.token : undefined);
+    }),
+  );
+  if (verified.some((v) => !v?.who || !("person" in v.who))) return null;
+  const personCallers = verified.map((v) => ({
+    who: v!.who as Extract<ApiCaller, { person: unknown }>,
+    endsAt: v!.endsAt,
+  }));
+  const proofs: Proof[] = [];
+  let browserId: string | undefined;
+  let primary = personCallers[0]!.who;
+  let endsAt = Number.POSITIVE_INFINITY;
+  for (const entry of personCallers) {
+    if (entry.who.browserId && !browserId) browserId = entry.who.browserId;
+    if (entry.who.person && entry.who.person.method !== "anonymous") primary = entry.who;
+    if (entry.endsAt < endsAt) endsAt = entry.endsAt;
+    proofs.push(...proofsFromCaller({ ...entry.who, endsAt: entry.endsAt }));
+  }
+  return {
+    who: {
+      ...primary,
+      ...(browserId && { browserId }),
+      proofs,
+    },
+    endsAt,
+  };
+}
+
 async function credentialOf(
   { headers, auth, config, mind }: Pick<RootDeps, "headers" | "auth" | "config" | "mind">,
   token: string | undefined,
@@ -379,6 +436,22 @@ async function credentialOf(
           ticket: verified.ticket,
         },
         endsAt: Number.POSITIVE_INFINITY,
+      };
+    }
+    if (bearer.startsWith("itan_")) {
+      if (!mind?.verifyAnonymousSession) return null;
+      const verified = await mind.verifyAnonymousSession(bearer);
+      if (!verified) return null;
+      const originHost = originHostOf(headers);
+      if (originHost && originHost !== verified.via) return null;
+      return {
+        who: {
+          person: verified.person,
+          member: false,
+          via: verified.via,
+          browserId: verified.browserId,
+        },
+        endsAt: verified.endsAt,
       };
     }
     const identity = await auth.whoIs(bearer, mindApiUrlOf(config.controlPlaneHostname));

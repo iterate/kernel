@@ -8,7 +8,16 @@ import { readStreamUpTo, toHex } from "../bytes.ts";
 export const TICKETS_ROOT_DESCRIPTION =
   'signed golden tickets for this context: `tickets.create({ label?, maxUses?, expiresInSeconds? })` -> `{ id, token, path, createdBy?, expiresAt }`, `tickets.list()` -> active summaries (never tokens), `tickets.revoke(id)` -> `{ ok: true }`; `POST /api/ticket` exchanges a ticket for a guest session on this context';
 
-const TICKET_PREFIX = "itkt_", SESSION_PREFIX = "itgs_", INDEX_MAX = 64;
+const TICKET_PREFIX = "itkt_", SESSION_PREFIX = "itgs_", ANONYMOUS_PREFIX = "itan_", INDEX_MAX = 64;
+const ANONYMOUS_TTL_SECONDS = 86_400;
+const BROWSER_ID = /^[a-f0-9]{16,32}$/i;
+const AnonymousClaims = z.object({
+  kind: z.literal("anonymous"),
+  browserId: z.string().regex(BROWSER_ID),
+  via: z.string().min(1).max(253),
+  exp: z.number().int().positive(),
+});
+const AnonymousBody = z.object({ browserId: z.string().max(64).optional() });
 const REDEEM_MAX_BYTES = 16 * 1024;
 const CORS = {
   "access-control-allow-origin": "*",
@@ -170,4 +179,76 @@ async function bodyWithin(request: Request, limit: number): Promise<Uint8Array |
   if (!request.body) return new Uint8Array();
   try { return await readStreamUpTo(request.body, limit, () => { throw TOO_LARGE; }); }
   catch (error) { if (error === TOO_LARGE) return null; throw error; }
+}
+
+function hostMatchesZones(hostname: string, zones: readonly string[]): boolean {
+  const clean = hostname.toLowerCase();
+  return zones.some((z) => {
+    const zone = z.toLowerCase();
+    return clean === zone || clean.endsWith(`.${zone}`);
+  });
+}
+
+/** Stateless HMAC anonymous session for any own-zone host (`POST /api/anonymous`): zero KV, zero D1.
+ *  Preserves a caller-supplied `browserId` (or mints a fresh 128-bit one) so pre- and post-sign-in
+ *  activity shares one stable identifier. */
+export async function serveAnonymousSession(
+  request: Request,
+  { signingKey, zones }: { signingKey: SigningKey; zones: readonly string[] },
+): Promise<Response> {
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+  if (request.method !== "POST") return fail("Method not allowed.", 405);
+  const originHeader = request.headers.get("origin") || "";
+  let originHost = "";
+  try {
+    originHost = new URL(originHeader).hostname.toLowerCase();
+  } catch {}
+  if (!originHost || (zones.length > 0 && !hostMatchesZones(originHost, zones))) {
+    return fail("Origin is not a host of this mind.", 403);
+  }
+  const bytes = await bodyWithin(request, REDEEM_MAX_BYTES);
+  if (bytes === null) return fail("Request body too large.", 413);
+  let json: unknown = {};
+  if (bytes.length > 0) {
+    try { json = JSON.parse(new TextDecoder().decode(bytes)); } catch { return fail("Invalid JSON body.", 400); }
+  }
+  const body = AnonymousBody.safeParse(json);
+  if (!body.success) return fail("Invalid anonymous session request.", 400);
+  const requested = body.data.browserId && BROWSER_ID.test(body.data.browserId) ? body.data.browserId.toLowerCase() : "";
+  const browserId = requested || randomHex(16);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const exp = nowSec + ANONYMOUS_TTL_SECONDS;
+  const accessToken = `${ANONYMOUS_PREFIX}${await signClaims(
+    { kind: "anonymous", browserId, via: originHost, exp },
+    secretOf(signingKey),
+  )}`;
+  return Response.json(
+    {
+      access_token: accessToken,
+      token_type: "Bearer",
+      expires_in: ANONYMOUS_TTL_SECONDS,
+      browserId,
+      person: { userId: `anon:${browserId}`, email: "", name: "Visitor", method: "anonymous" },
+    },
+    { status: 200, headers: CORS },
+  );
+}
+
+/** Pure stateless HMAC verification of an anonymous session token (`itan_...`): zero I/O. */
+export async function verifyAnonymousSession(
+  token: string,
+  { signingKey }: { signingKey: SigningKey },
+): Promise<{ person: Person; browserId: string; via: string; endsAt: number } | null> {
+  if (typeof token !== "string" || !token.startsWith(ANONYMOUS_PREFIX)) return null;
+  const parsed = AnonymousClaims.safeParse(
+    await verifyClaims(token.slice(ANONYMOUS_PREFIX.length), secretOf(signingKey)),
+  );
+  if (!parsed.success || parsed.data.exp <= Math.floor(Date.now() / 1000)) return null;
+  const { browserId, via, exp } = parsed.data;
+  return {
+    person: { userId: `anon:${browserId}`, email: "", name: "Visitor", method: "anonymous" },
+    browserId,
+    via,
+    endsAt: exp * 1000,
+  };
 }

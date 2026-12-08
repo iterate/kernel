@@ -60,6 +60,11 @@ export class ProvidedMind extends DurableObject<DoorEnv> {
     return mind.verifyTicketSession ? await mind.verifyTicketSession(token) : null;
   }
 
+  async verifyAnonymousSession(token: string) {
+    const mind = this.#mind() as unknown as MindTarget;
+    return mind.verifyAnonymousSession ? await mind.verifyAnonymousSession(token) : null;
+  }
+
   async linked(after: number): Promise<void> {
     if (this.#link && this.#linkOrder > after) return;
     if (!this.#nextLink) {

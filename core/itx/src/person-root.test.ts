@@ -90,7 +90,7 @@ test("AttenuatedSessionTarget forwards properties/methods to narrowed stub and d
   expect(narrowedDisposed).toBe(1);
   expect(rootDisposed).toBe(1);
 
-  // When forPerson returns root itself (member case), root is disposed exactly once
+  // When narrowMind returns root itself (member case), root is disposed exactly once
   let memberDisposed = 0;
   const memberRoot = { [Symbol.dispose]() { memberDisposed += 1; } };
   const memberSession = new AttenuatedSessionTarget(memberRoot, memberRoot);

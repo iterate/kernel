@@ -92,10 +92,10 @@ import {
   implicitRootsAt,
   namesTakenAway,
   rulesChangeNeedsCommitWait,
+  refuseMoreArguments,
   type ItxExpressionRewriteRule,
 } from "./context/itx-expression-rewriting.ts";
 import { buildBuiltIns } from "./context/built-ins.ts";
-import { refuseMoreArguments } from "./context/held-verbs.ts";
 import { nameActiveSpan, nameActiveSpanCall } from "./iterate-context.ts";
 import { contextReach } from "./context/stateless-context.ts";
 import { FacetHost } from "./context/facet-host.ts";
@@ -127,8 +127,6 @@ import {
   CONTEXT_AWAKE_CHANGED_TYPE,
   CONTEXT_SUMMARY_UPDATED_TYPE,
 } from "./stream/core-events.ts";
-import { CarriedVerbRules } from "./context/carried-verb-rules.ts";
-import { ReadAhead } from "./context/read-ahead.ts";
 import { egress } from "./context/egress.ts";
 import {
   SNAPSHOT_TTL_MS,
@@ -1037,8 +1035,6 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     builtIns: this.#builtIns,
     path: this.#durableObjectAddress.path,
     caller: () => this.#caller,
-    verbRulesAhead: () =>
-      this.#carriedVerbRules.take(this.#caller) ?? this.#verbRulesAhead.take(),
   });
 
   async #startNewVersion(
@@ -1176,10 +1172,6 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     evaluateItxExpression: (itxExpression) =>
       this.#callerStorage.run({ principal: null, runsRow: true }, () =>
         this.#itxExpressionResolver.evaluate(itxExpression),
-      ),
-    refuseHeldVerb: (target) =>
-      this.#callerStorage.run({ principal: null }, () =>
-        this.#itxExpressionResolver.refuseHeldVerb(target),
       ),
     pushEventBatchToFacet: (facetHandle, events, range, cause) =>
       this.#facetHost.callFacetAsPlatform(
@@ -1633,11 +1625,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     nameActiveSpanCall(callSpanAttributes(normalizedItxExpression(call), caller));
     const kind = caller.app ? "loaded" : caller.path ? "context" : "other";
     if (!caller.cause) caller = { ...caller, cause: newChain("a call") };
-    const { approvedAct, ...sent } = caller;
-    const asCalled = this.#carriedVerbRules.entered(sent);
-    caller = approvedAct ? { ...asCalled, approvedAct } : asCalled;
     // before the wake record: the output gate holds a read that is sent after a write
-    this.#readAhead(caller, this.#carriedVerbRules.has(asCalled));
+    this.#readAhead();
     if (this.#stream.woken()) this.#awakeSocket.entered();
     else {
       const expression = normalizedItxExpression(call);
@@ -1650,13 +1639,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     this.#residency.pinCallStarted();
     let result: unknown;
     try {
-      result = await (
-        approvedAct
-          ? this.#callerStorage.run(asCalled, () =>
-              this.#itxExpressionResolver.invokeApproved(approvedAct, call, args),
-            )
-          : this.#invokeInProcess(call, args, asCalled)
-      ).finally(() => {
+      result = await this.#invokeInProcess(call, args, caller).finally(() => {
         this.#residency.inboundCallEnded(caller.app === true);
         this.#settleEntryIn(0);
       });
@@ -1850,10 +1833,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     { rules: object; scope: string | undefined; validUntil: number }
   >();
 
-  #readAhead(caller?: Caller, broughtVerbRules = false): void {
-    const gate = itxHost().acts;
-    if (gate && !caller?.platform && !broughtVerbRules)
-      this.#verbRulesAhead.begin(() => gate.verbRules());
+  #readAhead(): void {
     const rules = this.#stream.coreReducedState.itxExpressionRewriteRules;
     for (const [key, known] of this.#namedWorkers)
       if (known.rules === rules && Date.now() >= known.validUntil) {
@@ -1863,9 +1843,6 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         );
       }
   }
-  readonly #verbRulesAhead = new ReadAhead<readonly ActRule[]>();
-  readonly #carriedVerbRules = new CarriedVerbRules();
-
   #invokeInProcess(call: ItxExpressionInput, args: unknown[], caller: Caller): Promise<unknown> {
     return this.#callerStorage.run(caller, () => this.#itxExpressionResolver.invoke(call, ...args));
   }

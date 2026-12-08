@@ -9,13 +9,13 @@ import {
 } from "core-itx";
 import { ITERATE_CAUSE_HEADER, releasedAnswer } from "iterate/lib";
 import { controlPlaneRouteOf } from "iterate/mind-api";
-import { BIRTH_STATUS_PATH, SDK_MODULE_PATH, TICKET_REDEEM_PATH } from "iterate/mind-ingress";
+import { ANONYMOUS_SESSION_PATH, BIRTH_STATUS_PATH, SDK_MODULE_PATH, TICKET_REDEEM_PATH } from "iterate/mind-ingress";
 import { isControlPlaneHostname, controlPlaneOriginOf } from "iterate/mind-config";
 import { stampedCallerOf } from "iterate/principal";
 import { BIRTH_EVENT_TYPES, birthStatusResponse, type BirthSource } from "./birth-stream.ts";
 import { mindWorkerConfigOf } from "./config.ts";
 import { FILES_PATH, serveMindFileRequest } from "./context/file-urls.ts";
-import { serveTicketRedeem } from "./context/tickets.ts";
+import { serveAnonymousSession, serveTicketRedeem } from "./context/tickets.ts";
 import { WEBHOOKS_PATH, serveWebhook } from "./context/webhooks.ts";
 import type { Env } from "./env.ts";
 import { appendAsPlatform } from "./platform-append.ts";
@@ -89,6 +89,8 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
     return serveWebhook(request, config.signingKey.exposeSecret());
   if (route === "api" && url.pathname === TICKET_REDEEM_PATH)
     return serveTicketRedeem(request, { signingKey: config.signingKey, kv: env.MIND_KV });
+  if (route === "api" && url.pathname === ANONYMOUS_SESSION_PATH)
+    return serveAnonymousSession(request, { signingKey: config.signingKey, zones: config.zones });
   if (route === "api") {
     if (request.method === "GET" && url.pathname === "/api/_skeleton") {
       if (!stampedCallerOf(request).principal)

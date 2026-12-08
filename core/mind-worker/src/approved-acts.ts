@@ -1,10 +1,10 @@
-import { ACT_DONE, actOfText, APPROVALS_CONTEXT, isMailAct } from "iterate/acts";
+import { ACT_DONE, actOfText, APPROVALS_CONTEXT } from "iterate/acts";
 import type { StreamEventInput } from "iterate/stream/processor";
 import type { Door } from "iterate/workers";
 import type { ReachableContext } from "core-itx";
 import { EMAIL_PATH, sendApprovedMail } from "./integrations/email.ts";
 
-// Only a mail is done after its sender stopped waiting: a call ends with its caller's wait.
+// A mail that a member approved after its sender stopped waiting is sent here.
 export async function runApprovedAct(
   deps: {
     files: R2Bucket;
@@ -15,8 +15,7 @@ export async function runApprovedAct(
   held: { digest: string; text: string; from?: string },
 ): Promise<void> {
   const act = actOfText(held.text);
-  if (!act || !isMailAct(act))
-    throw new Error(`the approved act ${held.digest} is no mail: only a mail is done later`);
+  if (!act) throw new Error(`the approved act ${held.digest} is no mail`);
   const caller = held.from?.startsWith("/") ? held.from : APPROVALS_CONTEXT;
   const outcome = await sendApprovedMail(
     { files: deps.files, egress: () => deps.egress, emailContext: deps.contextAt(EMAIL_PATH) },

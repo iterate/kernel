@@ -199,7 +199,7 @@ export function personOf(
   method: SignInMethod,
   mind?: { id: string; hostname: string; userId: string },
 ): Person {
-  if (method === "guest") return { userId, email: "", name, method };
+  if (method === "guest" || method === "anonymous") return { userId, email: "", name, method };
   if (method === "mind") {
     if (!mind) throw new Error("a token of the way mind names no mind: a defect");
     return { userId, email: "", name, method, mind };

@@ -66,7 +66,7 @@ import {
   visitorOfToken,
   visitorToken,
 } from "./rpc-stubs.ts";
-import { refuseMoreArguments } from "./held-verbs.ts";
+import { refuseMoreArguments } from "./itx-expression-rewriting.ts";
 import { facetSpecFromRepo, isRepoFacetRef } from "./repo-facet.ts";
 import { StaleTable } from "./rule-snapshots.ts";
 import { admitRowsOfCall, namesAWorker } from "./itx-expression-rewriting.ts";
@@ -645,7 +645,7 @@ type SignedRequestOutcome = { status: number } | { threw: string };
 const NEVER_REACHED_WORKER_METHODS: ReadonlySet<string> = new Set([
   "callWithCause",
   "getItx",
-  "forPerson",
+  "narrowMind",
   "processMindEvent",
   "openShare",
   "email",
@@ -985,8 +985,6 @@ export function callContext(
     });
   }
   const {
-    approvedAct: _spent,
-    verbRules: _read,
     ifTable: _routedBy,
     ...afterTheCall
   } = made;

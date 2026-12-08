@@ -22,6 +22,8 @@ const HOST_GUEST = "a-petshop-guest's-token";
 const KEY = "a-key's-token";
 const MIND_ID = "a".repeat(64);
 const COOKIE = "__Host-iterate-session=a-live-session";
+const ANONYMOUS = "itan_a-petshop-visitor";
+const BROWSER_ID = "ab".repeat(8);
 
 test("a token in the call: the mind is asked once, with who the token is and never the token, and the first call is pipelined", async () => {
   const stack = stackOf();
@@ -167,6 +169,85 @@ test("golden ticket session tokens (itgs_) verify through mind.verifyTicketSessi
   });
 });
 
+test("an anonymous session token (itan_) is verified by the mind alone and is bound to the origin it was made for", async () => {
+  const stack = stackOf();
+  const mind = stack.dial({ origin: PETSHOP_ORIGIN }).api.authenticate(ANONYMOUS).mind;
+  expect(await mind.whoami()).toEqual({ path: "/" });
+  expect(stack.apis).toEqual([
+    {
+      person: { userId: `anon:${BROWSER_ID}`, email: "", name: "Visitor", method: "anonymous" },
+      member: false,
+      via: "petshop.example.com",
+      browserId: BROWSER_ID,
+    },
+  ]);
+  for (const [origin, token] of [
+    ["https://other.example.com", ANONYMOUS],
+    [PETSHOP_ORIGIN, "itan_forged"],
+  ])
+    await expect(
+      Promise.resolve(stack.dial({ origin: origin! }).api.authenticate(token)),
+    ).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
+  // zero D1: the auth Worker is never asked about an itan_ token, live or dead
+  expect(stack).toMatchObject({ asked: [], apis: [expect.anything()] });
+});
+
+test("authenticate([itan_, bearer]) opens one session: the signed-in person, the visitor's browser, and a proof of each with its own end", async () => {
+  const stack = stackOf();
+  const mind = stack
+    .dial({ origin: PETSHOP_ORIGIN })
+    .api.authenticate([ANONYMOUS, HOST_CUSTOMER]).mind;
+  expect(await mind.whoami()).toEqual({ path: "/" });
+  expect(stack.apis).toEqual([
+    {
+      person: { userId: "user_bob", email: "bob@customers.example", name: "bob", method: "email" },
+      member: false,
+      via: "petshop.example.com",
+      browserId: BROWSER_ID,
+      proofs: [
+        {
+          kind: "browser",
+          id: BROWSER_ID,
+          audience: PETSHOP_ORIGIN,
+          endsAt: stack.anonymousEndsAt,
+        },
+        {
+          kind: "user",
+          id: "user_bob",
+          method: "email",
+          email: "bob@customers.example",
+          name: "bob",
+          audience: PETSHOP_ORIGIN,
+          endsAt: stack.tokenEndsAt,
+        },
+      ],
+    },
+  ]);
+  // the mind never gets a token
+  expect(JSON.stringify(stack.apis)).not.toContain(HOST_CUSTOMER);
+});
+
+test("a list of credentials opens nothing unless each is a person's and live, and what is no token is refused before anyone is asked", async () => {
+  const stack = stackOf();
+  for (const list of [
+    [ANONYMOUS, "a-dead-token"],
+    ["itan_forged", HOST_CUSTOMER],
+    // a member's whole-mind token or a key never rides beside another credential
+    [ANONYMOUS, MEMBER],
+    [ANONYMOUS, KEY],
+  ])
+    await expect(
+      Promise.resolve(stack.dial({ origin: PETSHOP_ORIGIN }).api.authenticate(list)),
+    ).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
+  expect(stack.apis).toEqual([]);
+  const before = stack.asked.length;
+  for (const given of [[], [ANONYMOUS, ""], [ANONYMOUS, 7], Array.from({ length: 9 }, () => ANONYMOUS), ""])
+    await expect(
+      Promise.resolve(stack.dial({ origin: PETSHOP_ORIGIN }).api.authenticate(given as never)),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+  expect(stack.asked).toHaveLength(before);
+});
+
 test("a token in the call is the one credential asked about: a live cookie beside a dead token opens nothing", async () => {
   const stack = stackOf();
   const { api } = stack.dial({ cookie: COOKIE, origin: CONTROL_PLANE });
@@ -242,6 +323,7 @@ function stackOf(options: { member?: boolean } = {}) {
   const apis: ApiCaller[] = [];
   const lends: Lend[] = [];
   const tokenEndsAt = (Date.now() + 3_600_000) / 1000;
+  const anonymousEndsAt = Date.now() + 86_400_000;
   const auth: Pick<AuthService, "whoIs" | "browserSession" | "fetch" | "mindOfToken"> = {
     whoIs: async (token, resource) => {
       asked.push([token, resource]);
@@ -330,6 +412,20 @@ function stackOf(options: { member?: boolean } = {}) {
             endsAt: Date.now() + 3_600_000,
           }
         : null,
+    verifyAnonymousSession: async (token: string) =>
+      token === ANONYMOUS
+        ? {
+            person: {
+              userId: `anon:${BROWSER_ID}`,
+              email: "" as const,
+              name: "Visitor",
+              method: "anonymous" as const,
+            },
+            browserId: BROWSER_ID,
+            via: "petshop.example.com",
+            endsAt: anonymousEndsAt,
+          }
+        : null,
     api: async (who: ApiCaller) => {
       apis.push(who);
       return mindOf(lends);
@@ -345,6 +441,8 @@ function stackOf(options: { member?: boolean } = {}) {
     cookies,
     apis,
     lends,
+    anonymousEndsAt,
+    tokenEndsAt: tokenEndsAt * 1000,
     dial(headers: Record<string, string> = {}) {
       const answer = controlPlaneApiResponse(
         new Request(`${CONTROL_PLANE}/api`, { headers: { upgrade: "websocket", ...headers } }),

@@ -15,6 +15,8 @@ export const BIRTH_STATUS_PATH = "/birth";
 
 export const TICKET_REDEEM_PATH = "/api/ticket";
 
+export const ANONYMOUS_SESSION_PATH = "/api/anonymous";
+
 export const ITERATE_SERVE_HEADER = "x-iterate-serve";
 
 export const ITERATE_SERVE_TOKEN_HEADER = "x-iterate-serve-token";

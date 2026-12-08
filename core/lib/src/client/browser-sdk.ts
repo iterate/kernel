@@ -1,7 +1,7 @@
 // Minimal kernel Layer-0 browser SDK (`https://iterate.<domain>/sdk.js`).
 import * as capnweb from "capnweb";
 import type { GoldenTicket } from "../api.ts";
-import { TICKET_REDEEM_PATH } from "../mind-ingress.ts";
+import { ANONYMOUS_SESSION_PATH, TICKET_REDEEM_PATH } from "../mind-ingress.ts";
 import {
   createReconnectingRpcSession,
   ITX_SESSION,
@@ -38,6 +38,14 @@ type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Respo
 type AnyRecord = Record<string, unknown>;
 
 export interface GuestProfile { userId: string; name: string; method: "guest"; ticket: GoldenTicket; }
+export interface AnonymousProfile { userId: string; email: ""; name: string; method: "anonymous"; }
+export interface AnonymousSessionOptions {
+  controlPlaneOrigin?: string;
+  storage?: StorageLike | null;
+  sessionStore?: StorageLike | null;
+  locationObj?: LocationLike;
+  fetchImpl?: FetchLike;
+}
 export interface TicketOptions { controlPlaneOrigin?: string; sessionStore?: StorageLike | null; locationObj?: LocationLike; }
 export interface RedeemTicketOptions extends TicketOptions { name?: string; fetchImpl?: FetchLike; }
 export interface UserInfo {
@@ -67,6 +75,7 @@ type StoredFlow = {
   state?: string; resource?: string; scope?: string; returnTo?: string;
 };
 type StoredTicketSession = { access_token: string; expires_at: number; guest: GuestProfile };
+type StoredAnonymousSession = { access_token: string; expires_at: number; browserId: string; person: AnonymousProfile };
 type ConnectOpts = {
   token?: string; url?: string;
   resolveToken?: () => Promise<string | undefined>;
@@ -203,6 +212,75 @@ export async function redeemTicket(ticket: string, opts: RedeemTicketOptions = {
   }
   const exchanged = await exchangeTicket(ticket, opts);
   return { guest: exchanged.guest, mind: null };
+}
+
+const BROWSER_ID_KEY = "iterate:browser-id";
+const HEX_ID = /^[a-f0-9]{16,32}$/i;
+
+function randomBrowserId(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function getBrowserId(storage: StorageLike | null = defaultLocal()): string {
+  try {
+    const existing = storage?.getItem(BROWSER_ID_KEY);
+    if (existing && HEX_ID.test(existing)) return existing.toLowerCase();
+  } catch {}
+  const created = randomBrowserId();
+  try { storage?.setItem(BROWSER_ID_KEY, created); } catch {}
+  return created;
+}
+
+function rotateBrowserId(storage: StorageLike | null = defaultLocal()): void {
+  try { storage?.removeItem(BROWSER_ID_KEY); } catch {}
+}
+
+function anonymousSlot(opts: AnonymousSessionOptions = {}, requireOrigin = false) {
+  const cp = requireOrigin ? cleanOriginOf(opts.controlPlaneOrigin) : (opts.controlPlaneOrigin || sdkOrigin || "").replace(/\/+$/, "");
+  const pageOrigin = pageOriginOf(opts.locationObj ?? defaultLoc());
+  const store = opts.sessionStore !== undefined ? opts.sessionStore : defaultSession();
+  return { cp, store, key: cp && pageOrigin ? `iterate:anon:${cp}:${pageOrigin}` : "" };
+}
+
+async function exchangeAnonymousSession(opts: AnonymousSessionOptions = {}) {
+  const { cp: cleanOrigin, store, key } = anonymousSlot(opts, true);
+  const storage = opts.storage !== undefined ? opts.storage : defaultLocal();
+  const id = getBrowserId(storage);
+  if (key) {
+    const cached = readJson<StoredAnonymousSession>(store, key);
+    if (cached?.access_token && cached.browserId === id && Number(cached.expires_at) > Date.now() + 30_000) {
+      return { ...cached, cleanOrigin };
+    }
+  }
+  const fetchImpl = opts.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  const res = await fetchImpl(`${cleanOrigin}${ANONYMOUS_SESSION_PATH}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ browserId: id }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(body?.error || `Anonymous session failed (${res.status})`);
+  }
+  const data = (await res.json()) as { access_token?: string; expires_in?: number; browserId?: string; person?: AnonymousProfile };
+  if (!data?.access_token || !data?.browserId || !data?.person) {
+    throw new Error("Anonymous session response missing access_token, browserId, or person");
+  }
+  const expires_at = Date.now() + Math.max(60, Number(data.expires_in) || 86_400) * 1000;
+  try { storage?.setItem(BROWSER_ID_KEY, data.browserId); } catch {}
+  if (key) writeJson(store, key, { access_token: data.access_token, expires_at, browserId: data.browserId, person: data.person } satisfies StoredAnonymousSession);
+  return { access_token: data.access_token, expires_at, browserId: data.browserId, person: data.person, cleanOrigin };
+}
+
+export async function anonymousSession(opts: AnonymousSessionOptions = {}): Promise<{ browserId: string; person: AnonymousProfile; mind: unknown }> {
+  const g = globalThis as unknown as { iterate?: { anonymousSession?: (o?: AnonymousSessionOptions) => Promise<{ browserId: string; person: AnonymousProfile; mind: unknown }> } };
+  if (typeof g.iterate?.anonymousSession === "function" && !opts.fetchImpl && !opts.storage && !opts.sessionStore && !opts.locationObj) {
+    return await g.iterate.anonymousSession(opts);
+  }
+  const exchanged = await exchangeAnonymousSession(opts);
+  return { browserId: exchanged.browserId, person: exchanged.person, mind: null };
 }
 
 const OAUTH_RETURN_PARAMS = ["code", "state", "iss", "error", "error_description"];
@@ -576,17 +654,25 @@ function installGlobalIterateFacade() {
       }
       return connectPromise;
     },
-    ensureApiToken, signIn, getToken, user: getUser, handleCallback: handleOAuthCallback, guest, provide,
+    ensureApiToken, signIn, getToken, user: getUser, handleCallback: handleOAuthCallback, guest, browserId: getBrowserId, provide,
     async signOut(opts?: Pick<EnsureTokenOptions, "controlPlaneOrigin" | "resource" | "storage" | "flowStorage" | "fetchImpl">) {
       disconnect();
       const cp = (opts?.controlPlaneOrigin || sdkOrigin || "").replace(/\/+$/, "");
       if (cp) try { defaultSession()?.setItem(`iterate:enter-auto:${cp}`, String(Date.now())); } catch {}
+      const anon = anonymousSlot({ controlPlaneOrigin: cp });
+      if (anon.key) writeJson(anon.store, anon.key, null);
+      rotateBrowserId(opts?.storage !== undefined ? opts.storage : defaultLocal());
       return await signOut(opts);
     },
     async redeemTicket(ticket: string, opts?: RedeemTicketOptions) {
       const exchanged = await exchangeTicket(ticket, opts);
       const connected = await facade.connect({ token: exchanged.access_token, url: `${exchanged.cleanOrigin.replace(/^http/i, "ws")}/api` });
       return { guest: exchanged.guest, mind: connected.caps.mind, controller: connected.controller };
+    },
+    async anonymousSession(opts?: AnonymousSessionOptions) {
+      const exchanged = await exchangeAnonymousSession(opts);
+      const connected = await facade.connect({ token: exchanged.access_token, url: `${exchanged.cleanOrigin.replace(/^http/i, "ws")}/api` });
+      return { browserId: exchanged.browserId, person: exchanged.person, mind: connected.caps.mind, controller: connected.controller };
     },
     async enter(opts: EnterOptions = {}) {
       const cp = cleanOriginOf(opts.controlPlaneOrigin);

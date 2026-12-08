@@ -29,7 +29,6 @@ const MAIL = JSON.stringify({
   references: null,
   attachments: [],
 });
-const CALL = JSON.stringify({ act: "itx.whatsapp.sendMessage", args: ["jo", { text: "hi" }] });
 const member = { member: { userId: "user_aaaa", email: "member@example.com" } };
 
 test("an act no rule names is free, and one a rule names waits from its first sight", async () => {
@@ -59,15 +58,18 @@ test("an act no rule names is free, and one a rule names waits from its first si
   });
   // the same act again is the same held act, with nothing new to record
   expect(await gate.act({ text: MAIL })).toEqual({ state: "held", digest, facts: [] });
-  expect(await gate.act({ text: CALL })).toMatchObject({ state: "free" });
+  // a text that is no mail is no act
+  await expect(gate.act({ text: JSON.stringify({ act: "email.send" }) })).rejects.toThrow(
+    "an act is a mail",
+  );
   expect((await gate.state()).held).toMatchObject([{ digest, state: "waiting", waited: false }]);
 });
 
 test("a member's approval lets a waiting caller go once: the act again is done", async () => {
   const { gate, decide } = vault();
-  await gate.setRules({ rules: [{ verb: "itx.whatsapp.*" }], by: member });
-  const { digest } = (await gate.act({ text: CALL })) as { digest: string };
-  const waited = gate.act({ text: CALL, wait: true });
+  await gate.setRules({ rules: [{ verb: "email.send" }], by: member });
+  const { digest } = (await gate.act({ text: MAIL })) as { digest: string };
+  const waited = gate.act({ text: MAIL, wait: true });
   await waiting(gate);
   expect((await gate.state()).held).toMatchObject([{ waited: true }]);
   const approved = await decide(MEMBER, { type: ACT_APPROVED, about: [digest] });
@@ -77,7 +79,7 @@ test("a member's approval lets a waiting caller go once: the act again is done",
     facts: [{ events: [{ type: ACT_APPROVED }] }],
   });
   expect(await waited).toMatchObject({ state: "go", digest });
-  expect(await gate.act({ text: CALL, wait: true })).toMatchObject({ state: "done", digest });
+  expect(await gate.act({ text: MAIL, wait: true })).toMatchObject({ state: "done", digest });
 });
 
 test("an act approved after its caller stopped waiting is named for the mind to do, once", async () => {
@@ -106,32 +108,6 @@ test("an act approved after its caller stopped waiting is named for the mind to 
   // and after its day it is gone: the same mail is a new act
   await vi.advanceTimersByTimeAsync(24 * 3600_000);
   expect(await gate.act({ text: MAIL })).toMatchObject({ state: "held" });
-});
-
-test("a call waits only while its caller waits: unwaited, or after the wait, no member approves it and no reader sees it", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  const { gate, decide } = vault();
-  await gate.setRules({ rules: [{ verb: "itx.whatsapp.*" }], by: member });
-  const { digest } = (await gate.act({ text: CALL })) as { digest: string };
-  // held and not yet waited for: nobody would get what it does
-  expect((await gate.state()).held).toEqual([]);
-  expect(await decide(MEMBER, { type: ACT_APPROVED, about: [digest] })).toEqual({
-    result: { error: "an act it names waits no more: a call ends when its caller stops waiting" },
-    facts: [],
-  });
-  const waited = gate.act({ text: CALL, wait: true });
-  await waiting(gate);
-  await vi.advanceTimersByTimeAsync(5 * 60_000);
-  expect(await waited).toMatchObject({
-    state: "waiting",
-    facts: [{ events: [{ type: ACT_HOLD_EXPIRED, payload: { digest } }] }],
-  });
-  expect((await gate.state()).held).toEqual([]);
-  expect(await decide(MEMBER, { type: ACT_APPROVED, about: [digest] })).toMatchObject({
-    result: { error: expect.stringContaining("waits no more") },
-  });
-  // the same call again is a new hold, with its own fact
-  expect(await gate.act({ text: CALL })).toMatchObject({ state: "held", facts: [{}] });
 });
 
 test("a member's passkey that did not check its user approves nothing, rejects nothing and locks nothing", async () => {
@@ -183,7 +159,7 @@ test.for([
 test("open at birth: anyone changes the rules. Locked: a session tightens, the mind proposes, a key does the rest", async () => {
   const { gate, decide } = vault();
   const mind = { mind: "/agents/onboarding" };
-  await gate.setRules({ rules: [{ verb: "email.send" }, { verb: "itx.x.y" }], by: mind });
+  await gate.setRules({ rules: [{ verb: "email.send" }], by: mind });
   await gate.setRules({ rules: [{ verb: "email.send", to: ["*@example.net"] }], by: mind });
   expect(await decide("key-service", { type: GATE_LOCKED })).toMatchObject({
     result: { error: expect.stringMatching(/only a member's key/) },
@@ -199,8 +175,11 @@ test("open at birth: anyone changes the rules. Locked: a session tightens, the m
     facts: [{ events: [{ type: RULE_SET, payload: { rules: [] } }] }],
   });
   await decide(MEMBER, { type: GATE_UNLOCKED });
-  await gate.setRules({ rules: [{ verb: "itx.x.*" }], by: mind });
-  expect(await gate.state()).toMatchObject({ locked: false, rules: [{ verb: "itx.x.*" }] });
+  await gate.setRules({ rules: [{ verb: "email.send", to: ["*@example.net"] }], by: mind });
+  expect(await gate.state()).toMatchObject({
+    locked: false,
+    rules: [{ verb: "email.send", to: ["*@example.net"] }],
+  });
 });
 
 test("a rule the mind proposes is no rule until a member signs it", async () => {

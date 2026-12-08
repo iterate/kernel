@@ -7,7 +7,7 @@ export type Principal = {
   email?: string;
   name?: string;
   impersonatedBy?: { actor: string; email: string };
-  kind?: "mind" | "guest";
+  kind?: "mind" | "guest" | "anonymous";
   hostname?: string;
 };
 
@@ -21,10 +21,10 @@ export const ITX_EXPIRES_HEADER = "x-itx-expires";
 
 export type Lender = { actor: string; key: string; provide: string };
 
-export const SignInMethod = z.enum(["passkey", "email", "guest", "mind"]);
+export const SignInMethod = z.enum(["passkey", "email", "guest", "mind", "anonymous"]);
 export type SignInMethod = z.infer<typeof SignInMethod>;
 
-export type Person = AddressedPerson | Guest | MindPerson;
+export type Person = AddressedPerson | Guest | MindPerson | AnonymousPerson;
 
 export type AddressedPerson = {
   userId: string;
@@ -48,6 +48,14 @@ export type MindPerson = {
   name: string;
   method: "mind";
   mind: { id: string; hostname: string; userId: string };
+  impersonatedBy?: undefined;
+};
+
+export type AnonymousPerson = {
+  userId: string;
+  email: "";
+  name: string;
+  method: "anonymous";
   impersonatedBy?: undefined;
 };
 
@@ -86,6 +94,12 @@ const StampedPerson = z.discriminatedUnion("method", [
     userId: z.string().min(1),
     email: z.literal(""),
     method: z.literal("guest"),
+    name: z.string(),
+  }),
+  z.object({
+    userId: z.string().min(1),
+    email: z.literal(""),
+    method: z.literal("anonymous"),
     name: z.string(),
   }),
   z.object({

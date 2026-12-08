@@ -6,8 +6,9 @@ import {
   type ItxExpressionPrefix,
 } from "iterate/expression";
 import { codedError } from "iterate/lib";
-import { sha256Hex, type ActRule } from "iterate/acts";
+import { sha256Hex } from "iterate/acts";
 import type { MemberPrincipal, MindPrincipal, Person, Principal } from "iterate/principal";
+import type { Proof } from "iterate/proof";
 import { base64url, fromBase64url } from "iterate/signed";
 import type { EventCopiedFrom, StreamEventInput } from "iterate/stream/processor";
 import { storedCause, type Cause } from "./cause.ts";
@@ -15,6 +16,7 @@ import type { OnBehalfOf } from "./on-behalf-of.ts";
 
 export type Caller = {
   principal: MemberPrincipal | null;
+  proofs?: readonly Proof[];
   grant?: string;
   person?: Person;
   mind?: MindPrincipal;
@@ -26,8 +28,6 @@ export type Caller = {
   config?: true;
   loadedByConfig?: true;
   platform?: true;
-  approvedAct?: string;
-  verbRules?: { rules: readonly ActRule[]; sentAt: number };
   ifTable?: { at: string; version: string };
   signer?: { principal: Principal; key: string; member?: boolean };
   delivery?: string;

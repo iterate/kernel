@@ -34,13 +34,13 @@ export class SessionMind extends RpcTarget {
   constructor(
     mind: MindApiStub,
     fetchInMind: FetchInMind,
-    mode: SessionMindMode | boolean,
+    mode: SessionMindMode,
     ownsStub = false,
   ) {
     super();
     this.#mind = mind;
     this.#fetchInMind = fetchInMind;
-    this.#mode = typeof mode === "boolean" ? (mode ? "key" : "member") : mode;
+    this.#mode = mode;
     this.#ownsStub = ownsStub;
   }
 

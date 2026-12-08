@@ -4,14 +4,14 @@ import {
   ACT_HELD,
   ACT_HOLD_EXPIRED,
   ACT_REJECTED,
-  type Act,
   actOfText,
   ActRule,
   APPROVALS_CONTEXT,
   GATE_LOCKED,
   GATE_UNLOCKED,
+  EMAIL_SEND,
   type GateAnswer,
-  isMailAct,
+  type MailAct,
   RULE_PROPOSAL_REJECTED,
   RULE_PROPOSAL_SIGNED,
   RULE_PROPOSED,
@@ -96,7 +96,7 @@ export class ActsGate extends DurableObject<Env> {
     if (!act)
       throw codedError(
         "INVALID_INPUT",
-        "an act is a mail or a verb's call, as iterate/acts makes it",
+        "an act is a mail, as iterate/acts makes it",
       );
     const digest = await sha256Hex(text);
     const key = `held:${digest}`;
@@ -120,7 +120,7 @@ export class ActsGate extends DurableObject<Env> {
         digest,
         text,
         at: now,
-        until: now + (isMailAct(act) ? KEPT_MS : HOLD_MS),
+        until: now + KEPT_MS,
         from,
         state: "waiting",
       });
@@ -137,8 +137,6 @@ export class ActsGate extends DurableObject<Env> {
     if (row.state === "waiting" && wait) {
       await this.#settled(digest, Math.min(HOLD_MS, row.until - Date.now()));
       row = this.ctx.storage.kv.get<HeldAct>(key) ?? row;
-      // a call is done for its caller alone: once it stops waiting, nobody can do it
-      if (row.state === "waiting" && !isMailAct(act)) this.ctx.storage.kv.delete(key);
     }
     if (row.state === "done") return { state: "done", digest, facts: [] };
     if (row.state === "rejected")
@@ -169,12 +167,11 @@ export class ActsGate extends DurableObject<Env> {
     return { digest, text: row.text, from: row.from };
   }
 
-  // Only mail approvals are restored on delivery failure; a verb may already have acted.
+  // A mail that its approval let go and the mail service refused keeps its approval.
   async notDone(digest: string): Promise<void> {
     const key = `held:${digest}`;
     const row = this.ctx.storage.kv.get<HeldAct>(key);
-    const act = row && actOfText(row.text);
-    if (row?.state !== "done" || !row.signer || !act || !isMailAct(act)) return;
+    if (row?.state !== "done" || !row.signer) return;
     this.ctx.storage.kv.put<HeldAct>(key, { ...row, state: "approved" });
     console.info({ event: "approval.act-given-back", digest });
   }
@@ -323,7 +320,7 @@ export class ActsGate extends DurableObject<Env> {
       held.length !== digests.length ||
       held.some((row) => row.state !== "waiting" || !this.#live(row))
     )
-      return refuse("an act it names waits no more: a call ends when its caller stops waiting");
+      return refuse("a mail it names waits no more");
     const reason = statement.payload?.reason;
     const approved = statement.type === ACT_APPROVED;
     if (!approved && (typeof reason !== "string" || !reason.trim()))
@@ -349,8 +346,11 @@ export class ActsGate extends DurableObject<Env> {
     return this.ctx.storage.kv.get<boolean>("locked") ?? false;
   }
 
+  // a rule stored for anything but mail (a verb's, from before the gate held mail alone) is no rule
   #rules(): ActRule[] {
-    return this.ctx.storage.kv.get<ActRule[]>("rules") ?? [];
+    return (this.ctx.storage.kv.get<ActRule[]>("rules") ?? []).filter(
+      (rule) => rule.verb === EMAIL_SEND,
+    );
   }
 
   #setRules(rules: ActRule[]) {
@@ -359,12 +359,11 @@ export class ActsGate extends DurableObject<Env> {
   }
 
   // THE ONE TEST OF WHAT WAITS FOR A MEMBER, read by the page and by `approvals.waiting()`: a mail
-  // waits its day, a call only while its caller waits for it.
+  // waits its day. A row whose text is no mail (one stored before the gate held mail alone) waits
+  // for nobody.
   #live(row: HeldAct): boolean {
     if (row.state !== "waiting" && row.state !== "approved") return false;
-    if (row.until <= Date.now()) return false;
-    const act = actOfText(row.text);
-    return (!!act && isMailAct(act)) || this.#waited(row.digest);
+    return row.until > Date.now() && !!actOfText(row.text);
   }
 
   #waited(digest: string): boolean {
@@ -444,7 +443,5 @@ function proposedRuleOf(given: unknown): ActRule | ProposedSecretRule {
 const problemsOf = (error: { issues: { message: string }[] }) =>
   error.issues.map((issue) => issue.message).join("; ");
 
-export function summaryOf(act: Act): string {
-  if (isMailAct(act)) return `Mail to ${[...act.to, ...act.cc].join(", ")}: ${act.subject}`;
-  return act.act;
-}
+export const summaryOf = (act: MailAct): string =>
+  `Mail to ${[...act.to, ...act.cc].join(", ")}: ${act.subject}`;

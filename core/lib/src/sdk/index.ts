@@ -24,7 +24,6 @@ import {
   currentOnBehalfOf,
   walkUnderCause,
   type OnBehalfOf,
-  type PersonAsked,
   type RpcSteps,
 } from "./call-with-cause.ts";
 import { itxScope } from "./itx-scope.ts";
@@ -38,8 +37,17 @@ export type McpClient = {
   member?: Principal;
 };
 export { auth };
+export {
+  proofsFromCaller,
+  redactCredential,
+  type Attenuator,
+  type CallerView,
+  type Credential,
+  type Proof,
+  type RawCredential,
+} from "../proof.ts";
 export { itxScope };
-export type { GoldenTicket, OnBehalfOf, PersonAsked };
+export type { GoldenTicket, OnBehalfOf };
 
 export function callerPath(): string {
   const path = currentCallerPath();

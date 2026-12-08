@@ -29,17 +29,13 @@ type Gate = {
   held: (HeldAct & { waited: boolean })[];
 };
 
-const ruleInWords = ({ verb, to, notTo, exceptConfig }: ActRule) =>
-  (verb === "email.send"
-    ? notTo
-      ? `A mail to anyone but ${notTo.join(", ")}`
-      : to
-        ? `A mail to ${to.join(", ")}`
-        : "Every mail"
-    : verb.endsWith(".*")
-      ? `Every call under ${verb.slice(0, -2)}`
-      : `A call of ${verb}`) +
-  (exceptConfig ? ", unless this mind's published config or an app that it loads does it" : "");
+const ruleInWords = ({ to, notTo, exceptConfig }: ActRule) =>
+  (notTo
+    ? `A mail to anyone but ${notTo.join(", ")}`
+    : to
+      ? `A mail to ${to.join(", ")}`
+      : "Every mail") +
+  (exceptConfig ? ", unless this mind's published config or an app that it loads sends it" : "");
 
 export function secretRuleInWords({
   secret,
@@ -84,7 +80,7 @@ export function heldActs(gate: Gate): string {
 <p class="muted" data-check>Checking…</p></fieldset>`;
     })
     .join("");
-  return `<section data-acts><h2>Mail and calls</h2>${groups}<p class="actions"><button type="button" data-approve>Approve with passkey</button> <button type="button" class="link" data-reject>Reject with passkey</button></p></section>`;
+  return `<section data-acts><h2>Mail</h2>${groups}<p class="actions"><button type="button" data-approve>Approve with passkey</button> <button type="button" class="link" data-reject>Reject with passkey</button></p></section>`;
 }
 
 export function proposedRules(
@@ -121,13 +117,10 @@ function whatASecretRuleReplaces(
     : { replaces: `${rule.secret} has no rule now.`, holdsLess: false };
 }
 function whatAnActRuleReplaces(rule: ActRule, rules: ActRule[]) {
-  const now = rules.find((old) => old.verb === rule.verb);
-  const after = [...rules.filter((old) => old.verb !== rule.verb), rule];
+  const [now] = rules;
   return {
-    replaces: now
-      ? `It takes the place of the rule that ${rule.verb} has now: ${ruleInWords(now)}.`
-      : "",
-    holdsLess: !rulesTighten(rules, after),
+    replaces: now ? `It takes the place of the rule that mail has now: ${ruleInWords(now)}.` : "",
+    holdsLess: !rulesTighten(rules, [rule]),
   };
 }
 
@@ -135,42 +128,40 @@ export function actRules(gate: Gate): string {
   const rules = gate.rules
     .map(
       (rule, index) =>
-        `<li>${escaped(ruleInWords(rule))} <span class="muted">(${escaped(rule.verb)})</span> <button type="button" class="link" data-drop-act-rule="${index}">Remove</button></li>`,
+        `<li>${escaped(ruleInWords(rule))} <button type="button" class="link" data-drop-act-rule="${index}">Remove</button></li>`,
     )
     .join("");
-  return `<h2>Rules for mail and calls</h2>
+  return `<h2>The rule for mail</h2>
 ${lock(gate.locked)}
-<p>Mail and calls that match a rule wait on this page until a member approves them with a passkey. Everything else goes at once. A call waits while whoever made it waits, five minutes at most, and is gone then. A mail waits a day, and is sent when you approve it.</p>
-${rules ? `<ul>${rules}</ul>` : `<p><strong>No rules:</strong> every mail and every call goes without approval.</p>`}
-<p class="muted">A rule holds mail whatever sends it, and a call when this mind's agents or its loaded code make it. A rule that leaves the published config free trusts this mind's Worker to say what the config sent. A rule holds nothing if the mind's own Worker was changed to skip it, which the owner of a home lab can do.</p>
+<p>Mail that matches the rule waits on this page until a member approves it with a passkey. All other mail goes at once. A mail waits a day, and is sent when you approve it.</p>
+${rules ? `<ul>${rules}</ul>` : `<p><strong>No rule:</strong> every mail goes without approval.</p>`}
+<p class="muted">The rule holds mail whatever sends it. A rule that leaves the published config free trusts this mind's Worker to say what the config sent. A rule holds nothing if the mind's own Worker was changed to skip it, which the owner of a home lab can do.</p>
 <form class="stack" data-act-rule>
-<h3>A new rule</h3>
-<label>What needs approval <input name="verb" value="email.send" size="44" required></label>
-<label>Mail only: to these recipients (empty for all mail) <input name="to" placeholder="*@example.com, jo@example.org" size="44"></label>
-<label>Mail only: to anyone but these recipients <input name="notTo" placeholder="*@example.com" size="44"></label>
-<label><input type="checkbox" name="exceptConfig"> Not what this mind's published config or an app that it loads does</label>
-<p class="muted">email.send is mail. itx.whatsapp.sendMessage is one call, and itx.whatsapp.* is every call under it.</p>
-<p class="actions"><button type="submit">Add the rule</button></p></form>`;
+<h3>${rules ? "Another rule in its place" : "A rule"}</h3>
+<label>Mail to these recipients (empty for all mail) <input name="to" placeholder="*@example.com, jo@example.org" size="44"></label>
+<label>Or mail to anyone but these recipients <input name="notTo" placeholder="*@example.com" size="44"></label>
+<label><input type="checkbox" name="exceptConfig"> Not what this mind's published config or an app that it loads sends</label>
+<p class="actions"><button type="submit">Set the rule</button></p></form>`;
 }
 
 function lock(locked: boolean): string {
   const state = locked
-    ? `<p><strong>These rules are locked.</strong> This mind's agents and code can only propose a rule. A change that lets more through takes a passkey.</p><button type="button" class="outline" data-opens="lock-dialog">Unlock these rules</button>`
-    : `<p><strong>These rules are open.</strong> Any member, and this mind's agents and code, can add, change and remove them with no passkey.</p><button type="button" data-opens="lock-dialog">Lock these rules</button>`;
+    ? `<p><strong>The rule is locked.</strong> This mind's agents and code can only propose a rule. A change that lets more through takes a passkey.</p><button type="button" class="outline" data-opens="lock-dialog">Unlock the rule</button>`
+    : `<p><strong>The rule is open.</strong> Any member, and this mind's agents and code, can set, change and remove it with no passkey.</p><button type="button" data-opens="lock-dialog">Lock the rule</button>`;
   const means = locked
     ? [
-        "Any member, and this mind's agents and code, can then add, change and remove these rules with no passkey.",
-        "So an agent can remove the rule that holds its own mail or call.",
-        "You can lock the rules again at any time.",
+        "Any member, and this mind's agents and code, can then set, change and remove the rule with no passkey.",
+        "So an agent can remove the rule that holds its own mail.",
+        "You can lock the rule again at any time.",
       ]
     : [
-        "This mind's agents and code can no longer add, change or remove these rules. They can only propose a rule, and a member approves it here.",
-        "A member can still make the rules stricter with no passkey. A change that lets more through takes a passkey.",
+        "This mind's agents and code can no longer set, change or remove the rule. They can only propose a rule, and a member approves it here.",
+        "A member can still make the rule stricter with no passkey. A change that lets more through takes a passkey.",
         "To unlock, a member presses Unlock here and signs with a passkey.",
       ];
   return `<div class="state">${state}</div>
 <dialog id="lock-dialog" aria-labelledby="lock-dialog-title">
-<h2 id="lock-dialog-title">${locked ? "Unlock" : "Lock"} the rules for mail and calls?</h2>
+<h2 id="lock-dialog-title">${locked ? "Unlock" : "Lock"} the rule for mail?</h2>
 <ul>${means.map((line) => `<li>${escaped(line)}</li>`).join("")}</ul>
 <p role="alert" data-type="error" data-dialog-failure hidden></p>
 <p class="actions"><button type="button" class="outline" data-close>Cancel</button> <button type="button" data-lock="${locked ? GATE_UNLOCKED : GATE_LOCKED}">${locked ? "Unlock" : "Lock"} with passkey</button></p>
@@ -210,24 +201,17 @@ for (const held of data.acts) {
   const row = document.getElementById("act-" + held.digest);
   const act = JSON.parse(held.text);
   const parts = row.querySelector("[data-parts]");
-  if (act.act === "email.send") {
-    // who it is from and where an answer goes come first: they are what a forged mail changes
-    parts.append(factRow("From", act.from), factRow("Replies go to", act.replyTo || act.from), factRow("To", act.to.join(", ")));
-    if (act.cc.length) parts.append(factRow("Copy to", act.cc.join(", ")));
-    parts.append(factRow("Subject", act.subject));
-    // a part's own words (which part it is, and what a mail program shows) stay over its text
-    for (const part of mailBodiesOf(act)) parts.append(factRow("Body", part.body, { block: true, note: part.label }));
-    for (const file of act.attachments) parts.append(factRow("Attached", file.filename + " (" + file.contentType + ", " + file.size + " bytes)"));
-  } else {
-    parts.append(factRow("Call", act.act));
-    // the context whose table says what that name is: one name may be two functions in two contexts
-    if (act.at) parts.append(factRow("In context", act.at));
-    parts.append(factRow("Arguments", JSON.stringify(act.args, null, 2), { block: true }));
-  }
+  // who it is from and where an answer goes come first: they are what a forged mail changes
+  parts.append(factRow("From", act.from), factRow("Replies go to", act.replyTo || act.from), factRow("To", act.to.join(", ")));
+  if (act.cc.length) parts.append(factRow("Copy to", act.cc.join(", ")));
+  parts.append(factRow("Subject", act.subject));
+  // a part's own words (which part it is, and what a mail program shows) stay over its text
+  for (const part of mailBodiesOf(act)) parts.append(factRow("Body", part.body, { block: true, note: part.label }));
+  for (const file of act.attachments) parts.append(factRow("Attached", file.filename + " (" + file.contentType + ", " + file.size + " bytes)"));
   row.querySelector("[data-text]").textContent = held.text;
   sha256(enc.encode(held.text)).then((digest) => {
     const good = hex(digest) === held.digest;
-    row.querySelector("[data-check]").textContent = good ? "Checked: this is exactly what will be done. Act " + held.digest.slice(0, 12) + "." : "This is not the act that waits, so it cannot be approved here.";
+    row.querySelector("[data-check]").textContent = good ? "Checked: this is exactly what will be sent. Mail " + held.digest.slice(0, 12) + "." : "This is not the mail that waits, so it cannot be approved here.";
     if (good) row.dataset.checked = held.digest;
     row.querySelector("[data-pick]").disabled = !good;
     row.querySelector("[data-pick]").checked = tickedAtOpen(held.digest, good, wanted);
@@ -265,8 +249,8 @@ actRule.addEventListener("submit", (event) => {
   const listed = (field) => field.value.split(/[\\s,]+/).filter(Boolean);
   const to = listed(actRule.elements.to);
   const notTo = listed(actRule.elements.notTo);
-  const rule = { verb: actRule.elements.verb.value.trim(), ...(to.length && { to }), ...(notTo.length && { notTo }), ...(actRule.elements.exceptConfig.checked && { exceptConfig: true }) };
-  setActRules([...data.gate.rules.filter((old) => old.verb !== rule.verb), rule]).catch(fail);
+  // mail has one rule: a new one takes the place of the one before it
+  setActRules([{ verb: "email.send", ...(to.length && { to }), ...(notTo.length && { notTo }), ...(actRule.elements.exceptConfig.checked && { exceptConfig: true }) }]).catch(fail);
 });
 for (const button of document.querySelectorAll("[data-drop-act-rule]"))
   button.addEventListener("click", () =>
@@ -280,7 +264,6 @@ if (proposals) {
   const chosen = () => [...proposals.querySelectorAll("[data-pick]:checked")].map((box) => data.gate.proposed.find((proposal) => proposal.id === box.dataset.pick));
   proposals.querySelector("[data-approve]").addEventListener("click", async () => {
     if (!chosen().length) return noneChosen();
-    let rules = data.gate.rules;
     let approved = 0;
     try {
       for (const { id, rule } of chosen()) {
@@ -288,8 +271,7 @@ if (proposals) {
           const { secret, ...words } = rule;
           await sign({ path: secret, type: data.types.rule, payload: { rule: words, proposal: id } }, true);
         } else {
-          rules = [...rules.filter((old) => old.verb !== rule.verb), rule];
-          await sign({ path: data.actsPath, type: data.actTypes.rules, payload: { rules, proposal: id } }, true);
+          await sign({ path: data.actsPath, type: data.actTypes.rules, payload: { rules: [rule], proposal: id } }, true);
         }
         approved += 1;
       }

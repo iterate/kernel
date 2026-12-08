@@ -6,7 +6,7 @@ import type { MindTarget } from "iterate/workers";
 import { runApprovedAct } from "./approved-acts.ts";
 import { mindWorkerConfigOf } from "./config.ts";
 import { configRecorded } from "./config-record.ts";
-import { verifyTicketSession } from "./context/tickets.ts";
+import { verifyAnonymousSession, verifyTicketSession } from "./context/tickets.ts";
 import type { Env } from "./env.ts";
 import { mindResponse } from "./http.ts";
 import { arriveEmail, EMAIL_PATH, emailForwardRequest } from "./integrations/email.ts";
@@ -39,6 +39,12 @@ export class Mind extends WorkerEntrypoint<Env> implements MindTarget {
     return await verifyTicketSession(token, {
       signingKey: mindWorkerConfigOf(this.env).signingKey,
       kv: this.env.MIND_KV,
+    });
+  }
+
+  async verifyAnonymousSession(token: string) {
+    return await verifyAnonymousSession(token, {
+      signingKey: mindWorkerConfigOf(this.env).signingKey,
     });
   }
 

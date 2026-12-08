@@ -11,12 +11,12 @@ import {
   reportIssue,
   thrownAsAnswer,
 } from "../lib.ts";
+import type { CallerView } from "../proof.ts";
 import type { ScannedRange, StreamEvent, StreamEventInput } from "../stream/processor.ts";
 import {
   currentOnBehalfOf,
   walkUnderCause,
   type OnBehalfOf,
-  type PersonAsked,
   type RpcSteps,
 } from "./call-with-cause.ts";
 import { codeFailedFact, scrubbedError, type CodeFailedWhere } from "./code-failed.ts";
@@ -133,7 +133,7 @@ function recordCodeFailed(
 
 export type StatelessHost = WorkerEntrypoint<Record<string, never>, StatelessHostProps> & {
   fetch(request: Request): Promise<Response>;
-  openPerson(person: PersonAsked, personItx: unknown): Promise<unknown>;
+  openPerson(caller: CallerView, personItx: unknown): Promise<unknown>;
   callWithCause(
     cause: unknown,
     steps: RpcSteps,
@@ -251,9 +251,9 @@ export function hosts(code: Record<string, unknown>): {
       });
     }
 
-    // ONE attenuation hook: call the mind config's `forPerson(person, itx)` and return its live
-    // narrowed `RpcTarget` or `RpcStub` directly across Workers RPC (retaining `personItx` via dup).
-    async openPerson(person: PersonAsked, personItx: unknown): Promise<unknown> {
+    // THE attenuation hook: the mind config's `narrowMind(caller, itx)` answers what this caller
+    // gets of the mind, from the facts the boundary proved (`CallerView`), or refuses.
+    async openPerson(caller: CallerView, personItx: unknown): Promise<unknown> {
       const { itx } = this.ctx.props;
       const retained =
         personItx && typeof (personItx as { dup?: () => unknown }).dup === "function"
@@ -262,18 +262,16 @@ export function hosts(code: Record<string, unknown>): {
       try {
         return await callInProgress.run({ itx }, async () => {
           const target = this.#makeTarget();
-          const narrow = target.forPerson;
-          if (typeof narrow !== "function") {
-            throw codedError("FORBIDDEN", "this mind's config offers no forPerson(person, itx)");
-          }
-          const answer = await (narrow as (p: PersonAsked, handle: unknown) => unknown).call(
+          const narrowMind = target.narrowMind;
+          if (typeof narrowMind !== "function")
+            throw codedError("FORBIDDEN", "this mind's config offers no narrowMind(caller, itx)");
+          const answer = await (narrowMind as (c: CallerView, handle: unknown) => unknown).call(
             target,
-            person,
+            caller,
             retained,
           );
-          if (!answer || (typeof answer !== "object" && typeof answer !== "function")) {
-            throw codedError("FORBIDDEN", "forPerson(person, itx) refused this caller");
-          }
+          if (!answer || (typeof answer !== "object" && typeof answer !== "function"))
+            throw codedError("FORBIDDEN", "narrowMind(caller, itx) refused this caller");
           return answer;
         });
       } catch (error) {

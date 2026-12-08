@@ -1,11 +1,13 @@
 // ONE kernel hook for every person/guest/anonymous session (`Mind.api(who)` when `"person" in who`):
 // prove who connected, build one `sessionContext(ctx, caller)` carrying their kernel stamp and
-// `SessionTeardown`, call the mind config's ONE `forPerson(person, itx) -> RpcTarget | RpcStub`,
-// and hand the returned capability stub to the session with deterministic teardown on close.
+// `SessionTeardown`, call the mind config's ONE `narrowMind(caller, itx) -> RpcTarget | RpcStub`
+// with the proofs of who connected, and hand the returned capability stub to the session with
+// deterministic teardown on close.
 import { RpcTarget } from "capnweb";
 import { RESERVED_SEGMENT_NAMES } from "iterate/expression";
 import { codedError } from "iterate/lib";
 import type { Person, Principal } from "iterate/principal";
+import { proofsFromCaller, type CallerView } from "iterate/proof";
 import type { PersonApiCaller } from "iterate/workers";
 import type { Caller } from "./caller.ts";
 import { newChain } from "./cause.ts";
@@ -20,11 +22,12 @@ const principalOfPerson = (person: Person, member: boolean): Principal => ({
   ...(member && person.email ? { email: person.email } : {}),
   ...(person.name ? { name: person.name } : {}),
   ...(person.method === "guest" ? { kind: "guest" as const } : {}),
+  ...(person.method === "anonymous" ? { kind: "anonymous" as const } : {}),
   ...(person.method === "mind" ? { kind: "mind" as const, hostname: person.mind.hostname } : {}),
 });
 
 /** Thin session wrapper living in mind-worker: forwards every property/method (including pipelined
- *  RPC properties) to the attenuated stub returned by `config.forPerson(person, itx)`, answers
+ *  RPC properties) to the attenuated stub returned by `config.narrowMind(caller, itx)`, answers
  *  `sessionLives()` for boundary liveness checks, and tears down both the attenuated stub and the
  *  underlying `sessionContext` (`SessionTeardown`) immediately when the WebSocket closes. */
 export class AttenuatedSessionTarget extends RpcTarget {
@@ -76,6 +79,7 @@ export class AttenuatedSessionTarget extends RpcTarget {
 
 export async function callerForPerson(who: PersonApiCaller): Promise<Caller> {
   const via = who.via ? { appPage: who.via } : undefined;
+  const proofs = who.proofs ?? proofsFromCaller(who);
   if (who.member && who.person) {
     return {
       principal: {
@@ -83,6 +87,7 @@ export async function callerForPerson(who: PersonApiCaller): Promise<Caller> {
         ...(who.person.email && { email: who.person.email }),
         ...(who.person.name && { name: who.person.name }),
       },
+      proofs,
       ...(via && { via }),
       cause: newChain("a member's session"),
     };
@@ -95,17 +100,19 @@ export async function callerForPerson(who: PersonApiCaller): Promise<Caller> {
       : undefined;
     return {
       principal: null,
+      proofs,
       cause: { ...newChain("a person's session"), ...(token && { onBehalfOf: token }) },
       onBehalfOf: { principal, ...(via && { via }) },
     };
   }
   return {
     principal: null,
+    proofs,
     cause: newChain("an anonymous session"),
   };
 }
 
-/** Open a person/guest/anonymous API session through the mind config's ONE `forPerson(person, itx)`. */
+/** Open a person/guest/anonymous API session through the mind config's ONE `narrowMind(caller, itx)`. */
 export async function personApi(
   ctx: ExecutionContext,
   who: PersonApiCaller,
@@ -125,9 +132,18 @@ export async function personApi(
       caller: { principal: null, platform: true, runsRow: true, cause: caller.cause },
       ctx,
     });
-    const narrowed = await resolver.invoke([...routing.ingressTarget, "openPerson"], who, fullItx);
+    const view: CallerView = {
+      proofs: caller.proofs ?? [],
+      via: who.via,
+      ...(who.browserId !== undefined && { browserId: who.browserId }),
+    };
+    const narrowed = await resolver.invoke(
+      [...routing.ingressTarget, "openPerson"],
+      view,
+      fullItx,
+    );
     if (!narrowed || (typeof narrowed !== "object" && typeof narrowed !== "function")) {
-      throw codedError("FORBIDDEN", "this mind's forPerson() refused access");
+      throw codedError("FORBIDDEN", "this mind's narrowMind() refused access");
     }
     return new AttenuatedSessionTarget(narrowed, fullItx);
   } catch (error) {

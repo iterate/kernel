@@ -10,6 +10,7 @@ import type {
 } from "./api.ts";
 import type { Facts } from "./facts.ts";
 import type { Lender, Person, Principal, SignInMethod } from "./principal.ts";
+import type { Proof } from "./proof.ts";
 import type { Envelope, Statement } from "./signed.ts";
 import type { StreamEvent, StreamEventInput } from "./stream/processor.ts";
 
@@ -20,7 +21,9 @@ export type PersonApiCaller = {
   person: Person | null;
   member: boolean;
   via: string | null;
+  browserId?: string;
   ticket?: GoldenTicket;
+  proofs?: readonly Proof[];
 };
 
 export type ApiCaller =
@@ -34,6 +37,9 @@ export interface MindTarget {
   verifyTicketSession?(
     token: string,
   ): Promise<{ person: Person; ticket: GoldenTicket; endsAt: number } | null>;
+  verifyAnonymousSession?(
+    token: string,
+  ): Promise<{ person: Person; browserId: string; via: string; endsAt: number } | null>;
   append(path: string, events: StreamEventInput[], fromAuth?: boolean): Promise<void>;
   arriveEmail(
     mail: ArrivedEmail,
@@ -67,7 +73,6 @@ export interface Door {
     message: OutboundEmail,
     options?: { wait?: boolean; from?: string; byConfig?: boolean },
   ): Promise<EmailOutcome>;
-  act: SecretsService["act"];
   actRules: SecretsService["actRules"];
   waitingApprovals: SecretsService["waitingApprovals"];
   setActRules: SecretsService["setActRules"];

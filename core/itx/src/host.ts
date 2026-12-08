@@ -1,5 +1,4 @@
 import { env } from "cloudflare:workers";
-import type { ActRule, GateAnswer } from "iterate/acts";
 import type { StreamEventInput } from "iterate/stream/processor";
 import { codedError } from "iterate/lib";
 import { reachableContext } from "./context-stub.ts";
@@ -22,10 +21,6 @@ export interface ItxHost {
   metrics?: Pick<AnalyticsEngineDataset, "writeDataPoint">;
   loadedCodeRequestHeaders?(): Record<string, string>;
   egress?(request: Request, from: { path: string; signFor?: string }): Promise<Response>;
-  acts?: {
-    verbRules(): Promise<readonly ActRule[]>;
-    ask(input: { text: string; from?: string; wait?: boolean }): Promise<GateAnswer>;
-  };
 }
 
 export type FirstPartyFacet = {

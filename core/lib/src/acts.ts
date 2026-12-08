@@ -62,21 +62,12 @@ const sortedPatterns = (patterns: string[]) =>
 
 export const ActRule = z
   .object({
-    verb: z
-      .string()
-      .regex(
-        /^(?:email\.send|itx(?:\.[a-zA-Z][a-zA-Z0-9]*)+(?:\.\*)?)$/,
-        "a rule names email.send, a verb such as itx.whatsapp.sendMessage, or itx.whatsapp.*",
-      ),
+    verb: z.literal(EMAIL_SEND, "a rule names email.send: mail is what waits for approval"),
     to: Recipients,
     notTo: Recipients,
     exceptConfig: z.literal(true).optional(),
   })
   .strict()
-  .refine(
-    (rule) => (!rule.to && !rule.notTo) || rule.verb === EMAIL_SEND,
-    "only a rule for email.send names recipients",
-  )
   .refine((rule) => !rule.to || !rule.notTo, "a rule names `to` or `notTo`, not both")
   .transform(({ verb, to, notTo, exceptConfig }) => ({
     verb,
@@ -110,34 +101,15 @@ const MailAct = z.strictObject({
 });
 export type MailAct = z.infer<typeof MailAct>;
 
-const VerbAct = z.strictObject({
-  act: z.string().startsWith("itx."),
-  args: z.array(z.unknown()),
-  at: z.string().startsWith("/").optional(),
-  byLoadedCode: z.literal(true).optional(),
-  byRow: z.literal(true).optional(),
-  resolved: z.string().optional(),
-  withheld: z.literal(true).optional(),
-});
-
-export const withheldValue = async (value: unknown): Promise<string> =>
-  `withheld secret, sha256:${await sha256Hex(JSON.stringify(value))}`;
-export type VerbAct = z.infer<typeof VerbAct>;
-
-const Act = z.union([MailAct, VerbAct]);
-export type Act = z.infer<typeof Act>;
-
-export const isMailAct = (act: Act): act is MailAct => act.act === EMAIL_SEND;
-
-export function actOfText(text: string): Act | null {
+export function actOfText(text: string): MailAct | null {
   try {
-    return Act.parse(JSON.parse(text));
+    return MailAct.parse(JSON.parse(text));
   } catch {
     return null;
   }
 }
 
-export const actText = (act: Act): string => JSON.stringify(act);
+export const actText = (act: MailAct): string => JSON.stringify(act);
 
 type MailToSend = {
   from: { email: string; name: string };
@@ -214,45 +186,14 @@ export function mailHeadersOf(act: MailAct, given: Record<string, string>): Reco
   );
 }
 
-export function verbActOf(verb: string, args: unknown[]): VerbAct | { refused: string } {
-  if (args.every(isPlainJson)) return { act: verb, args };
-  return {
-    refused: `${verb} waits for a member's approval, and its arguments must be plain JSON to be shown and signed: no stub, stream, bytes, date or function`,
-  };
-}
-
-function isPlainJson(value: unknown): boolean {
-  if (typeof value === "string" || typeof value === "boolean") return true;
-  if (typeof value === "number") return Number.isFinite(value);
-  if (typeof value !== "object") return false;
-  if (!value) return true;
-  if (Array.isArray(value)) return value.every(isPlainJson);
-  const prototype: unknown = Object.getPrototypeOf(value);
-  return (
-    (prototype === Object.prototype || prototype === null) &&
-    Object.values(value).every(isPlainJson)
-  );
-}
-
-const heldNameOf = (rule: ActRule): string =>
-  rule.verb.endsWith(".*") ? rule.verb.slice(0, -2) : rule.verb;
-const atOrUnder = (name: string, held: string): boolean =>
-  name === held || name.startsWith(`${held}.`);
-
-export function ruleHolds(rule: ActRule, act: Act, byConfig = false): boolean {
+export function ruleHolds(rule: ActRule, act: MailAct, byConfig = false): boolean {
   if (rule.exceptConfig && byConfig) return false;
-  if (isMailAct(act)) {
-    if (rule.verb !== EMAIL_SEND) return false;
-    const recipients = [...act.to, ...act.cc];
-    const named = (patterns: string[], address: string) =>
-      patterns.some((pattern) => addressMatches(pattern, address));
-    if (rule.notTo)
-      return recipients.some(
-        (address) => !BARE_ADDRESS.test(address) || !named(rule.notTo!, address),
-      );
-    return !rule.to || recipients.some((address) => named(rule.to!, address));
-  }
-  return atOrUnder(act.act, heldNameOf(rule));
+  const recipients = [...act.to, ...act.cc];
+  const named = (patterns: string[], address: string) =>
+    patterns.some((pattern) => addressMatches(pattern, address));
+  if (rule.notTo)
+    return recipients.some((address) => !BARE_ADDRESS.test(address) || !named(rule.notTo!, address));
+  return !rule.to || recipients.some((address) => named(rule.to!, address));
 }
 
 function addressMatches(pattern: string, recipient: string): boolean {
@@ -268,7 +209,6 @@ export function rulesTighten(before: readonly ActRule[], after: readonly ActRule
   return before.every((old) =>
     after.some(
       (now) =>
-        atOrUnder(heldNameOf(old), heldNameOf(now)) &&
         (!now.exceptConfig || old.exceptConfig) &&
         (now.notTo
           ? !!old.notTo && all(now.notTo, old.notTo) && !now.notTo.includes("*")
