@@ -1000,36 +1000,46 @@ export class FacetHost {
         // rejected; only an abort clears it. The row is written once the facet started under the new identity.
         const recordedLoaderId = this.#row<string>(`facet:${name}:loader-id`);
         const previousLoaderId = this.#loaderIdByName.get(name) ?? recordedLoaderId;
-        this.#loaderIdByName.set(name, loaderId);
-        let started = true;
-        if (previousLoaderId && previousLoaderId !== loaderId) {
-          console.info({
-            event: "facet.loaded-identity-changed",
-            namespace: "iterate-context",
-            name,
-            changed: loadedIdentityChanges(previousLoaderId, loaderId),
-          });
-          const abort = () => this.#abortForRestart(name, "loaded identity changed");
-          if (platformStart) abort();
-          else {
-            started = await this.#restart(name, "loaded identity changed", abort);
-            if (this.#facetStartupMemoByName.get(name) !== memo)
-              throw codedError(
-                "NO_FACET",
-                `facet "${name}" was deleted or reconfigured while it restarted`,
-              );
+        // A pinned facet that runs (a call's sockets) keeps its loaded identity until it unpins: the
+        // next call after that upgrades it. A start of the container meanwhile mints the new class.
+        const keptWhilePinned =
+          previousLoaderId !== undefined &&
+          previousLoaderId !== loaderId &&
+          this.#pinnedFacets.has(name) &&
+          this.#liveFacetNames.has(name);
+        if (keptWhilePinned) materializedLoaderId = previousLoaderId;
+        else {
+          this.#loaderIdByName.set(name, loaderId);
+          let started = true;
+          if (previousLoaderId && previousLoaderId !== loaderId) {
+            console.info({
+              event: "facet.loaded-identity-changed",
+              namespace: "iterate-context",
+              name,
+              changed: loadedIdentityChanges(previousLoaderId, loaderId),
+            });
+            const abort = () => this.#abortForRestart(name, "loaded identity changed");
+            if (platformStart) abort();
+            else {
+              started = await this.#restart(name, "loaded identity changed", abort);
+              if (this.#facetStartupMemoByName.get(name) !== memo)
+                throw codedError(
+                  "NO_FACET",
+                  `facet "${name}" was deleted or reconfigured while it restarted`,
+                );
+            }
           }
+          if (this.#row(`facet:${name}:loader-id`) !== loaderId)
+            recordLoadedIdentity = () => {
+              this.#putRow(`facet:${name}:loader-id`, loaderId);
+              if (worker.started) this.#putRow(`facet:${name}:named-worker`, worker.started);
+            };
+          if (!platformStart && started) {
+            recordLoadedIdentity?.();
+            recordLoadedIdentity = undefined;
+          }
+          materializedLoaderId = loaderId;
         }
-        if (this.#row(`facet:${name}:loader-id`) !== loaderId)
-          recordLoadedIdentity = () => {
-            this.#putRow(`facet:${name}:loader-id`, loaderId);
-            if (worker.started) this.#putRow(`facet:${name}:named-worker`, worker.started);
-          };
-        if (!platformStart && started) {
-          recordLoadedIdentity?.();
-          recordLoadedIdentity = undefined;
-        }
-        materializedLoaderId = loaderId;
         mintClass = () =>
           load().getDurableObjectClass("Stateful", {
             props: { ...propsAtStart(), export: memo.className },
