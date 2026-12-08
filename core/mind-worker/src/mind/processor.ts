@@ -414,13 +414,16 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
       if (!allSpecs.some((repo) => repo.path === path))
         allSpecs.push({ path, origin: originBeside(entryOrigin, from) });
     const bootstrapPaths = new Set(Object.keys(this.#newestState?.published?.commits ?? {}));
-    for (const spec of allSpecs)
-      if (spec.path !== entry.repo && bootstrapPaths.has(spec.path))
-        await make(spec.path, spec.origin, spec.ref);
+    // the repos of each step are cloned at once
+    const makeAll = (bootstrap: boolean) =>
+      Promise.all(
+        allSpecs
+          .filter((spec) => spec.path !== entry.repo && bootstrapPaths.has(spec.path) === bootstrap)
+          .map((spec) => make(spec.path, spec.origin, spec.ref)),
+      );
+    await makeAll(true);
     await this.#waitForRealPublication();
-    for (const spec of allSpecs)
-      if (spec.path !== entry.repo && !bootstrapPaths.has(spec.path))
-        await make(spec.path, spec.origin, spec.ref);
+    await makeAll(false);
   }
 
   async #matchOwnRow(): Promise<void> {

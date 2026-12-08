@@ -144,10 +144,16 @@ export async function gatheredTree(input: {
   const read = async (repoPath: string, importedBy: string | null) => {
     const commitOid = await input.commitOf(repoPath);
     if (!commitOid) throw new MissingRepoError(repoPath, importedBy);
-    commits[repoPath] = commitOid;
-    filesByRepo[repoPath] = await input.filesOf(repoPath, commitOid, repoPath !== entry.repo);
+    return { repoPath, commitOid, files: await input.filesOf(repoPath, commitOid, repoPath !== entry.repo) };
   };
-  await read(entry.repo, null);
+  // the repos of one round are read at once, and kept in the order that the code names them
+  const keep = (taken: { repoPath: string; commitOid: string; files: SourceFiles }[]) => {
+    for (const { repoPath, commitOid, files } of taken) {
+      commits[repoPath] = commitOid;
+      filesByRepo[repoPath] = files;
+    }
+  };
+  keep([await read(entry.repo, null)]);
   for (;;) {
     const files = mergedTree(entry, filesByRepo);
     const imported = await (input.importedFolders ?? importedTopFolders)(
@@ -157,7 +163,7 @@ export async function gatheredTree(input: {
     );
     const unread = imported.filter(({ folder }) => !commits[REPOS + folder]);
     if (unread.length === 0) return { files, commits };
-    for (const { folder, importedBy } of unread) await read(REPOS + folder, importedBy);
+    keep(await Promise.all(unread.map(({ folder, importedBy }) => read(REPOS + folder, importedBy))));
   }
 }
 
