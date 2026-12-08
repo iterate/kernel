@@ -98,7 +98,7 @@ test("host-scoped identity tokens pass proven person/member/via to mind.api and 
   });
   expect(await customerMind.cd("/apps/petshop").whoami()).toEqual({ path: "/" });
 
-  // 2. Mind member with a petshop-scoped identity token passes member: true + via to forPerson
+  // 2. Mind member with a petshop-scoped identity token passes member: true + via to narrowMind
   const shopAdminMind = stack
     .dial({ origin: PETSHOP_ORIGIN })
     .api.authenticate(HOST_MEMBER).mind;
