@@ -508,6 +508,29 @@ test("the bytes in a call's argument are not read for rows, and a row beside the
   expect(mind.written).toMatchObject([{ at: "/", type: "x/file" }]);
 });
 
+test("a log that an event quotes, each line's payload a string, is the caller's data", async () => {
+  const mind = mindWith({ "/": [CONFIG_POINTER] });
+  const night = {
+    type: "x/night",
+    payload: {
+      rootLog: [
+        {
+          offset: 150,
+          type: "events.iterate.com/itx/schedule-set",
+          payload: '{"key":"grant-refresh","when":{"everyMs":86400000},"events":[]}',
+        },
+        {
+          offset: 4,
+          type: RULE,
+          payload: JSON.stringify(opensTheRoot),
+        },
+      ],
+    },
+  };
+  await mind.run("/", ["itx", ["append", night]], SCRIPT);
+  expect(mind.written).toMatchObject([{ at: "/", type: "x/night" }]);
+});
+
 // the resolver asks the host for the gate of held acts: this mind has none
 defineItxHost({ firstPartyFacets: {} });
 

@@ -588,9 +588,15 @@ function rowEventsIn(arg: unknown, depth = 0): { type: string; payload?: unknown
   if (ArrayBuffer.isView(arg)) return [];
   const fields = new Map<string, unknown>(Object.entries(arg));
   const type = fields.get("type");
+  const payload = fields.get("payload");
+  // A row's payload is an object: one with a string payload is a quoted line of a log, the
+  // caller's data.
   const own =
-    typeof type === "string" && type.startsWith("events.iterate.com/itx/")
-      ? [{ type, payload: fields.get("payload") }]
+    typeof type === "string" &&
+    type.startsWith("events.iterate.com/itx/") &&
+    typeof payload === "object" &&
+    !!payload
+      ? [{ type, payload }]
       : [];
   return [...own, ...[...fields.values()].flatMap((value) => rowEventsIn(value, depth + 1))];
 }
