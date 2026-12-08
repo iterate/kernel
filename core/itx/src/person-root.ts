@@ -34,7 +34,7 @@ export type PersonRootDeps = {
 
 function personSubscribeGrantOf(
   answer: unknown,
-): { consumes: string[]; afterOffset?: number; ordered?: false } | null {
+): { path?: string; consumes: string[]; afterOffset?: number; ordered?: false } | null {
   if (!answer || typeof answer !== "object" || Array.isArray(answer)) return null;
   const raw = (answer as Record<string, unknown>).__itxPersonSubscribe;
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
@@ -42,7 +42,10 @@ function personSubscribeGrantOf(
   if (!Array.isArray(spec.consumes) || spec.consumes.length === 0) return null;
   const consumes = spec.consumes.filter((t): t is string => typeof t === "string" && t.length > 0);
   if (consumes.length !== spec.consumes.length) return null;
+  const rawPath = typeof spec.path === "string" ? spec.path.trim() : "";
+  const path = rawPath ? resolveContextPath("/", rawPath) : undefined;
   return {
+    ...(path ? { path } : {}),
     consumes,
     ...(typeof spec.afterOffset === "number" && Number.isFinite(spec.afterOffset) && spec.afterOffset >= 0
       ? { afterOffset: spec.afterOffset }
@@ -192,7 +195,12 @@ class PersonFacetsTarget extends RpcTarget {
         if (!this.#deps.subscribe) {
           throw codedError("UNAVAILABLE", `${this.#path}#${name}.${method}: live subscriptions are unavailable here`);
         }
-        return await this.#deps.subscribe(this.#path, { ...grant, target: cbCap }, effectiveWho);
+        const { path: targetPath, ...subscribeOpts } = grant;
+        return await this.#deps.subscribe(
+          targetPath ?? this.#path,
+          { ...subscribeOpts, target: cbCap },
+          effectiveWho,
+        );
       }
       return answer;
     } finally {

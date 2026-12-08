@@ -366,3 +366,60 @@ test("PersonRoot fulfills personSubscribe() returned by forPerson() using kernel
   // Ordinary methods unaffected
   expect(await frame.ping()).toEqual({ ok: true });
 });
+
+test("PersonRoot fulfills personSubscribe({ path }) for a facet-chosen companion log while blocking direct cd", async () => {
+  const subs: Array<{ path: string; consumes: string[]; afterOffset?: number; target: unknown }> = [];
+  const handle = new (class FakeLogSub extends RpcTarget {
+    readonly name = "sub-log-1";
+    [Symbol.dispose]() {}
+  })();
+  const ticketCaller: PersonApiCaller = {
+    person: { userId: "guest_log", email: "", method: "guest", name: "Ada" },
+    member: false,
+    via: "meet.example.com",
+    ticket: {
+      id: "tkt_log",
+      path: "/agents/meet/room-1",
+      label: "Ada",
+    },
+  };
+  const root = new PersonRoot(ticketCaller, {
+    snapshotOf: async () => ({ personFacets: { frame: { who: "guests" } } }),
+    callFacet: async (_path, _facet, method, args) => {
+      if (method === "followWidgetLog") {
+        const offset = Number(args[0]);
+        if (offset !== 7) throw new Error("not allowed");
+        return personSubscribe({
+          path: "/widget-logs/agents/meet/room-1/warmGuestA",
+          consumes: ["*"],
+          afterOffset: 3,
+        });
+      }
+      return { ok: true };
+    },
+    subscribe: async (path, input) => {
+      subs.push({ path, consumes: input.consumes, afterOffset: input.afterOffset, target: input.target });
+      return handle;
+    },
+  });
+
+  // Ticket guest still cannot cd directly to the widget log
+  await expect(root.cd("/widget-logs/agents/meet/room-1/warmGuestA")).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+  const room = await root.cd("/agents/meet/room-1");
+  const frame = (await room.facets.get("frame")) as unknown as {
+    followWidgetLog: (offset: number, target: string, opts: object, cb: () => void) => Promise<unknown>;
+  };
+  const cb = () => {};
+  const returned = await frame.followWidgetLog(7, "/widget-logs/agents/meet/room-1/warmGuestA", {}, cb);
+  expect(returned).toBe(handle);
+  expect(subs).toEqual([
+    {
+      path: "/widget-logs/agents/meet/room-1/warmGuestA",
+      consumes: ["*"],
+      afterOffset: 3,
+      target: cb,
+    },
+  ]);
+  await expect(frame.followWidgetLog(99, "/agents/main", {}, cb)).rejects.toThrow("not allowed");
+});
