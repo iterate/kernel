@@ -117,11 +117,10 @@ export const MindConfig = z
        *  Absent: no binding, and the platform's fetch sends. */
       egressGatewayWorker: z.string().min(1).optional(),
     }),
-    /** A FORWARD BY THE STACK, beside the forwards that the mind's config asks for by event
-     *  (iterate/email `email/forward-requested`). Absent: the config's requests alone decide
-     *  where a mail goes. `forwardTo`: each mail is also forwarded there as it arrived (a team's
-     *  mailbox or group), before the config's requests. The address must be a verified destination address of the
-     *  account's Email Routing, which a person confirms once by the link Cloudflare mails to it. */
+    /** A standing forward by the stack, alongside any standing `email/forwards-set` event written by
+     *  the mind's config on `/integrations/email`. Absent: `email/forwards-set` alone decides where
+     *  inbound mail is forwarded. `forwardTo` must be a verified destination address of the account's
+     *  Email Routing, confirmed once by the link Cloudflare mails to it. */
     mail: z.strictObject({ forwardTo: z.email() }).optional(),
     /** THE MIND'S TELEMETRY in Cloudflare's own store. `traceSampling` is the share of requests
      *  whose trace Cloudflare keeps, for every Worker of the stack, from 0 (no trace) to 1 (each

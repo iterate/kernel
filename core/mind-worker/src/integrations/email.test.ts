@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { ItxHostRootContext, ReachableContext } from "core-itx";
 import type { OutboundEmail } from "iterate/workers";
-import { EMAIL_PATH, emailRoot, receiveEmail, senderOf } from "./email.ts";
+import { EMAIL_PATH, arriveEmail, emailRoot, senderOf } from "./email.ts";
 
 function fakeContext(invocations: { call: unknown; caller: unknown }[]): ReachableContext {
   let nextOffset = 1;
@@ -82,9 +82,37 @@ test("senderOf refuses addresses outside the mind's zones", () => {
   expect(senderOf("Agent@Mind.Example", { zones: ["mind.example"] })).toBe("agent@mind.example");
 });
 
-test("receiveEmail stores files once and appends email/received without enabling any processor", async () => {
-  const invocations: { call: unknown; caller: unknown }[] = [];
-  const emailContext = fakeContext(invocations);
+test("arriveEmail stores raw .eml once, appends email/arrived, reads latest config forwards-set, and rethrows on store/append errors", async () => {
+  const events: { offset: number; type: string; payload?: unknown; source?: Record<string, unknown>; idempotencyKey?: string }[] = [
+    { offset: 1, type: "events.iterate.com/email/forwards-set", payload: { to: ["old@example.com"] }, source: { origin: "/", config: true } },
+    { offset: 2, type: "events.iterate.com/email/forwards-set", payload: { to: ["team@example.com", "  ops@example.com "] }, source: { origin: "/", config: true } },
+    { offset: 3, type: "events.iterate.com/email/forwards-set", payload: { to: ["evil@example.com"] }, source: { origin: "/agents/x" } },
+  ];
+  let nextOffset = 4;
+  const emailContext = {
+    invoke: async (call: unknown) => {
+      const [, , step] = call as [string, string, [string, ...unknown[]]];
+      if (step[0] === "append") {
+        const input = step[1] as { type: string; idempotencyKey?: string; payload?: unknown };
+        const dup = events.find((e) => input.idempotencyKey && e.idempotencyKey === input.idempotencyKey);
+        if (dup) {
+          const err = Object.assign(new Error("conflict"), { code: "IDEMPOTENCY_CONFLICT", data: { existingOffset: dup.offset } });
+          throw err;
+        }
+        const recorded = { offset: nextOffset++, ...input, source: { origin: EMAIL_PATH, platform: true } };
+        events.push(recorded);
+        return [recorded];
+      }
+      if (step[0] === "readEvents") {
+        const [after = 0, , options = {}] = step.slice(1) as [number | undefined, number | undefined, { types?: string[]; before?: number | true }];
+        const types = options.types ? new Set(options.types) : null;
+        const filtered = events.filter((e) => (!types || types.has(e.type)) && (options.before ? (options.before === true || e.offset < options.before) : e.offset > (after ?? 0)));
+        return { events: filtered, scannedThroughOffset: filtered[0]?.offset ?? 0, atStart: true, atHead: true };
+      }
+      return { events: [] };
+    },
+  } as unknown as ReachableContext;
+
   const stored = new Map<string, string>();
   const files = {
     head: async (key: string) => (stored.has(key) ? {} : null),
@@ -99,28 +127,45 @@ test("receiveEmail stores files once and appends email/received without enabling
       super();
     }
   };
-  try {
-    const data = new TextEncoder().encode("raw-eml");
-    const result = await receiveEmail(files, emailContext, {
-      files: [
-        {
-          path: "/email/k/a.eml",
-          contentType: "message/rfc822",
-          size: data.byteLength,
-          data: new ReadableStream({
-            start(c) {
-              c.enqueue(data);
-              c.close();
-            },
-          }),
+  const streamOfText = (text: string) => {
+    const data = new TextEncoder().encode(text);
+    return {
+      size: data.byteLength,
+      data: new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(data);
+          c.close();
         },
-      ],
-      events: [{ type: "events.iterate.com/email/received", payload: { subject: "Hi" } }],
+      }),
+    };
+  };
+  try {
+    const mail = {
+      key: "email/0123456789abcdef/inbox@mind.example.eml",
+      from: "alice@example.com",
+      to: "inbox@mind.example",
+      messageId: "m1@example.com",
+      ...streamOfText("raw-eml"),
+    };
+    const first = await arriveEmail(files, emailContext, mail);
+    expect(first).toEqual({ offset: 4, forwardTo: ["team@example.com", "ops@example.com"], alreadyForwarded: [] });
+    expect(stored.get(mail.key)).toBe("raw-eml");
+
+    events.push({
+      offset: nextOffset++,
+      type: "events.iterate.com/email/forwarded",
+      payload: { raw: `/${mail.key}`, to: "team@example.com" },
+      source: { origin: EMAIL_PATH, platform: true },
+    });
+    const redelivered = await arriveEmail(files, emailContext, { ...mail, ...streamOfText("raw-eml") });
+    expect(redelivered).toEqual({
+      offset: 4,
+      forwardTo: ["team@example.com", "ops@example.com"],
+      alreadyForwarded: ["team@example.com"],
     });
 
-    expect(result).toEqual({ offset: 1 });
-    expect(stored.get("email/k/a.eml")).toBe("raw-eml");
-    expect(invocations).toHaveLength(1);
+    const brokenFiles = { head: async () => { throw new Error("r2 down"); } } as unknown as R2Bucket;
+    await expect(arriveEmail(brokenFiles, emailContext, { ...mail, ...streamOfText("raw-eml") })).rejects.toThrow("r2 down");
   } finally {
     if (prevFixed === undefined) delete (globalThis as { FixedLengthStream?: unknown }).FixedLengthStream;
     else (globalThis as { FixedLengthStream?: unknown }).FixedLengthStream = prevFixed;

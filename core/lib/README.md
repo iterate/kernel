@@ -33,7 +33,7 @@ imports each symbol from one path, and the loader links this deployment's own bu
 | `iterate/sdk`              | What a loaded class is given and extends: `StatelessCapabilities`, `StatefulCapabilities`, `StreamProcessorTarget`, `auth`, `callerPath`, `onBehalfOf`, and capnweb's constructors                                                           |
 | `iterate/stream/processor` | A processor's surface: `StreamProcessor`, `defineProcessorContract`, `LiveState`, the event and contract types. It runs in Node too                                                                                                          |
 | `iterate/stream/contract`  | `defineProcessorContract` and the contract types alone, which `iterate/stream/processor` re-exports. Code a browser loads imports it: the engine needs `node:async_hooks`                                                                    |
-| `iterate/email`            | The `email` facet's contract, `email/received` and `email/sent` and the threads they fold into; and how a config asks for a received mail to be sent on (`email/forward-requested`, answered by `email/forwarded` or `email/forward-failed`) |
+| `iterate/email`            | The `email` facet's contract: `email/arrived`, `email/received`, `email/sent`, thread folding, and standing forwards (`email/forwards-set`, answered by `email/forwarded` or `email/forward-failed`) |
 | `zod`                      | zod, one copy per isolate, so a schema user code makes is the one the SDK checks                                                                                                                                                             |
 
 ```js

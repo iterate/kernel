@@ -87,16 +87,8 @@ export class ProvidedMind extends DurableObject<DoorEnv> {
     if (this.#link && this.#link !== link) void this.#drain();
   }
 
-  async receiveEmail(mail: Parameters<MindTarget["receiveEmail"]>[0]) {
-    return await this.#mind().receiveEmail(mail);
-  }
-
-  async emailForwardRequest(wait: Parameters<MindTarget["emailForwardRequest"]>[0]) {
-    return await this.#mind().emailForwardRequest(wait);
-  }
-
-  async emailForwardClaim(claim: Parameters<MindTarget["emailForwardClaim"]>[0]) {
-    return await this.#mind().emailForwardClaim(claim);
+  async arriveEmail(mail: Parameters<MindTarget["arriveEmail"]>[0]) {
+    return await this.#mind().arriveEmail(mail);
   }
 
   async runAct(held: Parameters<MindTarget["runAct"]>[0]) {
@@ -216,7 +208,7 @@ export class ProvidedMind extends DurableObject<DoorEnv> {
         (answer as Partial<Disposable> | null | undefined)?.[Symbol.dispose]?.();
         throw codedError(
           "INVALID_INPUT",
-          "connect answers the mind, an RpcTarget with fetch, api, append, runAct, receiveEmail and email",
+          "connect answers the mind, an RpcTarget with fetch, api, append, runAct and arriveEmail",
         );
       }
       const mind = answer as RpcStub<MindTarget>;

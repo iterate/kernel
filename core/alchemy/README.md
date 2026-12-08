@@ -115,34 +115,32 @@ to 1; Cloudflare's head sampling rate). `iterate deploy --trace-sampling 0.1` wr
 `--trace-sampling default` goes back to every trace. On iterate.com on 21 Nov 2026, spans were
 about 86 % of what the store took in.
 
-Each mail to an address at a zone reaches the mind: the boundary has the mind store its files
-under `/email/` and append `events.iterate.com/email/received` on `/integrations/email`. A failure
-there fails the delivery, so Cloudflare delivers again. No code of the mind's config runs in the
-delivery: the config gets the mail as that event, in `processEvent`. To send the original on, as
-it arrived, the config appends `events.iterate.com/email/forward-requested` (`{ raw, to }`) there.
-The boundary's handler stays open for such requests for 10 s after the receipt, and forwards
-with Email Routing's own forward: its From is the sender's, so a reply goes to the sender.
+Each mail to an address at a zone reaches the mind: the boundary stores the raw `.eml` under
+`email/<hash>/<to>.eml` in R2 and appends `events.iterate.com/email/arrived` (`{ key, from, to,
+size, messageId }`) on `/integrations/email`. A failure there rethrows, so Cloudflare answers a
+temporary failure and the sender retries (never `setReject`). No code of the mind runs in the
+delivery: the mind's email processor reads the `.eml` on `email/arrived`, parses MIME, writes
+attachments, and appends `events.iterate.com/email/received`.
 
-- The address must be a verified destination address of the account's Email Routing: add it in
+To forward mail as it arrives through Email Routing, the mind's config records a standing list as
+`events.iterate.com/email/forwards-set` (`{ to: [...] }`) on `/integrations/email` (only the latest
+event with `source.config` is honoured), alongside the stack's `mail.forwardTo` (`MAIL_FORWARD_TO`).
+For per-message forwards decided by mind code, send the stored `.eml` onward with `itx.email.send`.
+
+- Each address must be a verified destination address of the account's Email Routing: add it in
   the dashboard (Email Routing, Destination addresses) and confirm the link Cloudflare mails to it.
 - Cloudflare forwards only a mail whose sender is proven. A forward that does not happen is an
   `events.iterate.com/email/forward-failed` fact with why: Cloudflare's words, or the boundary's
   own, which start "not forwarded:" (a mail never goes to an address that its `X-Forwarded-To`
-  names, so an address that leads back makes no loop; a request that no code at the root wrote).
+  names, so an address that leads back makes no loop).
 - Each forward is an `events.iterate.com/email/forwarded` fact, one for each mail and address.
-  Cloudflare answered a forward after 3 to 10 s on 19 Nov 2026. A forward whose answer does not
-  come within 20 s after the requests' time is the same fact with `answered: false`.
-- When the 10 s are up, the mind appends `events.iterate.com/email/forward-requests-closed` for
-  the mail. A request on the log before that fact is served; one after it gets no answer: the
-  message is gone. Nothing
-  that the config does or fails to do fails a delivery.
+  A forward whose answer does not come within 20 s is the same fact with `answered: false`.
 
-**The older way, which goes:** with `"mail": { "forwardTo": "team@example.org" }` the boundary
-forwards each mail there itself, before the mind's requests and through the same forward, so a
-request for that address forwards nothing more. A refused forward fails the delivery after the
-mail is on the log. The config refuses an address at a zone of the
-mind: its mail would come back. Each forward that fails is an
-`events.iterate.com/email/forward-failed` fact, with Cloudflare's words; a mail whose sender is not
+With `"mail": { "forwardTo": "team@example.org" }` the boundary also forwards each mail there. A
+refused forward fails the delivery after the mail is on the log (redelivery skips addresses already
+recorded in `email/forwarded`). The config refuses an address at a zone of the mind: its mail would
+come back. Each forward that fails is an `events.iterate.com/email/forward-failed` fact, with
+Cloudflare's words; a mail whose sender is not
 proven stays in the mind alone, and the delivery stands. **The cost of a forward address that does
 not work:** while the address is not verified, is removed from the account, or refuses mail, every
 mail to the mind fails for its sender: the mind keeps the mail, the delivery fails, the sender gets

@@ -44,10 +44,17 @@ test("the call that carries the auth Worker's answer names the signer, and the e
 });
 
 test("a signed statement is held to the rule that guards the platform's facts", () => {
-  const mail = [{ type: "events.iterate.com/email/received" }];
+  const mail = [{ type: "events.iterate.com/email/arrived" }];
   expect(() => refuseNonPlatformWrites(mail, platform)).not.toThrow();
   expect(() => refuseNonPlatformWrites(mail, { ...platform, signer })).toThrow(/platform's own/);
   expect(() => refuseNonPlatformWrites(mail, { principal: null })).toThrow(/platform's own/);
+  expect(() =>
+    refuseNonPlatformWrites([{ type: "events.iterate.com/email/received" }], {
+      principal: null,
+      app: true,
+      processor: { name: "email-threads", path: "/integrations/email" },
+    }),
+  ).not.toThrow();
 });
 
 test("only the platform says that a forward of a mail failed: a member reads it as what Cloudflare said", () => {

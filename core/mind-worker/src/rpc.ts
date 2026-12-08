@@ -9,12 +9,7 @@ import { configRecorded } from "./config-record.ts";
 import { verifyTicketSession } from "./context/tickets.ts";
 import type { Env } from "./env.ts";
 import { mindResponse } from "./http.ts";
-import {
-  EMAIL_PATH,
-  emailForwardClaim,
-  emailForwardRequest,
-  receiveEmail,
-} from "./integrations/email.ts";
+import { arriveEmail, EMAIL_PATH } from "./integrations/email.ts";
 import { LenderRoot } from "./lender-root.ts";
 import { appendAsPlatform } from "./platform-append.ts";
 
@@ -54,16 +49,8 @@ export class Mind extends WorkerEntrypoint<Env> implements MindTarget {
     for (const event of signed) await appendAsPlatform(path, [event], event.source?.signer);
   }
 
-  async receiveEmail(mail: Parameters<MindTarget["receiveEmail"]>[0]) {
-    return await receiveEmail(this.env.FILES, contextAt(EMAIL_PATH), mail);
-  }
-
-  async emailForwardRequest(wait: Parameters<MindTarget["emailForwardRequest"]>[0]) {
-    return await emailForwardRequest(contextAt(EMAIL_PATH), wait);
-  }
-
-  async emailForwardClaim(claim: Parameters<MindTarget["emailForwardClaim"]>[0]) {
-    return await emailForwardClaim(contextAt(EMAIL_PATH), claim);
+  async arriveEmail(mail: Parameters<MindTarget["arriveEmail"]>[0]) {
+    return await arriveEmail(this.env.FILES, contextAt(EMAIL_PATH), mail);
   }
 
   async runAct(held: Parameters<MindTarget["runAct"]>[0]) {

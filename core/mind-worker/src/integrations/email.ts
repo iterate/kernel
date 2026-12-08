@@ -25,149 +25,102 @@ import {
 } from "iterate/lib";
 import { type MindConfig, controlPlaneOriginOf, zoneOfMailAddress } from "iterate/mind-config";
 import type { StreamEvent, StreamEventInput } from "iterate/stream/processor";
-import type { Door, MindTarget, ReceivedEmail } from "iterate/workers";
+import type { ArrivedEmail, Door } from "iterate/workers";
 import { z } from "zod";
 import { hopCaller } from "../context/hop-caller.ts";
 
 export const EMAIL_PATH = "/integrations/email";
 
-const WRITTEN_BY_THE_SENDER = [
-  "messageId",
-  "from",
-  "to",
-  "cc",
-  "subject",
-  "text",
-  "html",
-  "inReplyTo",
-  "references",
-  "attachments",
-  "envelope",
-] as const;
+const ARRIVED_KEY = /^email\/[^/]+\/[^/]+\.eml$/;
+const FORWARDS_SET = "events.iterate.com/email/forwards-set";
+const FORWARDED = "events.iterate.com/email/forwarded";
 
-export async function receiveEmail(
+export async function arriveEmail(
   files: R2Bucket,
   emailContext: ReachableContext,
-  mail: ReceivedEmail,
-): Promise<{ offset: number } | undefined> {
-  let offset: number | undefined;
-  for (const file of mail.files) {
-    const key = file.path.replace(/^\/+/, "");
-    if (await files.head(key)) {
-      await file.data.cancel();
-      continue;
-    }
-    await files.put(key, file.data.pipeThrough(new FixedLengthStream(file.size)), {
-      httpMetadata: { contentType: file.contentType },
+  mail: ArrivedEmail,
+): Promise<{ offset?: number; forwardTo: string[]; alreadyForwarded: string[] }> {
+  if (!ARRIVED_KEY.test(mail.key))
+    throw codedError("INVALID_INPUT", `arriveEmail: invalid key ${JSON.stringify(mail.key)}`);
+  if (await files.head(mail.key)) {
+    await mail.data.cancel();
+  } else {
+    await files.put(mail.key, mail.data.pipeThrough(new FixedLengthStream(mail.size)), {
+      httpMetadata: { contentType: "message/rfc822" },
       onlyIf: { etagDoesNotMatch: "*" },
     });
   }
-  for (const event of mail.events) {
-    if (event.type !== "events.iterate.com/email/received")
-      throw codedError("INVALID_INPUT", `receiveEmail: ${event.type} is no inbound message`);
-    const recorded = await appendEmail(emailContext, { principal: null }, event).catch(
-      async (error: unknown) => {
-        if (errorCode(error) !== "IDEMPOTENCY_CONFLICT") throw error;
-        console.info({ event: "email.redelivered", idempotencyKey: event.idempotencyKey });
-        const existing = (error as { data?: { existingOffset?: number } }).data?.existingOffset;
-        return {
-          offset:
-            existing && (await sameMessage(emailContext, existing, event)) ? existing : undefined,
-        };
+  let offset: number | undefined;
+  try {
+    const recorded = await appendEmail(emailContext, { principal: null }, {
+      type: "events.iterate.com/email/arrived",
+      idempotencyKey: `email/arrived:${mail.key}`,
+      payload: {
+        key: mail.key,
+        from: mail.from,
+        to: mail.to,
+        size: mail.size,
+        messageId: mail.messageId,
       },
-    );
+    });
     offset = recorded.offset;
+  } catch (error: unknown) {
+    if (errorCode(error) !== "IDEMPOTENCY_CONFLICT") throw error;
+    console.info({ event: "email.redelivered", idempotencyKey: `email/arrived:${mail.key}` });
+    const existing = (error as { data?: { existingOffset?: number } }).data?.existingOffset;
+    if (typeof existing === "number") offset = existing;
   }
-  return offset === undefined ? undefined : { offset };
+  const forwardTo = await standingForwards(emailContext);
+  const alreadyForwarded =
+    offset !== undefined ? await forwardedBefore(emailContext, offset, `/${mail.key}`) : [];
+  return { ...(offset !== undefined && { offset }), forwardTo, alreadyForwarded };
 }
 
-async function sameMessage(
-  emailContext: ReachableContext,
-  offset: number,
-  event: StreamEventInput,
-) {
-  const page = (await emailContext.invoke(["itx", "builtins", ["readEvents", offset - 1, 1]], [], {
-    principal: null,
-  })) as StreamPage;
-  const held = page.events.find((each) => each.offset === offset)?.payload as
-    | Record<string, unknown>
-    | undefined;
-  const delivered = event.payload as Record<string, unknown>;
-  return (
-    !!held &&
-    WRITTEN_BY_THE_SENDER.every(
-      (field) => JSON.stringify(held[field]) === JSON.stringify(delivered[field]),
-    )
-  );
-}
-
-const forwardAttemptKey = (raw: string, to: string) =>
-  `email/forward-attempt:${raw}:${to.trim().toLowerCase()}`;
-
-export async function emailForwardRequest(
-  emailContext: ReachableContext,
-  wait: Parameters<MindTarget["emailForwardRequest"]>[0],
-): ReturnType<MindTarget["emailForwardRequest"]> {
-  const until = Date.now() + wait.timeoutMs;
-  let afterOffset = wait.afterOffset;
-  let closed = false;
+async function standingForwards(emailContext: ReachableContext): Promise<string[]> {
+  let before: number | true = true;
   for (;;) {
-    const filter = {
-      type: [
-        "events.iterate.com/email/forward-requested",
-        "events.iterate.com/email/forward-requests-closed",
-      ],
-      payload: { raw: wait.raw },
-      afterOffset,
-      timeoutMs: closed ? 5_000 : Math.max(0, until - Date.now()),
-    };
-    const next = (await emailContext
-      .invoke(["itx", "builtins", ["waitForEvent", filter]], [], { principal: null })
-      .catch((error: unknown) => {
-        if (errorCode(error) !== "WAIT_TIMEOUT") throw error;
-        return null;
-      })) as StreamEvent | null;
-    if (!next) {
-      if (closed) return null;
-      if (Date.now() < until) continue;
-      await appendEmail(
-        emailContext,
-        { principal: null },
-        {
-          type: "events.iterate.com/email/forward-requests-closed",
-          idempotencyKey: `email/forward-requests-closed:${wait.raw}`,
-          payload: { raw: wait.raw },
-        },
-      );
-      closed = true;
-      continue;
+    const page = (await emailContext.invoke(
+      ["itx", "builtins", ["readEvents", undefined, 50, { before, types: [FORWARDS_SET] }]],
+      [],
+      { principal: null },
+    )) as StreamPage;
+    for (let i = page.events.length - 1; i >= 0; i--) {
+      const event = page.events[i]!;
+      if (event.source?.config !== true) continue;
+      const to = (event.payload as { to?: unknown } | undefined)?.to;
+      if (!Array.isArray(to)) continue;
+      return to
+        .filter((address): address is string => typeof address === "string")
+        .map((address) => address.trim())
+        .filter(Boolean);
     }
-    if (next.type === "events.iterate.com/email/forward-requests-closed") return null;
-    afterOffset = next.offset;
-    const { to } = next.payload as { to?: unknown };
-    if (typeof to === "string" && to.trim() && next.source.origin === "/") {
-      if (!(await emailContext.reserveSend(forwardAttemptKey(wait.raw, to))).reserved) continue;
-    }
-    return { offset: next.offset, to, origin: next.source.origin };
+    const next = page.scannedThroughOffset;
+    if (page.atStart || next <= 1 || (typeof before === "number" && next >= before)) return [];
+    before = next;
   }
 }
 
-export async function emailForwardClaim(
+async function forwardedBefore(
   emailContext: ReachableContext,
-  claim: Parameters<MindTarget["emailForwardClaim"]>[0],
-) {
-  const key = forwardAttemptKey(claim.raw, claim.to);
-  const owned = `${key}:by:${claim.owner}`;
-  if (!claim.release) {
-    if (!(await emailContext.reserveSend(key)).reserved) return false;
-    await emailContext.reserveSend(owned);
-    return true;
+  afterOffset: number,
+  rawPath: string,
+): Promise<string[]> {
+  const seen = new Set<string>();
+  let cursor = afterOffset;
+  for (;;) {
+    const page = (await emailContext.invoke(
+      ["itx", "builtins", ["readEvents", cursor, 200, { types: [FORWARDED] }]],
+      [],
+      { principal: null },
+    )) as StreamPage;
+    for (const event of page.events) {
+      const payload = event.payload as { raw?: unknown; to?: unknown } | undefined;
+      if (payload?.raw === rawPath && typeof payload.to === "string" && payload.to.trim())
+        seen.add(payload.to.trim().toLowerCase());
+    }
+    if (page.atHead || page.scannedThroughOffset <= cursor) return [...seen];
+    cursor = page.scannedThroughOffset;
   }
-  if (await emailContext.sentBefore(owned)) {
-    await emailContext.releaseSend(owned);
-    await emailContext.releaseSend(key);
-  }
-  return true;
 }
 
 const SendInput = z.object({

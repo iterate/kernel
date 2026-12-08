@@ -26,21 +26,13 @@ export function mindTransportOf(env: Env): MindTransport {
 }
 
 function baseOf(
-  target: Pick<
-    MindTransport,
-    "append" | "runAct" | "receiveEmail" | "emailForwardRequest" | "emailForwardClaim" | "api"
-  >,
+  target: Pick<MindTransport, "append" | "runAct" | "arriveEmail" | "api">,
 ) {
   return {
     append: (path: string, events: Parameters<MindTransport["append"]>[1], fromAuth?: boolean) =>
       target.append(path, events, fromAuth),
     runAct: (held: Parameters<MindTransport["runAct"]>[0]) => target.runAct(held),
-    receiveEmail: (mail: Parameters<MindTransport["receiveEmail"]>[0]) =>
-      target.receiveEmail(mail),
-    emailForwardRequest: (wait: Parameters<MindTransport["emailForwardRequest"]>[0]) =>
-      target.emailForwardRequest(wait),
-    emailForwardClaim: (claim: Parameters<MindTransport["emailForwardClaim"]>[0]) =>
-      target.emailForwardClaim(claim),
+    arriveEmail: (mail: Parameters<MindTransport["arriveEmail"]>[0]) => target.arriveEmail(mail),
     api: (who: Parameters<MindTransport["api"]>[0]) => target.api(who),
   };
 }
