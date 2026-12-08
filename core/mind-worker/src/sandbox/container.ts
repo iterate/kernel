@@ -54,7 +54,8 @@ function requestToThePort(request: Request): Request {
     headers,
     body: request.body,
     redirect: "manual",
-  });
+    duplex: "half",
+  } as RequestInit);
 }
 
 function headersFromThePort(answer: Headers): Headers {
@@ -70,12 +71,10 @@ const REACHABLE: ReadonlySet<string> = new Set([
   "monitor",
   "destroy",
   "signal",
-  "getTcpPort",
   "setInactivityTimeout",
   "snapshotContainer",
   "exec",
   "inspect",
-  "fetch",
   "stdin",
   "stdout",
   "stderr",
@@ -320,11 +319,17 @@ export class SandboxContainer extends DurableObject {
     }
   }
 
-  invoke(steps: Steps): Promise<unknown> | Fetcher {
-    const [first] = steps;
+  invoke(steps: Steps): Promise<unknown> {
+    const [first, then, ...more] = steps;
     const name = typeof first === "string" ? first : first?.[0];
-    if (steps.length === 1 && name === "getTcpPort" && Array.isArray(first))
-      return this.#container.getTcpPort(Number(first[1]));
+    if (name === "getTcpPort") {
+      if (!Array.isArray(first) || !Array.isArray(then) || then[0] !== "fetch" || more.length)
+        throw new Error(
+          'getTcpPort(port) takes one step after it: ["fetch", request] or ["fetch", url, init]',
+        );
+      const [, input, init] = then as [string, RequestInfo, RequestInit?];
+      return this.#portFetch(Number(first[1]), new Request(input, init));
+    }
     return name === "monitor" ? this.#replay(steps) : this.#use(() => this.#replay(steps));
   }
 
@@ -427,7 +432,10 @@ export class SandboxContainer extends DurableObject {
   }
 
   async fetch(request: Request): Promise<Response> {
-    const port = Number(request.headers.get(SANDBOX_PORT_HEADER));
+    return await this.#portFetch(Number(request.headers.get(SANDBOX_PORT_HEADER)), request);
+  }
+
+  async #portFetch(port: number, request: Request): Promise<Response> {
     if (!Number.isInteger(port) || port < 1 || port > 65535)
       return new Response("a request to a sandbox names its port\n", { status: 400 });
     if (!this.ctx.container?.running)
