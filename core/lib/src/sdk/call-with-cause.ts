@@ -2,22 +2,15 @@
 import { AsyncLocalStorage as NodeAsyncLocalStorage } from "node:async_hooks";
 import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 import { RpcStub as CapnwebRpcStub, RpcTarget as CapnwebRpcTarget } from "capnweb";
-import type { GoldenTicket } from "../api.ts";
+import type { PersonApiCaller } from "../workers.ts";
 import { runCausedBy } from "../cause.ts";
 import { codedError } from "../lib.ts";
-import type { Principal } from "../principal.ts";
 import type { StreamEvent } from "../stream/processor.ts";
 
 export type OnBehalfOf = NonNullable<StreamEvent["source"]["onBehalfOf"]> & { member?: true };
 
-/** WHO ASKED FOR A `forPerson(asked)` CALL: either a signed-in person (`OnBehalfOf`) or an
- *  anonymous visitor (`principal: null`, `member: false`), optionally bearing a `GoldenTicket`. */
-export type PersonAsked = Omit<OnBehalfOf, "principal" | "member" | "via"> & {
-  principal: Principal | null;
-  member?: boolean;
-  via?: { appPage: string } | null;
-  ticket?: GoldenTicket;
-};
+/** Who the kernel proved is connecting to the mind (`config.forPerson(person, itx)`). */
+export type PersonAsked = PersonApiCaller;
 
 export type RpcSteps = (string | [string, ...unknown[]])[];
 
@@ -30,6 +23,7 @@ const PLATFORM_ONLY_WALK_METHODS: ReadonlySet<string> = new Set([
   "callWithCause",
   "getItx",
   "forPerson",
+  "openPerson",
   "processMindEvent",
   "openShare",
   "deliverEvent",
@@ -40,8 +34,6 @@ const PLATFORM_ONLY_WALK_METHODS: ReadonlySet<string> = new Set([
 ]);
 
 class HandleSentinel extends RpcTarget {}
-
-export const isHandleSentinel = (value: unknown): boolean => value instanceof HandleSentinel;
 
 function isRestTakingHandle(
   value: unknown,
@@ -99,15 +91,6 @@ export function walkUnderCause(
 export const currentCallerPath = (): string | undefined => walkCaller.getStore()?.callerPath;
 
 export const currentOnBehalfOf = (): OnBehalfOf | undefined => walkCaller.getStore()?.onBehalfOf;
-
-export function hasRpcReachableMethod(value: unknown, name: string): boolean {
-  if (PLATFORM_ONLY_WALK_METHODS.has(name) || name === "processEvent") return false;
-  try {
-    return typeof memberRpcReaches(value, name) === "function";
-  } catch {
-    return false;
-  }
-}
 
 function memberRpcReaches(value: unknown, name: string): unknown {
   if (value instanceof (RpcStub as unknown as new () => object))

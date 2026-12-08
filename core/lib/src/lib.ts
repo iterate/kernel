@@ -70,8 +70,6 @@ export function birthFailureOnPage(page: string): string | undefined {
   return line?.slice(BIRTH_FAILED.length).trim() || undefined;
 }
 
-export const PERSON_METHOD_MAX_CHARS = 8 * 1024 * 1024;
-
 export const ITERATE_CAUSE_HEADER = "X-Iterate-Cause";
 export const ITX_OWN_HEADER = "x-itx-own";
 export function causeLeavingTheStack(mark: string | null | undefined): string | null {

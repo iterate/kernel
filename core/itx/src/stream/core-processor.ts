@@ -18,7 +18,6 @@ import type {
   EventCopyTarget,
   FacetSpec,
   PersonAppendRule,
-  PersonsPolicy,
   RewriteRuleConfigured,
   SubscriptionListEntry,
 } from "iterate/api";
@@ -237,7 +236,6 @@ export type Subscription = {
   resumed?: { afterOffset?: number; offset?: number; atOffset: number };
   heldBy?: SubscriptionListEntry["heldBy"];
   personAppends?: PersonAppendRule[];
-  persons?: PersonsPolicy;
 };
 
 export type CoreState = {
@@ -318,7 +316,6 @@ export function subscriptionRowFromEvent(
   const copy = copyTarget.success ? copyTarget.data : undefined;
   const filter = payload.filter as string | undefined;
   const personAppends = payload.personAppends as PersonAppendRule[] | undefined;
-  const persons = payload.persons as PersonsPolicy | undefined;
   const configuredTarget: ItxExpression = copy
     ? ["itx", ["cd", copy.path]]
     : normalizedItxExpression(payload.target as ItxExpressionInput);
@@ -362,8 +359,6 @@ export function subscriptionRowFromEvent(
     ...(heldBy && { heldBy }),
     // oxlint-disable-next-line iterate/simple-truthiness-check -- canonical subscription row (serialized to the JSON checkpoint, compared with jsonEqual which counts keys): an absent optional field must stay absent, not `field: undefined`
     ...(personAppends && { personAppends }),
-    // oxlint-disable-next-line iterate/simple-truthiness-check -- canonical subscription row: an absent optional field must stay absent
-    ...(persons && { persons }),
   };
 }
 
@@ -526,13 +521,10 @@ function reduceCoreEvent(
         )
           return undefined;
         if (!previous) return undefined;
-        const next = withSubscription(name, undefined);
-        return previous.persons ? { ...next, snapshotVersion: event.offset } : next;
+        return withSubscription(name, undefined);
       }
       const row = subscriptionRowFromEvent(state, event);
-      const next = withSubscription(name, row);
-      const personsChanged = !jsonEqual(previous?.persons ?? null, row?.persons ?? null);
-      return personsChanged ? { ...next, snapshotVersion: event.offset } : next;
+      return withSubscription(name, row);
     }
     case "events.iterate.com/itx/subscription-delivery-halted": {
       const row = state.subscriptions[payload.name as string];
@@ -613,13 +605,6 @@ export const PersonAppends = z
   .max(50)
   .optional();
 
-export const PersonsPolicySchema = z
-  .strictObject({
-    who: z.enum(["anyone", "signed-in", "members", "ticket", "guests"]),
-    via: z.array(z.string().min(1).max(255)).max(50).optional(),
-  })
-  .optional();
-
 function normalizeSubscriptionConfigured(input: {
   name: string;
   target: ItxExpressionInput | EventCopyTarget | null;
@@ -628,7 +613,6 @@ function normalizeSubscriptionConfigured(input: {
   ordered?: boolean;
   filter?: string;
   personAppends?: PersonAppendRule[];
-  persons?: PersonsPolicy;
   ifConfiguredAtOffset?: number;
 }): Record<string, unknown> {
   const name = parseSubscriptionName(input.name);
@@ -662,7 +646,6 @@ function normalizeSubscriptionConfigured(input: {
     );
   const filter = FilterExpression.parse(input.filter);
   const personAppends = PersonAppends.parse(input.personAppends);
-  const persons = PersonsPolicySchema.parse(input.persons);
   if (!copy && filter) throw new Error("a subscription's `filter` is for a row with a copy target");
   if (copy && ordered === true) throw new Error("a copy row is `ordered: false`");
   for (const text of [filter, copy?.payload]) if (text) compileEventExpression(text);
@@ -675,7 +658,6 @@ function normalizeSubscriptionConfigured(input: {
     // oxlint-disable-next-line iterate/simple-truthiness-check -- the stored payload is compared with jsonEqual on an idempotent retry, which counts keys: an absent filter must stay absent
     ...(filter && { filter }),
     ...(target && personAppends && { personAppends }),
-    ...(target && persons && { persons }),
     ...(!target &&
       input.ifConfiguredAtOffset !== undefined && {
         ifConfiguredAtOffset: input.ifConfiguredAtOffset,

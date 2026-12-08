@@ -5,7 +5,6 @@ import {
 } from "iterate/expression";
 import { codedError } from "iterate/lib";
 import { sha256Hex, type ActRule } from "iterate/acts";
-import type { GoldenTicket } from "iterate/api";
 import type { MemberPrincipal, MindPrincipal, Person, Principal } from "iterate/principal";
 import { base64url, fromBase64url } from "iterate/signed";
 import type { EventCopiedFrom, StreamEventInput } from "iterate/stream/processor";
@@ -40,14 +39,6 @@ export type Caller = {
   copiedFrom?: EventCopiedFrom;
   cause?: Cause;
   onBehalfOf?: OnBehalfOf;
-  /** Set by `PersonRoot` to hold facet calls strictly to `callAsPerson` / `forPerson(asked)` —
-   *  including anonymous callers (`principal: null`). Never written to `source.onBehalfOf`. */
-  personCall?: {
-    principal: Principal | null;
-    member: boolean;
-    via: string | null;
-    ticket?: GoldenTicket;
-  };
 };
 
 export type MemberOfRequest = {
@@ -76,7 +67,7 @@ function callerKind(caller: Caller): string {
   if (caller.app) return caller.config ? "config" : "loaded";
   if (caller.principal)
     return caller.via ? "page" : caller.grant?.startsWith("key:") ? "key" : "member";
-  if (caller.onBehalfOf || caller.personCall) return "person";
+  if (caller.onBehalfOf) return "person";
   if (caller.mind) return "mind";
   if (caller.mcpServer) return "mcp";
   if (caller.runsRow) return "row";

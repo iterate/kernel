@@ -41,34 +41,6 @@ export { auth };
 export { itxScope };
 export type { GoldenTicket, OnBehalfOf, PersonAsked };
 
-export type PersonSubscribeGrant = {
-  readonly __itxPersonSubscribe: {
-    readonly path?: string;
-    readonly consumes: readonly string[];
-    readonly afterOffset?: number;
-    readonly ordered?: false;
-  };
-};
-
-/** Returned by a facet's `forPerson(asked)` method to grant a live kernel subscription on this context (or a context explicitly named by the facet's own code). */
-export function personSubscribe(options: {
-  path?: string;
-  consumes: readonly string[];
-  afterOffset?: number;
-  ordered?: false;
-}): PersonSubscribeGrant {
-  return {
-    __itxPersonSubscribe: {
-      ...(typeof options.path === "string" && options.path ? { path: options.path } : {}),
-      consumes: [...options.consumes],
-      ...(typeof options.afterOffset === "number" && Number.isFinite(options.afterOffset)
-        ? { afterOffset: options.afterOffset }
-        : {}),
-      ...(options.ordered === false ? { ordered: false as const } : {}),
-    },
-  };
-}
-
 export function callerPath(): string {
   const path = currentCallerPath();
   if (!path)

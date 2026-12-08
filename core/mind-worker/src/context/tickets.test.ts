@@ -20,19 +20,21 @@ describe("golden tickets primitive", () => {
   test("creates, lists without token, redeems with CORS, enforces maxUses, and revokes both redeem and active sessions", async () => {
     const { kv } = fakeKv();
     const deps = { signingKey: { exposeSecret: () => SIGNING_KEY }, kv };
-    const meet = ticketsRoot({ path: "/apps/meet" }, deps);
+    const meet = ticketsRoot(
+      { path: "/apps/meet", caller: () => ({ principal: { actor: "user_jonas" } }) },
+      deps,
+    );
     const other = ticketsRoot({ path: "/apps/other" }, deps);
 
     const created = await meet.create({
-      facets: ["room"],
       label: "Standup",
       maxUses: 2,
       expiresInSeconds: 3600,
-      meta: { roomId: "r_1" },
     });
     expect(created.id.startsWith("tkt_")).toBe(true);
     expect(created.token.startsWith("itkt_")).toBe(true);
     expect(created.path).toBe("/apps/meet");
+    expect(created.createdBy).toBe("user_jonas");
 
     // list() returns active summary and NEVER includes token
     const listed = await meet.list();
@@ -40,12 +42,11 @@ describe("golden tickets primitive", () => {
       {
         id: created.id,
         path: "/apps/meet",
-        facets: ["room"],
+        createdBy: "user_jonas",
         label: "Standup",
         maxUses: 2,
         uses: 0,
         expiresAt: created.expiresAt,
-        meta: { roomId: "r_1" },
       },
     ]);
     expect("token" in listed[0]!).toBe(false);
@@ -81,13 +82,13 @@ describe("golden tickets primitive", () => {
     expect(b1.guest).toMatchObject({
       name: "Ada",
       method: "guest",
-      ticket: { id: created.id, path: "/apps/meet", facets: ["room"], label: "Standup", meta: { roomId: "r_1" } },
+      ticket: { id: created.id, path: "/apps/meet", createdBy: "user_jonas", label: "Standup" },
     });
 
     const verified = await verifyTicketSession(b1.access_token, deps);
     expect(verified).toMatchObject({
       person: { userId: b1.guest.userId, email: "", name: "Ada", method: "guest" },
-      ticket: { id: created.id, path: "/apps/meet", facets: ["room"], label: "Standup", meta: { roomId: "r_1" } },
+      ticket: { id: created.id, path: "/apps/meet", createdBy: "user_jonas", label: "Standup" },
     });
 
     // Second redeem succeeds with default name "Guest", third hits maxUses (403)

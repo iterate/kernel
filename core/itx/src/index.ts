@@ -16,11 +16,9 @@ export type { LentFetchHolder } from "./context/fetch-upgrade.ts";
 export { verifyOnBehalfOf } from "./on-behalf-of.ts";
 export { sessionContext } from "./iterate-context.ts";
 export {
-  personAdmitted,
-  PersonRoot,
-  personRoot,
-  type PersonRootDeps,
-  type PersonRootSnapshot,
+  AttenuatedSessionTarget,
+  callerForPerson,
+  personApi,
 } from "./person-root.ts";
 export { serveSession } from "./session.ts";
 export { fetchUpgradeLegResponse, serveHostRequest } from "./serve-host.ts";

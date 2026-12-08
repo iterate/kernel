@@ -45,7 +45,6 @@ export class SessionMind extends RpcTarget {
   }
 
   provide(match: unknown, target: unknown, options?: unknown) {
-    if (this.#mode === "person") throw personsNames("provide");
     if (!(target instanceof RpcStub)) return this.#mind.provide(match, target, options || {});
     return this.#mind.provide(
       match,
@@ -57,7 +56,6 @@ export class SessionMind extends RpcTarget {
 
   async fetch(...args: unknown[]) {
     if (this.#mode === "key") throw keysNames("fetch");
-    if (this.#mode === "person") throw personsNames("fetch");
     const [request] = args;
     if (!(args.length === 1 && request instanceof Request && isWebSocketUpgrade(request)))
       return this.#mind.fetch(...args);
@@ -95,13 +93,6 @@ export class SessionMind extends RpcTarget {
             return () => {
               throw keysNames(name);
             };
-          if (receiver.#mode === "person") {
-            const allowed = name === "whoami" || (receiver.#ownsStub && name === "facets");
-            if (!allowed)
-              return () => {
-                throw personsNames(name);
-              };
-          }
           return (receiver.#mind as unknown as Record<string, unknown>)[name];
         },
       }),
@@ -113,12 +104,6 @@ const keysNames = (name: string) =>
   codedError(
     "FORBIDDEN",
     `a key's session has whoami and provide, and nothing else of the mind: no ${name}`,
-  );
-
-const personsNames = (name: string) =>
-  codedError(
-    "FORBIDDEN",
-    `a person's session reaches only whoami and admitted facets via cd(path): no ${name}`,
   );
 
 class LentFetch extends RpcTarget implements Omit<LentFetchHolder, "dup"> {

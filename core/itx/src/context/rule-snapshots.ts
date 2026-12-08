@@ -1,4 +1,3 @@
-import type { PersonsPolicy } from "iterate/api";
 import type { ItxExpression } from "iterate/expression";
 import { errorCode, releaseRpcSessions, reportIssue } from "iterate/lib";
 import {
@@ -19,8 +18,6 @@ export type RulesSnapshotAnswer = {
   version: string;
   rules?: ItxExpressionRewriteRule[];
   routing?: SnapshotRouting;
-  /** Facets on this context whose processor row names a `persons` admission policy. */
-  personFacets?: Record<string, PersonsPolicy>;
   ttlMs?: number;
 };
 
@@ -30,7 +27,6 @@ export type RuleSnapshot = {
   version: string;
   rules: readonly ItxExpressionRewriteRule[];
   routing: SnapshotRouting;
-  personFacets?: Record<string, PersonsPolicy>;
   readAt: number;
   expiresAt: number;
 };
@@ -152,7 +148,6 @@ class RuleSnapshotCache {
     const unchanged = answered.version === held?.version ? held : undefined;
     const rules = answered.rules || unchanged?.rules;
     const routing = answered.routing || unchanged?.routing;
-    const personFacets = answered.personFacets ?? unchanged?.personFacets;
     if (!rules || !routing)
       throw new Error(
         `the rule snapshot of ${name} answered version ${answered.version} without its rows`,
@@ -161,7 +156,6 @@ class RuleSnapshotCache {
       version: answered.version,
       rules,
       routing,
-      ...(personFacets && { personFacets }),
       readAt,
       expiresAt: readAt + (answered.ttlMs ?? SNAPSHOT_TTL_MS),
     };

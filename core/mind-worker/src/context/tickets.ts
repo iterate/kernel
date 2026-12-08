@@ -6,10 +6,10 @@ import { z } from "zod";
 import { readStreamUpTo, toHex } from "../bytes.ts";
 
 export const TICKETS_ROOT_DESCRIPTION =
-  'signed golden tickets for this context: `tickets.create({ facets?, label?, maxUses?, expiresInSeconds?, meta? })` -> `{ id, token, path, expiresAt }`, `tickets.list()` -> active summaries (never tokens), `tickets.revoke(id)` -> `{ ok: true }`; `POST /api/ticket` exchanges a ticket for a narrow guest session scoped to this context and its allowed facets';
+  'signed golden tickets for this context: `tickets.create({ label?, maxUses?, expiresInSeconds? })` -> `{ id, token, path, createdBy?, expiresAt }`, `tickets.list()` -> active summaries (never tokens), `tickets.revoke(id)` -> `{ ok: true }`; `POST /api/ticket` exchanges a ticket for a guest session on this context';
 
 const TICKET_PREFIX = "itkt_", SESSION_PREFIX = "itgs_", INDEX_MAX = 64;
-const META_MAX_BYTES = 4096, REDEEM_MAX_BYTES = 16 * 1024, SESSION_MAX_SECONDS = 4 * 3600;
+const REDEEM_MAX_BYTES = 16 * 1024, SESSION_MAX_SECONDS = 4 * 3600;
 const CORS = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "POST, OPTIONS",
@@ -23,16 +23,13 @@ export type TicketsDeps = { signingKey: SigningKey; kv: TicketsKv };
 
 const ScopeFields = {
   path: z.string().startsWith("/"),
-  facets: z.array(z.string()).max(16).optional(),
+  createdBy: z.string().max(200).optional(),
   label: z.string().max(120).optional(),
-  meta: z.record(z.string(), z.unknown()).optional(),
 };
 const CreateInput = z.object({
-  facets: z.array(z.string().regex(/^[A-Za-z0-9_.-]+$/)).max(16).optional(),
   label: z.string().max(120).optional(),
   maxUses: z.number().int().min(1).max(10_000).optional(),
   expiresInSeconds: z.number().int().min(60).max(2_592_000).default(86_400),
-  meta: z.record(z.string(), z.unknown()).optional(),
 });
 const TicketClaims = z.object({
   kind: z.literal("ticket"), id: z.string().startsWith("tkt_"), ...ScopeFields,
@@ -57,29 +54,11 @@ const randomHex = (bytes: number) => toHex(crypto.getRandomValues(new Uint8Array
 const ttlFor = (expiresAt: number) => Math.max(60, Math.ceil((expiresAt - Date.now()) / 1000) + 60);
 const fail = (error: string, status: number) => Response.json({ error }, { status, headers: CORS });
 
-const goldenTicketOf = (id: string, src: Pick<GoldenTicket, "path" | "facets" | "label" | "meta">): GoldenTicket => ({
+const goldenTicketOf = (id: string, src: Pick<GoldenTicket, "path" | "createdBy" | "label">): GoldenTicket => ({
   id, path: src.path,
-  ...(src.facets && { facets: src.facets }),
+  ...(src.createdBy !== undefined && { createdBy: src.createdBy }),
   ...(src.label !== undefined && { label: src.label }),
-  ...(src.meta && { meta: src.meta }),
 });
-
-function plainMetaOf(meta: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
-  if (!meta) return undefined;
-  let encoded: string;
-  try {
-    encoded = JSON.stringify(meta, (_k, v: unknown) => {
-      if (v === null || v === undefined || typeof v === "string" || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v)) || Array.isArray(v)) return v;
-      if (typeof v === "object") { const p = Object.getPrototypeOf(v); if (p === Object.prototype || p === null) return v; }
-      throw new TypeError("not plain JSON");
-    });
-  } catch {
-    throw codedError("INVALID_INPUT", "tickets.create: meta must be plain JSON");
-  }
-  if (new TextEncoder().encode(encoded).byteLength > META_MAX_BYTES)
-    throw codedError("INVALID_INPUT", `tickets.create: meta exceeds ${META_MAX_BYTES} bytes`);
-  return JSON.parse(encoded) as Record<string, unknown>;
-}
 
 async function readJson<T>(kv: TicketsKv, key: string, schema: z.ZodType<T>): Promise<T | null> {
   const raw = await kv.get(key);
@@ -87,23 +66,26 @@ async function readJson<T>(kv: TicketsKv, key: string, schema: z.ZodType<T>): Pr
   try { const parsed = schema.safeParse(JSON.parse(raw)); return parsed.success ? parsed.data : null; } catch { return null; }
 }
 
-export function ticketsRoot(scope: Pick<ItxHostRootContext, "path">, { signingKey, kv }: TicketsDeps) {
+export function ticketsRoot(
+  scope: Pick<ItxHostRootContext, "path"> & Partial<Pick<ItxHostRootContext, "caller">>,
+  { signingKey, kv }: TicketsDeps,
+) {
   return {
     create: async (raw?: GoldenTicketCreateOptions): Promise<GoldenTicketCreated> => {
       const parsed = CreateInput.safeParse(raw ?? {});
       if (!parsed.success) throw codedError("INVALID_INPUT", `tickets.create: ${parsed.error.message}`);
       const { label, maxUses, expiresInSeconds } = parsed.data;
-      const facets = parsed.data.facets?.length ? [...new Set(parsed.data.facets)] : undefined;
-      const meta = plainMetaOf(parsed.data.meta);
+      const caller = scope.caller?.();
+      const createdBy = caller?.principal?.actor ?? caller?.principal?.email ?? caller?.path ?? undefined;
       const id = `tkt_${randomHex(12)}`;
       const exp = Math.floor(Date.now() / 1000) + expiresInSeconds, expiresAt = exp * 1000;
-      const base = goldenTicketOf(id, { path: scope.path, facets, label, meta });
+      const base = goldenTicketOf(id, { path: scope.path, createdBy, label });
       const token = `${TICKET_PREFIX}${await signClaims({ kind: "ticket", ...base, ...(maxUses !== undefined && { maxUses }), exp }, secretOf(signingKey))}`;
       const record: TicketRecord = { ...base, ...(maxUses !== undefined && { maxUses }), uses: 0, expiresAt, revokedAt: null };
       await kv.put(ticketKey(id), JSON.stringify(record), { expirationTtl: expiresInSeconds + 60 });
       const prev = (await readJson(kv, indexKey(scope.path), z.array(z.string()))) ?? [];
       await kv.put(indexKey(scope.path), JSON.stringify([id, ...prev.filter((x) => x !== id)].slice(0, INDEX_MAX)));
-      return { id, token, path: scope.path, expiresAt };
+      return { id, token, path: scope.path, ...(createdBy !== undefined && { createdBy }), expiresAt };
     },
 
     list: async (): Promise<GoldenTicketSummary[]> => {

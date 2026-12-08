@@ -96,52 +96,37 @@ export type SubscriptionListEntry = {
   halted?: { afterOffset: number; attempts: number; error?: string };
   heldBy?: { principal: Principal; via?: { appPage: string } };
   personAppends?: PersonAppendRule[];
-  /** Set on a processor's row that admits callers through `PersonRoot` (`wss://iterate.<domain>/api`):
-   *  checked against the context's snapshot before waking the facet. */
-  persons?: PersonsPolicy;
-};
-
-/** Who may reach a hosted facet through `PersonRoot` (`cd(path).facets.get(name)`). Checked
- *  against the context's snapshot before waking any facet: a refusal wakes nothing. */
-export type PersonsPolicy = {
-  who: "anyone" | "signed-in" | "members" | "ticket" | "guests";
-  /** Optional allowlist of origin hostnames (e.g. `["demo.bosync.com"]`). When non-empty, the
-   *  caller's `via` hostname must match one of them. */
-  via?: string[];
 };
 
 export type GoldenTicket = {
   id: string;
   path: string;
-  facets?: string[];
+  createdBy?: string;
   label?: string;
-  meta?: Record<string, unknown>;
 };
 
 export type GoldenTicketCreateOptions = {
-  facets?: string[];
   label?: string;
   maxUses?: number;
   expiresInSeconds?: number;
-  meta?: Record<string, unknown>;
 };
 
 export type GoldenTicketCreated = {
   id: string;
   token: string;
   path: string;
+  createdBy?: string;
   expiresAt: number;
 };
 
 export type GoldenTicketSummary = {
   id: string;
   path: string;
-  facets?: string[];
+  createdBy?: string;
   label?: string;
   maxUses?: number;
   uses: number;
   expiresAt: number;
-  meta?: Record<string, unknown>;
 };
 
 // Object rules match only exact deep-equal payloads (jsonEqual).
@@ -157,15 +142,12 @@ export type FacetSpec = {
   className: string;
   mainModule?: string;
   shared?: boolean;
-  /** Optional `PersonRoot` admission policy for this facet when enabled as a processor. */
-  persons?: PersonsPolicy;
 };
 
 export type RepoFacetRef = {
   repo: string;
   facet: string;
   commitOid?: string;
-  persons?: PersonsPolicy;
 };
 
 export type ScheduleReceipt = { key: string; scheduledAtOffset: number };
@@ -1325,9 +1307,8 @@ export interface IterateContextApi {
         | (FacetSpec & {
             consumes?: string[];
             personAppends?: PersonAppendRule[];
-            persons?: PersonsPolicy;
           })
-        | { consumes?: string[]; personAppends?: PersonAppendRule[]; persons?: PersonsPolicy }
+        | { consumes?: string[]; personAppends?: PersonAppendRule[] }
         | RepoFacetRef,
     ): Promise<{ name: string }>;
     disable(name: string): Promise<void>;

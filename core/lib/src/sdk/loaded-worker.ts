@@ -1,5 +1,4 @@
-import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
-import { RpcStub as CapnwebRpcStub } from "capnweb";
+import { DurableObject, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 // @ts-ignore -- workerd hands node:async_hooks under nodejs_als; SDK is typed without @types/node
 import { AsyncLocalStorage as NodeAsyncLocalStorage } from "node:async_hooks";
 import { carryCauseOnFetch, causeMarkOf, causeOfRequest, currentCause, runCausedBy } from "../cause.ts";
@@ -9,22 +8,19 @@ import {
   errorCode,
   ITERATE_CAUSE_HEADER,
   loopLimitOf,
-  PERSON_METHOD_MAX_CHARS,
   reportIssue,
   thrownAsAnswer,
 } from "../lib.ts";
 import type { ScannedRange, StreamEvent, StreamEventInput } from "../stream/processor.ts";
 import {
   currentOnBehalfOf,
-  hasRpcReachableMethod,
-  isHandleSentinel,
   walkUnderCause,
   type OnBehalfOf,
   type PersonAsked,
   type RpcSteps,
 } from "./call-with-cause.ts";
 import { codeFailedFact, scrubbedError, type CodeFailedWhere } from "./code-failed.ts";
-import { isItxScope, itxScope } from "./itx-scope.ts";
+import { itxScope } from "./itx-scope.ts";
 import type {
   ItxEntrypointService,
   MemberRunOptions,
@@ -135,48 +131,9 @@ function recordCodeFailed(
   }
 }
 
-export function personAnswerOf(answer: unknown, call: string): unknown {
-  if (answer === undefined) return undefined;
-  let json = "";
-  try {
-    json =
-      JSON.stringify(answer, (_key, item: unknown) => {
-        if (!isJsonNode(item)) throw new TypeError("not JSON");
-        return item;
-      }) ?? "";
-  } catch {
-    json = "";
-  }
-  if (json && json.length <= PERSON_METHOD_MAX_CHARS) return JSON.parse(json);
-  (answer as { [Symbol.dispose]?: () => void } | null)?.[Symbol.dispose]?.();
-  throw codedError(
-    "FORBIDDEN",
-    json
-      ? `${call}: its answer is ${json.length} characters of JSON, over the ${PERSON_METHOD_MAX_CHARS} that a person method may answer`
-      : `${call}: a person method answers JSON alone, never a stub, a function or an instance of a class`,
-  );
-}
-
-function isJsonNode(value: unknown): boolean {
-  switch (typeof value) {
-    case "string":
-    case "boolean":
-    case "undefined":
-      return true;
-    case "number":
-      return Number.isFinite(value);
-    case "object": {
-      if (!value || Array.isArray(value)) return true;
-      const prototype: unknown = Object.getPrototypeOf(value);
-      return prototype === Object.prototype || prototype === null;
-    }
-    default:
-      return false;
-  }
-}
-
 export type StatelessHost = WorkerEntrypoint<Record<string, never>, StatelessHostProps> & {
   fetch(request: Request): Promise<Response>;
+  openPerson(person: PersonAsked, personItx: unknown): Promise<unknown>;
   callWithCause(
     cause: unknown,
     steps: RpcSteps,
@@ -194,24 +151,12 @@ export type StatefulHost = DurableObject<Record<string, never>, StatefulHostProp
     onBehalfOf?: OnBehalfOf,
     callerPath?: string,
   ): Promise<unknown>;
-  openAndCallAsPerson(
-    itx: ItxEntrypointService,
-    root: ItxEntrypointService | undefined,
-    cause: unknown,
-    onBehalfOf: OnBehalfOf | PersonAsked,
-    steps: RpcSteps,
-  ): Promise<unknown>;
   fetch(request: Request): Promise<Response>;
   callWithCause(
     cause: unknown,
     steps: RpcSteps,
     onBehalfOf?: OnBehalfOf,
     callerPath?: string,
-  ): Promise<unknown>;
-  callAsPerson(
-    cause: unknown,
-    onBehalfOf: OnBehalfOf | PersonAsked,
-    steps: RpcSteps,
   ): Promise<unknown>;
   catchUpFromLog(): Promise<void>;
   revive(): Promise<void>;
@@ -304,6 +249,39 @@ export function hosts(code: Record<string, unknown>): {
           "clear",
         );
       });
+    }
+
+    // ONE attenuation hook: call the mind config's `forPerson(person, itx)` and return its live
+    // narrowed `RpcTarget` or `RpcStub` directly across Workers RPC (retaining `personItx` via dup).
+    async openPerson(person: PersonAsked, personItx: unknown): Promise<unknown> {
+      const { itx } = this.ctx.props;
+      const retained =
+        personItx && typeof (personItx as { dup?: () => unknown }).dup === "function"
+          ? (personItx as { dup(): unknown }).dup()
+          : personItx;
+      try {
+        return await callInProgress.run({ itx }, async () => {
+          const target = this.#makeTarget();
+          const narrow = target.forPerson;
+          if (typeof narrow !== "function") {
+            throw codedError("FORBIDDEN", "this mind's config offers no forPerson(person, itx)");
+          }
+          const answer = await (narrow as (p: PersonAsked, handle: unknown) => unknown).call(
+            target,
+            person,
+            retained,
+          );
+          if (!answer || (typeof answer !== "object" && typeof answer !== "function")) {
+            throw codedError("FORBIDDEN", "forPerson(person, itx) refused this caller");
+          }
+          return answer;
+        });
+      } catch (error) {
+        try {
+          (retained as { [Symbol.dispose]?: () => void } | null)?.[Symbol.dispose]?.();
+        } catch {}
+        return thrownAsAnswer(error);
+      }
     }
 
     // Return thrown errors as data across stateless JSRPC hops so workerd does not log hung code.
@@ -418,18 +396,6 @@ export function hosts(code: Record<string, unknown>): {
       return await this.callWithCause(cause, steps, onBehalfOf, callerPath);
     }
 
-    async openAndCallAsPerson(
-      itx: ItxEntrypointService,
-      root: ItxEntrypointService | undefined,
-      cause: unknown,
-      onBehalfOf: OnBehalfOf | PersonAsked,
-      steps: RpcSteps,
-    ): Promise<unknown> {
-      if (!this.#itx) this.open(itx, root);
-      await this.#awaitInitGates();
-      return await this.callAsPerson(cause, onBehalfOf, steps);
-    }
-
     #requireOpen(): ItxEntrypointService {
       if (!this.#itx)
         throw new Error("FACET_NOT_OPENED: facet has not been opened with capabilities");
@@ -536,79 +502,6 @@ export function hosts(code: Record<string, unknown>): {
       return callInProgress.run({ itx }, () => {
         const target = this.#target();
         return walkUnderCause(target, cause, steps, callerPath, onBehalfOf);
-      });
-    }
-
-    async callAsPerson(
-      cause: unknown,
-      onBehalfOf: OnBehalfOf | PersonAsked,
-      steps: RpcSteps,
-    ): Promise<unknown> {
-      const itx = this.#requireOpen();
-      const [step] = steps;
-      const method = Array.isArray(step) ? step[0] : "";
-      if (steps.length !== 1 || !Array.isArray(step) || !method || method === "fetch") {
-        throw codedError(
-          "FORBIDDEN",
-          `facet ${JSON.stringify(this.ctx.props.name)}: a person's view may invoke one method call alone (never fetch)`,
-        );
-      }
-      return await callInProgress.run({ itx }, async () => {
-        const target = this.#target();
-        const forPerson = target.forPerson;
-        if (typeof forPerson !== "function") {
-          throw codedError(
-            "FORBIDDEN",
-            `facet ${JSON.stringify(this.ctx.props.name)}: does not offer a person view (no forPerson method)`,
-          );
-        }
-        const view = await runCausedBy(cause, () =>
-          (forPerson as (asked: OnBehalfOf | PersonAsked) => unknown).call(target, onBehalfOf),
-        );
-        if (
-          !view ||
-          typeof view !== "object" ||
-          view === target ||
-          view instanceof (RpcStub as unknown as new () => object)
-        ) {
-          throw codedError(
-            "FORBIDDEN",
-            `facet ${JSON.stringify(this.ctx.props.name)}: forPerson() must return a scoped capability object, never the facet itself or a stub`,
-          );
-        }
-        if (!hasRpcReachableMethod(view, method)) {
-          throw codedError(
-            "FORBIDDEN",
-            `facet ${JSON.stringify(this.ctx.props.name)}: ${JSON.stringify(method)} is not offered to a person`,
-          );
-        }
-        const walkAsker = onBehalfOf.principal ? (onBehalfOf as OnBehalfOf) : undefined;
-        const answer = await walkUnderCause(view, cause, steps, undefined, walkAsker);
-        // Verified member callers (origin-bound via `persons.via` in PersonRoot) and ticketed
-        // guests may receive narrowed RpcTarget capabilities (e.g. a live subscription handle),
-        // but never the facet itself, `itx`, `getItx()`, or an RPC stub.
-        const allowStubs =
-          ("member" in onBehalfOf && onBehalfOf.member === true) ||
-          ("ticket" in onBehalfOf && Boolean(onBehalfOf.ticket));
-        if (allowStubs) {
-          if (
-            answer === target ||
-            answer === itx ||
-            (this.#root && answer === this.#root) ||
-            isItxScope(answer) ||
-            isHandleSentinel(answer) ||
-            answer instanceof (RpcStub as unknown as new () => object) ||
-            answer instanceof (CapnwebRpcStub as unknown as new () => object)
-          ) {
-            (answer as { [Symbol.dispose]?: () => void } | null)?.[Symbol.dispose]?.();
-            throw codedError(
-              "FORBIDDEN",
-              `facet ${JSON.stringify(this.ctx.props.name)}: ${method} may not return the facet itself, itx, or an RPC stub`,
-            );
-          }
-          return answer;
-        }
-        return personAnswerOf(answer, `facet ${JSON.stringify(this.ctx.props.name)}: ${method}`);
       });
     }
 

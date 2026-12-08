@@ -15,7 +15,7 @@ import {
   type ItxExpression,
   type ItxExpressionInput,
 } from "iterate/expression";
-import type { FacetProps, PersonAsked, StreamProcessorDurableObject } from "iterate/sdk";
+import type { FacetProps, StreamProcessorDurableObject } from "iterate/sdk";
 import type { ContextActivity, FacetSpec, WorkerSource } from "iterate/api";
 import { failureKind, isPlatformFailureKind } from "iterate/platform-retry";
 import type { Caller } from "../caller.ts";
@@ -93,8 +93,7 @@ const FACET_CALL_WATCHDOG: FacetCallWatchdog = {
 type FacetCallOptions = {
   byItxExpression?: boolean;
   cause?: Cause;
-  onBehalfOf?: OnBehalfOf | PersonAsked;
-  byPerson?: boolean;
+  onBehalfOf?: OnBehalfOf;
 };
 export const UNCLAIMED_FACET_SWEEP_AFTER_QUIET_MS = 60_000;
 
@@ -159,22 +158,14 @@ type MaterializedFacet = {
     onBehalfOf?: OnBehalfOf,
     callerPath?: string,
   ) => Promise<unknown>;
-  openAndCallAsPerson?: (
-    cause: unknown,
-    onBehalfOf: OnBehalfOf | PersonAsked,
-    steps: ItxExpression,
-  ) => Promise<unknown>;
 };
 
 const FACET_INTERNAL_METHODS: ReadonlySet<string> = new Set([
   "callWithCause",
   "openAndCall",
-  "callAsPerson",
-  "openAndCallAsPerson",
   "processEventBatch",
   "catchUpFromLog",
   "revive",
-  "forPerson",
   "getItx",
 ]);
 
@@ -675,9 +666,6 @@ export class FacetHost {
   handle(name: string, spec?: FacetSpec): FacetHandle {
     const facetHandle = new FacetHandle((called) => {
       const caller = this.#deps.caller();
-      const byPerson = Boolean(
-        !caller.principal && (caller.onBehalfOf?.principal || caller.personCall),
-      );
       const itxExpressionSteps = firstPartyFacetClassOf(name)
         ? called
         : fetchStepsForLoadedCode(called, caller);
@@ -697,23 +685,12 @@ export class FacetHost {
       const isFetch = steps[0] === "fetch";
       const callName = `${name}.${steps.join(".")}`.slice(0, 200);
       const callId = `${this.#deps.path}#${callName}`;
-      const onBehalfOf: OnBehalfOf | PersonAsked | undefined = isFetch
-        ? undefined
-        : caller.personCall && !caller.principal
-          ? {
-              principal: caller.personCall.principal,
-              member: caller.personCall.member,
-              via: caller.personCall.via ? { appPage: caller.personCall.via } : null,
-              ...(caller.personCall.ticket && { ticket: caller.personCall.ticket }),
-              call: callId,
-            }
-          : askerOf(caller, callId);
+      const onBehalfOf = isFetch ? undefined : askerOf(caller, callId);
       const call = (cause: Cause | undefined) =>
         this.#callFacet(name, spec, itxExpressionSteps, {
           byItxExpression: true,
           cause,
           onBehalfOf,
-          byPerson,
         });
       const cause = isFetch ? this.#deps.cause() : this.#deps.causeOfCall(callName);
       return cause instanceof Promise ? cause.then(call) : call(cause);
@@ -750,7 +727,7 @@ export class FacetHost {
     name: string,
     spec: FacetSpec | undefined,
     itxExpressionSteps: ItxExpression,
-    { byItxExpression = false, cause, onBehalfOf, byPerson }: FacetCallOptions = {},
+    { byItxExpression = false, cause, onBehalfOf }: FacetCallOptions = {},
   ): Promise<unknown> {
     // oxlint-disable-next-line iterate/simple-truthiness-check -- name arrives as a client-authored itx expression argument; the static string type is the API contract, not a runtime guarantee, so a non-string is rejected with a usage error
     if (typeof name !== "string")
@@ -760,8 +737,6 @@ export class FacetHost {
     if (itxExpressionSteps.length === 0) throw new Error(`facet: name a method`);
     if (name === CoreContract.slug) {
       if (spec) throw new Error(`"${name}" is the core reduce — never a facet name`);
-      if (byPerson)
-        throw codedError("FORBIDDEN", `facet "${name}": does not offer a person view`);
       return (
         await walkSteps(
           {
@@ -774,8 +749,6 @@ export class FacetHost {
     }
     if (name === CONTEXT_ACTIVITIES_FACET) {
       if (spec) throw new Error(`"${name}" is the context activity stack — never a facet name`);
-      if (byPerson)
-        throw codedError("FORBIDDEN", `facet "${name}": does not offer a person view`);
       return (
         await walkSteps(
           {
@@ -794,8 +767,6 @@ export class FacetHost {
       throw new Error(
         `facet "${name}" is first-party — hosted from this worker's own ${firstPartyClassName}, never a loaded source; call itx.facets.get("${name}") without a spec`,
       );
-    if (firstPartyClassName && byPerson)
-      throw codedError("FORBIDDEN", `facet "${name}": does not offer a person view`);
     assertFacetPlacement(name, this.#deps.path);
     const facetStartupMemo = firstPartyClassName
       ? undefined
@@ -808,7 +779,7 @@ export class FacetHost {
         ["fetch", requestCausedBy(first[1], cause), ...first.slice(2)],
         ...rest,
       ];
-    const callOptions = { byItxExpression, cause, onBehalfOf, byPerson };
+    const callOptions = { byItxExpression, cause, onBehalfOf };
     this.#markRan(name);
     this.#facetWorkInFlight++;
     try {
@@ -861,28 +832,9 @@ export class FacetHost {
     name: string,
     itxExpressionSteps: ItxExpression,
     watchdog: FacetCallWatchdog,
-    { byItxExpression = false, cause, onBehalfOf, byPerson }: FacetCallOptions,
+    { byItxExpression = false, cause, onBehalfOf }: FacetCallOptions,
   ): Promise<unknown> {
     const firstName = itxExpressionStepName(itxExpressionSteps[0]) ?? "";
-    if (byPerson) {
-      const [step] = itxExpressionSteps;
-      if (
-        itxExpressionSteps.length !== 1 ||
-        !Array.isArray(step) ||
-        !firstName ||
-        firstName === "fetch"
-      )
-        throw codedError(
-          "FORBIDDEN",
-          `facet "${name}": a person's view may invoke one method call alone (never fetch)`,
-        );
-      return await this.#call(
-        materialized,
-        name,
-        [["callAsPerson", cause, onBehalfOf, itxExpressionSteps]],
-        watchdog,
-      );
-    }
     if (byItxExpression && FACET_INTERNAL_METHODS.has(firstName))
       throw codedError(
         "FORBIDDEN",
@@ -1155,38 +1107,6 @@ export class FacetHost {
             }
           ).callWithCause(cause, steps, onBehalfOf, callerPath);
         };
-    const openAndCallAsPerson = firstPartyClassName
-      ? undefined
-      : async (cause: unknown, onBehalfOf: OnBehalfOf | PersonAsked, steps: ItxExpression) => {
-          const opener = facet as unknown as {
-            openAndCallAsPerson?: (
-              itx: Fetcher,
-              root: Fetcher | undefined,
-              cause: unknown,
-              onBehalfOf: OnBehalfOf | PersonAsked,
-              steps: ItxExpression,
-            ) => Promise<unknown>;
-          };
-          if (typeof opener.openAndCallAsPerson === "function") {
-            return await opener.openAndCallAsPerson(
-              this.#deps.itxEntrypoint(false, name),
-              sharedFacet ? this.#deps.itxEntrypoint(true, name) : undefined,
-              cause,
-              onBehalfOf,
-              steps,
-            );
-          }
-          await openCapabilities!();
-          return await (
-            facet as unknown as {
-              callAsPerson(
-                cause: unknown,
-                onBehalfOf: OnBehalfOf | PersonAsked,
-                steps: ItxExpression,
-              ): Promise<unknown>;
-            }
-          ).callAsPerson(cause, onBehalfOf, steps);
-        };
     return {
       facet,
       retireLoadedIdentity,
@@ -1196,7 +1116,6 @@ export class FacetHost {
       loaderId: materializedLoaderId,
       openCapabilities,
       openAndCall,
-      openAndCallAsPerson,
     };
   }
 
@@ -1257,7 +1176,6 @@ export class FacetHost {
       loaderId,
       openCapabilities,
       openAndCall,
-      openAndCallAsPerson,
     }: MaterializedFacet,
     name: string,
     itxExpressionSteps: ItxExpression,
@@ -1271,15 +1189,9 @@ export class FacetHost {
       wrapped?.[0] === "callWithCause"
         ? (wrapped as ["callWithCause", unknown, ItxExpression, OnBehalfOf?, string?])
         : undefined;
-    const callAsPersonArgs =
-      wrapped?.[0] === "callAsPerson"
-        ? (wrapped as ["callAsPerson", unknown, OnBehalfOf | PersonAsked, ItxExpression])
-        : undefined;
     const calledSteps: ItxExpression = callWithCauseArgs
       ? callWithCauseArgs[2]
-      : callAsPersonArgs
-        ? callAsPersonArgs[3]
-        : itxExpressionSteps;
+      : itxExpressionSteps;
     const invokeOnce = async (): Promise<unknown> => {
       const rpcSessionsSteppedPast: unknown[] = [];
       const rawCall = (async () => {
@@ -1287,12 +1199,6 @@ export class FacetHost {
           if (openAndCall && callWithCauseArgs) {
             const [, cause, innerSteps, onBehalfOf, callerPath] = callWithCauseArgs;
             const value = await openAndCall(cause, innerSteps, onBehalfOf, callerPath);
-            this.#openedGenerations.add(generation);
-            return { value };
-          }
-          if (openAndCallAsPerson && callAsPersonArgs) {
-            const [, cause, onBehalfOf, innerSteps] = callAsPersonArgs;
-            const value = await openAndCallAsPerson(cause, onBehalfOf, innerSteps);
             this.#openedGenerations.add(generation);
             return { value };
           }

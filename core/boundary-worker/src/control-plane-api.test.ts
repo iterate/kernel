@@ -70,7 +70,7 @@ test("the cookie of a person who is no member opens no session", async () => {
   expect(stack).toMatchObject({ apis: [] });
 });
 
-test("cross-origin authenticate() with no token ignores the control-plane cookie and opens an anonymous PersonRoot", async () => {
+test("cross-origin authenticate() with no token ignores the control-plane cookie and opens an anonymous person session", async () => {
   const stack = stackOf();
   // Even if the browser sends the same-site control-plane cookie on a cross-origin WS from demo,
   // the cookie is ignored and auth.browserSession is never called: zero D1 writes, zero member power.
@@ -80,16 +80,11 @@ test("cross-origin authenticate() with no token ignores the control-plane cookie
   expect(stack.cookies).toEqual([]);
   // Never copy an unverified Origin header into `via` for anonymous callers.
   expect(stack.apis).toEqual([{ person: null, member: false, via: null }]);
-  // Boundary-level narrowing: person sessions cannot call provide, fetch, or readEvents
-  await expect(Promise.resolve(mind.readEvents(0, 1))).rejects.toMatchObject({ code: "FORBIDDEN" });
-  await expect(
-    Promise.resolve(mind.provide("itx.x", new (class extends RpcTarget {})() as never)),
-  ).rejects.toMatchObject({ code: "FORBIDDEN" });
-  // cd(path) is forwarded for admitted paths
+  // Boundary forwards calls directly to the attenuated stub returned by mind.api(who).
   expect(await mind.cd("/apps/garple").whoami()).toEqual({ path: "/" });
 });
 
-test("host-scoped identity tokens open PersonRoot for non-members, members (without whole-mind itx), and guests, bound to Origin", async () => {
+test("host-scoped identity tokens pass proven person/member/via to mind.api and bind to Origin", async () => {
   const stack = stackOf();
 
   // 1. Registered non-member customer on petshop.example.com
@@ -107,12 +102,9 @@ test("host-scoped identity tokens open PersonRoot for non-members, members (with
     member: false,
     via: "petshop.example.com",
   });
-  await expect(Promise.resolve(customerMind.readEvents(0, 1))).rejects.toMatchObject({
-    code: "FORBIDDEN",
-  });
   expect(await customerMind.cd("/apps/petshop").whoami()).toEqual({ path: "/" });
 
-  // 2. Mind member with a petshop-scoped identity token STILL gets PersonRoot (member: true), NEVER full itx
+  // 2. Mind member with a petshop-scoped identity token passes member: true + via to forPerson
   const shopAdminMind = stack
     .dial({ origin: PETSHOP_ORIGIN })
     .api.authenticate(HOST_MEMBER).mind;
@@ -127,12 +119,6 @@ test("host-scoped identity tokens open PersonRoot for non-members, members (with
     member: true,
     via: "petshop.example.com",
   });
-  await expect(Promise.resolve(shopAdminMind.readEvents(0, 1))).rejects.toMatchObject({
-    code: "FORBIDDEN",
-  });
-  await expect(
-    Promise.resolve(shopAdminMind.provide("itx.x", new (class extends RpcTarget {})() as never)),
-  ).rejects.toMatchObject({ code: "FORBIDDEN" });
 
   // 3. Guest token has empty email and member: false
   const guestMind = stack
@@ -157,7 +143,7 @@ test("host-scoped identity tokens open PersonRoot for non-members, members (with
   });
 });
 
-test("external Clerk-mode origins never inherit member: true on PersonRoot", async () => {
+test("external Clerk-mode origins never inherit member: true on person sessions", async () => {
   const stack = stackOf();
   const extMind = stack
     .dial({ origin: "https://cool-app.outside.test" })
@@ -170,7 +156,7 @@ test("external Clerk-mode origins never inherit member: true on PersonRoot", asy
   });
 });
 
-test("golden ticket session tokens (itgs_) verify through mind.verifyTicketSession and open ticketed PersonRoot", async () => {
+test("golden ticket session tokens (itgs_) verify through mind.verifyTicketSession and open ticketed person session", async () => {
   const stack = stackOf();
   const guestMind = stack
     .dial({ origin: "https://meet.example.com" })
@@ -180,7 +166,7 @@ test("golden ticket session tokens (itgs_) verify through mind.verifyTicketSessi
     person: { userId: "guest:tkt_1:abc", email: "", name: "Ada", method: "guest" },
     member: false,
     via: "meet.example.com",
-    ticket: { id: "tkt_1", path: "/apps/meet", facets: ["room"] },
+    ticket: { id: "tkt_1", path: "/apps/meet" },
   });
   // Invalid or revoked ticket session is refused without falling back to auth.whoIs
   const bad = stack.dial({ origin: "https://meet.example.com" }).api;
@@ -556,7 +542,7 @@ function stackOf(
               name: "Ada",
               method: "guest" as const,
             },
-            ticket: { id: "tkt_1", path: "/apps/meet", facets: ["room"] },
+            ticket: { id: "tkt_1", path: "/apps/meet" },
             endsAt: Date.now() + 3_600_000,
           }
         : null,

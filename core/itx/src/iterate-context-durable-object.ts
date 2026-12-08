@@ -23,7 +23,6 @@ import type { ActRule } from "iterate/acts";
 import type {
   ContextListing,
   ContextListOptions,
-  PersonsPolicy,
   ReadEventsOptions,
   RewriteRuleListEntry,
   StreamPage,
@@ -646,15 +645,9 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   #tableUnless(ifVersion?: string): RulesSnapshotAnswer {
     this.#nameActiveSpan();
     this.#residency.inboundCallInOneTurn();
-    const { snapshotVersion, itxExpressionRewriteRules, fetchRoutes, ingressTarget, subscriptions } =
+    const { snapshotVersion, itxExpressionRewriteRules, fetchRoutes, ingressTarget } =
       this.#stream.coreReducedState;
     const rules = Object.values(itxExpressionRewriteRules);
-    const personFacets: Record<string, PersonsPolicy> = {};
-    for (const row of Object.values(subscriptions)) {
-      if (row.hostedFacet && row.persons && !firstPartyFacetClassOf(row.hostedFacet.name)) {
-        personFacets[row.hostedFacet.name] = row.persons;
-      }
-    }
     const { path } = this.#durableObjectAddress;
     const unpublishedRoot = path === "/" && !rules.some(({ match }) => isConfigPointerMatch(match));
     const ttlMs = unpublishedRoot ? UNPUBLISHED_ROOT_SNAPSHOT_TTL_MS : SNAPSHOT_TTL_MS;
@@ -664,7 +657,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       this.ctx.storage.kv.put("life", (life = crypto.randomUUID()));
     const version = `${life || "unborn"}:${snapshotVersion}`;
     if (ifVersion === version) return { version, ttlMs };
-    return { version, rules, routing: { fetchRoutes, ingressTarget }, personFacets, ttlMs };
+    return { version, rules, routing: { fetchRoutes, ingressTarget }, ttlMs };
   }
 
   #inboundRequestInOneTurn(call: string, cause?: Cause): void {
@@ -1476,8 +1469,6 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         ...(s.heldBy && { heldBy: s.heldBy }),
         // oxlint-disable-next-line iterate/simple-truthiness-check -- an absent field stays absent on the wire
         ...(s.personAppends && { personAppends: s.personAppends }),
-        // oxlint-disable-next-line iterate/simple-truthiness-check -- an absent field stays absent on the wire
-        ...(s.persons && { persons: s.persons }),
       };
     });
   }

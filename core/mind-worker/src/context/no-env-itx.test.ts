@@ -32,6 +32,36 @@ async function bundleLoadedWorker(): Promise<string> {
 const AUTHOR_MODULE = `
 import { RpcTarget } from "cloudflare:workers";
 
+class NarrowedGuestMind extends RpcTarget {
+  #person;
+  #itx;
+  constructor(person, itx) {
+    super();
+    this.#person = person;
+    this.#itx = itx;
+  }
+  whoami() {
+    return { path: "/", person: this.#person.person, ticket: this.#person.ticket };
+  }
+  async readAllowed(path) {
+    if (path !== this.#person.ticket?.path) {
+      throw new Error("FORBIDDEN path: " + path);
+    }
+    return await this.#itx.readFor(path);
+  }
+  async subscribe(cb) {
+    const kept = typeof cb?.dup === "function" ? cb.dup() : cb;
+    try {
+      return await this.#itx.subscribe(kept);
+    } finally {
+      if (kept !== cb) kept?.[Symbol.dispose]?.();
+    }
+  }
+  [Symbol.dispose]() {
+    this.#itx?.[Symbol.dispose]?.();
+  }
+}
+
 export default ({ getItx, fetch, props }) => ({
   async fetch(request) {
     using itx = getItx();
@@ -43,6 +73,11 @@ export default ({ getItx, fetch, props }) => ({
   async echo(x) {
     using itx = getItx();
     return { who: await itx.whoami(), x };
+  },
+  forPerson(person, itx) {
+    if (person?.member) return itx;
+    if (person?.ticket?.path) return new NarrowedGuestMind(person, itx);
+    return null;
   },
 });
 
@@ -100,29 +135,6 @@ export class PureStatefulFacet extends RpcTarget {
       through: this.#caps.kv.get("batch-through"),
       caughtUp: this.#caps.kv.get("caught-up"),
       revived: this.#caps.kv.get("revived"),
-    };
-  }
-  forPerson(asked) {
-    const kept = this.#kept;
-    if (asked?.person === "return-self") return this;
-    if (asked?.person === "return-stub") return this.#caps.getItx();
-    return {
-      greet: () => ({ who: asked?.person ?? null, path: this.#caps.path }),
-      slowGreet: async (delayMs) => {
-        await new Promise((r) => setTimeout(r, delayMs));
-        return { who: asked?.person ?? null, path: this.#caps.path };
-      },
-      // a function of the person's page: called in the call, and kept past it with dup()
-      tell: async (to, word) => {
-        kept.to = to.dup();
-        return { who: asked?.person ?? null, said: await to(word) };
-      },
-      tellAgain: async (word) => ({ said: await kept.to(word) }),
-      innerNotAMethod: () => {
-        const err = new Error("downstream missing method");
-        err.code = "NOT_A_METHOD";
-        throw err;
-      },
     };
   }
 }
@@ -200,53 +212,72 @@ export class ContextDO extends DurableObject {
     return { added, list, rootWho, batchMeta, causedMeta };
   }
 
-  async runPersonFacet(who, person, method) {
+  async runOpenPerson(who) {
     const itx = this.ctx.exports.ItxEntrypoint({ props: { who } });
     const worker = this.#load();
-    const cls = worker.getDurableObjectClass("Stateful", {
-      props: {
-        iterateContextName: "ctx:" + who,
-        name: "todos-person",
-        path: who,
-        export: "PureStatefulFacet",
-      },
-    });
-    const facet = this.ctx.facets.get("todos-person", () => ({ class: cls }));
-    return await facet.openAndCallAsPerson(
-      itx,
-      undefined,
-      { chain: "c", depth: 0 },
-      { person, member: true },
-      [[method]],
-    );
-  }
+    const ep = worker.getEntrypoint(undefined, { props: { itx } });
 
-  async runPersonFunction(who, person) {
-    const itx = this.ctx.exports.ItxEntrypoint({ props: { who } });
-    const worker = this.#load();
-    const cls = worker.getDurableObjectClass("Stateful", {
-      props: {
-        iterateContextName: "ctx:" + who,
-        name: "todos-person",
-        path: who,
-        export: "PureStatefulFacet",
-      },
-    });
-    const facet = this.ctx.facets.get("todos-person", () => ({ class: cls }));
-    const heard = [];
-    const toThePage = (word) => {
-      heard.push(word);
-      return "heard " + word;
+    const makeSessionMind = (label) => {
+      const subs = [];
+      let disposed = 0;
+      return new (class FakeSessionMind extends RpcTarget {
+        whoami() { return { path: "/", label }; }
+        readFor(path) { return { label, path, events: [1, 2] }; }
+        subscribe(cb) {
+          const retained = cb.dup();
+          subs.push(retained);
+          return new (class Sub extends RpcTarget {
+            [Symbol.dispose]() {
+              disposed += 1;
+              retained[Symbol.dispose]?.();
+            }
+          })();
+        }
+        push(ev) { return Promise.all(subs.map((fn) => fn(ev))); }
+        stats() { return { subs: subs.length, disposed }; }
+        [Symbol.dispose]() { disposed += 100; }
+      })();
     };
-    const asked = { person, member: false };
-    const cause = { chain: "c", depth: 0 };
-    const first = await facet.openAndCallAsPerson(itx, undefined, cause, asked, [
-      ["tell", toThePage, "one"],
-    ]);
-    const second = await facet.openAndCallAsPerson(itx, undefined, cause, asked, [
-      ["tellAgain", "two"],
-    ]);
-    return { first, second, heard };
+
+    // 1. Member gets full session itx stub back directly
+    const memberRoot = makeSessionMind("member:jonas");
+    const memberApi = await ep.openPerson({ person: { userId: "u1", email: "j@x", name: "Jonas", method: "passkey" }, member: true, via: "meet.test" }, memberRoot);
+    const memberWho = await memberApi.whoami();
+    const memberRead = await memberApi.readFor("/agents/secret");
+    memberApi[Symbol.dispose]?.();
+
+    // 2. Ticket guest gets attenuated NarrowedGuestMind RpcTarget with live push + teardown
+    const guestRoot = makeSessionMind("guest:tkt_1");
+    const guestApi = await ep.openPerson(
+      { person: { userId: "guest:tkt_1:a", email: "", name: "Ada", method: "guest" }, member: false, via: "meet.test", ticket: { id: "tkt_1", path: "/agents/meet/r1", createdBy: "u1" } },
+      guestRoot,
+    );
+    const guestWho = await guestApi.whoami();
+    const guestAllowed = await guestApi.readAllowed("/agents/meet/r1");
+    let guestBlocked = false;
+    try { await guestApi.readAllowed("/agents/secret"); } catch { guestBlocked = true; }
+    const pushed = [];
+    const sub = await guestApi.subscribe((ev) => { pushed.push(ev); });
+    await guestRoot.push("live-ev-1");
+    sub[Symbol.dispose]?.();
+    await new Promise((r) => setTimeout(r, 25));
+    const guestStatsAfterSubDispose = guestRoot.stats();
+    guestApi[Symbol.dispose]?.();
+
+    // 3. Anonymous (forPerson returns null) is refused cleanly as thrown answer
+    const anonRoot = makeSessionMind("anon");
+    const anonAnswer = await ep.openPerson({ person: null, member: false, via: null }, anonRoot);
+
+    return {
+      memberWho,
+      memberRead,
+      guestWho,
+      guestAllowed,
+      guestBlocked,
+      pushed,
+      guestStatsAfterSubDispose,
+      anonAnswer,
+    };
   }
 
   async runOpenNull(who) {
@@ -283,37 +314,6 @@ export class ContextDO extends DurableObject {
       facet.openAndCall(itx, undefined, { chain: "c", depth: 0 }, [["read"]]),
     ]);
     return { first, second };
-  }
-
-  async runInterleavedPersons(who) {
-    const itx = this.ctx.exports.ItxEntrypoint({ props: { who } });
-    const worker = this.#load();
-    const cls = worker.getDurableObjectClass("Stateful", {
-      props: {
-        iterateContextName: "ctx:" + who,
-        name: "todos-interleaved",
-        path: who,
-        export: "PureStatefulFacet",
-      },
-    });
-    const facet = this.ctx.facets.get("todos-interleaved", () => ({ class: cls }));
-    const [alice, bob] = await Promise.all([
-      facet.openAndCallAsPerson(
-        itx,
-        undefined,
-        { chain: "c-alice", depth: 0 },
-        { person: "alice", member: true },
-        [["slowGreet", 25]],
-      ),
-      facet.openAndCallAsPerson(
-        itx,
-        undefined,
-        { chain: "c-bob", depth: 0 },
-        { person: "bob", member: false },
-        [["slowGreet", 5]],
-      ),
-    ]);
-    return { alice, bob };
   }
 
   async runMidFlightCodeChange(who) {
@@ -408,18 +408,12 @@ export default {
       if (action === "gated") {
         return Response.json({ ok: true, value: await stub.runGatedFacet(who) });
       }
-      if (action === "person") {
-        return Response.json({ ok: true, value: await stub.runPersonFacet(who, args[0], method) });
-      }
-      if (action === "person-function") {
-        return Response.json({ ok: true, value: await stub.runPersonFunction(who, args[0]) });
+      if (action === "open-person") {
+        return Response.json({ ok: true, value: await stub.runOpenPerson(who) });
       }
       if (action === "open-null") {
         await stub.runOpenNull(who);
         return Response.json({ ok: true });
-      }
-      if (action === "interleaved-persons") {
-        return Response.json({ ok: true, value: await stub.runInterleavedPersons(who) });
       }
       if (action === "mid-flight-code-change") {
         return Response.json({ ok: true, value: await stub.runMidFlightCodeChange(who) });
@@ -582,74 +576,24 @@ test(
         value: { first: "hydrated:/ctx/a", second: "hydrated:/ctx/a" },
       });
 
-      // 5. callAsPerson / openAndCallAsPerson security & error classification
-      const greeted = await call({
-        action: "person",
-        doName: "a",
-        who: "/ctx/a",
-        args: ["alice"],
-        method: "greet",
-      });
-      expect(greeted).toEqual({ ok: true, value: { who: "alice", path: "/ctx/a" } });
-
-      const unoffered = await call({
-        action: "person",
-        doName: "a",
-        who: "/ctx/a",
-        args: ["alice"],
-        method: "add",
-      });
-      expect(unoffered.ok).toBe(false);
-      expect(unoffered.error).toContain("is not offered to a person");
-
-      // Inner NOT_A_METHOD thrown inside a person method must NOT be rewritten to FORBIDDEN
-      const innerErr = await call({
-        action: "person",
-        doName: "a",
-        who: "/ctx/a",
-        args: ["alice"],
-        method: "innerNotAMethod",
-      });
-      expect(innerErr.ok).toBe(false);
-      expect(innerErr.error).toContain("downstream missing method");
-      expect(innerErr.error).not.toContain("not offered to a person");
-
-      // Returning `this` or an RpcStub from forPerson() is refused
-      const selfLeak = await call({
-        action: "person",
-        doName: "a",
-        who: "/ctx/a",
-        args: ["return-self"],
-        method: "add",
-      });
-      expect(selfLeak.ok).toBe(false);
-      expect(selfLeak.error).toContain("scoped capability object");
-
-      const stubLeak = await call({
-        action: "person",
-        doName: "a",
-        who: "/ctx/a",
-        args: ["return-stub"],
-        method: "whoami",
-      });
-      expect(stubLeak.ok).toBe(false);
-      expect(stubLeak.error).toContain("scoped capability object");
-
-      // A person's call may carry a function of their page (core/itx/src/person-context.ts
-      // `personArgumentsOf`): the facet calls it in the call, and after it when it kept a dup
-      const told = await call({
-        action: "person-function",
-        doName: "a",
-        who: "/ctx/a",
-        args: ["bob"],
-      });
-      expect(told).toEqual({
-        ok: true,
-        value: {
-          first: { who: "bob", said: "heard one" },
-          second: { said: "heard two" },
-          heard: ["one", "two"],
+      // 5. Stateless.openPerson: ONE attenuation hook returning live RpcStub / RpcTarget with teardown
+      const opened = await call({ action: "open-person", doName: "a", who: "/ctx/a" });
+      expect(opened.ok).toBe(true);
+      expect(opened.value).toMatchObject({
+        memberWho: { path: "/", label: "member:jonas" },
+        memberRead: { label: "member:jonas", path: "/agents/secret", events: [1, 2] },
+        guestWho: {
+          path: "/",
+          person: { userId: "guest:tkt_1:a", name: "Ada", method: "guest" },
+          ticket: { id: "tkt_1", path: "/agents/meet/r1", createdBy: "u1" },
         },
+        guestAllowed: { label: "guest:tkt_1", path: "/agents/meet/r1", events: [1, 2] },
+        guestBlocked: true,
+        pushed: ["live-ev-1"],
+        guestStatsAfterSubDispose: { subs: 1, disposed: 1 },
+      });
+      expect(unwrapThrownAnswer(opened.value.anonAnswer)?.error).toMatchObject({
+        code: "FORBIDDEN",
       });
 
       // open(null) cannot un-open a facet
@@ -657,17 +601,7 @@ test(
       expect(openNull.ok).toBe(false);
       expect(openNull.error).toContain("open requires an ItxEntrypoint");
 
-      // 6. Interleaved async forPerson() callers on the same warm facet keep isolated principals
-      const interleaved = await call({ action: "interleaved-persons", doName: "a", who: "/ctx/a" });
-      expect(interleaved).toEqual({
-        ok: true,
-        value: {
-          alice: { who: "alice", path: "/ctx/a" },
-          bob: { who: "bob", path: "/ctx/a" },
-        },
-      });
-
-      // 7. Mid-flight code publish (v1 in flight while v2 starts) finishes both cleanly
+      // 6. Mid-flight code publish (v1 in flight while v2 starts) finishes both cleanly
       const midFlight = await call({ action: "mid-flight-code-change", doName: "a", who: "/ctx/a" });
       expect(midFlight).toEqual({ ok: true, value: { r1: "v1", r2: "v2" } });
 

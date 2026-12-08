@@ -1,5 +1,5 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { contextAt, implicitRootsAt, personRoot, sessionContext } from "core-itx";
+import { contextAt, implicitRootsAt, personApi, sessionContext } from "core-itx";
 import { requestWithOwnedBody } from "core-itx/request-body";
 import { memberPrincipalOf } from "iterate/principal";
 import type { MindTarget } from "iterate/workers";
@@ -31,7 +31,7 @@ export class Mind extends WorkerEntrypoint<Env> implements MindTarget {
   api(who: Parameters<MindTarget["api"]>[0]) {
     if ("principal" in who)
       return sessionContext(this.ctx, { ...who, principal: memberPrincipalOf(who.principal) });
-    if ("person" in who) return personRoot(this.ctx, who);
+    if ("person" in who) return personApi(this.ctx, who);
     const { lender } = who;
     return new LenderRoot(
       sessionContext(this.ctx, { principal: { actor: lender.actor }, grant: lender.key }),

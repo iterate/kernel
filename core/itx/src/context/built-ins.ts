@@ -15,7 +15,6 @@ import type {
   FacetSpec,
   IterateContextApi,
   PersonAppendRule,
-  PersonsPolicy,
   ReadEventsOptions,
 } from "iterate/api";
 import { failureKind, ONCE_NOW, retryPlatformFailures } from "iterate/platform-retry";
@@ -397,17 +396,10 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
           ? await facetSpecFromRepo(input, (call) => deps.invokeAs(deps.caller(), call))
           : input;
         const firstPartyClassName = firstPartyFacetClassOf(name);
-        const { personAppends, persons, ...given } = (spec ?? {}) as FacetSpec & {
+        const { personAppends, ...given } = (spec ?? {}) as FacetSpec & {
           consumes?: string[];
           personAppends?: PersonAppendRule[];
-          persons?: PersonsPolicy;
         };
-        if (persons && deps.caller().app && !deps.caller().config) {
-          throw codedError(
-            "FORBIDDEN",
-            `processors.enable(${JSON.stringify(name)}): loaded code may not set a \`persons\` admission policy (only a member session or the published mind config may)`,
-          );
-        }
         const loaded =
           spec && !given.cacheKey && isWorkerModules(given.source)
             ? { ...given, cacheKey: contentHashOfWorkerModules(given.source) }
@@ -437,8 +429,7 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
         if (
           jsonEqual(existing, requested) &&
           jsonEqual(row?.consumes ?? null, consumes || null) &&
-          jsonEqual(row?.personAppends ?? null, personAppends || null) &&
-          jsonEqual(row?.persons ?? null, persons || null)
+          jsonEqual(row?.personAppends ?? null, personAppends || null)
         )
           return { name };
         await append({
@@ -455,8 +446,6 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
             consumes,
             // oxlint-disable-next-line iterate/simple-truthiness-check -- an absent list stays absent on the row
             ...(personAppends && { personAppends }),
-            // oxlint-disable-next-line iterate/simple-truthiness-check -- an absent policy stays absent on the row
-            ...(persons && { persons }),
           },
         });
         return { name };
@@ -669,6 +658,7 @@ const SINGLE_STEP_WORKER_METHODS: ReadonlySet<string> = new Set([
   "deliverEvent",
   "processEvent",
   "mcpCall",
+  "openPerson",
 ]);
 
 // A genuine InvokeHandle, so `workers.get(spec).run()` pipelines over every transport (workerd#6873).
@@ -725,6 +715,11 @@ export function workersRoot(deps: {
             throw codedError(
               "NOT_A_METHOD",
               "workers.get(spec).mcpCall: only the platform's MCP server calls it",
+            );
+          if (method === "openPerson" && !deps.caller().platform)
+            throw codedError(
+              "FORBIDDEN",
+              "workers.get(spec).openPerson: only the platform opens a person session",
             );
         const cause = deps.cause();
         const callerPath = deps.caller().path || path;
@@ -823,6 +818,7 @@ export function workersRoot(deps: {
                 commits: commitsOfSource(worker.source),
               },
             }) as Fetcher & {
+              openPerson(person: unknown, personItx: unknown): Promise<unknown>;
               callWithCause(
                 cause: unknown,
                 steps: unknown[],
@@ -833,12 +829,14 @@ export function workersRoot(deps: {
             const called = awaitLoadedCall(
               method === "fetch"
                 ? Reflect.apply(entrypoint.fetch, entrypoint, args)
-                : entrypoint.callWithCause(
-                    cause,
-                    methodSteps,
-                    callerPath,
-                    ...(asker ? [asker] : []),
-                  ),
+                : method === "openPerson"
+                  ? Reflect.apply(entrypoint.openPerson, entrypoint, args)
+                  : entrypoint.callWithCause(
+                      cause,
+                      methodSteps,
+                      callerPath,
+                      ...(asker ? [asker] : []),
+                    ),
               { steps: methodSteps, callerPath, where: "workers.get", loaderId },
             );
             if (method !== "deliverEvent") return await called;
