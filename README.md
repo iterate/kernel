@@ -2,6 +2,8 @@
 
 The platform behind [iterate](https://iterate.com). A **mind** is one deployment: a small stack of Cloudflare Workers in its owner's own Cloudflare account, at its own domain. It holds agents, their memory as event logs, git repos, secrets and the apps its owner writes. Its people are members, who reach all of it, and anyone else, who reaches only what its apps serve.
 
+> **Branches & releases:** `main` is the bleeding-edge branch running on `iterate.com`. Other minds track the `release` branch — see [Releases](https://git.iterate.com/repos/kernel/releases) for changelogs and tags.
+
 ## What is where
 
 | Folder                  | What it is                                                                                                                                                              |
