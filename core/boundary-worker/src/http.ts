@@ -24,7 +24,9 @@ export type MindTransport = Pick<
   | "fetch"
   | "append"
   | "runAct"
-  | "inboundMail"
+  | "receiveEmail"
+  | "emailForwardRequest"
+  | "emailForwardClaim"
   | "api"
   | "verifyTicketSession"
 > & {

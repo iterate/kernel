@@ -89,7 +89,6 @@ test("only the platform says that a deploy reached the mind: loaded code cannot 
 });
 
 test.for([
-  "events.iterate.com/mind/configured",
   "events.iterate.com/mind/identity-record-accepted",
   "events.iterate.com/mind/identity-record-refused",
 ])(

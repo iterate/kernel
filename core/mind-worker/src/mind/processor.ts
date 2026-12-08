@@ -128,7 +128,6 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
       case "events.iterate.com/mind/created":
         return { ...state, creation: { status: "created", offset: event.offset } };
       case "events.iterate.com/mind/configured":
-        if (!event.source.platform) return undefined;
         return { ...state, configured: event.payload };
       case "events.iterate.com/mind/identity-record-accepted": {
         if (!event.source.platform) return undefined;

@@ -634,7 +634,6 @@ const SEED = { path: "/repos/config", commitOid: "seed", offset: 5 };
 function configuredEvent(changed: object) {
   return {
     type: "events.iterate.com/mind/configured",
-    source: { platform: true as const },
     payload: {
       mindId: "a".repeat(64),
       controlPlaneHostname: "iterate.example.com",

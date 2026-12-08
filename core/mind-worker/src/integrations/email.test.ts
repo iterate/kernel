@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { ItxHostRootContext, ReachableContext } from "core-itx";
 import type { OutboundEmail } from "iterate/workers";
-import { EMAIL_PATH, emailRoot, inboundMail, senderOf } from "./email.ts";
+import { EMAIL_PATH, emailRoot, receiveEmail, senderOf } from "./email.ts";
 
 function fakeContext(invocations: { call: unknown; caller: unknown }[]): ReachableContext {
   let nextOffset = 1;
@@ -82,81 +82,47 @@ test("senderOf refuses addresses outside the mind's zones", () => {
   expect(senderOf("Agent@Mind.Example", { zones: ["mind.example"] })).toBe("agent@mind.example");
 });
 
-test("inboundMail delegates parsing and forward collection to the email facet without platform privilege and appends platform facts", async () => {
+test("receiveEmail stores files once and appends email/received without enabling any processor", async () => {
   const invocations: { call: unknown; caller: unknown }[] = [];
-  let nextOffset = 1;
-  const emailContext = {
-    invoke: async (call: unknown, _args: unknown, caller: unknown) => {
-      invocations.push({ call, caller });
-      const steps = call as unknown[];
-      const last = steps.at(-1) as [string, ...unknown[]];
-      if (last[0] === "receiveRaw") {
-        return {
-          rawPath: "/email/0123456789abcdef/agent@mind.example.eml",
-          messageId: "m1@sender.example",
-          event: {
-            type: "events.iterate.com/email/received",
-            idempotencyKey: "email/received:0123456789abcdef:agent@mind.example",
-            payload: { subject: "Hi" },
-          },
-        };
-      }
-      if (last[0] === "collectForwards") {
-        return {
-          forwardTo: ["ops@example.com"],
-          rejected: [{ to: "bad@example.com", offset: 2, origin: "/agents/x" }],
-          lastOffset: 1,
-        };
-      }
-      if (last[0] === "append") return [{ offset: nextOffset++, ...(last[1] as object) }];
-      throw new Error(`unexpected call: ${JSON.stringify(call)}`);
+  const emailContext = fakeContext(invocations);
+  const stored = new Map<string, string>();
+  const files = {
+    head: async (key: string) => (stored.has(key) ? {} : null),
+    put: async (key: string, body: ReadableStream<Uint8Array>) => {
+      stored.set(key, await new Response(body).text());
     },
-  } as unknown as ReachableContext;
+  } as unknown as R2Bucket;
 
-  const result = await inboundMail(emailContext, {
-    from: "alice@sender.example",
-    to: "agent@mind.example",
-    raw: new TextEncoder().encode("Subject: Hi\r\n\r\nHello"),
-    fixedForwardTo: "ops@example.com",
-    requestMs: 50,
-  });
+  const prevFixed = (globalThis as { FixedLengthStream?: unknown }).FixedLengthStream;
+  (globalThis as { FixedLengthStream?: unknown }).FixedLengthStream = class extends TransformStream {
+    constructor() {
+      super();
+    }
+  };
+  try {
+    const data = new TextEncoder().encode("raw-eml");
+    const result = await receiveEmail(files, emailContext, {
+      files: [
+        {
+          path: "/email/k/a.eml",
+          contentType: "message/rfc822",
+          size: data.byteLength,
+          data: new ReadableStream({
+            start(c) {
+              c.enqueue(data);
+              c.close();
+            },
+          }),
+        },
+      ],
+      events: [{ type: "events.iterate.com/email/received", payload: { subject: "Hi" } }],
+    });
 
-  expect(result).toEqual({
-    rawPath: "/email/0123456789abcdef/agent@mind.example.eml",
-    messageId: "m1@sender.example",
-    receivedOffset: 1,
-    forwardTo: ["ops@example.com"],
-    rejected: [{ to: "bad@example.com", offset: 2, origin: "/agents/x" }],
-  });
-  expect(invocations).toHaveLength(4);
-  expect(invocations[0]!.caller).toEqual({ principal: null });
-  expect(invocations[1]!.caller).toEqual({ principal: null, platform: true });
-  expect(invocations[2]!.caller).toEqual({ principal: null });
-  expect(invocations[3]!.caller).toEqual({ principal: null, platform: true });
-});
-
-test("inboundMail refuses facet responses with non-received events, bad rawPath, or forged idempotencyKey", async () => {
-  for (const bad of [
-    { rawPath: "/email/a/b.eml", event: { type: "events.iterate.com/mind/configured", payload: {} } },
-    { rawPath: "/secrets/x", event: { type: "events.iterate.com/email/received", payload: {} } },
-    {
-      rawPath: "/email/a/b.eml",
-      event: {
-        type: "events.iterate.com/email/received",
-        idempotencyKey: "mind/forged",
-        payload: {},
-      },
-    },
-  ]) {
-    const emailContext = {
-      invoke: async () => bad,
-    } as unknown as ReachableContext;
-    await expect(
-      inboundMail(emailContext, {
-        from: "a@b.example",
-        to: "c@d.example",
-        raw: new Uint8Array(),
-      }),
-    ).rejects.toThrow(/no inbound message/);
+    expect(result).toEqual({ offset: 1 });
+    expect(stored.get("email/k/a.eml")).toBe("raw-eml");
+    expect(invocations).toHaveLength(1);
+  } finally {
+    if (prevFixed === undefined) delete (globalThis as { FixedLengthStream?: unknown }).FixedLengthStream;
+    else (globalThis as { FixedLengthStream?: unknown }).FixedLengthStream = prevFixed;
   }
 });

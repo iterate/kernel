@@ -331,6 +331,9 @@ importers:
       oauth4webapi:
         specifier: 'catalog:'
         version: 3.8.8
+      postal-mime:
+        specifier: 4.0.0
+        version: 4.0.0
       zod:
         specifier: 'catalog:'
         version: 4.6.5(patch_hash=30944c5116ab7f5a6ed1aa00c73446461eacd51651a40f713b34b6f295701263)
@@ -2609,6 +2612,10 @@ packages:
     resolution: {integrity: sha512-wQ0b/W4Fr01qtpHlqSqspcj3EhBvimsdh0KlHhH8HRZnMsEa0ea2fTULOXOS9ccQr3om+GcGRk4e+isrZWV8qQ==}
     engines: {node: '>=16.20.0'}
 
+  postal-mime@4.0.0:
+    resolution: {integrity: sha512-pmAD50GSuJ6Njf7oa4bleSsYrPy8UYxTRmxVFFwysOm2p8t4C3DFEmP+j7tkvQzPdFUT0X1PuzJvrnb2Sx40BA==}
+    engines: {node: '>=20'}
+
   postcss@8.5.28:
     resolution: {integrity: sha512-RRuzqDtt5Y9h3quz5hWhK+TPnsmVs6WwSU6LkJMeY4HstUEDuYTG8UJSdawMRzmzAtV+KEoG8N3Qg2qLy5vM/A==}
     engines: {node: ^10 || ^12 || >=14}
@@ -4838,6 +4845,8 @@ snapshots:
   pirates@4.0.7: {}
 
   pkce-challenge@5.0.1: {}
+
+  postal-mime@4.0.0: {}
 
   postcss@8.5.28:
     dependencies:
