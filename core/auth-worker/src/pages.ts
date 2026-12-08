@@ -22,7 +22,8 @@ function statusRefused(line, words) {
 }
 function statusFailed(line, error, fallback, unused = "No passkey was used. Press again when you are ready.") {
   if (error.name === "NotAllowedError") statusSay(line, unused);
-  else statusRefused(line, error.message || fallback);
+  // a browser's own words (a DOMException) are not for the person: the page says what failed
+  else statusRefused(line, (!(error instanceof DOMException) && error.message) || fallback);
 }
 `;
 
@@ -181,6 +182,8 @@ const post = async (path, body) => {
 // One ask at a time: a press ends the ask before it, whose refusal then says nothing.
 let asking;
 const signIn = async (pressed) => {
+  // a browser with no WebAuthn (an in-app webview) has no passkey to give
+  if (!navigator.credentials) return statusSay(status, "This browser cannot use a passkey. Open this page in another browser.");
   asking?.abort();
   const ask = (asking = new AbortController());
   statusSay(status, "Waiting for your passkey…");
@@ -203,8 +206,9 @@ const signIn = async (pressed) => {
     location.assign(next);
   } catch (error) {
     if (ask !== asking) return;
-    // the page's own ask, closed by the person or refused by the browser, is no fault of theirs
-    statusFailed(status, error, "The passkey did not sign you in.", pressed ? undefined : "");
+    // the page's own ask, closed by the person or refused by the browser, ends with no word
+    if (!pressed && error instanceof DOMException) statusSay(status, "");
+    else statusFailed(status, error, "The passkey did not sign you in.");
   }
 };
 form.addEventListener("submit", (event) => {
