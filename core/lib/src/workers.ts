@@ -6,7 +6,6 @@ import type {
   SecretOperation,
   SecretProxy,
   SecretRefresh,
-  StackClientName,
   TelemetryRows,
 } from "./api.ts";
 import type { Facts } from "./facts.ts";
@@ -67,7 +66,6 @@ export interface Door {
   secret: SecretCall;
   listSecrets: SecretsService["listSecrets"];
   cloud: SecretsService["cloud"];
-  hasStackClient: SecretsService["hasStackClient"];
   refreshGrants: SecretsService["refreshGrants"];
   sendEmail(
     message: OutboundEmail,
@@ -268,7 +266,6 @@ export interface SecretsService {
   secret: SecretCall;
   listSecrets(): Promise<SecretDescription[]>;
   cloud(origin: string): Promise<{ origin: string; clients: string[] }>;
-  hasStackClient(name: StackClientName["stack"]): Promise<boolean>;
   refreshGrants(after?: string): Promise<SecretAnswer<GrantsRefreshed>>;
   act(input: {
     text: string;

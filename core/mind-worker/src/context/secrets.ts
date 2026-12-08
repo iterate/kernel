@@ -1,6 +1,6 @@
 import { stampCaller, type ItxHostRootContext, type SecretArgPlace } from "core-itx";
 import { env, waitUntil } from "cloudflare:workers";
-import type { SecretOperation, SecretRefresh, SecretUses, StackClientName } from "iterate/api";
+import type { SecretOperation, SecretRefresh, SecretUses } from "iterate/api";
 import { codedError, releasedAnswer, reportIssue } from "iterate/lib";
 import { recordFacts } from "iterate/facts";
 import {
@@ -64,7 +64,6 @@ export function secretsRoot(context: ItxHostRootContext, egress: Door) {
     describe: (path: string) => call("describe", path, undefined),
     list: (): Promise<SecretDescription[]> => releasedAnswer(egress.listSecrets()),
     cloud: (origin: string) => releasedAnswer(egress.cloud(origin)),
-    hasStackClient: (name: StackClientName["stack"]) => egress.hasStackClient(name),
     refreshGrants: async () => {
       const grants: GrantRefreshed[] = [];
       for (let after: string | undefined, calls = 0; calls < MOST_REFRESH_CALLS; calls += 1) {

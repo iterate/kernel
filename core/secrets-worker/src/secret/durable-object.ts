@@ -1061,11 +1061,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     const cloud = origin
       ? { ...(await cloudClientOf(origin, String(client?.cloud))), origin }
       : null;
-    if (client && "stack" in client)
-      throw codedError(
-        "INVALID_INPUT",
-        "secrets.beginOAuth: the stack has no OAuth client at Cloudflare any more. A mind connects through Cloudflare's MCP server, as its own client: the default template's cloudflare.ts `cloudflareConnect`.",
-      );
     const normalized = normalizeSecretOAuth(
       options,
       [controlPlaneOrigin, ...(mindOrigin ? [mindOrigin] : [])],
@@ -2173,10 +2168,6 @@ export class SecretDurableObject extends DurableObject<Env> {
           source: refresh.source,
           material: record.material,
         });
-      else if (refresh.client && "stack" in refresh.client)
-        throw new Error(
-          "this grant went through the stack's own OAuth client at Cloudflare, which the stack no longer has: connect again (the default template's cloudflareConnect)",
-        );
       else
         next = await refreshSecretMaterial(
           refresh,

@@ -231,15 +231,6 @@ test("a refresh whose answer names a scope beyond the ceiling is refused: its to
   expect(current()).toBeDefined();
 });
 
-test("the stack's former client at Cloudflare: a connect through it is refused with words", async () => {
-  const { secret } = vault({});
-  await expect(
-    secret.secret(PATH, "beginOAuth", { client: { stack: "cloudflare" } }),
-  ).rejects.toThrow(
-    /no OAuth client at Cloudflare any more.*cloudflareConnect/,
-  );
-});
-
 test.for<[string, object, RegExp]>([
   [
     "a scope outside its own ceiling",

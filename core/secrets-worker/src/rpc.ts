@@ -43,10 +43,6 @@ export class Secrets extends WorkerEntrypoint<Env> implements SecretsService {
     return cloudOffered(cloudOriginOf(origin, "secrets.cloud"));
   }
 
-  async hasStackClient(_name: Parameters<SecretsService["hasStackClient"]>[0]) {
-    return false;
-  }
-
   async refreshGrants(after?: Parameters<SecretsService["refreshGrants"]>[0]) {
     return refreshBrokeredGrants(
       {

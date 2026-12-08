@@ -164,10 +164,6 @@ export class Door extends WorkerEntrypoint<Env, DoorProps> implements DoorServic
     return this.env.SECRETS.cloud(origin);
   }
 
-  async hasStackClient(name: Parameters<DoorService["hasStackClient"]>[0]) {
-    return this.env.SECRETS.hasStackClient(name);
-  }
-
   async refreshGrants(after?: string) {
     return this.env.SECRETS.refreshGrants(after);
   }
