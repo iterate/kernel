@@ -8,7 +8,7 @@ import { grantRefusal } from "./secret-oauth.ts";
 // workerd's own comparison, which Node's Web Crypto has not got
 Object.assign(crypto.subtle, { timingSafeEqual });
 
-// THE SCOPE CEILING OF A CONNECT (`grantedWithin`) AND THE ACCOUNT OF A GRANT (`account` + `expectAccount`), for
+// THE SCOPE CEILING (`grantedWithin`) AND THE ACCOUNT OF A GRANT (`account` + `expectAccount`), for
 // a client of the mind's own: a public client of an MCP server's authorization server, as a mind
 // connects to Cloudflare's MCP server.
 const PATH = "/secrets/cloudflare";
@@ -89,7 +89,7 @@ test("a connect that names body fields keeps them with the grant: the record tha
   });
 });
 
-test("a grant within its ceiling is kept", async () => {
+test("a grant within its ceiling is kept, and the ceiling goes with its refresh", async () => {
   const { secret, current, seen } = vault({
     granted: "zone.read dns.read offline_access",
   });
@@ -109,6 +109,7 @@ test("a grant within its ceiling is kept", async () => {
       kind: "oauth-refresh-token",
       tokenEndpoint: TOKEN_ENDPOINT,
       clientAuth: "client_secret_basic",
+      grantedWithin: WITHIN,
     },
     seen: [`${TOKEN_ENDPOINT} authorization_code`],
   });
@@ -200,22 +201,34 @@ test.for<[string, Provider, RegExp]>([
   },
 );
 
-test("a refresh is kept as the provider answers it: the ceiling is the connect's, and a turned refresh token is never lost", async () => {
-  const { secret, seen } = vault({
+test("a refresh whose answer names a scope beyond the ceiling is refused: its tokens are never used", async () => {
+  const { secret, current, seen } = vault({
     granted: "zone.read offline_access",
     refreshed: "zone.read workers-scripts.write",
   });
   const { nonce } = await begun(secret, CONNECT);
   vi.useFakeTimers({ toFake: ["Date"] });
   await secret.completeOAuth(PATH, { code: "the-code", nonce, by: member });
+  // the token ends after an hour: the next use refreshes it first, and the refresh is refused
   vi.setSystemTime(Date.now() + 61 * 60_000);
-  await secret.fetch(useOfTheGrant());
+  await secret.fetch(
+    new Request(MCP, {
+      method: "POST",
+      headers: {
+        [SECRET_USE_HEADER]: PATH,
+        authorization: `Bearer getSecret("${PATH}", { field: "accessToken" })`,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    }),
+  );
   vi.useRealTimers();
+  // the use goes once with what the secret held: the refused answer's token never leaves
   expect(seen).toEqual([
     `${TOKEN_ENDPOINT} authorization_code`,
     `${TOKEN_ENDPOINT} refresh_token`,
-    `${MCP} POST tools/list Bearer access-2`,
+    `${MCP} POST tools/list Bearer access-1`,
   ]);
+  expect(current()).toBeDefined();
 });
 
 test.for<[string, object, RegExp]>([
@@ -266,6 +279,24 @@ test.for<[string, object, RegExp]>([
     ).rejects.toThrow(words);
   },
 );
+
+test("a refresh whose answer names no scope is refused: its tokens are never used", async () => {
+  const { secret, current, seen } = vault({
+    granted: "zone.read offline_access",
+  });
+  const { nonce } = await begun(secret, CONNECT);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  await secret.completeOAuth(PATH, { code: "the-code", nonce, by: member });
+  vi.setSystemTime(Date.now() + 61 * 60_000);
+  await secret.fetch(useOfTheGrant());
+  vi.useRealTimers();
+  expect(seen).toEqual([
+    `${TOKEN_ENDPOINT} authorization_code`,
+    `${TOKEN_ENDPOINT} refresh_token`,
+    `${MCP} POST tools/list Bearer access-1`,
+  ]);
+  expect(current()).toBeDefined();
+});
 
 test("a refused grant goes back to the provider (RFC 7009), and the fact says so", async () => {
   const { secret, seen } = vault({

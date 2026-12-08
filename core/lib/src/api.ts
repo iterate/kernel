@@ -189,6 +189,7 @@ export type SecretRefresh =
       kind: "oauth-refresh-token";
       tokenEndpoint: string;
       clientAuth?: ClientAuth;
+      grantedWithin?: string[];
       resource?: string;
       client?: { platform: IntegrationProvider } | CloudClientName;
       statuses?: number[];
