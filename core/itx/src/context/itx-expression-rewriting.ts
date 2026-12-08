@@ -21,7 +21,7 @@ import {
   type ItxExpressionInput,
   type ItxExpressionPrefix,
 } from "iterate/expression";
-import { ACT_DONE, actOfText, type ActRule, actText } from "iterate/acts";
+import { actOfText, type ActRule, actText } from "iterate/acts";
 import type { StreamEventInput } from "iterate/stream/processor";
 import { crossingOneMore, newChain, recordRefusal, type Cause } from "../cause.ts";
 import { actsAsConfig, isConfigPointerMatch, sha256Hex, type Caller } from "../caller.ts";
@@ -1205,9 +1205,7 @@ export class ItxExpressionResolver {
         ? `${held.act}: ${answer.by} rejected this call: ${answer.reason} (${where})`
         : answer.state === "done"
           ? `${held.act}: this exact call was done before, for a member's one approval: a new call differs (${where})`
-          : act.withheld
-            ? `${held.act} waited for a member's approval, at ${where}, and got none. It carries a secret's value, which is not kept: it is done only while its caller waits, so call it again.`
-            : `${held.act} waits for a member's approval, at ${where}. It can be approved for a day. When it is, it is done then, and this context gets an event that says so (${ACT_DONE}): do not call it again.`,
+          : `${held.act} waited for a member's approval, at ${where}, and got none. A call is done only while its caller waits: call it again when a member can approve it.`,
       { digest: answer.digest, state: answer.state },
     );
   }

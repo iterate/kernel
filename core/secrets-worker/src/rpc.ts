@@ -2,7 +2,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import { releasedAnswer } from "iterate/lib";
 import { SECRET_PATH, SECRET_USE_HEADER } from "iterate/secret-placeholder";
 import type { SecretsService, SecretVerb, SecretVerbs } from "iterate/workers";
-import { SET } from "./approvals-index.ts";
+import { INDEX, SET } from "./approvals-index.ts";
 import { cloudOffered } from "./cloud-client.ts";
 import type { Env } from "./env.ts";
 import { refreshBrokeredGrants } from "./grant-refresh.ts";
@@ -11,6 +11,7 @@ import { actsGate, secretObject } from "./objects.ts";
 import { listSetSecrets } from "./secret-list.ts";
 import { cloudOriginOf } from "./secrets.ts";
 import { STACK_SECRET_PATHS } from "./stack-secrets.ts";
+import { waitingApprovals } from "./waiting.ts";
 
 export class Secrets extends WorkerEntrypoint<Env> implements SecretsService {
   fetch(request: Parameters<SecretsService["fetch"]>[0]) {
@@ -77,6 +78,14 @@ export class Secrets extends WorkerEntrypoint<Env> implements SecretsService {
   async actRules() {
     const { locked, rules } = await actsGate(this.env).state();
     return { locked, rules };
+  }
+
+  async waitingApprovals() {
+    return waitingApprovals({
+      index: this.env.APPROVALS.getByName(INDEX),
+      secretOf: (path) => secretObject(this.env, path),
+      gate: actsGate(this.env),
+    });
   }
 }
 

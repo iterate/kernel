@@ -15,7 +15,7 @@ import {
   type ProposedRule,
   type ProposedSecretRule,
 } from "./acts-gate.ts";
-import { isWithheld, summaryOf } from "./acts-gate.ts";
+import { summaryOf } from "./acts-gate.ts";
 import { type ApprovalRule, isTightening } from "./approval.ts";
 import { escaped } from "./callback-page.ts";
 
@@ -72,12 +72,10 @@ export function heldActs(gate: Gate): string {
       const act = actOfText(row.text);
       const caller =
         row.state === "approved"
-          ? " Approved: it is being done now. If it stays here, it is done when it is asked for again."
+          ? " Approved: it is being sent now. If it stays here, it is sent when it is asked for again."
           : row.waited
             ? " Whoever asked waits for your answer now."
-            : isWithheld(row.text)
-              ? " Whoever asked stopped waiting. It carries a secret's value, which is not kept here, so it cannot be done now."
-              : " Whoever asked stopped waiting. If you approve, it is done then, and they get the result.";
+            : " Whoever asked stopped waiting. If you approve, it is sent then, and they get the result.";
       return `<fieldset id="act-${escaped(row.digest)}">
 <legend><label><input type="checkbox" data-pick="${escaped(row.digest)}" disabled> ${escaped(act ? summaryOf(act) : "An act this page cannot read")}</label></legend>
 <dl class="facts" data-parts></dl>
@@ -142,7 +140,7 @@ export function actRules(gate: Gate): string {
     .join("");
   return `<h2>Rules for mail and calls</h2>
 ${lock(gate.locked)}
-<p>Mail and calls that match a rule wait on this page until a member approves them with a passkey. Everything else goes at once. Whoever asked waits five minutes; after that you can still approve for a day, and it is done then.</p>
+<p>Mail and calls that match a rule wait on this page until a member approves them with a passkey. Everything else goes at once. A call waits while whoever made it waits, five minutes at most, and is gone then. A mail waits a day, and is sent when you approve it.</p>
 ${rules ? `<ul>${rules}</ul>` : `<p><strong>No rules:</strong> every mail and every call goes without approval.</p>`}
 <p class="muted">A rule holds mail whatever sends it, and a call when this mind's agents or its loaded code make it. A rule that leaves the published config free trusts this mind's Worker to say what the config sent. A rule holds nothing if the mind's own Worker was changed to skip it, which the owner of a home lab can do.</p>
 <form class="stack" data-act-rule>

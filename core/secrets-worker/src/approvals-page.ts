@@ -6,12 +6,7 @@ import { SECRET_PATH } from "iterate/secret-placeholder";
 import type { SecretAnswer } from "iterate/workers";
 import { z } from "zod";
 import type { Envelope } from "iterate/signed";
-import type {
-  GateDecision,
-  GateFacts,
-  GateState,
-  RuleWriter,
-} from "./acts-gate.ts";
+import type { GateDecision, GateFacts, RuleWriter } from "./acts-gate.ts";
 import {
   ACT_RULES_PATH,
   ACTS_SCRIPT,
@@ -22,18 +17,14 @@ import {
   proposedRules,
   secretRuleInWords,
 } from "./acts-page.ts";
-import {
-  type ApprovalRule,
-  fillsOfText,
-  type HeldRequest,
-} from "./approval.ts";
+import { type ApprovalRule, fillsOfText } from "./approval.ts";
 import { admitted, callbackPage, escaped, plainPage } from "./callback-page.ts";
-import type { HeldRow } from "./secret/durable-object.ts";
 import {
   APPROVED,
   REJECTED,
   RULE_CONFIGURED,
 } from "./secret/durable-object.ts";
+import { liveApprovals, requestSummaryOf, type WaitingDeps } from "./waiting.ts";
 
 const SECRET_APPROVALS_PATH = "/secrets/approvals";
 const STATEMENTS_PATH = `${SECRET_APPROVALS_PATH}/statements`;
@@ -55,17 +46,9 @@ const EnvelopeInput = z.object({
 
 const ENVELOPE_LIMIT = 64 * 1024;
 
-type ApprovalsDeps = {
+type ApprovalsDeps = Omit<WaitingDeps, "secretOf" | "gate"> & {
   mind: string;
-  index: { paths(): Promise<string[]>; remove(path: string): Promise<void> };
-  secretOf(path: string): {
-    approvals(
-      path: string,
-    ): Promise<{
-      rule: ApprovalRule | null;
-      held: HeldRow[];
-      bodyFields?: SecretBodyField[];
-    }>;
+  secretOf(path: string): ReturnType<WaitingDeps["secretOf"]> & {
     tightenRule(
       path: string,
       input: { rule: unknown; by: { userId: string; email: string } },
@@ -75,8 +58,7 @@ type ApprovalsDeps = {
       envelope: Envelope,
     ): Promise<SecretAnswer<{ error?: string }>>;
   };
-  gate: {
-    state(): Promise<GateState>;
+  gate: WaitingDeps["gate"] & {
     setRules(input: {
       rules: unknown;
       by: RuleWriter;
@@ -245,26 +227,7 @@ async function statement(
 }
 
 async function page(request: Request, deps: ApprovalsDeps): Promise<Response> {
-  const secrets: {
-    path: string;
-    rule: ApprovalRule | null;
-    held: HeldRow[];
-    bodyFields?: SecretBodyField[];
-  }[] = [];
-  for (const path of await deps.index.paths()) {
-    const { rule, held, bodyFields } = await deps
-      .secretOf(path)
-      .approvals(path);
-    if (!rule && !held.length) await deps.index.remove(path);
-    else
-      secrets.push({
-        path,
-        rule,
-        held: held.sort((a, b) => b.at - a.at),
-        bodyFields,
-      });
-  }
-  const gate = await deps.gate.state();
+  const { gate, secrets } = await liveApprovals(deps);
   const waiting = secrets.filter((secret) => secret.held.length);
   waiting.sort((a, b) => b.held[0]!.at - a.held[0]!.at);
   const requests = waiting
@@ -273,7 +236,7 @@ async function page(request: Request, deps: ApprovalsDeps): Promise<Response> {
         `<section data-secret="${escaped(path)}"><h2>Requests with ${escaped(path)}</h2>${held
           .map(
             (row) => `<fieldset id="request-${escaped(row.digest)}">
-<legend><label><input type="checkbox" data-pick="${escaped(row.digest)}" disabled> ${escaped(summaryOf(row.text))}</label></legend>
+<legend><label><input type="checkbox" data-pick="${escaped(row.digest)}" disabled> ${escaped(requestSummaryOf(row.text))}</label></legend>
 <p class="muted">Waiting since ${new Date(row.at).toISOString().slice(0, 16).replace("T", " ")} UTC.${row.state === "approved" ? " Approved: it goes when the same request is sent again." : ""}${row.from ? ` It says it came from ${escaped(row.from)}: a claim, not checked.` : ""}</p>${filledInWords(path, row.text)}
 <dl class="facts" data-parts></dl>
 <details><summary>The exact text you sign for</summary><pre data-text></pre></details>
@@ -328,11 +291,6 @@ async function page(request: Request, deps: ApprovalsDeps): Promise<Response> {
       mind: deps.mind,
     },
   );
-}
-
-function summaryOf(text: string): string {
-  const held = JSON.parse(text) as HeldRequest;
-  return `${held.method} ${held.url}`;
 }
 
 function filledInWords(path: string, text: string): string {

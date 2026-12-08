@@ -110,29 +110,30 @@ test("an act approved after its caller stopped waiting is named for the mind to 
   expect(await gate.act({ text: MAIL })).toMatchObject({ state: "held" });
 });
 
-test("an act with a secret's value withheld is done only while its caller waits: the wait's end drops it, and a member approves it no more", async () => {
+test("a call waits only while its caller waits: unwaited, or after the wait, no member approves it and no reader sees it", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   const { gate, decide } = vault();
-  await gate.setRules({ rules: [{ verb: "itx.secrets.set" }], by: member });
-  const withheld = JSON.stringify({
-    act: "itx.secrets.set",
-    args: ["/secrets/a", "withheld secret, sha256:00", {}],
-    withheld: true,
-  });
-  const { digest } = (await gate.act({ text: withheld })) as { digest: string };
-  // held and not yet waited for: nobody can do it after an approval
+  await gate.setRules({ rules: [{ verb: "itx.whatsapp.*" }], by: member });
+  const { digest } = (await gate.act({ text: CALL })) as { digest: string };
+  // held and not yet waited for: nobody would get what it does
+  expect((await gate.state()).held).toEqual([]);
   expect(await decide(MEMBER, { type: ACT_APPROVED, about: [digest] })).toEqual({
-    result: { error: "an act it names carries a secret's value, and its caller stopped waiting" },
+    result: { error: "an act it names waits no more: a call ends when its caller stops waiting" },
     facts: [],
   });
-  const waited = gate.act({ text: withheld, wait: true });
+  const waited = gate.act({ text: CALL, wait: true });
   await waiting(gate);
   await vi.advanceTimersByTimeAsync(5 * 60_000);
-  expect(await waited).toMatchObject({ state: "waiting" });
+  expect(await waited).toMatchObject({
+    state: "waiting",
+    facts: [{ events: [{ type: ACT_HOLD_EXPIRED, payload: { digest } }] }],
+  });
   expect((await gate.state()).held).toEqual([]);
   expect(await decide(MEMBER, { type: ACT_APPROVED, about: [digest] })).toMatchObject({
-    result: { error: "an act it names does not wait here" },
+    result: { error: expect.stringContaining("waits no more") },
   });
+  // the same call again is a new hold, with its own fact
+  expect(await gate.act({ text: CALL })).toMatchObject({ state: "held", facts: [{}] });
 });
 
 test("a mail the mail service refused keeps its approval; a verb, and a mail nobody approved, get none back", async () => {
@@ -143,15 +144,17 @@ test("a mail the mail service refused keeps its approval; a verb, and a mail nob
   // nobody approved it yet: there is nothing to give back
   await gate.notDone(mail.digest);
   expect(await gate.act({ text: MAIL })).toMatchObject({ state: "held" });
+  const waited = gate.act({ text: CALL, wait: true });
+  await waiting(gate);
   await decide(MEMBER, { type: ACT_APPROVED, about: [mail.digest, call.digest] });
   expect(await gate.act({ text: MAIL })).toMatchObject({ state: "go" });
   // the send failed: the member's yes stands again, for one more send
   await gate.notDone(mail.digest);
-  expect((await gate.state()).held).toMatchObject([{ state: "approved" }, { state: "approved" }]);
+  expect((await gate.state()).held).toMatchObject([{ state: "approved" }]);
   expect(await gate.act({ text: MAIL })).toMatchObject({ state: "go" });
   expect(await gate.act({ text: MAIL })).toMatchObject({ state: "done" });
   // a verb that failed may have acted
-  expect(await gate.act({ text: CALL })).toMatchObject({ state: "go" });
+  expect(await waited).toMatchObject({ state: "go" });
   await gate.notDone(call.digest);
   expect(await gate.act({ text: CALL })).toMatchObject({ state: "done" });
 });
@@ -195,7 +198,7 @@ test.for([
   [
     "an approval of an act that does not wait",
     { type: ACT_APPROVED, about: ["nope"] },
-    /does not wait/,
+    /waits no more/,
   ],
   ["a type the gate does not know", { type: "events.iterate.com/x/said" }, /does not act on/],
   [

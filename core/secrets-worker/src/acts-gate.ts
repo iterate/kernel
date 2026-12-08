@@ -78,8 +78,8 @@ export class ActsGate extends DurableObject<Env> {
       rules: this.#rules(),
       proposed: this.#proposed(),
       held: this.#held()
-        .filter((row) => row.state === "waiting" || row.state === "approved")
-        .map((row) => ({ ...row, waited: Boolean(this.#waiting.get(row.digest)?.size) })),
+        .filter((row) => this.#live(row))
+        .map((row) => ({ ...row, waited: this.#waited(row.digest) })),
     };
   }
 
@@ -120,7 +120,7 @@ export class ActsGate extends DurableObject<Env> {
         digest,
         text,
         at: now,
-        until: now + KEPT_MS,
+        until: now + (isMailAct(act) ? KEPT_MS : HOLD_MS),
         from,
         state: "waiting",
       });
@@ -135,10 +135,10 @@ export class ActsGate extends DurableObject<Env> {
       };
     }
     if (row.state === "waiting" && wait) {
-      await this.#settled(digest, HOLD_MS);
+      await this.#settled(digest, Math.min(HOLD_MS, row.until - Date.now()));
       row = this.ctx.storage.kv.get<HeldAct>(key) ?? row;
-      // its text cannot do it: once its caller stops waiting, nothing can
-      if (row.state === "waiting" && isWithheld(text)) this.ctx.storage.kv.delete(key);
+      // a call is done for its caller alone: once it stops waiting, nobody can do it
+      if (row.state === "waiting" && !isMailAct(act)) this.ctx.storage.kv.delete(key);
     }
     if (row.state === "done") return { state: "done", digest, facts: [] };
     if (row.state === "rejected")
@@ -316,22 +316,16 @@ export class ActsGate extends DurableObject<Env> {
       return refuse(`the gate does not act on ${statement.type}`);
     const digests = statement.about || [];
     if (!digests.length) return refuse("the statement names no act");
-    const now = Date.now();
     const held = digests
       .map((digest) => this.ctx.storage.kv.get<HeldAct>(`held:${digest}`))
       .filter((row) => !!row);
     if (
       held.length !== digests.length ||
-      held.some((row) => row.state !== "waiting" || row.until <= now)
+      held.some((row) => row.state !== "waiting" || !this.#live(row))
     )
-      return refuse("an act it names does not wait here");
+      return refuse("an act it names waits no more: a call ends when its caller stops waiting");
     const reason = statement.payload?.reason;
     const approved = statement.type === ACT_APPROVED;
-    if (
-      approved &&
-      held.some((row) => isWithheld(row.text) && !this.#waiting.get(row.digest)?.size)
-    )
-      return refuse("an act it names carries a secret's value, and its caller stopped waiting");
     if (!approved && (typeof reason !== "string" || !reason.trim()))
       return refuse("a rejection names its reason");
     for (const row of held)
@@ -341,9 +335,9 @@ export class ActsGate extends DurableObject<Env> {
         signer,
         ...(!approved && { reason: String(reason) }),
       });
-    // an act nobody waits for is done by the mind now: its caller reads the outcome later
+    // a mail nobody waits for is sent by the mind now: its sender reads the outcome later
     const run = approved
-      ? held.filter((row) => !this.#waiting.get(row.digest)?.size).map((row) => row.digest)
+      ? held.filter((row) => !this.#waited(row.digest)).map((row) => row.digest)
       : [];
     for (const digest of digests) this.#wake(digest);
     return approved
@@ -362,6 +356,19 @@ export class ActsGate extends DurableObject<Env> {
   #setRules(rules: ActRule[]) {
     this.ctx.storage.kv.put("rules", rules);
     console.info({ event: "approval.rule-set", rules });
+  }
+
+  // THE ONE TEST OF WHAT WAITS FOR A MEMBER, read by the page and by `approvals.waiting()`: a mail
+  // waits its day, a call only while its caller waits for it.
+  #live(row: HeldAct): boolean {
+    if (row.state !== "waiting" && row.state !== "approved") return false;
+    if (row.until <= Date.now()) return false;
+    const act = actOfText(row.text);
+    return (!!act && isMailAct(act)) || this.#waited(row.digest);
+  }
+
+  #waited(digest: string): boolean {
+    return Boolean(this.#waiting.get(digest)?.size);
   }
 
   #proposed(): ProposedRule[] {
@@ -436,11 +443,6 @@ function proposedRuleOf(given: unknown): ActRule | ProposedSecretRule {
 
 const problemsOf = (error: { issues: { message: string }[] }) =>
   error.issues.map((issue) => issue.message).join("; ");
-
-export function isWithheld(text: string): boolean {
-  const act = actOfText(text);
-  return !!act && !isMailAct(act) && !!act.withheld;
-}
 
 export function summaryOf(act: Act): string {
   if (isMailAct(act)) return `Mail to ${[...act.to, ...act.cc].join(", ")}: ${act.subject}`;

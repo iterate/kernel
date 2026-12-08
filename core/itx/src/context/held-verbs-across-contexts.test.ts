@@ -138,12 +138,12 @@ test("a secret's value in a held call is its fingerprint in the act's text, and 
   });
 });
 
-test("a held call with a secret's value that nobody approved while it waited says to call it again", async () => {
+test("a held call that nobody approved while it waited says to call it again", async () => {
   const mind = mindWith([{ verb: "itx.vault.keep" }]);
   mind.gate.answer = () => ({ state: "waiting", digest: "d", facts: [] });
 
   await expect(mind.at("/").invoke("itx.vault.keep", "a", { token: "s3cret" })).rejects.toThrow(
-    "It carries a secret's value, which is not kept: it is done only while its caller waits, so call it again.",
+    "A call is done only while its caller waits: call it again when a member can approve it.",
   );
   expect(mind.ran).toEqual([]);
 });

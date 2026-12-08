@@ -24,7 +24,7 @@ import type {
   ItxExpression,
   ItxExpressionInput,
 } from "./expression.ts";
-import type { ActRule } from "./acts.ts";
+import type { ActRule, WaitingApprovals } from "./acts.ts";
 import type { Principal } from "./principal.ts";
 import type { Envelope } from "./signed.ts";
 import type { StreamEvent, StreamEventInput } from "./stream/processor.ts";
@@ -1183,6 +1183,7 @@ export interface IterateContextApi {
   };
   approvals: {
     rules(): Promise<{ locked: boolean; rules: ActRule[] }>;
+    waiting(): Promise<WaitingApprovals>;
     setRules(rules: ActRule[]): Promise<ActRule[]>;
     propose(
       rule:

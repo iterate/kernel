@@ -1,4 +1,4 @@
-import type { ActRule, GateAnswer } from "./acts.ts";
+import type { ActRule, GateAnswer, WaitingApprovals } from "./acts.ts";
 import type {
   ControlPlaneSessionApi,
   GoldenTicket,
@@ -64,6 +64,7 @@ export interface Door {
   ): Promise<EmailOutcome>;
   act: SecretsService["act"];
   actRules: SecretsService["actRules"];
+  waitingApprovals: SecretsService["waitingApprovals"];
   setActRules: SecretsService["setActRules"];
   proposeActRule: SecretsService["proposeActRule"];
   isMember(email: string): Promise<boolean>;
@@ -269,6 +270,7 @@ export interface SecretsService {
   setActRules(input: { rules: unknown; from: string }): Promise<{ rules: ActRule[]; facts: Facts }>;
   proposeActRule(input: { rule: unknown; from?: string }): Promise<{ id: string; facts: Facts }>;
   actRules(): Promise<{ locked: boolean; rules: ActRule[] }>;
+  waitingApprovals(): Promise<WaitingApprovals>;
 }
 
 export type OutboundEmail = {

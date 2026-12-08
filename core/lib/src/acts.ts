@@ -277,6 +277,22 @@ export function rulesTighten(before: readonly ActRule[], after: readonly ActRule
   );
 }
 
+/** What waits for a member's yes now, as the vault's approvals page draws it: `itx.approvals.waiting()`.
+ *  `state` "approved" is a yes that is being carried out (a mail being sent, a request to be sent
+ *  again), so only "waiting" asks a member for anything. */
+export type WaitingApprovals = {
+  acts: WaitingRow[];
+  requests: (WaitingRow & { secret: string })[];
+  proposed: { id: string; rule: unknown; from?: string; at: number }[];
+};
+type WaitingRow = {
+  digest: string;
+  summary: string;
+  from?: string;
+  at: number;
+  state: "waiting" | "approved";
+};
+
 export type GateAnswer = (
   | { state: "free" }
   | { state: "held" | "go" | "waiting" | "done"; digest: string }
