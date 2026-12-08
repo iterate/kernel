@@ -18,6 +18,7 @@ import {
   type ItxEntrypointScope,
   type WorkerManifest,
 } from "core-itx";
+import { fetchGitTip } from "./birth-git.ts";
 import { MindContract, type MindState } from "./contract.ts";
 import {
   assertConfigReposRow,
@@ -388,11 +389,13 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
       this.#cloneTried.add(path);
       try {
         await call(repoCall(path, "setOrigin", origin));
+        // no ref: the origin's release, as the first tree took it (birth-git.ts)
+        const taken = ref ?? (egress && (await fetchGitTip(origin, undefined, egress))) ?? undefined;
         await call(
           repoCall(
             path,
             "pull",
-            { remote: origin, ...(ref && { ref }), overLeftover: true },
+            { remote: origin, ...(taken && { ref: taken }), overLeftover: true },
             ...(egress ? [egress] : []),
           ),
         );

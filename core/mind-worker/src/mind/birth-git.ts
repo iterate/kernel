@@ -260,17 +260,23 @@ function isNonImportablePackage(content: unknown): boolean {
   }
 }
 
+/** A repo that a birth names with no ref is taken at its origin's `release`, what the origin gives
+ *  every other mind, and at its `main` while the origin has no release. */
+const BIRTH_REFS = ["refs/heads/release", "refs/heads/main"];
+
 export async function fetchGitTip(origin: string, ref: string | undefined, doFetch: Fetch): Promise<string | null> {
   if (ref && /^[a-f0-9]{40}$/.test(ref)) return ref;
-  const wanted = ref || "refs/heads/main";
-  const body = concat([pktLine("command=ls-refs"), DELIM, pktLine("peel"), pktLine(`ref-prefix ${wanted}`), FLUSH]);
-  const res = await uploadPack(origin, body, doFetch);
-  for (const frame of pktFrames(res)) {
+  const wanted = ref ? [ref] : BIRTH_REFS;
+  const body = concat([pktLine("command=ls-refs"), DELIM, pktLine("peel"), ...wanted.map((name) => pktLine(`ref-prefix ${name}`)), FLUSH]);
+  const tips = new Map<string, string>();
+  for (const frame of pktFrames(await uploadPack(origin, body, doFetch))) {
     if (frame.kind !== "line") continue;
     const [oid, name] = pktText(frame.payload).split(" ");
-    if (name === wanted && oid && /^[a-f0-9]{40}$/.test(oid)) return oid;
+    if (name && oid && /^[a-f0-9]{40}$/.test(oid)) tips.set(name, oid);
   }
-  return null;
+  const taken = wanted.find((name) => tips.has(name));
+  if (taken && taken !== wanted[0]) console.info({ event: "birth.no-release", origin, taken });
+  return taken ? tips.get(taken)! : null;
 }
 
 export async function fetchGitFiles(
