@@ -744,26 +744,6 @@ export async function refreshSecretMaterial(
       `${refresh.kind}: the token endpoint answered ${response.status}`,
       response.status === 429 || response.status === 504,
     );
-  const ceiling = refresh.grantedWithin;
-  if (ceiling && response.ok) {
-    const answer: unknown = await response
-      .clone()
-      .json()
-      .catch(() => null);
-    const scopes =
-      isRecord(answer) && typeof answer.scope === "string"
-        ? answer.scope.split(/[\s,]+/).filter(Boolean)
-        : [];
-    if (!scopes.length)
-      throw new Error(
-        `${refresh.kind}: the token endpoint did not say which scopes the refreshed grant holds, and this grant is kept only while they can be checked: the new tokens were not kept. Connect again.`,
-      );
-    const outside = scopes.filter((scope) => !ceiling.includes(scope));
-    if (outside.length)
-      throw new Error(
-        `${refresh.kind}: the token endpoint answered scopes beyond the grant's ceiling (${outside.join(", ")}): the new tokens were not kept`,
-      );
-  }
   const { [ACCESS_TOKEN_EXPIRES_AT]: _ended, ...kept } = record;
   return { ...kept, ...(await oauthTokensOf(response, refresh.kind)) };
 }

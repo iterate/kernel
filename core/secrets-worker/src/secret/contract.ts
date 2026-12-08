@@ -28,7 +28,6 @@ const StoredRefresh: z.ZodType<SecretRefresh> = z.union([
     kind: z.literal("oauth-refresh-token"),
     tokenEndpoint: z.url({ protocol: /^https$/ }),
     clientAuth: z.enum(["client_secret_basic", "client_secret_post", "none"]),
-    grantedWithin: z.array(z.string().min(1)).optional(),
     resource: z.string().min(1).optional(),
     client: CloudClientName.optional(),
     statuses,

@@ -404,7 +404,6 @@ export async function completeSecretOAuth(
     kind: "oauth-refresh-token" as const,
     tokenEndpoint: options.tokenEndpoint,
     clientAuth: options.clientAuth,
-    grantedWithin: options.grantedWithin,
     resource,
     ...(cloud && { client: { cloud: cloud.name, origin: cloud.origin } }),
   };
