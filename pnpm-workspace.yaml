@@ -34,7 +34,6 @@ catalog:
   jose: 6.2.12
   json5: ^2.2.3
   oauth4webapi: ^3.8.8
-  pako: ^3.0.2
   react: ^19.3.0
   standardwebhooks: 1.1.1
   trpc-cli: 0.17.0

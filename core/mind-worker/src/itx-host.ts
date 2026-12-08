@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { contextAt, defineItxHost, type ItxHostRoot } from "core-itx";
+import { codedError } from "iterate/lib";
 import { controlPlaneOriginOf } from "iterate/mind-config";
 import { ITERATE_CONTROL_PLANE_HOSTNAME_HEADER, ITERATE_MIND_ZONE_HEADER } from "iterate/mind-ingress";
 import { mindWorkerConfigOf } from "./config.ts";
@@ -31,8 +32,13 @@ import {
   rootBirthEvents,
 } from "./mind/context-birth-events.ts";
 import { MindContract } from "./mind/contract.ts";
-import { MindFacet } from "./mind/durable-object.ts";
-import { RepoFacet } from "./repo/durable-object.ts";
+import {
+  authorizeBootstrapTree,
+  BootstrapTreeAsked,
+  FORBIDDEN_BOOTSTRAP,
+  isPlatformOrOwner,
+  MindFacet,
+} from "./mind/durable-object.ts";
 import { CONTAINER_ROOT_DESCRIPTION, containerRoot } from "./sandbox/root.ts";
 
 const config = () => mindWorkerConfigOf(env);
@@ -50,7 +56,6 @@ defineItxHost({
       placement: { where: 'the root, "/"', mayBeHostedOn: (path) => path === "/" },
       consumes: MindContract.consumes,
     },
-    repo: { className: "RepoFacet" },
   },
   birthEvents: (path) => [
     ...mindContextBirthEvents(config().contextFacets),
@@ -149,6 +154,24 @@ defineItxHost({
         build: (scope) => ticketsRoot(scope, { signingKey: config().signingKey, kv: env.MIND_KV }),
         everyContext: true,
         ofItsContext: true,
+      },
+      mind: {
+        description:
+          "bootstrap publication (platform or authenticated owner only): `mind.publishBootstrapTree({ commits, entry, files })`",
+        build: (scope) => ({
+          publishBootstrapTree: async (asked: unknown) => {
+            const cfg = config();
+            if (!isPlatformOrOwner(scope.caller(), cfg))
+              throw codedError("FORBIDDEN", FORBIDDEN_BOOTSTRAP);
+            const parsed = BootstrapTreeAsked.parse(asked);
+            const proof = await authorizeBootstrapTree(parsed, cfg.signingKey.exposeSecret());
+            return await contextAt("/").invoke(
+              ["itx", "builtins", "facets", ["get", "mind"], ["publishBootstrapTree", parsed, proof]],
+              [],
+              { principal: null, platform: true, cause: scope.caller().cause },
+            );
+          },
+        }),
       },
       minds: {
         description: MINDS_ROOT_DESCRIPTION,

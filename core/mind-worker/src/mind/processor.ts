@@ -1,4 +1,4 @@
-import type { ScheduledAppend } from "iterate/api";
+import type { ScheduledAppend, SubscriptionListEntry } from "iterate/api";
 import type { ItxExpression } from "iterate/expression";
 import { errorCode } from "iterate/lib";
 import { identitiesAfterAccepted, identitiesAfterRefused } from "iterate/mind-identity-log";
@@ -19,8 +19,20 @@ import {
   type WorkerManifest,
 } from "core-itx";
 import { MindContract, type MindState } from "./contract.ts";
-import { configPointer, type MindPublisher } from "./publication.ts";
-import { originBeside, reposNamedIn, treeKeyOf, type TreeCommits, isSiblingRepo } from "iterate/publication-check";
+import {
+  assertConfigReposRow,
+  configPointer,
+  isBootstrapCommits,
+  repoCall,
+  type MindPublisher,
+} from "./publication.ts";
+import {
+  isSiblingRepo,
+  originBeside,
+  reposNamedIn,
+  treeKeyOf,
+  type TreeCommits,
+} from "iterate/publication-check";
 
 const PUBLICATION_BUDGET_MS = 60_000;
 
@@ -202,6 +214,7 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
   }
 
   override processEvent({
+    event,
     state,
     delivery,
     append,
@@ -213,6 +226,12 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
   >): undefined {
     this.#newestState = state;
     if (!delivery.caughtUp) return;
+    if (event?.type === GRANT_REFRESH_DUE) {
+      runInBackground(async () => {
+        using itx = this.getItx();
+        await itx.invoke(["itx", "builtins", "secrets", ["refreshGrants"]]);
+      });
+    }
     this.#unpublished = state.unpublishedCommits;
     this.#owedChanged?.();
     const publisher = this.publisher();
@@ -268,11 +287,22 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
       return;
     }
     if (state.creation?.status !== "requested" || this.#creating || !state.configured) return;
+    const entryRepo = state.configured.repos.find((r) => r.path === state.configured!.entry.repo);
+    const hasOrigin = Boolean(entryRepo?.origin);
+    if (!state.published && (!hasOrigin || !publisher.bootstrapFromOrigins)) return;
     this.#creating = true;
     runInBackground(async () => {
       try {
-        await this.#makeMissingRepos(state);
-        if (!state.published) return;
+        if (hasOrigin && publisher.bootstrapFromOrigins) {
+          if (!this.#newestState?.published) {
+            const ok = await publisher.bootstrapFromOrigins(this.#newestState!.configured!);
+            if (!ok) return;
+          }
+          await this.#waitForConfigReposRow();
+          await this.#makeMissingRepos(this.#newestState!, publisher);
+        }
+        const live = this.#newestState?.published;
+        if (!live || isBootstrapCommits(live.commits)) return;
         await append(ingressToConfig());
         await append({
           type: "events.iterate.com/mind/created",
@@ -290,29 +320,81 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
     });
   }
 
-  async #makeMissingRepos(state: MindState): Promise<void> {
+  async #waitForConfigReposRow(): Promise<void> {
+    const deadline = Date.now() + 30_000;
+    let lastError: unknown;
+    const check = async () => {
+      using itx = this.getItx();
+      await assertConfigReposRow((call) => itx.invoke(call));
+    };
+    while (Date.now() < deadline) {
+      try {
+        await check();
+        return;
+      } catch (error) {
+        lastError = error;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+    }
+    throw lastError ?? new Error("birth: published config did not install `itx.repos` at `/`");
+  }
+
+  async #waitForRealPublication(): Promise<void> {
+    const deadline = Date.now() + 60_000;
+    while (Date.now() < deadline) {
+      const pub = this.#newestState?.published;
+      if (pub && !isBootstrapCommits(pub.commits)) break;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    const pub = this.#newestState?.published;
+    if (!pub || isBootstrapCommits(pub.commits))
+      throw new Error("birth: first publication through `itx.repos` did not complete in time");
+    const targetOffset = this.#newestState?.lastPublicationFactOffset ?? 0;
+    if (targetOffset <= 0) return;
+    const readSub = async () => {
+      using itx = this.getItx();
+      return (await itx.invoke([
+        "itx",
+        "builtins",
+        "subscriptions",
+        ["get", "config"],
+      ])) as SubscriptionListEntry | null;
+    };
+    const subDeadline = Date.now() + 15_000;
+    while (Date.now() < subDeadline) {
+      try {
+        const sub = await readSub();
+        if ((sub?.cursor?.confirmedOffset ?? 0) >= targetOffset) return;
+      } catch {
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
+
+  async #makeMissingRepos(state: MindState, publisher: MindPublisher): Promise<void> {
     const call = async (expression: ItxExpression) => {
       using itx = this.getItx();
       return await itx.invoke(expression);
     };
-    const ofRepo = (path: string, verb: string, ...args: unknown[]): ItxExpression => [
-      "itx",
-      "builtins",
-      "repos",
-      ["get", path],
-      [verb, ...args],
-    ];
+    const egress = publisher.egressFetch;
     const make = async (path: string, origin: string | null, ref?: string) => {
-      if (!state.repos[path] && !this.#repoMade.has(path)) {
-        await call(["itx", "builtins", "repos", ["create", path]]);
+      const cur = this.#newestState ?? state;
+      if (!cur.repos[path] && !this.#repoMade.has(path)) {
+        await call(["itx", "repos", ["create", path]]);
         this.#repoMade.add(path);
       }
-      if (!origin || state.repoTips[path] || this.#cloneTried.has(path)) return;
+      if (!origin || cur.repoTips[path] || this.#cloneTried.has(path)) return;
       this.#cloneTried.add(path);
       try {
-        await call(ofRepo(path, "setOrigin", origin));
+        await call(repoCall(path, "setOrigin", origin));
         await call(
-          ofRepo(path, "pull", { remote: origin, ...(ref && { ref }), overLeftover: true }),
+          repoCall(
+            path,
+            "pull",
+            { remote: origin, ...(ref && { ref }), overLeftover: true },
+            ...(egress ? [egress] : []),
+          ),
         );
       } catch (error) {
         this.#cloneTried.delete(path);
@@ -320,12 +402,22 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
       }
     };
     const { repos, entry } = state.configured!;
-    for (const { path, origin, ref } of repos) await make(path, origin, ref);
-    const packageJson = await call(ofRepo(entry.repo, "readFile", "package.json"));
-    const entryOrigin = repos.find(({ path }) => path === entry.repo)?.origin || null;
+    const entrySpec = repos.find(({ path }) => path === entry.repo);
+    if (entrySpec) await make(entrySpec.path, entrySpec.origin, entrySpec.ref);
+    const packageJson = await call(repoCall(entry.repo, "readFile", "package.json"));
+    const entryOrigin = entrySpec?.origin || null;
+    const allSpecs: { path: string; origin: string | null; ref?: string }[] = [...repos];
     for (const { path, from } of reposNamedIn(typeof packageJson === "string" ? packageJson : null))
-      if (!repos.some((repo) => repo.path === path))
-        await make(path, originBeside(entryOrigin, from));
+      if (!allSpecs.some((repo) => repo.path === path))
+        allSpecs.push({ path, origin: originBeside(entryOrigin, from) });
+    const bootstrapPaths = new Set(Object.keys(this.#newestState?.published?.commits ?? {}));
+    for (const spec of allSpecs)
+      if (spec.path !== entry.repo && bootstrapPaths.has(spec.path))
+        await make(spec.path, spec.origin, spec.ref);
+    await this.#waitForRealPublication();
+    for (const spec of allSpecs)
+      if (spec.path !== entry.repo && !bootstrapPaths.has(spec.path))
+        await make(spec.path, spec.origin, spec.ref);
   }
 
   async #matchOwnRow(): Promise<void> {
@@ -351,17 +443,12 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
         using itx = this.getItx();
         return await itx.invoke(["itx", "builtins", ...steps]);
       };
-      if (!(await call("subscriptions", ["get", GRANT_REFRESH])))
+      if (await call("subscriptions", ["get", GRANT_REFRESH]))
         await call([
           "append",
           {
             type: "events.iterate.com/itx/subscription-configured",
-            payload: {
-              name: GRANT_REFRESH,
-              consumes: [GRANT_REFRESH_DUE],
-              ordered: false,
-              target: ["itx", "builtins", "secrets", "refreshGrants"],
-            },
+            payload: { name: GRANT_REFRESH, target: null },
           },
         ]);
       const schedule = (await call("schedules", ["get", GRANT_REFRESH])) as ScheduledAppend | null;
@@ -502,13 +589,13 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
         superseded: true,
         error: `${newer.path} moved on to ${newer.commitOid} before this commit was published`,
       };
-    const head = await publisher.head(commit.path);
-    if (head !== commit.commitOid)
-      return {
-        kind: "behind",
-        error: `main of ${commit.path} read ${head || "no commit (unborn)"}, not ${commit.commitOid}, and no newer commit of it is known`,
-      };
     try {
+      const head = await publisher.head(commit.path);
+      if (head !== commit.commitOid)
+        return {
+          kind: "behind",
+          error: `main of ${commit.path} read ${head || "no commit (unborn)"}, not ${commit.commitOid}, and no newer commit of it is known`,
+        };
       const { commits, mainModule, modules, missing } = await publisher.admitted({
         entry: state.configured!.entry,
         commit: { path: commit.path, commitOid: commit.commitOid },

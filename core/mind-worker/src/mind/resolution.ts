@@ -14,17 +14,27 @@ import {
 } from "iterate/platform-retry";
 import {
   createResolutionCache,
+  gatheredTree,
   importedTopFolders,
+  originBeside,
+  reposNamedIn,
   type SourceFiles,
+  type TreeCommits,
 } from "iterate/publication-check";
+import type { MindRepos } from "../config.ts";
 import {
   keepModulesOfIdentity,
   keepResolvedMemoOf,
   moduleIdentityOf,
 } from "../context/worker-loader.ts";
 import type { Env } from "../env.ts";
+import { fetchGitFiles, fetchGitTip } from "./birth-git.ts";
+import { filesDigest, keepBootstrapTree } from "./durable-object.ts";
 import {
   admittedTree,
+  assertConfigReposRow,
+  BOOTSTRAP_COMMIT_PREFIX,
+  probedConfig,
   PublicationAsked,
   repoCall,
   type AdmittedTree,
@@ -71,25 +81,89 @@ function resolutionOf(files: SourceFiles): TreeResolver {
   };
 }
 
-export function treeReader(invoke: (call: ItxExpression) => Promise<unknown>): TreeReader {
+export function treeReader(
+  invoke: (call: ItxExpression) => Promise<unknown>,
+  keepTree?: TreeReader["keepTree"],
+): TreeReader {
+  let verifiedRepos: Promise<void> | undefined;
+  const verifyRepos = () => (verifiedRepos ??= assertConfigReposRow(invoke));
   return {
-    head: async (repoPath) => (await invoke(repoCall(repoPath, "tip"))) as string | null,
-    files: async (repoPath, commitOid, forImporter) =>
-      (await invoke(repoCall(repoPath, "files", { commitOid, forImporter }))) as SourceFiles,
+    head: async (repoPath) => {
+      await verifyRepos();
+      return (await invoke(repoCall(repoPath, "tip"))) as string | null;
+    },
+    files: async (repoPath, commitOid, forImporter) => {
+      await verifyRepos();
+      return (await invoke(repoCall(repoPath, "files", { commitOid, forImporter }))) as SourceFiles;
+    },
     importedFolders: async (files, entry, where) => importedTopFolders(files, entry, where, cache),
     resolution: async (files) => resolutionOf(files),
     probe: (files, mainModule) =>
       invoke(["itx", "builtins", "workers", ["get", { source: files, mainModule }], ["probe"]]),
+    ...(keepTree && { keepTree }),
   };
 }
 
 export class ModuleResolution extends WorkerEntrypoint<Env> {
   async admitted(asked: unknown, cause?: unknown): Promise<Admitted> {
-    try {
-      const reader = treeReader(this.#invokedOnRoot(cause));
-      return {
-        admitted: await admittedTree(PublicationAsked.parse(asked), reader),
+    return this.#runAdmitted(cause, (reader) => admittedTree(PublicationAsked.parse(asked), reader));
+  }
+
+  async admittedFiles(files: SourceFiles, commits: TreeCommits, cause?: unknown): Promise<Admitted> {
+    return this.#runAdmitted(cause, async (reader) => ({
+      commits,
+      ...(await probedConfig(files, reader)),
+    }));
+  }
+
+  async admittedFromOrigins(configured: MindRepos, cause?: unknown): Promise<Admitted> {
+    return this.#runAdmitted(cause, async (reader) => {
+      const doFetch = (request: Request) => this.env.DOOR.fetch(request);
+      const byPath = new Map(configured.repos.map((r) => [r.path, r]));
+      const entryOrigin = byPath.get(configured.entry.repo)?.origin ?? null;
+      let pkgJson: string | null = null;
+      const originOf = (repoPath: string): { origin: string; ref?: string } | null => {
+        const direct = byPath.get(repoPath);
+        if (direct) return direct.origin ? { origin: direct.origin, ref: direct.ref } : null;
+        const dep = reposNamedIn(pkgJson).find((d) => d.path === repoPath);
+        const derived = dep ? originBeside(entryOrigin, dep.from) : null;
+        return derived ? { origin: derived } : null;
       };
+      const { files, commits: raw } = await gatheredTree({
+        entry: configured.entry,
+        commitOf: async (repoPath) => {
+          const found = originOf(repoPath);
+          return found ? await fetchGitTip(found.origin, found.ref, doFetch) : null;
+        },
+        filesOf: async (repoPath, commitOid, forImporter) => {
+          const found = originOf(repoPath);
+          if (!found) throw new Error(`birth: no origin for ${repoPath}`);
+          const repoFiles = await fetchGitFiles(found.origin, commitOid, forImporter, doFetch);
+          if (repoPath === configured.entry.repo && typeof repoFiles["package.json"] === "string")
+            pkgJson = repoFiles["package.json"];
+          return repoFiles;
+        },
+        importedFolders: reader.importedFolders,
+      });
+      const syntheticOid = `${BOOTSTRAP_COMMIT_PREFIX}${await filesDigest(files)}`;
+      const commits: TreeCommits = Object.fromEntries(
+        Object.keys(raw).map((repo) => [repo, syntheticOid]),
+      );
+      const probed = await probedConfig(files, reader);
+      await reader.keepTree?.(commits, configured.entry, files);
+      return { commits, ...probed };
+    });
+  }
+
+  async #runAdmitted(
+    cause: unknown,
+    run: (reader: TreeReader) => Promise<AdmittedTree>,
+  ): Promise<Admitted> {
+    try {
+      const keepTree: TreeReader["keepTree"] = this.env.MIND_KV
+        ? (commits, entry, files) => keepBootstrapTree(this.env.MIND_KV, commits, entry, files)
+        : undefined;
+      return { admitted: await run(treeReader(this.#invokedOnRoot(cause), keepTree)) };
     } catch (error) {
       const kind = failureKind(error);
       return {
@@ -126,24 +200,42 @@ export class ModuleResolution extends WorkerEntrypoint<Env> {
 type Answer<T> = T | Promise<T>;
 export type ModuleResolutionService = {
   admitted(asked: PublicationAsked, cause?: unknown): Answer<Admitted>;
+  admittedFiles(files: SourceFiles, commits: TreeCommits, cause?: unknown): Answer<Admitted>;
+  admittedFromOrigins(configured: MindRepos, cause?: unknown): Answer<Admitted>;
 };
 
+async function unwrapAdmitted(run: () => Answer<Admitted>): Promise<AdmittedTree> {
+  let answer: Admitted;
+  try {
+    answer = await run();
+  } catch (error) {
+    const kind = failureKind(error);
+    throw unavailableError(
+      isPlatformFailureKind(kind) ? kind : "disconnected",
+      `the publication's tree was not read: ${messageOf(error)}`,
+    );
+  }
+  if ("error" in answer)
+    throw answer.unavailable
+      ? unavailableError(answer.unavailable, answer.error)
+      : new Error(answer.error);
+  return answer.admitted;
+}
+
 export function admittedElsewhere(service: ModuleResolutionService): MindPublisher["admitted"] {
-  return async (asked) => {
-    let answer: Admitted;
-    try {
-      answer = await service.admitted(asked, runningCause());
-    } catch (error) {
-      const kind = failureKind(error);
-      throw unavailableError(
-        isPlatformFailureKind(kind) ? kind : "disconnected",
-        `the publication's tree was not read: ${messageOf(error)}`,
-      );
-    }
-    if ("error" in answer)
-      throw answer.unavailable
-        ? unavailableError(answer.unavailable, answer.error)
-        : new Error(answer.error);
-    return answer.admitted;
-  };
+  return (asked) => unwrapAdmitted(() => service.admitted(asked, runningCause()));
+}
+
+export function admittedFilesElsewhere(
+  service: ModuleResolutionService,
+): (files: SourceFiles, commits: TreeCommits) => Promise<AdmittedTree> {
+  return (files, commits) =>
+    unwrapAdmitted(() => service.admittedFiles(files, commits, runningCause()));
+}
+
+export function admittedFromOriginsElsewhere(
+  service: ModuleResolutionService,
+): (configured: MindRepos) => Promise<AdmittedTree> {
+  return (configured) =>
+    unwrapAdmitted(() => service.admittedFromOrigins(configured, runningCause()));
 }

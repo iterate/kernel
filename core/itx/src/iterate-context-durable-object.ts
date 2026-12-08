@@ -699,7 +699,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       this.#stream.coreReducedState.itxExpressionRewriteRules,
       this.#caller,
     );
-    refuseNonPlatformWrites(normalized, this.#caller);
+    refuseNonPlatformWrites(normalized, this.#caller, this.#durableObjectAddress.path);
     const committedEvents = this.#stream.append(...normalized);
     this.#takeRevocationFence(stateBeforeCommit);
     const freshEvents = committedEvents.filter((event) => event.offset > headBeforeCommit);

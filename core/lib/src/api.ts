@@ -929,13 +929,19 @@ export type RepoHandle = InvokeHandle & {
   announceTip(): Promise<string | null>;
   origin(): Promise<string | null>;
   setOrigin(url: string | null): Promise<{ origin: string | null }>;
-  pull(options?: {
-    remote?: string;
-    force?: boolean;
-    ref?: string;
-    overLeftover?: boolean;
-  }): Promise<RepoSyncResult>;
-  push(options?: { remote?: string; force?: boolean }): Promise<RepoSyncResult>;
+  pull(
+    options?: {
+      remote?: string;
+      force?: boolean;
+      ref?: string;
+      overLeftover?: boolean;
+    },
+    egress?: (request: Request) => Promise<Response>,
+  ): Promise<RepoSyncResult>;
+  push(
+    options?: { remote?: string; force?: boolean },
+    egress?: (request: Request) => Promise<Response>,
+  ): Promise<RepoSyncResult>;
   append(...events: StreamEventInput[]): Promise<StreamEvent[]>;
 };
 

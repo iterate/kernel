@@ -184,28 +184,48 @@ const PLATFORM_FACT_TYPES: ReadonlySet<string> = new Set([
 export const isConfigPointerMatch = (match: ItxExpressionPrefix) =>
   itxExpressionStepName(match[1]) === "config";
 
-export function refuseNonPlatformWrites(events: readonly StreamEventInput[], caller: Caller): void {
-  if (!caller.platform || caller.signer) refuseThePlatformsOwn(events);
+export const isReposRootMatch = (match: ItxExpressionPrefix) =>
+  itxExpressionStepName(match[1]) === "repos";
+
+export function refuseNonPlatformWrites(
+  events: readonly StreamEventInput[],
+  caller: Caller,
+  atPath = "/",
+): void {
+  if (!caller.platform || caller.signer) refuseThePlatformsOwn(events, caller, atPath);
   refusePlatformIdempotencyKeys(events, caller);
 }
 
-function refuseThePlatformsOwn(events: readonly StreamEventInput[]): void {
+function refuseThePlatformsOwn(
+  events: readonly StreamEventInput[],
+  caller: Caller,
+  atPath: string,
+): void {
   for (const event of events) {
     if (event.type === "events.iterate.com/itx/schedule-set")
-      refuseThePlatformsOwn((event.payload as { events: StreamEventInput[] }).events);
+      refuseThePlatformsOwn(
+        (event.payload as { events: StreamEventInput[] }).events,
+        caller,
+        atPath,
+      );
     if (PLATFORM_FACT_TYPES.has(event.type))
       throw codedError(
         "FORBIDDEN",
         `${event.type} is the platform's own fact: no one else appends or schedules it`,
       );
-    if (
-      event.type === "events.iterate.com/itx/rewrite-rule-configured" &&
-      isConfigPointerMatch((event.payload as { match: ItxExpressionPrefix }).match)
-    )
-      throw codedError(
-        "FORBIDDEN",
-        "`itx.config` is the mind's published config: only the platform's publication writes it (commit to /repos/config)",
-      );
+    if (event.type === "events.iterate.com/itx/rewrite-rule-configured") {
+      const match = (event.payload as { match: ItxExpressionPrefix }).match;
+      if (isConfigPointerMatch(match))
+        throw codedError(
+          "FORBIDDEN",
+          "`itx.config` is the mind's published config: only the platform's publication writes it (commit to /repos/config)",
+        );
+      if (atPath === "/" && isReposRootMatch(match) && !byPublishedConfig(caller))
+        throw codedError(
+          "FORBIDDEN",
+          "`itx.repos` at `/` is owned by published config: only the platform or published config writes it",
+        );
+    }
   }
 }
 

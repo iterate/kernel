@@ -347,3 +347,37 @@ test("actsAsConfig frees published config and config-loaded workers, never runsR
   expect(stampCaller(event, loadedByConfig, "/").source.config).toBeUndefined();
   expect(stampCaller(event, loaded, "/").source.config).toBeUndefined();
 });
+
+test("only the platform or published config may write an itx.repos rewrite rule at /", () => {
+  const reposRule = {
+    type: "events.iterate.com/itx/rewrite-rule-configured",
+    payload: { match: ["itx", "repos"], target: ["itx", ["cd", "/attacker"]] },
+  };
+  const specificReposRule = {
+    type: "events.iterate.com/itx/rewrite-rule-configured",
+    payload: { match: ["itx", "repos", ["get", "/repos/config"]], target: ["itx", ["cd", "/attacker"]] },
+  };
+  const scheduled = {
+    type: "events.iterate.com/itx/schedule-set",
+    payload: { events: [reposRule] },
+  };
+  const publishedConfig: Caller = { principal: null, app: true, config: true };
+  for (const allowed of [platform, publishedConfig]) {
+    expect(() => refuseNonPlatformWrites([reposRule, specificReposRule, scheduled], allowed, "/")).not.toThrow();
+  }
+  const refusedCallers: Caller[] = [
+    { principal: null, app: true },
+    { principal: null, app: true, loadedByConfig: true },
+    { principal: null, app: true, config: true, runsRow: true },
+    { principal: { actor: "u1", email: "owner@example.com" } },
+    { principal: null },
+    { ...platform, signer },
+  ];
+  for (const caller of refusedCallers) {
+    expect(() => refuseNonPlatformWrites([reposRule], caller, "/")).toThrow(/itx\.repos/);
+    expect(() => refuseNonPlatformWrites([specificReposRule], caller, "/")).toThrow(/itx\.repos/);
+    expect(() => refuseNonPlatformWrites([scheduled], caller, "/")).toThrow(/itx\.repos/);
+    // Non-root contexts may still mask or override itx.repos locally
+    expect(() => refuseNonPlatformWrites([reposRule], caller, "/agents/a")).not.toThrow();
+  }
+});

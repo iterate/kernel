@@ -131,17 +131,11 @@ test("a commit asks for a publication when its repo is part of what the mind run
   ]);
 });
 
-test("a mind is born by making the repos that its config names and cloning the ones with an origin, once; its first publication is what creates it", async () => {
+test("a mind's first publication completes its birth with ingress-configured and mind/created", async () => {
   const mind = mindOf({ owes: false });
   const unborn: MindState = {
     ...mind.state,
     creation: { status: "requested", offset: 2 },
-    configured: configuredEvent({
-      repos: [
-        { path: "/repos/config", origin: null },
-        { path: "/repos/stdlib", origin: "https://git.example.org/repos/stdlib" },
-      ],
-    }).payload as MindState["configured"],
     repos: {},
     repoTips: {},
     newestAsking: null,
@@ -150,20 +144,8 @@ test("a mind is born by making the repos that its config names and cloning the o
   };
   mind.deliver(unborn);
   await mind.settled();
-  // a second pass of the same incarnation, before the repos' facts reached the state
-  mind.deliver(unborn);
-  await mind.settled();
-
-  expect(mind.root.did).toEqual([
-    "create /repos/config",
-    "create /repos/stdlib",
-    "setOrigin /repos/stdlib https://git.example.org/repos/stdlib",
-    'pull /repos/stdlib {"remote":"https://git.example.org/repos/stdlib",\"overLeftover\":true}',
-  ]);
-  // its repos are there and nothing runs yet: the mind is not created
   expect(mind.facts).toEqual([]);
 
-  // the first publication landed: the next pass creates the mind
   mind.deliver({
     ...unborn,
     published: { commits: { "/repos/config": "seed" } },

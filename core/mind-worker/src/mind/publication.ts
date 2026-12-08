@@ -1,4 +1,5 @@
 import type { ItxExpression } from "iterate/expression";
+import { codedError } from "iterate/lib";
 import type { StreamEventInput } from "iterate/stream/processor";
 import { z } from "zod";
 import type { WorkerManifest } from "core-itx";
@@ -34,10 +35,17 @@ export type AdmittedTree = {
   missing: ConfigMethod[];
 };
 
+export const BOOTSTRAP_COMMIT_PREFIX = "bootstrap:";
+
+export const isBootstrapCommits = (commits: TreeCommits | null | undefined): boolean =>
+  Boolean(commits && Object.values(commits).some((oid) => oid.startsWith(BOOTSTRAP_COMMIT_PREFIX)));
+
 export type MindPublisher = {
   head(repoPath: string): Promise<string | null>;
   admitted(asked: PublicationAsked): Promise<AdmittedTree>;
   appendAsPlatform(...events: StreamEventInput[]): Promise<unknown>;
+  bootstrapFromOrigins?(configured: MindRepos): Promise<boolean>;
+  egressFetch?(request: Request): Promise<Response>;
 };
 
 export type TreeReader = {
@@ -50,6 +58,7 @@ export type TreeReader = {
   ): Promise<{ folder: string; importedBy: string }[]>;
   resolution(files: RepoFiles): Promise<TreeResolver>;
   probe(files: RepoFiles, mainModule: string): Promise<unknown>;
+  keepTree?(commits: TreeCommits, entry: MindRepos["entry"], files: RepoFiles): Promise<void>;
 };
 
 export async function admittedTree(
@@ -65,7 +74,9 @@ export async function admittedTree(
     filesOf: (repoPath, commitOid, forImporter) => reader.files(repoPath, commitOid, forImporter),
     importedFolders: (tree, entry, where) => reader.importedFolders(tree, entry, where),
   });
-  return { commits, ...(await probedConfig(files, reader)) };
+  const probed = await probedConfig(files, reader);
+  await reader.keepTree?.(commits, asked.entry, files);
+  return { commits, ...probed };
 }
 
 export async function probedConfig(
@@ -141,16 +152,37 @@ export async function probedConfig(
   };
 }
 
-// Fixed point so hops bypass `/` rule-snapshot TTL.
 export const repoCall = (repoPath: string, verb: string, ...args: unknown[]): ItxExpression => [
   "itx",
-  "builtins",
-  ["cd", repoPath],
-  "builtins",
-  "facets",
-  ["get", "repo"],
+  "repos",
+  ["get", repoPath],
   [verb, ...args],
 ];
+
+export async function assertConfigReposRow(
+  invoke: (call: ItxExpression) => Promise<unknown>,
+): Promise<void> {
+  const rows = (await invoke(["itx", "builtins", "rewriteRules", ["list", 0]])) as
+    | { match: string; target: string | null; byConfig?: true }[]
+    | undefined;
+  const repos = rows?.find((row) => row.match === "itx.repos");
+  if (!repos?.target || !repos.byConfig)
+    throw codedError(
+      "FORBIDDEN",
+      "publication refused: `/` has no `itx.repos` rewrite rule written by published config",
+    );
+  const shadowed = rows?.find(
+    (row) =>
+      row.match !== "itx.repos" &&
+      (row.match.startsWith("itx.repos.") || row.match.startsWith("itx.repos(")) &&
+      !row.byConfig,
+  );
+  if (shadowed)
+    throw codedError(
+      "FORBIDDEN",
+      `publication refused: \`/\` has a non-config rewrite rule ${JSON.stringify(shadowed.match)}`,
+    );
+}
 
 const TREE_OF_COMMITS: ItxExpression = [
   "itx",

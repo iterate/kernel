@@ -13,7 +13,6 @@
     "capnweb": "catalog:",
     "core-itx": "workspace:*",
     "iterate": "workspace:*",
-    "pako": "catalog:",
     "standardwebhooks": "catalog:",
     "sucrase": "^3.35.1",
     "zod": "catalog:"

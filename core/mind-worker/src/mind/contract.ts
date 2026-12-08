@@ -8,7 +8,26 @@ import {
   ReducedIdentities,
 } from "iterate/mind-identity-log";
 import { defineProcessorContract, type ProcessorState } from "iterate/stream/processor";
-import { RepoContract } from "../repo/contract.ts";
+
+const RepoPathPayload = z.object({ path: z.string().min(1) });
+const RepoFactsCatalog = {
+  events: {
+    "events.iterate.com/repo/created": { description: "Repo created.", payloadSchema: RepoPathPayload },
+    "events.iterate.com/repo/deleted": { description: "Repo deleted.", payloadSchema: RepoPathPayload },
+    "events.iterate.com/repo/archived": { description: "Repo archived.", payloadSchema: RepoPathPayload },
+    "events.iterate.com/repo/restored": { description: "Repo restored.", payloadSchema: RepoPathPayload },
+    "events.iterate.com/repo/commit-completed": {
+      description: "Repo commit landed.",
+      payloadSchema: z.object({
+        path: z.string().min(1),
+        commitOid: z.string().min(1),
+        message: z.string(),
+        changedPaths: z.array(z.string()),
+        changedPathsCut: z.literal(true).optional(),
+      }),
+    },
+  },
+} as const;
 
 const EventCause = z.object({
   chain: z.string(),
@@ -142,8 +161,12 @@ export const MindContract = defineProcessorContract({
         }),
       }),
     },
+    "events.iterate.com/secret/grants-refresh-due": {
+      description: "Scheduled daily trigger to refresh brokered secret grants.",
+      payloadSchema: z.object({}),
+    },
   },
-  processorDeps: [RepoContract, CoreEventCatalog],
+  processorDeps: [RepoFactsCatalog, CoreEventCatalog],
   consumes: [
     "events.iterate.com/mind/create-requested",
     "events.iterate.com/mind/created",
@@ -159,6 +182,7 @@ export const MindContract = defineProcessorContract({
     "events.iterate.com/mind/publication-requested",
     "events.iterate.com/mind/worker-updated",
     "events.iterate.com/mind/worker-update-failed",
+    "events.iterate.com/secret/grants-refresh-due",
   ],
   emits: [
     "events.iterate.com/mind/create-requested",
