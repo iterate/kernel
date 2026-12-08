@@ -28,6 +28,7 @@
 import { readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as dns from "@distilled.cloud/cloudflare/dns";
 import * as Alchemy from "alchemy";
 import { adopt } from "alchemy/AdoptPolicy";
 import * as Output from "alchemy/Output";
@@ -51,6 +52,9 @@ import { REALTIME_SFU, realtimeConfigOf, TURN_KEY } from "./realtime.ts";
 import { type TelemetryMode, TelemetryToken } from "./telemetry-token.ts";
 
 const core = (path: string) => resolve(import.meta.dirname, "../..", path);
+/** The DMARC record that Cloudflare's Email Sending adds, as Cloudflare stores its content. */
+const CLOUDFLARE_DMARC = '"v=DMARC1; p=reject;"';
+const DMARC_COMMENT = "The mind's: deleted at its destroy";
 /** A Worker's fetch to a hostname of its own zone reaches the Worker routed there. */
 const STRICTLY_PUBLIC = "global_fetch_strictly_public";
 /** WebCrypto's ML-DSA-65, which a record of a mind's identity is signed with
@@ -632,13 +636,33 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
         actions: [{ type: "worker", value: [boundary.workerName] }],
       });
       yield* Cloudflare.Email.Routing(`EmailRouting-${zoneName}`, { zone: catchAll.zoneId });
+      // Email Sending adds Cloudflare's DMARC record to a zone that has none, as a plain record
+      // that outlives the sending domain. So the stack makes that record itself, before Email
+      // Sending, and deletes it at a destroy. A DMARC record of the zone's own (its content
+      // another, and not marked as the stack's) is left alone, and Email Sending keeps it too.
+      const dmarcName = `_dmarc.${zoneName}`;
+      const { result: dmarcRecords } = yield* dns
+        .listRecords({ zoneId: zone.id, name: { exact: dmarcName }, type: "TXT" })
+        .pipe(Effect.orDie);
+      const zoneHasItsOwnDmarc = dmarcRecords.some(
+        (record) => record.content !== CLOUDFLARE_DMARC && record.comment !== DMARC_COMMENT,
+      );
+      const sendingZoneId = zoneHasItsOwnDmarc
+        ? zone.id
+        : (yield* Cloudflare.DNS.Record(`DmarcRecord-${zoneName}`, {
+            zoneId: zone.id,
+            name: dmarcName,
+            type: "TXT",
+            content: CLOUDFLARE_DMARC,
+            comment: DMARC_COMMENT,
+          }).pipe(adopt(true))).zoneId;
       // A mind takes each of its zones whole. So a sending domain that the zone has already
       // (its owner turned Email Sending on in the dashboard) is taken over as it is, with its
       // DKIM key and its return-path records, and it is the stack's from then on: it is
       // deleted when the zone leaves the config, and at a destroy. Without `adopt`, Alchemy
       // refuses a sending domain that it did not make, and the plan fails.
       const sending = yield* Cloudflare.Email.SendingSubdomain(`EmailSending-${zoneName}`, {
-        zoneId: zone.id,
+        zoneId: sendingZoneId,
         name: zoneName,
       }).pipe(adopt(true));
       // What became of a sent mail that did not arrive. Cloudflare refuses the subscription
