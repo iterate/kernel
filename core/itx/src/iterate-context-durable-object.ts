@@ -678,7 +678,9 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   }
 
   #unbornEntry(wake: Parameters<Stream["appendWakeRecord"]>[0], cause?: Cause): boolean {
-    return !this.#stream.wakeRecorded() && this.#stream.oweBirthRecord(wake, cause);
+    if (this.#stream.wakeRecorded() || !this.#stream.oweBirthRecord(wake, cause)) return false;
+    this.#endLiveSubscriptionsWithNoRow([], this.#firstWakeOfIncarnation());
+    return true;
   }
 
   #nameActiveSpan(): void {
@@ -1694,6 +1696,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       this.#awakeSocket.entered();
       return;
     }
+    // No pre-wake named RPC stubs exist; mark the incarnation sweep done now (and drop any orphan
+    // pagers) before this call runs, so a deferred wake (#wakeSaid / settleOwedWakeRecord) cannot
+    // sweep a subscription row appended by the waking call before its pager attaches.
+    this.#endLiveSubscriptionsWithNoRow([], this.#firstWakeOfIncarnation());
     this.#settleEntryIn(ENTRY_SETTLES_AFTER_MS, true);
   }
 
