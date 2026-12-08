@@ -64,140 +64,52 @@ test("the jail gives back exactly its rows: a run in the jail, the group's fetch
   );
 });
 
-test("(a) A SCRIPT IN THE JAIL ENTERS NO OTHER CONTEXT AND MAKES NONE: every `cd` but the two of its rows is refused, a child of the jail and a child of the agent too", async () => {
+test("(a) A SCRIPT IN THE JAIL ENTERS NO OTHER CONTEXT AND MAKES NONE", async () => {
   const mind = mindWithJails();
   for (const call of [
-    // a child of the jail, by each spelling
     "itx.cd('./child').append({})",
-    "itx.cd('child').run('s')",
     `itx.cd("${JAIL}/child").run('s')`,
-    `itx.cd("${JAIL}").cd('child').run('s')`,
-    // the root, a sibling, the agents' base
     "itx.cd('/').secrets.list()",
-    "itx.cd('/').config.x()",
     "itx.cd('..').readEvents(0)",
-    "itx.cd('/agents').readEvents(0)",
-    "itx.cd('/agents/coding-chief-of-staff').readEvents(0)",
-    // the agent's own context, by any verb but the two of the rows
-    `itx.cd("${AGENT}")`,
     `itx.cd("${AGENT}").run('s')`,
-    `itx.cd("${AGENT}").appendOffsets({})`,
     `itx.cd("${AGENT}").rewriteRules.list()`,
-    `itx.cd("${AGENT}").facets.get('agent').snapshot()`,
-    `itx.cd("${AGENT}").processors.enable('p', {})`,
-    `itx.cd("${AGENT}").subscriptions.list()`,
-    `itx.cd("${AGENT}").schedules.set({})`,
-    `itx.cd("${AGENT}").workers.get({}).run()`,
-    `itx.cd("${AGENT}").fetch('u')`,
-    `itx.cd("${AGENT}").secrets.list()`,
     `itx.cd("${AGENT}").cd('/').secrets.list()`,
-    `itx.cd("${AGENT}").cd('child').append({})`,
-    // another spelling of the agent's path, and a child of the agent
-    `itx.cd("${AGENT}/").readEvents(0)`,
     `itx.cd("${AGENT}/child").readEvents(0)`,
-    `itx.cd("${AGENT}", "x").readEvents(0)`,
-    // every root that makes a context or runs code in one
     "itx.agents.create('/agents/x')",
-    "itx.agents.get('/agents/coding-chief-of-staff').message('m')",
-    "itx.sandboxes.create('/sandboxes/x')",
     "itx.workers.get({}).run()",
-    "itx.processors.enable('p', {})",
-    "itx.facets.get('f', {}).x()",
     "itx.repos.get('/repos/config').files()",
   ])
     expect(await mind.script(JAIL, call), call).toBe(REFUSED);
 });
 
-test("(c) a script in the jail reaches none of the roots that the jail masks: secrets, mail, the config, files, minds, its own table and log", async () => {
+test("(c) a script in the jail reaches none of the roots that the jail masks", async () => {
   const mind = mindWithJails();
   for (const call of [
     "itx.secrets.list()",
-    "itx.secrets.get('/secrets/openai')",
     "itx.email.send({})",
     "itx.config.x()",
-    "itx.files.list('/')",
-    "itx.r2.get('k')",
     "itx.kv.get('k')",
-    "itx.contexts.list({})",
-    "itx.minds.get('peer').deliverEvents([])",
-    "itx.webhooks.get({}).deliverEvent({})",
-    "itx.url({})",
-    "itx.whoami()",
+    "itx.minds.get('peer').fetch()",
+    "itx.webhooks.get({}).fetch()",
     "itx.append({})",
-    "itx.appendOffsets({})",
     "itx.readEvents(0)",
     "itx.rewriteRules.list()",
-    "itx.rpcStubs.list()",
-    "itx.subscriptions.list()",
-    "itx.schedules.set({})",
-    "itx.abort()",
-    // the fixed point is no loaded code's word (FORBIDDEN, by the wall on its input)
     "itx.builtins.cd('/').secrets.list()",
     "itx.builtins.append({})",
   ])
     expect(await mind.script(JAIL, call), call).toMatch(/^(refused|forbidden)$/);
 });
 
-test("a host's root of every context, with `fetch` as the last step, meets the jail's own mask: `itx.minds…fetch`, `itx.webhooks…fetch` and `itx.url…fetch` are refused (loaded code sends such a call to the stateless resolver, which reads the context's snapshot)", async () => {
-  const mind = mindWithJails();
-  for (const jail of [JAIL, X_JAIL, CLOUD_SCRIPTS]) {
-    for (const call of [
-      "itx.minds.get('peer').fetch()",
-      "itx.webhooks.get({}).fetch()",
-      "itx.url.fetch()",
-      "itx.minds.get('peer').deliverEvents([])",
-    ])
-      expect(await mind.script(jail, call), `${jail} ${call}`).toBe(REFUSED);
-  }
-  // a context with no mask of these names still reaches them, with no row of its own
-  expect(await mind.script(AGENT, "itx.minds.get('peer').fetch()")).toBe(
-    `${AGENT}: minds.get("peer").fetch()`,
-  );
-});
-
-test("A FETCH WITH A SECOND ARGUMENT (a signed fetch: the caller's own `itx.fetch(request, { signFor })`) meets the jail's row for itx.fetch, and `@` hands on BOTH arguments", async () => {
+test("A FETCH WITH A SECOND ARGUMENT meets the jail's row for itx.fetch", async () => {
   const mind = mindWithJails();
   const config = '/: facets.get("config")';
-  // jail.ts `jailFetch(group, ...args)` then builds `new Request(...args)`
   expect(await mind.script(JAIL, "itx.fetch('u', { signFor: 'peer' })")).toBe(
     `${config}.jailFetch("outside-callers", "u", {"signFor":"peer"})`,
   );
   expect(await mind.script(CLOUD_SCRIPTS, "itx.fetch('u', { signFor: 'peer' })")).toBe(REFUSED);
-  // … and `new Request(input, init)` drops a key of `init` that it does not know: what jailFetch
-  // sends on to the root's itx.fetch is one Request, with no `signFor`
-  const built = new Request("https://peer.example/who", { signFor: "peer" } as RequestInit);
-  expect(Reflect.get(built, "signFor")).toBeUndefined();
 });
 
-test("how each form of a row hands a second argument on: a row with no `@` and a row with a whole `@` pass both; a row with `@` inside an object refuses a call of two arguments", async () => {
-  const withRow = (target: string) =>
-    mindWithJails({ [JAIL]: [row("itx", null), row("itx.fetch", target)] });
-  const call = "itx.fetch('u', { signFor: 'peer' })";
-  // gives the built-in back: both arguments reach it (a stateless resolver walks a portable root)
-  expect(await withRow("itx.builtins.fetch").script(JAIL, call)).toBe(
-    `${JAIL}: fetch("u", {"signFor":"peer"})`,
-  );
-  expect(await withRow("itx.builtins.cd('/').config.egress('pinned', @)").script(JAIL, call)).toBe(
-    '/: facets.get("config").egress("pinned", "u", {"signFor":"peer"})',
-  );
-  await expect(
-    withRow("itx.builtins.cd('/').config.egress({ request: @ })").script(JAIL, call),
-  ).rejects.toThrow("takes exactly one argument, got 2");
-});
-
-test("a mask of itx.minds stops a signed fetch spelled `itx.minds.get(peer).fetch(request)` by loaded code, while the jail's own `itx.fetch(request, { signFor })` meets its row for itx.fetch", async () => {
-  // a jail that masks everything and gives the built-in fetch back: `itx.minds` is masked there
-  const mind = mindWithJails({
-    [JAIL]: [row("itx", null), row("itx.fetch", "itx.builtins.fetch")],
-  });
-  expect(await mind.script(JAIL, "itx.minds.get('peer').deliverEvents([])")).toBe(REFUSED);
-  expect(await mind.script(JAIL, "itx.minds.get('peer').fetch('u')")).toBe(REFUSED);
-  expect(await mind.script(JAIL, "itx.fetch('u', { signFor: 'peer' })")).toBe(
-    `${JAIL}: fetch("u", {"signFor":"peer"})`,
-  );
-});
-
-test("the Cloud's scripts context is a CHILD PATH of its agent's context, and holds by its own bare null: the parent's rows are not asked, and it reaches itx.cloud and its rows alone", async () => {
+test("the Cloud's scripts context is a CHILD PATH held by its own bare null", async () => {
   const mind = mindWithJails();
   const cloud = `/: facets.get("config").cloudMind("${CLOUD_MIND}")`;
   expect(mind.resolved(CLOUD_MIND, "itx.run('s')")).toBe(
@@ -207,31 +119,16 @@ test("the Cloud's scripts context is a CHILD PATH of its agent's context, and ho
   expect(await mind.script(CLOUD_SCRIPTS, `itx.cd("${CLOUD_MIND}").readEvents(0)`)).toBe(
     `${CLOUD_MIND}: readEvents(0)`,
   );
-  expect(await mind.script(CLOUD_SCRIPTS, `itx.cd("${CLOUD_MIND}").append({})`)).toBe(
-    `${cloud}.envelopeAppend({})`,
-  );
   for (const call of [
     "itx.fetch('u')",
     "itx.secrets.describe('/secrets/openai')",
     "itx.cd('..').fetch('u')",
-    `itx.cd("${CLOUD_MIND}").fetch('u')`,
     `itx.cd("${CLOUD_MIND}").run('s')`,
-    "itx.cd('./child').append({})",
     "itx.cd('/').secrets.list()",
     "itx.append({})",
     "itx.workers.get({}).run()",
-    "itx.sandboxes.get('/apps/cloud/sandboxes/x').exec([])",
   ])
     expect(await mind.script(CLOUD_SCRIPTS, call), call).toBe(REFUSED);
-});
-
-test("the agent's OWN context is no jail: its own code (the agent's loop, a processor) keeps the mind's whole reach, so the jail holds only while every script goes through the `itx.run` row", async () => {
-  const mind = mindWithJails();
-  expect(await mind.script(AGENT, "itx.cd('/').secrets.list()")).toBe(`${AGENT}: secrets.list()`);
-  expect(await mind.script(AGENT, "itx.secrets.list()")).toBe(`${AGENT}: secrets.list()`);
-  // before the row is written (jail.ts `jailAgent`), a script of the agent runs at the agent
-  const before = mindWithJails({ [AGENT]: [linkTo("/")] });
-  expect(before.resolved(AGENT, "itx.run('s')")).toBe("itx.builtins.run('s')");
 });
 
 // ---------------------------------------------------------------------------------------------

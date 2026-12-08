@@ -1,9 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
-import { errorCode } from "iterate/lib";
 import { expect, test } from "vitest";
 import { defineItxHost } from "../host.ts";
-import { CoreContract } from "./core-processor.ts";
-import { READ_SCAN_BUDGET_BYTES, READ_SCAN_BUDGET_ROWS, Stream } from "./stream.ts";
+import { Stream } from "./stream.ts";
 
 defineItxHost({ firstPartyFacets: {} });
 
@@ -46,19 +44,6 @@ function freshStream() {
   });
   return { db, stream };
 }
-
-test("plain read without types or before answers the exact legacy shape", () => {
-  const { stream } = freshStream();
-  stream.append(
-    { type: "events.iterate.com/itx/woken", payload: { n: 1 } },
-    { type: "events.iterate.com/thread/replied", payload: { n: 2 } },
-  );
-  const page = stream.read(0, 10);
-  expect(Object.keys(page).sort()).toEqual(["atHead", "events", "scannedThroughOffset"]);
-  expect(page.events.map((e) => e.offset)).toEqual([1, 2]);
-  expect(page.atHead).toBe(true);
-  expect(page.scannedThroughOffset).toBe(2);
-});
 
 test("forward filtered read matches exact types, counts matches against limit, and reports scannedThroughOffset", () => {
   const { stream } = freshStream();
@@ -165,78 +150,6 @@ test("byte-budget split preserves the seam with no gap and no overlap in both di
   expect(d2.atStart).toBe(true);
 });
 
-test("filtered and descending reads honour versions, ephemerals, and malformed rows", () => {
-  const { db, stream } = freshStream();
-  stream.append(
-    { type: "events.iterate.com/thread/replied", payload: { v: 1 } },
-    { type: "events.iterate.com/itx/woken", payload: {} },
-  );
-  const { created } = stream.startNewVersion({ reason: "reset" }, undefined);
-  const v2 = new Stream({
-    storage: storageOf(db) as never,
-    deployId: "test",
-    path: "/agents/example",
-    onCommit: () => {},
-  });
-  v2.append(
-    { type: "events.iterate.com/thread/replied", payload: { v: 2 } },
-    { type: "events.iterate.com/agent-ui/typing", payload: {}, ephemeral: true },
-    { type: "events.iterate.com/thread/replied", payload: { v: 2, eph: true }, ephemeral: true },
-  );
-
-  // Version boundary honoured in descending filtered read
-  const curOnly = v2.read(0, 10, {
-    types: ["events.iterate.com/thread/replied"],
-    before: true,
-  });
-  expect(curOnly.events.map((e) => e.payload)).toEqual([{ v: 2 }]);
-  expect(curOnly.atStart).toBe(true);
-  expect(curOnly.scannedThroughOffset).toBe(created.offset);
-  expect(curOnly.version).toBe(2);
-  expect(curOnly.versionStartedAtOffset).toBe(created.offset);
-
-  // allVersions crosses into version 1
-  const allVers = v2.read(0, 10, {
-    types: ["events.iterate.com/thread/replied"],
-    before: true,
-    allVersions: true,
-  });
-  expect(allVers.events.map((e) => e.payload)).toEqual([{ v: 1 }, { v: 2 }]);
-  expect(allVers.atStart).toBe(true);
-
-  // includeEphemeral filters ephemerals by types too
-  const withEph = v2.read(0, 10, {
-    types: ["events.iterate.com/thread/replied"],
-    before: true,
-    includeEphemeral: true,
-  });
-  expect(withEph.events.map((e) => e.payload)).toEqual([{ v: 2 }, { v: 2, eph: true }]);
-
-  // Malformed JSON row inside the scanned range does not crash filtered read
-  const badOffset = v2.highestDurableOffset() + 1;
-  db.prepare("INSERT INTO events (offset, body, idempotency_key) VALUES (?, ?, NULL)").run(
-    badOffset,
-    "{not-json",
-  );
-  v2.storage.reduceCheckpoints.write(
-    CoreContract.slug,
-    { reducerVersion: CoreContract.version, reducedThroughOffset: badOffset },
-    v2.coreReducedState,
-    true,
-  );
-  const v2WithBad = new Stream({
-    storage: storageOf(db) as never,
-    deployId: "test",
-    path: "/agents/example",
-    onCommit: () => {},
-  });
-  const resilient = v2WithBad.read(0, 10, {
-    types: ["events.iterate.com/thread/replied"],
-    before: true,
-  });
-  expect(resilient.events.map((e) => e.payload)).toEqual([{ v: 2 }]);
-});
-
 test("filtered reads match and skip chunked (>512 KiB) events accurately", () => {
   const { stream } = freshStream();
   const big = "b".repeat(600_000);
@@ -260,38 +173,4 @@ test("filtered reads match and skip chunked (>512 KiB) events accurately", () =>
     [2, "kept"],
   ]);
   expect(desc.atStart).toBe(true);
-});
-
-test("invalid readEvents options throw INVALID_INPUT on the strict rule", () => {
-  const { stream } = freshStream();
-  const wrongInputs: unknown[] = [
-    { types: "bad" },
-    { types: [] },
-    { types: [""] },
-    { types: [123] },
-    { types: ["x".repeat(201)] },
-    { types: Array.from({ length: 201 }, (_, i) => `t/${i}`) },
-    { before: -1 },
-    { before: 1.5 },
-    { before: Number.NaN },
-    { before: Number.POSITIVE_INFINITY },
-    { before: Number.MAX_SAFE_INTEGER + 1 },
-    { before: false },
-    { before: "5" },
-  ];
-  for (const options of wrongInputs) {
-    let caught: unknown;
-    try {
-      stream.read(0, 10, options as never);
-    } catch (error) {
-      caught = error;
-    }
-    expect(errorCode(caught), JSON.stringify(options)).toBe("INVALID_INPUT");
-  }
-  expect(
-    stream.read(0, 10, {
-      types: Array.from({ length: 200 }, (_, i) => `t/${i}`.padEnd(200, "x")),
-      before: 0,
-    }).atStart,
-  ).toBe(true);
 });

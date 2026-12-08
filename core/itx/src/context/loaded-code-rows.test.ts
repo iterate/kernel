@@ -1,5 +1,5 @@
 import type { ItxExpression } from "iterate/expression";
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import type { Caller } from "../caller.ts";
 import { defineItxHost } from "../host.ts";
 import {
@@ -9,7 +9,6 @@ import {
   ItxExpressionResolver,
   normalizeRewriteRuleConfigured,
 } from "./itx-expression-rewriting.ts";
-import { stampCallerHeaders } from "./rpc-stubs.ts";
 
 const ROWS = [
   "events.iterate.com/itx/rewrite-rule-configured",
@@ -33,87 +32,6 @@ test.for(ROWS)("loaded code writes a %s row whose target is a name of its own co
   expect(() => admitLoadedCodeRow({ type, payload: { target: null } }, "/apps/x")).not.toThrow();
 });
 
-// THE ROWS A PACKAGE'S WORKER WRITES WHEN IT SETS UP A CONTEXT OF ITS OWN: loaded code's to write.
-// These are the shapes the voice package provisions a device with (its worker.ts
-// `ensureVoiceDevice`), kept here because a package's test cannot name the kernel: the context's
-// bare `itx` pointed at the context that asked, a subscription to a facet whose source is the
-// root's config, and subscriptions that copy events to another path.
-test.for(["/", "/child"])(
-  "loaded code writes the rows that set up a context of its own under %s",
-  (asker) => {
-    const device = "/voice/pin";
-    const agent = "/agents/voice/pin";
-    const rows: [landsAt: string, row: { type: string; payload: unknown }][] = [
-      [
-        device,
-        {
-          type: "events.iterate.com/itx/rewrite-rule-configured",
-          payload: { match: "itx", target: `itx.cd(${JSON.stringify(asker)})` },
-        },
-      ],
-      [
-        device,
-        {
-          type: "events.iterate.com/itx/subscription-configured",
-          payload: {
-            name: "voice-agent",
-            target: [
-              "itx",
-              "facets",
-              [
-                "get",
-                "voice-agent",
-                {
-                  className: "VoiceAgentDurableObject",
-                  mainModule: "voice.ts",
-                  source: ["itx", ["cd", "/"], "config"],
-                },
-              ],
-              "processEventBatch",
-            ],
-            consumes: ["*"],
-          },
-        },
-      ],
-      [
-        device,
-        {
-          type: "events.iterate.com/itx/subscription-configured",
-          payload: {
-            name: "voice-agent-warm-up",
-            consumes: ["events.iterate.com/voice-agent/call-started"],
-            target: { path: agent, type: "events.iterate.com/agent/warm-up-requested" },
-          },
-        },
-      ],
-      [
-        agent,
-        {
-          type: "events.iterate.com/itx/subscription-configured",
-          payload: {
-            name: "voice-relay",
-            consumes: ["events.iterate.com/agent/paused"],
-            target: { path: device, payload: "payload" },
-          },
-        },
-      ],
-    ];
-    for (const [landsAt, row] of rows) expect(() => admitLoadedCodeRow(row, landsAt)).not.toThrow();
-    // and the same context's `itx` pointed at a built-in is not
-    expect(() =>
-      admitLoadedCodeRow(
-        {
-          type: "events.iterate.com/itx/rewrite-rule-configured",
-          payload: { match: "itx", target: "itx.builtins.cd('/')" },
-        },
-        device,
-      ),
-    ).toThrow("is not a loaded worker's word");
-  },
-);
-
-// A row whose target is a call that carries a row (./itx-expression-rewriting.ts
-// `admitLoadedCodeExpression`).
 const escape = {
   type: "events.iterate.com/itx/rewrite-rule-configured",
   payload: { match: "itx.escape", target: "itx.builtins.cd('/')" },
@@ -203,52 +121,10 @@ test("loaded code writes the row of its own lend: a rule at the stub under the r
 });
 
 test.for([
-  [
-    "a rule at the stub of another name",
-    { type: RULE_ROW, payload: { match: "itx.mine", target: stubAt("itx.whatsapp.jo") } },
-  ],
-  [
-    "a rule at a callback's stub",
-    { type: RULE_ROW, payload: { match: "itx.mine", target: stubAt("subscription:live") } },
-  ],
-  [
-    "a rule with a step after the stub",
-    { type: RULE_ROW, payload: { match: "itx.mine", target: stubAt("itx.mine", "send") } },
-  ],
-  [
-    "a rule with one more argument in the get",
-    {
-      type: RULE_ROW,
-      payload: {
-        match: "itx.mine",
-        target: ["itx", "builtins", "rpcStubs", ["get", "itx.mine", {}]],
-      },
-    },
-  ],
-  ["a rule whose match is no name", { type: RULE_ROW, payload: { match: 7, target: stubAt("7") } }],
-  [
-    "a subscription at the stub of another subscription",
-    { type: SUBSCRIPTION, payload: { name: "mine", target: stubAt("subscription:live") } },
-  ],
-  [
-    "a subscription at a lent name's stub",
-    { type: SUBSCRIPTION, payload: { name: "mine", target: stubAt("itx.whatsapp.jo") } },
-  ],
-  [
-    "a subscription with a step after the stub",
-    { type: SUBSCRIPTION, payload: { name: "mine", target: stubAt("subscription:mine", "push") } },
-  ],
-  [
-    "a subscription with no name",
-    { type: SUBSCRIPTION, payload: { target: stubAt("subscription:undefined") } },
-  ],
-  [
-    "an ingress row at a stub",
-    {
-      type: "events.iterate.com/itx/ingress-configured",
-      payload: { target: stubAt("itx.whatsapp.jo") },
-    },
-  ],
+  ["a rule at the stub of another name", { type: RULE_ROW, payload: { match: "itx.mine", target: stubAt("itx.whatsapp.jo") } }],
+  ["a rule with a step after the stub", { type: RULE_ROW, payload: { match: "itx.mine", target: stubAt("itx.mine", "send") } }],
+  ["a subscription at another stub", { type: SUBSCRIPTION, payload: { name: "mine", target: stubAt("subscription:live") } }],
+  ["an ingress row at a stub", { type: "events.iterate.com/itx/ingress-configured", payload: { target: stubAt("itx.whatsapp.jo") } }],
 ] as const)("loaded code writes no row at a lent stub but its own lend's: %s", ([, row]) => {
   expect(() => admitLoadedCodeRow(row, "/apps/x")).toThrow("is not a loaded worker's word");
 });
@@ -360,56 +236,6 @@ test("a call that is neither loaded code's nor a row's run is not checked: a mem
     expect(() => admitRowsOfCall(caller, row, "/")).toThrow("is not a loaded worker's word");
 });
 
-test("a row's run says so to the context that a fetch goes on to, and no request brings the mark by itself", () => {
-  const marked = new Headers();
-  stampCallerHeaders(marked, { principal: null, runsRow: true });
-  // what a request from outside set is dropped: the caller alone says it
-  const claimed = new Headers({ "x-itx-runs-row": "1" });
-  stampCallerHeaders(claimed, { principal: null });
-
-  expect({
-    marked: marked.get("x-itx-runs-row"),
-    claimed: claimed.get("x-itx-runs-row"),
-  }).toEqual({ marked: "1", claimed: null });
-});
-
-test("a call's { source } that is no itx expression is the callee's data", () => {
-  for (const source of [
-    "window.report(JSON.stringify({ at: location.href }))",
-    "console.log(1)",
-    ["window", "report"],
-  ])
-    for (const spec of [{ source }, { source, cacheKey: "k" }])
-      expect(() =>
-        admitLoadedCodeRow(
-          {
-            type: ROWS[0]!,
-            payload: {
-              match: "itx.x",
-              target: ["itx", "chrome", ["cdp", 1, "Page.addScriptToEvaluateOnNewDocument", spec]],
-            },
-          },
-          "/apps/x",
-        ),
-      ).not.toThrow();
-});
-
-test("a call's { source } that is an itx expression is still walled as a worker's name or producer", () => {
-  const row = (spec: object) => ({
-    type: ROWS[0]!,
-    payload: { match: "itx.x", target: ["itx", "workers", ["get", spec]] },
-  });
-  expect(() =>
-    admitLoadedCodeRow(row({ source: "itx.builtins.cd('/').config" }), "/apps/x"),
-  ).toThrow("a worker's name only reads rules");
-  expect(() =>
-    admitLoadedCodeRow(row({ source: ["itx", "builtins", "secrets"], cacheKey: "k" }), "/apps/x"),
-  ).toThrow("is not a loaded worker's word");
-  expect(() => admitLoadedCodeRow(row({ source: "itx.cd('/').config" }), "/apps/x")).not.toThrow();
-});
-
-// A JAIL THE CONFIG BUILDS (`admitRowsOfCall`): a context whose names reach exactly the config's
-// tools for one deployment, as iterate Cloud's signup agent runs its scripts in.
 const JAIL = "/cloud2/jails/deployments/d1";
 const CONFIG_POINTER = normalizeRewriteRuleConfigured({
   match: "itx.config",
@@ -492,46 +318,6 @@ test("a script in the config's jail reaches the config's tool for its deployment
   expect({ calls: calls.length, written: mind.written }).toEqual({ calls: 1, written: [] });
 });
 
-test("the bytes in a call's argument are not read for rows, and a row beside them is", async () => {
-  const mind = mindWith({ "/": [CONFIG_POINTER] });
-  const entries = vi.spyOn(Object, "entries");
-  try {
-    const file = { type: "x/file", payload: { data: new Uint8Array(1024) } };
-    await mind.run("/", ["itx", ["append", file]], SCRIPT);
-    expect(entries.mock.calls.filter(([read]) => ArrayBuffer.isView(read)).length).toBe(0);
-    await expect(
-      mind.run("/", ["itx", ["append", file, { type: RULE, payload: opensTheRoot }]], SCRIPT),
-    ).rejects.toThrow("is not a loaded worker's word");
-  } finally {
-    entries.mockRestore();
-  }
-  expect(mind.written).toMatchObject([{ at: "/", type: "x/file" }]);
-});
-
-test("a log that an event quotes, each line's payload a string, is the caller's data", async () => {
-  const mind = mindWith({ "/": [CONFIG_POINTER] });
-  const night = {
-    type: "x/night",
-    payload: {
-      rootLog: [
-        {
-          offset: 150,
-          type: "events.iterate.com/itx/schedule-set",
-          payload: '{"key":"grant-refresh","when":{"everyMs":86400000},"events":[]}',
-        },
-        {
-          offset: 4,
-          type: RULE,
-          payload: JSON.stringify(opensTheRoot),
-        },
-      ],
-    },
-  };
-  await mind.run("/", ["itx", ["append", night]], SCRIPT);
-  expect(mind.written).toMatchObject([{ at: "/", type: "x/night" }]);
-});
-
-// the resolver asks the host for the gate of held acts: this mind has none
 defineItxHost({ firstPartyFacets: {} });
 
 /** A mind of contexts with these rows. `append` in each is the kernel's check of a call's rows

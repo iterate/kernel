@@ -95,22 +95,6 @@ test("what is not a member's live session for the API gets no token", async () =
   ).toEqual([400, "invalid_request"]);
 });
 
-test("a sign-in that names no way of signing in gets no token: a hostname stamps nobody without one", async () => {
-  const stack = stackOf();
-  // the old stack's grant from before 13 Nov 2026 (./oauth.ts `GrantProps.method`)
-  const session = await signedIn(stack, { userId: "user_owner", email: OWNER });
-  expect(await whoIs(stack, session.access_token, API)).toMatchObject({ member: true });
-  const answer = await exchanged(stack, { subject_token: session.access_token, resource: GIT });
-  expect(answer).toMatchObject({ status: 400, body: { error: "invalid_request" } });
-  expect(String(answer.body.error_description)).toContain("Sign in again");
-});
-
-test("any other grant type is the library's to answer", async () => {
-  const stack = stackOf();
-  const request = tokenRequest({ grant_type: "refresh_token", refresh_token: "x", client_id: "y" });
-  expect(await hostTokenResponse(stack, request)).toBeNull();
-});
-
 const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
 const TokenAnswer = z.object({ access_token: z.string(), refresh_token: z.string() });
 

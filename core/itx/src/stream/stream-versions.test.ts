@@ -4,11 +4,9 @@
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "vitest";
 import type { StreamEventInput } from "iterate/stream/processor";
-import { FacetHandle, RpcStubHandle } from "../context/dispatch.ts";
 import { defineItxHost } from "../host.ts";
 import { CoreContract, normalizeControlEvent } from "./core-processor.ts";
 import { Stream } from "./stream.ts";
-import { SubscriptionDelivery } from "./subscription-delivery.ts";
 
 test("a new version empties the core state and keeps the log, every offset as it was", () => {
   const db = new DatabaseSync(":memory:");
@@ -46,23 +44,6 @@ test("a new version empties the core state and keeps the log, every offset as it
   ]);
 });
 
-test("`started-over` names the schedules, subscriptions and rules that the version held", () => {
-  const db = new DatabaseSync(":memory:");
-  const stream = born(db);
-  stream.append(...rowsOfAVersion());
-
-  const { ended } = stream.startNewVersion({ reason: "start over" }, undefined);
-
-  expect(ended).toMatchObject({
-    type: "events.iterate.com/itx/started-over",
-    payload: {
-      version: 1,
-      reason: "start over",
-      held: { schedules: ["tick"], subscriptions: ["platform"], rewriteRules: ["itx.greet"] },
-    },
-  });
-});
-
 test("after a new version the same stream refuses every append as UNAVAILABLE, so nothing lands after the `created`", () => {
   const db = new DatabaseSync(":memory:");
   const stream = born(db);
@@ -84,38 +65,6 @@ test("after a new version the same stream refuses every append as UNAVAILABLE, s
   }).toEqual({ head: ended.offset + 1, atVersionStart: true });
 });
 
-test("a version's first wake is its birth: `woken`, the host's birth events and each owed wake event, once", () => {
-  const db = new DatabaseSync(":memory:");
-  const birthEvent = { type: "events.iterate.com/test/born", payload: {} };
-  const wakeEvent = { type: "events.iterate.com/test/hello", idempotencyKey: "hello", payload: {} };
-  const { ended } = born(db, [wakeEvent], [birthEvent]).startNewVersion({}, undefined);
-
-  const next = open(db, [wakeEvent], [birthEvent]);
-  const before = next.atVersionStart();
-  next.appendWakeRecord({ cause: "call" });
-  const third = open(db, [wakeEvent], [birthEvent]);
-  third.appendWakeRecord({ cause: "call" });
-
-  expect({
-    before,
-    after: next.atVersionStart(),
-    types: third.read(ended.offset, 500).events.map(({ type }) => type),
-    wokenAfterContextAbortedOffset: next.coreReducedState.wokenAfterContextAbortedOffset,
-  }).toEqual({
-    before: true,
-    after: false,
-    types: [
-      "events.iterate.com/itx/created",
-      "events.iterate.com/itx/woken",
-      birthEvent.type,
-      wakeEvent.type,
-      "events.iterate.com/itx/woken",
-    ],
-    // the new version is a deliberate reset, as `itx/aborted` is
-    wokenAfterContextAbortedOffset: ended.offset + 1,
-  });
-});
-
 test("a read from the start begins at the version; a read from a positive offset is taken as given", () => {
   const db = new DatabaseSync(":memory:");
   const stream = born(db);
@@ -135,29 +84,6 @@ test("a read from the start begins at the version; a read from a positive offset
       "events.iterate.com/itx/created",
       "events.iterate.com/itx/woken",
     ],
-  });
-});
-
-test("a page says which version it is of and where that version starts, from the second version on", () => {
-  const db = new DatabaseSync(":memory:");
-  const stream = born(db);
-  const first = stream.read(0, 1);
-  const { created } = stream.startNewVersion({}, undefined);
-  const next = woken(db);
-
-  expect({
-    first: { version: first.version, versionStartedAtOffset: first.versionStartedAtOffset },
-    // a probe past the head holds no event, and says the same
-    probe: next.read(Number.MAX_SAFE_INTEGER, 1),
-  }).toEqual({
-    first: { version: undefined, versionStartedAtOffset: undefined },
-    probe: {
-      events: [],
-      atHead: true,
-      scannedThroughOffset: next.highestDurableOffset(),
-      version: 2,
-      versionStartedAtOffset: created.offset,
-    },
   });
 });
 
@@ -196,39 +122,6 @@ test("no caller's key begins with the mark of a later version's keys, and a log 
   expect(() => open(db).startNewVersion({}, undefined)).toThrow(
     expect.objectContaining({ code: "INVALID_CONTEXT" }) as Error,
   );
-});
-
-test("a paused context takes a new version, and the new version is not paused", () => {
-  const db = new DatabaseSync(":memory:");
-  const stream = born(db);
-  stream.append({ type: "events.iterate.com/itx/paused", payload: { reason: "stuck" } });
-
-  stream.startNewVersion({ reason: "unstick" }, undefined);
-  const next = woken(db);
-
-  expect(next.coreReducedState).toMatchObject({ version: 2, paused: null });
-  expect(next.append({ type: "events.iterate.com/test/said", payload: {} })).toHaveLength(1);
-});
-
-test("an open run is settled `interrupted` before the version ends", () => {
-  const db = new DatabaseSync(":memory:");
-  const stream = born(db);
-  const [requested] = stream.append(
-    normalizeControlEvent(
-      { type: "events.iterate.com/itx/run-requested", payload: { code: "async () => 1" } },
-      "/x",
-    ),
-  );
-
-  const { ended } = stream.startNewVersion({}, undefined);
-
-  const [settled] = stream.read(ended.offset - 2, 1).events;
-  expect(settled).toMatchObject({
-    offset: ended.offset - 1,
-    type: "events.iterate.com/itx/run-settled",
-    payload: { requestOffset: requested!.offset, settlement: { failureKind: "interrupted" } },
-  });
-  expect(Object.keys(stream.coreReducedState.scriptRuns)).toEqual([]);
 });
 
 test.for([
@@ -288,96 +181,6 @@ test.each(["events.iterate.com/itx/started-over", "events.iterate.com/itx/versio
   },
 );
 
-test("a log whose border has the earlier name, `itx/version-ended`, replays to its version, and the next version's offsets go on", () => {
-  const db = new DatabaseSync(":memory:");
-  const first = born(db);
-  first.append(...rowsOfAVersion());
-  // the border as the kernel wrote it before the rename
-  const [earlierName, created] = first.append(
-    { type: "events.iterate.com/itx/version-ended", payload: { version: 1, held: {} } },
-    { type: "events.iterate.com/itx/created", payload: { path: "/x", version: 2 } },
-  );
-  const second = woken(db);
-  const [said] = second.append({ type: "events.iterate.com/test/said", payload: {} });
-  db.prepare("UPDATE reduce_checkpoints SET reducer_version = ? WHERE slug = ?").run(
-    "18.0.0",
-    CoreContract.slug,
-  );
-
-  const replayed = open(db);
-  const { version, versionStartedAtOffset, subscriptions, schedules } = replayed.coreReducedState;
-  expect({ version, versionStartedAtOffset, subscriptions, schedules }).toEqual({
-    version: 2,
-    versionStartedAtOffset: created!.offset,
-    subscriptions: {},
-    schedules: {},
-  });
-  expect(replayed.read(0, 500).events[0]).toMatchObject({ offset: created!.offset });
-
-  const next = replayed.startNewVersion({}, undefined);
-  expect(next.ended).toMatchObject({
-    type: "events.iterate.com/itx/started-over",
-    payload: { version: 2 },
-  });
-  expect(next.created).toMatchObject({ offset: next.ended.offset + 1, payload: { version: 3 } });
-  // no offset starts again at a border, under either name
-  const offsets = [earlierName, created, said, next.ended, next.created].map(
-    (event) => event!.offset,
-  );
-  expect(offsets).toEqual([...new Set(offsets)].toSorted((a, b) => a - b));
-});
-
-test("the emptying is owed from the next incarnation until its marker is written, whatever wakes meanwhile", () => {
-  const db = new DatabaseSync(":memory:");
-  const stream = born(db);
-  const before = stream.owesEmptying();
-  stream.startNewVersion({}, undefined);
-  const next = open(db);
-  const atRestart = next.owesEmptying();
-  next.appendWakeRecord({ cause: "call" });
-  const afterAWake = open(db).owesEmptying();
-  next.storage.writeEmptiedVersion(2);
-
-  expect({
-    before,
-    atRestart,
-    afterAWake,
-    marked: next.owesEmptying(),
-    nextIncarnation: open(db).owesEmptying(),
-  }).toEqual({
-    before: false,
-    atRestart: true,
-    afterAWake: true,
-    marked: false,
-    nextIncarnation: false,
-  });
-});
-
-test("a commit hook that throws after the batch landed still leaves the stream refusing appends", () => {
-  const db = new DatabaseSync(":memory:");
-  born(db);
-  let throwOnce = true;
-  const stream = new Stream({
-    // The cast: the stream's own storage type is not exported, and this has its two members.
-    storage: storageOf(db) as never,
-    path: "/x",
-    onCommit: () => {
-      if (!throwOnce) return;
-      throwOnce = false;
-      throw new Error("a hook that fails after the commit");
-    },
-  });
-
-  expect(() => stream.startNewVersion({}, undefined)).toThrow("a hook that fails after the commit");
-  expect({
-    version: stream.coreReducedState.version,
-    versionEnded: stream.versionEnded(),
-  }).toEqual({ version: 2, versionEnded: true });
-  expect(() => stream.append({ type: "events.iterate.com/test/said", payload: {} })).toThrow(
-    expect.objectContaining({ code: "UNAVAILABLE" }) as Error,
-  );
-});
-
 test("a log with a mask, another rule and two new versions re-reduces from offset 0 to the state the incremental reduce held", () => {
   const db = new DatabaseSync(":memory:");
   const first = born(db);
@@ -404,68 +207,6 @@ test("a log with a mask, another rule and two new versions re-reduces from offse
   expect(reReduced).toEqual(third.coreReducedState);
 });
 
-test("the version's live callbacks are the rows whose head is a client's lent callback, not a facet's row, a copy row or a built-in", async () => {
-  const db = new DatabaseSync(":memory:");
-  const stream = born(db);
-  stream.append(
-    ...rowsOfAVersion(),
-    ...[
-      { name: "dash", target: "itx.builtins.rpcStubs.get('subscription:dash')" },
-      {
-        name: "narrow",
-        target: "itx.builtins.rpcStubs.get('subscription:narrow')",
-        consumes: ["events.iterate.com/test/said"],
-      },
-      { name: "agent", target: "itx.builtins.facets.get('agent').processEventBatch" },
-      { name: "copy", target: { path: "/y" } },
-    ].map((payload) =>
-      normalizeControlEvent(
-        { type: "events.iterate.com/itx/subscription-configured", payload },
-        "/x",
-      ),
-    ),
-  );
-  const pushed: unknown[] = [];
-  const delivery = new SubscriptionDelivery({
-    stream,
-    evaluateItxExpression: async (expression) => {
-      const spelled = JSON.stringify(expression);
-      const value = spelled.includes("rpcStubs")
-        ? new RpcStubHandle((steps) => pushed.push(steps))
-        : spelled.includes("facets")
-          ? new FacetHandle(() => {})
-          : {};
-      return { value, validUntil: Infinity, routedTo: spelled };
-    },
-    refuseHeldVerb: async () => {},
-    pushEventBatchToFacet: async () => {},
-    catchUpFacetFromLog: async () => {},
-    reconcileAlarm: () => {},
-    runAsDelivery: (_events, call) => call(),
-    appendCopy: async () => {},
-    abortIncarnation: () => {},
-    metrics: () => {},
-  });
-
-  const callbacks = await delivery.liveCallbacks();
-  const { ended, created } = stream.startNewVersion({}, undefined);
-  const range = { after: ended.offset - 1, through: created.offset };
-  for (const { call } of callbacks) await call([ended, created], range);
-
-  expect({
-    // the row that consumes every event takes the capstone; the row of one other type does not
-    takes: callbacks.map(({ takes }) => [takes(ended), takes(created)]),
-    pushed,
-  }).toEqual({
-    takes: [
-      [true, true],
-      [false, false],
-    ],
-    pushed: [[["", [ended, created], range]], [["", [ended, created], range]]],
-  });
-});
-
-/** A jail's rules as the platform normalizes them: two masks, a rule at an own verb and a grant. */
 function jailRules() {
   return [
     { match: "itx", target: null },

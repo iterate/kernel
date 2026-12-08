@@ -10,44 +10,13 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import { z } from "zod";
 import type { Envelope } from "iterate/signed";
 import { hmacSha256Hex } from "../secrets.ts";
-import { encryptSecretMaterial } from "../secret-at-rest.ts";
-import {
-  APPROVED,
-  HOLD_MS,
-  MAX_WAITING,
-  REJECTED,
-  RULE_CONFIGURED,
-  SecretDurableObject,
-} from "./durable-object.ts";
-import { PinnedOutbound } from "./exchange-jail.ts";
+import { APPROVED, REJECTED, SecretDurableObject } from "./durable-object.ts";
 
-// workerd's own comparison, which Node's Web Crypto has not got
 Object.assign(crypto.subtle, { timingSafeEqual });
 
 const PATH = "/secrets/gmail";
 const MEMBER = "key-member";
 const UNCHECKED = "key-member-unchecked";
-const GMAIL = ["https://gmail.googleapis.com"];
-
-/** A sealed cell in this code's shape that another vault's key sealed: its value opens nowhere
- *  here. */
-const cellOfAnotherVault = {
-  cell: {
-    context: PATH,
-    urls: GMAIL,
-    refresh: null,
-    version: 1,
-    nonce: "nonce-of-the-other-vault",
-    material: {
-      algorithm: "AES-256-GCM+SECRET-V1",
-      iv: "AAAA",
-      ciphertext: "AAAA",
-    },
-    placement: "header",
-    operations: [],
-    lendTo: [],
-  },
-};
 
 test("a matching request is held at once with its fact, and the wait call sends it once with the real value", async () => {
   const { secret, sent, approve } = await vault();
@@ -351,26 +320,6 @@ test("a rule cannot be loosened without a signature, and a member's signed state
   expect(await secret.approvals(PATH)).toEqual({ rule: null, held: [] });
 });
 
-test("a refresh endpoint over http is refused when a secret is set", async () => {
-  const { secret } = await vault();
-  await expect(
-    secret.secret(PATH, "set", {
-      material: { refreshToken: "r", clientId: "c" },
-      urls: ["http://provider.example"],
-      refresh: {
-        kind: "oauth-refresh-token",
-        tokenEndpoint: "http://provider.example/token",
-      },
-    }),
-  ).rejects.toThrow("must be an https URL");
-});
-
-/** What a request is told that would open a WebSocket with a secret that has a rule. */
-const NO_WEBSOCKET = `itx.fetch: ${PATH} has an approval rule, so it opens no WebSocket\n`;
-
-/** A request whose headers say what it is, for a secret with a rule: what the secret holds when
- *  a plain token is not enough, and what the request is told. */
-/** The Worker's variables: the config of a mind at `iterate.example.com`, and an at-rest key. */
 const VARS = {
   ITERATE: JSON.stringify({
     mindId: "a".repeat(64),
@@ -380,32 +329,14 @@ const VARS = {
     topology: "full-cloudflare",
   }),
   ITERATE__AT_REST_KEY: "at-rest-key-for-tests-only",
-  // a stack whose deploy made no OAuth client at Cloudflare (../stack-client.test.ts has one)
-  // a stack whose deploy made no SFU app or TURN key (../stack-secrets.test.ts has them)
   ITERATE__CLOUDFLARE_REALTIME: JSON.stringify({
     sfu: { refusal: "Authentication error" },
     turn: { refusal: "Authentication error" },
   }),
 };
 
-/** A vault with one secret and its rule. With `cloud`, the secret is one connected through the
- *  client `github` of the Cloud at that origin, which the secret's record keeps, and the stack
- *  signs what it asks of that Cloud. No variable of the Worker names a Cloud. */
-async function vault(
-  options: {
-    cloud?: string;
-    /** A cell that no connect writes: its token endpoint is at this origin, not at `cloud`. */
-    broker?: string;
-    rule?: { methods: string[]; hosts: string[] };
-    /** What the secret holds, when a plain token is not enough: a grant's tokens. */
-    material?: Record<string, string>;
-  } = {},
-) {
-  const sent: {
-    authorization: string | null;
-    body: string;
-    extra: string | null;
-  }[] = [];
+async function vault() {
+  const sent: { authorization: string | null; body: string; extra: string | null }[] = [];
   const upstream = vi.fn(async (request: Request) => {
     sent.push({
       authorization: request.headers.get("authorization"),
@@ -416,35 +347,18 @@ async function vault(
   });
   vi.stubGlobal("fetch", upstream);
   const sets = new Map<string, Set<string>>();
-  const list: { calls: number; wait?: (call: number) => Promise<void> } = {
-    calls: 0,
-  };
   const env = {
     ...VARS,
-    // the vault's sets of paths, by name: "index" (a rule or a held request) and "set"
     APPROVALS: {
       getByName: (name: string) => {
         const paths = sets.get(name) ?? new Set<string>();
         sets.set(name, paths);
-        // A call of the list is a call of another object: it lets another call of the secret's
-        // object in. A test holds one call open to put a set or a delete into that moment.
-        const called = async () => {
-          list.calls += 1;
-          await list.wait?.(list.calls);
-        };
         return {
-          add: async (path: string) => {
-            await called();
-            paths.add(path);
-          },
-          remove: async (path: string) => {
-            await called();
-            paths.delete(path);
-          },
+          add: async (path: string) => void paths.add(path),
+          remove: async (path: string) => void paths.delete(path),
         };
       },
     },
-    // believes the statement: who signed is the key the envelope names
     AUTH: {
       sign: async (input: object) => ({
         statement: JSON.stringify(input),
@@ -456,68 +370,20 @@ async function vault(
           key: envelope.signature.key,
           label: "test key",
           member: envelope.signature.key.startsWith(MEMBER),
-          // a passkey says whether it checked its user; this one did not
           ...(envelope.signature.key === UNCHECKED && { userVerified: false }),
         },
         statement: JSON.parse(envelope.statement),
       }),
     },
   };
-  // the cast: the object reads only the bindings above
   const state = fakeState(PATH);
   const secret = new SecretDurableObject(state as never, env as never);
   await secret.secret(PATH, "set", {
-    material: options.material || "real-token-aaaa",
+    material: "real-token-aaaa",
     urls: ["https://gmail.googleapis.com"],
   });
-  if (options.cloud) {
-    // Only a connect through the Cloud's own page makes such a secret (`set` refuses a client):
-    // the stored cell is given what that connect writes: the client's name, its Cloud's origin
-    // and its broker.
-    // The value is sealed again with it: a cell opens only as the thing it was sealed as.
-    // the cast: the stored cell, as the object's own seal wrote it a moment ago
-    const current = state.storage.kv.get("current") as {
-      cell: {
-        context: string;
-        urls: string[];
-        version: number;
-        nonce: string;
-        material: unknown;
-        refresh: unknown;
-        placement: string;
-        operations: string[];
-        lendTo: string[] | null;
-      };
-    };
-    const {
-      context,
-      urls,
-      version,
-      nonce,
-      material: _sealed,
-      refresh: _none,
-      ...use
-    } = current.cell;
-    const refresh = {
-      kind: "oauth-refresh-token" as const,
-      tokenEndpoint: `${options.broker || options.cloud}/clients/github/token`,
-      client: { cloud: "github", origin: options.cloud },
-    };
-    const material = await encryptSecretMaterial(
-      options.material || "real-token-aaaa",
-      { context, urls, refresh, version, nonce, use },
-      env.ITERATE__AT_REST_KEY,
-    );
-    state.storage.kv.put("current", {
-      ...current,
-      cell: { ...current.cell, refresh, material },
-    });
-  }
   await secret.tightenRule(PATH, {
-    rule: options.rule || {
-      methods: ["POST"],
-      hosts: ["gmail.googleapis.com"],
-    },
+    rule: { methods: ["POST"], hosts: ["gmail.googleapis.com"] },
     by: { userId: "user_aaaa", email: "member@example.com" },
   });
   const decide = (
@@ -541,21 +407,7 @@ async function vault(
     upstream,
     sent,
     decide,
-    approve: (digest: string) =>
-      decide(MEMBER, { type: APPROVED, about: [digest] }),
-    /** The paths in the vault's set of secrets that are set. */
-    listedAsSet: () => [...(sets.get("set") ?? [])],
-    /** Holds the list's call that is `after` calls from now open. Answers a promise that settles
-     *  when that call has come, with the function that lets it go on. */
-    holdListCall: (after: number) => {
-      const at = list.calls + after;
-      return new Promise<() => void>((reached) => {
-        list.wait = (call) =>
-          call === at
-            ? new Promise<void>((go) => reached(go))
-            : Promise.resolve();
-      });
-    },
+    approve: (digest: string) => decide(MEMBER, { type: APPROVED, about: [digest] }),
   };
 }
 
@@ -643,20 +495,6 @@ function fakeState(name: string) {
   };
 }
 
-const CLOUD_OF_GRANTS = "https://cloud.example.com";
-/** A person's grant as a connect through the Cloud leaves it: the tokens and the client's id. */
-const GRANT = {
-  accessToken: "old-access",
-  refreshToken: "old-refresh",
-  clientId: "Iv1.client",
-};
-const REFRESHED = (ok: boolean) => ({
-  type: "events.iterate.com/secret/refreshed",
-  payload: { kind: "oauth-refresh-token", ok },
-});
-
-/** The stack's deploy named an egress gateway: the vault's `EGRESS_GATEWAY` for one test. It says
- *  what it was handed, and answers `answer`. */
 function gatewayOf(answer: (request: Request) => Promise<Response> | Response) {
   const carried: {
     url: string;

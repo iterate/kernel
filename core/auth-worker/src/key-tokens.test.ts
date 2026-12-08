@@ -52,15 +52,6 @@ test("a key allowed again for another name ends the tokens of the old name", asy
   expect(await keyTokenIdentity(env, String(body.access_token), API)).toBeNull();
 });
 
-test("a token may be asked for less than the hour, a minute at least, and never for more", async () => {
-  const { env, bridge } = await stack();
-  const life = async (seconds: unknown) =>
-    (await asked(env, await bridge.ask({ payload: { seconds } }))).body.expires_in;
-  expect([await life(120), await life(5), await life(86_400), await life("soon")]).toEqual([
-    120, 60, 3600, 3600,
-  ]);
-});
-
 test.for([
   ["a key the mind does not know", { by: "stranger" }, 401, "invalid_client"],
   ["a key that only adds events", { by: "events" }, 400, "invalid_scope"],

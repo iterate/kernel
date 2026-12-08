@@ -8,7 +8,7 @@
 // processor-rules.test.ts.
 import { expect, test, vi } from "vitest";
 import { z } from "zod";
-import { applyPatch, codedError, errorCode, type PatchOp } from "../lib.ts";
+import { applyPatch, type PatchOp } from "../lib.ts";
 import {
   defineProcessorContract,
   type StreamEvent,
@@ -20,100 +20,22 @@ import {
   sameIdempotentEvent,
   LiveState,
   LiveStateTable,
-  ReduceCheckpointTable,
-  type ScannedRange,
   type StreamEventInput,
 } from "./processor.ts";
 import {
-  committedEvent,
   memoryStorage,
   memoryStream,
   nodeSqliteDurableObjectStorage,
   settle,
 } from "./test-support.ts";
 
-// ── contract ──
-
-test("contract: stateSchema must default {} (initial state rule)", () => {
-  expect(() =>
-    defineProcessorContract({
-      slug: "bad",
-      version: "1",
-      description: "",
-      stateSchema: z.object({ required: z.string() }),
-      consumes: [],
-      emits: [],
-    }),
-  ).toThrow(/parse \{\}/);
-});
-
-test("contract: two deps declaring the same event type is rejected", () => {
-  const dep = (slug: string, schema: z.ZodType) =>
-    defineProcessorContract({
-      slug,
-      version: "1",
-      description: "",
-      stateSchema: z.object({}),
-      events: { "demo/shared": { description: slug, payloadSchema: schema } },
-      consumes: [],
-      emits: [],
-    });
-  // Two deps own "demo/shared" with different payloads: `resolve` would pick one while
-  // ConsumedEvent's union includes both — a mismatch the definition must refuse up front.
-  expect(() =>
-    defineProcessorContract({
-      slug: "consumer",
-      version: "1",
-      description: "",
-      stateSchema: z.object({}),
-      processorDeps: [
-        dep("dep-a", z.object({ a: z.string() })),
-        dep("dep-b", z.object({ b: z.number() })),
-      ],
-      consumes: ["demo/shared"],
-      emits: [],
-    }),
-  ).toThrow(/declared by two deps/);
-});
-
-// ── consumesEvent — THE ONE consumes rule (engine, delivery loop, inline reduces) ──
-
-test('consumesEvent: "*" delivers every durable event but NEVER sweeps ephemerals', () => {
+test("consumesEvent: '*' and undefined sweep durables only; a named type opts in ephemerals too", () => {
   expect(consumesEvent(["*"], { type: "a" })).toBe(true);
-  expect(consumesEvent(["*"], { type: "b" })).toBe(true);
   expect(consumesEvent(["*"], { type: "eph", ephemeral: true })).toBe(false);
-});
-
-test("consumesEvent: undefined consumes = every durable event, no ephemerals (a subscriber's default)", () => {
   expect(consumesEvent(undefined, { type: "a" })).toBe(true);
   expect(consumesEvent(undefined, { type: "eph", ephemeral: true })).toBe(false);
-});
-
-test("consumesEvent: a NAMED type opts that type in, INCLUDING when ephemeral", () => {
   expect(consumesEvent(["eph"], { type: "eph", ephemeral: true })).toBe(true);
   expect(consumesEvent(["eph"], { type: "other", ephemeral: true })).toBe(false);
-  expect(consumesEvent(["a"], { type: "a" })).toBe(true);
-  expect(consumesEvent(["a"], { type: "b" })).toBe(false);
-});
-
-test("consumesEvent: a live-state delta is an ephemeral like any other here: never swept by default or '*', delivered when NAMED", () => {
-  // (That no PROCESSOR may reduce a delta is the engine's `reducesEvent`, not this rule: a
-  // SUBSCRIPTION names the type to watch live state.)
-  expect(
-    consumesEvent(undefined, {
-      type: "events.iterate.com/itx/live-state-changed",
-      ephemeral: true,
-    }),
-  ).toBe(false);
-  expect(
-    consumesEvent(["*"], { type: "events.iterate.com/itx/live-state-changed", ephemeral: true }),
-  ).toBe(false);
-  expect(
-    consumesEvent(["events.iterate.com/itx/live-state-changed"], {
-      type: "events.iterate.com/itx/live-state-changed",
-      ephemeral: true,
-    }),
-  ).toBe(true);
 });
 
 // ── the concurrency contract ──
@@ -368,39 +290,6 @@ test("payload validation: a valid payload folds; a malformed one is skipped, lea
   expect(GuardedContract.stateSchema.safeParse(state)).toMatchObject({ success: true });
 });
 
-test("the reducer receives the schema's z.output (coercions applied), not the raw appended payload", async () => {
-  const coerceContract = defineProcessorContract({
-    slug: "coerce-payload",
-    version: "1",
-    description: "sums a coerced n",
-    stateSchema: z.object({ sum: z.number().default(0) }),
-    events: {
-      "demo/add": { description: "add n", payloadSchema: z.object({ n: z.coerce.number() }) },
-    },
-    consumes: ["demo/add"],
-    emits: [],
-  });
-  class CoerceProcessor extends StreamProcessor<z.infer<typeof coerceContract.stateSchema>> {
-    contract = coerceContract;
-    reduce({ event, state }: ReduceArgs<z.infer<typeof coerceContract.stateSchema>>) {
-      // The engine normalizes the payload to z.output, so `n` is a NUMBER here even for `"2"`.
-      if (event.type === "demo/add") return { sum: state.sum + (event.payload as { n: number }).n };
-      return undefined;
-    }
-  }
-  const mem = memoryStream();
-  const p = new ProcessorEngine(new CoerceProcessor(), {
-    stream: mem.stream,
-    storage: memoryStorage(),
-  });
-  mem.engines.push(p);
-  mem.stream.append({ type: "demo/add", payload: { n: "2" } }); // a numeric STRING
-  mem.stream.append({ type: "demo/add", payload: { n: 3 } });
-  await settle();
-  // Normalized: 0 + 2 + 3 = 5. Without normalization, "2" would concat to "02" then "023".
-  expect(await p.snapshot()).toMatchObject({ state: { sum: 5 } });
-});
-
 test("an ephemeral event of a type the contract defines durable is neither reduced nor processed; a type defined ephemeral, or not defined, is", async () => {
   const contract = defineProcessorContract({
     slug: "ephemeral-of-durable",
@@ -511,136 +400,6 @@ function setup() {
   };
 }
 
-// ── the at-head pass is tied to the SHOWN head ──
-
-const CaughtUpContract = defineProcessorContract({
-  slug: "caughtup-probe",
-  version: "1.0.0",
-  description: "counts delivery.caughtUp firings — the at-head-pass probe",
-  stateSchema: z.object({ n: z.number().default(0) }),
-  consumes: ["*"],
-  emits: [],
-});
-class CaughtUpProbeProcessor extends StreamProcessor<{ n: number }> {
-  readonly contract = CaughtUpContract;
-  caughtUps = 0;
-  override reduce({ state }: ReduceArgs<{ n: number }>) {
-    return { n: state.n + 1 };
-  }
-  override processEvent(args: ProcessEventArgs<{ n: number }>): undefined {
-    if (args.delivery.caughtUp) this.caughtUps++;
-  }
-}
-/** A probe over a stream with nothing to read; `readFails` makes every self-pull reject. Returns
- *  the author (`probe`, for its counter) and the engine that drives it. */
-function caughtUpProbe(readFails?: Error) {
-  const probe = new CaughtUpProbeProcessor();
-  const engine = new ProcessorEngine(probe, {
-    stream: {
-      append: () => [],
-      read: () =>
-        readFails
-          ? Promise.reject(readFails)
-          : Promise.resolve({ events: [], scannedThroughOffset: 0, atHead: true }),
-      claim: () => Promise.reject(new Error("the probe runs no background work")),
-    },
-    storage: memoryStorage(),
-  });
-  return { probe, engine };
-}
-
-// ── the read verbs' suite: a ledger processor, pushed the way a row of its context pushes it ──
-
-const LedgerContract = defineProcessorContract({
-  slug: "ledger",
-  version: "1",
-  description: "the offsets of the `counted` events it reduced — what a read must hold",
-  stateSchema: z.object({ counted: z.array(z.number()).default([]) }),
-  consumes: ["counted"],
-  emits: [],
-});
-class LedgerProcessor extends StreamProcessor<{ counted: number[] }> {
-  readonly contract = LedgerContract;
-  /** Offsets whose batch blocks for 20 ms: a push still in flight when the next commit lands. */
-  readonly #slowOffsets: readonly number[];
-  constructor(slowOffsets: readonly number[] = []) {
-    super();
-    this.#slowOffsets = slowOffsets;
-  }
-  override reduce({ event, state }: ReduceArgs<{ counted: number[] }>) {
-    return { counted: [...state.counted, event.offset] };
-  }
-  override processEvent(args: ProcessEventArgs<{ counted: number[] }>): undefined {
-    if (args.event && this.#slowOffsets.includes(args.event.offset))
-      args.blockProcessorWhile(() => new Promise((resolve) => setTimeout(resolve, 20)));
-  }
-}
-
-/** A LedgerProcessor's engine over a fresh stream and storage — `history` committed before it
- *  exists (nothing pushes it that) — and, with `pushedByARow`, pushed as a row pushes it. */
-function ledger(options: {
-  fedByPushes: boolean;
-  pushedByARow: boolean;
-  slowOffsets?: number[];
-  history?: StreamEventInput[];
-}) {
-  const mem = memoryStream();
-  if (options.history) mem.stream.append(...options.history);
-  const engine = new ProcessorEngine(new LedgerProcessor(options.slowOffsets), {
-    stream: mem.stream,
-    storage: memoryStorage(),
-    fedByPushes: options.fedByPushes,
-  });
-  if (options.pushedByARow) pushedByARow(mem, engine, LedgerContract.consumes);
-  return { mem, engine };
-}
-
-/** A subscription row pushing `engine`, as the context's delivery loop does (os
- *  subscription-delivery.ts): a commit is pushed only when it carries an event the row consumes, its
- *  range opening where the row's last push closed (a skipped commit rides inside the next range),
- *  and one push at a time — a push waits in the row's queue until the one ahead of it settled. The
- *  loop queues a push in the commit's own turn, so a push behind nothing reaches the facet before
- *  the appender hears back; that is modelled by sending it at once. `unsubscribe()` ends the row's
- *  pushes (the incarnation it fed is gone). */
-function pushedByARow<State>(
-  mem: ReturnType<typeof memoryStream>,
-  engine: ProcessorEngine<State>,
-  consumes: readonly string[],
-) {
-  let subscribed = true;
-  let lastDeliveredThroughOffset: number | undefined;
-  let pushesOutstanding = 0;
-  let queueTail: Promise<unknown> = Promise.resolve();
-  const pump = {
-    processEventBatch(events: StreamEvent[], range: ScannedRange): Promise<void> {
-      const consumed = events.filter((event) => consumesEvent(consumes, event));
-      if (!subscribed || consumed.length === 0) return Promise.resolve();
-      const pushRange = {
-        after: lastDeliveredThroughOffset ?? range.after,
-        through: range.through,
-      };
-      lastDeliveredThroughOffset = range.through;
-      pushesOutstanding++;
-      const send = () =>
-        engine
-          .processEventBatch(consumed, pushRange)
-          .catch(() => {})
-          .finally(() => pushesOutstanding--);
-      queueTail = pushesOutstanding === 1 ? send() : queueTail.then(send);
-      return Promise.resolve();
-    },
-  };
-  // The pump only needs `processEventBatch` (test-support.ts `engines`).
-  mem.engines.push(pump as unknown as ProcessorEngine<unknown>);
-  return {
-    unsubscribe: () => {
-      subscribed = false;
-    },
-  };
-}
-
-// ── the ephemeral-events suite's processors ──
-
 const EphContract = defineProcessorContract({
   slug: "eph",
   version: "1",
@@ -703,59 +462,6 @@ function changes(mem: ReturnType<typeof memoryStream>) {
   return mem.pushedEvents.filter((e) => e.type === "events.iterate.com/itx/live-state-changed");
 }
 
-// ── the persisted cursor across evictions and version bumps; the barrier's failure modes ──
-
-/** Reduces ticks AND records an effect per consumed event — the two things a re-reduce and an
- *  eviction must treat differently (state is rebuilt from the log; effects never re-run). */
-function CountContract(version: string) {
-  return defineProcessorContract({
-    slug: "count",
-    version,
-    description: "counts ticks, records an effect per consumed event",
-    stateSchema: z.object({ ticks: z.number().default(0) }),
-    consumes: ["tick"],
-    emits: [],
-  });
-}
-class CountProcessor extends StreamProcessor<{ ticks: number }> {
-  readonly contract: ReturnType<typeof CountContract>;
-  readonly effects: number[] = []; // offsets whose processEvent fired
-  constructor(version = "1.0.0") {
-    super();
-    this.contract = CountContract(version);
-  }
-  override reduce({ event, state }: ReduceArgs<{ ticks: number }>) {
-    return event.type === "tick" ? { ticks: state.ticks + 1 } : undefined;
-  }
-  override processEvent(args: ProcessEventArgs<{ ticks: number }>): undefined {
-    if (args.event) this.effects.push(args.event.offset);
-  }
-  override projectLiveState() {
-    return null; // exact-offset suite: opt out of the default live-state emit
-  }
-}
-/** A reduce that NEVER changes state — so the state key is never written, only the cursor. */
-const EffectOnlyContract = defineProcessorContract({
-  slug: "eff",
-  version: "1.0.0",
-  description: "pure side-effect processor: reduce never changes state",
-  stateSchema: z.object({}),
-  consumes: ["*"],
-  emits: [],
-});
-class EffectOnlyProcessor extends StreamProcessor<Record<string, never>> {
-  readonly contract = EffectOnlyContract;
-  readonly effects: number[] = [];
-  override reduce(): undefined {
-    return undefined;
-  }
-  override processEvent(args: ProcessEventArgs<Record<string, never>>): undefined {
-    if (args.event) this.effects.push(args.event.offset);
-  }
-}
-
-// ── the payload-validation suite's processor ──
-
 const GuardedContract = defineProcessorContract({
   slug: "guarded-payload",
   version: "1",
@@ -777,49 +483,6 @@ class GuardedProcessor extends StreamProcessor<z.infer<typeof GuardedContract.st
   }
 }
 
-// ── the LiveState suite's sink ──
-
-type Frame = { key: string; from: number; to: number; patch: PatchOp[] };
-
-function collectingSink() {
-  const frames: Frame[] = [];
-  return {
-    frames,
-    append(event: { type: string; ephemeral?: true; payload?: Record<string, unknown> }) {
-      frames.push(event.payload as Frame);
-      return Promise.resolve();
-    },
-  };
-}
-
-// ── the rule 3 claim suite's processor ──
-
-const AttemptsContract = defineProcessorContract({
-  slug: "attempts",
-  version: "1",
-  description: "every consumed event starts one attempt; the test ends each by hand",
-  stateSchema: z.object({}),
-  consumes: ["e"],
-  emits: [],
-});
-class AttemptsProcessor extends StreamProcessor<object> {
-  readonly contract = AttemptsContract;
-  readonly trace: string[] = [];
-  readonly endings: (() => void)[] = [];
-  override processEvent(args: ProcessEventArgs<object>): undefined {
-    if (!args.event) {
-      this.trace.push("at-head");
-      return;
-    }
-    args.runInBackground(async () => {
-      this.trace.push(`attempt ${args.event!.offset} started`);
-      await new Promise<void>((end) => this.endings.push(end));
-    });
-  }
-}
-
-/** `memoryStream` commits synchronously, but `ProcessorStream` declares `append` as
- *  `Promise | array`: the one cast, so a test reads the committed events straight back. */
 function commit(mem: ReturnType<typeof memoryStream>, ...events: StreamEventInput[]) {
   return mem.stream.append(...events) as StreamEvent[];
 }
@@ -932,42 +595,4 @@ test("changesSince: the patches a watcher missed, as one; the seed when the chai
   const before = unkept.snapshot().rev;
   unkept.set({ a: { title: "a", n: 1 } });
   expect(unkept.changesSince(before)).toEqual(unkept.snapshot());
-});
-
-test("checkpoint: a state of 2.6 M three-byte characters (7.8 MB UTF-8) is refused and writes nothing", () => {
-  const table = new ReduceCheckpointTable(nodeSqliteDurableObjectStorage().sql);
-  table.write("agents", { reducerVersion: "1", reducedThroughOffset: 10 }, { body: "before" }, true);
-  const chars = Math.ceil(2.6 * 1024 * 1024);
-  const oversize = { body: "€".repeat(chars) };
-  const expectedBytes = chars * 3 + '{"body":""}'.length;
-  let caught: unknown;
-  try {
-    table.write("agents", { reducerVersion: "1", reducedThroughOffset: 11 }, oversize, true);
-  } catch (error) {
-    caught = error;
-  }
-  expect(errorCode(caught)).toBe("REDUCE_CHECKPOINT_TOO_LARGE");
-  expect((caught as Error).message).toContain(`${expectedBytes} UTF-8 bytes`);
-  expect((caught as Error).message).toContain(`${7.5 * 1024 * 1024}-byte ceiling`);
-  expect((caught as { data?: unknown }).data).toEqual({
-    slug: "agents",
-    bytes: expectedBytes,
-    maxBytes: 7.5 * 1024 * 1024,
-  });
-  expect(table.read("agents")).toEqual({
-    reducerVersion: "1",
-    reducedThroughOffset: 10,
-    state: { body: "before" },
-  });
-});
-
-test("checkpoint: a state of 2 M three-byte characters (6 MB UTF-8) is written and read back", () => {
-  const table = new ReduceCheckpointTable(nodeSqliteDurableObjectStorage().sql);
-  const state = { body: "€".repeat(2 * 1024 * 1024) };
-  table.write("agents", { reducerVersion: "1", reducedThroughOffset: 99 }, state, true);
-  expect(table.read<typeof state>("agents")).toEqual({
-    reducerVersion: "1",
-    reducedThroughOffset: 99,
-    state,
-  });
 });

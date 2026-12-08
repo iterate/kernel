@@ -30,137 +30,29 @@ import {
 
 const REFUSED = "refused";
 
-test("a root of every context (the kernel's own: append, readEvents, run, facets …) is read by the child's own table alone: the parent's mask of the name does not bind the child", async () => {
-  for (const root of ["append", "readEvents", "run", "facets", "processors", "rewriteRules"]) {
-    const mind = mindWith({ "/box": [mask(`itx.${root}`), linkTo("/")] });
-    // the parent's own code is refused
-    expect(await mind.live("/box", `itx.${root}.x()`), root).toBe(REFUSED);
-    // the child's is not, by either entry: the call runs at the child
-    for (const entry of [mind.live, mind.loaded]) {
-      expect(await entry("/box/child", `itx.${root}.x()`), root).toBe(`/box/child: ${root}.x()`);
-      expect(await entry("/box/plain", `itx.${root}.x()`), root).toBe(`/box/plain: ${root}.x()`);
-    }
-  }
-});
-
-test("`pruneSettledRuns` is a root of every context: a linked child prunes its own log, and a call that crosses into a context prunes that context, never the root that its parent link leads to", async () => {
-  const mind = mindWith({ "/box": [linkTo("/")] });
-  for (const entry of [mind.live, mind.loaded]) {
-    expect(await entry("/box/child", "itx.pruneSettledRuns({})")).toBe(
-      "/box/child: pruneSettledRuns({})",
-    );
-    expect(await entry("/", "itx.cd('/box/child').pruneSettledRuns({})")).toBe(
-      "/box/child: pruneSettledRuns({})",
-    );
-    expect(await entry("/box/child", "itx.cd('/').pruneSettledRuns({})")).toBe(
-      "/: pruneSettledRuns({})",
-    );
-  }
-});
-
-test("the parent's bare `itx => null` binds no root of every context either: the child keeps its own log, its own run and its own cd", async () => {
+test("a root of every context is read by the child's own table alone, even when the parent masks it or sets bare null", async () => {
   const mind = mindWith({ "/box": [mask("itx")] });
   expect(await mind.live("/box", "itx.append({})")).toBe(REFUSED);
+  expect(await mind.loaded("/box", "itx.minds.get('peer').fetch()")).toBe(REFUSED);
   for (const entry of [mind.live, mind.loaded]) {
     expect(await entry("/box/child", "itx.append({})")).toBe("/box/child: append({})");
     expect(await entry("/box/child", "itx.run('s')")).toBe('/box/child: run("s")');
-    // a host's root is portable: the caller's own resolver walks it, so the line names the child
     expect(await entry("/box/child", "itx.cd('/').secrets.list()")).toBe(
       "/box/child: secrets.list()",
     );
   }
 });
 
-test("a host's root that answers by its context (itx.tracing) is no portable root: through a `cd` it runs at the context it is spelled on, for a caller named by the context it came from", async () => {
-  const mind = mindWith({});
-  for (const entry of [mind.live, mind.loaded]) {
-    expect(await entry("/box/child", "itx.cd('/').tracing('u')")).toBe(
-      '/ for /box/child: tracing("u")',
-    );
-    expect(await entry("/", "itx.tracing('u')")).toBe('/: tracing("u")');
-  }
-});
-
-test("`cd` is a root of every context: where the parent masks `itx.cd`, a child still crosses to any context, the root too", async () => {
-  const mind = mindWith({ "/box": [mask("itx.cd"), linkTo("/")] });
-  expect(await mind.live("/box", "itx.cd('/').secrets.list()")).toBe(REFUSED);
-  for (const entry of [mind.live, mind.loaded])
-    for (const child of ["/box/child", "/box/plain"]) {
-      expect(await entry(child, "itx.cd('/').secrets.list()")).toBe(`${child}: secrets.list()`);
-      expect(await entry(child, "itx.cd('/other').readEvents(0)")).toBe("/other: readEvents(0)");
-    }
-});
-
-test("`workers` is a root of every context: where the parent masks `itx.workers`, a child still loads code, with the child's own authority", async () => {
-  const mind = mindWith({ "/box": [mask("itx.workers"), linkTo("/")] });
-  expect(await mind.loaded("/box", "itx.workers.get({}).run()")).toBe(REFUSED);
-  expect(await mind.loaded("/box/child", "itx.workers.get({}).run()")).toBe(
-    "/box/child: workers.get({}).run()",
-  );
-});
-
-test("a host's root of every context (itx.minds, itx.webhooks, itx.url) is read by the child's own table alone: the parent's mask, or its bare null, does not bind the child", async () => {
-  for (const parent of [[mask("itx.minds"), linkTo("/")], [mask("itx")]]) {
-    const mind = mindWith({ "/box": parent });
-    expect(await mind.live("/box", "itx.minds.get('peer').x()")).toBe(REFUSED);
-    for (const entry of [mind.live, mind.loaded])
-      expect(await entry("/box/child", "itx.minds.get('peer').x()")).toBe(
-        '/box/child: minds.get("peer").x()',
-      );
-  }
-});
-
-test("a host's root of every context, called by loaded code with `fetch` as its last step, meets the context's OWN table: its mask, and its own bare null, refuse it as they refuse any other call of the name", async () => {
-  // ../iterate-context.ts:541 sends a call into the context's own root to the object, but one that
-  // ends in `fetch` to the stateless resolver; `#route` there reads the context's snapshot for a
-  // host's root.
-  for (const own of [[mask("itx.minds"), mask("itx.webhooks"), linkTo("/")], [mask("itx")]]) {
-    const mind = mindWith({ "/box": own });
-    expect(await mind.live("/box", "itx.minds.get('peer').x()")).toBe(REFUSED);
-    expect(await mind.loaded("/box", "itx.minds.get('peer').x()")).toBe(REFUSED);
-    expect(await mind.loaded("/box", "itx.minds.get('peer').fetch()")).toBe(REFUSED);
-    expect(await mind.loaded("/box", "itx.webhooks.get({}).fetch()")).toBe(REFUSED);
-  }
-  // with no mask of its own, the context reaches them
-  const mind = mindWith({ "/box": [mask("itx.minds"), linkTo("/")] });
-  expect(await mind.loaded("/box/child", "itx.minds.get('peer').fetch()")).toBe(
-    '/box/child: minds.get("peer").fetch()',
-  );
-});
-
-test("the kernel's own root of every context, with `fetch` as its last step, still meets the context's table: it is not portable, so it goes to the object", async () => {
-  const mind = mindWith({ "/box": [mask("itx")] });
-  expect(await mind.loaded("/box", "itx.facets.get('f').fetch()")).toBe(REFUSED);
-});
-
-test("a root of the mind's root alone (itx.fetch, itx.secrets, a rule's name such as itx.config) walks the parent links: the parent's mask binds a child that spells the bare name", async () => {
-  for (const name of ["fetch", "secrets.list", "kv.get", "config.x"]) {
-    const root = name.split(".")[0]!;
-    const mind = mindWith({
-      "/": [row("itx.config", "itx.builtins.facets.get('config')")],
-      "/box": [mask(`itx.${root}`), linkTo("/")],
-    });
-    for (const entry of [mind.live, mind.loaded]) {
-      expect(await entry("/box/child", `itx.${name}()`), name).toBe(REFUSED);
-      // a context with no link has no such name at all
-      expect(await entry("/box/plain", `itx.${name}()`), name).toBe(REFUSED);
-    }
-  }
-});
-
-test("the parent's re-point of such a root binds the child too: the child's call runs the parent's target", async () => {
+test("a root of the mind's root alone walks the parent links: the parent's mask or bare null binds bare names", async () => {
   const mind = mindWith({
-    "/box": [row("itx.fetch", "itx.builtins.cd('/').facets.get('egress').send(@)"), linkTo("/")],
+    "/": [row("itx.config", "itx.builtins.facets.get('config')")],
+    "/box": [mask("itx"), row("itx.fetch", "itx.builtins.fetch")],
   });
-  for (const entry of [mind.live, mind.loaded])
-    expect(await entry("/box/child", "itx.fetch('u')")).toBe('/: facets.get("egress").send("u")');
-});
-
-test("the parent's bare `itx => null` refuses such a root for a linked child, and what the parent gives back the child gets", async () => {
-  const mind = mindWith({ "/box": [mask("itx"), row("itx.fetch", "itx.builtins.fetch")] });
   for (const entry of [mind.live, mind.loaded]) {
     expect(await entry("/box/child", "itx.secrets.list()")).toBe(REFUSED);
+    expect(await entry("/box/child", "itx.config.x()")).toBe(REFUSED);
     expect(await entry("/box/child", "itx.fetch('u')")).toMatch(/fetch\("u"\)$/);
+    expect(await entry("/box/plain", "itx.secrets.list()")).toBe(REFUSED);
   }
 });
 

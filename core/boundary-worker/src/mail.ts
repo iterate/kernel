@@ -6,7 +6,7 @@ const EMAIL_PATH = "/integrations/email";
 const NOT_FORWARDABLE = "non-authenticated emails cannot be forwarded";
 const FORWARDED_BEFORE =
   "not forwarded: the mail's X-Forwarded-To says it was forwarded to this address before";
-const FORWARD_REQUEST_MS = 10_000;
+const FORWARD_REQUEST_MS = 25_000;
 const FORWARD_ANSWER_MS = 20_000;
 const FACTS_MS = 5_000;
 

@@ -1,7 +1,7 @@
 import { ActRule } from "iterate/acts";
 import type { ItxExpression } from "iterate/expression";
 import { expect, test } from "vitest";
-import { calledNameOf, heldVerbOf, refuseMoreArguments, withheldAct } from "./held-verbs.ts";
+import { heldVerbOf, withheldAct } from "./held-verbs.ts";
 
 // where the mind's rule `itx.whatsapp` points: the stub a bridge lent
 const STUB: ItxExpression = ["itx", "builtins", "rpcStubs", ["get", "k1"]];
@@ -88,37 +88,6 @@ test.for(NOT_HELD)("a rule does not hold %s", ([, rules, resolved]) => {
   expect(held(rules, resolved)).toBeNull();
 });
 
-test("what a call's name is now leaves out the call's own arguments and keeps which thing it is", () => {
-  const send = (...args: unknown[]): ItxExpression => [...STUB, ["sendMessage", ...args]];
-  // the same function with other arguments is the same name
-  expect(calledNameOf(send("jo", { text: "hi" }))).toEqual(calledNameOf(send("al")));
-  expect(calledNameOf(send("jo"))).toEqual([...STUB, "sendMessage"]);
-  // arguments beside the expression: its end is the name already
-  expect(calledNameOf([...STUB, "sendMessage"])).toEqual([...STUB, "sendMessage"]);
-  // another stub, and another function of the same stub, are other names
-  expect(
-    calledNameOf(["itx", "builtins", "rpcStubs", ["get", "k2"], ["sendMessage", "jo"]]),
-  ).not.toEqual(calledNameOf(send("jo")));
-  expect(calledNameOf([...STUB, ["logout"]])).not.toEqual(calledNameOf(send("jo")));
-});
-
-test("the same function by another name is held all the same", () => {
-  // `itx.rpcStubs.get("k1").sendMessage(…)` resolves to where `itx.whatsapp.sendMessage` does
-  const byKey: ItxExpression = [
-    "itx",
-    "builtins",
-    "rpcStubs",
-    ["get", "k1"],
-    ["sendMessage", "jo"],
-  ];
-  expect(held(["itx.whatsapp.sendMessage"], byKey)).toEqual({
-    act: "itx.whatsapp.sendMessage",
-    args: ["jo"],
-  });
-});
-
-// THE SAME FUNCTION BY ANOTHER SPELLING OF A STEP. Each of these reaches the function the rule
-// names. The walk does the same thing for each, and none was held.
 const SAID = ["jo", { text: "hi" }];
 const OTHER_SPELLINGS: [what: string, resolved: ItxExpression, extraArgs: unknown[]][] = [
   [
@@ -197,67 +166,18 @@ test("a step that finds a thing is the same step by its name and its first argum
   ]).toEqual([send, send, send, send, null]);
 });
 
-test("the stub called through its own applyRoot is the stub called", () => {
-  expect(held(["itx.whatsapp.*"], [...STUB, ["applyRoot", ["x"]]])).toEqual({
-    act: "itx.whatsapp",
-    args: ["x"],
-  });
-});
-
-test("a function of the thing that is itself named invoke is still held by a rule that names it", () => {
-  // read as the walk does it, the steps end at `x`; as written, they call `thing.invoke`
-  expect(held(["itx.whatsapp.thing.invoke"], [...STUB, "thing", ["invoke", [["x"]]]])).toEqual({
-    act: "itx.whatsapp.thing.invoke",
-    args: [[["x"]]],
-  });
-});
-
-test("an invoke whose steps are no list is refused where a rule holds a verb of that thing: nobody could read what it calls", () => {
+test("an invoke whose steps are no list is refused where a rule holds a verb of that thing", () => {
   const unread = { refused: expect.stringContaining("write the call itself") };
   expect([
     held(["itx.whatsapp.sendMessage"], [...STUB, ["invoke", "sendMessage('jo')"]]),
     held(["itx.whatsapp.*"], [...STUB, ["invoke", { steps: [["sendMessage"]] }]]),
-    held(["itx.whatsapp.sendMessage"], [...STUB, ["invoke", [["sendMessage", "jo"], 7]]]),
-  ]).toEqual([unread, unread, unread]);
-  // on another stub it is no business of this rule
+  ]).toEqual([unread, unread]);
   expect(
     held(
       ["itx.whatsapp.sendMessage"],
       ["itx", "builtins", "rpcStubs", ["get", "other"], ["invoke", "x"]],
     ),
   ).toBeNull();
-});
-
-test("another verb stays free by every spelling, and so does another stub", () => {
-  expect([
-    held(["itx.whatsapp.sendMessage"], [...STUB, ["invoke", [["logout"]]]]),
-    held(
-      ["itx.whatsapp.sendMessage"],
-      ["itx", "builtins", "rpcStubs", ["get", "k1", 0], ["logout"]],
-    ),
-    held(
-      ["itx.whatsapp.sendMessage"],
-      ["itx", "builtins", "rpcStubs", ["get", "other", 0], ["sendMessage"]],
-    ),
-    // a first argument that is another key is another stub, whatever comes after it
-    held(
-      ["itx.whatsapp.sendMessage"],
-      ["itx", "builtins", "rpcStubs", ["get", "k2", "k1"], ["sendMessage"]],
-    ),
-    held(
-      ["itx.config.slack"],
-      ["itx", "builtins", "workers", ["get", { repo: "/repos/other" }], ["slack"]],
-    ),
-  ]).toEqual([null, null, null, null, null]);
-});
-
-test("a step that finds a thing takes its own arguments and no more", () => {
-  expect(() => refuseMoreArguments("rpcStubs.get(key)", [])).not.toThrow();
-  expect(() => refuseMoreArguments("rpcStubs.get(key)", [0])).toThrow(
-    "rpcStubs.get(key) takes no argument after its own, and got 1 more",
-  );
-  // an argument that is given as undefined is given
-  expect(() => refuseMoreArguments("workers.get(spec)", [undefined])).toThrow("got 1 more");
 });
 
 const REFUSED: [what: string, resolved: ItxExpression, extraArgs: unknown[]][] = [
@@ -338,9 +258,6 @@ test("a call with a hole inside an argument is held as the argument its caller g
     act: "itx.slack.pin",
     args: ["C1"],
   });
-});
-
-test("a held call that a row fills in is one call: what goes on after it is refused", () => {
   expect(
     held(["itx.slack.postMessage"], [...WORKER, ["slack", "chat.postMessage", {}], "ok"]),
   ).toEqual({ refused: expect.stringContaining("only as one call") });

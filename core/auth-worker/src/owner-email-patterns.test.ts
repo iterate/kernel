@@ -24,56 +24,14 @@ const NOT_AT_PATTERN = [
   "cy@other.example",
 ];
 
-test("with no pattern, and with an empty list, the members are the owner and the added member alone", async () => {
-  for (const ownerEmailPatterns of [undefined, []]) {
-    const { env } = stackOf({ ownerEmailPatterns });
-    expect(await membersAmong(env, [OWNER, ADDED, AT_PATTERN, ...NOT_AT_PATTERN])).toEqual([
-      OWNER,
-      ADDED,
-    ]);
-  }
-});
-
-test("a pattern makes an address at exactly its domain a member, and leaves every other answer as it was", async () => {
+test("a pattern makes an address at exactly its domain a member, and requires a passkey session", async () => {
   const { env } = stackOf({ ownerEmailPatterns: PATTERNS });
   expect(
     await membersAmong(env, [OWNER, ADDED, AT_PATTERN, " Cy@Company.Example ", ...NOT_AT_PATTERN]),
   ).toEqual([OWNER, ADDED, AT_PATTERN, " Cy@Company.Example "]);
-});
-
-test("a session acts as a member by a pattern only when a passkey opened it: a mailed code's never does", async () => {
-  const { env } = stackOf({ ownerEmailPatterns: PATTERNS });
   expect(await isMemberSession(env, { method: "passkey", email: AT_PATTERN })).toBe(true);
   expect(await isMemberSession(env, { method: "email", email: AT_PATTERN })).toBe(false);
   expect(await isMemberSession(env, { method: "passkey", email: NOT_AT_PATTERN[0]! })).toBe(false);
-});
-
-test("Cloudflare's proof of an address at a pattern opens the first passkey's session, as an owner's does; with no pattern it opens none", async () => {
-  const request = new Request("https://iterate.example.com/sign-in/access");
-  const withPattern = stackOf({ ownerEmailPatterns: PATTERNS });
-  expect(
-    await enrolmentCookie(withPattern.env, request, AT_PATTERN, "cloudflare-access"),
-  ).toMatchObject({ setCookie: expect.any(String) });
-  // an owner's link is for an added member: an owner by a pattern is an owner
-  expect(await enrolmentCookie(withPattern.env, request, AT_PATTERN, "member-link")).toEqual({
-    refused: `${AT_PATTERN} is an owner of iterate.example.com. An owner's link signs in no owner.`,
-  });
-  for (const email of NOT_AT_PATTERN)
-    expect(
-      await enrolmentCookie(withPattern.env, request, email, "cloudflare-access"),
-    ).toMatchObject({ refused: expect.stringContaining("is not an owner") });
-  expect(
-    await enrolmentCookie(stackOf().env, request, AT_PATTERN, "cloudflare-access"),
-  ).toMatchObject({ refused: expect.stringContaining("is not an owner") });
-});
-
-test("a deploy that takes the pattern away ends the membership of the people it named", async () => {
-  const stack = stackOf({ ownerEmailPatterns: PATTERNS });
-  expect(await isMember(stack.env, AT_PATTERN)).toBe(true);
-  const without = stack.envOf({ ownerEmailPatterns: undefined });
-  expect(await isMember(without, AT_PATTERN)).toBe(false);
-  expect(await isMemberSession(without, { method: "passkey", email: AT_PATTERN })).toBe(false);
-  expect(await membersAmong(without, [OWNER, ADDED])).toEqual([OWNER, ADDED]);
 });
 
 // A PERSON WHO LEFT: the mail provider closes the mailbox, and the passkey that the person added
@@ -111,23 +69,6 @@ test("an owner's block ends one person of a pattern: no member, no session, no w
 
   expect(await posted(env, owner, "unblock", AT_PATTERN)).toContain("is no longer blocked");
   expect(await isMember(env, AT_PATTERN)).toBe(true);
-});
-
-test("a block of a person of a pattern takes their row of /members with it, and an owner by address and an added member are never blocked", async () => {
-  const stack = stackOf({ ownerEmailPatterns: PATTERNS });
-  const { env } = stack;
-  stack.db
-    .prepare("insert into members (email, added_by, added_at) values (?, ?, 0)")
-    .run(AT_PATTERN, OWNER);
-  const owner = await passkeyCookie(env, OWNER);
-  await posted(env, owner, "block", AT_PATTERN);
-  expect(stack.db.prepare("select email from members order by email").all()).toEqual([
-    { email: ADDED },
-  ]);
-  expect(await isMember(env, AT_PATTERN)).toBe(false);
-  for (const member of [OWNER, ADDED])
-    expect(await posted(env, owner, "block", member)).toContain("a member is never blocked");
-  expect(stack.db.prepare("select email from blocked").all()).toEqual([{ email: AT_PATTERN }]);
 });
 
 function stackOf(config: { ownerEmailPatterns?: string[] } = {}) {

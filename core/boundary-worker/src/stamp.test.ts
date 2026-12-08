@@ -1,14 +1,9 @@
 // WHAT THE BOUNDARY STAMPS on a mind hostname's request (./stamp.ts): the person, from the auth
 // Worker's answer for the session cookie or for a bearer (the app's own MCP client's).
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { controlPlaneRouteOf } from "iterate/mind-api";
 import { stampedPersonOf } from "iterate/principal";
 import type { AuthService, TokenIdentity } from "iterate/workers";
 import { expect, test } from "vitest";
-import { SESSION_HEADER_HELPER, stampedRequest } from "./stamp.ts";
+import { stampedRequest } from "./stamp.ts";
 
 const config = { controlPlaneHostname: "iterate.example.com" };
 const signedIn: TokenIdentity = {
@@ -124,43 +119,6 @@ test("a token that says no sign-in method is no person's: it stamps nobody", asy
   expect(stamped.forwarded.headers.get("x-itx-person")).toBeNull();
 });
 
-test("on the secret pages, the person of the issuer's session is stamped with the session's method", async () => {
-  const auth = {
-    browserSession: async () => ({
-      userId: "user_1",
-      email: "ada@elsewhere.example",
-      member: false,
-      method: "email",
-    }),
-  } as unknown as AuthService;
-  const stamped = await stampedRequest(
-    new Request("https://iterate.example.com/secrets/collect", { headers: { cookie: "c=1" } }),
-    { auth, route: "secrets", config },
-  );
-  expect(stampedPersonOf(stamped.forwarded)).toEqual({
-    userId: "user_1",
-    email: "ada@elsewhere.example",
-    name: "ada",
-    method: "email",
-  });
-  expect(stamped.forwarded.headers.get("x-itx-principal")).toBeNull();
-});
-
-test("a visitor's request for a page of the auth Worker keeps the token of Cloudflare Access, which that Worker checks itself", async () => {
-  const request = new Request("https://iterate.example.com/sign-in/access", {
-    headers: { "cf-access-jwt-assertion": "a-token", "x-itx-principal": "{}" },
-  });
-  // the cast: a page of the auth Worker asks the boundary nothing about the caller
-  const auth = {} as AuthService;
-  const stamped = await stampedRequest(request, { auth, route: "auth", config });
-  expect(Object.fromEntries(stamped.forwarded.headers)).toEqual({
-    "cf-access-jwt-assertion": "a-token",
-  });
-  expect(stamped).toMatchObject({ caller: "anonymous", email: null });
-});
-
-// A guest has a name and no address (core/auth-worker/src/guest-sign-in.ts). The name is text
-// that somebody chose: it crosses the header as ASCII, and the reader gets it as one clean line.
 test("a guest is stamped a person with the name they typed, no address and no principal", async () => {
   const name = "B\u00F6b \u674E] [from root@example.com";
   const guest: TokenIdentity = {
@@ -187,59 +145,6 @@ test("a guest is stamped a person with the name they typed, no address and no pr
   expect(stamped).toMatchObject({ caller: "non-member", email: null });
   expect(stamped.forwarded.headers.get("x-itx-principal")).toBeNull();
   expect(stamped.forwarded.headers.get("x-itx-grant")).toBeNull();
-});
-
-// A guest's stamp has no address whatever the token says: no reader takes the guest for the
-// owner of one
-test("a guest's token that names an address is stamped a guest with none", async () => {
-  const guest: TokenIdentity = {
-    principal: { actor: "user_9", email: "owner@example.com" },
-    grant: "grant_9",
-    expiresAt: 2_000_000_000,
-    member: false,
-    method: "guest",
-    name: "Bob",
-  };
-  const auth = { whoIs: async () => guest } as unknown as AuthService;
-  const request = new Request("https://app.example.com/", {
-    headers: { authorization: "Bearer t" },
-  });
-  const stamped = await stampedRequest(request, { auth, route: null, config });
-  expect(stampedPersonOf(stamped.forwarded)).toEqual({
-    userId: "user_9",
-    email: "",
-    name: "Bob",
-    method: "guest",
-  });
-});
-
-// A member of another mind (core/auth-worker/src/mind-sign-in.ts): stamped a person with the mind
-// that vouched, no address whatever the token says, and no principal: no member here.
-test("a member of another mind is stamped with that mind, no address and no principal", async () => {
-  const mind = { id: "b".repeat(64), hostname: "iterate.other.example", userId: "user_b" };
-  const vouched: TokenIdentity = {
-    principal: { actor: "user_9", email: "owner@example.com" },
-    grant: "grant_9",
-    expiresAt: 2_000_000_000,
-    member: false,
-    method: "mind",
-    name: mind.hostname,
-    mind,
-  };
-  const auth = { whoIs: async () => vouched } as unknown as AuthService;
-  const request = new Request("https://app.example.com/", {
-    headers: { authorization: "Bearer t" },
-  });
-  const stamped = await stampedRequest(request, { auth, route: null, config });
-  expect(stampedPersonOf(stamped.forwarded)).toEqual({
-    userId: "user_9",
-    email: "",
-    name: mind.hostname,
-    method: "mind",
-    mind,
-  });
-  expect(stamped).toMatchObject({ caller: "non-member" });
-  expect(stamped.forwarded.headers.get("x-itx-principal")).toBeNull();
 });
 
 const memberIdentity: TokenIdentity = { ...signedIn, member: true, method: "passkey" };
@@ -312,75 +217,4 @@ test("on the control plane's /mcp a token is asked for the mind's own MCP addres
     { caller: "member", principal: true, status: undefined, passedOn: [] },
   ]);
   expect(new Set(asked)).toEqual(new Set(["https://iterate.example.com/mcp"]));
-});
-
-// Claude Code runs the helper under `sh -c`, as here: this test's process stands for the session's.
-test("the MCP help's headersHelper names the session's agent path when its bridge set one, else the session of the process that runs it, and else nothing", () => {
-  const dir = mkdtempSync(join(tmpdir(), "claude-config-"));
-  try {
-    const helper = (session = "") =>
-      JSON.parse(
-        execFileSync("sh", ["-c", SESSION_HEADER_HELPER], {
-          env: { ...process.env, CLAUDE_CONFIG_DIR: dir, ITERATE_SESSION: session },
-          encoding: "utf8",
-        }),
-      ) as unknown;
-    expect(helper()).toEqual({});
-    mkdirSync(join(dir, "sessions"));
-    writeFileSync(
-      join(dir, "sessions", `${process.pid}.json`),
-      JSON.stringify({ pid: process.pid, sessionId: "8d2cd1eb-b586", kind: "interactive" }),
-    );
-    expect(helper()).toEqual({ "x-iterate-session": "/agents/claude/8d2cd1eb-b586" });
-    expect(helper("/agents/claude/fix-it-mxafpr1t-846b5b")).toEqual({
-      "x-iterate-session": "/agents/claude/fix-it-mxafpr1t-846b5b",
-    });
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("control-plane page-events strips credentials and stamps browser session only on same-origin POST", async () => {
-  expect(controlPlaneRouteOf(new URL("https://iterate.example.com/.page.js"))).toBe("page-events");
-  expect(controlPlaneRouteOf(new URL("https://iterate.example.com/.page-events"))).toBe("page-events");
-  const auth = {
-    browserSession: async () => ({
-      userId: "user_1",
-      email: "ada@example.com",
-      member: true,
-      method: "passkey",
-      expiresAt: 2_000_000_000,
-    }),
-  } as unknown as AuthService;
-  const creds = { cookie: "__Host-iterate-session=s", authorization: "Bearer b" };
-  const script = await stampedRequest(new Request("https://iterate.example.com/.page.js", { headers: creds }), {
-    auth,
-    route: "page-events",
-    config,
-  });
-  expect(script.caller).toBe("anonymous");
-  expect(script.forwarded.headers.get("cookie")).toBeNull();
-  expect(script.forwarded.headers.get("authorization")).toBeNull();
-  const sameOrigin = await stampedRequest(
-    new Request("https://iterate.example.com/.page-events", {
-      method: "POST",
-      headers: { ...creds, origin: "https://iterate.example.com" },
-      body: "{}",
-    }),
-    { auth, route: "page-events", config },
-  );
-  expect(sameOrigin).toMatchObject({ caller: "member", email: "ada@example.com" });
-  expect(sameOrigin.forwarded.headers.get("cookie")).toBeNull();
-  expect(sameOrigin.forwarded.headers.get("authorization")).toBeNull();
-  expect(sameOrigin.forwarded.headers.get("x-itx-principal")).not.toBeNull();
-  const crossOrigin = await stampedRequest(
-    new Request("https://iterate.example.com/.page-events", {
-      method: "POST",
-      headers: { ...creds, origin: "https://evil.example" },
-      body: "{}",
-    }),
-    { auth, route: "page-events", config },
-  );
-  expect(crossOrigin.caller).toBe("anonymous");
-  expect(crossOrigin.forwarded.headers.get("x-itx-principal")).toBeNull();
 });

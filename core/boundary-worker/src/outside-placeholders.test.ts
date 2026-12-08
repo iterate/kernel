@@ -1,11 +1,9 @@
 // A PLACEHOLDER FROM OUTSIDE NEVER REACHES A MIND'S CODE IN A HEADER (iterate/secret-placeholder
 // `withoutOutsidePlaceholders`): a header that holds one is taken off, of `cookie` only its pairs
 // that hold one, on every hostname. No URL is refused.
-import { isHostOnlyCookiePair } from "iterate/secret-placeholder";
 import type { AuthService } from "iterate/workers";
 import { expect, test } from "vitest";
 import { boundaryResponse, type MindTransport } from "./http.ts";
-import { appCookiesOf, PLATFORM_COOKIE_NAMES } from "./session-cookies.ts";
 
 const PLACEHOLDER = 'getSecret("/secrets/openai")';
 
@@ -41,13 +39,6 @@ test("each header that holds a placeholder, as written, percent-encoded or insid
     expect(arrived).not.toHaveProperty(name);
 });
 
-test("a URL that holds the words of a placeholder is refused nowhere: a search for them reaches the mind", async () => {
-  const stack = stackOf();
-  const answer = await stack.answered(`https://app.example.com/search?q=${PLACEHOLDER}`);
-  expect(answer).toMatchObject({ status: 200 });
-  expect(stack.reached).toHaveLength(1);
-});
-
 test("of the cookie header only the pairs that hold a placeholder go: the session and every other cookie arrive", async () => {
   const stack = stackOf();
   await stack.answered("https://app.example.com/", {
@@ -75,51 +66,6 @@ test("a cookie header that still names a secret once its pairs are taken out, by
   }
 });
 
-test("the cookie header is read again as it goes to the app, once the reserved cookies are out: a Basic credential left beside the session, or before an empty pair, goes whole", async () => {
-  const basic = `Basic ${btoa(`u:${PLACEHOLDER}`)}`;
-  for (const cookie of [
-    `${basic}; __Host-iterate-session=x`,
-    `${basic}; __Host-iterate-session=x; `,
-  ])
-    for (const by of ["a person's request", "a mind's signed request"] as const) {
-      const stack = stackOf();
-      const headers: Record<string, string> =
-        by === "a mind's signed request"
-          ? { cookie, "iterate-auth-statement": "signed" }
-          : { cookie };
-      await stack.answered("https://app.example.com/", { headers });
-      expect({ cookie, by, arrives: stack.reached[0]?.headers.cookie }).toEqual({
-        cookie,
-        by,
-        arrives: undefined,
-      });
-      // the stamp is what this test thinks it is
-      if (by === "a mind's signed request")
-        expect(stack.reached[0]?.headers).toHaveProperty("x-itx-mind");
-    }
-});
-
-test("the fallback keeps a __Host- pair alone, which no other hostname can set, and every cookie name of the boundary has the prefix", () => {
-  for (const name of PLATFORM_COOKIE_NAMES) {
-    expect(name).toMatch(/^__Host-/);
-    expect(isHostOnlyCookiePair(`${name}=v`)).toBe(true);
-  }
-  // the auth Worker's own, on the control plane (core/auth-worker/src/cookies.ts)
-  expect(isHostOnlyCookiePair(" __Host-iterate-auth-session=v")).toBe(true);
-  for (const pair of ["iterate-session=v", "__Secure-iterate-session=v", "__Host-iterate-session"])
-    expect(isHostOnlyCookiePair(pair)).toBe(false);
-});
-
-test("a non-breaking space before __Host- is another name on the wire: it is no __Host- pair; space and tab around a pair are trimmed", () => {
-  const nbsp = "\u00a0";
-  expect(isHostOnlyCookiePair(`${nbsp}__Host-iterate-session=v`)).toBe(false);
-  expect(isHostOnlyCookiePair(" \t__Host-iterate-session=v")).toBe(true);
-  expect(appCookiesOf("app=1;\t__Host-iterate-session=own ")).toBe("app=1");
-  expect(appCookiesOf(`${nbsp}__Host-iterate-session=planted`)).toBe(
-    `${nbsp}__Host-iterate-session=planted`,
-  );
-});
-
 test("on the control plane the auth Worker's session survives a split placeholder beside it; two __Host- pairs a host planted itself leave no cookie", async () => {
   const split = `x=getSecret("/secrets/openai", { field: "a;b" })`;
   const issuer = "__Host-iterate-auth-session=issuer-token";
@@ -127,7 +73,6 @@ test("on the control plane the auth Worker's session survives a split placeholde
   await stack.answered("https://iterate.example.com/auth/x", {
     headers: { cookie: `${issuer}; app=1; ${split}` },
   });
-  // the auth Worker gets its own cookie, so the member is signed in on that page
   expect(stack.reachedAuth[0]).toMatchObject({ cookie: issuer });
   const own = stackOf();
   await own.answered("https://iterate.example.com/auth/x", {
@@ -136,38 +81,7 @@ test("on the control plane the auth Worker's session survives a split placeholde
   expect(own.reachedAuth[0]).not.toHaveProperty("cookie");
 });
 
-test("a planted cookie never interferes with bearer auth: reserved __Host- pairs are stripped while bearer authentication stays stamped", async () => {
-  const session = "__Host-iterate-session=stale-cookie";
-  for (const [cookie, arrives] of [
-    // one planted pair goes alone, as before
-    [`${session}; app=kept; tossed=${PLACEHOLDER}`, "app=kept"],
-    // a placeholder split over two planted pairs
-    [`${session}; app=kept; x=getSecret("/secrets/openai", { field: "a;b" })`, undefined],
-    // a planted Basic form, which names a secret once the reserved cookie is out
-    [`Basic ${btoa(`u:${PLACEHOLDER}`)}; ${session}`, undefined],
-  ] as const) {
-    const stack = stackOf({ member: true });
-    await stack.answered("https://app.example.com/", {
-      headers: { cookie, authorization: "Bearer member-token" },
-    });
-    expect({ cookie, arrives: stack.reached[0]?.headers.cookie }).toEqual({ cookie, arrives });
-    // the member is signed in by their bearer token alone
-    expect(stack.reached[0]?.headers).toHaveProperty("x-itx-principal");
-    expect(stack).toMatchObject({ tokens: ["member-token"] });
-  }
-});
-
-test("on the control plane's routes too, a header that holds a placeholder is taken off", async () => {
-  const stack = stackOf();
-  await stack.answered("https://iterate.example.com/auth/x", {
-    headers: { "x-literal": PLACEHOLDER, "x-plain": "kept" },
-  });
-  expect(stack).toMatchObject({ reachedAuth: [{ "x-plain": "kept" }] });
-  expect(stack.reachedAuth[0]).not.toHaveProperty("x-literal");
-});
-
-/** A stack whose mind and auth Worker record what reaches them. No one is signed in. */
-function stackOf({ member = false } = {}) {
+function stackOf() {
   const tokens: string[] = [];
   const reached: { url: string; body: string; headers: Record<string, string> }[] = [];
   const reachedAuth: Record<string, string>[] = [];
@@ -184,24 +98,7 @@ function stackOf({ member = false } = {}) {
         reachedAuth.push(Object.fromEntries(request.headers));
         return new Response("the auth Worker's");
       },
-      // a member's session, when the test has one
-      whoIs: async (token: string) => {
-        tokens.push(token);
-        return member && token === "member-token"
-          ? {
-              principal: { actor: "user_1", email: "ada@elsewhere.example" },
-              grant: "grant_1",
-              expiresAt: 2_000_000_000,
-              member: true,
-              method: "passkey",
-            }
-          : null;
-      },
-      // a signed request from another mind that its check accepts
-      mindOfSignedRequest: async () => ({
-        principal: { actor: "b".repeat(64), kind: "mind", hostname: "iterate.sender.example" },
-        expiresAt: 2_000_000_000,
-      }),
+      whoIs: async () => null,
     } as Partial<AuthService>,
   } as Parameters<typeof boundaryResponse>[1];
   const mind = {

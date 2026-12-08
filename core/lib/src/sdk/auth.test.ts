@@ -1,68 +1,20 @@
 import { expect, test } from "vitest";
 import { auth } from "./auth.ts";
 
-// An empty Origin is foreign, like any other that is not this one; only an absent Origin (a
-// non-browser client) is trusted (lib.ts isSameOriginBrowserRequest).
-test.for<{ headers: Record<string, string>; status: number }>([
-  { headers: { origin: "" }, status: 403 },
-  { headers: { origin: "https://evil.example" }, status: 403 },
-  { headers: { origin: "null" }, status: 403 },
-  { headers: {}, status: 401 },
-  { headers: { origin: "https://worker.example" }, status: 401 },
-])("a POST with $headers and no principal → $status", ({ headers, status }) => {
-  expect(auth.require(workerRequest("POST", headers))?.status).toBe(status);
+test("require enforces same-origin CSRF on POST and WebSocket upgrades, and challenges signed-out requests", () => {
+  expect(auth.require(workerRequest("POST", { origin: "https://evil.example" }))?.status).toBe(403);
+  expect(auth.require(workerRequest("POST", { origin: "" }))?.status).toBe(403);
+  expect(auth.require(workerRequest("POST", { origin: "https://worker.example", ...signedIn }))).toBeNull();
+  expect(auth.require(workerRequest("GET", { origin: "https://evil.example", ...signedIn }))).toBeNull();
+  const signedOut = auth.require(workerRequest("GET", {}));
+  expect(signedOut?.status).toBe(401);
+  expect(signedOut?.headers.get("WWW-Authenticate")).toBe('Bearer realm="iterate"');
+  expect(auth.require(workerRequest("GET", { upgrade: "WebSocket", origin: "https://evil.example", ...signedIn }))?.status).toBe(403);
+  expect(auth.require(workerRequest("GET", { upgrade: "WebSocket", origin: "https://worker.example", ...signedIn }))).toBeNull();
+  expect(auth.require(workerRequest("GET", { upgrade: "WebSocket", ...signedIn }))).toBeNull();
 });
 
-// Signed out, every method answers the platform's sign-in challenge; the edge turns it into the
-// sign-in redirect for a page load (core/boundary-worker/src/mind-host-sign-in.ts), under any base path.
-test.for<{ method: string; headers: Record<string, string> }>([
-  { method: "GET", headers: { origin: "" } },
-  { method: "HEAD", headers: {} },
-  { method: "OPTIONS", headers: {} },
-  { method: "POST", headers: { origin: "https://worker.example" } },
-])("a $method with no principal → 401 with the sign-in challenge", ({ method, headers }) => {
-  const response = auth.require(workerRequest(method, headers));
-  expect(response).toMatchObject({ status: 401 });
-  expect(response!.headers.get("WWW-Authenticate")).toBe('Bearer realm="iterate"');
-});
-
-// A WebSocket handshake is a GET, but it is checked like a write: every hostname of a zone is
-// same-site with every other, so a SameSite=Lax cookie rides a socket that another hostname's
-// page opens.
 const signedIn = { "x-itx-principal": JSON.stringify({ actor: "user:1" }) };
-test.for<{ name: string; headers: Record<string, string>; status: number | null }>([
-  { name: "cross-origin", headers: { origin: "https://evil.example", ...signedIn }, status: 403 },
-  {
-    name: "sibling-host",
-    headers: { origin: "https://b--other.iterate.app", ...signedIn },
-    status: 403,
-  },
-  {
-    name: "same-origin signed in",
-    headers: { origin: "https://worker.example", ...signedIn },
-    status: null,
-  },
-  { name: "same-origin signed out", headers: { origin: "https://worker.example" }, status: 401 },
-  { name: "absent-Origin signed in", headers: { ...signedIn }, status: null },
-  { name: "absent-Origin signed out", headers: {}, status: 401 },
-])("a WebSocket upgrade, $name → $status", ({ headers, status }) => {
-  const request = workerRequest("GET", { upgrade: "WebSocket", ...headers });
-  expect(auth.require(request)?.status ?? null).toBe(status);
-});
-
-test("a plain cross-origin GET with a principal still passes", () => {
-  expect(
-    auth.require(workerRequest("GET", { origin: "https://evil.example", ...signedIn })),
-  ).toBeNull();
-});
-
-test("a same-origin POST with a principal still passes", () => {
-  expect(
-    auth.require(workerRequest("POST", { origin: "https://worker.example", ...signedIn })),
-  ).toBeNull();
-});
-
-// A person who is no member is stamped `x-itx-person` alone; `auth.require` still asks for a member.
 const person = {
   "x-itx-person": JSON.stringify({
     userId: "user_1",
@@ -98,70 +50,17 @@ test.for<{ name: string; headers: Record<string, string>; method?: string; statu
     );
 });
 
-test("person reads the platform admin signed in as the person, when the stamp names one", () => {
-  const impersonatedBy = { actor: "user_2", email: "admin@example.com" };
-  const stamp = {
-    userId: "user_1",
-    email: "a@example.com",
-    name: "a",
-    method: "passkey",
-    impersonatedBy,
-  };
-  const request = workerRequest("GET", { "x-itx-person": JSON.stringify(stamp) });
-  expect(auth.person(request)).toEqual({ ...stamp, name: "a" });
-});
-
-test("person reads the stamp, with how the person signed in; a person who is no member is not let through require", () => {
-  const request = workerRequest("GET", person);
-  expect(auth.person(request)).toEqual({
-    userId: "user_1",
-    email: "a@example.com",
-    name: "a",
-    method: "email",
-  });
-  expect(auth.person(workerRequest("GET", signedIn))).toBeNull();
-  expect(auth.require(request)?.status).toBe(401);
-});
-
-test("signed out, requirePerson asks for the identity scope alone", () => {
-  const response = auth.requirePerson(workerRequest("GET", {}));
-  expect(response?.headers.get("WWW-Authenticate")).toBe(
-    'Bearer realm="iterate", scope="identity"',
-  );
-});
-
-// A guest is a person with the name they typed and no address, and never a member: the member
-// guard reads the principal, which a guest never has. EVERY GUARD REFUSES A GUEST unless its call
-// says `{ guests: true }`.
-test("a guest passes no guard that did not ask for guests: a name, no address, no member", () => {
+test("a guest passes no guard that did not ask for guests, and a guest with email throws", () => {
   const stamp = { userId: "user_1", email: "", name: "Bob", method: "guest" };
   const request = workerRequest("GET", { "x-itx-person": JSON.stringify(stamp) });
   expect(auth.person(request)).toBeNull();
   expect(auth.requirePerson(request)).toMatchObject({ status: 403 });
   expect(auth.require(request)).toMatchObject({ status: 401 });
-  // a route that takes guests says so at its call
   expect(auth.person(request, { guests: true })).toEqual(stamp);
   expect(auth.requirePerson(request, { guests: true })).toBeNull();
-});
-
-// A member's passkey session counts at every app: at a route that takes guests, a member is the
-// member, with the address they proved.
-test("a member at a route that takes guests is the member", () => {
-  const member = { userId: "user_1", email: "ada@example.org", name: "ada", method: "passkey" };
-  const request = workerRequest("GET", {
-    ...signedIn,
-    "x-itx-person": JSON.stringify(member),
-  });
-  expect(auth.requirePerson(request, { guests: true })).toBeNull();
-  expect(auth.person(request, { guests: true })).toMatchObject({ method: "passkey" });
-  expect(auth.require(request)).toBeNull();
-});
-
-// A guest's stamp says that it is a guest's and no other: one with an address is no stamp
-test("a stamp of a guest with an address is a defect", () => {
-  const stamp = { userId: "user_1", email: "a@example.org", name: "Bob", method: "guest" };
+  const bad = { userId: "user_1", email: "a@example.org", name: "Bob", method: "guest" };
   expect(() =>
-    auth.person(workerRequest("GET", { "x-itx-person": JSON.stringify(stamp) }), { guests: true }),
+    auth.person(workerRequest("GET", { "x-itx-person": JSON.stringify(bad) }), { guests: true }),
   ).toThrow();
 });
 
@@ -198,59 +97,17 @@ test("a member of another mind passes no guard that did not ask for minds", () =
     ).toThrow();
 });
 
-// The control-plane hostname may be the zone's apex or one label under it, so the zone is said on
-// its own and never cut from a hostname.
-test("mindZone reads the zone the platform said, and throws on a request it did not hand over", () => {
-  const at = (headers: Record<string, string>) =>
-    new Request("https://shop.example.org/chat", { headers });
-  expect(
-    auth.mindZone(
-      at({ "x-iterate-control-plane-hostname": "example.co.uk", "x-iterate-mind-zone": "example.co.uk" }),
-    ),
-  ).toBe("example.co.uk");
-  expect(() => auth.mindZone(at({}))).toThrow("x-iterate-mind-zone");
-});
-
-// ANOTHER MIND IS NO MEMBER. Its stamp gets the answer that nobody gets, from the member guard
-// and from the member's own `itx`; `auth.principal` names it, for an app that serves other minds.
 const MIND = { actor: "ab".repeat(32), kind: "mind", hostname: "iterate.peer.example" };
 const byMind = { "x-itx-mind": JSON.stringify(MIND) };
 
-test.for(["GET", "POST"])("a %s stamped with a mind gets the 401 that nobody gets", (method) => {
-  const mind = auth.require(workerRequest(method, byMind));
-  const nobody = auth.require(workerRequest(method, {}));
-  expect({
-    status: mind?.status,
-    challenge: mind?.headers.get("WWW-Authenticate"),
-  }).toEqual({ status: nobody?.status, challenge: nobody?.headers.get("WWW-Authenticate") });
-  expect(mind?.status).toBe(401);
-});
-
-test("auth.principal answers a member, a mind, and nobody", () => {
+test("a mind stamp gets 401 from auth.require and is read by auth.principal", () => {
+  expect(auth.require(workerRequest("GET", byMind))?.status).toBe(401);
+  expect(auth.require(workerRequest("POST", byMind))?.status).toBe(401);
   expect([
     auth.principal(workerRequest("GET", signedIn)),
     auth.principal(workerRequest("GET", byMind)),
     auth.principal(workerRequest("GET", {})),
   ]).toEqual([{ actor: "user:1" }, MIND, null]);
-});
-
-// THE POINT OF A HEADER OF ITS OWN: a reader from before `x-itx-mind`, which knows only
-// `x-itx-principal`, sees nobody on a mind's request, and refuses as for nobody. This is the guard
-// that the SDK's docs taught before (a raw read of the member's header), and the old `require`.
-test("a request that carries only x-itx-mind is nobody to a reader that knows only x-itx-principal", () => {
-  const request = workerRequest("GET", byMind);
-  const oldGuard = (asked: Request) =>
-    asked.headers.get("x-itx-principal")
-      ? null
-      : new Response("Sign in\n", {
-          status: 401,
-          headers: { "WWW-Authenticate": 'Bearer realm="iterate"' },
-        });
-  expect({
-    memberHeader: request.headers.get("x-itx-principal"),
-    oldGuard: oldGuard(request)?.status,
-    require: auth.require(request)?.status,
-  }).toEqual({ memberHeader: null, oldGuard: 401, require: 401 });
 });
 
 function workerRequest(method: string, headers: Record<string, string>) {

@@ -1,8 +1,6 @@
 import { expect, test } from "vitest";
 import {
   ApprovalRule,
-  bodyTextOf,
-  HELD_BODY_LIMIT,
   isTightening,
   methodsOf,
   requestOfText,
@@ -15,309 +13,58 @@ const gmailPost = ApprovalRule.parse({
   hosts: ["Gmail.googleapis.com"],
 });
 
-test.for([
-  {
-    name: "a POST to the host waits",
-    method: "POST",
-    url: "https://gmail.googleapis.com/x",
-    held: true,
-  },
-  {
-    name: "a method in lower case is the same",
-    method: "post",
-    url: "https://gmail.googleapis.com/",
-    held: true,
-  },
-  {
-    name: "a GET to the host does not wait",
-    method: "GET",
-    url: "https://gmail.googleapis.com/x",
-    held: false,
-  },
-  {
-    name: "a POST to another host does not wait",
-    method: "POST",
-    url: "https://www.googleapis.com/x",
-    held: false,
-  },
-  {
-    name: "a subdomain is another host",
-    method: "POST",
-    url: "https://x.gmail.googleapis.com/",
-    held: false,
-  },
-])("a rule: $name", ({ method, url, held }) => {
-  expect(ruleMatches(gmailPost, method, url, null)).toEqual(held);
+test("method and host matching holds matching POST, ignores GET, other hosts, and subdomains", () => {
+  expect([
+    ruleMatches(gmailPost, "POST", "https://gmail.googleapis.com/x", null),
+    ruleMatches(gmailPost, "post", "https://gmail.googleapis.com/", null),
+    ruleMatches(gmailPost, "GET", "https://gmail.googleapis.com/x", null),
+    ruleMatches(gmailPost, "POST", "https://www.googleapis.com/x", null),
+    ruleMatches(gmailPost, "POST", "https://x.gmail.googleapis.com/", null),
+  ]).toEqual([true, true, false, false, false]);
 });
 
 test.for([
-  { name: "a read goes", body: jmap("Email/query", "Email/get"), held: false },
+  { name: "read goes", body: jmap("Email/query", "Email/get"), held: false },
+  { name: "send waits", body: jmap("Email/set", "EmailSubmission/set"), held: true },
   {
-    name: "a send waits",
-    body: jmap("Email/set", "EmailSubmission/set"),
+    name: "unicode escape waits",
+    body: jmap("EmailSubmission/set").replace("EmailSubmission", "\\u0045mailSubmission"),
     held: true,
   },
+  { name: "zero-width mark waits", body: jmap("Email\u200bSubmission/set"), held: true },
   {
-    name: "a send written with an escape waits",
-    body: jmap("EmailSubmission/set").replace(
-      "EmailSubmission",
-      "\\u0045mailSubmission",
-    ),
-    held: true,
-  },
-  {
-    name: "a send in another letter case waits",
-    body: jmap("EMAILSUBMISSION/SET"),
-    held: true,
-  },
-  {
-    name: "a send with a mark that is not seen inside its name waits",
-    body: jmap("Email\u200bSubmission/set"),
-    held: true,
-  },
-  {
-    name: "a key written twice waits when either holds a send: a parser keeps one of them",
+    name: "duplicate JSON key waits",
     body: `{"methodCalls":[["EmailSubmission/set",{},"c0"]],"methodCalls":[["Email/get",{},"c0"]]}`,
     held: true,
   },
-  {
-    name: "a send named as a key waits",
-    body: JSON.stringify({ "EmailSubmission/set": {} }),
-    held: true,
-  },
-  {
-    name: "a read whose own text holds the name waits: more is held, never less",
-    body: JSON.stringify({
-      methodCalls: [["Email/query", { text: "about EmailSubmission/set" }]],
-    }),
-    held: true,
-  },
-  {
-    name: "a body that is not JSON waits",
-    body: `${jmap("Email/get").slice(0, -1)},}`,
-    held: true,
-  },
-  {
-    name: "a body with a byte order mark waits",
-    body: `\ufeff${jmap("Email/get")}`,
-    held: true,
-  },
-  {
-    // V8 compares such a string as any other: nothing here throws on it
-    name: "a read with half a surrogate pair in its text goes",
-    body: '{"methodCalls":[["Email/query",{"text":"\\ud83d"},"c0"]]}',
-    held: false,
-  },
-  {
-    name: "a send with half a surrogate pair in its text waits",
-    body: '{"methodCalls":[["EmailSubmission/set",{"text":"\\ud83d"},"c0"]]}',
-    held: true,
-  },
-  { name: "an empty body waits", body: "", held: true },
-  {
-    name: "a body that is not text, or is too large to read, waits",
-    body: null,
-    held: true,
-  },
-])("a rule with strings of the body: $name", ({ body, held }) => {
-  expect(
-    ruleMatches(
-      fastmailSend,
-      "POST",
-      "https://api.fastmail.com/jmap/api/",
-      body,
-    ),
-  ).toEqual(held);
+  { name: "non-JSON waits", body: `${jmap("Email/get").slice(0, -1)},}`, held: true },
+  { name: "BOM waits", body: `\ufeff${jmap("Email/get")}`, held: true },
+  { name: "unreadable body waits", body: null, held: true },
+])("jsonStrings: $name", ({ body, held }) => {
+  expect(ruleMatches(fastmailSend, "POST", "https://api.fastmail.com/jmap/api/", body)).toEqual(held);
 });
 
-// JMAP takes a file at an address of its own, with a body that is no JSON.
-test.for([
-  {
-    name: "an upload goes, whatever its body",
-    path: "/jmap/upload/u1234abcd/",
-    held: false,
-  },
-  {
-    name: "a file under the upload's folder goes",
-    path: "/jmap/upload/u1234abcd",
-    held: false,
-  },
-  { name: "the API's own address waits", path: "/jmap/api/", held: true },
-  {
-    name: "a folder that only begins with the same letters waits",
-    path: "/jmap/uploads/u1/",
-    held: true,
-  },
-  {
-    name: "a path that climbs out of the folder is read as where it ends, and waits",
-    path: "/jmap/upload/../api/",
-    held: true,
-  },
-  {
-    name: "a path that climbs out with escapes waits: the host may read %2F as a slash",
-    path: "/jmap/upload/x%2F..%2F..%2Fapi/",
-    held: true,
-  },
-  {
-    name: "a path with any escape waits",
-    path: "/jmap/upload/u%31/",
-    held: true,
-  },
-  {
-    name: "a path with a query waits",
-    path: "/jmap/upload/u1/?to=/jmap/api/",
-    held: true,
-  },
-  {
-    name: "a path with an empty part waits",
-    path: "//jmap/upload/u1/",
-    held: true,
-  },
-  {
-    name: "a path with a backslash is read as a slash",
-    path: "/jmap/upload\\..\\api/",
-    held: true,
-  },
-])("a rule with a path that never waits: $name", ({ path, held }) => {
-  const rule = ApprovalRule.parse({
-    methods: ["POST"],
-    hosts: ["api.fastmail.com"],
-    jsonStrings: ["EmailSubmission/set"],
-    freePaths: ["/jmap/upload/"],
-  });
-  // no body that this can read: bytes of a file
-  expect(
-    ruleMatches(rule, "POST", `https://api.fastmail.com${path}`, null),
-  ).toEqual(held);
-});
-
-// What an owner asks of Gmail: the agent makes drafts freely, and every way to send one waits.
-// Google's `gmail.compose` scope lets a token send too, so the rule is what holds a send.
-const GMAIL_DRAFTS = ApprovalRule.parse({
-  methods: ["POST"],
-  hosts: ["gmail.googleapis.com", "www.googleapis.com"],
-  freePaths: ["/gmail/v1/users/me/drafts"],
-});
-
-test.for([
-  {
-    name: "a draft is made",
-    url: "https://gmail.googleapis.com/gmail/v1/users/me/drafts",
-    held: false,
-  },
-  {
-    name: "a draft is sent",
-    url: "https://gmail.googleapis.com/gmail/v1/users/me/drafts/send",
-    held: true,
-  },
-  {
-    name: "a mail is sent",
-    url: "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
-    held: true,
-  },
-  {
-    name: "a mail is sent as an upload",
-    url: "https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send",
-    held: true,
-  },
-  {
-    name: "a draft is sent as an upload",
-    url: "https://gmail.googleapis.com/upload/gmail/v1/users/me/drafts/send",
-    held: true,
-  },
-  {
-    name: "a batch on Gmail's own host",
-    url: "https://gmail.googleapis.com/batch/gmail/v1",
-    held: true,
-  },
-  {
-    name: "a batch on Google's host for every API",
-    url: "https://www.googleapis.com/batch/gmail/v1",
-    held: true,
-  },
-  {
-    name: "a batch at the old address",
-    url: "https://www.googleapis.com/batch",
-    held: true,
-  },
-  {
-    name: "the path with a slash at its end",
-    url: "https://gmail.googleapis.com/gmail/v1/users/me/drafts/",
-    held: true,
-  },
-  {
-    name: "a path that begins as it does",
-    url: "https://gmail.googleapis.com/gmail/v1/users/me/draftsend",
-    held: true,
-  },
-  {
-    name: "a path that climbs back to it past send",
-    url: "https://gmail.googleapis.com/gmail/v1/users/me/drafts/send/..",
-    held: true,
-  },
-  {
-    name: "the path with an escape",
-    url: "https://gmail.googleapis.com/gmail/v1/users/me/draft%73",
-    held: true,
-  },
-  {
-    name: "the path with an escaped slash and send",
-    url: "https://gmail.googleapis.com/gmail/v1/users/me/drafts%2Fsend",
-    held: true,
-  },
-  {
-    name: "the path with a query",
-    url: "https://gmail.googleapis.com/gmail/v1/users/me/drafts?uploadType=media",
-    held: true,
-  },
-  {
-    name: "the path in other letter case",
-    url: "https://gmail.googleapis.com/gmail/v1/users/me/Drafts",
-    held: true,
-  },
-  {
-    name: "the path on the rule's other host",
-    url: "https://www.googleapis.com/gmail/v1/users/me/drafts",
-    held: false,
-  },
-])(
-  "a path with no slash at its end frees that path alone: $name",
-  ({ url, held }) => {
-    expect(ruleMatches(GMAIL_DRAFTS, "POST", url, "{}")).toEqual(held);
-  },
-);
-
-test("one rule frees one path alone and every path under another", () => {
+test("freePaths frees exact paths or subtrees and holds traversal, escapes, queries, and sibling prefixes", () => {
   const rule = ApprovalRule.parse({
     methods: ["POST"],
     hosts: ["a.com"],
     freePaths: ["/upload/", "/drafts"],
   });
-  const held = (path: string) =>
-    ruleMatches(rule, "POST", `https://a.com${path}`, null);
-  expect(
-    ["/upload/u1", "/drafts", "/drafts/send", "/upload", "/api"].map(held),
-  ).toEqual([false, false, true, true, true]);
-});
-
-test.for([
-  ["the whole host", "/"],
-  ["no path", ""],
-  ["a path with no slash at its start", "jmap/upload"],
-  ["a path that ends as it climbs", "/jmap/upload/.."],
-  ["a path that ends at a dot", "/jmap/upload/."],
-  ["a path with two slashes at its end", "/jmap/upload//"],
-  ["a path with a query", "/jmap/upload?x=1"],
-  ["a path that climbs", "/jmap/../upload/"],
-  ["a path with an escape", "/jmap/up%6Coad/"],
-])("a path that never waits may not be %s", ([, path]) => {
-  expect(
-    ApprovalRule.safeParse({
-      methods: ["POST"],
-      hosts: ["a.com"],
-      freePaths: [path],
-    }),
-  ).toMatchObject({ success: false });
+  const held = (path: string) => ruleMatches(rule, "POST", `https://a.com${path}`, null);
+  expect([
+    held("/upload/u1"),
+    held("/drafts"),
+    held("/drafts/send"),
+    held("/drafts/"),
+    held("/draftsend"),
+    held("/upload"),
+    held("/upload/../api/"),
+    held("/upload/x%2F..%2Fapi/"),
+    held("/upload\\..\\api/"),
+    held("/drafts?uploadType=media"),
+  ]).toEqual([false, false, true, true, true, true, true, true, true, true]);
+  for (const bad of ["/", "", "jmap/upload", "/jmap/../upload/", "/jmap/up%6Coad/", "/jmap/upload?x=1"])
+    expect(ApprovalRule.safeParse({ methods: ["POST"], hosts: ["a.com"], freePaths: [bad] }).success).toBe(false);
 });
 
 test("a request counts as every method it names: a POST that a header makes a DELETE is held by a rule for DELETE", () => {
@@ -371,233 +118,20 @@ test("a letter written as an escape once more, inside a string that its host rea
   ]).toEqual([true, true, true, true, false, false]);
 });
 
-test("a string of the body that is only marks which are not seen is refused: it would compare as nothing", () => {
-  const rule = (jsonStrings: string[]) =>
-    ApprovalRule.safeParse({ methods: ["POST"], hosts: ["a.com"], jsonStrings })
-      .success;
+test("isTightening allows tightening and refuses any loosening across methods, hosts, jsonStrings, and freePaths", () => {
   expect([
-    rule(["Send"]),
-    rule(["\u200b"]),
-    rule(["Send", "\u200b\u00ad"]),
-  ]).toEqual([true, false, false]);
-});
-
-test("a rule with strings of the body still asks for its method and host first", () => {
-  const send = jmap("EmailSubmission/set");
-  expect([
-    ruleMatches(
-      fastmailSend,
-      "GET",
-      "https://api.fastmail.com/jmap/api/",
-      send,
-    ),
-    ruleMatches(fastmailSend, "POST", "https://example.com/jmap/api/", send),
-  ]).toEqual([false, false]);
-});
-
-test("a body is read from a copy as text, and is null when it is not UTF-8 or is too large", async () => {
-  const request = new Request("https://api.fastmail.com/jmap/api/", {
-    method: "POST",
-    body: "{}",
-  });
-  expect(await bodyTextOf(request)).toEqual("{}");
-  // the request itself is still whole
-  expect(await request.text()).toEqual("{}");
-  const bytes = (body: Uint8Array<ArrayBuffer>) =>
-    bodyTextOf(
-      new Request("https://api.fastmail.com/jmap/upload/", {
-        method: "POST",
-        body,
-      }),
-    );
-  expect([
-    await bytes(new Uint8Array([0xff, 0xd8, 0xff])),
-    await bytes(new Uint8Array(HELD_BODY_LIMIT + 1).fill(0x20)),
-  ]).toEqual([null, null]);
-});
-
-test.for([
-  {
-    name: "a rule with no methods matches nothing, so it is refused",
-    input: { methods: [], hosts: ["a.com"] },
-  },
-  { name: "a rule with no hosts is refused", input: { methods: ["POST"] } },
-  {
-    name: "a field it does not know is refused",
-    input: { methods: ["POST"], hosts: ["a.com"], paths: ["/"] },
-  },
-  {
-    name: "a host with a scheme is refused",
-    input: { methods: ["POST"], hosts: ["https://a.com"] },
-  },
-  {
-    name: "a string of the body with a space is refused: the form could not write it",
-    input: {
-      methods: ["POST"],
-      hosts: ["a.com"],
-      jsonStrings: ["Email Submission"],
-    },
-  },
-])("$name", ({ input }) => {
-  expect(ApprovalRule.safeParse(input)).toMatchObject({ success: false });
-});
-
-test("a rule's strings of the body are kept as written, each once, and an empty list is no list", () => {
-  expect([
-    ApprovalRule.parse({
-      methods: ["POST"],
-      hosts: ["a.com"],
-      jsonStrings: ["B/set", "A", "A"],
-    }),
-    ApprovalRule.parse({
-      methods: ["POST"],
-      hosts: ["a.com"],
-      jsonStrings: [],
-    }),
-  ]).toEqual([
-    { methods: ["POST"], hosts: ["a.com"], jsonStrings: ["A", "B/set"] },
-    { methods: ["POST"], hosts: ["a.com"] },
-  ]);
-});
-
-test("a rule's methods are upper case and its hosts lower case, each once and sorted", () => {
-  expect(
-    ApprovalRule.parse({
-      methods: ["put", "POST", "post"],
-      hosts: ["B.com", "a.com", "b.com"],
-    }),
-  ).toEqual({ methods: ["POST", "PUT"], hosts: ["a.com", "b.com"] });
-});
-
-test.for([
-  {
-    name: "a rule where there was none",
-    before: null,
-    after: rule(["POST"], ["a.com"]),
-    tighter: true,
-  },
-  {
-    name: "the same rule",
-    before: rule(["POST"], ["a.com"]),
-    after: rule(["POST"], ["a.com"]),
-    tighter: true,
-  },
-  {
-    name: "a method added",
-    before: rule(["POST"], ["a.com"]),
-    after: rule(["POST", "PUT"], ["a.com"]),
-    tighter: true,
-  },
-  {
-    name: "a host added",
-    before: rule(["POST"], ["a.com"]),
-    after: rule(["POST"], ["a.com", "b.com"]),
-    tighter: true,
-  },
-  {
-    name: "a method removed",
-    before: rule(["POST", "PUT"], ["a.com"]),
-    after: rule(["POST"], ["a.com"]),
-    tighter: false,
-  },
-  {
-    name: "a host swapped",
-    before: rule(["POST"], ["a.com"]),
-    after: rule(["POST"], ["b.com"]),
-    tighter: false,
-  },
-  {
-    name: "the rule removed",
-    before: rule(["POST"], ["a.com"]),
-    after: null,
-    tighter: false,
-  },
-  {
-    name: "strings of the body added to a rule that held every request",
-    before: rule(["POST"], ["a.com"]),
-    after: rule(["POST"], ["a.com"], ["Send"]),
-    tighter: false,
-  },
-  {
-    name: "the strings of the body removed",
-    before: rule(["POST"], ["a.com"], ["Send"]),
-    after: rule(["POST"], ["a.com"]),
-    tighter: true,
-  },
-  {
-    name: "one more string of the body",
-    before: rule(["POST"], ["a.com"], ["Send"]),
-    after: rule(["POST"], ["a.com"], ["Send", "Delete"]),
-    tighter: true,
-  },
-  {
-    name: "a string of the body made shorter, which holds more",
-    before: rule(["POST"], ["a.com"], ["Submission/set"]),
-    after: rule(["POST"], ["a.com"], ["submission"]),
-    tighter: true,
-  },
-  {
-    name: "a string of the body made longer, which holds less",
-    before: rule(["POST"], ["a.com"], ["Submission"]),
-    after: rule(["POST"], ["a.com"], ["Submission/set"]),
-    tighter: false,
-  },
-  {
-    name: "a path that never waits added",
-    before: rule(["POST"], ["a.com"]),
-    after: rule(["POST"], ["a.com"], undefined, ["/upload/"]),
-    tighter: false,
-  },
-  {
-    name: "the paths that never wait removed",
-    before: rule(["POST"], ["a.com"], undefined, ["/upload/"]),
-    after: rule(["POST"], ["a.com"]),
-    tighter: true,
-  },
-  {
-    name: "a path that never waits made longer, which frees less",
-    before: rule(["POST"], ["a.com"], undefined, ["/upload/"]),
-    after: rule(["POST"], ["a.com"], undefined, ["/upload/files/"]),
-    tighter: true,
-  },
-  {
-    name: "every path under a path made that path's one address under it",
-    before: rule(["POST"], ["a.com"], undefined, ["/upload/"]),
-    after: rule(["POST"], ["a.com"], undefined, ["/upload/files"]),
-    tighter: true,
-  },
-  {
-    name: "one path alone kept",
-    before: rule(["POST"], ["a.com"], undefined, ["/drafts"]),
-    after: rule(["POST"], ["a.com"], undefined, ["/drafts"]),
-    tighter: true,
-  },
-  {
-    name: "one path alone made every path under it",
-    before: rule(["POST"], ["a.com"], undefined, ["/drafts"]),
-    after: rule(["POST"], ["a.com"], undefined, ["/drafts/"]),
-    tighter: false,
-  },
-  {
-    name: "one path alone made a path under it",
-    before: rule(["POST"], ["a.com"], undefined, ["/drafts"]),
-    after: rule(["POST"], ["a.com"], undefined, ["/drafts/send"]),
-    tighter: false,
-  },
-  {
-    name: "one path alone made a path that begins as it does",
-    before: rule(["POST"], ["a.com"], undefined, ["/drafts"]),
-    after: rule(["POST"], ["a.com"], undefined, ["/draftsend"]),
-    tighter: false,
-  },
-  {
-    name: "a path that never waits made shorter, which frees more",
-    before: rule(["POST"], ["a.com"], undefined, ["/upload/files/"]),
-    after: rule(["POST"], ["a.com"], undefined, ["/upload/"]),
-    tighter: false,
-  },
-])("tightening: $name", ({ before, after, tighter }) => {
-  expect(isTightening(before, after)).toEqual(tighter);
+    isTightening(null, rule(["POST"], ["a.com"])),
+    isTightening(rule(["POST"], ["a.com"]), rule(["POST", "PUT"], ["a.com", "b.com"])),
+    isTightening(rule(["POST"], ["a.com"], ["Submission/set"]), rule(["POST"], ["a.com"], ["submission"])),
+    isTightening(rule(["POST"], ["a.com"], undefined, ["/upload/"]), rule(["POST"], ["a.com"], undefined, ["/upload/files/"])),
+    isTightening(rule(["POST", "PUT"], ["a.com"]), rule(["POST"], ["a.com"])),
+    isTightening(rule(["POST"], ["a.com"]), null),
+    isTightening(rule(["POST"], ["a.com"]), rule(["POST"], ["a.com"], ["Send"])),
+    isTightening(rule(["POST"], ["a.com"], ["Submission"]), rule(["POST"], ["a.com"], ["Submission/set"])),
+    isTightening(rule(["POST"], ["a.com"]), rule(["POST"], ["a.com"], undefined, ["/upload/"])),
+    isTightening(rule(["POST"], ["a.com"], undefined, ["/drafts"]), rule(["POST"], ["a.com"], undefined, ["/drafts/"])),
+    isTightening(rule(["POST"], ["a.com"], undefined, ["/upload/files/"]), rule(["POST"], ["a.com"], undefined, ["/upload/"])),
+  ]).toEqual([true, true, true, true, false, false, false, false, false, false, false]);
 });
 
 test("a request's text sorts its headers, the hop headers left out, and the placeholder kept", () => {

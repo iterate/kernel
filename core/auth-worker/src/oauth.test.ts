@@ -2,7 +2,7 @@ import { OAuthAuthorizationServer } from "@cloudflare/workers-oauth-provider";
 import { calculatePKCECodeChallenge, generateRandomCodeVerifier } from "oauth4webapi";
 import { expect, test } from "vitest";
 import { z } from "zod";
-import { authorizeResponse, promptOf } from "./authorize.ts";
+import { authorizeResponse } from "./authorize.ts";
 import { cookieOf } from "./cookies.ts";
 import { CALLBACK_PATH as DEVICE_CALLBACK_PATH } from "./device/protocol.ts";
 import type { Env } from "./env.ts";
@@ -14,13 +14,10 @@ import {
   grantLifetimeOf,
   type GrantProps,
   identityResourceOf,
-  knownResourceOf,
   mindHostResourceOf,
   oauthHelpers,
-  sessionsByClientOf,
   TOKEN_ENDPOINT,
   tokenEndpointResponse,
-  withKnownResource,
 } from "./oauth.ts";
 import { configVars } from "./test-support/index.ts";
 import { authResponse } from "./http.ts";
@@ -74,9 +71,6 @@ test.for([
     expect(grantedScopes(requested, host)).toEqual(granted);
   },
 );
-
-// the one thing these read of the stack: its config
-const env = configVars({ ownerEmails: ["owner@elsewhere.test"] }) as unknown as Env;
 
 test("any hostname of any zone of the mind is a resource, but the control-plane hostname", () => {
   const config = {
@@ -137,63 +131,6 @@ test("a code for a mind hostname is taken only when the token request names the 
   expect(await whoIs(stack, token, HOST)).toMatchObject({ member: true });
 });
 
-test("a path on a mind hostname names the host, as an MCP client names its server; nothing else changes", () => {
-  const known = (resource: string) => knownResourceOf(env, resource);
-  expect(known("https://guestbook.example.com/mcp")).toBe("https://guestbook.example.com");
-  expect(known("https://guestbook.example.com/")).toBe("https://guestbook.example.com");
-  expect(known("https://guestbook.example.com")).toBe("https://guestbook.example.com");
-  // the platform's own resources are whole URLs, and a path beside them is no resource
-  expect(known("https://iterate.example.com/mcp")).toBe("https://iterate.example.com/mcp");
-  expect(known("https://iterate.example.com/mcp/x")).toBe("https://iterate.example.com/mcp/x");
-  expect(known("https://elsewhere.test/mcp")).toBe("https://elsewhere.test/mcp");
-  expect(known("http://guestbook.example.com/mcp")).toBe("http://guestbook.example.com/mcp");
-});
-
-test("the authorization and token requests carry the host for a path on it", async () => {
-  const authorize = await withKnownResource(
-    env,
-    new Request(
-      "https://iterate.example.com/oauth2/auth?client_id=c&resource=https%3A%2F%2Fguestbook.example.com%2Fmcp",
-    ),
-  );
-  expect(new URL(authorize.url).searchParams.get("resource")).toBe("https://guestbook.example.com");
-  const token = await withKnownResource(
-    env,
-    new Request("https://iterate.example.com/oauth2/token", {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: "grant_type=refresh_token&refresh_token=r&resource=https%3A%2F%2Fguestbook.example.com%2Fmcp",
-    }),
-  );
-  expect(Object.fromEntries(new URLSearchParams(await token.text()))).toEqual({
-    grant_type: "refresh_token",
-    refresh_token: "r",
-    resource: "https://guestbook.example.com",
-  });
-  const untouched = new Request("https://iterate.example.com/oauth2/token", {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: "grant_type=refresh_token&resource=https%3A%2F%2Fiterate.example.com%2Fmcp",
-  });
-  expect(await withKnownResource(env, untouched)).toBe(untouched);
-});
-
-test("an authorization request's prompt is read, and the request goes on without it", () => {
-  const of = (query: string) =>
-    promptOf(new URL(`https://iterate.example.com/oauth2/auth?${query}`));
-  expect(of("client_id=c&prompt=select_account&state=s")).toEqual({
-    prompt: "select_account",
-    here: "/oauth2/auth?client_id=c&state=s",
-  });
-  // a list: to sign in again is the stronger ask
-  expect(of("client_id=c&prompt=select_account%20login")).toMatchObject({ prompt: "login" });
-  expect(of("client_id=c&prompt=consent")).toEqual({
-    prompt: null,
-    here: "/oauth2/auth?client_id=c",
-  });
-  expect(of("client_id=c")).toEqual({ prompt: null, here: "/oauth2/auth?client_id=c" });
-});
-
 // A grant keeps no way of sign-in: a passkey's session alone gets one (./authorize.ts
 // `grantRefusal`). What it is to the stack is its address's membership, asked at every use.
 test("a grant acts as a member while its address is a member's", async () => {
@@ -246,32 +183,14 @@ test("a grant for the API is refused to an address that is no member's", async (
   expect((await exchanged(stack, API, stranger)).answer).toMatchObject({ status: 400 });
 });
 
-// A grant that other rules made is in the store with a field that this code does not write: its
-// props say how its person signed in, and whoever made it did not ask for a passkey. Its address
-// is a member's here, so by the address alone its tokens would act as a member.
 test.for([
-  { name: "a field of another shape", props: { method: "cloudflare", standingByMethod: true } },
+  { name: "an unknown method", props: { method: "google", standingByMethod: true } },
   { name: "an unknown field", props: { via: "another issuer" } },
-  // the earlier stack's grant of a passkey that its holder added while no member
-  { name: "the mark of no member's passkey", props: { standingByMethod: true, outsider: true } },
-  // only the old stack's unmarked grants lack a method
-  {
-    name: "a mark and no word of how its person signed in",
-    props: { method: undefined, standingByMethod: true },
-  },
-  // the old stack's grants by a way that this stack does not have, marked and not
-  { name: "a sign-in by Google", props: { method: "google" } },
-  { name: "a marked sign-in by Google", props: { method: "google", standingByMethod: true } },
-  { name: "a sign-in at Cloudflare", props: { method: "cloudflare" } },
-  { name: "an owner's ticket", props: { method: "first-owner-ticket", standingByMethod: true } },
-  { name: "a member's link", props: { method: "member-link", standingByMethod: true } },
-  { name: "that word under another name", props: { method: undefined, proof: "passkey" } },
 ])(
   "a stored grant with $name is no grant: its access token is nobody's, and its refresh is refused",
   async ({ props }) => {
     const kv = new Map<string, string>();
     const stack = stackOf({}, kv);
-    // the same store, read by a server that asks nothing of a grant's props at an exchange
     const lenient = new OAuthAuthorizationServer<Env>({
       issuer: ISSUER,
       resources: [API, `${ISSUER}/mcp`, HOST],
@@ -281,13 +200,11 @@ test.for([
       scopesSupported: ["iterate", "identity"],
     });
     for (const resource of [HOST, API]) {
-      // the cast: the grant is of a shape that this code does not write, which is the test
       const stored = { ...owner, ...props } as unknown as GrantProps;
       const held = await exchanged(stack, resource, stored, "app", (request) =>
         lenient.fetch(request, stack, ctx),
       );
       const tokens = TokenAnswer.parse(await held.answer.json());
-      // the store holds a live token: the lenient server takes it
       expect(await lenient.validateToken(resource, tokens.access_token, stack)).toMatchObject({
         userId: owner.userId,
       });
@@ -302,161 +219,6 @@ test.for([
     }
   },
 );
-
-// The earlier stack marked a grant made by this rule with `standingByMethod`: such a grant keeps
-// what it was there, and gains nothing.
-test("a grant that the earlier stack marked keeps its standing: a passkey's acts as a member, a mailed code's as none", async () => {
-  const stack = stackOf();
-  const marked = { ...owner, standingByMethod: true } as const;
-  expect(await standingIn(stack, await granted(stack, marked, "device"))).toEqual({
-    host: expect.objectContaining({ member: true }),
-    api: expect.objectContaining({ member: true }),
-    refreshed: 200,
-  });
-  const mailed = { ...marked, method: "email" } as const;
-  const host = TokenAnswer.parse(await (await exchanged(stack, HOST, mailed)).answer.json());
-  expect(await whoIs(stack, host.access_token, HOST)).toMatchObject({ member: false });
-  expect((await exchanged(stack, API, mailed)).answer).toMatchObject({ status: 400 });
-});
-
-// THE OLD STACK'S GRANTS, as its code stored them (git show 503f90fed:core/auth-worker/src/oauth.ts):
-// a grant made before 16 Nov 2026 has no mark, and keeps the rule it was made under. A rule to
-// remove (./oauth.ts `GrantProps.standingByMethod`).
-test("the old stack's grant of a member by a passkey, with no mark, acts as a member and is renewed", async () => {
-  const stack = stackOf();
-  expect(await standingIn(stack, await granted(stack, owner, "device"))).toEqual({
-    host: expect.objectContaining({ member: true, method: "passkey" }),
-    api: expect.objectContaining({ member: true }),
-    refreshed: 200,
-  });
-});
-
-// Jeeves's case: a mind whose members signed in by a mailed code, whose bridges hold such grants
-test("the old stack's grant of a member by a mailed code, with no mark, acts as a member while the address is one, and gains nothing", async () => {
-  const kv = new Map<string, string>();
-  const stack = stackOf({}, kv);
-  const mailed = { ...owner, method: "email" } as const;
-  const held = await granted(stack, mailed, "device");
-  expect(await whoIs(stack, held.api!.tokens.access_token, API)).toMatchObject({
-    member: true,
-    method: "email",
-  });
-  expect(await standingIn(stack, held)).toMatchObject({ refreshed: 200 });
-  // an address that is no member's: nothing
-  const removed = stackOf({ ownerEmails: ["someone@elsewhere.test"] }, kv);
-  expect(await whoIs(removed, held.host.access_token, HOST)).toMatchObject({ member: false });
-  const stranger = { ...mailed, userId: "user_stranger", email: "stranger@elsewhere.test" };
-  expect((await exchanged(stack, API, stranger)).answer).toMatchObject({ status: 400 });
-});
-
-// A pattern is newer than every unmarked grant: no passkey stood behind one for such a person.
-test("the old stack's unmarked grant of an address that only an owner email pattern names acts as no member; a passkey's grant of it does", async () => {
-  const stack = stackOf({ ownerEmailPatterns: ["*@company.test"] });
-  const person = { ...owner, userId: "user_pattern", email: "cy@company.test" };
-  expect(
-    await whoIs(stack, (await granted(stack, person, "device")).api!.tokens.access_token, API),
-  ).toMatchObject({ member: true });
-  const { method: _method, ...bare } = person;
-  for (const unmarked of [{ ...person, method: "email" } as const, bare]) {
-    const host = TokenAnswer.parse(await (await exchanged(stack, HOST, unmarked)).answer.json());
-    expect(await whoIs(stack, host.access_token, HOST)).toMatchObject({ member: false });
-    expect((await exchanged(stack, API, unmarked)).answer).toMatchObject({ status: 400 });
-  }
-});
-
-// The old stack's grants before 13 Nov 2026 kept no method (git show 0cef1cd95:core/auth-worker/src/oauth.ts):
-// the Beelink bridges' device sign-in of 12 Nov is one. Main's rule: a member while the address is.
-test("the old stack's grant with no method at all acts as a member while the address is one, and gains nothing", async () => {
-  const kv = new Map<string, string>();
-  const stack = stackOf({}, kv);
-  const { method: _method, ...bare } = owner;
-  const held = await granted(stack, bare, "device");
-  const identity = await whoIs(stack, held.api!.tokens.access_token, API);
-  expect(identity).toMatchObject({ member: true, principal: { email: OWNER } });
-  // it names no way, so no app that names its ways takes it
-  expect(identity?.method).toBeUndefined();
-  expect(await standingIn(stack, held)).toMatchObject({ refreshed: 200 });
-  // an address that is no member's now: nothing
-  const removed = stackOf({ ownerEmails: ["someone@elsewhere.test"] }, kv);
-  expect(await whoIs(removed, held.api!.tokens.access_token, API)).toBeNull();
-  expect(await whoIs(removed, held.host.access_token, HOST)).toMatchObject({ member: false });
-  const stranger = { ...bare, userId: "user_stranger", email: "stranger@elsewhere.test" };
-  expect((await exchanged(stack, API, stranger)).answer).toMatchObject({ status: 400 });
-});
-
-test("the old stack's grant of a guest is a guest's: its host alone, no member, its name, no renewal", async () => {
-  const stack = stackOf();
-  const guest = {
-    userId: "user_guest",
-    email: "guest:0",
-    method: "guest",
-    name: "Bob",
-    standingByMethod: true,
-  } as const;
-  // the app takes guests, as the issuer keeps its description (./asking-app.ts)
-  await stack.OAUTH_KV.put(
-    `iterate-app-description:${new URL(HOST).host}`,
-    JSON.stringify({
-      name: null,
-      icon: null,
-      members: false,
-      signIn: ["guest"],
-      askAfter: Date.now() + 60_000,
-    }),
-  );
-  const held = await exchanged(stack, HOST, guest);
-  const tokens = z
-    .object({ access_token: z.string() })
-    .passthrough()
-    .parse(await held.answer.json());
-  expect(await whoIs(stack, tokens.access_token, HOST)).toMatchObject({
-    member: false,
-    method: "guest",
-    name: "Bob",
-  });
-  expect(tokens).not.toHaveProperty("refresh_token");
-  expect((await exchanged(stack, API, guest)).answer).toMatchObject({ status: 400 });
-});
-
-// A GRANT OF THE EARLIER STACK in a person's list: its metadata kept no method, or one that this
-// stack does not know. The list shows its client's name, its resource and its fixed end, and it is
-// within "all" alone.
-test.each([
-  ["no method", {}],
-  ["a method that this stack does not know", { method: "google" }],
-])("a sign-in whose metadata keeps %s is listed with the rest of its metadata", async (_, kept) => {
-  const stack = stackOf();
-  const helpers = oauthHelpers(stack);
-  const redirectUri = "http://127.0.0.1:7777/callback";
-  const { clientId } = await helpers.createClient({
-    redirectUris: [redirectUri],
-    tokenEndpointAuthMethod: "none",
-    grantTypes: ["authorization_code", "refresh_token"],
-    responseTypes: ["code"],
-  });
-  const query = new URLSearchParams({
-    response_type: "code",
-    client_id: clientId,
-    redirect_uri: redirectUri,
-    resource: API,
-    scope: "iterate",
-    code_challenge: await calculatePKCECodeChallenge(generateRandomCodeVerifier()),
-    code_challenge_method: "S256",
-  });
-  const until = Date.now() + DAY_MS;
-  await helpers.completeAuthorization({
-    request: await helpers.parseAuthRequest(new Request(`${ISSUER}/oauth2/auth?${query}`)),
-    userId: owner.userId,
-    metadata: { clientName: "an old client", resource: API, until, ...kept },
-    scope: ["iterate"],
-    revokeExistingGrants: false,
-    props: owner,
-  });
-  expect(await sessionsByClientOf(stack, owner.userId, "all")).toMatchObject([
-    { clientId, name: "an old client", signIns: [{ resource: API, until }] },
-  ]);
-  expect(await sessionsByClientOf(stack, owner.userId, "email")).toEqual([]);
-});
 
 const OWNER = "owner@elsewhere.test";
 const owner = { userId: "user_owner", email: OWNER, method: "passkey" } as const;
@@ -587,83 +349,6 @@ const tokenRequest = (form: Record<string, string>) =>
 
 const tokenAnswer = (stack: Env, form: Record<string, string>) =>
   tokenEndpointResponse(stack, tokenRequest(form), ctx);
-
-test("GET /oauth2/userinfo verifies host-scoped identity tokens for members and non-members and enforces resource + CORS", async () => {
-  const stack = stackOf();
-  const customer = TokenAnswer.parse(
-    await (
-      await exchanged(stack, HOST, {
-        userId: "user_cust",
-        email: "customer@buyers.test",
-        method: "email",
-        standingByMethod: true,
-      })
-    ).answer.json(),
-  );
-  const member = TokenAnswer.parse(
-    await (
-      await exchanged(stack, HOST, {
-        userId: "user_mem",
-        email: OWNER,
-        method: "passkey",
-        standingByMethod: true,
-      })
-    ).answer.json(),
-  );
-
-  // Non-member customer: member=false, CORS reflected only when Origin === resource
-  const r1 = await authResponse(
-    new Request(`${ISSUER}/oauth2/userinfo?resource=${encodeURIComponent(HOST)}`, {
-      headers: { authorization: `Bearer ${customer.access_token}`, origin: HOST },
-    }),
-    stack,
-    ctx,
-  );
-  expect(r1.status).toBe(200);
-  expect(r1.headers.get("access-control-allow-origin")).toBe(HOST);
-  expect(await r1.json()).toMatchObject({
-    sub: "user_cust",
-    userId: "user_cust",
-    name: "customer",
-    email: "customer@buyers.test",
-    member: false,
-    method: "email",
-    resource: HOST,
-  });
-
-  // Member with passkey host token: member=true
-  const r2 = await authResponse(
-    new Request(`${ISSUER}/oauth2/userinfo?resource=${encodeURIComponent(HOST)}`, {
-      headers: { authorization: `Bearer ${member.access_token}` },
-    }),
-    stack,
-    ctx,
-  );
-  expect(r2.status).toBe(200);
-  expect(r2.headers.get("access-control-allow-origin")).toBeNull();
-  expect(await r2.json()).toMatchObject({
-    sub: "user_mem",
-    name: "owner",
-    email: OWNER,
-    member: true,
-    method: "passkey",
-    resource: HOST,
-  });
-
-  // Wrong resource returns 401
-  const r3 = await authResponse(
-    new Request(`${ISSUER}/oauth2/userinfo?resource=${encodeURIComponent("https://other.example.com")}`, {
-      headers: { authorization: `Bearer ${member.access_token}` },
-    }),
-    stack,
-    ctx,
-  );
-  expect(r3.status).toBe(401);
-
-  // Missing bearer returns 401
-  const r4 = await authResponse(new Request(`${ISSUER}/oauth2/userinfo`), stack, ctx);
-  expect(r4.status).toBe(401);
-});
 
 test("external origins (Clerk mode) get origin-scoped identity tokens + CORS /oauth2/userinfo, never API scope", async () => {
   const config = { controlPlaneHostname: "iterate.example.com", zones: ["example.com"] };

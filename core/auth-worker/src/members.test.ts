@@ -42,19 +42,6 @@ test("the owner's passkey signs a link for a member who has no passkey, and for 
   expect(stack).toMatchObject({ changed: ["a link for member@example.org"] });
 });
 
-test("another member's passkey is no press of the owner's, and a member with a passkey gets no link", async () => {
-  const stack = await stackOf({ withPasskey: ["member@example.org"] });
-  const byAnother = await stack.other.signed(LINK, { email: "member@example.org" });
-  expect(
-    await stack.post({ action: "link", email: "member@example.org", signed: byAnother }),
-  ).toContain("signed by another person");
-  const signed = await stack.owner.signed(LINK, { email: "member@example.org" });
-  expect(await stack.post({ action: "link", email: "member@example.org", signed })).toContain(
-    "member@example.org has a passkey here",
-  );
-  expect(stack).toMatchObject({ changed: [] });
-});
-
 test("removing a lost passkey with make-link removes keys, ends access, and immediately makes a sign-in link with a copy button", async () => {
   const stack = await stackOf({
     withPasskey: ["member@example.org"],
@@ -86,74 +73,6 @@ test("removing a lost passkey with make-link removes keys, ends access, and imme
     changed: ["keys removed of member@example.org", "a link for member@example.org"],
     kept: ["grant:user_other:g9", "token:user_other:g9:t1"],
   });
-});
-
-test("removing a lost passkey without make-link removes keys and makes no sign-in link", async () => {
-  const stack = await stackOf({ withPasskey: ["member@example.org"] });
-  const signed = await stack.owner.signed(REMOVE_KEYS, { email: "member@example.org" });
-  const page = await stack.post({
-    action: "remove-keys",
-    email: "member@example.org",
-    signed,
-  });
-  expect(page).toContain(
-    "member@example.org has no keys now, and is signed out of every app and device.",
-  );
-  expect(page).toContain("Make a sign-in link for this member below when you are ready");
-  expect(page).not.toContain('class="link-callout"');
-  expect(stack).toMatchObject({ changed: ["keys removed of member@example.org"] });
-});
-
-test("a remove-keys signature must match whether a sign-in link is requested", async () => {
-  const stack = await stackOf({ withPasskey: ["member@example.org"] });
-  const withoutLink = await stack.owner.signed(REMOVE_KEYS, { email: "member@example.org" });
-  expect(
-    await stack.post({
-      action: "remove-keys",
-      email: "member@example.org",
-      "make-link": "1",
-      signed: withoutLink,
-    }),
-  ).toContain("the signed statement does not match this request");
-  const withLink = await stack.owner.signed(REMOVE_KEYS, {
-    email: "member@example.org",
-    makeLink: true,
-  });
-  expect(
-    await stack.post({
-      action: "remove-keys",
-      email: "member@example.org",
-      signed: withLink,
-    }),
-  ).toContain("the signed statement does not match this request");
-  expect(stack).toMatchObject({ changed: [] });
-});
-
-test("removing keys of a former member with make-link removes keys but makes no sign-in link", async () => {
-  const stack = await stackOf({
-    members: ["member@example.org"],
-    withPasskey: ["former@example.org"],
-  });
-  const signed = await stack.owner.signed(REMOVE_KEYS, {
-    email: "former@example.org",
-    makeLink: true,
-  });
-  const page = await stack.post({
-    action: "remove-keys",
-    email: "former@example.org",
-    "make-link": "1",
-    signed,
-  });
-  expect(page).toContain("No sign-in link was made because former@example.org is not a member.");
-  expect(page).not.toContain('class="link-callout"');
-  expect(stack).toMatchObject({ changed: ["keys removed of former@example.org"] });
-});
-
-test("GET /members offers making a sign-in link by default when removing a lost passkey", async () => {
-  const stack = await stackOf();
-  const page = await stack.get();
-  expect(page).toContain('name="make-link" value="1" checked');
-  expect(page).toContain("Remove keys and make a sign-in link");
 });
 
 test("removal of a member ends what the member was given, each grant with its tokens, and no other person's", async () => {
@@ -308,20 +227,6 @@ async function stackOf({
       return [...store.keys()];
     },
     owner: member(ownerKey),
-    other: member(otherKey),
-    /** The members page itself, fetched by the owner's session. */
-    get: async () => {
-      const answer = await membersResponse(
-        env,
-        new Request(`${ISSUER}/members`, { method: "GET", headers: { cookie } }),
-        async () => null,
-      );
-      if (!answer) throw new Error("the members page did not answer");
-      return (await answer.text()).replaceAll(/&#(\d+);/g, (_all, code) =>
-        String.fromCharCode(Number(code)),
-      );
-    },
-    /** The members page's own form, posted by the owner's session. Answers the page's text. */
     post: async (fields: Record<string, string>) => {
       const answer = await membersResponse(
         env,

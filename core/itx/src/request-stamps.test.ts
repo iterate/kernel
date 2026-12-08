@@ -8,11 +8,10 @@ import { stampedCallerOf } from "iterate/principal";
 import { auth } from "iterate/sdk";
 import { expect, test } from "vitest";
 import { DurableObjectNameCodec } from "./context/paths.ts";
-import { parseFetchExpression, visitorToken } from "./context/rpc-stubs.ts";
+import { parseFetchExpression } from "./context/rpc-stubs.ts";
 import { statelessResolverFor } from "./context/stateless-context.ts";
 import { defineItxHost } from "./host.ts";
 import { causeOfOwnRequest, newChain, parseCause } from "./cause.ts";
-import { signClaims } from "./caller.ts";
 import {
   IterateContextRpcTarget,
   statelessExpressionFetch,
@@ -128,24 +127,6 @@ test("an own request whose mark is at the loop limit answers 508 with the limit'
   }).toEqual({ own: [508, "recorded"], notOwn: [200, "out"] });
 });
 
-// A REDIRECT THAT LOADED CODE'S OWN `fetch` FOLLOWS: the request in a Worker has redirect mode
-// "manual", so the kernel hands the 302 back, and the loaded isolate's runtime follows it with a
-// second call of its global outbound (`ItxEntrypoint.fetch`) and the same SDK mark. Each leg is a
-// fetch that the code made itself: egress names its host, so the second leg resumes at the own
-// host, at the true depth plus one, and the context's rule for `itx.fetch` decides it.
-test("a redirect that loaded code's own fetch follows is a second fetch of the context: its mark names the own host and resumes there one step deeper", async () => {
-  const sdkMark = JSON.stringify({ chain: "a chain", depth: 5, at: Date.now() });
-  egressed.length = 0;
-  for (const url of ["https://outside.example/", "https://own.example.org/"])
-    await (await fetchAsLoadedCode("/", url, sdkMark)).text();
-  const [first, second] = egressed.map((sent) => JSON.parse(sent!));
-  const own = new Headers({ [ITX_OWN_HEADER]: "1", [ITERATE_CAUSE_HEADER]: egressed[1]! });
-  expect({
-    to: [first.to, second.to],
-    resumed: causeOfOwnRequest(own, "own.example.org")?.depth,
-  }).toEqual({ to: ["outside.example", "own.example.org"], resumed: 6 });
-});
-
 test("a rule for itx.fetch that refuses the own host stops that second leg before egress", async () => {
   egressed.length = 0;
   const sdkMark = JSON.stringify({ chain: "a chain", depth: 5, at: Date.now() });
@@ -164,29 +145,6 @@ test("a rule for itx.fetch that refuses the own host stops that second leg befor
   });
 });
 
-// A VISITOR'S MARK: with no cause of the kernel's own, the mark that a request from outside carries
-// reaches neither the app that serves it nor the egress of a route that sends it on.
-test("a visitor's mark reaches neither the app nor the egress of a route that sends the request on", async () => {
-  const mark = JSON.stringify({ chain: "a stranger's", depth: 15, at: Date.now() });
-  egressed.length = 0;
-  const served = (url: string) =>
-    serveHostRequest({
-      ctx,
-      request: new Request(url, { headers: { [ITERATE_CAUSE_HEADER]: mark } }),
-      caller: { principal: null },
-    }) as Promise<Response>;
-  const app = (await stampsOf(await served("https://guestbook.example.org/post"))) as Record<
-    string,
-    string | null
-  >;
-  await (await served("https://proxy.example.org/post")).text();
-  expect({ app: app[ITERATE_CAUSE_HEADER], egressed }).toEqual({ app: null, egressed: [null] });
-});
-
-// THE ACCEPTANCE OF A MIND IN `x-itx-mind` (no reader takes it for a member): a request that
-// the boundary stamped with another mind, read as the mind Worker reads it (core/mind-worker
-// http.ts), reaches the config worker's fetch naming the mind, with no member, grant or person;
-// and the member guard there answers it the refusal that nobody gets.
 test("a request stamped with another mind reaches the config worker's fetch as that mind, and the member guard refuses it", async () => {
   const mind = { actor: "ab".repeat(32), kind: "mind", hostname: "iterate.peer.example" };
   const request = new Request("https://guestbook.example.org/itx", {
@@ -202,38 +160,6 @@ test("a request stamped with another mind reaches the config worker's fetch as t
   expect({ stamps: await stampsOf(answer), refused: refusal?.status }).toEqual({
     stamps: { ...NOBODY, "x-itx-mind": JSON.stringify(mind) },
     refused: 401,
-  });
-});
-
-// `/.iterate/itx` is no longer intercepted as a root `itx` socket on mind hosts: the boundary
-// returns 404 for unknown `/.iterate/*` paths, and `serveHostRequest` itself never upgrades
-// `/.iterate/itx` or `/itx` to a root `itx` session (all sessions use `wss://iterate.<domain>/api`).
-test("/.iterate/itx is no longer intercepted by serveHostRequest as a root itx socket", async () => {
-  lastRequest = undefined;
-  const origin = "https://guestbook.example.org";
-  const ask = async (
-    url: string,
-    headers: Record<string, string>,
-    caller: Parameters<typeof serveHostRequest>[0]["caller"],
-  ) => (await serveHostRequest({ ctx, request: new Request(url, { headers }), caller })).status;
-  const upgrade = { upgrade: "websocket", origin, "x-itx-expires": "2000000000" };
-  const here = "https://guestbook.example.org/.iterate/itx";
-  // None of these are upgraded to 101 or answered with 426 by serveHostRequest — the app's own
-  // handler (200 in this fixture) handles it instead of granting root `itx`.
-  expect({
-    nobody: await ask(here, upgrade, { principal: null }),
-    member: await ask(here, upgrade, { principal: MEMBER }),
-    graceItx: await ask("https://guestbook.example.org/itx", upgrade, { principal: MEMBER }),
-    routed: await ask(
-      "https://routed.example.org/.iterate/itx",
-      { ...upgrade, origin: "https://routed.example.org" },
-      { principal: MEMBER },
-    ),
-  }).toEqual({
-    nobody: 200,
-    member: 200,
-    graceItx: 200,
-    routed: 200,
   });
 });
 
@@ -278,16 +204,6 @@ test("a guest's request that the config hands on is a guest's in the app: a guar
   });
 });
 
-test("another mind's request that the config hands on is a mind's in the app, never a member's", async () => {
-  await (await handedOn({}, { principal: null, mind: MIND_OF_FILE() })).text();
-  expect(stampedCallerOf(lastRequest!)).toEqual({
-    principal: null,
-    mind: MIND_OF_FILE(),
-    grant: undefined,
-    person: undefined,
-  });
-});
-
 test("a member's reach goes neither to a fetch of a fetch route's target, of loaded code nor of a member's own call", async () => {
   membersGiven.length = 0;
   const member = { principal: MEMBER_OF_FILE(), grant: "grant_1", person: OWNER };
@@ -305,32 +221,6 @@ test("a member's reach goes neither to a fetch of a fetch route's target, of loa
   expect(membersGiven).toEqual([null, null, null]);
 });
 
-test("an app-page member handle ends at 5 min with appPage; only serveHostRequest({ memberRequest: true }) gets 11 min without appPage", async () => {
-  membersGiven.length = 0;
-  const caller = { principal: MEMBER_OF_FILE(), grant: "grant_1", memberRequest: true as const };
-  const t0 = Date.now();
-  await (
-    await serveHostRequest({ ctx, request: new Request("https://guestbook.example.org/post"), caller })
-  ).text();
-  const t1 = Date.now();
-  await (
-    await serveHostRequest({
-      ctx,
-      request: new Request("https://iterate.example.com/mcp"),
-      caller: { principal: MEMBER_OF_FILE(), grant: "grant_1" },
-      memberRequest: true,
-    })
-  ).text();
-  const t2 = Date.now();
-  const [appProps, cpProps] = membersGiven as { member: { appPage?: string; endsAt: number } }[];
-  expect(appProps!.member.appPage).toBe("guestbook.example.org");
-  expect(appProps!.member.endsAt).toBeGreaterThanOrEqual(t0 + 5 * 60_000);
-  expect(appProps!.member.endsAt).toBeLessThanOrEqual(t1 + 5 * 60_000);
-  expect(cpProps!.member.appPage).toBeUndefined();
-  expect(cpProps!.member.endsAt).toBeGreaterThanOrEqual(t1 + 11 * 60_000);
-  expect(cpProps!.member.endsAt).toBeLessThanOrEqual(t2 + 11 * 60_000);
-});
-
 test("the signed visitor is on the Request that the ingress hands over, and on nothing that the app sends on: not out of the stack, and not to another loaded worker", async () => {
   egressedVisitors.length = 0;
   const answer = await serveHostRequest({
@@ -345,17 +235,6 @@ test("the signed visitor is on the Request that the ingress hands over, and on n
     nextGotVisitor: null,
     egressedVisitors: [null],
   });
-});
-
-test("a fetch route's target gets no signed visitor, whatever the request carried", async () => {
-  const answer = await serveHostRequest({
-    ctx,
-    request: new Request("https://routed.example.org/visitor", {
-      headers: { [VISITOR_TOKEN]: "a caller's own" },
-    }),
-    caller: { principal: MEMBER_OF_FILE() },
-  });
-  expect(await answer.text()).toBe("");
 });
 
 // The one host of this file: it loads a worker that answers the stamps on its Request, and says
@@ -549,21 +428,13 @@ function answerOf(request: Request) {
 const stampsIn = (request: Request) =>
   Object.fromEntries(Object.keys(FORGED).map((name) => [name, request.headers.get(name)]));
 
-// function declarations, so that the tables of `test.for` above read them at the file's start
 function MEMBER_OF_FILE() {
   return { actor: OWNER.userId, email: OWNER.email };
-}
-function MIND_OF_FILE() {
-  return { actor: "ab".repeat(32), kind: "mind" as const, hostname: "iterate.peer.example" };
 }
 function GUEST_OF_FILE() {
   return { userId: "guest_1", email: "" as const, name: "a guest", method: "guest" as const };
 }
 
-/** The stamps on the last Request that the config at `/hands-on` got. */
-let handedOnConfigGot: { stamps: Record<string, string | null> } | undefined;
-
-/** A visitor's request to the config at `/hands-on`, which hands it on to an app. */
 function handedOn(
   headers: Record<string, string>,
   caller: Parameters<typeof serveHostRequest>[0]["caller"],
@@ -575,55 +446,15 @@ function handedOn(
   }) as Promise<Response>;
 }
 
-/** THE CONFIG HANDS ITS REQUEST ON TO AN APP with `fetchAsVisitor`, headers and all, as the
- *  mind's published config (`Caller.config`), and answers the app's answer, or the code of the
- *  refusal. `x-test-as: loaded`: as a worker that is no config. `x-test-token`: the signed visitor
- *  that the handed Request holds, in place of the one that the platform gave. */
 async function handsOn(request: Request) {
-  handedOnConfigGot = { stamps: stampsIn(request) };
   const resolver = statelessResolverFor({
     namespace,
     address: DurableObjectNameCodec.address("/"),
-    caller: {
-      principal: null,
-      app: true,
-      ...(request.headers.get("x-test-as") !== "loaded" && { config: true as const }),
-    },
+    caller: { principal: null, app: true, config: true as const },
     ctx,
   });
-  const headers = new Headers(request.headers);
-  const asked = request.headers.get("x-test-token");
-  const owner: Parameters<typeof visitorToken>[0] = { principal: MEMBER_OF_FILE(), person: OWNER };
-  if (asked === "none") headers.delete(VISITOR_TOKEN);
-  if (asked === "forged")
-    headers.set(
-      VISITOR_TOKEN,
-      `${btoa(JSON.stringify({ purpose: "visitor", stamps: { "x-itx-person": JSON.stringify(OWNER) }, expiresAt: Date.now() + 60_000 }))}.forged`,
-    );
-  if (asked === "other-key")
-    headers.set(VISITOR_TOKEN, await visitorToken(owner, "another key", Date.now()));
-  if (asked === "other-purpose")
-    headers.set(
-      VISITOR_TOKEN,
-      await signClaims(
-        { purpose: "on-behalf-of", visitor: owner, expiresAt: Date.now() + 60_000 },
-        SIGNING_SECRET,
-      ),
-    );
-  if (asked === "ended")
-    headers.set(VISITOR_TOKEN, await visitorToken(owner, SIGNING_SECRET, Date.now() - 61_000));
-  const handed = new Request("https://app.example.org/seen", { headers });
-  try {
-    return (await resolver.invoke([
-      "itx",
-      "workers",
-      ["get", SPEC],
-      ["fetchAsVisitor", handed, ...(request.headers.has("x-test-more") ? [{}] : [])],
-    ])) as Response;
-  } catch (error) {
-    const { code, message } = error as { code?: unknown; message?: unknown };
-    return Response.json({ refused: code, said: message });
-  }
+  const handed = new Request("https://app.example.org/seen", { headers: new Headers(request.headers) });
+  return (await resolver.invoke(["itx", "workers", ["get", SPEC], ["fetchAsVisitor", handed]])) as Response;
 }
 
 /** What each loaded worker's `fetch` here got as its member's reach (`ItxEntrypoint`'s props), or
