@@ -859,3 +859,108 @@ test("zero-consent redirect applies to declared same-zone for:members apps on ex
   expect(mismatch.status).toBe(302);
   expect(new URL(mismatch.headers.get("location")!).searchParams.get("error")).toBe("invalid_request");
 });
+
+test("fixed origin client completes PKCE code exchange & refresh without /oauth2/register and rejects other redirect_uris", async () => {
+  const kv = new Map<string, string>();
+  const now = Date.now();
+  const stack = {
+    ...stackOf({}, kv),
+    DB: {
+      prepare: (sql: string) => ({
+        bind: () => ({
+          first: async () =>
+            sql.includes("from browser_sessions")
+              ? { method: "passkey", last_seen_at: now, expires_at: now + 3_600_000 }
+              : null,
+        }),
+      }),
+    },
+  } as unknown as Env;
+  await stack.OAUTH_KV.put(
+    "iterate-mind-mark",
+    JSON.stringify({ icon: null, home: null, askAfter: now + 60_000 }),
+  );
+  await stack.OAUTH_KV.put(
+    "iterate-app-description:view.example.com",
+    JSON.stringify({ name: "Viewer", icon: null, members: true, signIn: ["passkey"], askAfter: now + 60_000 }),
+  );
+  const rawCookie = (await cookieOf(stack, { id: owner.userId, email: OWNER }, "sess_orig", 3600)).split(";")[0]!;
+  const origin = "https://view.example.com";
+  const verifier = generateRandomCodeVerifier();
+  const query = new URLSearchParams({
+    response_type: "code",
+    client_id: origin,
+    redirect_uri: `${origin}/`,
+    resource: API,
+    scope: "iterate",
+    state: "st_origin",
+    code_challenge: await calculatePKCECodeChallenge(verifier),
+    code_challenge_method: "S256",
+  });
+  const authRes = await authorizeResponse(
+    stack,
+    new Request(`${ISSUER}/oauth2/auth?${query}`, { headers: { cookie: rawCookie } }),
+  );
+  expect(authRes.status).toBe(302);
+  const code = new URL(authRes.headers.get("location")!).searchParams.get("code");
+  expect(code).toBeTruthy();
+
+  const tokenRes = await tokenEndpointResponse(
+    stack,
+    new Request(`${ISSUER}/oauth2/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        client_id: origin,
+        redirect_uri: `${origin}/`,
+        code: code!,
+        code_verifier: verifier,
+        resource: API,
+      }),
+    }),
+    {} as ExecutionContext,
+  );
+  expect(tokenRes.status).toBe(200);
+  const tokens = (await tokenRes.json()) as { access_token?: string; refresh_token?: string };
+  expect(tokens.access_token).toBeTruthy();
+  expect(tokens.refresh_token).toBeTruthy();
+
+  // Refresh also works with the fixed origin client (no KV client row ever written)
+  expect([...kv.keys()].filter((k) => k.startsWith("client:"))).toEqual([]);
+  const refreshRes = await tokenEndpointResponse(
+    stack,
+    new Request(`${ISSUER}/oauth2/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: origin,
+        refresh_token: tokens.refresh_token!,
+        resource: API,
+      }),
+    }),
+    {} as ExecutionContext,
+  );
+  expect(refreshRes.status).toBe(200);
+  expect(((await refreshRes.json()) as { access_token?: string }).access_token).toBeTruthy();
+
+  // Mismatched redirect_uri (other origin or subpath) is refused by the fixed origin client
+  for (const badRedirect of ["https://evil.example.com/", `${origin}/subpath`]) {
+    const badQuery = new URLSearchParams({
+      response_type: "code",
+      client_id: origin,
+      redirect_uri: badRedirect,
+      resource: API,
+      scope: "iterate",
+      state: "st_bad",
+      code_challenge: await calculatePKCECodeChallenge(verifier),
+      code_challenge_method: "S256",
+    });
+    const badRes = await authorizeResponse(
+      stack,
+      new Request(`${ISSUER}/oauth2/auth?${badQuery}`, { headers: { cookie: rawCookie } }),
+    );
+    expect(badRes.status).toBe(400);
+  }
+});

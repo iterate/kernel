@@ -48,6 +48,7 @@ import {
   externalIdentityResourceOf,
   identityResourceOf,
   knownResourceOf,
+  oauthEnv,
   withKnownResource,
   tokenEndpointResponse,
   TOKEN_ENDPOINT,
@@ -226,7 +227,7 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
     return statementsResponse(env, request);
   const drafts = await statementDraftsResponse(env, request);
   if (drafts) return drafts;
-  return authorizationServer(env).fetch(request, env, ctx);
+  return authorizationServer(env).fetch(request, oauthEnv(env), ctx);
 }
 
 async function installerApproveResponse(env: Env, request: Request): Promise<Response> {

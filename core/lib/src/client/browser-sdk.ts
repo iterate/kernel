@@ -99,7 +99,6 @@ const defaultApiWsUrl = (loc?: { hostname?: string; protocol?: string }) => {
 };
 
 const tokenKey = (cp: string, res: string) => (res === `${cp}/api` ? `iterate:api-token:${cp}` : `iterate:token:${cp}:${res}`);
-const clientKey = (cp: string, uri: string) => `iterate:oauth-client:${cp}:${uri}`;
 const flowKey = (cp: string, res: string) => `iterate:oauth-flow:${cp}:${res}`;
 const ticketKey = (cp: string, page: string) => `iterate:ticket:${cp}:${page}`;
 const isApiToken = (cp: string, res: string, scope?: string) => scope === "iterate" || res === `${cp}/api`;
@@ -230,7 +229,6 @@ export async function handleOAuthCallback(opts: Omit<EnsureTokenOptions, "intera
     if (!flow || (state && flow.state && state !== flow.state)) return null;
     writeJson(flowStorage, fKey, null);
     writeJson(storage, fKey, null);
-    if (oauthError === "invalid_client" && flow.redirectUri) writeJson(storage, clientKey(cleanOrigin, flow.redirectUri), null);
     cleanUrlParams(loc, hist, ["error", "error_description", "state"]);
     throw new Error(`OAuth sign-in error: ${oauthErrorDesc || oauthError}`);
   }
@@ -248,9 +246,7 @@ export async function handleOAuthCallback(opts: Omit<EnsureTokenOptions, "intera
     }),
   });
   if (!tokenRes.ok) {
-    const errText = await tokenRes.text();
-    if (errText.includes("invalid_client")) writeJson(storage, clientKey(cleanOrigin, flow.redirectUri), null);
-    throw new Error(`OAuth token exchange failed (${tokenRes.status}): ${errText}`);
+    throw new Error(`OAuth token exchange failed (${tokenRes.status}): ${await tokenRes.text()}`);
   }
   const tokens = (await tokenRes.json()) as { access_token?: string; refresh_token?: string; expires_in?: number };
   if (!tokens?.access_token) throw new Error("OAuth token response missing access_token");
@@ -302,44 +298,19 @@ export async function ensureApiToken(opts: EnsureTokenOptions = {}): Promise<{ t
         }
       }
       if (refreshRes.status === 400 || refreshRes.status === 401) {
-        const errText = await refreshRes.text().catch(() => "");
         writeStoredToken(cleanOrigin, resolvedResource, null, storage, flowStorage, resolvedScope);
-        if (errText.includes("invalid_client") && loc) {
-          writeJson(storage, clientKey(cleanOrigin, opts.redirectUri || `${pageOriginOf(loc)}/`), null);
-        }
       }
     } catch {}
   }
 
   if (opts.interactive === false || !loc) return null;
 
-  const metaRes = await fetchImpl(`${cleanOrigin}/.well-known/oauth-authorization-server`);
-  if (!metaRes.ok) throw new Error(`OAuth metadata discovery failed (${metaRes.status})`);
-  const meta = (await metaRes.json()) as { authorization_endpoint?: string; token_endpoint?: string; registration_endpoint?: string };
-  if (!meta.authorization_endpoint || !meta.token_endpoint || !meta.registration_endpoint) {
-    throw new Error("OAuth metadata missing required endpoints");
-  }
-
-  // Pin redirect_uri to `${origin}/` unless explicitly overridden (one client per origin).
-  const resolvedRedirectUri = opts.redirectUri || `${pageOriginOf(loc)}/`;
-  const cKey = clientKey(cleanOrigin, resolvedRedirectUri);
-  let savedClient = readJson<{ clientId?: string }>(storage, cKey);
-  if (!savedClient?.clientId) {
-    const label = opts.clientName || (typeof document !== "undefined" && document.title) || loc.hostname || "Iterate App";
-    const regRes = await fetchImpl(meta.registration_endpoint, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        client_name: label, redirect_uris: [resolvedRedirectUri],
-        grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none",
-      }),
-    });
-    if (!regRes.ok) throw new Error(`OAuth client registration failed (${regRes.status}): ${await regRes.text()}`);
-    const reg = (await regRes.json()) as { client_id?: string };
-    if (!reg?.client_id) throw new Error("OAuth registration missing client_id");
-    savedClient = { clientId: reg.client_id };
-    writeJson(storage, cKey, savedClient);
-  }
+  // Fixed public client per origin (`client_id` === origin, PKCE S256 only, `redirect_uri` pinned to `${origin}/`).
+  const pageOrigin = pageOriginOf(loc);
+  const clientId = pageOrigin;
+  const resolvedRedirectUri = opts.redirectUri || `${pageOrigin}/`;
+  const authorizationEndpoint = `${cleanOrigin}/oauth2/auth`;
+  const tokenEndpoint = `${cleanOrigin}/oauth2/token`;
 
   const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
   const challenge = base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
@@ -347,18 +318,18 @@ export async function ensureApiToken(opts: EnsureTokenOptions = {}): Promise<{ t
   const returnTo = opts.returnTo?.startsWith("/") ? opts.returnTo : `${loc.pathname}${loc.search}${loc.hash}`;
   const fKey = flowKey(cleanOrigin, resolvedResource);
   const flowRecord: StoredFlow = {
-    clientId: savedClient.clientId, redirectUri: resolvedRedirectUri, tokenEndpoint: meta.token_endpoint,
+    clientId, redirectUri: resolvedRedirectUri, tokenEndpoint,
     verifier, state, resource: resolvedResource, scope: resolvedScope, returnTo,
   };
   writeJson(flowStorage, fKey, flowRecord);
   if (!flowStorage && !isApiToken(cleanOrigin, resolvedResource, resolvedScope)) writeJson(storage, fKey, flowRecord);
 
   const authParams = new URLSearchParams({
-    response_type: "code", client_id: savedClient.clientId!, redirect_uri: resolvedRedirectUri,
+    response_type: "code", client_id: clientId, redirect_uri: resolvedRedirectUri,
     scope: resolvedScope, state, code_challenge: challenge, code_challenge_method: "S256", resource: resolvedResource,
   });
   if (opts.prompt) authParams.set("prompt", opts.prompt);
-  loc.assign(`${meta.authorization_endpoint}?${authParams.toString()}`);
+  loc.assign(`${authorizationEndpoint}?${authParams.toString()}`);
   return null;
 }
 

@@ -206,8 +206,55 @@ export function authorizationServer(
   });
 }
 
-export const oauthHelpers = (env: Env, hostResource?: string | null) =>
-  authorizationServer(env, { hostResource }).getOAuthApi(env);
+export function originClientOf(clientId: string) {
+  if (!URL.canParse(clientId)) return null;
+  const parsed = new URL(clientId);
+  if (clientId !== parsed.origin || parsed.username || parsed.password) return null;
+  const loopback =
+    parsed.hostname === "localhost" ||
+    parsed.hostname.endsWith(".localhost") ||
+    parsed.hostname === "127.0.0.1";
+  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback)) return null;
+  return {
+    clientId,
+    clientName: parsed.hostname,
+    redirectUris: [`${clientId}/`],
+    grantTypes: ["authorization_code", "refresh_token"],
+    responseTypes: ["code"],
+    tokenEndpointAuthMethod: "none" as const,
+  };
+}
+
+export function oauthEnv(env: Env): Env {
+  const kv = env.OAUTH_KV;
+  const wrapped = new Proxy(kv, {
+    get(target, prop, receiver) {
+      if (prop === "get") {
+        return (key: string, ...rest: unknown[]) => {
+          if (typeof key === "string" && key.startsWith("client:")) {
+            const client = originClientOf(key.slice("client:".length));
+            if (client) {
+              const type =
+                typeof rest[0] === "string"
+                  ? rest[0]
+                  : (rest[0] as { type?: string } | undefined)?.type;
+              return Promise.resolve(type === "json" ? client : JSON.stringify(client));
+            }
+          }
+          return (target.get as (...args: unknown[]) => unknown)(key, ...rest);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return { ...env, OAUTH_KV: wrapped };
+}
+
+export const oauthHelpers = (env: Env, hostResource?: string | null) => {
+  const wrapped = oauthEnv(env);
+  return authorizationServer(wrapped, { hostResource }).getOAuthApi(wrapped);
+};
 
 export async function tokenIdentity(
   env: Env,
@@ -417,17 +464,18 @@ export async function tokenEndpointResponse(env: Env, request: Request, ctx: Exe
     .catch(() => null);
   const facts = new AccountFacts();
   const resource = form?.get("resource");
-  const server = authorizationServer(env, {
+  const wrapped = oauthEnv(env);
+  const server = authorizationServer(wrapped, {
     hostResource: identityResourceOf(configOf(env), typeof resource === "string" ? resource : null),
     facts,
   });
   const token = form?.get("token");
   const [userId, grantId] = typeof token === "string" ? token.split(":") : [];
   if (form?.has("grant_type") || !userId || !grantId)
-    return facts.on(await server.fetch(request, env, ctx));
-  const helpers = server.getOAuthApi(env);
+    return facts.on(await server.fetch(request, wrapped, ctx));
+  const helpers = server.getOAuthApi(wrapped);
   const before = await grantHeld(helpers, userId, grantId);
-  const response = await server.fetch(request, env, ctx);
+  const response = await server.fetch(request, wrapped, ctx);
   if (before && !(await grantHeld(helpers, userId, grantId)))
     facts.add(userId, {
       type: "events.iterate.com/account/grant-ended",
@@ -572,10 +620,10 @@ async function signInsOf(env: Env, userId: string, reach: Reach): Promise<SignIn
         device: grant.redirectUri === `${issuerOf(env)}${DEVICE_CALLBACK_PATH}`,
         scopes: grant.scope,
         logoUri: metadata.data?.logoUri,
-        // as the library says it on the consent page: a client ID that is a document on a domain
+        // as the library says it on the consent page: a client ID that is a document or origin on a domain
         clientDomain: /^https:\/\/[^/]+\/./.test(grant.clientId)
           ? new URL(grant.clientId).hostname
-          : undefined,
+          : originClientOf(grant.clientId)?.clientName,
         createdAt: grant.createdAt,
         endsAt: grant.expiresAt,
         renews,

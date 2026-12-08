@@ -118,3 +118,41 @@ test("iterate-scope tokens live in sessionStorage only (never localStorage, neve
   });
   expect(again?.token).toBe("tok_api");
 });
+
+test("interactive sign-in uses fixed origin client_id with zero /oauth2/register or network calls", async () => {
+  const local = memStorage();
+  const session = memStorage();
+  const cp = "https://iterate.fresh-origin.test";
+  const assigned: string[] = [];
+  let fetchCalls = 0;
+  const loc = {
+    href: "https://dash.example.com/agents/main?tab=1",
+    origin: "https://dash.example.com",
+    pathname: "/agents/main",
+    search: "?tab=1",
+    hash: "",
+    assign(url: string) {
+      assigned.push(url);
+    },
+  };
+
+  await ensureApiToken({
+    controlPlaneOrigin: cp,
+    storage: local.storage,
+    flowStorage: session.storage,
+    locationObj: loc,
+    fetchImpl: async () => {
+      fetchCalls += 1;
+      throw new Error("should not call fetch before redirecting");
+    },
+  });
+
+  expect(fetchCalls).toBe(0);
+  expect(assigned).toHaveLength(1);
+  const authUrl = new URL(assigned[0]!);
+  expect(authUrl.origin + authUrl.pathname).toBe(`${cp}/oauth2/auth`);
+  expect(authUrl.searchParams.get("client_id")).toBe("https://dash.example.com");
+  expect(authUrl.searchParams.get("redirect_uri")).toBe("https://dash.example.com/");
+  expect(authUrl.searchParams.get("code_challenge_method")).toBe("S256");
+  expect(local.map.size).toBe(0);
+});
