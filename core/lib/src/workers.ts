@@ -36,18 +36,7 @@ export interface MindTarget {
     token: string,
   ): Promise<{ person: Person; ticket: GoldenTicket; endsAt: number } | null>;
   append(path: string, events: StreamEventInput[], fromAuth?: boolean): Promise<void>;
-  receiveEmail(mail: ReceivedEmail): Promise<{ offset: number } | void>;
-  emailForwardRequest(wait: {
-    raw: string;
-    afterOffset?: number;
-    timeoutMs: number;
-  }): Promise<{ offset: number; to: unknown; origin: string } | null>;
-  emailForwardClaim(claim: {
-    raw: string;
-    to: string;
-    owner: string;
-    release?: true;
-  }): Promise<boolean>;
+  inboundMail(mail: InboundMail): Promise<InboundMailResult>;
   runAct(held: { digest: string; text: string; from?: string }): Promise<void>;
 }
 
@@ -303,7 +292,18 @@ export type EmailOutcome =
       gate?: Exclude<GateAnswer, { state: "free" | "go" }>;
     };
 
-export type ReceivedEmail = {
-  events: StreamEventInput[];
-  files: { path: string; contentType: string; size: number; data: ReadableStream<Uint8Array> }[];
+export type InboundMail = {
+  from: string;
+  to: string;
+  raw: ReadableStream<Uint8Array> | Uint8Array;
+  fixedForwardTo?: string;
+  requestMs?: number;
+};
+
+export type InboundMailResult = {
+  rawPath: string;
+  messageId: string | null;
+  receivedOffset?: number;
+  forwardTo: string[];
+  rejected: { to: string; offset: number; origin: string }[];
 };

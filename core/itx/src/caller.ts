@@ -136,6 +136,7 @@ export function refusePlatformIdempotencyKeys(
 }
 
 const PLATFORM_FACT_TYPES: ReadonlySet<string> = new Set([
+  "events.iterate.com/mind/configured",
   "events.iterate.com/mind/worker-updated",
   "events.iterate.com/mind/worker-update-failed",
   "events.iterate.com/mind/stack-deployed",
