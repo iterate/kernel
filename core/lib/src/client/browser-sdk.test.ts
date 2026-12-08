@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import {
   clearTicket,
   ensureApiToken,
+  getToken,
   guest,
   handleOAuthCallback,
   redeemTicket,
@@ -155,4 +156,142 @@ test("interactive sign-in uses fixed origin client_id with zero /oauth2/register
   expect(authUrl.searchParams.get("redirect_uri")).toBe("https://dash.example.com/");
   expect(authUrl.searchParams.get("code_challenge_method")).toBe("S256");
   expect(local.map.size).toBe(0);
+});
+
+test("getToken completes an API sign-in return by matching state even when a stale page-origin flow sits in localStorage", async () => {
+  const local = memStorage();
+  const session = memStorage();
+  const cp = "https://iterate.example.com";
+  const pageOrigin = "https://meet.example.com";
+  local.storage.setItem(
+    `iterate:oauth-flow:${cp}:${pageOrigin}`,
+    JSON.stringify({
+      clientId: pageOrigin,
+      redirectUri: `${pageOrigin}/`,
+      tokenEndpoint: `${cp}/oauth2/token`,
+      verifier: "stale_ver",
+      state: "st_stale",
+      resource: pageOrigin,
+      scope: "identity",
+      returnTo: "/",
+    }),
+  );
+  session.storage.setItem(
+    `iterate:oauth-flow:${cp}:${cp}/api`,
+    JSON.stringify({
+      clientId: pageOrigin,
+      redirectUri: `${pageOrigin}/`,
+      tokenEndpoint: `${cp}/oauth2/token`,
+      verifier: "api_ver",
+      state: "st_api",
+      resource: `${cp}/api`,
+      scope: "iterate",
+      returnTo: "/calls/standup-42",
+    }),
+  );
+  const replaced: string[] = [];
+  const loc = {
+    href: `${pageOrigin}/?code=c_api&state=st_api&iss=${encodeURIComponent(cp)}`,
+    origin: pageOrigin,
+    pathname: "/",
+    search: `?code=c_api&state=st_api&iss=${encodeURIComponent(cp)}`,
+    hash: "",
+    assign() {},
+  };
+  const exchangedResources: string[] = [];
+  const fetchImpl = async (_input: RequestInfo | URL, init?: RequestInit) => {
+    exchangedResources.push(new URLSearchParams(String(init?.body)).get("resource") || "");
+    return Response.json({ access_token: "tok_meet_api", expires_in: 3600 });
+  };
+
+  const token = await getToken({
+    controlPlaneOrigin: cp,
+    storage: local.storage,
+    flowStorage: session.storage,
+    fetchImpl,
+    locationObj: loc,
+    historyObj: { replaceState: (_d, _u, url) => replaced.push(String(url)) },
+  });
+  expect(token).toBe("tok_meet_api");
+  expect(exchangedResources).toEqual([`${cp}/api`]);
+  expect(replaced).toEqual(["/calls/standup-42"]);
+  expect(JSON.parse(session.map.get(`iterate:api-token:${cp}`)!).access_token).toBe("tok_meet_api");
+  expect(session.map.has(`iterate:oauth-flow:${cp}:${cp}/api`)).toBe(false);
+});
+
+test("transient 5xx token exchange preserves flow for retry; default returnTo strips stale OAuth params", async () => {
+  const local = memStorage();
+  const session = memStorage();
+  const cp = "https://iterate.example.com";
+  const flowKey = `iterate:oauth-flow:${cp}:${cp}/api`;
+  const loc = {
+    href: "https://meet.example.com/?code=c1&state=st_retry&iss=https%3A%2F%2Fiterate.example.com",
+    origin: "https://meet.example.com",
+    pathname: "/",
+    search: "?code=c1&state=st_retry&iss=https%3A%2F%2Fiterate.example.com",
+    hash: "",
+    assign() {},
+  };
+  session.storage.setItem(
+    flowKey,
+    JSON.stringify({
+      clientId: "https://meet.example.com",
+      redirectUri: "https://meet.example.com/",
+      tokenEndpoint: `${cp}/oauth2/token`,
+      verifier: "ver_retry",
+      state: "st_retry",
+      resource: `${cp}/api`,
+      scope: "iterate",
+      returnTo: "/calls/retry-room",
+    }),
+  );
+
+  let attempt = 0;
+  const fetchImpl = async () => {
+    attempt += 1;
+    if (attempt === 1) return new Response("upstream down", { status: 503 });
+    return Response.json({ access_token: "tok_after_retry", expires_in: 3600 });
+  };
+
+  await expect(
+    handleOAuthCallback({
+      controlPlaneOrigin: cp,
+      storage: local.storage,
+      flowStorage: session.storage,
+      fetchImpl,
+      locationObj: loc,
+    }),
+  ).rejects.toThrow(/503/);
+  expect(session.map.has(flowKey)).toBe(true);
+
+  const replaced: string[] = [];
+  const retried = await handleOAuthCallback({
+    controlPlaneOrigin: cp,
+    storage: local.storage,
+    flowStorage: session.storage,
+    fetchImpl,
+    locationObj: loc,
+    historyObj: { replaceState: (_d, _u, url) => replaced.push(String(url)) },
+  });
+  expect(retried?.token).toBe("tok_after_retry");
+  expect(replaced).toEqual(["/calls/retry-room"]);
+  expect(session.map.has(flowKey)).toBe(false);
+
+  // Starting a fresh interactive sign-in from a stuck callback URL strips OAuth params from returnTo
+  const cpFresh = "https://iterate.strip-return.test";
+  await ensureApiToken({
+    controlPlaneOrigin: cpFresh,
+    storage: local.storage,
+    flowStorage: session.storage,
+    locationObj: {
+      href: "https://meet.example.com/?code=old&state=old&iss=https%3A%2F%2Fiterate.strip-return.test#room",
+      origin: "https://meet.example.com",
+      pathname: "/",
+      search: "?code=old&state=old&iss=https%3A%2F%2Fiterate.strip-return.test",
+      hash: "#room",
+      assign() {},
+    },
+  });
+  const savedFlow = JSON.parse(session.map.get(`iterate:oauth-flow:${cpFresh}:${cpFresh}/api`)!);
+  expect(savedFlow.returnTo).toBe("/#room");
 });

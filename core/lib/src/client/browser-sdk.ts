@@ -205,6 +205,8 @@ export async function redeemTicket(ticket: string, opts: RedeemTicketOptions = {
   return { guest: exchanged.guest, mind: null };
 }
 
+const OAUTH_RETURN_PARAMS = ["code", "state", "iss", "error", "error_description"];
+
 const cleanUrlParams = (loc: LocationLike, hist: HistoryLike | undefined, params: string[]) => {
   const cleaned = new URL(loc.href);
   for (const p of params) cleaned.searchParams.delete(p);
@@ -221,15 +223,23 @@ export async function handleOAuthCallback(opts: Omit<EnsureTokenOptions, "intera
   if (!code && !oauthError) return null;
 
   const cleanOrigin = cleanOriginOf(opts.controlPlaneOrigin);
-  const resolvedResource = opts.resource || pageOriginOf(loc);
+  const pageOrigin = pageOriginOf(loc);
+  const resolvedResource = opts.resource || pageOrigin;
   const apiResource = `${cleanOrigin}/api`;
   const primaryKey = flowKey(cleanOrigin, resolvedResource), apiKey = flowKey(cleanOrigin, apiResource);
+  const pageKey = pageOrigin ? flowKey(cleanOrigin, pageOrigin) : "";
   // The return belongs to the saved flow whose state it carries: a page's own stale flow must not
   // hide the API flow that this tab started (meet.iterate.com, 8 Dec 2026: no token exchange ran).
   const saved: [string, StoredFlow | null][] = [
     [primaryKey, readJson<StoredFlow>(flowStorage, primaryKey)],
     [primaryKey, !isApiToken(cleanOrigin, resolvedResource) ? readJson<StoredFlow>(storage, primaryKey) : null],
     [apiKey, resolvedResource !== apiResource ? readJson<StoredFlow>(flowStorage, apiKey) : null],
+    ...(pageKey && pageKey !== primaryKey && pageKey !== apiKey
+      ? [
+          [pageKey, readJson<StoredFlow>(flowStorage, pageKey)] as [string, StoredFlow | null],
+          [pageKey, readJson<StoredFlow>(storage, pageKey)] as [string, StoredFlow | null],
+        ]
+      : []),
   ];
   const [fKey, flow] = saved.find(([, f]) => f && state && f.state === state) ?? saved.find(([, f]) => f) ?? [primaryKey, null];
 
@@ -237,13 +247,11 @@ export async function handleOAuthCallback(opts: Omit<EnsureTokenOptions, "intera
     if (!flow || (state && flow.state && state !== flow.state)) return null;
     writeJson(flowStorage, fKey, null);
     writeJson(storage, fKey, null);
-    cleanUrlParams(loc, hist, ["error", "error_description", "state"]);
+    cleanUrlParams(loc, hist, OAUTH_RETURN_PARAMS);
     throw new Error(`OAuth sign-in error: ${oauthErrorDesc || oauthError}`);
   }
   if (!code || !state || !flow || flow.state !== state || !flow.verifier || !flow.clientId || !flow.redirectUri) return null;
 
-  writeJson(flowStorage, fKey, null);
-  writeJson(storage, fKey, null);
   const flowResource = flow.resource || resolvedResource;
   const tokenRes = await fetchImpl(flow.tokenEndpoint || `${cleanOrigin}/oauth2/token`, {
     method: "POST",
@@ -253,6 +261,10 @@ export async function handleOAuthCallback(opts: Omit<EnsureTokenOptions, "intera
       client_id: flow.clientId, code_verifier: flow.verifier, resource: flowResource,
     }),
   });
+  if (tokenRes.ok || tokenRes.status < 500) {
+    writeJson(flowStorage, fKey, null);
+    writeJson(storage, fKey, null);
+  }
   if (!tokenRes.ok) {
     throw new Error(`OAuth token exchange failed (${tokenRes.status}): ${await tokenRes.text()}`);
   }
@@ -267,7 +279,7 @@ export async function handleOAuthCallback(opts: Omit<EnsureTokenOptions, "intera
 
   const targetReturn = flow.returnTo?.startsWith("/") ? flow.returnTo : "";
   if (targetReturn) hist?.replaceState?.(null, "", targetReturn);
-  else cleanUrlParams(loc, hist, ["code", "state"]);
+  else cleanUrlParams(loc, hist, OAUTH_RETURN_PARAMS);
   return { token: tokens.access_token, resource: flowResource, returnTo: targetReturn || undefined };
 }
 
@@ -323,7 +335,13 @@ export async function ensureApiToken(opts: EnsureTokenOptions = {}): Promise<{ t
   const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
   const challenge = base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
   const state = base64url(crypto.getRandomValues(new Uint8Array(16)));
-  const returnTo = opts.returnTo?.startsWith("/") ? opts.returnTo : `${loc.pathname}${loc.search}${loc.hash}`;
+  const cleanReturn = URL.canParse(loc.href) ? new URL(loc.href) : null;
+  if (cleanReturn) for (const p of OAUTH_RETURN_PARAMS) cleanReturn.searchParams.delete(p);
+  const returnTo = opts.returnTo?.startsWith("/")
+    ? opts.returnTo
+    : cleanReturn
+      ? `${cleanReturn.pathname}${cleanReturn.search}${cleanReturn.hash}`
+      : `${loc.pathname}${loc.search}${loc.hash}`;
   const fKey = flowKey(cleanOrigin, resolvedResource);
   const flowRecord: StoredFlow = {
     clientId, redirectUri: resolvedRedirectUri, tokenEndpoint,
