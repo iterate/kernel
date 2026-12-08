@@ -1,6 +1,7 @@
 import { RpcTarget } from "capnweb";
 import type { PersonsPolicy } from "iterate/api";
 import type { Person } from "iterate/principal";
+import { personSubscribe } from "iterate/sdk";
 import type { PersonApiCaller } from "iterate/workers";
 import { expect, test } from "vitest";
 import { admitLoadedCodeRow } from "./context/itx-expression-rewriting.ts";
@@ -314,4 +315,54 @@ test("golden tickets bind strictly to ticket.path and ticket.facets, refuse memb
       "/apps/meet",
     ).payload,
   ).toMatchObject({ persons: { who: "ticket" } });
+});
+
+test("PersonRoot fulfills personSubscribe() returned by forPerson() using kernel subscribe + teardown", async () => {
+  const subs: Array<{ path: string; consumes: string[]; afterOffset?: number; target: unknown }> = [];
+  const handle = new (class FakeSub extends RpcTarget {
+    readonly name = "sub-1";
+    [Symbol.dispose]() {}
+  })();
+  const ticketCaller: PersonApiCaller = {
+    person: { userId: "guest_sub", email: "", method: "guest", name: "Ada" },
+    member: false,
+    via: "meet.example.com",
+    ticket: {
+      id: "tkt_sub",
+      path: "/agents/meet/room-1",
+      label: "Ada",
+    },
+  };
+  const root = new PersonRoot(ticketCaller, {
+    snapshotOf: async () => ({ personFacets: { frame: { who: "guests" } } }),
+    callFacet: async (_path, _facet, method, args) => {
+      if (method === "subscribeWidgets") {
+        const opts = (args[0] && typeof args[0] === "object" ? args[0] : {}) as { afterOffset?: number };
+        return personSubscribe({ consumes: ["events.iterate.com/agent-ui/widget-shown"], afterOffset: opts.afterOffset });
+      }
+      return { ok: true };
+    },
+    subscribe: async (path, input) => {
+      subs.push({ path, consumes: input.consumes, afterOffset: input.afterOffset, target: input.target });
+      return handle;
+    },
+  });
+
+  const room = await root.cd("/agents/meet/room-1");
+  const frame = (await room.facets.get("frame")) as unknown as {
+    subscribeWidgets: (opts: { afterOffset?: number }, cb?: () => void) => Promise<unknown>;
+    ping: () => Promise<unknown>;
+  };
+
+  const cb = () => {};
+  const returned = await frame.subscribeWidgets({ afterOffset: 12 }, cb);
+  expect(returned).toBe(handle);
+  expect(subs).toEqual([
+    { path: "/agents/meet/room-1", consumes: ["events.iterate.com/agent-ui/widget-shown"], afterOffset: 12, target: cb },
+  ]);
+
+  // Refuses personSubscribe grant if caller supplied no live callback
+  await expect(frame.subscribeWidgets({ afterOffset: 12 })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+  // Ordinary methods unaffected
+  expect(await frame.ping()).toEqual({ ok: true });
 });

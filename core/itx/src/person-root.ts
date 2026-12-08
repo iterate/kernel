@@ -20,10 +20,36 @@ import { SessionTeardown } from "./session.ts";
 const FACET_NAME = /^[A-Za-z0-9_.-]+$/;
 
 export type PersonRootSnapshot = { personFacets?: Record<string, PersonsPolicy> };
+export type PersonSubscribeInput = {
+  consumes: string[];
+  afterOffset?: number;
+  ordered?: false;
+  target: unknown;
+};
 export type PersonRootDeps = {
   snapshotOf: (path: string) => Promise<PersonRootSnapshot>;
   callFacet: (path: string, facet: string, method: string, args: unknown[], who: PersonApiCaller) => Promise<unknown>;
+  subscribe?: (path: string, input: PersonSubscribeInput, who: PersonApiCaller) => Promise<unknown>;
 };
+
+function personSubscribeGrantOf(
+  answer: unknown,
+): { consumes: string[]; afterOffset?: number; ordered?: false } | null {
+  if (!answer || typeof answer !== "object" || Array.isArray(answer)) return null;
+  const raw = (answer as Record<string, unknown>).__itxPersonSubscribe;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const spec = raw as Record<string, unknown>;
+  if (!Array.isArray(spec.consumes) || spec.consumes.length === 0) return null;
+  const consumes = spec.consumes.filter((t): t is string => typeof t === "string" && t.length > 0);
+  if (consumes.length !== spec.consumes.length) return null;
+  return {
+    consumes,
+    ...(typeof spec.afterOffset === "number" && Number.isFinite(spec.afterOffset) && spec.afterOffset >= 0
+      ? { afterOffset: spec.afterOffset }
+      : {}),
+    ...(spec.ordered === false ? { ordered: false as const } : {}),
+  };
+}
 
 export function policyOfFacet(snapshot: PersonRootSnapshot, name: string): PersonsPolicy | undefined {
   if (firstPartyFacetClassOf(name)) return undefined;
@@ -147,8 +173,35 @@ class PersonFacetsTarget extends RpcTarget {
       throw codedError("FORBIDDEN", `facet ${JSON.stringify(name)}: a person's call may invoke one method call alone (never fetch)`);
     }
     const effectiveWho = effectiveCallerForFacet(policy, this.#who);
-    const args = validateArgs(step.slice(1), `${this.#path}#${name}.${method}`, effectiveWho.member || Boolean(effectiveWho.ticket));
-    return await this.#deps.callFacet(this.#path, name, method, args, effectiveWho);
+    const allowCaps = effectiveWho.member || Boolean(effectiveWho.ticket);
+    const args = validateArgs(step.slice(1), `${this.#path}#${name}.${method}`, allowCaps);
+    const lastArg = args.length > 0 ? args[args.length - 1] : undefined;
+    const cbCap =
+      allowCaps && isRpcCap(lastArg)
+        ? typeof (lastArg as { dup?: () => unknown }).dup === "function"
+          ? (lastArg as { dup(): unknown }).dup()
+          : lastArg
+        : null;
+    try {
+      const answer = await this.#deps.callFacet(this.#path, name, method, args, effectiveWho);
+      const grant = personSubscribeGrantOf(answer);
+      if (grant) {
+        if (!cbCap) {
+          throw codedError("INVALID_INPUT", `${this.#path}#${name}.${method}: subscribe requires a live callback`);
+        }
+        if (!this.#deps.subscribe) {
+          throw codedError("UNAVAILABLE", `${this.#path}#${name}.${method}: live subscriptions are unavailable here`);
+        }
+        return await this.#deps.subscribe(this.#path, { ...grant, target: cbCap }, effectiveWho);
+      }
+      return answer;
+    } finally {
+      if (cbCap && cbCap !== lastArg) {
+        try {
+          (cbCap as { [Symbol.dispose]?: () => void })[Symbol.dispose]?.();
+        } catch {}
+      }
+    }
   }
 }
 
@@ -210,27 +263,35 @@ export function personRoot(ctx: ExecutionContext, who: PersonApiCaller): PersonR
   const namespace = contexts();
   const reach = contextReach({ namespace, ctx });
   const teardown = new SessionTeardown();
+  const callerFor = async (callId: string, callerWho: PersonApiCaller): Promise<Caller> => {
+    const principal = callerWho.person ? principalOfPerson(callerWho.person, callerWho.member) : null;
+    const via = callerWho.via ? { appPage: callerWho.via } : undefined;
+    const { signingSecret } = itxHost();
+    const token = principal && signingSecret
+      ? await mintOnBehalfOf({ principal, ...(via && { via }), call: callId }, await signingSecret(), Date.now())
+      : undefined;
+    return {
+      principal: null,
+      cause: { ...newChain(principal ? "a person's session" : "an anonymous session"), ...(token && { onBehalfOf: token }) },
+      ...(principal && { onBehalfOf: { principal, ...(via && { via }), call: callId, ...(callerWho.member && { member: true as const }) } }),
+      personCall: { principal, member: callerWho.member, via: callerWho.via, ...(callerWho.ticket && { ticket: callerWho.ticket }) },
+    };
+  };
   return new PersonRoot(
     who,
     {
       snapshotOf: (path) => reach.snapshotOf(path),
       callFacet: async (path, facet, method, args, callerWho) => {
-        const principal = callerWho.person ? principalOfPerson(callerWho.person, callerWho.member) : null;
-        const callId = `${path}#${facet}.${method}`;
-        const via = callerWho.via ? { appPage: callerWho.via } : undefined;
-        const { signingSecret } = itxHost();
-        const token = principal && signingSecret
-          ? await mintOnBehalfOf({ principal, ...(via && { via }), call: callId }, await signingSecret(), Date.now())
-          : undefined;
-        const caller: Caller = {
-          principal: null,
-          cause: { ...newChain(principal ? "a person's session" : "an anonymous session"), ...(token && { onBehalfOf: token }) },
-          ...(principal && { onBehalfOf: { principal, ...(via && { via }), call: callId, ...(callerWho.member && { member: true as const }) } }),
-          personCall: { principal, member: callerWho.member, via: callerWho.via, ...(callerWho.ticket && { ticket: callerWho.ticket }) },
-        };
+        const caller = await callerFor(`${path}#${facet}.${method}`, callerWho);
         return await new IterateContextRpcTarget(
           namespace, DurableObjectNameCodec.address(path), teardown, (p) => ctx.waitUntil(p), caller,
         ).invoke(["itx", "builtins", "facets", ["get", facet], [method, ...args]]);
+      },
+      subscribe: async (path, input, callerWho) => {
+        const caller = await callerFor(`${path}#subscribe`, callerWho);
+        return await new IterateContextRpcTarget(
+          namespace, DurableObjectNameCodec.address(path), teardown, (p) => ctx.waitUntil(p), caller,
+        ).subscribe(input as Parameters<IterateContextRpcTarget["subscribe"]>[0]);
       },
     },
     () => teardown.disposeAll(),
