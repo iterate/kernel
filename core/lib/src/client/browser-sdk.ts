@@ -241,7 +241,21 @@ export async function handleOAuthCallback(opts: Omit<EnsureTokenOptions, "intera
         ]
       : []),
   ];
-  const [fKey, flow] = saved.find(([, f]) => f && state && f.state === state) ?? saved.find(([, f]) => f) ?? [primaryKey, null];
+  // Any other saved flow of this origin too (another resource, another control plane origin): the
+  // returned state names its flow, whichever key it was saved under.
+  const everyFlow = (store: unknown): [string, StoredFlow | null][] => {
+    const st = store as { length?: number; key?(i: number): string | null } | null | undefined;
+    const out: [string, StoredFlow | null][] = [];
+    try {
+      for (let i = 0; i < (st?.length ?? 0); i++) {
+        const k = st?.key?.(i);
+        if (k?.startsWith("iterate:oauth-flow:")) out.push([k, readJson<StoredFlow>(store as never, k)]);
+      }
+    } catch {}
+    return out;
+  };
+  const byState = state ? [...saved, ...everyFlow(flowStorage), ...everyFlow(storage)].find(([, f]) => f && f.state === state) : undefined;
+  const [fKey, flow] = byState ?? saved.find(([, f]) => f) ?? [primaryKey, null];
 
   if (oauthError) {
     if (!flow || (state && flow.state && state !== flow.state)) return null;
