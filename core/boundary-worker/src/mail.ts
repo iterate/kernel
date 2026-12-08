@@ -6,6 +6,7 @@ const EMAIL_PATH = "/integrations/email";
 const NOT_FORWARDABLE = "non-authenticated emails cannot be forwarded";
 const FORWARDED_BEFORE =
   "not forwarded: the mail's X-Forwarded-To says it was forwarded to this address before";
+const FORWARD_REQUEST_MS = 10_000;
 const FORWARD_ANSWER_MS = 20_000;
 const FACTS_MS = 5_000;
 
@@ -23,8 +24,9 @@ async function raceMs<T>(promise: Promise<T> | undefined, ms: number): Promise<T
 export async function receivedMail(
   message: ForwardableEmailMessage,
   env: { MAIL_FORWARD_TO?: string },
-  mind: Pick<MindTransport, "arriveEmail" | "append" | "appendOrKeep">,
-  limits: { forwardAnswerMs: number; factsMs: number } = {
+  mind: Pick<MindTransport, "arriveEmail" | "emailForwardRequest" | "append" | "appendOrKeep">,
+  limits: { requestMs: number; forwardAnswerMs: number; factsMs: number } = {
+    requestMs: FORWARD_REQUEST_MS,
     forwardAnswerMs: FORWARD_ANSWER_MS,
     factsMs: FACTS_MS,
   },
@@ -45,35 +47,74 @@ export async function receivedMail(
     messageId,
     data: streamOf(raw),
   });
-  const already = new Set(arrived.alreadyForwarded.map((address) => address.trim().toLowerCase()));
-  const targets: string[] = [];
-  const seen = new Set<string>();
-  for (const candidate of [...arrived.forwardTo, env.MAIL_FORWARD_TO]) {
-    const trimmed = candidate?.trim();
-    if (!trimmed) continue;
-    const lower = trimmed.toLowerCase();
-    if (seen.has(lower) || already.has(lower)) continue;
-    seen.add(lower);
-    targets.push(trimmed);
-  }
-  if (targets.length === 0) return;
+  const requestsUntil = Date.now() + limits.requestMs;
   const { canBeForwarded } = message as ForwardableEmailMessage & { canBeForwarded?: boolean };
   const forwarding = new MailForward(
     message,
     mind,
-    { rawPath, messageId, received: arrived.offset },
+    { rawPath, messageId },
     canBeForwarded !== false,
+    arrived.alreadyForwarded,
   );
+  const standing = [...arrived.forwardTo, env.MAIL_FORWARD_TO]
+    .map((candidate) => candidate?.trim())
+    .filter((candidate): candidate is string => Boolean(candidate));
   try {
-    const results = targets.map((to) => forwarding.forward(to));
+    const fixed =
+      standing.length > 0 ? Promise.all(standing.map((to) => forwarding.forward(to))) : undefined;
+    const notAsked = await forwardRequests(forwarding, mind, rawPath, arrived.offset, requestsUntil);
     const answersUntil = Date.now() + limits.forwardAnswerMs;
-    const settled = await raceMs(Promise.all(results), limits.forwardAnswerMs);
+    const settled = await raceMs(fixed, limits.forwardAnswerMs);
     await forwarding.answered(answersUntil);
     const refused = settled?.find((error) => error !== undefined);
     if (refused) throw refused;
+    if (notAsked && arrived.offset !== undefined) throw notAsked.error;
   } finally {
     forwarding.end();
     await forwarding.recorded(limits.factsMs);
+  }
+}
+
+async function forwardRequests(
+  forwarding: MailForward,
+  mind: Pick<MindTransport, "emailForwardRequest">,
+  raw: string,
+  arrivedOffset: number | undefined,
+  until: number,
+) {
+  let afterOffset = arrivedOffset;
+  for (;;) {
+    const timeoutMs = Math.max(0, until - Date.now());
+    let request: Awaited<ReturnType<MindTransport["emailForwardRequest"]>>;
+    try {
+      request = await mind.emailForwardRequest({ raw, afterOffset, timeoutMs });
+    } catch (error) {
+      if (timeoutMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(500, timeoutMs)));
+        continue;
+      }
+      console.error({
+        event: "mail.forward-requests-not-read",
+        namespace: "boundary",
+        message: "the mind could not be asked for its requests to forward a mail",
+        raw,
+        error: String(error),
+      });
+      return { error };
+    }
+    if (!request) return;
+    afterOffset = request.offset;
+    const to = typeof request.to === "string" ? request.to.trim() : "";
+    if (!to) continue;
+    if (!request.byConfig && request.origin !== "/") {
+      forwarding.failed(
+        to,
+        `not forwarded: only the mind's config, at /, asks for a forward, and ${request.origin} asked`,
+        `request-${request.offset}`,
+      );
+      continue;
+    }
+    void forwarding.forward(to);
   }
 }
 
@@ -86,19 +127,24 @@ class MailForward {
   readonly #forwardedBefore: string[];
   readonly #message: ForwardableEmailMessage;
   readonly #mind: FactsMind;
-  readonly #mail: { rawPath: string; messageId: string | null; received?: number };
+  readonly #mail: { rawPath: string; messageId: string | null };
   readonly #canBeForwarded: boolean;
 
   constructor(
     message: ForwardableEmailMessage,
     mind: FactsMind,
-    mail: { rawPath: string; messageId: string | null; received?: number },
+    mail: { rawPath: string; messageId: string | null },
     canBeForwarded: boolean,
+    alreadyForwarded: readonly string[] = [],
   ) {
     this.#message = message;
     this.#mind = mind;
     this.#mail = mail;
     this.#canBeForwarded = canBeForwarded;
+    for (const address of alreadyForwarded) {
+      const normalized = address.trim().toLowerCase();
+      if (normalized) this.#sent.add(normalized);
+    }
     this.#forwardedBefore = (message.headers.get("x-forwarded-to") ?? "")
       .toLowerCase()
       .split(",")
@@ -107,15 +153,15 @@ class MailForward {
 
   async forward(to: string): Promise<unknown> {
     const address = to.trim().toLowerCase();
-    if (this.#sent.has(address) || this.#inFlight.has(address)) return;
+    if (!address || this.#sent.has(address) || this.#inFlight.has(address)) return;
     if (!this.#canBeForwarded)
-      return this.#failed(
+      return this.failed(
         to,
         "not forwarded: Cloudflare forwards no mail whose sender it did not prove",
       );
-    if (this.#forwardedBefore.includes(address)) return this.#failed(to, FORWARDED_BEFORE);
+    if (this.#forwardedBefore.includes(address)) return this.failed(to, FORWARDED_BEFORE);
     if (!this.#live)
-      return this.#failed(
+      return this.failed(
         to,
         "not forwarded: the mail's delivery has ended, and with it the message to forward",
       );
@@ -128,7 +174,7 @@ class MailForward {
       await answer;
     } catch (error) {
       const words = String(error);
-      if (!this.#unanswered.has(address)) this.#failed(to, words);
+      if (!this.#unanswered.has(address)) this.failed(to, words);
       return words.includes(NOT_FORWARDABLE) ? undefined : error;
     } finally {
       this.#inFlight.delete(address);
@@ -146,18 +192,17 @@ class MailForward {
     }
   }
 
-  #failed(forwardTo: string, error: string): undefined {
+  failed(forwardTo: string, error: string, keySuffix?: string): undefined {
     const payload = {
       to: this.#message.to,
       forwardTo,
       messageId: this.#mail.messageId,
       raw: this.#mail.rawPath,
-      ...(this.#mail.received !== undefined && { received: this.#mail.received }),
     };
     this.#record(
       {
         type: "events.iterate.com/email/forward-failed",
-        idempotencyKey: `email/forward-failed:${this.#mail.rawPath}:${forwardTo.trim().toLowerCase()}`,
+        idempotencyKey: `email/forward-failed:${this.#mail.rawPath}:${keySuffix ?? forwardTo.trim().toLowerCase()}`,
         payload: { ...payload, error },
       },
       {
@@ -174,7 +219,6 @@ class MailForward {
       to,
       raw: this.#mail.rawPath,
       messageId: this.#mail.messageId,
-      ...(this.#mail.received !== undefined && { received: this.#mail.received }),
       ...unanswered,
     };
     this.#record(

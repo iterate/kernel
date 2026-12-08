@@ -86,14 +86,31 @@ export const EmailContract = defineProcessorContract({
     },
     "events.iterate.com/email/forwards-set": {
       description:
-        "Standing Email Routing forward destinations for inbound mail on `/integrations/email`. Only the latest event written by the mind's config (`source.config`) is honoured at arrival; each `to` address must be verified in the account's Email Routing. For per-message forwards decided by mind code, send the stored `.eml` onward with `itx.email.send`.",
+        "Standing Email Routing forward destinations for inbound mail on `/integrations/email`. Only the latest event written by the mind's config (`source.config`) is honoured at arrival; each `to` address must be verified in the account's Email Routing.",
       payloadSchema: z.object({
         to: z.array(z.string()),
       }),
     },
+    "events.iterate.com/email/forward-requested": {
+      description:
+        "Asks the platform to forward an inbound message (`raw` path or `key`) to `to` while its delivery wait window is open (about 10 s from arrival, until `email/forward-requests-closed`). Honoured only when written by config or at `/`. Answered by `email/forwarded` or `email/forward-failed`.",
+      payloadSchema: z.object({
+        raw: z.string().optional(),
+        key: z.string().optional(),
+        to: z.string(),
+      }),
+    },
+    "events.iterate.com/email/forward-requests-closed": {
+      description:
+        "The platform takes no more requests to forward this inbound message (platform fact, once per mail). Requests before this fact are served; requests after get no answer.",
+      payloadSchema: z.object({
+        raw: z.string(),
+        key: z.string().optional(),
+      }),
+    },
     "events.iterate.com/email/forward-failed": {
       description:
-        "An inbound message was not forwarded to `forwardTo` (from `email/forwards-set` or `MAIL_FORWARD_TO`, platform fact). The mind has the message.",
+        "An inbound message was not forwarded to `forwardTo` (from `email/forward-requested`, `email/forwards-set`, or `MAIL_FORWARD_TO`, platform fact). The mind has the message.",
       payloadSchema: z.object({
         to: z.string(),
         forwardTo: z.string(),
@@ -106,7 +123,7 @@ export const EmailContract = defineProcessorContract({
     },
     "events.iterate.com/email/forwarded": {
       description:
-        "The inbound message went on to `to` as it arrived, from `email/forwards-set` or `MAIL_FORWARD_TO` (platform fact). With `answered: false`, the boundary handed the forward to Cloudflare and gave up before Cloudflare answered. One for each mail and address.",
+        "The inbound message went on to `to` as it arrived, from `email/forward-requested`, `email/forwards-set`, or `MAIL_FORWARD_TO` (platform fact). With `answered: false`, the boundary handed the forward to Cloudflare and gave up before Cloudflare answered. One for each mail and address.",
       payloadSchema: z.object({
         to: z.string(),
         raw: z.string(),

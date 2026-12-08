@@ -7,7 +7,7 @@ import {
 } from "core-itx";
 import { z } from "zod";
 import { r2Root } from "../../context/r2.ts";
-import { arriveEmail, EMAIL_PATH } from "../email.ts";
+import { arriveEmail, EMAIL_PATH, emailForwardRequest } from "../email.ts";
 import { libraryRoots } from "../../library.ts";
 
 export { IterateContextDurableObject, ItxEntrypoint } from "core-itx";
@@ -263,6 +263,7 @@ export default class Mind extends WorkerEntrypoint<Env> {
           },
         });
       const key = "email/0123456789abcdef/inbox@mind.example.eml";
+      const raw = `/${key}`;
       const arrived = await arriveEmail(this.env.FILES, contextAt(EMAIL_PATH), {
         key,
         from: "alice@sender.example",
@@ -271,6 +272,45 @@ export default class Mind extends WorkerEntrypoint<Env> {
         messageId: "m1@sender.example",
         data: streamOf(rawBytes),
       });
+
+      const emailCtx = contextAt(EMAIL_PATH);
+      const forwarded: string[] = [];
+      const refusedOrigins: string[] = [];
+      const waitLoop = (async () => {
+        const until = Date.now() + 800;
+        let afterOffset = arrived.offset;
+        for (;;) {
+          const req = await emailForwardRequest(emailCtx, {
+            raw,
+            afterOffset,
+            timeoutMs: Math.max(0, until - Date.now()),
+          });
+          if (!req) break;
+          afterOffset = req.offset;
+          if (!req.byConfig && req.origin !== "/") {
+            refusedOrigins.push(req.origin);
+            continue;
+          }
+          const to = String(req.to);
+          forwarded.push(to);
+          await email.invoke(
+            [
+              "itx",
+              "builtins",
+              [
+                "append",
+                {
+                  type: "events.iterate.com/email/forwarded",
+                  idempotencyKey: `email/forwarded:${raw}:${to.toLowerCase()}`,
+                  payload: { to, raw, messageId: "m1@sender.example" },
+                },
+              ],
+            ],
+            [],
+            { principal: null, platform: true },
+          );
+        }
+      })();
 
       const received = (await email.invoke(
         [
@@ -289,9 +329,6 @@ export default class Mind extends WorkerEntrypoint<Env> {
         { principal: null, platform: true },
       )) as { offset: number; payload: Record<string, unknown>; source?: Record<string, unknown> };
 
-      const storedEml = await (await this.env.FILES.get(key))?.text();
-      const storedAtt = await (await this.env.FILES.get("email/0123456789abcdef/1-note.txt"))?.text();
-
       await email.invoke(
         [
           "itx",
@@ -299,15 +336,61 @@ export default class Mind extends WorkerEntrypoint<Env> {
           [
             "append",
             {
-              type: "events.iterate.com/email/forwarded",
-              idempotencyKey: `email/forwarded:/${key}:team@example.com`,
-              payload: { to: "team@example.com", raw: `/${key}`, messageId: "m1@sender.example" },
+              type: "events.iterate.com/email/forward-requested",
+              payload: { raw: "/email/other/other.eml", to: "other@example.com" },
+            },
+            {
+              type: "events.iterate.com/email/forward-requested",
+              payload: { raw, to: "group@example.com" },
+            },
+            {
+              type: "events.iterate.com/email/forward-requested",
+              payload: { key, to: "by-key@example.com" },
+            },
+          ],
+        ],
+        [],
+        { principal: null, config: true, path: "/" },
+      );
+      await email.invoke(
+        [
+          "itx",
+          "builtins",
+          [
+            "append",
+            {
+              type: "events.iterate.com/email/forward-requested",
+              payload: { raw, to: "evil@example.com" },
+            },
+          ],
+        ],
+        [],
+        { principal: null, app: true, path: "/agents/sneaky" },
+      );
+
+      await waitLoop;
+
+      const closedEvent = (await email.invoke(
+        [
+          "itx",
+          "builtins",
+          [
+            "waitForEvent",
+            {
+              type: "events.iterate.com/email/forward-requests-closed",
+              payload: { raw },
+              afterOffset: arrived.offset,
+              timeoutMs: 1_000,
             },
           ],
         ],
         [],
         { principal: null, platform: true },
-      );
+      )) as { offset: number; payload: Record<string, unknown>; source?: Record<string, unknown> };
+
+      const storedEml = await (await this.env.FILES.get(key))?.text();
+      const storedAtt = await (await this.env.FILES.get("email/0123456789abcdef/1-note.txt"))?.text();
+
       const redelivered = await arriveEmail(this.env.FILES, contextAt(EMAIL_PATH), {
         key,
         from: "alice@sender.example",
@@ -316,6 +399,18 @@ export default class Mind extends WorkerEntrypoint<Env> {
         messageId: "m1@sender.example",
         data: streamOf(rawBytes),
       });
+      const redeliveredForwarded: string[] = [];
+      let redeliveryAfter = redelivered.offset;
+      for (;;) {
+        const req = await emailForwardRequest(emailCtx, {
+          raw,
+          afterOffset: redeliveryAfter,
+          timeoutMs: 5_000,
+        });
+        if (!req) break;
+        redeliveryAfter = req.offset;
+        if (req.byConfig || req.origin === "/") redeliveredForwarded.push(String(req.to));
+      }
 
       let nonPlatformArrivedError: string | null = null;
       try {
@@ -338,6 +433,27 @@ export default class Mind extends WorkerEntrypoint<Env> {
         nonPlatformArrivedError = error instanceof Error ? error.message : String(error);
       }
 
+      let nonPlatformClosedError: string | null = null;
+      try {
+        await email.invoke(
+          [
+            "itx",
+            "builtins",
+            [
+              "append",
+              {
+                type: "events.iterate.com/email/forward-requests-closed",
+                payload: { raw },
+              },
+            ],
+          ],
+          [],
+          { principal: null, app: true, path: "/agents/sneaky" },
+        );
+      } catch (error: unknown) {
+        nonPlatformClosedError = error instanceof Error ? error.message : String(error);
+      }
+
       let unruledFilesError: string | null = null;
       const other = this.env.CONTEXTS.getByName(DurableObjectNameCodec.address("/other").name);
       try {
@@ -353,10 +469,15 @@ export default class Mind extends WorkerEntrypoint<Env> {
       return Response.json({
         arrived,
         received,
+        forwarded,
+        refusedOrigins,
+        closedEvent,
         storedEml,
         storedAtt,
         redelivered,
+        redeliveredForwarded,
         nonPlatformArrivedError,
+        nonPlatformClosedError,
         unruledFilesError,
       });
     }

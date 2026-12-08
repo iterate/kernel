@@ -25,7 +25,7 @@ import {
 } from "iterate/lib";
 import { type MindConfig, controlPlaneOriginOf, zoneOfMailAddress } from "iterate/mind-config";
 import type { StreamEvent, StreamEventInput } from "iterate/stream/processor";
-import type { ArrivedEmail, Door } from "iterate/workers";
+import type { ArrivedEmail, Door, MindTarget } from "iterate/workers";
 import { z } from "zod";
 import { hopCaller } from "../context/hop-caller.ts";
 
@@ -34,6 +34,72 @@ export const EMAIL_PATH = "/integrations/email";
 const ARRIVED_KEY = /^email\/[^/]+\/[^/]+\.eml$/;
 const FORWARDS_SET = "events.iterate.com/email/forwards-set";
 const FORWARDED = "events.iterate.com/email/forwarded";
+const FORWARD_REQUESTED = "events.iterate.com/email/forward-requested";
+const FORWARD_REQUESTS_CLOSED = "events.iterate.com/email/forward-requests-closed";
+
+const forwardAttemptKey = (raw: string, to: string) =>
+  `email/forward-attempt:${raw}:${to.trim().toLowerCase()}`;
+
+function sameMail(payload: unknown, key: string): boolean {
+  const { raw, key: payloadKey } = (payload ?? {}) as { raw?: unknown; key?: unknown };
+  return (
+    (typeof raw === "string" && raw.replace(/^\/+/, "") === key) ||
+    (typeof payloadKey === "string" && payloadKey.replace(/^\/+/, "") === key)
+  );
+}
+
+export async function emailForwardRequest(
+  emailContext: ReachableContext,
+  wait: Parameters<MindTarget["emailForwardRequest"]>[0],
+): ReturnType<MindTarget["emailForwardRequest"]> {
+  const until = Date.now() + wait.timeoutMs;
+  const key = wait.raw.replace(/^\/+/, "");
+  let afterOffset = wait.afterOffset;
+  let closed = false;
+  for (;;) {
+    const filter = {
+      type: [FORWARD_REQUESTED, FORWARD_REQUESTS_CLOSED],
+      afterOffset,
+      timeoutMs: closed ? 5_000 : Math.max(0, until - Date.now()),
+    };
+    const next = (await emailContext
+      .invoke(["itx", "builtins", ["waitForEvent", filter]], [], { principal: null })
+      .catch((error: unknown) => {
+        if (errorCode(error) !== "WAIT_TIMEOUT") throw error;
+        return null;
+      })) as StreamEvent | null;
+    if (!next) {
+      if (closed) return null;
+      if (Date.now() < until) continue;
+      const recorded = await appendEmail(
+        emailContext,
+        { principal: null },
+        {
+          type: FORWARD_REQUESTS_CLOSED,
+          idempotencyKey: `email/forward-requests-closed:${wait.raw}`,
+          payload: { raw: wait.raw, key },
+        },
+      );
+      if (afterOffset !== undefined && recorded.offset <= afterOffset) return null;
+      closed = true;
+      continue;
+    }
+    afterOffset = next.offset;
+    if (!sameMail(next.payload, key)) continue;
+    if (next.type === FORWARD_REQUESTS_CLOSED) return null;
+    const { to } = next.payload as { to?: unknown };
+    const byConfig = next.source.config === true;
+    if (typeof to === "string" && to.trim() && (byConfig || next.source.origin === "/")) {
+      if (!(await emailContext.reserveSend(forwardAttemptKey(wait.raw, to))).reserved) continue;
+    }
+    return {
+      offset: next.offset,
+      to,
+      origin: next.source.origin,
+      ...(byConfig && { byConfig: true as const }),
+    };
+  }
+}
 
 export async function arriveEmail(
   files: R2Bucket,

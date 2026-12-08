@@ -36,6 +36,8 @@ function fakeMessage(options: {
   return { message, rejected, forwarded };
 }
 
+const FAST_LIMITS = { requestMs: 100, forwardAnswerMs: 1_000, factsMs: 1_000 };
+
 test("receivedMail stores via arriveEmail, forwards standing + MAIL_FORWARD_TO skipping duplicates, and records email/forwarded", async () => {
   const arrivedCalls: { key: string; from: string; to: string; size: number; messageId: string | null; text: string }[] = [];
   const appended: { path: string; events: PlatformFact[] }[] = [];
@@ -60,10 +62,12 @@ test("receivedMail stores via arriveEmail, forwards standing + MAIL_FORWARD_TO s
           alreadyForwarded: ["done@example.com"],
         };
       },
+      emailForwardRequest: async () => null,
       append: async (path, events) => {
         appended.push({ path, events: events as PlatformFact[] });
       },
     },
+    FAST_LIMITS,
   );
 
   expect(rejected).toEqual([]);
@@ -78,6 +82,49 @@ test("receivedMail stores via arriveEmail, forwards standing + MAIL_FORWARD_TO s
   ]);
 });
 
+test("receivedMail waits for emailForwardRequest, honours config/root requests once per address, and refuses non-root requests", async () => {
+  const appended: PlatformFact[] = [];
+  const waits: { raw: string; afterOffset?: number; timeoutMs: number }[] = [];
+  const queue: ({ offset: number; to: unknown; origin: string; byConfig?: true } | null)[] = [
+    { offset: 12, to: "group@example.com", origin: "/", byConfig: true },
+    { offset: 13, to: "GROUP@example.com", origin: "/" },
+    { offset: 14, to: "done@example.com", origin: "/", byConfig: true },
+    { offset: 15, to: "evil@example.com", origin: "/agents/sneaky" },
+    null,
+  ];
+  const { message, forwarded } = fakeMessage({});
+
+  await receivedMail(
+    message,
+    {},
+    {
+      arriveEmail: async () => ({
+        offset: 11,
+        forwardTo: [],
+        alreadyForwarded: ["done@example.com"],
+      }),
+      emailForwardRequest: async (wait) => {
+        waits.push(wait);
+        return queue.shift() ?? null;
+      },
+      append: async (_path, events) => {
+        appended.push(...(events as PlatformFact[]));
+      },
+    },
+    FAST_LIMITS,
+  );
+
+  expect(waits.map((w) => w.afterOffset)).toEqual([11, 12, 13, 14, 15]);
+  expect(forwarded).toEqual(["group@example.com"]);
+  expect(appended.map((e) => e.type)).toEqual([
+    "events.iterate.com/email/forwarded",
+    "events.iterate.com/email/forward-failed",
+  ]);
+  expect(appended[0]!.payload.to).toBe("group@example.com");
+  expect(appended[1]!.payload.forwardTo).toBe("evil@example.com");
+  expect(appended[1]!.payload.error).toMatch(/only the mind's config/);
+});
+
 test("receivedMail rethrows arriveEmail errors without setReject so Cloudflare retries", async () => {
   const { message, rejected } = fakeMessage({});
   await expect(
@@ -88,8 +135,10 @@ test("receivedMail rethrows arriveEmail errors without setReject so Cloudflare r
         arriveEmail: async () => {
           throw new Error("r2 outage");
         },
+        emailForwardRequest: async () => null,
         append: async () => {},
       },
+      FAST_LIMITS,
     ),
   ).rejects.toThrow("r2 outage");
   expect(rejected).toEqual([]);
@@ -107,10 +156,12 @@ test("receivedMail records email/forward-failed without throwing on non-authenti
     { MAIL_FORWARD_TO: "team@example.com" },
     {
       arriveEmail: async () => ({ offset: 5, forwardTo: [], alreadyForwarded: [] }),
+      emailForwardRequest: async () => null,
       append: async (_path, events) => {
         appended.push(...(events as PlatformFact[]));
       },
     },
+    FAST_LIMITS,
   );
   expect(appended).toHaveLength(1);
   expect(appended[0]!.type).toBe("events.iterate.com/email/forward-failed");

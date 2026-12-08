@@ -38,6 +38,11 @@ export interface MindTarget {
   arriveEmail(
     mail: ArrivedEmail,
   ): Promise<{ offset?: number; forwardTo: string[]; alreadyForwarded: string[] }>;
+  emailForwardRequest(wait: {
+    raw: string;
+    afterOffset?: number;
+    timeoutMs: number;
+  }): Promise<{ offset: number; to: unknown; origin: string; byConfig?: true } | null>;
   runAct(held: { digest: string; text: string; from?: string }): Promise<void>;
 }
 

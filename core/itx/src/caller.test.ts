@@ -67,6 +67,7 @@ test("only the platform says where a mail was forwarded and that a forward faile
   const facts = [
     { type: "events.iterate.com/email/forwarded" },
     { type: "events.iterate.com/email/forward-failed" },
+    { type: "events.iterate.com/email/forward-requests-closed" },
   ];
   const loadedCode: Caller = { principal: null, app: true, path: "/integrations/email" };
   expect(() => refuseNonPlatformWrites(facts, platform)).not.toThrow();
