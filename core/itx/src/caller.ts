@@ -1,6 +1,8 @@
 import {
   itxExpressionStepName,
+  normalizedItxExpression,
   type ItxExpression,
+  type ItxExpressionInput,
   type ItxExpressionPrefix,
 } from "iterate/expression";
 import { codedError } from "iterate/lib";
@@ -81,7 +83,57 @@ export const ITX_CALLER_PATH_HEADER = "x-itx-caller-path";
 export const ITX_RUNS_ROW_HEADER = "x-itx-runs-row";
 export const MEMBER_RUN_PATH_PREFIX = "/mcp/runs/";
 
-export function stampCaller<E extends { source?: StreamEventInput["source"] }>(
+const COMMIT_OID = /^[0-9a-f]{40}$/;
+
+// A repo of the mind at pinned commits, read at `/`, where only published config writes `itx.repos`
+// and only the platform writes `itx.config`: `itx.cd("/").repos.get(path).files({ commitOid })` or
+// `itx.cd("/").config.appTree({ app, commits })`, with a cacheKey.
+function isPinnedRepoSpec(spec: unknown): boolean {
+  const { source, cacheKey } = (spec ?? {}) as { source?: unknown; cacheKey?: unknown };
+  if (typeof cacheKey !== "string" || !Array.isArray(source) || source[0] !== "itx") return false;
+  const cd = source[1] as unknown;
+  if (!Array.isArray(cd) || cd[0] !== "cd" || cd[1] !== "/" || cd.length !== 2) return false;
+  const [root, get, files, ...rest] = source.slice(2) as unknown[];
+  if (rest.length > 0 || !Array.isArray(get)) return false;
+  if (root === "repos")
+    return (
+      get[0] === "get" &&
+      typeof get[1] === "string" &&
+      Array.isArray(files) &&
+      files[0] === "files" &&
+      COMMIT_OID.test(String((files[1] as { commitOid?: unknown } | undefined)?.commitOid))
+    );
+  const commits = (get[1] as { commits?: unknown } | undefined)?.commits;
+  return (
+    root === "config" &&
+    files === undefined &&
+    get[0] === "appTree" &&
+    !!commits &&
+    typeof commits === "object" &&
+    Object.keys(commits).length > 0 &&
+    Object.values(commits).every((oid) => COMMIT_OID.test(String(oid)))
+  );
+}
+
+// Whether a rule row names a Worker (`workers.get(spec)`) that is no pinned repo: code that config
+// loads writes config's rows, but it cannot make a source that its caller chose into config.
+function namesUnpinnedWorker(event: { type?: unknown }): boolean {
+  if (event.type !== "events.iterate.com/itx/rewrite-rule-configured") return false;
+  const target = (event as { payload?: { target?: unknown } }).payload?.target;
+  if (target === null || target === undefined) return false;
+  let steps: ItxExpression;
+  try {
+    steps = normalizedItxExpression(target as ItxExpressionInput, { holes: true });
+  } catch {
+    return true;
+  }
+  return steps.some(
+    (step, i) =>
+      steps[i - 1] === "workers" && Array.isArray(step) && step[0] === "get" && !isPinnedRepoSpec(step[1]),
+  );
+}
+
+export function stampCaller<E extends { type?: unknown; source?: StreamEventInput["source"] }>(
   event: E,
   caller: Caller,
   here: string,
@@ -106,7 +158,8 @@ export function stampCaller<E extends { source?: StreamEventInput["source"] }>(
   if (caller.onBehalfOf) source.onBehalfOf = caller.onBehalfOf;
   if (caller.platform && caller.signer) source.signer = caller.signer;
   else if (caller.platform) source.platform = true;
-  if (actsAsConfig(caller)) source.config = true;
+  if (byPublishedConfig(caller) || (actsAsConfig(caller) && !namesUnpinnedWorker(event)))
+    source.config = true;
   if (caller.copiedFrom) source.copiedFrom = caller.copiedFrom;
   const stamped = { ...event, source };
   if (!source.signer) delete (stamped as { signed?: unknown }).signed;

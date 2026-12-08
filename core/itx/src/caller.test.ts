@@ -349,6 +349,38 @@ test("actsAsConfig frees published config and config-loaded workers, never runsR
   expect(stampCaller(event, loaded, "/").source.config).toBeUndefined();
 });
 
+test("a rule row from config-loaded code is config's only when each Worker it names is a pinned repo", () => {
+  const config: Caller = { principal: null, app: true, config: true };
+  const loadedByConfig: Caller = { principal: null, app: true, loadedByConfig: true };
+  const oid = "a".repeat(40);
+  const row = (spec: unknown) => ({
+    type: "events.iterate.com/itx/rewrite-rule-configured",
+    payload: { match: ["itx", "app"], target: ["itx", ["cd", "/"], "workers", ["get", spec]] },
+  });
+  const pinned = [
+    { source: ["itx", ["cd", "/"], "repos", ["get", "/repos/app"], ["files", { commitOid: oid }]], cacheKey: "k" },
+    { source: ["itx", ["cd", "/"], "config", ["appTree", { app: "/repos/app", commits: { "/repos/app": oid } }]], cacheKey: "k" },
+  ];
+  const unpinned = [
+    { source: { "worker.js": "export default {}" }, cacheKey: "k" },
+    { source: ["itx", ["cd", "/"], "repos", ["get", "/repos/app"], ["files", { commitOid: oid }]] },
+    { source: ["itx", ["cd", "/"], "repos", ["get", "/repos/app"], ["files", { ref: "main" }]], cacheKey: "k" },
+    { source: ["itx", ["cd", "/agents/a"], "repos", ["get", "/repos/app"], ["files", { commitOid: oid }]], cacheKey: "k" },
+    { source: ["itx", "repos", ["get", "/repos/app"], ["files", { commitOid: oid }]], cacheKey: "k" },
+    { source: ["itx", ["cd", "/"], "config", ["appTree", { app: "/repos/app", commits: {} }]], cacheKey: "k" },
+  ];
+  for (const spec of pinned) expect(stampCaller(row(spec), loadedByConfig, "/").source.config).toBe(true);
+  for (const spec of unpinned) {
+    expect(stampCaller(row(spec), loadedByConfig, "/").source.config).toBeUndefined();
+    expect(stampCaller(row(spec), config, "/").source.config).toBe(true);
+  }
+  const named = { type: "events.iterate.com/itx/rewrite-rule-configured", payload: { match: "itx.a", target: "itx.cd('/').workers.get({ source: { 'worker.js': '' }, cacheKey: 'k' })" } };
+  expect(stampCaller(named, loadedByConfig, "/").source.config).toBeUndefined();
+  const noWorker = { type: "events.iterate.com/itx/rewrite-rule-configured", payload: { match: "itx.a", target: "itx.b" } };
+  expect(stampCaller(noWorker, loadedByConfig, "/").source.config).toBe(true);
+  expect(stampCaller({ type: "x/a" }, loadedByConfig, "/").source.config).toBe(true);
+});
+
 test("only the platform or published config may write an itx.repos rewrite rule at /", () => {
   const reposRule = {
     type: "events.iterate.com/itx/rewrite-rule-configured",
