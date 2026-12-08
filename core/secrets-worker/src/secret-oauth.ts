@@ -1,6 +1,6 @@
 import * as oauth from "oauth4webapi";
 import { z } from "zod";
-import { CLOUDFLARE_READ_SCOPES, type ClientAuth } from "iterate/api";
+import type { ClientAuth } from "iterate/api";
 import { codedError } from "iterate/lib";
 import { base64url } from "iterate/signed";
 import type { CloudClient } from "./cloud-client.ts";
@@ -167,17 +167,7 @@ export function normalizeSecretOAuth(
       `secrets.beginOAuth: tokenEndpoint ${tokenEndpoint.origin} is outside the pin ${urls.join(", ")} — the tokens only ever go toward a pinned host`,
     );
   const account = accountLookupOf(options.account, urls);
-  const origins = [authorizationEndpoint.origin, tokenEndpoint.origin, ...urls];
-  const own = ownCeilingOf(origins);
-  const odd = own && origins.find((origin) => ownCeilingOf([origin]) && !plainOrigin(origin));
-  if (odd)
-    throw codedError(
-      "INVALID_INPUT",
-      `secrets.beginOAuth: ${odd} is ${own.provider}'s host in another spelling: name it in lower case, with no trailing dot and no port`,
-    );
-  const unproven = provenanceRefusal(tokenEndpoint.origin, origins);
-  if (unproven) throw codedError("INVALID_INPUT", `secrets.beginOAuth: ${unproven}`);
-  const grantedWithin = grantedWithinOf(options.grantedWithin, options.scope, Boolean(cloud), own);
+  const grantedWithin = grantedWithinOf(options.grantedWithin, options.scope, Boolean(cloud));
   const revocationEndpoint = revocationEndpointOf(options.revocationEndpoint, tokenEndpoint.origin);
   const expectAccount = typeof options.expectAccount === "string" ? options.expectAccount : "";
   if ("expectAccount" in options && !expectAccount)
@@ -240,71 +230,16 @@ const AccountLookupInput = z.object({
 
 const SCOPE_NAME = /^[^\s,]{1,200}$/;
 
-const OWN_CEILINGS: readonly { provider: string; hosts: RegExp; scopes: readonly string[] }[] = [
-  {
-    provider: "Cloudflare",
-    hosts: /(^|\.)cloudflare\.com$/,
-    scopes: [...CLOUDFLARE_READ_SCOPES, "user:read", "account:read", "offline_access"],
-  },
-];
-
-function ownCeilingOf(origins: readonly string[]) {
-  return OWN_CEILINGS.find(({ hosts }) => origins.some((origin) => hosts.test(hostOf(origin))));
-}
-
-function hostOf(origin: string): string {
-  if (!URL.canParse(origin)) return "";
-  return new URL(origin).hostname.toLowerCase().replace(/\.$/, "");
-}
-
-function plainOrigin(origin: string): boolean {
-  const url = new URL(origin);
-  return !url.port && !url.hostname.endsWith(".");
-}
-
-export function provenanceRefusal(
-  tokenEndpoint: string,
-  origins: readonly string[],
-): string | undefined {
-  const own = ownCeilingOf(origins);
-  if (!own || ownCeilingOf([tokenEndpoint])) return undefined;
-  return `a grant whose token may go to ${own.provider} comes from ${own.provider}'s own token endpoint, not ${new URL(tokenEndpoint).origin}`;
-}
-
-export function grantCeilingOf(
-  given: readonly string[] | undefined,
-  origins: readonly string[],
-): readonly string[] | undefined {
-  const own = ownCeilingOf(origins)?.scopes;
-  if (!own) return given;
-  return given ? given.filter((scope) => own.includes(scope)) : own;
-}
-
-function grantedWithinOf(
-  value: unknown,
-  scope: unknown,
-  client: boolean,
-  own: ReturnType<typeof ownCeilingOf>,
-): string[] | undefined {
-  const given = value === undefined ? undefined : scopeListOf(value, client);
-  const ownScopes = own?.scopes;
-  if (!given && !ownScopes) return undefined;
-  const within = [...new Set(given || ownScopes)];
-  const wider = ownScopes ? within.filter((each) => !ownScopes.includes(each)) : [];
-  if (wider.length)
-    throw codedError(
-      "INVALID_INPUT",
-      `secrets.beginOAuth: grantedWithin names ${wider.join(", ")}, beyond what the vault keeps of a grant from ${own?.provider}: reads alone`,
-    );
+function grantedWithinOf(value: unknown, scope: unknown, client: boolean): string[] | undefined {
+  if (value === undefined) return undefined;
+  const within = [...new Set(scopeListOf(value, client))];
   const outside = (typeof scope === "string" ? scope.split(/\s+/) : [])
     .filter(Boolean)
     .filter((each) => !within.includes(each));
   if (outside.length)
     throw codedError(
       "INVALID_INPUT",
-      own && !given
-        ? `secrets.beginOAuth: scope asks for ${outside.join(", ")}, beyond what the vault keeps of a grant from ${own.provider}: reads alone`
-        : `secrets.beginOAuth: scope asks for ${outside.join(", ")}, which grantedWithin does not hold`,
+      `secrets.beginOAuth: scope asks for ${outside.join(", ")}, which grantedWithin does not hold`,
     );
   return within;
 }

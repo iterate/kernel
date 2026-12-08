@@ -65,9 +65,7 @@ import {
   accountOf,
   beginSecretOAuth,
   completeSecretOAuth,
-  grantCeilingOf,
   grantRefusal,
-  provenanceRefusal,
   normalizeSecretOAuth,
   stateOf,
   type PendingSecretOAuth,
@@ -1215,10 +1213,7 @@ export class SecretDurableObject extends DurableObject<Env> {
       input.cloudProof,
     );
     const refuse = (words: string) => this.#refuseGrant(path, pending, input.nonce, record, words);
-    const ceiling = grantCeilingOf(pending.options.grantedWithin, [
-      pending.options.tokenEndpoint,
-      ...pending.options.urls,
-    ]);
+    const ceiling = pending.options.grantedWithin;
     const overCeiling = ceiling && grantRefusal(granted, ceiling);
     if (overCeiling) return refuse(overCeiling);
     let account: { id: string; name: string | null } | undefined;
@@ -2178,10 +2173,6 @@ export class SecretDurableObject extends DurableObject<Env> {
           source: refresh.source,
           material: record.material,
         });
-      else if (provenanceRefusal(refresh.tokenEndpoint, urls))
-        throw new Error(
-          `${refresh.kind}: ${provenanceRefusal(refresh.tokenEndpoint, urls)}: the grant is not refreshed. Connect again.`,
-        );
       else if (refresh.client && "stack" in refresh.client)
         throw new Error(
           "this grant went through the stack's own OAuth client at Cloudflare, which the stack no longer has: connect again (the default template's cloudflareConnect)",
@@ -2194,7 +2185,6 @@ export class SecretDurableObject extends DurableObject<Env> {
             ? this.#brokered(refresh.client, "token")
             : pinnedDispatch,
           this.#clientSecretOf(path),
-          grantCeilingOf(refresh.grantedWithin, [refresh.tokenEndpoint, ...urls]),
         );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

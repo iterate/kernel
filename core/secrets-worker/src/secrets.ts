@@ -715,7 +715,6 @@ export async function refreshSecretMaterial(
   material: SecretMaterial | null,
   fetchFn: (request: Request) => Promise<Response>,
   clientSecretOf: ClientSecretOf,
-  ceiling: readonly string[] | undefined = refresh.grantedWithin,
 ): Promise<Record<string, unknown>> {
   const record = typeof material === "object" && material ? material : {};
   const reads = REFRESH_READS[refresh.kind].safeParse(record);
@@ -745,6 +744,7 @@ export async function refreshSecretMaterial(
       `${refresh.kind}: the token endpoint answered ${response.status}`,
       response.status === 429 || response.status === 504,
     );
+  const ceiling = refresh.grantedWithin;
   if (ceiling && response.ok) {
     const answer: unknown = await response
       .clone()
