@@ -106,6 +106,11 @@ max-width: 24rem;
 gap: 1.5rem;
 padding: 2.5rem 2rem 2rem;
 }
+@media (min-width: 40rem) {
+main.centered:is(:has(> .asks), :has(> .facts)) {
+max-width: 42rem;
+}
+}
 main.centered > .mark,
 main.centered > .tile,
 main.centered > .asks,
@@ -413,7 +418,7 @@ margin: 0.5rem 0;
 }
 .facts > div {
 display: grid;
-grid-template-columns: 9rem minmax(0, 1fr);
+grid-template-columns: 7.5rem minmax(0, 1fr);
 gap: 0.25rem 1rem;
 padding: 0.5rem 0.875rem;
 }
@@ -429,7 +434,7 @@ grid-column: 1 / -1;
 }
 .facts dd {
 margin: 0;
-overflow-wrap: anywhere;
+overflow-wrap: break-word;
 }
 .facts dd.exact {
 white-space: pre-wrap;
