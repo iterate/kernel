@@ -69,6 +69,9 @@ test("AttenuatedSessionTarget forwards properties/methods to narrowed stub and d
     cd(p: string) {
       return { path: p };
     }
+    get kv() {
+      return { get: (key: string) => `value of ${key}` };
+    }
     [Symbol.dispose]() {
       narrowedDisposed += 1;
     }
@@ -79,12 +82,17 @@ test("AttenuatedSessionTarget forwards properties/methods to narrowed stub and d
     sessionLives(): true;
     whoami(): { path: string; guest: boolean };
     cd(p: string): { path: string };
+    kv: { get(key: string): string };
     [Symbol.dispose](): void;
   };
 
   expect(session.sessionLives()).toBe(true);
   expect(session.whoami()).toEqual({ path: "/", guest: true });
   expect(session.cd("/agents/meet/room-1")).toEqual({ path: "/agents/meet/room-1" });
+  // A name below the top (`mind.kv.get`) is walked by Workers RPC as an own property of a function.
+  expect(session.kv.get("a")).toBe("value of a");
+  expect(typeof session.kv).toBe("function");
+  expect(Object.getOwnPropertyDescriptor(session.kv, "get")?.value).toBeTypeOf("function");
 
   session[Symbol.dispose]();
   expect(narrowedDisposed).toBe(1);

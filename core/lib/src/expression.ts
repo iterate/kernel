@@ -286,6 +286,19 @@ export class InvokeHandle extends RpcTarget {
 }
 installPrototypeInvokeFallback(InvokeHandle, []);
 
+/** A stub's name as a path that Workers RPC can walk and call: `forwarded.a.b(x)` calls
+ *  `stub.a.b(x)`. A wrapper that answers a name with the stub's own property answers only a
+ *  one-step call: the receiving side walks a path through plain objects, RpcTargets and functions,
+ *  and a stub's pipelined property is none of them ("The RPC receiver does not implement the
+ *  method"). */
+export function forwardedPathOnRpcStub(stub: unknown, name: string): unknown {
+  return createItxExpressionPathProxy(
+    { invoke: (itxExpression) => walkStepsOnRpcStub(stub, itxExpression) },
+    [],
+    [name],
+  );
+}
+
 export function walkStepsOnRpcStub(stub: unknown, steps: ItxExpression): unknown {
   let value = stub;
   for (const step of steps) {

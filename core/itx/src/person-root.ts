@@ -4,7 +4,7 @@
 // with the proofs of who connected, and hand the returned capability stub to the session with
 // deterministic teardown on close.
 import { RpcTarget } from "capnweb";
-import { RESERVED_SEGMENT_NAMES } from "iterate/expression";
+import { forwardedPathOnRpcStub, RESERVED_SEGMENT_NAMES } from "iterate/expression";
 import { codedError } from "iterate/lib";
 import type { Person, Principal } from "iterate/principal";
 import { proofsFromCaller, type CallerView } from "iterate/proof";
@@ -26,8 +26,9 @@ const principalOfPerson = (person: Person, member: boolean): Principal => ({
   ...(person.method === "mind" ? { kind: "mind" as const, hostname: person.mind.hostname } : {}),
 });
 
-/** Thin session wrapper living in mind-worker: forwards every property/method (including pipelined
- *  RPC properties) to the attenuated stub returned by `config.narrowMind(caller, itx)`, answers
+/** Thin session wrapper living in mind-worker: forwards every name, as a path of any length
+ *  (`mind.whoami()`, `mind.repos.list()`), to the attenuated stub returned by
+ *  `config.narrowMind(caller, itx)`, so a session's top handle answers what `cd("/")` answers; answers
  *  `sessionLives()` for boundary liveness checks, and tears down both the attenuated stub and the
  *  underlying `sessionContext` (`SessionTeardown`) immediately when the WebSocket closes. */
 export class AttenuatedSessionTarget extends RpcTarget {
@@ -70,7 +71,7 @@ export class AttenuatedSessionTarget extends RpcTarget {
             return Reflect.get(target, name, receiver);
           }
           if (!(#narrowed in receiver)) return undefined;
-          return (receiver.#narrowed as Record<string, unknown>)[name];
+          return forwardedPathOnRpcStub(receiver.#narrowed, name);
         },
       }),
     );
