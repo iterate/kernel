@@ -571,23 +571,21 @@ function installGlobalIterateFacade() {
         return { kind: "redirecting" as const };
       }
       const ticket = opts.ticket || hp.get("ticket") || sp.get("ticket") || "";
+      const saved = readStoredTicketSession({ controlPlaneOrigin: cp });
+      if (saved && (!opts.path || saved.guest.ticket?.path === opts.path) && !opts.ticket) {
+        try {
+          const { caps, controller } = await facade.connect({ url: wsUrl, token: saved.access_token });
+          return { kind: "guest" as const, mind: caps.mind, controller, guest: saved.guest, path: saved.guest.ticket?.path || opts.path || "", name: saved.guest.name || "Guest", entry: { autoJoin: false }, signIn };
+        } catch {
+          clearTicket({ controlPlaneOrigin: cp });
+        }
+      }
       if (ticket) {
         const initialName = sp.get("name") || hp.get("name") || "";
         const entry = opts.beforeRedeem ? await opts.beforeRedeem({ ticket, initialName }) : { name: initialName || "Guest" };
         const name = typeof entry?.name === "string" && entry.name ? entry.name : "Guest";
         const { guest: g, mind, controller } = await facade.redeemTicket(ticket, { name, controlPlaneOrigin: cp });
-        if (loc) {
-          const u = new URL(loc.href);
-          u.searchParams.delete("ticket");
-          const rest = (u.hash || "").replace(/^#/, "").split("&").filter((p) => p && !p.startsWith("ticket=")).join("&");
-          hist?.replaceState?.(null, "", `${u.pathname}${u.search}${rest ? `#${rest}` : ""}`);
-        }
         return { kind: "guest" as const, mind, controller, guest: g, path: g.ticket?.path || opts.path || "", name: g.name || name, entry, signIn };
-      }
-      const saved = readStoredTicketSession({ controlPlaneOrigin: cp });
-      if (saved && (!opts.path || saved.guest.ticket?.path === opts.path)) {
-        const { caps, controller } = await facade.connect({ url: wsUrl, token: saved.access_token });
-        return { kind: "guest" as const, mind: caps.mind, controller, guest: saved.guest, path: saved.guest.ticket?.path || opts.path || "", name: saved.guest.name || "Guest", entry: { autoJoin: false }, signIn };
       }
       let authError = "", token: string | undefined, returnTo = "";
       try {

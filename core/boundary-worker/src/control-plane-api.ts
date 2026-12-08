@@ -31,7 +31,7 @@ import { bearerOf, isWebSocketUpgrade, personOf } from "./stamp.ts";
 export type ConnectStub = RpcStub<Parameters<ControlPlaneSession["provideExternalMind"]>[0]>;
 
 type ControlPlaneApiHost = {
-  auth: Pick<AuthService, "whoIs" | "browserSession" | "fetch">;
+  auth: Pick<AuthService, "whoIs" | "browserSession" | "fetch" | "mindOfToken">;
   config: Pick<MindConfig, "controlPlaneHostname" | "topology" | "mindId"> &
     Partial<Pick<MindConfig, "zones">>;
   mind?: Pick<MindTransport, "api" | "fetch" | "linked" | "verifyTicketSession">;
@@ -109,10 +109,12 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
       authenticated: (authenticated) => {
         if (over) return authenticated.release();
         release = authenticated.release;
-        timer = setTimeout(
-          () => end("credential"),
-          Math.max(0, Math.min(authenticated.endsAt - Date.now(), MAX_TIMER_MS)),
-        );
+        if (Number.isFinite(authenticated.endsAt)) {
+          timer = setTimeout(
+            () => end("credential"),
+            Math.max(0, Math.min(authenticated.endsAt - Date.now(), MAX_TIMER_MS)),
+          );
+        }
       },
       mindChanged: () => end("mind"),
       credentialEnded: () => end("credential"),
@@ -376,7 +378,7 @@ async function credentialOf(
           via: originHostOf(headers),
           ticket: verified.ticket,
         },
-        endsAt: verified.endsAt,
+        endsAt: Number.POSITIVE_INFINITY,
       };
     }
     const identity = await auth.whoIs(bearer, mindApiUrlOf(config.controlPlaneHostname));
@@ -406,6 +408,23 @@ async function credentialOf(
       mindProvideConnectResourceOf(config.controlPlaneHostname),
     );
     if (provider) return { endsAt: provider.expiresAt * 1000 };
+    if (/^[^:\s]+:[^:\s]+:[^:\s]+$/.test(bearer)) {
+      const meld = await auth.mindOfToken(bearer);
+      if (meld) {
+        return {
+          who: {
+            person: personOf(meld.principal.actor, "", meld.principal.hostname, "mind", {
+              id: meld.principal.actor,
+              hostname: meld.principal.hostname,
+              userId: meld.principal.actor,
+            }),
+            member: false,
+            via: null,
+          },
+          endsAt: meld.expiresAt * 1000,
+        };
+      }
+    }
     // A host-scoped OAuth token (`resource = https://<app-host>`, `scope = identity`) is bound to
     // the WebSocket's Origin and opens `PersonRoot` — never whole-mind `itx`, even for a member.
     const origin = originOf(headers);

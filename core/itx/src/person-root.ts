@@ -20,6 +20,7 @@ const principalOfPerson = (person: Person, member: boolean): Principal => ({
   ...(member && person.email ? { email: person.email } : {}),
   ...(person.name ? { name: person.name } : {}),
   ...(person.method === "guest" ? { kind: "guest" as const } : {}),
+  ...(person.method === "mind" ? { kind: "mind" as const, hostname: person.mind.hostname } : {}),
 });
 
 /** Thin session wrapper living in mind-worker: forwards every property/method (including pipelined

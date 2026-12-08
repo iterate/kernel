@@ -19,7 +19,8 @@ const PrincipalStamp = z.object({
   actor: z.string(),
   email: z.string().optional(),
   name: z.string().optional(),
-  kind: z.literal("guest").optional().catch(undefined),
+  kind: z.enum(["mind", "guest"]).optional().catch(undefined),
+  hostname: z.string().optional(),
   impersonatedBy: z.object({ actor: z.string(), email: z.string() }).optional(),
 });
 

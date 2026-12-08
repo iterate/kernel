@@ -13,6 +13,13 @@ defineItxHost({
 });
 
 const GUEST: Person = { userId: "guest:tkt_1:abc", email: "", name: "Ada", method: "guest" };
+const MIND: Person = {
+  userId: "b".repeat(64),
+  email: "",
+  name: "iterate.peer.example",
+  method: "mind",
+  mind: { id: "b".repeat(64), hostname: "iterate.peer.example", userId: "b".repeat(64) },
+};
 const MEMBER: Person = { userId: "usr_member", email: "jonas@nustom.com", name: "jonas", method: "passkey" };
 const ANON: PersonApiCaller = { person: null, member: false, via: null };
 
@@ -38,6 +45,18 @@ test("callerForPerson stamps member principal, guest onBehalfOf (without call so
   const anonCaller = await callerForPerson(ANON);
   expect(anonCaller.principal).toBeNull();
   expect(anonCaller.onBehalfOf).toBeUndefined();
+
+  const mindCaller = await callerForPerson({ person: MIND, member: false, via: null });
+  expect(mindCaller.principal).toBeNull();
+  expect(mindCaller.onBehalfOf).toEqual({
+    principal: {
+      actor: "b".repeat(64),
+      name: "iterate.peer.example",
+      kind: "mind",
+      hostname: "iterate.peer.example",
+    },
+  });
+  expect(mindCaller.cause?.onBehalfOf).toBeTypeOf("string");
 });
 
 test("AttenuatedSessionTarget forwards properties/methods to narrowed stub and disposes both narrowed stub and root teardown", async () => {

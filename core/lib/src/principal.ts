@@ -175,6 +175,7 @@ export const ServiceCaller = z.object({
       principal: MemberPrincipal.extend({
         name: z.string().optional(),
         kind: z.enum(["mind", "guest"]).optional().catch(undefined),
+        hostname: z.string().optional(),
       }),
       grant: z.string().optional(),
       run: z.string().optional(),

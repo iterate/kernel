@@ -25,6 +25,8 @@ const MEMBER = "a-member's-token";
 const HOST_CUSTOMER = "a-petshop-customer's-token";
 const HOST_MEMBER = "a-petshop-member's-token";
 const HOST_GUEST = "a-petshop-guest's-token";
+const MELD_TOKEN = "u_peer:g_meld:secret_abc";
+const PEER_MIND_ID = "b".repeat(64);
 const KEY = "a-key's-token";
 const HOME_LAB = "the-home-lab's-token";
 const PROVIDER_KEY = "a-provider-key's-token";
@@ -153,6 +155,28 @@ test("external Clerk-mode origins never inherit member: true on person sessions"
     person: { userId: "user_ada", email: "ada@example.com", method: "passkey" },
     member: false,
     via: "cool-app.outside.test",
+  });
+});
+
+test("meld OAuth tokens verify through auth.mindOfToken and open a mind person session", async () => {
+  const stack = stackOf();
+  const peerMind = stack.dial({ authorization: `Bearer ${MELD_TOKEN}` }).api.authenticate().mind;
+  expect(await peerMind.whoami()).toEqual({ path: "/" });
+  expect(stack.apis.at(-1)).toEqual({
+    person: {
+      userId: PEER_MIND_ID,
+      email: "",
+      name: "iterate.peer.example",
+      method: "mind",
+      mind: { id: PEER_MIND_ID, hostname: "iterate.peer.example", userId: PEER_MIND_ID },
+    },
+    member: false,
+    via: null,
+  });
+
+  const bad = stack.dial({ authorization: "Bearer u_peer:g_meld:wrong" }).api;
+  await expect(Promise.resolve(bad.authenticate())).rejects.toMatchObject({
+    code: "UNAUTHENTICATED",
   });
 });
 
@@ -445,7 +469,7 @@ function stackOf(
       return provider.link ? { link: provider.link } : { link: "link-1", ticket: "ticket-1" };
     },
   };
-  const auth: Pick<AuthService, "whoIs" | "browserSession" | "fetch"> = {
+  const auth: Pick<AuthService, "whoIs" | "browserSession" | "fetch" | "mindOfToken"> = {
     whoIs: async (token, resource) => {
       asked.push([token, resource]);
       if (token === HOST_CUSTOMER) {
@@ -531,6 +555,13 @@ function stackOf(
       };
     },
     fetch: async () => Response.json({ keys: ["the stack's published key"] }),
+    mindOfToken: async (token: string) =>
+      token === MELD_TOKEN
+        ? {
+            principal: { actor: PEER_MIND_ID, kind: "mind" as const, hostname: "iterate.peer.example" },
+            expiresAt: expiresAt(),
+          }
+        : null,
   };
   const mind = {
     verifyTicketSession: async (token: string) =>

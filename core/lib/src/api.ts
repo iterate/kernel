@@ -582,6 +582,7 @@ export type CapnwebConnectOptions = {
   headers?: Record<string, string>;
   transport?: "websocket" | "batch";
   keep?: boolean;
+  authenticate?: boolean;
 };
 
 export type FileRecord = { path: string; contentType: string; size: number };

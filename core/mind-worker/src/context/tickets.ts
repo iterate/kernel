@@ -9,7 +9,7 @@ export const TICKETS_ROOT_DESCRIPTION =
   'signed golden tickets for this context: `tickets.create({ label?, maxUses?, expiresInSeconds? })` -> `{ id, token, path, createdBy?, expiresAt }`, `tickets.list()` -> active summaries (never tokens), `tickets.revoke(id)` -> `{ ok: true }`; `POST /api/ticket` exchanges a ticket for a guest session on this context';
 
 const TICKET_PREFIX = "itkt_", SESSION_PREFIX = "itgs_", INDEX_MAX = 64;
-const REDEEM_MAX_BYTES = 16 * 1024, SESSION_MAX_SECONDS = 4 * 3600;
+const REDEEM_MAX_BYTES = 16 * 1024;
 const CORS = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "POST, OPTIONS",
@@ -134,7 +134,7 @@ export async function serveTicketRedeem(request: Request, { signingKey, kv }: Ti
   await kv.put(ticketKey(claims.id), JSON.stringify({ ...record, uses: record.uses + 1 }), { expirationTtl: ttlFor(record.expiresAt) });
   const name = (body.data.name ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, " ").trim().slice(0, 80) || "Guest";
   const guestId = `guest:${claims.id}:${randomHex(6)}`;
-  const sessionExp = Math.min(claims.exp, nowSec + SESSION_MAX_SECONDS);
+  const sessionExp = claims.exp;
   const ticket = goldenTicketOf(claims.id, claims);
   const { id: _id, ...scopeFields } = ticket;
   const accessToken = `${SESSION_PREFIX}${await signClaims(
