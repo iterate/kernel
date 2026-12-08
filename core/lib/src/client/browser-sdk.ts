@@ -51,6 +51,12 @@ export interface EnsureTokenOptions {
   locationObj?: LocationLike; historyObj?: HistoryLike;
 }
 export type SignInOptions = Omit<EnsureTokenOptions, "interactive" | "historyObj">;
+export interface EnterOptions {
+  controlPlaneOrigin?: string; path?: string; ticket?: string;
+  autoSignIn?: "always" | "cookie" | "never";
+  beforeRedeem?: (info: { ticket: string; initialName: string }) => Promise<AnyRecord> | AnyRecord;
+  onSwitchAccount?: () => void;
+}
 
 type StoredToken = {
   access_token?: string; refresh_token?: string; client_id?: string;
@@ -539,12 +545,78 @@ function installGlobalIterateFacade() {
     ensureApiToken, signIn, getToken, user: getUser, handleCallback: handleOAuthCallback, guest, provide,
     async signOut(opts?: Pick<EnsureTokenOptions, "controlPlaneOrigin" | "resource" | "storage" | "flowStorage" | "fetchImpl">) {
       disconnect();
+      const cp = (opts?.controlPlaneOrigin || sdkOrigin || "").replace(/\/+$/, "");
+      if (cp) try { defaultSession()?.setItem(`iterate:enter-auto:${cp}`, String(Date.now())); } catch {}
       return await signOut(opts);
     },
     async redeemTicket(ticket: string, opts?: RedeemTicketOptions) {
       const exchanged = await exchangeTicket(ticket, opts);
       const connected = await facade.connect({ token: exchanged.access_token, url: `${exchanged.cleanOrigin.replace(/^http/i, "ws")}/api` });
-      return { guest: exchanged.guest, mind: connected.caps.mind };
+      return { guest: exchanged.guest, mind: connected.caps.mind, controller: connected.controller };
+    },
+    async enter(opts: EnterOptions = {}) {
+      const cp = cleanOriginOf(opts.controlPlaneOrigin);
+      const resource = `${cp}/api`, wsUrl = `${cp.replace(/^http/i, "ws")}/api`;
+      const loc = defaultLoc(), hist = defaultHist(), sess = defaultSession(), autoKey = `iterate:enter-auto:${cp}`;
+      const sp = new URLSearchParams(loc?.search || ""), hp = new URLSearchParams((loc?.hash || "").replace(/^#/, ""));
+      const signIn = (extra: Partial<EnsureTokenOptions> = {}) => {
+        writeJson(sess, autoKey, null);
+        return ensureApiToken({ controlPlaneOrigin: cp, resource, scope: "iterate", interactive: true, ...extra });
+      };
+      if (sp.get("switch_account") === "1" && loc) {
+        cleanUrlParams(loc, hist, ["switch_account"]);
+        opts.onSwitchAccount?.();
+        await facade.signOut({ controlPlaneOrigin: cp, resource }).catch(() => {});
+        await signIn({ prompt: "select_account" });
+        return { kind: "redirecting" as const };
+      }
+      const ticket = opts.ticket || hp.get("ticket") || sp.get("ticket") || "";
+      if (ticket) {
+        const initialName = sp.get("name") || hp.get("name") || "";
+        const entry = opts.beforeRedeem ? await opts.beforeRedeem({ ticket, initialName }) : { name: initialName || "Guest" };
+        const name = typeof entry?.name === "string" && entry.name ? entry.name : "Guest";
+        const { guest: g, mind, controller } = await facade.redeemTicket(ticket, { name, controlPlaneOrigin: cp });
+        if (loc) {
+          const u = new URL(loc.href);
+          u.searchParams.delete("ticket");
+          const rest = (u.hash || "").replace(/^#/, "").split("&").filter((p) => p && !p.startsWith("ticket=")).join("&");
+          hist?.replaceState?.(null, "", `${u.pathname}${u.search}${rest ? `#${rest}` : ""}`);
+        }
+        return { kind: "guest" as const, mind, controller, guest: g, path: g.ticket?.path || opts.path || "", name: g.name || name, entry, signIn };
+      }
+      const saved = readStoredTicketSession({ controlPlaneOrigin: cp });
+      if (saved && (!opts.path || saved.guest.ticket?.path === opts.path)) {
+        const { caps, controller } = await facade.connect({ url: wsUrl, token: saved.access_token });
+        return { kind: "guest" as const, mind: caps.mind, controller, guest: saved.guest, path: saved.guest.ticket?.path || opts.path || "", name: saved.guest.name || "Guest", entry: { autoJoin: false }, signIn };
+      }
+      let authError = "", token: string | undefined, returnTo = "";
+      try {
+        const res = await ensureApiToken({ controlPlaneOrigin: cp, resource, scope: "iterate", interactive: false });
+        if (res?.token) { token = res.token; returnTo = res.returnTo || ""; }
+      } catch (err) { authError = err instanceof Error ? err.message : String(err); }
+      if (!token) {
+        const mode = opts.autoSignIn ?? "cookie";
+        const hasCookie = typeof document !== "undefined" && /(?:^|;\s*)iterate-member=1(?:;|$)/.test(document.cookie || "");
+        const canAuto = mode === "always" ? Date.now() - Number(sess?.getItem(autoKey) || 0) > 15_000 : mode === "cookie" && hasCookie;
+        if (!authError && canAuto) {
+          if (mode === "always") try { sess?.setItem(autoKey, String(Date.now())); } catch {}
+          await ensureApiToken({ controlPlaneOrigin: cp, resource, scope: "iterate", interactive: true });
+          return { kind: "redirecting" as const };
+        }
+        return { kind: "signed-out" as const, signIn, error: authError };
+      }
+      let currentToken = token;
+      const refresh = async () => {
+        const next = await ensureApiToken({ controlPlaneOrigin: cp, resource, scope: "iterate", interactive: false }).catch(() => null);
+        if (next?.token) currentToken = next.token;
+        return next?.token;
+      };
+      const { caps, controller } = await facade.connect({
+        url: wsUrl,
+        resolveToken: async () => (await refresh()) ?? currentToken,
+        onAuthEnded: async () => Boolean(await refresh()),
+      });
+      return { kind: "member" as const, mind: caps.mind, controller, returnTo, signIn };
     },
     clearTicket(opts?: TicketOptions) {
       disconnect();
