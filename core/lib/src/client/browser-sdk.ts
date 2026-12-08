@@ -224,12 +224,14 @@ export async function handleOAuthCallback(opts: Omit<EnsureTokenOptions, "intera
   const resolvedResource = opts.resource || pageOriginOf(loc);
   const apiResource = `${cleanOrigin}/api`;
   const primaryKey = flowKey(cleanOrigin, resolvedResource), apiKey = flowKey(cleanOrigin, apiResource);
-  let fKey = primaryKey;
-  let flow = readJson<StoredFlow>(flowStorage, primaryKey) || (!isApiToken(cleanOrigin, resolvedResource) ? readJson<StoredFlow>(storage, primaryKey) : null);
-  if (!flow && resolvedResource !== apiResource) {
-    const apiFlow = readJson<StoredFlow>(flowStorage, apiKey);
-    if (apiFlow) { fKey = apiKey; flow = apiFlow; }
-  }
+  // The return belongs to the saved flow whose state it carries: a page's own stale flow must not
+  // hide the API flow that this tab started (meet.iterate.com, 8 Dec 2026: no token exchange ran).
+  const saved: [string, StoredFlow | null][] = [
+    [primaryKey, readJson<StoredFlow>(flowStorage, primaryKey)],
+    [primaryKey, !isApiToken(cleanOrigin, resolvedResource) ? readJson<StoredFlow>(storage, primaryKey) : null],
+    [apiKey, resolvedResource !== apiResource ? readJson<StoredFlow>(flowStorage, apiKey) : null],
+  ];
+  const [fKey, flow] = saved.find(([, f]) => f && state && f.state === state) ?? saved.find(([, f]) => f) ?? [primaryKey, null];
 
   if (oauthError) {
     if (!flow || (state && flow.state && state !== flow.state)) return null;
