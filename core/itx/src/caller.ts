@@ -106,7 +106,7 @@ export function stampCaller<E extends { source?: StreamEventInput["source"] }>(
   if (caller.onBehalfOf) source.onBehalfOf = caller.onBehalfOf;
   if (caller.platform && caller.signer) source.signer = caller.signer;
   else if (caller.platform) source.platform = true;
-  if (byPublishedConfig(caller)) source.config = true;
+  if (actsAsConfig(caller)) source.config = true;
   if (caller.copiedFrom) source.copiedFrom = caller.copiedFrom;
   const stamped = { ...event, source };
   if (!source.signer) delete (stamped as { signed?: unknown }).signed;

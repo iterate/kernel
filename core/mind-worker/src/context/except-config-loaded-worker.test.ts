@@ -22,7 +22,7 @@ async function bundled(entry: string): Promise<string> {
 }
 
 test(
-  "exceptConfig frees config, config-loaded workers, and config-written name rows, and holds agent/app rows, nested workers, and runsRow",
+  "exceptConfig frees config, config-loaded workers, and the name rows that they write, and holds agent rows, nested workers, and runsRow",
   { timeout: 60_000 },
   async () => {
     const [worker, sdk] = await Promise.all([
@@ -72,7 +72,7 @@ test(
         namedByConfigFromChild: { ok: boolean; value?: string };
         namedByConfigNested: { ok: boolean; error?: string };
         namedByAgent: { ok: boolean; error?: string };
-        namedByApp: { ok: boolean; error?: string };
+        namedByApp: { ok: boolean; value?: string };
         namedOverwrittenByAgent: { ok: boolean; error?: string };
         configLinkBypass: { ok: boolean; error?: string };
         agentLoadedWorker: { ok: boolean; error?: string };
@@ -90,10 +90,10 @@ test(
       expect(result.configLoadedAppFetch).toEqual({ ok: true, value: "set:by-config-app-fetch" });
       expect(result.namedByConfig).toEqual({ ok: true, value: "set:by-config-row" });
       expect(result.namedByConfigFromChild).toEqual({ ok: true, value: "set:by-child-agent" });
+      expect(result.namedByApp).toEqual({ ok: true, value: "set:by-app-row" });
       for (const held of [
         result.namedByConfigNested,
         result.namedByAgent,
-        result.namedByApp,
         result.namedOverwrittenByAgent,
         result.configLinkBypass,
         result.agentLoadedWorker,
@@ -113,6 +113,7 @@ test(
         "by-config-app-fetch",
         "by-config-row",
         "by-child-agent",
+        "by-app-row",
       ]);
     } finally {
       await runtime.dispose();

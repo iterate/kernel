@@ -344,7 +344,8 @@ test("actsAsConfig frees published config and config-loaded workers, never runsR
   const event = { type: "x/a", source: { config: true as const } };
   expect(stampCaller(event, config, "/").source.config).toBe(true);
   expect(stampCaller(event, { ...config, runsRow: true }, "/").source.config).toBeUndefined();
-  expect(stampCaller(event, loadedByConfig, "/").source.config).toBeUndefined();
+  expect(stampCaller(event, loadedByConfig, "/").source.config).toBe(true);
+  expect(stampCaller(event, { ...loadedByConfig, runsRow: true }, "/").source.config).toBeUndefined();
   expect(stampCaller(event, loaded, "/").source.config).toBeUndefined();
 });
 
