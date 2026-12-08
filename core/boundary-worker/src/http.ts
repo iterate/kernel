@@ -7,12 +7,7 @@ import {
 } from "iterate/mind-api";
 import { isControlPlaneHostname } from "iterate/mind-config";
 import { MIND_IDENTITY_PATH } from "iterate/mind-identity-log";
-import {
-  BIRTH_STATUS_PATH,
-  CAPNWEB_SCRIPT_PATH,
-  SDK_MODULE_PATH,
-  TICKET_REDEEM_PATH,
-} from "iterate/mind-ingress";
+import { BIRTH_STATUS_PATH, SDK_MODULE_PATH, TICKET_REDEEM_PATH } from "iterate/mind-ingress";
 import { ITERATE_CAUSE_HEADER, ITX_OWN_HEADER, matchesIfNoneMatch } from "iterate/lib";
 import { withoutOutsidePlaceholders } from "iterate/secret-placeholder";
 import type { MindTarget } from "iterate/workers";
@@ -108,7 +103,6 @@ export async function boundaryResponse(
   // with CORS `*` rather than shadowing non-control-plane hosts. No userland code runs here.
   if (
     url.pathname === SDK_MODULE_PATH ||
-    url.pathname === CAPNWEB_SCRIPT_PATH ||
     url.pathname === BIRTH_STATUS_PATH ||
     url.pathname === TICKET_REDEEM_PATH
   ) {

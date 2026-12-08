@@ -88,23 +88,6 @@ async function sdkModule() {
   return bundled.outputFiles[0]!.text;
 }
 
-/** The Cap'n Web that the SDK bundles, as one classic script that sets `globalThis.__capnweb`
- *  (served at `CAPNWEB_SCRIPT_PATH`): a srcdoc frame's bootstrap must have it before any module runs. */
-async function capnwebScript() {
-  const sdkDir = path.dirname(createRequire(import.meta.url).resolve("iterate/browser-sdk"));
-  const bundled = await esbuild({
-    stdin: { contents: 'export * from "capnweb";', resolveDir: sdkDir },
-    bundle: true,
-    format: "iife",
-    globalName: "__capnweb",
-    platform: "browser",
-    target: "es2022",
-    minify: true,
-    write: false,
-  });
-  return bundled.outputFiles[0]!.text;
-}
-
 export default async function build() {
   mkdirSync(path.join(root, "src/generated"), { recursive: true });
   writeFileSync(
@@ -114,10 +97,6 @@ export default async function build() {
   writeFileSync(
     path.join(root, "src/generated/sdk-module.js"),
     `export default ${JSON.stringify(await sdkModule())};\n`,
-  );
-  writeFileSync(
-    path.join(root, "src/generated/capnweb-script.js"),
-    `export default ${JSON.stringify(await capnwebScript())};\n`,
   );
 }
 

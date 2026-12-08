@@ -106,7 +106,7 @@ test("/.well-known/iterate stays reserved on non-control-plane hosts", async () 
   expect(forwarded).toEqual([]);
 });
 
-test("control-plane /sdk.js, /capnweb.js and /birth forward to mind with CORS * and stripped credentials", async () => {
+test("control-plane /sdk.js and /birth forward to mind with CORS * and stripped credentials", async () => {
   const seen: Request[] = [];
   const mind = {
     fetch: async (req: Request) => {
@@ -197,13 +197,4 @@ test("control-plane /sdk.js, /capnweb.js and /birth forward to mind with CORS * 
   expect(ticketRes.headers.get("access-control-allow-origin")).toBe("*");
   expect(seen[2]!.headers.get("cookie")).toBeNull();
   expect(seen[2]!.headers.get("authorization")).toBeNull();
-
-  await boundaryResponse(
-    new Request("https://iterate.example.com/capnweb.js", { headers: { cookie: "__Host-iterate-session=secret" } }),
-    env,
-    ctx,
-    mind,
-  );
-  expect(new URL(seen[3]!.url).pathname).toBe("/capnweb.js");
-  expect(seen[3]!.headers.get("cookie")).toBeNull();
 });
