@@ -90,20 +90,6 @@ export const auth = {
       );
     return zone;
   },
-  memberPage(request: Request): Response | null {
-    const url = new URL(request.url);
-    if (url.pathname === "/.auth/session.json") {
-      const issuer = `https://${auth.controlPlaneHostname(request)}`;
-      return Response.json({ issuer, defaultIssuer: issuer });
-    }
-    if (url.pathname === "/.auth/minds.json") {
-      const mind = auth.controlPlaneHostname(request);
-      return Response.json({ minds: [{ address: mind, lastUsedAt: Date.now() }], lastUsed: mind });
-    }
-    if (url.pathname === "/.auth/logout")
-      return new Response(null, { status: 307, headers: { location: "/.iterate/sign-out" } });
-    return null;
-  },
 };
 
 type PersonOptions = { guests?: boolean; minds?: boolean };

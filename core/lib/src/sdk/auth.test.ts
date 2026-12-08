@@ -198,29 +198,6 @@ test("a member of another mind passes no guard that did not ask for minds", () =
     ).toThrow();
 });
 
-// What a member's page of the UI kit asks of its app's host: the shell's three /.auth/ answers
-// (its socket is the platform's `/.iterate/itx`), for the mind whose control-plane hostname the boundary stamped. Any other path is the
-// app's. The app here is on a second zone of the mind: its issuer is still the control-plane hostname,
-// and never a name made from the app's own.
-test("a member's page gets the mind's issuer, one mind and the platform's sign-out, and no socket", async () => {
-  const stamped = { ...signedIn, "x-iterate-control-plane-hostname": "iterate.example.com" };
-  const ask = (path: string, headers: Record<string, string> = stamped) =>
-    auth.memberPage(new Request(`https://dash.example.org${path}`, { headers }));
-  expect(ask("/itx")).toBeNull();
-  expect(await ask("/.auth/session.json")?.json()).toEqual({
-    issuer: "https://iterate.example.com",
-    defaultIssuer: "https://iterate.example.com",
-  });
-  expect(await ask("/.auth/minds.json")?.json()).toMatchObject({
-    minds: [{ address: "iterate.example.com" }],
-    lastUsed: "iterate.example.com",
-  });
-  // a request that did not come in through the boundary names no issuer
-  expect(() => ask("/.auth/session.json", signedIn)).toThrow("x-iterate-control-plane-hostname");
-  expect(ask("/.auth/logout")?.headers.get("location")).toBe("/.iterate/sign-out");
-  expect(ask("/app.js")).toBeNull();
-});
-
 // The control-plane hostname may be the zone's apex or one label under it, so the zone is said on
 // its own and never cut from a hostname.
 test("mindZone reads the zone the platform said, and throws on a request it did not hand over", () => {
