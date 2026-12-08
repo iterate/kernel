@@ -14,11 +14,6 @@ with no passkey left a way back in. What follows is the deploy by hand.
 - Five Workers: telemetry, auth, secrets, mind and boundary. Only the boundary has routes. With
   the topology `external-mind-connects-into-cloudflare-boundary`, the stack has no mind Worker
   and nothing that only a mind Worker binds.
-- `src/stack-bindings.snapshot.json` lists each Worker's bindings, by name and kind and never by
-  value, as `src/stack.ts` declares them for three fixed configs. A pull request that adds,
-  removes or renames a binding must change that file, so the change shows in its diff:
-  `src/stack-bindings.test.ts` fails until it does. If the change is meant, rewrite the file with
-  `UPDATE_STACK_BINDINGS=1 pnpm --filter core-alchemy test`.
 - Every resource of the account is named `iterate-<alchemy.stageName>-…` (`namesOf` in
   `src/config.ts`), but the Access application: it is named by the control plane's hostname,
   because Cloudflare's code page shows its name to the owner ("Log in to iterate.example.com").
@@ -81,13 +76,6 @@ mind starts from it, so a field that no Worker holds, such as `cloudflare.contai
 
 A mind takes each of its zones whole: nothing else may use them.
 
-`"mcpTarget": "mcp"` points the mind's own MCP server (`iterate.<zone>/mcp`) at a method of the
-config worker's class: that method answers a class which gives the server its instructions, its
-description of `run`, more tools and the mind's skills (`mcp.ts` of the default config). Absent,
-the platform's defaults answer; and they answer too whenever the method fails, so the field
-cannot break the server. `iterate deploy --mcp-target mcp` sets it, and `--mcp-target none` takes
-it away. A stack built before this field refuses it.
-
 `"ownerEmailPatterns": ["*@company.example"]` names more owners by pattern: every address at
 exactly that domain (no sub-domain) is an owner, with all that an owner may do. Such a person
 proves the address through Cloudflare Access, whose policy then names the whole domain, and adds a
@@ -125,7 +113,9 @@ attachments, and appends `events.iterate.com/email/received`.
 To forward mail as it arrives through Email Routing, the mind's config records a standing list as
 `events.iterate.com/email/forwards-set` (`{ to: [...] }`) on `/integrations/email` (only the latest
 event with `source.config` is honoured), alongside the stack's `mail.forwardTo` (`MAIL_FORWARD_TO`).
-For per-message forwards decided by mind code, send the stored `.eml` onward with `itx.email.send`.
+For a forward decided per message, the config (or code at `/`) appends
+`events.iterate.com/email/forward-requested` (`{ raw, to }`) there; the boundary takes such requests
+for about 25 s after the mail arrived (`FORWARD_REQUEST_MS`, `core/boundary-worker/src/mail.ts`).
 
 - Each address must be a verified destination address of the account's Email Routing: add it in
   the dashboard (Email Routing, Destination addresses) and confirm the link Cloudflare mails to it.
@@ -162,8 +152,8 @@ pnpm run deploy --stage <alchemy.stageName>
 pnpm run destroy --stage <alchemy.stageName>   # --yes with nobody at the terminal
 ```
 
-- `deploy` is the mind Worker's build (`core/mind-worker/scripts/build.ts`: the SDK and the
-  templates that the Worker carries), then `alchemy deploy alchemy.run.ts`. No step comes before
+- `deploy` is the mind Worker's build (`core/mind-worker/scripts/build.ts`: the SDK that the
+  Worker carries), then `alchemy deploy alchemy.run.ts`. No step comes before
   or after. Alchemy's other commands and flags work the same way:
   `pnpm exec alchemy plan alchemy.run.ts --stage <alchemy.stageName>`.
 - A command for another stage or another account than the config's is refused before it opens

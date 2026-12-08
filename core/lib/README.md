@@ -1,13 +1,13 @@
 # iterate
 
-The SDK for Iterate: context APIs, stream processors, reactive clients, React
-bindings, and OAuth app sessions, under `iterate/*`. The package exports source in this
+The SDK for Iterate: context APIs, stream processors, reactive clients and OAuth app sessions,
+under `iterate/*`. The package exports source in this
 workspace and compiled JavaScript with declarations when packed. Its `iterate` bin is the CLI
 ([tools/cli/src/README.md](../../tools/cli/src/README.md)).
 
 `npx iterate deploy` puts a mind into your own Cloudflare account. The CLI has no erase command:
 the stack's script erases a mind, from the source and the config that the deploy left in
-`${XDG_CACHE_HOME:-~/.cache}/iterate` (`core/core/alchemy` and `deploys/<stage>/config.json`):
+`${XDG_CACHE_HOME:-~/.cache}/iterate` (`kernel/core/alchemy` and `deploys/<stage>/config.json`):
 `ITERATE_MIND_CONFIG=<that config> pnpm run destroy --stage <stage> --yes` in that folder, with a
 Cloudflare token of the mind's account. It cannot be undone. The CLI README's "Erase a mind" has
 the steps and what a destroy leaves.
@@ -20,8 +20,7 @@ Workers of a mind's stack (`core/*-worker`, with their shared kernel in `core/it
 user. Each subpath in `package.json`'s `exports` is one public module; nothing else is importable.
 
 Code that only a Worker of the stack runs belongs in that Worker or in `core/itx`, not here.
-Nothing in `core/` imports outside `core/` ([core/AGENTS.md](../AGENTS.md);
-`lint/oxlintrc-core-boundary.test.ts` pins it).
+Nothing in `core/` imports outside `core/` ([core/AGENTS.md](../AGENTS.md)).
 
 ## One path per symbol
 
@@ -63,8 +62,8 @@ export class HoarderDurableObject extends StreamProcessorTarget {
 A loaded class is a pure `RpcTarget` that is made with its capabilities, `new Export(caps)`, and
 reads no `env` and no `ctx` (`src/sdk/loaded-worker.ts`). A class with no state is given
 `StatelessCapabilities` (`getItx`, `fetch`, `props`, `waitUntil`); a facet is given
-`StatefulCapabilities` (those and `storage`, `sql`, `kv`, `iterateContextName`, `name`, `path`,
-`blockConcurrencyWhile`), and a `StreamProcessorTarget` keeps them as `this.caps`. The forms from
+`StatefulCapabilities` (`getItx`, `fetch`, `storage`, `sql`, `kv`, `iterateContextName`, `name`,
+`path`, `blockConcurrencyWhile`), and a `StreamProcessorTarget` keeps them as `this.caps`. The forms from
 before capabilities (a `WorkerEntrypoint`, a `DurableObject`, a plain `{ fetch }`) are refused by
 name, at publication and at load.
 
@@ -94,11 +93,10 @@ Bind each scope with `using` in the smallest block that holds its calls, await e
 it, and hand data, not handles, out of it: a kept scope, step or handle keeps the context, and any
 facet holding it, resident after the mind goes idle. An object that needs reach takes an
 accessor (`() => this.getItx()`), never a scope; work that outlives the call runs under a
-processor's `runInBackground` claim. Lint refuses a raw `ITX.get()` and a `getItx()` no `using`
-binds in this repository (`iterate/no-raw-itx-get`).
+processor's `runInBackground` claim.
 
 A config worker's `getItx()` is the root's scope whoever called it: every context linked to the
-root inherits the root's rules, so a script in `/child` that calls `itx.voice.setupVoiceAgent(…)`
+root inherits the root's rules, so a script in `/child` that calls `itx.config.<method>(…)`
 runs the worker as the root. Inside any method but `fetch`, `callerPath()` (an import of `iterate/sdk`) names the context
 the call came from (`/child`), as the platform stamps it, so what the worker creates for the caller
 can hold no more than the caller does:
@@ -141,8 +139,6 @@ async moveArm(pose) {
   …
 }
 ```
-
-The comment at `onBehalfOf` in `src/sdk/index.ts` lists what each caller is told.
 
 ## Who wrote an event
 
@@ -247,8 +243,8 @@ K+n+2 itx/woken, then the host's birth events and its wake events: the version's
 ```
 
 A log that took a new version under the event's earlier name holds `itx/version-ended` in the
-place of `itx/started-over`: a reader of the border takes both (`STARTED_OVER_TYPES`,
-`client/new-version.ts`).
+place of `itx/started-over`: a reader of the border takes both (`STARTED_OVER_TYPES` in stdlib's
+`ui/live/client.js`).
 
 The answer waits until no other isolate holds the earlier version's rules (5 s at most). An append
 that arrives between the capstone and the restart is refused as `UNAVAILABLE` and may be sent
@@ -264,8 +260,7 @@ masks a name takes a new version only from a member's session.
 
 A subscriber whose target is a client's live callback gets the capstone (`itx/started-over` and
 `itx/created`) as its last batch, whatever it consumes: its row goes with the version. An event
-that its row does not take comes as the bare border, with the version alone. `iterate/client`
-then subscribes again and reads the new version from its start. The limits:
+that its row does not take comes as the bare border, with the version alone. The limits:
 
 - Each call that runs starts a version. A second call that reaches the context after the restart
   starts another: call once for a path, and do not send the call again after an error.
@@ -285,7 +280,6 @@ then subscribes again and reads the new version from its start. The limits:
   (`source.copiedFrom.version`, from 2 on), so a catalog can start a row over when it rises.
 - A rule at a name that is none of the context's own verbs goes with the other rules, also when
   it narrowed what the parent link gives. Under a mask, write it again before code runs there.
-- The kit (`@iterate-com/ui`) keeps what it last drew for a moment after the border.
 
 The log stays, and so does what other objects keep under the path: child contexts, the parent's
 catalog row, secrets, the mind's kv, files and telemetry. A child announces itself to its
@@ -369,15 +363,11 @@ that the boundary kept for a mind that runs elsewhere while it was away (`iterat
   prefix.
 - **A domain namespace** is the singular name of the kind of context whose log the event belongs
   to, which is the defining contract's slug when there is one: `account`, `organization`,
-  `mind`, `repo`, `workspace`, `sandbox`, `secret`, `approval`, `agent`,
-  `voice-agent`, `page` (a page's views, on `/pages`) and `exception` (what broke, on
+  `mind`, `repo`, `sandbox`, `secret`, `approval`, `agent` and `exception` (what broke, on
   `/exceptions`). A fact
   cross-posted to another log keeps its own namespace: `repo/created` on `/` is still a repo fact.
-- **An integration** uses its own name as its namespace, for example `chrome`, `slack`, `google`,
-  `github`.
-- **An app** of a mind uses its own name too: `ai-subscriptions` (the Claude and Codex accounts'
-  app, internal-packages/ai-subscriptions, and `apps/ai-subscriptions/` of a mind's config repo)
-  and `tasks` (the Tasks app, `apps/tasks/`: the change feed of a repo's task files).
+- **An integration** uses its own name as its namespace, for example `slack`, `google`, `github`.
+- **An app** of a mind uses its own name too: `tasks` (the Tasks app, `/repos/taskboard-app`).
 - **A channel** of an agent uses its own name, as an integration does: `agent-ui` is the web and
   mobile chat (`agent-ui/message-received` is what its composer creates, and
   `agent-ui/message-sent` is the agent's words for it), beside `slack`.
@@ -385,8 +375,7 @@ that the boundary kept for a mind that runs elsewhere while it was away (`iterat
   processor asks a model and another makes the request. Each request maker has a namespace of its
   own, named after the LLM API it speaks, for what only it knows (the exact bytes of an attempt,
   the provider's raw frames): `openai-responses`, `anthropic-messages`, `chat-completions`,
-  `google-generate-content`. `turn-decider` is the processor beside an agent that decides when it
-  must answer now.
+  `google-generate-content`.
 - **`test`** holds types that only tests append. Production code never matches a `test/*` type. A
   test contract may keep a slug of its own (`counter`), but its events go under `test/`. A test must
   not borrow a production namespace for a type that does not exist.
@@ -399,19 +388,16 @@ that the boundary kept for a mind that runs elsewhere while it was away (`iterat
 - **Spell words out.** Clipped words are not allowed (`spk`); a real word is (`mic`), and so is an
   acronym the API already spells (`llm`, `rpc`, `itx`).
 - **Asking and answering.** `<x>-requested` asks, and its offset identifies the ask. The answer
-  takes one of three shapes:
+  takes one of two shapes:
   - `<x>-settled` is the one terminal fact when the asker reads a result. It names
     `requestOffset` and carries the outcome: succeeded, failed or cancelled, a status, or an error.
-    Examples: `itx/run-*`, `agent/llm-request-*`.
+    Example: `itx/run-*`.
   - `<verb-ed>` or `<verb>-failed` is used when success is a fact that other logs wait on, like a
     certificate: `create-requested` → `created` or `create-failed`, `delete-requested` → `deleted`.
     A failure that is retried rather than reported gets no `-failed` fact.
-  - An answer that is also a fact of its own names the ask's offset: the assistant's
-    `agent/context-added` carries the `llmRequestOffset` of the `llm-request-requested` it answers.
 - **One verb pair per kind of change:**
   - `added` / `removed` for membership in a set: `account/member-added`, `account/key-added`.
-  - `created` / `deleted` for an entity with a lifecycle: minds, repos, workspaces, sandboxes,
-    agents.
+  - `created` / `deleted` for an entity with a lifecycle: minds, repos, sandboxes, agents.
   - `set` / `deleted` for a keyed value: `secret/*`.
   - `set` / `cancelled` for a schedule: `itx/schedule-*`. Each occurrence is `fired` or `failed`.
   - `-configured` for one fact that sets a row or clears it with `null`
@@ -421,10 +407,9 @@ that the boundary kept for a mind that runs elsewhere while it was away (`iterat
 - **Things the platform does on its own** are plain facts about the object: `itx/schedule-fired`,
   `itx/schedule-failed`, `itx/subscription-delivery-halted`.
 - **Ephemeral events.** An ephemeral event that records something happening is named like any other
-  fact: `itx/rpc-stub-attached`, `itx/live-state-changed`, `chrome/navigated`. Three kinds may be
-  singular nouns: a sequenced slice of a live stream is a `<stream>-frame`
-  (`voice-agent/mic-frame`, `agent/llm-response-frame`), a heartbeat (`voice-agent/keepalive`), and
-  a diagnostic record (`itx/alarm-trace`). A durable event is never a noun.
+  fact: `itx/rpc-stub-attached`, `itx/live-state-changed`. Three kinds may be singular nouns: a
+  sequenced slice of a live stream is a `<stream>-frame`, a heartbeat, and a diagnostic record
+  (`itx/alarm-trace`). A durable event is never a noun.
 - **Families and prefixes.** Code matches some families by prefix: `…/itx/run-`,
   `…/itx/subscription-`, `…/itx/schedule-`. Before naming a new type, check
   it doesn't join one of these families by accident. Never match `…/itx/` as a whole: it is not a
@@ -437,21 +422,19 @@ that the boundary kept for a mind that runs elsewhere while it was away (`iterat
   platform's Durable Objects (device firmware, a published SDK, a mind's config repo),
   rename it only in a change that migrates that store too.
 
-| Namespace                              | Defined in                                                                                                                                                                                                                                                                                             |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `itx`                                  | `core/itx/src/stream/core-processor.ts` (and its leaf event catalog), `stream.ts`, `scheduled-appends.ts`, `subscription-delivery.ts`, `core/itx/src/context/built-ins.ts`, `core/itx/src/fetch-routes.ts`, `core/itx/src/iterate-context-durable-object.ts`, `core/lib/src/stream/{run,processor}.ts` |
-| `account`                              | `core/auth-worker/src/account-facts.ts`                                                                                                                                                                                                                                                                |
-| `organization`                         | none: the namespace is allowed, and no code defines one                                                                                                                                                                                                                                                |
-| `mind`, `repo`, `sandbox`              | `core/mind-worker/src/mind/contract.ts` and `core/mind-worker/src/<name>/contract.ts` (repo and sandbox also use `mind/entity-lifecycle.ts`)                                                                                                                                                          |
-| `secret`                               | `core/secrets-worker/src/secret/contract.ts`                                                                                                                                                                                                                                                           |
-| `approval`                             | `core/lib/src/acts.ts` (the acts a gate holds for a member's yes, and their rules)                                                                                                                                                                                                                     |
-| `mind-meld`                            | `core/auth-worker/src/minds.ts` (the rule that lets another mind add events here)                                                                                                                                                                                                                      |
-| `voice-agent`                          | `packages/voice/src/voice-agent.ts`                                                                                                                                                                                                                                                                    |
-| `chrome`                               | `packages/browser-extension/public/panel.js`                                                                                                                                                                                                                                                           |
-| `email`                                | `core/lib/src/email.ts`                                                                                                                                                                                                                                                                                |
-| `mcp`                                  | `core/mind-worker/src/integrations/mcp.ts` (a delivery to a context's MCP webhook) and `core/mind-worker/src/library/mcp.ts` (what the connection of `itx.connectToMcp` tells its context: a subscription that ended, a task that settled)                                                             |
-| `cloud`                                | `core/auth-worker/src/device/protocol.ts` (the statement the iterate Cloud signs to ask to be let in: shown with the request, never appended)                                                                                                                                                          |
-| `integration`                          | `core/lib/src/integrations.ts` (the registry a mind's packages write into; its fold is `core/mind-worker/src/integrations/registry.ts`)                                                                                                                                                                |
-| `test`                                 | tests only                                                                                                                                                                                                                                                                                             |
+| Namespace                 | Defined in |
+| ------------------------- | --- |
+| `itx`                     | `core/itx/src/stream/core-processor.ts` (and its leaf event catalog), `stream.ts`, `scheduled-appends.ts`, `subscription-delivery.ts`, `core/itx/src/context/built-ins.ts`, `core/itx/src/fetch-routes.ts`, `core/itx/src/iterate-context-durable-object.ts`, `core/lib/src/stream/{run,processor}.ts` |
+| `account`                 | `core/auth-worker/src/account-facts.ts` |
+| `organization`            | none: the namespace is allowed, and no code defines one |
+| `mind`, `repo`, `sandbox` | `core/mind-worker/src/mind/contract.ts`; `repo` and `sandbox` also in stdlib's `repo/contract.ts` and `sandbox/contract.ts` |
+| `secret`                  | `core/secrets-worker/src/secret/contract.ts` |
+| `approval`                | `core/lib/src/acts.ts` (the acts a gate holds for a member's yes, and their rules) |
+| `mind-meld`               | `core/auth-worker/src/statements.ts` (the rule that lets another mind add events here) |
+| `email`                   | `core/lib/src/email.ts` |
+| `mcp`                     | stdlib's `mcp-facet.ts` (what the connection of `itx.connectToMcp` tells its context: a webhook delivery, a subscription that ended, a task that settled) |
+| `cloud`                   | `core/auth-worker/src/device/protocol.ts` (the statement the iterate Cloud signs to ask to be let in: shown with the request, never appended) |
+| `integration`             | stdlib's `integrations.ts` (the registry a mind's packages write into; its fold is `integrations-facet.ts`) |
+| `test`                    | tests only |
 
-`note/added` is only an example in the Agents composer; no contract defines `note`.
+`note/added` is only an example in the agent chat's composer; no contract defines `note`.

@@ -1,6 +1,6 @@
 # core
 
-What goes public as `iterate/core`: a mind's stack.
+A mind's stack.
 
 - A mind is a stack of Workers, each in a folder named `<part>-worker`: `mind-worker/` (it hosts
   the mind's contexts), `boundary-worker/`, `secrets-worker/`, `auth-worker/` and
@@ -15,8 +15,7 @@ What goes public as `iterate/core`: a mind's stack.
   ([lib/src/publication-check/tree.ts](lib/src/publication-check/tree.ts)).
 
 - **Core builds from a clone of itself.** Nothing in `core/` imports outside `core/`; outside code may
-  import core, never the reverse. `.oxlintrc.json` enforces it (`lint/oxlintrc-core-boundary.test.ts`).
+  import core, never the reverse.
 - **Internal tooling stays outside:** iterate's own deploys, tasks and CI.
-- **No ids or keys**, here or in `packages/`, tests included: no UUID, account id, key, or long hex,
-  base64 or digit string (`lint/public-copies.test.ts`). An id goes in `envs.ts`, a secret in
-  Doppler; a test uses an obvious fake (`aaaaabbbbbccccc111112222233333aaaaabbbbb`).
+- **No ids or keys**, tests included: no UUID, account id, key, or long hex, base64 or digit
+  string; a test uses an obvious fake (`aaaaabbbbbccccc111112222233333aaaaabbbbb`).

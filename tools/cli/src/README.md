@@ -214,8 +214,8 @@ What it does, in order:
 7. **The kernel.** Which one a deploy builds:
    - **A new mind:** the repo that `--kernel-repo <address>` names, at its `main`
      (`--ref <branch>` takes another branch). With no flag it is iterate's own,
-     `https://git.iterate.com/repos/kernel`. The mind clones the same repo at birth, so its own
-     `/repos/kernel` holds the commit that it runs. The command fetches it into
+     `https://git.iterate.com/repos/kernel`. The mind clones the same repo at birth, at its
+     `release` (its `main` while there is none). The command fetches it into
      `${XDG_CACHE_HOME:-~/.cache}/iterate/kernel` with git, sending no credential.
      The mind's `/repos/config` is cloned at birth from `--config-repo <address>`, with no flag
      from `https://git.iterate.com/repos/config-template`, and each repo that its package.json
@@ -224,7 +224,7 @@ What it does, in order:
      `main` with none, and stops with the ones that did not answer.
      `--repo /repos/<name>=<address>`, once for each repo, says where the mind clones that repo
      from, and wins over what package.json says of it. An address is the repo's page in a mind's
-     git app: `https://git.<domain>/repos/<name>` is its `main`,
+     git app: `https://git.<domain>/repos/<name>` is its `release` (its `main` while there is none),
      `.../repos/<name>/tree/<branch>` a branch (all that follows `tree/`), and
      `.../repos/<name>/commit/<id>` one commit, by its whole id of 40 characters. The mind's own
      `main` of that repo starts there. `--kernel-repo` and `--config-repo` take the same forms,
@@ -243,7 +243,7 @@ What it does, in order:
    `npx --yes <packageManager>`).
    A source from before the one Alchemy script is refused, before anything changes.
 
-8. **The deploy**: `pnpm run deploy --stage <stage> --yes` of core/alchemy. Its output goes to
+8. **The deploy**: `pnpm exec alchemy deploy alchemy.run.ts --stage <stage> --yes` in core/alchemy. Its output goes to
    `deploy.log` beside the config. A new state store can refuse the run that made it ("State
    store request failed"): the command then deploys once more by itself. So it does, a minute
    later, when Alchemy did not see the event queue's new consumer bound to the boundary Worker
@@ -513,11 +513,9 @@ Both read the id from the log that the mind publishes, so the mind must answer.
 
 `iterate fs <op>` is one file operation on the machine it runs on (`read`, `write` from stdin, `stat`,
 `lstat`, `ls`, `mkdir [--recursive]`, `mv`, `rm [--recursive] [--force]`). A failure is one JSON line on
-stderr, `{"code":"ENOENT","message":"…"}`, and exit code 1. It needs no sign-in. A sandbox's `files`
-(`itx.sandboxes.get(path).files`) is this command run inside its container, over `exec`:
-[fs.ts](fs.ts) is standalone (`node fs.ts <op>`), which is how the platform puts it there. The same
-operations, as functions, are `files` of [`use-my-computer`](#use-my-computer): one implementation,
-two entry points, so a file is streamed by one code path.
+stderr, `{"code":"ENOENT","message":"…"}`, and exit code 1. It needs no sign-in. The same
+operations, as functions, are `files` of [`use-my-computer`](#use-my-computer): one implementation
+([fs.ts](fs.ts)), two entry points.
 
 ## Running scripts
 
@@ -545,8 +543,7 @@ jonasComputer` lends the same object), with a friendly default name:
 - `itx.myComputer.exec(argv, { cwd?, env?, stdin?, timeoutMs? })`: run a command; answers
   `{ exitCode, stdout, stderr }` as bytes.
 - `itx.myComputer.files.read(path)` (a stream), `.write(path, content)`, `.stat`, `.lstat`,
-  `.readDirectory`, `.mkdir`, `.rename`, `.remove`: the same code as `iterate fs`, which a
-  sandbox runs in its container.
+  `.readDirectory`, `.mkdir`, `.rename`, `.remove`: the same code as `iterate fs`.
 - On a Mac: `itx.myComputer.mac.ask({ question, buttons? })`, `.notify({ message, title? })`
   and `.runSwift({ code })` (AppleScript and Swift, with the owner's local permissions).
 - `itx.myComputer.__describe()`: usage instructions and method signatures.
