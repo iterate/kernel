@@ -180,6 +180,7 @@ export class IterateContextRpcTarget extends RpcTarget {
   readonly #reachedThrough:
     | ((steps: ItxExpression, args: unknown[]) => Promise<unknown>)
     | undefined;
+  readonly #callChain: string | undefined;
 
   constructor(
     contextNamespace: IterateContextNamespace,
@@ -190,8 +191,10 @@ export class IterateContextRpcTarget extends RpcTarget {
     statelessResolverOf?: StatelessReach,
     detachAnswers = false,
     reachedThrough?: (steps: ItxExpression, args: unknown[]) => Promise<unknown>,
+    callChain?: string,
   ) {
     super();
+    this.#callChain = callChain;
     this.#detachAnswers = detachAnswers;
     this.#reachedThrough = reachedThrough;
     this.#contextNamespace = contextNamespace;
@@ -206,15 +209,26 @@ export class IterateContextRpcTarget extends RpcTarget {
     return this.#contextNamespace.getByName(this.#durableObjectAddress.name);
   }
 
+  /** The caller of ONE call. A session lives for as long as its socket, and each call that comes
+   *  over it is a new cause: a person's second message is not the continuation of their first. So a
+   *  session's handle (`callChain`, sessionContext) begins a chain at each call, and keeps the rest
+   *  of the session's cause (who it is on behalf of). */
+  #callerOfCall(): Caller {
+    return this.#callChain
+      ? { ...this.#caller, cause: { ...this.#caller.cause, ...newChain(this.#callChain) } }
+      : this.#caller;
+  }
+
   async #invokeOnDurableObject(
     itxExpression: ItxExpression,
     args: unknown[] = [],
+    caller = this.#callerOfCall(),
   ): Promise<unknown> {
     const result = await contextStub(
       this.#contextNamespace,
       this.#durableObjectAddress,
       "itx",
-    ).invoke(itxExpression, args, this.#caller);
+    ).invoke(itxExpression, args, caller);
     return materializeItxHandleReference(
       this.#detachAnswers ? itxAnswerDetachedFromSession(result, itxExpression, args) : result,
       (expression) => this.invoke(expression),
@@ -236,6 +250,7 @@ export class IterateContextRpcTarget extends RpcTarget {
       this.#caller.app
         ? (steps, args) => this.invoke(["itx", ["cd", path], ...steps], ...args)
         : undefined,
+      this.#callChain,
     );
   }
 
@@ -254,9 +269,10 @@ export class IterateContextRpcTarget extends RpcTarget {
 
   async #dispatch(call: ItxExpressionInput, args: unknown[]): Promise<unknown> {
     const itxExpression = normalizedItxExpression(call);
+    const caller = this.#callerOfCall();
     const resolver = this.#statelessResolverOf?.(
       this.#durableObjectAddress,
-      this.#caller,
+      caller,
       itxExpression,
     );
     const terminalFetch = terminalFetchOf(itxExpression, args);
@@ -276,9 +292,9 @@ export class IterateContextRpcTarget extends RpcTarget {
     }
     if (terminalFetch)
       return this.#durableObject.fetch(
-        this.#contextFetchRequest(terminalFetch.steps, terminalFetch.request),
+        this.#contextFetchRequest(terminalFetch.steps, terminalFetch.request, caller),
       );
-    return this.#invokeOnDurableObject(itxExpression, args);
+    return this.#invokeOnDurableObject(itxExpression, args, caller);
   }
 
   async #lendRpcStub(lend: {
@@ -317,9 +333,13 @@ export class IterateContextRpcTarget extends RpcTarget {
     return new RewriteRuleHandleRpcTarget(() => lease.dispose(), pager.lendEnded);
   }
 
-  #contextFetchRequest(steps: ItxExpression, request: Request): Request {
+  #contextFetchRequest(
+    steps: ItxExpression,
+    request: Request,
+    caller = this.#callerOfCall(),
+  ): Request {
     const headers = new Headers(request.headers);
-    stampCallerHeaders(headers, this.#caller);
+    stampCallerHeaders(headers, caller);
     headers.set(ITX_EXPRESSION_FETCH_HEADER, encodeFetchExpression(steps));
     return new Request(request, { headers });
   }
@@ -577,9 +597,12 @@ function rpcStubsLendOf(
   return { root, rpcStubKey: given[0], stub: given[1] };
 }
 
+/** A session's handle on the mind. `callChain` names what begins a cause chain at each call of
+ *  the session ("a member's session"): without it every call carries the caller's one cause. */
 export function sessionContext(
   ctx: ExecutionContext,
   caller: Caller,
+  callChain?: string,
 ): IterateContextRpcTarget & Disposable & { sessionLives(): true } {
   const namespace = contexts();
   return new SessionRootContext(
@@ -589,6 +612,9 @@ export function sessionContext(
     (promise) => ctx.waitUntil(promise),
     caller,
     sessionStatelessReach(namespace, ctx),
+    false,
+    undefined,
+    callChain,
   );
 }
 

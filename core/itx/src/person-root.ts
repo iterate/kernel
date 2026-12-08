@@ -78,6 +78,13 @@ export class AttenuatedSessionTarget extends RpcTarget {
   }
 }
 
+/** What a session's cause chains are named after. The session's own chain (callerForPerson) is
+ *  that of its opening; each call that comes over it begins one of its own (sessionContext). */
+function sessionChainOf(who: PersonApiCaller): string {
+  if (who.member && who.person) return "a member's session";
+  return who.person ? "a person's session" : "an anonymous session";
+}
+
 export async function callerForPerson(who: PersonApiCaller): Promise<Caller> {
   const via = who.via ? { appPage: who.via } : undefined;
   const proofs = who.proofs ?? proofsFromCaller(who);
@@ -90,7 +97,7 @@ export async function callerForPerson(who: PersonApiCaller): Promise<Caller> {
       },
       proofs,
       ...(via && { via }),
-      cause: newChain("a member's session"),
+      cause: newChain(sessionChainOf(who)),
     };
   }
   if (who.person) {
@@ -102,14 +109,14 @@ export async function callerForPerson(who: PersonApiCaller): Promise<Caller> {
     return {
       principal: null,
       proofs,
-      cause: { ...newChain("a person's session"), ...(token && { onBehalfOf: token }) },
+      cause: { ...newChain(sessionChainOf(who)), ...(token && { onBehalfOf: token }) },
       onBehalfOf: { principal, ...(via && { via }) },
     };
   }
   return {
     principal: null,
     proofs,
-    cause: newChain("an anonymous session"),
+    cause: newChain(sessionChainOf(who)),
   };
 }
 
@@ -125,7 +132,7 @@ export async function personApi(
     throw codedError("UNAVAILABLE", "this mind's config is not published yet");
   }
   const caller = await callerForPerson(who);
-  const fullItx = sessionContext(ctx, caller);
+  const fullItx = sessionContext(ctx, caller, sessionChainOf(who));
   try {
     const resolver = statelessResolverFor({
       namespace,
