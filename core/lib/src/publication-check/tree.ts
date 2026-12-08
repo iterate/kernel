@@ -25,6 +25,22 @@ export function leftOutOfAnImporter(
   return (file) => packages.some((dir) => file.startsWith(dir) && file !== `${dir}package.json`);
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+function parseManifest(
+  raw: unknown,
+  repoPath: string,
+): { dependencies?: unknown; compatibilityFlags?: unknown } {
+  if (typeof raw !== "string") return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isRecord(parsed) ? parsed : {};
+  } catch (error) {
+    throw new Error(`${repoPath}'s package.json is not valid JSON: ${String(error)}`);
+  }
+}
+
 export function mergedTree(
   entry: TreeEntry,
   filesByRepo: Record<string, SourceFiles>,
@@ -38,21 +54,40 @@ export function mergedTree(
     for (const [file, content] of Object.entries(files))
       if (!isTestFile(file) && !leftOut(file)) tree[`${folderOf(repoPath)}/${file}`] = content;
   }
-  const own = filesByRepo[entry.repo]?.["package.json"];
-  let manifest: { dependencies?: Record<string, unknown>; compatibilityFlags?: unknown } = {};
-  if (typeof own === "string")
-    try {
-      manifest = JSON.parse(own);
-    } catch (error) {
-      throw new Error(`${entry.repo}'s package.json is not valid JSON: ${String(error)}`);
+  const manifest = parseManifest(filesByRepo[entry.repo]?.["package.json"], entry.repo);
+  const ownDeps = isRecord(manifest.dependencies) ? manifest.dependencies : undefined;
+  const merged = new Map<string, { version: unknown; repo: string }>();
+  for (const repoPath of Object.keys(filesByRepo).sort()) {
+    if (repoPath === entry.repo) continue;
+    const deps = parseManifest(filesByRepo[repoPath]?.["package.json"], repoPath).dependencies;
+    if (!isRecord(deps)) continue;
+    for (const [name, version] of Object.entries(deps)) {
+      if (name.startsWith(REPOS_SCOPE)) continue;
+      if (ownDeps && Object.hasOwn(ownDeps, name)) continue;
+      const prior = merged.get(name);
+      if (prior && prior.version !== version)
+        throw new Error(
+          `${prior.repo} lists ${name} as ${JSON.stringify(prior.version)} and ${repoPath} lists ${JSON.stringify(version)}; list ${name} in ${entry.repo}'s package.json to pick one`,
+        );
+      merged.set(name, { version, repo: repoPath });
     }
+  }
+  if (ownDeps)
+    for (const [name, version] of Object.entries(ownDeps))
+      if (!name.startsWith(REPOS_SCOPE)) merged.set(name, { version, repo: entry.repo });
+  const dependencies =
+    manifest.dependencies !== undefined && !ownDeps
+      ? manifest.dependencies
+      : ownDeps || merged.size > 0
+        ? Object.fromEntries(
+            [...merged.entries()]
+              .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+              .map(([name, { version }]) => [name, version]),
+          )
+        : undefined;
   tree["package.json"] = JSON.stringify({
     main: entryModuleOf(entry),
-    dependencies:
-      manifest.dependencies &&
-      Object.fromEntries(
-        Object.entries(manifest.dependencies).filter(([name]) => !name.startsWith(REPOS_SCOPE)),
-      ),
+    dependencies,
     compatibilityFlags: manifest.compatibilityFlags,
   });
   return tree;

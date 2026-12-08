@@ -6,8 +6,10 @@ import {
   gatheredTree,
   importedTopFolders,
   isTestFile,
+  legacyModuleIdentityOfResolved,
   mergedTree,
   MissingRepoError,
+  moduleIdentityOfResolved,
   oneAtATime,
   originBeside,
   readPackage,
@@ -53,25 +55,132 @@ test("a publication reads the entry repo and every repo that its imports reach, 
   expect(mind.read).not.toContain("/repos/kernel");
 });
 
-test("the tree's root names the entry module, and takes its npm packages from the entry repo's package.json alone: a line that names a repo is no npm package", () => {
+test("the tree's root names the entry module and merges non-@repos npm packages from imported repos, with the entry repo winning conflicts", () => {
   const tree = mergedTree(CONFIG_WORKER, {
     "/repos/config": {
       "worker.ts": "export default class {}",
       "package.json": JSON.stringify({
-        dependencies: { yjs: "13.6.33", "@repos/stdlib": "../stdlib" },
+        dependencies: { yjs: "13.6.33", "es-module-lexer": "2.1.0", "@repos/stdlib": "../stdlib" },
       }),
     },
     "/repos/stdlib": {
       "init.ts": "export const init = () => {};",
-      "package.json": JSON.stringify({ dependencies: { diff: "8.0.4" } }),
+      "package.json": JSON.stringify({
+        dependencies: {
+          "es-module-lexer": "^2.1.0",
+          "postal-mime": "4.0.0",
+          diff: "8.0.4",
+          "@repos/other": "../other",
+        },
+      }),
+    },
+    "/repos/docs": {
+      "doc.ts": "export const doc = 1;",
+      "package.json": JSON.stringify({
+        dependencies: { diff: "8.0.4", "es-module-lexer": "2.0.0" },
+      }),
     },
   });
 
   expect(readPackage(tree, "the mind's code")).toMatchObject({
     entry: "config/worker.ts",
-    dependencies: { yjs: "13.6.33" },
+    dependencies: {
+      diff: "8.0.4",
+      "es-module-lexer": "2.1.0",
+      "postal-mime": "4.0.0",
+      yjs: "13.6.33",
+    },
   });
-  expect(readPackage(tree, "the mind's code").dependencies).toEqual({ yjs: "13.6.33" });
+
+  const withoutEntryManifest = mergedTree(CONFIG_WORKER, {
+    "/repos/config": { "worker.ts": "export default class {}" },
+    "/repos/stdlib": {
+      "email.ts": "export const email = 1;",
+      "package.json": JSON.stringify({ dependencies: { "postal-mime": "4.0.0" } }),
+    },
+  });
+  expect(readPackage(withoutEntryManifest, "the mind's code").dependencies).toEqual({
+    "postal-mime": "4.0.0",
+  });
+});
+
+test("conflicting dependency versions across imported repos are refused loudly unless the entry repo picks one, and invalid imported package.json throws", () => {
+  const repos = {
+    "/repos/config": { "worker.ts": "export default class {}" },
+    "/repos/b": {
+      "b.ts": "export const b = 1;",
+      "package.json": JSON.stringify({ dependencies: { diff: "8.0.4" } }),
+    },
+    "/repos/a": {
+      "a.ts": "export const a = 1;",
+      "package.json": JSON.stringify({ dependencies: { diff: "7.0.0" } }),
+    },
+  };
+  expect(() => mergedTree(CONFIG_WORKER, repos)).toThrow(
+    `/repos/a lists diff as "7.0.0" and /repos/b lists "8.0.4"; list diff in /repos/config's package.json to pick one`,
+  );
+  expect(() =>
+    mergedTree(CONFIG_WORKER, {
+      "/repos/config": { "worker.ts": "export default class {}" },
+      "/repos/stdlib": { "init.ts": "export const x = 1;", "package.json": "{not json" },
+    }),
+  ).toThrow("/repos/stdlib's package.json is not valid JSON");
+});
+
+test("an imported repo's npm package resolves via esm.sh for its module while existing entry modules keep their own: and legacy identities", async () => {
+  const fetched: string[] = [];
+  const fakeFetch: typeof fetch = async (input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    fetched.push(url);
+    return new Response("export default class {};\n", {
+      headers: { "content-type": "application/javascript" },
+    });
+  };
+  const platform = { modules: {}, imports: {} };
+  const baseOpts = {
+    platform,
+    store: { get: async () => null, put: async () => {} },
+    fetch: fakeFetch,
+    where: "the mind's code",
+  };
+  const configRepo = {
+    "worker.ts": `import lex from "es-module-lexer"; export default lex;`,
+    "package.json": JSON.stringify({
+      dependencies: { "es-module-lexer": "2.1.0", "@repos/stdlib": "../stdlib" },
+    }),
+  };
+  const before = mergedTree(CONFIG_WORKER, {
+    "/repos/config": configRepo,
+    "/repos/stdlib": { "email.ts": `import PostalMime from "postal-mime"; export default PostalMime;` },
+  });
+  const after = mergedTree(CONFIG_WORKER, {
+    "/repos/config": configRepo,
+    "/repos/stdlib": {
+      "email.ts": `import PostalMime from "postal-mime"; export default PostalMime;`,
+      "package.json": JSON.stringify({
+        dependencies: { "es-module-lexer": "^2.1.0", "postal-mime": "4.0.0" },
+      }),
+    },
+  });
+
+  const workerBefore = await resolveModules(before, baseOpts);
+  const workerAfter = await resolveModules(after, baseOpts);
+  expect(await moduleIdentityOfResolved(workerAfter)).toBe(
+    await moduleIdentityOfResolved(workerBefore),
+  );
+  expect(await legacyModuleIdentityOfResolved(workerAfter, platform)).toBe(
+    await legacyModuleIdentityOfResolved(workerBefore, platform),
+  );
+  expect(fetched.every((url) => url.startsWith("https://esm.sh/es-module-lexer@2.1.0?"))).toBe(
+    true,
+  );
+
+  fetched.length = 0;
+  const email = await resolveModules(after, { ...baseOpts, mainModule: "stdlib/email.ts" });
+  expect(email.dependencies).toEqual({ "postal-mime": "4.0.0" });
+  expect(fetched).toEqual([
+    "https://esm.sh/postal-mime@4.0.0?target=es2022&external=cloudflare%3Aemail%2Ccloudflare%3Asockets%2Ccloudflare%3Aworkers",
+  ]);
 });
 
 test("a test file is no part of the tree, in the entry repo and in a repo that it imports from: `<name>.test.<extension>` in any folder, and no other file", async () => {
