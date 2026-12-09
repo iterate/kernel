@@ -299,7 +299,6 @@ export function chooserPage(input: {
 export function notMemberPage(input: { mind: string; email: string; here?: string }) {
   return page({
     title: "You can't continue",
-    status: 403,
     body: `<h1>You can't continue</h1>
       <p><strong>${text(input.email)}</strong> is not a member of ${text(input.mind)}. Ask an owner to add you.</p>
       <div>${otherAccountForm(input.here || "/")}</div>`,

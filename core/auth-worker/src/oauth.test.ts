@@ -543,6 +543,14 @@ test("zero-consent redirect applies to declared same-zone for:members apps on ex
   const mismatch = await askAuth("https://other.example.com/", HOST, "identity");
   expect(mismatch.status).toBe(302);
   expect(new URL(mismatch.headers.get("location")!).searchParams.get("error")).toBe("invalid_request");
+
+  // 6. A non-member asking for the API -> the not-member page, answered 200: a browser's sign-in
+  // window (Chrome's launchWebAuthFlow) closes on a 4xx, and the page's "Use another account" is the way on
+  const stranger = { id: "user_stranger", email: "stranger@elsewhere.test" };
+  const strangerCookie = (await cookieOf(stack, stranger, "sess_2", 3600)).split(";")[0]!;
+  const notMember = await askAuth("https://view.example.com/", API, "iterate", { cookie: strangerCookie });
+  expect(notMember.status).toBe(200);
+  expect(await notMember.text()).toContain("is not a member of");
 });
 
 test("fixed origin client completes PKCE code exchange & refresh without /oauth2/register and rejects other redirect_uris", async () => {
