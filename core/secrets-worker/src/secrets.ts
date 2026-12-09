@@ -438,11 +438,21 @@ function secretFieldOf(
   for (const segment of field.split(".")) value = isRecord(value) ? value[segment] : undefined;
   if (typeof value !== "string")
     throw new SecretRefused(
-      `itx.fetch: ${placeholder} in ${where}: the secret has no string at field "${field}"`,
+      `itx.fetch: ${placeholder} in ${where}: the secret has no string at field "${field}"; its fields are ${stringFieldsOf(material).join(", ") || "none"}`,
       true,
     );
   return value;
 }
+
+// The names alone, never the values: each a field that a placeholder can name.
+const stringFieldsOf = (value: unknown, prefix = ""): string[] =>
+  isRecord(value)
+    ? Object.entries(value).flatMap(([key, inner]) =>
+        typeof inner === "string"
+          ? [`${prefix}${key}`]
+          : stringFieldsOf(inner, `${prefix}${key}.`),
+      )
+    : [];
 
 export type SecretResolver = (
   path: string,

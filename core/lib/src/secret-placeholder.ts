@@ -31,9 +31,16 @@ export const placeholderOf = (path: string, field: string | undefined, appJwt?: 
       : `getSecret("${path}", { field: "${field}" })`;
 
 export function secretPathsReferenced(request: Request): string[] {
-  const paths = new Set(secretPathsIn(request.url));
-  for (const [, value] of request.headers)
-    for (const path of headerSecretPaths(value)) paths.add(path);
+  const paths = new Set<string>();
+  for (const value of [request.url, ...request.headers.values()]) {
+    const text = basicCredentialOf(value) ?? value;
+    const placeholders = [...text.matchAll(SECRET_PLACEHOLDER)];
+    if (text.split("getSecret(").length - 1 > placeholders.length)
+      throw new Error(
+        'itx.fetch: a getSecret( here is no placeholder: write getSecret("/secrets/<name>"), getSecret("/secrets/<name>", { field: "a.b" }) or getSecret("/secrets/<name>", { appJwt: true }), the key bare and each string in double quotes',
+      );
+    for (const [, path = ""] of placeholders) paths.add(path);
+  }
   return [...paths];
 }
 
