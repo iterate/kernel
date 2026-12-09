@@ -40,11 +40,8 @@ import {
   stampCaller,
   type Caller,
 } from "./caller.ts";
-import {
-  RpcStubHandle,
-  itxAnswerDetachedFromSession,
-  type FacetHandle,
-} from "./context/dispatch.ts";
+import { FacetHandle, RpcStubHandle, itxAnswerDetachedFromSession } from "./context/dispatch.ts";
+import { FACET_LINE_KEY, type FacetLineLease } from "./context/facet-line.ts";
 import {
   isSessionOf,
   mintOnBehalfOf,
@@ -90,6 +87,7 @@ import {
   refuseLiftingAJail,
   rpcStubKeysNamed,
   implicitRootsAt,
+  leftToTheBuiltIn,
   namesTakenAway,
   rulesChangeNeedsCommitWait,
   refuseMoreArguments,
@@ -640,6 +638,14 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     return this.#tableUnless(ifVersion);
   }
 
+  /** The rules that this context answers with now hold for whoever holds them until the lease
+   *  ends: a rule that takes something away waits for it (#takeRevocationFence). */
+  #leaseRules(unpublishedRoot = false): number {
+    const ttlMs = unpublishedRoot ? UNPUBLISHED_ROOT_SNAPSHOT_TTL_MS : SNAPSHOT_TTL_MS;
+    this.#snapshotLeaseUntil = Math.max(this.#snapshotLeaseUntil, Date.now() + ttlMs);
+    return ttlMs;
+  }
+
   #tableUnless(ifVersion?: string): RulesSnapshotAnswer {
     this.#nameActiveSpan();
     this.#residency.inboundCallInOneTurn();
@@ -648,8 +654,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     const rules = Object.values(itxExpressionRewriteRules);
     const { path } = this.#durableObjectAddress;
     const unpublishedRoot = path === "/" && !rules.some(({ match }) => isConfigPointerMatch(match));
-    const ttlMs = unpublishedRoot ? UNPUBLISHED_ROOT_SNAPSHOT_TTL_MS : SNAPSHOT_TTL_MS;
-    this.#snapshotLeaseUntil = Math.max(this.#snapshotLeaseUntil, Date.now() + ttlMs);
+    const ttlMs = this.#leaseRules(unpublishedRoot);
     let life = this.ctx.storage.kv.get<string>("life");
     if (!life && this.#stream.highestDurableOffset() > 0)
       this.ctx.storage.kv.put("life", (life = crypto.randomUUID()));
@@ -1647,7 +1652,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       this.#residency.pinCallEnded();
       throw error;
     }
-    return untilBodyEnds(itxAnswerDetachedFromSession(result, call, args), (how) => {
+    const answer = itxAnswerDetachedFromSession(result, call, args);
+    const lease = await this.#facetLineFor(result, call, args, caller);
+    const lent = lease ? { ...(answer as object), [FACET_LINE_KEY]: lease } : answer;
+    return untilBodyEnds(lent, (how) => {
       this.#residency.pinCallEnded();
       if (how === "unread")
         console.warn({
@@ -1656,6 +1664,41 @@ export class IterateContextDurableObject extends DurableObject<Env> {
           call: normalizedItxExpression(call).map(itxExpressionStepName).join(".").slice(0, 200),
         });
     });
+  }
+
+  // A facet of this context that asks for a sibling gets a line with the handle, while no rule
+  // stands between them: its calls then pass this context's output gate by (facet-line.ts). A
+  // caller with a path came through a resolver, which keeps no line.
+  async #facetLineFor(
+    result: unknown,
+    call: ItxExpressionInput,
+    args: unknown[],
+    caller: Caller,
+  ): Promise<FacetLineLease | undefined> {
+    const { path } = this.#durableObjectAddress;
+    const expression = normalizedItxExpression(call);
+    const [, root, get] = expression;
+    if (
+      !(result instanceof FacetHandle) ||
+      args.length > 0 ||
+      !caller.app ||
+      caller.path ||
+      caller.principal ||
+      caller.onBehalfOf ||
+      caller.processor?.path !== path ||
+      expression.length !== 3 ||
+      root !== "facets" ||
+      !Array.isArray(get) ||
+      get.length !== 2 ||
+      !leftToTheBuiltIn(
+        Object.values(this.#stream.coreReducedState.itxExpressionRewriteRules),
+        expression,
+        this.#implicitRoots,
+      )
+    )
+      return undefined;
+    const line = await this.#facetHost.lendLine(result, path);
+    return line ? { line: line as FacetLineLease["line"], ttlMs: this.#leaseRules() } : undefined;
   }
 
   #entryOwed: ReturnType<typeof setTimeout> | undefined;

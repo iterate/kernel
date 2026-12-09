@@ -9,6 +9,7 @@ import {
   type ItxExpression,
   type ItxExpressionInput,
   installPrototypeInvokeFallback,
+  type InvokeHandle,
 } from "iterate/expression";
 import type { EventCopyTarget, FetchRouteInput, IterateContextApi } from "iterate/api";
 import type { MemberRunOptions } from "iterate/sdk";
@@ -20,6 +21,7 @@ import {
   registerPipelinedRpcBrand,
   registerRpcSessionBrand,
 } from "./context/dispatch.ts";
+import { facetLineOf, linedFacetHandle } from "./context/facet-line.ts";
 import {
   MEMBER_RUN_PATH_PREFIX,
   type Caller,
@@ -224,15 +226,28 @@ export class IterateContextRpcTarget extends RpcTarget {
     args: unknown[] = [],
     caller = this.#callerOfCall(),
   ): Promise<unknown> {
-    const result = await contextStub(
-      this.#contextNamespace,
-      this.#durableObjectAddress,
-      "itx",
-    ).invoke(itxExpression, args, caller);
-    return materializeItxHandleReference(
+    const room = contextStub(this.#contextNamespace, this.#durableObjectAddress, "itx");
+    const result = await room.invoke(itxExpression, args, caller);
+    const handle = materializeItxHandleReference(
       this.#detachAnswers ? itxAnswerDetachedFromSession(result, itxExpression, args) : result,
       (expression) => this.invoke(expression),
     );
+    const lent = facetLineOf(result);
+    if (!lent) return handle;
+    return linedFacetHandle(lent, {
+      viaRoom: (steps) => (handle as InvokeHandle).invoke(steps),
+      viaLine: async (line, steps) =>
+        await this.#answered(
+          materializeItxHandleReference(
+            itxAnswerDetachedFromSession(
+              await line.call(this.#callerOfCall().cause, steps),
+              [...itxExpression, ...steps],
+            ),
+            (expression) => this.invoke(expression),
+          ),
+        ),
+      renew: async () => facetLineOf(await room.invoke(itxExpression, [], caller)),
+    });
   }
 
   cd(path: string): IterateContextRpcTarget {
@@ -259,7 +274,10 @@ export class IterateContextRpcTarget extends RpcTarget {
     const lend = rpcStubsLendOf(expression, args);
     if (lend) return this.#lendRpcStub(lend);
     if (this.#reachedThrough) return this.#reachedThrough(expression.slice(1), args);
-    const answer = await this.#dispatch(expression, args);
+    return await this.#answered(await this.#dispatch(expression, args));
+  }
+
+  async #answered(answer: unknown): Promise<unknown> {
     if (!(answer instanceof Response)) return answer;
     const refused = await loopLimitOf(answer);
     if (refused) throw refused;

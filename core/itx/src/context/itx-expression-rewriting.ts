@@ -349,6 +349,24 @@ export function fixedPointOf(
   }
 }
 
+/** The rules leave this expression to its built-in, and no rule reaches a call under it: a call
+ *  under it is the built-in's own, whoever carries it. */
+export function leftToTheBuiltIn(
+  rules: readonly ItxExpressionRewriteRule[],
+  call: ItxExpression,
+  implicitRoots: ReadonlySet<string>,
+): boolean {
+  const fixedPoint = fixedPointOf(() => rules, call, implicitRoots);
+  return (
+    !!fixedPoint &&
+    print(fixedPoint) === print(["itx", "builtins", ...call.slice(1)]) &&
+    !rules.some(
+      ({ match }) =>
+        match.length > call.length && !!matchItxExpressionPrefix(match.slice(0, call.length), call),
+    )
+  );
+}
+
 const IDENTITY_ROOTS: ReadonlySet<string> = new Set(["whoami"]);
 
 export function entersOwnRoot(call: ItxExpression): boolean {

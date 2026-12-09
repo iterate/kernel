@@ -158,9 +158,21 @@ export type StatefulHost = DurableObject<Record<string, never>, StatefulHostProp
     onBehalfOf?: OnBehalfOf,
     callerPath?: string,
   ): Promise<unknown>;
+  lendLine(callerPath: string): FacetLine;
   catchUpFromLog(): Promise<void>;
   revive(): Promise<void>;
 };
+
+class FacetLine extends RpcTarget {
+  readonly #call: (cause: unknown, steps: RpcSteps) => Promise<unknown>;
+  constructor(call: (cause: unknown, steps: RpcSteps) => Promise<unknown>) {
+    super();
+    this.#call = call;
+  }
+  call(cause: unknown, steps: RpcSteps): Promise<unknown> {
+    return this.#call(cause, steps);
+  }
+}
 
 function instantiateTarget<Caps>(exported: unknown, capabilities: Caps): Record<string, unknown> {
   const fn = exported as { prototype?: unknown };
@@ -501,6 +513,15 @@ export function hosts(code: Record<string, unknown>): {
         const target = this.#target();
         return walkUnderCause(target, cause, steps, callerPath, onBehalfOf);
       });
+    }
+
+    // A sibling facet of this room calls this one through a line, and its room relays nothing: what
+    // the room writes meanwhile holds none of these calls back.
+    lendLine(callerPath: string): FacetLine {
+      this.#requireOpen();
+      return new FacetLine((cause, steps) =>
+        this.callWithCause(cause, steps, undefined, callerPath),
+      );
     }
 
     processEventBatch(

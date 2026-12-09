@@ -15,7 +15,7 @@ import {
   type ItxExpression,
   type ItxExpressionInput,
 } from "iterate/expression";
-import type { FacetProps, StreamProcessorDurableObject } from "iterate/sdk";
+import type { FacetProps } from "iterate/sdk";
 import type { ContextActivity, FacetSpec, WorkerSource } from "iterate/api";
 import { failureKind, isPlatformFailureKind } from "iterate/platform-retry";
 import type { Caller } from "../caller.ts";
@@ -53,6 +53,7 @@ import {
   type NamedWorker,
   type WorkerModules,
 } from "./worker-loader.ts";
+import { PROCESSOR_READS } from "./facet-line.ts";
 import { namesAWorker } from "./itx-expression-rewriting.ts";
 import { fetchStepsForLoadedCode } from "./rpc-stubs.ts";
 import { criticalSectionDeadline } from "./critical-section-deadline.ts";
@@ -119,12 +120,6 @@ type FacetHostDeps = {
   activitiesLiveSnapshot?: () => { rev: number; state: ContextActivity[] };
 };
 
-const PROCESSOR_READS: ReadonlySet<string> = new Set([
-  "snapshot",
-  "liveSnapshot",
-  "liveChangesSince",
-] satisfies (keyof StreamProcessorDurableObject)[]);
-
 type NamedWorkerStarted = {
   name: WorkerSource;
   mainModule?: string;
@@ -168,6 +163,7 @@ const FACET_INTERNAL_METHODS: ReadonlySet<string> = new Set([
   "catchUpFromLog",
   "revive",
   "getItx",
+  "lendLine",
 ]);
 
 export class FacetHost {
@@ -708,6 +704,20 @@ export class FacetHost {
     });
     this.#facetAddressByFacetHandle.set(facetHandle, { name, spec });
     return facetHandle;
+  }
+
+  /** A line to a loaded facet, which a facet of this room calls with no room between them; or
+   *  none: a first-party facet lends none, nor code older than lines, and a call through the room
+   *  says what else is wrong. */
+  async lendLine(facetHandle: FacetHandle, callerPath: string): Promise<unknown> {
+    const name = this.nameOf(facetHandle);
+    if (firstPartyFacetClassOf(name)) return undefined;
+    const { spec } = this.#facetAddressByFacetHandle.get(facetHandle)!;
+    try {
+      return await this.#callFacet(name, spec, [["lendLine", callerPath]]);
+    } catch {
+      return undefined;
+    }
   }
 
   hostsLoadedCode(facetHandle: FacetHandle): boolean {
