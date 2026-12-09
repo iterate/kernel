@@ -356,8 +356,18 @@ export class FacetHost {
     return reset;
   }
 
+  // A facet restarted mid-life lost its processor's work in flight, a live session too: its claim
+  // falls due now, so `revive` takes it up from the log at its start, not at its next event.
   async #restart(name: string, why: string, abort: () => void): Promise<boolean> {
     const [started] = await this.#restartAll(why, [{ name, abort }]);
+    if (started && rowsPushingFacet(this.#deps.stream.coreReducedState, name).length > 0)
+      this.#writeOutsideStarts(() =>
+        this.#claimFacetAlarm(
+          name,
+          Date.now(),
+          this.#facetClaims.get(name)?.cause ?? this.#deps.cause(),
+        ),
+      );
     return started!;
   }
 
