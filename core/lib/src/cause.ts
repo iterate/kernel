@@ -68,6 +68,11 @@ export const runCausedBy = <T>(cause: unknown, code: () => T, newest?: "clear"):
 
 export const currentCause = (): unknown => carrier.current();
 
+/** Runs `work` as the start of a chain of its own. For what reaches loaded code from outside the
+ *  stack on a line that the code holds open (a person's voice on a socket that it dialed): such a
+ *  listener runs under no cause, and its work otherwise counts as a reaction to whatever ran last. */
+export const beginChain = <T>(work: () => T): T => carrier.run(undefined, work);
+
 export const carryCauseOnFetch = (): void => carrier.carryOnFetch();
 
 export function causeOfRequest(request: Request): unknown {
