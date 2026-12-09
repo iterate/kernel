@@ -168,12 +168,6 @@ one error naming where the chain of reactions began, and the context records one
 fact. Reading still works. What counts is speed: each hand-off adds a step and every two minutes
 takes one away, so a job that waits, like one that re-arms itself for tomorrow, never trips it.
 
-A reaction is counted by the cause that the code runs under: a delivery, a call, a request. A
-listener on a socket that the code holds open runs under none, and its work counts as a reaction to
-whatever ran last. When what arrives there is from outside the stack (a person's voice, a
-provider's stream), say so: `beginChain(() => …)` of `iterate/sdk` runs the work as the start of a
-chain of its own. Never wrap a reaction to an event in it: that is the loop this limit stops.
-
 The exception is a jail, a context with a bare `itx ⇒ null` row plus the grants beside it. A bare
 jail is closed both ways: its code appends nowhere, and no code appends into it. Grant it
 `itx.append` and every context can append into it too; its own code still cannot lift the null. A

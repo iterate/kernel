@@ -16,7 +16,7 @@ import {
   type StreamEvent,
   type StreamEventInput,
 } from "../stream/processor.ts";
-import { beginChain, causeOfRequest, currentCause, runCausedBy } from "../cause.ts";
+import { causeOfRequest, currentCause, runCausedBy } from "../cause.ts";
 import type { Person, Principal } from "../principal.ts";
 import { auth } from "./auth.ts";
 import {
@@ -47,7 +47,6 @@ export {
   type RawCredential,
 } from "../proof.ts";
 export { itxScope };
-export { beginChain };
 export type { GoldenTicket, OnBehalfOf };
 
 export function callerPath(): string {
