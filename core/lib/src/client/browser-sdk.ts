@@ -549,8 +549,12 @@ function installGlobalIterateFacade() {
   let activeController: ReconnectingRpcController | null = null;
   let activeCaps: { mind: unknown; session: ReconnectingRpcController } | null = null;
   let stopWatch: (() => void) | null = null;
-  let connectPromise: Promise<{ caps: AnyRecord; actor: typeof actor; controller: ReconnectingRpcController }> | null = null;
+  type Connected = Promise<{ caps: AnyRecord; actor: typeof actor; controller: ReconnectingRpcController }>;
+  let connectPromise: Connected | null = null;
   let connectGen = 0;
+  // the connection that `anonymousSession` opened and the token it opened it with, and its calls' queue
+  let anonymousConnection: { token: string; connected: Connected } | null = null;
+  let anonymousTurn: Promise<unknown> = Promise.resolve();
   const idle: ConnectionSnapshot = Object.freeze({ epoch: 0, state: "opening" });
 
   const notifyWatchers = () => {
@@ -669,10 +673,24 @@ function installGlobalIterateFacade() {
       const connected = await facade.connect({ token: exchanged.access_token, url: `${exchanged.cleanOrigin.replace(/^http/i, "ws")}/api` });
       return { guest: exchanged.guest, mind: connected.caps.mind, controller: connected.controller };
     },
-    async anonymousSession(opts?: AnonymousSessionOptions) {
-      const exchanged = await exchangeAnonymousSession(opts);
-      const connected = await facade.connect({ token: exchanged.access_token, url: `${exchanged.cleanOrigin.replace(/^http/i, "ws")}/api` });
-      return { browserId: exchanged.browserId, person: exchanged.person, mind: connected.caps.mind, controller: connected.controller };
+    // ONE SOCKET FOR A PAGE'S ANONYMOUS SESSION. Each part of a page asks for itself (the kit's probe,
+    // which lends the tab; the page's own chat), and a new socket ends what the one before it lent
+    // and subscribed. So a call whose token opened the live connection gets that connection, and
+    // the calls take turns: two at once would each fetch a token, and the second would reconnect.
+    anonymousSession(opts?: AnonymousSessionOptions) {
+      const open = async () => {
+        const exchanged = await exchangeAnonymousSession(opts);
+        let held = anonymousConnection;
+        if (held?.token !== exchanged.access_token || held.connected !== connectPromise) {
+          const connected = facade.connect({ token: exchanged.access_token, url: `${exchanged.cleanOrigin.replace(/^http/i, "ws")}/api` });
+          anonymousConnection = held = { token: exchanged.access_token, connected };
+        }
+        const { caps, controller } = await held.connected;
+        return { browserId: exchanged.browserId, person: exchanged.person, mind: caps.mind, controller };
+      };
+      const mine = anonymousTurn.then(open, open);
+      anonymousTurn = mine.catch(() => {});
+      return mine;
     },
     async enter(opts: EnterOptions = {}) {
       const cp = cleanOriginOf(opts.controlPlaneOrigin);
