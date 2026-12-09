@@ -10,3 +10,19 @@ export function requestWithOwnedBody(request: Request, where: string): Request {
   });
   return new Request(request, { body: readable, duplex: "half" } as RequestInit);
 }
+
+/** A request to send more than once: each send takes one branch of a tee of the body, and the
+ *  spare waits for the next; `release` lets the spare go. */
+export function resendableRequest(request: Request): { send: () => Request; release: () => void } {
+  let spare = request;
+  return {
+    send() {
+      if (!spare.body) return spare;
+      const [now, later] = spare.body.tee();
+      const sent = new Request(spare, { body: now, duplex: "half" } as RequestInit);
+      spare = new Request(spare, { body: later, duplex: "half" } as RequestInit);
+      return sent;
+    },
+    release: () => void spare.body?.cancel().catch(() => {}),
+  };
+}

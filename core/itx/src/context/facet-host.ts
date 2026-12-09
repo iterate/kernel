@@ -20,6 +20,7 @@ import type { ContextActivity, FacetSpec, WorkerSource } from "iterate/api";
 import { failureKind, isPlatformFailureKind } from "iterate/platform-retry";
 import type { Caller } from "../caller.ts";
 import { deepestCause, requestCausedBy, type Cause } from "../cause.ts";
+import { resendableRequest } from "../request-body.ts";
 import { askerOf, type OnBehalfOf } from "../on-behalf-of.ts";
 import {
   CoreContract,
@@ -484,7 +485,7 @@ export class FacetHost {
           name,
           firstPartyClassName,
           facetStartupMemo,
-          steps,
+          () => steps,
           { failedOn: started, error },
           watchdog,
           {},
@@ -773,12 +774,15 @@ export class FacetHost {
       : this.#facetStartupMemoFor(name, spec);
     if (PROCESSOR_READS.has(itxExpressionStepName(itxExpressionSteps[0]) ?? ""))
       await this.#deps.deliveriesQueuedFor(name);
+    // A recovery sends the call again: each send of a fetch takes its own copy of the body.
     const [first, ...rest] = itxExpressionSteps;
-    if (cause && Array.isArray(first) && first[0] === "fetch" && first[1] instanceof Request)
-      itxExpressionSteps = [
-        ["fetch", requestCausedBy(first[1], cause), ...first.slice(2)],
-        ...rest,
-      ];
+    const fetched =
+      Array.isArray(first) && first[0] === "fetch" && first[1] instanceof Request
+        ? resendableRequest(cause ? requestCausedBy(first[1], cause) : first[1])
+        : undefined;
+    const stepsToSend = fetched
+      ? (): ItxExpression => [["fetch", fetched.send(), ...first.slice(2)], ...rest]
+      : () => itxExpressionSteps;
     const callOptions = { byItxExpression, cause, onBehalfOf };
     this.#markRan(name);
     this.#facetWorkInFlight++;
@@ -794,7 +798,7 @@ export class FacetHost {
         const answer = await this.#callOn(
           materialized,
           name,
-          itxExpressionSteps,
+          stepsToSend(),
           FACET_CALL_WATCHDOG,
           callOptions,
         );
@@ -810,7 +814,7 @@ export class FacetHost {
                 name,
                 firstPartyClassName,
                 facetStartupMemo,
-                itxExpressionSteps,
+                stepsToSend,
                 { failedOn: materialized, error },
                 FACET_CALL_WATCHDOG,
                 callOptions,
@@ -823,6 +827,7 @@ export class FacetHost {
         }
       }
     } finally {
+      fetched?.release();
       this.#facetWorkInFlight--;
     }
   }
@@ -856,7 +861,7 @@ export class FacetHost {
     name: string,
     firstPartyClassName: string | undefined,
     facetStartupMemo: FacetSpec | undefined,
-    itxExpressionSteps: ItxExpression,
+    stepsToSend: () => ItxExpression,
     failure: { failedOn: MaterializedFacet; error: unknown },
     watchdog: FacetCallWatchdog,
     callOptions: FacetCallOptions,
@@ -893,7 +898,7 @@ export class FacetHost {
         platformStart: true,
       });
       try {
-        return await this.#callOn(attempt, name, itxExpressionSteps, watchdog, callOptions);
+        return await this.#callOn(attempt, name, stepsToSend(), watchdog, callOptions);
       } catch (attemptError) {
         if (!this.#isRecoverableFacetFailure(name, attemptError, attempt)) throw attemptError;
         failedOn = attempt;

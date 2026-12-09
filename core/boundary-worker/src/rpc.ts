@@ -1,4 +1,5 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
+import { requestWithOwnedBody } from "core-itx/request-body";
 import {
   actText,
   mailActOf,
@@ -41,7 +42,8 @@ export class Door extends WorkerEntrypoint<Env, DoorProps> implements DoorServic
     const headers = new Headers(request.headers);
     headers.delete(SECRET_USE_HEADER);
     headers.delete(ITERATE_STATEMENT_HEADER);
-    const outbound = new Request(request, { headers });
+    // Body goes on to an answer that may come back unread: own it here.
+    const outbound = new Request(requestWithOwnedBody(request, "door"), { headers });
     const paths = secretPathsReferenced(outbound);
     if (paths.length > 1)
       return new Response(
@@ -81,7 +83,7 @@ export class Door extends WorkerEntrypoint<Env, DoorProps> implements DoorServic
       );
     const unsigned = new Request<unknown, CfProperties>(
       url.href,
-      new Request(request, { headers }),
+      new Request(requestWithOwnedBody(request, "door"), { headers }),
     );
     const refusal = this.#signRefusal(
       signFor,
