@@ -19,6 +19,8 @@ export interface ItxHost {
   roots?: Record<string, ItxHostRoot>;
   loader?: ItxLoader;
   metrics?: Pick<AnalyticsEngineDataset, "writeDataPoint">;
+  /** Where the mind's own repos are: each repo's git remote is this and its own name. */
+  reposRemote?: string;
   loadedCodeRequestHeaders?(): Record<string, string>;
   egress?(request: Request, from: { path: string; signFor?: string }): Promise<Response>;
 }

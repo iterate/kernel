@@ -546,6 +546,8 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
           ITERATE: JSON.stringify({
             ...sharedConfigOf(config),
             repos: config.repos,
+            // where its repos are in Artifacts, the remote of each but its own name
+            reposRemote: `https://${accountId}.artifacts.cloudflare.net/git/${names.repos}/`,
             entry: config.entry,
             ...(config.contextFacets && { contextFacets: config.contextFacets }),
             kernel: kernelCommit(),

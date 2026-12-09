@@ -127,8 +127,8 @@ test("an own request whose mark is at the loop limit answers 508 with the limit'
   }).toEqual({ own: [508, "recorded"], notOwn: [200, "out"] });
 });
 
-// Past the limit only git's read of a repo leaves (./context/egress.ts).
-test("past the loop limit a handler's git read of a repo leaves, and its GET or POST elsewhere is refused", async () => {
+// Past the limit only git's read of the mind's own repos leaves (./context/egress.ts).
+test("past the loop limit a handler's git read of the mind's repo leaves; a push, another account's repo and a GET elsewhere are refused", async () => {
   const mark = JSON.stringify({
     chain: "a chain",
     depth: 16,
@@ -148,10 +148,19 @@ test("past the loop limit a handler's git read of a repo leaves, and its GET or 
   };
   egressed.length = 0;
   const answers = [];
-  for (const pathname of ["/refs", "/fetch-pack", "/read", "/act"])
-    answers.push((await at16(pathname)).status);
+  const other = "https://another.artifacts.cloudflare.net/git/mind-repos/repos--config.git";
+  for (const [method, to] of [
+    ["GET", `${REPO}/info/refs?service=git-upload-pack`],
+    ["POST", `${REPO}/git-upload-pack`],
+    ["GET", `${REPO}/info/refs?service=git-receive-pack`],
+    ["POST", `${REPO}/git-receive-pack`],
+    ["GET", `${other}/info/refs?service=git-upload-pack`],
+    ["POST", `${other}/git-upload-pack`],
+    ["GET", "https://out.example/"],
+  ])
+    answers.push((await at16(`/out?${new URLSearchParams({ method, to })}`)).status);
   expect({ answers, egressed: egressed.length }).toEqual({
-    answers: [200, 200, 508, 508],
+    answers: [200, 200, 508, 508, 508, 508, 508],
     egressed: 2,
   });
 });
@@ -266,12 +275,18 @@ test("the signed visitor is on the Request that the ingress hands over, and on n
   });
 });
 
+/** Where the host says the mind's repos are, and one of them, which a handler reads past the loop
+ *  limit. */
+const REPOS_REMOTE = "https://account.artifacts.cloudflare.net/git/mind-repos/";
+const REPO = `${REPOS_REMOTE}repos--config.git`;
+
 // The one host of this file: it loads a worker that answers the stamps on its Request, and says
 // where the control plane is.
 defineItxHost({
   firstPartyFacets: {},
   loadedCodeRequestHeaders: () => ({ [CONTROL_PLANE_HOSTNAME]: "iterate.example.com" }),
   signingSecret: async () => SIGNING_SECRET,
+  reposRemote: REPOS_REMOTE,
   egress: async (request: Request) => {
     egressed.push(request.headers.get(ITERATE_CAUSE_HEADER));
     egressedVisitors.push(request.headers.get(VISITOR_TOKEN));
@@ -431,9 +446,6 @@ function narrowOut(request: Request) {
 
 const MEMBER = { actor: OWNER.userId, email: OWNER.email };
 
-/** A repo of the mind in Artifacts, which a handler reads past the loop limit. */
-const REPO = "https://account.artifacts.cloudflare.net/git/mind-repos/repos--config.git";
-
 /** The last Request that a loaded worker's `fetch` got here. */
 let lastRequest: Request | undefined;
 
@@ -447,11 +459,11 @@ function answerOf(request: Request) {
     return new Response("narrow: not an allowed host", { status: 403 });
   if (pathname === "/act")
     return actOutbound(request, new Request("https://out.example/", { method: "POST" }));
-  if (pathname === "/read") return actOutbound(request, new Request("https://out.example/"));
-  if (pathname === "/refs")
-    return actOutbound(request, new Request(`${REPO}/info/refs?service=git-upload-pack`));
-  if (pathname === "/fetch-pack")
-    return actOutbound(request, new Request(`${REPO}/git-upload-pack`, { method: "POST" }));
+  if (pathname === "/out") {
+    const { searchParams } = new URL(request.url);
+    const method = searchParams.get("method")!;
+    return actOutbound(request, new Request(searchParams.get("to")!, { method }));
+  }
   if (pathname === "/visitor") return new Response(request.headers.get(VISITOR_TOKEN) || "");
   if (pathname === "/hands-on") return handsOn(request);
   if (pathname === "/seen")

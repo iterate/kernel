@@ -27,11 +27,12 @@ export function egress(
   return door ? door(outbound, { path: from.path, signFor: from.signFor }) : fetch(outbound);
 }
 
-// Past the loop limit a read of a repo still goes out: git's fetch from Artifacts, where the mind's
-// repos are, changes nothing there. Any other request may act, whatever its method.
+// Past the loop limit a read of the mind's own repos still goes out: git's fetch changes nothing
+// there. Any other request is refused past it, whatever its method: a read of another's repos too.
 function readsRepo(request: Request): boolean {
+  const own = itxHost().reposRemote;
   const url = new URL(request.url);
-  if (!url.hostname.endsWith(".artifacts.cloudflare.net")) return false;
+  if (!own || !url.href.startsWith(own)) return false;
   if (request.method === "GET")
     return url.pathname.endsWith("/info/refs") && url.search === "?service=git-upload-pack";
   return request.method === "POST" && url.pathname.endsWith("/git-upload-pack");

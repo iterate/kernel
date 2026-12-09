@@ -64,6 +64,9 @@ defineItxHost({
   get metrics() {
     return env.TELEMETRY_METRICS;
   },
+  get reposRemote() {
+    return config().reposRemote;
+  },
   loadedCodeRequestHeaders: () => ({
     [ITERATE_CONTROL_PLANE_HOSTNAME_HEADER]: config().controlPlaneHostname,
     [ITERATE_MIND_ZONE_HEADER]: config().zones[0]!,

@@ -26,6 +26,7 @@ export type ContextFacetConfig = z.infer<typeof ContextFacetConfig>;
 const own = {
   signingKey: redacted(z.string().min(1)),
   ...MindRepos.shape,
+  reposRemote: z.url(),
   kernel: z.object({ commit: z.string().regex(/^[0-9a-f]{40}$/), dirty: z.boolean() }),
   contextFacets: z.array(ContextFacetConfig).optional(),
 };
