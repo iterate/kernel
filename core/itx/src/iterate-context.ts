@@ -60,6 +60,7 @@ import {
 import { FETCH_UPGRADE_CONTEXT_HEADER, type LentFetchHolder } from "./context/fetch-upgrade.ts";
 import { openSocketChannel, type SocketHandle } from "./context/socket-channel.ts";
 import { lendRefusal } from "./context/lent-names.ts";
+import { pageNameOf } from "./page-name.ts";
 import { FetchRouteConfiguredPayload } from "./fetch-routes.ts";
 import type { BuiltInScope } from "./context/built-ins.ts";
 import { statelessResolverFor } from "./context/stateless-context.ts";
@@ -409,10 +410,11 @@ export class IterateContextRpcTarget extends RpcTarget {
         "INVALID_INPUT",
         "provide's device is a live stub lent on the mind's root \"/\" as itx.<name>: its facts go to /devices/<name>",
       );
-    if (options.onlyFromItself && (isRow || this.#caller.app || !this.#caller.grant))
+    const lender = this.#lender;
+    if (options.onlyFromItself && (isRow || this.#caller.app || !lender))
       throw codedError(
         "INVALID_INPUT",
-        "provide's onlyFromItself is for a live stub lent by a caller with a grant: this lend cannot say who lends it",
+        "provide's onlyFromItself is for a live stub lent by a caller with a grant or by a person's session: this lend cannot say who lends it",
       );
     if (isRow) {
       const { target: expectedTarget } = normalizeRewriteRuleConfigured({
@@ -438,7 +440,7 @@ export class IterateContextRpcTarget extends RpcTarget {
         match: matchString,
         target: ["itx", "builtins", "rpcStubs", ["get", matchString]],
         ...description,
-        ...(this.#caller.grant && { lentBy: this.#caller.grant }),
+        ...(lender && { lentBy: lender }),
       },
     };
     const fetchRouteEvents = options.fetchRoute
@@ -452,7 +454,7 @@ export class IterateContextRpcTarget extends RpcTarget {
       this.#caller.app ? [] : [ruleEvent, ...fetchRouteEvents],
       this.#waitUntil,
       this.#lenderStamp,
-      options.onlyFromItself && this.#caller.grant,
+      options.onlyFromItself && lender,
       lentFetch && { holder: lentFetch, context: this.#durableObjectAddress.name },
       () => this.#sessionTeardown.peer,
       options.device === true || undefined,
@@ -529,6 +531,13 @@ export class IterateContextRpcTarget extends RpcTarget {
     return new SubscriptionHandleRpcTarget(name, committed.offset, () => {
       if (target) this.#removeSubscriptionInBackground(name, committed.offset);
     });
+  }
+
+  /** Who lends: the grant of a caller that has one, else the page of the person a session acts
+   *  for, named as `whoami()` names it (built-ins.ts): "only from itself" is "only as this person". */
+  get #lender(): string | undefined {
+    const { grant, onBehalfOf } = this.#caller;
+    return grant ?? (onBehalfOf && pageNameOf(onBehalfOf.principal));
   }
 
   get #lenderStamp(): LenderStamp {

@@ -5,6 +5,10 @@ import { expect, test } from "vitest";
 import { defineItxHost } from "./host.ts";
 import { buildIdentityRoots } from "./context/built-ins.ts";
 import { AttenuatedSessionTarget, callerForPerson } from "./person-root.ts";
+import { RPC_STUB_PAGER_WEBSOCKET_HEADER } from "./context/rpc-stubs.ts";
+import { DurableObjectNameCodec } from "./context/paths.ts";
+import { IterateContextRpcTarget, type IterateContextNamespace } from "./iterate-context.ts";
+import { SessionTeardown } from "./session.ts";
 import { CoreContract, normalizeControlEvent, reduceCoreEventBatch } from "./stream/core-processor.ts";
 import type { StreamEvent } from "iterate/stream/processor";
 
@@ -69,6 +73,26 @@ test("a guest's whoami names the guest, as the stamp of what they write does", a
   });
   const anon = await callerForPerson(ANON);
   expect(await buildIdentityRoots({ path: "/", caller: () => anon }).whoami()).toEqual({ path: "/" });
+});
+
+test("a guest's session lends its page only from itself: the lender is the guest's page, as whoami names it", async () => {
+  const attached: { onlyFrom?: string; appendEvents: { payload: { lentBy?: string } }[] }[] = [];
+  const namespace = {
+    getByName: () => ({
+      fetch: async (_url: string, init: { headers: Record<string, string> }) => {
+        attached.push(JSON.parse(decodeURIComponent(init.headers[RPC_STUB_PAGER_WEBSOCKET_HEADER]!)));
+        return Response.json({ code: "UNAVAILABLE", message: "no pager in a unit test" }, { status: 503 });
+      },
+    }),
+  } as unknown as IterateContextNamespace;
+  const caller = await callerForPerson({ person: GUEST, member: false, via: "meet.bosync.com" });
+  const session = new IterateContextRpcTarget(namespace, DurableObjectNameCodec.address("/agents/meet/room-1"), new SessionTeardown(), () => {}, caller);
+  const page = { dup: () => page };
+  await expect(session.provide("itx.page.guest_guest_tkt_1_abc.tab_1", page as never, { onlyFromItself: true })).rejects.toThrow("no pager");
+  expect(attached[0]!.onlyFrom).toBe("itx.page.guest_guest_tkt_1_abc");
+  expect(attached[0]!.appendEvents[0]!.payload.lentBy).toBe("itx.page.guest_guest_tkt_1_abc");
+  const anon = new IterateContextRpcTarget(namespace, DurableObjectNameCodec.address("/"), new SessionTeardown(), () => {}, await callerForPerson(ANON));
+  await expect(anon.provide("itx.page.x.tab_1", page as never, { onlyFromItself: true })).rejects.toThrow("cannot say who lends it");
 });
 
 test("AttenuatedSessionTarget forwards properties/methods to narrowed stub and disposes both narrowed stub and root teardown", async () => {
