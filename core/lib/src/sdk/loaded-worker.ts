@@ -1,7 +1,7 @@
 import { DurableObject, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 // @ts-ignore -- workerd hands node:async_hooks under nodejs_als; SDK is typed without @types/node
 import { AsyncLocalStorage as NodeAsyncLocalStorage } from "node:async_hooks";
-import { carryCauseOnFetch, causeMarkOf, causeOfRequest, currentCause, runCausedBy } from "../cause.ts";
+import { arrivalsBeginChains, carryCauseOnFetch, causeMarkOf, causeOfRequest, currentCause, runCausedBy } from "../cause.ts";
 import { ITERATE_FACET_SOCKET_EDGE_HEADER } from "../mind-ingress.ts";
 import {
   codedError,
@@ -80,6 +80,7 @@ async function fetchWithCause(
   const answer = await itx.fetch(request);
   const refused = await loopLimitOf(answer);
   if (refused) throw refused;
+  if (answer.webSocket) arrivalsBeginChains(answer.webSocket);
   return answer;
 }
 

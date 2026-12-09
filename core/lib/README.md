@@ -167,6 +167,8 @@ Runaway reactions stop on their own: code that reacts to other code's output fas
 one error naming where the chain of reactions began, and the context records one `itx/loop-limit`
 fact. Reading still works. What counts is speed: each hand-off adds a step and every two minutes
 takes one away, so a job that waits, like one that re-arms itself for tomorrow, never trips it.
+What a socket that the code dialled sends it is no reaction of that code: each frame that
+arrives begins a chain of its own.
 
 The exception is a jail, a context with a bare `itx ⇒ null` row plus the grants beside it. A bare
 jail is closed both ways: its code appends nowhere, and no code appends into it. Grant it

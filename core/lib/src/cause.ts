@@ -8,9 +8,9 @@ type Carrier = {
   carryOnFetch(): void;
 };
 
-const carrier = ((globalThis as Record<symbol, Carrier | undefined>)[
-  Symbol.for("iterate.cause")
-] ??= newCarrier());
+const shared = globalThis as Record<symbol, Carrier | undefined>;
+const SHARED_AS = Symbol.for("iterate.cause");
+const carrier = (shared[SHARED_AS] ??= newCarrier());
 
 function newCarrier(): Carrier {
   const AsyncLocalStorage = NodeAsyncLocalStorage as new <T>() => {
@@ -39,6 +39,9 @@ function newCarrier(): Carrier {
     carryOnFetch() {
       if (loaded) return;
       loaded = true;
+      // A mind's code shares this isolate: with the carrier off the global it has no way to run
+      // its work under a cause it picked, or under none.
+      delete shared[SHARED_AS];
       const outbound = globalThis.fetch;
       globalThis.fetch = async (input, init) => {
         const request = new Request(input, init);
@@ -65,6 +68,30 @@ export function causeMarkOf(cause: unknown): string | undefined {
 
 export const runCausedBy = <T>(cause: unknown, code: () => T, newest?: "clear"): T =>
   carrier.run(cause, code, newest);
+
+/** What arrives on a socket is no reaction of the code that hears it: its listeners run under no
+ *  cause, so the context begins a chain for what they do. */
+export function arrivalsBeginChains(socket: EventTarget): void {
+  const heardBy = new WeakMap<object, (event: Event) => void>();
+  const { addEventListener, removeEventListener } = socket;
+  socket.addEventListener = (type: string, listener: Listener | null, options?: never) => {
+    if (!listener) return;
+    let heard = heardBy.get(listener);
+    if (!heard) {
+      heard = (event) =>
+        carrier.run(undefined, () =>
+          typeof listener === "function" ? listener(event) : listener.handleEvent(event),
+        );
+      heardBy.set(listener, heard);
+    }
+    addEventListener.call(socket, type, heard, options);
+  };
+  socket.removeEventListener = (type: string, listener: Listener | null, options?: never) => {
+    if (listener) removeEventListener.call(socket, type, heardBy.get(listener) || listener, options);
+  };
+}
+
+type Listener = ((event: Event) => void) | { handleEvent(event: Event): void };
 
 export const currentCause = (): unknown => carrier.current();
 

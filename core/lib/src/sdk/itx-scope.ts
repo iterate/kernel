@@ -1,5 +1,5 @@
 import { RpcStub as CapnwebRpcStub } from "capnweb";
-import { causeMarkOf, currentCause } from "../cause.ts";
+import { arrivalsBeginChains, causeMarkOf, currentCause } from "../cause.ts";
 import { ITERATE_CAUSE_HEADER, loopLimitOf, releaseRpcSessions } from "../lib.ts";
 
 type ItxEntrypointOf<Scope> = {
@@ -48,6 +48,7 @@ function scopeFetch(
     const answer = await entrypointFetch(new Request(request, { headers }));
     const refused = await loopLimitOf(answer);
     if (refused) throw refused;
+    if (answer.webSocket) arrivalsBeginChains(answer.webSocket);
     return answer;
   };
   return (...args: unknown[]) => {
