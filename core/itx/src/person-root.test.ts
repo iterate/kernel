@@ -3,6 +3,7 @@ import type { Person } from "iterate/principal";
 import type { PersonApiCaller } from "iterate/workers";
 import { expect, test } from "vitest";
 import { defineItxHost } from "./host.ts";
+import { buildIdentityRoots } from "./context/built-ins.ts";
 import { AttenuatedSessionTarget, callerForPerson } from "./person-root.ts";
 import { CoreContract, normalizeControlEvent, reduceCoreEventBatch } from "./stream/core-processor.ts";
 import type { StreamEvent } from "iterate/stream/processor";
@@ -57,6 +58,17 @@ test("callerForPerson stamps member principal, guest onBehalfOf (without call so
     },
   });
   expect(mindCaller.cause?.onBehalfOf).toBeTypeOf("string");
+});
+
+test("a guest's whoami names the guest, as the stamp of what they write does", async () => {
+  const caller = await callerForPerson({ person: GUEST, member: false, via: "meet.bosync.com" });
+  expect(await buildIdentityRoots({ path: "/agents/meet/room-1", caller: () => caller }).whoami()).toEqual({
+    path: "/agents/meet/room-1",
+    principal: { actor: "guest:tkt_1:abc", kind: "guest" },
+    pageName: "itx.page.guest_guest_tkt_1_abc",
+  });
+  const anon = await callerForPerson(ANON);
+  expect(await buildIdentityRoots({ path: "/", caller: () => anon }).whoami()).toEqual({ path: "/" });
 });
 
 test("AttenuatedSessionTarget forwards properties/methods to narrowed stub and disposes both narrowed stub and root teardown", async () => {

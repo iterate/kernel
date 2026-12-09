@@ -3,6 +3,7 @@ import { ITERATE_VISITOR_HEADER } from "iterate/mind-ingress";
 import { isMindControlPlaneHostname, isMindId } from "iterate/signed";
 import { z } from "zod";
 import type { StreamEvent, StreamEventInput } from "iterate/stream/processor";
+import type { Principal } from "iterate/principal";
 import { RUN_DEADLINE_MS } from "iterate/stream/run";
 import {
   normalizedItxExpression,
@@ -90,7 +91,7 @@ export interface BuiltInScope {
     path: string;
     mindId?: string;
     mindSlug?: string;
-    principal?: { actor: string; email?: string };
+    principal?: { actor: string; email?: string; kind?: Principal["kind"] };
     pageName?: string;
   }>;
   fetchRoutes: IterateContextApi["fetchRoutes"];
@@ -498,7 +499,10 @@ export function buildIdentityRoots(
   return {
     whoami: async () => {
       const { mindSlug, mindId } = itxHost();
-      const principal = deps.caller().principal;
+      // a person's session has no principal of its own: it is the person it acts for, as the
+      // stamp of what it writes names them (caller.ts `stampCaller`, `source.onBehalfOf`)
+      const caller = deps.caller();
+      const principal = caller.principal ?? caller.onBehalfOf?.principal;
       return {
         path,
         // oxlint-disable-next-line iterate/simple-truthiness-check -- the wire view: an absent optional field must stay ABSENT, not `field: undefined` (capnweb / Workers RPC serialize an undefined-valued key as present, and readers test presence)
@@ -510,6 +514,8 @@ export function buildIdentityRoots(
             actor: principal.actor,
             // oxlint-disable-next-line iterate/simple-truthiness-check -- the wire view: an absent optional field must stay ABSENT, not `field: undefined` (capnweb / Workers RPC serialize an undefined-valued key as present, and readers test presence)
             ...(principal.email && { email: principal.email }),
+            // oxlint-disable-next-line iterate/simple-truthiness-check -- the wire view: an absent optional field must stay ABSENT
+            ...(principal.kind && { kind: principal.kind }),
           },
           pageName: pageNameOf(principal),
         }),
