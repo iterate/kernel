@@ -536,8 +536,9 @@ export class IterateContextRpcTarget extends RpcTarget {
   /** Who lends: the grant of a caller that has one, else the page of the person a session acts
    *  for, named as `whoami()` names it (built-ins.ts): "only from itself" is "only as this person". */
   get #lender(): string | undefined {
-    const { grant, onBehalfOf } = this.#caller;
-    return grant ?? (onBehalfOf && pageNameOf(onBehalfOf.principal));
+    const { grant, principal, onBehalfOf } = this.#caller;
+    const person = principal ?? onBehalfOf?.principal;
+    return grant ?? (person && pageNameOf(person));
   }
 
   get #lenderStamp(): LenderStamp {

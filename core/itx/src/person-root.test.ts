@@ -75,7 +75,7 @@ test("a guest's whoami names the guest, as the stamp of what they write does", a
   expect(await buildIdentityRoots({ path: "/", caller: () => anon }).whoami()).toEqual({ path: "/" });
 });
 
-test("a guest's session lends its page only from itself: the lender is the guest's page, as whoami names it", async () => {
+test("a person's session (member or guest) lends its page only from itself: the lender is the person's page, as whoami names it", async () => {
   const attached: { onlyFrom?: string; appendEvents: { payload: { lentBy?: string } }[] }[] = [];
   const namespace = {
     getByName: () => ({
@@ -85,12 +85,20 @@ test("a guest's session lends its page only from itself: the lender is the guest
       },
     }),
   } as unknown as IterateContextNamespace;
-  const caller = await callerForPerson({ person: GUEST, member: false, via: "meet.bosync.com" });
-  const session = new IterateContextRpcTarget(namespace, DurableObjectNameCodec.address("/agents/meet/room-1"), new SessionTeardown(), () => {}, caller);
   const page = { dup: () => page };
-  await expect(session.provide("itx.page.guest_guest_tkt_1_abc.tab_1", page as never, { onlyFromItself: true })).rejects.toThrow("no pager");
+
+  const guestCaller = await callerForPerson({ person: GUEST, member: false, via: "meet.bosync.com" });
+  const guestSession = new IterateContextRpcTarget(namespace, DurableObjectNameCodec.address("/agents/meet/room-1"), new SessionTeardown(), () => {}, guestCaller);
+  await expect(guestSession.provide("itx.page.guest_guest_tkt_1_abc.tab_1", page as never, { onlyFromItself: true })).rejects.toThrow("no pager");
   expect(attached[0]!.onlyFrom).toBe("itx.page.guest_guest_tkt_1_abc");
   expect(attached[0]!.appendEvents[0]!.payload.lentBy).toBe("itx.page.guest_guest_tkt_1_abc");
+
+  const memberCaller = await callerForPerson({ person: MEMBER, member: true, via: "iterate.com" });
+  const memberSession = new IterateContextRpcTarget(namespace, DurableObjectNameCodec.address("/apps/iterate"), new SessionTeardown(), () => {}, memberCaller);
+  await expect(memberSession.provide("itx.page.usr_member.tab_1", page as never, { onlyFromItself: true })).rejects.toThrow("no pager");
+  expect(attached[1]!.onlyFrom).toBe("itx.page.usr_member");
+  expect(attached[1]!.appendEvents[0]!.payload.lentBy).toBe("itx.page.usr_member");
+
   const anon = new IterateContextRpcTarget(namespace, DurableObjectNameCodec.address("/"), new SessionTeardown(), () => {}, await callerForPerson(ANON));
   await expect(anon.provide("itx.page.x.tab_1", page as never, { onlyFromItself: true })).rejects.toThrow("cannot say who lends it");
 });
