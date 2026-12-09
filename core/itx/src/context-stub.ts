@@ -183,6 +183,7 @@ const IDEMPOTENT_CALLS: ReadonlySet<string> = new Set([
   "kv.get",
   "kv.list",
   "rewriteRules.list",
+  "rewriteRules.forScripts",
   "subscriptions.list",
   "processors.list",
   "processors.enable",

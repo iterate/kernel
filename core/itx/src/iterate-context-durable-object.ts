@@ -82,6 +82,7 @@ import { metrics } from "./metrics.ts";
 import {
   ItxExpressionResolver,
   REWRITE_BUDGET,
+  runContextOf,
   describeRewriteRules,
   rowsNamingRpcStub,
   refuseLiftingAJail,
@@ -888,18 +889,20 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     }
   }
 
-  async #scriptExecution(code: string): Promise<unknown> {
-    let redirect: ItxExpression | undefined;
+  // What `itx.run(code)` resolves to here: a table that names no run runs the script here.
+  #resolvedRun(code: string): ItxExpression {
     try {
-      const resolvedRun = this.#itxExpressionResolver.resolve(["itx", ["run", code]]).at(-1)!;
-      const runsHere =
-        resolvedRun.length === 3 &&
-        resolvedRun[1] === "builtins" &&
-        itxExpressionStepName(resolvedRun[2]) === "run";
-      if (!runsHere) redirect = resolvedRun;
+      return this.#itxExpressionResolver.resolve(["itx", ["run", code]]).at(-1)!;
     } catch (error) {
       if (errorCode(error) !== "NO_ITX_EXPRESSION_MATCH") throw error;
+      return ["itx", "builtins", ["run", code]];
     }
+  }
+
+  async #scriptExecution(code: string): Promise<unknown> {
+    const resolvedRun = this.#resolvedRun(code);
+    const path = this.#durableObjectAddress.path;
+    const redirect = runContextOf(path, resolvedRun) === path ? undefined : resolvedRun;
     if (!redirect) {
       const cause = {
         ...causeOfDelivery([{ source: { cause: this.#caller.cause } }]),
@@ -986,6 +989,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     fetchRoutes: () => this.#stream.coreReducedState.fetchRoutes,
     rewriteRules: {
       list: (depth = REWRITE_BUDGET) => this.#rewriteRuleListAt(depth),
+      forScripts: async (depth = REWRITE_BUDGET) => {
+        const there = runContextOf(this.#durableObjectAddress.path, this.#resolvedRun(""));
+        return there ? this.#rewriteRuleListAt(depth, there) : [];
+      },
       get: async (match) => {
         let key: string;
         try {

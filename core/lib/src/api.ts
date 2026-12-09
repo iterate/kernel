@@ -1069,6 +1069,9 @@ export interface IterateContextApi {
   };
   rewriteRules: {
     list(depth?: number): Promise<RewriteRuleListEntry[]>;
+    /** What a script run on this context can spell: `list()` of the context its `itx.run` lands
+     *  on (a jail sends it to one of its own), and [] when it lands on none. */
+    forScripts(depth?: number): Promise<RewriteRuleListEntry[]>;
     get(match: string): Promise<RewriteRuleListEntry | null>;
     resolve(call: ItxExpressionInput): string[];
   };

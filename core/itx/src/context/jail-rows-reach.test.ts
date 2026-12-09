@@ -10,6 +10,7 @@ import {
   InvokeHandle,
   itxExpressionStepName,
   normalizedItxExpression,
+  parse,
   print,
   type ItxExpressionInput,
 } from "iterate/expression";
@@ -21,6 +22,7 @@ import {
   type ItxExpressionRewriteRule,
   ItxExpressionResolver,
   normalizeRewriteRuleConfigured,
+  runContextOf,
 } from "./itx-expression-rewriting.ts";
 
 const REFUSED = "refused";
@@ -35,6 +37,15 @@ test("the agent's own context sends each script to its jail: `itx.run` there res
   const mind = mindWithJails();
   expect(mind.resolved(AGENT, "itx.run('s')")).toBe(`itx.builtins.cd('${JAIL}').run('s')`);
   expect(await mind.live(AGENT, "itx.run('s')")).toBe(`${JAIL}: run("s")`);
+});
+
+test("a script started on the agent's context lands on its jail, and one started on the jail or the root lands where it starts (`rewriteRules.forScripts`)", () => {
+  const mind = mindWithJails();
+  const landsOn = (path: string) => runContextOf(path, parse(mind.resolved(path, "itx.run('s')")));
+  expect(landsOn(AGENT)).toBe(JAIL);
+  expect(landsOn(JAIL)).toBe(JAIL);
+  expect(landsOn("/")).toBe("/");
+  expect(runContextOf(AGENT, parse("itx.builtins.cd('/').config.run('s')"))).toBeNull();
 });
 
 test("the jail gives back exactly its rows: a run in the jail, the group's fetch, the agent's own log, the three appends through the config, the files of its own results", async () => {

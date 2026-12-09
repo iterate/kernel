@@ -787,6 +787,21 @@ export function rpcStubKeysNamed(args: {
 
 export const REWRITE_BUDGET = 32;
 
+/** The context that a script run at `ownPath` lands on, from what its `itx.run` resolves to: its
+ *  own (`itx.builtins.run`), another's (`itx.builtins.cd(<path>).run`, a jail's form), or null when
+ *  the run goes to no context's own run. */
+export function runContextOf(ownPath: string, resolvedRun: ItxExpression): string | null {
+  const [, builtins, step, run, ...rest] = resolvedRun;
+  if (builtins !== "builtins" || rest.length > 0) return null;
+  if (run === undefined) return itxExpressionStepName(step) === "run" ? ownPath : null;
+  return Array.isArray(step) &&
+    step[0] === "cd" &&
+    typeof step[1] === "string" &&
+    itxExpressionStepName(run) === "run"
+    ? resolveContextPath(ownPath, step[1])
+    : null;
+}
+
 export async function describeRewriteRules(args: {
   rules: readonly ItxExpressionRewriteRule[];
   implicitRoots: ReadonlySet<string>;
