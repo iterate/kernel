@@ -552,8 +552,8 @@ function installGlobalIterateFacade() {
   type Connected = Promise<{ caps: AnyRecord; actor: typeof actor; controller: ReconnectingRpcController }>;
   let connectPromise: Connected | null = null;
   let connectGen = 0;
-  // the connection that `anonymousSession` opened and the token it opened it with, and its calls' queue
-  let anonymousConnection: { token: string; connected: Connected } | null = null;
+  // the connection that `anonymousSession` opened and whose it is (mind and browser id), and its calls' queue
+  let anonymousConnection: { who: string; connected: Connected } | null = null;
   let anonymousTurn: Promise<unknown> = Promise.resolve();
   const idle: ConnectionSnapshot = Object.freeze({ epoch: 0, state: "opening" });
 
@@ -675,15 +675,31 @@ function installGlobalIterateFacade() {
     },
     // ONE SOCKET FOR A PAGE'S ANONYMOUS SESSION. Each part of a page asks for itself (the kit's probe,
     // which lends the tab; the page's own chat), and a new socket ends what the one before it lent
-    // and subscribed. So a call whose token opened the live connection gets that connection, and
-    // the calls take turns: two at once would each fetch a token, and the second would reconnect.
+    // and subscribed. So a call of the same browser id gets the live connection, and the calls
+    // take turns: two at once would each fetch a token, and the second would reconnect.
+    //
+    // THE SESSION OUTLIVES ITS TOKEN. Each dial asks for the token again (the kept one, or a new
+    // one once it is near its end), and a socket that the mind ends as signed out (the token's
+    // day is over, or the first frames of a dial were lost) gets one new token and one more dial.
+    // A token that is given once would leave the tab without its mind until it is loaded again.
     anonymousSession(opts?: AnonymousSessionOptions) {
       const open = async () => {
         const exchanged = await exchangeAnonymousSession(opts);
+        const who = `${exchanged.cleanOrigin} ${exchanged.browserId}`;
         let held = anonymousConnection;
-        if (held?.token !== exchanged.access_token || held.connected !== connectPromise) {
-          const connected = facade.connect({ token: exchanged.access_token, url: `${exchanged.cleanOrigin.replace(/^http/i, "ws")}/api` });
-          anonymousConnection = held = { token: exchanged.access_token, connected };
+        if (held?.who !== who || held.connected !== connectPromise) {
+          let token = exchanged.access_token;
+          const connected = facade.connect({
+            url: `${exchanged.cleanOrigin.replace(/^http/i, "ws")}/api`,
+            // an exchange that fails (the network, the mind for a moment) leaves the token it had
+            resolveToken: async () => (token = await exchangeAnonymousSession(opts).then((again) => again.access_token, () => token)),
+            onAuthEnded: () => {
+              const { store, key } = anonymousSlot(opts);
+              if (key) writeJson(store, key, null);
+              return true;
+            },
+          });
+          anonymousConnection = held = { who, connected };
         }
         const { caps, controller } = await held.connected;
         return { browserId: exchanged.browserId, person: exchanged.person, mind: caps.mind, controller };

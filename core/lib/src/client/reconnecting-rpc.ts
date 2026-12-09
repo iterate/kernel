@@ -427,6 +427,8 @@ export function createReconnectingRpcSession(options: ReconnectingRpcOptions): R
   win?.addEventListener?.("online", resume);
   win?.addEventListener?.("pageshow", onPageShow);
   doc?.addEventListener?.("visibilitychange", onVisibility);
+  // a tab that the browser froze (a background tab, a collapsed tab group) runs again
+  doc?.addEventListener?.("resume", resume);
   dial();
 
   return {
@@ -445,6 +447,7 @@ export function createReconnectingRpcSession(options: ReconnectingRpcOptions): R
       win?.removeEventListener?.("online", resume);
       win?.removeEventListener?.("pageshow", onPageShow);
       doc?.removeEventListener?.("visibilitychange", onVisibility);
+      doc?.removeEventListener?.("resume", resume);
       teardown(1000, "pagehide");
       setState("closed");
     },
