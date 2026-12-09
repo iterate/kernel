@@ -365,7 +365,7 @@ An iterate agent, whose itx.connectToMcp does not sign in, connects in five step
 2. Register a client: POST ${origin}/oauth2/register with the JSON body { "client_name": "<your name>", "redirect_uris": [redirect], "token_endpoint_auth_method": "none", "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"] }. Keep its client_id.
 3. await itx.secrets.beginOAuth("/secrets/<name>", { authorizationEndpoint: "${origin}/oauth2/auth", tokenEndpoint: "${origin}/oauth2/token", clientId, scope: "iterate", urls: ["${origin}"], extra: { resource: "${mcp}" } })
 4. Send the link it answers to your person. They sign in on ${origin} with their passkey and allow it.
-5. itx.connectToMcp("${mcp}", { headers: { authorization: 'Bearer getSecret("/secrets/<name>", { field: "accessToken" })' } })
+5. itx.connectToMcp("${mcp}", { grant: "/secrets/<name>" })
 `,
   };
 }
