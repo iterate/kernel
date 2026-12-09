@@ -127,6 +127,32 @@ test("an own request whose mark is at the loop limit answers 508 with the limit'
   }).toEqual({ own: [508, "recorded"], notOwn: [200, "out"] });
 });
 
+// Past the limit egress tells a read from an act by the request alone (./context/egress.ts).
+test("past the loop limit a handler's GET and git upload-pack leave, and its POST is refused", async () => {
+  const mark = JSON.stringify({
+    chain: "a chain",
+    depth: 16,
+    at: Date.now(),
+    to: "guestbook.example.org",
+  });
+  const at16 = (pathname: string) => {
+    const request = new Request(`https://guestbook.example.org${pathname}`, {
+      headers: { [ITX_OWN_HEADER]: "1", [ITERATE_CAUSE_HEADER]: mark },
+    });
+    const cause = causeOfOwnRequest(request.headers, "guestbook.example.org");
+    return serveHostRequest({
+      ctx,
+      request,
+      caller: { principal: null, cause },
+    }) as Promise<Response>;
+  };
+  egressed.length = 0;
+  const answers = [];
+  for (const pathname of ["/read", "/fetch-pack", "/act"])
+    answers.push((await at16(pathname)).status);
+  expect({ answers, egressed: egressed.length }).toEqual({ answers: [200, 200, 508], egressed: 2 });
+});
+
 test("a rule for itx.fetch that refuses the own host stops that second leg before egress", async () => {
   egressed.length = 0;
   const sdkMark = JSON.stringify({ chain: "a chain", depth: 5, at: Date.now() });
@@ -370,7 +396,7 @@ function mindStamped(): Record<string, string> {
 /** The loaded worker's handler acts: its `fetch` out carries the mark of the cause it runs under
  *  (the SDK carrier's `carryOnFetch`), and the root's outbound entrypoint reads it as
  *  `ItxEntrypoint.fetch` does (iterate-context.ts), whose span naming needs the runtime. */
-function actOutbound(request: Request) {
+function actOutbound(request: Request, outbound: Request) {
   const caller = {
     principal: null,
     app: true as const,
@@ -379,7 +405,7 @@ function actOutbound(request: Request) {
   return statelessExpressionFetch(
     statelessResolverFor({ namespace, address: DurableObjectNameCodec.address("/"), caller, ctx }),
     () => parseFetchExpression("itx.fetch"),
-    new Request("https://out.example/"),
+    outbound,
     "itx.fetch",
   );
 }
@@ -413,7 +439,14 @@ function answerOf(request: Request) {
   if (hostname === "outside.example") return narrowOut(request);
   if (hostname === "own.example.org")
     return new Response("narrow: not an allowed host", { status: 403 });
-  if (pathname === "/act") return actOutbound(request);
+  if (pathname === "/act")
+    return actOutbound(request, new Request("https://out.example/", { method: "POST" }));
+  if (pathname === "/read") return actOutbound(request, new Request("https://out.example/"));
+  if (pathname === "/fetch-pack")
+    return actOutbound(
+      request,
+      new Request("https://out.example/repos/config/git-upload-pack", { method: "POST" }),
+    );
   if (pathname === "/visitor") return new Response(request.headers.get(VISITOR_TOKEN) || "");
   if (pathname === "/hands-on") return handsOn(request);
   if (pathname === "/seen")
