@@ -13,7 +13,7 @@ export function egress(
   },
 ): Promise<Response> {
   const cause = from.cause || parseCause(request.headers.get(ITERATE_CAUSE_HEADER));
-  if (acts(request)) refuseActPastLimit(cause, `${request.method} to ${new URL(request.url).host}`);
+  if (!readsRepo(request)) refuseActPastLimit(cause, `egress to ${new URL(request.url).host}`);
   const headers = new Headers(request.headers);
   stampCallerHeaders(headers, null);
   for (const name of Object.keys(itxHost().loadedCodeRequestHeaders?.() || {}))
@@ -27,9 +27,12 @@ export function egress(
   return door ? door(outbound, { path: from.path, signFor: from.signFor }) : fetch(outbound);
 }
 
-// Past the loop limit a read still goes out: a method that changes nothing, or git's fetch of a
-// repo, whose POST to git-upload-pack only says which objects it wants.
-function acts(request: Request): boolean {
-  if (["GET", "HEAD", "OPTIONS"].includes(request.method)) return false;
-  return !(request.method === "POST" && new URL(request.url).pathname.endsWith("/git-upload-pack"));
+// Past the loop limit a read of a repo still goes out: git's fetch from Artifacts, where the mind's
+// repos are, changes nothing there. Any other request may act, whatever its method.
+function readsRepo(request: Request): boolean {
+  const url = new URL(request.url);
+  if (!url.hostname.endsWith(".artifacts.cloudflare.net")) return false;
+  if (request.method === "GET")
+    return url.pathname.endsWith("/info/refs") && url.search === "?service=git-upload-pack";
+  return request.method === "POST" && url.pathname.endsWith("/git-upload-pack");
 }

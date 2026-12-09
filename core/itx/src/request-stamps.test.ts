@@ -127,8 +127,8 @@ test("an own request whose mark is at the loop limit answers 508 with the limit'
   }).toEqual({ own: [508, "recorded"], notOwn: [200, "out"] });
 });
 
-// Past the limit egress tells a read from an act by the request alone (./context/egress.ts).
-test("past the loop limit a handler's GET and git upload-pack leave, and its POST is refused", async () => {
+// Past the limit only git's read of a repo leaves (./context/egress.ts).
+test("past the loop limit a handler's git read of a repo leaves, and its GET or POST elsewhere is refused", async () => {
   const mark = JSON.stringify({
     chain: "a chain",
     depth: 16,
@@ -148,9 +148,12 @@ test("past the loop limit a handler's GET and git upload-pack leave, and its POS
   };
   egressed.length = 0;
   const answers = [];
-  for (const pathname of ["/read", "/fetch-pack", "/act"])
+  for (const pathname of ["/refs", "/fetch-pack", "/read", "/act"])
     answers.push((await at16(pathname)).status);
-  expect({ answers, egressed: egressed.length }).toEqual({ answers: [200, 200, 508], egressed: 2 });
+  expect({ answers, egressed: egressed.length }).toEqual({
+    answers: [200, 200, 508, 508],
+    egressed: 2,
+  });
 });
 
 test("a rule for itx.fetch that refuses the own host stops that second leg before egress", async () => {
@@ -428,6 +431,9 @@ function narrowOut(request: Request) {
 
 const MEMBER = { actor: OWNER.userId, email: OWNER.email };
 
+/** A repo of the mind in Artifacts, which a handler reads past the loop limit. */
+const REPO = "https://account.artifacts.cloudflare.net/git/mind-repos/repos--config.git";
+
 /** The last Request that a loaded worker's `fetch` got here. */
 let lastRequest: Request | undefined;
 
@@ -442,11 +448,10 @@ function answerOf(request: Request) {
   if (pathname === "/act")
     return actOutbound(request, new Request("https://out.example/", { method: "POST" }));
   if (pathname === "/read") return actOutbound(request, new Request("https://out.example/"));
+  if (pathname === "/refs")
+    return actOutbound(request, new Request(`${REPO}/info/refs?service=git-upload-pack`));
   if (pathname === "/fetch-pack")
-    return actOutbound(
-      request,
-      new Request("https://out.example/repos/config/git-upload-pack", { method: "POST" }),
-    );
+    return actOutbound(request, new Request(`${REPO}/git-upload-pack`, { method: "POST" }));
   if (pathname === "/visitor") return new Response(request.headers.get(VISITOR_TOKEN) || "");
   if (pathname === "/hands-on") return handsOn(request);
   if (pathname === "/seen")
