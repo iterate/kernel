@@ -438,13 +438,21 @@ function secretFieldOf(
   for (const segment of field.split(".")) value = isRecord(value) ? value[segment] : undefined;
   if (typeof value !== "string")
     throw new SecretRefused(
-      `itx.fetch: ${placeholder} in ${where}: the secret has no string at field "${field}"; its fields are ${stringFieldsOf(material).join(", ") || "none"}`,
+      `itx.fetch: ${placeholder} in ${where}: the secret has no string at field "${field}"; its fields are ${fieldNamesOf(material)}`,
       true,
     );
   return value;
 }
 
-// The names alone, never the values: each a field that a placeholder can name.
+// The names alone, never the values; a name that is no identifier may be data (a phone number), so it is only counted.
+function fieldNamesOf(material: SecretMaterial): string {
+  const fields = stringFieldsOf(material);
+  const named = fields.filter((field) => /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/.test(field));
+  const others = fields.length - named.length;
+  if (!others) return named.join(", ") || "none";
+  return [...named, `${named.length ? "and " : ""}${others} other${others === 1 ? "" : "s"}`].join(", ");
+}
+
 const stringFieldsOf = (value: unknown, prefix = ""): string[] =>
   isRecord(value)
     ? Object.entries(value).flatMap(([key, inner]) =>
