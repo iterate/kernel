@@ -394,7 +394,8 @@ export async function resolveModules(
       : "package.json";
   const entry = opts.mainModule ? moduleNamed(source, joinPath("", opts.mainModule), main) : main;
   if (!Object.hasOwn(source, entry))
-    throw new Error(
+    throw codedError(
+      "INVALID_INPUT",
       `${where}: no module ${JSON.stringify(opts.mainModule)} to load as the main module`,
     );
   const out: ModuleMap = {};
