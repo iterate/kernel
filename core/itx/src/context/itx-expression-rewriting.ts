@@ -59,7 +59,7 @@ const BUILT_IN_ROOT_DESCRIPTIONS = {
   rpcStubs: "live values clients lent here: `rpcStubs.list()` · `rpcStubs.get(key)`",
   rewriteRules: "this table, described: `await rewriteRules.list()`",
   contexts:
-    "the mind's catalog of its contexts, the most recently active first: `await itx.cd('/').contexts.list({ search?, under?, awake?, limit?, after? })` → [{ path, awake?, lastActivityAt, eventCount, eventTypes, recentTypes, processors, description?, metadata? }], at most `limit` rows (200, never more than 1000); to read every context, page in path order: `after: ''`, then `after: <the last row's path>`, until a page has fewer rows than `limit`; a context describes itself with `itx.append({ type: 'events.iterate.com/itx/described', payload: { description, metadata } })` (metadata folds key by key: a key left out keeps its value, null clears it)",
+    "the mind's catalog of its contexts, the most recently active first: `await itx.cd('/').contexts.list({ search?, under?, awake?, limit?, after? })` → [{ path, awake?, lastActivityAt, eventCount, eventTypes, recentTypes, processors, description?, metadata? }], at most `limit` rows (200, never more than 1000); without `after` the rows are the newest slice, and no `after` continues them; to read every context, page in path order from the first page: `after: ''`, then `after: <the last row's path>`, until a page has fewer rows than `limit`; a context describes itself with `itx.append({ type: 'events.iterate.com/itx/described', payload: { description, metadata } })` (metadata folds key by key: a key left out keeps its value, null clears it)",
   facets:
     "a durable facet hosted here: `facets.get(name)` · `facets.abort(name, reason?)` resets that one facet",
   abort:

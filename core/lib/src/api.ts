@@ -784,6 +784,7 @@ export type ContextListOptions = {
   under?: string;
   awake?: boolean;
   limit?: number;
+  /** Pages in path order from `''`; without it the rows are the newest first, and not pageable. */
   after?: string;
 };
 
