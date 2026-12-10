@@ -79,6 +79,7 @@ export async function boundaryResponse(
         config,
         mind,
         egressGatewayProviders: env.EGRESS_GATEWAY_PROVIDERS,
+        waitUntil: (work) => ctx.waitUntil(work),
       });
     if (!mind.link)
       return new Response("This stack's mind is a Worker of the stack: it takes no mind.\n", {

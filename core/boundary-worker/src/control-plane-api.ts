@@ -38,6 +38,7 @@ type ControlPlaneApiHost = {
   mind?: Pick<MindTransport, "api" | "fetch" | "linked" | "verifyTicketSession" | "verifyAnonymousSession">;
   egressGatewayProviders?: Pick<EgressGatewayProviders, "lease">;
   handIn?: (session: ApiSession) => (connect: ConnectStub) => Promise<void>;
+  waitUntil?: (work: Promise<unknown>) => void;
 };
 
 export type ApiSession = {
@@ -59,6 +60,22 @@ export const SESSION_ENDS = {
   broken: { code: 1011, reason: "the session broke: connect again" },
 } as const;
 
+/** The socket as capnweb sees it: its frames, and no end. The session ends where `end` disposes it, so a page that
+ *  gave its line up as dead keeps every handle until the mind has ended its lends as drops: a handle that capnweb
+ *  let go at the socket's close would end its lend as a goodbye first. */
+function capnwebsSideOf(server: InstanceType<typeof WebSocketPair>[1]): WebSocket {
+  return {
+    get readyState() {
+      return server.readyState;
+    },
+    send: (data: string | ArrayBuffer) => server.send(data),
+    close: (code?: number, reason?: string) => server.close(code, reason),
+    addEventListener: (type: string, listener: EventListener) => {
+      if (type === "message") server.addEventListener(type, listener);
+    },
+  } as unknown as WebSocket;
+}
+
 export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiHost): Response {
   if (!isWebSocketUpgrade(request))
     return new Response(
@@ -69,7 +86,7 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
   const [client, server] = [pair[0], pair[1]];
   server.accept();
   let over = false;
-  let release: ((dropped: boolean) => void) | undefined;
+  let release: ((dropped: boolean) => Promise<void> | void) | undefined;
   let dropped = false;
   const listeners: Parameters<ApiSession["onEnd"]>[0][] = [];
   // Teardown order matters: listeners (clear link) -> release (dispose mind stub) -> close (with our code) -> dispose capnweb.
@@ -78,14 +95,19 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
     over = true;
     clearTimeout(timer);
     silence.stop();
+    let dropping: Promise<void> | void = undefined;
     try {
       for (const ended of listeners) ended(why, detail);
-      release?.(dropped);
+      dropping = release?.(dropped);
       if (why) server.close(SESSION_ENDS[why].code, SESSION_ENDS[why].reason);
     } catch (error) {
       console.error({ event: "boundary.api-session-end-failed", error: String(error) });
     } finally {
-      session[Symbol.dispose]();
+      // the mind has run a drop before the session's handles go: a handle let go first ends its lend as a goodbye
+      if (dropping) {
+        const letGo = dropping.finally(() => session[Symbol.dispose]());
+        host.waitUntil?.(letGo);
+      } else session[Symbol.dispose]();
     }
   };
   const ours: ApiSession = {
@@ -96,7 +118,7 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
   const unauthenticated = () => setTimeout(() => end("unauthenticated"), 10_000);
   let timer = unauthenticated();
   const session = newWebSocketRpcSession(
-    server as unknown as WebSocket,
+    capnwebsSideOf(server),
     new ControlPlaneRpcTarget({
       headers: request.headers,
       auth: host.auth,
@@ -152,7 +174,7 @@ type RootDeps = Pick<ControlPlaneApiHost, "auth" | "config" | "mind" | "egressGa
   handIn?: (connect: ConnectStub) => Promise<void>;
   authenticating(): void;
   refused(): void;
-  authenticated(session: { endsAt: number; release(dropped: boolean): void }): void;
+  authenticated(session: { endsAt: number; release(dropped: boolean): Promise<void> | void }): void;
   mindChanged(): void;
   credentialEnded(): void;
 };
@@ -299,9 +321,10 @@ class ControlPlaneRpcTarget extends RpcTarget {
         mind: new SessionMind(stub, (request) => mind.fetch(request), mode),
         release: (dropped: boolean) => {
           clearInterval(asked);
-          // sent before the dispose, so the mind ends the session's lends as drops first
-          if (dropped) void Promise.resolve(stub.sessionDropped()).catch(() => {});
-          stub[Symbol.dispose]?.();
+          if (!dropped) return void stub[Symbol.dispose]?.();
+          return Promise.resolve(stub.sessionDropped())
+            .catch(() => {})
+            .then(() => stub[Symbol.dispose]?.());
         },
       };
     } catch (refusal) {

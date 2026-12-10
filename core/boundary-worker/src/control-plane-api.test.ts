@@ -327,14 +327,26 @@ test("a page's liveness probe is answered at the socket's own end: no auth Worke
   expect(stack.apis).toHaveLength(1);
 });
 
-test("a page that gives its line up as dead ends its session in the mind as a drop; a clean close does not", async () => {
+class Handle extends RpcTarget {
+  readonly #disposed: () => void;
+  constructor(disposed: () => void) {
+    super();
+    this.#disposed = disposed;
+  }
+  [Symbol.dispose]() {
+    this.#disposed();
+  }
+}
+
+// A handle let go before the mind has run the drop would end its lend as a goodbye.
+test("a page that gives its line up as dead ends its session in the mind as a drop, before its handles go; a clean close does not", async () => {
   for (const [code, ends] of [
-    [4003, ["dropped", "disposed"]],
-    [1000, ["disposed"]],
+    [4003, ["dropped", "disposed", "handle disposed"]],
+    [1000, ["disposed", "handle disposed"]],
   ] as const) {
     const stack = stackOf();
     const { api, socket } = stack.dial();
-    await api.authenticate(MEMBER).mind.whoami();
+    await (api.authenticate(MEMBER).mind as unknown as { subscribe(): Promise<unknown> }).subscribe();
     socket.close(code, "the page's close");
     await vi.waitFor(() => expect(stack.ends).toEqual(ends));
   }
@@ -457,7 +469,12 @@ function stackOf(options: { member?: boolean } = {}) {
     api: async (who: ApiCaller) => {
       apis.push(who);
       return Object.assign(mindOf(lends), {
-        sessionDropped: () => void ends.push("dropped"),
+        subscribe: () => new Handle(() => void ends.push("handle disposed")),
+        // Workers RPC answers a call later, and lets a stub go at once: the mind runs the drop a turn later
+        sessionDropped: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          ends.push("dropped");
+        },
         [Symbol.dispose]: () => void ends.push("disposed"),
       });
     },
