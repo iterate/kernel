@@ -64,7 +64,7 @@ test("redeemTicket stores guest session in sessionStorage, guest() reads it, and
   expect(guest({ controlPlaneOrigin: cp, sessionStore: session.storage, locationObj: loc })).toBeNull();
 });
 
-test("iterate-scope tokens live in sessionStorage only (never localStorage, never refresh_token) and callback restores returnTo", async () => {
+test("iterate-scope tokens live in sessionStorage only (never localStorage) and callback restores returnTo", async () => {
   const local = memStorage();
   const session = memStorage();
   const cp = "https://iterate.example.com";
@@ -108,7 +108,6 @@ test("iterate-scope tokens live in sessionStorage only (never localStorage, neve
   expect(local.map.size).toBe(0);
   const stored = JSON.parse(session.map.get(`iterate:api-token:${cp}`)!);
   expect(stored.access_token).toBe("tok_api");
-  expect(stored.refresh_token).toBeUndefined();
 
   // Subsequent non-interactive ensureApiToken reads from memory/sessionStorage without localStorage
   const again = await ensureApiToken({
@@ -118,6 +117,30 @@ test("iterate-scope tokens live in sessionStorage only (never localStorage, neve
     flowStorage: session.storage,
   });
   expect(again?.token).toBe("tok_api");
+});
+
+test("an iterate-scope token at its end is renewed by its refresh_token, with no sign-in page", async () => {
+  const local = memStorage();
+  const session = memStorage();
+  const cp = "https://iterate.renew.example.com";
+  const resource = `${cp}/api`;
+  session.storage.setItem(
+    `iterate:api-token:${cp}`,
+    JSON.stringify({ access_token: "tok_old", refresh_token: "ref_1", client_id: "https://view.renew.example.com", expires_at: Date.now() + 10_000, resource, scope: "iterate" }),
+  );
+  const asked: URLSearchParams[] = [];
+  const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
+    expect(String(input)).toBe(`${cp}/oauth2/token`);
+    asked.push(new URLSearchParams(String(init?.body)));
+    return Response.json({ access_token: "tok_new", refresh_token: "ref_2", expires_in: 3600 });
+  };
+  const loc = { href: "https://view.renew.example.com/", origin: "https://view.renew.example.com", pathname: "/", search: "", hash: "", assign: () => expect.unreachable("no sign-in page") };
+
+  const renewed = await getToken({ controlPlaneOrigin: cp, resource, scope: "iterate", storage: local.storage, flowStorage: session.storage, fetchImpl, locationObj: loc });
+  expect(renewed).toBe("tok_new");
+  expect(Object.fromEntries(asked[0]!)).toEqual({ grant_type: "refresh_token", refresh_token: "ref_1", client_id: "https://view.renew.example.com", resource });
+  expect(JSON.parse(session.map.get(`iterate:api-token:${cp}`)!)).toMatchObject({ access_token: "tok_new", refresh_token: "ref_2" });
+  expect(local.map.size).toBe(0);
 });
 
 test("getToken completes an API sign-in return by matching state even when a stale page-origin flow sits in localStorage", async () => {

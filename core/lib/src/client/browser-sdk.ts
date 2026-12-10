@@ -129,11 +129,9 @@ const envOf = (o: EnsureTokenOptions = {}) => {
   };
 };
 
-// Whole-mind `iterate`-scope tokens live in memory + sessionStorage ONLY (never localStorage, never refresh_token).
+// Whole-mind `iterate`-scope tokens live in memory + sessionStorage ONLY (never localStorage): the tab's sign-in,
+// which its refresh_token renews while the tab lives. The mind asks again at each renewal whether it is a member.
 const memoryApiTokens = new Map<string, StoredToken>();
-const sanitizeApiToken = (t: StoredToken): StoredToken => ({
-  access_token: t.access_token, client_id: t.client_id, expires_at: t.expires_at, resource: t.resource, scope: t.scope,
-});
 
 function readStoredToken(cp: string, res: string, storage: StorageLike | null, flowStorage: StorageLike | null, scope?: string): StoredToken | null {
   const key = tokenKey(cp, res);
@@ -141,20 +139,17 @@ function readStoredToken(cp: string, res: string, storage: StorageLike | null, f
   const inMem = memoryApiTokens.get(key);
   if (inMem) return inMem;
   const fromSession = readJson<StoredToken>(flowStorage, key);
-  if (!fromSession) return null;
-  const sanitized = sanitizeApiToken(fromSession);
-  memoryApiTokens.set(key, sanitized);
-  return sanitized;
+  if (fromSession) memoryApiTokens.set(key, fromSession);
+  return fromSession;
 }
 
 function writeStoredToken(cp: string, res: string, val: StoredToken | null, storage: StorageLike | null, flowStorage: StorageLike | null, scope?: string) {
   const key = tokenKey(cp, res);
   if (!isApiToken(cp, res, scope)) { writeJson(storage, key, val); return; }
   writeJson(storage, key, null);
-  if (val == null) { memoryApiTokens.delete(key); writeJson(flowStorage, key, null); return; }
-  const sanitized = sanitizeApiToken(val);
-  memoryApiTokens.set(key, sanitized);
-  writeJson(flowStorage, key, sanitized);
+  if (val == null) memoryApiTokens.delete(key);
+  else memoryApiTokens.set(key, val);
+  writeJson(flowStorage, key, val);
 }
 
 const ticketSlot = (opts: TicketOptions = {}, requireOrigin = false) => {
@@ -391,7 +386,7 @@ export async function ensureApiToken(opts: EnsureTokenOptions = {}): Promise<{ t
     return { token: cached.access_token, resource: resolvedResource };
   }
 
-  if (!isApiToken(cleanOrigin, resolvedResource, resolvedScope) && cached?.refresh_token && cached.client_id) {
+  if (cached?.refresh_token && cached.client_id) {
     try {
       const refreshRes = await fetchImpl(`${cleanOrigin}/oauth2/token`, {
         method: "POST",
