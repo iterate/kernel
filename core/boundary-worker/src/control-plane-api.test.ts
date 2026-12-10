@@ -339,14 +339,16 @@ class Handle extends RpcTarget {
 }
 
 // A handle let go before the mind has run the drop would end its lend as a goodbye.
+// The page's close is answered at once: only the release of the root and the handles waits for the drop.
 test("a page that gives its line up as dead ends its session in the mind as a drop, before its handles go; a clean close does not", async () => {
   for (const [code, ends] of [
-    [4003, ["dropped", "disposed", "handle disposed"]],
-    [1000, ["disposed", "handle disposed"]],
+    [4003, ["close answered", "dropped", "disposed", "handle disposed"]],
+    [1000, ["disposed", "handle disposed", "close answered"]],
   ] as const) {
     const stack = stackOf();
     const { api, socket } = stack.dial();
     await (api.authenticate(MEMBER).mind as unknown as { subscribe(): Promise<unknown> }).subscribe();
+    socket.addEventListener("close", () => void stack.ends.push("close answered"));
     socket.close(code, "the page's close");
     await vi.waitFor(() => expect(stack.ends).toEqual(ends));
   }

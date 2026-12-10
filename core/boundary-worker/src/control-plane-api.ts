@@ -96,6 +96,13 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
     clearTimeout(timer);
     silence.stop();
     let dropping: Promise<void> | void = undefined;
+    // the page's own close is answered at once: only what the mind lets go waits for a drop
+    if (!why)
+      try {
+        server.close(1000, "closed");
+      } catch {
+        // the socket broke: there is no close to answer
+      }
     try {
       for (const ended of listeners) ended(why, detail);
       dropping = release?.(dropped);
