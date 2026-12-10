@@ -1,12 +1,15 @@
 // Single canonical reconnecting Cap'n Web WebSocket session for browsers (`https://iterate.<domain>/sdk.js`).
 import { newWebSocketRpcSession } from "capnweb";
+import { ITX_SILENCE } from "../lib.ts";
 
 export const QUICK_WAITS_MS = [0, 250, 500, 1000, 2000, 4000, 8000] as const;
 export const SLOW_WAIT_MS = 15_000;
 export const HANDSHAKE_TIMEOUT_MS = 10_000;
-export const SILENCE_PROBE_AFTER_MS = 45_000;
-export const PROBE_TIMEOUT_MS = 10_000;
-export const WAKE_PROBE_AFTER_MS = 15_000;
+// The kernel lets a session go when it heard nothing for silentMs and then had no answer within answerWithinMs.
+// A page asks first: silent for silentMs − answerWithinMs, it probes, and the answer is due by silentMs. So the
+// page finds a dead line, and dials a new one, before the kernel can end the old.
+export const PROBE_AFTER_SILENT_MS = ITX_SILENCE.silentMs - ITX_SILENCE.answerWithinMs;
+export const PROBE_ANSWER_WITHIN_MS = ITX_SILENCE.answerWithinMs;
 export const SIGN_IN_ENDED = 1008;
 
 export const ITX_SESSION = Symbol.for("iterate.itx-session");
@@ -52,9 +55,6 @@ export interface ReconnectingRpcOptions {
     | { signIn?: boolean; status?: number; detail?: string }
     | Promise<boolean | { signIn?: boolean; status?: number; detail?: string }>;
   now?: () => number;
-  silenceProbeAfterMs?: number;
-  probeTimeoutMs?: number;
-  wakeProbeAfterMs?: number;
   handshakeTimeoutMs?: number;
   quickWaitsMs?: readonly number[];
   slowWaitMs?: number;
@@ -109,8 +109,7 @@ export function createReconnectingRpcSession(options: ReconnectingRpcOptions): R
   const {
     url, localMain, enter = null, heartbeat = null, onSession, onDisconnect, onStateChange, onError,
     onAuthEnded = null, signedOut = null, now = () => Date.now(),
-    silenceProbeAfterMs = SILENCE_PROBE_AFTER_MS, probeTimeoutMs = PROBE_TIMEOUT_MS,
-    wakeProbeAfterMs = WAKE_PROBE_AFTER_MS, handshakeTimeoutMs = HANDSHAKE_TIMEOUT_MS,
+    handshakeTimeoutMs = HANDSHAKE_TIMEOUT_MS,
     quickWaitsMs = QUICK_WAITS_MS, slowWaitMs = SLOW_WAIT_MS,
     WebSocketImpl = globalThis.WebSocket as unknown as WebSocketCtorLike,
     createRpcSession = (ws, local) => newWebSocketRpcSession(ws as unknown as WebSocket, local),
@@ -239,13 +238,13 @@ export function createReconnectingRpcSession(options: ReconnectingRpcOptions): R
 
   const armSilenceWatchdog = () => {
     silenceTimer = clearTimer(silenceTimer);
-    if (!heartbeat || !isWsOpen() || silenceProbeAfterMs <= 0) return;
+    if (!heartbeat || !isWsOpen()) return;
     silenceTimer = setTimeout(() => {
       silenceTimer = null;
-      if (!isWsOpen() || (typeof document !== "undefined" && document.visibilityState === "hidden")) return;
-      if (now() - lastHeardAt < silenceProbeAfterMs) { armSilenceWatchdog(); return; }
+      if (!isWsOpen()) return;
+      if (now() - lastHeardAt < PROBE_AFTER_SILENT_MS) { armSilenceWatchdog(); return; }
       void runLivenessProbe("idle-silence");
-    }, silenceProbeAfterMs);
+    }, PROBE_AFTER_SILENT_MS);
   };
 
   const runLivenessProbe = async (why: string) => {
@@ -256,7 +255,7 @@ export function createReconnectingRpcSession(options: ReconnectingRpcOptions): R
     try {
       await Promise.race([
         Promise.resolve().then(() => heartbeat(targetRpc)),
-        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`liveness probe timeout (${why})`)), probeTimeoutMs); }),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`liveness probe timeout (${why})`)), PROBE_ANSWER_WITHIN_MS); }),
       ]);
       timer = clearTimer(timer);
       if (disposed || socket !== targetWs) return;
@@ -410,11 +409,7 @@ export function createReconnectingRpcSession(options: ReconnectingRpcOptions): R
 
   const resume = () => {
     if (disposed || state === "auth-ended" || socket?.readyState === WebSocketImpl.CONNECTING) return;
-    if (socket?.readyState === WebSocketImpl.OPEN) {
-      if (heartbeat && now() - lastHeardAt >= wakeProbeAfterMs) void runLivenessProbe("resume");
-      else armSilenceWatchdog();
-      return;
-    }
+    if (socket?.readyState === WebSocketImpl.OPEN) { void runLivenessProbe("resume"); return; }
     reconnectTimer = clearTimer(reconnectTimer);
     attempt = 0;
     dial();
