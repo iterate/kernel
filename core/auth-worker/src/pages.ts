@@ -113,10 +113,11 @@ export function signInPage(input: {
   const forOwners = !input.app || input.app.members;
   const devMind = input.devMind && forOwners;
   const first = (input.noPasskeyYet || input.devMind) && forOwners;
-  const passkey = passkeySignIn(next, {
-    alone: !first,
-    asksAtOpen: input.asksAtOpen && !first,
-  });
+  // a dev mind where nobody has a passkey: there is none to sign in with, so the page offers none
+  const passkey =
+    devMind && input.noPasskeyYet
+      ? { body: "", script: undefined }
+      : passkeySignIn(next, { alone: !first, asksAtOpen: input.asksAtOpen && !first });
   const asking = input.app ? appSignIn(input.app) : null;
   const way = (
     action: string,

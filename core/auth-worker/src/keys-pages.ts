@@ -3,6 +3,7 @@ import { type AccountFact, AccountFacts } from "./account-facts.ts";
 import { isOwner } from "./config.ts";
 import { type Session, sessionOf } from "./cookies.ts";
 import { cloudKeyRefusal } from "./cloud-key.ts";
+import { confirmsWithoutPasskey } from "./dev-mind.ts";
 import { configOf, type Env, issuerOf } from "./env.ts";
 import {
   allowsExactly,
@@ -166,6 +167,18 @@ async function keysPage(env: Env, session: Session, next: string | null): Promis
     passkeys === 1
       ? `<p><strong>Add a second passkey</strong> on another device or a security key. Lose your only one and you are locked out ${locked}.</p>`
       : "";
+  // A new passkey is confirmed with one the person already has. On a dev mind where nobody has a
+  // passkey (./dev-mind.ts) there is none to confirm with, so the page offers none to add: the
+  // browser would make a passkey that this mind then refuses.
+  const keyless = await confirmsWithoutPasskey(env);
+  const add = keyless
+    ? `<p class="muted">A dev mind: nobody here has a passkey, and this page adds none. An owner signs in with Cloudflare.</p>`
+    : `<form ${formAttributes}>
+        <label>Name (optional) <input name="label" maxlength="100" size="28" placeholder="such as YubiKey"></label>
+        <button type="submit">Add a passkey</button>
+        <p id="status" class="muted" role="status"></p>
+      </form>
+      ${second}<p class="muted">Adding asks for two passkeys: the new one, then one you already have. Removing asks for one.</p>`;
   return page({
     title: `Your keys for ${mind}`,
     wide: true,
@@ -173,19 +186,14 @@ async function keysPage(env: Env, session: Session, next: string | null): Promis
       <p>Your passkeys sign you in and approve changes. Service keys let a service act in this mind, and any member can remove one.</p>
       ${results.length ? `<ul>${results.map(item).join("")}</ul>` : `<p class="muted">No keys yet.</p>`}
       <p id="removal" class="muted" role="status"></p>
-      <form ${formAttributes}>
-        <label>Name (optional) <input name="label" maxlength="100" size="28" placeholder="such as YubiKey"></label>
-        <button type="submit">Add a passkey</button>
-        <p id="status" class="muted" role="status"></p>
-      </form>
-      ${second}<p class="muted">Adding asks for two passkeys: the new one, then one you already have. Removing asks for one.</p>
+      ${add}
       <p class="muted"><a href="${SESSIONS_PATH}">Where you are signed in</a> &middot; <a href="${MINDS_PATH}">Minds let in</a></p>
       ${next ? `<p><a href="${text(next)}">Done</a></p>` : ""}`,
-    script: `${signScript(mind)}${PASSKEY_SCRIPT}`,
+    script: `${signScript(mind)}${keyless ? "" : ADD_SCRIPT}${REMOVE_SCRIPT}`,
   });
 }
 
-const PASSKEY_SCRIPT = `
+const ADD_SCRIPT = `
 const form = document.getElementById("add");
 const status = document.getElementById("status");
 let made;
@@ -229,7 +237,9 @@ form.addEventListener("submit", async (event) => {
     if (error.name === "InvalidStateError") statusRefused(status, "This device already has a passkey of yours for this site. Use another device or a security key.");
     else statusFailed(status, error, "The passkey was not added.");
   }
-});
+});`;
+
+const REMOVE_SCRIPT = `
 // A key is removed by a statement one of the person's passkeys signs: the press is the consent.
 for (const remove of document.querySelectorAll("form[data-remove]"))
   remove.addEventListener("submit", async (event) => {

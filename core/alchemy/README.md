@@ -94,7 +94,9 @@ sign-in under the field: every mind in use has a passkey, so on such a mind the 
 nothing, then or later. A deploy without it ends every session that it opened. Such a session
 signs nothing, so adding a member or a key still asks for a passkey. Signing in a device
 (`iterate login`) is the one thing it confirms with no press, while nobody in the mind ever added
-a passkey: the first one ends that, for good.
+a passkey: the first one ends that, for good. Until then its pages offer no passkey: the sign-in
+page has Cloudflare's way alone, and the keys page adds none (a new passkey is confirmed with one
+the person already has, and nobody has one).
 `iterate deploy --dev-mind` sets it for a new mind.
 
 Every Worker of the stack keeps every log line and, by default, every trace in Cloudflare's own
