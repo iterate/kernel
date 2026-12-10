@@ -20,6 +20,7 @@ import {
   sameIdempotentEvent,
   LiveState,
   LiveStateTable,
+  ReduceCheckpointTable,
   type StreamEventInput,
 } from "./processor.ts";
 import {
@@ -595,4 +596,97 @@ test("changesSince: the patches a watcher missed, as one; the seed when the chai
   const before = unkept.snapshot().rev;
   unkept.set({ a: { title: "a", n: 1 } });
   expect(unkept.changesSince(before)).toEqual(unkept.snapshot());
+});
+
+// ── the checkpoint ── `ReduceCheckpointTable` keeps a state as a chain: a batch writes the patch
+// of its change, and a reborn reader gets the state back from the base and its patches.
+
+/** A catalog of `n` rows of ~300 characters: the shape of the agents app's state. */
+function catalog(n: number): Rows {
+  return Object.fromEntries(
+    Array.from({ length: n }, (_, i) => [`/agents/a${i}`, { title: "x".repeat(300), n: 0 }]),
+  );
+}
+
+const charsIn = (
+  sql: ReturnType<typeof nodeSqliteDurableObjectStorage>["sql"],
+  table: "base" | "patches",
+) =>
+  Number(
+    sql
+      .exec<{ chars: number }>(
+        `SELECT COALESCE(SUM(length(${table === "base" ? "body" : "patch"})), 0) AS chars
+         FROM reduce_checkpoint_${table}`,
+      )
+      .toArray()[0]!.chars,
+  );
+
+test("a checkpoint: a batch that changes one row of a large state writes that row's patch, and a reborn reader gets the whole state", () => {
+  const { sql } = nodeSqliteDurableObjectStorage();
+  const table = new ReduceCheckpointTable(sql);
+  const cursor = (offset: number) => ({ reducerVersion: "1", reducedThroughOffset: offset });
+  let state = catalog(2_000);
+  table.write("catalog", cursor(1), state, true);
+  const base = charsIn(sql, "base");
+  expect(base).toBeGreaterThan(600_000);
+  for (let offset = 2; offset <= 50; offset++) {
+    state = { ...state, [`/agents/a${offset}`]: { title: "y", n: offset } };
+    table.write("catalog", cursor(offset), state, true);
+  }
+  expect(charsIn(sql, "base")).toBe(base);
+  // 49 batches: ~5 KB of patches, where 49 whole states would be ~30 MB
+  expect(charsIn(sql, "patches")).toBeLessThan(10_000);
+  const reborn = new ReduceCheckpointTable(sql).read<Rows>("catalog");
+  expect(reborn).toEqual({ reducerVersion: "1", reducedThroughOffset: 50, state });
+  // … and a reader goes on from there, its patches on the chain the last one left
+  const next = new ReduceCheckpointTable(sql);
+  next.read("catalog");
+  state = { ...state, "/agents/a0": { title: "z", n: 1 } };
+  next.write("catalog", cursor(51), state, true);
+  expect(new ReduceCheckpointTable(sql).read<Rows>("catalog")?.state).toEqual(state);
+  // a write that changes no state moves the offset alone
+  next.write("catalog", cursor(52), state, false);
+  expect(new ReduceCheckpointTable(sql).read<Rows>("catalog")).toEqual({
+    reducerVersion: "1",
+    reducedThroughOffset: 52,
+    state,
+  });
+});
+
+test("a checkpoint written whole in its row is read as it is, with no write, and its next write moves it to the chain", () => {
+  const { sql } = nodeSqliteDurableObjectStorage();
+  ReduceCheckpointTable.createTable(sql);
+  const old = catalog(3);
+  sql.exec(
+    "INSERT INTO reduce_checkpoints (slug, reducer_version, reduced_through_offset, state) VALUES (?, ?, ?, ?)",
+    "catalog",
+    "1",
+    7,
+    JSON.stringify(old),
+  );
+  const table = new ReduceCheckpointTable(sql, { createTable: false });
+  expect(table.read<Rows>("catalog")).toEqual({
+    reducerVersion: "1",
+    reducedThroughOffset: 7,
+    state: old,
+  });
+  const tables = () =>
+    sql
+      .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+      .toArray()
+      .map((row) => row.name);
+  expect(tables()).toEqual(["reduce_checkpoints"]); // the read wrote nothing
+  // a write that changes nothing still moves the state, so the row holds no second copy of it
+  table.write("catalog", { reducerVersion: "1", reducedThroughOffset: 8 }, old, false);
+  expect(sql.exec("SELECT state FROM reduce_checkpoints").toArray()).toEqual([{ state: null }]);
+  const moved = { ...old, b: { title: "b", n: 1 } };
+  table.write("catalog", { reducerVersion: "1", reducedThroughOffset: 9 }, moved, true);
+  expect(new ReduceCheckpointTable(sql).read<Rows>("catalog")).toEqual({
+    reducerVersion: "1",
+    reducedThroughOffset: 9,
+    state: moved,
+  });
+  table.delete("catalog");
+  expect(new ReduceCheckpointTable(sql).read("catalog")).toBeUndefined();
+  expect(charsIn(sql, "base") + charsIn(sql, "patches")).toBe(0);
 });

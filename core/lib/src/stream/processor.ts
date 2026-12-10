@@ -112,7 +112,6 @@ export class ProcessorEngine<State> {
   #pushedThroughOffset?: number;
   readonly #fedByPushes: boolean;
   #headReadFromLogOffset?: number;
-  #latchedRefusal?: Error;
   readonly #waitUntilProcessedWaiters: { offset: number; resolve: () => void }[] = [];
   readonly #liveState: LiveState<unknown>;
   #backgroundWorkInFlight = 0;
@@ -282,10 +281,7 @@ export class ProcessorEngine<State> {
   }
 
   #runOnSerialChain(work: () => Promise<void>): Promise<void> {
-    const run = this.#serialBatchChain.then(() => {
-      if (this.#latchedRefusal) throw this.#latchedRefusal;
-      return work();
-    });
+    const run = this.#serialBatchChain.then(work);
     this.#serialBatchChain = run.catch(() => {});
     return run;
   }
@@ -316,7 +312,7 @@ export class ProcessorEngine<State> {
       if (page.scannedThroughOffset <= reducedThroughOffset) break;
       reducedThroughOffset = Math.min(page.scannedThroughOffset, target);
       if (pages % REREDUCE_PROGRESS_PAGES === 0 && reducedThroughOffset < target) {
-        this.#writeCheckpointOrLatch(
+        this.#storage.write(
           progressSlug,
           { reducerVersion: version, reducedThroughOffset },
           state,
@@ -332,7 +328,7 @@ export class ProcessorEngine<State> {
         });
       }
     }
-    this.#writeCheckpointOrLatch(
+    this.#storage.write(
       slug,
       { reducerVersion: version, reducedThroughOffset: target },
       state,
@@ -373,7 +369,7 @@ export class ProcessorEngine<State> {
     const advanced = reducedThroughOffset > reducedThroughOffsetBefore;
     const sawDurable = events.some((event) => !event.ephemeral);
     if (sawDurable && advanced)
-      this.#writeCheckpointOrLatch(
+      this.#storage.write(
         this.#contract.slug,
         { reducerVersion: this.#contract.version, reducedThroughOffset },
         state,
@@ -553,21 +549,6 @@ export class ProcessorEngine<State> {
     return { state, processed: true };
   }
 
-  #writeCheckpointOrLatch(
-    slug: string,
-    cursor: { reducerVersion: string; reducedThroughOffset: number },
-    state: State,
-    stateChanged: boolean,
-  ): void {
-    try {
-      this.#storage.write(slug, cursor, state, stateChanged);
-    } catch (error) {
-      if (errorCode(error) === "REDUCE_CHECKPOINT_TOO_LARGE")
-        this.#latchedRefusal = error instanceof Error ? error : new Error(String(error));
-      throw error;
-    }
-  }
-
   #resolveWaitUntilProcessedWaiters(reducedThroughOffset: number): void {
     for (const w of this.#waitUntilProcessedWaiters.splice(0)) {
       if (reducedThroughOffset >= w.offset) w.resolve();
@@ -645,29 +626,6 @@ export function sameIdempotentEvent(
   );
 }
 
-const REDUCE_CHECKPOINT_STATE_MAX_BYTES = 7.5 * 1024 * 1024;
-
-function utf8ByteLength(text: string): number {
-  let bytes = 0;
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
-      const next = text.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        i++;
-      } else {
-        bytes += 3;
-      }
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
-}
-
 export type SqlStorageHandle = {
   exec<T extends Record<string, SqlStorageValue>>(
     query: string,
@@ -684,8 +642,17 @@ export type ReduceCheckpoint<State> = {
 const REREDUCE_PROGRESS_PAGES = 100;
 const REREDUCE_PROGRESS_SUFFIX = "#rereduce";
 
+// A checkpoint's state is a kept chain (`LiveStateTable` over its own tables): a batch writes the
+// patch of its change, not the whole state again. A facet that rewrote its whole state on every
+// batch took hundreds of pages a batch, and on Cloudflare a facet that took a few dozen and then
+// stopped makes its context's next commit fail, the object reset (iterate/iterate#3030).
+const CHECKPOINT_CHAIN = "reduce_checkpoint";
+
 export class ReduceCheckpointTable {
   readonly #sql: SqlStorageHandle;
+  #chain: LiveStateTable | undefined;
+  // what the chain holds for each slug this incarnation read or wrote: the next patch's base
+  readonly #kept = new Map<string, { rev: number; state: unknown; inRow?: true }>();
 
   constructor(sql: SqlStorageHandle, options: { createTable: boolean } = { createTable: true }) {
     this.#sql = sql;
@@ -710,15 +677,25 @@ export class ReduceCheckpointTable {
         slug,
       )
       .toArray()[0];
+    this.#kept.delete(slug);
     if (!row) return undefined;
+    // A row written before the chain holds the whole state in `state`; its next write moves it to
+    // the chain. A read writes nothing: a birth reads before its facets start (facet-host.ts).
+    const kept =
+      row.state === null
+        ? this.#chainIfMade()?.read(slug)
+        : { rev: 0, state: JSON.parse(String(row.state)) as unknown, inRow: true as const };
+    if (kept) this.#kept.set(slug, kept);
     return {
       reducerVersion: String(row.reducer_version),
       reducedThroughOffset: Number(row.reduced_through_offset),
-      state: row.state ? (JSON.parse(String(row.state)) as State) : undefined,
+      state: (kept?.state ?? undefined) as State | undefined,
     };
   }
 
   delete(slug: string): void {
+    this.#kept.delete(slug);
+    this.#chainIfMade()?.clear(slug);
     this.#sql.exec("DELETE FROM reduce_checkpoints WHERE slug = ?", slug);
   }
 
@@ -728,28 +705,47 @@ export class ReduceCheckpointTable {
     state: State,
     stateChanged: boolean,
   ): void {
-    const serializedState = stateChanged ? (JSON.stringify(state) ?? null) : null;
-    if (serializedState && serializedState.length * 3 > REDUCE_CHECKPOINT_STATE_MAX_BYTES) {
-      const bytes = utf8ByteLength(serializedState);
-      if (bytes > REDUCE_CHECKPOINT_STATE_MAX_BYTES)
-        throw codedError(
-          "REDUCE_CHECKPOINT_TOO_LARGE",
-          `checkpoint "${slug}": the reduced state serializes to ${bytes} UTF-8 bytes, over the ${REDUCE_CHECKPOINT_STATE_MAX_BYTES}-byte ceiling of one storage cell (7.5 MB under the 8 MB limit) — a reduce must keep a summary, not the events; nothing was written`,
-          { slug, bytes, maxBytes: REDUCE_CHECKPOINT_STATE_MAX_BYTES },
-        );
-    }
+    const kept = this.#kept.get(slug);
     this.#sql.exec(
       `INSERT INTO reduce_checkpoints (slug, reducer_version, reduced_through_offset, state)
-         VALUES (?, ?, ?, ?)
+         VALUES (?, ?, ?, NULL)
          ON CONFLICT(slug) DO UPDATE SET
            reducer_version = excluded.reducer_version,
-           reduced_through_offset = excluded.reduced_through_offset,
-           state = COALESCE(excluded.state, reduce_checkpoints.state)`,
+           reduced_through_offset = excluded.reduced_through_offset`,
       slug,
       cursor.reducerVersion,
       cursor.reducedThroughOffset,
-      serializedState,
     );
+    if (!stateChanged && !kept?.inRow) return;
+    this.#kept.delete(slug);
+    const chain = (this.#chain ??= new LiveStateTable(this.#sql, CHECKPOINT_CHAIN));
+    const rev = (kept?.rev ?? 0) + 1;
+    let patch: PatchOp[] | undefined;
+    try {
+      patch = kept && !kept.inRow ? diff(kept.state, state) : undefined;
+    } catch {
+      patch = undefined;
+    }
+    const patchJson = patch && JSON.stringify(patch);
+    if (patchJson && patchJson.length <= LIVE_STATE_BASE_PART_CHARS)
+      chain.append(slug, rev, patchJson, state);
+    else chain.rebase(slug, rev, state);
+    if (kept?.inRow)
+      this.#sql.exec("UPDATE reduce_checkpoints SET state = NULL WHERE slug = ?", slug);
+    this.#kept.set(slug, { rev, state });
+  }
+
+  #chainIfMade(): LiveStateTable | undefined {
+    if (this.#chain) return this.#chain;
+    const made = this.#sql
+      .exec(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        `${CHECKPOINT_CHAIN}_base`,
+      )
+      .toArray();
+    return made.length > 0
+      ? (this.#chain = new LiveStateTable(this.#sql, CHECKPOINT_CHAIN))
+      : undefined;
   }
 }
 
@@ -769,12 +765,16 @@ const LIVE_STATE_BASE_PART_CHARS = 512 * 1024;
 
 export class LiveStateTable {
   readonly #sql: SqlStorageHandle;
+  readonly #base: string;
+  readonly #patches: string;
   readonly #charsPastBase = new Map<string, number>();
 
-  constructor(sql: SqlStorageHandle) {
+  constructor(sql: SqlStorageHandle, tables = "live_state") {
     this.#sql = sql;
+    this.#base = `${tables}_base`;
+    this.#patches = `${tables}_patches`;
     sql.exec(
-      `CREATE TABLE IF NOT EXISTS live_state_base (
+      `CREATE TABLE IF NOT EXISTS ${this.#base} (
          key TEXT NOT NULL,
          part INTEGER NOT NULL,
          rev INTEGER NOT NULL,
@@ -783,7 +783,7 @@ export class LiveStateTable {
        )`,
     );
     sql.exec(
-      `CREATE TABLE IF NOT EXISTS live_state_patches (
+      `CREATE TABLE IF NOT EXISTS ${this.#patches} (
          key TEXT NOT NULL,
          rev INTEGER NOT NULL,
          chars INTEGER NOT NULL,
@@ -796,7 +796,7 @@ export class LiveStateTable {
   read(key: string): { rev: number; state: unknown } | undefined {
     const parts = this.#sql
       .exec<{ rev: number; body: string }>(
-        "SELECT rev, body FROM live_state_base WHERE key = ? ORDER BY part",
+        `SELECT rev, body FROM ${this.#base} WHERE key = ? ORDER BY part`,
         key,
       )
       .toArray();
@@ -815,7 +815,7 @@ export class LiveStateTable {
 
   append(key: string, rev: number, patchJson: string, state: unknown): void {
     this.#sql.exec(
-      "INSERT OR REPLACE INTO live_state_patches (key, rev, chars, patch) VALUES (?, ?, ?, ?)",
+      `INSERT OR REPLACE INTO ${this.#patches} (key, rev, chars, patch) VALUES (?, ?, ?, ?)`,
       key,
       rev,
       patchJson.length,
@@ -828,22 +828,22 @@ export class LiveStateTable {
   }
 
   rebase(key: string, rev: number, state: unknown): void {
-    this.#sql.exec("DELETE FROM live_state_patches WHERE key = ?", key);
+    this.#sql.exec(`DELETE FROM ${this.#patches} WHERE key = ?`, key);
     this.#writeBase(key, rev, state);
   }
 
   clear(key: string): void {
     this.#charsPastBase.delete(key);
-    this.#sql.exec("DELETE FROM live_state_patches WHERE key = ?", key);
-    this.#sql.exec("DELETE FROM live_state_base WHERE key = ?", key);
+    this.#sql.exec(`DELETE FROM ${this.#patches} WHERE key = ?`, key);
+    this.#sql.exec(`DELETE FROM ${this.#base} WHERE key = ?`, key);
   }
 
   since(key: string, rev: number, to: number): PatchOp[] | undefined {
     if (!(rev < to)) return undefined;
     const known = this.#sql
       .exec(
-        `SELECT 1 FROM live_state_patches WHERE key = ?1 AND rev = ?2
-         UNION ALL SELECT 1 FROM live_state_base WHERE key = ?1 AND rev = ?2 AND part = 0`,
+        `SELECT 1 FROM ${this.#patches} WHERE key = ?1 AND rev = ?2
+         UNION ALL SELECT 1 FROM ${this.#base} WHERE key = ?1 AND rev = ?2 AND part = 0`,
         key,
         rev,
       )
@@ -859,7 +859,7 @@ export class LiveStateTable {
   #patchesAfter(key: string, rev: number) {
     return this.#sql
       .exec<{ rev: number; chars: number; patch: string }>(
-        "SELECT rev, chars, patch FROM live_state_patches WHERE key = ? AND rev > ? ORDER BY rev",
+        `SELECT rev, chars, patch FROM ${this.#patches} WHERE key = ? AND rev > ? ORDER BY rev`,
         key,
         rev,
       )
@@ -867,16 +867,11 @@ export class LiveStateTable {
   }
 
   #writeBase(key: string, rev: number, state: unknown): void {
-    let json: string | undefined;
-    try {
-      json = JSON.stringify(state);
-    } catch {
-      json = undefined;
-    }
-    this.#sql.exec("DELETE FROM live_state_base WHERE key = ?", key);
+    const json: string | undefined = JSON.stringify(state);
+    this.#sql.exec(`DELETE FROM ${this.#base} WHERE key = ?`, key);
     this.#charsPastBase.delete(key);
     if (json === undefined) {
-      this.#sql.exec("DELETE FROM live_state_patches WHERE key = ?", key);
+      this.#sql.exec(`DELETE FROM ${this.#patches} WHERE key = ?`, key);
       return;
     }
     for (let at = 0, part = 0; at < json.length || part === 0; part++) {
@@ -884,7 +879,7 @@ export class LiveStateTable {
       const last = json.charCodeAt(end - 1);
       if (end < json.length && last >= 0xd800 && last <= 0xdbff) end -= 1;
       this.#sql.exec(
-        "INSERT INTO live_state_base (key, part, rev, body) VALUES (?, ?, ?, ?)",
+        `INSERT INTO ${this.#base} (key, part, rev, body) VALUES (?, ?, ?, ?)`,
         key,
         part,
         rev,
@@ -896,13 +891,13 @@ export class LiveStateTable {
     let chars = 0;
     for (const row of this.#sql
       .exec<{ rev: number; chars: number }>(
-        "SELECT rev, chars FROM live_state_patches WHERE key = ? ORDER BY rev DESC",
+        `SELECT rev, chars FROM ${this.#patches} WHERE key = ? ORDER BY rev DESC`,
         key,
       )
       .toArray()) {
       chars += Number(row.chars);
       if (chars <= LIVE_STATE_CHAIN_MAX_CHARS) continue;
-      this.#sql.exec("DELETE FROM live_state_patches WHERE key = ? AND rev <= ?", key, row.rev);
+      this.#sql.exec(`DELETE FROM ${this.#patches} WHERE key = ? AND rev <= ?`, key, row.rev);
       break;
     }
   }

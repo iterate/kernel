@@ -48,7 +48,6 @@ const deterministicFailure = (error: unknown): boolean =>
   [
     "PERMANENT_FAILURE",
     "NOT_A_METHOD",
-    "REDUCE_CHECKPOINT_TOO_LARGE",
     "EVENT_TOO_LARGE",
     "FORBIDDEN", // a retry cannot change who the caller is
   ].includes(errorCode(error) ?? "");
