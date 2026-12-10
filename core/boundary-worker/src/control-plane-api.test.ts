@@ -10,7 +10,7 @@ import {
 } from "capnweb";
 import type { ControlPlaneApi } from "iterate/api";
 import type { ApiCaller, AuthService } from "iterate/workers";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { controlPlaneApiResponse } from "./control-plane-api.ts";
 
 const CONTROL_PLANE = "https://iterate.example.com";
@@ -327,12 +327,26 @@ test("a page's liveness probe is answered at the socket's own end: no auth Worke
   expect(stack.apis).toHaveLength(1);
 });
 
+test("a page that gives its line up as dead ends its session in the mind as a drop; a clean close does not", async () => {
+  for (const [code, ends] of [
+    [4003, ["dropped", "disposed"]],
+    [1000, ["disposed"]],
+  ] as const) {
+    const stack = stackOf();
+    const { api, socket } = stack.dial();
+    await api.authenticate(MEMBER).mind.whoami();
+    socket.close(code, "the page's close");
+    await vi.waitFor(() => expect(stack.ends).toEqual(ends));
+  }
+});
+
 function stackOf(options: { member?: boolean } = {}) {
   const asked: string[][] = [];
   const fetched: string[] = [];
   const cookies: (string | null)[] = [];
   const apis: ApiCaller[] = [];
   const lends: Lend[] = [];
+  const ends: string[] = [];
   const tokenEndsAt = (Date.now() + 3_600_000) / 1000;
   const anonymousEndsAt = Date.now() + 86_400_000;
   const auth: Pick<AuthService, "whoIs" | "browserSession" | "fetch" | "mindOfToken"> = {
@@ -442,7 +456,10 @@ function stackOf(options: { member?: boolean } = {}) {
         : null,
     api: async (who: ApiCaller) => {
       apis.push(who);
-      return mindOf(lends);
+      return Object.assign(mindOf(lends), {
+        sessionDropped: () => void ends.push("dropped"),
+        [Symbol.dispose]: () => void ends.push("disposed"),
+      });
     },
     fetch: async () => {
       const pair = new WebSocketPair();
@@ -453,6 +470,7 @@ function stackOf(options: { member?: boolean } = {}) {
   return {
     asked,
     fetched,
+    ends,
     cookies,
     apis,
     lends,

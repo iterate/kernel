@@ -6,7 +6,7 @@ import {
   WebSocketPair,
 } from "capnweb";
 import { endWhenSilent } from "core-itx/end-when-silent";
-import { codedError, withTimeout } from "iterate/lib";
+import { codedError, isLineGivenUp, withTimeout } from "iterate/lib";
 import { proofsFromCaller, redactCredential, type Credential, type Proof } from "iterate/proof";
 import {
   EGRESS_GATEWAY_KEY_NAME,
@@ -69,7 +69,8 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
   const [client, server] = [pair[0], pair[1]];
   server.accept();
   let over = false;
-  let release: (() => void) | undefined;
+  let release: ((dropped: boolean) => void) | undefined;
+  let dropped = false;
   const listeners: Parameters<ApiSession["onEnd"]>[0][] = [];
   // Teardown order matters: listeners (clear link) -> release (dispose mind stub) -> close (with our code) -> dispose capnweb.
   const end = (why?: keyof typeof SESSION_ENDS, detail?: unknown) => {
@@ -79,7 +80,7 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
     silence.stop();
     try {
       for (const ended of listeners) ended(why, detail);
-      release?.();
+      release?.(dropped);
       if (why) server.close(SESSION_ENDS[why].code, SESSION_ENDS[why].reason);
     } catch (error) {
       console.error({ event: "boundary.api-session-end-failed", error: String(error) });
@@ -108,7 +109,7 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
         if (!over) timer = unauthenticated();
       },
       authenticated: (authenticated) => {
-        if (over) return authenticated.release();
+        if (over) return authenticated.release(dropped);
         release = authenticated.release;
         if (Number.isFinite(authenticated.endsAt)) {
           timer = setTimeout(
@@ -134,7 +135,14 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
     },
   });
   server.addEventListener("message", () => silence.heard());
-  server.addEventListener("close", () => end(), { once: true });
+  server.addEventListener(
+    "close",
+    (event) => {
+      dropped = isLineGivenUp(event.code);
+      end();
+    },
+    { once: true },
+  );
   server.addEventListener("error", () => end(), { once: true });
   return upgradeWebSocketResponse(client);
 }
@@ -144,7 +152,7 @@ type RootDeps = Pick<ControlPlaneApiHost, "auth" | "config" | "mind" | "egressGa
   handIn?: (connect: ConnectStub) => Promise<void>;
   authenticating(): void;
   refused(): void;
-  authenticated(session: { endsAt: number; release(): void }): void;
+  authenticated(session: { endsAt: number; release(dropped: boolean): void }): void;
   mindChanged(): void;
   credentialEnded(): void;
 };
@@ -289,8 +297,10 @@ class ControlPlaneRpcTarget extends RpcTarget {
       const mode = "lender" in who ? "key" : "person" in who ? "person" : "member";
       return {
         mind: new SessionMind(stub, (request) => mind.fetch(request), mode),
-        release: () => {
+        release: (dropped: boolean) => {
           clearInterval(asked);
+          // sent before the dispose, so the mind ends the session's lends as drops first
+          if (dropped) void Promise.resolve(stub.sessionDropped()).catch(() => {});
           stub[Symbol.dispose]?.();
         },
       };

@@ -16,10 +16,11 @@ export type MindApiStub = Partial<Disposable> & {
   fetch(...args: unknown[]): Promise<unknown>;
   fetchUpgradeDial(request: Request): Promise<Request>;
   sessionLives(): unknown;
+  sessionDropped(): unknown;
 };
 
 const neverForwarded = (name: string) =>
-  RESERVED_SEGMENT_NAMES.has(name) || name === "sessionLives" || name === "fetchUpgradeDial";
+  RESERVED_SEGMENT_NAMES.has(name) || name === "sessionLives" || name === "sessionDropped" || name === "fetchUpgradeDial";
 
 type FetchInMind = (request: Request) => Promise<Response>;
 

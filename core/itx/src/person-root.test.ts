@@ -121,9 +121,11 @@ test("AttenuatedSessionTarget forwards properties/methods to narrowed stub and d
     }
   }
   const narrowed = new FakeNarrowed();
-  const root = { [Symbol.dispose]() { rootDisposed += 1; } };
+  let rootDropped = 0;
+  const root = { sessionDropped() { rootDropped += 1; }, [Symbol.dispose]() { rootDisposed += 1; } };
   const session = new AttenuatedSessionTarget(narrowed, root) as unknown as {
     sessionLives(): true;
+    sessionDropped(): void;
     whoami(): { path: string; guest: boolean };
     cd(p: string): { path: string };
     kv: { get(key: string): string };
@@ -138,13 +140,16 @@ test("AttenuatedSessionTarget forwards properties/methods to narrowed stub and d
   expect(typeof session.kv).toBe("function");
   expect(Object.getOwnPropertyDescriptor(session.kv, "get")?.value).toBeTypeOf("function");
 
+  // the boundary says the page gave its line up as dead before it lets the session go
+  session.sessionDropped();
+  expect(rootDropped).toBe(1);
   session[Symbol.dispose]();
   expect(narrowedDisposed).toBe(1);
   expect(rootDisposed).toBe(1);
 
   // When narrowMind returns root itself (member case), root is disposed exactly once
   let memberDisposed = 0;
-  const memberRoot = { [Symbol.dispose]() { memberDisposed += 1; } };
+  const memberRoot = { sessionDropped() {}, [Symbol.dispose]() { memberDisposed += 1; } };
   const memberSession = new AttenuatedSessionTarget(memberRoot, memberRoot);
   memberSession[Symbol.dispose]();
   expect(memberDisposed).toBe(1);

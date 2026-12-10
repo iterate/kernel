@@ -33,9 +33,9 @@ const principalOfPerson = (person: Person, member: boolean): Principal => ({
  *  underlying `sessionContext` (`SessionTeardown`) immediately when the WebSocket closes. */
 export class AttenuatedSessionTarget extends RpcTarget {
   readonly #narrowed: unknown;
-  readonly #root: Disposable;
+  readonly #root: Disposable & { sessionDropped(): void };
 
-  constructor(narrowed: unknown, root: Disposable) {
+  constructor(narrowed: unknown, root: Disposable & { sessionDropped(): void }) {
     super();
     this.#narrowed = narrowed;
     this.#root = root;
@@ -43,6 +43,10 @@ export class AttenuatedSessionTarget extends RpcTarget {
 
   sessionLives(): true {
     return true;
+  }
+
+  sessionDropped(): void {
+    this.#root.sessionDropped();
   }
 
   [Symbol.dispose](): void {
@@ -66,7 +70,8 @@ export class AttenuatedSessionTarget extends RpcTarget {
             typeof name === "symbol" ||
             name in target ||
             RESERVED_SEGMENT_NAMES.has(name) ||
-            name === "sessionLives"
+            name === "sessionLives" ||
+            name === "sessionDropped"
           ) {
             return Reflect.get(target, name, receiver);
           }

@@ -582,3 +582,9 @@ export function mindNamesOf(who: { mindId?: string; mindSlug?: string }): {
 }
 
 export const ITX_SILENCE = { checkEveryMs: 10_000, silentMs: 20_000, answerWithinMs: 10_000 } as const;
+
+/** The close codes by which a page gives up a line it found dead, to dial another at once. The kernel ends that
+ *  session as a dropped one: what it lent keeps its name for a dropped pager's grace, so the new line can lend it again. */
+export const ITX_LINE_GIVEN_UP = { handshakeTimeout: 4001, probeUnanswered: 4003, rpcBroken: 4004 } as const;
+export const isLineGivenUp = (code: number): boolean =>
+  (Object.values(ITX_LINE_GIVEN_UP) as number[]).includes(code);

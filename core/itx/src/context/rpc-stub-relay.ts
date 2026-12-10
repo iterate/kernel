@@ -238,7 +238,12 @@ export async function lendRpcStubOverPager(
   through?: ThroughHolder,
   sessionPeer?: () => SessionPeer | undefined,
   device?: true,
-): Promise<{ dispose(): void; lendEnded: Promise<string>; headOffset: number | undefined }> {
+): Promise<{
+  dispose(): void;
+  drop(): void;
+  lendEnded: Promise<string>;
+  headOffset: number | undefined;
+}> {
   const sessionRpcStub = clientRpcStub.dup();
   const throughHolder = through && { ...through, holder: through.holder.dup() };
   const lendEnded: { reason: string | null } = { reason: null };
@@ -438,6 +443,15 @@ export async function lendRpcStubOverPager(
       disposeSessionRpcStub("was recalled by its lender");
       try {
         pagerWebSocket.close(1000, "pager disposed");
+      } catch {
+        // already closing
+      }
+    },
+    // the session's line died: a close other than 1000 gives the key a dropped pager's grace at the DO
+    drop: () => {
+      disposeSessionRpcStub("went offline (its session's line died)");
+      try {
+        pagerWebSocket.close(4000, "session dropped");
       } catch {
         // already closing
       }

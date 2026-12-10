@@ -12,7 +12,7 @@ import type { Lender } from "iterate/principal";
 import { z } from "zod";
 
 type LentRoot = Pick<IterateContextRpcTarget, "provide" | "invoke"> &
-  Partial<Disposable> & { sessionLives(): true };
+  Partial<Disposable> & { sessionLives(): true; sessionDropped(): void };
 
 const TableRows = z.array(z.object({ match: z.string(), target: z.string().nullable() }));
 
@@ -71,6 +71,10 @@ export class LenderRoot extends RpcTarget {
 
   sessionLives() {
     return this.#root.sessionLives();
+  }
+
+  sessionDropped() {
+    this.#root.sessionDropped();
   }
 
   [Symbol.dispose]() {

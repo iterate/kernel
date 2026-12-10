@@ -1,6 +1,6 @@
 // Single canonical reconnecting Cap'n Web WebSocket session for browsers (`https://iterate.<domain>/sdk.js`).
 import { newWebSocketRpcSession } from "capnweb";
-import { ITX_SILENCE } from "../lib.ts";
+import { ITX_LINE_GIVEN_UP, ITX_SILENCE } from "../lib.ts";
 
 export const QUICK_WAITS_MS = [0, 250, 500, 1000, 2000, 4000, 8000] as const;
 export const SLOW_WAIT_MS = 15_000;
@@ -257,7 +257,7 @@ export function createReconnectingRpcSession(options: ReconnectingRpcOptions): R
     } catch (err) {
       timer = clearTimer(timer);
       if (disposed || socket !== targetWs) return;
-      teardown(4003, "liveness probe failed");
+      teardown(ITX_LINE_GIVEN_UP.probeUnanswered, "liveness probe failed");
       scheduleReconnect(err instanceof Error ? err.message : `liveness failed (${why})`);
     } finally {
       probeInFlight = false;
@@ -348,7 +348,7 @@ export function createReconnectingRpcSession(options: ReconnectingRpcOptions): R
       if (!enter) { main = rpc; flushWaiters(); }
       quietly(() => (rpc as { onRpcBroken?: (fn: (err: unknown) => void) => void }).onRpcBroken?.((err) => {
         if (disposed || socket !== ws || session !== rpc) return;
-        teardown(4004, "rpc broken");
+        teardown(ITX_LINE_GIVEN_UP.rpcBroken, "rpc broken");
         scheduleReconnect(err instanceof Error ? err.message : "rpc broken");
       }));
       try {
@@ -393,7 +393,7 @@ export function createReconnectingRpcSession(options: ReconnectingRpcOptions): R
     if (ws.readyState === WebSocketImpl.OPEN) { void onOpen(); return; }
     handshakeTimer = setTimeout(() => {
       if (disposed || socket !== ws || ws.readyState === WebSocketImpl.OPEN) return;
-      teardown(4001, "handshake timeout");
+      teardown(ITX_LINE_GIVEN_UP.handshakeTimeout, "handshake timeout");
       scheduleReconnect("handshake timeout");
     }, handshakeTimeoutMs);
     ws.addEventListener("open", onOpen);

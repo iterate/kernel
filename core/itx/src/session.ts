@@ -1,4 +1,5 @@
 import { newWebSocketRpcSession, type RpcTarget } from "capnweb";
+import { isLineGivenUp } from "iterate/lib";
 import type { Caller } from "./caller.ts";
 import { DurableObjectNameCodec } from "./context/paths.ts";
 import { disposeRpcStub } from "./context/rpc-stubs.ts";
@@ -62,12 +63,12 @@ export function serveSession(
   const { endsAt, endReason, onFrame } = session;
   let heardAt = Date.now();
   let ended = false;
-  const end = () => {
+  const end = (dropped = false) => {
     if (ended) return;
     ended = true;
     if (timer) clearTimeout(timer);
     silence.stop();
-    teardown.disposeAll();
+    teardown.disposeAll(dropped);
   };
   const closeAndEnd = (code: number, reason: string) => {
     end();
@@ -107,8 +108,8 @@ export function serveSession(
     heardAt = Date.now();
     silence.heard();
   });
-  server.addEventListener("close", end, { once: true });
-  server.addEventListener("error", end, { once: true });
+  server.addEventListener("close", (event) => end(isLineGivenUp(event.code)), { once: true });
+  server.addEventListener("error", () => end(), { once: true });
   return new Response(null, { status: 101, webSocket: client });
 }
 
@@ -130,11 +131,13 @@ export type SessionPeer = {
   endSilent(rpcStubKey: string): void;
 };
 
+type Undo = { dispose(): void; drop?(): void };
+
 export class SessionTeardown {
-  readonly #undoByKey = new Map<string, { dispose(): void }>();
+  readonly #undoByKey = new Map<string, Undo>();
   #over = false;
   peer?: SessionPeer;
-  add(key: string, undo: { dispose(): void }): { dispose(): void } {
+  add(key: string, undo: Undo): { dispose(): void } {
     if (this.#over) {
       undo.dispose();
       return { dispose: () => {} };
@@ -155,9 +158,12 @@ export class SessionTeardown {
     this.#undoByKey.delete(key);
     undo.dispose();
   }
-  disposeAll(): void {
+  /** `dropped`: the session's line died, so each undo that can ends as a drop, not as a goodbye. */
+  disposeAll(dropped = false): void {
     this.#over = true;
-    for (const undo of this.#undoByKey.values()) undo.dispose();
+    for (const undo of this.#undoByKey.values())
+      if (dropped && undo.drop) undo.drop();
+      else undo.dispose();
     this.#undoByKey.clear();
   }
 }
