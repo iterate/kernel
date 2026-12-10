@@ -35,11 +35,11 @@ import {
   implicitRootsAt,
   isBuiltInsRooted,
   normalizeRewriteRuleConfigured,
-  namesAWorker,
   refuseSelfLoopRow,
   fixedPointOf,
   type ItxExpressionRewriteRule,
 } from "../context/itx-expression-rewriting.ts";
+import { contentHashOfWorkerModules, isWorkerModules } from "../context/worker-loader.ts";
 import { CoreEventCatalog } from "./core-events.ts";
 import { compileEventExpression } from "./event-expressions.ts";
 import {
@@ -88,11 +88,14 @@ export const facetSpecOf = ({
   ...(shared === true && { shared: true }),
 });
 
+// A row is named by what it would run: its source, inline files by their content hash (a row keeps
+// no copy of them), so a changed source under one cacheKey is a changed row.
 export function hostedFacetMarkerOf(
   spec: HostingFacetSpec,
 ): NonNullable<Subscription["hostedFacet"]> {
   const { source, ...marker } = spec;
-  return namesAWorker(spec) ? { ...marker, source } : marker;
+  if (source === undefined) return marker;
+  return { ...marker, source: isWorkerModules(source) ? contentHashOfWorkerModules(source) : source };
 }
 
 function resolveThroughState(state: CoreState, target: ItxExpression): ItxExpression | undefined {

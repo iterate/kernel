@@ -156,16 +156,18 @@ export async function prepareConfinedWorker(
       readPackage(modules, where, mainModule);
       packageReadOf.add(modules);
     }
-    const sha = named ? undefined : await contentShaOf(modules);
-    sourceVersion = named || `content:${sha}`;
+    const sha = await contentShaOf(modules);
+    sourceVersion = named ? `${named}/content:${sha}` : `content:${sha}`;
     getModules = () => ({ files: modules, expiresAt: aDayFromNow() });
-    sourceKey = async () => `content:${sha ?? (await contentShaOf(modules))}`;
+    sourceKey = async () => `content:${sha}`;
   } else {
     if (!named)
       throw new Error(
         `${where}: a source EXPRESSION needs a cacheKey (a build id, a commit) — the producer runs only when no isolate is warm under it and no answer of its is kept (a day), so the key must change whenever the code does`,
       );
-    sourceVersion = named;
+    const producer = normalizedItxExpression(source);
+    // a published module's identity names its code; a key alone does not, so its producer joins it
+    sourceVersion = opts.moduleIdentity ? named : `${named}/${JSON.stringify(producer)}`;
     const kept = opts.moduleIdentity ? opts.kept : undefined;
     const keepCopy = (kvKey: string, files: WorkerModules, isNamed: () => Promise<boolean>) => {
       if (!kept) return;
@@ -195,7 +197,6 @@ export async function prepareConfinedWorker(
         async () => ((await named()) ? JSON.stringify(files) : undefined),
         expiresAt,
       );
-    const producer = normalizedItxExpression(source);
     let producedKey: Promise<string> | undefined;
     sourceKey = () =>
       (producedKey ||= opts.moduleIdentity
