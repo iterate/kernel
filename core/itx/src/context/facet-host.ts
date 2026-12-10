@@ -315,12 +315,15 @@ export class FacetHost {
     );
     const startMs = new Map<string, number>();
     for (const name of ran) this.#ranThisIncarnation.add(name);
-    const reset = ran.filter(
+    // Only a facet that a row still hosts is started again: one with none keeps its storage, unstarted.
+    const hosted = new Set(this.#hostedFacetNames());
+    const restarted = ran.filter((name) => hosted.has(name));
+    const reset = restarted.filter(
       (name) => !firstPartyFacetClassOf(name) && !this.#facetClaims.has(name),
     );
     await this.#restartAll(
       "birth",
-      ran.map((name) => ({
+      restarted.map((name) => ({
         name,
         abort: reset.includes(name)
           ? () =>
@@ -624,11 +627,14 @@ export class FacetHost {
     const ran = Array.from(this.#deps.ctx.storage.kv.list({ prefix: "facet-ran:" }), ([key]) =>
       key.slice("facet-ran:".length),
     );
-    const hosted = Object.values(this.#deps.stream.coreReducedState.subscriptions).flatMap((row) =>
-      row.hostedFacet ? [row.hostedFacet.name] : [],
-    );
-    return [...new Set([...ran, ...this.#facetClaims.keys(), ...hosted])].filter(
+    return [...new Set([...ran, ...this.#facetClaims.keys(), ...this.#hostedFacetNames()])].filter(
       (name) => !!firstPartyFacetClassOf(name),
+    );
+  }
+
+  #hostedFacetNames(): string[] {
+    return Object.values(this.#deps.stream.coreReducedState.subscriptions).flatMap((row) =>
+      row.hostedFacet ? [row.hostedFacet.name] : [],
     );
   }
 
