@@ -297,6 +297,8 @@ export class RpcStubDirectory {
   >();
   // workerd may deliver both webSocketError and webSocketClose for one drop
   readonly #closedRpcStubPagerSockets = new WeakSet<WebSocket>();
+  // keys in a drop's grace: held for their lender's re-dial, so a census counts them as there
+  readonly #heldForRedial = new Set<string>();
 
   readonly #appendEvents: (
     events: StreamEventInput[],
@@ -456,7 +458,10 @@ export class RpcStubDirectory {
     if (this.#rpcStubPagerFor(rpcStubKey)) return;
     this.#returnRpcStubAndFailItsPage(rpcStubKey);
     this.#onPresence("detached", rpcStubKey);
-    if (code === 1000) return this.#unsetWhatNamesRpcStub(rpcStubKey, "closed");
+    if (code === 1000) {
+      this.#heldForRedial.delete(rpcStubKey);
+      return this.#unsetWhatNamesRpcStub(rpcStubKey, "closed");
+    }
     this.#unsetUnlessRedialed(rpcStubKey, "dropped");
   }
 
@@ -468,7 +473,9 @@ export class RpcStubDirectory {
   }
 
   #unsetUnlessRedialed(rpcStubKey: string, reason: LendEndReason): void {
+    this.#heldForRedial.add(rpcStubKey);
     setTimeout(() => {
+      this.#heldForRedial.delete(rpcStubKey);
       if (!this.#rpcStubPagerFor(rpcStubKey)) this.#unsetWhatNamesRpcStub(rpcStubKey, reason);
     }, RPC_STUB_PAGER_DROP_GRACE_MS);
   }
@@ -501,9 +508,12 @@ export class RpcStubDirectory {
     return ended;
   }
 
+  /** The keys held here: a borrowed stub's, a live pager's, and one in its drop's grace, which its
+   *  lender may re-dial (a census that took it for gone would end what the grace keeps). */
   listRpcStubKeys(): string[] {
     return [
       ...new Set([
+        ...this.#heldForRedial,
         ...this.#borrowedRpcStubs.keys(),
         ...this.#rpcStubPagerRecords().map((record) => record.rpcStubKey),
       ]),

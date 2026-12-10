@@ -45,3 +45,11 @@ test("a key lost at a wake that nobody re-dials is un-set when the drop's grace 
   vi.advanceTimersByTime(1);
   expect(unsets).toEqual([["subscription:page-a", "lost"]]);
 });
+
+test("a key in a drop's grace is listed as held, so a census at the wake leaves it to its lender", () => {
+  const { rpcStubs } = directory();
+  rpcStubs.rpcStubPagerLost("subscription:page-a");
+  expect(rpcStubs.listRpcStubKeys()).toEqual(["subscription:page-a"]);
+  vi.advanceTimersByTime(RPC_STUB_PAGER_DROP_GRACE_MS);
+  expect(rpcStubs.listRpcStubKeys()).toEqual([]);
+});
