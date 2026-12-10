@@ -818,7 +818,7 @@ export class FacetHost {
         const answer = await this.#callOn(
           materialized,
           name,
-          stepsToSend(),
+          stepsToSend,
           FACET_CALL_WATCHDOG,
           callOptions,
         );
@@ -855,26 +855,44 @@ export class FacetHost {
   async #callOn(
     materialized: MaterializedFacet,
     name: string,
-    itxExpressionSteps: ItxExpression,
+    stepsToSend: () => ItxExpression,
     watchdog: FacetCallWatchdog,
     { byItxExpression = false, cause, onBehalfOf }: FacetCallOptions,
   ): Promise<unknown> {
-    const firstName = itxExpressionStepName(itxExpressionSteps[0]) ?? "";
-    if (byItxExpression && FACET_INTERNAL_METHODS.has(firstName))
-      throw codedError(
-        "FORBIDDEN",
-        `facet "${name}": ${JSON.stringify(firstName)} is a platform-internal hook`,
+    const send = () => {
+      const itxExpressionSteps = stepsToSend();
+      const firstName = itxExpressionStepName(itxExpressionSteps[0]) ?? "";
+      if (byItxExpression && FACET_INTERNAL_METHODS.has(firstName))
+        throw codedError(
+          "FORBIDDEN",
+          `facet "${name}": ${JSON.stringify(firstName)} is a platform-internal hook`,
+        );
+      const withCause = Boolean(cause && firstName !== "fetch");
+      const callerPath = this.#deps.caller().path || this.#deps.path;
+      return this.#call(
+        materialized,
+        name,
+        withCause
+          ? [["callWithCause", cause, itxExpressionSteps, onBehalfOf, callerPath]]
+          : itxExpressionSteps,
+        watchdog,
       );
-    const withCause = Boolean(cause && firstName !== "fetch");
-    const callerPath = this.#deps.caller().path || this.#deps.path;
-    return await this.#call(
-      materialized,
-      name,
-      withCause
-        ? [["callWithCause", cause, itxExpressionSteps, onBehalfOf, callerPath]]
-        : itxExpressionSteps,
-      watchdog,
-    );
+    };
+    try {
+      return await send();
+    } catch (error) {
+      // workerd starts an idle facet's instance anew while this host stays awake, and the new
+      // instance was never opened: the host learns that only from its refusal. The call is sent
+      // again, so a fetch takes a fresh copy of its body.
+      if (
+        !materialized.openCapabilities ||
+        !(error instanceof Error) ||
+        !error.message.includes("FACET_NOT_OPENED")
+      )
+        throw error;
+      this.#openedGenerations.delete(materialized.generation);
+      return await send();
+    }
   }
 
   async #recover(
@@ -918,7 +936,7 @@ export class FacetHost {
         platformStart: true,
       });
       try {
-        return await this.#callOn(attempt, name, stepsToSend(), watchdog, callOptions);
+        return await this.#callOn(attempt, name, stepsToSend, watchdog, callOptions);
       } catch (attemptError) {
         if (!this.#isRecoverableFacetFailure(name, attemptError, attempt)) throw attemptError;
         failedOn = attempt;
@@ -1284,21 +1302,7 @@ export class FacetHost {
         releaseRpcSessions(rpcSessionsSteppedPast);
       }
     };
-    let result: unknown;
-    try {
-      result = await invokeOnce();
-    } catch (error) {
-      if (
-        openCapabilities &&
-        error instanceof Error &&
-        error.message.includes("FACET_NOT_OPENED")
-      ) {
-        this.#openedGenerations.delete(generation);
-        result = await invokeOnce();
-      } else {
-        throw error;
-      }
-    }
+    const result = await invokeOnce();
     // A Workers-RPC result's disposer references the facet until disposed or GC'd, and GC is too
     // late: this actor could not be evicted. So the data is copied out and the result released.
     if (typeof result === "object" && result && Symbol.dispose in result) {

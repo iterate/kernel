@@ -1,4 +1,5 @@
-// A facet that fails at start is called again; a fetch's second send carries the whole body.
+// A facet that fails at start, or whose new instance was never opened, is called again; a fetch's
+// second send carries the whole body.
 import { expect, test } from "vitest";
 import { defineItxHost } from "../host.ts";
 import { FacetHost } from "./facet-host.ts";
@@ -14,23 +15,12 @@ defineItxHost({
   },
 });
 
-test("a recovered fetch sends its body again", async () => {
+function hostOf(fetch: (request: Request) => Promise<unknown>): FacetHost {
   const kv = new Map<string, unknown>([
     ["facet:call", { source: { "call.js": "" }, cacheKey: "call", className: "Call" }],
   ]);
-  let sends = 0;
-  const facets = {
-    get: () => ({
-      open: async () => {},
-      fetch: async (request: Request) => {
-        const body = await request.text();
-        if (sends++ === 0) throw new Error("internal error; reference = start");
-        return body;
-      },
-    }),
-    abort: () => {},
-  };
-  const host = new FacetHost({
+  const facets = { get: () => ({ open: async () => {}, fetch }), abort: () => {} };
+  return new FacetHost({
     ctx: {
       facets,
       storage: {
@@ -53,8 +43,35 @@ test("a recovered fetch sends its body again", async () => {
     cause: () => undefined,
     caller: () => ({ path: "/scratch/call" }),
   } as unknown as ConstructorParameters<typeof FacetHost>[0]);
+}
+
+test("a recovered fetch sends its body again", async () => {
+  let sends = 0;
+  const host = hostOf(async (request) => {
+    const body = await request.text();
+    if (sends++ === 0) throw new Error("internal error; reference = start");
+    return body;
+  });
 
   const request = new Request("https://call.invalid/", { method: "POST", body: "output" });
   expect(await host.callFacetAsPlatform("call", [["fetch", request]])).toBe("output");
   expect(sends).toBe(2);
+});
+
+test("a fetch that a facet's unopened new instance refuses is sent again with its body", async () => {
+  let sends = 0;
+  const host = hostOf(async (request) => {
+    const body = await request.text();
+    if (sends++ === 1)
+      throw new Error("FACET_NOT_OPENED: facet has not been opened with capabilities");
+    return body;
+  });
+
+  const send = (body: string) =>
+    host.callFacetAsPlatform("call", [
+      ["fetch", new Request("https://call.invalid/", { method: "POST", body })],
+    ]);
+  expect(await send("first")).toBe("first");
+  expect(await send("second")).toBe("second");
+  expect(sends).toBe(3);
 });
