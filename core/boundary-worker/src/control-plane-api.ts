@@ -162,6 +162,10 @@ class ControlPlaneRpcTarget extends RpcTarget {
     this.#deps = deps;
   }
 
+  itxLivenessProbe(): true {
+    return true;
+  }
+
   async about() {
     const { auth, config } = this.#deps;
     const published = await auth.fetch(

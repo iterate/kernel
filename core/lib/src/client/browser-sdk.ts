@@ -600,10 +600,7 @@ function installGlobalIterateFacade() {
         const authCall = currentToken ? root.authenticate(currentToken) : root.authenticate();
         return { main: authCall.mind, verify: Promise.resolve(authCall).then(() => { reauthAttempted = false; }) };
       },
-      heartbeat: async (rpc) => {
-        const root = rpc as { about?: () => Promise<unknown> };
-        if (typeof root.about === "function") await root.about();
-      },
+      heartbeat: async (rpc) => { await (rpc as { itxLivenessProbe(): Promise<unknown> }).itxLivenessProbe(); },
       onAuthEnded: opts.onAuthEnded ?? (async () => {
         if (lastUsedToken?.startsWith("itgs_")) {
           if (effectiveCpOrigin) clearTicket({ controlPlaneOrigin: effectiveCpOrigin });

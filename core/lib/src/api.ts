@@ -865,6 +865,8 @@ export type IterateContextApiWith<App extends keyof InstalledAppRoots> =
   IterateContextApi & Pick<InstalledAppRoots, App>;
 
 export interface ControlPlaneApi {
+  /** Answered by the socket's own end, touching nothing behind it: a page's probe of its line. */
+  itxLivenessProbe(): true;
   about(): Promise<{
     controlPlaneHostname: string;
     topology:

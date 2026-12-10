@@ -317,8 +317,19 @@ function mindOf(lends: Lend[] = [], at?: string) {
   return new Mind();
 }
 
+test("a page's liveness probe is answered at the socket's own end: no auth Worker, no mind", async () => {
+  const stack = stackOf();
+  const { api } = stack.dial();
+  const session = api.authenticate(MEMBER);
+  await session.mind.whoami();
+  expect(await api.itxLivenessProbe()).toBe(true);
+  expect(stack).toMatchObject({ asked: [[MEMBER, `${CONTROL_PLANE}/api`]], fetched: [] });
+  expect(stack.apis).toHaveLength(1);
+});
+
 function stackOf(options: { member?: boolean } = {}) {
   const asked: string[][] = [];
+  const fetched: string[] = [];
   const cookies: (string | null)[] = [];
   const apis: ApiCaller[] = [];
   const lends: Lend[] = [];
@@ -395,7 +406,10 @@ function stackOf(options: { member?: boolean } = {}) {
         expiresAt: (Date.now() + 30 * 24 * 3_600_000) / 1000,
       };
     },
-    fetch: async () => Response.json({ keys: ["the stack's published key"] }),
+    fetch: async (request) => {
+      fetched.push(new Request(request).url);
+      return Response.json({ keys: ["the stack's published key"] });
+    },
     mindOfToken: async () => null,
   };
   const mind = {
@@ -438,6 +452,7 @@ function stackOf(options: { member?: boolean } = {}) {
   };
   return {
     asked,
+    fetched,
     cookies,
     apis,
     lends,
