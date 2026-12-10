@@ -416,7 +416,7 @@ export async function lendRpcStubOverPager(
     console.error({
       event: "rpc-stub-pager-redial-failed",
       message:
-        "a lent stub's pager dropped under a live session and could not be re-dialed; the lend ends, and the DO un-sets what named it when the grace after the pager's drop ends or, when the DO reset took the pager with no close run, on its next wake",
+        "a lent stub's pager dropped under a live session and could not be re-dialed; the lend ends, and the DO un-sets what named it when the grace after the pager's drop ends or, when the DO reset took the pager with no close run, when the same grace after its next wake ends",
       ...drop,
       lastFailure: redialed.gaveUp,
     });

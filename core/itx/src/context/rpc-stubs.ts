@@ -457,8 +457,19 @@ export class RpcStubDirectory {
     this.#returnRpcStubAndFailItsPage(rpcStubKey);
     this.#onPresence("detached", rpcStubKey);
     if (code === 1000) return this.#unsetWhatNamesRpcStub(rpcStubKey, "closed");
+    this.#unsetUnlessRedialed(rpcStubKey, "dropped");
+  }
+
+  /** A key that a row names and no pager holds at a wake or a resume: a deploy took its socket with
+   *  no close event, so it is a drop, and its lender has the same grace to re-dial. */
+  rpcStubPagerLost(rpcStubKey: string): void {
+    this.#onPresence("detached", rpcStubKey);
+    this.#unsetUnlessRedialed(rpcStubKey, "lost");
+  }
+
+  #unsetUnlessRedialed(rpcStubKey: string, reason: LendEndReason): void {
     setTimeout(() => {
-      if (!this.#rpcStubPagerFor(rpcStubKey)) this.#unsetWhatNamesRpcStub(rpcStubKey, "dropped");
+      if (!this.#rpcStubPagerFor(rpcStubKey)) this.#unsetWhatNamesRpcStub(rpcStubKey, reason);
     }, RPC_STUB_PAGER_DROP_GRACE_MS);
   }
 

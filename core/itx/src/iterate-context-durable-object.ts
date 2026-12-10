@@ -406,7 +406,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   }
 
   // A deploy kills every hibernatable socket silently, and a pause refuses an un-set, so the wake and
-  // the resume un-set every key with no transport; a live lender re-dials and re-appends its row.
+  // the resume treat every key with no transport as dropped: what a lender does not re-dial within
+  // the drop's grace is un-set.
   #unsetWhatNamesDeadRpcStubs(committedEvents: StreamEvent[], wake: boolean): void {
     const sweep =
       wake || committedEvents.some((event) => event.type === "events.iterate.com/itx/resumed");
@@ -414,11 +415,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     const named = rpcStubKeysNamed(this.#rowsForRpcStubCensus());
     queueMicrotask(() => {
       const present = new Set(this.#rpcStubs.listRpcStubKeys());
-      for (const rpcStubKey of named) {
-        if (present.has(rpcStubKey)) continue;
-        this.#sayRpcStubPresence("detached", rpcStubKey);
-        this.#unsetWhatNamesRpcStub(rpcStubKey, "lost");
-      }
+      for (const rpcStubKey of named)
+        if (!present.has(rpcStubKey)) this.#rpcStubs.rpcStubPagerLost(rpcStubKey);
     });
   }
 
