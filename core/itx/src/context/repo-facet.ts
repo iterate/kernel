@@ -37,13 +37,13 @@ export async function facetSpecFromRepo(
   if (typeof commitOid !== "string")
     throw codedError("INVALID_INPUT", `${where}: ${repo} has no commit`);
   const text = await read([...at, ["readFile", "package.json", { commitOid }]]);
-  let facets: unknown;
+  let manifest: { iterate?: { facets?: unknown }; dependencies?: unknown } | null;
   try {
-    facets = (JSON.parse(String(text)) as { iterate?: { facets?: unknown } } | null)?.iterate
-      ?.facets;
+    manifest = JSON.parse(String(text));
   } catch {
     throw codedError("INVALID_INPUT", `${where}: package.json of ${repo} at ${commitOid} is no JSON`);
   }
+  const facets = manifest?.iterate?.facets;
   const declared =
     typeof facets === "object" && facets !== null && Object.hasOwn(facets, facet)
       ? (facets as Record<string, unknown>)[facet]
@@ -59,9 +59,33 @@ export async function facetSpecFromRepo(
       "INVALID_INPUT",
       `${where}: the facet that package.json of ${repo} at ${commitOid} declares: ${z.prettifyError(parsed.error)}`,
     );
+  const libraries = reposNamedIn(manifest?.dependencies).filter((library) => library !== repo);
+  if (libraries.length === 0)
+    return { ...parsed.data, source: [...at, ["files", { commitOid }]], cacheKey: `${repo}@${commitOid}` };
+  // An app that imports `@repos/<library>` runs on the tree its Worker gets: the app and each
+  // library it names, at their tips now (`itx.cd("/").config.appTree`, a pinned source: ../caller.ts).
+  // That tree holds each repo's files under its folder, and its package.json's main is the app's.
+  const commits: Record<string, string> = { [repo]: commitOid };
+  for (const library of libraries) {
+    const tip = await read(["itx", ["cd", "/"], "repos", ["get", library], ["tip"]]);
+    if (typeof tip !== "string")
+      throw codedError("INVALID_INPUT", `${where}: package.json of ${repo} names ${library}, which has no commit`);
+    commits[library] = tip;
+  }
+  const { mainModule } = parsed.data;
   return {
     ...parsed.data,
-    source: [...at, ["files", { commitOid }]],
-    cacheKey: `${repo}@${commitOid}`,
+    ...(mainModule !== undefined && { mainModule: `${repo.slice("/repos/".length)}/${mainModule}` }),
+    source: ["itx", ["cd", "/"], "config", ["appTree", { app: repo, commits }]],
+    cacheKey: Object.entries(commits).map(([path, oid]) => `${path}@${oid}`).join("+"),
   };
+}
+
+/** The repos of the mind that a package.json's `dependencies` name as `@repos/<name>`, sorted. */
+function reposNamedIn(dependencies: unknown): string[] {
+  if (typeof dependencies !== "object" || dependencies === null) return [];
+  return Object.keys(dependencies)
+    .filter((name) => /^@repos\/[a-z0-9][a-z0-9-]*$/.test(name))
+    .map((name) => `/repos/${name.slice("@repos/".length)}`)
+    .sort();
 }
