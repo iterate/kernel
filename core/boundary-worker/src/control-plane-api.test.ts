@@ -354,14 +354,24 @@ test("a page that gives its line up as dead ends its session in the mind as a dr
   }
 });
 
-function stackOf(options: { member?: boolean } = {}) {
+// A sign-in's end is a drop: what the page lent keeps its name for the grace, and its next socket takes it back.
+test("a session whose sign-in ends is closed 1008 and ends in the mind as a drop, before its handles go", async () => {
+  const stack = stackOf({ tokenEndsInMs: 300 });
+  const { api, socket } = stack.dial();
+  await (api.authenticate(MEMBER).mind as unknown as { subscribe(): Promise<unknown> }).subscribe();
+  const closed = new Promise<number>((resolve) => socket.addEventListener("close", (event) => resolve(event.code)));
+  expect(await closed).toBe(1008);
+  await vi.waitFor(() => expect(stack.ends).toEqual(["dropped", "disposed", "handle disposed"]));
+});
+
+function stackOf(options: { member?: boolean; tokenEndsInMs?: number } = {}) {
   const asked: string[][] = [];
   const fetched: string[] = [];
   const cookies: (string | null)[] = [];
   const apis: ApiCaller[] = [];
   const lends: Lend[] = [];
   const ends: string[] = [];
-  const tokenEndsAt = (Date.now() + 3_600_000) / 1000;
+  const tokenEndsAt = (Date.now() + (options.tokenEndsInMs ?? 3_600_000)) / 1000;
   const anonymousEndsAt = Date.now() + 86_400_000;
   const auth: Pick<AuthService, "whoIs" | "browserSession" | "fetch" | "mindOfToken"> = {
     whoIs: async (token, resource) => {
