@@ -3,7 +3,7 @@
 import * as cloudflareWorkers from "cloudflare:workers";
 import { RpcTarget as WorkersRpcTarget } from "cloudflare:workers";
 import { failureKind, RELAY_BURST, retryPlatformFailures } from "iterate/platform-retry";
-import { codedError, errorCode } from "iterate/lib";
+import { codedError, errorCode, ITX_SILENCE } from "iterate/lib";
 import type { StreamEventInput } from "iterate/stream/processor";
 import { itxExpressionStepName, type ItxExpression, walkStepsOnRpcStub } from "iterate/expression";
 import {
@@ -200,13 +200,13 @@ export async function whileClientAnswers(
     ]).finally(() => clearTimeout(timer));
   };
   const startedAt = Date.now();
-  while ((await within(settled, 10_000)) === "silent") {
+  while ((await within(settled, ITX_SILENCE.answerWithinMs)) === "silent") {
     const probedAt = Date.now();
     const probe = Promise.resolve()
       .then(() => (clientRpcStub.itxLivenessProbe as () => Promise<unknown>)())
       .then(disposeRpcStub, () => undefined)
       .then(() => "answered" as const);
-    if ((await within(Promise.race([settled, probe]), 10_000)) !== "silent") continue;
+    if ((await within(Promise.race([settled, probe]), ITX_SILENCE.answerWithinMs)) !== "silent") continue;
     if (sessionPeer && sessionPeer.heardAt() < probedAt) sessionPeer.endSilent(rpcStubKey);
     else
       console.warn({
