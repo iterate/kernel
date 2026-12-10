@@ -92,7 +92,7 @@ export async function connectDaemon(
   socket.on("error", () => {});
   // ws implements the DOM event/send/close interface consumed by capnweb.
   const api = newWebSocketRpcSession<DaemonApi>(socket as unknown as globalThis.WebSocket);
-  // `authenticate` is never awaited: the calls on its answer go with it (connected-mind.ts)
+  // `authenticate` is never awaited: capnweb sends the calls on its answer with it
   const session: RpcStub<DaemonSessionApi> = (() => {
     using promise = api.authenticate(file.token, {
       name: input.name || process.title,

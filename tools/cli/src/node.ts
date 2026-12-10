@@ -8,13 +8,11 @@
 // refreshes it. A token handed in, or ITERATE_MIND_TOKEN, replaces all of that and is used as it
 // stands.
 import { hostname } from "node:os";
-import { newWebSocketRpcSession, type RpcStub } from "capnweb";
+import type { RpcStub } from "capnweb";
 import { ResponseBodyError } from "oauth4webapi";
-import WebSocket, { type ClientOptions } from "ws";
+import WebSocket from "ws";
 import type { ControlPlaneApi, IterateContextApi } from "iterate/api";
-import { connectedMind } from "./connected-mind.ts";
 import { type DiscoveredMind, discoverMind } from "iterate/oauth";
-import { startHeartbeat } from "./heartbeat.ts";
 import { isCodingAgent } from "./coding-agent.ts";
 import {
   readSession,
@@ -27,7 +25,10 @@ import { loginFlowFor, type LoginFlow } from "./device-login/flow.ts";
 import { deviceLogin, showsColors } from "./device-login/index.ts";
 import { oauthLogin, refreshOAuthSession } from "./oauth.ts";
 import { openPageCommand } from "./open-page.ts";
-import { withTimeout } from "iterate/lib";
+import {
+  createReconnectingRpcSession,
+  type ReconnectingRpcOptions,
+} from "iterate/reconnecting-rpc";
 import {
   mindAddressOf,
   mindApiUrlOf,
@@ -192,12 +193,18 @@ const endsWithin = (session: StoredSession, ms: number) => {
 /** The mind's root context, as capnweb hands it: pipelined, and disposable. */
 export type MindItx = RpcStub<IterateContextApi>;
 
-/** One connection to a mind's API. Dispose it to close every capability and its socket.
- *  Operations are never retried: replaying a script could duplicate its effects. */
+/** One connection to a mind's API, which outlives its socket: dispose it to close every capability
+ *  and its socket. When the socket drops it dials again (iterate/reconnecting-rpc, the one reconnect
+ *  path that a page uses too), and when its sign-in ends (1008) it renews the token (`mindToken`, the
+ *  stored session's refresh, which the mind checks against membership) and dials with it.
+ *  Operations are never retried: replaying a script could duplicate its effects. A call in flight
+ *  when the socket drops fails; a call made while it dials again waits for the new session. A
+ *  capability that a call answered is its session's, and goes with it: take it again after a drop. */
 export type MindConnection = Disposable & {
   /** the mind's address */
   address: string;
   itx: MindItx;
+  /** the connection's end for good: its sign-in ended and could not be renewed, or it was disposed */
   closed: Promise<{ code: number; reason: string }>;
 };
 
@@ -205,81 +212,88 @@ export type MindConnection = Disposable & {
  *  person typed, before this): a bearer for its API (`mindToken`), a WebSocket to
  *  `https://<address>/api`, and on its root `authenticate(token).mind`, the mind's `itx` as the
  *  token's member. The token goes in that call and in no header: the boundary ends the session
- *  and checks it there. A refused token fails the first call, before this answers. A heartbeat
- *  ends a connection whose peer stopped answering. */
+ *  and checks it there. A refused token fails the first connection, before this answers. The line
+ *  is asked on a beat (`itxLivenessProbe`), and one that stops answering is dialled again. */
 // Explicit return type keeps declaration emit from expanding capnweb's recursive mapped types.
 export async function connectMind(input: {
   address: string;
   token?: string;
   signIn?: SignInOptions | false;
-  /** the heartbeat's timing — a test's, client/heartbeat.ts `HEARTBEAT` otherwise */
-  heartbeat?: { intervalMs: number; deadAfterMs: number };
-  /** how the socket is opened — a test's, which sees where the socket goes; `ws` otherwise */
-  openSocket?: (url: string, options: ClientOptions) => WebSocket;
+  /** the socket's class — a test's, which sees where the socket goes; `ws` otherwise */
+  WebSocketImpl?: typeof WebSocket;
 }): Promise<MindConnection> {
   const { address } = input;
   const resource = mindApiUrlOf(address);
   // In a sandbox of this mind, with no token named, no token goes: the sandbox's egress serves the
   // API as the sandbox's own context (iterate/mind-api `ownSandboxOf`). No sign-in is tried there.
   const sandbox = input.token ? null : ownSandboxOf(process.env, address);
-  const token = sandbox
-    ? undefined
-    : await mindToken({ address, resource, token: input.token, signIn: input.signIn });
-  const openSocket = input.openSocket || ((url, options) => new WebSocket(url, options));
-  const socket = openSocket(resource.replace(/^http/, "ws"), { handshakeTimeout: 15_000 });
+  const tokenNow = (signIn: SignInOptions | false | undefined) =>
+    sandbox ? undefined : mindToken({ address, resource, token: input.token, signIn });
+  // the first sign-in, when one is needed, comes before the socket; a renewal never signs in
+  let token = await tokenNow(input.signIn);
   // A sandbox's refused upgrade says why: its 401 is no call to sign in.
-  let refused = "";
-  if (sandbox)
-    socket.once("unexpected-response", (_request, response) => {
-      refused = sandboxSessionRefusal({
-        sandbox,
-        address,
-        status: response.statusCode,
-        why: response.headers[SANDBOX_SESSION_REFUSED_HEADER],
-      });
-      socket.terminate();
-    });
-  // ws implements the DOM event/send/close interface consumed by capnweb.
-  const api = newWebSocketRpcSession<ControlPlaneApi>(socket as unknown as globalThis.WebSocket);
-  const itx = connectedMind(api, token);
-  let dead = "";
-  const closed = new Promise<{ code: number; reason: string }>((resolve) => {
-    socket.once("close", (code, reason) => resolve({ code, reason: dead || reason.toString() }));
+  let refuse: (why: Error) => void = () => {};
+  const refused = new Promise<never>((_, reject) => (refuse = reject));
+  refused.catch(() => {});
+  const Socket = input.WebSocketImpl || WebSocket;
+  class SessionSocket extends Socket {
+    constructor(url: string) {
+      super(url);
+      if (sandbox)
+        this.once("unexpected-response", (_request, response) => {
+          refuse(
+            new Error(
+              sandboxSessionRefusal({
+                sandbox,
+                address,
+                status: response.statusCode,
+                why: response.headers[SANDBOX_SESSION_REFUSED_HEADER],
+              }),
+            ),
+          );
+          this.terminate();
+        });
+      // The transport surfaces failures through RPC and the close; ws also emits an EventEmitter error.
+      this.on("error", () => {});
+    }
+  }
+  let end: (why: { code: number; reason: string }) => void = () => {};
+  const closed = new Promise<{ code: number; reason: string }>((resolve) => (end = resolve));
+  const controller = createReconnectingRpcSession({
+    url: resource.replace(/^http/, "ws"),
+    WebSocketImpl: SessionSocket as unknown as NonNullable<ReconnectingRpcOptions["WebSocketImpl"]>,
+    enter: (rpc) => {
+      const authenticating = (rpc as RpcStub<ControlPlaneApi>).authenticate(token);
+      return { main: authenticating.mind, verify: Promise.resolve(authenticating) };
+    },
+    heartbeat: (rpc) => (rpc as RpcStub<{ itxLivenessProbe(): true }>).itxLivenessProbe(),
+    // the token's end: the stored session's refresh, and a dial with the new token
+    onAuthEnded: async () => {
+      if (sandbox) return true;
+      const renewed = await tokenNow(false)?.catch(() => null);
+      if (!renewed || renewed === token) return false;
+      token = renewed;
+      return true;
+    },
+    onStateChange: ({ state, detail, code }) => {
+      if (state === "auth-ended") end({ code: code ?? 1008, reason: detail });
+      else if (state === "closed") end({ code: 1000, reason: "closed" });
+    },
   });
-  // The transport surfaces failures through RPC and `closed`; ws also emits an EventEmitter error.
-  socket.on("error", () => {});
+  const itx = controller.itx as MindItx;
   try {
-    // the first call proves the socket and the token: it goes with `authenticate`, in one round trip
-    await withTimeout(Promise.resolve(itx.whoami()), 20_000, `Connecting to ${address}`);
-    const heartbeat = startHeartbeat({
-      beat: () => itx.whoami(),
-      onDead: (reason) => {
-        dead = reason;
-        socket.terminate();
-      },
-      timing: input.heartbeat,
-    });
-    void closed.then(() => heartbeat.stop());
+    // the first connection proves the socket and the token
+    await Promise.race([controller.session.whenOpen(), refused]);
     return {
       address,
       itx,
       closed,
       [Symbol.dispose]() {
-        try {
-          itx[Symbol.dispose]();
-          api[Symbol.dispose]();
-        } finally {
-          socket.close();
-        }
+        controller.dispose();
       },
     };
   } catch (error) {
-    try {
-      itx[Symbol.dispose]();
-      api[Symbol.dispose]();
-    } finally {
-      socket.terminate();
-    }
-    throw refused ? new Error(refused, { cause: error }) : error;
+    controller.dispose();
+    throw error;
   }
 }

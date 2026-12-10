@@ -54,6 +54,7 @@ export default defineConfig([
       "publication-check": "src/publication-check/index.ts",
       "strip-types": "src/strip-types.ts",
       oauth: "src/client/oauth.ts",
+      "reconnecting-rpc": "src/client/reconnecting-rpc.ts",
       "standalone-page": "src/standalone-page.ts",
     },
     format: "esm",

@@ -407,10 +407,12 @@ export function createReconnectingRpcSession(options: ReconnectingRpcOptions): R
     dial();
   };
 
-  const onVisibility = () => { if (typeof document !== "undefined" && document.visibilityState === "visible") resume(); };
-  const onPageShow = (ev: Event) => { if ((ev as PageTransitionEvent)?.persisted) resume(); };
-  const win = typeof window !== "undefined" ? window : undefined;
-  const doc = typeof document !== "undefined" ? document : undefined;
+  // a page's own signals, where there is a page (a Node process has none)
+  type PageTarget = { addEventListener?(type: string, fn: (ev: unknown) => void): void; removeEventListener?(type: string, fn: (ev: unknown) => void): void };
+  const page = globalThis as { window?: PageTarget; document?: PageTarget & { visibilityState?: string } };
+  const win = page.window, doc = page.document;
+  const onVisibility = () => { if (doc?.visibilityState === "visible") resume(); };
+  const onPageShow = (ev: unknown) => { if ((ev as { persisted?: boolean } | null)?.persisted) resume(); };
   win?.addEventListener?.("online", resume);
   win?.addEventListener?.("pageshow", onPageShow);
   doc?.addEventListener?.("visibilitychange", onVisibility);

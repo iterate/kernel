@@ -323,6 +323,14 @@ console.log(await connection.itx.whoami());
 `address` is the mind's hostname as it is. For an address that a person typed, where a bare
 `example.com` means `iterate.example.com`, read it once with `addressOf(typed)` first.
 
+The connection outlives its socket, as a page's does (`iterate/reconnecting-rpc`, the one reconnect
+path). A dropped socket is dialled again. When the sign-in ends (1008), the connection renews the
+token through the stored session's refresh, which the mind checks against membership, and dials
+with it. A fixed token (`token`, `ITERATE_MIND_TOKEN`) is not renewed. `connection.closed` settles
+only when the connection ends for good: the sign-in could not be renewed, or you disposed it. A call
+in flight when the socket drops fails and is never retried. A capability that a call answered
+belongs to its socket's session, so take it again from `connection.itx` after a drop.
+
 A client of your own dials `https://<address>/api` with capnweb over a WebSocket: the API has no
 other transport. The root of that session is small (`ControlPlaneApi` in `iterate/api`):
 `authenticate(token)` answers a session, and the session's `mind` is the mind's `itx` as the

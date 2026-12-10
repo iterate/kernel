@@ -51,6 +51,7 @@
     "./publication-check": "./src/publication-check/index.ts",
     "./strip-types": "./src/strip-types.ts",
     "./oauth": "./src/client/oauth.ts",
+    "./reconnecting-rpc": "./src/client/reconnecting-rpc.ts",
     "./stream/run": "./src/stream/run.ts",
     "./email": "./src/email.ts",
     "./node": {
@@ -165,6 +166,10 @@
       "./oauth": {
         "types": "./dist/oauth.d.mts",
         "import": "./dist/oauth.mjs"
+      },
+      "./reconnecting-rpc": {
+        "types": "./dist/reconnecting-rpc.d.mts",
+        "import": "./dist/reconnecting-rpc.mjs"
       },
       "./stream/run": {
         "types": "./dist/stream/run.d.mts",
