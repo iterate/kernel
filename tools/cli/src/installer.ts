@@ -4,7 +4,8 @@
 // the auth Worker's database through Cloudflare's D1 API: the hash of a new random token, and
 // when it ends. Until then the auth Worker takes that token as a member of the mind with no
 // address (core/auth-worker `installer.ts`): `ITERATE_MIND_TOKEN` for this CLI, a bearer for the
-// API and the MCP server. Git clones and pushes with a repo's own token, which the API makes.
+// API and the MCP server. Git clones and pushes with a repo's own token, which the API makes, at
+// the mind's git app (`https://git.<zone>/repos/<name>`), where a push announces itself.
 //
 // The token is written to a file that only its owner reads, and to no terminal: a run's output
 // is often a log. `--end` ends every live row of the mind; the token's holder ends its own with

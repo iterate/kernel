@@ -100,7 +100,13 @@ the person already has, and nobody has one).
 `iterate deploy --dev-mind` sets it for a new mind. The account's operator (whoever deploys it)
 enters any mind, a dev mind too, with no person's sign-in: `iterate installer --domain <zone> --out
 <file>` writes a token that acts there as a member with no address for up to two hours
-(core/auth-worker/src/installer.ts): for the API, the MCP server, and a repo's own git token.
+(core/auth-worker/src/installer.ts): for the API, the MCP server, and a repo's own git token. Git
+takes that token to the mind's git app, `https://git.<zone>/repos/<name>`, as on any mind: a push
+to main there announces itself. A push straight to the repo's Artifacts address
+(`cfArtifacts.get(path).remote()`) is told to the mind only for the repos that the deploy lists
+(`repos` above); for any other repo nothing hears of it. The deploy puts no app's key into the
+mind's kv (a licence that an app reads, such as tldraw's for the canvas): whoever deploys gives it,
+through the installer's way in.
 
 Every Worker of the stack keeps every log line and, by default, every trace in Cloudflare's own
 Workers Logs. `"telemetry": { "traceSampling": 0.1 }` keeps the trace of one request in ten (from 0
