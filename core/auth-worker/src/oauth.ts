@@ -9,7 +9,7 @@ import { mindApiUrlOf } from "iterate/mind-api";
 import { type MindConfig, controlPlaneOriginOf, zoneOf } from "iterate/mind-config";
 import { SignInMethod } from "iterate/principal";
 import { INSTALLER_USER } from "./installer.ts";
-import { MELD_SCOPE, MIND_SIGN_IN_SCOPE, simpleMindIdOf } from "iterate/simple-identity";
+import { MELD_SCOPE, MIND_SIGN_IN_SCOPE } from "iterate/simple-identity";
 import type { TokenIdentity } from "iterate/workers";
 import { z } from "zod";
 import { AccountFacts } from "./account-facts.ts";
@@ -339,7 +339,8 @@ export async function mindOfToken(env: Env, token: string) {
   if (!found) return null;
   return {
     principal: {
-      actor: await simpleMindIdOf(found.clientMind.hostname),
+      // the id that the mind proved when it asked (`mindOfClient`): its log's, if it publishes one
+      actor: found.clientMind.id,
       kind: "mind" as const,
       hostname: found.clientMind.hostname,
     },

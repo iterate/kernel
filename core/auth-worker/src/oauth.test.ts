@@ -15,6 +15,7 @@ import {
   type GrantProps,
   identityResourceOf,
   mindHostResourceOf,
+  mindOfToken,
   oauthHelpers,
   TOKEN_ENDPOINT,
   tokenEndpointResponse,
@@ -656,4 +657,15 @@ test("fixed origin client completes PKCE code exchange & refresh without /oauth2
     );
     expect(badRes.status).toBe(400);
   }
+});
+
+test("a meld token names its mind by the id that the mind proved, not by its hostname's simple id", async () => {
+  const stack = stackOf();
+  // a mind that publishes a signed log: its id is no hash of its hostname
+  const clientMind = { id: "d2".repeat(32), hostname: "iterate.signed.test", for: "meld" } as const;
+  const { answer } = await exchanged(stack, API, { ...owner, clientMind });
+  const { access_token: token } = TokenAnswer.parse(await answer.json());
+  expect(await mindOfToken(stack, token)).toMatchObject({
+    principal: { actor: clientMind.id, kind: "mind", hostname: clientMind.hostname },
+  });
 });
