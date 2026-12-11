@@ -97,7 +97,10 @@ signs nothing, so adding a member or a key still asks for a passkey. Signing in 
 a passkey: the first one ends that, for good. Until then its pages offer no passkey: the sign-in
 page has Cloudflare's way alone, and the keys page adds none (a new passkey is confirmed with one
 the person already has, and nobody has one).
-`iterate deploy --dev-mind` sets it for a new mind.
+`iterate deploy --dev-mind` sets it for a new mind. The account's operator (whoever deploys it)
+enters any mind, a dev mind too, with no person's sign-in: `iterate installer --domain <zone> --out
+<file>` writes a token that acts there as a member with no address for up to two hours
+(core/auth-worker/src/installer.ts): for the API, the MCP server, and a repo's own git token.
 
 Every Worker of the stack keeps every log line and, by default, every trace in Cloudflare's own
 Workers Logs. `"telemetry": { "traceSampling": 0.1 }` keeps the trace of one request in ten (from 0
