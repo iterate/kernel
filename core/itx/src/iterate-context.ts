@@ -233,6 +233,7 @@ export class IterateContextRpcTarget extends RpcTarget {
       this.#detachAnswers ? itxAnswerDetachedFromSession(result, itxExpression, args) : result,
       (expression) => this.invoke(expression),
     );
+    if (result instanceof NativeRpcStub) return handle;
     const lent = facetLineOf(result);
     if (!lent) return handle;
     return linedFacetHandle(lent, {

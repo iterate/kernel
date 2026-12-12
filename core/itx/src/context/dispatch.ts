@@ -134,6 +134,9 @@ export function itxAnswerDetachedFromSession(
     };
   };
   if (holdsRpcSession(result)) {
+    // Authentication hands out one live capability. Replaying the call would mint another.
+    const last = normalizedItxExpression(call).at(-1);
+    if (Array.isArray(last) && last[0] === "authenticate") return result;
     releaseRpcSessions([result]);
     return reference();
   }
