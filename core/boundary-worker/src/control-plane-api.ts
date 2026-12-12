@@ -60,21 +60,22 @@ export const SESSION_ENDS = {
   broken: { code: 1011, reason: "the session broke: connect again" },
 } as const;
 
-/** The socket as capnweb sees it: its frames until the session's end, and no end. The session ends where `end`
- *  disposes it, so a page that gave its line up as dead, or whose sign-in ended, keeps every handle until the mind
- *  has ended its lends as drops: a handle that capnweb let go at the socket's close, or at a frame after the end
- *  (the page's own abort), would end its lend as a goodbye first. */
-function capnwebsSideOf(server: InstanceType<typeof WebSocketPair>[1], ended: () => boolean): WebSocket {
+/** The socket as capnweb sees it: its frames until the session's end, and no close of its own. The session ends
+ *  where `end` disposes it, so a page that gave its line up as dead, or whose sign-in ended, keeps every handle until
+ *  the mind has ended its lends as drops: a handle that capnweb let go at the socket's close, or at a frame after the
+ *  end (the page's own abort), would end its lend as a goodbye first. capnweb's close at its abort is the session's
+ *  end, so the socket is closed once: by `end`. */
+function capnwebsSideOf(server: InstanceType<typeof WebSocketPair>[1], session: ApiSession): WebSocket {
   return {
     get readyState() {
       return server.readyState;
     },
     send: (data: string | ArrayBuffer) => server.send(data),
-    close: (code?: number, reason?: string) => server.close(code, reason),
+    close: () => session.end("broken"),
     addEventListener: (type: string, listener: EventListener) => {
       if (type === "message")
         server.addEventListener(type, (event) => {
-          if (!ended()) listener(event);
+          if (session.isOpen()) listener(event);
         });
     },
   } as unknown as WebSocket;
@@ -130,7 +131,7 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
   const unauthenticated = () => setTimeout(() => end("unauthenticated"), 10_000);
   let timer = unauthenticated();
   const session = newWebSocketRpcSession(
-    capnwebsSideOf(server, () => over),
+    capnwebsSideOf(server, ours),
     new ControlPlaneRpcTarget({
       headers: request.headers,
       auth: host.auth,

@@ -364,6 +364,24 @@ test("a session whose sign-in ends is closed 1008 and ends in the mind as a drop
   await vi.waitFor(() => expect(stack.ends).toEqual(["dropped", "disposed", "handle disposed"]));
 });
 
+// A second close frame is a fault at the page: Chrome logs "Close received after close".
+test("the boundary closes the socket once, however its session ends", async () => {
+  for (const end of [
+    (socket: WebSocket) => socket.close(1000, "the page's close"),
+    (socket: WebSocket) => socket.close(4003, "the page gives its line up"),
+    undefined,
+  ]) {
+    const stack = stackOf(end ? {} : { tokenEndsInMs: 300 });
+    const { api, socket } = stack.dial();
+    const close = vi.spyOn(Object.getPrototypeOf(socket) as WebSocket, "close");
+    await (api.authenticate(MEMBER).mind as unknown as { subscribe(): Promise<unknown> }).subscribe();
+    end?.(socket);
+    await vi.waitFor(() => expect(stack.ends).toContain("handle disposed"));
+    expect(close.mock.contexts.filter((half) => half !== socket)).toHaveLength(1);
+    close.mockRestore();
+  }
+});
+
 function stackOf(options: { member?: boolean; tokenEndsInMs?: number } = {}) {
   const asked: string[][] = [];
   const fetched: string[] = [];
