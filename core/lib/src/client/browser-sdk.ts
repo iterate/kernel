@@ -462,6 +462,20 @@ export async function getToken(opts: Omit<EnsureTokenOptions, "interactive"> = {
   return res?.token || null;
 }
 
+// A token that the mind refused is never sent again: it is dropped, and the sign-in's refresh_token
+// (when it has one) asks for a new one. It answers the new token, or null when the sign-in is over.
+async function renewRefusedToken(opts: Omit<EnsureTokenOptions, "interactive"> = {}): Promise<string | null> {
+  const { storage, flowStorage } = envOf(opts);
+  const cleanOrigin = cleanOriginOf(opts.controlPlaneOrigin);
+  const resource = opts.resource || pageOriginOf(opts.locationObj ?? defaultLoc());
+  const scope = opts.scope ?? "identity";
+  const cached = readStoredToken(cleanOrigin, resource, storage, flowStorage, scope);
+  const kept = cached?.refresh_token ? { ...cached, access_token: undefined, expires_at: 0 } : null;
+  writeStoredToken(cleanOrigin, resource, kept, storage, flowStorage, scope);
+  if (!kept) return null;
+  return getToken({ ...opts, controlPlaneOrigin: cleanOrigin, resource, scope }).catch(() => null);
+}
+
 export async function getUser(opts: Omit<EnsureTokenOptions, "interactive"> = {}): Promise<UserInfo | null> {
   const { storage, flowStorage, fetchImpl, loc, hist } = envOf(opts);
   const cleanOrigin = cleanOriginOf(opts.controlPlaneOrigin);
@@ -603,17 +617,7 @@ function installGlobalIterateFacade() {
         }
         if (opts.token) return false;
         if (!lastUsedToken) { if (reauthAttempted) return false; reauthAttempted = true; return true; }
-        const storage = defaultLocal(), origin = pageOriginOf(defaultLoc());
-        if (effectiveCpOrigin && storage && origin) {
-          const tKey = tokenKey(cleanOriginOf(effectiveCpOrigin), origin);
-          const cached = readJson<StoredToken>(storage, tKey);
-          if (cached?.refresh_token) {
-            writeJson(storage, tKey, { ...cached, expires_at: 0 });
-            return Boolean(await getToken({ controlPlaneOrigin: effectiveCpOrigin }).catch(() => null));
-          }
-          writeJson(storage, tKey, null);
-        }
-        return false;
+        return Boolean(effectiveCpOrigin && defaultLoc() && await renewRefusedToken({ controlPlaneOrigin: effectiveCpOrigin }));
       }),
     });
     if (myGen !== connectGen) {
@@ -749,16 +753,10 @@ function installGlobalIterateFacade() {
         }
         return { kind: "signed-out" as const, signIn, error: authError };
       }
-      let currentToken = token;
-      const refresh = async () => {
-        const next = await ensureApiToken({ controlPlaneOrigin: cp, resource, scope: "iterate", interactive: false }).catch(() => null);
-        if (next?.token) currentToken = next.token;
-        return next?.token;
-      };
       const { caps, controller } = await facade.connect({
         url: wsUrl,
-        resolveToken: async () => (await refresh()) ?? currentToken,
-        onAuthEnded: async () => Boolean(await refresh()),
+        resolveToken: async () => (await getToken({ controlPlaneOrigin: cp, resource, scope: "iterate" }).catch(() => null)) ?? undefined,
+        onAuthEnded: async () => Boolean(await renewRefusedToken({ controlPlaneOrigin: cp, resource, scope: "iterate" })),
       });
       return { kind: "member" as const, mind: caps.mind, controller, returnTo, signIn };
     },
