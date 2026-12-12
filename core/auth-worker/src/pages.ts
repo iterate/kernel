@@ -1,7 +1,7 @@
 import type { ConsentDescription } from "@cloudflare/workers-oauth-provider";
 import { PLAIN_PAGE_ICON_SRC, plainPageCssHash, standalonePage } from "iterate/standalone-page";
 import { type AskingApp, appTile } from "./asking-app.ts";
-import { clientTile, knownMarkOf, shownLogoOf } from "./client-mark.ts";
+import { clientTile, shownLogoOf } from "./client-mark.ts";
 import type { MindMark } from "./mind-mark.ts";
 import { text } from "./util.ts";
 
@@ -331,7 +331,7 @@ export function consentPage(input: {
   return page(
     {
       title: `Allow ${details.clientName}?`,
-      asker: knownMarkOf(client) || shownLogoOf(details) ? clientTile(client) : undefined,
+      asker: clientTile(client),
       mindMark: input.mindMark,
       centered: true,
       imageOrigin: shownLogoOf(details)?.origin,

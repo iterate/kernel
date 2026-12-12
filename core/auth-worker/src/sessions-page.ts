@@ -1,5 +1,6 @@
 import { AccountFacts } from "./account-facts.ts";
 import { clientsWithAccess, endFields, endsOf, logoOriginsOf, pastTimeTag } from "./access-list.ts";
+import { CHROME_SVG } from "./client-mark.ts";
 import {
   endSessions,
   liveSessionsOf,
@@ -246,7 +247,7 @@ const SYSTEMS: { pattern: RegExp; name: string; device?: DeviceKind }[] = [
 
 // Inline SVGs because the page's CSP allows no outside image (`pages.ts`).
 const BROWSER_SVGS: Record<BrowserKey | DeviceKind | "unknown", string> = {
-  chrome: `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path fill="#EA4335" d="M3.64 6.52A10 10 0 0 1 20.93 7.5H12A4.5 4.5 0 0 0 8.1 14.25Z"/><path fill="#FBBC05" d="M20.93 7.5A10 10 0 0 1 11.43 21.98L15.9 14.25A4.5 4.5 0 0 0 12 7.5Z"/><path fill="#34A853" d="M11.43 21.98A10 10 0 0 1 3.64 6.52L8.1 14.25A4.5 4.5 0 0 0 15.9 14.25Z"/><circle cx="12" cy="12" r="3.4" fill="#4285F4"/></svg>`,
+  chrome: CHROME_SVG,
   safari: `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="12" r="10" fill="#006CFF"/><path stroke="#fff" stroke-opacity=".55" stroke-width="1.25" stroke-linecap="round" d="M12 3.5v1.6M12 18.9v1.6M3.5 12h1.6M18.9 12h1.6"/><polygon fill="#FF453A" points="17.3,6.7 13.5,13.5 10.5,10.5"/><polygon fill="#fff" points="6.7,17.3 10.5,10.5 13.5,13.5"/></svg>`,
   firefox: `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><circle cx="12.2" cy="12.6" r="5.8" fill="#7542E5"/><path fill="#FF7139" d="M19.6 6.2A9.8 9.8 0 0 0 14.8 3c.5 1.1.6 2.3.2 3.4a4.2 4.2 0 0 0-3.3-1.6c-2.3 0-4.2 1.8-4.3 4.1-1-.4-1.8-1.2-2.1-2.2A9.9 9.9 0 0 0 2.2 13c0 5.4 4.4 9.5 9.8 9.5s9.8-4.3 9.8-9.7c0-2.4-.8-4.7-2.2-6.6m-7.4 11.4a4.3 4.3 0 0 1-4.3-4.3c0-1.6.9-3 2.3-3.7-.2 1.5.7 2.9 2.2 3.2 1.2.3 2.5-.3 3.1-1.4.7 1.1.8 2.5.2 3.7a4 4 0 0 1-3.5 2.5"/><path fill="#FFBD4F" d="M19.6 6.2c-1-1.3-2.5-2.4-4.8-3.2.5 1.1.6 2.3.2 3.4 1.5.3 2.8 1.3 3.4 2.8.4 1 .5 2.2.2 3.3 1.4-2 .9-4.6-1-6.3z"/></svg>`,
   edge: `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path fill="#0078D4" d="M12 2C6.48 2 2 6.48 2 12c0 1.9.53 3.68 1.45 5.2C3.1 12.6 6.5 8.6 11.2 8.6c2.6 0 4.5 1.35 4.5 3.15 0 1.35-1.05 2.35-2.65 2.35-1.2 0-2.25-.55-2.75-1.4-.35 2.15 1.3 4.05 3.85 4.05 4.35 0 7.85-2.65 7.85-6.55C22 5.75 17.52 2 12 2"/><path fill="#14B8A6" d="M3.45 17.2A9.96 9.96 0 0 0 12 22c3.95 0 7.36-2.28 8.98-5.6-1.58 1.35-3.73 2.05-6.08 1.85-4.15-.35-6.9-3.4-6.4-6.95.32-2.25 2.2-3.95 4.7-4.2A7.9 7.9 0 0 0 10.6 6.6c-4.55 0-7.65 3.9-7.15 10.6"/></svg>`,
