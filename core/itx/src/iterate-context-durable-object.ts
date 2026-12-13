@@ -28,7 +28,7 @@ import type {
   StreamPage,
   SubscriptionListEntry,
 } from "iterate/api";
-import { RunRequested, type RunSettlement } from "iterate/stream/run";
+import { RunRequested, type RunOrigin, type RunSettlement } from "iterate/stream/run";
 import { failureKind, isPlatformFailureKind, logPlatformFailure } from "iterate/platform-retry";
 import { causeOfDelivery, causeOfFiring, deepestCause, newChain, parseCause, type Cause } from "./cause.ts";
 import {
@@ -814,7 +814,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
 
   async #executeRun(
     requestOffset: number,
-    { code, turn: claimedTurn, session: claimedSession }: RunRequested,
+    { code, turn: claimedTurn, session: claimedSession, origin, environment }: RunRequested,
     requester: Requester | undefined,
   ): Promise<void> {
     const cause = this.#stream.coreReducedState.scriptRuns[requestOffset]?.cause;
@@ -850,7 +850,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         ? await runSettlementOf(
             scriptCause().then((cause) =>
               this.#callerStorage.run({ principal: null, cause }, () =>
-                this.#scriptExecution(code),
+                this.#scriptExecution(code, origin, environment),
               ),
             ),
           )
@@ -888,17 +888,19 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   }
 
   // What `itx.run(code)` resolves to here: a table that names no run runs the script here.
-  #resolvedRun(code: string): ItxExpression {
+  #resolvedRun(code: string, options?: Pick<RunRequested, "origin" | "environment">): ItxExpression {
     try {
-      return this.#itxExpressionResolver.resolve(["itx", ["run", code]]).at(-1)!;
+      const call: ItxExpression = options ? ["itx", ["run", code, options]] : ["itx", ["run", code]];
+      return this.#itxExpressionResolver.resolve(call).at(-1)!;
     } catch (error) {
       if (errorCode(error) !== "NO_ITX_EXPRESSION_MATCH") throw error;
       return ["itx", "builtins", ["run", code]];
     }
   }
 
-  async #scriptExecution(code: string): Promise<unknown> {
-    const resolvedRun = this.#resolvedRun(code);
+  async #scriptExecution(code: string, origin?: RunOrigin, environment?: number): Promise<unknown> {
+    const options = origin || environment !== undefined ? { origin, environment } : undefined;
+    const resolvedRun = this.#resolvedRun(code, options);
     const path = this.#durableObjectAddress.path;
     const redirect = runContextOf(path, resolvedRun) === path ? undefined : resolvedRun;
     if (!redirect) {
@@ -907,7 +909,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         onBehalfOf: this.#caller.cause?.onBehalfOf,
       };
       return this.#callerStorage.run({ ...this.#caller, cause }, () =>
-        executeScript(this.#libraryItx, code),
+        executeScript(this.#libraryItx, code, origin),
       );
     }
     const answer = await this.#itxExpressionResolver.invoke(redirect);

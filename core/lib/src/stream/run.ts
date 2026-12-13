@@ -1,5 +1,12 @@
 import { z } from "zod";
 
+/** Opaque provenance supplied by the caller; the kernel preserves it without interpreting it. */
+export const RunOrigin = z.object({
+  offset: z.number().int().positive(),
+  partIndex: z.number().int().nonnegative().optional(),
+}).catchall(z.unknown());
+export type RunOrigin = z.infer<typeof RunOrigin>;
+
 export const RunRequested = z.object({
   code: z.string().min(1),
   turn: z
@@ -10,6 +17,8 @@ export const RunRequested = z.object({
     .string()
     .regex(/^\/[^@]+$/)
     .optional(),
+  origin: RunOrigin.optional(),
+  environment: z.number().int().nonnegative().optional(),
 });
 export type RunRequested = z.infer<typeof RunRequested>;
 const RunFailureKind = z.enum(["runtime", "deadline", "interrupted"]);

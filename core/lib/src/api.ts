@@ -28,6 +28,7 @@ import type { ActRule, WaitingApprovals } from "./acts.ts";
 import type { Principal } from "./principal.ts";
 import type { Envelope } from "./signed.ts";
 import type { StreamEvent, StreamEventInput } from "./stream/processor.ts";
+import type { RunRequested } from "./stream/run.ts";
 
 export interface StreamPage {
   events: StreamEvent[];
@@ -1160,7 +1161,9 @@ export interface IterateContextApi {
       device?: true;
     },
   ): Promise<{ [Symbol.dispose](): void; lendEnded(): Promise<string> }>;
-  run(script: string, options?: { turn?: string; session?: string }): Promise<unknown>;
+  /** The raw function receives (itx, origin) when the caller supplies provenance.
+   *  Origin and environment are caller data, never proof of identity. */
+  run(script: string, options?: Omit<RunRequested, "code">): Promise<unknown>;
   repos: EntityCollectionApi<RepoHandle>;
   container: ContainerRootApi;
   ai: ItxAiApi;

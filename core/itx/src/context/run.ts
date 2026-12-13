@@ -6,6 +6,7 @@ import {
   RUN_DEADLINE_MS,
   RunFailure,
   RunRequested,
+  type RunOrigin,
   type RunSettled,
   type RunSettlement,
 } from "iterate/stream/run";
@@ -17,18 +18,19 @@ export type WaitForEventAt = (
   givenUp: AbortSignal,
 ) => Promise<StreamEvent>;
 
-function runScriptModule(script: string) {
+/** Pure worker source for a raw script. Origin travels as the RPC argument, never embedded in code. */
+export function runScriptModule(script: string) {
   return {
     "package.json": '{"main":"worker.js"}',
     "worker.js": [
-      "export default ({ getItx }) => ({ run: () => run(getItx) });",
+      "export default ({ getItx }) => ({ run: (origin) => run(getItx, origin) });",
       `const script =\n${script}\n;`,
-      "async function run(getItx) {",
+      "async function run(getItx, origin) {",
       "  let deadline;",
       "  try {",
       "    using itx = getItx();",
       "    const value = await Promise.race([",
-      "      script(itx),",
+      "      origin === undefined ? script(itx) : script(itx, origin),",
       "      new Promise((_, reject) => {",
       `        deadline = setTimeout(() => reject(new Error("itx.run: the script did not finish within ${RUN_DEADLINE_MS / 60_000} minutes")), ${RUN_DEADLINE_MS});`,
       "      }),",
@@ -44,11 +46,11 @@ function runScriptModule(script: string) {
   };
 }
 
-export async function executeScript(itx: LibraryItx, code: string): Promise<unknown> {
+export async function executeScript(itx: LibraryItx, code: string, origin?: RunOrigin): Promise<unknown> {
   const worker = (await itx.builtins.workers.get({ source: runScriptModule(code) })) as unknown as {
-    run(): Promise<unknown>;
+    run(origin?: RunOrigin): Promise<unknown>;
   };
-  return worker.run();
+  return worker.run(origin);
 }
 
 export async function runSettlementOf(execution: Promise<unknown>): Promise<RunSettlement> {
@@ -105,12 +107,11 @@ export async function requestScriptRun(
 ): Promise<ScriptRunRequested> {
   if (typeof script !== "string" || !script.trim())
     throw new Error("itx.run(script): script is the text of a function, `async (itx) => { … }`");
-  const asked = RunRequested.safeParse({ code: script, ...(typeof options === "object" && options),
-  });
+  const asked = RunRequested.safeParse({ ...(typeof options === "object" && options), code: script });
   if (!asked.success)
     throw codedError(
       "INVALID_INPUT",
-      'itx.run(script, { turn, session }): turn names one event, "<context path>@<offset>", and session one context, "<context path>"',
+      'itx.run: turn names one event ("<path>@<offset>"), session a context, origin a record with a positive offset and environment a nonnegative offset',
     );
   const [requested] = await itx.builtins.append({
     type: "events.iterate.com/itx/run-requested",
