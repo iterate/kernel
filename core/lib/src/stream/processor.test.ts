@@ -137,6 +137,52 @@ test("version bump re-reduces via reduce only — effects never re-run", async (
 
 // ── emit rules + idempotency ──
 
+test("memory stream validates an idempotent batch before committing any of it", () => {
+  const mem = memoryStream();
+  commit(mem, { type: "old", payload: { value: 1 }, idempotencyKey: "already-there" });
+
+  expect(() =>
+    commit(
+      mem,
+      { type: "would-have-been-first" },
+      { type: "old", payload: { value: 2 }, idempotencyKey: "already-there" },
+    ),
+  ).toThrow(/already names a different event/);
+
+  // The failed later item has not left an earlier sibling, an assigned offset,
+  // or a push behind.  The next real commit is exactly offset 2.
+  expect(mem.events.map((event) => [event.offset, event.type])).toEqual([[1, "old"]]);
+  expect(mem.pushedEvents.map((event) => [event.offset, event.type])).toEqual([[1, "old"]]);
+  expect(commit(mem, { type: "after-conflict" })[0]).toMatchObject({ offset: 2 });
+});
+
+test("memory stream returns dedup echoes without delivering them again", async () => {
+  const { processor, ...mem } = setup();
+  const [first] = commit(mem, {
+    type: "events.iterate.com/test/counter-ticked",
+    idempotencyKey: "tick:one",
+  });
+  await settle();
+
+  const [echo, second] = commit(
+    mem,
+    { type: "events.iterate.com/test/counter-ticked", idempotencyKey: "tick:one" },
+    { type: "events.iterate.com/test/counter-ticked", idempotencyKey: "tick:two" },
+  );
+  await settle();
+
+  expect(echo).toBe(first);
+  // The first reduce also emitted its ephemeral live-state patch at offset 2.
+  // The echoed durable event has not become another processor delivery.
+  expect(second).toMatchObject({ offset: 3 });
+  expect(processor.trace.filter((entry) => entry.startsWith("start "))).toEqual(["start 1", "start 3"]);
+  expect(
+    mem.pushedEvents
+      .filter((event) => event.type === "events.iterate.com/test/counter-ticked")
+      .map((event) => event.offset),
+  ).toEqual([1, 3]);
+});
+
 test("undeclared emit throws", async () => {
   const mem = memoryStream();
   const Contract = defineProcessorContract({

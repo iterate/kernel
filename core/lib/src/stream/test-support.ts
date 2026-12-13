@@ -74,11 +74,21 @@ export function memoryStream(path = "/") {
     },
     append: (...events: StreamEventInput[]) => {
       const scannedAfterOffset = maxAssigned;
-      const committedEvents = events.map((event) => {
+      // Match Stream.append: validate the whole batch before touching either the
+      // log or the assigned offset.  An echo is returned to the caller, but it
+      // is not a fresh commit and must never be pushed to processors again.
+      const batchKeys = new Map<string, StreamEvent>();
+      const committedEvents: StreamEvent[] = [];
+      const freshEvents: StreamEvent[] = [];
+      let throughOffset = maxAssigned;
+      for (const event of events) {
         if (event.idempotencyKey) {
-          const existingEvent = eventsByIdempotencyKey.get(event.idempotencyKey);
+          const existingEvent = batchKeys.get(event.idempotencyKey) ?? eventsByIdempotencyKey.get(event.idempotencyKey);
           if (existingEvent) {
-            if (sameIdempotentEvent(existingEvent, event)) return existingEvent;
+            if (sameIdempotentEvent(existingEvent, event)) {
+              committedEvents.push(existingEvent);
+              continue;
+            }
             throw codedError(
               "IDEMPOTENCY_CONFLICT",
               idempotencyConflictMessage(event.idempotencyKey, existingEvent.offset),
@@ -86,26 +96,32 @@ export function memoryStream(path = "/") {
             );
           }
         }
-        maxAssigned += 1;
+        throughOffset += 1;
         const committedEvent: StreamEvent = {
           ...event,
-          offset: maxAssigned,
+          offset: throughOffset,
           createdAt: new Date(0).toISOString(),
           path,
           source: { ...event.source, origin: event.source?.origin || path },
         };
-        if (!event.ephemeral) {
+        if (event.idempotencyKey) batchKeys.set(event.idempotencyKey, committedEvent);
+        committedEvents.push(committedEvent);
+        freshEvents.push(committedEvent);
+      }
+      if (freshEvents.length === 0) return committedEvents;
+      maxAssigned = throughOffset;
+      for (const committedEvent of freshEvents) {
+        if (!committedEvent.ephemeral) {
           durableEvents.push(committedEvent);
-          if (event.idempotencyKey)
-            eventsByIdempotencyKey.set(event.idempotencyKey, committedEvent);
+          if (committedEvent.idempotencyKey)
+            eventsByIdempotencyKey.set(committedEvent.idempotencyKey, committedEvent);
         }
-        return committedEvent;
-      });
-      pushedEvents.push(...committedEvents);
+      }
+      pushedEvents.push(...freshEvents);
       if (maxAssigned > scannedAfterOffset) {
         const scannedOffsetRange = { after: scannedAfterOffset, through: maxAssigned };
         for (const engine of engines)
-          void engine.processEventBatch(committedEvents, scannedOffsetRange).catch(() => {});
+          void engine.processEventBatch(freshEvents, scannedOffsetRange).catch(() => {});
       }
       return committedEvents;
     },
