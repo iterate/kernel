@@ -580,6 +580,11 @@ export function mindNamesOf(who: { mindId?: string; mindSlug?: string }): {
   };
 }
 
+export function deviceOfLend(path: string, rpcStubKey: string): string | null {
+  if (path !== "/" || !/^itx(\.[a-zA-Z][a-zA-Z0-9]*)+$/.test(rpcStubKey)) return null;
+  return `/devices/${rpcStubKey.slice("itx.".length)}`;
+}
+
 export const ITX_SILENCE = { checkEveryMs: 10_000, silentMs: 20_000, answerWithinMs: 10_000 } as const;
 
 /** The close codes by which a page gives up a line it found dead, to dial another at once. The kernel ends that

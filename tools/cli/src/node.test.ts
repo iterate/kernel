@@ -23,6 +23,7 @@ let server: WebSocketServer;
 let SocketHere: typeof WebSocket;
 const authenticated: string[] = [];
 const sockets: WebSocket[] = [];
+let probe: () => Promise<true>;
 
 beforeEach(async () => {
   vi.stubEnv("XDG_CONFIG_HOME", mkdtempSync(join(tmpdir(), "iterate-cli-")));
@@ -51,7 +52,10 @@ beforeEach(async () => {
         return true;
       }
     }
-    newWebSocketRpcSession(socket as unknown as globalThis.WebSocket, new Root());
+    const peer = newWebSocketRpcSession<{ itxLivenessProbe(): true }>(
+      socket as unknown as globalThis.WebSocket, new Root(),
+    );
+    probe = async () => await peer.itxLivenessProbe();
   });
   await new Promise((resolve) => server.once("listening", resolve));
   const { port } = server.address() as { port: number };
@@ -95,6 +99,7 @@ test("a connection whose sign-in ends (1008) renews its token by the stored sess
 test("a fixed token is not renewed: its end is the connection's end", async () => {
   using connection = await connectMind({ address, token: "fixed", WebSocketImpl: SocketHere });
   expect(await connection.itx.whoami()).toEqual({ token: "fixed" });
+  expect(await probe()).toBe(true);
   sockets[0]!.close(1008, "the sign-in for this session ended: authenticate again");
   expect((await connection.closed).code).toBe(1008);
   expect(authenticated).toEqual(["fixed"]);

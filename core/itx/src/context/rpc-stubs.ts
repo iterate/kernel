@@ -63,10 +63,7 @@ export const LEND_CONNECTED = "events.iterate.com/devices/lend-connected";
 export const LEND_ENDED = "events.iterate.com/devices/lend-ended";
 export type LendEndReason = "closed" | "dropped" | "lost";
 
-export function deviceOfLend(path: string, rpcStubKey: string): string | null {
-  if (path !== "/" || !/^itx(\.[a-zA-Z][a-zA-Z0-9]*)+$/.test(rpcStubKey)) return null;
-  return `/devices/${rpcStubKey.slice("itx.".length)}`;
-}
+export { deviceOfLend } from "iterate/lib";
 export type LenderStamp = Pick<Caller, "principal" | "grant" | "via" | "onBehalfOf">;
 const LenderStampHeader = z.object({
   principal: MemberPrincipal.nullable(),

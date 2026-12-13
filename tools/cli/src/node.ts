@@ -8,7 +8,7 @@
 // refreshes it. A token handed in, or ITERATE_MIND_TOKEN, replaces all of that and is used as it
 // stands.
 import { hostname } from "node:os";
-import type { RpcStub } from "capnweb";
+import { type RpcStub, RpcTarget } from "capnweb";
 import { ResponseBodyError } from "oauth4webapi";
 import WebSocket from "ws";
 import type { ControlPlaneApi, IterateContextApi } from "iterate/api";
@@ -190,6 +190,12 @@ const endsWithin = (session: StoredSession, ms: number) => {
   return Number.isFinite(expiresAt) && expiresAt <= Date.now() + ms;
 };
 
+class ApiPeer extends RpcTarget {
+  itxLivenessProbe() {
+    return true;
+  }
+}
+
 /** The mind's root context, as capnweb hands it: pipelined, and disposable. */
 export type MindItx = RpcStub<IterateContextApi>;
 
@@ -261,6 +267,7 @@ export async function connectMind(input: {
   const closed = new Promise<{ code: number; reason: string }>((resolve) => (end = resolve));
   const controller = createReconnectingRpcSession({
     url: resource.replace(/^http/, "ws"),
+    localMain: new ApiPeer(),
     WebSocketImpl: SessionSocket as unknown as NonNullable<ReconnectingRpcOptions["WebSocketImpl"]>,
     enter: (rpc) => {
       const authenticating = (rpc as RpcStub<ControlPlaneApi>).authenticate(token);

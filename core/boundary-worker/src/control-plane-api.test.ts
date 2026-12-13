@@ -9,7 +9,7 @@ import {
   WebSocketPair,
 } from "capnweb";
 import type { ControlPlaneApi } from "iterate/api";
-import type { ApiCaller, AuthService } from "iterate/workers";
+import type { ApiCaller, AuthService, MetricPoint, MindTarget } from "iterate/workers";
 import { expect, test, vi } from "vitest";
 import { controlPlaneApiResponse } from "./control-plane-api.ts";
 
@@ -327,6 +327,61 @@ test("a page's liveness probe is answered at the socket's own end: no auth Worke
   expect(stack.apis).toHaveLength(1);
 });
 
+test("a busy device and a quiet peer without an actor share the API's link sampling", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  try {
+    const stack = stackOf({ metrics: true });
+    let replies = 0;
+    class Actor extends RpcTarget {
+      itxLivenessProbe() {
+        replies++;
+        return true;
+      }
+    }
+    const device = stack.dial({}, new Actor());
+    const key = "itx.clients.note";
+    const itx = device.api.authenticate(MEMBER).mind.cd("/");
+    await itx.provide(["itx", "clients", "note"], new Actor() as never, { device: true });
+    const legacy = stack.dial();
+    await legacy.api.authenticate(MEMBER).mind.whoami();
+    await vi.advanceTimersByTimeAsync(15_000);
+    await itx.whoami();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(stack.points).toHaveLength(2);
+    const [first, second] = stack.points;
+    expect(first!.blobs).toEqual(["api.link", "/devices/clients.note", key, expect.any(String), "ok", "open"]);
+    expect(second!.blobs).toEqual(["api.link", "/", "", expect.any(String), "rpc-error", "open"]);
+    expect(second!.blobs![3]).not.toBe(first!.blobs![3]);
+    expect(stack.observed[0]).toMatchObject(["/devices/clients.note", [{
+      type: "events.iterate.com/itx/link-measured", ephemeral: true,
+      payload: { connectionId: first!.blobs![3], rpcStubKey: key, measuredAt: Date.now(), elapsedMs: 20_000 },
+    }]]);
+    for (const point of stack.points) {
+      const d = point.doubles!;
+      expect(d[4]).toBeGreaterThan(0);
+      expect(d[5]).toBeGreaterThan(0);
+      expect(d[1]).toBe(d[8]! * 8 / 20_000);
+      expect(d[2]).toBe(d[9]! * 8 / 20_000);
+    }
+    await vi.advanceTimersByTimeAsync(45_000);
+    await itx.whoami();
+    await legacy.api.itxLivenessProbe();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(stack.points).toHaveLength(8);
+    // The device stayed active. Heartbeats alone never wake the mind.
+    expect(stack.observed.map(([path]) => path)).toEqual(["/devices/clients.note", "/", "/devices/clients.note"]);
+    expect(replies).toBe(5);
+    expect(JSON.stringify([stack.observed, stack.points])).not.toContain(MEMBER);
+    expect(stack.apis).toHaveLength(2);
+    device.socket.close(1000);
+    legacy.socket.close(1000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(stack.points).toHaveLength(8);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 class Handle extends RpcTarget {
   readonly #disposed: () => void;
   constructor(disposed: () => void) {
@@ -382,7 +437,14 @@ test("the boundary closes the socket once, however its session ends", async () =
   }
 });
 
-function stackOf(options: { member?: boolean; tokenEndsInMs?: number } = {}) {
+function stackOf(options: { member?: boolean; tokenEndsInMs?: number; metrics?: boolean } = {}) {
+  const points: MetricPoint[] = [];
+  const observed: Parameters<MindTarget["append"]>[] = [];
+  const telemetry = {
+    async writeMetrics(batch: MetricPoint[]) {
+      points.push(...batch);
+    },
+  };
   const asked: string[][] = [];
   const fetched: string[] = [];
   const cookies: (string | null)[] = [];
@@ -496,9 +558,13 @@ function stackOf(options: { member?: boolean; tokenEndsInMs?: number } = {}) {
             endsAt: anonymousEndsAt,
           }
         : null,
+    async append(...args: Parameters<MindTarget["append"]>) {
+      observed.push(args);
+    },
     api: async (who: ApiCaller) => {
       apis.push(who);
       return Object.assign(mindOf(lends), {
+        sessionLives: () => true,
         subscribe: () => new Handle(() => void ends.push("handle disposed")),
         // Workers RPC answers a call later, and lets a stub go at once: the mind runs the drop a turn later
         sessionDropped: async () => {
@@ -523,11 +589,14 @@ function stackOf(options: { member?: boolean; tokenEndsInMs?: number } = {}) {
     lends,
     anonymousEndsAt,
     tokenEndsAt: tokenEndsAt * 1000,
-    dial(headers: Record<string, string> = {}) {
+    points,
+    observed,
+    dial(headers: Record<string, string> = {}, local?: RpcTarget) {
       const answer = controlPlaneApiResponse(
         new Request(`${CONTROL_PLANE}/api`, { headers: { upgrade: "websocket", ...headers } }),
         {
           auth,
+          telemetry: options.metrics ? telemetry : undefined,
           config: {
             mindId: MIND_ID,
             controlPlaneHostname: "iterate.example.com",
@@ -538,7 +607,7 @@ function stackOf(options: { member?: boolean; tokenEndsInMs?: number } = {}) {
       );
       const socket = (answer as unknown as { webSocket: WebSocket }).webSocket;
       socket.accept();
-      return { api: newWebSocketRpcSession<ControlPlaneApi>(socket), socket };
+      return { api: newWebSocketRpcSession<ControlPlaneApi>(socket, local), socket };
     },
   };
 }

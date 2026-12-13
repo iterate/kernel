@@ -76,6 +76,7 @@ export async function boundaryResponse(
     if (!isWebSocketUpgrade(request) || !request.headers.has(MIND_PROVIDE_EXTERNAL_MIND_HEADER))
       return controlPlaneApiResponse(request, {
         auth: env.AUTH,
+        telemetry: env.TELEMETRY,
         config,
         mind,
         egressGatewayProviders: env.EGRESS_GATEWAY_PROVIDERS,

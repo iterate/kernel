@@ -20,11 +20,13 @@ import { STACK_KEY_PATH } from "iterate/signed";
 import {
   type ApiCaller,
   type AuthService,
+  type TelemetryService,
   type ControlPlaneSession,
   type EgressGatewayProviders,
   MIND_TAKEN_OVER_CLOSE_CODE,
 } from "iterate/workers";
 import { z } from "zod";
+import { ApiLink } from "./api-link.ts";
 import type { MindTransport } from "./http.ts";
 import { type MindApiStub, SessionMind } from "./session-mind.ts";
 import { bearerOf, isWebSocketUpgrade, personOf } from "./stamp.ts";
@@ -35,7 +37,9 @@ type ControlPlaneApiHost = {
   auth: Pick<AuthService, "whoIs" | "browserSession" | "fetch" | "mindOfToken">;
   config: Pick<MindConfig, "controlPlaneHostname" | "topology" | "mindId"> &
     Partial<Pick<MindConfig, "zones">>;
-  mind?: Pick<MindTransport, "api" | "fetch" | "linked" | "verifyTicketSession" | "verifyAnonymousSession">;
+  telemetry?: Pick<TelemetryService, "writeMetrics">;
+  mind?: Pick<MindTransport, "api" | "fetch" | "linked" | "verifyTicketSession" | "verifyAnonymousSession"> &
+    Partial<Pick<MindTransport, "append">>;
   egressGatewayProviders?: Pick<EgressGatewayProviders, "lease">;
   handIn?: (session: ApiSession) => (connect: ConnectStub) => Promise<void>;
   waitUntil?: (work: Promise<unknown>) => void;
@@ -65,17 +69,26 @@ export const SESSION_ENDS = {
  *  the mind has ended its lends as drops: a handle that capnweb let go at the socket's close, or at a frame after the
  *  end (the page's own abort), would end its lend as a goodbye first. capnweb's close at its abort is the session's
  *  end, so the socket is closed once: by `end`. */
-function capnwebsSideOf(server: InstanceType<typeof WebSocketPair>[1], session: ApiSession): WebSocket {
+function capnwebsSideOf(
+  server: InstanceType<typeof WebSocketPair>[1],
+  session: ApiSession,
+  link: () => ApiLink | undefined,
+): WebSocket {
   return {
     get readyState() {
       return server.readyState;
     },
-    send: (data: string | ArrayBuffer) => server.send(data),
+    send(data: string | ArrayBuffer) {
+      server.send(data);
+      link()?.download(data);
+    },
     close: () => session.end("broken"),
     addEventListener: (type: string, listener: EventListener) => {
       if (type === "message")
         server.addEventListener(type, (event) => {
-          if (session.isOpen()) listener(event);
+          if (!session.isOpen()) return;
+          link()?.upload(event.data);
+          listener(event);
         });
     },
   } as unknown as WebSocket;
@@ -90,6 +103,7 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
   const pair = new WebSocketPair();
   const [client, server] = [pair[0], pair[1]];
   server.accept();
+  let link: ApiLink | undefined;
   let over = false;
   let release: ((dropped: boolean) => Promise<void> | void) | undefined;
   let dropped = false;
@@ -100,6 +114,7 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
     over = true;
     clearTimeout(timer);
     silence.stop();
+    link?.sample(true);
     let dropping: Promise<void> | void = undefined;
     // the page's own close is answered at once: only what the mind lets go waits for a drop
     if (!why)
@@ -131,7 +146,7 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
   const unauthenticated = () => setTimeout(() => end("unauthenticated"), 10_000);
   let timer = unauthenticated();
   const session = newWebSocketRpcSession(
-    capnwebsSideOf(server, ours),
+    capnwebsSideOf(server, ours, () => link),
     new ControlPlaneRpcTarget({
       headers: request.headers,
       auth: host.auth,
@@ -143,9 +158,15 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
       refused: () => {
         if (!over) timer = unauthenticated();
       },
+      lent: (key, device) => link?.lent(key, device),
       authenticated: (authenticated) => {
         if (over) return authenticated.release(dropped);
         release = authenticated.release;
+        const telemetry = host.telemetry;
+        if (telemetry) {
+          link = new ApiLink({ telemetry, mind: host.mind, waitUntil: host.waitUntil });
+          void link.probe(ask);
+        }
         if (Number.isFinite(authenticated.endsAt)) {
           timer = setTimeout(
             () => end("credential"),
@@ -156,14 +177,26 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
       mindChanged: () => end("mind"),
       credentialEnded: () => end("credential"),
     }),
+    {
+      onCall({ path }, invoke) {
+        if (path.at(-1) !== "itxLivenessProbe") link?.activity();
+        return invoke();
+      },
+    },
+  );
+  const ask = () => Promise.resolve().then(() =>
+    (session as unknown as RpcStub<{ itxLivenessProbe(): void }>).itxLivenessProbe(),
   );
   const silence = endWhenSilent({
-    probe: () =>
-      void Promise.resolve()
-        .then(() =>
-          (session as unknown as RpcStub<{ itxLivenessProbe(): void }>).itxLivenessProbe(),
-        )
-        .catch(() => {}),
+    active: () => {
+      if (link?.sample()) void link.probe(ask);
+    },
+    probe: () => {
+      if (link) {
+        link.sample();
+        void link.probe(ask);
+      } else void ask().catch(() => {});
+    },
     end: (silentMs) => {
       console.info({ event: "boundary.api-session-silent", silentMs });
       end("silent");
@@ -187,6 +220,7 @@ type RootDeps = Pick<ControlPlaneApiHost, "auth" | "config" | "mind" | "egressGa
   handIn?: (connect: ConnectStub) => Promise<void>;
   authenticating(): void;
   refused(): void;
+  lent(key: string, device: boolean): void;
   authenticated(session: { endsAt: number; release(dropped: boolean): Promise<void> | void }): void;
   mindChanged(): void;
   credentialEnded(): void;
@@ -331,7 +365,7 @@ class ControlPlaneRpcTarget extends RpcTarget {
       }, MIND_ASKED_EVERY_MS);
       const mode = "lender" in who ? "key" : "person" in who ? "person" : "member";
       return {
-        mind: new SessionMind(stub, (request) => mind.fetch(request), mode),
+        mind: new SessionMind(stub, (request) => mind.fetch(request), mode, false, this.#deps.lent),
         release: (dropped: boolean) => {
           clearInterval(asked);
           if (!dropped) return void stub[Symbol.dispose]?.();

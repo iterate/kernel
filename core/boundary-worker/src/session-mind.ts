@@ -6,7 +6,12 @@ import {
   fetchUpgradeLegRequest,
   type LentFetchHolder,
 } from "core-itx/fetch-upgrade";
-import { RESERVED_SEGMENT_NAMES, walkStepsOnRpcStub } from "iterate/expression";
+import {
+  canonicalItxExpressionPrefix,
+  type ItxExpressionInput,
+  RESERVED_SEGMENT_NAMES,
+  walkStepsOnRpcStub,
+} from "iterate/expression";
 import { codedError, loopLimitOf } from "iterate/lib";
 import { isWebSocketUpgrade } from "./stamp.ts";
 
@@ -31,28 +36,38 @@ export class SessionMind extends RpcTarget {
   readonly #fetchInMind: FetchInMind;
   readonly #mode: SessionMindMode;
   readonly #ownsStub: boolean;
+  readonly #lent?: (key: string, device: boolean) => void;
 
   constructor(
     mind: MindApiStub,
     fetchInMind: FetchInMind,
     mode: SessionMindMode,
     ownsStub = false,
+    lent?: (key: string, device: boolean) => void,
   ) {
     super();
     this.#mind = mind;
     this.#fetchInMind = fetchInMind;
     this.#mode = mode;
     this.#ownsStub = ownsStub;
+    this.#lent = lent;
   }
 
-  provide(match: unknown, target: unknown, options?: unknown) {
+  provide(match: ItxExpressionInput, target: unknown, options?: unknown) {
     if (!(target instanceof RpcStub)) return this.#mind.provide(match, target, options || {});
-    return this.#mind.provide(
+    const answer = this.#mind.provide(
       match,
       target,
       options || {},
       new LentFetch(target.dup(), this.#fetchInMind),
     );
+    // An unaccepted lend or a subcontext cannot name the root connection.
+    if (!this.#lent) return answer;
+    const device = (options as { device?: unknown } | undefined)?.device === true;
+    return Promise.resolve(answer).then((result) => {
+      this.#lent?.(canonicalItxExpressionPrefix(match), device);
+      return result;
+    });
   }
 
   async fetch(...args: unknown[]) {
@@ -68,12 +83,13 @@ export class SessionMind extends RpcTarget {
 
   cd(path: unknown): SessionMind | Promise<SessionMind> {
     if (this.#mode === "key") throw keysNames("cd");
+    const lent = path === "/" ? this.#lent : undefined;
     if (this.#mode === "person") {
       return Promise.resolve(this.#mind.cd(path)).then(
-        (sub) => new SessionMind(sub, this.#fetchInMind, "person", true),
+        (sub) => new SessionMind(sub, this.#fetchInMind, "person", true, lent),
       );
     }
-    return new SessionMind(this.#mind.cd(path), this.#fetchInMind, "member", true);
+    return new SessionMind(this.#mind.cd(path), this.#fetchInMind, "member", true, lent);
   }
 
   [Symbol.dispose]() {

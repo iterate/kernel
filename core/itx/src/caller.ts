@@ -219,6 +219,7 @@ const PLATFORM_FACT_TYPES: ReadonlySet<string> = new Set([
   "events.iterate.com/approval/locked",
   "events.iterate.com/approval/unlocked",
   "events.iterate.com/itx/signed-request-sent",
+  "events.iterate.com/itx/link-measured",
   "events.iterate.com/itx/rpc-stub-attached",
   "events.iterate.com/itx/rpc-stub-detached",
   "events.iterate.com/devices/lend-connected",

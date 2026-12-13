@@ -38,6 +38,7 @@ export class ProvidedMind extends DurableObject<DoorEnv> {
     if (request.headers.has(PROVIDED_MIND_DIAL_HEADER))
       return controlPlaneApiResponse(request, {
         auth: this.env.AUTH,
+        telemetry: this.env.TELEMETRY,
         config: boundaryConfigOf(this.env),
         handIn: (session) => this.#handInOf(session),
       });

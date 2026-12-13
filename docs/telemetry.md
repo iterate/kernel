@@ -134,6 +134,36 @@ constructor is in none of them. Each facet's ms runs from the batch's start unti
 start answered: the starts run side by side. On 6 Dec 2026 `wakeMs` equalled `facetsMs` on every
 line; warm, p50 27 ms and p90 133 ms. The invocation's `cpuTimeMs` is the other half.
 
+### Connected clients
+
+Each authenticated `/api` WebSocket gets a fresh connection ID. A browser,
+the extension, a Mac, an iPhone and a microcontroller use the same probe.
+To read recent observations through the Analytics SQL binding, use
+
+```js
+await itx.telemetry.query(
+  "SELECT timestamp, blob2 AS path, blob3 AS rpcStubKey, blob4 AS connectionId, blob5 AS reply, blob6 AS state, double1 AS pingMs, double2 AS uploadKbps, double3 AS downloadKbps, double4 AS elapsedMs, double5 AS jsonUp, double6 AS jsonDown, double7 AS binaryUp, double8 AS binaryDown, double9 AS bytesUp, double10 AS bytesDown, double11 AS measuredAt, double12 AS pingAt FROM metrics WHERE blob1 = 'api.link' ORDER BY timestamp DESC LIMIT 40",
+  { hours: 1 },
+)
+```
+
+| Columns | Interpretation |
+| --- | --- |
+| `path`, `rpcStubKey` | An accepted device lend identifies its context under `/devices/`. Other connections report `/` and the first accepted root lend if any. Multiple lends share one socket and one set of counts. |
+| `connectionId`, `state` | A random ID for this connection only. `open` is a sample. `closed` is a best-effort final interval. A recent row alone cannot prove a client is still online. |
+| `measuredAt`, `elapsedMs` | End of the interval in Unix milliseconds and its actual duration. The boundary aims for 20-second intervals. `timestamp` is when the store received the point. |
+| `pingAt`, `pingMs`, `reply` | Completion time in Unix milliseconds and round trip of the boundary’s Cap’n Web probe. `ok` means answered. `rpc-error` times a rejection from a peer, including older clients without a responder. For `pending`, `timeout` or `missing`, ignore both numeric fields. Zero can be a valid same-millisecond reply. |
+| `uploadKbps`, `downloadKbps` | Client to boundary and boundary to client, in decimal kb/s. Multiply payload bytes by eight and divide by elapsed milliseconds. |
+| `jsonUp`, `jsonDown`, `binaryUp`, `binaryDown`, `bytesUp`, `bytesDown` | Completed application frames and payload bytes in the interval. Text counts UTF-8 bytes. The WebSocket API reassembles fragments. RPC probes count. WebSocket control frames, headers and TLS overhead are outside these counts. |
+
+The boundary also publishes `events.iterate.com/itx/link-measured` on that
+path at most once a minute after application activity. This event is
+ephemeral. Its payload has `connectionId`, optional `rpcStubKey`, times,
+rates, `reply` and `up` and `down` with `jsonFrames`, `binaryFrames` and
+`bytes`. An unanswered probe omits its times. An idle connection keeps
+getting measured without waking a context just to append a heartbeat.
+The SQL store samples points as described above.
+
 ### Nine examples, and two more
 
 Each ran on 22 Nov 2026 through the Telemetry Worker's own rewrite; the three that count
