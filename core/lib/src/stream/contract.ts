@@ -1,4 +1,4 @@
-import { z } from "zod";
+import type { z } from "zod";
 import type { StreamEvent, StreamEventInput } from "./processor.ts";
 
 export type ProcessorContract<State = unknown> = {
