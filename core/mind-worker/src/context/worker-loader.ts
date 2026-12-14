@@ -93,7 +93,7 @@ function generationId(base: string, generation: number): string {
   return `${base}#${generation}.${retiredGenerationSalt}`;
 }
 
-const packageReadOf = new WeakSet<WorkerModules>();
+const hasDependencies = new WeakMap<WorkerModules, boolean>();
 
 const keepsInFlight = new Set<string>();
 
@@ -150,12 +150,17 @@ export async function prepareConfinedWorker(
   let getModules: () => Promise<ObtainedModules> | ObtainedModules;
   let sourceKey: () => Promise<string>;
   let keepCopyOnMemoHit: (() => void) | undefined;
+  let useKv = true;
   if (isWorkerModules(source)) {
     const modules = requireFiles(source);
-    if (!packageReadOf.has(modules)) {
-      readPackage(modules, where, mainModule);
-      packageReadOf.add(modules);
+    let external = hasDependencies.get(modules);
+    if (external === undefined) {
+      const { dependencies } = readPackage(modules, where, mainModule);
+      external = Object.keys(dependencies).length > 0;
+      hasDependencies.set(modules, external);
     }
+    // Self-contained inline scripts resolve locally. Named and published entries can be prewarmed.
+    useKv = !!named || !!mainModule || external;
     const sha = await contentShaOf(modules);
     sourceVersion = named ? `${named}/content:${sha}` : `content:${sha}`;
     getModules = () => ({ files: modules, expiresAt: aDayFromNow() });
@@ -274,10 +279,11 @@ export async function prepareConfinedWorker(
   const state = loaderIdGenerations.get(loaderIdBase) ?? { generation: 0, dead: false };
   let { generation } = state;
   const produce = async (writes?: (written: Promise<unknown>) => void): Promise<ProducedWorker> => {
+    const memoKey = useKv ? await resolvedMemoKey(await sourceKey(), mainModule) : undefined;
     const { value, shared, tookOver } = await productions.get(
-      await resolvedMemoKey(await sourceKey(), mainModule),
+      memoKey ?? loaderIdBase,
       async () => {
-        const { isNamed, written, ...value } = await produceAlone();
+        const { isNamed, written, ...value } = await produceAlone(memoKey);
         writes?.(written);
         const size = async () =>
           !isNamed || (await isNamed()) ? sizeOfWorker(value.worker) : undefined;
@@ -301,12 +307,11 @@ export async function prepareConfinedWorker(
       });
     return value;
   };
-  const produceAlone = async (): Promise<
+  const produceAlone = async (memoKey: string | undefined): Promise<
     ProducedWorker & { isNamed?: () => Promise<boolean>; written: Promise<unknown> }
   > => {
-    const memoKey = resolvedMemoKey(await sourceKey(), mainModule);
     let started = Date.now();
-    const remembered = await readResolvedMemo(opts, await memoKey);
+    const remembered = memoKey && (await readResolvedMemo(opts, memoKey));
     if (remembered) {
       keepCopyOnMemoHit?.();
       return {
@@ -328,16 +333,17 @@ export async function prepareConfinedWorker(
     let namedCheck: Promise<boolean> | undefined;
     const isNamed = () => (namedCheck ||= isTheNamedCode(resolved).catch(() => false));
     const writes = [keep?.(resolved, isNamed)];
-    const snapshot = { ...worker, modules: { ...worker.modules } };
-    if (!wroteLock() && expiresAt !== undefined)
+    if (memoKey && !wroteLock() && expiresAt !== undefined) {
+      const snapshot = { ...worker, modules: { ...worker.modules } };
       writes.push(
         keepInKv(
           opts,
-          await memoKey,
+          memoKey,
           async () => ((await isNamed()) ? sealedMemo(snapshot, locks) : undefined),
           expiresAt,
         ),
       );
+    }
     return { worker, modules: "transformed", resolveMs, isNamed, written: Promise.all(writes) };
   };
   const isTheNamedCode = async (resolved: ResolvedWorker): Promise<boolean> => {
