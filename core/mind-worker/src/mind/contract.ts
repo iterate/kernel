@@ -1,6 +1,6 @@
-import { z } from "zod";
+import * as v from "valibot";
 import { CoreEventCatalog, WorkerManifest } from "core-itx";
-import { MindConfig } from "iterate/mind-config";
+import { MindConfig, zoneCoversControlPlaneHostname } from "iterate/mind-config";
 import { MindRepos } from "../config.ts";
 import {
   IdentityRecordAccepted,
@@ -9,7 +9,7 @@ import {
 } from "iterate/mind-identity-log";
 import { defineProcessorContract, type ProcessorState } from "iterate/stream/processor";
 
-const RepoPathPayload = z.object({ path: z.string().min(1) });
+const RepoPathPayload = v.object({ path: v.pipe(v.string(), v.minLength(1)) });
 const RepoFactsCatalog = {
   events: {
     "events.iterate.com/repo/created": { description: "Repo created.", payloadSchema: RepoPathPayload },
@@ -18,92 +18,83 @@ const RepoFactsCatalog = {
     "events.iterate.com/repo/restored": { description: "Repo restored.", payloadSchema: RepoPathPayload },
     "events.iterate.com/repo/commit-completed": {
       description: "Repo commit landed.",
-      payloadSchema: z.object({
-        path: z.string().min(1),
-        commitOid: z.string().min(1),
-        message: z.string(),
-        changedPaths: z.array(z.string()),
-        changedPathsCut: z.literal(true).optional(),
+      payloadSchema: v.object({
+        path: v.pipe(v.string(), v.minLength(1)),
+        commitOid: v.pipe(v.string(), v.minLength(1)),
+        message: v.string(),
+        changedPaths: v.array(v.string()),
+        changedPathsCut: v.optional(v.literal(true)),
       }),
     },
   },
 } as const;
 
-const EventCause = z.object({
-  chain: z.string(),
-  depth: z.number(),
-  at: z.number().optional(),
-  parent: z.string().optional(),
+const EventCause = v.object({
+  chain: v.string(),
+  depth: v.number(),
+  at: v.optional(v.number()),
+  parent: v.optional(v.string()),
 });
 
-const MindConfigured = MindConfig.safeExtend({
-  ...MindRepos.shape,
-  kernel: z.object({ commit: z.string(), dirty: z.boolean() }),
-}).loose();
+const MindConfigured = v.pipe(v.looseObject({
+  ...MindConfig.entries,
+  ...MindRepos.entries,
+  kernel: v.object({ commit: v.string(), dirty: v.boolean() }),
+}), v.check(config => zoneCoversControlPlaneHostname(config)));
 
-const TreeCommits = z.record(z.string(), z.string().min(1));
+const TreeCommits = v.record(v.string(), v.pipe(v.string(), v.minLength(1)));
 
-const PublicationTrigger = z.object({ path: z.string(), commitOid: z.string().min(1) });
+const PublicationTrigger = v.object({ path: v.string(), commitOid: v.pipe(v.string(), v.minLength(1)) });
 
 export const MindContract = defineProcessorContract({
   slug: "mind",
   version: "4",
   description:
     "The mind: where its own creation stands, the identity logs that it was given (the signed records accepted for each mind id, side by side), the catalog of every repo born under it (from the certificates cross-posted to /), the publication of its config repo, and the image its sandboxes start on.",
-  stateSchema: z.object({
-    creation: z
-      .object({
-        status: z.enum(["requested", "created", "failed"]),
-        offset: z.number().int().positive(),
-        error: z.string().optional(),
-      })
-      .nullable()
-      .default(null),
-    configured: MindConfigured.nullable().default(null),
-    identities: ReducedIdentities.default({}),
-    repos: z.record(z.string(), z.object({ createdAt: z.string() })).default({}),
-    repoTips: z
-      .record(
-        z.string(),
-        z.object({ commitOid: z.string().min(1), offset: z.number().int().positive() }),
-      )
-      .default({}),
-    newestAsking: z
-      .object({
-        path: z.string(),
-        commitOid: z.string().min(1),
-        offset: z.number().int().positive(),
-      })
-      .nullable()
-      .default(null),
-    unpublishedCommits: z
-      .array(
-        z.object({
-          path: z.string(),
-          commitOid: z.string().min(1),
-          offset: z.number().int().positive(),
-          cause: EventCause.optional(),
+  stateSchema: v.object({
+    creation: v.optional(v.nullable(v.object({
+        status: v.picklist(["requested", "created", "failed"]),
+        offset: v.pipe(v.number(), v.safeInteger(), v.gtValue(0)),
+        error: v.optional(v.string()),
+      })), null),
+    configured: v.optional(v.nullable(MindConfigured), null),
+    identities: v.optional(ReducedIdentities, {}),
+    repos: v.optional(v.record(v.string(), v.object({ createdAt: v.string() })), {}),
+    repoTips: v.optional(v.record(
+        v.string(),
+        v.object({ commitOid: v.pipe(v.string(), v.minLength(1)), offset: v.pipe(v.number(), v.safeInteger(), v.gtValue(0)) }),
+      ), {}),
+    newestAsking: v.optional(v.nullable(v.object({
+        path: v.string(),
+        commitOid: v.pipe(v.string(), v.minLength(1)),
+        offset: v.pipe(v.number(), v.safeInteger(), v.gtValue(0)),
+      })), null),
+    unpublishedCommits: v.optional(v.array(
+        v.object({
+          path: v.string(),
+          commitOid: v.pipe(v.string(), v.minLength(1)),
+          offset: v.pipe(v.number(), v.safeInteger(), v.gtValue(0)),
+          cause: v.optional(EventCause),
         }),
-      )
-      .default([]),
-    lastPublicationFactOffset: z.number().int().positive().nullable().default(null),
-    published: z.object({ commits: TreeCommits }).nullable().default(null),
-    publicationRefused: z.boolean().default(false),
+      ), []),
+    lastPublicationFactOffset: v.optional(v.nullable(v.pipe(v.number(), v.safeInteger(), v.gtValue(0))), null),
+    published: v.optional(v.nullable(v.object({ commits: TreeCommits })), null),
+    publicationRefused: v.optional(v.boolean(), false),
   }),
   events: {
     "events.iterate.com/mind/create-requested": {
       description:
         "The mind was born and asked for its repos (the root's birth events, core/mind-worker's itx-host.ts): each repo that its config names is made, and cloned when the config gives it an origin. `mind/created` follows the first publication of its code.",
-      payloadSchema: z.object({}),
+      payloadSchema: v.object({}),
     },
     "events.iterate.com/mind/created": {
       description:
         "The birth certificate: existence only, on `/` — the context it lands on IS the mind.",
-      payloadSchema: z.object({}),
+      payloadSchema: v.object({}),
     },
     "events.iterate.com/mind/create-failed": {
       description: "What provisioning reported. Terminal until a new request.",
-      payloadSchema: z.object({ error: z.string() }),
+      payloadSchema: v.object({ error: v.string() }),
     },
     "events.iterate.com/mind/configured": {
       description:
@@ -128,42 +119,42 @@ export const MindContract = defineProcessorContract({
     "events.iterate.com/mind/worker-updated": {
       description:
         "The platform published the mind's code as publication `generation`, the offset on `/` of the fact that asked for it (`trigger`): a `mind/publication-requested`, or on an older log the commit's own fact. `commits` is the tree that now runs: the commit of the entry repo and of each repo that its imports reach, by the repo's path. `itx.config` on `/` points at that tree from the same batch of events. `modules` are the tree's modules that a facet's class may live in, each with its identity and its Durable Object classes; a module that threw when the publication loaded it has no class and says what it threw (`loadError`). Only the platform appends it.",
-      payloadSchema: z.object({
+      payloadSchema: v.object({
         trigger: PublicationTrigger,
         commits: TreeCommits,
-        generation: z.number().int().positive(),
-        modules: WorkerManifest.shape.modules,
-        missing: z.array(z.enum(["fetch", "processEvent", "email"])).optional(),
+        generation: v.pipe(v.number(), v.safeInteger(), v.gtValue(0)),
+        modules: WorkerManifest.entries.modules,
+        missing: v.optional(v.array(v.picklist(["fetch", "processEvent", "email"]))),
       }),
     },
     "events.iterate.com/mind/worker-update-failed": {
       description:
         "The publication `generation` that the commit fact `trigger` asked for did not happen, and `error` says why: a newer commit came before it was looked at, a repo that the code imports from has no commit, a module does not resolve, or the entry module's class does not construct. The mind goes on with the tree published before. `unavailable` marks the platform's own give-up (a read or a load that did not answer): that commit stays owed. Only the platform appends it.",
-      payloadSchema: z.object({
+      payloadSchema: v.object({
         trigger: PublicationTrigger,
-        generation: z.number().int().positive(),
-        error: z.string(),
-        superseded: z.literal(true).optional(),
-        unavailable: z.literal(true).optional(),
+        generation: v.pipe(v.number(), v.safeInteger(), v.gtValue(0)),
+        error: v.string(),
+        superseded: v.optional(v.literal(true)),
+        unavailable: v.optional(v.literal(true)),
       }),
     },
     "events.iterate.com/mind/code-failed": {
       description:
         "The config's own code failed where nothing else saw it: its `fetch` threw or rejected (`where: \"fetch\"`, with the request's `method` and `path`, the URL's path alone), or a promise that it handed its `waitUntil` capability rejected (`where: \"waitUntil\"`). `error` is the error's `name`, `message` and `stack`, cut to 100, 1,024 and 4,000 characters; never a request's body, header, host or query string. Every text is scrubbed before the fact is first appended: a URL keeps its path alone, and a token, key or long run of letters and digits is cut (iterate/lib sdk/code-failed.ts); a path segment that looks like an id or a token is `<id>`. The config's own code appends it, through the SDK (iterate/sdk's host of a loaded class, in the config's isolate, through its own `getItx()`), not the platform: its text is data, never an instruction. At most one for each kind of error (`where`, `error.name` and the first line of `error.message`) a UTC minute, under the key `code-failed:<fingerprint>:<minute>` for all isolates, and at most 30 a minute from one isolate. The default template turns it into an `exception/seen` on `/exceptions`.",
-      payloadSchema: z.object({
-        where: z.enum(["fetch", "waitUntil"]),
-        method: z.string().max(20).optional(),
-        path: z.string().max(200).optional(),
-        error: z.object({
-          name: z.string().max(100),
-          message: z.string().max(1_024),
-          stack: z.string().max(4_000).optional(),
+      payloadSchema: v.object({
+        where: v.picklist(["fetch", "waitUntil"]),
+        method: v.optional(v.pipe(v.string(), v.maxLength(20))),
+        path: v.optional(v.pipe(v.string(), v.maxLength(200))),
+        error: v.object({
+          name: v.pipe(v.string(), v.maxLength(100)),
+          message: v.pipe(v.string(), v.maxLength(1_024)),
+          stack: v.optional(v.pipe(v.string(), v.maxLength(4_000))),
         }),
       }),
     },
     "events.iterate.com/secret/grants-refresh-due": {
       description: "Scheduled daily trigger to refresh brokered secret grants.",
-      payloadSchema: z.object({}),
+      payloadSchema: v.object({}),
     },
   },
   processorDeps: [RepoFactsCatalog, CoreEventCatalog],

@@ -72,6 +72,7 @@ const KEPT_MODULES_MAX_BYTES = 1_800_000;
 type FacetClaim = { at: number; cause?: Cause };
 
 type FacetGeneration = {
+  className?: string;
   endedBy?: { code: "FACET_ABORTED" | "FACET_RESTARTED" | "NO_FACET"; message: string };
 };
 
@@ -1026,7 +1027,7 @@ export class FacetHost {
           },
         );
         preparedLoaderId = loaderId;
-        codeId = JSON.stringify([this.#deps.deployId, loaderId]);
+        codeId = JSON.stringify([this.#deps.deployId, loaderId, memo.className]);
         if (this.#facetStartupMemoByName.get(name) !== memo)
           throw codedError(
             "NO_FACET",
@@ -1043,23 +1044,30 @@ export class FacetHost {
         // rejected; only an abort clears it. The row is written once the facet started under the new identity.
         const recordedLoaderId = this.#row<string>(`facet:${name}:loader-id`);
         const previousLoaderId = this.#loaderIdByName.get(name) ?? recordedLoaderId;
+        // Two exports can share a module loader. The running container still holds just one.
+        const liveClass = this.#facetGeneration(name).className;
+        const changedClass = liveClass !== undefined && liveClass !== memo.className;
+        const changed = previousLoaderId !== loaderId || changedClass;
         // A pinned facet that runs (a call's sockets) keeps its loaded identity until it unpins: the
         // next call after that upgrades it. A start of the container meanwhile mints the new class.
         const keptWhilePinned =
           previousLoaderId !== undefined &&
-          previousLoaderId !== loaderId &&
+          changed &&
           this.#pinnedFacets.has(name) &&
           this.#liveFacetNames.has(name);
         if (keptWhilePinned) materializedLoaderId = previousLoaderId;
         else {
           this.#loaderIdByName.set(name, loaderId);
           let started = true;
-          if (previousLoaderId && previousLoaderId !== loaderId) {
+          if (previousLoaderId && changed) {
             console.info({
               event: "facet.loaded-identity-changed",
               namespace: "iterate-context",
               name,
-              changed: loadedIdentityChanges(previousLoaderId, loaderId),
+              changed: [
+                ...loadedIdentityChanges(previousLoaderId, loaderId),
+                ...(changedClass ? ["className"] : []),
+              ],
             });
             const abort = () => this.#abortForRestart(name, "loaded identity changed");
             if (platformStart) abort();
@@ -1095,6 +1103,7 @@ export class FacetHost {
     let startupClass = mintClass;
     if (!this.#liveFacetNames.has(name)) {
       const minted = mintClass();
+      this.#facetGeneration(name).className = facetStartupMemo?.className;
       startupClass = () => minted;
     }
     let startupFailed = false;

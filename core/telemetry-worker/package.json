@@ -8,6 +8,7 @@
   "dependencies": {
     "iterate": "workspace:*",
     "pgsql-ast-parser": "12.0.2",
+    "valibot": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {

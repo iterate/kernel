@@ -1,7 +1,7 @@
 import type { Principal } from "iterate/principal";
 import type { StreamEvent } from "iterate/stream/processor";
 import { RUN_DEADLINE_MS } from "iterate/stream/run";
-import { z } from "zod";
+import * as v from "valibot";
 import { signClaims, verifyClaims, type Caller } from "./caller.ts";
 
 export type OnBehalfOf = {
@@ -15,29 +15,29 @@ export type OnBehalfOf = {
   member?: true;
 };
 
-const PrincipalStamp = z.object({
-  actor: z.string(),
-  email: z.string().optional(),
-  name: z.string().optional(),
-  kind: z.enum(["mind", "guest"]).optional().catch(undefined),
-  hostname: z.string().optional(),
-  impersonatedBy: z.object({ actor: z.string(), email: z.string() }).optional(),
+const PrincipalStamp = v.object({
+  actor: v.string(),
+  email: v.optional(v.string()),
+  name: v.optional(v.string()),
+  kind: v.fallback(v.optional(v.picklist(["mind", "guest"])), undefined),
+  hostname: v.optional(v.string()),
+  impersonatedBy: v.optional(v.object({ actor: v.string(), email: v.string() })),
 });
 
-export const OnBehalfOfStamp = z.object({
+export const OnBehalfOfStamp = v.object({
   principal: PrincipalStamp,
-  grant: z.string().optional(),
-  via: z.object({ appPage: z.string() }).optional(),
-  run: z.string().optional(),
-  call: z.string().optional(),
-  turn: z.string().optional(),
-  session: z.string().optional(),
+  grant: v.optional(v.string()),
+  via: v.optional(v.object({ appPage: v.string() })),
+  run: v.optional(v.string()),
+  call: v.optional(v.string()),
+  turn: v.optional(v.string()),
+  session: v.optional(v.string()),
 });
 
-const Claims = z.object({
-  purpose: z.literal("on-behalf-of"),
+const Claims = v.object({
+  purpose: v.literal("on-behalf-of"),
   onBehalfOf: OnBehalfOfStamp,
-  expiresAt: z.number(),
+  expiresAt: v.number(),
 });
 
 export function mintOnBehalfOf(
@@ -55,9 +55,9 @@ export async function verifyOnBehalfOf(
   now: number,
 ): Promise<OnBehalfOf | undefined> {
   if (!token) return undefined;
-  const claims = Claims.safeParse(await verifyClaims(token, secret));
-  if (!claims.success || claims.data.expiresAt < now) return undefined;
-  return claims.data.onBehalfOf;
+  const claims = v.safeParse(Claims, await verifyClaims(token, secret));
+  if (!claims.success || claims.output.expiresAt < now) return undefined;
+  return claims.output.onBehalfOf;
 }
 
 export function askerOf(caller: Caller, call: string): OnBehalfOf | undefined {

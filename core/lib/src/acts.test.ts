@@ -1,3 +1,4 @@
+import * as v from "valibot";
 import { expect, test } from "vitest";
 import {
   ActRule,
@@ -63,7 +64,7 @@ test.for([
   ],
 ] as const)("a mail rule holds %s", async ([, rule, to, held]) => {
   const act = await mailActOf(mail({ to: [...to] }));
-  expect(ruleHolds(ActRule.parse(rule), act)).toBe(held);
+  expect(ruleHolds(v.parse(ActRule, rule), act)).toBe(held);
 });
 
 test("a recipient that is no single address is refused", () => {
@@ -79,7 +80,7 @@ test("a recipient that is no single address is refused", () => {
 });
 
 test("a rule with notTo holds a mail with any recipient outside its patterns, a copy too, and no mail that stays inside", async () => {
-  const outside = ActRule.parse({ verb: "email.send", notTo: ["*@example.com", "jo@example.net"] });
+  const outside = v.parse(ActRule, { verb: "email.send", notTo: ["*@example.com", "jo@example.net"] });
   const held = async (to: string[], cc: string[] = []) =>
     ruleHolds(outside, await mailActOf(mail({ to, cc })));
   expect([
@@ -94,17 +95,17 @@ test("a rule with notTo holds a mail with any recipient outside its patterns, a 
 
 test("a rule with exceptConfig holds a mail for everyone but the published config itself", async () => {
   const send = await mailActOf(mail());
-  const rule = ActRule.parse({ verb: "email.send", exceptConfig: true });
+  const rule = v.parse(ActRule, { verb: "email.send", exceptConfig: true });
   expect([
     ruleHolds(rule, send),
     ruleHolds(rule, send, true),
-    ruleHolds(ActRule.parse({ verb: "email.send" }), send, true),
+    ruleHolds(v.parse(ActRule, { verb: "email.send" }), send, true),
   ]).toEqual([true, false, true]);
 });
 
 test("a rule that names an address holds the same mailbox with a tag, and no other mailbox", async () => {
   const tagged = await mailActOf(mail({ to: ["Jo+bills@example.net"] }));
-  const to = (address: string) => ActRule.parse({ verb: "email.send", to: [address] });
+  const to = (address: string) => v.parse(ActRule, { verb: "email.send", to: [address] });
   expect([
     ruleHolds(to("jo@example.net"), tagged),
     ruleHolds(to("joe@example.net"), tagged),
@@ -158,7 +159,7 @@ test("the mail that goes has the act's own three headers and no other that its s
 });
 
 test("rulesTighten permits tightening and refuses loosening", () => {
-  const parsed = (rules: readonly unknown[]) => rules.map((r) => ActRule.parse(r));
+  const parsed = (rules: readonly unknown[]) => rules.map((r) => v.parse(ActRule, r));
   expect([
     rulesTighten(parsed([{ verb: "email.send", to: ["*@a.com"] }]), parsed([{ verb: "email.send" }])),
     rulesTighten(parsed([{ verb: "email.send", notTo: ["*@a.com", "*@b.com"] }]), parsed([{ verb: "email.send", notTo: ["*@a.com"] }])),

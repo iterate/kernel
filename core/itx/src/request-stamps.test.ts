@@ -5,7 +5,7 @@
 import { env } from "cloudflare:workers";
 import { ITERATE_CAUSE_HEADER, ITX_OWN_HEADER, LOOP_LIMIT_HEADER } from "iterate/lib";
 import { stampedCallerOf } from "iterate/principal";
-import { auth } from "iterate/sdk";
+import { auth } from "iterate/http";
 import { expect, test } from "vitest";
 import { DurableObjectNameCodec } from "./context/paths.ts";
 import { parseFetchExpression } from "./context/rpc-stubs.ts";

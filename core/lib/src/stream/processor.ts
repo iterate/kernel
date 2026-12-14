@@ -13,7 +13,7 @@ import { runCausedBy } from "../cause.ts";
 import { failureKind } from "../platform-retry.ts";
 import type { Principal } from "../principal.ts";
 import type { Envelope } from "../signed.ts";
-import type { EmittedEventInput, ProcessorContract } from "./contract.ts";
+import { validate, type EmittedEventInput, type ProcessorContract } from "./contract.ts";
 
 export * from "./contract.ts";
 
@@ -382,7 +382,28 @@ export class ProcessorEngine<State> {
     this.publishLiveState();
   }
 
-  #runInBackground(work: () => Promise<unknown>): void {
+  // Keep the cause in telemetry. Only the processor, site and input offset belong in the log.
+  // A failed error handler must never feed itself. Replay uses the original key.
+  async #failure(site: string, error: unknown, event: StreamEvent | null) {
+    const { slug } = this.#contract;
+    reportIssue(site, error, { slug, offset: event?.offset, type: event?.type });
+    if (!event || event.ephemeral || event.type === "events.iterate.com/itx/error") return;
+    try {
+      await this.#stream.append({
+        type: "events.iterate.com/itx/error",
+        idempotencyKey: `processor-error/${slug}/${site}/${event.offset}`,
+        payload: {
+          code: "PROCESSOR_ERROR",
+          message: `${slug} failed in ${site} at event ${event.offset}`,
+          revision: event.offset,
+        },
+      });
+    } catch (cause) {
+      reportIssue("processor.error-append", cause, { slug, offset: event.offset });
+    }
+  }
+
+  #runInBackground(work: () => Promise<unknown>, event: StreamEvent | null): void {
     this.#backgroundWorkInFlight += 1;
     if (this.#backgroundWorkInFlight === 1) {
       this.#kv?.put(STARTED, {
@@ -394,7 +415,7 @@ export class ProcessorEngine<State> {
     void work()
       .catch(unlessLoopLimit)
       .catch(unlessExpectedReset)
-      .catch((error) => reportIssue("processor.background", error, { slug: this.#contract.slug }))
+      .catch((error) => this.#failure("processor.background", error, event))
       .finally(() => {
         this.#backgroundWorkInFlight -= 1;
         if (this.#backgroundWorkInFlight === 0) {
@@ -456,7 +477,7 @@ export class ProcessorEngine<State> {
     try {
       return this.processor.reduce({ event, state }) ?? state;
     } catch (error) {
-      reportIssue("processor.reduce", error, { slug: this.#contract.slug, offset: event.offset });
+      void this.#failure("processor.reduce", error, event);
       return state;
     }
   }
@@ -471,7 +492,7 @@ export class ProcessorEngine<State> {
   }
 
   #validateAndNormalize(event: StreamEvent): StreamEvent | undefined {
-    const definition = this.#contract.eventDefinitionFor(event.type);
+    const definition = this.#contract.eventDefinitionFor?.(event.type);
     if (event.ephemeral && definition && !definition.ephemeral) {
       reportIssue(
         "processor.reduce.ephemeral",
@@ -481,16 +502,12 @@ export class ProcessorEngine<State> {
       return undefined;
     }
     // oxlint-disable-next-line iterate/simple-truthiness-check -- only a null/undefined payload defaults to {}; a falsy NON-object payload off the wire (0, false, "") must fail schema validation and be reported, not be folded as an empty object
-    const parsed = definition?.payloadSchema.safeParse(event.payload ?? {});
-    if (parsed && !parsed.success) {
-      reportIssue("processor.reduce.payload", parsed.error, {
-        slug: this.#contract.slug,
-        offset: event.offset,
-        type: event.type,
-      });
+    const parsed = definition && validate(definition.payloadSchema, event.payload ?? {});
+    if (parsed?.issues) {
+      void this.#failure("processor.reduce.payload", new Error(parsed.issues[0]?.message), event);
       return undefined;
     }
-    return parsed ? { ...event, payload: parsed.data as Record<string, unknown> } : event;
+    return parsed ? { ...event, payload: parsed.value as Record<string, unknown> } : event;
   }
 
   async #reduceAndProcessEvent(
@@ -538,7 +555,7 @@ export class ProcessorEngine<State> {
         blockProcessorWhile: (work) => {
           blockers = blockers.then(() => under(beyond, work)).catch(unlessLoopLimit);
         },
-        runInBackground: (work) => this.#runInBackground(() => under(beyond, work)),
+        runInBackground: (work) => this.#runInBackground(() => under(beyond, work), event),
         delivery: { caughtUp },
       }),
     );

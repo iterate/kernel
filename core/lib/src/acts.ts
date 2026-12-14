@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as v from "valibot";
 import { MAIL_HOPS_HEADER, mailHopsOf, reportIssue } from "./lib.ts";
 
 export const APPROVALS_CONTEXT = "/approvals";
@@ -46,64 +46,55 @@ export function runApprovedActs(
 
 export const EMAIL_SEND = "email.send";
 
-const Recipients = z
-  .array(
-    z
-      .string()
-      .regex(
+const Recipients = v.optional(v.pipe(v.array(
+    v.pipe(v.string(), v.regex(
         /^(?:\*|(?:\*|[^@\s*]+)@[^@\s*]+)$/,
         "a recipient is jo@example.com, *@example.com or *",
-      ),
-  )
-  .min(1)
-  .optional();
+      )),
+  ), v.minLength(1)));
 const sortedPatterns = (patterns: string[]) =>
   [...new Set(patterns.map((pattern) => pattern.toLowerCase()))].sort();
 
-export const ActRule = z
-  .object({
-    verb: z.literal(EMAIL_SEND, "a rule names email.send: mail is what waits for approval"),
+export const ActRule = v.pipe(v.strictObject({
+    verb: v.literal(EMAIL_SEND, "a rule names email.send: mail is what waits for approval"),
     to: Recipients,
     notTo: Recipients,
-    exceptConfig: z.literal(true).optional(),
-  })
-  .strict()
-  .refine((rule) => !rule.to || !rule.notTo, "a rule names `to` or `notTo`, not both")
-  .transform(({ verb, to, notTo, exceptConfig }) => ({
+    exceptConfig: v.optional(v.literal(true)),
+  }), v.check((rule) => !rule.to || !rule.notTo, "a rule names `to` or `notTo`, not both"), v.transform(({ verb, to, notTo, exceptConfig }) => ({
     verb,
     ...(to && { to: sortedPatterns(to) }),
     ...(notTo && { notTo: sortedPatterns(notTo) }),
     ...(exceptConfig && { exceptConfig }),
-  }));
-export type ActRule = z.infer<typeof ActRule>;
+  })));
+export type ActRule = v.InferOutput<typeof ActRule>;
 
-const MailAct = z.strictObject({
-  act: z.literal(EMAIL_SEND),
-  from: z.string(),
-  fromName: z.string(),
-  replyTo: z.string().nullable(),
-  to: z.array(z.string()),
-  cc: z.array(z.string()),
-  subject: z.string(),
-  text: z.string().nullable(),
-  html: z.string().nullable(),
-  inReplyTo: z.string().nullable(),
-  references: z.string().nullable(),
-  attachments: z.array(
-    z.strictObject({
-      filename: z.string(),
-      contentType: z.string(),
-      size: z.number(),
-      sha256: z.string(),
-      path: z.string().nullable(),
+const MailAct = v.strictObject({
+  act: v.literal(EMAIL_SEND),
+  from: v.string(),
+  fromName: v.string(),
+  replyTo: v.nullable(v.string()),
+  to: v.array(v.string()),
+  cc: v.array(v.string()),
+  subject: v.string(),
+  text: v.nullable(v.string()),
+  html: v.nullable(v.string()),
+  inReplyTo: v.nullable(v.string()),
+  references: v.nullable(v.string()),
+  attachments: v.array(
+    v.strictObject({
+      filename: v.string(),
+      contentType: v.string(),
+      size: v.number(),
+      sha256: v.string(),
+      path: v.nullable(v.string()),
     }),
   ),
 });
-export type MailAct = z.infer<typeof MailAct>;
+export type MailAct = v.InferOutput<typeof MailAct>;
 
 export function actOfText(text: string): MailAct | null {
   try {
-    return MailAct.parse(JSON.parse(text));
+    return v.parse(MailAct, JSON.parse(text));
   } catch {
     return null;
   }

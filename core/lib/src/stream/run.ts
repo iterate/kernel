@@ -1,36 +1,30 @@
-import { z } from "zod";
+import * as v from "valibot";
 
 /** Opaque provenance supplied by the caller; the kernel preserves it without interpreting it. */
-export const RunOrigin = z.object({
-  offset: z.number().int().positive(),
-  partIndex: z.number().int().nonnegative().optional(),
-}).catchall(z.unknown());
-export type RunOrigin = z.infer<typeof RunOrigin>;
+export const RunOrigin = v.objectWithRest({
+  offset: v.pipe(v.number(), v.safeInteger(), v.gtValue(0)),
+  partIndex: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(0))),
+}, v.unknown());
+export type RunOrigin = v.InferOutput<typeof RunOrigin>;
 
-export const RunRequested = z.object({
-  code: z.string().min(1),
-  turn: z
-    .string()
-    .regex(/^\/.*@[1-9][0-9]*$/)
-    .optional(),
-  session: z
-    .string()
-    .regex(/^\/[^@]+$/)
-    .optional(),
-  origin: RunOrigin.optional(),
-  environment: z.number().int().nonnegative().optional(),
+export const RunRequested = v.object({
+  code: v.pipe(v.string(), v.minLength(1)),
+  turn: v.optional(v.pipe(v.string(), v.regex(/^\/.*@[1-9][0-9]*$/))),
+  session: v.optional(v.pipe(v.string(), v.regex(/^\/[^@]+$/))),
+  origin: v.optional(RunOrigin),
+  environment: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(0))),
 });
-export type RunRequested = z.infer<typeof RunRequested>;
-const RunFailureKind = z.enum(["runtime", "deadline", "interrupted"]);
-export const RunSettled = z.object({
-  requestOffset: z.number().int().positive(),
-  settlement: z.discriminatedUnion("status", [
-    z.object({ status: z.literal("succeeded"), result: z.unknown().optional() }),
-    z.object({ status: z.literal("failed"), error: z.string(), failureKind: RunFailureKind }),
+export type RunRequested = v.InferOutput<typeof RunRequested>;
+const RunFailureKind = v.picklist(["runtime", "deadline", "interrupted"]);
+export const RunSettled = v.object({
+  requestOffset: v.pipe(v.number(), v.safeInteger(), v.gtValue(0)),
+  settlement: v.variant("status", [
+    v.object({ status: v.literal("succeeded"), result: v.optional(v.unknown()) }),
+    v.object({ status: v.literal("failed"), error: v.string(), failureKind: RunFailureKind }),
   ]),
 });
-export const RunFailure = z.object({ failureKind: RunFailureKind });
-export type RunSettled = z.infer<typeof RunSettled>;
+export const RunFailure = v.object({ failureKind: RunFailureKind });
+export type RunSettled = v.InferOutput<typeof RunSettled>;
 export type RunSettlement = RunSettled["settlement"];
 
 export const RUN_DEADLINE_MS = 10 * 60_000;

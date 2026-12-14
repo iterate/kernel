@@ -1,4 +1,4 @@
-import { errorCode } from "../lib.ts";
+import { errorCode } from "../rpc.ts";
 import type { StreamEventInput } from "../stream/processor.ts";
 import { cut, pathOf } from "./cut.ts";
 

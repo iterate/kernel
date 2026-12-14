@@ -9,13 +9,13 @@ import {
   zoneOf,
   zoneOfMailAddress,
 } from "iterate/mind-config";
-import { z } from "zod";
+import * as v from "valibot";
 
 const ownFields = {
-  signingKey: redacted(z.string().min(1)),
+  signingKey: redacted(v.pipe(v.string(), v.minLength(1))),
   cloudflareAccessTeamDomain: Hostname,
-  cloudflareAccessAudienceTag: z.string().min(1),
-  devMind: z.literal(true).optional(),
+  cloudflareAccessAudienceTag: v.pipe(v.string(), v.minLength(1)),
+  devMind: v.optional(v.literal(true)),
 };
 
 export function authConfigOf(env: object) {

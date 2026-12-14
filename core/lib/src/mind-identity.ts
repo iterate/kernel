@@ -1,70 +1,52 @@
-import { z } from "zod";
+import * as v from "valibot";
 import { sha256Hex } from "./acts.ts";
 import { base64url, fromBase64url, keyIdOf, signedBytes } from "./signed.ts";
 import { sshVerifyKeyOf, verifySshsig } from "./sshsig.ts";
 
-export const IdentityHash = z.string().regex(/^[0-9a-f]{64}$/);
+export const IdentityHash = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
 const bytes = (maxLength: number) =>
-  z
-    .string()
-    .max(maxLength, { abort: true })
-    .regex(/^[A-Za-z0-9_-]+$/, { abort: true })
-    .refine((text) => text.length % 4 !== 1 && base64url(fromBase64url(text)) === text);
-const Label = z
-  .string()
-  .min(1)
-  .max(80)
-  .refine((label) => label.isWellFormed());
-export const IdentityHostname = z
-  .string()
-  .regex(/^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/);
+  v.pipe(v.string(), v.check(text => text.length <= maxLength && /^[A-Za-z0-9_-]+$/.test(text) &&
+    text.length % 4 !== 1 && base64url(fromBase64url(text)) === text));
+const Label = v.pipe(v.string(), v.minLength(1), v.maxLength(80), v.check((label) => label.isWellFormed()));
+export const IdentityHostname = v.pipe(v.string(), v.regex(/^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/));
 
-const RawKey = z.strictObject({
-  signs: z.literal("raw"),
-  algorithm: z.enum(["ML-DSA-65"]),
+const RawKey = v.strictObject({
+  signs: v.literal("raw"),
+  algorithm: v.picklist(["ML-DSA-65"]),
   publicKey: bytes(2603),
   label: Label,
-  attestation: bytes(22_000).optional(),
+  attestation: v.optional(bytes(22_000)),
 });
-const SshKey = z.strictObject({
-  signs: z.literal("sshsig"),
-  algorithm: z.enum(["Ed25519", "P-256"]),
+const SshKey = v.strictObject({
+  signs: v.literal("sshsig"),
+  algorithm: v.picklist(["Ed25519", "P-256"]),
   publicKey: bytes(87),
-  application: z
-    .string()
-    .regex(/^ssh:[!-~]{0,60}$/)
-    .optional(),
+  application: v.optional(v.pipe(v.string(), v.regex(/^ssh:[!-~]{0,60}$/))),
   label: Label,
-  attestation: bytes(22_000).optional(),
+  attestation: v.optional(bytes(22_000)),
 });
-const RootKey = z.discriminatedUnion("signs", [RawKey, SshKey]);
-const WorkingKey = RawKey.extend({ purpose: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/) });
+const RootKey = v.variant("signs", [RawKey, SshKey]);
+const WorkingKey = v.strictObject({ ...RawKey.entries,  purpose: v.pipe(v.string(), v.regex(/^[a-z][a-z0-9-]{0,31}$/)) });
 
-export const IdentityRecord = z.strictObject({
-  version: z.literal(1),
-  prev: IdentityHash.nullable(),
-  nonce: bytes(22).optional(),
-  rootKeys: z.array(RootKey).min(1).max(8),
-  threshold: z.number().int().min(1).max(8),
-  workingKeys: z.array(WorkingKey).max(8),
-  hostnames: z.array(IdentityHostname).min(1).max(8),
-  alsoKnownAs: z.array(z.string().regex(/^[a-z][a-z0-9+.-]*:[!-~]{1,500}$/)).max(16),
+export const IdentityRecord = v.strictObject({
+  version: v.literal(1),
+  prev: v.nullable(IdentityHash),
+  nonce: v.optional(bytes(22)),
+  rootKeys: v.pipe(v.array(RootKey), v.minLength(1), v.maxLength(8)),
+  threshold: v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(8)),
+  workingKeys: v.pipe(v.array(WorkingKey), v.maxLength(8)),
+  hostnames: v.pipe(v.array(IdentityHostname), v.minLength(1), v.maxLength(8)),
+  alsoKnownAs: v.pipe(v.array(v.pipe(v.string(), v.regex(/^[a-z][a-z0-9+.-]*:[!-~]{1,500}$/))), v.maxLength(16)),
 });
-export type IdentityRecord = z.infer<typeof IdentityRecord>;
+export type IdentityRecord = v.InferOutput<typeof IdentityRecord>;
 
 export const RECORD_MAX_BYTES = 64 * 1024;
 
-export const SignedRecord = z.strictObject({
-  record: z.string().max(RECORD_MAX_BYTES),
-  signatures: z
-    .array(z.unknown())
-    .min(1)
-    .max(16)
-    .pipe(
-      z.array(z.strictObject({ key: z.string().regex(/^[A-Za-z0-9_-]{43}$/), sig: bytes(4412) })),
-    ),
+export const SignedRecord = v.strictObject({
+  record: v.pipe(v.string(), v.maxLength(RECORD_MAX_BYTES)),
+  signatures: v.pipe(v.array(v.unknown()), v.minLength(1), v.maxLength(16), v.array(v.strictObject({ key: v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{43}$/)), sig: bytes(4412) }))),
 });
-export type SignedRecord = z.infer<typeof SignedRecord>;
+export type SignedRecord = v.InferOutput<typeof SignedRecord>;
 
 export const IDENTITY_SSHSIG_NAMESPACE = "iterate-mind-identity";
 
@@ -72,23 +54,23 @@ const IDENTITY_PAYLOAD_TYPE = "application/vnd.iterate.mind-identity+json";
 
 const ML_DSA_65 = { name: "ML-DSA-65" } as const;
 
-const IdentityState = z.union([
-  z.strictObject({
+const IdentityState = v.union([
+  v.strictObject({
     expected: IdentityHash,
-    head: z.null(),
-    position: z.literal(0),
-    current: z.null(),
+    head: v.null(),
+    position: v.literal(0),
+    current: v.null(),
   }),
-  z.strictObject({
+  v.strictObject({
     expected: IdentityHash,
     head: IdentityHash,
-    position: z.number().int().min(1),
+    position: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
     current: IdentityRecord,
   }),
 ]);
-export type IdentityState = z.infer<typeof IdentityState>;
+export type IdentityState = v.InferOutput<typeof IdentityState>;
 
-export type IdentitySigner = Pick<z.infer<typeof RootKey>, "label" | "algorithm" | "signs"> & {
+export type IdentitySigner = Pick<v.InferOutput<typeof RootKey>, "label" | "algorithm" | "signs"> & {
   key: string;
   userVerified?: boolean;
 };
@@ -234,7 +216,7 @@ export async function canVerifyMlDsa65(): Promise<boolean> {
 }
 
 export function identityRecordText(record: IdentityRecord): string {
-  return JSON.stringify(IdentityRecord.parse(record));
+  return JSON.stringify(v.parse(IdentityRecord, record));
 }
 
 export async function identityHashOf(text: string): Promise<string> {
@@ -324,11 +306,11 @@ function mlDsa65VerifyKeyOf(publicKey: Uint8Array<ArrayBuffer>) {
 const wayOf = (key: IdentityRecord["rootKeys"][number]) =>
   [key.signs, key.algorithm, key.signs === "sshsig" ? key.application : undefined].join(" ");
 
-function readAs<Schema extends z.ZodType>(schema: Schema, value: unknown): z.infer<Schema> | null {
+function readAs<Schema extends v.GenericSchema>(schema: Schema, value: unknown): v.InferOutput<Schema> | null {
   try {
-    const read = schema.safeParse(value);
+    const read = v.safeParse(schema, value);
     if (!read.success) return null;
-    return read.data;
+    return read.output;
   } catch {
     return null;
   }

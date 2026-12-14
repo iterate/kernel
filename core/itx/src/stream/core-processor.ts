@@ -1,3 +1,4 @@
+import * as v from "valibot";
 import {
   itxExpressionStepName,
   normalizedItxExpression,
@@ -751,7 +752,7 @@ export function normalizeControlEvent(event: StreamEventInput, ownPath: string):
   if (event.type === "events.iterate.com/itx/run-requested") {
     if (event.ephemeral)
       throw new Error("a run's request is durable: the scriptRuns table is rebuilt from the log");
-    return { ...event, payload: RunRequested.parse(event.payload) };
+    return { ...event, payload: v.parse(RunRequested, event.payload) };
   }
   if (event.type === "events.iterate.com/itx/subscription-configured") {
     const payload = normalizeSubscriptionConfigured(

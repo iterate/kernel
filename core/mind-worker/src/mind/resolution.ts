@@ -1,3 +1,4 @@
+import * as v from "valibot";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import {
   DurableObjectNameCodec,
@@ -106,7 +107,7 @@ export function treeReader(
 
 export class ModuleResolution extends WorkerEntrypoint<Env> {
   async admitted(asked: unknown, cause?: unknown): Promise<Admitted> {
-    return this.#runAdmitted(cause, (reader) => admittedTree(PublicationAsked.parse(asked), reader));
+    return this.#runAdmitted(cause, (reader) => admittedTree(v.parse(PublicationAsked, asked), reader));
   }
 
   async admittedFiles(files: SourceFiles, commits: TreeCommits, cause?: unknown): Promise<Admitted> {

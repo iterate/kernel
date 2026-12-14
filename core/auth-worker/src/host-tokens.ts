@@ -2,7 +2,7 @@ import type { TokenIdentity } from "iterate/workers";
 import { mindApiUrlOf } from "iterate/mind-api";
 import { SignInMethod } from "iterate/principal";
 import { jwtVerify, SignJWT } from "jose";
-import { z } from "zod";
+import * as v from "valibot";
 import { formOf, oauthError } from "./device/protocol.ts";
 import { configOf, type Env, issuerOf } from "./env.ts";
 import { isMember, isMemberByName } from "./members.ts";
@@ -17,40 +17,40 @@ const LEAST_SECONDS = 60;
 // hostname's origin, which is never a cookie's word or the API's URL.
 const signingKey = (env: Env) => new TextEncoder().encode(configOf(env).signingKey.exposeSecret());
 
-const Claims = z.object({
-  kind: z.literal("host-token"),
-  sub: z.string().startsWith("user_"),
-  grant: z.string().min(1),
-  email: z.string().min(1),
+const Claims = v.object({
+  kind: v.literal("host-token"),
+  sub: v.pipe(v.string(), v.startsWith("user_")),
+  grant: v.pipe(v.string(), v.minLength(1)),
+  email: v.pipe(v.string(), v.minLength(1)),
   method: SignInMethod,
-  exp: z.number(),
+  exp: v.number(),
 });
 
-const ExchangeForm = z.object({
-  grant_type: z.literal(TOKEN_EXCHANGE_GRANT),
-  subject_token: z.string().min(1).max(256),
-  subject_token_type: z.literal(ACCESS_TOKEN_TYPE),
-  requested_token_type: z.literal(ACCESS_TOKEN_TYPE).optional(),
-  resource: z.string().min(1),
+const ExchangeForm = v.object({
+  grant_type: v.literal(TOKEN_EXCHANGE_GRANT),
+  subject_token: v.pipe(v.string(), v.minLength(1), v.maxLength(256)),
+  subject_token_type: v.literal(ACCESS_TOKEN_TYPE),
+  requested_token_type: v.optional(v.literal(ACCESS_TOKEN_TYPE)),
+  resource: v.pipe(v.string(), v.minLength(1)),
 });
 
 export async function hostTokenResponse(env: Env, request: Request): Promise<Response | null> {
   const fields = await formOf(request.clone());
   if (fields.grant_type !== TOKEN_EXCHANGE_GRANT) return null;
-  const form = ExchangeForm.safeParse(fields);
+  const form = v.safeParse(ExchangeForm, fields);
   if (!form.success)
     return refused(
       "invalid_request",
       "A token exchange here takes subject_token (an access token of this mind's API), subject_token_type and resource (the origin of a hostname of this mind).",
     );
   const config = configOf(env);
-  const resource = mindHostResourceOf(config, form.data.resource);
+  const resource = mindHostResourceOf(config, form.output.resource);
   if (!resource)
     return refused("invalid_target", "The resource is not the origin of a hostname of this mind.");
   // a member's own session for the API: never a key's token, and never a token for another resource
   const subject = await tokenIdentity(
     env,
-    form.data.subject_token,
+    form.output.subject_token,
     mindApiUrlOf(config.controlPlaneHostname),
   );
   if (!subject?.member || !subject.principal.email)
@@ -69,7 +69,7 @@ export async function hostTokenResponse(env: Env, request: Request): Promise<Res
     grant: subject.grant,
     email: subject.principal.email,
     method: subject.method,
-  } satisfies Omit<z.infer<typeof Claims>, "sub" | "exp">)
+  } satisfies Omit<v.InferOutput<typeof Claims>, "sub" | "exp">)
     .setProtectedHeader({ alg: "HS256" })
     .setIssuer(issuerOf(env))
     .setAudience(resource)
@@ -106,7 +106,10 @@ export async function hostTokenIdentity(
     audience: resource,
     algorithms: ["HS256"],
   }).then(
-    ({ payload }) => Claims.safeParse(payload).data,
+    ({ payload }) => {
+      const claims = v.safeParse(Claims, payload);
+      return claims.success ? claims.output : undefined;
+    },
     () => undefined,
   );
   if (!claims) return null;

@@ -1,3 +1,4 @@
+import * as v from "valibot";
 import { failureKind } from "iterate/platform-retry";
 import { codedError, errorCode, ITERATE_CAUSE_HEADER, ITX_OWN_HEADER } from "iterate/lib";
 import { ITERATE_VISITOR_HEADER } from "iterate/mind-ingress";
@@ -65,11 +66,11 @@ export type LendEndReason = "closed" | "dropped" | "lost";
 
 export { deviceOfLend } from "iterate/lib";
 export type LenderStamp = Pick<Caller, "principal" | "grant" | "via" | "onBehalfOf">;
-const LenderStampHeader = z.object({
-  principal: MemberPrincipal.nullable(),
-  grant: z.string().optional(),
-  via: z.object({ appPage: z.string() }).optional(),
-  onBehalfOf: OnBehalfOfStamp.optional(),
+const LenderStampHeader = v.object({
+  principal: v.nullable(MemberPrincipal),
+  grant: v.optional(v.string()),
+  via: v.optional(v.object({ appPage: v.string() })),
+  onBehalfOf: v.optional(OnBehalfOfStamp),
 });
 export function isRowOfLend(event: unknown, rpcStubKey: string): boolean {
   const row = RowOfLend.safeParse(event);
@@ -145,10 +146,10 @@ function decodeRpcStubPagerAttachRequest(header: string): RpcStubPagerAttachRequ
     throw new Error(
       `appendEvents[${foreign}] is no row of the lend ${JSON.stringify(rpcStubKey)}: an attach appends its lend's own rows alone`,
     );
-  const lenderStamp = LenderStampHeader.optional().safeParse(decoded.lenderStamp);
+  const lenderStamp = v.safeParse(v.optional(LenderStampHeader), decoded.lenderStamp);
   if (!lenderStamp.success)
     throw new Error(
-      `a lenderStamp that names nobody the context can stamp: ${z.prettifyError(lenderStamp.error)}`,
+      `a lenderStamp that names nobody the context can stamp: ${lenderStamp.issues[0].message}`,
     );
   return {
     rpcStubKey,
@@ -156,7 +157,7 @@ function decodeRpcStubPagerAttachRequest(header: string): RpcStubPagerAttachRequ
     redial: decoded.redial === true,
     // oxlint-disable-next-line iterate/simple-truthiness-check -- runtime validation of JSON.parse output, as above: a present non-string is dropped, never coerced
     ...(typeof decoded.onlyFrom === "string" && { onlyFrom: decoded.onlyFrom }),
-    lenderStamp: lenderStamp.data,
+    lenderStamp: lenderStamp.output,
     ...(decoded.device === true && { device: true }),
   };
 }

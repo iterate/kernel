@@ -1,3 +1,4 @@
+import * as v from "valibot";
 // config.ts — THE ONE INPUT of the stack (./stack.ts): what `iterate deploy` learned from
 // the person and from Cloudflare. A JSON file, named in ITERATE_MIND_CONFIG. No field is optional
 // for a reason of history, and no variable of the environment changes what it means.
@@ -38,7 +39,7 @@ export const MindConfig = z
      *  domain only when its mail is the company's own. A person who left keeps the passkey they
      *  added: an owner's block of that address on `/members` ends that one person
      *  (core/auth-worker/src/members.ts `isMember`). Absent: no pattern. */
-    ownerEmailPatterns: z.array(OwnerEmailPattern).optional(),
+    ownerEmailPatterns: z.array(z.string().refine(value => v.is(OwnerEmailPattern, value))).optional(),
     /** A DEV MIND, for tests: an owner's proof of their address through Cloudflare Access signs
      *  them in, with no passkey (core/auth-worker/src/dev-mind.ts). It holds on a mind where no
      *  passkey was ever added, so it is for a new mind: on a mind in use it opens nothing, and the

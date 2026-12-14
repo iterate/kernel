@@ -1,3 +1,4 @@
+import * as v from "valibot";
 import { codedError, errorCode, unwrapThrownAnswer } from "iterate/lib";
 import { itxExpressionStepName, type ItxExpression, type ItxExpressionInput } from "iterate/expression";
 import type { FacetSpec, WorkerSource } from "iterate/api";
@@ -78,7 +79,7 @@ function parseNamedWorkerLoad(
   className?: string,
 ): { source: WorkerSource; cacheKey?: string; moduleIdentity?: string; generation?: number } {
   const { source, cacheKey, mainModule: main, manifest: given } = NamedWorkerSpec.parse(named.spec);
-  const manifest = named.vouched && given !== undefined ? WorkerManifest.parse(given) : undefined;
+  const manifest = named.vouched && given !== undefined ? v.parse(WorkerManifest, given) : undefined;
   if (!manifest || !mainModule) return { source, cacheKey, generation: manifest?.generation };
   const entryFolder = main?.includes("/") ? main.slice(0, main.indexOf("/")) : undefined;
   const published =

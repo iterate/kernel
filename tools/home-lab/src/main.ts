@@ -1,3 +1,4 @@
+import * as v from "valibot";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -31,7 +32,7 @@ if (!positionals[0])
 // THE CONFIG THAT EVERY WORKER OF THE MIND GETS (iterate/mind-config), as the stack's deploy gives
 // it to the boundary: the same mind id, control-plane hostname, zones and owners. The control-plane hostname is in the
 // spelling `iterate login` stores its session under.
-const config = MindConfig.parse({
+const config = v.parse(MindConfig, {
   mindId: values["mind-id"],
   controlPlaneHostname: addressOf(positionals[0]),
   zones: values.zone,

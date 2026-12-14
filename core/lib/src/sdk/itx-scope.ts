@@ -1,6 +1,5 @@
-import { RpcStub as CapnwebRpcStub } from "capnweb";
 import { arrivalsBeginChains, causeMarkOf, currentCause } from "../cause.ts";
-import { ITERATE_CAUSE_HEADER, loopLimitOf, releaseRpcSessions } from "../lib.ts";
+import { ITERATE_CAUSE_HEADER, loopLimitOf, releaseRpcSessions } from "../rpc.ts";
 
 type ItxEntrypointOf<Scope> = {
   get(): Scope;
@@ -66,13 +65,19 @@ const scopeRoots = new WeakMap<object, () => unknown>();
 export const isItxScope = (value: unknown): boolean =>
   typeof value === "function" && scopeRoots.has(value);
 
-type CapnwebStub = { onRpcBroken(callback: () => void): void };
+type WatchedStub = { onRpcBroken(callback: () => void): void };
+
+// A Workers RPC proxy answers arbitrary property reads. Only register a disconnect
+// callback if the transport actually implements it on the stub's prototype.
+export function watchesDisconnect(value: unknown): value is WatchedStub {
+  return typeof value === "function" && typeof Object.getPrototypeOf(value)?.onRpcBroken === "function";
+}
 
 type LiveLend = { answered: unknown[]; forget(): void };
 
 const lendsOf = new WeakMap<object, Set<unknown[]>>();
 
-function releaseWhenBroken(stub: CapnwebStub, answered: unknown[]): () => void {
+function releaseWhenBroken(stub: WatchedStub, answered: unknown[]): () => void {
   const lends = lendsOf.get(stub) || new Set<unknown[]>();
   if (!lendsOf.has(stub)) {
     lendsOf.set(stub, lends);
@@ -124,7 +129,7 @@ export function recordPipelinedSteps<T>(stub: T, steps: unknown[]): T {
         steps.push(result);
         const lent =
           name === "lend"
-            ? args.filter((arg): arg is CapnwebStub => arg instanceof CapnwebRpcStub)
+            ? args.filter(watchesDisconnect)
             : [];
         if (lent.length === 0) return record(result, undefined);
         const answered = [result];

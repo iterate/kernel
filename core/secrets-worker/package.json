@@ -9,6 +9,7 @@
     "@octokit/auth-app": "8.3.1",
     "iterate": "workspace:*",
     "oauth4webapi": "catalog:",
+    "valibot": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {

@@ -8,10 +8,11 @@ import {
 import { mindApiUrlOf } from "iterate/mind-api";
 import { type MindConfig, controlPlaneOriginOf, zoneOf } from "iterate/mind-config";
 import { SignInMethod } from "iterate/principal";
+import { oldIosClient } from "./ios.ts";
 import { INSTALLER_USER } from "./installer.ts";
 import { MELD_SCOPE, MIND_SIGN_IN_SCOPE } from "iterate/simple-identity";
 import type { TokenIdentity } from "iterate/workers";
-import { z } from "zod";
+import * as v from "valibot";
 import { AccountFacts } from "./account-facts.ts";
 import { appOf } from "./asking-app.ts";
 import { admitted, TOO_MANY } from "./device/limits.ts";
@@ -27,7 +28,7 @@ export const TOKEN_ENDPOINT = "/oauth2/token";
 export const CLIENT_REGISTRATION_ENDPOINT = "/oauth2/register";
 export const USERINFO_ENDPOINT = "/oauth2/userinfo";
 
-const OAuthScope = z.enum(["iterate", "identity"]);
+const OAuthScope = v.picklist(["iterate", "identity"]);
 const MIND_SCOPES = [MELD_SCOPE, MIND_SIGN_IN_SCOPE];
 
 export function grantedScopes(requested: readonly string[], hostResource: boolean): string[] | null {
@@ -108,36 +109,27 @@ export async function withKnownResource(env: Env, request: Request): Promise<Req
   });
 }
 
-const GrantFields = z.strictObject({
-  userId: z.string().startsWith("user_"),
-  email: z.string(),
-  method: SignInMethod.optional(),
-  name: z.string().min(1).optional(),
-  mind: z
-    .strictObject({ id: z.string().min(1), hostname: z.string().min(1), userId: z.string().min(1) })
-    .optional(),
-  standingByMethod: z.literal(true).optional(),
-  clientMind: z
-    .strictObject({
-      id: z.string().regex(/^[0-9a-f]{64}$/),
-      hostname: z.string().min(1),
-      for: z.enum(["meld", "sign-in"]),
-    })
-    .optional(),
-  installer: z
-    .string()
-    .regex(/^[0-9a-f]{16}$/)
-    .optional(),
-  deadline: z.number().int().positive().optional(),
-  letIn: z
-    .strictObject({
-      reason: z.string(),
-      clientName: z.string(),
-      signer: z.strictObject({ actor: z.string(), key: z.string() }).optional(),
-    })
-    .optional(),
+const GrantFields = v.strictObject({
+  userId: v.pipe(v.string(), v.startsWith("user_")),
+  email: v.string(),
+  method: v.optional(SignInMethod),
+  name: v.optional(v.pipe(v.string(), v.minLength(1))),
+  mind: v.optional(v.strictObject({ id: v.pipe(v.string(), v.minLength(1)), hostname: v.pipe(v.string(), v.minLength(1)), userId: v.pipe(v.string(), v.minLength(1)) })),
+  standingByMethod: v.optional(v.literal(true)),
+  clientMind: v.optional(v.strictObject({
+      id: v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/)),
+      hostname: v.pipe(v.string(), v.minLength(1)),
+      for: v.picklist(["meld", "sign-in"]),
+    })),
+  installer: v.optional(v.pipe(v.string(), v.regex(/^[0-9a-f]{16}$/))),
+  deadline: v.optional(v.pipe(v.number(), v.safeInteger(), v.gtValue(0))),
+  letIn: v.optional(v.strictObject({
+      reason: v.string(),
+      clientName: v.string(),
+      signer: v.optional(v.strictObject({ actor: v.string(), key: v.string() })),
+    })),
 });
-const markedHasMethod = (grant: z.infer<typeof GrantFields>) =>
+const markedHasMethod = (grant: v.InferOutput<typeof GrantFields>) =>
   grant.installer
     ? !grant.method && Boolean(grant.clientMind) && grant.userId === INSTALLER_USER
     : (Boolean(grant.method) || !grant.standingByMethod) && grant.userId !== INSTALLER_USER;
@@ -145,13 +137,13 @@ const MARKED_HAS_METHOD = {
   message:
     "a grant with standingByMethod names its method, and the installer's is a mind's with none",
 };
-export const GrantProps = GrantFields.refine(markedHasMethod, MARKED_HAS_METHOD);
-export type GrantProps = z.infer<typeof GrantProps>;
+export const GrantProps = v.pipe(GrantFields, v.check(grant => markedHasMethod(grant), MARKED_HAS_METHOD.message));
+export type GrantProps = v.InferOutput<typeof GrantProps>;
 
 // The grant's id, which the library's validation does not report.
-const TokenProps = GrantFields.extend({ grantId: z.string().min(1) }).refine(
-  markedHasMethod,
-  MARKED_HAS_METHOD,
+const TokenProps = v.pipe(
+  v.strictObject({ ...GrantFields.entries, grantId: v.pipe(v.string(), v.minLength(1)) }),
+  v.check(grant => markedHasMethod(grant), MARKED_HAS_METHOD.message),
 );
 
 const SESSION_IDLE_SECONDS = 7 * 24 * 3600;
@@ -165,7 +157,11 @@ const CLIENT_METADATA_MAX_CHARACTERS = 4096;
 
 export function authorizationServer(
   env: Env,
-  { hostResource, facts }: { hostResource?: string | null; facts?: AccountFacts } = {},
+  { hostResource, facts, oldIosRefresh }: {
+    hostResource?: string | null;
+    facts?: AccountFacts;
+    oldIosRefresh?: boolean;
+  } = {},
 ) {
   const audiences = tokenAudiencesOf(configOf(env));
   return new OAuthAuthorizationServer<Env>({
@@ -186,7 +182,9 @@ export function authorizationServer(
         return { code: "temporarily_unavailable", description: TOO_MANY, status: 429 };
     },
     // the library advertises CIMD only with the Worker's `global_fetch_strictly_public` flag too
-    clientIdMetadataDocumentEnabled: true,
+    // For existing iOS renewals use the original public client in oauthEnv. The
+    // provider still verifies the refresh token, its client, scope and audience.
+    clientIdMetadataDocumentEnabled: !oldIosRefresh,
     scopesSupported: OAuthScope.options,
     accessTokenTTL: ACCESS_TOKEN_SECONDS,
     refreshTokenTTL: SESSION_IDLE_SECONDS,
@@ -225,14 +223,15 @@ export function originClientOf(clientId: string) {
   };
 }
 
-export function oauthEnv(env: Env): Env {
+export function oauthEnv(env: Env, oldIosRefresh = false): Env {
   const kv = env.OAUTH_KV;
   const wrapped = new Proxy(kv, {
     get(target, prop, receiver) {
       if (prop === "get") {
         return (key: string, ...rest: unknown[]) => {
           if (typeof key === "string" && key.startsWith("client:")) {
-            const client = originClientOf(key.slice("client:".length));
+            const id = key.slice("client:".length);
+            const client = oldIosRefresh && id === oldIosClient.clientId ? oldIosClient : originClientOf(id);
             if (client) {
               const type =
                 typeof rest[0] === "string"
@@ -272,38 +271,38 @@ export async function tokenIdentity(
     env,
   );
   if (!validated) return null;
-  const props = TokenProps.safeParse(validated.props);
-  if (!props.success || props.data.userId !== validated.userId) return null;
+  const props = v.safeParse(TokenProps, validated.props);
+  if (!props.success || props.output.userId !== validated.userId) return null;
   // a mind's grant is never the person who approved it (`mindOfToken`, `memberOfToken`)
-  if (props.data.clientMind) return null;
-  const deadline = deadlineOf(props.data);
+  if (props.output.clientMind) return null;
+  const deadline = deadlineOf(props.output);
   const expiresAt = deadline
     ? Math.min(validated.expiresAt, Math.floor(deadline / 1000))
     : validated.expiresAt;
   const isExternalIdentity = Boolean(identityResource && !mindHost);
-  const member = await grantIsMembers(env, props.data);
+  const member = await grantIsMembers(env, props.output);
   if (expiresAt * 1000 <= Date.now() || (!identityResource && !member)) return null;
   // a member is never blocked, so only a host/external identity token asks
-  if ((!member || isExternalIdentity) && (await isBlocked(env, props.data.email))) return null;
+  if ((!member || isExternalIdentity) && (await isBlocked(env, props.output.email))) return null;
   // a guest has a name and no address: the key of their row stays here
-  if (props.data.method === "guest") {
+  if (props.output.method === "guest") {
     if (!mindHost || !(await appOf(env, mindHost))?.signIn.includes("guest")) return null;
     return {
-      principal: { actor: props.data.userId },
-      grant: props.data.grantId,
+      principal: { actor: props.output.userId },
+      grant: props.output.grantId,
       expiresAt,
       member: false,
       method: "guest",
-      name: props.data.name,
+      name: props.output.name,
     };
   }
-  if (props.data.method === "mind") {
-    const { mind, name } = props.data;
+  if (props.output.method === "mind") {
+    const { mind, name } = props.output;
     if (!mindHost || !mind || !(await appOf(env, mindHost))?.signIn.includes("mind"))
       return null;
     return {
-      principal: { actor: props.data.userId },
-      grant: props.data.grantId,
+      principal: { actor: props.output.userId },
+      grant: props.output.grantId,
       expiresAt,
       member: false,
       method: "mind",
@@ -312,12 +311,12 @@ export async function tokenIdentity(
     };
   }
   return {
-    principal: { actor: props.data.userId, email: props.data.email },
-    grant: props.data.grantId,
+    principal: { actor: props.output.userId, email: props.output.email },
+    grant: props.output.grantId,
     expiresAt,
     // External (Clerk-mode) origins never inherit mind-member authority.
     member: isExternalIdentity ? false : member,
-    method: props.data.method,
+    method: props.output.method,
   };
 }
 
@@ -326,12 +325,12 @@ async function mindGrantOf(env: Env, token: string, purpose: "meld" | "sign-in")
   const resource = mindApiUrlOf(configOf(env).controlPlaneHostname);
   const validated = await authorizationServer(env).validateToken(resource, token, env);
   if (!validated) return null;
-  const props = TokenProps.safeParse(validated.props);
-  if (!props.success || props.data.userId !== validated.userId) return null;
-  const { clientMind } = props.data;
+  const props = v.safeParse(TokenProps, validated.props);
+  if (!props.success || props.output.userId !== validated.userId) return null;
+  const { clientMind } = props.output;
   if (clientMind?.for !== purpose || validated.expiresAt * 1000 <= Date.now()) return null;
-  if (!(await mindGrantStands(env, props.data))) return null;
-  return { grant: props.data, clientMind, expiresAt: validated.expiresAt };
+  if (!(await mindGrantStands(env, props.output))) return null;
+  return { grant: props.output, clientMind, expiresAt: validated.expiresAt };
 }
 
 export async function mindOfToken(env: Env, token: string) {
@@ -382,10 +381,10 @@ async function grantLifetime(
   input: TokenExchangeCallbackOptions<Env>,
   facts: AccountFacts,
 ): Promise<TokenExchangeCallbackResult> {
-  const parsed = GrantProps.safeParse(input.props);
+  const parsed = v.safeParse(GrantProps, input.props);
   const refused = (reason: string, description: string) => {
     if (parsed.success)
-      facts.add(parsed.data.userId, {
+      facts.add(parsed.output.userId, {
         type: "events.iterate.com/account/grant-ended",
         payload: { grantId: input.grantId },
         idempotencyKey: `account/grant-ended/${input.grantId}`,
@@ -395,9 +394,9 @@ async function grantLifetime(
       internal: { category: "grant-lifetime", reason },
     });
   };
-  if (!parsed.success || parsed.data.userId !== input.userId)
+  if (!parsed.success || parsed.output.userId !== input.userId)
     throw refused("props_invalid", "The session is no longer active.");
-  const grant = parsed.data;
+  const grant = parsed.output;
   const hostResource = identityResourceOf(configOf(env), input.resource);
   // a mind's grant is for the API alone, and stands by its own rule
   if (grant.clientMind && (hostResource || !(await mindGrantStands(env, grant))))
@@ -465,8 +464,15 @@ export async function tokenEndpointResponse(env: Env, request: Request, ctx: Exe
     .catch(() => null);
   const facts = new AccountFacts();
   const resource = form?.get("resource");
-  const wrapped = oauthEnv(env);
+  const oldIosRefresh =
+    form?.get("grant_type") === "refresh_token" &&
+    form.getAll("grant_type").length === 1 &&
+    form.get("client_id") === oldIosClient.clientId &&
+    form.getAll("client_id").length === 1 &&
+    !request.headers.has("authorization");
+  const wrapped = oauthEnv(env, oldIosRefresh);
   const server = authorizationServer(wrapped, {
+    oldIosRefresh,
     hostResource: identityResourceOf(configOf(env), typeof resource === "string" ? resource : null),
     facts,
   });
@@ -524,14 +530,14 @@ export type SignIn = {
   until?: number;
 };
 
-export const SignInMetadata = z.object({
-  clientName: z.string(),
-  method: SignInMethod.optional().catch(undefined),
-  resource: z.string().optional(),
-  logoUri: z.string().optional(),
-  until: z.number().optional(),
+export const SignInMetadata = v.object({
+  clientName: v.string(),
+  method: v.fallback(v.optional(SignInMethod), undefined),
+  resource: v.optional(v.string()),
+  logoUri: v.optional(v.string()),
+  until: v.optional(v.number()),
 });
-export type SignInMetadata = z.infer<typeof SignInMetadata>;
+export type SignInMetadata = v.InferOutput<typeof SignInMetadata>;
 
 export type ClientWithAccess = {
   clientId: string;
@@ -599,28 +605,29 @@ async function signInsOf(env: Env, userId: string, reach: Reach): Promise<SignIn
   do {
     const page = await helpers.listUserGrants(userId, { cursor });
     for (const grant of page.items) {
-      const metadata = SignInMetadata.safeParse(grant.metadata);
-      if (reach !== "all" && metadata.data?.method !== reach) continue;
+      const parsed = v.safeParse(SignInMetadata, grant.metadata);
+      const metadata = parsed.success ? parsed.output : undefined;
+      if (reach !== "all" && metadata?.method !== reach) continue;
       const renewedAt = grant.expiresAt && grant.expiresAt - SESSION_IDLE_SECONDS;
       const renews =
-        !metadata.data?.until && !!renewedAt && renewedAt >= grant.createdAt - 60;
+        !metadata?.until && !!renewedAt && renewedAt >= grant.createdAt - 60;
       signIns.push({
         id: grant.id,
         userId,
         clientId: grant.clientId,
         // a client that gave no name is kept by its id, which says nothing to a person
         clientName:
-          metadata.data?.clientName && metadata.data.clientName !== grant.clientId
-            ? metadata.data.clientName
+          metadata?.clientName && metadata.clientName !== grant.clientId
+            ? metadata.clientName
             : "",
-        resource: metadata.data?.resource,
+        resource: metadata?.resource,
         redirectUri: grant.redirectUri,
         goesTo: URL.canParse(grant.redirectUri || "")
           ? new URL(grant.redirectUri!).host
           : undefined,
         device: grant.redirectUri === `${issuerOf(env)}${DEVICE_CALLBACK_PATH}`,
         scopes: grant.scope,
-        logoUri: metadata.data?.logoUri,
+        logoUri: metadata?.logoUri,
         // as the library says it on the consent page: a client ID that is a document or origin on a domain
         clientDomain: /^https:\/\/[^/]+\/./.test(grant.clientId)
           ? new URL(grant.clientId).hostname
@@ -629,7 +636,7 @@ async function signInsOf(env: Env, userId: string, reach: Reach): Promise<SignIn
         endsAt: grant.expiresAt,
         renews,
         renewedAt: renews && renewedAt && renewedAt > grant.createdAt + 60 ? renewedAt : undefined,
-        until: metadata.data?.until,
+        until: metadata?.until,
       });
     }
     cursor = page.cursor;

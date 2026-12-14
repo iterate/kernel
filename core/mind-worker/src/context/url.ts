@@ -1,3 +1,4 @@
+import * as v from "valibot";
 import { codedError } from "iterate/lib";
 import { Hostname, isControlPlaneHostname, type MindConfig, zoneOf } from "iterate/mind-config";
 
@@ -12,7 +13,8 @@ export function urlRoot(config: Pick<MindConfig, "controlPlaneHostname" | "zones
         "INVALID_INPUT",
         `itx.url: name a hostname, as in url({ hostname: "app.${config.zones[0]}" }). With none, the URL is at the apex of the first zone, and ${config.controlPlaneHostname} is the mind's control plane, where the mind's own code answers nothing`,
       );
-    const hostname = Hostname.safeParse(target.hostname || config.zones[0]).data;
+    const parsed = v.safeParse(Hostname, target.hostname || config.zones[0]);
+    const hostname = parsed.success ? parsed.output : undefined;
     if (!hostname || !zoneOf(config, hostname) || isControlPlaneHostname(config, hostname))
       throw codedError(
         "INVALID_INPUT",

@@ -1,3 +1,4 @@
+import * as v from "valibot";
 import { Hostname } from "./mind-config.ts";
 
 export const sandboxVariablesOf = (address: string, sandboxPath: string) => ({
@@ -59,7 +60,7 @@ export const mindAddressAsTyped = (address: string) =>
 export function mindAddressGiven(given: string): string | null {
   const address = given.toLowerCase();
   if (address === "localhost" || address.endsWith(".localhost")) return address;
-  return Hostname.safeParse(address).data ?? null;
+  return v.is(Hostname, address) ? address : null;
 }
 
 export const mindApiUrlOf = (controlPlaneHostname: string) => `https://${controlPlaneHostname}/api`;

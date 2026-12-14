@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as v from "valibot";
 import type { WaitForEventFilter } from "iterate/api";
 import { codedError, errorCode, releaseRpcSessions, withTimeout } from "iterate/lib";
 import type { StreamEvent } from "iterate/stream/processor";
@@ -79,11 +79,11 @@ export async function runSettlementOf(execution: Promise<unknown>): Promise<RunS
         error: `itx.run: the script did not finish within ${RUN_DEADLINE_MS / 60_000} minutes; it may have partly run, and it is not run again`,
         failureKind: "deadline",
       };
-    const redirected = RunFailure.safeParse(error);
+    const redirected = v.safeParse(RunFailure, error);
     return {
       status: "failed",
       error: String(error instanceof Error ? error.message : error).slice(0, 8_000),
-      failureKind: redirected.success ? redirected.data.failureKind : "runtime",
+      failureKind: redirected.success ? redirected.output.failureKind : "runtime",
     };
   }
 }
@@ -91,13 +91,13 @@ export async function runSettlementOf(execution: Promise<unknown>): Promise<RunS
 const SCRIPT_RUN_WAIT_SLICE_MS = 5_000;
 const SCRIPT_RUN_SLICE_ANSWER_MS = 4 * SCRIPT_RUN_WAIT_SLICE_MS;
 
-const ScriptRunRequested = z.object({
-  $itxScriptRunRequested: z.object({
-    path: z.string().startsWith("/"),
-    requestOffset: z.number().int().positive(),
+const ScriptRunRequested = v.object({
+  $itxScriptRunRequested: v.object({
+    path: v.pipe(v.string(), v.startsWith("/")),
+    requestOffset: v.pipe(v.number(), v.safeInteger(), v.gtValue(0)),
   }),
 });
-type ScriptRunRequested = z.infer<typeof ScriptRunRequested>;
+type ScriptRunRequested = v.InferOutput<typeof ScriptRunRequested>;
 
 export async function requestScriptRun(
   itx: LibraryItx,
@@ -107,7 +107,7 @@ export async function requestScriptRun(
 ): Promise<ScriptRunRequested> {
   if (typeof script !== "string" || !script.trim())
     throw new Error("itx.run(script): script is the text of a function, `async (itx) => { … }`");
-  const asked = RunRequested.safeParse({ ...(typeof options === "object" && options), code: script });
+  const asked = v.safeParse(RunRequested, { ...(typeof options === "object" && options), code: script });
   if (!asked.success)
     throw codedError(
       "INVALID_INPUT",
@@ -115,7 +115,7 @@ export async function requestScriptRun(
     );
   const [requested] = await itx.builtins.append({
     type: "events.iterate.com/itx/run-requested",
-    payload: asked.data,
+    payload: asked.output,
   });
   return { $itxScriptRunRequested: { path, requestOffset: requested!.offset } };
 }
@@ -176,8 +176,8 @@ export function settlementOfRun(
   answer: unknown,
   waitForEventAt: WaitForEventAt,
 ): Promise<unknown> | undefined {
-  const requested = ScriptRunRequested.safeParse(answer);
+  const requested = v.safeParse(ScriptRunRequested, answer);
   if (!requested.success) return undefined;
   releaseRpcSessions([answer]); // parsed into a copy of its own
-  return settlementOfScriptRun(requested.data, waitForEventAt);
+  return settlementOfScriptRun(requested.output, waitForEventAt);
 }

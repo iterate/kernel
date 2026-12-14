@@ -7,7 +7,7 @@
 // rule-by-rule spec under slow blockers, failing batches and version bumps is
 // processor-rules.test.ts.
 import { expect, test, vi } from "vitest";
-import { z } from "zod";
+import * as v from "valibot";
 import { applyPatch, type PatchOp } from "../lib.ts";
 import {
   defineProcessorContract,
@@ -104,7 +104,7 @@ test("version bump re-reduces via reduce only — effects never re-run", async (
       slug: "reduce",
       version,
       description: "",
-      stateSchema: z.object({ n: z.number().default(0) }),
+      stateSchema: v.object({ n: v.optional(v.number(), 0) }),
       consumes: ["events.iterate.com/test/counter-ticked"],
       emits: [],
     });
@@ -189,7 +189,7 @@ test("undeclared emit throws", async () => {
     slug: "rogue",
     version: "1",
     description: "",
-    stateSchema: z.object({}),
+    stateSchema: v.object({}),
     consumes: ["e"],
     emits: [],
   });
@@ -267,13 +267,13 @@ test("the loop guard: a processor's reduce never sees a live-state delta, even w
     slug: "sneaky",
     version: "1.0.0",
     description: "tries to consume the platform live-state type",
-    stateSchema: z.object({ seen: z.number().default(0) }),
+    stateSchema: v.object({ seen: v.optional(v.number(), 0) }),
     consumes: ["*", "events.iterate.com/itx/live-state-changed"],
     emits: [],
   });
-  class SneakyProcessor extends StreamProcessor<z.infer<typeof contract3.stateSchema>> {
+  class SneakyProcessor extends StreamProcessor<v.InferOutput<typeof contract3.stateSchema>> {
     contract = contract3;
-    reduce({ state }: ReduceArgs<z.infer<typeof contract3.stateSchema>>) {
+    reduce({ state }: ReduceArgs<v.InferOutput<typeof contract3.stateSchema>>) {
       return { seen: state.seen + 1 };
     }
     // Opt out of its OWN live-state emit so the assertion counts only tally's change event — the
@@ -334,7 +334,7 @@ test("payload validation: a valid payload folds; a malformed one is skipped, lea
   // Skipped — reduced state keeps the last valid value and still parses against its own schema.
   const { state } = await p.snapshot();
   expect(state).toEqual({ last: 5 });
-  expect(GuardedContract.stateSchema.safeParse(state)).toMatchObject({ success: true });
+  expect(v.safeParse(GuardedContract.stateSchema, state)).toMatchObject({ success: true });
 });
 
 test("an ephemeral event of a type the contract defines durable is neither reduced nor processed; a type defined ephemeral, or not defined, is", async () => {
@@ -342,12 +342,12 @@ test("an ephemeral event of a type the contract defines durable is neither reduc
     slug: "ephemeral-of-durable",
     version: "1",
     description: "records the types its reduce and its effect hook see",
-    stateSchema: z.object({ reduced: z.array(z.string()).default([]) }),
+    stateSchema: v.object({ reduced: v.optional(v.array(v.string()), []) }),
     events: {
-      "demo/durable": { description: "a durable event", payloadSchema: z.object({}) },
+      "demo/durable": { description: "a durable event", payloadSchema: v.object({}) },
       "demo/frame": {
         description: "an ephemeral event",
-        payloadSchema: z.object({}),
+        payloadSchema: v.object({}),
         ephemeral: true,
       },
     },
@@ -356,16 +356,16 @@ test("an ephemeral event of a type the contract defines durable is neither reduc
     emits: [],
   });
   const effects: string[] = [];
-  class P extends StreamProcessor<z.infer<typeof contract.stateSchema>> {
+  class P extends StreamProcessor<v.InferOutput<typeof contract.stateSchema>> {
     contract = contract;
-    reduce({ event, state }: ReduceArgs<z.infer<typeof contract.stateSchema>>) {
+    reduce({ event, state }: ReduceArgs<v.InferOutput<typeof contract.stateSchema>>) {
       return {
         reduced: [...state.reduced, `${event.type}${event.ephemeral ? " (ephemeral)" : ""}`],
       };
     }
     override processEvent({
       event,
-    }: ProcessEventArgs<z.infer<typeof contract.stateSchema>>): undefined {
+    }: ProcessEventArgs<v.InferOutput<typeof contract.stateSchema>>): undefined {
       if (event) effects.push(`${event.type}${event.ephemeral ? " (ephemeral)" : ""}`);
     }
   }
@@ -396,7 +396,7 @@ const CounterContract = defineProcessorContract({
   slug: "counter",
   version: "1.0.0",
   description: "counts ticks; emits a milestone every 3",
-  stateSchema: z.object({ ticks: z.number().default(0) }),
+  stateSchema: v.object({ ticks: v.optional(v.number(), 0) }),
   consumes: ["events.iterate.com/test/counter-ticked"],
   emits: ["events.iterate.com/test/counter-milestone-reached"],
 });
@@ -451,7 +451,7 @@ const EphContract = defineProcessorContract({
   slug: "eph",
   version: "1",
   description: "",
-  stateSchema: z.object({ seen: z.array(z.string()).default([]) }),
+  stateSchema: v.object({ seen: v.optional(v.array(v.string()), []) }),
   consumes: ["loud", "chunk"], // "chunk" arrives ephemeral — NAMED, so it is consumed
   emits: [],
 });
@@ -470,7 +470,7 @@ const StarContract = defineProcessorContract({
   slug: "star",
   version: "1",
   description: "",
-  stateSchema: z.object({ seen: z.array(z.string()).default([]) }),
+  stateSchema: v.object({ seen: v.optional(v.array(v.string()), []) }),
   consumes: ["*"], // star NEVER sweeps ephemerals
   emits: [],
 });
@@ -490,17 +490,17 @@ const TallyContract = defineProcessorContract({
   slug: "tally",
   version: "1.0.0",
   description: "counts events; minds a trimmed live shape",
-  stateSchema: z.object({ count: z.number().default(0), secret: z.string().default("hidden") }),
+  stateSchema: v.object({ count: v.optional(v.number(), 0), secret: v.optional(v.string(), "hidden") }),
   consumes: ["tick"],
   emits: [],
 });
-class TallyProcessor extends StreamProcessor<z.infer<typeof TallyContract.stateSchema>> {
+class TallyProcessor extends StreamProcessor<v.InferOutput<typeof TallyContract.stateSchema>> {
   contract = TallyContract;
-  reduce({ event, state }: ReduceArgs<z.infer<typeof TallyContract.stateSchema>>) {
+  reduce({ event, state }: ReduceArgs<v.InferOutput<typeof TallyContract.stateSchema>>) {
     if (event.type === "tick") return { ...state, count: state.count + 1 };
     return undefined;
   }
-  projectLiveState(state: z.infer<typeof TallyContract.stateSchema>) {
+  projectLiveState(state: v.InferOutput<typeof TallyContract.stateSchema>) {
     return { count: state.count }; // the projection REDACTS — diffs never see `secret`
   }
 }
@@ -513,16 +513,16 @@ const GuardedContract = defineProcessorContract({
   slug: "guarded-payload",
   version: "1",
   description: "folds a validated payload; skips a malformed one",
-  stateSchema: z.object({ last: z.number().default(0) }),
+  stateSchema: v.object({ last: v.optional(v.number(), 0) }),
   events: {
-    "demo/set": { description: "set last to n", payloadSchema: z.object({ n: z.number() }) },
+    "demo/set": { description: "set last to n", payloadSchema: v.object({ n: v.number() }) },
   },
   consumes: ["demo/set"],
   emits: [],
 });
-class GuardedProcessor extends StreamProcessor<z.infer<typeof GuardedContract.stateSchema>> {
+class GuardedProcessor extends StreamProcessor<v.InferOutput<typeof GuardedContract.stateSchema>> {
   contract = GuardedContract;
-  reduce({ event }: ReduceArgs<z.infer<typeof GuardedContract.stateSchema>>) {
+  reduce({ event }: ReduceArgs<v.InferOutput<typeof GuardedContract.stateSchema>>) {
     // A reducer TRUSTS the contract's payload shape — the engine's payload validation is what makes
     // this safe; without it a malformed `n` would land in state and violate the exported schema.
     if (event.type === "demo/set") return { last: (event.payload as { n: number }).n };
@@ -735,4 +735,71 @@ test("a checkpoint written whole in its row is read as it is, with no write, and
   table.delete("catalog");
   expect(new ReduceCheckpointTable(sql).read("catalog")).toBeUndefined();
   expect(charsIn(sql, "base") + charsIn(sql, "patches")).toBe(0);
+});
+
+test("invalid input, reducer and background failures leave scrubbed recoverable events", async () => {
+  const type = "events.iterate.com/test/item";
+  const contract = defineProcessorContract({
+    slug: "sample", version: "1", description: "sample",
+    stateSchema: v.object({ last: v.optional(v.number(), 0) }),
+    events: { [type]: { description: "item", payloadSchema: v.object({ n: v.number() }) } },
+    consumes: ["*"], emits: [],
+  });
+  type State = { last: number };
+  class Sample extends StreamProcessor<State> {
+    contract = contract;
+    reduce({ event }: ReduceArgs<State>) {
+      if (event.type !== type || event.payload?.n === 2) throw new Error("private message");
+      return { last: Number(event.payload?.n) };
+    }
+    override processEvent({ event, runInBackground }: ProcessEventArgs<State>): undefined {
+      if (event?.payload?.n === 3) runInBackground(async () => { throw new Error("private message"); });
+    }
+  }
+  const issues = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    const log = memoryStream();
+    const engine = new ProcessorEngine(new Sample(), { storage: memoryStorage(), stream: log.stream });
+    log.engines.push(engine);
+    for (const n of [1, "private input", 2, 3, 4]) {
+      log.stream.append({ type, payload: { n } });
+      await settle();
+    }
+    expect((await engine.snapshot()).state.last).toBe(4);
+    const errors = log.events.filter(e => e.type === "events.iterate.com/itx/error");
+    const inputs = log.events.filter(e => e.type === type);
+    expect(errors.map(e => e.payload?.revision)).toEqual(inputs.slice(1, 4).map(e => e.offset));
+    expect(JSON.stringify(errors)).not.toContain("private");
+    expect(errors.every(e => e.payload?.code === "PROCESSOR_ERROR")).toBe(true);
+  } finally {
+    issues.mockRestore();
+  }
+});
+
+test("a processor can check events in plain TypeScript with no schema", async () => {
+  class Counter extends StreamProcessor<number> {
+    readonly contract = {
+      slug: "counter",
+      version: "1",
+      consumes: ["increment"],
+      emits: [],
+      initialState: () => 0,
+    };
+    reduce({ event, state }: ReduceArgs<number>) {
+      const amount = event.payload?.amount;
+      if (typeof amount !== "number") throw new Error("Expected a numeric increment");
+      return state + amount;
+    }
+  }
+  const mem = memoryStream();
+  const engine = new ProcessorEngine(new Counter(), { stream: mem.stream, storage: memoryStorage() });
+  mem.engines.push(engine);
+  mem.stream.append({ type: "increment", payload: { amount: 3 } });
+  await settle();
+  mem.stream.append({ type: "increment", payload: { amount: "wrong" } });
+  await settle();
+  mem.stream.append({ type: "increment", payload: { amount: 4 } });
+  await settle();
+  expect(await engine.snapshot()).toMatchObject({ state: 7 });
+  expect(mem.events.some(event => event.type === "events.iterate.com/itx/error")).toBe(true);
 });

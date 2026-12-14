@@ -10,6 +10,7 @@
     "iterate": "workspace:*",
     "jose": "catalog:",
     "oauth4webapi": "catalog:",
+    "valibot": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {

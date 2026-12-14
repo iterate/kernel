@@ -1,18 +1,13 @@
 import * as oauth from "oauth4webapi";
-import { z } from "zod";
+import * as v from "valibot";
 import { mindApiUrlOf } from "../mind-api.ts";
 
-const OAuthScope = z.enum(["iterate", "identity", "account", "organizations:write", "admin"]);
-const OAuthScopes = z
-  .array(OAuthScope)
-  .transform((scopes) =>
+const OAuthScope = v.picklist(["iterate", "identity", "account", "organizations:write", "admin"]);
+const OAuthScopes = v.pipe(v.array(OAuthScope), v.transform((scopes) =>
     scopes.includes("identity") && !scopes.includes("iterate")
       ? [...new Set(scopes)]
       : [...new Set(["iterate", ...scopes])].filter((scope) => scope !== "identity"),
-  )
-  .refine((scopes) => !scopes.includes("identity") || scopes.length === 1, {
-    message: "`identity` is asked for alone, or beside `iterate`.",
-  });
+  ), v.check((scopes) => !scopes.includes("identity") || scopes.length === 1, "`identity` is asked for alone, or beside `iterate`."));
 
 export function authorizationServer(issuer: string): oauth.AuthorizationServer {
   return {
@@ -40,7 +35,7 @@ export async function authorizationCodeRequest(input: {
     response_type: "code",
     client_id: input.clientId,
     redirect_uri: input.redirectUri,
-    scope: OAuthScopes.parse(input.scopes || []).join(" "),
+    scope: v.parse(OAuthScopes, input.scopes || []).join(" "),
     state,
     code_challenge: challenge,
     code_challenge_method: "S256",

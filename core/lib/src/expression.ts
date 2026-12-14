@@ -1,5 +1,5 @@
 import JSON5 from "json5";
-import { RpcTarget } from "capnweb";
+import { RpcTarget } from "#rpc-target";
 import { codedError, jsonEqual } from "./lib.ts";
 
 const ITX_EXPRESSION_STRING_MAX_CHARS = 2048;

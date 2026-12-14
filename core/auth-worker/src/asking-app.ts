@@ -1,3 +1,4 @@
+import * as v from "valibot";
 import { APP_DESCRIPTION_PATH, AppDescription } from "iterate/app-description";
 import { domainOfOwnerEmailPattern, isOwnerEmail } from "iterate/mind-config";
 import { reportIssue } from "iterate/lib";
@@ -175,24 +176,24 @@ export function saidIn(descriptionText: string, descriptionUrl: string): typeof 
   if (typeof json !== "object" || !json || Array.isArray(json)) return NOTHING;
   // Reject legacy emailDomains so an unrecognized restriction never fails open.
   if ("emailDomains" in json) return null;
-  const parsed = AppDescription.safeParse(json);
+  const parsed = v.safeParse(AppDescription, json);
   if (!parsed.success) return null;
-  const name = parsed.data.name
+  const name = parsed.output.name
     // a name is one line of text
     .replace(/[\p{Cc}\p{Cf}]/gu, " ")
     .trim()
     .slice(0, 60);
   const { origin } = new URL(descriptionUrl);
-  const icon = parsed.data.icon ? new URL(parsed.data.icon, descriptionUrl) : null;
-  const members = parsed.data.for === "members";
-  const { allowedEmails, allowedEmailPatterns } = parsed.data;
+  const icon = parsed.output.icon ? new URL(parsed.output.icon, descriptionUrl) : null;
+  const members = parsed.output.for === "members";
+  const { allowedEmails, allowedEmailPatterns } = parsed.output;
   return {
     name: name || null,
     // a path that begins `//` names another host: an icon is the app's own origin's alone
     icon: icon?.protocol === "https:" && icon.origin === origin ? icon.href : null,
     members,
     signIn: [
-      ...new Set<SignInMethod>(parsed.data.signIn || (members ? ["passkey"] : NOTHING.signIn)),
+      ...new Set<SignInMethod>(parsed.output.signIn || (members ? ["passkey"] : NOTHING.signIn)),
     ],
     allowedEmails:
       allowedEmails || allowedEmailPatterns

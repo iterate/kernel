@@ -1,3 +1,4 @@
+import * as v from "valibot";
 // deploy.ts — `iterate deploy`: A MIND IN A PERSON'S OWN CLOUDFLARE ACCOUNT, by one program that
 // asks as little as it can and waits for nothing it does not need. No model and no server of
 // iterate's is in between:
@@ -38,6 +39,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual, promisify, styleText } from "node:util";
 import * as p from "@clack/prompts";
 import { z } from "zod";
+import { jsonOf } from "iterate/mind-identity-log";
 import { birthFailureOnPage } from "iterate/lib";
 import { mindAddressAsTyped, mindApiUrlOf, mindMcpNameOf, mindMcpUrlOf } from "iterate/mind-api";
 import {
@@ -161,13 +163,10 @@ export function stageNameOf(zone: string) {
  *  holds, the control-plane hostname under one of the zones among them: `iterate recover`
  *  prints a sign-in link at that hostname, so a config that names a hostname outside the mind
  *  is no config of a mind. */
-const DeployedConfig = z
-  .object({ ...MindConfig.shape, mindId: MindConfig.shape.mindId.optional() })
-  .refine(zoneCoversControlPlaneHostname, {
-    path: ["controlPlaneHostname"],
-    message:
-      "the apex of one of zones, or one label under one: a zone's certificate covers no deeper name",
-  });
+const DeployedConfig = v.pipe(
+  v.object({ ...MindConfig.entries, mindId: v.optional(MindConfig.entries.mindId) }),
+  v.check(config => zoneCoversControlPlaneHostname(config)),
+);
 
 /** THE WHOLE CONFIG OF THE DEPLOY THAT A MIND RUNS, as the stack keeps it in its boundary
  *  Worker's plain-text variable `DEPLOY_CONFIG` (core/alchemy/src/config.ts `MindConfig`). It holds
@@ -181,7 +180,7 @@ const KeptDeployConfig = z.looseObject({
 
 /** A mind that is deployed: its stage, its own config, and its deploy's whole config, which a
  *  mind deployed before the stack kept it lacks. */
-type DeployedMind = z.infer<typeof DeployedConfig> & {
+type DeployedMind = v.InferOutput<typeof DeployedConfig> & {
   stageName: string;
   deployConfig?: z.infer<typeof KeptDeployConfig>;
 };
@@ -460,7 +459,7 @@ export function deployConfigOf(answers: {
   if (listed) {
     const first = deployed?.zones[0] || answers.domain;
     if (
-      listed.some((zone) => !Hostname.safeParse(zone).success) ||
+      listed.some((zone) => !v.is(Hostname, zone)) ||
       new Set(listed).size !== listed.length ||
       !listed.includes(answers.domain) ||
       listed[0] !== first
@@ -475,7 +474,7 @@ export function deployConfigOf(answers: {
     `iterate.${answers.domain}`
   ).toLowerCase();
   if (
-    !Hostname.safeParse(controlPlaneHostname).success ||
+    !v.is(Hostname, controlPlaneHostname) ||
     !zoneCoversControlPlaneHostname({ controlPlaneHostname, zones })
   )
     throw new Error(
@@ -503,7 +502,7 @@ export function deployConfigOf(answers: {
       "--owner-email-patterns is empty: give *@<domain>, or none to take the patterns away.",
     );
   const named = !patterns || patterns === "none" ? [] : [...new Set(patterns.split(/[\s,]+/))];
-  if (named.some((pattern) => !OwnerEmailPattern.safeParse(pattern).success))
+  if (named.some((pattern) => !v.is(OwnerEmailPattern, pattern)))
     throw new Error(
       `--owner-email-patterns ${patterns}: each pattern is *@<domain> in lower case, with one comma between two, or none to take the patterns away.`,
     );
@@ -608,7 +607,8 @@ export function mindConfigIn(settings: unknown): Omit<DeployedMind, "stageName">
     WorkerSettings.safeParse(settings).data?.bindings.find(
       (binding) => binding.type === "plain_text" && binding.name === name,
     )?.text;
-  const config = parsed(DeployedConfig, text("ITERATE") || "");
+  const result = v.safeParse(DeployedConfig, jsonOf(text("ITERATE") || ""));
+  const config = result.success ? result.output : undefined;
   const deployConfig = parsed(KeptDeployConfig, text("DEPLOY_CONFIG") || "");
   return config && { ...config, deployConfig };
 }
@@ -2078,13 +2078,13 @@ export async function pickDomain(
       )
         .trim()
         .toLowerCase();
-      if (!Hostname.safeParse(typed).success) {
+      if (!v.is(Hostname, typed)) {
         await addOffers(candidatesOf(person, typed), typed);
         continue;
       }
       domain = typed;
     }
-    if (!Hostname.safeParse(domain).success)
+    if (!v.is(Hostname, domain))
       throw new Error(`${JSON.stringify(domain)} is no domain.`);
     const zone =
       zones.find((candidate) => candidate.name === domain) ||
@@ -2588,9 +2588,9 @@ export async function earlierDeployOf(
     existsSync(configFile) ? readFileSync(configFile, "utf8") : "",
   );
   // the script's input holds the mind's own config, with its zones under `cloudflare`
-  const config =
-    deployConfig &&
-    DeployedConfig.safeParse({ ...deployConfig, zones: deployConfig.cloudflare.zones }).data;
+  const result = deployConfig &&
+    v.safeParse(DeployedConfig, { ...deployConfig, zones: deployConfig.cloudflare.zones });
+  const config = result?.success ? result.output : undefined;
   if (
     config?.mindId &&
     config.zones.includes(domain) &&

@@ -22,8 +22,15 @@
   "engines": {
     "node": ">=22"
   },
+  "imports": {
+    "#rpc-target": { "workerd": "./src/worker-target.ts", "default": "capnweb" }
+  },
   "exports": {
     "./sdk": "./src/sdk/index.ts",
+    "./worker": "./src/sdk/worker.ts",
+    "./validation": "./src/validation.ts",
+    "./http": "./src/sdk/http.ts",
+    "./stream/target": "./src/sdk/target.ts",
     "./browser-sdk": "./src/client/browser-sdk.ts",
     "./api": "./src/api.ts",
     "./lib": "./src/lib.ts",
@@ -63,6 +70,22 @@
   "publishConfig": {
     "access": "public",
     "exports": {
+      "./stream/target": {
+        "types": "./dist/stream/target.d.mts",
+        "import": "./dist/stream/target.mjs"
+      },
+      "./http": {
+        "types": "./dist/http.d.mts",
+        "import": "./dist/http.mjs"
+      },
+      "./validation": {
+        "types": "./dist/validation.d.mts",
+        "import": "./dist/validation.mjs"
+      },
+      "./worker": {
+        "types": "./dist/worker.d.mts",
+        "import": "./dist/worker.mjs"
+      },
       "./sdk": {
         "types": "./dist/sdk.d.mts",
         "import": "./dist/sdk.mjs"
@@ -204,15 +227,15 @@
   },
   "dependencies": {
     "@clack/prompts": "1.9.0",
+    "@standard-schema/spec": "1.1.0",
     "capnweb": "catalog:",
     "es-module-lexer": "catalog:",
     "json5": "catalog:",
     "oauth4webapi": "catalog:",
     "sucrase": "^3.35.1",
-    "trpc-cli": "catalog:",
     "uqr": "catalog:",
     "ws": "catalog:",
-    "zod": "catalog:"
+    "valibot": "catalog:"
   },
   "peerDependencies": {
     "react": "^19.1.0"

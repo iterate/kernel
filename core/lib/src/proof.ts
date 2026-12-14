@@ -5,7 +5,7 @@
 // 2. Verified credentials become plain, immutable `Proof` facts in `CallerView.proofs[]`.
 //    Core never interprets policy from `Proof[]` — it hands `(caller, target)` to composable
 //    dynamic-Worker attenuators (`narrowMind` / `Attenuator`).
-import { Redacted } from "./app-config.ts";
+import { Redacted } from "./redacted.ts";
 import type { GoldenTicket } from "./api.ts";
 import type { Person } from "./principal.ts";
 import type { Envelope } from "./signed.ts";
