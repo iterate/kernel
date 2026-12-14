@@ -97,6 +97,69 @@ const hasDependencies = new WeakMap<WorkerModules, boolean>();
 
 const keepsInFlight = new Set<string>();
 
+// BILLING: Cloudflare bills each distinct LOADER id once a day, so an id must change only when the
+// code does. A keyed source's key is a name (a commit, a build id), and most new names bring the
+// same code: its id is the hash of the worker it produced, and this is the name's memory of it.
+const CODE_ID = /^code:[0-9a-f]{64}$/;
+const CODE_ID_NAMES_KEPT = 1_000;
+const codeIdByName = new Map<string, { codeId: string; until: number }>();
+const codeIdByWorker = new WeakMap<StartedWorker, Promise<string>>();
+
+export function codeIdOf(worker: StartedWorker): Promise<string> {
+  let codeId = codeIdByWorker.get(worker);
+  if (!codeId) {
+    const modules = Object.entries(worker.modules).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    codeId = sha256Hex(
+      JSON.stringify([worker.mainModule, modules, worker.compatibilityFlags || null]),
+    ).then((hash) => `code:${hash}`);
+    codeIdByWorker.set(worker, codeId);
+  }
+  return codeId;
+}
+
+const codeIdKvKey = async (nameBase: string) => `code-id-1/${await sha256Hex(nameBase)}`;
+
+function rememberCodeId(nameBase: string, codeId: string, expiresAt: number): void {
+  if (codeIdByName.size >= CODE_ID_NAMES_KEPT) codeIdByName.clear();
+  codeIdByName.set(nameBase, { codeId, until: expiresAt * 1000 });
+}
+
+async function codeIdOfName(
+  opts: Pick<PrepareConfinedWorkerOptions, "iterateContextName" | "where">,
+  nameBase: string,
+  produce: () => Promise<ProducedWorker>,
+): Promise<string> {
+  const known = codeIdByName.get(nameBase);
+  if (known && Date.now() < known.until) return known.codeId;
+  const kvKey = await codeIdKvKey(nameBase);
+  const stored = await env.MIND_KV.getWithMetadata(kvKey).catch(moduleCacheFailed(opts, "get"));
+  const storedUntil = stored ? KeptMetadata.safeParse(stored.metadata).data?.expiresAt : undefined;
+  if (stored?.value && CODE_ID.test(stored.value) && storedUntil) {
+    rememberCodeId(nameBase, stored.value, storedUntil);
+    return stored.value;
+  }
+  const codeId = await codeIdOf((await produce()).worker);
+  const expiresAt = aDayFromNow();
+  rememberCodeId(nameBase, codeId, expiresAt);
+  void keepInKv(opts, kvKey, async () => codeId, expiresAt);
+  return codeId;
+}
+
+function forgetCodeId(
+  opts: Pick<PrepareConfinedWorkerOptions, "iterateContextName" | "where">,
+  nameBase: string,
+): void {
+  codeIdByName.delete(nameBase);
+  const forgotten = codeIdKvKey(nameBase)
+    .then((kvKey) => env.MIND_KV.delete(kvKey))
+    .catch(moduleCacheFailed(opts, "put"));
+  try {
+    waitUntil(forgotten);
+  } catch {
+    void forgotten;
+  }
+}
+
 // `nodejs_als` carries cause/egress; `allow_irrevocable_stub_storage` lets facets hold their `itx` stub.
 const SDK_REQUIRED_COMPATIBILITY_FLAGS = ["nodejs_als", "allow_irrevocable_stub_storage"] as const;
 const DEFAULT_BASE_COMPATIBILITY_FLAGS = ["no_nodejs_compat", "no_nodejs_compat_v2"] as const;
@@ -151,6 +214,8 @@ export async function prepareConfinedWorker(
   let sourceKey: () => Promise<string>;
   let keepCopyOnMemoHit: (() => void) | undefined;
   let useKv = true;
+  // who shares a keyed source's isolate, without the key: the id's other part is the code's hash
+  let sharedBy: string | undefined;
   if (isWorkerModules(source)) {
     const modules = requireFiles(source);
     let external = hasDependencies.get(modules);
@@ -171,6 +236,12 @@ export async function prepareConfinedWorker(
         `${where}: a source EXPRESSION needs a cacheKey (a build id, a commit) — the producer runs only when no isolate is warm under it and no answer of its is kept (a day), so the key must change whenever the code does`,
       );
     const producer = normalizedItxExpression(source);
+    if (!opts.moduleIdentity)
+      sharedBy = opts.vouched
+        ? "key"
+        : opts.keyScope
+          ? `pkey:${opts.keyScope}`
+          : `ckey:${opts.iterateContextName}`;
     // a published module's identity names its code; a key alone does not, so its producer joins it
     sourceVersion = opts.moduleIdentity ? named : `${named}/${JSON.stringify(producer)}`;
     const kept = opts.moduleIdentity ? opts.kept : undefined;
@@ -271,17 +342,13 @@ export async function prepareConfinedWorker(
       })().catch(moduleCacheFailed(opts, "get"));
     };
   }
-  const loaderIdBase = JSON.stringify([
-    await platformCodeIdentity(),
-    sourceVersion,
-    ...(mainModule ? [mainModule] : []),
-  ]);
-  const state = loaderIdGenerations.get(loaderIdBase) ?? { generation: 0, dead: false };
-  let { generation } = state;
+  const idOf = async (sourceId: string) =>
+    JSON.stringify([await platformCodeIdentity(), sourceId, ...(mainModule ? [mainModule] : [])]);
+  const nameBase = await idOf(sourceVersion);
   const produce = async (writes?: (written: Promise<unknown>) => void): Promise<ProducedWorker> => {
     const memoKey = useKv ? await resolvedMemoKey(await sourceKey(), mainModule) : undefined;
     const { value, shared, tookOver } = await productions.get(
-      memoKey ?? loaderIdBase,
+      memoKey ?? nameBase,
       async () => {
         const { isNamed, written, ...value } = await produceAlone(memoKey);
         writes?.(written);
@@ -363,6 +430,13 @@ export async function prepareConfinedWorker(
     });
     return false;
   };
+  // A name whose code cannot be produced now keeps its name as its id, and the load says why.
+  const namedCodeId = sharedBy
+    ? await codeIdOfName(opts, nameBase, () => produce()).catch(() => undefined)
+    : undefined;
+  const loaderIdBase = namedCodeId ? await idOf(`${sharedBy}/${namedCodeId}`) : nameBase;
+  const state = loaderIdGenerations.get(loaderIdBase) ?? { generation: 0, dead: false };
+  let { generation } = state;
   let workerForCode = produce;
   if (state.dead) {
     let recovery =
@@ -402,11 +476,23 @@ export async function prepareConfinedWorker(
         throw error;
       }
       span?.setAttributes({ modules: resolved.modules, resolveMs: resolved.resolveMs });
+      // the name's code changed under it (a key that did not change with its code): next time, a new id
+      if (namedCodeId && (await codeIdOf(resolved.worker)) !== namedCodeId) {
+        forgetCodeId(opts, nameBase);
+        console.warn({
+          event: "worker-loader.code-id-stale",
+          name: opts.iterateContextName,
+          where,
+          loaderId,
+          source: sourceVersion.slice(0, 400),
+        });
+      }
       console.info({
         event: "worker-loader.built",
         name: opts.iterateContextName,
         where,
         loaderId,
+        source: sourceVersion.slice(0, 400),
         modules: resolved.modules,
         resolveMs: resolved.resolveMs,
       });

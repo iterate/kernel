@@ -1,0 +1,109 @@
+// BILLING. Cloudflare bills each distinct LOADER id once a day ($0.002), so a loader id may change
+// only when the loaded code does. A keyed source's key is a name (a commit, a build id): many
+// commits of a repo leave an app's reachable code as it was, and each must keep the app's id
+// (./worker-loader.ts `codeIdOfName`). A test here that fails means a bill that grows with commits.
+import { env } from "cloudflare:workers";
+import { afterAll, beforeAll, expect, test } from "vitest";
+import { prepareConfinedWorker } from "./worker-loader.ts";
+
+// the code's hash is remembered by name in MIND_KV, which a unit test has not got
+const stored = new Map<string, { value: string; metadata: unknown }>();
+const kv = {
+  get: async (key: string) => stored.get(key)?.value ?? null,
+  getWithMetadata: async (key: string) => stored.get(key) ?? { value: null, metadata: null },
+  put: async (key: string, value: string, options?: { metadata?: unknown }) => {
+    stored.set(key, { value, metadata: options?.metadata ?? null });
+  },
+  delete: async (key: string) => {
+    stored.delete(key);
+  },
+  list: async () => ({ keys: [] }),
+};
+const previous = (env as { MIND_KV?: unknown }).MIND_KV;
+beforeAll(() => {
+  Object.assign(env, { MIND_KV: kv });
+});
+afterAll(() => {
+  Object.assign(env, { MIND_KV: previous });
+});
+
+const app = (body: string, unreached = "") => ({
+  "package.json": '{"main":"worker.js"}',
+  "worker.js": `import { answer } from "./answer.js";\nexport default () => ({ answer });`,
+  "answer.js": `export const answer = () => ${body};`,
+  ...(unreached && { "unreached.js": unreached }),
+});
+const idOf = async (
+  key: string,
+  files: Record<string, string>,
+  who: { iterateContextName?: string; keyScope?: string; vouched?: boolean } = {},
+) =>
+  (
+    await prepareConfinedWorker({
+      iterateContextName: "/billing",
+      ...who,
+      source: `itx.billing.files(${JSON.stringify(key)})`,
+      cacheKey: key,
+      invoke: async () => files,
+      where: "test",
+    })
+  ).loaderId;
+
+test("forty commits that leave the code as it was are one billed worker", async () => {
+  const ids = new Set<string>();
+  for (let commit = 0; commit < 40; commit++)
+    ids.add(await idOf(`/repos/app:same-code-${commit}`, app("1")));
+  expect(ids.size).toBe(1);
+});
+
+test("a commit that changes only a file the worker never loads keeps its id", async () => {
+  expect(await idOf("/repos/app:unreached-a", app("2", "export const a = 1;"))).toBe(
+    await idOf("/repos/app:unreached-b", app("2", "export const b = 2;")),
+  );
+});
+
+test("a commit that changes the loaded code is a new id, and never runs under the old one", async () => {
+  expect(await idOf("/repos/app:changed-a", app("3"))).not.toBe(
+    await idOf("/repos/app:changed-b", app("4")),
+  );
+});
+
+test("one name keeps one id across asks", async () => {
+  expect(await idOf("/repos/app:asked-twice", app("5"))).toBe(
+    await idOf("/repos/app:asked-twice", app("5")),
+  );
+});
+
+test("the same code is shared exactly as far as its key was: a key scope, a vouched key, one context", async () => {
+  const files = app("6");
+  const inScope = (key: string) => idOf(key, files, { keyScope: "scope-one" });
+  expect(await inScope("/repos/app:scope-a")).toBe(await inScope("/repos/app:scope-b"));
+  expect(await inScope("/repos/app:scope-a")).not.toBe(
+    await idOf("/repos/app:scope-a", files, { keyScope: "scope-two" }),
+  );
+  const vouched = (key: string, iterateContextName: string) =>
+    idOf(key, files, { vouched: true, iterateContextName });
+  expect(await vouched("/repos/app:vouched-a", "/one")).toBe(
+    await vouched("/repos/app:vouched-b", "/two"),
+  );
+  // an unvouched context's code keeps an isolate of its own: one billed worker for each context
+  expect(await idOf("/repos/app:context-a", files, { iterateContextName: "/one" })).not.toBe(
+    await idOf("/repos/app:context-a", files, { iterateContextName: "/two" }),
+  );
+});
+
+test("a source that cannot be produced keeps its name as its id", async () => {
+  const failing = (key: string) =>
+    prepareConfinedWorker({
+      iterateContextName: "/billing",
+      source: `itx.billing.files(${JSON.stringify(key)})`,
+      cacheKey: key,
+      invoke: async () => {
+        throw new Error("no such commit");
+      },
+      where: "test",
+    });
+  const a = await failing("/repos/app:missing-a");
+  expect(a.loaderId).toBe((await failing("/repos/app:missing-a")).loaderId);
+  expect(a.loaderId).not.toBe((await failing("/repos/app:missing-b")).loaderId);
+});
