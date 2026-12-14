@@ -736,3 +736,42 @@ test("a checkpoint written whole in its row is read as it is, with no write, and
   expect(new ReduceCheckpointTable(sql).read("catalog")).toBeUndefined();
   expect(charsIn(sql, "base") + charsIn(sql, "patches")).toBe(0);
 });
+
+test("invalid input, reducer and background failures leave scrubbed recoverable events", async () => {
+  const type = "events.iterate.com/test/item";
+  const contract = defineProcessorContract({
+    slug: "sample", version: "1", description: "sample",
+    stateSchema: z.object({ last: z.number().default(0) }),
+    events: { [type]: { description: "item", payloadSchema: z.object({ n: z.number() }) } },
+    consumes: ["*"], emits: [],
+  });
+  type State = { last: number };
+  class Sample extends StreamProcessor<State> {
+    contract = contract;
+    reduce({ event }: ReduceArgs<State>) {
+      if (event.type !== type || event.payload?.n === 2) throw new Error("private message");
+      return { last: Number(event.payload?.n) };
+    }
+    override processEvent({ event, runInBackground }: ProcessEventArgs<State>): undefined {
+      if (event?.payload?.n === 3) runInBackground(async () => { throw new Error("private message"); });
+    }
+  }
+  const issues = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    const log = memoryStream();
+    const engine = new ProcessorEngine(new Sample(), { storage: memoryStorage(), stream: log.stream });
+    log.engines.push(engine);
+    for (const n of [1, "private input", 2, 3, 4]) {
+      log.stream.append({ type, payload: { n } });
+      await settle();
+    }
+    expect((await engine.snapshot()).state.last).toBe(4);
+    const errors = log.events.filter(e => e.type === "events.iterate.com/itx/error");
+    const inputs = log.events.filter(e => e.type === type);
+    expect(errors.map(e => e.payload?.revision)).toEqual(inputs.slice(1, 4).map(e => e.offset));
+    expect(JSON.stringify(errors)).not.toContain("private");
+    expect(errors.every(e => e.payload?.code === "PROCESSOR_ERROR")).toBe(true);
+  } finally {
+    issues.mockRestore();
+  }
+});
