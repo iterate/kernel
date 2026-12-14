@@ -18,14 +18,20 @@ export function itxScope<Scope>(entrypoint: ItxEntrypointOf<Scope>): Scope & Dis
     return opened.scope;
   };
   const root = new Proxy(() => {}, {
-    get: (_, key) =>
-      key === Symbol.dispose
-        ? () => opened && releaseRpcSessions([opened.itx, ...steps])
-        : key === "fetch" && entrypoint.fetch
-          ? scopeFetch(entrypoint.fetch.bind(entrypoint), cause, () =>
-              Reflect.get(open() as object, key),
-            )
-          : Reflect.get(open() as object, key),
+    get: (_, key) => {
+      if (key === Symbol.dispose) return () => opened && releaseRpcSessions([opened.itx, ...steps]);
+      const member = () => Reflect.get(open() as object, key);
+      // These two verbs terminate at the entrypoint instead of the expression proxy.
+      if (key !== "cd" && key !== "fetch") return member();
+      const verb = key === "fetch" && entrypoint.fetch
+        ? scopeFetch(entrypoint.fetch.bind(entrypoint), cause, member)
+        : member();
+      return new Proxy(verb, {
+        get: (target, prop) => prop === "describe"
+          ? () => Reflect.get(open() as object, "invoke")(["itx", key, ["describe"]])
+          : Reflect.get(target, prop),
+      });
+    },
     apply: (_, thisArg, args) => Reflect.apply(open() as () => unknown, thisArg, args),
   });
   scopeRoots.set(root, () => {

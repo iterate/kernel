@@ -241,3 +241,15 @@ function brokenAtWill() {
   const closed = new Promise<string>((_, reject) => (drop = () => reject(new Error("closed"))));
   return { transport: { send: () => {}, receive: () => closed, abort: () => {} }, drop: () => drop() };
 }
+
+test("entrypoint verbs support discovery without navigating or fetching", async () => {
+  const invoke = vi.fn(async (expression: unknown) => JSON.stringify(expression));
+  const cd = vi.fn();
+  const fetch = vi.fn();
+  using itx: any = itxScope({ get: () => ({ invoke, cd, fetch }), fetch });
+  for (const key of ["cd", "fetch"]) {
+    expect(await itx[key].describe()).toBe(JSON.stringify(["itx", key, ["describe"]]));
+  }
+  expect(cd).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});

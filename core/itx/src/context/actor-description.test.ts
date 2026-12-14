@@ -5,7 +5,7 @@ import { ItxExpressionResolver, normalizeRewriteRuleConfigured } from "./itx-exp
 
 defineItxHost({ firstPartyFacets: {}, roots: {} });
 const typescript = "interface Actor { ping(): Promise<string> }";
-const actor = { match: "itx.box.peer", target: "itx.builtins.kv", description: "Test peer", context: "/" };
+const actor = { match: "itx.box.peer", target: "itx.builtins.facets.get('test')", description: "Test peer", context: "/" };
 const provider = { match: "itx.describe", target: "itx.builtins.kv.get", context: "/", byConfig: true as const };
 const rows = [actor, provider, { ...actor, match: "itx.hidden", target: null }];
 
@@ -26,13 +26,14 @@ test("actor discovery uses the caller's script rows and never invokes the peer",
     },
   });
   const root = await resolver.invoke("itx.describe()");
-  expect(root).toMatchObject({ description: actor.match, typescript: expect.stringContaining('"peer"') });
+  expect(root).toMatchObject({ description: actor.match, typescript: expect.stringContaining('"box"') });
   expect(JSON.stringify(root)).not.toContain("hidden");
   await expect(resolver.invoke("itx.box.peer.describe()")).resolves.toEqual({ description: actor.description, typescript });
   await expect(resolver.invoke("itx.hidden.describe()")).rejects.toThrow("No visible actor");
 });
 
 test("preserve calls with arguments, handles and context prefixes", () => {
+  expect(actorQuery(["itx", ["cd", "/"], "builtins", "kv", ["describe"]])).toBeUndefined();
   expect(actorQuery(["itx", "secrets", ["describe", "/secrets/demo"]])).toBeUndefined();
   expect(actorQuery(["itx", "repos", ["get", "x"], ["describe"]])).toBeUndefined();
   expect(actorQuery(["itx", ["cd", "/"], "repos", ["describe"]])).toEqual({ name: "itx.repos", base: ["itx", ["cd", "/"]] });
@@ -42,6 +43,18 @@ test("explicit contract wins and missing interfaces cannot masquerade as success
   const normalized = normalizeRewriteRuleConfigured({ ...actor, typescript });
   expect(normalized.typescript).toBe(typescript);
   expect(() => normalizeRewriteRuleConfigured({ ...actor, typescript: " " })).toThrow("interface Actor");
-  expect(describeActor(actor.match, [{ ...actor, typescript }, provider], async () => "")).toEqual({ description: actor.description, typescript });
+  expect(await describeActor(actor.match, [{ ...actor, typescript }, provider], async () => "")).toEqual({ description: actor.description, typescript });
   await expect(describeActor(actor.match, rows, async () => "")).rejects.toThrow("TypeScript interface");
+});
+
+test("a builtin alias and an app get the target contract, with no raw target in the result", async () => {
+  const alias = { ...actor, target: "itx.builtins.kv" };
+  const lookup = async (q: { name: string; workerKey?: string }) => {
+    expect(q).not.toHaveProperty("target");
+    expect(q.workerKey ?? q.name).toBe("itx.kv");
+    return typescript;
+  };
+  await describeActor(actor.match, [alias, provider], lookup);
+  const app = { ...actor, target: "itx.cd('/').workers.get({cacheKey:'itx.kv'})", byConfig: true as const };
+  await describeActor(actor.match, [app, provider], lookup);
 });
