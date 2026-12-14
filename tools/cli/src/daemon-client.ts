@@ -10,11 +10,11 @@ import { z } from "zod";
 import type { MindItx } from "./node.ts";
 import { withTimeout } from "iterate/lib";
 import { CONFIG_DIR } from "./config.ts";
-import type { DaemonApi, DaemonSessionApi, DaemonStatus } from "./daemon.ts";
-import { rpcTargetOf } from "./provide.ts";
+import type { DaemonApi, DaemonSessionApi, DaemonStatus, LendOptions, Control } from "./daemon.ts";
+import { rpcTargetOf, type ProvidedFile } from "./provide.ts";
 
 /** Where a daemon says how to reach it, for as long as it runs. */
-export const DAEMON_FILE = join(CONFIG_DIR, "daemon.json");
+export const DAEMON_FILE = process.env.ITERATE_DAEMON_FILE || join(CONFIG_DIR, "daemon.json");
 
 /** `daemon.json`: written once the server listens, removed when the daemon ends. */
 export const DaemonFile = z.object({
@@ -55,6 +55,8 @@ export async function runningDaemon(path = DAEMON_FILE): Promise<DaemonFile | nu
 
 export type DaemonConnection = Disposable & {
   status(): Promise<DaemonStatus>;
+  control(action: Control, name?: string): Promise<void>;
+  provideFile(name: string, file: ProvidedFile, options?: LendOptions): Promise<Disposable>;
   /** THE MIND'S ROOT CONTEXT over the daemon's connection (`mind`: another mind than the
    *  daemon's own). Ask for it at each use and dispose of it after (`using`): the calls on it
    *  go with the call that asks for it, so a use costs one round trip to the daemon. A copy
@@ -66,23 +68,17 @@ export type DaemonConnection = Disposable & {
    *  provide.ts `rpcTargetOf`) or an `RpcTarget` of this package's capnweb. The daemon lends it
    *  again over each connection it makes to the mind, so the program does nothing at a reconnect
    *  of the daemon's. After this connection closes, connect and provide again. */
-  provide(
-    name: string,
-    provided: object,
-    options?: { description?: string; mind?: string },
-  ): Promise<Disposable>;
+  provide(name: string, provided: object, options?: LendOptions): Promise<Disposable>;
   /** resolves when the socket to the daemon has closed */
   closed: Promise<{ code: number; reason: string }>;
 };
 
 /** CONNECT TO THE DAEMON OF THIS COMPUTER'S USER. It fails with the command that starts one when
  *  none runs. `name` is what `iterate daemon status` shows for this program. */
-export async function connectDaemon(
-  input: { name?: string; file?: string } = {},
-): Promise<DaemonConnection> {
+export async function connectDaemon(input: { name?: string; file?: string } = {}): Promise<DaemonConnection> {
   const path = input.file || DAEMON_FILE;
   const file = readDaemonFile(path);
-  const none = `No iterate daemon runs here (${path}). Start one: iterate daemon start.`;
+  const none = `No iterate daemon runs here (${path}). Run iterate daemon install or iterate daemon run.`;
   if (!file) throw new Error(none);
   const socket = new WebSocket(`ws://127.0.0.1:${file.port}/`, { handshakeTimeout: 5_000 });
   const closed = new Promise<{ code: number; reason: string }>((resolve) => {
@@ -114,6 +110,28 @@ export async function connectDaemon(
   }
   return {
     status: async () => await session.status(),
+    control: async (action, name) => await session.control(action, name),
+    provideFile: async (name, file, options) => {
+      class Factory extends RpcTarget {
+        async bind(root: MindItx) {
+          const itx = root.dup();
+          try {
+            const target = rpcTargetOf(await file.provide({ itx }));
+            Object.defineProperty(target, Symbol.dispose, { value: () => itx[Symbol.dispose]() });
+            return target;
+          } catch (error) {
+            itx[Symbol.dispose]();
+            throw error;
+          }
+        }
+      }
+      return (await session.provide(name, new Factory() as unknown as RpcStub<RpcTarget>, {
+        ...options,
+        description: file.description,
+        device: file.device,
+        factory: true,
+      })) as unknown as Disposable;
+    },
     // the promise's stub: a call on it is sent with this one, and `await` of it gives the stub
     itx: (mind) => session.itx(mind) as unknown as MindItx,
     provide: async (name, provided, options) => {

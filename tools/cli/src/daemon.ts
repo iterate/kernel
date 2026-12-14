@@ -9,7 +9,7 @@
 //   status()               the minds, their connections, the programs and their lends
 //
 // The same code on Linux and macOS: Node's `http` and `ws`, one file in the CLI's config folder
-// (`daemon.json`: pid, port and the token), no unix socket and no service manager. A program
+// (`daemon.json`: pid, port and the token), supervised by the OS. A program
 // finds the daemon by that file (daemon-client.ts `connectDaemon`).
 //
 // WHO MAY CONNECT: whoever can read `daemon.json` (mode 600: this computer's user), which is who
@@ -21,13 +21,22 @@ import { rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { newWebSocketRpcSession, RpcTarget, type RpcStub } from "capnweb";
+import { withTimeout } from "iterate/lib";
 import { WebSocketServer } from "ws";
+import type { Supervisor } from "./supervisor.ts";
 import type { MindConnection, MindItx } from "./node.ts";
-import { writePrivateJson } from "./config.ts";
+import { withFileLock, writePrivateJson } from "./config.ts";
 import { DAEMON_FILE, type DaemonFile, readDaemonFile, runningDaemon } from "./daemon-client.ts";
 
 /** A capability's name: `itx.<name>`, dotted segments allowed (`beelink.codex`), as provide.ts. */
-const NAME = /^[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z][a-zA-Z0-9]*)*$/;
+export const NAME = /^[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z][a-zA-Z0-9]*)*$/;
+
+export type LendOptions = { description?: string; mind?: string; context?: string; device?: boolean };
+export type Control = "reload" | "restart" | "run-job";
+export type HostControl = {
+  status(): ReturnType<Supervisor["status"]>;
+  control(action: Control, name?: string): Promise<void>;
+};
 
 /** What `status()` answers. */
 export type DaemonStatus = {
@@ -43,12 +52,14 @@ export type DaemonStatus = {
     lastFailure?: string;
   }[];
   clients: { id: number; name: string; pid?: number }[];
-  lends: { mind: string; name: string; client: string; live: boolean }[];
+  children?: ReturnType<Supervisor["status"]>;
+  lends: { mind: string; context: string; name: string; client: string; live: boolean; error?: string }[];
 };
 
 /** What a program gets after `authenticate`. */
 export interface DaemonSessionApi {
   status(): DaemonStatus;
+  control(action: Control, name?: string): Promise<void>;
   /** The root context of `mind` (the daemon's own mind when none is named), over the connection
    *  that is up now, waited for when none is. It lives as long as that connection: ask for it at
    *  each use and keep no copy, since the daemon replaces its connection before a sign-in ends. */
@@ -58,7 +69,7 @@ export interface DaemonSessionApi {
   provide(
     name: string,
     target: RpcStub<RpcTarget>,
-    options?: { description?: string; mind?: string },
+    options?: LendOptions & { factory?: boolean },
   ): Promise<Disposable>;
 }
 
@@ -80,7 +91,11 @@ type Lend = {
   key: string;
   mind: string;
   name: string;
+  context: string;
   description?: string;
+  device?: boolean;
+  factory?: boolean;
+  error?: string;
   target: RpcStub<RpcTarget>;
   client: Client;
   /** the mind's handle of this lend, for each connection it is lent over */
@@ -108,7 +123,7 @@ export type Daemon = {
  *  the server listens. The connection to a mind is made in the background and made again for as
  *  long as the daemon runs (1 s, doubling, at most 60 s): a daemon that starts with no network, or
  *  before anyone signed in, comes up when it can. The daemon never signs in by itself. */
-export async function startDaemon(input: {
+type DaemonOptions = {
   /** the default mind's address, as node.ts `addressOf` answers it */
   mind: string;
   /** a connection to a mind, never one that asks a person to sign in */
@@ -118,21 +133,28 @@ export async function startDaemon(input: {
   /** a typed address as a mind's (node.ts `addressOf`), for a call that names a mind */
   addressOf: (typed: string) => string;
   version: string;
+  host?: HostControl;
   /** 0, the default: any free port */
   port?: number;
   file?: string;
   log?: (line: string) => void;
   /** a test's: the reconnect delays and the handover's timing */
   timing?: { reconnectMs?: number; renewBeforeMs?: number; retireAfterMs?: number };
-}): Promise<Daemon> {
+};
+
+export function startDaemon(input: DaemonOptions) {
   const path = input.file || DAEMON_FILE;
+  return withFileLock(path, () => listen(input, path));
+}
+
+async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
   const log = input.log || ((line) => console.error(`${new Date().toISOString()} ${line}`));
   // ONE DAEMON FOR A FILE. A file whose daemon no longer answers is a dead one's (a crash, a
   // reboot: its pid may be another process's by now) and is written over.
   const earlier = await runningDaemon(path);
-  if (earlier && earlier.pid !== process.pid)
+  if (earlier)
     throw new Error(
-      `An iterate daemon already runs here (pid ${earlier.pid}, port ${earlier.port}). Stop it first: iterate daemon stop.`,
+      `An iterate daemon already runs here (pid ${earlier.pid}, port ${earlier.port}). Use iterate daemon status.`,
     );
   let stopping = false;
 
@@ -140,25 +162,46 @@ export async function startDaemon(input: {
   type Link = {
     address: string;
     live: MindConnection | null;
+    pending?: MindConnection;
     state: "connecting" | "connected" | "reconnecting";
     since: number;
     lastFailure?: string;
-    waiters: (() => void)[];
+    waiters: ((closed?: boolean) => void)[];
   };
   const links = new Map<string, Link>();
   const lends = new Map<string, Lend>();
 
+  // A file provider creates fresh capabilities for each authenticated session. A local
+  // endpoint already owns its target and can reuse it without holding the old root.
   const lendOver = async (lend: Lend, connection: MindConnection) => {
-    const handle = await connection.itx.provide(
-      `itx.${lend.name}`,
-      lend.target,
-      lend.description ? { description: lend.description } : undefined,
-    );
-    // No `lendEnded()` is asked for: a call of it that still waits would hold the lend at the
-    // mind after its handle is disposed of, and a program that goes away must take its name along.
-    lend.handles.set(connection, handle);
+    let cancelled = false;
+    const bind = async () => {
+      const link = links.get(lend.mind)!;
+      const active = () =>
+        !cancelled &&
+        lends.get(lend.key) === lend &&
+        (link.live === connection || link.pending === connection);
+      const factory = lend.target as unknown as RpcStub<{ bind(itx: MindItx): Promise<RpcTarget> }>;
+      using target = lend.factory ? await factory.bind(connection.itx) : lend.target.dup();
+      if (!active()) return;
+      using context = lend.context === "/" ? connection.itx.dup() : connection.itx.cd(lend.context);
+      const handle = await context.provide(`itx.${lend.name}`, target, {
+        description: lend.description,
+        ...(lend.device && { device: true }),
+      });
+      // Awaiting lendEnded here would keep a disconnected client's capability alive.
+      if (!active()) return handle[Symbol.dispose]();
+      lend.handles.set(connection, handle);
+      lend.error = undefined;
+    };
+    try {
+      await withTimeout(bind(), CONNECTION_WAIT_MS, `Lending ${lend.name}`);
+    } finally {
+      cancelled = true;
+    }
   };
   const endLend = (lend: Lend) => {
+    if (!lend.client.lends.has(lend)) return;
     if (lends.get(lend.key) === lend) lends.delete(lend.key);
     lend.client.lends.delete(lend);
     for (const handle of lend.handles.values()) quietly(() => handle[Symbol.dispose]());
@@ -167,21 +210,50 @@ export async function startDaemon(input: {
     log(`${lend.client.name} no longer lends itx.${lend.name} to ${lend.mind}`);
   };
 
-  /** A connection with every lend of this mind lent over it. */
-  const open = async (address: string) => {
-    const connection = await input.connect(address);
-    try {
-      for (const lend of lends.values())
-        if (lend.mind === address) await lendOver(lend, connection);
-    } catch (error) {
-      connection[Symbol.dispose]();
-      throw error;
-    }
-    return { connection, endsAt: input.endsAt?.(address) };
-  };
+  const retiring = new Map<MindConnection, ReturnType<typeof setTimeout>>();
   const forget = (connection: MindConnection) => {
+    clearTimeout(retiring.get(connection));
+    retiring.delete(connection);
     for (const lend of lends.values()) lend.handles.delete(connection);
     quietly(() => connection[Symbol.dispose]());
+  };
+  const open = async (link: Link) => {
+    const connection = await input.connect(link.address);
+    if (stopping) {
+      forget(connection);
+      throw new Error("Daemon stopped");
+    }
+    link.pending = connection;
+    if (!link.live) {
+      link.live = connection;
+      for (const waiter of link.waiters.splice(0)) waiter();
+    }
+    // One bad provider must not take every other service or the mind offline.
+    await Promise.all(
+      [...lends.values()]
+        .filter((l) => l.mind === link.address)
+        .map(async (lend) => {
+          try {
+            await lendOver(lend, connection);
+          } catch (error) {
+            lend.error = messageOf(error);
+            log(`Could not lend ${lend.name} on ${link.address}: ${lend.error}`);
+          }
+        }),
+    );
+    link.pending = undefined;
+    if (stopping) {
+      forget(connection);
+      throw new Error("Daemon stopped");
+    }
+    link.live = connection;
+    let expires;
+    try {
+      expires = input.endsAt?.(link.address);
+    } catch (error) {
+      log(`Could not read renewal time for ${link.address}: ${messageOf(error)}`);
+    }
+    return { connection, endsAt: expires && Number.isFinite(expires) ? expires : undefined };
   };
 
   const linkOf = (mind?: string): Link => {
@@ -196,11 +268,10 @@ export async function startDaemon(input: {
       log(said);
     };
     void (async () => {
-      for (let wait = input.timing?.reconnectMs ?? 1000; !stopping;) {
+      for (let wait = input.timing?.reconnectMs ?? 1000; !stopping; ) {
         let upAt: number | undefined;
         try {
-          let { connection, endsAt } = await open(address);
-          link.live = connection;
+          let { connection, endsAt } = await open(link);
           link.lastFailure = undefined;
           upAt = Date.now();
           setState("connected", `connected to ${address}`);
@@ -219,7 +290,13 @@ export async function startDaemon(input: {
                     new Promise<"renew">((resolve) => {
                       timer = setTimeout(
                         () => resolve("renew"),
-                        Math.max(endsAt! - Date.now() - before, 0),
+                        Math.min(
+                          2_147_483_647,
+                          Math.max(
+                            endsAt! - Date.now() - before,
+                            input.timing?.renewBeforeMs === undefined ? 5000 : 1,
+                          ),
+                        ),
                       );
                     }),
                   ]),
@@ -230,7 +307,7 @@ export async function startDaemon(input: {
               link.lastFailure = `${why.code}: ${why.reason || "connection closed"}`;
               break;
             }
-            const next = await open(address).catch((error: unknown) => {
+            const next = await open(link).catch((error: unknown) => {
               log(`could not renew the connection to ${address}: ${messageOf(error)}`);
               return null;
             });
@@ -240,12 +317,9 @@ export async function startDaemon(input: {
             }
             const old = connection;
             ({ connection, endsAt } = next);
-            link.live = connection;
             // the calls already on the old connection end on it
-            const retire = setTimeout(
-              () => forget(old),
-              input.timing?.retireAfterMs ?? RETIRE_AFTER_MS,
-            );
+            const retire = setTimeout(() => forget(old), input.timing?.retireAfterMs ?? RETIRE_AFTER_MS);
+            retiring.set(old, retire);
             retire.unref();
             log(`renewed the connection to ${address} before its sign-in ended`);
           }
@@ -255,13 +329,12 @@ export async function startDaemon(input: {
         if (link.live) forget(link.live);
         link.live = null;
         if (stopping) return;
-        if (upAt !== undefined && Date.now() - upAt >= 60_000)
-          wait = input.timing?.reconnectMs ?? 1000;
+        if (upAt !== undefined && Date.now() - upAt >= 60_000) wait = input.timing?.reconnectMs ?? 1000;
         setState(
           "reconnecting",
           `no connection to ${address} (${link.lastFailure}): the next try in ${wait / 1000} s`,
         );
-        await new Promise((resolve) => setTimeout(resolve, wait));
+        await new Promise((resolve) => setTimeout(resolve, wait).unref());
         wait = Math.min(60_000, wait * 2);
       }
     })();
@@ -272,8 +345,9 @@ export async function startDaemon(input: {
   const connected = (link: Link): Promise<MindConnection> => {
     if (link.live) return Promise.resolve(link.live);
     return new Promise((resolve, reject) => {
-      const waiter = () => {
+      const waiter = (closed?: boolean) => {
         clearTimeout(timer);
+        if (closed) return reject(new Error("Daemon stopped"));
         resolve(link.live!);
       };
       const timer = setTimeout(() => {
@@ -313,14 +387,21 @@ export async function startDaemon(input: {
           since: new Date(link.since).toISOString(),
           lastFailure: link.lastFailure,
         })),
+        children: input.host?.status(),
         clients: [...clients].map(({ id, name, pid }) => ({ id, name, pid })),
         lends: [...lends.values()].map((lend) => ({
           mind: lend.mind,
+          context: lend.context,
+          error: lend.error,
           name: `itx.${lend.name}`,
           client: lend.client.name,
-          live: lend.handles.size > 0,
+          live: lend.handles.has(links.get(lend.mind)!.live!),
         })),
       };
+    }
+    async control(action: Control, name?: string) {
+      if (!input.host) throw new Error("No host configured");
+      return input.host.control(action, name);
     }
     async itx(mind?: string): Promise<MindItx> {
       return (await connected(linkOf(mind))).itx.dup();
@@ -328,14 +409,18 @@ export async function startDaemon(input: {
     async provide(
       name: string,
       target: RpcStub<RpcTarget>,
-      options?: { description?: string; mind?: string },
+      options?: LendOptions & { factory?: boolean },
     ): Promise<Disposable> {
       if (typeof name !== "string" || !NAME.test(name))
         throw new Error(
           `${JSON.stringify(name)} is not a capability name: letters and digits starting with a letter, dotted segments allowed (codex, beelink.codex).`,
         );
       const link = linkOf(options?.mind);
-      const key = `${link.address} ${name}`;
+      const context = options?.context || "/";
+      if (typeof context !== "string" || !context.startsWith("/") || /\s/.test(context))
+        throw new Error("Expected an absolute context path");
+      if (options?.device && context !== "/") throw new Error("Device lends require the root context");
+      const key = JSON.stringify([link.address, context, name]);
       const earlier = lends.get(key);
       if (earlier) endLend(earlier); // the newest lend of a name wins, as at the mind
       const client = this.#client;
@@ -344,6 +429,9 @@ export async function startDaemon(input: {
         mind: link.address,
         name,
         description: options?.description,
+        context,
+        device: options?.device,
+        factory: options?.factory,
         // the argument's stub ends with this call: the lend keeps its own
         target: target.dup(),
         client,
@@ -352,8 +440,9 @@ export async function startDaemon(input: {
       lends.set(key, lend);
       client.lends.add(lend);
       // with no connection now, the name is lent when the next one is made (`open`)
-      if (link.live)
-        await lendOver(lend, link.live).catch((error: unknown) => {
+      const current = link.pending ?? link.live;
+      if (current)
+        await lendOver(lend, current).catch((error: unknown) => {
           endLend(lend);
           throw error;
         });
@@ -427,7 +516,12 @@ export async function startDaemon(input: {
     version: input.version,
     startedAt: new Date().toISOString(),
   };
-  writePrivateJson(path, file);
+  try {
+    writePrivateJson(path, file);
+  } catch (error) {
+    server.close();
+    throw error;
+  }
   log(`the iterate daemon ${file.version} listens on 127.0.0.1:${file.port} for ${file.mind}`);
   linkOf();
 
@@ -437,11 +531,16 @@ export async function startDaemon(input: {
     if (stopping) return;
     stopping = true;
     for (const lend of [...lends.values()]) endLend(lend);
-    for (const link of links.values()) if (link.live) quietly(() => link.live![Symbol.dispose]());
+    for (const link of links.values()) {
+      for (const waiter of link.waiters.splice(0)) waiter(true);
+      if (link.live) forget(link.live);
+      if (link.pending) forget(link.pending);
+    }
+    for (const connection of retiring.keys()) forget(connection);
     for (const webSocket of sockets.clients) webSocket.terminate();
     server.close();
     // not another daemon's, which started after this one's file was lost
-    if (readDaemonFile(path)?.pid === process.pid) rmSync(path, { force: true });
+    if (readDaemonFile(path)?.token === token) rmSync(path, { force: true });
     log("the iterate daemon stopped");
     markStopped();
   };

@@ -39,6 +39,8 @@ type WebSocketLike = {
 type WebSocketCtorLike = { new (url: string): WebSocketLike; OPEN: number; CONNECTING: number; };
 
 export interface ReconnectingRpcOptions {
+  /** External supervisors that replace all session-scoped capabilities on disconnect. */
+  reconnect?: boolean;
   url: string | (() => string);
   localMain?: unknown;
   enter?: (rpc: unknown, ctx: { attempt: number; epoch: number }) => unknown | Promise<unknown>;
@@ -316,6 +318,7 @@ export function createReconnectingRpcSession(options: ReconnectingRpcOptions): R
 
   const scheduleReconnect = (reason = "", probed = false) => {
     if (disposed || state === "auth-ended" || reconnectTimer !== null) return;
+    if (options.reconnect === false) { setState("closed", reason, { code: 1006 }); return; }
     const base = attempt < quickWaitsMs.length ? quickWaitsMs[attempt]! : slowWaitMs;
     const delay = base <= 0 ? 0 : Math.round(base * (0.8 + Math.random() * 0.4));
     attempt += 1;

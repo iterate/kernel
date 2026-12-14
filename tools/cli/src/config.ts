@@ -5,7 +5,7 @@
 // that runs elsewhere). Both are written mode 600 in a folder of mode 700. The Node client
 // (./node.ts) reads and refreshes the sessions.
 import {
-  chmodSync,
+  renameSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -27,7 +27,7 @@ export const CONFIG_DIR = join(
 // A file of its own: `config.json` is the CLI's on `main`, whose profiles (a server URL and a
 // session each) this shape would drop on its first write.
 export const CONFIG_PATH = join(CONFIG_DIR, "minds.json");
-const SESSIONS_PATH = join(CONFIG_DIR, "sessions.json");
+const sessionsPath = (dir = CONFIG_DIR) => join(dir, "sessions.json");
 /** The profile `iterate login` writes when none is named. */
 export const DEFAULT_CONFIG_NAME = "default";
 
@@ -72,12 +72,20 @@ function readJson<T>(path: string, schema: z.ZodType<T>): T | Record<string, nev
   }
 }
 
-/** Write `value` to `path`, mode 600 in a folder of mode 700. A file that existed keeps its mode
- *  through `writeFileSync`, so the mode is set again. */
+/** Readers (and a crash halfway through a write) see either complete version. */
 export function writePrivateJson(path: string, value: unknown) {
+  writePrivateFile(path, JSON.stringify(value, null, 2) + "\n");
+}
+
+export function writePrivateFile(path: string, content: string) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-  chmodSync(path, 0o600);
+  const tmp = `${path}.${randomUUID()}`;
+  try {
+    writeFileSync(tmp, content, { mode: 0o600, flag: "wx" });
+    renameSync(tmp, path);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
 }
 
 export const readConfigFile = (): ConfigFile => readJson(CONFIG_PATH, ConfigFile);
@@ -104,19 +112,19 @@ export function setConfigMind(name: string, mind: string) {
 }
 
 /** The stored sign-in for `resource`, or null. */
-export function readSession(resource: string): StoredSession | null {
-  return readJson(SESSIONS_PATH, SessionsFile)[resource] ?? null;
+export function readSession(resource: string, dir?: string): StoredSession | null {
+  return readJson(sessionsPath(dir), SessionsFile)[resource] ?? null;
 }
 
-export function writeSession(resource: string, session: StoredSession) {
-  writePrivateJson(SESSIONS_PATH, { ...readJson(SESSIONS_PATH, SessionsFile), [resource]: session });
+export function writeSession(resource: string, session: StoredSession, dir?: string) {
+  writePrivateJson(sessionsPath(dir), { ...readJson(sessionsPath(dir), SessionsFile), [resource]: session });
 }
 
-export function removeSession(resource: string) {
-  const sessions = readJson(SESSIONS_PATH, SessionsFile);
+export function removeSession(resource: string, dir?: string) {
+  const sessions = readJson(sessionsPath(dir), SessionsFile);
   if (!(resource in sessions)) return;
   delete sessions[resource];
-  writePrivateJson(SESSIONS_PATH, sessions);
+  writePrivateJson(sessionsPath(dir), sessions);
 }
 
 /** What the lock file holds, or "" when it is gone. */
@@ -140,10 +148,15 @@ const SESSIONS_LOCK_STALE_MS = 60_000;
  *  A stale lock is taken over, and at its end a process removes only its own. A process that has waited
  *  two stale times gives up, and its caller keeps the sign-in. A new sign-in, a sign-out and the
  *  removal of a refused sign-in write the file outside the lock. */
-export async function withSessionsLock<T>(work: () => Promise<T>): Promise<T> {
-  const lock = `${SESSIONS_PATH}.lock`;
+export async function withSessionsLock<T>(work: () => Promise<T>, dir = CONFIG_DIR): Promise<T> {
+  return withFileLock(sessionsPath(dir), work);
+}
+
+/** Serialize a read/check/publish sequence across local processes. */
+export async function withFileLock<T>(path: string, work: () => Promise<T>): Promise<T> {
+  const lock = path + ".lock";
   const mine = `${process.pid} ${randomUUID()}`;
-  mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+  mkdirSync(dirname(lock), { recursive: true, mode: 0o700 });
   for (const giveUpAt = Date.now() + 2 * SESSIONS_LOCK_STALE_MS; ; await sleep(50)) {
     try {
       writeFileSync(lock, mine, { flag: "wx", mode: 0o600 });

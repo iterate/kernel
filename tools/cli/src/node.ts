@@ -140,24 +140,26 @@ export async function mindToken(input: {
   /** false: never sign in, fail instead (a script, the smoke check) */
   signIn?: SignInOptions | false;
   leastLeftMs?: number;
+  /** A daemon's explicitly selected session store. Never borrow an ambient bearer. */
+  configDir?: string;
 }): Promise<string> {
-  const fixed = input.token || process.env.ITERATE_MIND_TOKEN?.trim();
+  const fixed = input.token || (!input.configDir && process.env.ITERATE_MIND_TOKEN?.trim());
   if (fixed) return fixed;
   const { resource } = input;
   const endsSoon = (session: StoredSession) => endsWithin(session, input.leastLeftMs ?? 60_000);
-  const stored = readSession(resource);
+  const stored = readSession(resource, input.configDir);
   if (stored && !endsSoon(stored)) return stored.token;
   if (stored?.refreshToken) {
     // ONE AT A TIME (cli/config.ts `withSessionsLock`), and the file is read again inside: a
     // process that waited finds the sign-in that the first one renewed, or finds none that can
     // be renewed (null: the sign-in below).
     const token = await withSessionsLock(async () => {
-      const now = readSession(resource);
+      const now = readSession(resource, input.configDir);
       if (now && !endsSoon(now)) return now.token;
       if (!now?.refreshToken) return null;
       try {
         const refreshed = await refreshOAuthSession({ resource, session: now });
-        writeSession(resource, refreshed);
+        writeSession(resource, refreshed, input.configDir);
         return refreshed.token;
       } catch (error) {
         // Only the issuer's `invalid_grant` or `invalid_client` says the stored sign-in is gone
@@ -171,14 +173,14 @@ export async function mindToken(input: {
           refusal instanceof ResponseBodyError &&
           (refusal.error === "invalid_grant" || refusal.error === "invalid_client");
         if (!ended) throw error;
-        removeSession(resource);
-        if (input.signIn === false) throw error;
+        removeSession(resource, input.configDir);
+        if (input.signIn === false || input.configDir) throw error;
         return null;
       }
-    });
+    }, input.configDir);
     if (token) return token;
   }
-  if (input.signIn === false)
+  if (input.signIn === false || input.configDir)
     throw new Error(`Not signed in to ${input.address}. Run \`iterate login ${input.address}\`.`);
   const mind = await discoveredMind(input.address);
   return (await signInToMind(mind, resource, input.signIn)).token;
@@ -225,6 +227,9 @@ export async function connectMind(input: {
   address: string;
   token?: string;
   signIn?: SignInOptions | false;
+  /** The daemon and standalone lends own reconnects and must see each socket end. */
+  reconnect?: boolean;
+  configDir?: string;
   /** the socket's class — a test's, which sees where the socket goes; `ws` otherwise */
   WebSocketImpl?: typeof WebSocket;
 }): Promise<MindConnection> {
@@ -232,9 +237,9 @@ export async function connectMind(input: {
   const resource = mindApiUrlOf(address);
   // In a sandbox of this mind, with no token named, no token goes: the sandbox's egress serves the
   // API as the sandbox's own context (iterate/mind-api `ownSandboxOf`). No sign-in is tried there.
-  const sandbox = input.token ? null : ownSandboxOf(process.env, address);
+  const sandbox = input.token || input.configDir ? null : ownSandboxOf(process.env, address);
   const tokenNow = (signIn: SignInOptions | false | undefined) =>
-    sandbox ? undefined : mindToken({ address, resource, token: input.token, signIn });
+    sandbox ? undefined : mindToken({ address, resource, token: input.token, signIn, configDir: input.configDir });
   // the first sign-in, when one is needed, comes before the socket; a renewal never signs in
   let token = await tokenNow(input.signIn);
   // A sandbox's refused upgrade says why: its 401 is no call to sign in.
@@ -265,7 +270,10 @@ export async function connectMind(input: {
   }
   let end: (why: { code: number; reason: string }) => void = () => {};
   const closed = new Promise<{ code: number; reason: string }>((resolve) => (end = resolve));
+  const ready = Promise.withResolvers<void>();
   const controller = createReconnectingRpcSession({
+    reconnect: input.reconnect,
+    onSession: () => ready.resolve(),
     url: resource.replace(/^http/, "ws"),
     localMain: new ApiPeer(),
     WebSocketImpl: SessionSocket as unknown as NonNullable<ReconnectingRpcOptions["WebSocketImpl"]>,
@@ -275,7 +283,7 @@ export async function connectMind(input: {
     },
     heartbeat: (rpc) => (rpc as RpcStub<{ itxLivenessProbe(): true }>).itxLivenessProbe(),
     // the token's end: the stored session's refresh, and a dial with the new token
-    onAuthEnded: async () => {
+    onAuthEnded: input.reconnect === false ? undefined : async () => {
       if (sandbox) return true;
       const renewed = await tokenNow(false)?.catch(() => null);
       if (!renewed || renewed === token) return false;
@@ -284,16 +292,21 @@ export async function connectMind(input: {
     },
     onStateChange: ({ state, detail, code }) => {
       if (state === "auth-ended") end({ code: code ?? 1008, reason: detail });
-      else if (state === "closed") end({ code: 1000, reason: "closed" });
+      else if (state === "closed") end({ code: code ?? 1000, reason: detail || "closed" });
     },
   });
   const itx = controller.itx as MindItx;
   try {
     // the first connection proves the socket and the token
-    await Promise.race([controller.session.whenOpen(), refused]);
+    // whenOpen allows pipelining before authentication. Don't publish an unverified session.
+    await Promise.race([
+      Promise.all([controller.session.whenOpen(), ready.promise]),
+      refused,
+      closed.then(({ reason }) => { throw new Error(reason); }),
+    ]);
     return {
       address,
-      itx,
+      itx: input.reconnect === false ? controller.getRawMain() as MindItx : itx,
       closed,
       [Symbol.dispose]() {
         controller.dispose();

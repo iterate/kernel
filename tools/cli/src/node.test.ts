@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newWebSocketRpcSession, RpcTarget } from "capnweb";
@@ -6,7 +6,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 import { mindApiUrlOf } from "iterate/mind-api";
 import { readSession, writeSession, type StoredSession } from "./config.ts";
-import { connectMind } from "./node.ts";
+import { startDaemon } from "./daemon.ts";
+import { connectDaemon, connectMind } from "./node.ts";
 
 // The issuer's refresh: a new token for the stored session, as the mind's issuer answers it.
 vi.mock("./oauth.ts", () => ({
@@ -19,14 +20,17 @@ vi.mock("./oauth.ts", () => ({
 
 const address = "iterate.renew.example";
 const resource = mindApiUrlOf(address);
+let configDir: string;
 let server: WebSocketServer;
+const observed: string[] = [];
 let SocketHere: typeof WebSocket;
 const authenticated: string[] = [];
 const sockets: WebSocket[] = [];
 let probe: () => Promise<true>;
 
 beforeEach(async () => {
-  vi.stubEnv("XDG_CONFIG_HOME", mkdtempSync(join(tmpdir(), "iterate-cli-")));
+  configDir = mkdtempSync(join(tmpdir(), "iterate-cli-"));
+  observed.length = 0;
   vi.stubEnv("ITERATE_MIND_TOKEN", "");
   authenticated.length = sockets.length = 0;
   // The boundary's /api: `authenticate(token).mind`, and a probe of the line.
@@ -35,9 +39,18 @@ beforeEach(async () => {
     sockets.push(socket);
     class Mind extends RpcTarget {
       readonly token: string;
-      constructor(token: string) {
+      readonly path: string;
+      constructor(token: string, path = "/") {
         super();
         this.token = token;
+        this.path = path;
+      }
+      cd(path: string) {
+        return new Mind(this.token, path);
+      }
+      async provide(name: string, target: { ping(): Promise<string> }) {
+        observed.push(`${this.path} ${name} ${await target.ping()}`);
+        return new (class extends RpcTarget {})();
       }
       whoami() {
         return { token: this.token };
@@ -53,7 +66,8 @@ beforeEach(async () => {
       }
     }
     const peer = newWebSocketRpcSession<{ itxLivenessProbe(): true }>(
-      socket as unknown as globalThis.WebSocket, new Root(),
+      socket as unknown as globalThis.WebSocket,
+      new Root(),
     );
     probe = async () => await peer.itxLivenessProbe();
   });
@@ -68,6 +82,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.unstubAllEnvs();
+  rmSync(configDir, { recursive: true, force: true });
   await new Promise((resolve) => server.close(resolve));
 });
 
@@ -81,17 +96,17 @@ const signedIn = (expiresAt: number): StoredSession => ({
 });
 
 test("a connection whose sign-in ends (1008) renews its token by the stored session's refresh and dials again behind the same itx", async () => {
-  writeSession(resource, signedIn(Date.now() + 600_000));
-  using connection = await connectMind({ address, signIn: false, WebSocketImpl: SocketHere });
+  writeSession(resource, signedIn(Date.now() + 600_000), configDir);
+  using connection = await connectMind({ address, configDir, signIn: false, WebSocketImpl: SocketHere });
   expect(await connection.itx.whoami()).toEqual({ token: "t1" });
 
   // the token's end: the boundary closes the session
-  writeSession(resource, signedIn(Date.now()));
+  writeSession(resource, signedIn(Date.now()), configDir);
   sockets[0]!.close(1008, "the sign-in for this session ended: authenticate again");
 
   await vi.waitFor(async () => expect(await connection.itx.whoami()).toEqual({ token: "t1+" }));
   expect(authenticated).toEqual(["t1", "t1+"]);
-  expect(readSession(resource)?.token).toBe("t1+");
+  expect(readSession(resource, configDir)?.token).toBe("t1+");
   const ended = await Promise.race([connection.closed, new Promise((r) => setTimeout(() => r("open"), 50))]);
   expect(ended).toBe("open");
 });
@@ -106,10 +121,72 @@ test("a fixed token is not renewed: its end is the connection's end", async () =
 });
 
 test("a dropped socket is dialled again with the same token", async () => {
-  writeSession(resource, signedIn(Date.now() + 600_000));
-  using connection = await connectMind({ address, signIn: false, WebSocketImpl: SocketHere });
+  writeSession(resource, signedIn(Date.now() + 600_000), configDir);
+  using connection = await connectMind({ address, configDir, signIn: false, WebSocketImpl: SocketHere });
   await connection.itx.whoami();
   sockets[0]!.terminate();
   await vi.waitFor(() => expect(authenticated).toEqual(["t1", "t1"]));
   expect(await connection.itx.whoami()).toEqual({ token: "t1" });
+});
+
+test("the daemon restores context lends and rebinds file providers once per real socket", async () => {
+  const file = join(configDir, "daemon.json");
+  const daemon = await startDaemon({
+    mind: address,
+    file,
+    version: "test",
+    log() {},
+    addressOf: (v) => v,
+    timing: { reconnectMs: 20 },
+    connect: () =>
+      connectMind({
+        address,
+        token: "t" + (authenticated.length + 1),
+        reconnect: false,
+        WebSocketImpl: SocketHere,
+      }),
+  });
+  try {
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    using client = await connectDaemon({ file });
+    using first = await client.provide("probe", { ping: () => "plain" });
+    using second = await client.provideFile(
+      "probe",
+      {
+        provide({ itx }) {
+          const root = itx as { whoami(): Promise<{ token: string }> };
+          return { ping: async () => (await root.whoami()).token };
+        },
+      },
+      { context: "/test" },
+    );
+    await vi.waitFor(() => expect(observed.sort()).toEqual(["/ itx.probe plain", "/test itx.probe t1"]));
+    sockets[0]!.terminate();
+    await vi.waitFor(() =>
+      expect(observed.sort()).toEqual([
+        "/ itx.probe plain",
+        "/ itx.probe plain",
+        "/test itx.probe t1",
+        "/test itx.probe t2",
+      ]),
+    );
+    expect(authenticated).toEqual(["t1", "t2"]);
+    expect((await client.status()).lends.map((l) => l.live)).toEqual([true, true]);
+    using itx = client.itx();
+    expect(await itx.whoami()).toEqual({ token: "t2" });
+    first[Symbol.dispose]();
+    await vi.waitFor(async () => expect((await client.status()).lends).toHaveLength(1));
+  } finally {
+    daemon.stop();
+  }
+});
+
+test("a selected store never uses an ambient token or another store's rotating grant", async () => {
+  vi.stubEnv("ITERATE_MIND_TOKEN", "ambient");
+  const other = join(configDir, "other");
+  writeSession(resource, signedIn(Date.now()), configDir);
+  writeSession(resource, { ...signedIn(Date.now()), token: "other" }, other);
+  using connection = await connectMind({ address, configDir, signIn: false, WebSocketImpl: SocketHere });
+  expect(await connection.itx.whoami()).toEqual({ token: "t1+" });
+  expect(readSession(resource, other)?.token).toBe("other");
 });

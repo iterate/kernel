@@ -20,7 +20,7 @@ npx iterate mcp claude                    # the command that adds the mind's MCP
 npx iterate use-my-computer --name myComputer
 npx iterate tunnel 5173 --name blog       # a local port on blog.<address>
 npx iterate provide ./whatsapp.ts         # a local file's functions as itx.whatsapp
-npx iterate daemon start                  # this computer's one connection to the mind, for local programs
+iterate daemon install                    # from a fixed release, after configuring host.json
 npx iterate chatgpt connect example.com   # a ChatGPT plan pays for the mind's Responses requests
 npx iterate git setup git.example.com     # plain git at the mind's git host, with this computer's sign-in
 npx iterate logout
@@ -692,69 +692,75 @@ iterate provide ./whatsapp.ts --key ~/.iterate/whatsapp.key --mind example.com
 
 ## Daemon
 
-`iterate daemon` is one process on a computer that holds the connection to a mind. Every other
-local program reaches the mind through it and makes no connection of its own: a bridge for a
-coding agent's CLI (Claude Code, Codex, agy, Grok, OpenCode), a desktop app, a script. The same
-code on Linux and macOS. Its code is [daemon.ts](daemon.ts) and [daemon-client.ts](daemon-client.ts).
+One OS user service owns connections to the configured minds. Every supervised process is a trusted local program. A service runs continuously. A job runs to completion. A file provider is shorthand for a service that lends methods through the same daemon.
 
-```sh
-iterate login example.com   # once: the daemon never signs in by itself
-iterate daemon start        # in the background; output in daemon.log of the config folder
-iterate daemon              # status: the minds, the local programs, their lends
-iterate daemon stop
-iterate daemon run          # in the foreground, for systemd, launchd or a terminal
+Install a fixed release of the **iterate** package and sign in once with `iterate login <address>`. In `${XDG_CONFIG_HOME:-~/.config}/iterate/host.json`, name the minds and processes this machine should run. Use absolute paths to executables, modules and sign-in directories. Shell expansion is off.
+
+```json
+{
+  "device": "laptop",
+  "minds": {
+    "work": { "address": "iterate.example.com" },
+    "home": { "address": "iterate.example.org", "configHome": "/home/me/.config/home/xdg" }
+  },
+  "defaultMind": "work",
+  "services": {
+    "codex": { "argv": ["/usr/bin/node", "/home/me/bridges/endpoint/bridges/codex.mjs"] },
+    "calendar": {
+      "provide": "/home/me/calendar.mjs",
+      "name": "calendar",
+      "mind": "home",
+      "context": "/bridges/calendar"
+    }
+  },
+  "jobs": {
+    "sync": { "argv": ["/home/me/bin/main-sync"], "every": "2m", "onStart": true },
+    "monitor": {
+      "argv": ["/usr/bin/node", "/home/me/monitor.mjs"],
+      "onStart": true, "onWake": true, "scheduleFromResult": true, "timeout": "5m"
+    }
+  }
+}
 ```
 
-The daemon listens on `127.0.0.1`, on any free port (`--port` names one), and writes
-`${XDG_CONFIG_HOME:-~/.config}/iterate/daemon.json` (mode 600): its pid, the port and a token that
-is new at each start. One daemon runs for a config folder. It serves the profile's mind
-(`--mind` names another), and connects to any other mind that a program names, with that mind's
-stored sign-in.
+Only `minds` is required for a single mind. For multiple minds, set `defaultMind`. The daemon reads and refreshes each store’s `iterate/sessions.json` in place. It never starts interactive login. Unset `ITERATE_MIND_TOKEN`. An offline start still brings up local services and control commands.
 
-A program connects with a WebSocket and capnweb. From Node:
+```sh
+iterate daemon check           # validate the manifest offline
+iterate daemon install         # install or upgrade the running user service
+iterate daemon                 # status, children, schedules, clients and live lends
+iterate daemon reload          # apply changed services and jobs
+iterate daemon restart codex   # replace a single service
+iterate daemon run-job sync    # run now or join an active run
+iterate daemon logs monitor    # tail a private local log
+iterate daemon restart         # restart the managed host after changing minds
+iterate daemon uninstall       # stop and remove the OS job, retain local data
+```
+
+The OS launches `iterate daemon run` using absolute paths to Node and the installed CLI. Run it directly for foreground debugging with the service stopped. On macOS install in the logged-in Aqua session. On Linux use the systemd user manager. Enable lingering separately for a host that runs without an interactive login. Re-run install when the Node or CLI path changes.
+
+Both child forms take an optional string-to-string `env` map. Supply a PATH for tools they launch. The daemon sets `ITERATE_DAEMON_FILE` and, if configured, `ITERATE_DEVICE`. Keep credentials out of argv, env and logs. Each process has a bounded log in `iterate/host/`. Service failures back off up to a minute. A stop sends TERM to the process group and escalates after five seconds.
+
+Jobs run at most once concurrently. Use `every` for a fixed delay after completion. A dynamic job prints a final JSON line such as `{"nextAt":"2027-01-01T12:00:00Z"}` or `{"nextAt":null}` to disarm the timer. Missed deadlines are checked at startup and after sleep. `onStart` and `onWake` request fresh evaluations even for a disarmed job. A failed automatic job retries with backoff. Use a nonzero exit on failure. The default timeout is five minutes. A gap over 15 seconds in a five-second wall-clock check triggers one wake evaluation after a short delay.
+
+### Local clients
 
 ```ts
 import { connectDaemon } from "iterate/node";
 
-const daemon = await connectDaemon({ name: "bridge.codex" });
-// lend the mind a capability: itx.beelink.codex.deliverEvent(event) now runs here
-await daemon.provide(
-  "beelink.codex",
-  { deliverEvent: async (event) => {/* … */} },
-  { description: "Codex sessions on beelink" },
-);
-// the mind's own API, over the daemon's connection: asked for at each use, disposed of after
+using daemon = await connectDaemon({ name: "calendar" });
+using lend = await daemon.provide("calendar", { ping: () => "ready" },
+  { mind: "work", context: "/bridges/calendar" });
 {
-  using itx = daemon.itx();
-  using session = itx.cd("/agents/codex/abc");
-  await session.append({ type: "codex/record-received", payload });
+  using itx = daemon.itx("work");
+  console.log(await itx.whoami());
 }
-await daemon.closed; // the daemon ended: connect and provide again
+await daemon.closed;
 ```
 
-Without this package, in any language with capnweb: read `daemon.json`, open
-`ws://127.0.0.1:<port>/` with no `Origin` header, and call `authenticate(token, { name, pid })` on
-the root. Its answer has `provide(name, target, { description?, mind? })`, `itx(mind?)` and
-`status()`.
+Acquire a fresh root for each operation. The daemon re-lends registered targets on each authenticated connection, including renewal. A provider module’s default export runs again with the new root. A dropped socket can interrupt a call. Inspect its effect before retrying. The newest lend wins for the same mind, context and name. Disposing the handle or closing the local client ends the lend. A supervised client exits when the local daemon goes away.
 
-- **A lend follows the daemon's connection, not the program's.** The daemon lends each name again
-  over every connection it makes to the mind, and before a sign-in ends it makes the next
-  connection first, so a name is never without a lender. It reconnects for as long as it runs
-  (1 s, doubling, at most 60 s). A program does nothing at any of that.
-- **A program that goes away takes its lends along**, at once. The newest lend of a name wins.
-- **Ask for `itx()` at each use, and dispose of it after.** What it answers lives as long as the
-  daemon's current connection to the mind, and the calls on it go with the call that asks for it:
-  one round trip to the daemon. One that is never disposed of is held at the daemon until the
-  program goes away. A call waits up to 30 s for a connection, then fails.
-- **Who may connect: this computer's user.** Whoever can read `daemon.json` can read the stored
-  sign-in beside it. The port alone opens nothing, and a request with an `Origin` header (a
-  browser's page) is refused. A program that connects acts as the sign-in's person, with all that
-  the person may do: there is no narrower grant for one program yet.
-- **A service.** `iterate daemon run` under systemd or launchd, with the service's own restart.
-  Name the CLI by its file (`node <path>/bin/iterate.js daemon run`): the launcher runs its own
-  package in any working folder.
-
-Not tried on macOS.
+The loopback WebSocket rejects browser origins and requires the random token in `iterate/daemon.json` (mode 0600). Anyone able to read this file can act as the signed-in user on **every configured mind** and control the supervised processes. Keep it private. Use standalone `iterate provide --key` for an independently authorized bridge.
 
 ## A ChatGPT plan
 
