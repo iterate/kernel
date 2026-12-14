@@ -27,7 +27,7 @@ import { vouchResponse } from "./vouch.ts";
 import { IOS_CLIENT_PATH, IOS_RETURN_PATH, iosClientResponse, iosReturnResponse } from "./ios.ts";
 import { isDevMind } from "./dev-mind.ts";
 import { firstPasskeyResponse } from "./enrolment.ts";
-import { configOf, type Env, homeOf, issuerOf } from "./env.ts";
+import { configOf, type Env, homepageOf, issuerOf } from "./env.ts";
 import { identityIntakeResponse, identityLogResponse } from "./identity.ts";
 import {
   OWNER_PROOF_PATH,
@@ -69,7 +69,8 @@ import {
   installerOf,
 } from "./installer.ts";
 import { SESSIONS_PATH, sessionsResponse } from "./sessions-page.ts";
-import { mindMarkOf } from "./mind-mark.ts";
+import { applicationPage, applicationPath } from "./application.ts";
+import { launchOf, mindMarkOf } from "./mind-mark.ts";
 import { AFTER_SIGN_OUT, SIGN_IN_PATH, signOutResponse } from "./sign-in.ts";
 import { statementDraftsResponse } from "./statement-drafts.ts";
 import { statementsResponse } from "./statements.ts";
@@ -152,15 +153,17 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
     });
   if (pathname === MIND_IDENTITY_PATH && request.method === "POST")
     return identityIntakeResponse(env, request);
-  // The control-plane hostname has no start page: `/` leads to the mind's home URL.
-  if (pathname === "/" && get) {
-    const session = await personSessionOf(env, request);
+  if (get && applicationPath(pathname)) {
+    const [session, launch] = await Promise.all([personSessionOf(env, request), launchOf(env)]);
     if (session && !(await isMemberSession(env, session)))
       return notMemberPage({
         mind: configOf(env).controlPlaneHostname,
         email: session.email,
       });
-    const home = await homeOf(env);
+    if (launch.application)
+      return applicationPage(launch.application, url.origin, !!session, request.method === "HEAD");
+    if (pathname !== "/") return new Response("Not found", { status: 404 });
+    const home = launch.home ?? homepageOf(env);
     return new Response(null, {
       status: 302,
       headers: {

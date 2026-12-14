@@ -4,6 +4,7 @@ import { reportIssue } from "iterate/lib";
 import { zoneOf } from "iterate/mind-config";
 import * as v from "valibot";
 import { configOf, type Env } from "./env.ts";
+import { applicationOrigin } from "./application.ts";
 import { honouredNext } from "./key-rules.ts";
 import { text } from "./pages.ts";
 
@@ -14,7 +15,7 @@ const PROFILE_MAX_BYTES = 20_000;
 
 export type MindMark = { html: string; origin: string };
 
-type Kept = { icon: string | null; home?: string | null; askAfter: number };
+type Kept = { icon: string | null; home?: string | null; application?: string | null; askAfter: number };
 
 export async function mindMarkOf(env: Env): Promise<MindMark | null> {
   return shown(env).catch((error) => {
@@ -23,12 +24,19 @@ export async function mindMarkOf(env: Env): Promise<MindMark | null> {
   });
 }
 
-export async function mindHomeOf(env: Env): Promise<string | null> {
+export async function mindHomeOf(env: Env) {
+  return (await launchOf(env)).home;
+}
+
+export async function launchOf(env: Env) {
   return keptProfile(env)
-    .then(({ kept }) => homeAt(kept.home ?? null, env))
+    .then(({ kept }) => ({
+      home: homeAt(kept.home ?? null, env),
+      application: applicationOrigin(kept.application, configOf(env)),
+    }))
     .catch((error) => {
       reportIssue("mind-mark.failed", error);
-      return null;
+      return { home: null, application: null };
     });
 }
 
@@ -66,6 +74,7 @@ async function read(env: Env, origin: string, last: Kept | null): Promise<Kept> 
       const said = v.safeParse(
         v.object({
           icon: v.optional(v.nullable(v.pipe(v.string(), v.maxLength(2048)))),
+          application: v.optional(v.nullable(v.pipe(v.string(), v.maxLength(2048)))),
           home: v.optional(v.nullable(v.pipe(v.string(), v.maxLength(2048)))),
         }),
         JSON.parse(profile),
@@ -73,6 +82,7 @@ async function read(env: Env, origin: string, last: Kept | null): Promise<Kept> 
       return said.success
         ? {
             icon: said.output.icon ? iconAt(said.output.icon, origin) : null,
+            application: applicationOrigin(said.output.application, configOf(env)),
             home: said.output.home ? homeAt(said.output.home, env) : null,
           }
         : null;
@@ -80,7 +90,7 @@ async function read(env: Env, origin: string, last: Kept | null): Promise<Kept> 
     .catch(() => null);
   const kept: Kept = heard
     ? { ...heard, askAfter: Date.now() + 5 * 60_000 }
-    : { icon: last?.icon || null, home: last?.home ?? null, askAfter: Date.now() + 60_000 };
+    : { ...last, icon: last?.icon || null, askAfter: Date.now() + 60_000 };
   await env.OAUTH_KV.put(KEY, JSON.stringify(kept), { expirationTtl: 24 * 3600 }).catch((error) =>
     reportIssue("mind-mark.not-kept", error),
   );
