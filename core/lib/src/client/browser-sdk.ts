@@ -610,7 +610,8 @@ function installGlobalIterateFacade() {
       } : undefined,
       createRpcSession(ws, local) {
         const socket = ws as unknown as WebSocket;
-        if (socket.protocol !== binaryWritesProtocol) return newWebSocketRpcSession(socket, local);
+        if (!opts.binaryWrites) return newWebSocketRpcSession(socket, local);
+        if (socket.protocol !== binaryWritesProtocol) throw new Error("Binary writes were not negotiated");
         const transport = deviceWebSocketTransport(socket, socket.protocol);
         return new capnweb.RpcSession(transport, local).getRemoteMain();
       },

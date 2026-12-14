@@ -343,15 +343,15 @@ export function createReconnectingRpcSession(options: ReconnectingRpcOptions): R
       wsOpened = true;
       handshakeTimer = clearTimer(handshakeTimer);
       openedAt = now();
-      const rpc = createRpcSession(ws, localMain);
-      session = rpc;
-      if (!enter) { main = rpc; flushWaiters(); }
-      quietly(() => (rpc as { onRpcBroken?: (fn: (err: unknown) => void) => void }).onRpcBroken?.((err) => {
-        if (disposed || socket !== ws || session !== rpc) return;
-        teardown(ITX_LINE_GIVEN_UP.rpcBroken, "rpc broken");
-        scheduleReconnect(err instanceof Error ? err.message : "rpc broken");
-      }));
       try {
+        const rpc = createRpcSession(ws, localMain);
+        session = rpc;
+        if (!enter) { main = rpc; flushWaiters(); }
+        quietly(() => (rpc as { onRpcBroken?: (fn: (err: unknown) => void) => void }).onRpcBroken?.((err) => {
+          if (disposed || socket !== ws || session !== rpc) return;
+          teardown(ITX_LINE_GIVEN_UP.rpcBroken, "rpc broken");
+          scheduleReconnect(err instanceof Error ? err.message : "rpc broken");
+        }));
         if (enter) {
           const entered = await enter(rpc, { attempt, epoch: currentEpoch });
           if (disposed || socket !== ws) return;
@@ -371,7 +371,7 @@ export function createReconnectingRpcSession(options: ReconnectingRpcOptions): R
         if (disposed || socket !== ws) return;
         onError?.(err);
         const code = (err as { code?: unknown } | null)?.code;
-        if (code === "UNAUTHENTICATED" || code === "FORBIDDEN" || (enter && !main && ws.readyState === WebSocketImpl.OPEN)) {
+        if (code === "UNAUTHENTICATED" || code === "FORBIDDEN" || (session && enter && !main && ws.readyState === WebSocketImpl.OPEN)) {
           handlePossibleAuthEnd(errorText(err), SIGN_IN_ENDED);
           return;
         }

@@ -52,14 +52,14 @@ function jsonWithBytes(message) {
 	});
 }
 /** Encode the scalar wire profiles. Also used by the optional batching adapter. */
-function outgoing(message, allow, rawWrites = false, byteCalls = false) {
+function outgoing(message, allow) {
 	if (Array.isArray(message)) {
 		const [command, expression] = message;
 		if ((command === "push" || command === "stream") && message.length === 2 && Array.isArray(expression) && expression.length === 4) {
 			const [tag, target, path, args] = expression;
 			if (tag === "pipeline" && Array.isArray(path) && path.length === 1 && Array.isArray(args) && args.length === 1) {
 				const [name] = path, [value] = args;
-				if (rawWrites && (command === "stream" || byteCalls) && safe(target) && i32(target) && name === "write" && Array.isArray(value) && value.length === 2 && value[0] === "bytes" && value[1] instanceof Uint8Array) {
+				if (safe(target) && i32(target) && name === "write" && Array.isArray(value) && value.length === 2 && value[0] === "bytes" && value[1] instanceof Uint8Array) {
 					const bytes = value[1], frame = new Uint8Array(headerSize + bytes.byteLength);
 					frame[0] = command === "stream" ? bytesWrite : bytesCall;
 					new DataView(frame.buffer).setInt32(1, target, true);
@@ -81,10 +81,10 @@ function outgoing(message, allow, rawWrites = false, byteCalls = false) {
 			if (command === "release" && message.length === 3 && message[2] === 1) return control(release, expression);
 		}
 	}
-	return rawWrites ? jsonWithBytes(message) : JSON.stringify(message);
+	return jsonWithBytes(message);
 }
 /** Decode device messages before passing their expressions to `RpcSession`. */
-function incoming(frame, limit = DEFAULT_LIMITS.maxMessageSize, scalars = true, duplex = false, writesOnly = false) {
+function incoming(frame, limit = DEFAULT_LIMITS.maxMessageSize, writesOnly = false) {
 	if (typeof frame === "string") {
 		if (frame.length > limit) throw new RangeError("Cap'n Web text frame exceeds the limit");
 		return JSON.parse(frame);
@@ -92,7 +92,7 @@ function incoming(frame, limit = DEFAULT_LIMITS.maxMessageSize, scalars = true, 
 	if (frame.byteLength > limit) throw new RangeError("Cap'n Web binary reply exceeds the limit");
 	if (frame.byteLength < headerSize) throw new TypeError("Short Cap'n Web binary reply header");
 	const view = new DataView(frame), tag = view.getUint8(0), id = view.getInt32(1, true);
-	if (duplex && tag === bytesWrite || writesOnly && tag === bytesCall) return [tag === bytesCall ? "push" : "stream", [
+	if (tag === bytesWrite || writesOnly && tag === bytesCall) return [tag === bytesCall ? "push" : "stream", [
 		"pipeline",
 		id,
 		["write"],
@@ -102,9 +102,8 @@ function incoming(frame, limit = DEFAULT_LIMITS.maxMessageSize, scalars = true, 
 	if (tag === bytesReply) return [
 		"resolve",
 		id,
-		["bytes", duplex ? new Uint8Array(frame, headerSize) : new Uint8Array(frame.slice(headerSize))]
+		["bytes", new Uint8Array(frame, headerSize)]
 	];
-	if (!scalars) throw new TypeError("Expected a tag-1 byte reply");
 	if (tag === resolve32 && frame.byteLength === 9) return [
 		"resolve",
 		id,
@@ -308,29 +307,13 @@ var WebSocketTransport = class {
 //#endregion
 //#region src/device-transport.ts
 /** Symmetric JS peers encode write(bytes) calls and streams. Control stays JSON.
-* This is separate from the directional scalar profiles offered by devices. */
+* This is separate from the directional device protocol. */
 const binaryWritesProtocol = "capnweb.writes.v1";
-const jsonProtocol = "capnweb.json.v1";
-const byteReplyProtocol = "capnweb.bytes.client-tx.v1";
-const scalarProtocol = "capnweb.scalar.client.v1";
-const scalarWritesProtocol = "capnweb.scalar.client.v2";
-const scalarDuplexProtocol = "capnweb.scalar.client.v3";
-/** v3 plus ordinary write(bytes) calls with explicit pull and release. */
 const byteCallsProtocol = "capnweb.scalar.client.v4";
+const deviceWebSocketProtocols = [byteCallsProtocol];
 const allMethods = () => true;
-const binaryProtocols = [
-	byteCallsProtocol,
-	scalarDuplexProtocol,
-	scalarWritesProtocol,
-	scalarProtocol,
-	byteReplyProtocol
-];
-/** Device offers put JSON first for servers that echo the first subprotocol. */
-const deviceWebSocketProtocols = [jsonProtocol, ...binaryProtocols];
-/** Use on a device endpoint's upgrade to select a protocol that the device offered. */
 function selectDeviceWebSocketProtocol(offered) {
-	for (const protocol of binaryProtocols) if (offered.has(protocol)) return protocol;
-	return offered.has("capnweb.json.v1") && "capnweb.json.v1";
+	return offered.has("capnweb.scalar.client.v4") && "capnweb.scalar.client.v4";
 }
 /** Use a dedicated port for complete device frames. Both ends must agree on the profile. */
 function deviceMessagePortTransport(port, selected, options = {}) {
@@ -342,41 +325,19 @@ function deviceWebSocketTransport(socket, selected, options = {}) {
 }
 function deviceTransport(open, selected, options) {
 	const writesOnly = selected === binaryWritesProtocol;
-	const byteCalls = writesOnly || selected === "capnweb.scalar.client.v4";
-	const duplex = byteCalls || selected === "capnweb.scalar.client.v3";
-	const rawWrites = duplex || selected === "capnweb.scalar.client.v2";
-	const scalars = rawWrites || selected === "capnweb.scalar.client.v1";
-	const json = !scalars && selected !== "capnweb.bytes.client-tx.v1";
+	if (!writesOnly && selected !== "capnweb.scalar.client.v4") throw new TypeError("Unsupported Cap'n Web subprotocol");
 	const limit = options.maxMessageSize ?? DEFAULT_LIMITS.maxMessageSize;
 	if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError("Invalid frame size limit");
 	const wire = open({
 		frames: options.maxQueuedFrames ?? 128,
 		bytes: options.maxQueuedBytes ?? DEFAULT_LIMITS.maxMessageSize
 	});
-	if (json) {
-		function checkSize(frame) {
-			if (typeof frame !== "string") throw new TypeError("Expected a Cap'n Web text frame");
-			if (frame.length > limit) throw new RangeError("Cap'n Web text frame exceeds the limit");
-			return frame;
-		}
-		return {
-			send(message) {
-				wire.send(message);
-			},
-			receive() {
-				return wire.receive(checkSize);
-			},
-			abort(reason) {
-				wire.abort(reason);
-			}
-		};
-	}
 	const allow = writesOnly ? null : options.scalarMethod ?? allMethods;
-	const decode = (frame) => incoming(frame, limit, scalars, duplex, writesOnly);
+	const decode = (frame) => incoming(frame, limit, writesOnly);
 	return {
-		encodingLevel: rawWrites ? "jsonCompatibleWithBytes" : "jsonCompatible",
+		encodingLevel: "jsonCompatibleWithBytes",
 		send(message) {
-			const frame = scalars ? outgoing(message, allow, rawWrites, byteCalls) : JSON.stringify(message);
+			const frame = outgoing(message, allow);
 			wire.send(frame);
 			return typeof frame === "string" ? utf8Length(frame) : frame.byteLength;
 		},
@@ -389,4 +350,4 @@ function deviceTransport(open, selected, options) {
 	};
 }
 //#endregion
-export { binaryWritesProtocol, byteCallsProtocol, byteReplyProtocol, deviceMessagePortTransport, deviceWebSocketProtocols, deviceWebSocketTransport, jsonProtocol, scalarDuplexProtocol, scalarProtocol, scalarWritesProtocol, selectDeviceWebSocketProtocol };
+export { binaryWritesProtocol, byteCallsProtocol, deviceMessagePortTransport, deviceWebSocketProtocols, deviceWebSocketTransport, selectDeviceWebSocketProtocol };

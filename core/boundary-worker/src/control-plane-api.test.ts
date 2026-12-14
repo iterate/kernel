@@ -11,7 +11,7 @@ import {
 import type { ControlPlaneApi } from "iterate/api";
 import type { ApiCaller, AuthService, MetricPoint, MindTarget } from "iterate/workers";
 import { expect, test, vi } from "vitest";
-import { binaryWritesProtocol, byteCallsProtocol, scalarDuplexProtocol } from "../../lib/vendor/capnweb/device-websocket.mjs";
+import { binaryWritesProtocol, byteCallsProtocol } from "../../lib/vendor/capnweb/device-websocket.mjs";
 import { controlPlaneApiResponse } from "./control-plane-api.ts";
 
 const CONTROL_PLANE = "https://iterate.example.com";
@@ -26,12 +26,18 @@ const COOKIE = "__Host-iterate-session=a-live-session";
 const ANONYMOUS = "itan_a-petshop-visitor";
 const BROWSER_ID = "ab".repeat(8);
 
-test.each<[string, string | null]>([
+test.each(["capnweb.json.v1", "capnweb.scalar.client.v3", byteCallsProtocol + ".other"])(
+  "rejects an unsupported offer %s before starting RPC", (offer) => {
+    const stack = stackOf();
+    expect(stack.upgrade({ "Sec-WebSocket-Protocol": offer }).status).toBe(400);
+    expect(stack.apis).toEqual([]);
+  },
+);
+
+test.each([
   [binaryWritesProtocol, binaryWritesProtocol],
-  ["capnweb.json.v1, " + scalarDuplexProtocol, scalarDuplexProtocol],
-  [scalarDuplexProtocol + ", " + byteCallsProtocol, byteCallsProtocol],
-  [scalarDuplexProtocol + ".other", null],
-  ["capnweb.json.v1", null],
+  [byteCallsProtocol, byteCallsProtocol],
+  ["capnweb.scalar.client.v3, " + byteCallsProtocol, byteCallsProtocol],
 ])("the frame encoding offered by %s grants no access", async (offer, expected) => {
   const stack = stackOf();
   const { api, selected, socket } = stack.dial({ "Sec-WebSocket-Protocol": offer });
@@ -47,7 +53,6 @@ test.each<[string, string | null]>([
 });
 
 test.each<[string, number]>([
-  [scalarDuplexProtocol, 2],
   [byteCallsProtocol, 2],
   [binaryWritesProtocol, 2],
   [binaryWritesProtocol, 3],
@@ -659,7 +664,13 @@ function stackOf(options: {
       return { api: newWebSocketRpcSession<ControlPlaneApi>(socket, local), socket, selected };
     },
     connect(headers: Record<string, string>) {
-      const answer = controlPlaneApiResponse(
+      const answer = this.upgrade(headers);
+      const socket = (answer as unknown as { webSocket: WebSocket }).webSocket;
+      socket.accept();
+      return { socket, selected: answer.headers.get("Sec-WebSocket-Protocol") };
+    },
+    upgrade(headers: Record<string, string>) {
+      return controlPlaneApiResponse(
         new Request(`${CONTROL_PLANE}/api`, { headers: { upgrade: "websocket", ...headers } }),
         {
           auth,
@@ -672,14 +683,11 @@ function stackOf(options: {
           mind,
         },
       );
-      const socket = (answer as unknown as { webSocket: WebSocket }).webSocket;
-      socket.accept();
-      return { socket, selected: answer.headers.get("Sec-WebSocket-Protocol") };
     },
   };
 }
 
-test.each([undefined, scalarDuplexProtocol, byteCallsProtocol])("a raw socket's root on %s answers the liveness probe before and after authenticate", async (protocol) => {
+test.each([undefined, byteCallsProtocol])("a raw socket's root on %s answers the liveness probe before and after authenticate", async (protocol) => {
   const stack = stackOf();
   const { socket } = stack.connect(protocol ? { "Sec-WebSocket-Protocol": protocol } : {});
   const replies: unknown[] = [];

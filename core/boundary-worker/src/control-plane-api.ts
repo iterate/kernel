@@ -27,7 +27,7 @@ import {
   MIND_TAKEN_OVER_CLOSE_CODE,
 } from "iterate/workers";
 import { z } from "zod";
-import { binaryWritesProtocol, byteCallsProtocol, deviceWebSocketTransport, scalarDuplexProtocol } from "../../lib/vendor/capnweb/device-websocket.mjs";
+import { binaryWritesProtocol, byteCallsProtocol, deviceWebSocketTransport } from "../../lib/vendor/capnweb/device-websocket.mjs";
 import { ApiLink } from "./api-link.ts";
 import type { MindTransport } from "./http.ts";
 import { type MindApiStub, SessionMind } from "./session-mind.ts";
@@ -102,10 +102,11 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
       "The control plane's API is a capnweb session over a WebSocket: open this address as one.\n",
       { status: 426, headers: { upgrade: "websocket" } },
     );
+  const offered = request.headers.get("Sec-WebSocket-Protocol")?.split(",").map((p) => p.trim());
+  const binary = [byteCallsProtocol, binaryWritesProtocol].find((p) => offered?.includes(p));
+  if (offered && !binary) return new Response("Unsupported Cap'n Web subprotocol", { status: 400 });
   const pair = new WebSocketPair();
   const [client, server] = [pair[0], pair[1]];
-  const offered = request.headers.get("Sec-WebSocket-Protocol")?.split(",").map((p) => p.trim());
-  const binary = [byteCallsProtocol, scalarDuplexProtocol, binaryWritesProtocol].find((p) => offered?.includes(p));
   if (binary && "binaryType" in server) server.binaryType = "arraybuffer";
   server.accept();
   let link: ApiLink | undefined;

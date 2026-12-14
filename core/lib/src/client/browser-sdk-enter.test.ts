@@ -3,13 +3,16 @@ import { expect, test } from "vitest";
 test("a member's sign-in that the mind refuses is never sent again: the one more dial carries a fresh token", async () => {
   type Listener = (ev?: unknown) => void;
   const sockets: FakeSocket[] = [];
+  let omitProtocol = false;
   class FakeSocket {
     static CONNECTING = 0;
     static OPEN = 1;
     readyState = 1;
     sent: string[] = [];
     listeners = new Map<string, Listener[]>();
-    constructor(_url: string, readonly protocol = "") {
+    readonly protocol: string;
+    constructor(_url: string, protocol = "") {
+      this.protocol = omitProtocol ? "" : protocol;
       sockets.push(this);
     }
     addEventListener(type: string, fn: Listener) {
@@ -79,5 +82,15 @@ test("a member's sign-in that the mind refuses is never sent again: the one more
   expect(sockets).toHaveLength(3);
   expect(sockets[2]!.protocol).toBe("capnweb.writes.v1");
   expect(signedInWith(sockets[2]!)).toEqual(["tok_fresh_1"]);
+  iterate.disconnect();
+
+  // A missing subprotocol must never send a credential or retry as a text session.
+  omitProtocol = true;
+  const refused = await iterate.enter({ controlPlaneOrigin: cp, autoSignIn: "never", binaryWrites: true });
+  await settled();
+  expect(sockets[3]!.sent).toEqual([]);
+  expect(sockets[3]!.readyState).toBe(3);
+  expect(refused.controller.getState().state).not.toBe("auth-ended");
+  expect(renewals).toEqual(["ref_1"]);
   iterate.disconnect();
 });
