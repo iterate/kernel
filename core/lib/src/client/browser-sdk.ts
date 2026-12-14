@@ -1,5 +1,6 @@
 // Minimal kernel Layer-0 browser SDK (`https://iterate.<domain>/sdk.js`).
 import * as capnweb from "capnweb";
+import { binaryWritesProtocol, deviceWebSocketTransport } from "../../vendor/capnweb/device-websocket.mjs";
 import type { GoldenTicket } from "../api.ts";
 import { ANONYMOUS_SESSION_PATH, TICKET_REDEEM_PATH } from "../mind-ingress.ts";
 import {
@@ -47,7 +48,7 @@ export interface AnonymousSessionOptions {
   fetchImpl?: FetchLike;
 }
 export interface TicketOptions { controlPlaneOrigin?: string; sessionStore?: StorageLike | null; locationObj?: LocationLike; }
-export interface RedeemTicketOptions extends TicketOptions { name?: string; fetchImpl?: FetchLike; }
+export interface RedeemTicketOptions extends TicketOptions { binaryWrites?: boolean; name?: string; fetchImpl?: FetchLike; }
 export interface UserInfo {
   sub: string; userId: string; name: string; email?: string; member: boolean; method: string;
   mind?: { id: string; hostname: string; userId: string }; resource: string; expiresAt: number;
@@ -60,6 +61,8 @@ export interface EnsureTokenOptions {
 }
 export type SignInOptions = Omit<EnsureTokenOptions, "interactive" | "historyObj">;
 export interface EnterOptions {
+  /** Send write(Uint8Array) as binary frames on the existing authenticated socket. */
+  binaryWrites?: boolean;
   controlPlaneOrigin?: string; path?: string; ticket?: string;
   autoSignIn?: "always" | "cookie" | "never";
   beforeRedeem?: (info: { ticket: string; initialName: string }) => Promise<AnyRecord> | AnyRecord;
@@ -77,6 +80,7 @@ type StoredFlow = {
 type StoredTicketSession = { access_token: string; expires_at: number; guest: GuestProfile };
 type StoredAnonymousSession = { access_token: string; expires_at: number; browserId: string; person: AnonymousProfile };
 type ConnectOpts = {
+  binaryWrites?: boolean;
   token?: string; url?: string;
   resolveToken?: () => Promise<string | undefined>;
   onAuthEnded?: (info: { code?: number; reason?: string }) => boolean | Promise<boolean>;
@@ -601,7 +605,15 @@ function installGlobalIterateFacade() {
     const controller = createReconnectingRpcSession({
       url: wsUrl,
       localMain: actor,
-      createRpcSession: (ws, local) => newWebSocketRpcSession(ws as unknown as WebSocket, local),
+      WebSocketImpl: opts.binaryWrites ? class extends WebSocket {
+        constructor(url: string) { super(url, binaryWritesProtocol); }
+      } : undefined,
+      createRpcSession(ws, local) {
+        const socket = ws as unknown as WebSocket;
+        if (socket.protocol !== binaryWritesProtocol) return newWebSocketRpcSession(socket, local);
+        const transport = deviceWebSocketTransport(socket, socket.protocol);
+        return new capnweb.RpcSession(transport, local).getRemoteMain();
+      },
       enter: async (rpc) => {
         const currentToken = await resolveToken();
         lastUsedToken = currentToken;
@@ -666,7 +678,7 @@ function installGlobalIterateFacade() {
     },
     async redeemTicket(ticket: string, opts?: RedeemTicketOptions) {
       const exchanged = await exchangeTicket(ticket, opts);
-      const connected = await facade.connect({ token: exchanged.access_token, url: `${exchanged.cleanOrigin.replace(/^http/i, "ws")}/api` });
+      const connected = await facade.connect({ binaryWrites: opts?.binaryWrites, token: exchanged.access_token, url: `${exchanged.cleanOrigin.replace(/^http/i, "ws")}/api` });
       return { guest: exchanged.guest, mind: connected.caps.mind, controller: connected.controller };
     },
     // ONE SOCKET FOR A PAGE'S ANONYMOUS SESSION. Each part of a page asks for itself (the kit's probe,
@@ -724,7 +736,7 @@ function installGlobalIterateFacade() {
       const saved = readStoredTicketSession({ controlPlaneOrigin: cp });
       if (saved && (!opts.path || saved.guest.ticket?.path === opts.path) && !opts.ticket) {
         try {
-          const { caps, controller } = await facade.connect({ url: wsUrl, token: saved.access_token });
+          const { caps, controller } = await facade.connect({ url: wsUrl, binaryWrites: opts.binaryWrites, token: saved.access_token });
           return { kind: "guest" as const, mind: caps.mind, controller, guest: saved.guest, path: saved.guest.ticket?.path || opts.path || "", name: saved.guest.name || "Guest", entry: { autoJoin: false }, signIn };
         } catch {
           clearTicket({ controlPlaneOrigin: cp });
@@ -734,7 +746,7 @@ function installGlobalIterateFacade() {
         const initialName = sp.get("name") || hp.get("name") || "";
         const entry = opts.beforeRedeem ? await opts.beforeRedeem({ ticket, initialName }) : { name: initialName || "Guest" };
         const name = typeof entry?.name === "string" && entry.name ? entry.name : "Guest";
-        const { guest: g, mind, controller } = await facade.redeemTicket(ticket, { name, controlPlaneOrigin: cp });
+        const { guest: g, mind, controller } = await facade.redeemTicket(ticket, { name, controlPlaneOrigin: cp, binaryWrites: opts.binaryWrites });
         return { kind: "guest" as const, mind, controller, guest: g, path: g.ticket?.path || opts.path || "", name: g.name || name, entry, signIn };
       }
       let authError = "", token: string | undefined, returnTo = "";
@@ -754,7 +766,7 @@ function installGlobalIterateFacade() {
         return { kind: "signed-out" as const, signIn, error: authError };
       }
       const { caps, controller } = await facade.connect({
-        url: wsUrl,
+        url: wsUrl, binaryWrites: opts.binaryWrites,
         resolveToken: async () => (await getToken({ controlPlaneOrigin: cp, resource, scope: "iterate" }).catch(() => null)) ?? undefined,
         onAuthEnded: async () => Boolean(await renewRefusedToken({ controlPlaneOrigin: cp, resource, scope: "iterate" })),
       });

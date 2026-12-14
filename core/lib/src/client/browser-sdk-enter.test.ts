@@ -9,7 +9,7 @@ test("a member's sign-in that the mind refuses is never sent again: the one more
     readyState = 1;
     sent: string[] = [];
     listeners = new Map<string, Listener[]>();
-    constructor(_url: string) {
+    constructor(_url: string, readonly protocol = "") {
       sockets.push(this);
     }
     addEventListener(type: string, fn: Listener) {
@@ -69,5 +69,15 @@ test("a member's sign-in that the mind refuses is never sent again: the one more
   expect(sockets.length).toBe(2);
   expect(signedInWith(sockets[1]!)).toEqual(["tok_fresh_1"]);
   expect(entered.controller.getState().state).not.toBe("auth-ended");
+  expect(sockets.map(s => s.protocol)).toEqual(["", ""]);
+  iterate.disconnect();
+
+  // A media page requests binary writes on the same authenticated socket.
+  const media = await iterate.enter({ controlPlaneOrigin: cp, autoSignIn: "never", binaryWrites: true });
+  await settled();
+  expect(media.kind).toBe("member");
+  expect(sockets).toHaveLength(3);
+  expect(sockets[2]!.protocol).toBe("capnweb.writes.v1");
+  expect(signedInWith(sockets[2]!)).toEqual(["tok_fresh_1"]);
   iterate.disconnect();
 });

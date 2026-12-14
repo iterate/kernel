@@ -11,7 +11,7 @@ import {
 import type { ControlPlaneApi } from "iterate/api";
 import type { ApiCaller, AuthService, MetricPoint, MindTarget } from "iterate/workers";
 import { expect, test, vi } from "vitest";
-import { byteCallsProtocol, scalarDuplexProtocol } from "../vendor/capnweb/device-websocket.mjs";
+import { binaryWritesProtocol, byteCallsProtocol, scalarDuplexProtocol } from "../../lib/vendor/capnweb/device-websocket.mjs";
 import { controlPlaneApiResponse } from "./control-plane-api.ts";
 
 const CONTROL_PLANE = "https://iterate.example.com";
@@ -27,6 +27,7 @@ const ANONYMOUS = "itan_a-petshop-visitor";
 const BROWSER_ID = "ab".repeat(8);
 
 test.each<[string, string | null]>([
+  [binaryWritesProtocol, binaryWritesProtocol],
   ["capnweb.json.v1, " + scalarDuplexProtocol, scalarDuplexProtocol],
   [scalarDuplexProtocol + ", " + byteCallsProtocol, byteCallsProtocol],
   [scalarDuplexProtocol + ".other", null],
@@ -45,7 +46,12 @@ test.each<[string, string | null]>([
   }
 });
 
-test.each([scalarDuplexProtocol, byteCallsProtocol])("a raw stream on %s leaves controls free during delivery", async protocol => {
+test.each<[string, number]>([
+  [scalarDuplexProtocol, 2],
+  [byteCallsProtocol, 2],
+  [binaryWritesProtocol, 2],
+  [binaryWritesProtocol, 3],
+])("raw write on %s (tag %i) leaves controls free during delivery", async (protocol, tag) => {
   const ready = Promise.withResolvers<Uint8Array>();
   const drain = Promise.withResolvers<void>();
   const stack = stackOf({ write(bytes) { ready.resolve(bytes); return drain.promise; } });
@@ -59,13 +65,14 @@ test.each([scalarDuplexProtocol, byteCallsProtocol])("a raw stream on %s leaves 
   try {
     socket.send(JSON.stringify(["push", ["pipeline", 0, ["authenticate"], [MEMBER]]]));
     socket.send(JSON.stringify(["push", ["pipeline", 1, ["mind", "cd"], ["/"]]]));
-    // A stream write to the second pipeline result needs no pull.
-    socket.send(Uint8Array.of(2, 2, 0, 0, 0, 7, 0, 255).buffer);
+    socket.send(Uint8Array.of(tag, 2, 0, 0, 0, 7, 0, 255).buffer);
     expect(await ready.promise).toEqual(Uint8Array.of(7, 0, 255));
     socket.send(JSON.stringify(["push", ["pipeline", 2, ["whoami"], []]]));
     socket.send(JSON.stringify(["pull", 4]));
     await vi.waitFor(() => expect(replies).toEqual([4]));
     drain.resolve();
+    // An ordinary write needs an explicit pull. A stream gets an implicit receipt.
+    if (tag === 3) socket.send(JSON.stringify(["pull", 3]));
     await vi.waitFor(() => expect(replies).toEqual([4, 3]));
   } finally {
     drain.resolve();
