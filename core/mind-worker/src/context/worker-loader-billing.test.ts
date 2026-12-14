@@ -76,10 +76,15 @@ test("one name keeps one id across asks", async () => {
 
 test("the same code is shared exactly as far as its key was: a key scope, a vouched key, one context", async () => {
   const files = app("6");
-  const inScope = (key: string) => idOf(key, files, { keyScope: "scope-one" });
-  expect(await inScope("/repos/app:scope-a")).toBe(await inScope("/repos/app:scope-b"));
-  expect(await inScope("/repos/app:scope-a")).not.toBe(
-    await idOf("/repos/app:scope-a", files, { keyScope: "scope-two" }),
+  // a key scope is `<where it is published>/<which call>`, and the call holds the commit: an app
+  // at two commits is two calls, which Garple showed as three billed workers for three commits
+  const inScope = (key: string, call: string) =>
+    idOf(key, files, { keyScope: `published-at-root/${call}` });
+  expect(await inScope("/repos/app:scope-a", "call-a")).toBe(
+    await inScope("/repos/app:scope-b", "call-b"),
+  );
+  expect(await inScope("/repos/app:scope-a", "call-a")).not.toBe(
+    await idOf("/repos/app:scope-a", files, { keyScope: "published-elsewhere/call-a" }),
   );
   const vouched = (key: string, iterateContextName: string) =>
     idOf(key, files, { vouched: true, iterateContextName });

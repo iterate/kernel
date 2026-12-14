@@ -1039,8 +1039,13 @@ export class ItxExpressionResolver {
       const target = withoutBuiltIns(rule.target);
       return jsonEqual(target, steps.slice(0, target.length)) ? [steps.slice(target.length)] : [];
     })[0];
+    // `<where it is published>/<which call>`. The first part alone says whose isolate a loaded
+    // worker may share (mind-worker `prepareConfinedWorker`): the call holds a commit, and a
+    // commit in a LOADER id is a new billed Dynamic Worker for code that did not change.
     return {
-      scope: past && (await sha256Hex(JSON.stringify([route.at, past]))),
+      scope:
+        past &&
+        `${await sha256Hex(JSON.stringify([route.at]))}/${await sha256Hex(JSON.stringify([route.at, past]))}`,
       validUntil,
     };
   }

@@ -240,7 +240,8 @@ export async function prepareConfinedWorker(
       sharedBy = opts.vouched
         ? "key"
         : opts.keyScope
-          ? `pkey:${opts.keyScope}`
+          ? // a key scope is `<where it is published>/<which call>`; the call holds the key's commit
+            `pkey:${opts.keyScope.split("/")[0]}`
           : `ckey:${opts.iterateContextName}`;
     // a published module's identity names its code; a key alone does not, so its producer joins it
     sourceVersion = opts.moduleIdentity ? named : `${named}/${JSON.stringify(producer)}`;
