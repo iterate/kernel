@@ -12,7 +12,10 @@ defineItxHost({
       const version = landed;
       return {
         loaderId: version,
-        load: () => ({ getDurableObjectClass: () => version }) as never,
+        load: () => ({
+          getDurableObjectClass: (_: string, { props }: { props: { export: string } }) =>
+            version + "/" + props.export,
+        }) as never,
         retire: () => {},
       };
     },
@@ -57,10 +60,20 @@ test("a landing leaves a pinned facet running; its next call after unpinning upg
   } as unknown as ConstructorParameters<typeof FacetHost>[0]);
   const version = () => host.callFacetAsPlatform("call", [["version"]]);
 
-  expect(await version()).toBe("v1");
+  expect(await version()).toBe("v1/Call");
   host.pin("call", true);
   landed = "v2";
-  expect(await version()).toBe("v1");
+  expect(await version()).toBe("v1/Call");
   host.pin("call", false);
-  expect(await version()).toBe("v2");
+  expect(await version()).toBe("v2/Call");
+
+  // Changing only the export must replace the live class, even under the same loader.
+  const other = host.handle("call", {
+    source: { "call.js": "" }, cacheKey: "call", className: "Other",
+  });
+  host.pin("call", true);
+  expect(await host.callFacetAsPlatform(other, [["version"]])).toBe("v2/Call");
+  host.pin("call", false);
+  expect(await version()).toBe("v2/Other");
+  expect(await version()).toBe("v2/Other");
 });
