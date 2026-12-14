@@ -198,8 +198,8 @@ catalogs:
       specifier: 2.0.0-beta.87
       version: 2.0.0-beta.87
     capnweb:
-      specifier: npm:@iterate-com/capnweb@0.13.0
-      version: 0.13.0
+      specifier: npm:@iterate-com/capnweb@0.13.1
+      version: 0.13.1
     effect:
       specifier: 4.1.4
       version: 4.1.4
@@ -330,7 +330,7 @@ importers:
     dependencies:
       capnweb:
         specifier: 'catalog:'
-        version: '@iterate-com/capnweb@0.13.0'
+        version: '@iterate-com/capnweb@0.13.1'
       core-itx:
         specifier: workspace:*
         version: link:../itx
@@ -364,7 +364,7 @@ importers:
         version: 2.2.1
       capnweb:
         specifier: 'catalog:'
-        version: '@iterate-com/capnweb@0.13.0'
+        version: '@iterate-com/capnweb@0.13.1'
       iterate:
         specifier: workspace:*
         version: link:../lib
@@ -398,7 +398,7 @@ importers:
         version: 1.1.0
       capnweb:
         specifier: 'catalog:'
-        version: '@iterate-com/capnweb@0.13.0'
+        version: '@iterate-com/capnweb@0.13.1'
       es-module-lexer:
         specifier: 'catalog:'
         version: 2.1.0
@@ -456,7 +456,7 @@ importers:
         version: 2.1.0
       capnweb:
         specifier: 'catalog:'
-        version: '@iterate-com/capnweb@0.13.0'
+        version: '@iterate-com/capnweb@0.13.1'
       core-itx:
         specifier: workspace:*
         version: link:../itx
@@ -561,7 +561,7 @@ importers:
         version: 1.9.0
       capnweb:
         specifier: 'catalog:'
-        version: '@iterate-com/capnweb@0.13.0'
+        version: '@iterate-com/capnweb@0.13.1'
       iterate:
         specifier: workspace:*
         version: link:../../core/lib
@@ -604,7 +604,7 @@ importers:
     dependencies:
       capnweb:
         specifier: 'catalog:'
-        version: '@iterate-com/capnweb@0.13.0'
+        version: '@iterate-com/capnweb@0.13.1'
       esbuild:
         specifier: 'catalog:'
         version: 0.28.2
@@ -1259,8 +1259,8 @@ packages:
       '@types/node':
         optional: true
 
-  '@iterate-com/capnweb@0.13.0':
-    resolution: {integrity: sha512-/4x1zX6nE6K+LTdiYRTBiCXVy5LPfq6fsS49eR0DZbxTpJuScMn0ZlusrmmQ5salwvEDIN3TA7LVvIB00LX3Tw==}
+  '@iterate-com/capnweb@0.13.1':
+    resolution: {integrity: sha512-9YwwWcjvkiPArWamN4qG1E92wgwD5Dfcs6MfkGiMZRWqiwm+/rpaNhw/yBc/YKoiNsHY1EJ8f5pjpLV7waukgQ==}
 
   '@jridgewell/gen-mapping@0.3.13':
     resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
@@ -3684,7 +3684,7 @@ snapshots:
       '@types/node': 26.6.6
     optional: true
 
-  '@iterate-com/capnweb@0.13.0': {}
+  '@iterate-com/capnweb@0.13.1': {}
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:

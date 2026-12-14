@@ -48,8 +48,13 @@ beforeEach(async () => {
       cd(path: string) {
         return new Mind(this.token, path);
       }
-      async provide(name: string, target: { ping(): Promise<string> }) {
-        observed.push(`${this.path} ${name} ${await target.ping()}`);
+      async provide(name: string, target: { ping(): Promise<string | Response> }) {
+        const reply = await target.ping();
+        if (reply instanceof Response) {
+          observed.push(`${this.path} ${name} ${reply.headers.get("x-source")} ${await reply.text()}`);
+        } else {
+          observed.push(`${this.path} ${name} ${reply}`);
+        }
         return new (class extends RpcTarget {})();
       }
       whoami() {
@@ -176,6 +181,44 @@ test("the daemon restores context lends and rebinds file providers once per real
     expect(await itx.whoami()).toEqual({ token: "t2" });
     first[Symbol.dispose]();
     await vi.waitFor(async () => expect((await client.status()).lends).toHaveLength(1));
+  } finally {
+    daemon.stop();
+  }
+});
+
+test("the mind receives the headers and complete streamed body of a daemon provider", async () => {
+  const file = join(configDir, "daemon.json");
+  const daemon = await startDaemon({
+    mind: address,
+    file,
+    version: "test",
+    log() {},
+    addressOf: (v) => v,
+    connect: () => connectMind({ address, token: "fixed", reconnect: false, WebSocketImpl: SocketHere }),
+  });
+  try {
+    using client = await connectDaemon({ file });
+    using provider = await client.provideFile(
+      "inference",
+      {
+        provide: () => ({
+          ping() {
+            const body = new ReadableStream({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode("first "));
+                controller.enqueue(new TextEncoder().encode("last"));
+                controller.close();
+              },
+            });
+            return new Response(body, { headers: { "x-source": "local" } });
+          },
+        }),
+      },
+      { context: "/bridges/inference" },
+    );
+    await vi.waitFor(() =>
+      expect(observed).toEqual(["/bridges/inference itx.inference local first last"]),
+    );
   } finally {
     daemon.stop();
   }
