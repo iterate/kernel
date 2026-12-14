@@ -671,3 +671,28 @@ function stackOf(options: {
     },
   };
 }
+
+test.each([undefined, scalarDuplexProtocol, byteCallsProtocol])("a raw socket's root on %s answers the liveness probe before and after authenticate", async (protocol) => {
+  const stack = stackOf();
+  const { socket } = stack.connect(protocol ? { "Sec-WebSocket-Protocol": protocol } : {});
+  const replies: unknown[] = [];
+  socket.addEventListener("message", ({ data }) => {
+    if (typeof data === "string") replies.push(JSON.parse(data));
+  });
+  try {
+    const send = (...frames: unknown[]) => frames.forEach((frame) => socket.send(JSON.stringify(frame)));
+    send(
+      ["push", ["pipeline", 0, ["itxLivenessProbe"], []]],
+      ["pull", 1],
+      ["push", ["pipeline", 0, ["authenticate"], [MEMBER]]],
+      ["push", ["pipeline", 2, ["mind", "whoami"], []]],
+      ["pull", 3],
+    );
+    await vi.waitFor(() => expect(replies).toEqual([["resolve", 1, true], ["resolve", 3, { path: "/" }]]));
+    send(["push", ["pipeline", 0, ["itxLivenessProbe"], []]], ["pull", 4]);
+    await vi.waitFor(() => expect(replies).toHaveLength(3));
+    expect(replies[2]).toEqual(["resolve", 4, true]);
+  } finally {
+    socket.close();
+  }
+});

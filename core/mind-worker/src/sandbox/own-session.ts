@@ -18,6 +18,10 @@ class OwnSessionRoot extends RpcTarget {
     super();
     this.#session = session;
   }
+  /** A client's probe of its line, as the boundary's root answers it (ControlPlaneApi). */
+  itxLivenessProbe(): true {
+    return true;
+  }
   authenticate() {
     return this.#session;
   }

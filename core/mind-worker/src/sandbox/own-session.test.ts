@@ -1,6 +1,14 @@
 // Which sandbox gets a session of its own (./own-session.ts), and what a live one does on a frame.
-import { expect, test } from "vitest";
-import { asksForOwnSession, egressFilterOf, ownSessionOf, sessionWatch } from "./own-session.ts";
+import { newWebSocketRpcSession, WebSocketPair } from "capnweb";
+import type { IterateContextRpcTarget } from "core-itx";
+import { expect, test, vi } from "vitest";
+import {
+  asksForOwnSession,
+  egressFilterOf,
+  ownSessionOf,
+  ownSessionRoot,
+  sessionWatch,
+} from "./own-session.ts";
 
 const CONTROL_PLANE_HOSTNAME = "iterate.example.com";
 const API = "https://iterate.example.com/api";
@@ -26,6 +34,26 @@ test("asksForOwnSession admits only unauthenticated HTTPS /api requests to own c
     asksForOwnSession(new Request("https://iterate.other.com/api"), CONTROL_PLANE_HOSTNAME),
     asksForOwnSession(new Request("http://iterate.example.com/api"), CONTROL_PLANE_HOSTNAME),
   ]).toEqual([true, true, false, false, false, false]);
+});
+
+test("a sandbox's own /api root answers a raw liveness probe before and after authenticate", async () => {
+  const pair = new WebSocketPair();
+  const [socket, server] = [pair[0], pair[1]];
+  server.accept();
+  newWebSocketRpcSession(server as unknown as WebSocket, ownSessionRoot({} as IterateContextRpcTarget));
+  socket.accept();
+  const replies: unknown[] = [];
+  socket.addEventListener("message", ({ data }) => void replies.push(JSON.parse(String(data))));
+  for (const frame of [
+    ["push", ["pipeline", 0, ["itxLivenessProbe"], []]],
+    ["pull", 1],
+    ["push", ["pipeline", 0, ["authenticate"], []]],
+    ["push", ["pipeline", 0, ["itxLivenessProbe"], []]],
+    ["pull", 3],
+  ])
+    socket.send(JSON.stringify(frame));
+  await vi.waitFor(() => expect(replies).toEqual([["resolve", 1, true], ["resolve", 3, true]]));
+  socket.close();
 });
 
 test("egressFilterOf admits unfiltered sandbox and refuses egress rules, jails, masks, bare null, and unreadable lists", () => {
