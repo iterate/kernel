@@ -25,6 +25,7 @@ import { crossingOneMore, newChain, recordRefusal, type Cause } from "../cause.t
 import { isConfigPointerMatch, sha256Hex, type Caller } from "../caller.ts";
 import { ScheduledAppendInput } from "../stream/scheduled-appends.ts";
 import { itxHost } from "../host.ts";
+import { actorQuery, describeActor } from "./actor-description.ts";
 import { unavailableError } from "../unavailable.ts";
 import {
   callOn,
@@ -146,6 +147,7 @@ export type ItxExpressionRewriteRule = {
   match: ItxExpressionPrefix;
   target: ItxExpression | null;
   description?: string;
+  typescript?: string;
   lentBy?: string;
   byConfig?: true;
 };
@@ -429,6 +431,7 @@ export function normalizeRewriteRuleConfigured(
   match: ItxExpression;
   target: ItxExpression | null;
   description?: string;
+  typescript?: string;
   lentBy?: string;
   ifTarget?: ItxExpression | null;
 } {
@@ -443,7 +446,13 @@ export function normalizeRewriteRuleConfigured(
     throw new Error(
       "a rewrite rule's lentBy is the grant that lent it: a string of at most 200 chars",
     );
-  const description = payload.description ? { description: payload.description } : {};
+  const ts = payload.typescript;
+  if (ts !== undefined && (typeof ts !== "string" || ts.length > 16_384 || !/\binterface\s+Actor\b/.test(ts)))
+    throw new Error("typescript must declare interface Actor in at most 16384 characters");
+  const description = {
+    ...(payload.description && { description: payload.description }),
+    ...(ts && { typescript: ts }),
+  };
   const lender = payload.lentBy ? { lentBy: payload.lentBy } : {};
   if (matchPrefix[0] !== "itx")
     throw new Error(
@@ -814,6 +823,7 @@ export async function describeRewriteRules(args: {
     match: print(rule.match),
     target: rule.target && print(rule.target, { holes: true }),
     description: rule.description,
+    ...(rule.typescript && { typescript: rule.typescript }),
     lentBy: rule.lentBy,
     ...(rule.byConfig && { byConfig: true as const }),
     context: ownPath,
@@ -952,6 +962,14 @@ export class ItxExpressionResolver {
 
   async invoke(call: ItxExpressionInput, ...extraArgs: unknown[]): Promise<unknown> {
     try {
+      const query = !extraArgs.length && actorQuery(typeof call === "string" ? parse(call) : call);
+      if (query) {
+        const { base, name } = query;
+        const rows = await this.invoke([...base, "rewriteRules", ["forScripts"]]);
+        return await describeActor(name, rows as RewriteRuleListEntry[], async (actor) =>
+          (await this.invoke([...base, ["describe", actor]])) as string,
+        );
+      }
       return (await this.#dispatch(call, extraArgs)).value;
     } catch (error) {
       recordRefusal(error, (cause, message) =>

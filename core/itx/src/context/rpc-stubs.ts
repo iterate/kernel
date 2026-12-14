@@ -193,8 +193,8 @@ export function eventsOfARedial(
         event.payload as RewriteRuleConfigured,
       );
       const row = rows.rules.find((rule) => print(rule.match) === print(match));
-      const { description, lentBy } = event.payload as { description?: string; lentBy?: string };
-      const asWritten = !!row && row.description === description && row.lentBy === lentBy;
+      const { description, lentBy, typescript } = event.payload as RewriteRuleConfigured;
+      const asWritten = !!row && row.description === description && row.lentBy === lentBy && row.typescript === typescript;
       return own(row && row.target, target, unset.rules.includes(print(match))) && !asWritten;
     }
     if (event.type === "events.iterate.com/itx/subscription-configured") {

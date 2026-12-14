@@ -383,6 +383,7 @@ export class IterateContextRpcTarget extends RpcTarget {
     target: ClientRpcStub | ItxExpressionInput | null,
     options: {
       description?: string;
+      typescript?: string;
       fetchRoute?: Omit<FetchRouteInput, "target"> & { fetchRouteName: string };
       onlyFromItself?: true;
       device?: true;
@@ -394,7 +395,10 @@ export class IterateContextRpcTarget extends RpcTarget {
         "FORBIDDEN",
         "loaded code writes a row with itx.append({ type: 'events.iterate.com/itx/rewrite-rule-configured', payload: { match, target, description } }); provide lends a live stub only",
       );
-    const description = options.description ? { description: options.description } : {};
+    const description = {
+      ...(options.description && { description: options.description }),
+      ...(options.typescript !== undefined && { typescript: options.typescript }),
+    };
     const matchString = canonicalItxExpressionPrefix(match);
     const sessionTeardownKey = this.#sessionTeardownKey(matchString);
     const isRow = !target || typeof target === "string" || Array.isArray(target);

@@ -54,10 +54,21 @@ export type WaitForEventFilter = {
   timeoutMs?: number;
 };
 
+export interface ActorDescription {
+  description: string;
+  typescript: string;
+}
+
+/** Script surface of a context, including zero-argument discovery on its named roots. */
+export type Described<T = IterateContextApi> = { describe(): Promise<ActorDescription> } & {
+  [K in keyof T]: T[K] & { describe(): Promise<ActorDescription> };
+};
+
 export type RewriteRuleConfigured = {
   match: ItxExpressionInput;
   target: ItxExpressionInput | null;
   description?: string;
+  typescript?: string;
   lentBy?: string;
 };
 
@@ -65,6 +76,7 @@ export type RewriteRuleListEntry = {
   match: string;
   target: string | null;
   description?: string;
+  typescript?: string;
   lentBy?: string;
   byConfig?: true;
   context: string;
@@ -1156,6 +1168,7 @@ export interface IterateContextApi {
     target: unknown,
     options?: {
       description?: string;
+      typescript?: string;
       fetchRoute?: Omit<FetchRouteInput, "target"> & { fetchRouteName: string };
       onlyFromItself?: true;
       device?: true;

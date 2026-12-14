@@ -502,17 +502,19 @@ function reduceCoreEvent(
             implicitRoots.has(matchPrefix[1]);
       if (!wall && isImplicitRow && jsonEqual(target, ["itx", "builtins", ...matchPrefix.slice(1)]))
         return existing ? withRule(undefined) : undefined;
+      const typescript = typeof payload.typescript === "string" ? payload.typescript : undefined;
       const lentBy = typeof payload.lentBy === "string" ? { lentBy: payload.lentBy } : {};
       const byConfig = event.source.config === true ? { byConfig: true as const } : {};
       if (
         existing &&
         jsonEqual(existing.target, target) &&
         existing.description === description.description &&
+        existing.typescript === typescript &&
         existing.lentBy === lentBy.lentBy &&
         existing.byConfig === byConfig.byConfig
       )
         return undefined;
-      return withRule({ match: matchPrefix, target, ...description, ...lentBy, ...byConfig });
+      return withRule({ match: matchPrefix, target, ...description, ...(typescript && { typescript }), ...lentBy, ...byConfig });
     }
 
     case "events.iterate.com/itx/subscription-configured": {
