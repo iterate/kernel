@@ -717,7 +717,7 @@ Install a fixed release of the **iterate** package and sign in once with `iterat
     "sync": { "argv": ["/home/me/bin/main-sync"], "every": "2m", "onStart": true },
     "monitor": {
       "argv": ["/usr/bin/node", "/home/me/monitor.mjs"],
-      "onStart": true, "onWake": true, "scheduleFromResult": true, "timeout": "5m"
+      "onStart": true, "onWake": true, "scheduleFromResult": true, "every": "5m", "timeout": "5m"
     }
   }
 }
@@ -741,7 +741,7 @@ The OS launches `iterate daemon run` using absolute paths to Node and the instal
 
 Both child forms take an optional string-to-string `env` map. Supply a PATH for tools they launch. The daemon sets `ITERATE_DAEMON_FILE` and, if configured, `ITERATE_DEVICE`. Keep credentials out of argv, env and logs. Each process has a bounded log in `iterate/host/`. Service failures back off up to a minute. A stop sends TERM to the process group and escalates after five seconds.
 
-Jobs run at most once concurrently. Use `every` for a fixed delay after completion. A dynamic job prints a final JSON line such as `{"nextAt":"2027-01-01T12:00:00Z"}` or `{"nextAt":null}` to disarm the timer. Missed deadlines are checked at startup and after sleep. `onStart` and `onWake` request fresh evaluations even for a disarmed job. A failed automatic job retries with backoff. Use a nonzero exit on failure. The default timeout is five minutes. A gap over 15 seconds in a five-second wall-clock check triggers one wake evaluation after a short delay.
+Jobs run at most once concurrently. Use `every` for a fixed delay after completion. A dynamic job prints a final JSON line such as `{"nextAt":"2027-01-01T12:00:00Z"}` or `{"nextAt":null}` to disarm the timer. Missed deadlines are checked at startup and after sleep. `onStart` and `onWake` request fresh evaluations even for a disarmed job. A failed automatic job retries with backoff. With `scheduleFromResult`, `every` sets the minimum retry delay on failure only. Use a nonzero exit on failure. The default timeout is five minutes. A gap over 15 seconds in a five-second wall-clock check triggers one wake evaluation after a short delay.
 
 ### Local clients
 

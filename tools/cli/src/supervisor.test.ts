@@ -674,3 +674,32 @@ test("reload keeps a future dynamic deadline but removal retires it", async () =
   await sup.apply({}, {});
   expect(JSON.parse(readFileSync(join(dir, "schedules.json"), "utf8"))).toEqual({});
 });
+
+test("wake realigns future deadlines even without an onWake trigger", async () => {
+  const dir = makeStateDir();
+  let elapsed = 0;
+  const now = () => Date.now() + elapsed;
+  const sup = track(new Supervisor(dir, { now, wakeCoalesceMs: 5 }));
+  await sup.apply({}, { probe: { argv: [NODE, "-e", ""], every: "1h" } });
+  elapsed = 3_600_000 - 300;
+  sup.wake();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(sup.status().jobs.probe!.runs).toBe(0);
+  await vi.waitFor(() => expect(sup.status().jobs.probe!.runs).toBe(1));
+});
+
+test("every limits failed dynamic retries without overriding a successful null deadline", async () => {
+  const dir = makeStateDir();
+  const sup = track(new Supervisor(dir));
+  const probe = { argv: [NODE, "-e", "process.exit(1)"], every: "5m", scheduleFromResult: true };
+  await sup.apply({}, { probe });
+  const failed = await sup.runJob("probe");
+  expect(failed.ok).toBe(false);
+  expect(Date.parse(failed.nextAt!) - Date.parse(sup.status().jobs.probe!.lastExitAt!)).toBe(300_000);
+  await sup.apply(
+    {},
+    { probe: { ...probe, argv: [NODE, "-e", "console.log(JSON.stringify({nextAt:null}))"] } },
+  );
+  expect((await sup.runJob("probe")).ok).toBe(true);
+  expect(sup.status().jobs.probe!.disarmed).toBe(true);
+});

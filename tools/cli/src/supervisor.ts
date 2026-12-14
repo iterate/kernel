@@ -328,13 +328,13 @@ export class Supervisor {
     if (this.closed) return;
     this.wakeTimer = setTimeout(() => {
       for (const e of this.entries.values()) {
-        if (
-          e.job &&
-          !this.closed &&
-          !e.stopped &&
-          (e.spec.onWake || (e.next && Date.parse(e.next) <= this.settings.now()))
-        )
-          void this.run(e);
+        if (!e.job || this.closed || e.stopped) continue;
+        if (e.spec.onWake) void this.run(e);
+        else if (e.next) {
+          // Sleep can pause the monotonic timer even for deadlines still in the future.
+          clearTimeout(e.timer);
+          this.schedule(e, Date.parse(e.next));
+        }
       }
     }, this.settings.wakeCoalesceMs);
   }
