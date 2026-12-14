@@ -1,3 +1,4 @@
+import { gadgetPhotos, type GadgetPhoto } from "./catalog.ts";
 import { jsonEqual } from "iterate/lib";
 import { mindMcpUrlOf, mindProvideConnectResourceOf } from "iterate/mind-api";
 import { AccountFacts } from "../account-facts.ts";
@@ -35,6 +36,8 @@ export const pressPayloadOf = (userCode: string, device: DeviceRequest) => ({
   userCode,
   clientId: device.clientId,
   clientName: device.clientName,
+  ...(device.model && { model: device.model }),
+  ...(device.logoUri && { logoUri: device.logoUri }),
   resource: device.resource,
   ...(device.letIn && { letIn: { seconds: device.letIn.seconds, reason: device.letIn.reason } }),
 });
@@ -156,7 +159,8 @@ function enter(mind: string, typed = "", error?: string) {
   });
 }
 
-export const deviceTile = (name: string) => clientTile({ name, redirectUri: "", redirectHost: "" });
+export const deviceTile = (name: string, gadgetPhoto?: GadgetPhoto) =>
+  clientTile({ name, redirectUri: "", redirectHost: "", gadgetPhoto });
 
 async function confirm(
   env: Env,
@@ -185,8 +189,15 @@ async function confirm(
       </form>
       <p id="status" class="muted" role="status">${keyless ? "A dev mind: nobody here has a passkey, so your session confirms this." : "Your passkey signs this request."}</p>
       <div class="muted">Signed in as ${text(email)}. Not you? ${otherAccountForm(`${VERIFICATION_PATH}?${new URLSearchParams({ user_code: userCode })}`)}</div>`;
+  const [mindMark, photo] = await Promise.all([
+    mindMarkOf(env),
+    device.letIn ? undefined : gadgetPhotos(env)({
+      name: device.clientName, device: true, model: device.model, logoUri: device.logoUri,
+    }),
+  ]);
   const shown = {
-    mindMark: await mindMarkOf(env),
+    mindMark,
+    imageOrigin: photo?.origin,
     status: error ? 403 : 200,
     script: keyless ? undefined : `${signScript(mind)}${PRESS_SCRIPT}`,
   };
@@ -230,7 +241,7 @@ async function confirm(
   return page({
     ...shown,
     title: `Sign in ${device.clientName}?`,
-    asker: deviceTile(device.clientName),
+    asker: deviceTile(device.clientName, photo),
     body: `<h1>Sign in a device to ${text(mind)}?</h1>
       ${factsTable([
         {

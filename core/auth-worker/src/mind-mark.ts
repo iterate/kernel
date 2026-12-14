@@ -1,3 +1,4 @@
+import { textUpTo } from "./util.ts";
 import { waitUntil } from "cloudflare:workers";
 import { reportIssue } from "iterate/lib";
 import { zoneOf } from "iterate/mind-config";
@@ -83,26 +84,6 @@ async function read(env: Env, origin: string, last: Kept | null): Promise<Kept> 
     reportIssue("mind-mark.not-kept", error),
   );
   return kept;
-}
-
-/** The answer's text, read up to `maxBytes` and no further: null for a longer one, whose rest is
- *  not read. The profile is anyone's to write, so its length is not trusted. */
-async function textUpTo(answer: Response, maxBytes: number): Promise<string | null> {
-  if (!answer.body) return "";
-  const reader = answer.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    bytes += value.byteLength;
-    if (bytes > maxBytes) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(value);
-  }
-  return new TextDecoder().decode(await new Blob(chunks).arrayBuffer());
 }
 
 function iconAt(icon: string, origin: string): string | null {

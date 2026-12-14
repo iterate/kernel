@@ -1,3 +1,4 @@
+import { gadgetPhotos } from "./device/catalog.ts";
 import {
   type AuthRequest,
   AuthorizationError,
@@ -267,9 +268,26 @@ async function describe(env: Env, request: Request, choice?: Choice) {
   }
   // describe first: a failed lookup leaves nothing in KV
   const details = await helpers.describeConsent(authRequest);
+  const device =
+    authRequest.redirectUri === issuerOf(env) + DEVICE_CALLBACK_PATH &&
+    authRequest.state === authRequest.codeChallenge &&
+    /^[A-Za-z0-9_-]{43}$/.test(authRequest.state)
+      ? await deviceStore(env.OAUTH_KV).byKey(authRequest.state)
+      : null;
+  const confirmed = device?.status === "confirmed" && device.clientId === authRequest.clientId &&
+    device.confirmedBy === session.userId && !device.letIn;
+  const gadgetPhoto = !details.clientDomain || confirmed
+    ? await gadgetPhotos(env)({
+        name: details.clientName,
+        device: confirmed,
+        model: confirmed ? device.model : undefined,
+        logoUri: confirmed ? device.logoUri : details.logoUri,
+      })
+    : undefined;
   const consent = await helpers.beginConsent(authRequest);
   return consentPage({
     details,
+    gadgetPhoto,
     handle: consent.handle,
     email: session.email,
     mind: config.controlPlaneHostname,
@@ -524,10 +542,11 @@ async function complete(
 ) {
   const clientName = client?.clientName;
   // a device's request: its code goes to this stack's own device callback
-  const letIn =
+  const device =
     authRequest.redirectUri === `${issuerOf(env)}${DEVICE_CALLBACK_PATH}`
-      ? (await deviceStore(env.OAUTH_KV).byKey(authRequest.state))?.letIn
-      : undefined;
+      ? await deviceStore(env.OAUTH_KV).byKey(authRequest.state)
+      : null;
+  const letIn = device?.letIn;
   // a mind's grant names the client mind, read again as the grant is made
   const mindScope = mindScopeOf(authRequest.scope);
   const clientMind = mindScope ? await mindOfClient(authRequest.clientId) : null;
@@ -565,6 +584,7 @@ async function complete(
       method: session.method,
       resource: authRequest.resource,
       logoUri: client?.logoUri,
+      ...(device?.clientId === authRequest.clientId && device?.model && { deviceModel: device.model }),
       until: props.deadline,
     } satisfies SignInMetadata,
     scope: authRequest.scope,

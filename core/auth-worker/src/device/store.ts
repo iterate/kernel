@@ -6,6 +6,8 @@ export const DeviceRequest = z.object({
   status: z.enum(["pending", "confirmed", "approved", "redeemed", "ended"]),
   clientId: z.string(),
   clientName: z.string(),
+  logoUri: z.string().optional(),
+  model: z.string().optional(),
   resource: z.string(),
   requestedFrom: RequestedFrom,
   createdAt: z.number(), // epoch ms

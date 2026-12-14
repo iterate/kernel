@@ -125,6 +125,7 @@ const tileOf = (client: ClientWithAccess) =>
       redirectUri: client.redirectUri || "",
       redirectHost: client.goesTo || "",
       logoUri: client.logoUri,
+      gadgetPhoto: client.gadgetPhoto,
       clientDomain: client.clientDomain,
     },
     { small: true },

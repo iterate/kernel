@@ -1,3 +1,4 @@
+import { localPhotoUri } from "./catalog.ts";
 import { CimdFetchError } from "@cloudflare/workers-oauth-provider";
 import { calculatePKCECodeChallenge, generateRandomCodeVerifier } from "oauth4webapi";
 import type { Verified } from "iterate/workers";
@@ -67,6 +68,7 @@ export async function deviceRegistrationResponse(
       },
       body: JSON.stringify({
         client_name: asked.data.client_name || "a device",
+        logo_uri: localPhotoUri(env, asked.data.logo_uri),
         redirect_uris: [`${issuerOf(env)}${CALLBACK_PATH}`],
         token_endpoint_auth_method: "none",
         grant_types: ["authorization_code", "refresh_token"],
@@ -134,6 +136,8 @@ export async function deviceAuthorizationResponse(env: Env, request: Request) {
       status: "pending",
       clientId,
       clientName: client.clientName || clientId,
+      logoUri: localPhotoUri(env, client.logoUri),
+      model: form.data.device_model,
       resource,
       requestedFrom,
       createdAt: now,

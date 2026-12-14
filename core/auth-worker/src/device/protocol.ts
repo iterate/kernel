@@ -28,6 +28,7 @@ export function normalizeUserCode(typed: string): string | null {
 }
 
 export const DeviceRegistration = z.object({
+  logo_uri: z.string().max(512).optional().catch(undefined),
   client_name: z.string().trim().min(1).max(200).optional(),
   token_endpoint_auth_method: z.literal("none"),
   grant_types: z.array(z.string()).refine((grants) => grants.includes(DEVICE_CODE_GRANT)),
@@ -42,6 +43,7 @@ export const DeviceAuthorizationForm = z
   .object({
     client_id: z.string().min(1),
     scope: z.string().default("iterate"),
+    device_model: z.string().regex(/^[a-z0-9][a-z0-9_]{0,63}$/).optional().catch(undefined),
     resource: z.string().min(1),
     access_seconds: z.coerce
       .number()

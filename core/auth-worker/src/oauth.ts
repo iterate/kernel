@@ -1,3 +1,4 @@
+import { gadgetPhotos, type GadgetPhoto } from "./device/catalog.ts";
 import {
   GrantType,
   OAuthAuthorizationServer,
@@ -521,6 +522,7 @@ export type SignIn = {
   goesTo?: string;
   device: boolean;
   scopes: string[];
+  deviceModel?: string;
   logoUri?: string;
   clientDomain?: string;
   createdAt: number;
@@ -535,6 +537,7 @@ export const SignInMetadata = v.object({
   method: v.fallback(v.optional(SignInMethod), undefined),
   resource: v.optional(v.string()),
   logoUri: v.optional(v.string()),
+  deviceModel: v.optional(v.string()),
   until: v.optional(v.number()),
 });
 export type SignInMetadata = v.InferOutput<typeof SignInMetadata>;
@@ -548,6 +551,7 @@ export type ClientWithAccess = {
   logoUri?: string;
   clientDomain?: string;
   signIns: SignIn[];
+  gadgetPhoto?: GadgetPhoto;
 };
 
 export async function sessionsByClientOf(
@@ -573,7 +577,16 @@ export async function sessionsByClientOf(
       signIns: [signIn],
     });
   }
-  return [...clients.values()];
+  const photo = gadgetPhotos(env);
+  const list = [...clients.values()];
+  await Promise.all(list.map(async (client) => {
+    // A shared installer can sign in different boards under one client.
+    const model = client.signIns[0]?.deviceModel;
+    if (client.signIns.some((signIn) => signIn.deviceModel !== model)) return;
+    const image = await photo({ ...client, model });
+    if (image) client.gadgetPhoto = image;
+  }));
+  return list;
 }
 
 export async function endAccess(
@@ -628,6 +641,7 @@ async function signInsOf(env: Env, userId: string, reach: Reach): Promise<SignIn
         device: grant.redirectUri === `${issuerOf(env)}${DEVICE_CALLBACK_PATH}`,
         scopes: grant.scope,
         logoUri: metadata?.logoUri,
+        deviceModel: metadata?.deviceModel,
         // as the library says it on the consent page: a client ID that is a document or origin on a domain
         clientDomain: /^https:\/\/[^/]+\/./.test(grant.clientId)
           ? new URL(grant.clientId).hostname

@@ -27,3 +27,23 @@ export const idempotentBatch = <T>(db: D1Database, statements: D1PreparedStateme
     kind: failureKind,
     describe: () => ({ statements: statements.length }),
   });
+
+/** The answer's text, read up to `maxBytes` and no further: null for a longer one, whose rest is
+ *  not read. The profile is anyone's to write, so its length is not trusted. */
+export async function textUpTo(answer: Response, maxBytes: number): Promise<string | null> {
+  if (!answer.body) return "";
+  const reader = answer.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > maxBytes) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  return new TextDecoder().decode(await new Blob(chunks).arrayBuffer());
+}

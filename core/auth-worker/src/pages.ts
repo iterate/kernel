@@ -1,3 +1,4 @@
+import type { GadgetPhoto } from "./device/catalog.ts";
 import type { ConsentDescription } from "@cloudflare/workers-oauth-provider";
 import { PLAIN_PAGE_ICON_SRC, plainPageCssHash, standalonePage } from "iterate/standalone-page";
 import { type AskingApp, appTile } from "./asking-app.ts";
@@ -308,6 +309,7 @@ export function notMemberPage(input: { mind: string; email: string; here?: strin
 
 export function consentPage(input: {
   details: ConsentDescription;
+  gadgetPhoto?: GadgetPhoto;
   handle: string;
   email: string;
   mind: string;
@@ -319,7 +321,7 @@ export function consentPage(input: {
   headers: Headers;
 }) {
   const { details } = input;
-  const client = { ...details, name: details.clientName };
+  const client = { ...details, name: details.clientName, gadgetPhoto: input.gadgetPhoto };
   const name = text(details.clientName);
   const mind = text(input.mind);
   const origin = details.clientDomain
@@ -334,7 +336,7 @@ export function consentPage(input: {
       asker: clientTile(client),
       mindMark: input.mindMark,
       centered: true,
-      imageOrigin: shownLogoOf(details)?.origin,
+      imageOrigin: shownLogoOf(client)?.origin,
       body: `${
         input.asksAsMind?.for === "meld"
           ? `<h1>Let the mind at ${text(input.asksAsMind.hostname)} in?</h1>
