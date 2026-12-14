@@ -11,7 +11,7 @@ import {
 import type { ControlPlaneApi } from "iterate/api";
 import type { ApiCaller, AuthService, MetricPoint, MindTarget } from "iterate/workers";
 import { expect, test, vi } from "vitest";
-import { scalarDuplexProtocol } from "../vendor/capnweb/device-websocket.mjs";
+import { byteCallsProtocol, scalarDuplexProtocol } from "../vendor/capnweb/device-websocket.mjs";
 import { controlPlaneApiResponse } from "./control-plane-api.ts";
 
 const CONTROL_PLANE = "https://iterate.example.com";
@@ -28,6 +28,7 @@ const BROWSER_ID = "ab".repeat(8);
 
 test.each<[string, string | null]>([
   ["capnweb.json.v1, " + scalarDuplexProtocol, scalarDuplexProtocol],
+  [scalarDuplexProtocol + ", " + byteCallsProtocol, byteCallsProtocol],
   [scalarDuplexProtocol + ".other", null],
   ["capnweb.json.v1", null],
 ])("the frame encoding offered by %s grants no access", async (offer, expected) => {
@@ -44,11 +45,11 @@ test.each<[string, string | null]>([
   }
 });
 
-test("a raw device write returns credit after delivery and leaves controls free", async () => {
+test.each([scalarDuplexProtocol, byteCallsProtocol])("a raw stream on %s leaves controls free during delivery", async protocol => {
   const ready = Promise.withResolvers<Uint8Array>();
   const drain = Promise.withResolvers<void>();
   const stack = stackOf({ write(bytes) { ready.resolve(bytes); return drain.promise; } });
-  const { socket } = stack.connect({ "Sec-WebSocket-Protocol": scalarDuplexProtocol });
+  const { socket } = stack.connect({ "Sec-WebSocket-Protocol": protocol });
   const replies: number[] = [];
   socket.addEventListener("message", ({ data }) => {
     if (typeof data !== "string") return;
@@ -58,7 +59,7 @@ test("a raw device write returns credit after delivery and leaves controls free"
   try {
     socket.send(JSON.stringify(["push", ["pipeline", 0, ["authenticate"], [MEMBER]]]));
     socket.send(JSON.stringify(["push", ["pipeline", 1, ["mind", "cd"], ["/"]]]));
-    // Device stream write to the second pipeline result. No pull for the write.
+    // A stream write to the second pipeline result needs no pull.
     socket.send(Uint8Array.of(2, 2, 0, 0, 0, 7, 0, 255).buffer);
     expect(await ready.promise).toEqual(Uint8Array.of(7, 0, 255));
     socket.send(JSON.stringify(["push", ["pipeline", 2, ["whoami"], []]]));

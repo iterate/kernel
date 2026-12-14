@@ -16,6 +16,7 @@ const DEFAULT_LIMITS = {
 //#region src/device-codec.ts
 const bytesReply = 1;
 const bytesWrite = 2;
+const bytesCall = 3;
 const push32 = 16;
 const stream32 = 17;
 const push53 = 18;
@@ -51,16 +52,16 @@ function jsonWithBytes(message) {
 	});
 }
 /** Encode the scalar wire profiles. Also used by the optional batching adapter. */
-function outgoing(message, allow, rawWrites = false) {
+function outgoing(message, allow, rawWrites = false, byteCalls = false) {
 	if (Array.isArray(message)) {
 		const [command, expression] = message;
 		if ((command === "push" || command === "stream") && message.length === 2 && Array.isArray(expression) && expression.length === 4) {
 			const [tag, target, path, args] = expression;
 			if (tag === "pipeline" && Array.isArray(path) && path.length === 1 && Array.isArray(args) && args.length === 1) {
 				const [name] = path, [value] = args;
-				if (rawWrites && command === "stream" && safe(target) && i32(target) && name === "write" && Array.isArray(value) && value.length === 2 && value[0] === "bytes" && value[1] instanceof Uint8Array) {
+				if (rawWrites && (command === "stream" || byteCalls) && safe(target) && i32(target) && name === "write" && Array.isArray(value) && value.length === 2 && value[0] === "bytes" && value[1] instanceof Uint8Array) {
 					const bytes = value[1], frame = new Uint8Array(headerSize + bytes.byteLength);
-					frame[0] = bytesWrite;
+					frame[0] = command === "stream" ? bytesWrite : bytesCall;
 					new DataView(frame.buffer).setInt32(1, target, true);
 					frame.set(bytes, headerSize);
 					return frame.buffer;
@@ -310,8 +311,11 @@ const byteReplyProtocol = "capnweb.bytes.client-tx.v1";
 const scalarProtocol = "capnweb.scalar.client.v1";
 const scalarWritesProtocol = "capnweb.scalar.client.v2";
 const scalarDuplexProtocol = "capnweb.scalar.client.v3";
+/** v3 plus ordinary write(bytes) calls with explicit pull and release. */
+const byteCallsProtocol = "capnweb.scalar.client.v4";
 const allMethods = () => true;
 const binaryProtocols = [
+	byteCallsProtocol,
 	scalarDuplexProtocol,
 	scalarWritesProtocol,
 	scalarProtocol,
@@ -333,7 +337,8 @@ function deviceWebSocketTransport(socket, selected, options = {}) {
 	return deviceTransport((backlog) => new WebSocketTransport(socket, backlog), selected, options);
 }
 function deviceTransport(open, selected, options) {
-	const duplex = selected === scalarDuplexProtocol;
+	const byteCalls = selected === byteCallsProtocol;
+	const duplex = byteCalls || selected === "capnweb.scalar.client.v3";
 	const rawWrites = duplex || selected === "capnweb.scalar.client.v2";
 	const scalars = rawWrites || selected === "capnweb.scalar.client.v1";
 	const json = !scalars && selected !== "capnweb.bytes.client-tx.v1";
@@ -366,7 +371,7 @@ function deviceTransport(open, selected, options) {
 	return {
 		encodingLevel: rawWrites ? "jsonCompatibleWithBytes" : "jsonCompatible",
 		send(message) {
-			const frame = scalars ? outgoing(message, allow, rawWrites) : JSON.stringify(message);
+			const frame = scalars ? outgoing(message, allow, rawWrites, byteCalls) : JSON.stringify(message);
 			wire.send(frame);
 			return typeof frame === "string" ? utf8Length(frame) : frame.byteLength;
 		},
@@ -379,4 +384,4 @@ function deviceTransport(open, selected, options) {
 	};
 }
 //#endregion
-export { byteReplyProtocol, deviceMessagePortTransport, deviceWebSocketProtocols, deviceWebSocketTransport, jsonProtocol, scalarDuplexProtocol, scalarProtocol, scalarWritesProtocol, selectDeviceWebSocketProtocol };
+export { byteCallsProtocol, byteReplyProtocol, deviceMessagePortTransport, deviceWebSocketProtocols, deviceWebSocketTransport, jsonProtocol, scalarDuplexProtocol, scalarProtocol, scalarWritesProtocol, selectDeviceWebSocketProtocol };

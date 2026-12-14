@@ -27,7 +27,7 @@ import {
   MIND_TAKEN_OVER_CLOSE_CODE,
 } from "iterate/workers";
 import { z } from "zod";
-import { deviceWebSocketTransport, scalarDuplexProtocol } from "../vendor/capnweb/device-websocket.mjs";
+import { byteCallsProtocol, deviceWebSocketTransport, scalarDuplexProtocol } from "../vendor/capnweb/device-websocket.mjs";
 import { ApiLink } from "./api-link.ts";
 import type { MindTransport } from "./http.ts";
 import { type MindApiStub, SessionMind } from "./session-mind.ts";
@@ -104,7 +104,8 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
     );
   const pair = new WebSocketPair();
   const [client, server] = [pair[0], pair[1]];
-  const binary = request.headers.get("Sec-WebSocket-Protocol")?.split(",").some((p) => p.trim() === scalarDuplexProtocol);
+  const offered = request.headers.get("Sec-WebSocket-Protocol")?.split(",").map((p) => p.trim());
+  const binary = [byteCallsProtocol, scalarDuplexProtocol].find((p) => offered?.includes(p));
   if (binary && "binaryType" in server) server.binaryType = "arraybuffer";
   server.accept();
   let link: ApiLink | undefined;
@@ -150,7 +151,7 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
   const unauthenticated = () => setTimeout(() => end("unauthenticated"), 10_000);
   let timer = unauthenticated();
   const socket = capnwebsSideOf(server, ours, () => link);
-  const wire = binary ? deviceWebSocketTransport(socket, scalarDuplexProtocol) : new WebSocketTransport(socket);
+  const wire = binary ? deviceWebSocketTransport(socket, binary) : new WebSocketTransport(socket);
   const session = new RpcSession(
     wire,
     new ControlPlaneRpcTarget({
@@ -220,7 +221,7 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
   server.addEventListener("error", () => end(), { once: true });
   return upgradeWebSocketResponse(
     client,
-    binary ? { headers: { "Sec-WebSocket-Protocol": scalarDuplexProtocol } } : undefined,
+    binary ? { headers: { "Sec-WebSocket-Protocol": binary } } : undefined,
   );
 }
 
