@@ -274,7 +274,6 @@ export async function fetchGitTip(origin: string, ref: string | undefined, doFet
     if (name && oid && /^[a-f0-9]{40}$/.test(oid)) tips.set(name, oid);
   }
   const taken = wanted.find((name) => tips.has(name));
-  if (taken && taken !== wanted[0]) console.info({ event: "birth.no-release", origin, taken });
   return taken ? tips.get(taken)! : null;
 }
 
