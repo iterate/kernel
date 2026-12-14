@@ -435,8 +435,12 @@ export async function prepareConfinedWorker(
     return false;
   };
   // A name whose code cannot be produced now keeps its name as its id, and the load says why.
+  let namingFailure: { error: unknown } | undefined;
   const namedCodeId = sharedBy
-    ? await codeIdOfName(opts, nameBase, () => produce()).catch(() => undefined)
+    ? await codeIdOfName(opts, nameBase, () => produce()).catch((error: unknown) => {
+        namingFailure = { error };
+        return undefined;
+      })
     : undefined;
   const loaderIdBase = namedCodeId ? await idOf(`${sharedBy}/${namedCodeId}`) : nameBase;
   const state = loaderIdGenerations.get(loaderIdBase) ?? { generation: 0, dead: false };
@@ -519,6 +523,9 @@ export async function prepareConfinedWorker(
     // A facet swap must finish source RPCs before it stops the old container.
     // Hold the result for this load even if the shared cache evicts it.
     prepareCode: async () => {
+      // A swap must not retry a failed producer under the fallback id. Let the
+      // next caller obtain the actual code hash before replacing a live class.
+      if (namingFailure) throw namingFailure.error;
       const ready = await workerForCode();
       workerForCode = async () => ready;
     },

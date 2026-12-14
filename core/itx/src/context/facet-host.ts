@@ -76,7 +76,7 @@ const FACET_CALL_WATCHDOG_MS = 60_000;
 // Workaround: start facets at birth so a stopped facet does not reset the DO on the next commit (probe: facet-abort-storage-reset.js).
 const FACET_START_WATCHDOG_MS = 10_000;
 const FACET_ACTIVATION_WATCHDOG_MS = 2_000;
-type StorageGuard = { retryAt: number; opening?: Promise<boolean> };
+type StorageGuard = { retryAt: number; opening?: Promise<boolean>; reviveOnOpen?: boolean };
 const KEPT_MODULES_MAX_BYTES = 1_800_000;
 type FacetClaim = { at: number; cause?: Cause };
 
@@ -360,15 +360,19 @@ export class FacetHost {
   // falls due now, so `revive` takes it up from the log at its start, not at its next event.
   async #restart(name: string, why: string, abort: () => void): Promise<boolean> {
     const [started] = await this.#restartAll(why, [{ name, abort }]);
-    if (started && rowsPushingFacet(this.#deps.stream.coreReducedState, name).length > 0)
+    if (started) this.#reviveAfterRestart(name);
+    return started!;
+  }
+
+  #reviveAfterRestart(name: string, at = Date.now()): void {
+    if (rowsPushingFacet(this.#deps.stream.coreReducedState, name).length > 0)
       this.#writeOutsideStarts(() =>
         this.#claimFacetAlarm(
           name,
-          Date.now(),
+          at,
           this.#facetClaims.get(name)?.cause ?? this.#deps.cause(),
         ),
       );
-    return started!;
   }
 
   // Under `blockConcurrencyWhile`, so no commit lands between a facet's stop and its start
@@ -447,6 +451,15 @@ export class FacetHost {
   // Workerd needs the facet's storage started before the parent commits. A keyed
   // producer can call back into the parent, which cannot answer under the birth
   // lock. Only substitute for a container already being reset, never a live one.
+  #canGuard(memo: FacetSpec): boolean {
+    return (
+      this.#deps.path.startsWith("/agents/") &&
+      !!memo.cacheKey &&
+      !isWorkerModules(memo.source) &&
+      "FacetStorageGuard" in this.#deps.ctx.exports
+    );
+  }
+
   async #guardStorage(name: string, guard: StorageGuard): Promise<void> {
     const { FacetStorageGuard } = this.#deps.ctx.exports as unknown as {
       FacetStorageGuard(options: object): DurableObjectClass;
@@ -475,11 +488,9 @@ export class FacetHost {
         : this.#facetStartupMemoFor(name, undefined);
       if (
         (why === "birth" || why === "quiet") &&
-        this.#deps.path.startsWith("/agents/") &&
         !this.#facetClaims.has(name) &&
-        facetStartupMemo?.cacheKey &&
-        !isWorkerModules(facetStartupMemo.source) &&
-        "FacetStorageGuard" in this.#deps.ctx.exports
+        facetStartupMemo &&
+        this.#canGuard(facetStartupMemo)
       ) {
         await this.#guardStorage(name, { retryAt: 0 });
         return;
@@ -998,13 +1009,28 @@ export class FacetHost {
     loaderId: string,
     bind: () => MaterializedFacet,
     preparingAt: number,
+    replacing?: { generation: FacetGeneration; live: boolean },
   ): Promise<boolean> {
     const swappingAt = Date.now();
     const started = await this.#deps.ctx.blockConcurrencyWhile(() =>
       this.#betweenStopsAndStarts(async () => {
-        if (this.#guards.get(name) !== guard || this.#facetStartupMemoByName.get(name) !== memo)
+        if (this.#guards.get(name) !== guard) return false;
+        if (
+          this.#facetStartupMemoByName.get(name) !== memo ||
+          (replacing &&
+            (this.#facetGeneration(name) !== replacing.generation ||
+              this.#liveFacetNames.has(name) !== replacing.live ||
+              this.#pinnedFacets.has(name)))
+        ) {
+          // No stop occurred. Only an existing storage guard needs to stay.
+          if (replacing) this.#guards.delete(name);
           return false;
-        this.#abortFacetIfRunning(name, "activate guarded facet");
+        }
+        if (replacing) {
+          this.#abortForRestart(name, "loaded identity changed", replacing.generation);
+          // If open fails, the eventual retry still owes the stopped processor a wake.
+          guard.reviveOnOpen = true;
+        } else this.#abortFacetIfRunning(name, "activate guarded facet");
         this.#guards.set(name, guard);
         try {
           const real = bind();
@@ -1030,6 +1056,8 @@ export class FacetHost {
         }
       }),
     );
+    if (guard.reviveOnOpen && (started || this.#guards.get(name) === guard))
+      this.#reviveAfterRestart(name, started ? Date.now() : guard.retryAt);
     guard.opening = undefined;
     this.#deps.metrics(
       "facet.activation_ms",
@@ -1071,10 +1099,10 @@ export class FacetHost {
     } else {
       const memo = facetStartupMemo!;
       const guard = this.#guards.get(name);
-      const preparingAt = guard ? Date.now() : 0;
+      const preparingAt = Date.now();
       const unavailable = () =>
         unavailableError("overloaded", `facet "${name}" failed to activate`);
-      if (guard && guard.retryAt > preparingAt) throw unavailable();
+      if (guard && (platformStart || guard.retryAt > preparingAt)) throw unavailable();
       const resolved = await this.#workerOf(name, memo).then(
         (worker) => ({ worker }),
         (error: unknown) => ({ error }),
@@ -1108,10 +1136,6 @@ export class FacetHost {
           where: `facet "${name}"`,
         });
         preparedLoaderId = loaderId;
-        if (guard && this.#guards.get(name) === guard) {
-          if (!prepareCode) throw unavailable();
-          await prepareCode();
-        }
         codeId = JSON.stringify([this.#deps.deployId, loaderId, memo.className]);
         if (this.#facetStartupMemoByName.get(name) !== memo)
           throw codedError(
@@ -1130,22 +1154,6 @@ export class FacetHost {
             props: { ...propsAtStart(), export: memo.className },
           });
         retireLoadedIdentity = retire;
-        if (guard && this.#guards.get(name) === guard) {
-          if (guard.retryAt > Date.now()) throw unavailable();
-          guard.opening ??= this.#activate(
-            name,
-            guard,
-            memo,
-            loaderId,
-            () => this.#bind(name, memo, mintClass, sharedFacet, loaderId, retire),
-            preparingAt,
-          );
-          if (!(await guard.opening)) throw unavailable();
-        }
-        if (this.#facetStartupMemoByName.get(name) !== memo)
-          throw codedError("NO_FACET", `facet "${name}" was reconfigured while activating`);
-        if (this.#guards.has(name))
-          return this.#materialize(name, firstPartyClassName, facetStartupMemo, { platformStart });
         // workerd hands back the same facet container on every `facets.get`, even one whose startup
         // rejected; only an abort clears it. The row is written once the facet started under the new identity.
         const recordedLoaderId = this.#row<string>(`facet:${name}:loader-id`);
@@ -1163,9 +1171,14 @@ export class FacetHost {
           this.#liveFacetNames.has(name);
         if (keptWhilePinned) materializedLoaderId = previousLoaderId;
         else {
-          this.#loaderIdByName.set(name, loaderId);
           let started = true;
-          if (previousLoaderId && changed) {
+          // A recorded id can outlive the ran marker, e.g. after a refused start.
+          // A failed producer may have returned a fallback id. Resolve the code
+          // before replacing anything, never try that producer again inside the lock.
+          const existing = this.#guards.get(name);
+          const replace =
+            !existing && !platformStart && !!previousLoaderId && changed && this.#canGuard(memo);
+          if (previousLoaderId && changed && !existing) {
             console.info({
               event: "facet.loaded-identity-changed",
               namespace: "iterate-context",
@@ -1175,6 +1188,52 @@ export class FacetHost {
                 ...(changedClass ? ["className"] : []),
               ],
             });
+          }
+          if (existing || replace) {
+            // A platform start holds the input lock. It cannot wait for a
+            // concurrent activation to acquire that same lock.
+            if (platformStart || !prepareCode || (existing && existing.retryAt > Date.now()))
+              throw unavailable();
+            const generation = this.#facetGeneration(name);
+            const live = this.#liveFacetNames.has(name);
+            try {
+              await prepareCode();
+            } catch (error) {
+              this.#deps.metrics(
+                "facet.activation_ms",
+                [Date.now() - preparingAt, -1, 0],
+                name.slice(0, 100),
+              );
+              throw error;
+            }
+            if (this.#facetStartupMemoByName.get(name) !== memo)
+              throw codedError("NO_FACET", `facet "${name}" was reconfigured while preparing`);
+            if (
+              this.#guards.get(name) !== existing ||
+              this.#facetGeneration(name) !== generation ||
+              (replace &&
+                (this.#liveFacetNames.has(name) !== live || (live && this.#pinnedFacets.has(name))))
+            )
+              return this.#materialize(name, firstPartyClassName, memo, { platformStart });
+            const swap: StorageGuard = existing ?? { retryAt: 0 };
+            if (swap.retryAt > Date.now()) throw unavailable();
+            this.#guards.set(name, swap);
+            swap.opening ??= this.#activate(
+              name,
+              swap,
+              memo,
+              loaderId,
+              () => this.#bind(name, memo, mintClass, sharedFacet, loaderId, retire),
+              preparingAt,
+              replace ? { generation, live } : undefined,
+            );
+            if (!(await swap.opening)) throw unavailable();
+            if (this.#facetStartupMemoByName.get(name) !== memo)
+              throw codedError("NO_FACET", `facet "${name}" was reconfigured while activating`);
+            if (this.#guards.has(name) || this.#loaderIdByName.get(name) !== loaderId)
+              return this.#materialize(name, firstPartyClassName, memo, { platformStart });
+          } else this.#loaderIdByName.set(name, loaderId);
+          if (previousLoaderId && changed && !existing && !replace) {
             const abort = () => this.#abortForRestart(name, "loaded identity changed");
             if (platformStart) abort();
             else {

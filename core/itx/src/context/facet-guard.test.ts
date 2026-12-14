@@ -28,6 +28,8 @@ function setup(claimed = false, path = "/agents/test") {
   ]);
   if (claimed) kv.set("facet-claim:app", { at: Date.now() });
   const calls: string[] = [];
+  const metrics: unknown[] = [];
+  const subscriptions: Record<string, unknown> = {};
   let failOpen = false;
   let hangOpen = false;
   let running: string | undefined;
@@ -81,15 +83,18 @@ function setup(claimed = false, path = "/agents/test") {
       calls.push(locked ? "blocked" : "produce");
       await produce();
     },
-    stream: { coreReducedState: { subscriptions: {}, pushes: {} } },
+    stream: { coreReducedState: { subscriptions, pushes: {}, itxExpressionRewriteRules: {} } },
+    reconcileAlarm: () => {},
     loadedFacetMaterialized: () => {},
-    metrics: () => {},
+    metrics: (...args: unknown[]) => metrics.push(args),
     cause: () => undefined,
     caller: () => ({ path }),
   } as unknown as ConstructorParameters<typeof FacetHost>[0]);
   return {
     host,
     calls,
+    metrics,
+    subscriptions,
     kv,
     locked: () => locked,
     hangOpen: () => {
@@ -235,4 +240,68 @@ test("a pinned live facet is left running on quiet", async () => {
   expect(await app.host.resetUnclaimedLoadedFacets()).toEqual([]);
   expect(await app.read()).toBe("prepared");
   expect(app.calls).toEqual(["ping guard", "produce", "open prepared"]);
+});
+
+test("a recorded identity without a ran marker never retries a rejected source under the lock", async () => {
+  const app = setup();
+  app.kv.delete("facet-ran:app");
+  await app.host.startFacetsTheLastIncarnationRan();
+  app.producer(async () => {
+    throw new Error("missing import");
+  });
+  await expect(app.read()).rejects.toThrow("missing import");
+  expect(app.kv.get("facet:app:loader-id")).toBe("old");
+  expect(app.calls).toEqual(["produce"]);
+  expect(app.metrics).toEqual([["facet.activation_ms", [expect.any(Number), -1, 0], "app"]]);
+  app.producer(async () => {});
+  expect(await app.read()).toBe("prepared");
+  expect(app.kv.get("facet:app:loader-id")).toBe("new");
+});
+
+test("a pin racing replacement preserves the session and the next swap revives its subscription", async () => {
+  const app = setup();
+  await app.host.startFacetsTheLastIncarnationRan();
+  await app.read();
+  app.subscriptions.events = {
+    target: ["itx", "builtins", "facets", ["get", "app"], "processEventBatch"],
+  };
+  const later = Date.now() + 60_000;
+  app.host.claim("app", later);
+  app.producer(async () => app.host.pin("app", true));
+  const next = app.host.handle("app", {
+    source: ["itx", ["produce"]],
+    cacheKey: "v2",
+    className: "Other",
+  });
+  expect(await app.host.callFacetAsPlatform(next, [["read"]])).toBe("prepared");
+  expect(app.host.deadlines()).toEqual([{ name: "app", at: later }]);
+  expect(app.calls).toEqual(["ping guard", "produce", "open prepared", "produce"]);
+  app.host.pin("app", false);
+  app.producer(async () => {});
+  expect(await app.read()).toBe("prepared");
+  expect(app.host.deadlines()[0]?.at).toBeLessThanOrEqual(Date.now());
+  expect(app.calls.slice(-2)).toEqual(["produce", "open prepared"]);
+});
+
+test("a failed replacement retains the pending processor wake across the retry", async () => {
+  const app = setup();
+  app.kv.delete("facet-ran:app");
+  await app.host.startFacetsTheLastIncarnationRan();
+  app.subscriptions.events = {
+    target: ["itx", "builtins", "facets", ["get", "app"], "processEventBatch"],
+  };
+  vi.useFakeTimers();
+  try {
+    app.failOpen(true);
+    await expect(app.read()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    expect(app.host.deadlines()).toEqual([{ name: "app", at: Date.now() + 10_000 }]);
+    expect(app.kv.get("facet:app:loader-id")).toBe("old");
+    expect(app.calls.at(-1)).toBe("ping guard");
+    vi.advanceTimersByTime(10_001);
+    app.failOpen(false);
+    expect(await app.read()).toBe("prepared");
+    expect(app.host.deadlines()).toEqual([{ name: "app", at: Date.now() }]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
