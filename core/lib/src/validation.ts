@@ -1,5 +1,7 @@
-// Just the Valibot exports the standard library uses. A separate platform entry keeps
+// Just the Valibot exports the standard library and apps use. A separate platform entry keeps
 // the rest of the library out of workers and validation out of iterate/sdk.
+import * as v from "valibot";
+
 export type { GenericSchema, InferInput, InferOutput } from "valibot";
 export {
   any,
@@ -9,9 +11,12 @@ export {
   custom,
   email,
   fallback,
+  finite,
   forward,
+  getDotPath,
   gtValue,
   instance,
+  isoDate,
   isoTimestamp,
   lazy,
   length,
@@ -42,6 +47,7 @@ export {
   safeParse,
   startsWith,
   strictObject,
+  strictTuple,
   string,
   toLowerCase,
   transform,
@@ -52,5 +58,18 @@ export {
   union,
   unknown,
   url,
+  uuid,
   variant,
 } from "valibot";
+
+type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+export const jsonValue: v.GenericSchema<unknown, JsonValue> = v.lazy(() =>
+  v.union([
+    v.null(),
+    v.boolean(),
+    v.pipe(v.number(), v.finite()),
+    v.string(),
+    v.array(jsonValue),
+    v.record(v.string(), jsonValue),
+  ]),
+);
