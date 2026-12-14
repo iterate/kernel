@@ -1,6 +1,6 @@
 import { OAuthAuthorizationServer } from "@cloudflare/workers-oauth-provider";
 import { calculatePKCECodeChallenge, generateRandomCodeVerifier } from "oauth4webapi";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { z } from "zod";
 import { authorizeResponse } from "./authorize.ts";
 import { cookieOf } from "./cookies.ts";
@@ -668,4 +668,114 @@ test("a meld token names its mind by the id that the mind proved, not by its hos
   expect(await mindOfToken(stack, token)).toMatchObject({
     principal: { actor: clientMind.id, kind: "mind", hostname: clientMind.hostname },
   });
+});
+
+test("iOS metadata and return are served on this issuer alone, with a fixed app callback", async () => {
+  const stack = stackOf();
+  const serve = (url: string, method = "GET") => authResponse(new Request(url, { method }), stack, ctx);
+  const doc = await serve(`${ISSUER}/ios/client.json`);
+  expect(doc.status).toBe(200);
+  expect(await doc.json()).toEqual({
+    client_id: `${ISSUER}/ios/client.json`,
+    client_name: "iterate for iPhone",
+    redirect_uris: [`${ISSUER}/ios/return`],
+    token_endpoint_auth_method: "none",
+    grant_types: ["authorization_code", "refresh_token"],
+    response_types: ["code"],
+  });
+  for (const path of ["/ios/client.json", "/ios/return"]) {
+    expect((await serve("https://elsewhere.example" + path)).status).toBe(404);
+    expect((await serve(ISSUER + path, "POST")).status).toBe(405);
+  }
+  const back = (query: string) => serve(`${ISSUER}/ios/return?${query}`);
+  const declined = await back(`iss=${ISSUER}&state=a%2Bb&error=access_denied&next=elsewhere&extra=x`);
+  expect(declined.status).toBe(303);
+  expect(declined.headers.get("cache-control")).toBe("no-store");
+  expect(declined.headers.get("referrer-policy")).toBe("no-referrer");
+  const dest = new URL(declined.headers.get("location")!);
+  expect(dest.href.split("?")[0]).toBe("com.iterate.app://oauth");
+  expect(Object.fromEntries(dest.searchParams)).toEqual({
+    iss: ISSUER, state: "a+b", error: "access_denied",
+  });
+  for (const query of [
+    "code=a&state=b", "iss=https://other.example&code=a&state=b",
+    `iss=${ISSUER}&code=a`, `iss=${ISSUER}&state=b`, `iss=${ISSUER}&state=b&code=a&code=c`,
+    `iss=${ISSUER}&state=b&code=a&error=failed`, `iss=${ISSUER}&state=b&code=a&state=c`,
+  ]) {
+    const refused = await back(query);
+    expect(refused.status).toBe(400);
+    expect(refused.headers.has("location")).toBe(false);
+  }
+});
+
+test.each(["current", "previous"])("iOS %s client renews while only the mind is reachable", async (version) => {
+  const stack = stackOf();
+  const previous = version === "previous";
+  const base = previous ? "https://app.iterate.com" : ISSUER;
+  const client = base + "/ios/client.json";
+  const redirect = base + "/ios/return";
+  const requests: string[] = [];
+  let beforeUpgrade = previous;
+  vi.stubGlobal("Cloudflare", { compatibilityFlags: { global_fetch_strictly_public: true } });
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+    const request = new Request(input);
+    requests.push(request.url);
+    if (request.url === ISSUER + "/ios/client.json") return authResponse(request, stack, ctx);
+    // Only to create an existing grant, as an older build would have received it.
+    if (beforeUpgrade && request.url === client)
+      return Response.json({
+        client_id: client, client_name: "iterate for iPhone", redirect_uris: [redirect],
+        token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+      });
+    throw new Error("No other host is available");
+  });
+  try {
+    const helpers = oauthHelpers(stack);
+    const verifier = generateRandomCodeVerifier();
+    const query = new URLSearchParams({
+      response_type: "code", client_id: client, redirect_uri: redirect, state: "my-state",
+      resource: API, scope: "iterate", code_challenge_method: "S256",
+      code_challenge: await calculatePKCECodeChallenge(verifier),
+    });
+    const parse = () => helpers.parseAuthRequest(new Request(`${ISSUER}/oauth2/auth?${query}`));
+    const { redirectTo } = await helpers.completeAuthorization({
+      request: await parse(), userId: owner.userId, metadata: { clientName: "iOS" },
+      scope: ["iterate"], revokeExistingGrants: false, props: owner,
+    });
+    expect(redirectTo.split("?")[0]).toBe(redirect);
+    let callback = new URL(redirectTo);
+    if (!previous) {
+      const response = await authResponse(new Request(redirectTo), stack, ctx);
+      expect(response.status).toBe(303);
+      callback = new URL(response.headers.get("location")!);
+      expect(callback.href.split("?")[0]).toBe("com.iterate.app://oauth");
+      expect(callback.searchParams.get("state")).toBe("my-state");
+      expect(callback.searchParams.get("iss")).toBe(ISSUER);
+      query.set("redirect_uri", "https://other.example/ios/return");
+      await expect(parse()).rejects.toThrow();
+    }
+    const token = await authResponse(tokenRequest({
+      grant_type: "authorization_code", client_id: client, redirect_uri: redirect,
+      code: callback.searchParams.get("code")!, code_verifier: verifier, resource: API,
+    }), stack, ctx);
+    expect(token.status).toBe(200);
+    const tokens = TokenAnswer.parse(await token.json());
+    if (previous) {
+      beforeUpgrade = false;
+      requests.length = 0;
+    }
+    const refresh = (id: string) => authResponse(tokenRequest({
+      grant_type: "refresh_token", client_id: id, refresh_token: tokens.refresh_token, resource: API,
+    }), stack, ctx);
+    if (!previous) expect((await refresh("https://app.iterate.com/ios/client.json")).ok).toBe(false);
+    const renewed = await refresh(client);
+    expect(renewed.status).toBe(200);
+    const { access_token } = TokenAnswer.parse(await renewed.json());
+    expect(await whoIs(stack, access_token, API)).toMatchObject({ member: true });
+    if (previous) expect(requests).toEqual([]);
+    else expect([...new Set(requests)]).toEqual([ISSUER + "/ios/client.json"]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

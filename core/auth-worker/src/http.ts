@@ -24,6 +24,7 @@ import { TOO_MANY } from "./device/limits.ts";
 import { emailAddressPage, emailSignInResponse } from "./email-sign-in.ts";
 import { mindSignInResponse } from "./mind-sign-in.ts";
 import { vouchResponse } from "./vouch.ts";
+import { IOS_CLIENT_PATH, IOS_RETURN_PATH, iosClientResponse, iosReturnResponse } from "./ios.ts";
 import { isDevMind } from "./dev-mind.ts";
 import { firstPasskeyResponse } from "./enrolment.ts";
 import { configOf, type Env, homeOf, issuerOf } from "./env.ts";
@@ -105,6 +106,10 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
       ? await withKnownResource(env, asked)
       : asked;
   const get = request.method === "GET" || request.method === "HEAD";
+  if (pathname === IOS_CLIENT_PATH || pathname === IOS_RETURN_PATH) {
+    if (!get) return new Response(null, { status: 405, headers: { allow: "GET, HEAD" } });
+    return pathname === IOS_CLIENT_PATH ? iosClientResponse(url.origin) : iosReturnResponse(url);
+  }
   if (pathname === AUTHORIZE_ENDPOINT) return authorizeResponse(env, request);
   if (pathname === USERINFO_ENDPOINT) return userinfoResponse(env, request);
   if (pathname === TOKEN_ENDPOINT && request.method === "POST")

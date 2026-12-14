@@ -8,6 +8,7 @@ import {
 import { mindApiUrlOf } from "iterate/mind-api";
 import { type MindConfig, controlPlaneOriginOf, zoneOf } from "iterate/mind-config";
 import { SignInMethod } from "iterate/principal";
+import { oldIosClient } from "./ios.ts";
 import { INSTALLER_USER } from "./installer.ts";
 import { MELD_SCOPE, MIND_SIGN_IN_SCOPE } from "iterate/simple-identity";
 import type { TokenIdentity } from "iterate/workers";
@@ -165,7 +166,11 @@ const CLIENT_METADATA_MAX_CHARACTERS = 4096;
 
 export function authorizationServer(
   env: Env,
-  { hostResource, facts }: { hostResource?: string | null; facts?: AccountFacts } = {},
+  { hostResource, facts, oldIosRefresh }: {
+    hostResource?: string | null;
+    facts?: AccountFacts;
+    oldIosRefresh?: boolean;
+  } = {},
 ) {
   const audiences = tokenAudiencesOf(configOf(env));
   return new OAuthAuthorizationServer<Env>({
@@ -186,7 +191,9 @@ export function authorizationServer(
         return { code: "temporarily_unavailable", description: TOO_MANY, status: 429 };
     },
     // the library advertises CIMD only with the Worker's `global_fetch_strictly_public` flag too
-    clientIdMetadataDocumentEnabled: true,
+    // For existing iOS renewals use the original public client in oauthEnv. The
+    // provider still verifies the refresh token, its client, scope and audience.
+    clientIdMetadataDocumentEnabled: !oldIosRefresh,
     scopesSupported: OAuthScope.options,
     accessTokenTTL: ACCESS_TOKEN_SECONDS,
     refreshTokenTTL: SESSION_IDLE_SECONDS,
@@ -225,14 +232,15 @@ export function originClientOf(clientId: string) {
   };
 }
 
-export function oauthEnv(env: Env): Env {
+export function oauthEnv(env: Env, oldIosRefresh = false): Env {
   const kv = env.OAUTH_KV;
   const wrapped = new Proxy(kv, {
     get(target, prop, receiver) {
       if (prop === "get") {
         return (key: string, ...rest: unknown[]) => {
           if (typeof key === "string" && key.startsWith("client:")) {
-            const client = originClientOf(key.slice("client:".length));
+            const id = key.slice("client:".length);
+            const client = oldIosRefresh && id === oldIosClient.clientId ? oldIosClient : originClientOf(id);
             if (client) {
               const type =
                 typeof rest[0] === "string"
@@ -465,8 +473,15 @@ export async function tokenEndpointResponse(env: Env, request: Request, ctx: Exe
     .catch(() => null);
   const facts = new AccountFacts();
   const resource = form?.get("resource");
-  const wrapped = oauthEnv(env);
+  const oldIosRefresh =
+    form?.get("grant_type") === "refresh_token" &&
+    form.getAll("grant_type").length === 1 &&
+    form.get("client_id") === oldIosClient.clientId &&
+    form.getAll("client_id").length === 1 &&
+    !request.headers.has("authorization");
+  const wrapped = oauthEnv(env, oldIosRefresh);
   const server = authorizationServer(wrapped, {
+    oldIosRefresh,
     hostResource: identityResourceOf(configOf(env), typeof resource === "string" ? resource : null),
     facts,
   });
