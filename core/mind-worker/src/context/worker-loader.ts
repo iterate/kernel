@@ -192,6 +192,7 @@ export async function prepareConfinedWorker(
 ): Promise<{
   loaderId: string;
   load: () => WorkerStub;
+  prepareCode: () => Promise<void>;
   keep: () => Promise<{ modules: ProducedWorker["modules"]; ms: number; shared?: true }>;
   retire: () => void;
 }> {
@@ -513,6 +514,12 @@ export async function prepareConfinedWorker(
   return {
     loaderId,
     load,
+    // A facet swap must finish source RPCs before it stops the old container.
+    // Hold the result for this load even if the shared cache evicts it.
+    prepareCode: async () => {
+      const ready = await workerForCode();
+      workerForCode = async () => ready;
+    },
     keep: async () => {
       const started = Date.now();
       let written: Promise<unknown> | undefined;

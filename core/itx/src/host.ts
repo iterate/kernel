@@ -52,6 +52,7 @@ export interface ItxLoader {
   prepareConfinedWorker(options: PrepareConfinedWorkerOptions): Promise<{
     loaderId: string;
     load(): WorkerStub;
+    prepareCode?(): Promise<void>;
     keep?(): Promise<{ modules: string; ms: number; shared?: true }>;
     retire(): void;
   }>;

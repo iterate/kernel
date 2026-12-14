@@ -1276,6 +1276,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     resolveItxExpression: (expression) => this.#itxExpressionResolver.resolve(expression),
     stream: this.#stream,
     reconcileAlarm: () => this.#alarmCoordinator.reconcile(),
+    metrics: this.#metrics,
     loadedFacetMaterialized: () => this.#residency.armUnclaimedFacetSweep(),
     deliveriesQueuedFor: (name) => this.#subscriptionDelivery.deliveriesQueuedFor(name),
     cause: () => this.#caller.cause,
