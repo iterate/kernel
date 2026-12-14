@@ -15,6 +15,8 @@ import { ProvideRefusal, type ProvideState } from "./provide-state.ts";
 export type ProvidedFile = {
   provide: (input: { itx: unknown; append?: BridgeAppend }) => unknown;
   description?: string;
+  /** Export interface Actor as text. Older providers can use an installed protocol. */
+  typescript?: string;
   /** `export const device = true`: the lend is a device's, whose start and end the mind says on
    *  /devices/<name> (core-itx iterate-context.ts `provide`). */
   device?: true;
@@ -35,7 +37,7 @@ const NAME = /^[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z][a-zA-Z0-9]*)*$/;
 export async function importProvidedFile(file: string): Promise<ProvidedFile> {
   const path = resolve(file);
   if (!existsSync(path)) throw new Error(`No file ${path}.`);
-  let imported: { default?: unknown; description?: unknown; device?: unknown };
+  let imported: { default?: unknown; description?: unknown; typescript?: unknown; device?: unknown };
   try {
     imported = await import(pathToFileURL(path).href);
   } catch (error) {
@@ -55,6 +57,8 @@ export async function importProvidedFile(file: string): Promise<ProvidedFile> {
       );
     throw error;
   }
+  if (imported.typescript !== undefined && (typeof imported.typescript !== "string" || !/\binterface\s+Actor\b/.test(imported.typescript)))
+    throw new Error(`${basename(path)}: export typescript as a string declaring interface Actor`);
   if (typeof imported.default !== "function")
     throw new Error(
       `${basename(path)} has no default export to provide: export default function ({ itx }) { return { someFunction() {} } }`,
@@ -63,6 +67,7 @@ export async function importProvidedFile(file: string): Promise<ProvidedFile> {
     // a function, checked above; what it answers is checked when it is called (rpcTargetOf)
     provide: imported.default as ProvidedFile["provide"],
     description: typeof imported.description === "string" ? imported.description : undefined,
+    ...(imported.typescript && { typescript: imported.typescript }),
     ...(imported.device === true && { device: true }),
   };
 }
@@ -200,6 +205,7 @@ export async function runProvide(input: {
     const target = rpcTargetOf(await input.file.provide({ itx: mind, append: input.append }));
     const lend = await host.provide(match, target, {
       ...(input.file.description && { description: input.file.description }),
+      ...(input.file.typescript && { typescript: input.file.typescript }),
       ...(input.file.device && { device: true }),
     });
     if (how === "first") {

@@ -23,6 +23,7 @@ const resource = mindApiUrlOf(address);
 let configDir: string;
 let server: WebSocketServer;
 const observed: string[] = [];
+const contracts: string[] = [];
 let SocketHere: typeof WebSocket;
 const authenticated: string[] = [];
 const sockets: WebSocket[] = [];
@@ -30,7 +31,7 @@ let probe: () => Promise<true>;
 
 beforeEach(async () => {
   configDir = mkdtempSync(join(tmpdir(), "iterate-cli-"));
-  observed.length = 0;
+  observed.length = contracts.length = 0;
   vi.stubEnv("ITERATE_MIND_TOKEN", "");
   authenticated.length = sockets.length = 0;
   // The boundary's /api: `authenticate(token).mind`, and a probe of the line.
@@ -48,7 +49,8 @@ beforeEach(async () => {
       cd(path: string) {
         return new Mind(this.token, path);
       }
-      async provide(name: string, target: { ping(): Promise<string | Response> }) {
+      async provide(name: string, target: { ping(): Promise<string | Response> }, options?: { typescript?: string }) {
+        if (options?.typescript) contracts.push(options.typescript);
         const reply = await target.ping();
         if (reply instanceof Response) {
           observed.push(`${this.path} ${name} ${reply.headers.get("x-source")} ${await reply.text()}`);
@@ -155,9 +157,11 @@ test("the daemon restores context lends and rebinds file providers once per real
     expect(statSync(file).mode & 0o777).toBe(0o600);
     using client = await connectDaemon({ file });
     using first = await client.provide("probe", { ping: () => "plain" });
+    const typescript = "interface Actor { ping(): Promise<string> }";
     using second = await client.provideFile(
       "probe",
       {
+        typescript,
         provide({ itx }) {
           const root = itx as { whoami(): Promise<{ token: string }> };
           return { ping: async () => (await root.whoami()).token };
@@ -176,6 +180,7 @@ test("the daemon restores context lends and rebinds file providers once per real
       ]),
     );
     expect(authenticated).toEqual(["t1", "t2"]);
+    expect(contracts).toEqual([typescript, typescript]);
     expect((await client.status()).lends.map((l) => l.live)).toEqual([true, true]);
     using itx = client.itx();
     expect(await itx.whoami()).toEqual({ token: "t2" });

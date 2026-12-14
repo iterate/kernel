@@ -128,6 +128,7 @@ export async function connectDaemon(input: { name?: string; file?: string } = {}
       return (await session.provide(name, new Factory() as unknown as RpcStub<RpcTarget>, {
         ...options,
         description: file.description,
+        typescript: file.typescript,
         device: file.device,
         factory: true,
       })) as unknown as Disposable;

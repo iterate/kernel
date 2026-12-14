@@ -31,7 +31,7 @@ import { DAEMON_FILE, type DaemonFile, readDaemonFile, runningDaemon } from "./d
 /** A capability's name: `itx.<name>`, dotted segments allowed (`beelink.codex`), as provide.ts. */
 export const NAME = /^[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z][a-zA-Z0-9]*)*$/;
 
-export type LendOptions = { description?: string; mind?: string; context?: string; device?: boolean };
+export type LendOptions = { description?: string; typescript?: string; mind?: string; context?: string; device?: boolean };
 export type Control = "reload" | "restart" | "run-job";
 export type HostControl = {
   status(): ReturnType<Supervisor["status"]>;
@@ -93,6 +93,7 @@ type Lend = {
   name: string;
   context: string;
   description?: string;
+  typescript?: string;
   device?: boolean;
   factory?: boolean;
   error?: string;
@@ -187,6 +188,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
       using context = lend.context === "/" ? connection.itx.dup() : connection.itx.cd(lend.context);
       const handle = await context.provide(`itx.${lend.name}`, target, {
         description: lend.description,
+        typescript: lend.typescript,
         ...(lend.device && { device: true }),
       });
       // Awaiting lendEnded here would keep a disconnected client's capability alive.
@@ -429,6 +431,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
         mind: link.address,
         name,
         description: options?.description,
+        typescript: options?.typescript,
         context,
         device: options?.device,
         factory: options?.factory,
