@@ -53,6 +53,7 @@ if (!${signedIn} && !ticket) {
   addEventListener("message", event => {
     if (event.origin !== app || event.source !== frame.contentWindow) return;
     const message = event.data;
+    if (message?.type === "iterate:ready") return frame.contentWindow.postMessage({type: "iterate:attached"}, app);
     if (message?.type === "iterate:sign-in") return signIn();
     if (message?.type !== "iterate:location" || typeof message.href !== "string" || !URL.canParse(message.href)) return;
     const url = new URL(message.href);
