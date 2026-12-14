@@ -7,7 +7,7 @@
 // in-memory stream and storage are stream/test-support.ts. Each processor is the pure author class
 // (`new X()`), driven by a `ProcessorEngine` — the engine is what wakes, snapshots and takes pushes.
 import { expect, test } from "vitest";
-import { z } from "zod";
+import * as v from "valibot";
 import {
   defineProcessorContract,
   type StreamEvent,
@@ -347,7 +347,7 @@ function contractOf(slug: string, version: string, consumes: readonly string[]) 
     slug,
     version,
     description: "",
-    stateSchema: z.object({ n: z.number().default(0) }),
+    stateSchema: v.object({ n: v.optional(v.number(), 0) }),
     consumes,
     emits: [],
   });

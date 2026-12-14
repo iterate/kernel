@@ -6,7 +6,7 @@
 // when it holds for a snapshot; the next call after half of that asks the room for a new line, and
 // a room that lent none is asked again a lease later.
 import { InvokeHandle, itxExpressionStepName, type ItxExpression } from "iterate/expression";
-import type { StreamProcessorDurableObject } from "iterate/sdk";
+import type { StreamProcessorDurableObject } from "iterate/stream/target";
 
 export const FACET_LINE_KEY = "$itxFacetLine";
 

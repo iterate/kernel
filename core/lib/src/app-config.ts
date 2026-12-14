@@ -1,12 +1,14 @@
-import { z } from "zod";
+import { Redacted } from "./redacted.ts";
+export { Redacted };
+import * as v from "valibot";
 
 export type ConfigPrefix = { prefix: string };
 
-export function parseAppConfigVars<Schema extends z.ZodTypeAny>(
+export function parseAppConfigVars<Schema extends v.GenericSchema>(
   env: object,
   schema: Schema,
   config: ConfigPrefix,
-): z.output<Schema> {
+): v.InferOutput<Schema> {
   return parseAppConfig(appConfigInputOf(env, config), schema, config);
 }
 
@@ -25,21 +27,16 @@ export function appConfigInputOf(env: object, { prefix }: ConfigPrefix): Record<
   );
 }
 
-export function parseAppConfig<Schema extends z.ZodTypeAny>(
+export function parseAppConfig<Schema extends v.GenericSchema>(
   raw: unknown,
   schema: Schema,
   { prefix }: ConfigPrefix,
-): z.output<Schema> {
-  try {
-    warnUnknownKeys(raw, schema, [], prefix);
-    return schema.parse(raw);
-  } catch (error) {
-    if (error instanceof z.ZodError) {
-      const issue = error.issues[0]!;
-      throw new Error(`${fieldNameOf(issue.path, { prefix })}: ${issue.message}`);
-    }
-    throw error;
-  }
+): v.InferOutput<Schema> {
+  warnUnknownKeys(raw, schema, [], prefix);
+  const parsed = v.safeParse(schema, raw);
+  if (parsed.success) return parsed.output;
+  const issue = parsed.issues[0];
+  throw new Error(`${fieldNameOf(issue.path?.map(item => String(item.key)) ?? [], { prefix })}: ${issue.message}`);
 }
 
 export function fieldNameOf(path: readonly PropertyKey[], { prefix }: ConfigPrefix): string {
@@ -57,30 +54,21 @@ export function configVarNameOf(path: readonly PropertyKey[], { prefix }: Config
   ].join("__");
 }
 
-function warnUnknownKeys(raw: unknown, schema: z.ZodTypeAny, path: string[], prefix: string): void {
+function warnUnknownKeys(raw: unknown, schema: v.GenericSchema, path: string[], prefix: string): void {
   for (const unknownPath of unknownKeysOf(raw, schema, path))
     console.warn(
       `${fieldNameOf(unknownPath, { prefix })}: not in the schema, ignored — remove it, or add it to the schema`,
     );
 }
 
-export function unknownKeysOf(raw: unknown, schema: z.ZodTypeAny, path: string[] = []): string[][] {
-  let current = schema;
-  while (
-    current instanceof z.ZodDefault ||
-    current instanceof z.ZodPrefault ||
-    current instanceof z.ZodOptional
-  )
-    current = current.unwrap() as z.ZodTypeAny;
-  if (current instanceof z.ZodArray && Array.isArray(raw)) {
-    const element = current.element as z.ZodTypeAny;
-    return raw.flatMap((item, index) => unknownKeysOf(item, element, [...path, String(index)]));
-  }
-  const object = z.record(z.string(), z.unknown()).safeParse(raw);
-  if (!object.success || !(current instanceof z.ZodObject)) return [];
-  const shape = current.shape;
-  return Object.entries(object.data).flatMap(([key, value]) => {
-    const child = shape[key] as z.ZodTypeAny | undefined;
+export function unknownKeysOf(raw: unknown, schema: v.GenericSchema, path: string[] = []): string[][] {
+  if (schema.type === "optional" && "wrapped" in schema)
+    return unknownKeysOf(raw, schema.wrapped as v.GenericSchema, path);
+  if (schema.type === "array" && "item" in schema && Array.isArray(raw))
+    return raw.flatMap((item, index) => unknownKeysOf(item, schema.item as v.GenericSchema, [...path, String(index)]));
+  if (!isPlainObject(raw) || schema.type !== "object" || !("entries" in schema)) return [];
+  return Object.entries(raw).flatMap(([key, value]) => {
+    const child = (schema.entries as v.ObjectEntries)[key];
     return child ? unknownKeysOf(value, child, [...path, key]) : [[...path, key]];
   });
 }
@@ -162,25 +150,6 @@ export function deepMerge(base: PlainObject, overrides: PlainObject): PlainObjec
   return merged;
 }
 
-export class Redacted<T> {
-  #value: T;
-  constructor(value: T) {
-    this.#value = value;
-  }
-  exposeSecret(): T {
-    return this.#value;
-  }
-  toString(): string {
-    return "REDACTED";
-  }
-  toJSON(): string {
-    return "REDACTED";
-  }
-  [Symbol.for("nodejs.util.inspect.custom")](): string {
-    return "REDACTED";
-  }
-}
-
-export function redacted<Schema extends z.ZodTypeAny>(schema: Schema) {
-  return schema.transform((value): Redacted<z.output<Schema>> => new Redacted(value));
+export function redacted<Schema extends v.GenericSchema>(schema: Schema) {
+  return v.pipe(schema, v.transform((value): Redacted<v.InferOutput<Schema>> => new Redacted(value)));
 }

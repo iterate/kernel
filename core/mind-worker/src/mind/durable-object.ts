@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
-import { StreamProcessorDurableObject, type ItxEntrypointService } from "iterate/sdk";
+import { StreamProcessorDurableObject } from "iterate/stream/target";
+import type { ItxEntrypointService } from "iterate/sdk";
 import {
   contextAt,
   runningCause,
@@ -35,27 +36,27 @@ import {
   admittedFromOriginsElsewhere,
   type ModuleResolutionService,
 } from "./resolution.ts";
-import { z } from "zod";
+import * as v from "valibot";
 
-const TreeAsked = z.object({
-  commits: z.record(z.string(), z.string().min(1)),
-  entry: MindRepos.shape.entry,
+const TreeAsked = v.object({
+  commits: v.record(v.string(), v.pipe(v.string(), v.minLength(1))),
+  entry: MindRepos.entries.entry,
 });
 
-const SourceFile = z.union([z.string(), z.object({ base64: z.string() })]);
-export const BootstrapTreeAsked = z.object({
-  commits: z.record(RepoPath, z.string().min(1)),
-  entry: MindRepos.shape.entry,
-  files: z.record(z.string().min(1), SourceFile),
+const SourceFile = v.union([v.string(), v.object({ base64: v.string() })]);
+export const BootstrapTreeAsked = v.object({
+  commits: v.record(RepoPath, v.pipe(v.string(), v.minLength(1))),
+  entry: MindRepos.entries.entry,
+  files: v.record(v.pipe(v.string(), v.minLength(1)), SourceFile),
 });
-export type BootstrapTreeAsked = z.infer<typeof BootstrapTreeAsked>;
+export type BootstrapTreeAsked = v.InferOutput<typeof BootstrapTreeAsked>;
 
 const BOOTSTRAP_PURPOSE = "mind/publish-bootstrap-tree";
 const BOOTSTRAP_AUTH_TTL_MS = 60_000;
-const BootstrapAuthClaims = z.object({
-  purpose: z.literal(BOOTSTRAP_PURPOSE),
-  digest: z.string().min(1),
-  exp: z.number().int().positive(),
+const BootstrapAuthClaims = v.object({
+  purpose: v.literal(BOOTSTRAP_PURPOSE),
+  digest: v.pipe(v.string(), v.minLength(1)),
+  exp: v.pipe(v.number(), v.safeInteger(), v.gtValue(0)),
 });
 export const FORBIDDEN_BOOTSTRAP =
   "mind.publishBootstrapTree: only the platform or an authenticated owner may publish a bootstrap tree";
@@ -142,10 +143,10 @@ export async function authorizeBootstrapTree(
   );
 }
 
-const CommitLanded = z.object({
-  path: z.string().min(1),
-  commitOid: z.string().min(1),
-  key: z.string().min(1),
+const CommitLanded = v.object({
+  path: v.pipe(v.string(), v.minLength(1)),
+  commitOid: v.pipe(v.string(), v.minLength(1)),
+  key: v.pipe(v.string(), v.minLength(1)),
 });
 
 export class MindFacet extends StreamProcessorDurableObject<
@@ -161,7 +162,7 @@ export class MindFacet extends StreamProcessorDurableObject<
   #oneTreeAtATime = oneAtATime();
 
   async tree(asked: unknown): Promise<SourceFiles> {
-    const { commits, entry } = TreeAsked.parse(asked);
+    const { commits, entry } = v.parse(TreeAsked, asked);
     const stored = await env.MIND_KV.get<SourceFiles>(
       await bootstrapTreeKey(commits, entry),
       "json",
@@ -183,13 +184,11 @@ export class MindFacet extends StreamProcessorDurableObject<
 
   async publishBootstrapTree(asked: unknown, authorization: unknown) {
     if (typeof authorization !== "string") throw codedError("FORBIDDEN", FORBIDDEN_BOOTSTRAP);
-    const claims = BootstrapAuthClaims.safeParse(
-      await verifyClaims(authorization, mindWorkerConfigOf(env).signingKey.exposeSecret()),
-    );
-    if (!claims.success || claims.data.exp <= Date.now())
+    const claims = v.safeParse(BootstrapAuthClaims, await verifyClaims(authorization, mindWorkerConfigOf(env).signingKey.exposeSecret()));
+    if (!claims.success || claims.output.exp <= Date.now())
       throw codedError("FORBIDDEN", FORBIDDEN_BOOTSTRAP);
-    const parsed = BootstrapTreeAsked.parse(asked);
-    if (claims.data.digest !== (await bootstrapTreeDigest(parsed)))
+    const parsed = v.parse(BootstrapTreeAsked, asked);
+    if (claims.output.digest !== (await bootstrapTreeDigest(parsed)))
       throw codedError("FORBIDDEN", FORBIDDEN_BOOTSTRAP);
     const { entry, files } = parsed;
     if (!Object.hasOwn(parsed.commits, entry.repo))
@@ -303,7 +302,7 @@ export class MindFacet extends StreamProcessorDurableObject<
   }
 
   async commitLanded(told: unknown): Promise<{ asked: boolean }> {
-    const { path, commitOid, key } = CommitLanded.parse(told);
+    const { path, commitOid, key } = v.parse(CommitLanded, told);
     await this.catchUpFromLog();
     const { state } = await this.snapshot();
     if (!asksForPublication(state, path)) return { asked: false };

@@ -1,3 +1,4 @@
+import * as v from "valibot";
 import { DurableObject } from "cloudflare:workers";
 import {
   ACT_APPROVED,
@@ -416,9 +417,9 @@ function rulesOf(given: unknown): ActRule[] {
   if (!Array.isArray(given) || given.length > MOST_RULES)
     throw codedError("INVALID_INPUT", `the rules are a list of ${MOST_RULES} at most`);
   const rules = given.map((rule) => {
-    const parsed = ActRule.safeParse(rule);
-    if (!parsed.success) throw codedError("INVALID_INPUT", problemsOf(parsed.error));
-    return parsed.data;
+    const parsed = v.safeParse(ActRule, rule);
+    if (!parsed.success) throw codedError("INVALID_INPUT", problemsOf(parsed));
+    return parsed.output;
   });
   const byVerb = new Map(rules.map((rule) => [rule.verb, rule]));
   return [...byVerb.values()].sort((a, b) => (a.verb < b.verb ? -1 : 1));
@@ -428,9 +429,9 @@ function proposedRuleOf(given: unknown): ActRule | ProposedSecretRule {
   const fields = new Map<string, unknown>(Object.entries(Object(given)));
   const secret = fields.get("secret");
   if (secret === undefined) {
-    const act = ActRule.safeParse(given);
-    if (!act.success) throw codedError("INVALID_INPUT", problemsOf(act.error));
-    return act.data;
+    const act = v.safeParse(ActRule, given);
+    if (!act.success) throw codedError("INVALID_INPUT", problemsOf(act));
+    return act.output;
   }
   if (typeof secret !== "string" || !SECRET_PATH.test(secret))
     throw codedError("INVALID_INPUT", "a rule for a secret names it as /secrets/<name>");

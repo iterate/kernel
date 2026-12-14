@@ -36,7 +36,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { z } from "zod";
+import * as v from "valibot";
 import {
   canVerifyMlDsa65,
   IdentityHash,
@@ -65,18 +65,18 @@ export const IDENTITIES = join(CONFIG_DIR, "identities");
 
 const ML_DSA_65 = { name: "ML-DSA-65" } as const;
 
-const KeyFile = z.object({
-  version: z.literal(1),
+const KeyFile = v.object({
+  version: v.literal(1),
   mind: IdentityHash,
-  algorithm: z.literal("ML-DSA-65"),
+  algorithm: v.literal("ML-DSA-65"),
   /** The raw public key, and the seed that the key is made from, each as base64url. */
-  publicKey: z.string(),
-  seed: z.string(),
+  publicKey: v.string(),
+  seed: v.string(),
 });
-const RecordsFile = z.object({
-  version: z.literal(1),
+const RecordsFile = v.object({
+  version: v.literal(1),
   mind: IdentityHash,
-  records: z.array(SignedRecord).min(1),
+  records: v.pipe(v.array(SignedRecord), v.minLength(1)),
 });
 
 /** The file of the mind's root key in the folder `dir`. */
@@ -138,7 +138,7 @@ function flushFolder(folder: string) {
 async function rootKeyOf(dir: string, mindId: string) {
   const path = keyFileOf(dir, mindId);
   try {
-    const { publicKey, seed } = KeyFile.parse(JSON.parse(readFileSync(path, "utf8")));
+    const { publicKey, seed } = v.parse(KeyFile, JSON.parse(readFileSync(path, "utf8")));
     // The cast: `raw-seed` is the format of an ML-DSA seed, which Node, Bun and workerd take and
     // TypeScript's library does not list yet. The runtime gets the string as written.
     const format = "raw-seed" as "raw";
@@ -241,13 +241,13 @@ async function heldIdentity(dir: string, mindId: string) {
   if (!existsSync(file)) return undefined;
   const refused = (why: string) =>
     new Error(`${file} is no identity log of the mind ${mindId} that its own check takes: ${why}`);
-  const read = RecordsFile.safeParse(jsonOf(readFileSync(file, "utf8")));
+  const read = v.safeParse(RecordsFile, jsonOf(readFileSync(file, "utf8")));
   if (!read.success) throw refused("it is not a file of signed records.");
   await mlDsaRequired();
   let state = unborn(mindId);
   const hashes: string[] = [];
   const held: IdentityRecord[] = [];
-  for (const signed of read.data.records) {
+  for (const signed of read.output.records) {
     const next = await nextIdentity(state, signed);
     if (!("state" in next) || !next.state.current)
       throw refused("reason" in next ? next.message : "a record is there twice.");
@@ -258,7 +258,7 @@ async function heldIdentity(dir: string, mindId: string) {
   const [genesis] = held;
   const last = held.at(-1);
   if (!genesis || !last) throw refused("it holds no record.");
-  return { records: read.data.records, hashes, genesis, last };
+  return { records: read.output.records, hashes, genesis, last };
 }
 
 /** Whether the records here name `hostname`: their genesis or their last record lists it. Only
@@ -289,17 +289,17 @@ export type IdentityIo = {
   say: (line: string) => void;
 };
 
-const PublishedHead = z.object({
-  version: z.literal(1),
+const PublishedHead = v.object({
+  version: v.literal(1),
   mind: IdentityHash,
-  head: IdentityHash.nullable(),
+  head: v.nullable(IdentityHash),
 });
-const IntakeAnswer = z.object({
-  answer: z.string(),
-  mind: z.string().optional(),
-  hash: z.string().optional(),
-  reason: z.string().optional(),
-  message: z.string().optional(),
+const IntakeAnswer = v.object({
+  answer: v.string(),
+  mind: v.optional(v.string()),
+  hash: v.optional(v.string()),
+  reason: v.optional(v.string()),
+  message: v.optional(v.string()),
 });
 
 /** How many bytes of the published log's answer are read: one page. A body beyond it is no
@@ -360,7 +360,8 @@ async function answerOf(url: string, init: RequestInit, limit: number, io: Ident
 /** Of the log that a mind publishes at `url`: its id and the hash of its last record. */
 async function publishedHeadOf(url: string, io: IdentityIo) {
   const answer = await answerOf(url, {}, LOG_ANSWER_BYTES, io);
-  const log = PublishedHead.safeParse(jsonOf(answer.text)).data;
+  const result = v.safeParse(PublishedHead, jsonOf(answer.text));
+  const log = result.success ? result.output : undefined;
   if (answer.status !== 200 || !log)
     throw new Error(`${url} answered ${answer.status} with no identity log`);
   return log;
@@ -386,7 +387,8 @@ async function postRecord(
     4096,
     io,
   );
-  const said = IntakeAnswer.safeParse(jsonOf(answer.text)).data;
+  const result = v.safeParse(IntakeAnswer, jsonOf(answer.text));
+  const said = result.success ? result.output : undefined;
   if (answer.status === 200 && (said?.answer === "accepted" || said?.answer === "known")) {
     if (said.mind === sent.mind && said.hash === sent.hash) return said.answer;
     throw new Error(
@@ -466,11 +468,11 @@ const isStackKey = (key: { label?: string; purpose: string }) =>
 
 /** What `STACK_KEY_PATH` answers (iterate/signed `StackKeyDocument`), as far as the command reads
  *  it. */
-const StackKey = z.object({
-  mind: z.string(),
-  key: z.string(),
-  publicKey: z.string(),
-  algorithm: z.literal("ML-DSA-65"),
+const StackKey = v.object({
+  mind: v.string(),
+  key: v.string(),
+  publicKey: v.string(),
+  algorithm: v.literal("ML-DSA-65"),
 });
 
 /** THE RECORD THAT LISTS THE STACK'S WORKING KEY, signed, checked and saved at the end of the
@@ -495,7 +497,8 @@ async function workingKeyRecord(
   const url = `https://${controlPlaneHostname}${STACK_KEY_PATH}`;
   // the stack's key document is a raw key of 1952 bytes as base64url, and a few names
   const answer = await answerOf(url, {}, 16 * 1024, io);
-  const stack = StackKey.safeParse(jsonOf(answer.text)).data;
+  const result = v.safeParse(StackKey, jsonOf(answer.text));
+  const stack = result.success ? result.output : undefined;
   if (answer.status !== 200 || !stack || stack.mind !== controlPlaneHostname)
     throw new Error(`${url} answered ${answer.status} with no ML-DSA-65 key of the stack`);
   if (

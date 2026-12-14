@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as v from "valibot";
 import { codedError } from "./lib.ts";
 import { isMindControlPlaneHostname } from "./signed.ts";
 
@@ -21,8 +21,8 @@ export const ITX_EXPIRES_HEADER = "x-itx-expires";
 
 export type Lender = { actor: string; key: string; provide: string };
 
-export const SignInMethod = z.enum(["passkey", "email", "guest", "mind", "anonymous"]);
-export type SignInMethod = z.infer<typeof SignInMethod>;
+export const SignInMethod = v.picklist(["passkey", "email", "guest", "mind", "anonymous"]);
+export type SignInMethod = v.InferOutput<typeof SignInMethod>;
 
 export type Person = AddressedPerson | Guest | MindPerson | AnonymousPerson;
 
@@ -82,35 +82,35 @@ export const stampJsonOf = (stamp: unknown) =>
     (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`,
   );
 
-const StampedPerson = z.discriminatedUnion("method", [
-  z.object({
-    userId: z.string().min(1),
-    email: z.string(),
-    method: z.enum(["passkey", "email"]),
-    name: z.string(),
-    impersonatedBy: z.object({ actor: z.string().min(1), email: z.string() }).optional(),
+const StampedPerson = v.variant("method", [
+  v.object({
+    userId: v.pipe(v.string(), v.minLength(1)),
+    email: v.string(),
+    method: v.picklist(["passkey", "email"]),
+    name: v.string(),
+    impersonatedBy: v.optional(v.object({ actor: v.pipe(v.string(), v.minLength(1)), email: v.string() })),
   }),
-  z.object({
-    userId: z.string().min(1),
-    email: z.literal(""),
-    method: z.literal("guest"),
-    name: z.string(),
+  v.object({
+    userId: v.pipe(v.string(), v.minLength(1)),
+    email: v.literal(""),
+    method: v.literal("guest"),
+    name: v.string(),
   }),
-  z.object({
-    userId: z.string().min(1),
-    email: z.literal(""),
-    method: z.literal("anonymous"),
-    name: z.string(),
+  v.object({
+    userId: v.pipe(v.string(), v.minLength(1)),
+    email: v.literal(""),
+    method: v.literal("anonymous"),
+    name: v.string(),
   }),
-  z.object({
-    userId: z.string().min(1),
-    email: z.literal(""),
-    method: z.literal("mind"),
-    name: z.string(),
-    mind: z.strictObject({
-      id: z.string().regex(/^[0-9a-f]{64}$/),
-      hostname: z.string().refine(isMindControlPlaneHostname),
-      userId: z.string().min(1),
+  v.object({
+    userId: v.pipe(v.string(), v.minLength(1)),
+    email: v.literal(""),
+    method: v.literal("mind"),
+    name: v.string(),
+    mind: v.strictObject({
+      id: v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/)),
+      hostname: v.pipe(v.string(), v.check(isMindControlPlaneHostname)),
+      userId: v.pipe(v.string(), v.minLength(1)),
     }),
   }),
 ]);
@@ -118,30 +118,30 @@ const StampedPerson = z.discriminatedUnion("method", [
 export function stampedPersonOf(request: Request): Person | null {
   const stamped = request.headers.get(ITX_PERSON_HEADER);
   if (!stamped) return null;
-  const person = StampedPerson.parse(JSON.parse(stamped));
+  const person = v.parse(StampedPerson, JSON.parse(stamped));
   return { ...person, name: displayNameOf(person.name) };
 }
 
 export const nameInEmail = (email: string) => displayNameOf(email.split("@")[0] || "");
 
-export const MemberPrincipal = z.object({
-  actor: z.string().min(1),
-  email: z.string().optional(),
-  impersonatedBy: z.object({ actor: z.string(), email: z.string() }).optional(),
-  kind: z.never().optional(),
-  hostname: z.never().optional(),
+export const MemberPrincipal = v.object({
+  actor: v.pipe(v.string(), v.minLength(1)),
+  email: v.optional(v.string()),
+  impersonatedBy: v.optional(v.object({ actor: v.string(), email: v.string() })),
+  kind: v.optional(v.never()),
+  hostname: v.optional(v.never()),
 });
-export type MemberPrincipal = z.infer<typeof MemberPrincipal>;
+export type MemberPrincipal = v.InferOutput<typeof MemberPrincipal>;
 
 export const memberPrincipalOf = (principal: Principal): MemberPrincipal =>
-  MemberPrincipal.parse(principal);
+  v.parse(MemberPrincipal, principal);
 
-const MindPrincipal = z.strictObject({
-  actor: z.string().regex(/^[0-9a-f]{64}$/, "a mind's id: 64 lower-case hex"),
-  kind: z.literal("mind"),
-  hostname: z.string().refine(isMindControlPlaneHostname, "a mind's control-plane hostname"),
+const MindPrincipal = v.strictObject({
+  actor: v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/, "a mind's id: 64 lower-case hex")),
+  kind: v.literal("mind"),
+  hostname: v.pipe(v.string(), v.check(isMindControlPlaneHostname, "a mind's control-plane hostname")),
 });
-export type MindPrincipal = z.infer<typeof MindPrincipal>;
+export type MindPrincipal = v.InferOutput<typeof MindPrincipal>;
 
 export function principalStampOf(headers: Headers): {
   principal: MemberPrincipal | null;
@@ -154,12 +154,12 @@ export function principalStampOf(headers: Headers): {
   return { principal, mind };
 }
 
-function stampIn<T>(headers: Headers, name: string, schema: z.ZodType<T>): T | undefined {
+function stampIn<T>(headers: Headers, name: string, schema: v.GenericSchema<unknown, T>): T | undefined {
   const stamped = headers.get(name);
   // oxlint-disable-next-line iterate/simple-truthiness-check -- absent (null) is nobody, present and empty is a defect: the two must not collapse
   if (stamped === null) return undefined;
   if (!stamped) throw new Error(`${name} is present and empty: a defect`);
-  return schema.parse(JSON.parse(stamped));
+  return v.parse(schema, JSON.parse(stamped));
 }
 
 export function stampedCallerOf(request: Request): {
@@ -178,32 +178,30 @@ export function stampedCallerOf(request: Request): {
   return { principal, mind, grant, person };
 }
 
-export const ServiceCaller = z.object({
-  mind: z.string(),
-  path: z.string(),
-  call: z.string(),
-  principal: MemberPrincipal.optional(),
-  grant: z.string().optional(),
-  onBehalfOf: z
-    .object({
-      principal: MemberPrincipal.extend({
-        name: z.string().optional(),
-        kind: z.enum(["mind", "guest"]).optional().catch(undefined),
-        hostname: z.string().optional(),
+export const ServiceCaller = v.object({
+  mind: v.string(),
+  path: v.string(),
+  call: v.string(),
+  principal: v.optional(MemberPrincipal),
+  grant: v.optional(v.string()),
+  onBehalfOf: v.optional(v.object({
+      principal: v.object({ ...MemberPrincipal.entries,
+        name: v.optional(v.string()),
+        kind: v.fallback(v.optional(v.picklist(["mind", "guest"])), undefined),
+        hostname: v.optional(v.string()),
       }),
-      grant: z.string().optional(),
-      run: z.string().optional(),
-      call: z.string().optional(),
-    })
-    .optional(),
+      grant: v.optional(v.string()),
+      run: v.optional(v.string()),
+      call: v.optional(v.string()),
+    })),
 });
-export type ServiceCaller = z.infer<typeof ServiceCaller>;
+export type ServiceCaller = v.InferOutput<typeof ServiceCaller>;
 
 export function serviceCallerOf(value: unknown): ServiceCaller {
-  const parsed = ServiceCaller.safeParse(value);
-  if (parsed.success) return parsed.data;
+  const parsed = v.safeParse(ServiceCaller, value);
+  if (parsed.success) return parsed.output;
   throw codedError(
     "INVALID_INPUT",
-    `not a mind's call: the first argument is no ServiceCaller (${parsed.error.message})`,
+    `not a mind's call: the first argument is no ServiceCaller (${parsed.issues[0].message})`,
   );
 }

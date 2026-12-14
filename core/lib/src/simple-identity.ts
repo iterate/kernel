@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as v from "valibot";
 import { sha256Hex } from "./acts.ts";
 import { publishedMindOf } from "./mind-identity-log.ts";
 import { placeholderOf, SECRET_OAUTH_CALLBACK_PATH } from "./secret-placeholder.ts";
@@ -11,36 +11,36 @@ export const MIND_SIGN_IN_CALLBACK_PATH = "/sign-in/mind/callback";
 export const MIND_MEMBER_PATH = "/sign-in/mind/member";
 export const SIMPLE_IDENTITY_MAX_BYTES = 16 * 1024;
 
-const Hex64 = z.string().regex(/^[0-9a-f]{64}$/);
-const Host = z.string().regex(/^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/);
+const Hex64 = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
+const Host = v.pipe(v.string(), v.regex(/^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/));
 
-export const PublishedOwner = z.union([
-  z.strictObject({ emailHash: Hex64 }),
-  z.strictObject({ pattern: z.string().regex(/^\*@[a-z0-9.-]{4,253}$/) }),
+export const PublishedOwner = v.union([
+  v.strictObject({ emailHash: Hex64 }),
+  v.strictObject({ pattern: v.pipe(v.string(), v.regex(/^\*@[a-z0-9.-]{4,253}$/)) }),
 ]);
-export type PublishedOwner = z.infer<typeof PublishedOwner>;
+export type PublishedOwner = v.InferOutput<typeof PublishedOwner>;
 
 const clientFields = {
-  client_id: z.url(),
-  client_name: z.string().min(1).max(80),
-  redirect_uris: z.array(z.url()).min(1).max(8),
-  grant_types: z.array(z.string()),
-  response_types: z.array(z.string()),
-  token_endpoint_auth_method: z.literal("none"),
+  client_id: v.pipe(v.string(), v.url()),
+  client_name: v.pipe(v.string(), v.minLength(1), v.maxLength(80)),
+  redirect_uris: v.pipe(v.array(v.pipe(v.string(), v.url())), v.minLength(1), v.maxLength(8)),
+  grant_types: v.array(v.string()),
+  response_types: v.array(v.string()),
+  token_endpoint_auth_method: v.literal("none"),
 };
-export const MindClient = z.object(clientFields);
-export type MindClient = z.infer<typeof MindClient>;
+export const MindClient = v.object(clientFields);
+export type MindClient = v.InferOutput<typeof MindClient>;
 
-export const SimpleIdentity = z.object({
-  version: z.literal(2),
+export const SimpleIdentity = v.object({
+  version: v.literal(2),
   mind: Hex64,
-  hostnames: z.array(Host).length(1),
-  owners: z.array(PublishedOwner).min(1).max(64),
-  issuer: z.url(),
+  hostnames: v.pipe(v.array(Host), v.length(1)),
+  owners: v.pipe(v.array(PublishedOwner), v.minLength(1), v.maxLength(64)),
+  issuer: v.pipe(v.string(), v.url()),
   ...clientFields,
-  log: z.url().optional(),
+  log: v.optional(v.pipe(v.string(), v.url())),
 });
-export type SimpleIdentity = z.infer<typeof SimpleIdentity>;
+export type SimpleIdentity = v.InferOutput<typeof SimpleIdentity>;
 
 export const simpleMindIdOf = (hostname: string) => sha256Hex(`iterate-mind:${hostname}`);
 
@@ -138,18 +138,18 @@ export async function readSimpleIdentity(
   hostname: string,
   { fetch: fetcher = (request) => fetch(request), timeoutMs = 5000 }: ReadOptions = {},
 ): Promise<SimpleIdentity | Refused> {
-  if (!Host.safeParse(hostname).success) return { refused: "that is no hostname" };
+  if (!v.safeParse(Host, hostname).success) return { refused: "that is no hostname" };
   const read = await documentAt(`https://${hostname}${SIMPLE_IDENTITY_PATH}`, fetcher, timeoutMs);
   if ("refused" in read) return read;
-  const parsed = SimpleIdentity.safeParse(read.json);
+  const parsed = v.safeParse(SimpleIdentity, read.json);
   if (!parsed.success) return { refused: "the document is no identity of version 2" };
-  if (parsed.data.hostnames[0] !== hostname)
+  if (parsed.output.hostnames[0] !== hostname)
     return { refused: `the document does not name ${hostname}` };
-  if (parsed.data.mind !== (await simpleMindIdOf(hostname)))
+  if (parsed.output.mind !== (await simpleMindIdOf(hostname)))
     return { refused: `the document's mind is not the id of ${hostname}` };
-  if (parsed.data.client_id !== mindClientIdOf({ controlPlaneHostname: hostname, identity: "simple" }))
+  if (parsed.output.client_id !== mindClientIdOf({ controlPlaneHostname: hostname, identity: "simple" }))
     return { refused: "the document's client_id is not its own address" };
-  return parsed.data;
+  return parsed.output;
 }
 
 export type MindAt = { mind: string; hostname: string; simple: boolean };
@@ -192,7 +192,7 @@ export function meldOAuthOptions({
   urls?: string[];
   next?: string;
 }) {
-  if (!Host.safeParse(to).success || to === from.controlPlaneHostname)
+  if (!v.safeParse(Host, to).success || to === from.controlPlaneHostname)
     throw new Error("a meld is with another mind, named by its control-plane hostname");
   const origin = `https://${to}`;
   return {

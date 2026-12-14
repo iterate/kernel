@@ -29,27 +29,31 @@ imports each symbol from one path, and the loader links this deployment's own bu
 
 | Path                       | What it holds                                                                                                                                                                                                                                |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `iterate/sdk`              | What a loaded class is given and extends: `StatelessCapabilities`, `StatefulCapabilities`, `StreamProcessorTarget`, `auth`, `callerPath`, `onBehalfOf`, and capnweb's constructors                                                           |
+| `iterate/sdk` | All worker, HTTP, and processor target exports together |
+| `iterate/worker` | Capability types and small helpers including `callerPath`, `onBehalfOf`, and `itxScope` |
+| `iterate/http` | Authentication, file serving, and app descriptions |
+| `iterate/stream/target` | Workers RPC targets and Durable Object hosts for processors |
+| `iterate/validation` | The Valibot functions used by the standard library |
 | `iterate/stream/processor` | A processor's surface: `StreamProcessor`, `defineProcessorContract`, `LiveState`, the event and contract types. It runs in Node too                                                                                                          |
 | `iterate/stream/contract`  | `defineProcessorContract` and the contract types alone, which `iterate/stream/processor` re-exports. Code a browser loads imports it: the engine needs `node:async_hooks`                                                                    |
 | `iterate/email`            | The `email` facet's contract: `email/arrived`, `email/received`, `email/sent`, thread folding, and standing forwards (`email/forwards-set`, answered by `email/forwarded` or `email/forward-failed`) |
-| `zod`                      | zod, one copy per isolate, so a schema user code makes is the one the SDK checks                                                                                                                                                             |
+
+Processors can check inputs directly in `reduce`. For validation and inferred event types, `defineProcessorContract` accepts synchronous Standard Schema validators. Both options leave schema libraries out of `iterate/sdk`.
 
 ```js
-import { StreamProcessorTarget } from "iterate/sdk";
-import { StreamProcessor, defineProcessorContract } from "iterate/stream/processor";
-import { z } from "zod";
+import { StreamProcessorTarget } from "iterate/stream/target";
+import { StreamProcessor } from "iterate/stream/processor";
 
-const Contract = defineProcessorContract({
+const hoarder = {
   slug: "hoarder",
   version: "1.0.0",
   description: "keeps every blob it reduces",
-  stateSchema: z.object({ blobs: z.array(z.string()).default([]) }),
+  initialState: () => ({ blobs: [] }),
   consumes: ["blob"],
   emits: [],
-});
+};
 class Hoarder extends StreamProcessor {
-  contract = Contract;
+  contract = hoarder;
   reduce({ event, state }) {
     return { blobs: [...state.blobs, event.payload.blob] };
   }

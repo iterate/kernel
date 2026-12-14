@@ -1,34 +1,30 @@
 import { redacted } from "iterate/app-config";
 import { mindConfigOf } from "iterate/mind-config";
-import { z } from "zod";
+import * as v from "valibot";
 
-export const RepoPath = z
-  .string()
-  .regex(/^\/repos\/[a-z0-9][a-z0-9-]*$/, "a repo path: /repos/<name>");
+export const RepoPath = v.pipe(v.string(), v.regex(/^\/repos\/[a-z0-9][a-z0-9-]*$/, "a repo path: /repos/<name>"));
 
-export const MindRepos = z.object({
-  repos: z
-    .array(z.object({ path: RepoPath, origin: z.url().nullable(), ref: z.string().optional() }))
-    .min(1),
-  entry: z.object({ repo: RepoPath, module: z.string().min(1) }),
+export const MindRepos = v.object({
+  repos: v.pipe(v.array(v.object({ path: RepoPath, origin: v.nullable(v.pipe(v.string(), v.url())), ref: v.optional(v.string()) })), v.minLength(1)),
+  entry: v.object({ repo: RepoPath, module: v.pipe(v.string(), v.minLength(1)) }),
 });
-export type MindRepos = z.infer<typeof MindRepos>;
+export type MindRepos = v.InferOutput<typeof MindRepos>;
 
-export const ContextFacetConfig = z.object({
-  name: z.string().regex(/^[A-Za-z0-9_-]+$/, "a subscription name: [A-Za-z0-9_-]+"),
-  mainModule: z.string().min(1),
-  className: z.string().min(1),
-  consumes: z.array(z.string().min(1)).optional(),
-  replace: z.boolean().optional(),
+export const ContextFacetConfig = v.object({
+  name: v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]+$/, "a subscription name: [A-Za-z0-9_-]+")),
+  mainModule: v.pipe(v.string(), v.minLength(1)),
+  className: v.pipe(v.string(), v.minLength(1)),
+  consumes: v.optional(v.array(v.pipe(v.string(), v.minLength(1)))),
+  replace: v.optional(v.boolean()),
 });
-export type ContextFacetConfig = z.infer<typeof ContextFacetConfig>;
+export type ContextFacetConfig = v.InferOutput<typeof ContextFacetConfig>;
 
 const own = {
-  signingKey: redacted(z.string().min(1)),
-  ...MindRepos.shape,
-  reposRemote: z.url(),
-  kernel: z.object({ commit: z.string().regex(/^[0-9a-f]{40}$/), dirty: z.boolean() }),
-  contextFacets: z.array(ContextFacetConfig).optional(),
+  signingKey: redacted(v.pipe(v.string(), v.minLength(1))),
+  ...MindRepos.entries,
+  reposRemote: v.pipe(v.string(), v.url()),
+  kernel: v.object({ commit: v.pipe(v.string(), v.regex(/^[0-9a-f]{40}$/)), dirty: v.boolean() }),
+  contextFacets: v.optional(v.array(ContextFacetConfig)),
 };
 
 export const mindWorkerConfigOf = (env: object) => mindConfigOf(env, own);

@@ -1,19 +1,10 @@
-// @ts-ignore -- without Node's types the import has none; it is typed where it is constructed
-import { AsyncLocalStorage as NodeAsyncLocalStorage } from "node:async_hooks";
 import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
-import { RpcStub as CapnwebRpcStub, RpcTarget as CapnwebRpcTarget } from "capnweb";
 import { runCausedBy } from "../cause.ts";
-import { codedError } from "../lib.ts";
-import type { StreamEvent } from "../stream/processor.ts";
-
-export type OnBehalfOf = NonNullable<StreamEvent["source"]["onBehalfOf"]> & { member?: true };
+import { codedError } from "../rpc.ts";
+import { watchesDisconnect } from "./itx-scope.ts";
+import { walkCaller, type OnBehalfOf } from "./caller.ts";
 
 export type RpcSteps = (string | [string, ...unknown[]])[];
-
-const walkCaller = new (NodeAsyncLocalStorage as new <T>() => {
-  run<R>(store: T, code: () => R): R;
-  getStore(): T | undefined;
-})<{ callerPath: string | undefined; onBehalfOf: OnBehalfOf | undefined }>();
 
 const PLATFORM_ONLY_WALK_METHODS: ReadonlySet<string> = new Set([
   "callWithCause",
@@ -35,7 +26,7 @@ function isRestTakingHandle(
   value: unknown,
 ): value is { takesTheRest: true; invoke(steps: RpcSteps): unknown } {
   return (
-    value instanceof CapnwebRpcTarget &&
+    value instanceof RpcTarget &&
     (value as { takesTheRest?: unknown }).takesTheRest === true &&
     typeof (value as { invoke?: unknown }).invoke === "function"
   );
@@ -74,7 +65,7 @@ export function walkUnderCause(
             :
               await Reflect.apply(member as (...a: unknown[]) => unknown, value, args);
       }
-      if (value instanceof (CapnwebRpcStub as unknown as new () => object)) {
+      if (watchesDisconnect(value)) {
         (value as Partial<Disposable>)[Symbol.dispose]?.();
         return new HandleSentinel();
       }
@@ -83,10 +74,6 @@ export function walkUnderCause(
     }),
   );
 }
-
-export const currentCallerPath = (): string | undefined => walkCaller.getStore()?.callerPath;
-
-export const currentOnBehalfOf = (): OnBehalfOf | undefined => walkCaller.getStore()?.onBehalfOf;
 
 function memberRpcReaches(value: unknown, name: string): unknown {
   if (value instanceof (RpcStub as unknown as new () => object))

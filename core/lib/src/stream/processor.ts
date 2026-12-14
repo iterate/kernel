@@ -13,7 +13,7 @@ import { runCausedBy } from "../cause.ts";
 import { failureKind } from "../platform-retry.ts";
 import type { Principal } from "../principal.ts";
 import type { Envelope } from "../signed.ts";
-import type { EmittedEventInput, ProcessorContract } from "./contract.ts";
+import { validate, type EmittedEventInput, type ProcessorContract } from "./contract.ts";
 
 export * from "./contract.ts";
 
@@ -492,7 +492,7 @@ export class ProcessorEngine<State> {
   }
 
   #validateAndNormalize(event: StreamEvent): StreamEvent | undefined {
-    const definition = this.#contract.eventDefinitionFor(event.type);
+    const definition = this.#contract.eventDefinitionFor?.(event.type);
     if (event.ephemeral && definition && !definition.ephemeral) {
       reportIssue(
         "processor.reduce.ephemeral",
@@ -502,12 +502,12 @@ export class ProcessorEngine<State> {
       return undefined;
     }
     // oxlint-disable-next-line iterate/simple-truthiness-check -- only a null/undefined payload defaults to {}; a falsy NON-object payload off the wire (0, false, "") must fail schema validation and be reported, not be folded as an empty object
-    const parsed = definition?.payloadSchema.safeParse(event.payload ?? {});
-    if (parsed && !parsed.success) {
-      void this.#failure("processor.reduce.payload", parsed.error, event);
+    const parsed = definition && validate(definition.payloadSchema, event.payload ?? {});
+    if (parsed?.issues) {
+      void this.#failure("processor.reduce.payload", new Error(parsed.issues[0]?.message), event);
       return undefined;
     }
-    return parsed ? { ...event, payload: parsed.data as Record<string, unknown> } : event;
+    return parsed ? { ...event, payload: parsed.value as Record<string, unknown> } : event;
   }
 
   async #reduceAndProcessEvent(

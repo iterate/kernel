@@ -1,3 +1,4 @@
+import { currentOnBehalfOf, type OnBehalfOf } from "./caller.ts";
 import { DurableObject, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 // @ts-ignore -- workerd hands node:async_hooks under nodejs_als; SDK is typed without @types/node
 import { AsyncLocalStorage as NodeAsyncLocalStorage } from "node:async_hooks";
@@ -10,13 +11,11 @@ import {
   loopLimitOf,
   reportIssue,
   thrownAsAnswer,
-} from "../lib.ts";
+} from "../rpc.ts";
 import type { CallerView } from "../proof.ts";
 import type { ScannedRange, StreamEvent, StreamEventInput } from "../stream/processor.ts";
 import {
-  currentOnBehalfOf,
   walkUnderCause,
-  type OnBehalfOf,
   type RpcSteps,
 } from "./call-with-cause.ts";
 import { codeFailedFact, scrubbedError, type CodeFailedWhere } from "./code-failed.ts";
@@ -26,7 +25,7 @@ import type {
   MemberRunOptions,
   StatefulCapabilities,
   StatelessCapabilities,
-} from "./index.ts";
+} from "./worker.ts";
 
 export type StatelessHostProps = {
   itx: ItxEntrypointService;

@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as v from "valibot";
 import {
   IdentityHash,
   IdentityHostname,
@@ -15,43 +15,43 @@ export const SIGNED_RECORD_MAX_BYTES = 256 * 1024;
 
 export const LOG_PAGE_BYTES = 512 * 1024;
 
-export const IdentityRecordAccepted = z.object({
+export const IdentityRecordAccepted = v.object({
   mind: IdentityHash,
   hash: IdentityHash,
-  record: z.string(),
-  signatures: z.array(z.object({ key: z.string(), sig: z.string() })),
-  signedBy: z.array(
-    z.object({
-      key: z.string(),
-      label: z.string(),
-      algorithm: z.enum(["ML-DSA-65", "Ed25519", "P-256"]),
-      signs: z.enum(["raw", "sshsig"]),
-      userVerified: z.boolean().optional(),
+  record: v.string(),
+  signatures: v.array(v.object({ key: v.string(), sig: v.string() })),
+  signedBy: v.array(
+    v.object({
+      key: v.string(),
+      label: v.string(),
+      algorithm: v.picklist(["ML-DSA-65", "Ed25519", "P-256"]),
+      signs: v.picklist(["raw", "sshsig"]),
+      userVerified: v.optional(v.boolean()),
     }),
   ),
 });
-export type IdentityRecordAccepted = z.infer<typeof IdentityRecordAccepted>;
+export type IdentityRecordAccepted = v.InferOutput<typeof IdentityRecordAccepted>;
 
-export const IdentityRecordRefused = z.object({
+export const IdentityRecordRefused = v.object({
   mind: IdentityHash,
-  hash: IdentityHash.optional(),
-  reason: z.string(),
-  message: z.string(),
-  record: z.string().optional(),
-  signatures: IdentityRecordAccepted.shape.signatures.optional(),
+  hash: v.optional(IdentityHash),
+  reason: v.string(),
+  message: v.string(),
+  record: v.optional(v.string()),
+  signatures: v.optional(IdentityRecordAccepted.entries.signatures),
 });
-export type IdentityRecordRefused = z.infer<typeof IdentityRecordRefused>;
+export type IdentityRecordRefused = v.InferOutput<typeof IdentityRecordRefused>;
 
-export const ReducedIdentity = z.object({
+export const ReducedIdentity = v.object({
   head: IdentityHash,
-  position: z.number().int().min(1),
+  position: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
   current: IdentityRecord,
-  refused: z.object({ offset: z.number().int().positive(), reason: z.string() }).nullable(),
+  refused: v.nullable(v.object({ offset: v.pipe(v.number(), v.safeInteger(), v.gtValue(0)), reason: v.string() })),
 });
-export type ReducedIdentity = z.infer<typeof ReducedIdentity>;
+export type ReducedIdentity = v.InferOutput<typeof ReducedIdentity>;
 
-export const ReducedIdentities = z.record(z.string(), ReducedIdentity);
-export type ReducedIdentities = z.infer<typeof ReducedIdentities>;
+export const ReducedIdentities = v.record(v.string(), ReducedIdentity);
+export type ReducedIdentities = v.InferOutput<typeof ReducedIdentities>;
 
 export const identityOfMind = (identities: ReducedIdentities, mind: string) =>
   (Object.hasOwn(identities, mind) && identities[mind]) || null;
@@ -91,16 +91,16 @@ export function identitiesAfterRefused(
 }
 
 function recordOf(text: string): IdentityRecord | null {
-  const read = IdentityRecord.safeParse(jsonOf(text));
+  const read = v.safeParse(IdentityRecord, jsonOf(text));
   if (!read.success) return null;
-  return read.data;
+  return read.output;
 }
 
-const PublishedLogAsRead = z.object({
-  version: z.literal(1),
+const PublishedLogAsRead = v.object({
+  version: v.literal(1),
   mind: IdentityHash,
-  head: IdentityHash.nullable(),
-  records: z.array(z.unknown()).max(64),
+  head: v.nullable(IdentityHash),
+  records: v.pipe(v.array(v.unknown()), v.maxLength(64)),
 });
 export type PublishedLog = {
   version: 1;
@@ -120,7 +120,7 @@ export function publishedMindOf(
   fetcher: (request: Request) => Promise<Response>,
   from?: PublishedMind,
 ): Promise<PublishedMind | { why: string }> {
-  if (!IdentityHostname.safeParse(hostname).success)
+  if (!v.safeParse(IdentityHostname, hostname).success)
     return Promise.resolve({ why: "a mind is read at a lowercase DNS hostname, and nothing more" });
   const start = from && identityStateFrom(from);
   if (from && !start?.head)
@@ -184,9 +184,9 @@ async function readLog({
       : null;
     await answer.body?.cancel().catch(() => {});
     if (deadline.passed()) return late;
-    const log = PublishedLogAsRead.safeParse(text ? jsonOf(text) : null);
+    const log = v.safeParse(PublishedLogAsRead, text ? jsonOf(text) : null);
     if (!log.success) return { why: `${pageUrl} answered ${answer.status} with no identity log` };
-    const { mind, head, records } = log.data;
+    const { mind, head, records } = log.output;
     state ||= { expected: mind, head: null, position: 0, current: null };
     if (mind !== state.expected) return { why: `${pageUrl} is the log of another mind` };
     if (!head) return { why: `${url} has no record yet` };

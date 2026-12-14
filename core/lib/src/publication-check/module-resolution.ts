@@ -1,5 +1,5 @@
 import { parse } from "es-module-lexer/js";
-import { z } from "zod";
+import * as v from "valibot";
 import { sha256Hex } from "../acts.ts";
 import { codedError } from "../lib.ts";
 import {
@@ -122,9 +122,7 @@ function climbsAboveRoot(fromModule: string, specifier: string): boolean {
 export function isOwnPackage(packageJson: unknown): boolean {
   if (typeof packageJson !== "string" || !packageJson.includes('"importable"')) return false;
   try {
-    return z
-      .object({ iterate: z.object({ importable: z.literal(false) }) })
-      .safeParse(JSON.parse(packageJson)).success;
+    return v.safeParse(v.object({ iterate: v.object({ importable: v.literal(false) }) }), JSON.parse(packageJson)).success;
   } catch {
     return false;
   }
@@ -185,8 +183,16 @@ function analyzeImports(
       continue;
     }
     const template = code.slice(imp.s, imp.e).match(/^`([^`\\$]*)`$/)?.[1];
-    const specifier = imp.n || template;
+    let specifier = imp.n || template;
     if (!specifier) continue;
+    // The worker loader links whole modules. A named import of just the worker
+    // utilities can skip the HTTP and processor exports in the SDK barrel.
+    if (specifier === "iterate/sdk" && imp.d === -1) {
+      const named = code.slice(imp.ss, imp.s - 1).match(/^(?:import|export)\s*\{([\w$,\s]*)\}\s*from\s*$/);
+      if (named && named[1]!.split(",").every(name =>
+        !name.trim() || /^(callerPath|onBehalfOf|itxScope|proofsFromCaller|redactCredential)(?:\s+as\s+[\w$]+)?$/.test(name.trim()),
+      )) specifier = "iterate/worker";
+    }
     out.push({ specifier, start: imp.s, end: imp.e, dynamic: imp.d > -1 });
   }
   return { imports: out, hasImportMeta };
@@ -226,10 +232,10 @@ function analyzedFile(
   return analyzed;
 }
 
-const PackageManifest = z.object({
-  main: z.string().optional(),
-  dependencies: z.record(z.string(), z.string()).optional(),
-  compatibilityFlags: z.array(z.string()).optional(),
+const PackageManifest = v.object({
+  main: v.optional(v.string()),
+  dependencies: v.optional(v.record(v.string(), v.string())),
+  compatibilityFlags: v.optional(v.array(v.string())),
 });
 
 export function readPackage(
@@ -241,7 +247,7 @@ export function readPackage(
   dependencies: Record<string, string>;
   compatibilityFlags: string[] | undefined;
 } {
-  let manifest: z.infer<typeof PackageManifest> = {};
+  let manifest: v.InferOutput<typeof PackageManifest> = {};
   const packageJson = source["package.json"];
   if (packageJson && typeof packageJson !== "string")
     throw new Error(`${where}: package.json is not text`);
@@ -252,12 +258,12 @@ export function readPackage(
     } catch (error) {
       throw new Error(`${where}: package.json is not valid JSON: ${String(error)}`);
     }
-    const result = PackageManifest.safeParse(parsed);
+    const result = v.safeParse(PackageManifest, parsed);
     if (!result.success)
       throw new Error(
         `${where}: package.json needs "main" to be a path and "dependencies" to map package names to versions`,
       );
-    manifest = result.data;
+    manifest = result.output;
   }
   const { main } = manifest;
   const named = mainModule ? joinPath("", mainModule) : undefined;

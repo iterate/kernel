@@ -1,5 +1,8 @@
 export const PLATFORM_ENTRIES = [
   "iterate/sdk",
+  "iterate/worker",
+  "iterate/http",
+  "iterate/stream/target",
   "iterate/stream/processor",
   "iterate/stream/contract",
   "iterate/stream/run",
@@ -14,5 +17,6 @@ export const PLATFORM_ENTRIES = [
   "@modelcontextprotocol/client",
   "@modelcontextprotocol/client/ext/skills",
   "capnweb",
+  "iterate/validation",
   "zod",
 ] as const;

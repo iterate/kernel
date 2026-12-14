@@ -3,35 +3,35 @@
 // variable `ITERATE`, and each secret as a secret variable of its own, `ITERATE__<NAME>`.
 import { redacted } from "iterate/app-config";
 import { mindConfigOf } from "iterate/mind-config";
-import { z } from "zod";
+import * as v from "valibot";
 
 const own = {
   /** The Cloudflare account of the stack: both SQL APIs are addressed by it. */
-  accountId: z.string().min(1),
+  accountId: v.pipe(v.string(), v.minLength(1)),
   /** The R2 bucket whose data catalog holds the tables `events`, `logs` and `spans`, on a stack
    *  that has them. */
-  telemetryBucketName: z.string().min(1).optional(),
+  telemetryBucketName: v.optional(v.pipe(v.string(), v.minLength(1))),
   /** The Analytics Engine dataset that a query reads as `metrics`. */
-  metricsDatasetName: z.string().min(1),
+  metricsDatasetName: v.pipe(v.string(), v.minLength(1)),
   /** The Workers whose logs and spans a query reads whole: the mind's own. Of the stack's other
    *  Workers a query reads the spans without a request's detail. */
-  workerNamesThatQueriesReadWhole: z.array(z.string().min(1)).min(1),
+  workerNamesThatQueriesReadWhole: v.pipe(v.array(v.pipe(v.string(), v.minLength(1))), v.minLength(1)),
   /** The Workers whose log lines a query reads: every Worker of the stack (mind, boundary, auth,
    *  secrets, telemetry), so a mind sees a crash of any. Spans are not in it: a span of the
    *  vault's outbound fetch can hold a secret's value, in a URL or a header. */
-  workerNamesWhoseLogsQueriesRead: z.array(z.string().min(1)).min(1),
+  workerNamesWhoseLogsQueriesRead: v.pipe(v.array(v.pipe(v.string(), v.minLength(1))), v.minLength(1)),
   /** What a row of `events` names as its writer, in the column `worker`: the mind Worker's name,
    *  or `external-mind` when the mind runs outside the stack and no Worker writes its events. */
-  eventsWriterName: z.string().min(1),
+  eventsWriterName: v.pipe(v.string(), v.minLength(1)),
   /** The name of the stack's queue of Cloudflare events: a trace of its own delivery is never
    *  sent on it (./tail.ts). */
-  cloudflareEventsQueueName: z.string().min(1),
+  cloudflareEventsQueueName: v.pipe(v.string(), v.minLength(1)),
   /** What Cloudflare's OpenTelemetry export proves itself with. Set by the secret variable
    *  `ITERATE__OTLP_SECRET`, on a stack that has telemetry tables. */
-  otlpSecret: redacted(z.string().min(1)).optional(),
+  otlpSecret: v.optional(redacted(v.pipe(v.string(), v.minLength(1)))),
   /** The API token that reads `events`, `logs` and `spans` (R2 SQL), set by the secret variable
    *  `ITERATE__CATALOG_TOKEN` when telemetry tables are enabled. */
-  catalogToken: redacted(z.string().min(1)).optional(),
+  catalogToken: v.optional(redacted(v.pipe(v.string(), v.minLength(1)))),
 };
 
 // A Worker's `env` is one object for the life of its isolate, so it keys the memo: the config is

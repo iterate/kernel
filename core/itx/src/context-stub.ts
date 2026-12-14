@@ -5,7 +5,7 @@ import {
   type ItxExpression,
 } from "iterate/expression";
 import { codedError, releaseRpcSessions, releasedAnswer } from "iterate/lib";
-import type { StreamProcessorDurableObject } from "iterate/sdk";
+import type { StreamProcessorDurableObject } from "iterate/stream/target";
 import type { StreamEvent } from "iterate/stream/processor";
 import { failureKind, ONCE_NOW, retryPlatformFailures } from "iterate/platform-retry";
 import type { Caller } from "./caller.ts";

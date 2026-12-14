@@ -20,7 +20,7 @@ import {
   textWithin,
 } from "iterate/mind-identity-log";
 import type { IdentityFact } from "iterate/workers";
-import { z } from "zod";
+import * as v from "valibot";
 import { configOf, type Env } from "./env.ts";
 
 type AcceptedRow = {
@@ -54,7 +54,7 @@ export async function identityOf(env: Env): Promise<IdentityState> {
     expected,
     head: head.hash,
     position: head.position,
-    current: IdentityRecord.parse(JSON.parse(head.record)),
+    current: v.parse(IdentityRecord, JSON.parse(head.record)),
   };
 }
 
@@ -67,12 +67,12 @@ export async function identityIntakeResponse(env: Env, request: Request): Promis
   const body = await textWithin(request, SIGNED_RECORD_MAX_BYTES, deadline.expiry).finally(
     deadline.clear,
   );
-  const signed = SignedRecord.safeParse(body ? jsonOf(body) : null);
+  const signed = v.safeParse(SignedRecord, body ? jsonOf(body) : null);
   // Reject lone surrogates and over-limit UTF-8 byte lengths before hashing or DB reads.
   if (
     !signed.success ||
-    !signed.data.record.isWellFormed() ||
-    encoder.encode(signed.data.record).length > RECORD_MAX_BYTES
+    !signed.output.record.isWellFormed() ||
+    encoder.encode(signed.output.record).length > RECORD_MAX_BYTES
   ) {
     console.info({ event: "auth.identity-record-refused", reason: "not-a-signed-record" });
     return Response.json(
@@ -84,7 +84,7 @@ export async function identityIntakeResponse(env: Env, request: Request): Promis
       { status: 400 },
     );
   }
-  const hash = await identityHashOf(signed.data.record);
+  const hash = await identityHashOf(signed.output.record);
   for (let look = 0; look < 2; look++) {
     const known = await env.DB.prepare(
       `select mind, position from identity_records where hash = ?1`,
@@ -93,10 +93,10 @@ export async function identityIntakeResponse(env: Env, request: Request): Promis
       .first<Pick<AcceptedRow, "mind" | "position">>();
     if (known) return Response.json({ answer: "known", hash, ...known });
     const state = await identityOf(env);
-    const next = await nextIdentity(state, signed.data);
+    const next = await nextIdentity(state, signed.output);
     if ("known" in next) continue;
     if ("reason" in next) {
-      const refusal = await refusedResponse(env, hash, signed.data, state, next);
+      const refusal = await refusedResponse(env, hash, signed.output, state, next);
       if (refusal) return refusal;
       continue;
     }
@@ -104,8 +104,8 @@ export async function identityIntakeResponse(env: Env, request: Request): Promis
       hash,
       mind: next.state.expected,
       position: next.state.position,
-      record: signed.data.record,
-      signatures: JSON.stringify(signed.data.signatures),
+      record: signed.output.record,
+      signatures: JSON.stringify(signed.output.signatures),
       signed_by: JSON.stringify(next.signedBy),
     };
     // What the record takes in a published page: its entry as JSON, and the comma after it.
@@ -131,7 +131,7 @@ export async function identityIntakeResponse(env: Env, request: Request): Promis
 
 const pageEntryOf = (row: Pick<AcceptedRow, "record" | "signatures">) => ({
   record: row.record,
-  signatures: IdentityRecordAccepted.shape.signatures.parse(JSON.parse(row.signatures)),
+  signatures: v.parse(IdentityRecordAccepted.entries.signatures, JSON.parse(row.signatures)),
 });
 
 async function writtenAtHead(
@@ -239,7 +239,7 @@ function acceptedFact(row: AcceptedRow): IdentityFact {
     event: {
       type: "events.iterate.com/mind/identity-record-accepted",
       idempotencyKey: `mind/identity-record:${row.hash}`,
-      payload: IdentityRecordAccepted.parse({
+      payload: v.parse(IdentityRecordAccepted, {
         mind: row.mind,
         hash: row.hash,
         record: row.record,
@@ -256,17 +256,14 @@ function refusedFact(row: RefusedRow): IdentityFact {
     event: {
       type: "events.iterate.com/mind/identity-record-refused",
       idempotencyKey: `mind/identity-record-refused:${row.hash}`,
-      payload: IdentityRecordRefused.parse({ ...row, signatures: JSON.parse(row.signatures) }),
+      payload: v.parse(IdentityRecordRefused, { ...row, signatures: JSON.parse(row.signatures) }),
     },
   };
 }
 
 export async function identityFactsDelivered(env: Env, ids: string[]): Promise<void> {
   const now = Date.now();
-  const marks = z
-    .array(z.string().max(200))
-    .max(4 * FACTS_AT_ONCE)
-    .parse(ids)
+  const marks = v.parse(v.pipe(v.array(v.pipe(v.string(), v.maxLength(200))), v.maxLength(4 * FACTS_AT_ONCE)), ids)
     .flatMap((id) => {
       const [, table, hash] = /^(accepted|refused):([0-9a-f]{64})$/.exec(id) || [];
       if (!hash) return [];
@@ -290,7 +287,7 @@ export async function identityLogResponse(
   let position = 0;
   // oxlint-disable-next-line iterate/simple-truthiness-check -- the protocol tells an absent `after` (the whole log) from an empty one, which names no record and is refused as any text that is no hash
   if (after !== null) {
-    if (!IdentityHash.safeParse(after).success)
+    if (!v.safeParse(IdentityHash, after).success)
       return Response.json(
         { error: "`after` is a record's hash: 64 lowercase hex characters" },
         { status: 400, headers },

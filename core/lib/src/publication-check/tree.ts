@@ -1,5 +1,5 @@
 import { importedTopFolders, isOwnPackage, type SourceFiles } from "./module-resolution.ts";
-import { z } from "zod";
+import * as v from "valibot";
 
 export type TreeEntry = { repo: string; module: string };
 
@@ -100,9 +100,9 @@ export function reposNamedIn(packageJson: string | null): { path: string; from: 
   } catch {
     return [];
   }
-  const lines = z.record(z.string(), z.string()).safeParse(manifest.dependencies);
+  const lines = v.safeParse(v.record(v.string(), v.string()), manifest.dependencies);
   if (!lines.success) return [];
-  return Object.entries(lines.data)
+  return Object.entries(lines.output)
     .filter(([name]) => /^@repos\/[a-z0-9][a-z0-9-]*$/.test(name))
     .map(([name, from]) => ({ path: REPOS + name.slice(REPOS_SCOPE.length), from }));
 }

@@ -1,10 +1,7 @@
-import { z } from "zod";
+import * as v from "valibot";
 import { parseAppConfigVars } from "./app-config.ts";
 
-export const Hostname = z
-  .string()
-  .toLowerCase()
-  .regex(/^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/, "a hostname");
+export const Hostname = v.pipe(v.string(), v.toLowerCase(), v.regex(/^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/, "a hostname"));
 
 export const zoneCoversControlPlaneHostname = (config: {
   controlPlaneHostname: string;
@@ -17,45 +14,43 @@ export const zoneCoversControlPlaneHostname = (config: {
         !config.controlPlaneHostname.slice(0, -zone.length - 1).includes(".")),
   );
 
-export const OwnerEmailPattern = z
-  .string()
-  .regex(
+export const OwnerEmailPattern = v.pipe(v.string(), v.regex(
     /^\*@(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/,
     "an owner email pattern: *@<domain>, in lower case",
-  );
+  ));
 
 export const domainOfOwnerEmailPattern = (pattern: string) => pattern.slice(2);
 
-export const MindConfig = z
-  .object({
-    mindId: z.string().regex(/^[0-9a-f]{64}$/, "a mind id: 64 lowercase hex characters"),
+const fields = {
+    mindId: v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/, "a mind id: 64 lowercase hex characters")),
     controlPlaneHostname: Hostname,
-    identity: z.enum(["simple"]).optional(),
-    zones: z.array(Hostname).min(1),
-    ownerEmails: z.array(z.email().toLowerCase()).min(1),
-    ownerEmailPatterns: z.array(OwnerEmailPattern).optional(),
-    mcpTarget: z
-      .string()
-      .regex(/^[A-Za-z_$][\w$]{0,63}$/, "the name of a method")
-      .optional(),
-    topology: z.enum(["full-cloudflare", "external-mind-connects-into-cloudflare-boundary"]),
-  })
-  .refine(zoneCoversControlPlaneHostname, {
-    path: ["controlPlaneHostname"],
-    message:
+    identity: v.optional(v.picklist(["simple"])),
+    zones: v.pipe(v.array(Hostname), v.minLength(1)),
+    ownerEmails: v.pipe(v.array(v.pipe(v.string(), v.email(), v.toLowerCase())), v.minLength(1)),
+    ownerEmailPatterns: v.optional(v.array(OwnerEmailPattern)),
+    mcpTarget: v.optional(v.pipe(v.string(), v.regex(/^[A-Za-z_$][\w$]{0,63}$/, "the name of a method"))),
+    topology: v.picklist(["full-cloudflare", "external-mind-connects-into-cloudflare-boundary"]),
+};
+function configSchema(own: v.ObjectEntries) {
+  return v.pipe(
+    v.object({ ...own, ...fields }),
+    v.forward(v.check(value => zoneCoversControlPlaneHostname(value),
       "the apex of one of zones, or one label under one: a zone's certificate covers no deeper name",
-  });
-export type MindConfig = z.infer<typeof MindConfig>;
+    ), ["controlPlaneHostname"]),
+  );
+}
+export const MindConfig = configSchema({});
+export type MindConfig = v.InferOutput<typeof MindConfig>;
 
 const parsed = new WeakMap<object, WeakMap<object, unknown>>();
 
-export function mindConfigOf<Own extends z.ZodRawShape>(env: object, own: Own) {
+export function mindConfigOf<Own extends v.ObjectEntries>(env: object, own: Own) {
   const byOwn = parsed.get(env) ?? new WeakMap<object, unknown>();
   parsed.set(env, byOwn);
   // Cache per (env, own): rebuilding the extended schema per facet call is hot.
   if (!byOwn.has(own))
-    byOwn.set(own, parseAppConfigVars(env, MindConfig.safeExtend(own), { prefix: "ITERATE" }));
-  return byOwn.get(own) as MindConfig & z.output<z.ZodObject<Own>>;
+    byOwn.set(own, parseAppConfigVars(env, configSchema(own), { prefix: "ITERATE" }));
+  return byOwn.get(own) as MindConfig & v.InferOutput<v.ObjectSchema<Own, undefined>>;
 }
 
 const comparable = (hostname: string) => hostname.toLowerCase().replace(/\.$/, "");

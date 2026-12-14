@@ -15,6 +15,7 @@
     "iterate": "workspace:*",
     "standardwebhooks": "catalog:",
     "sucrase": "^3.35.1",
+    "valibot": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {

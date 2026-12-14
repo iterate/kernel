@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { SqlStorageValue } from "@cloudflare/workers-types";
 import { codedError } from "../lib.ts";
 import {
+  validate,
   idempotencyConflictMessage,
   sameIdempotentEvent,
   type StreamEvent,
@@ -44,12 +45,13 @@ export function reduceProcessor<State>(
 ): State {
   let state = processor.contract.initialState();
   inputs.forEach((input, index) => {
-    const parsed = processor.contract.payloadSchemaFor(input.type)?.safeParse(input.payload ?? {});
-    if (parsed && !parsed.success) return;
+    const schema = processor.contract.payloadSchemaFor?.(input.type);
+    const parsed = schema && validate(schema, input.payload ?? {});
+    if (parsed?.issues) return;
     const path = input.path || "/";
     const event = {
       ...committedEvent(index + 1, input.type),
-      payload: parsed?.success ? parsed.data : input.payload,
+      payload: parsed ? parsed.value : input.payload,
       source: { ...input.source, origin: input.source?.origin || path },
       path,
       idempotencyKey: input.idempotencyKey,

@@ -1,7 +1,7 @@
 import type { ItxExpression } from "iterate/expression";
 import { codedError } from "iterate/lib";
 import type { StreamEventInput } from "iterate/stream/processor";
-import { z } from "zod";
+import * as v from "valibot";
 import type { WorkerManifest } from "core-itx";
 import { MindRepos } from "../config.ts";
 import {
@@ -21,12 +21,12 @@ export type TreeResolver = Disposable & {
   keepModules(...mainModules: string[]): Promise<void>;
 };
 
-export const PublicationAsked = z.object({
-  entry: MindRepos.shape.entry,
-  commit: z.object({ path: z.string().min(1), commitOid: z.string().min(1) }),
-  repos: z.array(z.string()),
+export const PublicationAsked = v.object({
+  entry: MindRepos.entries.entry,
+  commit: v.object({ path: v.pipe(v.string(), v.minLength(1)), commitOid: v.pipe(v.string(), v.minLength(1)) }),
+  repos: v.array(v.string()),
 });
-export type PublicationAsked = z.infer<typeof PublicationAsked>;
+export type PublicationAsked = v.InferOutput<typeof PublicationAsked>;
 
 export type AdmittedTree = {
   commits: TreeCommits;
@@ -112,9 +112,7 @@ export async function probedConfig(
   const modules = identities.map(([module]) => module);
   const probe = probeModule(entry, modules);
   await resolver.keepProbeResolved(PROBE_MODULE, probe);
-  const answer = ProbeAnswer.parse(
-    await publisher.probe({ ...files, [PROBE_MODULE]: probe }, PROBE_MODULE),
-  );
+  const answer = v.parse(ProbeAnswer, await publisher.probe({ ...files, [PROBE_MODULE]: probe }, PROBE_MODULE));
   if (!answer.configEntrypoint)
     throw new Error(
       `${entry}'s default export is not an RpcTarget class or a function of its capabilities (iterate/sdk): every context's events are delivered to its processEvent. Write: export default class extends RpcTarget { constructor(caps) { super(); … } }, or export default (caps) => ({ fetch(request) { … }, processEvent({ event, itx }) { … } })`,
@@ -236,17 +234,17 @@ export function configPointer(
   ];
 }
 
-const ConfigMethod = z.enum(["fetch", "processEvent"]);
-type ConfigMethod = z.infer<typeof ConfigMethod>;
+const ConfigMethod = v.picklist(["fetch", "processEvent"]);
+type ConfigMethod = v.InferOutput<typeof ConfigMethod>;
 
 const LOAD_ERROR_LENGTH = 500;
 
-const ProbeAnswer = z.object({
-  configEntrypoint: z.boolean(),
-  constructError: z.string().nullable(),
-  classes: z.record(z.string(), z.array(z.string())),
-  missing: z.array(ConfigMethod).default([]),
-  threw: z.record(z.string(), z.string()).default({}),
+const ProbeAnswer = v.object({
+  configEntrypoint: v.boolean(),
+  constructError: v.nullable(v.string()),
+  classes: v.record(v.string(), v.array(v.string())),
+  missing: v.optional(v.array(ConfigMethod), []),
+  threw: v.optional(v.record(v.string(), v.string()), {}),
 });
 
 function probeModule(entry: string, modules: string[]): string {

@@ -1,3 +1,4 @@
+import * as v from "valibot";
 import { env } from "cloudflare:workers";
 import { contextAt, defineItxHost, type ItxHostRoot } from "core-itx";
 import { codedError } from "iterate/lib";
@@ -164,7 +165,7 @@ defineItxHost({
             const cfg = config();
             if (!isPlatformOrOwner(scope.caller(), cfg))
               throw codedError("FORBIDDEN", FORBIDDEN_BOOTSTRAP);
-            const parsed = BootstrapTreeAsked.parse(asked);
+            const parsed = v.parse(BootstrapTreeAsked, asked);
             const proof = await authorizeBootstrapTree(parsed, cfg.signingKey.exposeSecret());
             return await contextAt("/").invoke(
               ["itx", "builtins", "facets", ["get", "mind"], ["publishBootstrapTree", parsed, proof]],

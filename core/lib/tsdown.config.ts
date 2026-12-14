@@ -28,6 +28,10 @@ export default defineConfig([
   {
     entry: {
       sdk: "src/sdk/index.ts",
+      worker: "src/sdk/worker.ts",
+      validation: "src/validation.ts",
+      "http": "src/sdk/http.ts",
+      "stream/target": "src/sdk/target.ts",
       api: "src/api.ts",
       lib: "src/lib.ts",
       expression: "src/expression.ts",

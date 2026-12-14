@@ -1,6 +1,6 @@
 // @ts-ignore -- without Node's types the import has none; it is typed right below
 import { AsyncLocalStorage as NodeAsyncLocalStorage } from "node:async_hooks";
-import { ITERATE_CAUSE_HEADER, loopLimitOf } from "./lib.ts";
+import { ITERATE_CAUSE_HEADER, loopLimitOf } from "./rpc.ts";
 
 type Carrier = {
   run<T>(cause: unknown, code: () => T, newest?: "clear"): T;
