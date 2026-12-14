@@ -349,3 +349,16 @@ Neither removes the token. A member does two things:
 2. Delete the token in Cloudflare, on the account's API tokens page (it was named
    "iterate telemetry", unless the member renamed it). This revokes it. The sinks keep their own
    copy of the token, so their writes into the tables stop then.
+
+### Publishing a live measurement
+
+Published config can append an ephemeral `events.iterate.com/metric/measured` event to
+the measured context. On commit the host calls its synchronous metrics writer. The
+context supplies the path. For example, payload
+`{ name: "example.wait_ms", label: "ready", values: [12, 3] }` gives
+`blob1 = 'app.example.wait_ms'`, the path in blob2, label in blob3 and numbers in
+double1 and double2. Use 1–20 finite numbers in a stable order. Label is optional
+and at most 128 characters. Name starts with a lowercase letter and contains at
+most 96 lowercase letters, digits, periods, underscores or hyphens. Other events,
+including unsigned or durable copies, produce no such point. Use no secret or
+message content. Live events expire and Analytics Engine samples and may drop points.

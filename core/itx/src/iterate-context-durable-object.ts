@@ -78,7 +78,7 @@ import { expressionFetchErrorAnswer } from "./unavailable.ts";
 import { contexts, deployId, itxEntrypointFor, itxHost, type LibraryItx } from "./host.ts";
 import { untilBodyEnds } from "./context/answer-body.ts";
 import { executeScript, runSettlementOf, settlementOfRun } from "./context/run.ts";
-import { metrics } from "./metrics.ts";
+import { measureEvent, metrics } from "./metrics.ts";
 import {
   ItxExpressionResolver,
   REWRITE_BUDGET,
@@ -497,6 +497,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     wakeSaid: () => this.#wakeSaid(),
     cause: () => this.#callerStorage.getStore()?.cause,
     onCommit: (freshEvents, afterOffset, throughOffset) => {
+      for (const event of freshEvents) if (event.ephemeral) measureEvent(this.#metrics, event);
       const events = freshEvents.filter(
         (event) => event.type !== "events.iterate.com/itx/alarm-trace",
       );

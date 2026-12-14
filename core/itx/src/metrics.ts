@@ -25,3 +25,31 @@ export function metrics(
 export type Metrics = ReturnType<typeof metrics>;
 
 let droppedDataPointWarned = false;
+
+// Published code can emit a live sample and a synchronous Analytics Engine point in one
+// append. Keep the path host-owned and the namespace separate from platform counters.
+export function measureEvent(
+  write: Metrics,
+  event: {
+    type: string;
+    ephemeral?: boolean;
+    source?: { config?: true };
+    payload?: Record<string, unknown>;
+  },
+): void {
+  if (event.type !== "events.iterate.com/metric/measured" || !event.ephemeral || !event.source?.config)
+    return;
+  const { name, values, label = "" } = event.payload ?? {};
+  if (
+    typeof name !== "string" ||
+    !/^[a-z][a-z0-9_.-]{0,95}$/.test(name) ||
+    typeof label !== "string" ||
+    label.length > 128 ||
+    !Array.isArray(values) ||
+    values.length < 1 ||
+    values.length > 20 ||
+    !values.every((n) => Number.isFinite(n))
+  )
+    return;
+  write(`app.${name}`, values, label);
+}
