@@ -154,7 +154,7 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
   if (pathname === MIND_IDENTITY_PATH && request.method === "POST")
     return identityIntakeResponse(env, request);
   if (get && applicationPath(pathname)) {
-    const [session, launch] = await Promise.all([personSessionOf(env, request), launchOf(env)]);
+    const [session, launch] = await Promise.all([personSessionOf(env, request), launchOf(env, pathname !== "/")]);
     if (session && !(await isMemberSession(env, session)))
       return notMemberPage({
         mind: configOf(env).controlPlaneHostname,

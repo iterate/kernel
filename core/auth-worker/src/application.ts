@@ -24,7 +24,7 @@ export function applicationPage(origin: string, issuer: string, signedIn: boolea
   const nonce = crypto.randomUUID();
   const html = `<!doctype html>
 <html lang="en"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Iterate</title>
 <link rel="preconnect" href="${origin}">
 <link rel="icon" href="${origin}/icon.svg">
