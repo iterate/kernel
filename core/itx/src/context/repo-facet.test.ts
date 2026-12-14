@@ -30,7 +30,7 @@ test("an app that names no library runs on its own files at its commit", async (
   });
 });
 
-test("an app that names @repos/stdlib runs on its app tree, with stdlib at its tip", async () => {
+test("an app that names @repos/stdlib runs on what its mainModule imports of its app tree, with stdlib at its tip", async () => {
   const { read } = reposWith(
     { iterate: { facets }, dependencies: { "@repos/stdlib": "../stdlib", "@repos/meld-app": "." } },
     { "/repos/stdlib": STDLIB },
@@ -43,10 +43,34 @@ test("an app that names @repos/stdlib runs on its app tree, with stdlib at its t
       "itx",
       ["cd", "/"],
       "config",
-      ["appTree", { app: "/repos/meld-app", commits: { "/repos/meld-app": APP, "/repos/stdlib": STDLIB } }],
+      [
+        "appTree",
+        {
+          app: "/repos/meld-app",
+          commits: { "/repos/meld-app": APP, "/repos/stdlib": STDLIB },
+          main: "meld-facet.ts",
+        },
+      ],
     ],
     cacheKey: `/repos/meld-app@${APP}+/repos/stdlib@${STDLIB}`,
   });
+});
+
+test("a facet with no mainModule runs on its whole app tree", async () => {
+  const { read } = reposWith(
+    {
+      iterate: { facets: { meld: { className: "Meld" } } },
+      dependencies: { "@repos/stdlib": "../stdlib" },
+    },
+    { "/repos/stdlib": STDLIB },
+  );
+  const spec = await facetSpecFromRepo({ repo: "/repos/meld-app", facet: "meld" }, read);
+  expect(spec.source).toEqual([
+    "itx",
+    ["cd", "/"],
+    "config",
+    ["appTree", { app: "/repos/meld-app", commits: { "/repos/meld-app": APP, "/repos/stdlib": STDLIB } }],
+  ]);
 });
 
 test("a library with no commit is refused by name", async () => {

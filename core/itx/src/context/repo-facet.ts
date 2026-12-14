@@ -64,7 +64,8 @@ export async function facetSpecFromRepo(
     return { ...parsed.data, source: [...at, ["files", { commitOid }]], cacheKey: `${repo}@${commitOid}` };
   // An app that imports `@repos/<library>` runs on the tree its Worker gets: the app and each
   // library it names, at their tips now (`itx.cd("/").config.appTree`, a pinned source: ../caller.ts).
-  // That tree holds each repo's files under its folder, and its package.json's main is the app's.
+  // That tree holds each repo's files under its folder; with the facet's mainModule as its `main`
+  // it is that module and what it imports, so the facet loads no more than it runs.
   const commits: Record<string, string> = { [repo]: commitOid };
   for (const library of libraries) {
     const tip = await read(["itx", ["cd", "/"], "repos", ["get", library], ["tip"]]);
@@ -76,7 +77,12 @@ export async function facetSpecFromRepo(
   return {
     ...parsed.data,
     ...(mainModule !== undefined && { mainModule: `${repo.slice("/repos/".length)}/${mainModule}` }),
-    source: ["itx", ["cd", "/"], "config", ["appTree", { app: repo, commits }]],
+    source: [
+      "itx",
+      ["cd", "/"],
+      "config",
+      ["appTree", { app: repo, commits, ...(mainModule !== undefined && { main: mainModule }) }],
+    ],
     cacheKey: Object.entries(commits).map(([path, oid]) => `${path}@${oid}`).join("+"),
   };
 }
