@@ -1,5 +1,5 @@
 export { sha256Hex } from "iterate/acts";
-import { z } from "zod";
+import * as v from "valibot";
 import { noStoreJson } from "../util.ts";
 
 export const DEVICE_AUTHORIZATION_PATH = "/oauth2/device_authorization";
@@ -27,11 +27,14 @@ export function normalizeUserCode(typed: string): string | null {
   return `${letters.slice(0, 4)}-${letters.slice(4)}`;
 }
 
-export const DeviceRegistration = z.object({
-  logo_uri: z.string().max(512).optional().catch(undefined),
-  client_name: z.string().trim().min(1).max(200).optional(),
-  token_endpoint_auth_method: z.literal("none"),
-  grant_types: z.array(z.string()).refine((grants) => grants.includes(DEVICE_CODE_GRANT)),
+export const DeviceRegistration = v.object({
+  logo_uri: v.fallback(v.optional(v.pipe(v.string(), v.maxLength(512))), undefined),
+  client_name: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(200))),
+  token_endpoint_auth_method: v.literal("none"),
+  grant_types: v.pipe(
+    v.array(v.string()),
+    v.check((grants) => grants.includes(DEVICE_CODE_GRANT)),
+  ),
 });
 
 // The library refuses a token with less than a minute left, and the exchange comes after the approval.
@@ -39,30 +42,35 @@ export const LET_IN_MIN_SECONDS = 300;
 export const LET_IN_MAX_SECONDS = 86400;
 export const LET_IN_WAIT_SECONDS = 3600;
 
-export const DeviceAuthorizationForm = z
-  .object({
-    client_id: z.string().min(1),
-    scope: z.string().default("iterate"),
-    device_model: z.string().regex(/^[a-z0-9][a-z0-9_]{0,63}$/).optional().catch(undefined),
-    resource: z.string().min(1),
-    access_seconds: z.coerce
-      .number()
-      .int()
-      .min(LET_IN_MIN_SECONDS)
-      .max(LET_IN_MAX_SECONDS)
-      .optional(),
-    reason: z.string().trim().min(1).max(300).optional(),
-    signed: z.string().min(1).max(16384).optional(),
-  })
-  .refine((form) => !form.access_seconds === !form.reason && (!form.signed || !!form.reason));
+export const DeviceAuthorizationForm = v.pipe(
+  v.object({
+    client_id: v.pipe(v.string(), v.minLength(1)),
+    scope: v.optional(v.string(), "iterate"),
+    device_model: v.fallback(v.optional(v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9_]{0,63}$/))), undefined),
+    resource: v.pipe(v.string(), v.minLength(1)),
+    access_seconds: v.optional(
+      v.pipe(
+        v.unknown(),
+        v.transform(Number),
+        v.pipe(v.number(), v.finite()),
+        v.safeInteger(),
+        v.minValue(LET_IN_MIN_SECONDS),
+        v.maxValue(LET_IN_MAX_SECONDS),
+      ),
+    ),
+    reason: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(300))),
+    signed: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(16384))),
+  }),
+  v.check((form) => !form.access_seconds === !form.reason && (!form.signed || !!form.reason)),
+);
 
 // Shown with the request, never appended.
 export const LET_IN_STATEMENT_TYPE = "events.iterate.com/cloud/let-in-request-signed";
 
-export const DevicePollForm = z.object({
-  grant_type: z.literal(DEVICE_CODE_GRANT),
-  device_code: z.string().min(1).max(256),
-  client_id: z.string().min(1),
+export const DevicePollForm = v.object({
+  grant_type: v.literal(DEVICE_CODE_GRANT),
+  device_code: v.pipe(v.string(), v.minLength(1), v.maxLength(256)),
+  client_id: v.pipe(v.string(), v.minLength(1)),
 });
 
 // Read as bytes: workerd logs a warning for `.text()` on a form.
@@ -75,6 +83,7 @@ export async function formOf(request: Request) {
 export const oauthError = (error: string, description: string, status = 400) =>
   noStoreJson({ error, error_description: description }, status);
 
-export const RequestedFrom = z
-  .object({ city: z.string().optional(), country: z.string().optional() })
-  .catch({});
+export const RequestedFrom = v.fallback(
+  v.object({ city: v.optional(v.string()), country: v.optional(v.string()) }),
+  () => ({}),
+);

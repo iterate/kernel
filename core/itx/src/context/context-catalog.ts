@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as v from "valibot";
 import type { ContextListing, ContextListOptions } from "iterate/api";
 import type { AwakeContextState } from "./awake.ts";
 import { activeContextActivities, ContextActivity } from "./context-activity-stack.ts";
@@ -28,15 +28,17 @@ export type ContextSummaryRow = {
   [field: string]: unknown;
 };
 
-const StoredContextSummary = ContextSummary.extend({
-  processors: z.array(z.string()),
-  storageBytes: z.number().int().nonnegative(),
+const StoredContextSummary = v.object({
+  ...ContextSummary.entries,
+  processors: v.array(v.string()),
+  storageBytes: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
 });
 
-export const ContextSummaryMessage = StoredContextSummary.extend({
-  activities: z.array(ContextActivity).optional(),
+export const ContextSummaryMessage = v.object({
+  ...StoredContextSummary.entries,
+  activities: v.optional(v.array(ContextActivity)),
 });
-export type ContextSummaryMessage = z.infer<typeof ContextSummaryMessage>;
+export type ContextSummaryMessage = v.InferOutput<typeof ContextSummaryMessage>;
 
 export class NotASummary extends Error {}
 
@@ -70,7 +72,7 @@ export class ContextCatalog {
   ): { activities: ContextActivity[] | undefined; row: ContextSummaryRow | undefined } {
     let parsed: ContextSummaryMessage;
     try {
-      parsed = ContextSummaryMessage.parse(JSON.parse(message));
+      parsed = v.parse(ContextSummaryMessage, JSON.parse(message));
     } catch (error) {
       throw new NotASummary(error instanceof Error ? error.message : String(error));
     }
@@ -139,7 +141,7 @@ export class ContextCatalog {
       )
       .toArray();
     const toListing = (path: string, summaryJson: string): ContextListing => {
-      const { throughOffset: _, ...stored } = StoredContextSummary.parse(JSON.parse(summaryJson));
+      const { throughOffset: _, ...stored } = v.parse(StoredContextSummary, JSON.parse(summaryJson));
       const awakeState = awake.get(path);
       if (!awakeState) return { path, ...stored };
       const liveActivities = activeContextActivities(awakeState.activities, now);
@@ -209,7 +211,7 @@ export class ContextCatalog {
 
 function watchedRowOf(
   path: string,
-  { throughOffset: _, ...listing }: z.infer<typeof StoredContextSummary>,
+  { throughOffset: _, ...listing }: v.InferOutput<typeof StoredContextSummary>,
 ): ContextSummaryRow {
   return {
     path,

@@ -1,6 +1,6 @@
 import { mindApiUrlOf } from "iterate/mind-api";
 import type { TokenIdentity } from "iterate/workers";
-import { z } from "zod";
+import * as v from "valibot";
 import { base64url } from "iterate/signed";
 import { AccountFacts } from "./account-facts.ts";
 import { atMindsZone, isOwner, isOwnerByPattern } from "./config.ts";
@@ -54,9 +54,7 @@ export async function memberList(env: Env): Promise<{ userId: string; email: str
     .bind(MEMBER_LIST_MOST * 4)
     .all<{ id: string; email: string }>();
   const members = await Promise.all(
-    results.map(async ({ id, email }) =>
-      (await isMember(env, email)) ? [{ userId: id, email }] : [],
-    ),
+    results.map(async ({ id, email }) => ((await isMember(env, email)) ? [{ userId: id, email }] : [])),
   );
   return members.flat().slice(0, MEMBER_LIST_MOST);
 }
@@ -181,9 +179,9 @@ export async function membersResponse(
 async function jsonResponse(env: Env, request: Request, actor: Actor) {
   if (request.method === "GET") return json(await membersOf(env), 200);
   if (request.method !== "DELETE") return json({ error: "GET, POST or DELETE" }, 405);
-  const body = z.object({ email: z.string() }).safeParse(await request.json().catch(() => null));
+  const body = v.safeParse(v.object({ email: v.string() }), await request.json().catch(() => null));
   if (!body.success) return json({ error: 'Send { "email": "…" }.' }, 400);
-  const outcome = await remove(env, actor, body.data.email);
+  const outcome = await remove(env, actor, body.output.email);
   if ("error" in outcome) return json({ error: outcome.error }, outcome.status);
   return outcome.facts.on(json(await membersOf(env), 200));
 }
@@ -202,9 +200,7 @@ async function addedBySignature(env: Env, request: Request) {
   return outcome.facts.on(json(await membersOf(env), 200));
 }
 
-async function membersOf(
-  env: Env,
-): Promise<{ owners: string[]; ownerPatterns: string[]; added: Added[] }> {
+async function membersOf(env: Env): Promise<{ owners: string[]; ownerPatterns: string[]; added: Added[] }> {
   const { results } = await env.DB.prepare(
     "select email, added_by as addedBy, added_at as addedAt from members order by added_at",
   ).all<Added>();
@@ -223,15 +219,15 @@ async function add(env: Env, change: SignedChange): Promise<Outcome> {
   const email = String(change.payload.email ?? "")
     .trim()
     .toLowerCase();
-  if (!z.email().safeParse(email).success) return { error: "Enter an email address.", status: 400 };
+  if (!v.safeParse(v.pipe(v.string(), v.email()), email).success)
+    return { error: "Enter an email address.", status: 400 };
   const config = configOf(env);
   if (atMindsZone(config, email))
     return {
       error: `An address at ${config.zones.join(" or ")} cannot be a member: the mind receives its mail, so the mind could sign in as that member.`,
       status: 400,
     };
-  if (isOwner(config, email))
-    return { error: `${email} is a member already: an owner.`, status: 400 };
+  if (isOwner(config, email)) return { error: `${email} is a member already: an owner.`, status: 400 };
   const now = Date.now();
   const [added, unblocked] = await env.DB.batch([
     env.DB.prepare(
@@ -267,9 +263,7 @@ async function endAccessOf(env: Env, typed: string, ends: Ends | null): Promise<
   return { facts };
 }
 
-async function accessOfMembers(
-  env: Env,
-): Promise<{ email: string; clients: ClientWithAccess[] }[]> {
+async function accessOfMembers(env: Env): Promise<{ email: string; clients: ClientWithAccess[] }[]> {
   const { results } = await env.DB.prepare(
     "select id, email from users where email like '%@%' order by email",
   ).all<{
@@ -453,9 +447,7 @@ async function block(
   ).bind(email, actor.email, Date.now());
   // one batch, which D1 runs as one transaction: never blocked and still a member by a row
   await env.DB.batch(
-    byPattern
-      ? [blocking, env.DB.prepare("delete from members where email = ?1").bind(email)]
-      : [blocking],
+    byPattern ? [blocking, env.DB.prepare("delete from members where email = ?1").bind(email)] : [blocking],
   );
   const facts = new AccountFacts();
   const person = await env.DB.prepare("select id from users where email = ?1")

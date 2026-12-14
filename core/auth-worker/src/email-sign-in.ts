@@ -1,7 +1,7 @@
 import { waitUntil } from "cloudflare:workers";
 import { cookieValueOf, reportIssue } from "iterate/lib";
 import { zoneOf } from "iterate/mind-config";
-import { z } from "zod";
+import * as v from "valibot";
 import { AccountFacts } from "./account-facts.ts";
 import {
   allowedEmailsWords,
@@ -147,7 +147,7 @@ async function start(env: Env, request: Request) {
   const typed = String(form?.get("email") || "");
   const email = typed.trim().toLowerCase();
   const again = (error: string) => emailAddressPage(env, next, signIn, error, typed);
-  if (!z.email().safeParse(email).success) return again("Enter an email address.");
+  if (!v.safeParse(v.pipe(v.string(), v.email()), email).success) return again("Enter an email address.");
   // an app that names whose address it takes: no code for any other, and no challenge
   if (signIn.mailedCode && !takesAddress(signIn.mailedCode, email)) {
     console.info({ event: "auth.sign-in-refused", method: "email", reason: "not-allowed" });
@@ -282,9 +282,7 @@ async function finish(env: Env, request: Request) {
   if (await isMember(env, challenge.email)) {
     const refused = await memberRefusal(env, challenge.email, challenge.next);
     console.info({ event: "auth.sign-in-refused", method: "email" });
-    return errorPage(refused.words, 403, new Headers({ "set-cookie": cookie("", 0) }), [
-      refused.link,
-    ]);
+    return errorPage(refused.words, 403, new Headers({ "set-cookie": cookie("", 0) }), [refused.link]);
   }
   const user = await userOf(env.DB, challenge.email);
   const { setCookie, session } = await emailSessionCookie(env, request, user);

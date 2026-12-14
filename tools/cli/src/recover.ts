@@ -16,7 +16,7 @@
 // stay: the owner ends them on the mind's own pages.
 import { createHash, randomBytes } from "node:crypto";
 import * as p from "@clack/prompts";
-import { z } from "zod";
+import * as v from "valibot";
 import { isOwnerEmail } from "iterate/mind-config";
 import { isCodingAgent } from "./coding-agent.ts";
 import {
@@ -60,7 +60,7 @@ export async function zoneForRecovery(cf: Cloudflare, domain: string, account?: 
   if (account) query.set("account.id", account);
   const zones =
     resultOf(
-      z.array(z.object({ id: z.string(), account: z.object({ id: z.string() }) })),
+      v.array(v.object({ id: v.string(), account: v.object({ id: v.string() }) })),
       await cf("GET", `/zones?${query}`),
     ) || [];
   if (zones.length > 1)
@@ -98,7 +98,7 @@ export async function recoverOwner(input: {
     const { account } = zone;
     const routes =
       resultOf(
-        z.array(z.object({ script: z.string().nullish() })),
+        v.array(v.object({ script: v.nullish(v.string()) })),
         await cf("GET", `/zones/${zone.id}/workers/routes`),
       ) || [];
     const stageName = routes
@@ -112,7 +112,7 @@ export async function recoverOwner(input: {
       );
     const databaseName = `iterate-${mind.stageName}-auth-db`;
     const database = resultOf(
-      z.array(z.object({ uuid: z.string(), name: z.string() })),
+      v.array(v.object({ uuid: v.string(), name: v.string() })),
       await cf("GET", `/accounts/${account.id}/d1/database?name=${databaseName}`),
     )?.find((candidate) => candidate.name === databaseName);
     if (!database)
@@ -129,11 +129,7 @@ export async function recoverOwner(input: {
 
     const { ticket, hash } = newTicket();
     for (const statement of recoveryStatements({ owner, ticketHash: hash, at: Date.now() })) {
-      const ran = await cf(
-        "POST",
-        `/accounts/${account.id}/d1/database/${database.uuid}/query`,
-        statement,
-      );
+      const ran = await cf("POST", `/accounts/${account.id}/d1/database/${database.uuid}/query`, statement);
       if (ran.status !== 200)
         throw new Error(
           `Cloudflare did not run a statement on ${databaseName} (${ran.status}: ${ran.error}). Run the command again: it revokes and makes a new link.`,
@@ -145,9 +141,7 @@ export async function recoverOwner(input: {
     console.log(
       `\nThe link for ${owner}. It works once, within 24 hours, and whoever opens it adds the passkey:\n\n  https://${mind.controlPlaneHostname}/keys/first#${ticket}\n`,
     );
-    p.outro(
-      `What ${owner} was signed in to stays: end it at https://${mind.controlPlaneHostname}/sessions.`,
-    );
+    p.outro(`What ${owner} was signed in to stays: end it at https://${mind.controlPlaneHostname}/sessions.`);
   } catch (error) {
     p.log.error(error instanceof Error ? error.message : String(error));
     p.outro("Stopped.");

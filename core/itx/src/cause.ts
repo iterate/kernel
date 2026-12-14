@@ -5,7 +5,7 @@ import {
   ITX_OWN_HEADER,
   oneStepDeeper,
 } from "iterate/lib";
-import { z } from "zod";
+import * as v from "valibot";
 
 export type Cause = {
   chain: string;
@@ -185,20 +185,16 @@ export function requestCausedBy(request: Request, cause: Cause): Request {
 }
 
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
-const CauseCount = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
-const WrittenCause = z.object({
-  chain: z.string().max(512).regex(PRINTABLE_ASCII),
+const CauseCount = v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(Number.MAX_SAFE_INTEGER));
+const WrittenCause = v.object({
+  chain: v.pipe(v.string(), v.maxLength(512), v.regex(PRINTABLE_ASCII)),
   depth: CauseCount,
-  at: CauseCount.optional().catch(undefined),
-  parent: z.string().max(512).optional().catch(undefined),
-  hops: CauseCount.nullish(),
-  writeKey: z.string().max(512).optional().catch(undefined),
-  onBehalfOf: z.string().max(4096).optional().catch(undefined),
-  trace: z
-    .string()
-    .regex(/^[0-9a-f]{32}$/)
-    .optional()
-    .catch(undefined),
+  at: v.fallback(v.optional(CauseCount), undefined),
+  parent: v.fallback(v.optional(v.pipe(v.string(), v.maxLength(512))), undefined),
+  hops: v.nullish(CauseCount),
+  writeKey: v.fallback(v.optional(v.pipe(v.string(), v.maxLength(512))), undefined),
+  onBehalfOf: v.fallback(v.optional(v.pipe(v.string(), v.maxLength(4096))), undefined),
+  trace: v.fallback(v.optional(v.pipe(v.string(), v.regex(/^[0-9a-f]{32}$/))), undefined),
 });
 
 export function parseCause(value: unknown): Cause | undefined {
@@ -210,9 +206,9 @@ export function parseCause(value: unknown): Cause | undefined {
     } catch {
       return undefined;
     }
-  const written = WrittenCause.safeParse(fields);
+  const written = v.safeParse(WrittenCause, fields);
   if (!written.success) return undefined;
-  const { chain, depth, at, parent, hops, writeKey, onBehalfOf, trace } = written.data;
+  const { chain, depth, at, parent, hops, writeKey, onBehalfOf, trace } = written.output;
   return {
     chain,
     depth,

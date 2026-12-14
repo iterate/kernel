@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as v from "valibot";
 import {
   itxExpressionStepName,
   normalizedItxExpression,
@@ -202,9 +202,9 @@ const IDEMPOTENT_CALLS: ReadonlySet<string> = new Set([
   "sandboxes.list",
 ]);
 
-const KeyedDurableEvent = z.object({
-  idempotencyKey: z.string().min(1),
-  ephemeral: z.literal(false).optional(),
+const KeyedDurableEvent = v.object({
+  idempotencyKey: v.pipe(v.string(), v.minLength(1)),
+  ephemeral: v.optional(v.literal(false)),
 });
 
 function isIdempotentItxCall(itxExpression: ItxExpression, args: unknown[]): boolean {
@@ -212,11 +212,7 @@ function isIdempotentItxCall(itxExpression: ItxExpression, args: unknown[]): boo
   let steps = itxExpression.slice(itxExpression[1] === "builtins" ? 2 : 1);
   while (Array.isArray(steps[0]) && steps[0][0] === "cd") steps = steps.slice(1);
   const [call] = steps;
-  if (
-    steps.length === 1 &&
-    Array.isArray(call) &&
-    (call[0] === "append" || call[0] === "appendOffsets")
-  )
+  if (steps.length === 1 && Array.isArray(call) && (call[0] === "append" || call[0] === "appendOffsets"))
     return (
       call.length > 1 &&
       call
@@ -224,7 +220,7 @@ function isIdempotentItxCall(itxExpression: ItxExpression, args: unknown[]): boo
         .every(
           (event) =>
             (event as { ephemeral?: unknown } | null)?.ephemeral !== true &&
-            KeyedDurableEvent.safeParse(event).success,
+            v.safeParse(KeyedDurableEvent, event).success,
         )
     );
   return IDEMPOTENT_CALLS.has(steps.map(itxExpressionStepName).join("."));

@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { newWebSocketRpcSession, RpcTarget, type RpcStub } from "capnweb";
 import WebSocket from "ws";
-import { z } from "zod";
+import * as v from "valibot";
 import type { MindItx } from "./node.ts";
 import { withTimeout } from "iterate/lib";
 import { CONFIG_DIR } from "./config.ts";
@@ -17,23 +17,23 @@ import { rpcTargetOf, type ProvidedFile } from "./provide.ts";
 export const DAEMON_FILE = process.env.ITERATE_DAEMON_FILE || join(CONFIG_DIR, "daemon.json");
 
 /** `daemon.json`: written once the server listens, removed when the daemon ends. */
-export const DaemonFile = z.object({
-  pid: z.number().int(),
-  port: z.number().int(),
+export const DaemonFile = v.object({
+  pid: v.pipe(v.number(), v.safeInteger()),
+  port: v.pipe(v.number(), v.safeInteger()),
   /** what `authenticate` takes: 32 random bytes, new at each start */
-  token: z.string(),
+  token: v.string(),
   /** the mind that a call names none for */
-  mind: z.string(),
-  version: z.string(),
-  startedAt: z.string(),
+  mind: v.string(),
+  version: v.string(),
+  startedAt: v.string(),
 });
-export type DaemonFile = z.infer<typeof DaemonFile>;
+export type DaemonFile = v.InferOutput<typeof DaemonFile>;
 
 /** The file of a daemon, or null when there is none or it does not parse (a stale one's). */
 export function readDaemonFile(path = DAEMON_FILE): DaemonFile | null {
   if (!existsSync(path)) return null;
   try {
-    return DaemonFile.parse(JSON.parse(readFileSync(path, "utf8")));
+    return v.parse(DaemonFile, JSON.parse(readFileSync(path, "utf8")));
   } catch {
     return null;
   }

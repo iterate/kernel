@@ -16,7 +16,7 @@ import {
   mindClientIdOf,
 } from "iterate/simple-identity";
 import { mindApiUrlOf } from "iterate/mind-api";
-import { z } from "zod";
+import * as v from "valibot";
 import { AccountFacts } from "./account-facts.ts";
 import { type AskingApp, appOf, askingAppOf } from "./asking-app.ts";
 import {
@@ -54,12 +54,12 @@ export const OLDER_RELEASE =
   "That mind runs an older release of iterate, which cannot sign you in here yet. Its owner can deploy the latest release.";
 const THIS_MIND = "That is this mind. Type the address of your own mind.";
 
-const VouchedPayload = z.strictObject({
-  state: z.string().min(1),
-  nonce: z.string().min(1),
-  user: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
-  member: z.literal(true),
-  to: z.string().min(1),
+const VouchedPayload = v.strictObject({
+  state: v.pipe(v.string(), v.minLength(1)),
+  nonce: v.pipe(v.string(), v.minLength(1)),
+  user: v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{1,100}$/)),
+  member: v.literal(true),
+  to: v.pipe(v.string(), v.minLength(1)),
 });
 
 export async function mindSignInResponse(env: Env, request: Request): Promise<Response | null> {
@@ -260,12 +260,12 @@ async function returned(env: Env, request: Request): Promise<Response> {
   return signedIn(env, form, vouched.user);
 }
 
-const TokenAnswer = z.object({ access_token: z.string().min(1) });
-const MemberAnswer = z.object({
-  mind: z.string().regex(/^[0-9a-f]{64}$/),
+const TokenAnswer = v.object({ access_token: v.pipe(v.string(), v.minLength(1)) });
+const MemberAnswer = v.object({
+  mind: v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/)),
   // as `VouchedPayload.user`: a plain token, never an address
-  user: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
-  member: z.literal(true),
+  user: v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{1,100}$/)),
+  member: v.literal(true),
 });
 
 async function answered(env: Env, request: Request): Promise<Response> {
@@ -289,7 +289,8 @@ async function answered(env: Env, request: Request): Promise<Response> {
     const answer = await asked.catch(() => null);
     return answer?.ok ? await answer.json().catch(() => null) : null;
   };
-  const token = TokenAnswer.safeParse(
+  const token = v.safeParse(
+    TokenAnswer,
     await json(
       fetch(`${there}/oauth2/token`, {
         method: "POST",
@@ -307,20 +308,21 @@ async function answered(env: Env, request: Request): Promise<Response> {
     ),
   );
   if (!token.success) return refused("the code was not exchanged");
-  const member = MemberAnswer.safeParse(
+  const member = v.safeParse(
+    MemberAnswer,
     await json(
       fetch(`${there}${MIND_MEMBER_PATH}`, {
         method: "POST",
         redirect: "manual",
         signal: AbortSignal.timeout(PROBE_MS),
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ token: token.data.access_token }),
+        body: JSON.stringify({ token: token.output.access_token }),
       }),
     ),
   );
   if (!member.success) return refused("the mind named no member");
-  if (member.data.mind !== form.mind) return refused("from another mind than the one asked");
-  return signedIn(env, form, member.data.user);
+  if (member.output.mind !== form.mind) return refused("from another mind than the one asked");
+  return signedIn(env, form, member.output.user);
 }
 
 async function signedIn(
@@ -377,11 +379,11 @@ async function vouchedIn(
   if (!isMindId(form.mind) || fields.from !== form.mind || fields.fromHost !== form.hostname)
     return { refused: "from another mind than the one asked" };
   if (fields.path !== "/") return { refused: 'a vouch has the path "/"' };
-  const payload = VouchedPayload.safeParse(fields.payload);
+  const payload = v.safeParse(VouchedPayload, fields.payload);
   if (!payload.success) return { refused: "the payload is no vouch" };
-  if (payload.data.state !== form.state || payload.data.nonce !== form.nonce)
+  if (payload.output.state !== form.state || payload.output.nonce !== form.nonce)
     return { refused: "for another browser" };
-  if (payload.data.to !== issuerOf(env)) return { refused: "sent to another place" };
+  if (payload.output.to !== issuerOf(env)) return { refused: "sent to another place" };
   const now = Date.now();
   if (fields.expires <= now) return { refused: "expired" };
   if (
@@ -407,12 +409,13 @@ async function vouchedIn(
   // once: a repeat cannot insert
   const [, inserted] = await env.DB.batch([
     env.DB.prepare(`delete from statements where expires <= ?1`).bind(Date.now()),
-    env.DB.prepare(
-      `insert into statements (hash, expires) values (?1, ?2) on conflict do nothing`,
-    ).bind(await statementHashOf(envelope.statement), fields.expires),
+    env.DB.prepare(`insert into statements (hash, expires) values (?1, ?2) on conflict do nothing`).bind(
+      await statementHashOf(envelope.statement),
+      fields.expires,
+    ),
   ]);
   if (!inserted?.meta.changes) return { refused: "seen before" };
-  return { user: payload.data.user };
+  return { user: payload.output.user };
 }
 
 const parsedJson = (value: string): unknown => {

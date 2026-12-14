@@ -1,5 +1,5 @@
 import { challengeOf, statementText } from "iterate/signed";
-import { z } from "zod";
+import * as v from "valibot";
 import { AccountFacts } from "./account-facts.ts";
 import { sessionCookie } from "./cookies.ts";
 import { clientOf, TOO_MANY } from "./device/limits.ts";
@@ -21,13 +21,13 @@ where (select count(*) from passkey_challenges
   and (select count(*) from passkey_challenges where created_at > ?3 - ${WINDOW_MS}) < 120
 returning challenge`;
 
-const Answer = z.object({
-  statement: z.string(),
-  credentialId: z.string(),
-  sig: z.string(),
-  authenticatorData: z.string(),
-  clientDataJSON: z.string(),
-  next: z.string().optional(),
+const Answer = v.object({
+  statement: v.string(),
+  credentialId: v.string(),
+  sig: v.string(),
+  authenticatorData: v.string(),
+  clientDataJSON: v.string(),
+  next: v.optional(v.string()),
 });
 
 export async function passkeySignInResponse(env: Env, request: Request): Promise<Response | null> {
@@ -61,9 +61,9 @@ async function challenge(env: Env, request: Request) {
 }
 
 async function finish(env: Env, request: Request) {
-  const answer = Answer.safeParse(await request.json().catch(() => null));
+  const answer = v.safeParse(Answer, await request.json().catch(() => null));
   if (!answer.success) return json({ error: "Send the passkey's answer as JSON." }, 400);
-  const { statement, credentialId, sig, authenticatorData, clientDataJSON, next } = answer.data;
+  const { statement, credentialId, sig, authenticatorData, clientDataJSON, next } = answer.output;
   const spent = await env.DB.prepare(
     "update passkey_challenges set expires_at = 0 where challenge = ?1 and expires_at > ?2 returning challenge",
   )
@@ -85,8 +85,7 @@ async function finish(env: Env, request: Request) {
       "it was added before its address was a member here. Get in by an owner's sign-in link (an owner: by Cloudflare Access), and add a new passkey",
     );
   if (!principal.email || !member) return refused("its address is not a member here");
-  if (!userVerified)
-    return refused("it did not check that it is you, by a PIN, a fingerprint or a face");
+  if (!userVerified) return refused("it did not check that it is you, by a PIN, a fingerprint or a face");
   const user = { id: principal.actor, email: principal.email };
   console.info({ event: "auth.signed-in", method: "passkey", userId: user.id });
   const signer = verified.signer.key;

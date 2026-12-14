@@ -10,8 +10,7 @@
     "iterate": "workspace:*",
     "jose": "catalog:",
     "oauth4webapi": "catalog:",
-    "valibot": "catalog:",
-    "zod": "catalog:"
+    "valibot": "catalog:"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",

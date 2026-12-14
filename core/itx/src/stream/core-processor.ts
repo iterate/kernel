@@ -1,3 +1,4 @@
+import { jsonValue } from "iterate/validation";
 import * as v from "valibot";
 import {
   itxExpressionStepName,
@@ -8,7 +9,6 @@ import {
   print,
 } from "iterate/expression";
 import { jsonEqual, resolveContextPath } from "iterate/lib";
-import { z } from "zod";
 import type {
   EventCopiedFrom,
   StreamEvent,
@@ -306,18 +306,15 @@ export function reduceCoreEventBatch(
   return state;
 }
 
-export function subscriptionRowFromEvent(
-  state: CoreState,
-  event: StreamEvent,
-): Subscription | undefined {
+export function subscriptionRowFromEvent(state: CoreState, event: StreamEvent): Subscription | undefined {
   const payload = (event.payload || {}) as Record<string, unknown>;
   if (payload.target === null) return undefined;
   const name = payload.name as string;
   const consumes = payload.consumes as string[] | undefined;
   const afterOffset = payload.afterOffset as number | undefined;
   const ordered = payload.ordered as false | undefined;
-  const copyTarget = CopyTarget.safeParse(payload.target);
-  const copy = copyTarget.success ? copyTarget.data : undefined;
+  const copyTarget = v.safeParse(CopyTarget, payload.target);
+  const copy = copyTarget.success ? copyTarget.output : undefined;
   const filter = payload.filter as string | undefined;
   const personAppends = payload.personAppends as PersonAppendRule[] | undefined;
   const configuredTarget: ItxExpression = copy
@@ -328,17 +325,11 @@ export function subscriptionRowFromEvent(
     resolveThroughState(state, configuredTarget),
   );
   const { principal, onBehalfOf } = event.source;
-  const personsView =
-    onBehalfOf && !onBehalfOf.run && !onBehalfOf.call ? onBehalfOf : undefined;
+  const personsView = onBehalfOf && !onBehalfOf.run && !onBehalfOf.call ? onBehalfOf : undefined;
   const lender = principal ? event.source : personsView;
   const heldBy =
     lender?.principal &&
-    jsonEqual(configuredTarget, [
-      "itx",
-      "builtins",
-      "rpcStubs",
-      ["get", `subscription:${name}`],
-    ])
+    jsonEqual(configuredTarget, ["itx", "builtins", "rpcStubs", ["get", `subscription:${name}`]])
       ? {
           principal: lender.principal,
           // oxlint-disable-next-line iterate/simple-truthiness-check -- canonical subscription row (serialized to the JSON checkpoint, compared with jsonEqual which counts keys): an absent optional field must stay absent, not `field: undefined`
@@ -568,48 +559,51 @@ export type EventCopy = Pick<StreamEvent, "type" | "payload" | "metadata"> & {
   copiedFrom: EventCopiedFrom;
 };
 
-const CopyTarget = z.strictObject({
-  type: z
-    .string()
-    .min(1)
-    .refine((type) => !type.startsWith("events.iterate.com/itx/"), {
-      error: "a copy is never an `itx/*` event",
-    })
-    .optional(),
-  payload: z.string({ error: "a copy's `payload` is a JSONata expression" }).min(1).optional(),
-  path: z.string().startsWith("/", { error: "a copy's path is absolute" }),
-}) satisfies z.ZodType<EventCopyTarget>;
-const FilterExpression = z
-  .string({ error: "a subscription's `filter` is a JSONata expression" })
-  .min(1)
-  .optional();
+const CopyTarget = v.strictObject({
+  type: v.optional(
+    v.pipe(
+      v.string(),
+      v.minLength(1),
+      v.check((type) => !type.startsWith("events.iterate.com/itx/"), "a copy is never an `itx/*` event"),
+    ),
+  ),
+  payload: v.optional(v.pipe(v.string("a copy's `payload` is a JSONata expression"), v.minLength(1))),
+  path: v.pipe(v.string(), v.startsWith("/", "a copy's path is absolute")),
+}) satisfies v.GenericSchema<unknown, EventCopyTarget>;
+const FilterExpression = v.optional(
+  v.pipe(v.string("a subscription's `filter` is a JSONata expression"), v.minLength(1)),
+);
 
-const PersonAppendType = z
-  .string()
-  .min(1)
-  .max(200)
-  .refine((type) => !type.startsWith("events.iterate.com/itx/"), {
-    error: "a person appends no `itx/*` event",
-  });
+const PersonAppendType = v.pipe(
+  v.string(),
+  v.minLength(1),
+  v.maxLength(200),
+  v.check((type) => !type.startsWith("events.iterate.com/itx/"), "a person appends no `itx/*` event"),
+);
 
-export const PersonAppendRuleSchema = z.union([
+export const PersonAppendRuleSchema = v.union([
   PersonAppendType,
-  z.strictObject({
+  v.strictObject({
     type: PersonAppendType,
-    payload: z
-      .record(z.string(), z.json())
-      .refine((value) => JSON.stringify(value).length <= 2_000, {
-        error: "a personAppends payload match is at most 2000 characters of JSON",
-      }),
+    payload: v.pipe(
+      v.record(v.string(), jsonValue),
+      v.check(
+        (value) => JSON.stringify(value).length <= 2_000,
+        "a personAppends payload match is at most 2000 characters of JSON",
+      ),
+    ),
   }),
 ]);
 
-export const PersonAppends = z
-  .array(PersonAppendRuleSchema, {
-    error: "a row's `personAppends` is a list of event types or `{ type, payload }` rules",
-  })
-  .max(50)
-  .optional();
+export const PersonAppends = v.optional(
+  v.pipe(
+    v.array(
+      PersonAppendRuleSchema,
+      "a row's `personAppends` is a list of event types or `{ type, payload }` rules",
+    ),
+    v.maxLength(50),
+  ),
+);
 
 function normalizeSubscriptionConfigured(input: {
   name: string;
@@ -627,10 +621,10 @@ function normalizeSubscriptionConfigured(input: {
     throw new Error(
       `a subscription's afterOffset is a non-negative integer offset (got ${JSON.stringify(afterOffset)})`,
     );
-  const ordered = z
-    .boolean({ error: "a subscription's `ordered` is a boolean: false for fan-out delivery" })
-    .optional()
-    .parse(input.ordered);
+  const ordered = v.parse(
+    v.optional(v.boolean("a subscription's `ordered` is a boolean: false for fan-out delivery")),
+    input.ordered,
+  );
   // oxlint-disable-next-line iterate/simple-truthiness-check -- a missing key (undefined) is a caller's mistake; null removes the row
   if (input.target === undefined)
     throw new Error(
@@ -638,7 +632,7 @@ function normalizeSubscriptionConfigured(input: {
     );
   const copy =
     input.target && typeof input.target === "object" && !Array.isArray(input.target)
-      ? CopyTarget.parse(input.target)
+      ? v.parse(CopyTarget, input.target)
       : undefined;
   const target: ItxExpression | EventCopyTarget | null = copy
     ? { ...copy, path: resolveContextPath("/", copy.path) }
@@ -647,11 +641,9 @@ function normalizeSubscriptionConfigured(input: {
       ? null
       : normalizedItxExpression(input.target as ItxExpressionInput);
   if (Array.isArray(target) && target[0] !== "itx")
-    throw new Error(
-      `a subscription target must be rooted at "itx" (got ${JSON.stringify(print(target))})`,
-    );
-  const filter = FilterExpression.parse(input.filter);
-  const personAppends = PersonAppends.parse(input.personAppends);
+    throw new Error(`a subscription target must be rooted at "itx" (got ${JSON.stringify(print(target))})`);
+  const filter = v.parse(FilterExpression, input.filter);
+  const personAppends = v.parse(PersonAppends, input.personAppends);
   if (!copy && filter) throw new Error("a subscription's `filter` is for a row with a copy target");
   if (copy && ordered === true) throw new Error("a copy row is `ordered: false`");
   for (const text of [filter, copy?.payload]) if (text) compileEventExpression(text);
@@ -671,14 +663,14 @@ function normalizeSubscriptionConfigured(input: {
   };
 }
 
-const IngressConfigured = z.object({
-  target: z
-    .custom<ItxExpressionInput>((value) => typeof value === "string" || Array.isArray(value))
-    .nullable(),
+const IngressConfigured = v.object({
+  target: v.nullable(
+    v.custom<ItxExpressionInput>((value) => typeof value === "string" || Array.isArray(value)),
+  ),
 });
 
 function normalizeIngressConfigured(input: unknown): { target: ItxExpression | null } {
-  const { target } = IngressConfigured.parse(input);
+  const { target } = v.parse(IngressConfigured, input);
   // oxlint-disable-next-line iterate/simple-truthiness-check -- null disables ingress; an empty expression must be rejected by the codec
   if (target === null) return { target: null };
   const expression = normalizedItxExpression(target);
@@ -703,23 +695,28 @@ export function normalizeControlEvent(event: StreamEventInput, ownPath: string):
   if (STREAM_RECORD_TYPES.has(event.type))
     throw new Error(`${event.type} is the platform's own record: it cannot be appended`);
   if (event.type === "events.iterate.com/itx/paused") {
-    z.strictObject({ reason: z.string().optional() }).optional().parse(event.payload);
+    v.parse(v.optional(v.strictObject({ reason: v.optional(v.string()) })), event.payload);
     return event;
   }
   if (event.type === "events.iterate.com/itx/resumed") {
-    z.strictObject({}).optional().parse(event.payload);
+    v.parse(v.optional(v.strictObject({})), event.payload);
     return event;
   }
   if (event.type === "events.iterate.com/itx/subscription-delivery-resumed") {
-    z.strictObject({
-      name: z.string().transform(parseSubscriptionName),
-      afterOffset: z.number().int().nonnegative().optional(),
-      offset: z.number().int().positive().optional(),
-    })
-      .refine((payload) => payload.afterOffset === undefined || payload.offset === undefined, {
-        message: "a resume seeks (afterOffset) or delivers one event again (offset), not both",
-      })
-      .parse(event.payload);
+    v.parse(
+      v.pipe(
+        v.strictObject({
+          name: v.pipe(v.string(), v.transform(parseSubscriptionName)),
+          afterOffset: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(0))),
+          offset: v.optional(v.pipe(v.number(), v.safeInteger(), v.gtValue(0))),
+        }),
+        v.check(
+          (payload) => payload.afterOffset === undefined || payload.offset === undefined,
+          "a resume seeks (afterOffset) or delivers one event again (offset), not both",
+        ),
+      ),
+      event.payload,
+    );
     return event;
   }
   if (event.type === "events.iterate.com/itx/ingress-configured") {
@@ -728,12 +725,12 @@ export function normalizeControlEvent(event: StreamEventInput, ownPath: string):
   }
   if (event.type === "events.iterate.com/itx/fetch-route-configured") {
     if (event.ephemeral) throw new Error("a fetch route must be durable");
-    return { ...event, payload: FetchRouteConfiguredPayload.parse(event.payload) };
+    return { ...event, payload: v.parse(FetchRouteConfiguredPayload, event.payload) };
   }
   if (String(event.type).startsWith("events.iterate.com/itx/schedule-")) {
     if (event.ephemeral) throw new Error("scheduled append control events must be durable");
     if (event.type === "events.iterate.com/itx/schedule-set") {
-      const payload = ScheduledAppendInput.parse(event.payload);
+      const payload = v.parse(ScheduledAppendInput, event.payload);
       return {
         ...event,
         payload: {
@@ -743,12 +740,12 @@ export function normalizeControlEvent(event: StreamEventInput, ownPath: string):
       };
     }
     if (event.type === "events.iterate.com/itx/schedule-cancelled")
-      return { ...event, payload: ScheduledAppendCancelled.parse(event.payload) };
+      return { ...event, payload: v.parse(ScheduledAppendCancelled, event.payload) };
     if (
       event.type === "events.iterate.com/itx/schedule-fired" ||
       event.type === "events.iterate.com/itx/schedule-failed"
     )
-      return { ...event, payload: ScheduledAppendSettled.parse(event.payload) };
+      return { ...event, payload: v.parse(ScheduledAppendSettled, event.payload) };
     throw new Error(`unknown scheduled append control event: ${event.type}`);
   }
   if (event.type === "events.iterate.com/itx/run-requested") {

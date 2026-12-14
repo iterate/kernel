@@ -234,8 +234,8 @@ export class ActsGate extends DurableObject<Env> {
     if (!proposal || !isSecretRule(proposal.rule) || proposal.rule.secret !== secret)
       return { facts: [] };
     const { secret: _path, ...proposed } = proposal.rule;
-    const signed = ApprovalRule.safeParse(rule);
-    if (!signed.success || JSON.stringify(signed.data) !== JSON.stringify(proposed))
+    const signed = v.safeParse(ApprovalRule, rule);
+    if (!signed.success || JSON.stringify(signed.output) !== JSON.stringify(proposed))
       return { facts: [] };
     this.ctx.storage.kv.delete(`proposed:${id}`);
     return {
@@ -349,9 +349,7 @@ export class ActsGate extends DurableObject<Env> {
 
   // a rule stored for anything but mail (a verb's, from before the gate held mail alone) is no rule
   #rules(): ActRule[] {
-    return (this.ctx.storage.kv.get<ActRule[]>("rules") ?? []).filter(
-      (rule) => rule.verb === EMAIL_SEND,
-    );
+    return (this.ctx.storage.kv.get<ActRule[]>("rules") ?? []).filter((rule) => rule.verb === EMAIL_SEND);
   }
 
   #setRules(rules: ActRule[]) {
@@ -436,9 +434,9 @@ function proposedRuleOf(given: unknown): ActRule | ProposedSecretRule {
   if (typeof secret !== "string" || !SECRET_PATH.test(secret))
     throw codedError("INVALID_INPUT", "a rule for a secret names it as /secrets/<name>");
   fields.delete("secret");
-  const rule = ApprovalRule.safeParse(Object.fromEntries(fields));
-  if (!rule.success) throw codedError("INVALID_INPUT", problemsOf(rule.error));
-  return { secret, ...rule.data };
+  const rule = v.safeParse(ApprovalRule, Object.fromEntries(fields));
+  if (!rule.success) throw codedError("INVALID_INPUT", problemsOf(rule));
+  return { secret, ...rule.output };
 }
 
 const problemsOf = (error: { issues: { message: string }[] }) =>

@@ -2,45 +2,43 @@ import { exports } from "cloudflare:workers";
 import { DurableObjectNameCodec, type ItxHostRootContext } from "core-itx";
 import { requestWithOwnedBody } from "core-itx/request-body";
 import type { ContainerRootApi } from "iterate/api";
-import { z } from "zod";
+import * as v from "valibot";
 import { SANDBOX_PORT_HEADER, type SandboxContainer } from "./container.ts";
 
-const SandboxInstance = z.union([
-  z.enum(["lite", "standard-1", "standard-2", "standard-3", "standard-4"]),
-  z.object({
-    vcpu: z.number().positive(),
-    memoryMib: z.number().positive(),
-    diskMb: z.number().positive(),
+const SandboxInstance = v.union([
+  v.picklist(["lite", "standard-1", "standard-2", "standard-3", "standard-4"]),
+  v.object({
+    vcpu: v.pipe(v.number(), v.finite(), v.gtValue(0)),
+    memoryMib: v.pipe(v.number(), v.finite(), v.gtValue(0)),
+    diskMb: v.pipe(v.number(), v.finite(), v.gtValue(0)),
   }),
 ]);
 
 export const CONTAINER_ROOT_DESCRIPTION =
   "A Linux container scoped to the calling context: `container.start(options?)` · `stop(reason?)` · `destroy(reason?)` · `erase()` · `exec(argv, options?)` · `invoke(steps)` · `snapshotContainer(options?)` · `defaults(env)` · `imageOf(name?)` · `usedAt()` · `portOpen(port)` · `getTcpPort(port).fetch(request)`.";
 
-const Port = z.number().int().min(1).max(65535);
-const StartOptions = z
-  .object({
-    image: z.string().min(1).optional(),
-    containerSnapshot: z.object({ id: z.string().min(1) }).optional(),
-    entrypoint: z.array(z.string()).min(1).optional(),
-    env: z.record(z.string(), z.string()).optional(),
-    instance: SandboxInstance.optional(),
-    labels: z.record(z.string(), z.string()).optional(),
-    callbackFacet: z.string().min(1).optional(),
-  })
-  .strict();
-const ExecOptions = z.object({
-  cwd: z.string().min(1).optional(),
-  env: z.record(z.string(), z.string()).optional(),
-  user: z.string().min(1).optional(),
-  stdin: z.union([z.string(), z.instanceof(Uint8Array)]).optional(),
-  timeoutMs: z.number().int().positive().optional(),
+const Port = v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(65535));
+const StartOptions = v.strictObject({
+  image: v.optional(v.pipe(v.string(), v.minLength(1))),
+  containerSnapshot: v.optional(v.object({ id: v.pipe(v.string(), v.minLength(1)) })),
+  entrypoint: v.optional(v.pipe(v.array(v.string()), v.minLength(1))),
+  env: v.optional(v.record(v.string(), v.string())),
+  instance: v.optional(SandboxInstance),
+  labels: v.optional(v.record(v.string(), v.string())),
+  callbackFacet: v.optional(v.pipe(v.string(), v.minLength(1))),
 });
-const Command = z.array(z.string()).min(1);
-const Steps = z.array(z.union([z.string(), z.tuple([z.string()]).rest(z.unknown())]));
-const SnapshotOptions = z.object({ name: z.string().min(1).optional() });
-const EnvRecord = z.record(z.string(), z.string());
-const RequestValue = z.custom<Request>((value) => value instanceof Request);
+const ExecOptions = v.object({
+  cwd: v.optional(v.pipe(v.string(), v.minLength(1))),
+  env: v.optional(v.record(v.string(), v.string())),
+  user: v.optional(v.pipe(v.string(), v.minLength(1))),
+  stdin: v.optional(v.union([v.string(), v.instance(Uint8Array)])),
+  timeoutMs: v.optional(v.pipe(v.number(), v.safeInteger(), v.gtValue(0))),
+});
+const Command = v.pipe(v.array(v.string()), v.minLength(1));
+const Steps = v.array(v.union([v.string(), v.tupleWithRest([v.string()], v.unknown())]));
+const SnapshotOptions = v.object({ name: v.optional(v.pipe(v.string(), v.minLength(1))) });
+const EnvRecord = v.record(v.string(), v.string());
+const RequestValue = v.custom<Request>((value) => value instanceof Request);
 const textEncoder = new TextEncoder();
 
 function containerStubAt(path: string): DurableObjectStub<SandboxContainer> {
@@ -53,38 +51,31 @@ function containerStubAt(path: string): DurableObjectStub<SandboxContainer> {
 export function containerRoot(scope: ItxHostRootContext): ContainerRootApi {
   const stub = () => containerStubAt(scope.path);
   return {
-    start: (options) => stub().begin(StartOptions.parse(options ?? {})),
-    stop: (reason) => stub().destroy(reason === undefined ? undefined : z.string().parse(reason)),
-    destroy: (reason) =>
-      stub().destroy(reason === undefined ? undefined : z.string().parse(reason)),
+    start: (options) => stub().begin(v.parse(StartOptions, options ?? {})),
+    stop: (reason) => stub().destroy(reason === undefined ? undefined : v.parse(v.string(), reason)),
+    destroy: (reason) => stub().destroy(reason === undefined ? undefined : v.parse(v.string(), reason)),
     erase: () => stub().erase(),
     exec: (command, options) => {
-      const argv = Command.parse(command);
-      const { stdin, ...rest } = ExecOptions.parse(options ?? {});
+      const argv = v.parse(Command, command);
+      const { stdin, ...rest } = v.parse(ExecOptions, options ?? {});
       return stub().exec(argv, {
         ...rest,
-        stdin: stdin
-          ? typeof stdin === "string"
-            ? textEncoder.encode(stdin)
-            : stdin
-          : undefined,
+        stdin: stdin ? (typeof stdin === "string" ? textEncoder.encode(stdin) : stdin) : undefined,
       });
     },
     invoke: (steps) =>
-      (stub() as unknown as { invoke(steps: unknown): Promise<unknown> }).invoke(
-        Steps.parse(steps),
-      ),
-    snapshotContainer: (options) =>
-      stub().snapshotContainer(SnapshotOptions.parse(options ?? {})),
-    defaults: (env) => stub().defaults(EnvRecord.parse(env)),
-    imageOf: (name) => stub().imageOf(name === undefined ? undefined : z.string().min(1).parse(name)),
+      (stub() as unknown as { invoke(steps: unknown): Promise<unknown> }).invoke(v.parse(Steps, steps)),
+    snapshotContainer: (options) => stub().snapshotContainer(v.parse(SnapshotOptions, options ?? {})),
+    defaults: (env) => stub().defaults(v.parse(EnvRecord, env)),
+    imageOf: (name) =>
+      stub().imageOf(name === undefined ? undefined : v.parse(v.pipe(v.string(), v.minLength(1)), name)),
     usedAt: () => stub().usedAt(),
-    portOpen: (port) => stub().portOpen(Port.parse(port)),
+    portOpen: (port) => stub().portOpen(v.parse(Port, port)),
     getTcpPort: (port) => {
-      const targetPort = Port.parse(port);
+      const targetPort = v.parse(Port, port);
       return {
         fetch: (request: Request) => {
-          const parsed = RequestValue.parse(request);
+          const parsed = v.parse(RequestValue, request);
           const headers = new Headers(parsed.headers);
           headers.set(SANDBOX_PORT_HEADER, String(targetPort));
           const owned = requestWithOwnedBody(parsed, `port ${targetPort} of ${scope.path}`);

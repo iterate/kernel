@@ -4,7 +4,7 @@
 // (./store-query.ts) runs on the Analytics SQL binding with no token; one over the telemetry
 // tables (./query.ts) needs the stack's token.
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { z } from "zod";
+import * as v from "valibot";
 import { isTelemetryDatasetQuery } from "iterate/api";
 import { codedError, errorCode } from "iterate/lib";
 import type { TelemetryService } from "iterate/workers";
@@ -102,7 +102,7 @@ export class Telemetry extends WorkerEntrypoint<Env> implements TelemetryService
   }
 
   async writeMetrics(points: Parameters<TelemetryService["writeMetrics"]>[0]) {
-    for (const point of MetricPoints.parse(points)) this.env.METRICS.writeDataPoint(point);
+    for (const point of v.parse(MetricPoints, points)) this.env.METRICS.writeDataPoint(point);
   }
 
   /** The binding reads the whole account: `run` holds the cut to the mind's own rows. Cloudflare's
@@ -132,9 +132,9 @@ export class Telemetry extends WorkerEntrypoint<Env> implements TelemetryService
       },
     );
     const text = await boundedText(response);
-    const body = BasinAnswer.safeParse(jsonOrUndefined(text));
-    if (response.ok && body.data?.result) return body.data.result.rows;
-    throw tablesError(response.status, body.data?.errors?.[0]?.code, text);
+    const body = v.safeParse(BasinAnswer, jsonOrUndefined(text));
+    if (response.ok && body.success && body.output.result) return body.output.result.rows;
+    throw tablesError(response.status, (body.success ? body.output : undefined)?.errors?.[0]?.code, text);
   }
 }
 
@@ -182,7 +182,7 @@ const STORE_REFUSALS: [RegExp, string][] = [
  *  INVALID_INPUT; a failure that may pass asked again keeps workerd's `retryable` stamp, so the
  *  hop reads it as the platform's (iterate/lib `failureKind`). */
 function storeError(error: unknown): Error {
-  const { retryable, message } = StoreError.parse(error instanceof Object ? error : {});
+  const { retryable, message } = v.parse(StoreError, error instanceof Object ? error : {});
   const code = cloudflareCodeOf(error);
   const coded = code === undefined ? "" : ` (Cloudflare's code ${code})`;
   const said = saidBy("Cloudflare's Analytics SQL", message || "");
@@ -259,8 +259,10 @@ function tablesError(status: number, code: number | undefined, text = ""): Error
 /** The messages of R2 SQL's answer when it is JSON with `errors` that hold one each, else the
  *  whole body as it came. */
 function tablesWords(text: string): string {
-  const body = BasinAnswer.safeParse(jsonOrUndefined(text));
-  const messages = (body.data?.errors || []).flatMap(({ message }) => (message ? [message] : []));
+  const body = v.safeParse(BasinAnswer, jsonOrUndefined(text));
+  const messages = ((body.success ? body.output : undefined)?.errors || []).flatMap(({ message }) =>
+    message ? [message] : [],
+  );
   return messages.length > 0 ? messages.join("; ") : text;
 }
 
@@ -274,9 +276,9 @@ function saidBy(who: string, words: string): string {
   return `. ${who} said: ${cut}`;
 }
 
-const StoreError = z.object({
-  retryable: z.boolean().optional().catch(undefined),
-  message: z.string().optional().catch(undefined),
+const StoreError = v.object({
+  retryable: v.fallback(v.optional(v.boolean()), undefined),
+  message: v.fallback(v.optional(v.string()), undefined),
 });
 
 /** Cloudflare's numeric error code on an error, when it has one. */
@@ -286,25 +288,25 @@ function cloudflareCodeOf(error: unknown): number | undefined {
 }
 
 // at most what one Analytics Engine data point takes
-const MetricPoints = z.array(
-  z.object({
-    indexes: z.array(z.string().max(96)).max(1).optional(),
-    blobs: z.array(z.string()).max(20).optional(),
-    doubles: z.array(z.number()).max(20).optional(),
+const MetricPoints = v.array(
+  v.object({
+    indexes: v.optional(v.pipe(v.array(v.pipe(v.string(), v.maxLength(96))), v.maxLength(1))),
+    blobs: v.optional(v.pipe(v.array(v.string()), v.maxLength(20))),
+    doubles: v.optional(v.pipe(v.array(v.pipe(v.number(), v.finite())), v.maxLength(20))),
   }),
 );
 
-const BasinAnswer = z.object({
+const BasinAnswer = v.object({
   // a refusal answers `"result": null` (met live, 4 Dec 2026)
-  result: z.object({ rows: z.array(z.record(z.string(), z.unknown())) }).nullish(),
-  errors: z
-    .array(
-      z.object({
-        code: z.number().optional().catch(undefined),
-        message: z.string().optional().catch(undefined),
+  result: v.nullish(v.object({ rows: v.array(v.record(v.string(), v.unknown())) })),
+  errors: v.optional(
+    v.array(
+      v.object({
+        code: v.fallback(v.optional(v.pipe(v.number(), v.finite())), undefined),
+        message: v.fallback(v.optional(v.string()), undefined),
       }),
-    )
-    .optional(),
+    ),
+  ),
 });
 
 function jsonOrUndefined(text: string): unknown {

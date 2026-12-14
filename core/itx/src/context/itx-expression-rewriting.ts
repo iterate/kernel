@@ -1,3 +1,4 @@
+import * as v from "valibot";
 import {
   codedError,
   errorCode,
@@ -668,12 +669,9 @@ function admitWorkerName(name: ItxExpression): void {
   }
 }
 
-export function admitLoadedCodeRow(
-  event: { type: string; payload?: unknown },
-  landsAt: string,
-): void {
+export function admitLoadedCodeRow(event: { type: string; payload?: unknown }, landsAt: string): void {
   if (event.type === "events.iterate.com/itx/schedule-set") {
-    for (const occurrence of ScheduledAppendInput.parse(event.payload).events)
+    for (const occurrence of v.parse(ScheduledAppendInput, event.payload).events)
       admitLoadedCodeRow(occurrence, landsAt);
     return;
   }

@@ -1,5 +1,5 @@
 import { base64url, fromBase64url, keyIdOf } from "iterate/signed";
-import { z } from "zod";
+import * as v from "valibot";
 import { AccountFacts } from "./account-facts.ts";
 import { isOwner } from "./config.ts";
 import { cookieClaimsOf, cookieOf, newSessionId, sessionCookie, userAgentOf } from "./cookies.ts";
@@ -20,8 +20,8 @@ export const ENROLMENT_MS = 24 * 3600_000;
 
 export const RECOVERY_COMMAND = "recovery-command";
 
-const Proof = z.enum(["cloudflare-access", "member-link", "recovery-link"]);
-type Proof = z.infer<typeof Proof>;
+const Proof = v.picklist(["cloudflare-access", "member-link", "recovery-link"]);
+type Proof = v.InferOutput<typeof Proof>;
 const PROOF_METHODS = `(${Proof.options.map((proof) => `'${proof}'`).join(", ")})`;
 
 const CHALLENGE_SECONDS = 5 * 60;
@@ -83,8 +83,7 @@ export async function enrolmentCookie(
     .bind(session, user.id, proof, userAgentOf(request), now, now + ENROLMENT_MS)
     .first();
   // a passkey was recorded since the check above: the words for it are that check's
-  if (!made)
-    return { refused: (await proofRefusal(env, email, proof)) || "Sign in with the passkey." };
+  if (!made) return { refused: (await proofRefusal(env, email, proof)) || "Sign in with the passkey." };
   console.info({ event: "auth.signed-in", method: proof, userId: user.id });
   const facts = new AccountFacts();
   facts.add(user.id, {
@@ -104,8 +103,8 @@ async function enrolmentOf(env: Env, request: Request) {
   )
     .bind(claims.session, claims.userId, Date.now())
     .first<{ method: string }>();
-  const proof = Proof.safeParse(row?.method);
-  if (!proof.success || (await proofRefusal(env, claims.email, proof.data))) return null;
+  const proof = v.safeParse(Proof, row?.method);
+  if (!proof.success || (await proofRefusal(env, claims.email, proof.output))) return null;
   return { id: claims.session, userId: claims.userId, email: claims.email };
 }
 
@@ -193,23 +192,24 @@ form.addEventListener("submit", async (event) => {
   }
 });`;
 
-const FirstPasskey = z.object({
-  label: z.string().max(100).optional(),
-  publicKey: z.string(),
-  credentialId: z.string(),
-  clientDataJSON: z.string(),
-  next: z.string().optional(),
+const FirstPasskey = v.object({
+  label: v.optional(v.pipe(v.string(), v.maxLength(100))),
+  publicKey: v.string(),
+  credentialId: v.string(),
+  clientDataJSON: v.string(),
+  next: v.optional(v.string()),
 });
-const ClientData = z.object({ type: z.string(), origin: z.string(), challenge: z.string() });
+const ClientData = v.object({ type: v.string(), origin: v.string(), challenge: v.string() });
 
 async function firstPasskeyAdded(
   env: Env,
   request: Request,
   session: { id: string; userId: string; email: string },
 ): Promise<Response> {
-  const input = FirstPasskey.safeParse(await request.json().catch(() => null));
-  const clientData = ClientData.safeParse(
-    input.success ? clientDataOf(input.data.clientDataJSON) : null,
+  const input = v.safeParse(FirstPasskey, await request.json().catch(() => null));
+  const clientData = v.safeParse(
+    ClientData,
+    input.success ? clientDataOf(input.output.clientDataJSON) : null,
   );
   if (!input.success || !clientData.success)
     return json(
@@ -219,17 +219,17 @@ async function firstPasskeyAdded(
       },
       400,
     );
-  if (clientData.data.type !== "webauthn.create" || clientData.data.origin !== issuerOf(env))
+  if (clientData.output.type !== "webauthn.create" || clientData.output.origin !== issuerOf(env))
     return json({ error: "This is not a passkey made on this page." }, 403);
-  const challengeKey = `${CHALLENGE_KEY_PREFIX}${clientData.data.challenge}`;
+  const challengeKey = `${CHALLENGE_KEY_PREFIX}${clientData.output.challenge}`;
   if ((await env.OAUTH_KV.get(challengeKey)) !== session.userId)
     return json({ error: "This page expired. Reload it and try again." }, 403);
   await env.OAUTH_KV.delete(challengeKey);
-  const { publicKey, credentialId } = input.data;
+  const { publicKey, credentialId } = input.output;
   const key = await passkeyIdOf(env, publicKey);
   if (!key) return json({ error: "This passkey's key is not a P-256 key." }, 400);
   const at = Date.now();
-  const label = input.data.label?.trim() || `Passkey, ${new Date(at).toISOString().slice(0, 10)}`;
+  const label = input.output.label?.trim() || `Passkey, ${new Date(at).toISOString().slice(0, 10)}`;
   const [added, ended, revoked] = await env.DB.batch<{ id: string; label: string }>([
     env.DB.prepare(
       `insert into keys
@@ -281,7 +281,7 @@ async function firstPasskeyAdded(
       {
         key,
         label,
-        next: explicitFirstPasskeyNext(input.data.next || null, env) || homepageOf(env),
+        next: explicitFirstPasskeyNext(input.output.next || null, env) || homepageOf(env),
       },
       200,
       headers,
@@ -315,14 +315,14 @@ async function passkeyIdOf(env: Env, publicKey: string): Promise<string | null> 
 }
 
 async function linkSpent(env: Env, request: Request): Promise<Response> {
-  const body = z.object({ ticket: z.string() }).safeParse(await request.json().catch(() => null));
+  const body = v.safeParse(v.object({ ticket: v.string() }), await request.json().catch(() => null));
   const row = body.success
     ? await env.DB.prepare(
         `update member_tickets set spent_at = ?2
          where hash = ?1 and spent_at is null and expires_at > ?2
          returning email, made_by as madeBy`,
       )
-        .bind(await sha256Hex(body.data.ticket), Date.now())
+        .bind(await sha256Hex(body.output.ticket), Date.now())
         .first<{ email: string; madeBy: string }>()
     : null;
   const opened = row

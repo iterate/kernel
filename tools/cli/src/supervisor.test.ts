@@ -1,3 +1,4 @@
+import * as v from "valibot";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -50,11 +51,11 @@ describe("schemas and validation", () => {
     expect(parseDuration("2w")).toBeNull();
     expect(parseDuration("")).toBeNull();
 
-    expect(Service.parse({ argv: [NODE, "-v"] })).toEqual({ argv: [NODE, "-v"] });
-    expect(Service.safeParse({ argv: [] }).success).toBe(false);
-    expect(Service.safeParse({ argv: [""] }).success).toBe(false);
+    expect(v.parse(Service, { argv: [NODE, "-v"] })).toEqual({ argv: [NODE, "-v"] });
+    expect(v.safeParse(Service, { argv: [] }).success).toBe(false);
+    expect(v.safeParse(Service, { argv: [""] }).success).toBe(false);
 
-    const parsedJob = Job.parse({
+    const parsedJob = v.parse(Job, {
       argv: [NODE, "-v"],
       env: { FOO: "bar" },
       every: "2m",
@@ -64,8 +65,8 @@ describe("schemas and validation", () => {
       timeout: "30s",
     });
     expect(parsedJob.every).toBe("2m");
-    expect(Job.safeParse({ argv: [NODE], every: "0m" }).success).toBe(false);
-    expect(Job.safeParse({ argv: [NODE], timeout: "bad" }).success).toBe(false);
+    expect(v.safeParse(Job, { argv: [NODE], every: "0m" }).success).toBe(false);
+    expect(v.safeParse(Job, { argv: [NODE], timeout: "bad" }).success).toBe(false);
   });
 
   test("rejects unsafe names and duplicate service/job names without disturbing running state", async () => {

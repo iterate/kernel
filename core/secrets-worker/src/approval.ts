@@ -1,63 +1,63 @@
 import type { VaultAnswerKind } from "iterate/secret-placeholder";
-import { z } from "zod";
+import * as v from "valibot";
 
-export const ApprovalRule = z
-  .object({
-    methods: z
-      .array(
-        z.string().regex(/^[A-Za-z]+$/, "a method is a word, such as POST"),
-      )
-      .min(1, "name the methods that wait"),
-    hosts: z
-      .array(
-        z
-          .string()
-          .regex(
-            /^[A-Za-z0-9.-]+$/,
-            "a host is a hostname, such as gmail.googleapis.com",
-          ),
-      )
-      .min(1, "name the hosts that wait"),
-    jsonStrings: z
-      .array(
-        z
-          .string()
-          .regex(
-            /^[^\s,]{1,200}$/,
-            "a string of the body is 1 to 200 characters with no space or comma, such as EmailSubmission/set",
-          ),
-      )
-      .max(20, "name 20 strings of the body at most")
-      .optional()
-      .refine(
-        (strings) => (strings || []).every((string) => comparable(string)),
-        {
-          error:
-            "a string of the body has a letter, a digit or a sign that is seen",
-        },
+export const ApprovalRule = v.pipe(
+  v.strictObject({
+    methods: v.pipe(
+      v.array(v.pipe(v.string(), v.regex(/^[A-Za-z]+$/, "a method is a word, such as POST"))),
+      v.minLength(1, "name the methods that wait"),
+    ),
+    hosts: v.pipe(
+      v.array(
+        v.pipe(v.string(), v.regex(/^[A-Za-z0-9.-]+$/, "a host is a hostname, such as gmail.googleapis.com")),
       ),
-    freePaths: z
-      .array(
-        z
-          .string()
-          .regex(
-            /^(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9._~-]+)+\/?$/,
-            "a path that never waits starts with /, in letters, digits and . _ ~ -: /jmap/upload/ for every path under it, /gmail/v1/users/me/drafts for that path alone",
+      v.minLength(1, "name the hosts that wait"),
+    ),
+    jsonStrings: v.pipe(
+      v.optional(
+        v.pipe(
+          v.array(
+            v.pipe(
+              v.string(),
+              v.regex(
+                /^[^\s,]{1,200}$/,
+                "a string of the body is 1 to 200 characters with no space or comma, such as EmailSubmission/set",
+              ),
+            ),
           ),
-      )
-      .max(10, "name 10 paths that never wait at most")
-      .optional(),
-  })
-  .strict()
-  .transform(({ methods, hosts, jsonStrings, freePaths }) => ({
+          v.maxLength(20, "name 20 strings of the body at most"),
+        ),
+      ),
+      v.check(
+        (strings) => (strings || []).every((string) => comparable(string)),
+        "a string of the body has a letter, a digit or a sign that is seen",
+      ),
+    ),
+    freePaths: v.optional(
+      v.pipe(
+        v.array(
+          v.pipe(
+            v.string(),
+            v.regex(
+              /^(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9._~-]+)+\/?$/,
+              "a path that never waits starts with /, in letters, digits and . _ ~ -: /jmap/upload/ for every path under it, /gmail/v1/users/me/drafts for that path alone",
+            ),
+          ),
+        ),
+        v.maxLength(10, "name 10 paths that never wait at most"),
+      ),
+    ),
+  }),
+  v.transform(({ methods, hosts, jsonStrings, freePaths }) => ({
     methods: [...new Set(methods.map((method) => method.toUpperCase()))].sort(),
     hosts: [...new Set(hosts.map((host) => host.toLowerCase()))].sort(),
     ...(!!jsonStrings?.length && {
       jsonStrings: [...new Set(jsonStrings)].sort(),
     }),
     ...(!!freePaths?.length && { freePaths: [...new Set(freePaths)].sort() }),
-  }));
-export type ApprovalRule = z.infer<typeof ApprovalRule>;
+  })),
+);
+export type ApprovalRule = v.InferOutput<typeof ApprovalRule>;
 
 export const METHOD_HEADERS = [
   "x-http-method-override",
@@ -220,20 +220,18 @@ export function requestText(request: {
 }
 
 export function heldOfText(text: string) {
-  const { headers, ...held } = HeldText.parse(JSON.parse(text));
+  const { headers, ...held } = v.parse(HeldText, JSON.parse(text));
   return { ...held, headers: new Headers(headers) };
 }
 
 export const fillsOfText = (text: string): HeldFills | undefined =>
   heldOfText(text).fills;
 
-const HeldText = z.object({
-  method: z.string(),
-  url: z.string(),
-  headers: z.array(z.tuple([z.string(), z.string()])),
-  fills: z
-    .object({ fields: z.array(z.string()), version: z.number() })
-    .optional(),
+const HeldText = v.object({
+  method: v.string(),
+  url: v.string(),
+  headers: v.array(v.strictTuple([v.string(), v.string()])),
+  fills: v.optional(v.object({ fields: v.array(v.string()), version: v.pipe(v.number(), v.finite()) })),
 });
 
 export function requestOfText(text: string): Request {

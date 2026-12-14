@@ -1,6 +1,6 @@
 import { publishedMindOf } from "iterate/mind-identity-log";
 import { isMindControlPlaneHostname } from "iterate/signed";
-import { z } from "zod";
+import * as v from "valibot";
 import { AccountFacts } from "./account-facts.ts";
 import {
   clearVouchIntentCookie,
@@ -82,8 +82,7 @@ async function asked(
   const ask = askOf(parameters);
   if (!ask) return errorPage("This link is incomplete. Start again from the app.", 400);
   const own = configOf(env);
-  if (ask.for === own.controlPlaneHostname)
-    return errorPage("A mind does not sign in to itself.", 400);
+  if (ask.for === own.controlPlaneHostname) return errorPage("A mind does not sign in to itself.", 400);
   const session = await personSessionOf(env, request);
   if (!session)
     return new Response(null, {
@@ -98,10 +97,7 @@ async function asked(
   // A's issuer: the first hostname of its log, where its control plane answers
   const issuer = "why" in published ? undefined : published.current.hostnames[0];
   if ("why" in published || published.expected === own.mindId || !issuer)
-    return errorPage(
-      `${ask.for} serves no other mind's identity, so this mind signs nothing for it.`,
-      400,
-    );
+    return errorPage(`${ask.for} serves no other mind's identity, so this mind signs nothing for it.`, 400);
   const intent = await vouchIntentOf(env, request);
   const intended = intent?.app === ask.app && intent.user === session.userId;
   const melded =
@@ -110,12 +106,7 @@ async function asked(
       .bind(published.expected)
       .first());
   if (!pressed && !melded)
-    return confirmPage(
-      own.controlPlaneHostname,
-      issuer,
-      ask,
-      issuer === ask.for ? await named : null,
-    );
+    return confirmPage(own.controlPlaneHostname, issuer, ask, issuer === ask.for ? await named : null);
   const envelope = await signedByStack(env, {
     mind: published.expected,
     path: "/",
@@ -143,20 +134,23 @@ async function asked(
 
 type Ask = { for: string; app: string; state: string; nonce: string };
 
-const AppNamed = z.object({ host: z.string(), name: z.string().min(1).max(APP_NAME_MAX) });
-type AppNamed = z.infer<typeof AppNamed>;
+const AppNamed = v.object({
+  host: v.string(),
+  name: v.pipe(v.string(), v.minLength(1), v.maxLength(APP_NAME_MAX)),
+});
+type AppNamed = v.InferOutput<typeof AppNamed>;
 
 async function appNamedBy(issuer: string, app: string): Promise<AppNamed | null> {
-  const answer = await fetch(
-    `https://${issuer}${MIND_APP_PATH}?${new URLSearchParams({ host: app })}`,
-    { redirect: "manual", signal: AbortSignal.timeout(APP_CHECK_MS) },
-  ).catch(() => null);
+  const answer = await fetch(`https://${issuer}${MIND_APP_PATH}?${new URLSearchParams({ host: app })}`, {
+    redirect: "manual",
+    signal: AbortSignal.timeout(APP_CHECK_MS),
+  }).catch(() => null);
   if (!answer?.ok) {
     await answer?.body?.cancel();
     return null;
   }
-  const parsed = AppNamed.safeParse(await answer.json().catch(() => null));
-  return parsed.success && parsed.data.host === app ? parsed.data : null;
+  const parsed = v.safeParse(AppNamed, await answer.json().catch(() => null));
+  return parsed.success && parsed.output.host === app ? parsed.output : null;
 }
 
 function askOf(parameters: URLSearchParams): Ask | null {

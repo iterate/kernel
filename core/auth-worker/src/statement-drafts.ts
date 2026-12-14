@@ -4,7 +4,7 @@ import { withFacts } from "iterate/facts";
 import type { MindConfig } from "iterate/mind-config";
 import { base64url, PLATFORM_NAMESPACES, statementHashOf, statementOf } from "iterate/signed";
 import type { AuthService, ProposedBy } from "iterate/workers";
-import { z } from "zod";
+import * as v from "valibot";
 import { configOf, type Env, issuerOf } from "./env.ts";
 import { canonicalPath, honouredNext } from "./key-rules.ts";
 import { meldRuleOf } from "./minds.ts";
@@ -31,49 +31,51 @@ type Draft = {
 };
 
 // iterate/workers `ProposedBy`, as the mind Worker sends it and as the row keeps it.
-const AskedBy = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("member"), email: z.string().optional() }),
-  z.strictObject({ kind: z.literal("person"), email: z.string() }),
-  z.strictObject({ kind: z.literal("guest"), name: z.string() }),
-  z.strictObject({ kind: z.literal("mind"), hostname: z.string() }),
-  z.strictObject({ kind: z.literal("code") }),
-]) satisfies z.ZodType<ProposedBy>;
+const AskedBy = v.variant("kind", [
+  v.strictObject({ kind: v.literal("member"), email: v.optional(v.string()) }),
+  v.strictObject({ kind: v.literal("person"), email: v.string() }),
+  v.strictObject({ kind: v.literal("guest"), name: v.string() }),
+  v.strictObject({ kind: v.literal("mind"), hostname: v.string() }),
+  v.strictObject({ kind: v.literal("code") }),
+]) satisfies v.GenericSchema<unknown, ProposedBy>;
 
 // What an agent proposes comes over RPC from the mind, which may be hostile.
-const Proposal = z.object({
-  path: z
-    .string()
-    .refine(canonicalPath, "name the context by its own path: no empty, . or .. segment"),
-  type: z
-    .string()
-    .min(1, "a statement needs a type")
-    .refine(
+const Proposal = v.object({
+  path: v.pipe(
+    v.string(),
+    v.check(canonicalPath, "name the context by its own path: no empty, . or .. segment"),
+  ),
+  type: v.pipe(
+    v.string(),
+    v.minLength(1, "a statement needs a type"),
+    v.check(
       (type) => !PLATFORM_NAMESPACES.some((name) => type.startsWith(`events.iterate.com/${name}/`)),
       "the type is the platform's own",
     ),
-  payload: z
-    .record(z.string(), z.unknown(), "a payload is a plain object")
-    .default({})
-    .refine(
+  ),
+  payload: v.pipe(
+    v.optional(v.record(v.string(), v.unknown(), "a payload is a plain object"), () => ({})),
+    v.check(
       (payload) => new TextEncoder().encode(JSON.stringify(payload)).length <= MOST_PAYLOAD_BYTES,
       "a payload is at most 64 KiB of JSON",
     ),
-  from: z.string().optional(),
-  by: AskedBy.optional(),
-  signerEmail: z.string().trim().toLowerCase().min(1).optional(),
-  next: z.string().optional(),
+  ),
+  from: v.optional(v.string()),
+  by: v.optional(AskedBy),
+  signerEmail: v.optional(v.pipe(v.string(), v.trim(), v.toLowerCase(), v.minLength(1))),
+  next: v.optional(v.string()),
 });
 
 export async function proposeStatement(
   env: Env,
   input: Parameters<AuthService["proposeStatement"]>[0],
 ): ReturnType<AuthService["proposeStatement"]> {
-  const proposal = Proposal.safeParse(input);
-  if (!proposal.success) throw codedError("INVALID_INPUT", proposal.error.issues[0]!.message);
-  const { type, payload, from, by, signerEmail, next } = proposal.data;
+  const proposal = v.safeParse(Proposal, input);
+  if (!proposal.success) throw codedError("INVALID_INPUT", proposal.issues[0]!.message);
+  const { type, payload, from, by, signerEmail, next } = proposal.output;
   // the named person's own context, in any letter case, is the one path the intake takes for them
   const own = signerEmail && `/people/${signerEmail}`;
-  const path = own && proposal.data.path.toLowerCase() === own ? own : proposal.data.path;
+  const path = own && proposal.output.path.toLowerCase() === own ? own : proposal.output.path;
   const issuer = issuerOf(env);
   // the rule of /keys/enrol's own `next` (./key-rules.ts `honouredNext`), as a whole https URL
   if (next && (!/^https:\/\//.test(next) || !honouredNext(next, configOf(env))))
@@ -176,7 +178,7 @@ function draftPage(env: Env, draft: Draft | null): Response {
     { label: "Context", value: `<code>${text(draft.path)}</code>` },
     { label: "Event type", value: `<code>${text(draft.type)}</code>` },
     // a draft's payload is a plain object: `Proposal` took no other
-    ...payloadRows(z.record(z.string(), z.unknown()).parse(payload)),
+    ...payloadRows(v.parse(v.record(v.string(), v.unknown()), payload)),
   ];
   return page({
     title: "Sign this statement",
@@ -248,7 +250,7 @@ function meaningOf(
 }
 
 function proposerOf(draft: Draft): { subject: string; who: string; help: string } {
-  const by = AskedBy.safeParse(JSON.parse(draft.asked_by || "null"));
+  const by = v.safeParse(AskedBy, JSON.parse(draft.asked_by || "null"));
   const where = draft.asked_from ? placeWords(draft.asked_from) : "";
   const recorded = "Who asked for this signature, as the platform recorded it.";
   const code = {
@@ -259,7 +261,7 @@ function proposerOf(draft: Draft): { subject: string; who: string; help: string 
     subject: "Code",
   };
   if (!by.success) return code;
-  const asker = by.data;
+  const asker = by.output;
   if (asker.kind === "code") return code;
   const who =
     asker.kind === "member"
@@ -323,19 +325,19 @@ form.addEventListener("submit", async (event) => {
   }
 });`;
 
-const Press = z.object({
-  draft: z.string(),
-  statement: z.string(),
-  credentialId: z.string(),
-  sig: z.string(),
-  authenticatorData: z.string(),
-  clientDataJSON: z.string(),
+const Press = v.object({
+  draft: v.string(),
+  statement: v.string(),
+  credentialId: v.string(),
+  sig: v.string(),
+  authenticatorData: v.string(),
+  clientDataJSON: v.string(),
 });
 
 async function pressed(env: Env, request: Request): Promise<Response> {
-  const press = Press.safeParse(await request.json().catch(() => null));
+  const press = v.safeParse(Press, await request.json().catch(() => null));
   if (!press.success) return refused(400, "send the passkey's answer as JSON");
-  const { draft: id, statement: statementText, credentialId, ...signature } = press.data;
+  const { draft: id, statement: statementText, credentialId, ...signature } = press.output;
   const mark = await markOf(id);
   const draft = await openDraft(env, id);
   if (!draft) return refused(404, "this link has ended", mark, LINK_CLOSED);

@@ -1,5 +1,5 @@
 import { RpcTarget } from "capnweb";
-import { z } from "zod";
+import * as v from "valibot";
 import { mindApiUrlOf } from "iterate/mind-api";
 import type { Caller, IterateContextRpcTarget } from "core-itx";
 
@@ -42,18 +42,16 @@ export function ownSessionOf(sandboxPath: string): { path: string; caller: Calle
   return { path: sandboxPath, caller: { principal: null, app: true } };
 }
 
-const Rows = z.array(
-  z.looseObject({
-    match: z.unknown(),
-    target: z.unknown(),
-    context: z.string().optional(),
-  }),
-);
+const Rows = v.array(v.looseObject({
+    match: v.unknown(),
+    target: v.unknown(),
+    context: v.optional(v.string()),
+  }));
 
 export function egressFilterOf(rows: unknown): string | null {
   const filter = requestFilterOf(rows);
   if (filter) return filter;
-  const mask = Rows.parse(rows).find(
+  const mask = v.parse(Rows, rows).find(
     (candidate) => candidate.target === null && candidate.context !== "/",
   );
   if (mask)
@@ -62,9 +60,9 @@ export function egressFilterOf(rows: unknown): string | null {
 }
 
 export function requestFilterOf(rows: unknown): string | null {
-  const parsed = Rows.safeParse(rows);
+  const parsed = v.safeParse(Rows, rows);
   if (!parsed.success) return "its context's rules could not be read";
-  const row = parsed.data.find((candidate) => candidate.match === "itx.fetch");
+  const row = parsed.output.find((candidate) => candidate.match === "itx.fetch");
   if (!row) return "itx.fetch is masked for it";
   if (row.target !== "itx.builtins.fetch" || row.context !== "/")
     return `the mind filters what it sends (the rule for itx.fetch at ${row.context || "its context"})`;

@@ -2,7 +2,7 @@ import { identityKeyIdOf } from "iterate/mind-identity";
 import { type PublishedMind, publishedMindOf } from "iterate/mind-identity-log";
 import type { MindConfig } from "iterate/mind-config";
 import { type Envelope, isMindControlPlaneHostname, isMindId, statementOf } from "iterate/signed";
-import { z } from "zod";
+import * as v from "valibot";
 import { configOf, type Env } from "./env.ts";
 import { canonicalPath } from "./key-rules.ts";
 import type { KnownKey } from "./keys.ts";
@@ -61,8 +61,7 @@ export async function mindKeyOf(
     (sender.id && results.find((meld) => meld.mind === sender.id)) ||
     results.find((meld) => meld.domain === sender.host);
   if (!row) return { refused: `${sender.id || sender.host} is not let in here` };
-  if (row.key && row.key !== envelope.signature.key)
-    return { refused: "the rule names another key" };
+  if (row.key && row.key !== envelope.signature.key) return { refused: "the rule names another key" };
   if (sender.id && row.mind && row.mind !== sender.id) {
     // another id at a hostname that is let in as one mind: shown to the owner when its log proves it
     await refusedAt(env, row, sender.host);
@@ -107,18 +106,14 @@ export async function mindKeyOf(
 }
 
 export async function enrolledHere(env: Env, mind: string): Promise<boolean> {
-  const row = await env.DB.prepare(
-    `select domain, mind, append, key, state from mind_melds where mind = ?1`,
-  )
+  const row = await env.DB.prepare(`select domain, mind, append, key, state from mind_melds where mind = ?1`)
     .bind(mind)
     .first<MeldRow>();
   return !!row && pathsOf(row, mind).includes(`/minds/${mind}/`);
 }
 
 async function keptStateOf(env: Env, mind: string) {
-  const row = await env.DB.prepare(
-    `select state from mind_melds where mind = ?1 and state is not null`,
-  )
+  const row = await env.DB.prepare(`select state from mind_melds where mind = ?1 and state is not null`)
     .bind(mind)
     .first<{ state: string }>();
   // the cast: as in `mindKeyOf`, this Worker wrote it, and `publishedMindOf` checks it again
@@ -126,7 +121,7 @@ async function keptStateOf(env: Env, mind: string) {
 }
 
 function pathsOf(row: MeldRow, mind: string) {
-  const append = z.array(z.string()).parse(JSON.parse(row.append));
+  const append = v.parse(v.array(v.string()), JSON.parse(row.append));
   const as = (from: string, to: string) =>
     append
       .filter((path) => path === from || path.startsWith(`${from}/`))
@@ -197,19 +192,18 @@ function senderOf(envelope: Envelope): { id?: string; host: string } | { refused
   return { refused: "a statement's from is a mind's id, with its hostname as fromHost" };
 }
 
-const MeldRule = z.strictObject({
-  append: z
-    .array(
-      z
-        .string()
-        .refine(
-          (path) => path === "/" || canonicalPath(path.replace(/\/+$/, "")),
-          "a context path",
-        ),
-    )
-    .max(20),
-  name: z.string().refine(isMindControlPlaneHostname, "a mind's control-plane hostname"),
-  key: z.string().min(1).optional(),
+const MeldRule = v.strictObject({
+  append: v.pipe(
+    v.array(
+      v.pipe(
+        v.string(),
+        v.check((path) => path === "/" || canonicalPath(path.replace(/\/+$/, "")), "a context path"),
+      ),
+    ),
+    v.maxLength(20),
+  ),
+  name: v.pipe(v.string(), v.check(isMindControlPlaneHostname, "a mind's control-plane hostname")),
+  key: v.optional(v.pipe(v.string(), v.minLength(1))),
 });
 
 export function meldRuleOf(
@@ -220,14 +214,14 @@ export function meldRuleOf(
   const mind = path.slice("/minds/".length);
   if (!path.startsWith("/minds/") || !isMindId(mind))
     return { refused: "a mind meld is set on /minds/<id>, for another mind's id" };
-  const rule = MeldRule.safeParse(payload);
+  const rule = v.safeParse(MeldRule, payload);
   if (!rule.success)
     return {
       refused: "a mind meld's payload is { append: [at most 20 context paths], name, key? }",
     };
-  if (mind === own.mindId || rule.data.name === own.controlPlaneHostname)
+  if (mind === own.mindId || rule.output.name === own.controlPlaneHostname)
     return { refused: "a mind does not meld with itself" };
-  return { mind, ...rule.data };
+  return { mind, ...rule.output };
 }
 
 export async function configuredMeld(
@@ -281,15 +275,7 @@ export async function configuredMeld(
          configured_by = excluded.configured_by, refused = null, pinned_at = null,
          state = case when mind_melds.mind = excluded.mind then mind_melds.state else excluded.state end
        where excluded.configured_at >= mind_melds.configured_at`,
-    ).bind(
-      name,
-      mind,
-      JSON.stringify(append),
-      key || null,
-      signed.at,
-      signed.by,
-      moving?.state || null,
-    ),
+    ).bind(name, mind, JSON.stringify(append), key || null, signed.at, signed.by, moving?.state || null),
   ]);
   if (!written?.meta.changes)
     return { refused: "a newer rule for this mind, or for this hostname, is in force here" };

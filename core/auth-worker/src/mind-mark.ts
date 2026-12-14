@@ -2,7 +2,7 @@ import { textUpTo } from "./util.ts";
 import { waitUntil } from "cloudflare:workers";
 import { reportIssue } from "iterate/lib";
 import { zoneOf } from "iterate/mind-config";
-import { z } from "zod";
+import * as v from "valibot";
 import { configOf, type Env } from "./env.ts";
 import { honouredNext } from "./key-rules.ts";
 import { text } from "./pages.ts";
@@ -63,16 +63,17 @@ async function read(env: Env, origin: string, last: Kept | null): Promise<Kept> 
       if (answer.status !== 200) return null;
       const profile = await textUpTo(answer, PROFILE_MAX_BYTES);
       if (!profile) return null;
-      const said = z
-        .object({
-          icon: z.string().max(2048).nullable().optional(),
-          home: z.string().max(2048).nullable().optional(),
-        })
-        .safeParse(JSON.parse(profile));
+      const said = v.safeParse(
+        v.object({
+          icon: v.optional(v.nullable(v.pipe(v.string(), v.maxLength(2048)))),
+          home: v.optional(v.nullable(v.pipe(v.string(), v.maxLength(2048)))),
+        }),
+        JSON.parse(profile),
+      );
       return said.success
         ? {
-            icon: said.data.icon ? iconAt(said.data.icon, origin) : null,
-            home: said.data.home ? homeAt(said.data.home, env) : null,
+            icon: said.output.icon ? iconAt(said.output.icon, origin) : null,
+            home: said.output.home ? homeAt(said.output.home, env) : null,
           }
         : null;
     })

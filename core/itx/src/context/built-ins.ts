@@ -1,7 +1,7 @@
 import { codedError, errorCode, jsonEqual } from "iterate/lib";
 import { ITERATE_VISITOR_HEADER } from "iterate/mind-ingress";
 import { isMindControlPlaneHostname, isMindId } from "iterate/signed";
-import { z } from "zod";
+import * as v from "valibot";
 import type { StreamEvent, StreamEventInput } from "iterate/stream/processor";
 import type { Principal } from "iterate/principal";
 import { RUN_DEADLINE_MS } from "iterate/stream/run";
@@ -129,13 +129,10 @@ const _rootsAreTheSameSet: RootsAreTheSameSet = true;
 void _rootsAreTheSameSet;
 
 function reasonOf(reason: unknown, verb: string): string | undefined {
-  const parsed = z.string().max(1000).optional().safeParse(reason);
+  const parsed = v.safeParse(v.optional(v.pipe(v.string(), v.maxLength(1000))), reason);
   if (!parsed.success)
-    throw codedError(
-      "INVALID_INPUT",
-      `${verb}(reason?): a reason is a string of at most 1000 chars`,
-    );
-  return parsed.data;
+    throw codedError("INVALID_INPUT", `${verb}(reason?): a reason is a string of at most 1000 chars`);
+  return parsed.output;
 }
 
 async function assertDeliveryCaller(
@@ -267,7 +264,8 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
         } catch (error) {
           throw refusal(`target: ${error instanceof Error ? error.message : String(error)}`);
         }
-        const parsed = FetchRouteConfiguredPayload.safeParse(
+        const parsed = v.safeParse(
+          FetchRouteConfiguredPayload,
           !route
             ? { fetchRouteName, requestMatcher: null }
             : {
@@ -278,8 +276,8 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
                 priority: route.priority || 0,
               },
         );
-        if (!parsed.success) throw refusal(z.prettifyError(parsed.error));
-        const payload = parsed.data;
+        if (!parsed.success) throw refusal(v.summarize(parsed.issues));
+        const payload = parsed.output;
         const table = deps.fetchRoutes();
         const { configuredOffset: _configuredOffset, ...current } = Object.hasOwn(
           table,
@@ -335,9 +333,9 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
     },
     schedules: {
       ...deps.schedules,
-      get: (key) => deps.schedules.get(ScheduleKey.parse(key)),
+      get: (key) => deps.schedules.get(v.parse(ScheduleKey, key)),
       set: async (input, options) => {
-        const { key, when, events } = ScheduledAppendInput.parse(input);
+        const { key, when, events } = v.parse(ScheduledAppendInput, input);
         const live = deps.schedules.get(key);
         if (
           live &&
@@ -352,18 +350,18 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
           payload: input,
           idempotencyKey: options?.idempotencyKey,
         });
-        return ScheduleReceipt.parse({
+        return v.parse(ScheduleReceipt, {
           key: definition.payload?.key,
           scheduledAtOffset: definition.offset,
         });
       },
       cancel: (schedule) => {
-        const receipt = ScheduleReceipt.safeParse(schedule);
+        const receipt = v.safeParse(ScheduleReceipt, schedule);
         return append({
           type: "events.iterate.com/itx/schedule-cancelled",
           payload: receipt.success
-            ? { key: receipt.data.key, ifScheduledAtOffset: receipt.data.scheduledAtOffset }
-            : { key: ScheduleKey.parse(schedule) },
+            ? { key: receipt.output.key, ifScheduledAtOffset: receipt.output.scheduledAtOffset }
+            : { key: v.parse(ScheduleKey, schedule) },
         });
       },
     },
@@ -582,17 +580,20 @@ export function buildPortableBuiltIns(deps: PortableBuiltInsDeps) {
 
 function signedFetchOptionsOf(more: unknown[]): string | undefined {
   if (more.length === 0 || (more.length === 1 && more[0] === undefined)) return undefined;
-  const options = SignedFetchOptions.safeParse(more);
+  const options = v.safeParse(SignedFetchOptions, more);
   if (!options.success)
     throw codedError(
       "INVALID_INPUT",
       "fetch(request, options?): the method, headers and body go INTO the Request (`new Request(url, { method, headers, body })`); the only option is exactly { signFor: <another mind's id or control-plane hostname> }",
     );
-  return options.data[0].signFor;
+  return options.output[0].signFor;
 }
-const SignedFetchOptions = z.tuple([
-  z.strictObject({
-    signFor: z.string().refine((mind) => isMindId(mind) || isMindControlPlaneHostname(mind)),
+const SignedFetchOptions = v.strictTuple([
+  v.strictObject({
+    signFor: v.pipe(
+      v.string(),
+      v.check((mind) => isMindId(mind) || isMindControlPlaneHostname(mind)),
+    ),
   }),
 ]);
 

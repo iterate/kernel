@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as v from "valibot";
 import { failureKind, retryPlatformFailures, UPSTREAM_ONCE } from "iterate/platform-retry";
 import type {
   CfBrowserApi,
@@ -11,15 +11,15 @@ import type {
 const CDP_TIMEOUT_MS = 30_000;
 const OPEN_PAGE_KEEP_ALIVE_MS = 5 * 60_000;
 
-const CdpMessage = z.object({
-  id: z.number().optional(),
-  method: z.string().optional(),
-  params: z.unknown().optional(),
-  result: z.unknown().optional(),
-  error: z.object({ message: z.string() }).optional(),
+const CdpMessage = v.object({
+  id: v.optional(v.pipe(v.number(), v.finite())),
+  method: v.optional(v.string()),
+  params: v.optional(v.unknown()),
+  result: v.optional(v.unknown()),
+  error: v.optional(v.object({ message: v.string() })),
 });
-const EvaluatedByValue = z.object({ result: z.object({ value: z.unknown().optional() }) });
-const PageFacts = z.object({ url: z.string(), title: z.string() });
+const EvaluatedByValue = v.object({ result: v.object({ value: v.optional(v.unknown()) }) });
+const PageFacts = v.object({ url: v.string(), title: v.string() });
 
 async function unwrapBrowserRunQuickAction(
   action: string,
@@ -148,18 +148,18 @@ async function connect(
   socket.accept();
 
   let nextId = 0;
-  const answers = new Map<number, (message: z.infer<typeof CdpMessage>) => void>();
+  const answers = new Map<number, (message: v.InferOutput<typeof CdpMessage>) => void>();
   const awaited = new Map<string, ((params: unknown) => void)[]>();
   let closed: Error | null = null;
   const closedWaiters = new Set<(error: Error) => void>();
   socket.addEventListener("message", (event) => {
     if (typeof event.data !== "string") return;
-    const message = CdpMessage.safeParse(JSON.parse(event.data));
+    const message = v.safeParse(CdpMessage, JSON.parse(event.data));
     if (!message.success) return;
-    if (message.data.id !== undefined) return answers.get(message.data.id)?.(message.data);
-    if (!message.data.method) return;
-    for (const resolve of awaited.get(message.data.method) ?? []) resolve(message.data.params);
-    awaited.delete(message.data.method);
+    if (message.output.id !== undefined) return answers.get(message.output.id)?.(message.output);
+    if (!message.output.method) return;
+    for (const resolve of awaited.get(message.output.method) ?? []) resolve(message.output.params);
+    awaited.delete(message.output.method);
   });
   socket.addEventListener("close", () => {
     closed = new Error(`Browser Run closed the CDP connection to session ${sessionId}`);
@@ -184,8 +184,7 @@ async function connect(
         closedWaiters.add(reject);
         answers.set(id, (message) => {
           settle();
-          if (message.error)
-            reject(new Error(`Browser Run: ${method} failed: ${message.error.message}`));
+          if (message.error) reject(new Error(`Browser Run: ${method} failed: ${message.error.message}`));
           else resolve(message.result);
         });
         socket.send(JSON.stringify({ id, method, params }));
@@ -224,20 +223,21 @@ async function navigate(
   try {
     await connection.send("Page.enable", {}, timeoutMs);
     const load = connection.event("Page.loadEventFired", timeoutMs);
-    const navigated = z
-      .object({ errorText: z.string().optional() })
-      .parse(await connection.send("Page.navigate", { url }, timeoutMs));
-    if (navigated.errorText)
-      throw new Error(`Browser Run: ${url} did not load: ${navigated.errorText}`);
+    const navigated = v.parse(
+      v.object({ errorText: v.optional(v.string()) }),
+      await connection.send("Page.navigate", { url }, timeoutMs),
+    );
+    if (navigated.errorText) throw new Error(`Browser Run: ${url} did not load: ${navigated.errorText}`);
     const loaded = (await load) !== null;
-    const evaluated = EvaluatedByValue.parse(
+    const evaluated = v.parse(
+      EvaluatedByValue,
       await connection.send(
         "Runtime.evaluate",
         { expression: "({ url: location.href, title: document.title })", returnByValue: true },
         timeoutMs,
       ),
     );
-    const facts = PageFacts.parse(evaluated.result.value);
+    const facts = v.parse(PageFacts, evaluated.result.value);
     return { sessionId, targetId: connection.targetId, ...facts, loaded };
   } finally {
     connection.close();

@@ -1,74 +1,77 @@
-import { z } from "zod";
+import { jsonValue } from "iterate/validation";
+import * as v from "valibot";
 import type { StreamEvent, StreamEventInput } from "iterate/stream/processor";
 
-const keyPart = z.string().min(1);
-const normalizedKey = keyPart
-  .max(200, "normalized schedule key exceeds 200 characters")
-  .refine((value) => !(value in Object.prototype));
-export const ScheduleKey = z
-  .union([keyPart, z.tuple([keyPart, keyPart])])
-  .transform((value) => (typeof value === "string" ? value : JSON.stringify(value)))
-  .pipe(normalizedKey);
-export const ScheduleReceipt = z.object({
+const keyPart = v.pipe(v.string(), v.minLength(1));
+const normalizedKey = v.pipe(
+  keyPart,
+  v.maxLength(200, "normalized schedule key exceeds 200 characters"),
+  v.check((value) => !(value in Object.prototype)),
+);
+export const ScheduleKey = v.pipe(
+  v.union([keyPart, v.strictTuple([keyPart, keyPart])]),
+  v.transform((value) => (typeof value === "string" ? value : JSON.stringify(value))),
+  normalizedKey,
+);
+export const ScheduleReceipt = v.object({
   key: normalizedKey,
-  scheduledAtOffset: z.number().int().positive(),
+  scheduledAtOffset: v.pipe(v.number(), v.safeInteger(), v.gtValue(0)),
 });
-const instant = z.iso
-  .datetime({ offset: true })
-  .refine((value) => Date.parse(value) > 0, "invalid instant");
-const delay = z
-  .number()
-  .int()
-  .min(0)
-  .max(365 * 24 * 60 * 60 * 1000);
+const instant = v.pipe(
+  v.string(),
+  v.isoTimestamp(),
+  v.check((value) => Date.parse(value) > 0, "invalid instant"),
+);
+const delay = v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(365 * 24 * 60 * 60 * 1000));
 const operatorControlEvents = new Set([
   "events.iterate.com/itx/paused",
   "events.iterate.com/itx/resumed",
   "events.iterate.com/itx/subscription-delivery-resumed",
 ]);
-const EventBody = z.strictObject({
-  type: z
-    .string()
-    .min(1)
-    .refine(
-      (value) =>
-        !value.startsWith("events.iterate.com/itx/schedule-") && !operatorControlEvents.has(value),
+const EventBody = v.strictObject({
+  type: v.pipe(
+    v.string(),
+    v.minLength(1),
+    v.check(
+      (value) => !value.startsWith("events.iterate.com/itx/schedule-") && !operatorControlEvents.has(value),
       "scheduling and operator control events cannot be scheduled",
     ),
-  payload: z.record(z.string(), z.json()).optional(),
-  metadata: z.record(z.string(), z.json()).optional(),
+  ),
+  payload: v.optional(v.record(v.string(), jsonValue)),
+  metadata: v.optional(v.record(v.string(), jsonValue)),
 });
 
-export const ScheduledAppendInput = z
-  .strictObject({
+export const ScheduledAppendInput = v.pipe(
+  v.strictObject({
     key: ScheduleKey,
-    when: z.union([
-      z.strictObject({ at: instant }),
-      z.strictObject({ afterMs: delay }),
-      z.strictObject({ afterMs: delay.min(1000), continues: z.literal(true) }),
-      z.strictObject({ everyMs: delay.min(1000) }),
+    when: v.union([
+      v.strictObject({ at: instant }),
+      v.strictObject({ afterMs: delay }),
+      v.strictObject({ afterMs: v.pipe(delay, v.minValue(1000)), continues: v.literal(true) }),
+      v.strictObject({ everyMs: v.pipe(delay, v.minValue(1000)) }),
     ]),
-    events: z.array(EventBody).min(1).max(100),
-  })
-  .refine(
+    events: v.pipe(v.array(EventBody), v.minLength(1), v.maxLength(100)),
+  }),
+  v.check(
     (value) => JSON.stringify(value).length <= 64 * 1024,
     "schedule exceeds 65,536 serialized characters",
-  );
+  ),
+);
 
-export const ScheduledAppendCancelled = z.strictObject({
+export const ScheduledAppendCancelled = v.strictObject({
   key: ScheduleKey,
-  ifScheduledAtOffset: z.number().int().positive().optional(),
+  ifScheduledAtOffset: v.optional(v.pipe(v.number(), v.safeInteger(), v.gtValue(0))),
 });
-export type ScheduledAppendCancelled = z.infer<typeof ScheduledAppendCancelled>;
-export const ScheduledAppendSettled = z.strictObject({
+export type ScheduledAppendCancelled = v.InferOutput<typeof ScheduledAppendCancelled>;
+export const ScheduledAppendSettled = v.strictObject({
   key: ScheduleKey,
-  scheduledAtOffset: z.number().int().positive(),
-  at: instant.optional(),
-  error: z.string().max(2000).optional(),
+  scheduledAtOffset: v.pipe(v.number(), v.safeInteger(), v.gtValue(0)),
+  at: v.optional(instant),
+  error: v.optional(v.pipe(v.string(), v.maxLength(2000))),
 });
-export type ScheduledAppendSettled = z.infer<typeof ScheduledAppendSettled>;
+export type ScheduledAppendSettled = v.InferOutput<typeof ScheduledAppendSettled>;
 
-export type ScheduledAppend = z.output<typeof ScheduledAppendInput> & {
+export type ScheduledAppend = v.InferOutput<typeof ScheduledAppendInput> & {
   nextAt: string;
   scheduledAtOffset: number;
   source?: StreamEventInput["source"];
@@ -82,7 +85,7 @@ export function reduceScheduledAppends(
   if (event.ephemeral) return schedules;
   switch (event.type) {
     case "events.iterate.com/itx/schedule-set": {
-      const input = event.payload as z.output<typeof ScheduledAppendInput>;
+      const input = event.payload as v.InferOutput<typeof ScheduledAppendInput>;
       return {
         ...schedules,
         [input.key]: {
@@ -102,10 +105,7 @@ export function reduceScheduledAppends(
     case "events.iterate.com/itx/schedule-cancelled": {
       const input = event.payload as ScheduledAppendCancelled;
       const row = schedules[input.key];
-      if (
-        !row ||
-        (input.ifScheduledAtOffset && input.ifScheduledAtOffset !== row.scheduledAtOffset)
-      )
+      if (!row || (input.ifScheduledAtOffset && input.ifScheduledAtOffset !== row.scheduledAtOffset))
         return schedules;
       const next = { ...schedules };
       delete next[input.key];
@@ -125,8 +125,7 @@ export function reduceScheduledAppends(
         };
       else if ("everyMs" in row.when) {
         const due = Date.parse(row.nextAt);
-        const ticks =
-          Math.floor(Math.max(0, Date.parse(event.createdAt) - due) / row.when.everyMs) + 1;
+        const ticks = Math.floor(Math.max(0, Date.parse(event.createdAt) - due) / row.when.everyMs) + 1;
         next[input.key] = {
           ...row,
           nextAt: new Date(due + ticks * row.when.everyMs).toISOString(),

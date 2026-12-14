@@ -22,7 +22,6 @@ import {
   type ItxExpression,
   type ItxExpressionInput,
 } from "iterate/expression";
-import { z } from "zod";
 import { causeHeader, newChain, parseCause, type Cause } from "../cause.ts";
 import {
   ITX_APP_HEADER,
@@ -73,9 +72,9 @@ const LenderStampHeader = v.object({
   onBehalfOf: v.optional(OnBehalfOfStamp),
 });
 export function isRowOfLend(event: unknown, rpcStubKey: string): boolean {
-  const row = RowOfLend.safeParse(event);
+  const row = v.safeParse(RowOfLend, event);
   if (!row.success) return false;
-  const { type, payload } = row.data;
+  const { type, payload } = row.output;
   const targets = (expected: ItxExpressionInput) =>
     print(normalizedItxExpression(payload.target)) === print(normalizedItxExpression(expected));
   const stub: ItxExpression = ["itx", "builtins", "rpcStubs", ["get", rpcStubKey]];
@@ -89,7 +88,7 @@ export function isRowOfLend(event: unknown, rpcStubKey: string): boolean {
     return false;
   }
 }
-const ExpressionInput = z.custom<ItxExpressionInput>((value) => {
+const ExpressionInput = v.custom<ItxExpressionInput>((value) => {
   try {
     normalizedItxExpression(value as ItxExpressionInput);
     return true;
@@ -97,18 +96,18 @@ const ExpressionInput = z.custom<ItxExpressionInput>((value) => {
     return false;
   }
 });
-const RowOfLend = z.discriminatedUnion("type", [
-  z.object({
-    type: z.literal("events.iterate.com/itx/rewrite-rule-configured"),
-    payload: z.looseObject({ match: ExpressionInput, target: ExpressionInput }),
+const RowOfLend = v.variant("type", [
+  v.object({
+    type: v.literal("events.iterate.com/itx/rewrite-rule-configured"),
+    payload: v.looseObject({ match: ExpressionInput, target: ExpressionInput }),
   }),
-  z.object({
-    type: z.literal("events.iterate.com/itx/subscription-configured"),
-    payload: z.looseObject({ name: z.string(), target: ExpressionInput }),
+  v.object({
+    type: v.literal("events.iterate.com/itx/subscription-configured"),
+    payload: v.looseObject({ name: v.string(), target: ExpressionInput }),
   }),
-  z.object({
-    type: z.literal("events.iterate.com/itx/fetch-route-configured"),
-    payload: z.looseObject({ target: ExpressionInput }),
+  v.object({
+    type: v.literal("events.iterate.com/itx/fetch-route-configured"),
+    payload: v.looseObject({ target: ExpressionInput }),
   }),
 ]);
 
@@ -691,10 +690,10 @@ export function visitorToken(caller: Caller, secret: string, now: number): Promi
   );
 }
 const VISITOR_TOKEN_MS = 60_000;
-const VisitorClaims = z.object({
-  purpose: z.literal("visitor"),
-  visitor: z.record(z.string(), z.unknown()),
-  expiresAt: z.number(),
+const VisitorClaims = v.object({
+  purpose: v.literal("visitor"),
+  visitor: v.record(v.string(), v.unknown()),
+  expiresAt: v.pipe(v.number(), v.finite()),
 });
 type Visitor = Pick<Caller, "principal" | "grant" | "person" | "mind">;
 
@@ -703,9 +702,9 @@ export async function visitorOfToken(
   secret: string,
   now: number,
 ): Promise<Visitor | undefined> {
-  const claims = VisitorClaims.safeParse(await verifyClaims(token, secret));
-  if (!claims.success || claims.data.expiresAt < now) return undefined;
-  const { principal = null, grant, person, mind } = claims.data.visitor as Partial<Visitor>;
+  const claims = v.safeParse(VisitorClaims, await verifyClaims(token, secret));
+  if (!claims.success || claims.output.expiresAt < now) return undefined;
+  const { principal = null, grant, person, mind } = claims.output.visitor as Partial<Visitor>;
   const headers = new Headers();
   stampCallerHeaders(headers, { principal, grant, person, mind });
   stampedCallerOf(new Request("https://visitor.invalid/", { headers }));

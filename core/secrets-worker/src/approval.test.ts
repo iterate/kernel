@@ -1,3 +1,4 @@
+import * as v from "valibot";
 import { expect, test } from "vitest";
 import {
   ApprovalRule,
@@ -8,7 +9,7 @@ import {
   ruleMatches,
 } from "./approval.ts";
 
-const gmailPost = ApprovalRule.parse({
+const gmailPost = v.parse(ApprovalRule, {
   methods: ["post"],
   hosts: ["Gmail.googleapis.com"],
 });
@@ -45,7 +46,7 @@ test.for([
 });
 
 test("freePaths frees exact paths or subtrees and holds traversal, escapes, queries, and sibling prefixes", () => {
-  const rule = ApprovalRule.parse({
+  const rule = v.parse(ApprovalRule, {
     methods: ["POST"],
     hosts: ["a.com"],
     freePaths: ["/upload/", "/drafts"],
@@ -64,11 +65,13 @@ test("freePaths frees exact paths or subtrees and holds traversal, escapes, quer
     held("/drafts?uploadType=media"),
   ]).toEqual([false, false, true, true, true, true, true, true, true, true]);
   for (const bad of ["/", "", "jmap/upload", "/jmap/../upload/", "/jmap/up%6Coad/", "/jmap/upload?x=1"])
-    expect(ApprovalRule.safeParse({ methods: ["POST"], hosts: ["a.com"], freePaths: [bad] }).success).toBe(false);
+    expect(v.safeParse(ApprovalRule, { methods: ["POST"], hosts: ["a.com"], freePaths: [bad] }).success).toBe(
+      false,
+    );
 });
 
 test("a request counts as every method it names: a POST that a header makes a DELETE is held by a rule for DELETE", () => {
-  const deletes = ApprovalRule.parse({
+  const deletes = v.parse(ApprovalRule, {
     methods: ["DELETE"],
     hosts: ["gmail.googleapis.com"],
   });
@@ -87,18 +90,13 @@ test("a request counts as every method it names: a POST that a header makes a DE
   const url = "https://gmail.googleapis.com/x";
   expect([
     ruleMatches(deletes, post({}), url, null),
-    ruleMatches(
-      deletes,
-      post({ "X-HTTP-Method-Override": "delete" }),
-      url,
-      null,
-    ),
+    ruleMatches(deletes, post({ "X-HTTP-Method-Override": "delete" }), url, null),
     ruleMatches(deletes, post({ "X-Method-Override": "DELETE" }), url, null),
   ]).toEqual([false, true, true]);
 });
 
 test("a letter written as an escape once more, inside a string that its host reads again, is that letter", () => {
-  const rule = ApprovalRule.parse({
+  const rule = v.parse(ApprovalRule, {
     methods: ["POST"],
     hosts: ["api.github.com"],
     jsonStrings: ["deleteRepo"],
@@ -173,7 +171,7 @@ test("the request a text holds is the request it was made of", async () => {
 });
 
 // JMAP reads and sends through one address, with a POST each: the method's name is in the body.
-const fastmailSend = ApprovalRule.parse({
+const fastmailSend = v.parse(ApprovalRule, {
   methods: ["POST"],
   hosts: ["api.fastmail.com"],
   jsonStrings: ["EmailSubmission/set"],
@@ -184,13 +182,8 @@ function jmap(...calls: string[]) {
   });
 }
 
-function rule(
-  methods: string[],
-  hosts: string[],
-  jsonStrings?: string[],
-  freePaths?: string[],
-) {
-  return ApprovalRule.parse({ methods, hosts, jsonStrings, freePaths });
+function rule(methods: string[], hosts: string[], jsonStrings?: string[], freePaths?: string[]) {
+  return v.parse(ApprovalRule, { methods, hosts, jsonStrings, freePaths });
 }
 
 function text(headers: Record<string, string>) {

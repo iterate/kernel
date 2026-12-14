@@ -10,7 +10,7 @@ import { Resource } from "alchemy/Resource";
 import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
-import { z } from "zod";
+import * as v from "valibot";
 
 export type ArtifactsNamespace = Resource<
   "Iterate.ArtifactsNamespace",
@@ -21,7 +21,7 @@ export type ArtifactsNamespace = Resource<
 >;
 export const ArtifactsNamespace = Resource<ArtifactsNamespace>("Iterate.ArtifactsNamespace");
 
-const Repos = z.object({ result: z.array(z.object({ name: z.string() })) });
+const Repos = v.object({ result: v.array(v.object({ name: v.string() })) });
 
 export const ArtifactsNamespaceProvider = () =>
   Provider.succeed(ArtifactsNamespace, {
@@ -50,17 +50,14 @@ export const ArtifactsNamespaceProvider = () =>
       for (let page = 1; page <= 200; page += 1) {
         const listed = yield* namespacesApi("GET", `/${namespace}/repos`);
         if (listed.status === 404) return;
-        const repos = Repos.safeParse(listed.status === 200 && JSON.parse(listed.text));
+        const repos = v.safeParse(Repos, listed.status === 200 && JSON.parse(listed.text));
         if (!repos.success)
           return yield* Effect.die(
             `Cloudflare did not list the repos of the Artifacts namespace ${namespace} (${listed.status}): ${listed.text.slice(0, 300)}`,
           );
-        if (repos.data.result.length === 0) break;
-        for (const { name } of repos.data.result) {
-          const gone = yield* namespacesApi(
-            "DELETE",
-            `/${namespace}/repos/${encodeURIComponent(name)}`,
-          );
+        if (repos.output.result.length === 0) break;
+        for (const { name } of repos.output.result) {
+          const gone = yield* namespacesApi("DELETE", `/${namespace}/repos/${encodeURIComponent(name)}`);
           if (gone.status >= 300 && gone.status !== 404)
             return yield* Effect.die(
               `Cloudflare did not delete the repo ${name} of the Artifacts namespace ${namespace} (${gone.status}): ${gone.text.slice(0, 300)}`,

@@ -2,7 +2,7 @@ import { mindApiUrlOf } from "iterate/mind-api";
 import { KEY_TOKEN_STATEMENT_TYPE } from "iterate/signed";
 import type { TokenIdentity } from "iterate/workers";
 import { jwtVerify, SignJWT } from "jose";
-import { z } from "zod";
+import * as v from "valibot";
 import { configOf, type Env, issuerOf } from "./env.ts";
 import { UNKNOWN_KEY, verifiedStatement } from "./keys.ts";
 import { noStoreJson as json } from "./util.ts";
@@ -14,21 +14,18 @@ const FRESH_MS = 5 * 60_000;
 // the API's URL, so neither is ever taken for the other.
 const signingKey = (env: Env) => new TextEncoder().encode(configOf(env).signingKey.exposeSecret());
 
-const Claims = z.object({
-  kind: z.literal("key-token"),
-  sub: z.string().min(1),
-  key: z.string().min(1),
-  provide: z.string().min(1),
-  exp: z.number(),
+const Claims = v.object({
+  kind: v.literal("key-token"),
+  sub: v.pipe(v.string(), v.minLength(1)),
+  key: v.pipe(v.string(), v.minLength(1)),
+  provide: v.pipe(v.string(), v.minLength(1)),
+  exp: v.pipe(v.number(), v.finite()),
 });
 
 export async function keyTokenResponse(env: Env, request: Request): Promise<Response> {
   const verified = await verifiedStatement(env, await request.json().catch(() => null));
   if ("refused" in verified)
-    return refused(
-      verified.refused === UNKNOWN_KEY ? "invalid_client" : "invalid_grant",
-      verified.refused,
-    );
+    return refused(verified.refused === UNKNOWN_KEY ? "invalid_client" : "invalid_grant", verified.refused);
   const { statement, signer, provide } = verified;
   if (statement.type !== KEY_TOKEN_STATEMENT_TYPE || statement.path !== "/")
     return refused("invalid_grant", `the statement is not ${KEY_TOKEN_STATEMENT_TYPE} at /`);
@@ -44,9 +41,7 @@ export async function keyTokenResponse(env: Env, request: Request): Promise<Resp
     typeof asked === "number" && Number.isFinite(asked)
       ? Math.min(TOKEN_SECONDS, Math.max(60, Math.floor(asked)))
       : TOKEN_SECONDS;
-  await env.DB.prepare("update keys set last_used_at = ?1 where id = ?2")
-    .bind(Date.now(), signer.key)
-    .run();
+  await env.DB.prepare("update keys set last_used_at = ?1 where id = ?2").bind(Date.now(), signer.key).run();
   const token = await new SignJWT({ kind: "key-token", key: signer.key, provide })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuer(issuerOf(env))
@@ -70,17 +65,14 @@ export async function keyTokenIdentity(
   token: string,
   resource: string,
 ): Promise<TokenIdentity | null> {
-  if (
-    token.split(".").length !== 3 ||
-    resource !== mindApiUrlOf(configOf(env).controlPlaneHostname)
-  )
+  if (token.split(".").length !== 3 || resource !== mindApiUrlOf(configOf(env).controlPlaneHostname))
     return null;
   const claims = await jwtVerify(token, signingKey(env), {
     issuer: issuerOf(env),
     audience: resource,
     algorithms: ["HS256"],
   }).then(
-    ({ payload }) => Claims.safeParse(payload).data,
+    ({ payload }) => v.parse(v.fallback(v.optional(Claims), undefined), payload),
     () => undefined,
   );
   if (!claims) return null;

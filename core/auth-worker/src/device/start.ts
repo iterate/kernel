@@ -1,3 +1,4 @@
+import * as v from "valibot";
 import { localPhotoUri } from "./catalog.ts";
 import { CimdFetchError } from "@cloudflare/workers-oauth-provider";
 import { calculatePKCECodeChallenge, generateRandomCodeVerifier } from "oauth4webapi";
@@ -47,16 +48,12 @@ export async function metadataResponse(env: Env, request: Request, ctx: Executio
   );
 }
 
-export async function deviceRegistrationResponse(
-  env: Env,
-  request: Request,
-  ctx: ExecutionContext,
-) {
+export async function deviceRegistrationResponse(env: Env, request: Request, ctx: ExecutionContext) {
   const body: unknown = await request
     .clone()
     .json()
     .catch(() => null);
-  const asked = DeviceRegistration.safeParse(body);
+  const asked = v.safeParse(DeviceRegistration, body);
   if (!asked.success) return null;
   const registration = await authorizationServer(env).fetch(
     new Request(request.url, {
@@ -67,8 +64,8 @@ export async function deviceRegistrationResponse(
         "cf-connecting-ip": request.headers.get("cf-connecting-ip") || "",
       },
       body: JSON.stringify({
-        client_name: asked.data.client_name || "a device",
-        logo_uri: localPhotoUri(env, asked.data.logo_uri),
+        client_name: asked.output.client_name || "a device",
+        logo_uri: localPhotoUri(env, asked.output.logo_uri),
         redirect_uris: [`${issuerOf(env)}${CALLBACK_PATH}`],
         token_endpoint_auth_method: "none",
         grant_types: ["authorization_code", "refresh_token"],
@@ -88,14 +85,14 @@ export async function deviceRegistrationResponse(
 }
 
 export async function deviceAuthorizationResponse(env: Env, request: Request) {
-  const form = DeviceAuthorizationForm.safeParse(await formOf(request));
+  const form = v.safeParse(DeviceAuthorizationForm, await formOf(request));
   if (!form.success)
     return refused(
       "invalid_request",
       `client_id and resource are required. To be let in, send access_seconds (a whole number from ${LET_IN_MIN_SECONDS} to ${LET_IN_MAX_SECONDS}) and a reason (1 to 300 characters), both or neither; signed only with them.`,
     );
-  const { client_id: clientId, resource, access_seconds: seconds, reason, signed } = form.data;
-  if (form.data.scope.split(" ").some((scope) => scope && scope !== "iterate"))
+  const { client_id: clientId, resource, access_seconds: seconds, reason, signed } = form.output;
+  if (form.output.scope.split(" ").some((scope) => scope && scope !== "iterate"))
     return refused("invalid_scope", "The device sign-in grants the iterate scope alone.");
   if (!tokenAudiencesOf(configOf(env)).includes(resource))
     return refused(
@@ -114,21 +111,18 @@ export async function deviceAuthorizationResponse(env: Env, request: Request) {
     return refused("unauthorized_client", "Register this client for the device grant first.");
   let letIn: DeviceRequest["letIn"];
   if (seconds && reason) {
-    const signer = signed
-      ? await signerOf(env, signed, { client: clientId, seconds, reason })
-      : null;
+    const signer = signed ? await signerOf(env, signed, { client: clientId, seconds, reason }) : null;
     if (signer && "refused" in signer) return refused("invalid_request", signer.refused);
     letIn = { seconds, reason, signer: signer || undefined };
   }
   const waitSeconds = letIn ? LET_IN_WAIT_SECONDS : DEVICE_CODE_SECONDS;
   // not `slow_down`: the iterate CLI reads that only on a poll of the token endpoint
-  if (!(await admitted(env, "device", request)))
-    return refused("temporarily_unavailable", TOO_MANY, 429);
+  if (!(await admitted(env, "device", request))) return refused("temporarily_unavailable", TOO_MANY, 429);
 
   const deviceCode = generateRandomCodeVerifier();
   const key = await calculatePKCECodeChallenge(deviceCode);
   const now = Date.now();
-  const requestedFrom = RequestedFrom.parse(request.cf ?? {});
+  const requestedFrom = v.parse(RequestedFrom, request.cf ?? {});
   // three taken codes in a row mean the store answers wrongly, not chance
   for (let attempt = 0; attempt < 3; attempt++) {
     const userCode = newUserCode();
@@ -137,7 +131,7 @@ export async function deviceAuthorizationResponse(env: Env, request: Request) {
       clientId,
       clientName: client.clientName || clientId,
       logoUri: localPhotoUri(env, client.logoUri),
-      model: form.data.device_model,
+      model: form.output.device_model,
       resource,
       requestedFrom,
       createdAt: now,

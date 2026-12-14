@@ -1,27 +1,27 @@
-import { z } from "zod";
+import * as v from "valibot";
 import type { CloudflareEventRow } from "./cloudflare-events.ts";
 
-const Reason = z.string().optional().catch(undefined);
+const Reason = v.fallback(v.optional(v.string()), undefined);
 
-const SendingEvent = z.object({
-  type: z.enum([
+const SendingEvent = v.object({
+  type: v.picklist([
     "cf.email.sending.message.bounced",
     "cf.email.sending.message.failed",
     "cf.email.sending.message.rejected",
     "cf.email.sending.message.complained",
   ]),
-  payload: z.object({
+  payload: v.object({
     eventId: Reason,
     messageId: Reason,
-    recipient: z.string(),
-    delivery: z.object({ smtpResponse: Reason }).optional().catch(undefined),
-    bounce: z
-      .object({ type: Reason, classification: Reason, reason: Reason })
-      .optional()
-      .catch(undefined),
-    failure: z.object({ reason: Reason }).optional().catch(undefined),
-    rejection: z.object({ reason: Reason, detail: Reason }).optional().catch(undefined),
-    complaint: z.object({ type: Reason }).optional().catch(undefined),
+    recipient: v.string(),
+    delivery: v.fallback(v.optional(v.object({ smtpResponse: Reason })), undefined),
+    bounce: v.fallback(
+      v.optional(v.object({ type: Reason, classification: Reason, reason: Reason })),
+      undefined,
+    ),
+    failure: v.fallback(v.optional(v.object({ reason: Reason })), undefined),
+    rejection: v.fallback(v.optional(v.object({ reason: Reason, detail: Reason })), undefined),
+    complaint: v.fallback(v.optional(v.object({ type: Reason })), undefined),
   }),
 });
 
@@ -33,9 +33,9 @@ const KIND_OF = {
 } as const;
 
 const mailFact: CloudflareEventRow = (body) => {
-  const parsed = SendingEvent.safeParse(body);
+  const parsed = v.safeParse(SendingEvent, body);
   if (!parsed.success) return null;
-  const { type, payload } = parsed.data;
+  const { type, payload } = parsed.output;
   const kind = KIND_OF[type];
   const messageId = payload.messageId?.trim().replace(/^<(.*)>$/, "$1") || null;
   const bounceType = payload.bounce?.type;
@@ -68,5 +68,5 @@ const mailFact: CloudflareEventRow = (body) => {
 };
 
 export const mailRows: Record<string, CloudflareEventRow> = Object.fromEntries(
-  SendingEvent.shape.type.options.map((type) => [type, mailFact]),
+  SendingEvent.entries.type.options.map((type) => [type, mailFact]),
 );

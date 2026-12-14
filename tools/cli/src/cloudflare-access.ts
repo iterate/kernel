@@ -31,7 +31,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { z } from "zod";
+import * as v from "valibot";
 import { CONFIG_PATH } from "./config.ts";
 
 // allow-high-entropy-next-line: the id of Cloudflare's public OAuth client for CLIs, no secret
@@ -143,42 +143,45 @@ export type Access = {
    *  forgotten here, and never replaced by a new sign-in, since nobody may be at the page. */
   keptIn?: string;
 };
+
+const finiteNumber = v.pipe(v.number(), v.finite());
+
 /** What Cloudflare's OAuth server answers, at its device, token and revoke endpoints. */
-const OAuthAnswer = z.object({
-  device_code: z.string().optional(),
-  user_code: z.string().optional(),
-  verification_uri: z.string().optional(),
-  verification_uri_complete: z.string().optional(),
-  interval: z.number().optional(),
-  expires_in: z.number().optional(),
-  access_token: z.string().optional(),
-  refresh_token: z.string().optional(),
-  scope: z.string().optional(),
-  error: z.string().optional(),
-  error_description: z.string().optional(),
+const OAuthAnswer = v.object({
+  device_code: v.optional(v.string()),
+  user_code: v.optional(v.string()),
+  verification_uri: v.optional(v.string()),
+  verification_uri_complete: v.optional(v.string()),
+  interval: v.optional(finiteNumber),
+  expires_in: v.optional(finiteNumber),
+  access_token: v.optional(v.string()),
+  refresh_token: v.optional(v.string()),
+  scope: v.optional(v.string()),
+  error: v.optional(v.string()),
+  error_description: v.optional(v.string()),
 });
-type OAuthAnswer = z.infer<typeof OAuthAnswer>;
+type OAuthAnswer = v.InferOutput<typeof OAuthAnswer>;
 /** `scopes`: what the sign-in asked for. A token from a sign-in that asked for other scopes is
  *  not used: it may lack a right that this command needs. */
-const Kept = z.object({
-  token: z.string(),
-  expiresAt: z.number(),
-  scopes: z.string(),
-  lacks: z.array(z.string()),
+const Kept = v.object({
+  token: v.string(),
+  expiresAt: finiteNumber,
+  scopes: v.string(),
+  lacks: v.array(v.string()),
 });
 
 /** JSON text as `schema`, or undefined for text that is none. */
-export function parsed<T>(schema: z.ZodType<T>, text: string): T | undefined {
+export function parsed<T>(schema: v.GenericSchema<unknown, T>, text: string): T | undefined {
   try {
-    return schema.safeParse(JSON.parse(text)).data;
+    return v.parse(schema, JSON.parse(text));
   } catch {
     return undefined;
   }
 }
 
-const CauseDetail = z.object({
-  code: z.string().optional(),
-  message: z.string().optional(),
+const CauseDetail = v.object({
+  code: v.optional(v.string()),
+  message: v.optional(v.string()),
 });
 
 /** Unwraps Node `fetch` errors (`TypeError: fetch failed`) to surface the underlying OS/TLS cause
@@ -186,7 +189,8 @@ const CauseDetail = z.object({
 export function describeNetworkError(error: unknown, url?: string): string {
   const base = error instanceof Error ? error.message : String(error);
   const cause = error instanceof Error ? error.cause : undefined;
-  const parsedCause = CauseDetail.safeParse(cause).data;
+  const parsedCauseResult = v.safeParse(CauseDetail, cause);
+  const parsedCause = parsedCauseResult.success ? parsedCauseResult.output : undefined;
   const causeCode = parsedCause?.code || "";
   const causeMessage = cause instanceof Error ? cause.message : parsedCause?.message || "";
   const detail = [causeCode, causeMessage && causeMessage !== base ? causeMessage : ""]
@@ -196,9 +200,7 @@ export function describeNetworkError(error: unknown, url?: string): string {
   let hint = "";
   if (/CERT|TLS|SSL|SELF_SIGNED|UNABLE_TO_VERIFY/i.test(detail)) {
     hint = " Try running with NODE_USE_SYSTEM_CA=1 or turning off a corporate TLS proxy/VPN.";
-  } else if (
-    /ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ECONNRESET|UND_ERR_CONNECT_TIMEOUT/i.test(detail)
-  ) {
+  } else if (/ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ECONNRESET|UND_ERR_CONNECT_TIMEOUT/i.test(detail)) {
     hint =
       " Try turning off VPN/iCloud Private Relay or running with NODE_OPTIONS=--dns-result-order=ipv4first.";
   }
@@ -438,17 +440,17 @@ export class SignInEnded extends Error {}
  *  --file`, or what `--print` prints for a secret store. It can do everything that a deploy can,
  *  until it is signed out of. `scopes`: what the sign-in asked for, `offline_access` aside;
  *  `lacks`: what Cloudflare said it did not grant. */
-export const KeptSignIn = z.object({
-  kind: z.literal("iterate-cloudflare-sign-in"),
-  accessToken: z.string(),
-  refreshToken: z.string(),
-  expiresAt: z.number(),
-  scopes: z.string(),
-  lacks: z.array(z.string()),
-  signedInAt: z.string(),
-  renewedAt: z.string().optional(),
+export const KeptSignIn = v.object({
+  kind: v.literal("iterate-cloudflare-sign-in"),
+  accessToken: v.string(),
+  refreshToken: v.string(),
+  expiresAt: finiteNumber,
+  scopes: v.string(),
+  lacks: v.array(v.string()),
+  signedInAt: v.string(),
+  renewedAt: v.optional(v.string()),
 });
-export type KeptSignIn = z.infer<typeof KeptSignIn>;
+export type KeptSignIn = v.InferOutput<typeof KeptSignIn>;
 
 /** Whether a kept sign-in's access token serves a run as it is, or is renewed first. */
 export const keptSignInStep = (kept: KeptSignIn, now: number) =>
@@ -655,14 +657,14 @@ export async function tokensMadeThrough(kept: KeptSignIn) {
   if (kept.expiresAt <= Date.now()) return undefined;
   const api = cloudflare(kept.accessToken);
   const accounts = resultOf(
-    z.array(z.object({ id: z.string(), name: z.string() })),
+    v.array(v.object({ id: v.string(), name: v.string() })),
     await api("GET", "/accounts?per_page=50"),
   );
   if (!accounts) return undefined;
   const found: { account: string; page: string; tokens: string[] }[] = [];
   for (const account of accounts) {
     const tokens = resultOf(
-      z.array(z.object({ name: z.string() })),
+      v.array(v.object({ name: v.string() })),
       await api("GET", `/accounts/${account.id}/tokens?per_page=100`),
     );
     const made = (tokens || []).map((token) => token.name).filter(madeByTheDeploy);
@@ -685,19 +687,17 @@ export async function endKeptSignIn(kept: KeptSignIn) {
 }
 
 /** The envelope of every answer of Cloudflare's API. */
-const Envelope = z.object({
-  result: z.unknown().optional(),
-  result_info: z.object({ total_count: z.number().optional() }).nullish(),
-  errors: z
-    .array(z.object({ code: z.number().optional(), message: z.string().optional() }))
-    .nullish(),
+const Envelope = v.object({
+  result: v.optional(v.unknown()),
+  result_info: v.nullish(v.object({ total_count: v.optional(finiteNumber) })),
+  errors: v.nullish(v.array(v.object({ code: v.optional(finiteNumber), message: v.optional(v.string()) }))),
 });
 export type Answer = { status: number; result: unknown; total: number; error: string };
 export type Cloudflare = (method: string, path: string, body?: unknown) => Promise<Answer>;
 
 /** `answer.result` as `schema`, or undefined when Cloudflare sent something else. */
-export const resultOf = <T>(schema: z.ZodType<T>, answer: Answer): T | undefined =>
-  schema.safeParse(answer.result).data;
+export const resultOf = <T>(schema: v.GenericSchema<unknown, T>, answer: Answer): T | undefined =>
+  v.parse(v.fallback(v.optional(schema), undefined), answer.result);
 
 /** One request to Cloudflare's API with `token`: the status, `result`, the list's total count, and
  *  Cloudflare's errors as one line. It never throws for a status: the caller reads it. Read

@@ -38,7 +38,7 @@ import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import { COMPATIBILITY_DATE } from "iterate/compatibility-date";
 import { domainOfOwnerEmailPattern } from "iterate/mind-config";
-import { z } from "zod";
+import * as v from "valibot";
 import { AccessTeam } from "./access-team.ts";
 import { ArtifactsNamespace } from "./artifacts-namespace.ts";
 import { ArtifactsRepoSubscription } from "./artifacts-repo-subscription.ts";
@@ -88,12 +88,12 @@ const sharedConfigOf = (config: MindConfig) => ({
   topology: config.topology,
 });
 /** A stream's fields, as a file of core/telemetry-worker/schemas lists them. */
-const TelemetryStreamFields = z.strictObject({
-  fields: z.array(
-    z.strictObject({
-      name: z.string(),
-      type: z.enum(["string", "int32", "int64", "float64", "timestamp"]),
-      required: z.boolean(),
+const TelemetryStreamFields = v.strictObject({
+  fields: v.array(
+    v.strictObject({
+      name: v.string(),
+      type: v.picklist(["string", "int32", "int64", "float64", "timestamp"]),
+      required: v.boolean(),
     }),
   ),
 });
@@ -148,7 +148,8 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
           format: { type: "json" },
           http: false,
           workerBinding: { enabled: true },
-          schema: TelemetryStreamFields.parse(
+          schema: v.parse(
+            TelemetryStreamFields,
             JSON.parse(readFileSync(core(`telemetry-worker/schemas/${table}.json`), "utf8")),
           ),
         });
@@ -175,8 +176,7 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
               effect: "allow",
               permissionGroups: ["Workers R2 Storage Bucket Item Write", "Workers R2 SQL Read"],
               resources: {
-                [`com.cloudflare.edge.r2.bucket.${accountId}_default_${names.telemetryBucket}`]:
-                  "*",
+                [`com.cloudflare.edge.r2.bucket.${accountId}_default_${names.telemetryBucket}`]: "*",
               },
             },
           ],

@@ -34,7 +34,7 @@ import type {
   SecretVerb,
   SecretVerbs,
 } from "iterate/workers";
-import { z } from "zod";
+import * as v from "valibot";
 import {
   ITERATE_STATEMENT_HEADER,
   mindFetchStatements,
@@ -205,60 +205,68 @@ type Collecting = {
   anyoneWithLink: boolean;
 };
 
-type CollectField = z.infer<typeof CollectField>;
+type CollectField = v.InferOutput<typeof CollectField>;
 
 const COLLECT_TTL_MS = 24 * 60 * 60_000;
 
-const CollectField = z.object({
-  name: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
-  label: z.string().trim().min(1).max(80),
-  multiline: z.boolean().optional(),
-  public: z.boolean().optional(),
-  placeholder: z.string().trim().min(1).max(120).optional(),
-  pattern: z
-    .string()
-    .min(1)
-    .max(500)
-    .refine((pattern) => {
-      try {
-        new RegExp(pattern, "v");
-        return true;
-      } catch {
-        return false;
-      }
-    }, "pattern is a regular expression, as HTML's pattern attribute takes it")
-    .optional(),
+const CollectField = v.object({
+  name: v.pipe(v.string(), v.regex(/^[A-Za-z_][A-Za-z0-9_]*$/)),
+  label: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80)),
+  multiline: v.optional(v.boolean()),
+  public: v.optional(v.boolean()),
+  placeholder: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(120))),
+  pattern: v.optional(
+    v.pipe(
+      v.string(),
+      v.minLength(1),
+      v.maxLength(500),
+      v.check((pattern) => {
+        try {
+          new RegExp(pattern, "v");
+          return true;
+        } catch {
+          return false;
+        }
+      }, "pattern is a regular expression, as HTML's pattern attribute takes it"),
+    ),
+  ),
 });
 
-const CollectInput = z.object({
-  egress: z.object({ urls: z.array(z.string()) }),
-  description: z.string().max(4000).optional(),
-  fields: z
-    .array(CollectField)
-    .min(1)
-    .max(10)
-    .refine(
-      (fields) => new Set(fields.map((field) => field.name)).size === fields.length,
-      "field names are unique",
-    )
-    .optional(),
-  redirectUrl: z
-    .url({ protocol: /^https?$/ })
-    .refine((value) => {
-      const url = new URL(value);
-      return !url.username && !url.password;
-    }, "redirectUrl is an http(s) URL without credentials")
-    .optional(),
-  anyoneWithLink: z.boolean().optional(),
+const CollectInput = v.object({
+  egress: v.object({ urls: v.array(v.string()) }),
+  description: v.optional(v.pipe(v.string(), v.maxLength(4000))),
+  fields: v.optional(
+    v.pipe(
+      v.array(CollectField),
+      v.minLength(1),
+      v.maxLength(10),
+      v.check(
+        (fields) => new Set(fields.map((field) => field.name)).size === fields.length,
+        "field names are unique",
+      ),
+    ),
+  ),
+  redirectUrl: v.optional(
+    v.pipe(
+      v.string(),
+      v.url(),
+      v.check((url) => /^https?:$/.test(URL.parse(url)?.protocol ?? "")),
+      v.check((value) => {
+        const url = new URL(value);
+        return !url.username && !url.password;
+      }, "redirectUrl is an http(s) URL without credentials"),
+    ),
+  ),
+  anyoneWithLink: v.optional(v.boolean()),
 });
 
-const SecretHmacVerificationInput = z.object({
-  payload: z.union([z.string(), z.instanceof(Uint8Array)]),
-  signature: z.string(),
-  field: z.string().min(1).optional(),
-  derive: SecretKeyDerivationInput.optional(),
-  algorithm: z.enum(["SHA-256", "SHA-1"]).optional(),
-  encoding: z.enum(["hex", "base64"]).optional(),
+const SecretHmacVerificationInput = v.object({
+  payload: v.union([v.string(), v.instance(Uint8Array)]),
+  signature: v.string(),
+  field: v.optional(v.pipe(v.string(), v.minLength(1))),
+  derive: v.optional(SecretKeyDerivationInput),
+  algorithm: v.optional(v.picklist(["SHA-256", "SHA-1"])),
+  encoding: v.optional(v.picklist(["hex", "base64"])),
 });
 
 const deletedWhileStored = (path: string) =>
@@ -424,8 +432,7 @@ export class SecretDurableObject extends DurableObject<Env> {
   async #drop(path: string, held: Current | undefined): Promise<SecretAnswer<{ path: string }>> {
     // Fence any in-flight #write that reserved an earlier version before its seal finishes.
     this.ctx.storage.kv.put("deleted-through", this.#version());
-    for (const key of ["current", "pending", "completed", "collecting"])
-      this.ctx.storage.kv.delete(key);
+    for (const key of ["current", "pending", "completed", "collecting"]) this.ctx.storage.kv.delete(key);
     await this.keepListed(path);
     // Re-check after await: a concurrent set may have landed and emitted its own set fact.
     const events: SecretFact[] =
@@ -462,7 +469,7 @@ export class SecretDurableObject extends DurableObject<Env> {
     proof: string,
   ): Promise<SecretAnswer<{ path: string }>> {
     this.#pathOf(path);
-    const sealed = StoredSecret.parse(JSON.parse(cell));
+    const sealed = v.parse(StoredSecret, JSON.parse(cell));
     const { nonce } = sealed.cell;
     // Check proof before recording nonce so an unauthenticated caller cannot burn a valid cell's nonce.
     if (
@@ -515,9 +522,7 @@ export class SecretDurableObject extends DurableObject<Env> {
       if ((this.#current()?.cell.version ?? 0) <= versionBefore || refusedProxy)
         this.ctx.storage.kv.put(
           "imported-nonces",
-          (this.ctx.storage.kv.get<string[]>("imported-nonces") || []).filter(
-            (each) => each !== nonce,
-          ),
+          (this.ctx.storage.kv.get<string[]>("imported-nonces") || []).filter((each) => each !== nonce),
         );
       throw error;
     }
@@ -802,14 +807,14 @@ export class SecretDurableObject extends DurableObject<Env> {
   }
 
   #verifyHmac(path: string, input: unknown) {
-    const parsed = SecretHmacVerificationInput.parse(input);
+    const parsed = v.parse(SecretHmacVerificationInput, input);
     return this.#operate(path, "verifyHmac", async (material) =>
       verifySecretHmac(await hmacKeyOf(material, parsed), parsed),
     );
   }
 
   #signHmac(path: string, input: unknown) {
-    const parsed = SecretHmacSigningInput.parse(input);
+    const parsed = v.parse(SecretHmacSigningInput, input);
     return this.#operate(path, "signHmac", async (material) => {
       const signature = await signSecretHmac(await hmacKeyOf(material, parsed), parsed);
       if (!signature)
@@ -819,14 +824,15 @@ export class SecretDurableObject extends DurableObject<Env> {
   }
 
   #verifyEquals(path: string, input: unknown) {
-    const parsed = z
-      .object({ value: z.string(), field: z.string().min(1).optional() })
-      .parse(input);
+    const parsed = v.parse(
+      v.object({ value: v.string(), field: v.optional(v.pipe(v.string(), v.minLength(1))) }),
+      input,
+    );
     return this.#operate(path, "verifyEquals", (material) => verifySecretEquals(material, parsed));
   }
 
   #signStatement(path: string, input: unknown) {
-    const statement = SecretStatementInput.parse(input);
+    const statement = v.parse(SecretStatementInput, input);
     const paths = this.#current()?.cell.statementPaths;
     if (paths && !underStatementPaths(statement.path, paths))
       throw codedError(
@@ -837,12 +843,12 @@ export class SecretDurableObject extends DurableObject<Env> {
   }
 
   #seal(path: string, input: unknown) {
-    const parsed = SecretSealInput.parse(input);
+    const parsed = v.parse(SecretSealInput, input);
     return this.#operate(path, "seal", (material) => sealedText(material, parsed));
   }
 
   #unseal(path: string, input: unknown) {
-    const parsed = SecretUnsealInput.parse(input);
+    const parsed = v.parse(SecretUnsealInput, input);
     return this.#operate(path, "unseal", (material) => unsealedText(material, parsed));
   }
 
@@ -1031,10 +1037,11 @@ export class SecretDurableObject extends DurableObject<Env> {
           "INVALID_INPUT",
           `secrets: the client secret getSecret("${reference.path}") names ${path} itself — collect the client secret into a secret of its own`,
         );
-      const answer = (await this.env.SECRET.getByName(reference.path).clientSecretFor(
-        reference.path,
-        { borrower: path, origin: new URL(tokenEndpoint).origin, field: reference.field },
-      )) as SecretAnswer<string> | SecretRefusal;
+      const answer = (await this.env.SECRET.getByName(reference.path).clientSecretFor(reference.path, {
+        borrower: path,
+        origin: new URL(tokenEndpoint).origin,
+        field: reference.field,
+      })) as SecretAnswer<string> | SecretRefusal;
       if ("refused" in answer) throw new LendRefused(answer.refused.message, answer.facts);
       return answer.result;
     };
@@ -1344,7 +1351,7 @@ export class SecretDurableObject extends DurableObject<Env> {
 
   async #collectFromUser(path: string, input: unknown): Promise<{ path: string; url: string }> {
     this.#pathOf(path);
-    const collected = CollectInput.parse(input);
+    const collected = v.parse(CollectInput, input);
     const urls = originsOf(collected.egress.urls);
     if (urls.length === 0)
       throw new Error("itx.secrets.collectFromUser: egress.urls must name at least one URL");
@@ -1514,10 +1521,10 @@ export class SecretDurableObject extends DurableObject<Env> {
     input: { rule: unknown; by: { userId: string; email: string } },
   ): Promise<SecretAnswer<{ rule: ApprovalRule }>> {
     this.#pathOf(path);
-    const parsed = ApprovalRule.safeParse(input.rule);
+    const parsed = v.safeParse(ApprovalRule, input.rule);
     if (!parsed.success)
-      throw codedError("INVALID_INPUT", parsed.error.issues.map((i) => i.message).join("; "));
-    const rule = parsed.data;
+      throw codedError("INVALID_INPUT", parsed.issues.map((i) => i.message).join("; "));
+    const rule = parsed.output;
     if (this.#current()?.cell.byProxy) throw codedError("INVALID_INPUT", proxyHoldsNoRule(path));
     if (!isTightening(this.#rule(), rule))
       throw codedError(
@@ -1566,10 +1573,9 @@ export class SecretDurableObject extends DurableObject<Env> {
       return refuse("the passkey did not check that it is you, by a PIN, a fingerprint or a face");
     if (statement.type === RULE_CONFIGURED) {
       const given = statement.payload?.rule;
-      const parsed = given === null ? null : ApprovalRule.safeParse(given);
-      if (parsed && !parsed.success)
-        return refuse(parsed.error.issues.map((issue) => issue.message).join("; "));
-      const rule = parsed?.data || null;
+      const parsed = given === null ? null : v.safeParse(ApprovalRule, given);
+      if (parsed && !parsed.success) return refuse(parsed.issues.map((issue) => issue.message).join("; "));
+      const rule = (parsed?.success ? parsed.output : undefined) || null;
       if (rule && this.#current()?.cell.byProxy) return refuse(proxyHoldsNoRule(path));
       this.#setRule(path, rule);
       if (rule) await this.env.APPROVALS.getByName(INDEX).add(path);
@@ -2236,13 +2242,13 @@ export class SecretDurableObject extends DurableObject<Env> {
         throw new Error(`${refresh.kind}: the Cloud answered ${minted.status} with no token`);
       return answer.token;
     }
-    const material = REFRESH_READS[refresh.kind].safeParse(record.material);
+    const material = v.safeParse(REFRESH_READS[refresh.kind], record.material);
     if (!material.success)
       throw new Error(`${refresh.kind}: the secret's material holds no "appId" and "privateKey"`);
     const clientSecretOf = this.#clientSecretOf(path);
     const app = {
-      appId: await clientSecretOf(material.data.appId, refresh.apiOrigin),
-      privateKey: await clientSecretOf(material.data.privateKey, refresh.apiOrigin),
+      appId: await clientSecretOf(material.output.appId, refresh.apiOrigin),
+      privateKey: await clientSecretOf(material.output.privateKey, refresh.apiOrigin),
     };
     const jwt = await githubAppJwt(app.appId, app.privateKey);
     const response = await pinnedDispatch(

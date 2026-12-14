@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as v from "valibot";
 import { jsonEqual } from "iterate/lib";
 import { LiveState, type LiveStateSink, type StreamEvent } from "iterate/stream/processor";
 import {
@@ -23,7 +23,9 @@ export {
 export const CONTEXT_ACTIVITIES_FACET = "activities";
 
 const RUN_SETTLED_TYPE = "events.iterate.com/itx/run-settled";
-const RunSettledActivityPayload = z.object({ requestOffset: z.number().int().positive() });
+const RunSettledActivityPayload = v.object({
+  requestOffset: v.pipe(v.number(), v.safeInteger(), v.gtValue(0)),
+});
 
 type StoredContextActivity = {
   item: ContextActivity;
@@ -95,18 +97,14 @@ export class ContextActivityTracker {
     let touched = false;
     for (const event of events) {
       if (event.type === CONTEXT_ACTIVITY_PUSHED_TYPE) {
-        const parsed = ContextActivityPushedPayload.safeParse(event.payload);
+        const parsed = v.safeParse(ContextActivityPushedPayload, event.payload);
         if (!parsed.success) continue;
-        const entries = "items" in parsed.data ? parsed.data.items : [parsed.data];
+        const entries = "items" in parsed.output ? parsed.output.items : [parsed.output];
         const runOffset = runOffsetOfSource(event.source, ownPath);
         for (const entry of entries) {
           const item = toWireActivity(entry, event.createdAt);
-          const stored: StoredContextActivity =
-            runOffset !== undefined ? { item, runOffset } : { item };
-          this.#stack = [
-            stored,
-            ...this.#stack.filter((existing) => existing.item.key !== item.key),
-          ];
+          const stored: StoredContextActivity = runOffset !== undefined ? { item, runOffset } : { item };
+          this.#stack = [stored, ...this.#stack.filter((existing) => existing.item.key !== item.key)];
         }
         if (this.#stack.length > CONTEXT_ACTIVITY_STACK_LIMIT)
           this.#stack = this.#stack.slice(0, CONTEXT_ACTIVITY_STACK_LIMIT);
@@ -114,9 +112,9 @@ export class ContextActivityTracker {
         continue;
       }
       if (event.type === CONTEXT_ACTIVITY_POPPED_TYPE) {
-        const parsed = ContextActivityPoppedPayload.safeParse(event.payload);
+        const parsed = v.safeParse(ContextActivityPoppedPayload, event.payload);
         if (!parsed.success) continue;
-        const popData = parsed.data;
+        const popData = parsed.output;
         if ("key" in popData) {
           this.#stack = this.#stack.filter((entry) => entry.item.key !== popData.key);
         } else if ("keys" in popData) {
@@ -129,10 +127,10 @@ export class ContextActivityTracker {
         continue;
       }
       if (event.type === RUN_SETTLED_TYPE) {
-        const parsed = RunSettledActivityPayload.safeParse(event.payload);
+        const parsed = v.safeParse(RunSettledActivityPayload, event.payload);
         if (!parsed.success) continue;
         const before = this.#stack.length;
-        this.#stack = this.#stack.filter((entry) => entry.runOffset !== parsed.data.requestOffset);
+        this.#stack = this.#stack.filter((entry) => entry.runOffset !== parsed.output.requestOffset);
         if (this.#stack.length !== before) touched = true;
       }
     }

@@ -23,7 +23,7 @@ import * as Provider from "alchemy/Provider";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
-import { z } from "zod";
+import * as v from "valibot";
 
 /** The stack's resource ids of the two (./stack.ts). */
 export const REALTIME_SFU = "RealtimeSfu";
@@ -40,8 +40,8 @@ export const NO_CALLS_PERMISSION_LINE =
 
 /** Cloudflare's refusal of a Calls call to a token without the permission: HTTP 403 (the Calls
  *  service's `Forbidden`) with code 10000. */
-const CallsRefusal = z.object({ _tag: z.literal("Forbidden"), code: z.literal(10000) });
-export const isCallsRefusal = (error: unknown) => CallsRefusal.safeParse(error).success;
+const CallsRefusal = v.object({ _tag: v.literal("Forbidden"), code: v.literal(10000) });
+export const isCallsRefusal = (error: unknown) => v.safeParse(CallsRefusal, error).success;
 
 type AppService = Provider.ProviderService<Cloudflare.Calls.App>;
 type TurnKeyService = Provider.ProviderService<Cloudflare.Calls.TurnKey>;

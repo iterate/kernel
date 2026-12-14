@@ -17,7 +17,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { z } from "zod";
+import * as v from "valibot";
 
 export const CONFIG_DIR = join(
   process.env.XDG_CONFIG_HOME ? process.env.XDG_CONFIG_HOME : join(homedir(), ".config"),
@@ -32,40 +32,40 @@ const sessionsPath = (dir = CONFIG_DIR) => join(dir, "sessions.json");
 export const DEFAULT_CONFIG_NAME = "default";
 
 /** A named profile: the mind it talks to, by address. */
-export const Config = z.object({ mind: z.string().optional() });
-export type Config = z.infer<typeof Config>;
+export const Config = v.object({ mind: v.optional(v.string()) });
+export type Config = v.InferOutput<typeof Config>;
 
 /** The config file on disk. */
-const ConfigFile = z.object({
-  configs: z.record(z.string(), Config).optional(),
-  default: z.string().optional(),
+const ConfigFile = v.object({
+  configs: v.optional(v.record(v.string(), Config)),
+  default: v.optional(v.string()),
   /** Maps an absolute directory path to a profile name */
-  workspaces: z.record(z.string(), z.string()).optional(),
+  workspaces: v.optional(v.record(v.string(), v.string())),
 });
-type ConfigFile = z.infer<typeof ConfigFile>;
+type ConfigFile = v.InferOutput<typeof ConfigFile>;
 
 /** One sign-in: the issuer's token endpoint it refreshes at, the client it registered as, and its
  *  tokens. `expiresAt` is ISO. */
-export const StoredSession = z.object({
-  issuer: z.string(),
-  tokenEndpoint: z.string(),
-  revocationEndpoint: z.string().optional(),
-  clientId: z.string(),
-  token: z.string(),
-  refreshToken: z.string().optional(),
-  scope: z.string().optional(),
-  expiresAt: z.string().optional(),
+export const StoredSession = v.object({
+  issuer: v.string(),
+  tokenEndpoint: v.string(),
+  revocationEndpoint: v.optional(v.string()),
+  clientId: v.string(),
+  token: v.string(),
+  refreshToken: v.optional(v.string()),
+  scope: v.optional(v.string()),
+  expiresAt: v.optional(v.string()),
 });
-export type StoredSession = z.infer<typeof StoredSession>;
+export type StoredSession = v.InferOutput<typeof StoredSession>;
 
 /** The sessions file: one session per resource URL. */
-const SessionsFile = z.record(z.string(), StoredSession);
+const SessionsFile = v.record(v.string(), StoredSession);
 
 /** `path` as JSON of `schema`, or `{}` when there is none; a file that does not parse throws. */
-function readJson<T>(path: string, schema: z.ZodType<T>): T | Record<string, never> {
+function readJson<T>(path: string, schema: v.GenericSchema<unknown, T>): T | Record<string, never> {
   if (!existsSync(path)) return {};
   try {
-    return schema.parse(JSON.parse(readFileSync(path, "utf8")));
+    return v.parse(schema, JSON.parse(readFileSync(path, "utf8")));
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(`Invalid ${path}: ${detail}`);
@@ -91,16 +91,16 @@ export function writePrivateFile(path: string, content: string) {
 export const readConfigFile = (): ConfigFile => readJson(CONFIG_PATH, ConfigFile);
 
 export const writeConfigFile = (configFile: ConfigFile): void => {
-  const parsed = ConfigFile.safeParse(configFile);
-  if (!parsed.success) throw new Error(`Invalid config file: ${z.prettifyError(parsed.error)}`);
-  writePrivateJson(CONFIG_PATH, parsed.data);
+  const parsed = v.safeParse(ConfigFile, configFile);
+  if (!parsed.success) throw new Error(`Invalid config file: ${v.summarize(parsed.issues)}`);
+  writePrivateJson(CONFIG_PATH, parsed.output);
 };
 
 /** A named profile, or an Error naming what is wrong. The default profile exists empty. */
 export function readConfig(name: string): Config | Error {
   const raw = readConfigFile().configs?.[name] ?? (name === DEFAULT_CONFIG_NAME ? {} : undefined);
   if (!raw) return new Error(`Profile "${name}" not found in ${CONFIG_PATH}`);
-  return Config.parse(raw);
+  return v.parse(Config, raw);
 }
 
 /** Point the profile `name` at `mind`. */

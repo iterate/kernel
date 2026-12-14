@@ -26,7 +26,7 @@ import {
   type EgressGatewayProviders,
   MIND_TAKEN_OVER_CLOSE_CODE,
 } from "iterate/workers";
-import { z } from "zod";
+import * as v from "valibot";
 import { binaryWritesProtocol, byteCallsProtocol, deviceWebSocketTransport } from "../../lib/vendor/capnweb/device-websocket.mjs";
 import { ApiLink } from "./api-link.ts";
 import type { MindTransport } from "./http.ts";
@@ -333,13 +333,13 @@ class ControlPlaneRpcTarget extends RpcTarget {
           "NO_SERVICE",
           "this stack has no egress gateway: its deploy names none (iterate deploy --egress-gateway <Worker name>)",
         );
-      const given = EgressLeaseInput.safeParse(input);
+      const given = v.safeParse(EgressLeaseInput, input);
       if (!given.success)
         throw codedError(
           "INVALID_INPUT",
           "provideEgressGateway takes nothing, or { link } with the link's id that an earlier call answered",
         );
-      const link = given.data?.link;
+      const link = (given.success ? given.output : undefined)?.link;
       const lease = (provider: Parameters<EgressGatewayProviders["lease"]>[0]) =>
         withTimeout(egressGatewayProviders.lease(provider), 10_000, "the egress gateway");
       const identity = await auth.whoIs(key.token, mindApiUrlOf(config.controlPlaneHostname));
@@ -448,7 +448,9 @@ class ControlPlaneSessionRpcTarget extends RpcTarget {
   }
 }
 
-const EgressLeaseInput = z.strictObject({ link: z.string().min(1).max(128).optional() }).optional();
+const EgressLeaseInput = v.optional(
+  v.strictObject({ link: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(128))) }),
+);
 
 const ANONYMOUS_SESSION_MS = 60 * 60 * 1000;
 

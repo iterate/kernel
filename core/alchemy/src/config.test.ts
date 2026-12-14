@@ -1,53 +1,51 @@
+import * as v from "valibot";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MindConfig, namesOf } from "./config.ts";
 
 void test("MindConfig validates strict fields, mindId, hostname zones, owner emails, and state store", () => {
-  assert.equal(MindConfig.safeParse(config()).success, true);
-  assert.equal(MindConfig.safeParse({ ...config(), domain: "example.com" }).success, false);
+  assert.equal(v.safeParse(MindConfig, config()).success, true);
+  assert.equal(v.safeParse(MindConfig, { ...config(), domain: "example.com" }).success, false);
   const { mindId: _, ...withoutMindId } = config();
-  assert.equal(MindConfig.safeParse(withoutMindId).success, false);
-  assert.equal(MindConfig.safeParse({ ...config(), mindId: "A".repeat(64) }).success, false);
+  assert.equal(v.safeParse(MindConfig, withoutMindId).success, false);
+  assert.equal(v.safeParse(MindConfig, { ...config(), mindId: "A".repeat(64) }).success, false);
 
   for (const ok of ["example.com", "iterate.example.com", "control.sub.example.net"])
-    assert.equal(MindConfig.safeParse({ ...config(), controlPlaneHostname: ok }).success, true);
+    assert.equal(v.safeParse(MindConfig, { ...config(), controlPlaneHostname: ok }).success, true);
   for (const bad of ["a.b.example.com", "evil-example.com", "iterate.example.org"])
-    assert.equal(MindConfig.safeParse({ ...config(), controlPlaneHostname: bad }).success, false);
+    assert.equal(v.safeParse(MindConfig, { ...config(), controlPlaneHostname: bad }).success, false);
 
   for (const email of ["ada@example.com", "ada@mail.sub.example.net"])
-    assert.equal(MindConfig.safeParse({ ...config(), ownerEmails: [email] }).success, false);
+    assert.equal(v.safeParse(MindConfig, { ...config(), ownerEmails: [email] }).success, false);
 
   assert.equal(
-    MindConfig.safeParse({
+    v.safeParse(MindConfig, {
       ...config(),
       alchemy: { stageName: "example-com", stateStoreName: "iterate-example-state" },
     }).success,
     false,
   );
-  const names = namesOf(MindConfig.parse(config()));
+  const names = namesOf(v.parse(MindConfig, config()));
   assert.equal(names.state, "iterate-example-com-state");
   for (const name of Object.values(names)) assert.match(name, /^iterate[-_]example[-_]com[-_]/);
 });
 
 void test("a forward address at a zone of the mind is refused to prevent mail loops", () => {
   for (const forwardTo of ["team@example.com", "team@mail.example.com", "team@SUB.example.net"])
-    assert.equal(MindConfig.safeParse({ ...config(), mail: { forwardTo } }).success, false);
+    assert.equal(v.safeParse(MindConfig, { ...config(), mail: { forwardTo } }).success, false);
   assert.equal(
-    MindConfig.safeParse({ ...config(), mail: { forwardTo: "team@notexample.com" } }).success,
+    v.safeParse(MindConfig, { ...config(), mail: { forwardTo: "team@notexample.com" } }).success,
     true,
   );
 });
 
 void test("owner email patterns refuse own zones and non-wildcard addresses", () => {
   assert.equal(
-    MindConfig.safeParse({ ...config(), ownerEmailPatterns: ["*@company.example"] }).success,
+    v.safeParse(MindConfig, { ...config(), ownerEmailPatterns: ["*@company.example"] }).success,
     true,
   );
   for (const pattern of ["*@*", "ada@company.example", "*@example.com", "*@mail.sub.example.net"])
-    assert.equal(
-      MindConfig.safeParse({ ...config(), ownerEmailPatterns: [pattern] }).success,
-      false,
-    );
+    assert.equal(v.safeParse(MindConfig, { ...config(), ownerEmailPatterns: [pattern] }).success, false);
 });
 
 function config() {
@@ -67,11 +65,13 @@ function config() {
 }
 
 void test("the mind's code is a module of one of the repos it is born with, each directly under /repos", () => {
-  const parsed = (changed: object) => MindConfig.safeParse({ ...config(), ...changed });
+  const parsed = (changed: object) => v.safeParse(MindConfig, { ...config(), ...changed });
   assert.equal(parsed({}).success, true);
   // an entry in a repo that the mind is not born with
   assert.deepEqual(
-    parsed({ entry: { repo: "/repos/elsewhere", module: "worker.ts" } }).error?.issues[0]?.path,
+    parsed({ entry: { repo: "/repos/elsewhere", module: "worker.ts" } }).issues?.[0]?.path?.map(
+      (part) => part.key,
+    ),
     ["entry", "repo"],
   );
   // a repo deeper than one level cannot sit beside the others
@@ -81,8 +81,7 @@ void test("the mind's code is a module of one of the repos it is born with, each
   assert.equal(parsed({ repos: [] }).success, false);
   // what of the origin is cloned, when not its main: a branch as its ref, or a commit's whole id
   const at = (ref: string) =>
-    parsed({ repos: [{ path: "/repos/config", origin: "https://git.example.org/repos/c", ref }] })
-      .success;
+    parsed({ repos: [{ path: "/repos/config", origin: "https://git.example.org/repos/c", ref }] }).success;
   assert.equal(at("refs/heads/ada/try-it"), true);
   assert.equal(at("aaaaabbbbbccccc111112222233333aaaaabbbbb"), true);
   assert.equal(at("next"), false);

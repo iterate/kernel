@@ -26,7 +26,7 @@ import {
   signedRequestHeaders,
 } from "iterate/signed";
 import { meldAuthorizationOf, meldSecretPathOf } from "iterate/simple-identity";
-import { z } from "zod";
+import * as v from "valibot";
 import { boundaryConfigOf } from "./config.ts";
 import type { Env } from "./env.ts";
 import { boundaryResponse } from "./http.ts";
@@ -279,6 +279,7 @@ function withoutStatement(response: Response, statement: string): Response {
 }
 
 export function senderRefusal(from: string, config: Pick<MindConfig, "zones">): string | null {
-  if (z.email().safeParse(from).success && zoneOfMailAddress(config, from)) return null;
+  if (v.safeParse(v.pipe(v.string(), v.email()), from).success && zoneOfMailAddress(config, from))
+    return null;
   return `mail leaves from one address at a zone of the mind alone: ${config.zones.join(", ")}`;
 }

@@ -25,7 +25,7 @@ import * as Provider from "alchemy/Provider";
 import type { ProviderError } from "alchemy/Provider";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { z } from "zod";
+import * as v from "valibot";
 import { eachLineOnce } from "./realtime.ts";
 
 type ApplicationService = Provider.ProviderService<Cloudflare.Containers.DurableObjectApplication>;
@@ -39,10 +39,10 @@ export type Leftover = { repository: string; tags: number };
  *  (`ContainerSnapshotCleanupError`, "Container registry DELETE … returned HTTP 403", or the
  *  catalog's "GET /v2/_catalog…" under a token with no registry read). A registry that cannot be
  *  reached, or another status, is not it. */
-export const isSnapshotRefusal = (error: unknown) => SnapshotRefusal.safeParse(error).success;
-const SnapshotRefusal = z.object({
-  _tag: z.literal("ContainerSnapshotCleanupError"),
-  message: z.string().regex(/^Container registry (GET|DELETE) \S+ returned HTTP 403$/),
+export const isSnapshotRefusal = (error: unknown) => v.safeParse(SnapshotRefusal, error).success;
+const SnapshotRefusal = v.object({
+  _tag: v.literal("ContainerSnapshotCleanupError"),
+  message: v.pipe(v.string(), v.regex(/^Container registry (GET|DELETE) \S+ returned HTTP 403$/)),
 });
 
 export const leftoverLine = ({ repository, tags }: Leftover) =>

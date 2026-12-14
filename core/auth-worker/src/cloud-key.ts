@@ -1,12 +1,15 @@
 import { deadlineIn, jsonOf, textWithin } from "iterate/mind-identity-log";
-import { z } from "zod";
+import * as v from "valibot";
 import { CLOUD_ACTOR } from "./key-rules.ts";
 
 const CLOUD_DOCUMENT_PATH = "/.well-known/iterate-cloud";
 const DOCUMENT_MAX_BYTES = 256 * 1024;
 const DOCUMENT_READ_MS = 5000;
 
-const CloudDocument = z.object({ actor: z.literal(CLOUD_ACTOR), publicKey: z.string().min(1) });
+const CloudDocument = v.object({
+  actor: v.literal(CLOUD_ACTOR),
+  publicKey: v.pipe(v.string(), v.minLength(1)),
+});
 
 export async function cloudKeyRefusal(cloud: string, publicKey: string): Promise<string | null> {
   const host = new URL(cloud).host;
@@ -21,12 +24,12 @@ export async function cloudKeyRefusal(cloud: string, publicKey: string): Promise
     )
     .catch(() => null)
     .finally(deadline.clear);
-  const document = body ? CloudDocument.safeParse(jsonOf(body)) : null;
+  const document = body ? v.safeParse(CloudDocument, jsonOf(body)) : null;
   if (!document?.success) {
     console.info({ event: "auth.cloud-key-refused", cloud, answered: false });
     return `${host} did not answer with an iterate Cloud's key at ${cloud}${CLOUD_DOCUMENT_PATH}, so this mind cannot check the key in this link. Nothing was added. Try again later.`;
   }
-  if (document.data.publicKey !== publicKey) {
+  if (document.output.publicKey !== publicKey) {
     console.info({ event: "auth.cloud-key-refused", cloud, answered: true });
     return `${host} publishes another key than the one in this link, so this is not its key. Nothing was added.`;
   }

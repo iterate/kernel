@@ -1,28 +1,30 @@
-import { z } from "zod";
+import * as v from "valibot";
 import type { CloudflareEventRow } from "./cloudflare-events.ts";
 
-const FailedTrace = z.object({
-  type: z.literal("iterate.trace-failed"),
-  id: z.string().min(1),
-  scriptName: z.string(),
-  entrypoint: z.string().optional(),
-  outcome: z.string(),
-  eventTimestamp: z.number().nullable(),
-  method: z.string().optional(),
-  url: z.string().optional(),
-  status: z.number().optional(),
-  rpcMethod: z.string().optional(),
-  requestId: z.string().optional(),
-  exceptions: z.array(z.object({ name: z.string(), message: z.string() })),
-  logs: z.array(z.object({ level: z.string(), message: z.string() })),
-  omitted: z.number(),
+const finiteNumber = v.pipe(v.number(), v.finite());
+
+const FailedTrace = v.object({
+  type: v.literal("iterate.trace-failed"),
+  id: v.pipe(v.string(), v.minLength(1)),
+  scriptName: v.string(),
+  entrypoint: v.optional(v.string()),
+  outcome: v.string(),
+  eventTimestamp: v.nullable(finiteNumber),
+  method: v.optional(v.string()),
+  url: v.optional(v.string()),
+  status: v.optional(finiteNumber),
+  rpcMethod: v.optional(v.string()),
+  requestId: v.optional(v.string()),
+  exceptions: v.array(v.object({ name: v.string(), message: v.string() })),
+  logs: v.array(v.object({ level: v.string(), message: v.string() })),
+  omitted: finiteNumber,
 });
 
 export const traceRows: Record<string, CloudflareEventRow> = {
   "iterate.trace-failed": (body) => {
-    const parsed = FailedTrace.safeParse(body);
+    const parsed = v.safeParse(FailedTrace, body);
     if (!parsed.success) return null;
-    const { type: _type, id, ...payload } = parsed.data;
+    const { type: _type, id, ...payload } = parsed.output;
     return {
       path: "/exceptions/runtime",
       event: {

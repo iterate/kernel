@@ -2,7 +2,7 @@ import { identityKeyIdOf } from "iterate/mind-identity";
 import { publishedMindOf } from "iterate/mind-identity-log";
 import { readSimpleIdentity } from "iterate/simple-identity";
 import { isMindControlPlaneHostname, isMindId, STATEMENTS_PATH } from "iterate/signed";
-import { z } from "zod";
+import * as v from "valibot";
 import { sessionOf } from "./cookies.ts";
 import { configOf, type Env } from "./env.ts";
 import { isMember } from "./members.ts";
@@ -93,9 +93,7 @@ async function mindsPage(
   const melds = results.filter((row) => row.append !== "[]");
   const ended = results.filter((row) => row.append === "[]");
   // the link's mind is let in already: its row says so, and the form below is an empty one
-  const already = asked.expectedMind
-    ? melds.find((row) => row.mind === asked.expectedMind)
-    : undefined;
+  const already = asked.expectedMind ? melds.find((row) => row.mind === asked.expectedMind) : undefined;
   const prefill = already ? { domain: "", expectedMind: "" } : asked;
   // what the press before this page did, said only when a row says the same
   const done = melds.some((row) => row.domain === pressed.letIn)
@@ -109,8 +107,10 @@ async function mindsPage(
       ? `<p role="status"><strong>${done}</strong></p>`
       : "";
   const meldItem = (row: MeldRow) => {
-    const append = z.array(z.string()).parse(JSON.parse(row.append));
-    const refused = row.refused ? Refused.safeParse(JSON.parse(row.refused)).data : undefined;
+    const append = v.parse(v.array(v.string()), JSON.parse(row.append));
+    const refused = row.refused
+      ? v.parse(v.fallback(v.optional(Refused), undefined), JSON.parse(row.refused))
+      : undefined;
     return `<li><strong>${text(row.domain)}</strong> ${idWords(row)}
         <span>may add events under ${append.map((path) => `<code>${text(path)}</code>`).join(", ")}</span>
         <span class="muted">signed with ${row.key ? `the key ${text(row.key.slice(0, 8))}` : "its published keys"}. Let in by ${text(row.email || "a member")}, ${minute(row.configured_at)}.</span>
@@ -159,7 +159,7 @@ function idWords(row: MeldRow) {
     : `<span>id ${id}</span>`;
 }
 
-const Refused = z.object({ mind: z.string().nullable(), at: z.number() });
+const Refused = v.object({ mind: v.nullable(v.string()), at: v.pipe(v.number(), v.finite()) });
 
 const MINDS_SCRIPT = `
 const status = document.getElementById("status");

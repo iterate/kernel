@@ -2,7 +2,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import { COMPATIBILITY_DATE } from "iterate/compatibility-date";
 import type { SecretMaterial } from "iterate/api";
 import { type EgressGatewayEnv, fetchLeavingTheStack } from "iterate/lib";
-import { z } from "zod";
+import * as v from "valibot";
 import { originPinned, sha256Hex } from "../secrets.ts";
 
 const REFUSED_HEADER = "x-itx-exchange-refused";
@@ -70,9 +70,9 @@ export class Jail extends WorkerEntrypoint {
 }
 `;
 
-const JailAnswer = z.object({
-  material: z.record(z.string(), z.unknown()).optional(),
-  error: z.string().optional(),
+const JailAnswer = v.object({
+  material: v.optional(v.record(v.string(), v.unknown())),
+  error: v.optional(v.string()),
 });
 
 const EXCHANGE_LIMITS = { cpuMs: 1_000, subRequests: 16 };
@@ -109,7 +109,8 @@ export async function runExchangeCode(input: {
   } catch (error) {
     answer = { error: error instanceof Error ? error.message : String(error) };
   }
-  const parsed = JailAnswer.safeParse(answer).data;
+  const parsedResult = v.safeParse(JailAnswer, answer);
+  const parsed = parsedResult.success ? parsedResult.output : undefined;
   if (parsed?.material) return parsed.material;
   throw new Error(`exchange code: ${redacted(parsed?.error || "no answer", material)}`);
 }

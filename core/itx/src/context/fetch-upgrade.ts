@@ -1,6 +1,6 @@
 // Workaround: Workers RPC cannot serialize a Response that carries a WebSocket (DataCloneError), so
 // a lent stub's upgrade rides a dedicated fetch "leg" into the DO. Delete this file once it can.
-import { z } from "zod";
+import * as v from "valibot";
 import type { ItxExpression } from "iterate/expression";
 import {
   contextAbortedOffsetOf,
@@ -17,12 +17,12 @@ export const FETCH_UPGRADE_SOCKET_HEADER = "x-itx-fetch-upgrade";
 export const FETCH_UPGRADE_EYEBALL_HEADER = "x-itx-fetch-upgrade-eyeball";
 export const FETCH_UPGRADE_RESUMABLE_HEADER = "x-itx-fetch-upgrade-resumable";
 const FETCH_UPGRADE_RESUME_HEADER = "x-itx-fetch-upgrade-resume";
-const FetchUpgradeResume = z.object({
-  upgradeId: z.string().min(1),
-  path: z.string().startsWith("/"),
-  deployId: z.string(),
+const FetchUpgradeResume = v.object({
+  upgradeId: v.pipe(v.string(), v.minLength(1)),
+  path: v.pipe(v.string(), v.startsWith("/")),
+  deployId: v.string(),
 });
-type FetchUpgradeResume = z.infer<typeof FetchUpgradeResume>;
+type FetchUpgradeResume = v.InferOutput<typeof FetchUpgradeResume>;
 
 // Survives hibernation, so the upgrade does too. `replaced`: a re-dial of the same side took over,
 // so this socket is neither a peer nor closes one.
@@ -130,8 +130,7 @@ function wire(from: ClientWebSocket, to: ClientWebSocket): void {
   from.addEventListener("message", (ev) => {
     try {
       to.send(ev.data as string | ArrayBuffer);
-    } catch {
-    }
+    } catch {}
   });
   from.addEventListener("close", (ev) => {
     try {
@@ -162,7 +161,7 @@ export function spliceEyeballAnswer(
   const header = answer.headers.get(FETCH_UPGRADE_RESUME_HEADER);
   const eyeball = answer.webSocket;
   if (answer.status !== 101 || !eyeball || !header) return answer;
-  const resume = FetchUpgradeResume.parse(JSON.parse(header));
+  const resume = v.parse(FetchUpgradeResume, JSON.parse(header));
   const headers = new Headers(answer.headers);
   headers.delete(FETCH_UPGRADE_RESUME_HEADER);
   headers.delete(FETCH_UPGRADE_CONTEXT_ABORTED_OFFSET_HEADER);

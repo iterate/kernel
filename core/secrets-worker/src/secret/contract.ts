@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as v from "valibot";
 import {
   SECRET_OPERATIONS,
   type SecretBodyField,
@@ -9,70 +9,81 @@ import type { Principal } from "iterate/principal";
 import type { Envelope } from "iterate/signed";
 import type { ApprovalRule } from "../approval.ts";
 
-export const SecretRefreshKind = z.enum([
+export const SecretRefreshKind = v.picklist([
   "oauth-refresh-token",
   "github-app-installation",
   "worker",
 ] satisfies SecretRefresh["kind"][]);
-export type SecretRefreshKind = z.infer<typeof SecretRefreshKind>;
+export type SecretRefreshKind = v.InferOutput<typeof SecretRefreshKind>;
 
-const CloudClientName = z.strictObject({
-  cloud: z.string().min(1),
-  origin: z
-    .url({ protocol: /^https$/ })
-    .refine((url) => URL.parse(url)?.origin === url, "an origin, with no path"),
+const CloudClientName = v.strictObject({
+  cloud: v.pipe(v.string(), v.minLength(1)),
+  origin: v.pipe(
+    v.string(),
+    v.url(),
+    v.check((url) => /^https:$/.test(URL.parse(url)?.protocol ?? "")),
+    v.check((url) => URL.parse(url)?.origin === url, "an origin, with no path"),
+  ),
 });
-const statuses = z.array(z.number().int()).min(1).optional();
-const StoredRefresh: z.ZodType<SecretRefresh> = z.union([
-  z.strictObject({
-    kind: z.literal("oauth-refresh-token"),
-    tokenEndpoint: z.url({ protocol: /^https$/ }),
-    clientAuth: z.enum(["client_secret_basic", "client_secret_post", "none"]),
-    resource: z.string().min(1).optional(),
-    client: CloudClientName.optional(),
+const statuses = v.optional(v.pipe(v.array(v.pipe(v.number(), v.safeInteger())), v.minLength(1)));
+const StoredRefresh: v.GenericSchema<unknown, SecretRefresh> = v.union([
+  v.strictObject({
+    kind: v.literal("oauth-refresh-token"),
+    tokenEndpoint: v.pipe(
+      v.string(),
+      v.url(),
+      v.check((url) => /^https:$/.test(URL.parse(url)?.protocol ?? "")),
+    ),
+    clientAuth: v.picklist(["client_secret_basic", "client_secret_post", "none"]),
+    resource: v.optional(v.pipe(v.string(), v.minLength(1))),
+    client: v.optional(CloudClientName),
     statuses,
   }),
-  z.strictObject({
-    kind: z.literal("github-app-installation"),
-    apiOrigin: z.url({ protocol: /^https$/ }),
-    installationId: z.string().min(1),
-    client: z.union([z.strictObject({ mind: z.literal("github") }), CloudClientName]),
+  v.strictObject({
+    kind: v.literal("github-app-installation"),
+    apiOrigin: v.pipe(
+      v.string(),
+      v.url(),
+      v.check((url) => /^https:$/.test(URL.parse(url)?.protocol ?? "")),
+    ),
+    installationId: v.pipe(v.string(), v.minLength(1)),
+    client: v.union([v.strictObject({ mind: v.literal("github") }), CloudClientName]),
     statuses,
   }),
-  z.strictObject({ kind: z.literal("worker"), source: z.string().min(1), statuses }),
+  v.strictObject({ kind: v.literal("worker"), source: v.pipe(v.string(), v.minLength(1)), statuses }),
 ]);
 
-export const StoredSecret = z.strictObject({
-  cell: z.strictObject({
-    context: z.string().min(1),
-    urls: z.array(z.string()).min(1),
-    refresh: StoredRefresh.nullable(),
-    version: z.number().int().positive(),
-    nonce: z.string().min(1),
-    material: z.strictObject({
-      algorithm: z.literal("AES-256-GCM+SECRET-V1"),
-      iv: z.string().min(1),
-      ciphertext: z.string().min(1),
+export const StoredSecret = v.strictObject({
+  cell: v.strictObject({
+    context: v.pipe(v.string(), v.minLength(1)),
+    urls: v.pipe(v.array(v.string()), v.minLength(1)),
+    refresh: v.nullable(StoredRefresh),
+    version: v.pipe(v.number(), v.safeInteger(), v.gtValue(0)),
+    nonce: v.pipe(v.string(), v.minLength(1)),
+    material: v.strictObject({
+      algorithm: v.literal("AES-256-GCM+SECRET-V1"),
+      iv: v.pipe(v.string(), v.minLength(1)),
+      ciphertext: v.pipe(v.string(), v.minLength(1)),
     }),
-    byProxy: z.literal(true).optional(),
-    placement: z.enum(["header", "url"]),
-    operations: z.array(z.enum(SECRET_OPERATIONS)),
-    lendTo: z.array(z.string()).nullable(),
-    statementPaths: z.array(z.string()).optional(),
-    bodyFields: z
-      .array(
-        z.strictObject({
-          method: z.string(),
-          url: z.string(),
-          field: z.string(),
-          form: z.literal(true).optional(),
+    byProxy: v.optional(v.literal(true)),
+    placement: v.picklist(["header", "url"]),
+    operations: v.array(v.picklist(SECRET_OPERATIONS)),
+    lendTo: v.nullable(v.array(v.string())),
+    statementPaths: v.optional(v.array(v.string())),
+    bodyFields: v.optional(
+      v.array(
+        v.strictObject({
+          method: v.string(),
+          url: v.string(),
+          field: v.string(),
+          form: v.optional(v.literal(true)),
         }),
-      )
-      .optional(),
+      ),
+    ),
   }),
-  public: z.record(z.string(), z.string()).optional(),
+  public: v.optional(v.record(v.string(), v.string())),
 });
-export type StoredSecret = z.infer<typeof StoredSecret>;
+export type StoredSecret = v.InferOutput<typeof StoredSecret>;
 export type SealedCell = StoredSecret["cell"];
 
 export type SecretFact =

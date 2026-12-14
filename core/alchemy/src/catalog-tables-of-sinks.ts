@@ -15,7 +15,7 @@ import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Redacted from "effect/Redacted";
-import { z } from "zod";
+import * as v from "valibot";
 
 export type CatalogTablesOfSinks = Resource<
   "Iterate.CatalogTablesOfSinks",
@@ -36,7 +36,7 @@ export type CatalogTablesOfSinks = Resource<
 export const CatalogTablesOfSinks = Resource<CatalogTablesOfSinks>("Iterate.CatalogTablesOfSinks");
 
 /** The Iceberg REST catalog's list of a namespace's tables. */
-const TablesOfNamespace = z.object({ identifiers: z.array(z.object({ name: z.string() })) });
+const TablesOfNamespace = v.object({ identifiers: v.array(v.object({ name: v.string() })) });
 
 export const CatalogTablesOfSinksProvider = () =>
   Provider.succeed(CatalogTablesOfSinks, {
@@ -54,12 +54,12 @@ export const CatalogTablesOfSinksProvider = () =>
       // also means "not allowed". A namespace that is not there (404) holds no table.
       const listed = yield* catalog("GET", `${namespace}/tables`);
       if (listed.status === 404) return;
-      const tables = TablesOfNamespace.safeParse(listed.status === 200 && (yield* listed.json));
+      const tables = v.safeParse(TablesOfNamespace, listed.status === 200 && (yield* listed.json));
       if (!tables.success)
         return yield* Effect.die(
           `Cloudflare's data catalog did not list the tables of ${namespace} (${listed.status}): ${(yield* listed.text).slice(0, 300)}`,
         );
-      const there = tables.data.identifiers.map(({ name }) => name);
+      const there = tables.output.identifiers.map(({ name }) => name);
       // each table of the sinks, then the namespace when it holds no other table
       for (const url of [
         ...olds.tables

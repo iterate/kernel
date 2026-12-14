@@ -6,7 +6,7 @@ import {
   verifySignature,
 } from "iterate/signed";
 import type { AuthService } from "iterate/workers";
-import { z } from "zod";
+import * as v from "valibot";
 import { configOf, type Env, issuerOf } from "./env.ts";
 import { isForThisMind, mindSignerOf } from "./minds.ts";
 import { stackKeyOf } from "./stack-key.ts";
@@ -14,7 +14,7 @@ import { stackKeyOf } from "./stack-key.ts";
 const LIFETIME_MS = 300_000;
 const CLOCK_SKEW_MS = 30_000;
 
-const FetchPayload = z.strictObject({ method: z.string(), url: z.string() });
+const FetchPayload = v.strictObject({ method: v.string(), url: v.string() });
 
 export async function mindOfSignedRequest(
   env: Env,
@@ -45,8 +45,7 @@ async function checked(
   { statement: header, method, url }: Parameters<AuthService["mindOfSignedRequest"]>[0],
 ): Promise<{ answer: Awaited<ReturnType<AuthService["mindOfSignedRequest"]>>; hostname?: string }> {
   const envelope = envelopeOfStatementHeader(header);
-  if (!envelope)
-    return { answer: { refused: `${ITERATE_STATEMENT_HEADER} holds no signed statement` } };
+  if (!envelope) return { answer: { refused: `${ITERATE_STATEMENT_HEADER} holds no signed statement` } };
   const fields = statementOf(envelope.statement);
   if ("refused" in fields) return { answer: fields };
   // unverified text: what a log line names of it is bounded
@@ -60,14 +59,13 @@ async function checked(
     return refused("a mind's signed request is signed with its working key, ML-DSA-65");
   if (fields.from && isForThisMind(fields.from, configOf(env)))
     return refused("a mind is no caller of itself: the statement is from this mind");
-  if (!isForThisMind(fields.mind, configOf(env)))
-    return refused("the statement is for another mind");
+  if (!isForThisMind(fields.mind, configOf(env))) return refused("the statement is for another mind");
   if (fields.path !== "/") return refused('a signed request\'s statement has the path "/"');
-  const payload = FetchPayload.safeParse(fields.payload);
+  const payload = v.safeParse(FetchPayload, fields.payload);
   if (!payload.success) return refused("the statement's payload is { method, url }");
-  if (payload.data.method !== method.toUpperCase())
-    return refused(`the statement is for ${payload.data.method}, not ${method.toUpperCase()}`);
-  if (payload.data.url !== asked.href) return refused("the statement is for another URL");
+  if (payload.output.method !== method.toUpperCase())
+    return refused(`the statement is for ${payload.output.method}, not ${method.toUpperCase()}`);
+  if (payload.output.url !== asked.href) return refused("the statement is for another URL");
   const now = Date.now();
   if (fields.expires <= now) return refused("the statement has expired");
   if (
@@ -75,9 +73,7 @@ async function checked(
     fields.at > now + CLOCK_SKEW_MS ||
     fields.expires - fields.at > LIFETIME_MS
   )
-    return refused(
-      "a signed request's statement starts before it ends, now, and lives five minutes at most",
-    );
+    return refused("a signed request's statement starts before it ends, now, and lives five minutes at most");
   if (envelope.signature.key === (await stackKeyOf(env)).key)
     return refused("the stack's own key signs for others, not for this stack");
   // a mind with no key is asked too: it signs nothing, and still reads who asks

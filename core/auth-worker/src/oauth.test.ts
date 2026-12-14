@@ -1,7 +1,7 @@
 import { OAuthAuthorizationServer } from "@cloudflare/workers-oauth-provider";
 import { calculatePKCECodeChallenge, generateRandomCodeVerifier } from "oauth4webapi";
 import { expect, test, vi } from "vitest";
-import { z } from "zod";
+import * as v from "valibot";
 import { authorizeResponse } from "./authorize.ts";
 import { cookieOf } from "./cookies.ts";
 import { CALLBACK_PATH as DEVICE_CALLBACK_PATH } from "./device/protocol.ts";
@@ -106,7 +106,7 @@ test("a person signs in on a hostname of the mind's second zone: its token is fo
   const stack = stackOf({ zones: ["example.com", "second.example"] });
   const host = "https://shop.second.example";
   const { answer } = await exchanged(stack, host, owner);
-  const { access_token: token } = TokenAnswer.parse(await answer.json());
+  const { access_token: token } = v.parse(TokenAnswer, await answer.json());
   expect(await whoIs(stack, token, host)).toMatchObject({
     principal: { actor: owner.userId, email: OWNER },
     member: true,
@@ -128,7 +128,7 @@ test("a code for a mind hostname is taken only when the token request names the 
   expect(refused.answer).toMatchObject({ status: 400 });
   const taken = await exchanged(stack, HOST, owner);
   expect(taken.answer).toMatchObject({ status: 200 });
-  const { access_token: token } = TokenAnswer.parse(await taken.answer.json());
+  const { access_token: token } = v.parse(TokenAnswer, await taken.answer.json());
   expect(await whoIs(stack, token, HOST)).toMatchObject({ member: true });
 });
 
@@ -164,7 +164,7 @@ test("a grant of a person whom a mailed code signed in is never a member's, thou
   // as ./authorize.ts writes it
   const mailed = { ...owner, method: "email", standingByMethod: true } as const;
   const host = await exchanged(stack, HOST, mailed);
-  const token = TokenAnswer.parse(await host.answer.json()).access_token;
+  const token = v.parse(TokenAnswer, await host.answer.json()).access_token;
   // the token says how its person signed in, which the boundary stamps on the person
   expect(await whoIs(stack, token, HOST)).toMatchObject({
     principal: { email: OWNER },
@@ -205,7 +205,7 @@ test.for([
       const held = await exchanged(stack, resource, stored, "app", (request) =>
         lenient.fetch(request, stack, ctx),
       );
-      const tokens = TokenAnswer.parse(await held.answer.json());
+      const tokens = v.parse(TokenAnswer, await held.answer.json());
       expect(await lenient.validateToken(resource, tokens.access_token, stack)).toMatchObject({
         userId: owner.userId,
       });
@@ -227,14 +227,11 @@ const ISSUER = "https://iterate.example.com";
 const API = `${ISSUER}/api`;
 const HOST = "https://guestbook.example.com";
 const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
-const TokenAnswer = z.object({ access_token: z.string(), refresh_token: z.string() });
+const TokenAnswer = v.object({ access_token: v.string(), refresh_token: v.string() });
 
 /** A stack whose owner is `OWNER`, with `config` over that, the OAuth library's store in `kv`, and
  *  a database in which nobody was added and nobody is blocked. */
-function stackOf(
-  config: Parameters<typeof configVars>[0] = {},
-  kv = new Map<string, string>(),
-): Env {
+function stackOf(config: Parameters<typeof configVars>[0] = {}, kv = new Map<string, string>()): Env {
   return {
     ...configVars({ ownerEmails: [OWNER], ...config }),
     OAUTH_KV: {
@@ -315,9 +312,9 @@ async function granted(stack: Env, props: GrantProps, client: "app" | "device") 
   const host = await exchanged(stack, HOST, props);
   const api = await exchanged(stack, API, props, client);
   return {
-    host: TokenAnswer.parse(await host.answer.json()),
+    host: v.parse(TokenAnswer, await host.answer.json()),
     api: api.answer.ok
-      ? { tokens: TokenAnswer.parse(await api.answer.json()), clientId: api.clientId }
+      ? { tokens: v.parse(TokenAnswer, await api.answer.json()), clientId: api.clientId }
       : null,
   };
 }
@@ -361,13 +358,12 @@ test("external origins (Clerk mode) get origin-scoped identity tokens + CORS /oa
   expect(externalIdentityResourceOf(config, "http://insecure.example")).toBeNull();
   expect(externalIdentityResourceOf(config, "https://iterate.example.com")).toBeNull();
   expect(externalIdentityResourceOf(config, "https://guestbook.example.com")).toBeNull();
-  expect(identityResourceOf(config, "https://cool-app.vercel.app")).toBe(
-    "https://cool-app.vercel.app",
-  );
+  expect(identityResourceOf(config, "https://cool-app.vercel.app")).toBe("https://cool-app.vercel.app");
 
   const stack = stackOf();
   const externalOrigin = "https://cool-app.vercel.app";
-  const tokenRes = TokenAnswer.parse(
+  const tokenRes = v.parse(
+    TokenAnswer,
     await (
       await exchanged(stack, externalOrigin, {
         userId: "user_ext",
@@ -437,7 +433,8 @@ test("blocked non-member loses access immediately in whoIs/tokenIdentity", async
       }),
     },
   } as unknown as Env;
-  const cust = TokenAnswer.parse(
+  const cust = v.parse(
+    TokenAnswer,
     await (
       await exchanged(stack, HOST, {
         userId: "user_cust",
@@ -576,9 +573,17 @@ test("fixed origin client completes PKCE code exchange & refresh without /oauth2
   );
   await stack.OAUTH_KV.put(
     "iterate-app-description:view.example.com",
-    JSON.stringify({ name: "Viewer", icon: null, members: true, signIn: ["passkey"], askAfter: now + 60_000 }),
+    JSON.stringify({
+      name: "Viewer",
+      icon: null,
+      members: true,
+      signIn: ["passkey"],
+      askAfter: now + 60_000,
+    }),
   );
-  const rawCookie = (await cookieOf(stack, { id: owner.userId, email: OWNER }, "sess_orig", 3600)).split(";")[0]!;
+  const rawCookie = (await cookieOf(stack, { id: owner.userId, email: OWNER }, "sess_orig", 3600)).split(
+    ";",
+  )[0]!;
   const origin = "https://view.example.com";
   const verifier = generateRandomCodeVerifier();
   const query = new URLSearchParams({
@@ -664,7 +669,7 @@ test("a meld token names its mind by the id that the mind proved, not by its hos
   // a mind that publishes a signed log: its id is no hash of its hostname
   const clientMind = { id: "d2".repeat(32), hostname: "iterate.signed.test", for: "meld" } as const;
   const { answer } = await exchanged(stack, API, { ...owner, clientMind });
-  const { access_token: token } = TokenAnswer.parse(await answer.json());
+  const { access_token: token } = v.parse(TokenAnswer, await answer.json());
   expect(await mindOfToken(stack, token)).toMatchObject({
     principal: { actor: clientMind.id, kind: "mind", hostname: clientMind.hostname },
   });
@@ -708,74 +713,105 @@ test("iOS metadata and return are served on this issuer alone, with a fixed app 
   }
 });
 
-test.each(["current", "previous"])("iOS %s client renews while only the mind is reachable", async (version) => {
-  const stack = stackOf();
-  const previous = version === "previous";
-  const base = previous ? "https://app.iterate.com" : ISSUER;
-  const client = base + "/ios/client.json";
-  const redirect = base + "/ios/return";
-  const requests: string[] = [];
-  let beforeUpgrade = previous;
-  vi.stubGlobal("Cloudflare", { compatibilityFlags: { global_fetch_strictly_public: true } });
-  vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
-    const request = new Request(input);
-    requests.push(request.url);
-    if (request.url === ISSUER + "/ios/client.json") return authResponse(request, stack, ctx);
-    // Only to create an existing grant, as an older build would have received it.
-    if (beforeUpgrade && request.url === client)
-      return Response.json({
-        client_id: client, client_name: "iterate for iPhone", redirect_uris: [redirect],
-        token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"],
-        response_types: ["code"],
+test.each(["current", "previous"])(
+  "iOS %s client renews while only the mind is reachable",
+  async (version) => {
+    const stack = stackOf();
+    const previous = version === "previous";
+    const base = previous ? "https://app.iterate.com" : ISSUER;
+    const client = base + "/ios/client.json";
+    const redirect = base + "/ios/return";
+    const requests: string[] = [];
+    let beforeUpgrade = previous;
+    vi.stubGlobal("Cloudflare", { compatibilityFlags: { global_fetch_strictly_public: true } });
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const request = new Request(input);
+      requests.push(request.url);
+      if (request.url === ISSUER + "/ios/client.json") return authResponse(request, stack, ctx);
+      // Only to create an existing grant, as an older build would have received it.
+      if (beforeUpgrade && request.url === client)
+        return Response.json({
+          client_id: client,
+          client_name: "iterate for iPhone",
+          redirect_uris: [redirect],
+          token_endpoint_auth_method: "none",
+          grant_types: ["authorization_code", "refresh_token"],
+          response_types: ["code"],
+        });
+      throw new Error("No other host is available");
+    });
+    try {
+      const helpers = oauthHelpers(stack);
+      const verifier = generateRandomCodeVerifier();
+      const query = new URLSearchParams({
+        response_type: "code",
+        client_id: client,
+        redirect_uri: redirect,
+        state: "my-state",
+        resource: API,
+        scope: "iterate",
+        code_challenge_method: "S256",
+        code_challenge: await calculatePKCECodeChallenge(verifier),
       });
-    throw new Error("No other host is available");
-  });
-  try {
-    const helpers = oauthHelpers(stack);
-    const verifier = generateRandomCodeVerifier();
-    const query = new URLSearchParams({
-      response_type: "code", client_id: client, redirect_uri: redirect, state: "my-state",
-      resource: API, scope: "iterate", code_challenge_method: "S256",
-      code_challenge: await calculatePKCECodeChallenge(verifier),
-    });
-    const parse = () => helpers.parseAuthRequest(new Request(`${ISSUER}/oauth2/auth?${query}`));
-    const { redirectTo } = await helpers.completeAuthorization({
-      request: await parse(), userId: owner.userId, metadata: { clientName: "iOS" },
-      scope: ["iterate"], revokeExistingGrants: false, props: owner,
-    });
-    expect(redirectTo.split("?")[0]).toBe(redirect);
-    let callback = new URL(redirectTo);
-    if (!previous) {
-      const response = await authResponse(new Request(redirectTo), stack, ctx);
-      expect(response.status).toBe(303);
-      callback = new URL(response.headers.get("location")!);
-      expect(callback.href.split("?")[0]).toBe("com.iterate.app://oauth");
-      expect(callback.searchParams.get("state")).toBe("my-state");
-      expect(callback.searchParams.get("iss")).toBe(ISSUER);
-      query.set("redirect_uri", "https://other.example/ios/return");
-      await expect(parse()).rejects.toThrow();
+      const parse = () => helpers.parseAuthRequest(new Request(`${ISSUER}/oauth2/auth?${query}`));
+      const { redirectTo } = await helpers.completeAuthorization({
+        request: await parse(),
+        userId: owner.userId,
+        metadata: { clientName: "iOS" },
+        scope: ["iterate"],
+        revokeExistingGrants: false,
+        props: owner,
+      });
+      expect(redirectTo.split("?")[0]).toBe(redirect);
+      let callback = new URL(redirectTo);
+      if (!previous) {
+        const response = await authResponse(new Request(redirectTo), stack, ctx);
+        expect(response.status).toBe(303);
+        callback = new URL(response.headers.get("location")!);
+        expect(callback.href.split("?")[0]).toBe("com.iterate.app://oauth");
+        expect(callback.searchParams.get("state")).toBe("my-state");
+        expect(callback.searchParams.get("iss")).toBe(ISSUER);
+        query.set("redirect_uri", "https://other.example/ios/return");
+        await expect(parse()).rejects.toThrow();
+      }
+      const token = await authResponse(
+        tokenRequest({
+          grant_type: "authorization_code",
+          client_id: client,
+          redirect_uri: redirect,
+          code: callback.searchParams.get("code")!,
+          code_verifier: verifier,
+          resource: API,
+        }),
+        stack,
+        ctx,
+      );
+      expect(token.status).toBe(200);
+      const tokens = v.parse(TokenAnswer, await token.json());
+      if (previous) {
+        beforeUpgrade = false;
+        requests.length = 0;
+      }
+      const refresh = (id: string) =>
+        authResponse(
+          tokenRequest({
+            grant_type: "refresh_token",
+            client_id: id,
+            refresh_token: tokens.refresh_token,
+            resource: API,
+          }),
+          stack,
+          ctx,
+        );
+      if (!previous) expect((await refresh("https://app.iterate.com/ios/client.json")).ok).toBe(false);
+      const renewed = await refresh(client);
+      expect(renewed.status).toBe(200);
+      const { access_token } = v.parse(TokenAnswer, await renewed.json());
+      expect(await whoIs(stack, access_token, API)).toMatchObject({ member: true });
+      if (previous) expect(requests).toEqual([]);
+      else expect([...new Set(requests)]).toEqual([ISSUER + "/ios/client.json"]);
+    } finally {
+      vi.unstubAllGlobals();
     }
-    const token = await authResponse(tokenRequest({
-      grant_type: "authorization_code", client_id: client, redirect_uri: redirect,
-      code: callback.searchParams.get("code")!, code_verifier: verifier, resource: API,
-    }), stack, ctx);
-    expect(token.status).toBe(200);
-    const tokens = TokenAnswer.parse(await token.json());
-    if (previous) {
-      beforeUpgrade = false;
-      requests.length = 0;
-    }
-    const refresh = (id: string) => authResponse(tokenRequest({
-      grant_type: "refresh_token", client_id: id, refresh_token: tokens.refresh_token, resource: API,
-    }), stack, ctx);
-    if (!previous) expect((await refresh("https://app.iterate.com/ios/client.json")).ok).toBe(false);
-    const renewed = await refresh(client);
-    expect(renewed.status).toBe(200);
-    const { access_token } = TokenAnswer.parse(await renewed.json());
-    expect(await whoIs(stack, access_token, API)).toMatchObject({ member: true });
-    if (previous) expect(requests).toEqual([]);
-    else expect([...new Set(requests)]).toEqual([ISSUER + "/ios/client.json"]);
-  } finally {
-    vi.unstubAllGlobals();
-  }
-});
+  },
+);

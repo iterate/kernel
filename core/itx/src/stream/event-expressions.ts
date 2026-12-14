@@ -1,6 +1,7 @@
+import { jsonValue } from "iterate/validation";
 import jsonata from "@mmkal/jsonata/sync";
 import type { StreamEvent } from "iterate/stream/processor";
-import { z } from "zod";
+import * as v from "valibot";
 
 const EXPRESSION_MAX_CHARS = 1024;
 const EVALUATION_MAX_STEPS = 10_000;
@@ -79,7 +80,7 @@ export function evaluateFilter(
   return { passes: answer.value === true };
 }
 
-const CopyPayload = z.record(z.string(), z.json());
+const CopyPayload = v.record(v.string(), jsonValue);
 
 export function evaluatePayload(
   text: string,
@@ -87,11 +88,11 @@ export function evaluatePayload(
 ): { payload: Record<string, unknown> } | { error: Error } {
   const answer = evaluate(text, event);
   if ("error" in answer) return answer;
-  const payload = CopyPayload.safeParse(answer.value);
-  if (payload.success) return { payload: payload.data };
+  const payload = v.safeParse(CopyPayload, answer.value);
+  if (payload.success) return { payload: payload.output };
   return {
     error: new Error(
-      `the expression ${JSON.stringify(text)} must answer a JSON object: ${z.prettifyError(payload.error)}`,
+      `the expression ${JSON.stringify(text)} must answer a JSON object: ${v.summarize(payload.issues)}`,
     ),
   };
 }

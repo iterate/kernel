@@ -30,7 +30,7 @@
 // HOST OF THE MIND ALONE (`isHostOfMind`, asked of the mind at each use and at the setup): a
 // helper that was set for any other host answers it nothing.
 import { spawnSync } from "node:child_process";
-import { z } from "zod";
+import * as v from "valibot";
 import { isCodingAgent } from "./coding-agent.ts";
 import { readSession, removeSession, type StoredSession, writeSession } from "./config.ts";
 
@@ -106,7 +106,10 @@ export function credentialInputOf(text: string): Record<string, string> {
   return fields;
 }
 
-const ExchangeAnswer = z.object({ access_token: z.string().min(1), expires_in: z.number() });
+const ExchangeAnswer = v.object({
+  access_token: v.pipe(v.string(), v.minLength(1)),
+  expires_in: v.pipe(v.number(), v.finite()),
+});
 
 /** A token for `resource` (a mind hostname's origin) in exchange for the session's own token, at
  *  the issuer's token endpoint. A refusal throws with the issuer's words. */
@@ -129,11 +132,13 @@ export async function exchangedHostToken(input: {
     signal: AbortSignal.timeout(30_000),
   });
   const body: unknown = await answer.json().catch(() => null);
-  const parsed = ExchangeAnswer.safeParse(body);
+  const parsed = v.safeParse(ExchangeAnswer, body);
   if (!answer.ok || !parsed.success) {
-    const refusal = z
-      .object({ error: z.string(), error_description: z.string().optional() })
-      .safeParse(body).data;
+    const refusalResult = v.safeParse(
+      v.object({ error: v.string(), error_description: v.optional(v.string()) }),
+      body,
+    );
+    const refusal = refusalResult.success ? refusalResult.output : undefined;
     throw new Error(
       refusal
         ? `${refusal.error}${refusal.error_description ? `: ${refusal.error_description}` : ""}`
@@ -141,8 +146,8 @@ export async function exchangedHostToken(input: {
     );
   }
   return {
-    token: parsed.data.access_token,
-    expiresAt: new Date(started + parsed.data.expires_in * 1000).toISOString(),
+    token: parsed.output.access_token,
+    expiresAt: new Date(started + parsed.output.expires_in * 1000).toISOString(),
   };
 }
 

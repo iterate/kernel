@@ -1,5 +1,5 @@
 import { RpcPromise as CapnwebRpcPromise, RpcStub as CapnwebRpcStub, RpcTarget } from "capnweb";
-import { z } from "zod";
+import * as v from "valibot";
 import { codedError, ITERATE_CAUSE_HEADER, loopLimitOf, resolveContextPath } from "iterate/lib";
 import * as cloudflareWorkers from "cloudflare:workers";
 import {
@@ -888,7 +888,7 @@ function fetchRouteEventTo(
   target: ItxExpression,
   route: Omit<FetchRouteInput, "target"> & { fetchRouteName: string },
 ): StreamEventInput {
-  const parsed = FetchRouteConfiguredPayload.safeParse({
+  const parsed = v.safeParse(FetchRouteConfiguredPayload, {
     fetchRouteName: route.fetchRouteName,
     requestMatcher: route.requestMatcher,
     target,
@@ -898,9 +898,9 @@ function fetchRouteEventTo(
   if (!parsed.success)
     throw codedError(
       "INVALID_INPUT",
-      `provide's fetchRoute ${JSON.stringify(route.fetchRouteName)}: ${z.prettifyError(parsed.error)}`,
+      `provide's fetchRoute ${JSON.stringify(route.fetchRouteName)}: ${v.summarize(parsed.issues)}`,
     );
-  return { type: "events.iterate.com/itx/fetch-route-configured", payload: parsed.data };
+  return { type: "events.iterate.com/itx/fetch-route-configured", payload: parsed.output };
 }
 
 const RPC_RESPONSE_BUFFER_MAX = 64 * 1024;

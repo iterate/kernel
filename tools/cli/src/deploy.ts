@@ -38,7 +38,6 @@ import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual, promisify, styleText } from "node:util";
 import * as p from "@clack/prompts";
-import { z } from "zod";
 import { jsonOf } from "iterate/mind-identity-log";
 import { birthFailureOnPage } from "iterate/lib";
 import { mindAddressAsTyped, mindApiUrlOf, mindMcpNameOf, mindMcpUrlOf } from "iterate/mind-api";
@@ -165,7 +164,7 @@ export function stageNameOf(zone: string) {
  *  is no config of a mind. */
 const DeployedConfig = v.pipe(
   v.object({ ...MindConfig.entries, mindId: v.optional(MindConfig.entries.mindId) }),
-  v.check(config => zoneCoversControlPlaneHostname(config)),
+  v.check((config) => zoneCoversControlPlaneHostname(config)),
 );
 
 /** THE WHOLE CONFIG OF THE DEPLOY THAT A MIND RUNS, as the stack keeps it in its boundary
@@ -173,16 +172,16 @@ const DeployedConfig = v.pipe(
  *  what no Worker reads, such as `cloudflare.containerImage`, the sandboxes' image. Each field is
  *  kept as it is, those that this command does not know too: a deploy over the mind starts from
  *  it, and a field that it lost would plan as a change. */
-const KeptDeployConfig = z.looseObject({
-  alchemy: z.looseObject({ stageName: z.string() }),
-  cloudflare: z.looseObject({ accountId: z.string(), zones: z.array(z.string()) }),
+const KeptDeployConfig = v.looseObject({
+  alchemy: v.looseObject({ stageName: v.string() }),
+  cloudflare: v.looseObject({ accountId: v.string(), zones: v.array(v.string()) }),
 });
 
 /** A mind that is deployed: its stage, its own config, and its deploy's whole config, which a
  *  mind deployed before the stack kept it lacks. */
 type DeployedMind = v.InferOutput<typeof DeployedConfig> & {
   stageName: string;
-  deployConfig?: z.infer<typeof KeptDeployConfig>;
+  deployConfig?: v.InferOutput<typeof KeptDeployConfig>;
 };
 
 /** THE SCRIPT'S ONE INPUT (core/alchemy/src/config.ts `MindConfig`) BUT FOR A NEW MIND'S ID, or
@@ -229,7 +228,7 @@ export function birthRepoOf(
     new Error(
       `${flag} ${address} ${why}. Give the https address of a git repo (https://git.<a mind's domain>/repos/<name>), with /tree/<branch> after it for a branch or /commit/<the commit's whole id of 40 characters> for one commit.`,
     );
-  if (!address.startsWith("https://") || !z.url().safeParse(address).success)
+  if (!address.startsWith("https://") || !v.safeParse(v.pipe(v.string(), v.url()), address).success)
     throw no("is no address");
   const url = new URL(address);
   if (url.search || url.hash || url.username || url.password)
@@ -260,9 +259,7 @@ export function birthRepoOf(
         : "names no commit",
     );
   }
-  throw no(
-    kind === "blob" ? "is the page of a file, not of a repo" : "names something inside a repo",
-  );
+  throw no(kind === "blob" ? "is the page of a file, not of a repo" : "names something inside a repo");
 }
 
 /** THE REPOS THAT `--repo` NAMES, by the mind's path of each: `/repos/<name>=<address>`, an
@@ -358,11 +355,17 @@ export function birthReposOf(input: {
 export async function birthReposRefused(named: unknown, dir: string): Promise<string[]> {
   // a config's repo list is read as it comes, as `kernelAddressIn` reads it
   const repos =
-    z
-      .array(
-        z.object({ path: z.string(), origin: z.string().nullable(), ref: z.string().optional() }),
-      )
-      .safeParse(named).data || [];
+    v.parse(
+      v.fallback(
+        v.optional(
+          v.array(
+            v.object({ path: v.string(), origin: v.nullable(v.string()), ref: v.optional(v.string()) }),
+          ),
+        ),
+        undefined,
+      ),
+      named,
+    ) || [];
   const git = (cwd: string, ...args: string[]) =>
     exec("git", ["-c", "credential.helper=", ...args], {
       cwd,
@@ -410,9 +413,10 @@ export async function birthReposRefused(named: unknown, dir: string): Promise<st
     const what = entry.ref?.replace(/^refs\/heads\//, "");
     return [...refused, `${entry.origin}${what ? ` at ${what}` : ""} (${said(error)})`];
   }
-  const lines = z
-    .object({ dependencies: z.record(z.string(), z.string()) })
-    .safeParse(manifest).data?.dependencies;
+  const lines = v.parse(
+    v.fallback(v.optional(v.object({ dependencies: v.record(v.string(), v.string()) })), undefined),
+    manifest,
+  )?.dependencies;
   await Promise.all(
     Object.entries(lines || {})
       .filter(
@@ -491,10 +495,8 @@ export function deployConfigOf(answers: {
     throw new Error(
       `The owner's address ${atTheMind} is at a domain of the mind, and the mind takes that domain's mail. Pass --owner with an address elsewhere, or choose another domain.`,
     );
-  if (!z.array(z.email()).min(1).safeParse(ownerEmails).success)
-    throw new Error(
-      `The owner is an email address, and ${ownerEmails.join(", ") || "none"} is not.`,
-    );
+  if (!v.safeParse(v.pipe(v.array(v.pipe(v.string(), v.email())), v.minLength(1)), ownerEmails).success)
+    throw new Error(`The owner is an email address, and ${ownerEmails.join(", ") || "none"} is not.`);
   // an empty flag is an error, never "no patterns" by accident
   const patterns = answers.ownerEmailPatterns;
   if (patterns === "")
@@ -531,7 +533,8 @@ export function deployConfigOf(answers: {
   if (
     forwardTo &&
     forwardTo !== "none" &&
-    (!z.email().safeParse(forwardTo).success || zoneOfMailAddress({ zones }, forwardTo))
+    (!v.safeParse(v.pipe(v.string(), v.email()), forwardTo).success ||
+      zoneOfMailAddress({ zones }, forwardTo))
   )
     throw new Error(
       `The mail forward ${forwardTo} is no email address, or one at a domain of the mind, which takes that mail. Pass --mail-forward-to with an address elsewhere, or none.`,
@@ -595,8 +598,8 @@ export function deployConfigOf(answers: {
 
 /** What Cloudflare answers for a Worker's settings: its bindings, a plain-text one with its text
  *  (https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/script_and_version_settings/methods/get/). */
-const WorkerSettings = z.object({
-  bindings: z.array(z.object({ type: z.string(), name: z.string(), text: z.string().optional() })),
+const WorkerSettings = v.object({
+  bindings: v.array(v.object({ type: v.string(), name: v.string(), text: v.optional(v.string()) })),
 });
 
 /** A DEPLOYED MIND'S CONFIG OUT OF ITS BOUNDARY WORKER'S SETTINGS: the stack gives every Worker
@@ -604,9 +607,9 @@ const WorkerSettings = z.object({
  *  lists a Worker's plain-text variables with their text. Undefined for settings that hold none. */
 export function mindConfigIn(settings: unknown): Omit<DeployedMind, "stageName"> | undefined {
   const text = (name: string) =>
-    WorkerSettings.safeParse(settings).data?.bindings.find(
-      (binding) => binding.type === "plain_text" && binding.name === name,
-    )?.text;
+    v
+      .parse(v.fallback(v.optional(WorkerSettings), undefined), settings)
+      ?.bindings.find((binding) => binding.type === "plain_text" && binding.name === name)?.text;
   const result = v.safeParse(DeployedConfig, jsonOf(text("ITERATE") || ""));
   const config = result.success ? result.output : undefined;
   const deployConfig = parsed(KeptDeployConfig, text("DEPLOY_CONFIG") || "");
@@ -619,22 +622,24 @@ export function mindConfigIn(settings: unknown): Omit<DeployedMind, "stageName">
  *  names one. */
 export function boundaryMisses(settings: unknown, deployed: Record<string, unknown>) {
   const text = (name: string) =>
-    WorkerSettings.safeParse(settings).data?.bindings.find((binding) => binding.name === name)
-      ?.text;
-  const kept = parsed(z.unknown(), text("DEPLOY_CONFIG") || "");
+    v
+      .parse(v.fallback(v.optional(WorkerSettings), undefined), settings)
+      ?.bindings.find((binding) => binding.name === name)?.text;
+  const kept = parsed(v.unknown(), text("DEPLOY_CONFIG") || "");
   if (!isDeepStrictEqual(kept, JSON.parse(JSON.stringify(deployed))))
     return "its DEPLOY_CONFIG is not the config that this run deployed, so the next deploy would not start from the mind's own config";
-  const forwardTo = MailForward.safeParse(deployed.mail).data?.forwardTo;
+  const forwardTo = v.parse(v.fallback(v.optional(MailForward), undefined), deployed.mail)?.forwardTo;
   if (text("MAIL_FORWARD_TO") !== forwardTo)
     return forwardTo
       ? `it has no MAIL_FORWARD_TO ${forwardTo}, so the mind keeps each mail and forwards none`
       : "it has a MAIL_FORWARD_TO that the config does not name, so the mind forwards its mail there";
   return null;
 }
-const MailForward = z.object({ forwardTo: z.string() });
+const MailForward = v.object({ forwardTo: v.string() });
 
 /** The forward address that a config's `mail` names, or undefined. */
-export const forwardOf = (mail: unknown) => MailForward.safeParse(mail).data?.forwardTo;
+export const forwardOf = (mail: unknown) =>
+  v.parse(v.fallback(v.optional(MailForward), undefined), mail)?.forwardTo;
 
 /** The longest wait for Cloudflare to show the boundary's new settings. A NEW WORKER'S SETTINGS
  *  LAG: for more than a minute after Alchemy made it, Cloudflare can answer "does not exist"
@@ -654,9 +659,9 @@ export function boundaryRead(
   deployed: Record<string, unknown>,
 ) {
   if (answer.status !== 200) return `${answer.status} ${answer.error || ""}`.trim();
-  const bindings = WorkerSettings.safeParse(answer.result).data?.bindings || [];
+  const bindings = v.parse(v.fallback(v.optional(WorkerSettings), undefined), answer.result)?.bindings || [];
   const text = bindings.find((binding) => binding.name === "DEPLOY_CONFIG")?.text;
-  const kept = parsed(z.record(z.string(), z.unknown()), text || "");
+  const kept = parsed(v.record(v.string(), v.unknown()), text || "");
   const wanted: Record<string, unknown> = JSON.parse(JSON.stringify(deployed));
   const differs = kept
     ? [...new Set([...Object.keys(kept), ...Object.keys(wanted)])].filter(
@@ -994,7 +999,10 @@ const SIGN_IN_WAIT_MS = 30 * 60_000;
  *  permission say, stops the command with Cloudflare's words. Nobody has yet seen the set-up on
  *  an account that never had Zero Trust: whether Cloudflare allows it there is unknown. */
 export function zeroTrustStep(account: string, answer: Answer, tried: boolean) {
-  if (answer.status === 200 && resultOf(z.object({ auth_domain: z.string().min(1) }), answer))
+  if (
+    answer.status === 200 &&
+    resultOf(v.object({ auth_domain: v.pipe(v.string(), v.minLength(1)) }), answer)
+  )
     return { next: "go" } as const;
   const none = answer.status === 404 || answer.status === 200;
   const notEnabled = /not_enabled|not enabled|\bplans?\b|subscription/i.test(answer.error);
@@ -1076,7 +1084,7 @@ export function alternativesOf(domain: string): string[] {
 export type PaymentCard = "there" | "none" | "unknown";
 export function paymentCardOf(answer: Answer): PaymentCard {
   if (answer.status !== 200) return "unknown";
-  const said = resultOf(z.object({ has_default_payment_method: z.boolean() }), answer);
+  const said = resultOf(v.object({ has_default_payment_method: v.boolean() }), answer);
   if (!said) return "unknown";
   return said.has_default_payment_method ? "there" : "none";
 }
@@ -1322,9 +1330,7 @@ async function page(text: string, url: string) {
   if (!interactive() || process.env.ITERATE_SKIP_BROWSER_OPEN === "1") return;
   // a browser here is not the one the person looks at
   if (signInFlow() === "device") return;
-  await ask<string>("", () =>
-    p.text({ message: "Press Enter to open in browser...", defaultValue: "" }),
-  );
+  await ask<string>("", () => p.text({ message: "Press Enter to open in browser...", defaultValue: "" }));
   const { command, args } = openPageCommand(new URL(url), process.platform);
   execFile(command, args, () => {});
 }
@@ -1403,12 +1409,19 @@ export const kernelFlagOf = (input: DeployInput) =>
 /** What a config's repo list says of the kernel's repo, or null when it gives it no address: a
  *  list that a deployed mind keeps is read as it comes. */
 const kernelAddressIn = (repos: unknown) => {
-  const kernel = z
-    .array(
-      z.object({ path: z.string(), origin: z.string().nullable(), ref: z.string().optional() }),
+  const kernel = v
+    .parse(
+      v.fallback(
+        v.optional(
+          v.array(
+            v.object({ path: v.string(), origin: v.nullable(v.string()), ref: v.optional(v.string()) }),
+          ),
+        ),
+        undefined,
+      ),
+      repos,
     )
-    .safeParse(repos)
-    .data?.find(({ path }) => path === "/repos/kernel");
+    ?.find(({ path }) => path === "/repos/kernel");
   return kernel?.origin ? { origin: kernel.origin, ref: kernel.ref } : null;
 };
 
@@ -1420,13 +1433,13 @@ export async function ownKernelRepo(cf: Cloudflare, account: string, stageName: 
   const namespace = `/accounts/${account}/artifacts/namespaces/iterate-${stageName}-repos`;
   const repo = "repos--kernel";
   const found = await cf("GET", `${namespace}/repos/${repo}`);
-  const origin = resultOf(z.object({ remote: z.string().min(1) }), found)?.remote;
+  const origin = resultOf(v.object({ remote: v.pipe(v.string(), v.minLength(1)) }), found)?.remote;
   if (!origin)
     throw new Error(
       `This mind has no /repos/kernel to build (${found.error || found.status}). Give --source with a checkout of the kernel.`,
     );
   const made = await cf("POST", `${namespace}/tokens`, { repo, scope: "read", ttl: 600 });
-  const token = resultOf(z.object({ plaintext: z.string().min(1) }), made)?.plaintext;
+  const token = resultOf(v.object({ plaintext: v.pipe(v.string(), v.minLength(1)) }), made)?.plaintext;
   if (!token)
     throw new Error(
       `Cloudflare gave no token to read this mind's /repos/kernel (${made.error || made.status}).`,
@@ -1599,17 +1612,15 @@ async function sourceOf(
     throw new Error(`${from} holds no ${marker}: it is not iterate's kernel.`);
   // the script whose input this command writes names the control plane's hostname in its config
   const scriptConfig = join(dir, "core/alchemy/src/config.ts");
-  if (
-    !existsSync(scriptConfig) ||
-    !readFileSync(scriptConfig, "utf8").includes("controlPlaneHostname")
-  )
+  if (!existsSync(scriptConfig) || !readFileSync(scriptConfig, "utf8").includes("controlPlaneHostname"))
     throw new Error(
       `The source at ${dir} is a version of iterate before the one Alchemy script (its core/alchemy/src/config.ts names no controlPlaneHostname), and this command writes that script's input alone. Nothing was changed. Pass --source with a checkout that holds it.`,
     );
   // use local pnpm only when its major version matches packageManager; otherwise run via npx
-  const manager = z
-    .object({ packageManager: z.string().default("pnpm@12") })
-    .parse(JSON.parse(readFileSync(join(dir, "package.json"), "utf8"))).packageManager;
+  const manager = v.parse(
+    v.object({ packageManager: v.optional(v.string(), "pnpm@12") }),
+    JSON.parse(readFileSync(join(dir, "package.json"), "utf8")),
+  ).packageManager;
   const localPnpm = spawnSync("pnpm", ["--version"], { encoding: "utf8" });
   const pnpm = pnpmCommandOf(manager, localPnpm.status === 0 ? localPnpm.stdout : undefined);
   // a checkout of one's own is installed once; the cache follows its lockfile at every run
@@ -1780,40 +1791,40 @@ export async function deployStack<
 // ---------------------------------------------------------------------------------------------
 // Cloudflare: the account, the domain.
 
-const Account = z.object({ id: z.string(), name: z.string() });
-type Account = z.infer<typeof Account>;
-const Membership = z.object({ status: z.string().optional(), account: Account.optional() });
-const ZoneRow = z.object({
-  id: z.string(),
-  name: z.string(),
-  status: z.string(),
-  name_servers: z.array(z.string()).optional(),
+const Account = v.object({ id: v.string(), name: v.string() });
+type Account = v.InferOutput<typeof Account>;
+const Membership = v.object({ status: v.optional(v.string()), account: v.optional(Account) });
+const ZoneRow = v.object({
+  id: v.string(),
+  name: v.string(),
+  status: v.string(),
+  name_servers: v.optional(v.array(v.string())),
 });
 /** A zone, and the stage of the mind whose boundary Worker its routes name, when one does. */
-type Zone = z.infer<typeof ZoneRow> & {
+type Zone = v.InferOutput<typeof ZoneRow> & {
   stageName?: string;
   /** Its routes or records could not be read, so nothing says what lives there. */
   unread?: boolean;
   /** What else uses the zone: a Worker's route, or a record that names a host or takes mail. */
   uses?: string[];
 };
-const DnsRecord = z.object({
-  id: z.string(),
-  type: z.string(),
-  name: z.string(),
-  content: z.string().nullish(),
+const DnsRecord = v.object({
+  id: v.string(),
+  type: v.string(),
+  name: v.string(),
+  content: v.nullish(v.string()),
 });
 // a route that turns Workers off has `script: null`
-const Route = z.object({ id: z.string(), pattern: z.string(), script: z.string().nullish() });
+const Route = v.object({ id: v.string(), pattern: v.string(), script: v.nullish(v.string()) });
 
 /** WHAT A ZONE HOLDS THAT A MIND WOULD REPLACE: every DNS record (Cloudflare lists no NS or SOA of
  *  its own) and every Workers route. Undefined when Cloudflare did not answer with both. */
 async function holdingsOf(cf: Cloudflare, zoneId: string) {
-  const routes = resultOf(z.array(Route), await cf("GET", `/zones/${zoneId}/workers/routes`));
-  const records: z.infer<typeof DnsRecord>[] = [];
+  const routes = resultOf(v.array(Route), await cf("GET", `/zones/${zoneId}/workers/routes`));
+  const records: v.InferOutput<typeof DnsRecord>[] = [];
   for (let page = 1; page <= 50; page++) {
     const listed = resultOf(
-      z.array(DnsRecord),
+      v.array(DnsRecord),
       await cf("GET", `/zones/${zoneId}/dns_records?per_page=100&page=${page}`),
     );
     if (!listed) return undefined;
@@ -1845,14 +1856,14 @@ async function eraseHoldings(cf: Cloudflare, zoneId: string) {
   }
   return { routes: holdings.routes.length, records: holdings.records.length };
 }
-const Offer = z.object({
-  name: z.string(),
-  registrable: z.boolean().optional(),
-  pricing: z
-    .object({ registration_cost: z.string().optional(), currency: z.string().optional() })
-    .optional(),
+const Offer = v.object({
+  name: v.string(),
+  registrable: v.optional(v.boolean()),
+  pricing: v.optional(
+    v.object({ registration_cost: v.optional(v.string()), currency: v.optional(v.string()) }),
+  ),
 });
-type Offer = z.infer<typeof Offer>;
+type Offer = v.InferOutput<typeof Offer>;
 
 /** THE PERSON'S ACCOUNTS, AND WHICH OF THEM THIS ACCESS COVERS. A sign-in lists every account
  *  the person belongs to as a membership, also the ones they did not select on Cloudflare's
@@ -1862,15 +1873,12 @@ type Offer = z.infer<typeof Offer>;
  *  names exactly what it reaches. The first 50 accounts are read; `--account <id>` reaches one
  *  beyond them (`pickAccount`). */
 async function accountsOf(cf: Cloudflare): Promise<{ all: Account[]; covered: Account[] }> {
-  const memberships =
-    resultOf(z.array(Membership), await cf("GET", "/memberships?per_page=50")) ?? [];
+  const memberships = resultOf(v.array(Membership), await cf("GET", "/memberships?per_page=50")) ?? [];
   const all = memberships.flatMap((membership) =>
-    membership.account && (membership.status || "accepted") === "accepted"
-      ? [membership.account]
-      : [],
+    membership.account && (membership.status || "accepted") === "accepted" ? [membership.account] : [],
   );
   if (all.length === 0) {
-    const reached = resultOf(z.array(Account), await cf("GET", "/accounts?per_page=50")) ?? [];
+    const reached = resultOf(v.array(Account), await cf("GET", "/accounts?per_page=50")) ?? [];
     return { all: reached, covered: reached };
   }
   const covered = await Promise.all(
@@ -1895,16 +1903,13 @@ async function accountsOf(cf: Cloudflare): Promise<{ all: Account[]; covered: Ac
 async function zonesOf(cf: Cloudflare, account: string, domain?: string): Promise<Zone[]> {
   const which = domain ? `&name=${domain}` : "";
   const zones =
-    resultOf(
-      z.array(ZoneRow),
-      await cf("GET", `/zones?account.id=${account}&per_page=50${which}`),
-    ) ?? [];
+    resultOf(v.array(ZoneRow), await cf("GET", `/zones?account.id=${account}&per_page=50${which}`)) ?? [];
   return Promise.all(
     zones.map(async ({ id, name, status, name_servers }) => {
       const [routes, records] = await Promise.all([
-        cf("GET", `/zones/${id}/workers/routes`).then((answer) => resultOf(z.array(Route), answer)),
+        cf("GET", `/zones/${id}/workers/routes`).then((answer) => resultOf(v.array(Route), answer)),
         cf("GET", `/zones/${id}/dns_records?per_page=100`).then((answer) =>
-          resultOf(z.array(DnsRecord), answer),
+          resultOf(v.array(DnsRecord), answer),
         ),
       ]);
       if (!routes || !records) return { id, name, status, name_servers, unread: true };
@@ -1938,7 +1943,7 @@ const priceOf = (offer: Offer) =>
 /** What Cloudflare's registrar says of these names: which it sells, and for how much. */
 async function offersOf(cf: Cloudflare, account: string, domains: string[]): Promise<Offer[]> {
   const answer = await cf("POST", `/accounts/${account}/registrar/domain-check`, { domains });
-  return resultOf(z.object({ domains: z.array(Offer) }), answer)?.domains ?? [];
+  return resultOf(v.object({ domains: v.array(Offer) }), answer)?.domains ?? [];
 }
 
 /** A domain and how the account gets it: `zone` when the account has it; else the command buys
@@ -2071,8 +2076,7 @@ export async function pickDomain(
     if (domain === ENTER_NEW_DOMAIN) {
       const typed = (
         await text({
-          message:
-            "Enter a brand new domain name to buy (e.g. ada-labs.com), or a few words for more ideas",
+          message: "Enter a brand new domain name to buy (e.g. ada-labs.com), or a few words for more ideas",
           validate: (value) => (value?.trim() ? undefined : "A domain, or a few words"),
         })
       )
@@ -2084,11 +2088,9 @@ export async function pickDomain(
       }
       domain = typed;
     }
-    if (!v.is(Hostname, domain))
-      throw new Error(`${JSON.stringify(domain)} is no domain.`);
+    if (!v.is(Hostname, domain)) throw new Error(`${JSON.stringify(domain)} is no domain.`);
     const zone =
-      zones.find((candidate) => candidate.name === domain) ||
-      (await zonesOf(cf, account, domain))[0];
+      zones.find((candidate) => candidate.name === domain) || (await zonesOf(cf, account, domain))[0];
     if (zone) return { domain, zone };
     const offer =
       offers.find((candidate) => candidate.name === domain) ||
@@ -2111,8 +2113,7 @@ export async function pickDomain(
           `${domain} is not for sale at Cloudflare. Is it yours at another registrar? You then add it to this account and set its nameservers to Cloudflare's.`,
         ));
       if (theirs) return { domain };
-      if (input.domain)
-        throw new Error(`Run the command again with another domain than ${domain}.`);
+      if (input.domain) throw new Error(`Run the command again with another domain than ${domain}.`);
       await addOffers(alternativesOf(domain), domain);
       continue;
     }
@@ -2122,10 +2123,10 @@ export async function pickDomain(
 }
 
 /** What Cloudflare says of one registration while it runs, and at its end. */
-const Registration = z.object({
-  state: z.string(),
-  error: z.object({ message: z.string().optional() }).optional(),
-  context: z.object({ action: z.unknown().optional() }).optional(),
+const Registration = v.object({
+  state: v.string(),
+  error: v.optional(v.object({ message: v.optional(v.string()) })),
+  context: v.optional(v.object({ action: v.optional(v.unknown()) })),
 });
 
 /** THE REGISTRANT OF A DOMAIN, as Cloudflare's registrar takes it inline with a purchase
@@ -2286,18 +2287,18 @@ async function askRegistrant(domain: string, before: Partial<Parameters<typeof r
 async function buyDomain(cf: Cloudflare, account: string, domain: string, offer: Offer) {
   const registrations = `/accounts/${account}/registrar/registrations`;
   const contactPage = `https://dash.cloudflare.com/${account}/domains/registrations`;
-  const earlier = resultOf(z.array(z.unknown()), await cf("GET", `${registrations}?per_page=1`));
+  const earlier = resultOf(v.array(v.unknown()), await cf("GET", `${registrations}?per_page=1`));
   let registrant: Registrant | undefined;
   if (earlier?.length === 0 && interactive()) {
     p.log.step(
       `A domain is registered to a person, and Cloudflare has no contact details for this account yet. Type yours here: they go to Cloudflare with the purchase and nowhere else. Cloudflare registers the domain under its registration agreement: ${REGISTRATION_AGREEMENT}`,
     );
     const user = resultOf(
-      z.object({
-        email: z.string().nullish(),
-        first_name: z.string().nullish(),
-        last_name: z.string().nullish(),
-        country: z.string().nullish(),
+      v.object({
+        email: v.nullish(v.string()),
+        first_name: v.nullish(v.string()),
+        last_name: v.nullish(v.string()),
+        country: v.nullish(v.string()),
       }),
       await cf("GET", "/user"),
     );
@@ -2377,8 +2378,7 @@ async function buyDomain(cf: Cloudflare, account: string, domain: string, offer:
           ))
         ? "same"
         : "stop";
-    if (next === "stop")
-      throw new Error("Nothing was bought. Run the command again with another domain.");
+    if (next === "stop") throw new Error("Nothing was bought. Run the command again with another domain.");
     if (next === "saved") registrant = undefined;
     if (next === "typed" && registrant) {
       const { postal_info: was } = registrant;
@@ -2412,7 +2412,7 @@ export async function zoneOf(
 ): Promise<Zone> {
   const { domain } = pick;
   const found = async (): Promise<Zone | undefined> =>
-    resultOf(z.array(ZoneRow), await cf("GET", `/zones?name=${domain}&account.id=${account}`))?.[0];
+    resultOf(v.array(ZoneRow), await cf("GET", `/zones?name=${domain}&account.id=${account}`))?.[0];
   let zone = pick.zone ?? (await found());
   if (!zone) {
     if (pick.offer) await buyDomain(cf, account, domain, pick.offer);
@@ -2422,12 +2422,7 @@ export async function zoneOf(
         `https://dash.cloudflare.com/${account}/add-site`,
       );
     // a purchase takes minutes; nameservers at another registrar can take a day
-    zone = await until(
-      `Waiting for ${domain} in the account`,
-      found,
-      pick.offer ? 60 : 24 * 60,
-      pause,
-    );
+    zone = await until(`Waiting for ${domain} in the account`, found, pick.offer ? 60 : 24 * 60, pause);
   }
   if (zone.status === "active") return zone;
   let printedNameservers = false;
@@ -2530,9 +2525,9 @@ export async function deployedMind(cf: Cloudflare, account: string, stageName: s
   // mind's config elsewhere: this command neither deploys over it nor erases its domain.
   if (
     settings.status === 200 &&
-    !WorkerSettings.safeParse(settings.result).data?.bindings.some(
-      (binding) => binding.name === "ITERATE",
-    )
+    !v
+      .parse(v.fallback(v.optional(WorkerSettings), undefined), settings.result)
+      ?.bindings.some((binding) => binding.name === "ITERATE")
   )
     throw new Error(
       `The mind whose boundary Worker is ${boundary} runs iterate's earlier stack, and this command works on a mind of the new stack alone. It does not move a mind from the earlier stack yet: iterate moves it. Nothing was changed.`,
@@ -2588,8 +2583,8 @@ export async function earlierDeployOf(
     existsSync(configFile) ? readFileSync(configFile, "utf8") : "",
   );
   // the script's input holds the mind's own config, with its zones under `cloudflare`
-  const result = deployConfig &&
-    v.safeParse(DeployedConfig, { ...deployConfig, zones: deployConfig.cloudflare.zones });
+  const result =
+    deployConfig && v.safeParse(DeployedConfig, { ...deployConfig, zones: deployConfig.cloudflare.zones });
   const config = result?.success ? result.output : undefined;
   if (
     config?.mindId &&
@@ -2598,10 +2593,7 @@ export async function earlierDeployOf(
     deployConfig.alchemy.stageName === stageName
   )
     return { mind: { ...config, stageName, deployConfig } };
-  const more = [
-    ...workers.slice(1).filter((_, index) => answers[index + 1]!.status === 200),
-    ...zone.uses,
-  ];
+  const more = [...workers.slice(1).filter((_, index) => answers[index + 1]!.status === 200), ...zone.uses];
   if (more.length === 0) return { leftover: store };
   throw new Error(
     [
@@ -2612,12 +2604,12 @@ export async function earlierDeployOf(
   );
 }
 
-const UnfinishedDeploy = z.object({
-  accountId: z.string(),
-  stageName: z.string(),
-  domain: z.string(),
-  mindId: z.string(),
-  firstDeploy: z.boolean(),
+const UnfinishedDeploy = v.object({
+  accountId: v.string(),
+  stageName: v.string(),
+  domain: v.string(),
+  mindId: v.string(),
+  firstDeploy: v.boolean(),
 });
 
 /** Reads `deploying.json` when this computer started a deploy of the same mind that stopped before
@@ -2844,7 +2836,7 @@ export function assertSupportedNodeVersion(version = process.versions.node): voi
 /** The owner email patterns of a deploy's config, or none: of one this run made, or of the one
  *  that a mind's boundary keeps, where every field is as it was written. */
 const patternsOf = (config: unknown) =>
-  z.object({ ownerEmailPatterns: z.array(z.string()) }).safeParse(config).data
+  v.parse(v.fallback(v.optional(v.object({ ownerEmailPatterns: v.array(v.string()) })), undefined), config)
     ?.ownerEmailPatterns || [];
 
 /** WHY A SOURCE CANNOT DEPLOY A CONFIG THAT HAS OWNER EMAIL PATTERNS, or null: `scriptConfig` is
@@ -2954,10 +2946,10 @@ export async function deployMind(input: DeployInput) {
 
     const user = await cf("GET", "/user");
     const said = resultOf(
-      z.object({
-        email: z.string(),
-        first_name: z.string().nullish(),
-        last_name: z.string().nullish(),
+      v.object({
+        email: v.string(),
+        first_name: v.nullish(v.string()),
+        last_name: v.nullish(v.string()),
       }),
       user,
     );
@@ -3204,7 +3196,7 @@ export async function deployMind(input: DeployInput) {
         ...(paid ? [] : ["Workers Paid is off"]),
         ...(r2 ? [] : ["R2 is off"]),
         ...(zeroTrust.next === "go" ? [] : ["Zero Trust is not set up"]),
-        ...(resultOf(z.object({ subdomain: z.string().min(1) }), subdomain)
+        ...(resultOf(v.object({ subdomain: v.pipe(v.string(), v.minLength(1)) }), subdomain)
           ? []
           : ["the account has no workers.dev name"]),
       ];
@@ -3321,7 +3313,7 @@ export async function deployMind(input: DeployInput) {
 
     // the account's workers.dev name: a new account has none, and a Worker needs one
     let workersSubdomain =
-      resultOf(z.object({ subdomain: z.string().min(1) }), subdomain)?.subdomain ?? "";
+      resultOf(v.object({ subdomain: v.pipe(v.string(), v.minLength(1)) }), subdomain)?.subdomain ?? "";
     if (!workersSubdomain) {
       let refusal = "";
       for (const candidate of [

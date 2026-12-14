@@ -9,7 +9,7 @@ import {
 import { normalizedItxExpression } from "iterate/expression";
 import { COMPATIBILITY_DATE } from "iterate/compatibility-date";
 import { failureKind, ONCE_NOW, retryPlatformFailures } from "iterate/platform-retry";
-import { z } from "zod";
+import * as v from "valibot";
 import PLATFORM_MODULES from "../generated/platform-modules.js";
 import {
   enteredThroughPlatform,
@@ -38,12 +38,12 @@ import { CODE_PRODUCTIONS, SharedProductions } from "./shared-productions.ts";
 
 const PRODUCED_MODULES_TTL_SECONDS = 24 * 60 * 60;
 const KV_VALUE_MAX_BYTES = 25 * 1024 * 1024;
-const ResolvedMemo = z.object({
-  mainModule: z.string(),
-  modules: z.record(z.string(), z.union([z.string(), z.object({ wasm: z.string() })])),
-  platformModules: z.array(z.string()),
-  compatibilityFlags: z.array(z.string()).nullable(),
-  locks: z.record(z.string(), z.string()),
+const ResolvedMemo = v.object({
+  mainModule: v.string(),
+  modules: v.record(v.string(), v.union([v.string(), v.object({ wasm: v.string() })])),
+  platformModules: v.array(v.string()),
+  compatibilityFlags: v.nullable(v.array(v.string())),
+  locks: v.record(v.string(), v.string()),
 });
 type ResolvedWorker = Awaited<ReturnType<typeof resolveModules>>;
 type StartedWorker = ReturnType<typeof enteredThroughPlatform>;
@@ -52,7 +52,7 @@ type ObtainedModules = {
   keep?: (resolved: ResolvedWorker, named: () => Promise<boolean>) => Promise<void> | void;
   expiresAt: number | undefined;
 };
-const KeptMetadata = z.object({ expiresAt: z.number() });
+const KeptMetadata = v.object({ expiresAt: v.pipe(v.number(), v.finite()) });
 const aDayFromNow = () => Math.floor(Date.now() / 1000) + PRODUCED_MODULES_TTL_SECONDS;
 type ProducedWorker = {
   worker: StartedWorker;
@@ -133,7 +133,8 @@ async function codeIdOfName(
   if (known && Date.now() < known.until) return known.codeId;
   const kvKey = await codeIdKvKey(nameBase);
   const stored = await env.MIND_KV.getWithMetadata(kvKey).catch(moduleCacheFailed(opts, "get"));
-  const storedUntil = stored ? KeptMetadata.safeParse(stored.metadata).data?.expiresAt : undefined;
+  const metadata = v.safeParse(KeptMetadata, stored?.metadata);
+  const storedUntil = metadata.success ? metadata.output.expiresAt : undefined;
   if (stored?.value && CODE_ID.test(stored.value) && storedUntil) {
     rememberCodeId(nameBase, stored.value, storedUntil);
     return stored.value;
@@ -294,9 +295,10 @@ export async function prepareConfinedWorker(
       );
       if (stored && loadable(stored.value)) {
         const files = stored.value;
+        const metadata = v.safeParse(KeptMetadata, stored.metadata);
         return {
           files,
-          expiresAt: KeptMetadata.safeParse(stored.metadata).data?.expiresAt,
+          expiresAt: metadata.success ? metadata.output.expiresAt : undefined,
           keep: () => keepCopy(kvKey, files, async () => true),
         };
       }
@@ -596,7 +598,7 @@ async function putKept(
     if (expiresAt < Date.now() / 1000 + 60) return;
     await env.MIND_KV.put(kvKey, value, {
       expiration: expiresAt,
-      metadata: { expiresAt } satisfies z.infer<typeof KeptMetadata>,
+      metadata: { expiresAt } satisfies v.InferOutput<typeof KeptMetadata>,
     });
   } catch (error) {
     if (/KV PUT failed: 429\b/.test(error instanceof Error ? error.message : String(error)))
@@ -643,7 +645,7 @@ async function sealedMemo(worker: StartedWorker, locks: Map<string, string>): Pr
     platformModules: entries.filter(isPlatformCopy).map(([name]) => name),
     compatibilityFlags: worker.compatibilityFlags ? [...worker.compatibilityFlags] : null,
     locks: lockHashes,
-  } satisfies z.infer<typeof ResolvedMemo>);
+  } satisfies v.InferOutput<typeof ResolvedMemo>);
   return `${await sha256Hex(payload)}\n${payload}`;
 }
 
@@ -678,18 +680,18 @@ async function readResolvedMemo(
   } catch {
     return rejected("shape");
   }
-  const memo = ResolvedMemo.safeParse(stored);
+  const memo = v.safeParse(ResolvedMemo, stored);
   if (
     !memo.success ||
-    !Object.hasOwn(memo.data.modules, memo.data.mainModule) ||
-    !memo.data.platformModules.every((name) => Object.hasOwn(PLATFORM_MODULES.modules, name)) ||
+    !Object.hasOwn(memo.output.modules, memo.output.mainModule) ||
+    !memo.output.platformModules.every((name) => Object.hasOwn(PLATFORM_MODULES.modules, name)) ||
     !(
-      memo.data.platformModules.includes(LOADED_WORKER_MODULE) ||
-      Object.hasOwn(memo.data.modules, LOADED_WORKER_MODULE)
+      memo.output.platformModules.includes(LOADED_WORKER_MODULE) ||
+      Object.hasOwn(memo.output.modules, LOADED_WORKER_MODULE)
     )
   )
     return rejected("shape");
-  const { mainModule, modules, platformModules, compatibilityFlags, locks } = memo.data;
+  const { mainModule, modules, platformModules, compatibilityFlags, locks } = memo.output;
   const current = await Promise.all(
     Object.entries(locks).map(async ([key, hash]) => {
       const value = await env.MIND_KV.get(key).catch(moduleCacheFailed(opts, "get"));

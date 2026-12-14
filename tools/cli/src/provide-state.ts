@@ -9,37 +9,37 @@
 //   live          the name is lent (`again` after a reconnect)
 //   reconnecting  the connection closed: printed before each wait, by RECONNECT_DELAYS_MS
 //   stopped       it ends: Ctrl-C, or every attempt failed, or another error
-import { z } from "zod";
+import * as v from "valibot";
 
-export const ProvideState = z.discriminatedUnion("state", [
-  z.object({ state: z.literal("connecting"), mind: z.string(), name: z.string() }),
-  z.object({
-    state: z.literal("live"),
-    mind: z.string(),
+export const ProvideState = v.variant("state", [
+  v.object({ state: v.literal("connecting"), mind: v.string(), name: v.string() }),
+  v.object({
+    state: v.literal("live"),
+    mind: v.string(),
     /** how the mind calls it: `itx.<name>`, or through a sandbox's context */
-    name: z.string(),
-    again: z.boolean(),
+    name: v.string(),
+    again: v.boolean(),
   }),
-  z.object({
-    state: z.literal("reconnecting"),
+  v.object({
+    state: v.literal("reconnecting"),
     /** this attempt, 1 to `of` */
-    attempt: z.number().int(),
-    of: z.number().int(),
-    inMs: z.number().int(),
-    lastFailure: z.string(),
+    attempt: v.pipe(v.number(), v.safeInteger()),
+    of: v.pipe(v.number(), v.safeInteger()),
+    inMs: v.pipe(v.number(), v.safeInteger()),
+    lastFailure: v.string(),
   }),
-  z.object({
-    state: z.literal("notAllowed"),
-    why: z.string(),
+  v.object({
+    state: v.literal("notAllowed"),
+    why: v.string(),
     /** where a member allows the key */
-    link: z.string().optional(),
+    link: v.optional(v.string()),
     /** true while the CLI waits for a member to allow it */
-    waiting: z.boolean(),
+    waiting: v.boolean(),
   }),
-  z.object({ state: z.literal("incompatible"), why: z.string() }),
-  z.object({ state: z.literal("stopped"), why: z.string() }),
+  v.object({ state: v.literal("incompatible"), why: v.string() }),
+  v.object({ state: v.literal("stopped"), why: v.string() }),
 ]);
-export type ProvideState = z.infer<typeof ProvideState>;
+export type ProvideState = v.InferOutput<typeof ProvideState>;
 
 /** A refusal that no retry changes: the mind's own answer about the key or the protocol. `provide`
  *  ends at once with it, and `--json` prints its state. */

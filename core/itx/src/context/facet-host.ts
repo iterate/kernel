@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as v from "valibot";
 import {
   codedError,
   errorCode,
@@ -209,10 +209,7 @@ export class FacetHost {
       const name = key.slice("facet-claim:".length);
       const claim = row as FacetClaim;
       const dueAtBirth = firstPartyFacetClassOf(name) && !this.#facetReviveFailures.has(name);
-      this.#facetClaims.set(
-        name,
-        dueAtBirth ? { ...claim, at: Math.min(claim.at, bornAt) } : claim,
-      );
+      this.#facetClaims.set(name, dueAtBirth ? { ...claim, at: Math.min(claim.at, bornAt) } : claim);
     }
   }
 
@@ -250,10 +247,7 @@ export class FacetHost {
   claim(name: string, at: number | null, cause?: Cause): void {
     this.#facetRevived(name);
     this.#claimFacetAlarm(name, at, cause);
-    if (
-      firstPartyFacetClassOf(name) ||
-      this.#deps.ctx.storage.kv.get(`facet:${name}`) !== undefined
-    )
+    if (firstPartyFacetClassOf(name) || this.#deps.ctx.storage.kv.get(`facet:${name}`) !== undefined)
       this.#markRan(name);
   }
 
@@ -338,9 +332,7 @@ export class FacetHost {
       key.slice("facet-ran:".length),
     ).filter(
       (name) =>
-        !firstPartyFacetClassOf(name) &&
-        !this.#facetClaims.has(name) &&
-        !this.#pinnedFacets.has(name),
+        !firstPartyFacetClassOf(name) && !this.#facetClaims.has(name) && !this.#pinnedFacets.has(name),
     );
     await this.#restartAll(
       "quiet",
@@ -636,8 +628,7 @@ export class FacetHost {
   deleteEveryFacet(): string[] {
     const names = new Set(this.#liveFacetNames);
     for (const prefix of ["facet-ran:", "facet-claim:", "facet-claim-failures:"])
-      for (const [key] of this.#deps.ctx.storage.kv.list({ prefix }))
-        names.add(key.slice(prefix.length));
+      for (const [key] of this.#deps.ctx.storage.kv.list({ prefix })) names.add(key.slice(prefix.length));
     for (const [key, row] of this.#deps.ctx.storage.kv.list({ prefix: "facet:" }))
       if (Object.hasOwn(Object(row), "className")) names.add(key.slice("facet:".length));
     if (names.delete(CoreContract.slug)) {
@@ -648,8 +639,7 @@ export class FacetHost {
     for (const name of names)
       this.#deleteFacet(
         name,
-        firstPartyFacetClassOf(name) ||
-          this.#deps.ctx.storage.kv.get<FacetSpec>(`facet:${name}`)?.className,
+        firstPartyFacetClassOf(name) || this.#deps.ctx.storage.kv.get<FacetSpec>(`facet:${name}`)?.className,
       );
     return [...names];
   }
@@ -911,10 +901,7 @@ export class FacetHost {
     let restarted = false;
     for (;;) {
       if (facetStartupMemo && this.#facetStartupMemoByName.get(name) !== facetStartupMemo)
-        throw codedError(
-          "NO_FACET",
-          `facet "${name}" was deleted or reconfigured while it recovered`,
-        );
+        throw codedError("NO_FACET", `facet "${name}" was deleted or reconfigured while it recovered`);
       if (this.#facetGeneration(name) !== failedOn.generation) {
         if (retriedOnReplacement) throw error;
         retriedOnReplacement = true;
@@ -1346,9 +1333,8 @@ export class FacetHost {
       );
       if (row?.hostedFacet) {
         const [configuredEvent] = this.#deps.stream.read(row.configuredAtOffset - 1, 1).events;
-        const configuredTarget = (
-          configuredEvent?.payload as SubscriptionConfiguredPayload | undefined
-        )?.target;
+        const configuredTarget = (configuredEvent?.payload as SubscriptionConfiguredPayload | undefined)
+          ?.target;
         const recoveredSpec = configuredTarget
           ? facetSpecFromHostingTarget(
               this.#deps.resolveItxExpression(normalizedItxExpression(configuredTarget)).at(-1)!,

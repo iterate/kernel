@@ -6,7 +6,7 @@ import {
   type SimpleIdentity,
   simpleIdentityOf,
 } from "iterate/simple-identity";
-import { z } from "zod";
+import * as v from "valibot";
 import { personSessionOf } from "./cookies.ts";
 import { configOf, type Env } from "./env.ts";
 import { memberOfToken } from "./oauth.ts";
@@ -37,11 +37,12 @@ export function mindClientResponse(env: Env, hostname: string): Response {
 }
 
 export async function mindMemberResponse(env: Env, request: Request): Promise<Response> {
-  const body = z.object({ token: z.string().min(1).max(512) }).safeParse(
+  const body = v.safeParse(
+    v.object({ token: v.pipe(v.string(), v.minLength(1), v.maxLength(512)) }),
     await request.json().catch(() => null),
   );
   if (!body.success) return refused("invalid_request", "send { token }");
-  const member = await memberOfToken(env, body.data.token);
+  const member = await memberOfToken(env, body.output.token);
   if (!member) return refused("invalid_token", "no member of this mind allowed that sign-in", 401);
   console.info({ event: "auth.mind-member-named", to: member.clientMind.id });
   return json({ mind: configOf(env).mindId, user: member.userId, member: true });

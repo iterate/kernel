@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { DurableObjectNameCodec, relayedCloseCode, truncateCloseReason } from "core-itx";
 import { codedError } from "iterate/lib";
 import { sandboxVariablesOf } from "iterate/mind-api";
-import { z } from "zod";
+import * as v from "valibot";
 import { mindWorkerConfigOf } from "../config.ts";
 import { readStreamUpTo } from "../bytes.ts";
 import { FailedRequestsOfARun, type SandboxRequestFailed } from "./failed-requests.ts";
@@ -106,11 +106,11 @@ type SandboxExecOptions = {
 type SandboxExecResult = { exitCode: number; stdout: Uint8Array; stderr: Uint8Array };
 type Steps = (string | [string, ...unknown[]])[];
 
-const ExecStepOptions = z.looseObject({
-  stdin: z.unknown().optional(),
-  env: z.record(z.string(), z.string()).optional(),
+const ExecStepOptions = v.looseObject({
+  stdin: v.optional(v.unknown()),
+  env: v.optional(v.record(v.string(), v.string())),
 });
-const StartStepOptions = z.looseObject({});
+const StartStepOptions = v.looseObject({});
 
 async function feed(process: ExecProcess, source: ReadableStream<Uint8Array>): Promise<void> {
   watched(process);
@@ -367,7 +367,7 @@ export class SandboxContainer extends DurableObject {
     args: unknown[],
   ): { args: unknown[]; source?: ReadableStream<Uint8Array> } {
     if (first && member === "exec") {
-      const { stdin, ...options } = ExecStepOptions.parse(args[1] ?? {});
+      const { stdin, ...options } = v.parse(ExecStepOptions, args[1] ?? {});
       const given = { ...options, env: this.#envOf(options.env) };
       return stdin instanceof ReadableStream
         ? { args: [args[0], { ...given, stdin: "pipe" }], source: stdin }
@@ -378,7 +378,7 @@ export class SandboxContainer extends DurableObject {
         args: [
           {
             instance: SANDBOX_INSTANCE,
-            ...StartStepOptions.parse(args[0] ?? {}),
+            ...v.parse(StartStepOptions, args[0] ?? {}),
             enableInternet: false,
           },
         ],

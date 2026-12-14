@@ -1,16 +1,16 @@
 import { SANDBOX_REQUEST_REFUSED_HEADER } from "iterate/mind-api";
-import { z } from "zod";
+import * as v from "valibot";
 
-export const SandboxRequestFailed = z.object({
-  method: z.string(),
-  url: z.string(),
-  upgrade: z.boolean(),
-  status: z.number().int().optional(),
-  error: z.string().optional(),
-  filter: z.string(),
-  refused: z.string().optional(),
+export const SandboxRequestFailed = v.object({
+  method: v.string(),
+  url: v.string(),
+  upgrade: v.boolean(),
+  status: v.optional(v.pipe(v.number(), v.safeInteger())),
+  error: v.optional(v.string()),
+  filter: v.string(),
+  refused: v.optional(v.string()),
 });
-export type SandboxRequestFailed = z.infer<typeof SandboxRequestFailed>;
+export type SandboxRequestFailed = v.InferOutput<typeof SandboxRequestFailed>;
 
 const TEXT_LIMIT = 300;
 const cut = (text: string) => (text.length > TEXT_LIMIT ? `${text.slice(0, TEXT_LIMIT)}…` : text);

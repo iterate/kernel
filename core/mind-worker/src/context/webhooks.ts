@@ -10,7 +10,7 @@ import { keySortedForPrint } from "iterate/expression";
 import { codedError, errorCode } from "iterate/lib";
 import { mindApiUrlOf } from "iterate/mind-api";
 import { Webhook } from "standardwebhooks";
-import { z } from "zod";
+import * as v from "valibot";
 import { readStreamUpTo, toHex } from "../bytes.ts";
 
 export const WEBHOOKS_PATH = "/api/webhooks";
@@ -21,23 +21,23 @@ export const WEBHOOKS_ROOT_DESCRIPTION =
 const WEBHOOK_BODY_MAX_BYTES = 1024 * 1024;
 const MAX_FIELD_COUNT = 32;
 
-const EndpointInput = z.object({
-  type: z.string().min(1).max(256),
-  key: z.string().min(1).max(1024),
-  payload: z.record(z.string().min(1), z.unknown()).optional(),
-  headers: z.record(z.string().min(1), z.string().min(1)).optional(),
+const EndpointInput = v.object({
+  type: v.pipe(v.string(), v.minLength(1), v.maxLength(256)),
+  key: v.pipe(v.string(), v.minLength(1), v.maxLength(1024)),
+  payload: v.optional(v.record(v.pipe(v.string(), v.minLength(1)), v.unknown())),
+  headers: v.optional(v.record(v.pipe(v.string(), v.minLength(1)), v.pipe(v.string(), v.minLength(1)))),
 });
 
-const WebhookClaims = z.object({
-  kind: z.literal("webhook"),
-  path: z.string().startsWith("/"),
-  type: z.string().min(1),
-  key: z.string().min(1),
-  payload: z.record(z.string(), z.unknown()).optional(),
-  headers: z.record(z.string(), z.string()).optional(),
+const WebhookClaims = v.object({
+  kind: v.literal("webhook"),
+  path: v.pipe(v.string(), v.startsWith("/")),
+  type: v.pipe(v.string(), v.minLength(1)),
+  key: v.pipe(v.string(), v.minLength(1)),
+  payload: v.optional(v.record(v.string(), v.unknown())),
+  headers: v.optional(v.record(v.string(), v.string())),
 });
 
-type VerifiedClaims = z.output<typeof WebhookClaims>;
+type VerifiedClaims = v.InferOutput<typeof WebhookClaims>;
 
 export function webhooksRoot(
   scope: Pick<ItxHostRootContext, "path">,
@@ -45,10 +45,10 @@ export function webhooksRoot(
 ) {
   return {
     endpoint: async (raw: WebhookEndpointOptions): Promise<WebhookEndpoint> => {
-      const parsed = EndpointInput.safeParse(raw);
+      const parsed = v.safeParse(EndpointInput, raw);
       if (!parsed.success)
-        throw codedError("INVALID_INPUT", `webhooks.endpoint: ${parsed.error.message}`);
-      const { type, key, payload, headers } = parsed.data;
+        throw codedError("INVALID_INPUT", `webhooks.endpoint: ${v.summarize(parsed.issues)}`);
+      const { type, key, payload, headers } = parsed.output;
       if (payload && Object.keys(payload).length > MAX_FIELD_COUNT)
         throw codedError("INVALID_INPUT", "webhooks.endpoint: too many payload fields");
       if (headers && Object.keys(headers).length > MAX_FIELD_COUNT)
@@ -90,9 +90,9 @@ export async function serveWebhook(
   if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
   const token = new URL(request.url).searchParams.get("token");
   if (!token) return Response.json({ error: "Unknown webhook." }, { status: 404 });
-  const parsed = WebhookClaims.safeParse(await verifyClaims(token, signingKey));
+  const parsed = v.safeParse(WebhookClaims, await verifyClaims(token, signingKey));
   if (!parsed.success) return Response.json({ error: "Unknown webhook." }, { status: 404 });
-  const claims = parsed.data;
+  const claims = parsed.output;
   try {
     refuseNonPlatformWrites([{ type: claims.type, payload: {} }], { principal: null });
   } catch {
@@ -109,10 +109,11 @@ export async function serveWebhook(
   } catch {
     return Response.json({ error: "Invalid webhook signature." }, { status: 401 });
   }
-  const verification = z
-    .object({ type: z.literal("verification"), challenge: z.string() })
-    .safeParse(body);
-  if (verification.success) return Response.json({ challenge: verification.data.challenge });
+  const verification = v.safeParse(
+    v.object({ type: v.literal("verification"), challenge: v.string() }),
+    body,
+  );
+  if (verification.success) return Response.json({ challenge: verification.output.challenge });
   const copiedHeaders: Record<string, string | null> = {};
   for (const [field, headerName] of Object.entries(claims.headers ?? {})) {
     copiedHeaders[field] = request.headers.get(headerName);

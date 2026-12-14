@@ -1,3 +1,4 @@
+import * as v from "valibot";
 // http.ts — THE TELEMETRY WORKER'S ANSWER TO A REQUEST: Cloudflare's OpenTelemetry export posts a
 // batch of logs or spans, and its rows land in their pipeline.
 import type { Pipeline, PipelineRecord } from "cloudflare:pipelines";
@@ -33,10 +34,10 @@ export async function otlpResponse(request: Request, env: Env) {
   }
   if (pathname === "/v1/logs")
     return land(request, pathname, env.LOGS, "rejectedLogRecords", (payload) =>
-      logRows(OtlpLogs.parse(payload)),
+      logRows(v.parse(OtlpLogs, payload)),
     );
   return land(request, pathname, env.SPANS, "rejectedSpans", (payload) =>
-    spanRows(OtlpTraces.parse(payload)),
+    spanRows(v.parse(OtlpTraces, payload)),
   );
 }
 

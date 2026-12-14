@@ -1,32 +1,32 @@
-import { z } from "zod";
+import * as v from "valibot";
 import { RequestedFrom, sha256Hex } from "./protocol.ts";
 
-export const DeviceRequest = z.object({
+export const DeviceRequest = v.object({
   // pending → confirmed → approved → redeemed, or → ended with the error its next poll answers
-  status: z.enum(["pending", "confirmed", "approved", "redeemed", "ended"]),
-  clientId: z.string(),
-  clientName: z.string(),
-  logoUri: z.string().optional(),
-  model: z.string().optional(),
-  resource: z.string(),
+  status: v.picklist(["pending", "confirmed", "approved", "redeemed", "ended"]),
+  clientId: v.string(),
+  clientName: v.string(),
+  logoUri: v.optional(v.string()),
+  model: v.optional(v.string()),
+  resource: v.string(),
   requestedFrom: RequestedFrom,
-  createdAt: z.number(), // epoch ms
-  expiresAt: z.number(),
+  createdAt: v.pipe(v.number(), v.finite()), // epoch ms
+  expiresAt: v.pipe(v.number(), v.finite()),
   // the only person whose consent counts
-  confirmedBy: z.string().optional(),
-  code: z.string().optional(),
-  grant: z.object({ userId: z.string(), grantId: z.string() }).optional(),
-  error: z.string().optional(),
-  description: z.string().optional(),
-  letIn: z
-    .object({
-      seconds: z.number().int(),
-      reason: z.string(),
-      signer: z.object({ actor: z.string(), label: z.string(), key: z.string() }).optional(),
-    })
-    .optional(),
+  confirmedBy: v.optional(v.string()),
+  code: v.optional(v.string()),
+  grant: v.optional(v.object({ userId: v.string(), grantId: v.string() })),
+  error: v.optional(v.string()),
+  description: v.optional(v.string()),
+  letIn: v.optional(
+    v.object({
+      seconds: v.pipe(v.number(), v.safeInteger()),
+      reason: v.string(),
+      signer: v.optional(v.object({ actor: v.string(), label: v.string(), key: v.string() })),
+    }),
+  ),
 });
-export type DeviceRequest = z.infer<typeof DeviceRequest>;
+export type DeviceRequest = v.InferOutput<typeof DeviceRequest>;
 
 // A row outlives its code, so a late poll reads `expired_token`. KV refuses an expiry under 60 s away.
 const ROW_GRACE_SECONDS = 60;
@@ -49,7 +49,7 @@ export function deviceStore(kv: KVNamespace) {
 
     async byKey(key: string): Promise<DeviceRequest | null> {
       const value = await kv.get(`device:${key}`);
-      return value ? DeviceRequest.parse(JSON.parse(value)) : null;
+      return value ? v.parse(DeviceRequest, JSON.parse(value)) : null;
     },
 
     async byUserCode(userCode: string) {

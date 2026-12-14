@@ -12,8 +12,6 @@ const root = path.resolve(import.meta.dirname, "..");
 
 /** One split graph shares RPC scope and cause state. Each worker gets only the modules it imports. */
 async function platformModules() {
-  // Resolved from the SDK's own directory: `require.resolve("zod")` would pick zod's CJS build while
-  // the SDK links its ESM one, two zods in one graph.
   const sdkDir = path.dirname(createRequire(import.meta.url).resolve("iterate/sdk"));
   const entryPoints = {
     ...Object.fromEntries(
@@ -37,10 +35,8 @@ async function platformModules() {
             namespace: "platform-entry",
           }));
           pluginBuild.onLoad({ filter: /.*/, namespace: "platform-entry" }, (args) => ({
-            contents:
-              (args.path === "zod" ? `export { default } from "zod";` : "") +
-              ` export * from ${JSON.stringify(args.path)};`,
-            resolveDir: args.path === "zod" || args.path.startsWith("@modelcontextprotocol/") ? root : sdkDir,
+            contents: `export * from ${JSON.stringify(args.path)};`,
+            resolveDir: args.path.startsWith("@modelcontextprotocol/") ? root : sdkDir,
             loader: "js",
           }));
         },

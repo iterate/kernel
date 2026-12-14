@@ -4,7 +4,7 @@ import { withFacts } from "iterate/facts";
 import { errorCode } from "iterate/lib";
 import { SECRET_PATH } from "iterate/secret-placeholder";
 import type { SecretAnswer } from "iterate/workers";
-import { z } from "zod";
+import * as v from "valibot";
 import type { Envelope } from "iterate/signed";
 import type { GateDecision, GateFacts, RuleWriter } from "./acts-gate.ts";
 import {
@@ -30,19 +30,19 @@ const SECRET_APPROVALS_PATH = "/secrets/approvals";
 const STATEMENTS_PATH = `${SECRET_APPROVALS_PATH}/statements`;
 const RULES_PATH = `${SECRET_APPROVALS_PATH}/rules`;
 
-const EnvelopeInput = z.object({
-  statement: z.string(),
-  signature: z.discriminatedUnion("format", [
-    z.object({ format: z.literal("p256"), key: z.string(), sig: z.string() }),
-    z.object({
-      format: z.literal("webauthn"),
-      key: z.string(),
-      sig: z.string(),
-      authenticatorData: z.string(),
-      clientDataJSON: z.string(),
+const EnvelopeInput = v.object({
+  statement: v.string(),
+  signature: v.variant("format", [
+    v.object({ format: v.literal("p256"), key: v.string(), sig: v.string() }),
+    v.object({
+      format: v.literal("webauthn"),
+      key: v.string(),
+      sig: v.string(),
+      authenticatorData: v.string(),
+      clientDataJSON: v.string(),
     }),
   ]),
-}) satisfies z.ZodType<Envelope>;
+}) satisfies v.GenericSchema<unknown, Envelope>;
 
 const ENVELOPE_LIMIT = 64 * 1024;
 
@@ -85,13 +85,9 @@ export const isApprovalsPath = (pathname: string) =>
   pathname === ACT_RULES_PATH ||
   pathname === PROPOSALS_PATH;
 
-export async function secretApprovals(
-  request: Request,
-  deps: ApprovalsDeps,
-): Promise<Response> {
+export async function secretApprovals(request: Request, deps: ApprovalsDeps): Promise<Response> {
   const { pathname } = new URL(request.url);
-  if (pathname === STATEMENTS_PATH && request.method === "POST")
-    return statement(request, deps);
+  if (pathname === STATEMENTS_PATH && request.method === "POST") return statement(request, deps);
   const admission = admitted(request, false);
   if (admission instanceof Response) return admission;
   const by = {
@@ -101,8 +97,7 @@ export async function secretApprovals(
   if (pathname === RULES_PATH && request.method === "POST") {
     const form = await request.formData();
     const path = String(form.get("path") ?? "");
-    if (!SECRET_PATH.test(path))
-      return callbackPage(request, 400, "Name a secret as /secrets/<name>.");
+    if (!SECRET_PATH.test(path)) return callbackPage(request, 400, "Name a secret as /secrets/<name>.");
     const words = (name: string) =>
       String(form.get(name) ?? "")
         .split(/[\s,]+/)
@@ -134,20 +129,14 @@ export async function secretApprovals(
         answer.facts,
       );
     } catch (error) {
-      return callbackPage(
-        request,
-        400,
-        error instanceof Error ? error.message : String(error),
-      );
+      return callbackPage(request, 400, error instanceof Error ? error.message : String(error));
     }
   }
   if (pathname === ACT_RULES_PATH && request.method === "POST") {
-    const body = z
-      .object({ rules: z.unknown() })
-      .safeParse(await request.json().catch(() => null));
+    const body = v.safeParse(v.object({ rules: v.unknown() }), await request.json().catch(() => null));
     try {
       const { facts } = await deps.gate.setRules({
-        rules: body.data?.rules,
+        rules: (body.success ? body.output : undefined)?.rules,
         by: { member: by },
       });
       return withFacts(Response.json({ ok: true }), facts);
@@ -163,38 +152,30 @@ export async function secretApprovals(
     }
   }
   if (pathname === PROPOSALS_PATH && request.method === "POST") {
-    const body = z
-      .object({ reject: z.string() })
-      .safeParse(await request.json().catch(() => null));
-    if (!body.success)
-      return Response.json({ error: "name the proposal" }, { status: 400 });
+    const body = v.safeParse(v.object({ reject: v.string() }), await request.json().catch(() => null));
+    if (!body.success) return Response.json({ error: "name the proposal" }, { status: 400 });
     const { facts } = await deps.gate.rejectProposal({
-      id: body.data.reject,
+      id: body.output.reject,
       by,
     });
     return withFacts(Response.json({ ok: true }), facts);
   }
-  if (pathname === SECRET_APPROVALS_PATH && request.method === "GET")
-    return page(request, deps);
+  if (pathname === SECRET_APPROVALS_PATH && request.method === "GET") return page(request, deps);
   return new Response("Method not allowed", { status: 405 });
 }
 
-const SignedRule = z.object({
-  payload: z.object({ proposal: z.string(), rule: z.unknown() }),
+const SignedRule = v.object({
+  payload: v.object({ proposal: v.string(), rule: v.unknown() }),
 });
 
-async function statement(
-  request: Request,
-  deps: ApprovalsDeps,
-): Promise<Response> {
-  const refuse = (error: string, status = 400) =>
-    Response.json({ error }, { status });
+async function statement(request: Request, deps: ApprovalsDeps): Promise<Response> {
+  const refuse = (error: string, status = 400) => Response.json({ error }, { status });
   const text = await request.text();
   if (text.length > ENVELOPE_LIMIT) return refuse("the envelope is too large");
   let envelope: Envelope;
   let path: unknown;
   try {
-    envelope = EnvelopeInput.parse(JSON.parse(text));
+    envelope = v.parse(EnvelopeInput, JSON.parse(text));
     path = (JSON.parse(envelope.statement) as { path?: unknown }).path;
   } catch {
     return refuse("send { statement, signature } as JSON");
@@ -202,28 +183,17 @@ async function statement(
   if (path === APPROVALS_CONTEXT) {
     const { result, facts } = await deps.gate.decide(envelope);
     if (result.error) return withFacts(refuse(result.error, 403), facts);
-    const headers = result.run?.length
-      ? { [RUN_ACTS_HEADER]: result.run.join(",") }
-      : undefined;
+    const headers = result.run?.length ? { [RUN_ACTS_HEADER]: result.run.join(",") } : undefined;
     return withFacts(Response.json({ ok: true }, { headers }), facts);
   }
-  if (typeof path !== "string" || !SECRET_PATH.test(path))
-    return refuse("the statement names no secret");
+  if (typeof path !== "string" || !SECRET_PATH.test(path)) return refuse("the statement names no secret");
   const answer = await deps.secretOf(path).decide(path, envelope);
-  if (answer.result.error)
-    return withFacts(refuse(answer.result.error, 403), answer.facts);
-  const signed = SignedRule.safeParse(JSON.parse(envelope.statement));
+  if (answer.result.error) return withFacts(refuse(answer.result.error, 403), answer.facts);
+  const signed = v.safeParse(SignedRule, JSON.parse(envelope.statement));
   const taken = signed.success
-    ? await deps.gate.proposalTaken(
-        signed.data.payload.proposal,
-        path,
-        signed.data.payload.rule,
-      )
+    ? await deps.gate.proposalTaken(signed.output.payload.proposal, path, signed.output.payload.rule)
     : { facts: [] };
-  return withFacts(Response.json({ ok: true }), [
-    ...answer.facts,
-    ...taken.facts,
-  ]);
+  return withFacts(Response.json({ ok: true }), [...answer.facts, ...taken.facts]);
 }
 
 async function page(request: Request, deps: ApprovalsDeps): Promise<Response> {

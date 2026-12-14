@@ -5,7 +5,7 @@ import {
   DurableObjectNameCodec,
   type IterateContextDurableObject,
 } from "core-itx";
-import { z } from "zod";
+import * as v from "valibot";
 import { r2Root } from "../../context/r2.ts";
 import { arriveEmail, EMAIL_PATH, emailForwardRequest } from "../email.ts";
 import { libraryRoots } from "../../library.ts";
@@ -126,9 +126,10 @@ defineItxHost({
   },
   loader: {
     prepareConfinedWorker: async ({ source, cacheKey, mainModule, invoke }) => {
-      const files = z
-        .record(z.string(), z.string())
-        .parse(Array.isArray(source) ? await invoke(source as never) : source);
+      const files = v.parse(
+        v.record(v.string(), v.string()),
+        Array.isArray(source) ? await invoke(source as never) : source,
+      );
       const entry = mainModule ?? Object.keys(files)[0]!;
       const loaderId = JSON.stringify([entry, cacheKey ?? JSON.stringify(files)]);
       return {

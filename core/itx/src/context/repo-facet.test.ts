@@ -20,7 +20,7 @@ function reposWith(packageJson: object, tips: Record<string, string> = {}) {
 }
 
 test("an app that names no library runs on its own files at its commit", async () => {
-  const { read } = reposWith({ iterate: { facets }, dependencies: { zod: "4" } });
+  const { read } = reposWith({ iterate: { facets }, dependencies: { valibot: "1" } });
   expect(await facetSpecFromRepo({ repo: "/repos/meld-app", facet: "meld" }, read)).toEqual({
     className: "Meld",
     mainModule: "meld-facet.ts",

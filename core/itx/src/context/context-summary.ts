@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as v from "valibot";
 import type { StreamEvent } from "iterate/stream/processor";
 import { CoreEventCatalog } from "../stream/core-events.ts";
 
@@ -9,18 +9,18 @@ const EVENT_TYPES_MAX = 200;
 export const EVENT_TYPES_OMITTED = "…";
 const METADATA_MAX_CHARS = 4_000;
 
-export const ContextSummary = z.object({
-  throughOffset: z.number().int().nonnegative(),
-  eventCount: z.number().int().nonnegative(),
-  createdAt: z.string().optional(),
-  lastEventAt: z.string().optional(),
-  lastActivityAt: z.string().optional(),
-  eventTypes: z.record(z.string(), z.number()),
-  recentTypes: z.array(z.string()),
-  description: z.string().optional(),
-  metadata: z.record(z.string(), z.unknown()).optional(),
+export const ContextSummary = v.object({
+  throughOffset: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
+  eventCount: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
+  createdAt: v.optional(v.string()),
+  lastEventAt: v.optional(v.string()),
+  lastActivityAt: v.optional(v.string()),
+  eventTypes: v.record(v.string(), v.pipe(v.number(), v.finite())),
+  recentTypes: v.array(v.string()),
+  description: v.optional(v.string()),
+  metadata: v.optional(v.record(v.string(), v.unknown())),
 });
-export type ContextSummary = z.infer<typeof ContextSummary>;
+export type ContextSummary = v.InferOutput<typeof ContextSummary>;
 
 export const EMPTY_CONTEXT_SUMMARY: ContextSummary = {
   throughOffset: 0,
@@ -45,15 +45,14 @@ export function foldContextSummary(
     next.createdAt ||= event.createdAt;
     next.lastEventAt = event.createdAt;
     const counted =
-      Object.hasOwn(next.eventTypes, event.type) ||
-      Object.keys(next.eventTypes).length < EVENT_TYPES_MAX
+      Object.hasOwn(next.eventTypes, event.type) || Object.keys(next.eventTypes).length < EVENT_TYPES_MAX
         ? event.type
         : EVENT_TYPES_OMITTED;
     next.eventTypes[counted] = (next.eventTypes[counted] || 0) + 1;
     if (event.type === CONTEXT_DESCRIBED_TYPE) {
-      const described = ContextDescribed.safeParse(event.payload);
+      const described = v.safeParse(ContextDescribed, event.payload);
       if (!described.success) continue;
-      const { description, metadata } = described.data;
+      const { description, metadata } = described.output;
       // oxlint-disable-next-line iterate/simple-truthiness-check -- the event's protocol: an absent field keeps what stood, null clears it
       if (description !== undefined) next.description = description || undefined;
       if (metadata === null) next.metadata = undefined;
@@ -103,9 +102,9 @@ export class ContextSummaryTracker {
 
   #loaded(): ContextSummary {
     if (this.#summary) return this.#summary;
-    const stored = ContextSummary.safeParse(this.#deps.kv.get(STORAGE_KEY));
-    this.#summary = stored.success ? stored.data : EMPTY_CONTEXT_SUMMARY;
-    if (stored.success) this.#storedThroughOffset = stored.data.throughOffset;
+    const stored = v.safeParse(ContextSummary, this.#deps.kv.get(STORAGE_KEY));
+    this.#summary = stored.success ? stored.output : EMPTY_CONTEXT_SUMMARY;
+    if (stored.success) this.#storedThroughOffset = stored.output.throughOffset;
     return this.#summary;
   }
 

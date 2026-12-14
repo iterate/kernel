@@ -1,7 +1,7 @@
 import type { MindTarget } from "iterate/workers";
-import { z } from "zod";
+import * as v from "valibot";
 
-const Typed = z.object({ type: z.string() });
+const Typed = v.object({ type: v.string() });
 
 export type CloudflareEventRow = (
   body: unknown,
@@ -14,7 +14,7 @@ export async function cloudflareEvents(
 ) {
   for (const message of batch.messages) {
     const { body } = message;
-    const type = Typed.safeParse(body).data?.type;
+    const type = v.parse(v.fallback(v.optional(Typed), undefined), body)?.type;
     try {
       const made = type && Object.hasOwn(rows, type) ? rows[type]!(body) : null;
       if (made) await mind.append(made.path, [made.event]);

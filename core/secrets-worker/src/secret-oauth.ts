@@ -1,5 +1,5 @@
 import * as oauth from "oauth4webapi";
-import { z } from "zod";
+import * as v from "valibot";
 import type { ClientAuth } from "iterate/api";
 import { codedError } from "iterate/lib";
 import { base64url } from "iterate/signed";
@@ -220,12 +220,16 @@ export function normalizeSecretOAuth(
   };
 }
 
-const AccountLookupInput = z.object({
-  url: z.url({ protocol: /^https$/ }),
-  id: z.string().min(1),
-  name: z.string().min(1).optional(),
-  method: z.enum(["GET", "POST"]).optional(),
-  body: z.unknown().optional(),
+const AccountLookupInput = v.object({
+  url: v.pipe(
+    v.string(),
+    v.url(),
+    v.check((url) => /^https:$/.test(URL.parse(url)?.protocol ?? "")),
+  ),
+  id: v.pipe(v.string(), v.minLength(1)),
+  name: v.optional(v.pipe(v.string(), v.minLength(1))),
+  method: v.optional(v.picklist(["GET", "POST"])),
+  body: v.optional(v.unknown()),
 });
 
 const SCOPE_NAME = /^[^\s,]{1,200}$/;
@@ -282,25 +286,25 @@ export function grantRefusal(granted: string | undefined, within: readonly strin
 }
 function accountLookupOf(value: unknown, urls: string[]): AccountLookup | null {
   if (value === undefined) return null;
-  const parsed = AccountLookupInput.safeParse(value);
+  const parsed = v.safeParse(AccountLookupInput, value);
   if (!parsed.success)
     throw codedError(
       "INVALID_INPUT",
       "secrets.beginOAuth: account is { url, id, name? } — the https endpoint that names the account, and the JSON paths of its id and name",
     );
-  const url = new URL(parsed.data.url);
+  const url = new URL(parsed.output.url);
   if (!urls.includes(url.origin))
     throw codedError(
       "INVALID_INPUT",
       `secrets.beginOAuth: account.url ${url.origin} is outside the pin ${urls.join(", ")} — the token only ever goes toward a pinned host`,
     );
-  const { method, body } = parsed.data;
+  const { method, body } = parsed.output;
   if (body !== undefined && method !== "POST")
     throw codedError("INVALID_INPUT", 'secrets.beginOAuth: account.body goes with method: "POST"');
   return {
     url: url.href,
-    id: parsed.data.id,
-    name: parsed.data.name || null,
+    id: parsed.output.id,
+    name: parsed.output.name || null,
     ...(method === "POST" && { method, body: JSON.stringify(body ?? {}) }),
   };
 }

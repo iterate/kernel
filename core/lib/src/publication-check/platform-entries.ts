@@ -18,5 +18,4 @@ export const PLATFORM_ENTRIES = [
   "@modelcontextprotocol/client/ext/skills",
   "capnweb",
   "iterate/validation",
-  "zod",
 ] as const;

@@ -1,66 +1,78 @@
-import { z } from "zod";
+import * as v from "valibot";
 
 /** An int64 is a string in OTLP JSON, and Cloudflare writes a number; a logged null arrives as
  *  `{}`. */
-const AnyValue = z.object({
-  stringValue: z.string().optional(),
-  boolValue: z.boolean().optional(),
-  intValue: z.union([z.string(), z.number()]).optional(),
-  doubleValue: z.number().optional(),
-  bytesValue: z.string().optional(),
+type AnyValue = {
+  stringValue?: string;
+  boolValue?: boolean;
+  intValue?: string | number;
+  doubleValue?: number;
+  bytesValue?: string;
+  arrayValue?: { values?: AnyValue[] };
+  kvlistValue?: { values?: { key: string; value: AnyValue }[] };
+};
+
+const finiteNumber = v.pipe(v.number(), v.finite());
+
+const AnyValue: v.GenericSchema<unknown, AnyValue> = v.object({
+  stringValue: v.optional(v.string()),
+  boolValue: v.optional(v.boolean()),
+  intValue: v.optional(v.union([v.string(), finiteNumber])),
+  doubleValue: v.optional(finiteNumber),
+  bytesValue: v.optional(v.string()),
   get arrayValue() {
-    return z.object({ values: z.array(AnyValue).optional() }).optional();
+    return v.optional(v.object({ values: v.optional(v.array(AnyValue)) }));
   },
   get kvlistValue() {
-    return z.object({ values: Attributes }).optional();
+    return v.optional(v.object({ values: Attributes }));
   },
 });
-type AnyValue = z.infer<typeof AnyValue>;
-const Attributes = z.array(z.object({ key: z.string(), value: AnyValue })).optional();
-const Resource = z.object({ attributes: Attributes }).default({});
+const Attributes = v.optional(v.array(v.object({ key: v.string(), value: AnyValue })));
+const Resource = v.optional(v.object({ attributes: Attributes }), () => ({}));
 /** Any 20 digits is a time a Date holds, so `isoTime` and a span's duration cannot throw. */
-const UnixNano = z.string().regex(/^\d{1,20}$/);
+const UnixNano = v.pipe(v.string(), v.regex(/^\d{1,20}$/));
 
 /** The lists are required: a body without them, parsed as an empty batch, would be a quiet 200. */
-export const OtlpLogs = z.object({
-  resourceLogs: z.array(
-    z.object({
+export const OtlpLogs = v.object({
+  resourceLogs: v.array(
+    v.object({
       resource: Resource,
-      scopeLogs: z.array(z.object({ logRecords: z.array(z.unknown()) })),
+      scopeLogs: v.array(v.object({ logRecords: v.array(v.unknown()) })),
     }),
   ),
 });
-const LogRecord = z.object({
-  timeUnixNano: UnixNano.default("0"),
-  severityNumber: z.number().default(0),
-  eventName: z.string().optional(),
-  body: AnyValue.default({}),
+const LogRecord = v.object({
+  timeUnixNano: v.optional(UnixNano, "0"),
+  severityNumber: v.optional(finiteNumber, 0),
+  eventName: v.optional(v.string()),
+  body: v.optional(AnyValue, () => ({})),
   attributes: Attributes,
-  traceId: z.string().optional(),
-  spanId: z.string().optional(),
+  traceId: v.optional(v.string()),
+  spanId: v.optional(v.string()),
 });
 
-export const OtlpTraces = z.object({
-  resourceSpans: z.array(
-    z.object({
+export const OtlpTraces = v.object({
+  resourceSpans: v.array(
+    v.object({
       resource: Resource,
-      scopeSpans: z.array(z.object({ spans: z.array(z.unknown()) })),
+      scopeSpans: v.array(v.object({ spans: v.array(v.unknown()) })),
     }),
   ),
 });
-const Span = z.object({
-  traceId: z.string(),
-  spanId: z.string(),
-  parentSpanId: z.string().optional(),
-  name: z.string(),
-  kind: z.number().default(0),
+const Span = v.object({
+  traceId: v.string(),
+  spanId: v.string(),
+  parentSpanId: v.optional(v.string()),
+  name: v.string(),
+  kind: v.optional(finiteNumber, 0),
   startTimeUnixNano: UnixNano,
   endTimeUnixNano: UnixNano,
   attributes: Attributes,
-  events: z.array(z.object({ name: z.string(), attributes: Attributes })).optional(),
-  status: z
-    .object({ code: z.number().default(0), message: z.string().optional() })
-    .default({ code: 0 }),
+  events: v.optional(v.array(v.object({ name: v.string(), attributes: Attributes }))),
+  status: v.optional(
+    v.object({ code: v.optional(finiteNumber, 0), message: v.optional(v.string()) }),
+    () => ({ code: 0 }),
+  ),
 });
 
 export type LogRow = ReturnType<typeof logRows>["rows"][number];
@@ -71,7 +83,7 @@ const TEXT_MAX_LENGTH = 96 * 1024;
 const EXCEPTION_MAX_LENGTH = 16 * 1024;
 
 /** None per invocation log, whose root span carries the same. */
-export function logRows(payload: z.infer<typeof OtlpLogs>) {
+export function logRows(payload: v.InferOutput<typeof OtlpLogs>) {
   const skipped: string[] = [];
   const rows = payload.resourceLogs.flatMap(({ resource, scopeLogs }) => {
     const records = scopeLogs.flatMap(({ logRecords }) => logRecords);
@@ -91,8 +103,7 @@ export function logRows(payload: z.infer<typeof OtlpLogs>) {
           worker: worker.name,
           path: text(fields.path),
           version_id: worker.versionId,
-          level:
-            severity >= 17 ? "error" : severity >= 13 ? "warn" : severity >= 9 ? "info" : "debug",
+          level: severity >= 17 ? "error" : severity >= 13 ? "warn" : severity >= 9 ? "info" : "debug",
           trace_id: record.traceId,
           span_id: record.spanId,
           seq: number(attributes["cloudflare.invocation.sequence.number"]),
@@ -110,7 +121,7 @@ export function logRows(payload: z.infer<typeof OtlpLogs>) {
 
 /** `attributes` keeps what no column holds, less what every span repeats and what says who asked:
  *  whereabouts, user agent, headers, and the URL or its query, which can carry a token. */
-export function spanRows(payload: z.infer<typeof OtlpTraces>) {
+export function spanRows(payload: v.InferOutput<typeof OtlpTraces>) {
   const skipped: string[] = [];
   const rows = payload.resourceSpans.flatMap(({ resource, scopeSpans }) => {
     const records = scopeSpans.flatMap(({ spans }) => spans);
@@ -178,7 +189,7 @@ const SPAN_KINDS = ["unspecified", "internal", "server", "client", "producer", "
 const STATUS_CODES = ["unset", "ok", "error"];
 
 /** None for the destinations' pre-flight check, whose records are no Worker's. */
-function workerOf(resource: z.infer<typeof Resource>, records: unknown[], skipped: string[]) {
+function workerOf(resource: v.InferOutput<typeof Resource>, records: unknown[], skipped: string[]) {
   const attributes = plainAttributes(resource.attributes);
   if (attributes["telemetry.sdk.name"] === "pre-flight-check") return;
   const name = text(attributes["cloudflare.script_name"]) || text(attributes["service.name"]);
@@ -189,12 +200,12 @@ function workerOf(resource: z.infer<typeof Resource>, records: unknown[], skippe
   return { name, versionId: text(attributes["cloudflare.script_version.id"]) };
 }
 
-function parsed<T>(schema: z.ZodType<T>, records: unknown[], skipped: string[]) {
+function parsed<T>(schema: v.GenericSchema<unknown, T>, records: unknown[], skipped: string[]) {
   return records.flatMap((record) => {
-    const result = schema.safeParse(record);
-    if (result.success) return [result.data];
-    const issue = result.error.issues[0]!;
-    skipped.push(`${issue.path.join(".")}: ${issue.message}`);
+    const result = v.safeParse(schema, record);
+    if (result.success) return [result.output];
+    const issue = result.issues[0]!;
+    skipped.push(`${v.getDotPath(issue)}: ${issue.message}`);
     return [];
   });
 }
@@ -204,7 +215,7 @@ function exceptionOf(attributes: Record<string, unknown>) {
   return type && cut(`${type}: ${text(attributes["exception.message"])}`, EXCEPTION_MAX_LENGTH);
 }
 
-function plainAttributes(attributes: z.infer<typeof Attributes>): Record<string, unknown> {
+function plainAttributes(attributes: v.InferOutput<typeof Attributes>): Record<string, unknown> {
   return Object.fromEntries((attributes || []).map(({ key, value }) => [key, plain(value)]));
 }
 

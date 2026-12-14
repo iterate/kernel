@@ -72,6 +72,8 @@ export default defineConfig([
   },
   {
     entry: { cli: "../../tools/cli/src/cli.ts" },
+    // trpc-cli tries optional validators at runtime. Keep them out of the distributed CLI.
+    deps: { neverBundle: [/^zod(\/|$)/, /^effect(\/|$)/] },
     format: "esm",
     fixedExtension: true,
     platform: "node",

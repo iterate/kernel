@@ -7,7 +7,7 @@ import {
 import { decodeFacts, FACTS_HEADER } from "iterate/facts";
 import { env as vaultEnv } from "cloudflare:workers";
 import { expect, onTestFinished, test, vi } from "vitest";
-import { z } from "zod";
+import * as v from "valibot";
 import type { Envelope } from "iterate/signed";
 import { hmacSha256Hex } from "../secrets.ts";
 import { APPROVED, REJECTED, SecretDurableObject } from "./durable-object.ts";
@@ -126,12 +126,9 @@ test("a rejection answers the wait call 403 with the reason, and nothing is sent
 
 test("a rule set while a request is being sent holds it: the rule is read again right before it leaves", async () => {
   const { secret, sent, state } = await vault();
-  const get = useRequest(
-    "https://gmail.googleapis.com/gmail/v1/users/me/messages",
-    {
-      method: "GET",
-    },
-  );
+  const get = useRequest("https://gmail.googleapis.com/gmail/v1/users/me/messages", {
+    method: "GET",
+  });
   // the rule names POST when the request arrives, and GET too by the time it would leave
   const read = state.storage.kv.get;
   let reads = 0;
@@ -435,21 +432,19 @@ function waitCall(
 }
 
 /** The secret's stored cell, as the vault hands it out to a caller that proves the at-rest key. */
-async function handedOut(
-  secret: SecretDurableObject,
-  until = Date.now() + 60_000,
-) {
+async function handedOut(secret: SecretDurableObject, until = Date.now() + 60_000) {
   const proof = await hmacSha256Hex(
     "at-rest-key-for-tests-only",
     JSON.stringify([PATH, "exportSealed", until]),
   );
   // the object's verbs answer untyped
-  return z
-    .object({
-      result: z.object({ sealed: z.string() }),
-      facts: z.array(z.unknown()),
-    })
-    .parse(await secret.secret(PATH, "exportSealed", { proof, until }));
+  return v.parse(
+    v.object({
+      result: v.object({ sealed: v.string() }),
+      facts: v.array(v.unknown()),
+    }),
+    await secret.secret(PATH, "exportSealed", { proof, until }),
+  );
 }
 
 function useRequest(url: string, init: RequestInit) {

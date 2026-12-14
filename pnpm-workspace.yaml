@@ -24,7 +24,6 @@ catalog:
 
   "@cloudflare/workers-oauth-provider": 1.2.4
   "@modelcontextprotocol/client": 2.4.0
-  "@modelcontextprotocol/server": 2.1.0
   "@types/node": ^26.6.6
   "@types/react": ^19.3.0
   "@types/ws": 8.18.1
@@ -46,7 +45,6 @@ catalog:
   vitest: ^4.1.11
   ws: 8.21.3
   valibot: 1.6.0
-  zod: 4.6.5
 minimumReleaseAge: 1440
 minimumReleaseAgeExclude:
   # pinned exactly above, and taken the day it ships, with the packages each release carries
@@ -83,4 +81,3 @@ overrides:
   ws: "catalog:"
 patchedDependencies:
   "@cloudflare/workers-oauth-provider@1.2.4": patches/@cloudflare__workers-oauth-provider@1.2.4.patch
-  zod@4.6.5: patches/zod@4.6.5.patch

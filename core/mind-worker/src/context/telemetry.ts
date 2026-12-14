@@ -4,36 +4,35 @@ import type { ItxTracingApi } from "iterate/api";
 import { codedError } from "iterate/lib";
 import type { StreamEvent } from "iterate/stream/processor";
 import type { Door } from "iterate/workers";
-import { z } from "zod";
+import * as v from "valibot";
 import { assertDeliveryCaller } from "./hop-caller.ts";
 
 const MAX_OPEN_SPANS = 64;
 const MAX_NESTED_SPANS = 8;
 const MAX_SPAN_ATTRS = 32;
 
-const SpanAttributeValue = z.union([z.string(), z.number().finite(), z.boolean()]);
-const SpanAttributesSchema = z
-  .record(z.string().min(1).max(128), SpanAttributeValue.optional())
-  .refine((value) => Object.keys(value).length <= MAX_SPAN_ATTRS, {
-    error: `at most ${MAX_SPAN_ATTRS} span attributes`,
-  });
-const SpanSpecSchema = z.strictObject({
-  name: z.string().min(1).max(128),
-  attributes: SpanAttributesSchema.optional(),
+const SpanAttributeValue = v.union([v.string(), v.pipe(v.number(), v.finite()), v.boolean()]);
+const SpanAttributesSchema = v.pipe(
+  v.record(v.pipe(v.string(), v.minLength(1), v.maxLength(128)), v.optional(SpanAttributeValue)),
+  v.check((value) => Object.keys(value).length <= MAX_SPAN_ATTRS),
+);
+const SpanSpecSchema = v.strictObject({
+  name: v.pipe(v.string(), v.minLength(1), v.maxLength(128)),
+  attributes: v.optional(SpanAttributesSchema),
 });
-const SpanInputSchema = z.union([
+const SpanInputSchema = v.union([
   SpanSpecSchema,
-  z.array(SpanSpecSchema).min(1).max(MAX_NESTED_SPANS),
+  v.pipe(v.array(SpanSpecSchema), v.minLength(1), v.maxLength(MAX_NESTED_SPANS)),
 ]);
-const SpanUpdateSchema = z.strictObject({
-  name: z.string().min(1).max(128).optional(),
-  attributes: SpanAttributesSchema.optional(),
-  index: z.number().int().nonnegative().optional(),
+const SpanUpdateSchema = v.strictObject({
+  name: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(128))),
+  attributes: v.optional(SpanAttributesSchema),
+  index: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(0))),
 });
-const SpanEndSchema = z.strictObject({
-  attributes: SpanAttributesSchema.optional(),
-  errorType: z.string().min(1).max(128).optional(),
-  index: z.number().int().nonnegative().optional(),
+const SpanEndSchema = v.strictObject({
+  attributes: v.optional(SpanAttributesSchema),
+  errorType: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(128))),
+  index: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(0))),
 });
 
 type SpanTracing = Pick<Tracing, "startActiveSpan">;
@@ -53,8 +52,7 @@ function boundedAttributes(
 export function tracingRoot(
   path: string,
   owner: object,
-  getTracing: () => SpanTracing | undefined = () =>
-    (cloudflareWorkers as { tracing?: SpanTracing }).tracing,
+  getTracing: () => SpanTracing | undefined = () => (cloudflareWorkers as { tracing?: SpanTracing }).tracing,
 ): ItxTracingApi {
   let open = openSpansByOwner.get(owner);
   if (!open) {
@@ -69,7 +67,7 @@ export function tracingRoot(
   };
   return {
     startSpan: async (input) => {
-      const parsed = SpanInputSchema.parse(input);
+      const parsed = v.parse(SpanInputSchema, input);
       const tracing = getTracing();
       if (!tracing) return "";
       const specs = Array.isArray(parsed) ? parsed : [parsed];
@@ -99,7 +97,7 @@ export function tracingRoot(
       if (typeof id !== "string" || !id) return;
       const spans = open.get(id);
       if (!spans) return;
-      const update = SpanUpdateSchema.parse(input);
+      const update = v.parse(SpanUpdateSchema, input);
       const span = spans[update.index ?? spans.length - 1];
       if (!span) return;
       if (update.name) span.updateName(update.name);
@@ -110,7 +108,7 @@ export function tracingRoot(
       const spans = open.get(id);
       if (!spans) return;
       open.delete(id);
-      const finish = input === undefined ? undefined : SpanEndSchema.parse(input);
+      const finish = input === undefined ? undefined : v.parse(SpanEndSchema, input);
       if (finish?.attributes) {
         const target = spans[finish.index ?? spans.length - 1];
         target?.setAttributes(boundedAttributes(finish.attributes));

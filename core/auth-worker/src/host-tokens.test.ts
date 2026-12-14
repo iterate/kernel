@@ -1,6 +1,6 @@
 import { calculatePKCECodeChallenge, generateRandomCodeVerifier } from "oauth4webapi";
 import { expect, test } from "vitest";
-import { z } from "zod";
+import * as v from "valibot";
 import type { Env } from "./env.ts";
 import { hostTokenResponse, TOKEN_EXCHANGE_GRANT } from "./host-tokens.ts";
 import { keyTokenIdentity } from "./key-tokens.ts";
@@ -96,14 +96,11 @@ test("what is not a member's live session for the API gets no token", async () =
 });
 
 const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
-const TokenAnswer = z.object({ access_token: z.string(), refresh_token: z.string() });
+const TokenAnswer = v.object({ access_token: v.string(), refresh_token: v.string() });
 
 /** A stack whose owner is `OWNER`, with `config` over that, the OAuth library's store in `kv`, and
  *  a database in which nobody was added and nobody is blocked. */
-function stackOf(
-  config: Parameters<typeof configVars>[0] = {},
-  kv = new Map<string, string>(),
-): Env {
+function stackOf(config: Parameters<typeof configVars>[0] = {}, kv = new Map<string, string>()): Env {
   return {
     ...configVars({ ownerEmails: [OWNER], ...config }),
     OAUTH_KV: {
@@ -167,7 +164,7 @@ async function signedIn(stack: Env, props: GrantProps) {
     ctx,
   );
   // the library's codes are `<userId>:<grantId>:<secret>`
-  return { ...TokenAnswer.parse(await answer.json()), grantId: code.split(":")[1]! };
+  return { ...v.parse(TokenAnswer, await answer.json()), grantId: code.split(":")[1]! };
 }
 
 /** The token endpoint's answer to a token exchange with `form` over the fields that every one has. */
@@ -182,7 +179,7 @@ async function exchanged(stack: Env, form: Record<string, string>) {
   );
   return {
     status: answer!.status,
-    body: z.record(z.string(), z.unknown()).parse(await answer!.json()),
+    body: v.parse(v.record(v.string(), v.unknown()), await answer!.json()),
   };
 }
 

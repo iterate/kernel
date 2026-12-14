@@ -4,12 +4,7 @@
 // profile, or the only one picks it, and `--mind <address>` overrides it for one command. Every
 // connection is the Node client's (./node.ts `connectMind`).
 import { spawnSync } from "node:child_process";
-import {
-  existsSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-} from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { text as streamText } from "node:stream/consumers";
 import { dirname, join, sep } from "node:path";
@@ -19,7 +14,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { RpcTarget } from "capnweb";
 import { createCli, os, yamlTableConsoleLogger } from "trpc-cli";
-import { z } from "zod";
+import * as v from "valibot";
+import { toJsonSchema } from "@valibot/to-json-schema";
 import {
   addressOf,
   connectMind,
@@ -55,33 +51,19 @@ import {
   personIsThere,
   writeGitConfig,
 } from "./git.ts";
-import {
-  IDENTITIES,
-  type IdentityIo,
-  postIdentity,
-  shownIdentity,
-} from "./identity.ts";
+import { IDENTITIES, type IdentityIo, postIdentity, shownIdentity } from "./identity.ts";
 import { installerAccess } from "./installer.ts";
 import { recoverOwner } from "./recover.ts";
 import { runFs } from "./fs.ts";
 import { loginFlowFor, unexpectedUser } from "./device-login/flow.ts";
 import { revokeSession } from "./oauth.ts";
 import { bridgeAppend, bridgeKeyOf, bridgeToken } from "./bridge-key.ts";
-import {
-  importProvidedFile,
-  nameOfFile,
-  type ProvidedFile,
-  runProvide,
-} from "./provide.ts";
+import { importProvidedFile, nameOfFile, type ProvidedFile, runProvide } from "./provide.ts";
 import { finalStateOf, type ProvideState } from "./provide-state.ts";
 import { runTunnel } from "./tunnel.ts";
 import { runHost, runProvider, hostLogs, readHost } from "./host.ts";
 import { installDaemon, uninstallDaemon } from "./daemon-install.ts";
-import {
-  connectDaemon,
-  DAEMON_FILE,
-  runningDaemon,
-} from "./daemon-client.ts";
+import { connectDaemon, DAEMON_FILE, runningDaemon } from "./daemon-client.ts";
 import { shareMyComputer } from "./share-my-computer.ts";
 import {
   CONFIG_PATH,
@@ -101,8 +83,7 @@ const consumeCliStringFlag = (flagName: string): string | undefined => {
   const flagIndex = args.indexOf(flagName);
   if (flagIndex === -1) return undefined;
   const value = args[flagIndex + 1];
-  if (!value || value.startsWith("-"))
-    throw new Error(`${flagName} requires a value`);
+  if (!value || value.startsWith("-")) throw new Error(`${flagName} requires a value`);
   process.argv.splice(flagIndex + 2, 2);
   return value;
 };
@@ -115,22 +96,17 @@ const resolveConfigName = (workspacePath: string): string => {
   const configFile = readConfigFile();
   const known = (name: string) =>
     name === DEFAULT_CONFIG_NAME || Boolean(configFile.configs?.[name]);
-  const available = () =>
-    Object.keys(configFile.configs || {}).join(", ") || "(none)";
+  const available = () => Object.keys(configFile.configs || {}).join(", ") || "(none)";
   if (configFlagOverride) {
     if (!known(configFlagOverride))
-      throw new Error(
-        `Profile "${configFlagOverride}" not found. Available: ${available()}`,
-      );
+      throw new Error(`Profile "${configFlagOverride}" not found. Available: ${available()}`);
     return configFlagOverride;
   }
   for (let dir = workspacePath; dir && dir !== "/"; dir = dirname(dir)) {
     const match = configFile.workspaces?.[dir];
     if (!match) continue;
     if (!known(match))
-      throw new Error(
-        `Workspace "${dir}" maps to profile "${match}", which doesn't exist.`,
-      );
+      throw new Error(`Workspace "${dir}" maps to profile "${match}", which doesn't exist.`);
     return match;
   }
   if (configFile.default) {
@@ -152,8 +128,7 @@ const resolveMind = async (given?: string): Promise<string> => {
   if (given) return (await discoveredMind(addressOf(given))).address;
   // In a sandbox the platform names the mind (iterate/mind-api `sandboxVariablesOf`): no profile
   // is needed there. `--config` still picks a profile.
-  const told =
-    process.env.ITERATE_SANDBOX?.trim() && process.env.ITERATE_MIND?.trim();
+  const told = process.env.ITERATE_SANDBOX?.trim() && process.env.ITERATE_MIND?.trim();
   if (told && !configFlagOverride) return addressOf(told);
   const name = resolveConfigName(process.cwd());
   const config = readConfig(name);
@@ -235,21 +210,22 @@ async function provideWith(input: {
 }
 
 /** What `iterate login` takes. */
-export const LoginInput = z.object({
-  address: z
-    .string()
-    .meta({ positional: true })
-    .describe("The mind's address, e.g. example.com"),
-  device: z
-    .boolean()
-    .optional()
-    .describe(
+export const LoginInput = v.object({
+  address: v.pipe(
+    v.string(),
+    v.metadata({ positional: true }),
+    v.description("The mind's address, e.g. example.com"),
+  ),
+  device: v.pipe(
+    v.optional(v.boolean()),
+    v.description(
       "Approve from a browser on any device, when the mind's issuer offers it: the default over SSH, on Linux with no display, and under a coding agent",
     ),
-  expectUser: z
-    .string()
-    .optional()
-    .describe("Refuse and end a session for anyone but this email"),
+  ),
+  expectUser: v.pipe(
+    v.optional(v.string()),
+    v.description("Refuse and end a session for anyone but this email"),
+  ),
 });
 
 /** `--device` takes an optional `true` or `false`, so the parser reads the word after it as its
@@ -329,12 +305,8 @@ const gitCredentialIo = (address: string): GitCredentialIo => ({
       using connection = await connectMind({ address });
       const mindUrl = await connection.itx.url();
       if (!isHostOfMind(host, mindUrl))
-        throw new Error(
-          `${host} is no host of this mind (${mindUrl}), so it gets no token`,
-        );
-      const token = await connection.itx.cfArtifacts
-        .get(repo)
-        .createToken("write", 300);
+        throw new Error(`${host} is no host of this mind (${mindUrl}), so it gets no token`);
+      const token = await connection.itx.cfArtifacts.get(repo).createToken("write", 300);
       return token.plaintext;
     },
   }),
@@ -356,9 +328,7 @@ const gitHelperCommandOf = (address: string) => {
 const runGitCredential = async (args: string[]): Promise<number> => {
   const at = args.indexOf("--mind");
   const address = at >= 0 ? args[at + 1] : undefined;
-  const operation = args.filter(
-    (_arg, index) => at < 0 || (index !== at && index !== at + 1),
-  )[0];
+  const operation = args.filter((_arg, index) => at < 0 || (index !== at && index !== at + 1))[0];
   if (!address || !operation) {
     console.error(
       "iterate git-credential is git's own helper: `iterate git setup <host>` tells git how to run it.",
@@ -377,35 +347,32 @@ const runGitCredential = async (args: string[]): Promise<number> => {
   return 0;
 };
 
-const mindOption = z
-  .string()
-  .optional()
-  .describe("The mind's address, e.g. example.com (default: the profile's)");
+const mindOption = v.pipe(
+  v.optional(v.string()),
+  v.description("The mind's address, e.g. example.com (default: the profile's)"),
+);
 
 /** The same, as a command's one argument. */
-const mindArgument = mindOption.meta({ positional: true });
+const mindArgument = v.pipe(mindOption, v.metadata({ positional: true }));
 
 /** `iterate mcp <client>`: the command that adds the mind's MCP server to that coding agent
  *  (./mcp-clients.ts), printed, or run with `--exec`. */
 const mcpCommand = (client: McpClient) =>
   os
     .input(
-      z.object({
+      v.object({
         mind: mindOption,
-        exec: z
-          .boolean()
-          .optional()
-          .describe("Run the command instead of printing it"),
+        exec: v.pipe(
+          v.optional(v.boolean()),
+          v.description("Run the command instead of printing it"),
+        ),
       }),
     )
     .meta({
       description: `The command that adds the mind's MCP server to ${MCP_CLIENTS[client].title}, for all your folders: printed, or run with --exec. ${MCP_CLIENTS[client].title} then signs in with the mind's issuer`,
     })
     .handler(async ({ input }) => {
-      const [command, ...args] = mcpAddArgvOf(
-        client,
-        mindMcpUrlOf(await resolveMind(input.mind)),
-      );
+      const [command, ...args] = mcpAddArgvOf(client, mindMcpUrlOf(await resolveMind(input.mind)));
       if (!input.exec) {
         // stdout carries the command alone, so `eval "$(iterate mcp claude)"` runs it
         console.log(shellCommand([command!, ...args]));
@@ -421,8 +388,7 @@ const mcpCommand = (client: McpClient) =>
 
 /** THE ADDRESS THAT THE TWO `identity` COMMANDS ASK: `--mind` as a person typed it, read here
  *  alone, with no discovery (no other host is asked first), else the profile's. */
-const identityAddressOf = async (given?: string) =>
-  given ? addressOf(given) : resolveMind();
+const identityAddressOf = async (given?: string) => (given ? addressOf(given) : resolveMind());
 
 /** How the two `identity` commands talk with the mind (identity.ts). */
 const identityIo: IdentityIo = {
@@ -435,155 +401,153 @@ const identityIo: IdentityIo = {
 const launcherProcedures = {
   deploy: os
     .input(
-      z.object({
-        domain: z
-          .string()
-          .optional()
-          .describe(
-            "The mind's domain: a zone of the account, or one to buy or bring",
-          ),
-        account: z
-          .string()
-          .optional()
-          .describe("The Cloudflare account, by id or name"),
-        newAccount: z
-          .boolean()
-          .optional()
-          .describe("Make a new Cloudflare account for the mind"),
-        newSignIn: z
-          .boolean()
-          .optional()
-          .describe("Drop the kept Cloudflare sign-in and start a new one"),
-        owner: z
-          .string()
-          .optional()
-          .describe(
+      v.object({
+        domain: v.pipe(
+          v.optional(v.string()),
+          v.description("The mind's domain: a zone of the account, or one to buy or bring"),
+        ),
+        account: v.pipe(
+          v.optional(v.string()),
+          v.description("The Cloudflare account, by id or name"),
+        ),
+        newAccount: v.pipe(
+          v.optional(v.boolean()),
+          v.description("Make a new Cloudflare account for the mind"),
+        ),
+        newSignIn: v.pipe(
+          v.optional(v.boolean()),
+          v.description("Drop the kept Cloudflare sign-in and start a new one"),
+        ),
+        owner: v.pipe(
+          v.optional(v.string()),
+          v.description(
             "The owner's email address (default: the Cloudflare login's; for a mind that is there already: the owners it has)",
           ),
-        ownerEmailPatterns: z
-          .string()
-          .optional()
-          .describe(
+        ),
+        ownerEmailPatterns: v.pipe(
+          v.optional(v.string()),
+          v.description(
             "More owners by pattern: *@<domain> makes EVERY address at exactly that domain an owner, who proves the address with Cloudflare and adds a passkey; a comma between two; none takes them away. Name a domain only when its mail is the company's own (default: none; for a mind that is there already: what it has)",
           ),
-        devMind: z
-          .boolean()
-          .optional()
-          .describe(
+        ),
+        devMind: v.pipe(
+          v.optional(v.boolean()),
+          v.description(
             "For a new mind: a dev mind, for tests. An owner who proves their address with Cloudflare is signed in with no passkey. It holds on a mind where no passkey was ever added, so it is refused over a mind that is there and is no dev mind",
           ),
-        mcpTarget: z
-          .string()
-          .optional()
-          .describe(
+        ),
+        mcpTarget: v.pipe(
+          v.optional(v.string()),
+          v.description(
             "The method of the config's class that says what the mind's own MCP server offers: its instructions, the description of run, more tools and skills (the default config has mcp); none takes it away, and the platform's defaults then answer (for a mind that is there already: what it has)",
           ),
-        contextFacets: z
-          .string()
-          .optional()
-          .describe(
+        ),
+        contextFacets: v.pipe(
+          v.optional(v.string()),
+          v.description(
             "JSON array of shared-loaderId config facets attached to every context (ITERATE.contextFacets); `none` takes them away (for a mind that is there already: what it has)",
           ),
-        controlPlaneHostname: z
-          .string()
-          .optional()
-          .describe(
+        ),
+        controlPlaneHostname: v.pipe(
+          v.optional(v.string()),
+          v.description(
             "Where the mind's sign-in, API and MCP server answer: the domain itself, or one label under it (default: iterate.<domain>; for a mind that is there already: the one it has)",
           ),
-        egressGateway: z
-          .string()
-          .optional()
-          .describe(
+        ),
+        egressGateway: v.pipe(
+          v.optional(v.string()),
+          v.description(
             "The stack's egress gateway: a Worker of the account, by name, that carries what the mind's itx.fetch sends out of the stack, each request with its secret in. It is trusted as the vault is. `none` takes it away (default: none; for a mind that is there already: what it has)",
           ),
-        mailForwardTo: z
-          .string()
-          .optional()
-          .describe(
+        ),
+        mailForwardTo: v.pipe(
+          v.optional(v.string()),
+          v.description(
             "Forward each mail to the mind there as it arrived, a verified destination address of the account's Email Routing; none stops it (default: none; for a mind that is there already: the one it has)",
           ),
-        kernelRepo: z
-          .string()
-          .optional()
-          .describe(
+        ),
+        kernelRepo: v.pipe(
+          v.optional(v.string()),
+          v.description(
             "For a new mind: the https address of the kernel repo (default: https://git.iterate.com/repos/kernel, or none with --source). The deploy builds it, and the mind clones it at birth as its own /repos/kernel. /tree/<branch> or /commit/<the commit's whole id> after the address names a branch or one commit of it. Refused over a mind that is there, whose own /repos/kernel is what a deploy builds",
           ),
-        configRepo: z
-          .string()
-          .optional()
-          .describe(
+        ),
+        configRepo: v.pipe(
+          v.optional(v.string()),
+          v.description(
             "For a new mind: the https address of the repo that its config starts as (default: https://git.iterate.com/repos/config-template). The mind clones it at birth as its own /repos/config, and the repos that its package.json names from beside it. /tree/<branch> or /commit/<the commit's whole id> after the address names a branch or one commit of it. none starts the mind with empty repos, which get their code by pushes. Refused over a mind that is there",
           ),
-        repo: z
-          .array(z.string())
-          .optional()
-          .describe(
+        ),
+        repo: v.pipe(
+          v.optional(v.array(v.string())),
+          v.description(
             "For a new mind, once for each repo: /repos/<name>=<address>, where the mind clones that repo from at birth. The address is the repo's page in a mind's git app: https://git.<domain>/repos/<name> for its main, with /tree/<branch> after it for a branch, or /commit/<the commit's whole id of 40 characters> for one commit. It wins over what the config repo's package.json says of that repo, and /repos/kernel and /repos/config may be named so. Anyone must be able to read the repo. Refused over a mind that is there",
           ),
-        zones: z
-          .string()
-          .optional()
-          .describe(
+        ),
+        zones: v.pipe(
+          v.optional(v.string()),
+          v.description(
             "The mind's whole list of domains, each a zone of the account, a comma between two, the mind's first domain first. The mind takes each whole: its hostnames and its mail, with an Email Sending domain that is there already. A domain that leaves the list loses its records, routes and mail (default: the domain; for a mind that is there already: the ones it has)",
           ),
-        traceSampling: z
-          .string()
-          .optional()
-          .describe(
+        ),
+        traceSampling: v.pipe(
+          v.optional(v.string()),
+          v.description(
             "The share of requests whose trace Cloudflare keeps, from 0 to 1, for every Worker of the mind; default keeps every one (default: 1; for a mind that is there already: the one it has)",
           ),
-        buy: z
-          .boolean()
-          .optional()
-          .describe("Buy the domain at Cloudflare's price without a question"),
-        yes: z
-          .boolean()
-          .optional()
-          .describe(
+        ),
+        buy: v.pipe(
+          v.optional(v.boolean()),
+          v.description("Buy the domain at Cloudflare's price without a question"),
+        ),
+        yes: v.pipe(
+          v.optional(v.boolean()),
+          v.description(
             "Answer yes to the other questions: a domain you bring, a deploy over a mind that is there already",
           ),
-        eraseRecords: z
-          .boolean()
-          .optional()
-          .describe(
+        ),
+        eraseRecords: v.pipe(
+          v.optional(v.boolean()),
+          v.description(
             "A domain of the account that is in use: erase every DNS record and Workers route on it without a question",
           ),
-        source: z
-          .string()
-          .optional()
-          .describe(
+        ),
+        source: v.pipe(
+          v.optional(v.string()),
+          v.description(
             "A checkout of iterate's kernel on this computer to deploy, whatever it holds, over any mind (default: none; a new mind's kernel is the repo that --kernel-repo names, iterate's own with no flag, and a mind that is there builds its own /repos/kernel)",
           ),
-        ref: z
-          .string()
-          .optional()
-          .describe("A branch of the kernel repo to deploy (default: main)"),
-        plan: z
-          .boolean()
-          .optional()
-          .describe(
+        ),
+        ref: v.pipe(
+          v.optional(v.string()),
+          v.description("A branch of the kernel repo to deploy (default: main)"),
+        ),
+        plan: v.pipe(
+          v.optional(v.boolean()),
+          v.description(
             "Change nothing: over a mind that is there already, write the stack's plan (Alchemy's, of each resource: noop, update, create, delete) to plan.log beside the deploy's config, with the same sign-in, source and config as a deploy",
           ),
-        setup: z
-          .boolean()
-          .default(true)
-          .meta({ negatable: true })
-          .describe(
+        ),
+        setup: v.pipe(
+          v.optional(v.boolean(), true),
+          v.metadata({ negatable: true }),
+          v.description(
             "With a person at the terminal, after the deploy: wait for Enter and open the mind's home URL in the browser to continue setup",
           ),
-        signIn: z
-          .boolean()
-          .default(true)
-          .meta({ negatable: true })
-          .describe(
+        ),
+        signIn: v.pipe(
+          v.optional(v.boolean(), true),
+          v.metadata({ negatable: true }),
+          v.description(
             "After the deploy, sign this computer in to the mind on the way to setup, so iterate commands reach it (a new owner adds their first passkey on the way)",
           ),
-        mcp: z
-          .string()
-          .optional()
-          .describe(
+        ),
+        mcp: v.pipe(
+          v.optional(v.string()),
+          v.description(
             "The coding agents on this computer that get the mind's MCP server: claude, codex, grok, agy with a comma between, all (those found) or none (default: with a person there, a question on a first deploy; else none)",
           ),
+        ),
       }),
     )
     .meta({
@@ -593,19 +557,17 @@ const launcherProcedures = {
     .handler(async ({ input }) => deployMind(input)),
   recover: os
     .input(
-      z.object({
-        domain: z.string().describe("A domain of the mind"),
-        account: z
-          .string()
-          .optional()
-          .describe("The Cloudflare account, by id"),
-        owner: z
-          .string()
-          .describe("The email address of the owner who has no passkey left"),
-        yes: z
-          .boolean()
-          .optional()
-          .describe("Revoke and make the link without a question"),
+      v.object({
+        domain: v.pipe(v.string(), v.description("A domain of the mind")),
+        account: v.pipe(v.optional(v.string()), v.description("The Cloudflare account, by id")),
+        owner: v.pipe(
+          v.string(),
+          v.description("The email address of the owner who has no passkey left"),
+        ),
+        yes: v.pipe(
+          v.optional(v.boolean()),
+          v.description("Revoke and make the link without a question"),
+        ),
       }),
     )
     .meta({
@@ -615,28 +577,25 @@ const launcherProcedures = {
     .handler(async ({ input }) => recoverOwner(input)),
   installer: os
     .input(
-      z.object({
-        domain: z.string().describe("A domain of the mind"),
-        account: z
-          .string()
-          .optional()
-          .describe("The Cloudflare account, by id"),
-        minutes: z
-          .number()
-          .optional()
-          .describe("How long the way in lasts (default 30, at most 120)"),
-        out: z
-          .string()
-          .optional()
-          .describe("The file that gets the token, for its owner alone"),
-        by: z
-          .string()
-          .optional()
-          .describe("Who installs, as the mind's /sessions page shows it"),
-        end: z
-          .boolean()
-          .optional()
-          .describe("End every installer's way into the mind now"),
+      v.object({
+        domain: v.pipe(v.string(), v.description("A domain of the mind")),
+        account: v.pipe(v.optional(v.string()), v.description("The Cloudflare account, by id")),
+        minutes: v.pipe(
+          v.optional(v.number()),
+          v.description("How long the way in lasts (default 30, at most 120)"),
+        ),
+        out: v.pipe(
+          v.optional(v.string()),
+          v.description("The file that gets the token, for its owner alone"),
+        ),
+        by: v.pipe(
+          v.optional(v.string()),
+          v.description("Who installs, as the mind's /sessions page shows it"),
+        ),
+        end: v.pipe(
+          v.optional(v.boolean()),
+          v.description("End every installer's way into the mind now"),
+        ),
       }),
     )
     .meta({
@@ -650,17 +609,17 @@ const launcherProcedures = {
   cloudflare: {
     signIn: os
       .input(
-        z.object({
-          file: z
-            .string()
-            .optional()
-            .describe("Keep the sign-in in this new file, mode 600"),
-          print: z
-            .boolean()
-            .optional()
-            .describe(
+        v.object({
+          file: v.pipe(
+            v.optional(v.string()),
+            v.description("Keep the sign-in in this new file, mode 600"),
+          ),
+          print: v.pipe(
+            v.optional(v.boolean()),
+            v.description(
               "Print the sign-in as one JSON document on standard output, for a pipe into a secret store (e.g. | doppler secrets set NAME > /dev/null, since doppler prints the value it sets); the page and the code go to standard error",
             ),
+          ),
         }),
       )
       .meta({
@@ -668,9 +627,7 @@ const launcherProcedures = {
       })
       .handler(async ({ input }) => {
         if (Boolean(input.file) === Boolean(input.print))
-          throw new Error(
-            "Say where the sign-in goes: --file <path>, or --print.",
-          );
+          throw new Error("Say where the sign-in goes: --file <path>, or --print.");
         if (input.print && process.stdout.isTTY)
           throw new Error(
             "--print writes the sign-in's tokens to standard output: pipe it into a secret store, or use --file.",
@@ -703,13 +660,13 @@ const launcherProcedures = {
       }),
     signOut: os
       .input(
-        z.object({
-          file: z
-            .string()
-            .optional()
-            .describe(
+        v.object({
+          file: v.pipe(
+            v.optional(v.string()),
+            v.description(
               "The file of the sign-in, deleted after the revocation (default: the sign-in's JSON on standard input)",
             ),
+          ),
         }),
       )
       .meta({
@@ -718,9 +675,7 @@ const launcherProcedures = {
       })
       .handler(async ({ input }) => {
         if (!input.file && process.stdin.isTTY)
-          throw new Error(
-            "Name the sign-in: --file <path>, or its JSON on standard input.",
-          );
+          throw new Error("Name the sign-in: --file <path>, or its JSON on standard input.");
         // a deploy that renews the sign-in while it is revoked would keep a live one in the file
         if (input.file) lockKept(input.file);
         const text = input.file
@@ -751,26 +706,21 @@ const launcherProcedures = {
   },
   identity: {
     show: os
-      .input(z.object({ mind: mindArgument }))
+      .input(v.object({ mind: mindArgument }))
       .meta({
         description:
           "The mind's id, the hostnames of its last identity record, how many records are on this computer and how many of them the mind publishes, and where its identity key is",
       })
-      .handler(async ({ input }) =>
-        shownIdentity(await identityAddressOf(input.mind), identityIo),
-      ),
+      .handler(async ({ input }) => shownIdentity(await identityAddressOf(input.mind), identityIo)),
     post: os
-      .input(z.object({ mind: mindArgument }))
+      .input(v.object({ mind: mindArgument }))
       .meta({
         description:
           "Post the identity records on this computer that the mind does not publish yet, and the last one again, which makes the mind's stack deliver what it still owes its own log. Then, with the identity key on this computer, sign and post the record that lists the stack's key, when no record lists it yet: until then the mind signs nothing as itself. `iterate deploy` does this itself; this is for a post that failed",
       })
       .handler(async ({ input }) => {
         const address = await identityAddressOf(input.mind);
-        const done = await postIdentity(
-          { controlPlaneHostname: address },
-          identityIo,
-        );
+        const done = await postIdentity({ controlPlaneHostname: address }, identityIo);
         if (!done)
           return {
             message: `This computer holds no identity records of the mind at ${address}: the computer that first deployed it does.`,
@@ -798,19 +748,16 @@ const launcherProcedures = {
   git: {
     setup: os
       .input(
-        z.object({
-          host: z
-            .string()
-            .meta({ positional: true })
-            .describe(
-              "The host that serves the mind's repos, e.g. git.example.com",
-            ),
-          mind: z
-            .string()
-            .optional()
-            .describe(
-              "The mind's address (default: the host without its first label)",
-            ),
+        v.object({
+          host: v.pipe(
+            v.string(),
+            v.metadata({ positional: true }),
+            v.description("The host that serves the mind's repos, e.g. git.example.com"),
+          ),
+          mind: v.pipe(
+            v.optional(v.string()),
+            v.description("The mind's address (default: the host without its first label)"),
+          ),
         }),
       )
       .meta({
@@ -837,12 +784,9 @@ const launcherProcedures = {
             message: `Git is set up for https://${host} in this sandbox, with no sign-in: it asks ${told} for each repo's token.`,
           };
         }
-        const mind = await discoveredMind(
-          addressOf(input.mind || mindOfGitHost(host)),
-        );
+        const mind = await discoveredMind(addressOf(input.mind || mindOfGitHost(host)));
         const signedIn =
-          readSession(mindApiUrlOf(mind.address)) ||
-          process.env.ITERATE_MIND_TOKEN?.trim()
+          readSession(mindApiUrlOf(mind.address)) || process.env.ITERATE_MIND_TOKEN?.trim()
             ? undefined
             : (await login({ address: mind.address })).message;
         writeGitConfig({ host, helper: gitHelperCommandOf(mind.address) });
@@ -871,11 +815,9 @@ const launcherProcedures = {
   login: os
     .input(LoginInput)
     .meta({ description: "Sign in to a mind and make it the profile's mind" })
-    .handler(async ({ input }) =>
-      login({ ...input, address: addressOf(input.address) }),
-    ),
+    .handler(async ({ input }) => login({ ...input, address: addressOf(input.address) })),
   logout: os
-    .input(z.object({ mind: mindOption }))
+    .input(v.object({ mind: mindOption }))
     .meta({
       description:
         "End this machine's sign-ins to the mind (for its API, and to hand in a mind that runs here) at its issuer, and forget them",
@@ -883,10 +825,7 @@ const launcherProcedures = {
     .handler(async ({ input }) => {
       const address = await resolveMind(input.mind);
       const ended: string[] = [];
-      for (const resource of [
-        mindApiUrlOf(address),
-        mindProvideConnectResourceOf(address),
-      ]) {
+      for (const resource of [mindApiUrlOf(address), mindProvideConnectResourceOf(address)]) {
         const session = readSession(resource);
         if (!session) continue;
         await revokeSession(session).catch((error: unknown) => {
@@ -898,13 +837,11 @@ const launcherProcedures = {
         ended.push(resource);
       }
       return {
-        message: ended.length
-          ? `Signed out of ${address}`
-          : `Not signed in to ${address}`,
+        message: ended.length ? `Signed out of ${address}` : `Not signed in to ${address}`,
       };
     }),
   whoami: os
-    .input(z.object({ mind: mindOption }))
+    .input(v.object({ mind: mindOption }))
     .meta({ description: "Who the mind says you are, and where" })
     .handler(async ({ input }) => {
       using connection = await connect(await resolveMind(input.mind));
@@ -912,12 +849,9 @@ const launcherProcedures = {
     }),
   repl: os
     .input(
-      z.object({
+      v.object({
         mind: mindOption,
-        context: z
-          .string()
-          .default("/")
-          .describe("Context path within the mind"),
+        context: v.pipe(v.optional(v.string(), "/"), v.description("Context path within the mind")),
       }),
     )
     .meta({
@@ -940,9 +874,7 @@ const launcherProcedures = {
       server.on("reset", initialize);
       try {
         const outcome = await Promise.race([
-          new Promise<"exit">((resolve) =>
-            server.once("exit", () => resolve("exit")),
-          ),
+          new Promise<"exit">((resolve) => server.once("exit", () => resolve("exit"))),
           connection.closed,
         ]);
         if (outcome !== "exit") {
@@ -957,36 +889,34 @@ const launcherProcedures = {
   itx: {
     run: os
       .input(
-        z
-          .object({
+        v.pipe(
+          v.object({
             mind: mindOption,
-            context: z
-              .string()
-              .default("/")
-              .describe("Context path within the mind"),
-            eval: z
-              .string()
-              .optional()
-              .describe(
-                "Script body with itx in scope; use return for the result",
-              ),
-            file: z
-              .string()
-              .optional()
-              .describe("Read the script from a UTF-8 file; - reads stdin"),
-          })
-          .refine(
+            context: v.pipe(
+              v.optional(v.string(), "/"),
+              v.description("Context path within the mind"),
+            ),
+            eval: v.pipe(
+              v.optional(v.string()),
+              v.description("Script body with itx in scope; use return for the result"),
+            ),
+            file: v.pipe(
+              v.optional(v.string()),
+              v.description("Read the script from a UTF-8 file; - reads stdin"),
+            ),
+          }),
+          v.check(
             (input) => Boolean(input.eval) !== Boolean(input.file),
             "Specify exactly one of --eval or --file",
           ),
+        ),
       )
       .meta({ description: "Run an itx script once in the mind" })
       .handler(async ({ input }) => {
         let script = input.eval;
         if (input.file === "-") {
           const chunks: Buffer[] = [];
-          for await (const chunk of process.stdin)
-            chunks.push(Buffer.from(chunk));
+          for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
           script = Buffer.concat(chunks).toString("utf8");
         } else if (input.file) script = await readFile(input.file, "utf8");
         using connection = await connect(await resolveMind(input.mind));
@@ -1002,13 +932,12 @@ const launcherProcedures = {
   },
   useMyComputer: os
     .input(
-      z.object({
+      v.object({
         mind: mindOption,
-        name: z
-          .string()
-          .regex(/^[a-zA-Z][a-zA-Z0-9]*$/)
-          .optional()
-          .describe("Computer capability name, e.g. jonasComputer"),
+        name: v.pipe(
+          v.optional(v.pipe(v.string(), v.regex(/^[a-zA-Z][a-zA-Z0-9]*$/))),
+          v.description("Computer capability name, e.g. jonasComputer"),
+        ),
       }),
     )
     .meta({
@@ -1027,36 +956,36 @@ const launcherProcedures = {
     }),
   tunnel: os
     .input(
-      z.object({
-        port: z
-          .number()
-          .int()
-          .min(1)
-          .max(65535)
-          .meta({ positional: true })
-          .describe("The local port to serve, e.g. Vite's 5173"),
-        name: z
-          .string()
-          .optional()
-          .describe(
+      v.object({
+        port: v.pipe(
+          v.number(),
+          v.safeInteger(),
+          v.minValue(1),
+          v.maxValue(65535),
+          v.metadata({ positional: true }),
+          v.description("The local port to serve, e.g. Vite's 5173"),
+        ),
+        name: v.pipe(
+          v.optional(v.string()),
+          v.description(
             "The tunnel's name: the tunnel is at <name>.<the mind's first zone> (default: a random one)",
           ),
-        hostname: z
-          .string()
-          .optional()
-          .describe(
+        ),
+        hostname: v.pipe(
+          v.optional(v.string()),
+          v.description(
             "Serve on this hostname of the mind instead of the name's, e.g. hello.tunnels.example.com",
           ),
-        public: z
-          .boolean()
-          .optional()
-          .describe("Anyone may use it (default: signed-in visitors only)"),
+        ),
+        public: v.pipe(
+          v.optional(v.boolean()),
+          v.description("Anyone may use it (default: signed-in visitors only)"),
+        ),
         mind: mindOption,
       }),
     )
     .meta({
-      description:
-        "Serve a local port on a mind host until Ctrl-C, WebSockets included",
+      description: "Serve a local port on a mind host until Ctrl-C, WebSockets included",
     })
     .handler(async ({ input }) => {
       const address = await resolveMind(input.mind);
@@ -1072,43 +1001,44 @@ const launcherProcedures = {
     }),
   provide: os
     .input(
-      z.object({
-        file: z
-          .string()
-          .meta({ positional: true })
-          .describe(
+      v.object({
+        file: v.pipe(
+          v.string(),
+          v.metadata({ positional: true }),
+          v.description(
             "A .ts, .mjs or .js file whose default export, ({ itx }) => ({ someFunction() {} }), answers the functions to lend",
           ),
-        name: z
-          .string()
-          .optional()
-          .describe(
+        ),
+        name: v.pipe(
+          v.optional(v.string()),
+          v.description(
             "The capability's name, itx.<name> (default: the file's, whatsapp.ts → whatsapp)",
           ),
-        context: z
-          .string()
-          .optional()
-          .describe(
+        ),
+        context: v.pipe(
+          v.optional(v.string()),
+          v.description(
             "The context path to lend on, e.g. /bridges/claude-shortcut (default: session root /)",
           ),
-        key: z
-          .string()
-          .optional()
-          .describe(
+        ),
+        key: v.pipe(
+          v.optional(v.string()),
+          v.description(
             "A file for this bridge's own key, made on the first run: a member allows it once at the link printed, and the bridge then connects with no sign-in, for as long as the key is allowed",
           ),
-        paths: z
-          .string()
-          .optional()
-          .describe(
+        ),
+        paths: v.pipe(
+          v.optional(v.string()),
+          v.description(
             "With --key: where the key may also add events, comma-separated, under /integrations/ (e.g. /integrations/whatsapp/)",
           ),
-        json: z
-          .boolean()
-          .optional()
-          .describe(
+        ),
+        json: v.pipe(
+          v.optional(v.boolean()),
+          v.description(
             "Print one JSON object per line on stdout at each change of state (connecting, live, reconnecting, notAllowed, incompatible, stopped), for a program that keeps the lend; the human lines stay on stderr",
           ),
+        ),
         mind: mindOption,
       }),
     )
@@ -1119,8 +1049,7 @@ const launcherProcedures = {
     .handler(async ({ input }) => {
       // --json: one state per line on stdout (provide-state.ts), the last one as it ends
       const report = input.json
-        ? (state: ProvideState) =>
-            process.stdout.write(`${JSON.stringify(state)}\n`)
+        ? (state: ProvideState) => process.stdout.write(`${JSON.stringify(state)}\n`)
         : undefined;
       try {
         // the file first: a missing dependency is the answer before any sign-in
@@ -1144,56 +1073,80 @@ const launcherProcedures = {
       }
     }),
   daemon: {
-    check: os.input(z.object({})).meta({
-      description: "Validate host.json offline without starting services or reading credentials",
-    }).handler(() => {
-      const { mind, services, jobs } = readHost();
-      return { mind, services: Object.keys(services), jobs: Object.keys(jobs) };
-    }),
-    install: os.input(z.object({})).meta({
-      description: "Install and start this CLI as the OS user service",
-    }).handler(async () => {
-      readHost();
-      return installDaemon();
-    }),
-    uninstall: os.input(z.object({})).meta({
-      description: "Stop and remove the user service, keeping config and sign-ins",
-    }).handler(async () => uninstallDaemon()),
-    run: os.input(z.object({})).meta({
-      description: "Run host.json in the foreground without interactive sign-in",
-    }).handler(async () => {
-      await runHost(packageVersionOf());
-      process.exit(0);
-    }),
-    reload: os.input(z.object({})).meta({
-      description: "Validate host.json and apply service and job changes",
-    }).handler(async () => hostCommand("reload")),
-    restart: os.input(z.object({ name: z.string().optional().meta({ positional: true }) })).meta({
-      description: "Restart a named service, or the OS-managed daemon",
-    }).handler(async ({ input }) => hostCommand("restart", input.name)),
-    "run-job": os.input(z.object({ name: z.string().meta({ positional: true }) })).meta({
-      description: "Run a job now and wait for the result",
-    }).handler(async ({ input }) => hostCommand("run-job", input.name)),
-    logs: os.input(z.object({ name: z.string().optional().meta({ positional: true }) })).meta({
-      description: "Read the latest log for the daemon, a service, or a job",
-    }).handler(async ({ input }) => { process.stdout.write(hostLogs(input.name)); }),
-    status: os
-      .input(z.object({}))
+    check: os
+      .input(v.object({}))
       .meta({
-        default: true,
-        description:
-          "The daemon's minds and their connections, the local programs and their lends",
+        description: "Validate host.json offline without starting services or reading credentials",
+      })
+      .handler(() => {
+        const { mind, services, jobs } = readHost();
+        return { mind, services: Object.keys(services), jobs: Object.keys(jobs) };
+      }),
+    install: os
+      .input(v.object({}))
+      .meta({
+        description: "Install and start this CLI as the OS user service",
       })
       .handler(async () => {
-        if (!(await runningDaemon()))
-          return { running: false, file: DAEMON_FILE };
+        readHost();
+        return installDaemon();
+      }),
+    uninstall: os
+      .input(v.object({}))
+      .meta({
+        description: "Stop and remove the user service, keeping config and sign-ins",
+      })
+      .handler(async () => uninstallDaemon()),
+    run: os
+      .input(v.object({}))
+      .meta({
+        description: "Run host.json in the foreground without interactive sign-in",
+      })
+      .handler(async () => {
+        await runHost(packageVersionOf());
+        process.exit(0);
+      }),
+    reload: os
+      .input(v.object({}))
+      .meta({
+        description: "Validate host.json and apply service and job changes",
+      })
+      .handler(async () => hostCommand("reload")),
+    restart: os
+      .input(v.object({ name: v.pipe(v.optional(v.string()), v.metadata({ positional: true })) }))
+      .meta({
+        description: "Restart a named service, or the OS-managed daemon",
+      })
+      .handler(async ({ input }) => hostCommand("restart", input.name)),
+    "run-job": os
+      .input(v.object({ name: v.pipe(v.string(), v.metadata({ positional: true })) }))
+      .meta({
+        description: "Run a job now and wait for the result",
+      })
+      .handler(async ({ input }) => hostCommand("run-job", input.name)),
+    logs: os
+      .input(v.object({ name: v.pipe(v.optional(v.string()), v.metadata({ positional: true })) }))
+      .meta({
+        description: "Read the latest log for the daemon, a service, or a job",
+      })
+      .handler(async ({ input }) => {
+        process.stdout.write(hostLogs(input.name));
+      }),
+    status: os
+      .input(v.object({}))
+      .meta({
+        default: true,
+        description: "The daemon's minds and their connections, the local programs and their lends",
+      })
+      .handler(async () => {
+        if (!(await runningDaemon())) return { running: false, file: DAEMON_FILE };
         using daemon = await connectDaemon({ name: "iterate daemon status" });
         return await daemon.status();
       }),
   },
   config: {
     get: os
-      .input(z.object({}))
+      .input(v.object({}))
       .meta({
         default: true,
         description: "Show the profile in use, its mind and its sign-in",
@@ -1201,22 +1154,17 @@ const launcherProcedures = {
       .handler(async () => {
         const name = resolveConfigName(process.cwd());
         const config = readConfig(name);
-        if (config instanceof Error)
-          return { configPath: CONFIG_PATH, error: config.message };
-        const session = config.mind
-          ? readSession(mindApiUrlOf(config.mind))
-          : null;
+        if (config instanceof Error) return { configPath: CONFIG_PATH, error: config.message };
+        const session = config.mind ? readSession(mindApiUrlOf(config.mind)) : null;
         return {
           configPath: CONFIG_PATH,
           profile: name,
           mind: config.mind,
-          signedIn: session
-            ? { issuer: session.issuer, expiresAt: session.expiresAt }
-            : false,
+          signedIn: session ? { issuer: session.issuer, expiresAt: session.expiresAt } : false,
         };
       }),
     list: os
-      .input(z.object({}))
+      .input(v.object({}))
       .meta({ description: "List the profiles" })
       .handler(async () => {
         const configFile = readConfigFile();
@@ -1236,20 +1184,17 @@ const launcherProcedures = {
       }),
     set: os
       .input(
-        z.object({
-          name: z.string().describe("Profile name"),
-          mind: z
-            .string()
-            .optional()
-            .describe("The mind's address, e.g. example.com"),
-          setDefault: z
-            .boolean()
-            .optional()
-            .describe("Make it the default profile"),
-          setWorkspace: z
-            .boolean()
-            .optional()
-            .describe("Map the current folder to this profile"),
+        v.object({
+          name: v.pipe(v.string(), v.description("Profile name")),
+          mind: v.pipe(
+            v.optional(v.string()),
+            v.description("The mind's address, e.g. example.com"),
+          ),
+          setDefault: v.pipe(v.optional(v.boolean()), v.description("Make it the default profile")),
+          setWorkspace: v.pipe(
+            v.optional(v.boolean()),
+            v.description("Map the current folder to this profile"),
+          ),
         }),
       )
       .meta({ description: "Create or change a profile" })
@@ -1257,8 +1202,7 @@ const launcherProcedures = {
         const configFile = readConfigFile();
         configFile.configs ||= {};
         configFile.configs[input.name] ||= {};
-        if (input.mind)
-          configFile.configs[input.name]!.mind = addressOf(input.mind);
+        if (input.mind) configFile.configs[input.name]!.mind = addressOf(input.mind);
         if (input.setDefault) configFile.default = input.name;
         if (input.setWorkspace) {
           configFile.workspaces ||= {};
@@ -1272,20 +1216,18 @@ const launcherProcedures = {
       }),
     use: os
       .input(
-        z.object({
-          name: z
-            .string()
-            .meta({ positional: true })
-            .describe("Profile to make the default"),
+        v.object({
+          name: v.pipe(
+            v.string(),
+            v.metadata({ positional: true }),
+            v.description("Profile to make the default"),
+          ),
         }),
       )
       .meta({ description: "Set the default profile" })
       .handler(async ({ input }) => {
         const configFile = readConfigFile();
-        if (
-          input.name !== DEFAULT_CONFIG_NAME &&
-          !configFile.configs?.[input.name]
-        )
+        if (input.name !== DEFAULT_CONFIG_NAME && !configFile.configs?.[input.name])
           throw new Error(`Profile "${input.name}" not found.`);
         configFile.default = input.name;
         writeConfigFile(configFile);
@@ -1294,7 +1236,7 @@ const launcherProcedures = {
   },
 };
 
-const PackageVersion = z.object({ version: z.string().min(1) });
+const PackageVersion = v.object({ version: v.pipe(v.string(), v.minLength(1)) });
 
 /** Reads this CLI package's `version` from the nearest `package.json` above `fromUrl`
  *  (works identically from `tools/cli/src/cli.ts` and the built `dist/cli.mjs`). */
@@ -1302,10 +1244,8 @@ export function packageVersionOf(fromUrl: string = import.meta.url): string {
   for (let dir = dirname(fileURLToPath(fromUrl)); ; dir = dirname(dir)) {
     const manifest = join(dir, "package.json");
     if (existsSync(manifest)) {
-      const parsed = PackageVersion.safeParse(
-        JSON.parse(readFileSync(manifest, "utf8")),
-      );
-      if (parsed.success) return parsed.data.version;
+      const parsed = v.safeParse(PackageVersion, JSON.parse(readFileSync(manifest, "utf8")));
+      if (parsed.success) return parsed.output.version;
     }
     const parent = dirname(dir);
     if (parent === dir) return "0.0.0";
@@ -1337,10 +1277,20 @@ export const runCli = async () => {
   configFlagOverride = consumeCliStringFlag("--config");
   process.argv.splice(2, Infinity, ...loginArgvOf(process.argv.slice(2)));
   if (process.argv.length === 2) process.argv.push("--help");
-  if (process.argv.length === 3 && process.argv[2] === "-v")
-    process.argv[2] = "--version";
+  if (process.argv.length === 3 && process.argv[2] === "-v") process.argv[2] = "--version";
   const cli = createCli({
     router: launcherProcedures,
+    // CLI-only extensions on the JSON schema for argument order and --no-* flags.
+    "@valibot/to-json-schema": {
+      toJsonSchema: (schema, options) =>
+        toJsonSchema(schema as v.GenericSchema, {
+          ...options,
+          overrideAction: ({ valibotAction, jsonSchema }) =>
+            valibotAction.type === "metadata" && "metadata" in valibotAction
+              ? { ...jsonSchema, ...(valibotAction.metadata as object) }
+              : undefined,
+        }),
+    },
     name: "iterate",
     version: packageVersionOf(),
     description:
@@ -1356,7 +1306,5 @@ export const runCli = async () => {
 /** POSIX-shell-quoted: plain words bare, anything else single-quoted with `'` spelled `'\''`. */
 export const shellCommand = (argv: string[]) =>
   argv
-    .map((arg) =>
-      /^[\w./:@%+=,-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`,
-    )
+    .map((arg) => (/^[\w./:@%+=,-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`))
     .join(" ");

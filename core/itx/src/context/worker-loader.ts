@@ -3,7 +3,6 @@ import { codedError, errorCode, unwrapThrownAnswer } from "iterate/lib";
 import { itxExpressionStepName, type ItxExpression, type ItxExpressionInput } from "iterate/expression";
 import type { FacetSpec, WorkerSource } from "iterate/api";
 import { failureKind } from "iterate/platform-retry";
-import { z } from "zod";
 import { WorkerManifest } from "./worker-manifest.ts";
 import { SOURCE_MAX_CHARS } from "./itx-expression-rewriting.ts";
 
@@ -23,14 +22,14 @@ export const isWorkerModules = (source: unknown): source is WorkerModules =>
   // oxlint-disable-next-line iterate/simple-truthiness-check -- `source` is untrusted `unknown`; the null check is the standard non-null-object runtime guard and keeps this a boolean type predicate
   typeof source === "object" && source !== null && !Array.isArray(source);
 
-const NamedWorkerSpec = z.object({
-  source: z.custom<WorkerSource>(
+const NamedWorkerSpec = v.object({
+  source: v.custom<WorkerSource>(
     (value) => isWorkerModules(value) || typeof value === "string" || Array.isArray(value),
     "a worker's source is its files or an itx expression that produces them",
   ),
-  cacheKey: z.string().optional(),
-  mainModule: z.string().optional(),
-  manifest: z.unknown().optional(),
+  cacheKey: v.optional(v.string()),
+  mainModule: v.optional(v.string()),
+  manifest: v.optional(v.unknown()),
 });
 
 export type KeyScopeOf = (source: ItxExpressionInput) => Promise<string | undefined>;
@@ -78,7 +77,7 @@ function parseNamedWorkerLoad(
   where: string,
   className?: string,
 ): { source: WorkerSource; cacheKey?: string; moduleIdentity?: string; generation?: number } {
-  const { source, cacheKey, mainModule: main, manifest: given } = NamedWorkerSpec.parse(named.spec);
+  const { source, cacheKey, mainModule: main, manifest: given } = v.parse(NamedWorkerSpec, named.spec);
   const manifest = named.vouched && given !== undefined ? v.parse(WorkerManifest, given) : undefined;
   if (!manifest || !mainModule) return { source, cacheKey, generation: manifest?.generation };
   const entryFolder = main?.includes("/") ? main.slice(0, main.indexOf("/")) : undefined;
@@ -94,9 +93,7 @@ function parseNamedWorkerLoad(
     throw codedError(
       "INVALID_INPUT",
       `${where}: the worker its source names publishes no Durable Object class ${JSON.stringify(className)} in ${JSON.stringify(mainModule)}${
-        published.loadError
-          ? `: that module threw at load when it was published: ${published.loadError}`
-          : ""
+        published.loadError ? `: that module threw at load when it was published: ${published.loadError}` : ""
       }`,
     );
   return { source, cacheKey, moduleIdentity: published.identity, generation: manifest.generation };
@@ -161,7 +158,7 @@ export function loadedIdentityChanges(previous: string, next: string): string[] 
     const end = id.lastIndexOf("]") + 1;
     try {
       return {
-        parts: z.array(z.unknown()).parse(JSON.parse(id.slice(0, end))),
+        parts: v.parse(v.array(v.unknown()), JSON.parse(id.slice(0, end))),
         generation: id.slice(end),
       };
     } catch {

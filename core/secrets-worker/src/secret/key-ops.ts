@@ -8,23 +8,23 @@ import {
   signedP256,
   statementText,
 } from "iterate/signed";
-import { z } from "zod";
+import * as v from "valibot";
 import { SecretKeyDerivationInput, secretMaterialStringOf } from "../secrets.ts";
 
 const P256 = { name: "ECDSA", namedCurve: "P-256" } as const;
-const SigningMaterial = z.object({ privateKey: z.string() });
-const PrivateJwk = z.object({
-  kty: z.literal("EC"),
-  crv: z.literal("P-256"),
-  x: z.string().min(1),
-  y: z.string().min(1),
-  d: z.string().min(1),
+const SigningMaterial = v.object({ privateKey: v.string() });
+const PrivateJwk = v.object({
+  kty: v.literal("EC"),
+  crv: v.literal("P-256"),
+  x: v.pipe(v.string(), v.minLength(1)),
+  y: v.pipe(v.string(), v.minLength(1)),
+  d: v.pipe(v.string(), v.minLength(1)),
 });
 
 function privateJwkOf(material: unknown) {
-  const held = SigningMaterial.safeParse(material);
+  const held = v.safeParse(SigningMaterial, material);
   try {
-    return PrivateJwk.safeParse(held.success ? JSON.parse(held.data.privateKey) : undefined).data;
+    return held.success ? v.parse(PrivateJwk, JSON.parse(held.output.privateKey)) : undefined;
   } catch {
     return undefined;
   }
@@ -61,18 +61,18 @@ export async function generatedSigningMaterial(): Promise<{ privateKey: string }
 }
 
 const DAY_SECONDS = 24 * 3600;
-export const SecretStatementInput = z.object({
-  mind: z.string().min(1),
-  path: z.string().startsWith("/"),
-  type: z.string().min(1),
-  payload: z.record(z.string(), z.unknown()).optional(),
-  about: z.array(z.string().min(1)).optional(),
-  expiresInSeconds: z.number().int().min(1).max(DAY_SECONDS).optional(),
+export const SecretStatementInput = v.object({
+  mind: v.pipe(v.string(), v.minLength(1)),
+  path: v.pipe(v.string(), v.startsWith("/")),
+  type: v.pipe(v.string(), v.minLength(1)),
+  payload: v.optional(v.record(v.string(), v.unknown())),
+  about: v.optional(v.array(v.pipe(v.string(), v.minLength(1)))),
+  expiresInSeconds: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(DAY_SECONDS))),
 });
 
 export async function signedStatement(
   material: unknown,
-  input: z.infer<typeof SecretStatementInput>,
+  input: v.InferOutput<typeof SecretStatementInput>,
 ): Promise<Envelope> {
   const { expiresInSeconds = 300, ...fields } = input;
   const { privateKey, keyId } = await signingKeyOf(material);
@@ -114,13 +114,15 @@ export async function hmacKeyOf(
     : secretMaterialStringOf(material, input.field);
 }
 
-export const SecretSealInput = SecretKeyDerivationInput.extend({
-  plaintext: z.string(),
-  field: z.string().min(1).optional(),
+export const SecretSealInput = v.strictObject({
+  ...SecretKeyDerivationInput.entries,
+  plaintext: v.string(),
+  field: v.optional(v.pipe(v.string(), v.minLength(1))),
 });
-export const SecretUnsealInput = SecretKeyDerivationInput.extend({
-  sealed: z.string(),
-  field: z.string().min(1).optional(),
+export const SecretUnsealInput = v.strictObject({
+  ...SecretKeyDerivationInput.entries,
+  sealed: v.string(),
+  field: v.optional(v.pipe(v.string(), v.minLength(1))),
 });
 
 async function sealKeyOf(material: SecretMaterial, field: string | undefined, info: string) {
@@ -131,7 +133,7 @@ async function sealKeyOf(material: SecretMaterial, field: string | undefined, in
 
 export async function sealedText(
   material: SecretMaterial,
-  { info, plaintext, field }: z.infer<typeof SecretSealInput>,
+  { info, plaintext, field }: v.InferOutput<typeof SecretSealInput>,
 ): Promise<string> {
   const key = await sealKeyOf(material, field, info);
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -142,7 +144,7 @@ export async function sealedText(
 
 export async function unsealedText(
   material: SecretMaterial,
-  { info, sealed, field }: z.infer<typeof SecretUnsealInput>,
+  { info, sealed, field }: v.InferOutput<typeof SecretUnsealInput>,
 ): Promise<string> {
   const key = await sealKeyOf(material, field, info);
   const [, iv = "", text = ""] = sealed.split(".");

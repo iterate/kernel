@@ -2,7 +2,7 @@ import { waitUntil } from "cloudflare:workers";
 import { cookieValueOf } from "iterate/lib";
 import { MEMBER_HINT_COOKIE, type SignInMethod } from "iterate/principal";
 import { jwtVerify, SignJWT } from "jose";
-import { z } from "zod";
+import * as v from "valibot";
 import type { AccountFacts } from "./account-facts.ts";
 import { zoneOf } from "iterate/mind-config";
 import { DEV_MIND_ALLOWED } from "./dev-mind.ts";
@@ -132,10 +132,10 @@ export async function cookieClaimsOf(
     ({ payload }) => payload,
     () => null,
   );
-  const email = z.string().safeParse(claims?.email);
-  const session = z.string().min(1).safeParse(claims?.session);
+  const email = v.safeParse(v.string(), claims?.email);
+  const session = v.safeParse(v.pipe(v.string(), v.minLength(1)), claims?.session);
   if (!claims?.sub || !email.success || !session.success) return null;
-  return { session: session.data, userId: claims.sub, email: email.data };
+  return { session: session.output, userId: claims.sub, email: email.output };
 }
 
 export async function personSessionOf(env: Env, request: Request): Promise<PersonSession | null> {
@@ -191,14 +191,10 @@ export async function sessionOf(env: Env, request: Request): Promise<Session | n
 }
 
 async function seen(env: Env, session: string, now: number) {
-  await env.DB.prepare(
-    "update browser_sessions set last_seen_at = ?2 where id = ?1 and last_seen_at < ?3",
-  )
+  await env.DB.prepare("update browser_sessions set last_seen_at = ?2 where id = ?1 and last_seen_at < ?3")
     .bind(session, now, now - SEEN_EVERY_MS)
     .run()
-    .catch((error: unknown) =>
-      console.warn({ event: "auth.session-seen-failed", message: String(error) }),
-    );
+    .catch((error: unknown) => console.warn({ event: "auth.session-seen-failed", message: String(error) }));
 }
 
 export type SessionsEnded = { session: string } | { allBut: string } | "all";
@@ -254,11 +250,7 @@ export type SessionRow = {
   lastSeenAt: number;
 };
 
-export async function liveSessionsOf(
-  env: Env,
-  userId: string,
-  reach: Reach,
-): Promise<SessionRow[]> {
+export async function liveSessionsOf(env: Env, userId: string, reach: Reach): Promise<SessionRow[]> {
   const { results } = await env.DB.prepare(
     `select s.id, s.method, s.key_id is null and s.method = 'passkey' as byAccess,
             s.user_agent as userAgent, s.created_at as createdAt, s.last_seen_at as lastSeenAt
@@ -309,6 +301,8 @@ export async function mindSessionCookie(
   return cookie(MIND_COOKIE, token, MIND_SESSION_SECONDS);
 }
 
+const finiteNumber = v.pipe(v.number(), v.finite());
+
 export async function mindSessionOf(
   env: Env,
   request: Request,
@@ -320,19 +314,20 @@ export async function mindSessionOf(
   meld: boolean;
 } | null> {
   const claims = await claimsOf(env, request, MIND_COOKIE, "mind-session");
-  const parsed = z
-    .object({
-      sub: z.string().startsWith("user_"),
-      key: z.string().startsWith(MIND_KEY_PREFIX),
-      mind: z.string().min(1),
-      hostname: z.string().min(1),
-      user: z.string().min(1),
-      meld: z.literal("1").optional(),
-      exp: z.number(),
-    })
-    .safeParse(claims);
+  const parsed = v.safeParse(
+    v.object({
+      sub: v.pipe(v.string(), v.startsWith("user_")),
+      key: v.pipe(v.string(), v.startsWith(MIND_KEY_PREFIX)),
+      mind: v.pipe(v.string(), v.minLength(1)),
+      hostname: v.pipe(v.string(), v.minLength(1)),
+      user: v.pipe(v.string(), v.minLength(1)),
+      meld: v.optional(v.literal("1")),
+      exp: finiteNumber,
+    }),
+    claims,
+  );
   if (!parsed.success) return null;
-  const { sub, key, mind, hostname, user, meld, exp } = parsed.data;
+  const { sub, key, mind, hostname, user, meld, exp } = parsed.output;
   return {
     userId: sub,
     email: key,
@@ -360,19 +355,20 @@ export async function mindFormCookie(env: Env, form: MindForm) {
 }
 
 export async function mindFormOf(env: Env, request: Request): Promise<MindForm | null> {
-  const form = z
-    .object({
-      next: z.string().min(1),
-      app: z.string().min(1).optional(),
-      hostname: z.string().min(1),
-      mind: z.string().min(1),
-      state: z.string().min(1),
-      nonce: z.string().min(1).optional(),
-      verifier: z.string().min(1).optional(),
-    })
-    .safeParse(await claimsOf(env, request, MIND_FORM_COOKIE, "mind-form"));
+  const form = v.safeParse(
+    v.object({
+      next: v.pipe(v.string(), v.minLength(1)),
+      app: v.optional(v.pipe(v.string(), v.minLength(1))),
+      hostname: v.pipe(v.string(), v.minLength(1)),
+      mind: v.pipe(v.string(), v.minLength(1)),
+      state: v.pipe(v.string(), v.minLength(1)),
+      nonce: v.optional(v.pipe(v.string(), v.minLength(1))),
+      verifier: v.optional(v.pipe(v.string(), v.minLength(1))),
+    }),
+    await claimsOf(env, request, MIND_FORM_COOKIE, "mind-form"),
+  );
   if (!form.success) return null;
-  return form.data;
+  return form.output;
 }
 
 const mindFormCookieOf = (value: string, maxAgeSeconds: number) =>
@@ -391,11 +387,12 @@ export async function vouchIntentCookie(env: Env, intent: { app: string; user: s
 }
 
 export async function vouchIntentOf(env: Env, request: Request) {
-  const intent = z
-    .object({ app: z.string().min(1), user: z.string().min(1) })
-    .safeParse(await claimsOf(env, request, VOUCH_INTENT_COOKIE, "vouch-intent"));
+  const intent = v.safeParse(
+    v.object({ app: v.pipe(v.string(), v.minLength(1)), user: v.pipe(v.string(), v.minLength(1)) }),
+    await claimsOf(env, request, VOUCH_INTENT_COOKIE, "vouch-intent"),
+  );
   if (!intent.success) return null;
-  return intent.data;
+  return intent.output;
 }
 
 export const clearVouchIntentCookie = cookie(VOUCH_INTENT_COOKIE, "", 0);
@@ -418,16 +415,17 @@ export async function mindFreshCookie(
 }
 
 export async function mindFreshOf(env: Env, request: Request) {
-  const fresh = z
-    .object({
-      user: z.string().min(1),
-      app: z.string().min(1),
-      request: z.string().min(1).optional(),
-      jti: z.string().min(1),
-      exp: z.number(),
-    })
-    .safeParse(await claimsOf(env, request, MIND_FRESH_COOKIE, "mind-fresh"));
-  return fresh.success ? fresh.data : null;
+  const fresh = v.safeParse(
+    v.object({
+      user: v.pipe(v.string(), v.minLength(1)),
+      app: v.pipe(v.string(), v.minLength(1)),
+      request: v.optional(v.pipe(v.string(), v.minLength(1))),
+      jti: v.pipe(v.string(), v.minLength(1)),
+      exp: finiteNumber,
+    }),
+    await claimsOf(env, request, MIND_FRESH_COOKIE, "mind-fresh"),
+  );
+  return fresh.success ? fresh.output : null;
 }
 
 export const clearMindFreshCookie = cookie(MIND_FRESH_COOKIE, "", 0);
@@ -457,17 +455,18 @@ export async function mindChoiceCookie(
 }
 
 export async function mindChoiceOf(env: Env, request: Request, requestHash: string) {
-  const choice = z
-    .object({
-      person: z.string().min(1),
-      user: z.string().min(1),
-      app: z.string().min(1),
-      request: z.literal(requestHash),
-      jti: z.string().min(1),
-      exp: z.number(),
-    })
-    .safeParse(await claimsOf(env, request, mindChoiceNameOf(requestHash), "mind-choice"));
-  return choice.success ? choice.data : null;
+  const choice = v.safeParse(
+    v.object({
+      person: v.pipe(v.string(), v.minLength(1)),
+      user: v.pipe(v.string(), v.minLength(1)),
+      app: v.pipe(v.string(), v.minLength(1)),
+      request: v.literal(requestHash),
+      jti: v.pipe(v.string(), v.minLength(1)),
+      exp: finiteNumber,
+    }),
+    await claimsOf(env, request, mindChoiceNameOf(requestHash), "mind-choice"),
+  );
+  return choice.success ? choice.output : null;
 }
 
 const mindChoiceCookieOf = (

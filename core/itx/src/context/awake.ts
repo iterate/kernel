@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as v from "valibot";
 import type { ContextActivity } from "iterate/api";
 
 export const AWAKE_CONTEXT_PATH = "/awake";
@@ -130,7 +130,10 @@ export function decideAwakeSocket(input: {
 
 type AwakeDialedSocket = Pick<WebSocket, "accept" | "close" | "addEventListener" | "send">;
 
-const UnansweredTries = z.object({ tries: z.number().int().positive(), at: z.number() });
+const UnansweredTries = v.object({
+  tries: v.pipe(v.number(), v.safeInteger(), v.gtValue(0)),
+  at: v.pipe(v.number(), v.finite()),
+});
 
 type AwakeSocketDeps = {
   path: string;
@@ -387,7 +390,8 @@ export function unansweredSummaryTries(
 ): NonNullable<AwakeSocketDeps["unanswered"]> {
   return {
     count: () => {
-      const kept = UnansweredTries.safeParse(kv.get("awake-summary-unanswered")).data;
+      const keptResult = v.safeParse(UnansweredTries, kv.get("awake-summary-unanswered"));
+      const kept = keptResult.success ? keptResult.output : undefined;
       return kept && Date.now() - kept.at < 60 * 60_000 ? kept.tries : 0;
     },
     set: (tries) => {

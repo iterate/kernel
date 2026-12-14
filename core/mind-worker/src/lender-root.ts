@@ -9,12 +9,12 @@ import {
 import { canonicalItxExpressionPrefix, type ItxExpressionInput } from "iterate/expression";
 import { codedError } from "iterate/lib";
 import type { Lender } from "iterate/principal";
-import { z } from "zod";
+import * as v from "valibot";
 
 type LentRoot = Pick<IterateContextRpcTarget, "provide" | "invoke"> &
   Partial<Disposable> & { sessionLives(): true; sessionDropped(): void };
 
-const TableRows = z.array(z.object({ match: z.string(), target: z.string().nullable() }));
+const TableRows = v.array(v.object({ match: v.string(), target: v.nullable(v.string()) }));
 
 export class LenderRoot extends RpcTarget {
   readonly #root: LentRoot;
@@ -47,12 +47,8 @@ export class LenderRoot extends RpcTarget {
     if (!target || typeof target === "string" || Array.isArray(target))
       throw codedError("FORBIDDEN", `this key lends its own functions as ${own}: a live stub`);
     if (Object.keys(options).some((option) => option !== "description" && option !== "device"))
-      throw codedError(
-        "FORBIDDEN",
-        "this key's lend takes a description and device, and no other option",
-      );
-    const description =
-      typeof options.description === "string" ? { description: options.description } : {};
+      throw codedError("FORBIDDEN", "this key's lend takes a description and device, and no other option");
+    const description = typeof options.description === "string" ? { description: options.description } : {};
     const device = options.device === true ? { device: true as const } : {};
     return this.#nameInTheTable(own).then((mine) => {
       if (!mine)
@@ -82,9 +78,7 @@ export class LenderRoot extends RpcTarget {
   }
 
   async #nameInTheTable(own: string): Promise<boolean> {
-    const rows = TableRows.parse(
-      await this.#root.invoke(["itx", "builtins", "rewriteRules", ["list"]]),
-    );
+    const rows = v.parse(TableRows, await this.#root.invoke(["itx", "builtins", "rewriteRules", ["list"]]));
     return nameIsFree(own, rows);
   }
 }

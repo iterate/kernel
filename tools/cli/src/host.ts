@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { isAbsolute, join } from "node:path";
-import { z } from "zod";
+import * as v from "valibot";
 import { mindApiUrlOf } from "iterate/mind-api";
 import { CONFIG_DIR, readSession } from "./config.ts";
 import { NAME, startDaemon, type Control } from "./daemon.ts";
@@ -14,29 +14,26 @@ import { appendLog, Job, Service, Supervisor } from "./supervisor.ts";
 
 const HOST_PATH = join(CONFIG_DIR, "host.json");
 const STATE = join(CONFIG_DIR, "host");
-const label = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/);
-const absolute = z.string().refine(isAbsolute, "Expected an absolute path");
-const Provider = z.strictObject({
+const label = v.pipe(v.string(), v.regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/));
+const absolute = v.pipe(v.string(), v.check(isAbsolute, "Expected an absolute path"));
+const Provider = v.strictObject({
   provide: absolute,
-  name: z.string().regex(NAME),
-  mind: label.optional(),
-  context: z
-    .string()
-    .regex(/^\/\S*$/)
-    .optional(),
-  env: Service.shape.env,
+  name: v.pipe(v.string(), v.regex(NAME)),
+  mind: v.optional(label),
+  context: v.optional(v.pipe(v.string(), v.regex(/^\/\S*$/))),
+  env: Service.entries.env,
 });
-const Manifest = z.strictObject({
-  device: z.string().regex(NAME).optional(),
-  minds: z.record(label, z.strictObject({ address: z.string(), configHome: absolute.optional() })),
-  defaultMind: label.optional(),
-  services: z.record(label, z.union([Service.strict(), Provider])).default({}),
-  jobs: z.record(label, Job.strict()).default({}),
+const Manifest = v.strictObject({
+  device: v.optional(v.pipe(v.string(), v.regex(NAME))),
+  minds: v.record(label, v.strictObject({ address: v.string(), configHome: v.optional(absolute) })),
+  defaultMind: v.optional(label),
+  services: v.optional(v.record(label, v.union([Service, Provider])), () => ({})),
+  jobs: v.optional(v.record(label, Job), () => ({})),
 });
 
 export function readHost(path = HOST_PATH) {
   if (!existsSync(path)) throw new Error(`Create ${path} with at least one mind before installing.`);
-  const config = Manifest.parse(JSON.parse(readFileSync(path, "utf8")));
+  const config = v.parse(Manifest, JSON.parse(readFileSync(path, "utf8")));
   const stores = new Map<string, string>();
   const addresses = new Map<string, string>();
   for (const [alias, { address, configHome }] of Object.entries(config.minds)) {
@@ -59,7 +56,7 @@ export function readHost(path = HOST_PATH) {
     ITERATE_DAEMON_FILE: DAEMON_FILE,
     ...(config.device && { ITERATE_DEVICE: config.device }),
   });
-  const services: Record<string, z.infer<typeof Service>> = {};
+  const services: Record<string, v.InferOutput<typeof Service>> = {};
   const lends = new Set<string>();
   for (const [name, spec] of Object.entries(config.services)) {
     if (name === "daemon" || Object.hasOwn(config.jobs, name))
@@ -92,7 +89,7 @@ export async function runProvider([path, mind, context, name]: string[]) {
 }
 
 export function hostLogs(name = "daemon") {
-  const path = join(STATE, label.parse(name) + ".log");
+  const path = join(STATE, v.parse(label, name) + ".log");
   return readFileSync(path)
     .subarray(-32 * 1024)
     .toString();

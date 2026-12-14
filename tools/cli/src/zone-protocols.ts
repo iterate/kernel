@@ -5,7 +5,7 @@
 // differ, so a setting that somebody changed on Cloudflare's page is put back at the next deploy.
 // They are no resource of the stack (core/alchemy): Alchemy plans nothing for a resource whose
 // input did not change, so it would not see such a change.
-import { z } from "zod";
+import * as v from "valibot";
 import { resultOf, type Cloudflare } from "./cloudflare-access.ts";
 
 /** Each setting by its id in Cloudflare's API (`/zones/<id>/settings/<setting>`), the name on
@@ -35,7 +35,7 @@ export async function zoneProtocolChanges(
   const changes: ProtocolChange[] = [];
   for (const zone of zones) {
     const listed = await cf("GET", `/zones?name=${zone}&account.id=${account}`);
-    const id = resultOf(z.array(z.object({ id: z.string() })), listed)?.[0]?.id;
+    const id = resultOf(v.array(v.object({ id: v.string() })), listed)?.[0]?.id;
     if (!id)
       throw new Error(
         `Cloudflare did not answer with the zone ${zone} of the account ${account} (${listed.status}${listed.error && `: ${listed.error}`}). Nothing was changed. Run the command again.`,
@@ -43,7 +43,7 @@ export async function zoneProtocolChanges(
     for (const setting of ZONE_PROTOCOLS) {
       const path = `/zones/${id}/settings/${setting.id}`;
       const answer = await cf("GET", path);
-      const read = resultOf(z.object({ value: z.string() }), answer);
+      const read = resultOf(v.object({ value: v.string() }), answer);
       if (answer.status !== 200 || !read)
         throw new Error(
           `Cloudflare did not say whether ${setting.name} is on for ${zone} (${answer.status}${answer.error && `: ${answer.error}`}). Nothing was changed. Run the command again.`,
@@ -59,7 +59,7 @@ export async function zoneProtocolChanges(
 export async function setZoneProtocols(cf: Cloudflare, changes: readonly ProtocolChange[]) {
   for (const change of changes) {
     const answer = await cf("PATCH", change.path, { value: change.to });
-    const now = resultOf(z.object({ value: z.string() }), answer)?.value;
+    const now = resultOf(v.object({ value: v.string() }), answer)?.value;
     if (answer.status !== 200 || now !== change.to)
       throw new Error(
         `Cloudflare did not turn ${change.name} ${change.to} for ${change.zone} (${answer.status}${answer.error && `: ${answer.error}`}). The deploy did not start. Run the command again, or turn it ${change.to} on Cloudflare's page for ${change.zone}: Speed, Settings, Protocol Optimization.`,

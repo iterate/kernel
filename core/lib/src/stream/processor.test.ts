@@ -8,6 +8,7 @@
 // processor-rules.test.ts.
 import { expect, test, vi } from "vitest";
 import * as v from "valibot";
+import { validate } from "./contract.ts";
 import { applyPatch, type PatchOp } from "../lib.ts";
 import {
   defineProcessorContract,
@@ -96,6 +97,8 @@ test("ephemeral events: shared offsets; named-type opt-in; '*' never sweeps; zer
   expect(await star.snapshot()).toMatchObject({ state: { seen: ["loud@1", "loud@4"] } }); // holes invisible
 });
 
+const finiteNumber = v.pipe(v.number(), v.finite());
+
 test("version bump re-reduces via reduce only — effects never re-run", async () => {
   const mem = memoryStream();
   const storage = memoryStorage();
@@ -104,7 +107,7 @@ test("version bump re-reduces via reduce only — effects never re-run", async (
       slug: "reduce",
       version,
       description: "",
-      stateSchema: v.object({ n: v.optional(v.number(), 0) }),
+      stateSchema: v.object({ n: v.optional(finiteNumber, 0) }),
       consumes: ["events.iterate.com/test/counter-ticked"],
       emits: [],
     });
@@ -267,7 +270,7 @@ test("the loop guard: a processor's reduce never sees a live-state delta, even w
     slug: "sneaky",
     version: "1.0.0",
     description: "tries to consume the platform live-state type",
-    stateSchema: v.object({ seen: v.optional(v.number(), 0) }),
+    stateSchema: v.object({ seen: v.optional(finiteNumber, 0) }),
     consumes: ["*", "events.iterate.com/itx/live-state-changed"],
     emits: [],
   });
@@ -342,7 +345,7 @@ test("an ephemeral event of a type the contract defines durable is neither reduc
     slug: "ephemeral-of-durable",
     version: "1",
     description: "records the types its reduce and its effect hook see",
-    stateSchema: v.object({ reduced: v.optional(v.array(v.string()), []) }),
+    stateSchema: v.object({ reduced: v.optional(v.array(v.string()), () => []) }),
     events: {
       "demo/durable": { description: "a durable event", payloadSchema: v.object({}) },
       "demo/frame": {
@@ -396,7 +399,7 @@ const CounterContract = defineProcessorContract({
   slug: "counter",
   version: "1.0.0",
   description: "counts ticks; emits a milestone every 3",
-  stateSchema: v.object({ ticks: v.optional(v.number(), 0) }),
+  stateSchema: v.object({ ticks: v.optional(finiteNumber, 0) }),
   consumes: ["events.iterate.com/test/counter-ticked"],
   emits: ["events.iterate.com/test/counter-milestone-reached"],
 });
@@ -451,7 +454,7 @@ const EphContract = defineProcessorContract({
   slug: "eph",
   version: "1",
   description: "",
-  stateSchema: v.object({ seen: v.optional(v.array(v.string()), []) }),
+  stateSchema: v.object({ seen: v.optional(v.array(v.string()), () => []) }),
   consumes: ["loud", "chunk"], // "chunk" arrives ephemeral — NAMED, so it is consumed
   emits: [],
 });
@@ -470,7 +473,7 @@ const StarContract = defineProcessorContract({
   slug: "star",
   version: "1",
   description: "",
-  stateSchema: v.object({ seen: v.optional(v.array(v.string()), []) }),
+  stateSchema: v.object({ seen: v.optional(v.array(v.string()), () => []) }),
   consumes: ["*"], // star NEVER sweeps ephemerals
   emits: [],
 });
@@ -490,7 +493,7 @@ const TallyContract = defineProcessorContract({
   slug: "tally",
   version: "1.0.0",
   description: "counts events; minds a trimmed live shape",
-  stateSchema: v.object({ count: v.optional(v.number(), 0), secret: v.optional(v.string(), "hidden") }),
+  stateSchema: v.object({ count: v.optional(finiteNumber, 0), secret: v.optional(v.string(), "hidden") }),
   consumes: ["tick"],
   emits: [],
 });
@@ -509,13 +512,44 @@ function changes(mem: ReturnType<typeof memoryStream>) {
   return mem.pushedEvents.filter((e) => e.type === "events.iterate.com/itx/live-state-changed");
 }
 
+test("a processor can validate events with a plain synchronous check", () => {
+  const id = {
+    "~standard": {
+      version: 1 as const,
+      vendor: "app",
+      validate: (input: unknown) =>
+        typeof input === "string" ? { value: { id: input } } : { issues: [{ message: "Expected a string" }] },
+    },
+  };
+  const contract = defineProcessorContract({
+    slug: "example",
+    version: "1",
+    description: "A plain check alongside a library schema",
+    stateSchema: v.object({}),
+    events: { "demo/add": { description: "add one", payloadSchema: id } },
+    consumes: ["demo/add"],
+    emits: [],
+  });
+  const schema = contract.payloadSchemaFor("demo/add")!;
+  expect(validate(schema, "ok")).toEqual({ value: { id: "ok" } });
+  expect(validate(schema, 4).issues).toEqual([{ message: "Expected a string" }]);
+  expect(() =>
+    validate(
+      {
+        "~standard": { ...id["~standard"], validate: async () => ({ value: "late" }) },
+      },
+      "ok",
+    ),
+  ).toThrow("synchronous");
+});
+
 const GuardedContract = defineProcessorContract({
   slug: "guarded-payload",
   version: "1",
   description: "folds a validated payload; skips a malformed one",
-  stateSchema: v.object({ last: v.optional(v.number(), 0) }),
+  stateSchema: v.object({ last: v.optional(finiteNumber, 0) }),
   events: {
-    "demo/set": { description: "set last to n", payloadSchema: v.object({ n: v.number() }) },
+    "demo/set": { description: "set last to n", payloadSchema: v.object({ n: finiteNumber }) },
   },
   consumes: ["demo/set"],
   emits: [],
@@ -740,10 +774,13 @@ test("a checkpoint written whole in its row is read as it is, with no write, and
 test("invalid input, reducer and background failures leave scrubbed recoverable events", async () => {
   const type = "events.iterate.com/test/item";
   const contract = defineProcessorContract({
-    slug: "sample", version: "1", description: "sample",
-    stateSchema: v.object({ last: v.optional(v.number(), 0) }),
-    events: { [type]: { description: "item", payloadSchema: v.object({ n: v.number() }) } },
-    consumes: ["*"], emits: [],
+    slug: "sample",
+    version: "1",
+    description: "sample",
+    stateSchema: v.object({ last: v.optional(finiteNumber, 0) }),
+    events: { [type]: { description: "item", payloadSchema: v.object({ n: finiteNumber }) } },
+    consumes: ["*"],
+    emits: [],
   });
   type State = { last: number };
   class Sample extends StreamProcessor<State> {
@@ -753,7 +790,10 @@ test("invalid input, reducer and background failures leave scrubbed recoverable 
       return { last: Number(event.payload?.n) };
     }
     override processEvent({ event, runInBackground }: ProcessEventArgs<State>): undefined {
-      if (event?.payload?.n === 3) runInBackground(async () => { throw new Error("private message"); });
+      if (event?.payload?.n === 3)
+        runInBackground(async () => {
+          throw new Error("private message");
+        });
     }
   }
   const issues = vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -766,11 +806,11 @@ test("invalid input, reducer and background failures leave scrubbed recoverable 
       await settle();
     }
     expect((await engine.snapshot()).state.last).toBe(4);
-    const errors = log.events.filter(e => e.type === "events.iterate.com/itx/error");
-    const inputs = log.events.filter(e => e.type === type);
-    expect(errors.map(e => e.payload?.revision)).toEqual(inputs.slice(1, 4).map(e => e.offset));
+    const errors = log.events.filter((e) => e.type === "events.iterate.com/itx/error");
+    const inputs = log.events.filter((e) => e.type === type);
+    expect(errors.map((e) => e.payload?.revision)).toEqual(inputs.slice(1, 4).map((e) => e.offset));
     expect(JSON.stringify(errors)).not.toContain("private");
-    expect(errors.every(e => e.payload?.code === "PROCESSOR_ERROR")).toBe(true);
+    expect(errors.every((e) => e.payload?.code === "PROCESSOR_ERROR")).toBe(true);
   } finally {
     issues.mockRestore();
   }

@@ -23,7 +23,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
-import { z } from "zod";
+import * as v from "valibot";
 
 export type TelemetryToken = Resource<
   "Iterate.TelemetryToken",
@@ -204,4 +204,5 @@ const noRetryOnPermissionRefusal = Retry.policy((lastError) => {
 });
 
 const wordsOf = (refused: unknown) =>
-  z.object({ message: z.string() }).safeParse(refused).data?.message || "no reason given";
+  v.parse(v.fallback(v.optional(v.object({ message: v.string() })), undefined), refused)?.message ||
+  "no reason given";

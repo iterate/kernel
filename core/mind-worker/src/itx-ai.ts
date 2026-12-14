@@ -1,5 +1,5 @@
 import { RpcTarget } from "cloudflare:workers";
-import { z } from "zod";
+import * as v from "valibot";
 import { unavailableError } from "core-itx";
 import { codedError, mindNamesOf } from "iterate/lib";
 import { httpFailureKind } from "iterate/platform-retry";
@@ -45,14 +45,8 @@ export class ItxAi extends RpcTarget {
   }
 
   toMarkdown(): ItxToMarkdown;
-  toMarkdown(
-    files: ItxMarkdownDocument[],
-    options?: ConversionRequestOptions,
-  ): Promise<ConversionResponse[]>;
-  toMarkdown(
-    files: ItxMarkdownDocument,
-    options?: ConversionRequestOptions,
-  ): Promise<ConversionResponse>;
+  toMarkdown(files: ItxMarkdownDocument[], options?: ConversionRequestOptions): Promise<ConversionResponse[]>;
+  toMarkdown(files: ItxMarkdownDocument, options?: ConversionRequestOptions): Promise<ConversionResponse>;
   toMarkdown(
     files?: ItxMarkdownDocument | ItxMarkdownDocument[],
     options?: ConversionRequestOptions,
@@ -66,7 +60,7 @@ export class ItxAi extends RpcTarget {
   }
 
   async websearch(request: AiWebSearchRequest): Promise<ItxWebSearchAnswer> {
-    return WebSearchAnswer.parse(await bodyOf("Web Search", await this.#ai.websearch(request)));
+    return v.parse(WebSearchAnswer, await bodyOf("Web Search", await this.#ai.websearch(request)));
   }
 }
 
@@ -77,14 +71,8 @@ export class ItxToMarkdown extends RpcTarget {
     this.#ai = ai;
   }
 
-  transform(
-    files: ItxMarkdownDocument[],
-    options?: ConversionRequestOptions,
-  ): Promise<ConversionResponse[]>;
-  transform(
-    files: ItxMarkdownDocument,
-    options?: ConversionRequestOptions,
-  ): Promise<ConversionResponse>;
+  transform(files: ItxMarkdownDocument[], options?: ConversionRequestOptions): Promise<ConversionResponse[]>;
+  transform(files: ItxMarkdownDocument, options?: ConversionRequestOptions): Promise<ConversionResponse>;
   transform(
     files: ItxMarkdownDocument | ItxMarkdownDocument[],
     options?: ConversionRequestOptions,
@@ -93,13 +81,13 @@ export class ItxToMarkdown extends RpcTarget {
     files: ItxMarkdownDocument | ItxMarkdownDocument[],
     options?: ConversionRequestOptions,
   ): Promise<ConversionResponse | ConversionResponse[]> {
-    const parsed = MarkdownDocuments.safeParse(files);
+    const parsed = v.safeParse(MarkdownDocuments, files);
     if (!parsed.success)
       throw codedError(
         "INVALID_INPUT",
-        `toMarkdown takes { name, blob } (bytes or text), { name, data } (base64), or a list of them: ${z.prettifyError(parsed.error)}`,
+        `toMarkdown takes { name, blob } (bytes or text), { name, data } (base64), or a list of them: ${v.summarize(parsed.issues)}`,
       );
-    const documents = Array.isArray(parsed.data) ? parsed.data : [parsed.data];
+    const documents = Array.isArray(parsed.output) ? parsed.output : [parsed.output];
     refuseOverMarkdownBound(documents.reduce((sum, file) => sum + leastBytesOf(file), 0));
     const blobs = documents.map((file) => ({
       name: file.name,
@@ -109,7 +97,7 @@ export class ItxToMarkdown extends RpcTarget {
     }));
     refuseOverMarkdownBound(blobs.reduce((sum, { blob }) => sum + blob.size, 0));
     const results = await this.#ai.toMarkdown(blobs, options);
-    return Array.isArray(parsed.data) ? results : results[0];
+    return Array.isArray(parsed.output) ? results : results[0];
   }
 
   supported(): Promise<SupportedFileFormat[]> {
@@ -156,24 +144,26 @@ export class ItxAiGatewayTarget extends RpcTarget implements ItxAiGateway {
   }
 }
 
-const WebSearchAnswer = z.looseObject({
-  items: z.array(
-    z.looseObject({ url: z.string(), title: z.string(), description: z.string().optional() }),
-  ),
-  metadata: z.looseObject({ query: z.string(), requestId: z.string(), latencyMs: z.number() }),
+const WebSearchAnswer = v.looseObject({
+  items: v.array(v.looseObject({ url: v.string(), title: v.string(), description: v.optional(v.string()) })),
+  metadata: v.looseObject({
+    query: v.string(),
+    requestId: v.string(),
+    latencyMs: v.pipe(v.number(), v.finite()),
+  }),
 });
 
-const MarkdownDocument = z.union([
-  z.object({
-    name: z.string().min(1),
-    blob: z.union([z.instanceof(Uint8Array), z.instanceof(ArrayBuffer), z.string()]),
-    type: z.string().optional(),
+const MarkdownDocument = v.union([
+  v.object({
+    name: v.pipe(v.string(), v.minLength(1)),
+    blob: v.union([v.instance(Uint8Array), v.instance(ArrayBuffer), v.string()]),
+    type: v.optional(v.string()),
   }),
-  z.object({ name: z.string().min(1), data: z.string(), type: z.string().optional() }),
+  v.object({ name: v.pipe(v.string(), v.minLength(1)), data: v.string(), type: v.optional(v.string()) }),
 ]);
-const MarkdownDocuments = z.union([MarkdownDocument, z.array(MarkdownDocument)]);
+const MarkdownDocuments = v.union([MarkdownDocument, v.array(MarkdownDocument)]);
 
-function leastBytesOf(file: z.infer<typeof MarkdownDocument>): number {
+function leastBytesOf(file: v.InferOutput<typeof MarkdownDocument>): number {
   if ("data" in file) return Math.floor((file.data.length * 3) / 4);
   return typeof file.blob === "string" ? file.blob.length : file.blob.byteLength;
 }

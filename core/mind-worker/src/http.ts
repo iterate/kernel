@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as v from "valibot";
 import {
   type Caller,
   causeOfOwnRequest,
@@ -57,16 +57,13 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
       request: host.request,
       caller: { ...stampedCallerOf(request), cause: withRequestTrace(host.cause) },
       birthFailure: async () =>
-        z
-          .string()
-          .nullable()
-          .parse(
-            await contextAt("/").invoke(
-              ["itx", "builtins", "facets", ["get", "mind"], ["birthFailure"]],
-              [],
-              { principal: null, platform: true },
-            ),
-          ),
+        v.parse(
+          v.nullable(v.string()),
+          await contextAt("/").invoke(["itx", "builtins", "facets", ["get", "mind"], ["birthFailure"]], [], {
+            principal: null,
+            platform: true,
+          }),
+        ),
     });
   }
   // Control-plane served platform assets (`/sdk.js`, `/birth`) with CORS `*`.

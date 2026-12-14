@@ -26,7 +26,7 @@ import {
 import { type MindConfig, controlPlaneOriginOf, zoneOfMailAddress } from "iterate/mind-config";
 import type { StreamEvent, StreamEventInput } from "iterate/stream/processor";
 import type { ArrivedEmail, Door, MindTarget } from "iterate/workers";
-import { z } from "zod";
+import * as v from "valibot";
 import { hopCaller } from "../context/hop-caller.ts";
 
 export const EMAIL_PATH = "/integrations/email";
@@ -189,18 +189,18 @@ async function forwardedBefore(
   }
 }
 
-const SendInput = z.object({
-  from: z.string().optional(),
-  to: z.union([z.string(), z.array(z.string())]).optional(),
-  cc: z.union([z.string(), z.array(z.string())]).optional(),
-  subject: z.string().optional(),
-  text: z.string().optional(),
-  html: z.string().optional(),
-  replyTo: z.string().optional(),
-  inReplyTo: z.string().optional(),
-  references: z.array(z.string()).optional(),
-  hops: z.number().int().positive().optional(),
-  attachments: z.array(z.object({ path: z.string(), filename: z.string().optional() })).optional(),
+const SendInput = v.object({
+  from: v.optional(v.string()),
+  to: v.optional(v.union([v.string(), v.array(v.string())])),
+  cc: v.optional(v.union([v.string(), v.array(v.string())])),
+  subject: v.optional(v.string()),
+  text: v.optional(v.string()),
+  html: v.optional(v.string()),
+  replyTo: v.optional(v.string()),
+  inReplyTo: v.optional(v.string()),
+  references: v.optional(v.array(v.string())),
+  hops: v.optional(v.pipe(v.number(), v.safeInteger(), v.gtValue(0))),
+  attachments: v.optional(v.array(v.object({ path: v.string(), filename: v.optional(v.string()) }))),
 });
 
 export function emailRoot(
@@ -233,7 +233,7 @@ export function senderOf(from: string | undefined, config: Pick<MindConfig, "zon
       "INVALID_INPUT",
       `itx.email.send: give the sender, \`from\`: an address at one of this mind's zones (${zones}), like agent@${config.zones[0]}`,
     );
-  if (!z.email().safeParse(address).success || !zoneOfMailAddress(config, address))
+  if (!v.safeParse(v.pipe(v.string(), v.email()), address).success || !zoneOfMailAddress(config, address))
     throw codedError(
       "FORBIDDEN",
       `itx.email.send: this mind sends from an address at one of its zones (${zones}), not ${address}`,
@@ -253,9 +253,9 @@ async function sendEmail(
   input: EmailSendInput,
 ) {
   refuseActPastLimit(scope.caller.cause, "itx.email.send");
-  const parsed = SendInput.safeParse(input);
-  if (!parsed.success) throw codedError("INVALID_INPUT", `itx.email.send: ${parsed.error.message}`);
-  const request = parsed.data;
+  const parsed = v.safeParse(SendInput, input);
+  if (!parsed.success) throw codedError("INVALID_INPUT", `itx.email.send: ${v.summarize(parsed.issues)}`);
+  const request = parsed.output;
   const to = request.to ? [request.to].flat() : [];
   const cc = request.cc ? [request.cc].flat() : [];
   const subject = request.subject || "";

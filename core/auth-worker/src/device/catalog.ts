@@ -1,19 +1,19 @@
 import { zoneOf } from "iterate/mind-config";
-import { z } from "zod";
+import * as v from "valibot";
 import { configOf, type Env } from "../env.ts";
 import { textUpTo } from "../util.ts";
 
 // Only local catalogue art can decorate a self-registered client. A device's
 // name, label, code and registration URL never leave the issuer in a lookup.
-const Model = z.object({
-  id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,79}$/),
-  target: z.string().regex(/^[a-z0-9][a-z0-9_]{0,63}$/),
-  name: z.string().min(1).max(90),
-  shortName: z.string().min(1).max(90).optional(),
-  image: z.string().regex(/^\/device-images\/[a-z0-9_-]{1,90}\.(?:jpg|png|webp)$/),
+const Model = v.object({
+  id: v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9-]{0,79}$/)),
+  target: v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9_]{0,63}$/)),
+  name: v.pipe(v.string(), v.minLength(1), v.maxLength(90)),
+  shortName: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(90))),
+  image: v.pipe(v.string(), v.regex(/^\/device-images\/[a-z0-9_-]{1,90}\.(?:jpg|png|webp)$/)),
 });
-const Catalog = z.object({ version: z.literal(1), devices: z.array(Model).max(256) });
-type Model = z.infer<typeof Model>;
+const Catalog = v.object({ version: v.literal(1), devices: v.pipe(v.array(Model), v.maxLength(256)) });
+type Model = v.InferOutput<typeof Model>;
 export type GadgetPhoto = { href: string; origin: string };
 type Hint = { name: string; logoUri?: string; model?: string; device: boolean };
 
@@ -26,13 +26,13 @@ function originOf(env: Env) {
 export function localPhotoUri(env: Env, uri?: string) {
   const origin = originOf(env);
   if (!origin || !uri?.startsWith(origin + "/device-images/")) return;
-  if (Model.shape.image.safeParse(uri.slice(origin.length)).success) return uri;
+  if (v.safeParse(Model.entries.image, uri.slice(origin.length)).success) return uri;
 }
 
 async function load(env: Env, origin: string): Promise<Model[]> {
   const key = "device-catalog:" + origin;
   const cached = await env.OAUTH_KV.get(key);
-  if (cached) return Catalog.parse(JSON.parse(cached)).devices;
+  if (cached) return v.parse(Catalog, JSON.parse(cached)).devices;
   const response = await fetch(origin + "/devices/catalog.json", {
     headers: { accept: "application/json" },
     redirect: "manual",
@@ -41,7 +41,7 @@ async function load(env: Env, origin: string): Promise<Model[]> {
   if (response.status !== 200) return [];
   const raw = await textUpTo(response, 128 * 1024);
   if (!raw) return [];
-  const catalog = Catalog.parse(JSON.parse(raw));
+  const catalog = v.parse(Catalog, JSON.parse(raw));
   await env.OAUTH_KV.put(key, JSON.stringify(catalog), { expirationTtl: 3600 }).catch(() => {});
   return catalog.devices;
 }

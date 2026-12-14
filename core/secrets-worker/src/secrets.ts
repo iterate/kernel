@@ -21,7 +21,7 @@ import {
   SECRET_PATH,
   SECRET_PLACEHOLDER,
 } from "iterate/secret-placeholder";
-import { z } from "zod";
+import * as v from "valibot";
 import { SecretRefreshKind } from "./secret/contract.ts";
 
 export type SecretRecord = {
@@ -33,7 +33,8 @@ export type SecretRecord = {
 export type ProxiedSecretRecord = { proxy: SecretProxy; urls: string[]; refresh: null } & SecretUse;
 
 export function proxiedSecretRecordOf(input: Record<string, unknown>): ProxiedSecretRecord {
-  const parsed = ProxiedSetInput.safeParse(
+  const parsed = v.safeParse(
+    ProxiedSetInput,
     Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)),
   );
   if (!parsed.success)
@@ -42,8 +43,8 @@ export function proxiedSecretRecordOf(input: Record<string, unknown>): ProxiedSe
       'secrets.set with proxy: pass { material: null, urls, proxy, placement?: "header" } and nothing else, with one origin in urls at least: the secret proxy holds the value, keeps it fresh and uses it',
     );
   return {
-    proxy: secretProxyOf(parsed.data.proxy),
-    urls: originsOf(parsed.data.urls),
+    proxy: secretProxyOf(parsed.output.proxy),
+    urls: originsOf(parsed.output.urls),
     refresh: null,
     placement: "header",
     operations: [],
@@ -51,24 +52,22 @@ export function proxiedSecretRecordOf(input: Record<string, unknown>): ProxiedSe
   };
 }
 
-const ProxiedSetInput = z.strictObject({
-  material: z.null(),
-  urls: z.array(z.string()).min(1),
-  proxy: z.unknown(),
-  placement: z.literal("header").optional(),
+const ProxiedSetInput = v.strictObject({
+  material: v.null(),
+  urls: v.pipe(v.array(v.string()), v.minLength(1)),
+  proxy: v.unknown(),
+  placement: v.optional(v.literal("header")),
 });
 
 export function secretProxyOf(value: unknown): SecretProxy {
-  const refuse = (sentence: string) =>
-    codedError("INVALID_INPUT", `secrets: a secret by proxy: ${sentence}`);
-  const parsed = z.strictObject({ mind: z.string(), url: z.string() }).safeParse(value);
+  const refuse = (sentence: string) => codedError("INVALID_INPUT", `secrets: a secret by proxy: ${sentence}`);
+  const parsed = v.safeParse(v.strictObject({ mind: v.string(), url: v.string() }), value);
   if (!parsed.success) throw refuse("proxy is { mind, url }, two strings and nothing else");
-  const { mind, url } = parsed.data;
+  const { mind, url } = parsed.output;
   if (!isMindId(mind) && !isMindControlPlaneHostname(mind))
     throw refuse("proxy.mind is the id of a mind, or its control-plane hostname, lowercase");
   const parsedUrl = URL.parse(url);
-  const asWritten =
-    parsedUrl?.href === url || (parsedUrl?.pathname === "/" && parsedUrl.href === `${url}/`);
+  const asWritten = parsedUrl?.href === url || (parsedUrl?.pathname === "/" && parsedUrl.href === `${url}/`);
   if (
     parsedUrl?.protocol !== "https:" ||
     !asWritten ||
@@ -152,13 +151,13 @@ export function secretUseOf(
 
 function bodyFieldsOf(given: unknown, urls: readonly string[]): SecretBodyField[] | undefined {
   if (given === undefined) return undefined;
-  const parsed = BodyFields.safeParse(given);
+  const parsed = v.safeParse(BodyFields, given);
   if (!parsed.success)
     throw new Error(
-      `secrets: bodyFields lists at most 10 of { method, url, field }: ${parsed.error.issues[0]?.message}`,
+      `secrets: bodyFields lists at most 10 of { method, url, field }: ${parsed.issues[0]?.message}`,
     );
   const fields = new Map<string, SecretBodyField>();
-  for (const { method, url, field, form } of parsed.data) {
+  for (const { method, url, field, form } of parsed.output) {
     const written = URL.parse(url);
     if (written?.href !== url)
       throw new Error(`secrets: bodyFields: ${JSON.stringify(url)} is not as a URL writes itself`);
@@ -189,28 +188,31 @@ function bodyFieldsOf(given: unknown, urls: readonly string[]): SecretBodyField[
   return fields.size ? [...fields.values()] : undefined;
 }
 
-const BodyFields = z
-  .array(
-    z.strictObject({
-      method: z.string().regex(/^[A-Za-z]{1,20}$/, "method is one word, such as POST"),
-      url: z
-        .string()
-        .max(2000, "url has at most 2,000 characters")
-        .regex(
+const BodyFields = v.pipe(
+  v.array(
+    v.strictObject({
+      method: v.pipe(v.string(), v.regex(/^[A-Za-z]{1,20}$/, "method is one word, such as POST")),
+      url: v.pipe(
+        v.string(),
+        v.maxLength(2000, "url has at most 2,000 characters"),
+        v.regex(
           /^https:\/\/[A-Za-z0-9.-]+(?::\d+)?(?:\/[A-Za-z0-9._~-]+)+\/?$/,
           "url is an https URL with a path of plain parts and no query, such as https://api.example.com/v1/sinks",
         ),
-      field: z
-        .string()
-        .max(200, "field has at most 200 characters")
-        .regex(
+      ),
+      field: v.pipe(
+        v.string(),
+        v.maxLength(200, "field has at most 200 characters"),
+        v.regex(
           /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/,
           "field is the dotted name of a field of the body's JSON object, such as config.token",
         ),
-      form: z.literal(true, "form is true, or absent for a JSON body").optional(),
+      ),
+      form: v.optional(v.literal(true, "form is true, or absent for a JSON body")),
     }),
-  )
-  .max(10);
+  ),
+  v.maxLength(10),
+);
 
 const EXCHANGE_SOURCE_MAX_CHARS = 64 * 1024;
 
@@ -286,13 +288,13 @@ export function normalizeSecretRecord(
   let refresh: SecretRefresh | null = null;
   if (options?.refresh) {
     const parsedKind = isRecord(options.refresh)
-      ? SecretRefreshKind.safeParse(options.refresh.kind)
+      ? v.safeParse(SecretRefreshKind, options.refresh.kind)
       : undefined;
     if (!isRecord(options.refresh) || !parsedKind?.success)
       throw new Error(
         `secrets: refresh.kind is one of ${SecretRefreshKind.options.join(", ")}, got ${JSON.stringify(isRecord(options.refresh) ? options.refresh.kind : options.refresh)}`,
       );
-    const kind = parsedKind.data;
+    const kind = parsedKind.output;
     const strategy = options.refresh;
     const statuses = refreshStatusesOf(strategy.statuses);
     if (kind === "worker") {
@@ -405,14 +407,14 @@ export class SecretRefused extends Error {
 
 // Keys listed here are reserved for the secret's refresh and never substituted or lent.
 export const REFRESH_READS = {
-  "oauth-refresh-token": z.object({
-    refreshToken: z.string().min(1),
-    clientId: z.string().min(1),
-    clientSecret: z.string().optional(),
+  "oauth-refresh-token": v.object({
+    refreshToken: v.pipe(v.string(), v.minLength(1)),
+    clientId: v.pipe(v.string(), v.minLength(1)),
+    clientSecret: v.optional(v.string()),
   }),
-  "github-app-installation": z.object({ appId: z.string(), privateKey: z.string() }),
-  worker: z.object({}),
-} satisfies Record<SecretRefresh["kind"], z.ZodObject>;
+  "github-app-installation": v.object({ appId: v.string(), privateKey: v.string() }),
+  worker: v.object({}),
+} satisfies Record<SecretRefresh["kind"], v.GenericSchema>;
 
 export function refreshOnlyFieldRefusal(
   refresh: SecretRefresh | null,
@@ -420,7 +422,7 @@ export function refreshOnlyFieldRefusal(
   field: string | undefined,
 ): string | null {
   const name = field?.split(".")[0];
-  if (!refresh || !name || !Object.hasOwn(REFRESH_READS[refresh.kind].shape, name)) return null;
+  if (!refresh || !name || !Object.hasOwn(REFRESH_READS[refresh.kind].entries, name)) return null;
   return `${JSON.stringify(name)} of ${path} is what the secret's ${refresh.kind} refresh reads to make a new access token: it is given to that refresh alone`;
 }
 
@@ -547,12 +549,10 @@ async function githubAppJwtOf(
     throw new SecretRefused(
       `itx.fetch: ${placeholder} goes in the Authorization header of a request to ${GITHUB_API_ORIGIN} alone, not in ${where} to ${new URL(url).origin}`,
     );
-  const app = REFRESH_READS["github-app-installation"].safeParse(material);
+  const app = v.safeParse(REFRESH_READS["github-app-installation"], material);
   if (!app.success)
-    throw new SecretRefused(
-      `itx.fetch: ${placeholder}: the secret holds no "appId" and "privateKey"`,
-    );
-  return githubAppJwt(app.data.appId, app.data.privateKey).catch(() => {
+    throw new SecretRefused(`itx.fetch: ${placeholder}: the secret holds no "appId" and "privateKey"`);
+  return githubAppJwt(app.output.appId, app.output.privateKey).catch(() => {
     throw new SecretRefused(`itx.fetch: ${placeholder}: "privateKey" is no RSA private key in PEM`);
   });
 }
@@ -622,13 +622,13 @@ export async function verifySecretHmac(
   return secretsEqual(expected, signature);
 }
 
-export const SecretKeyDerivationInput = z.object({ info: z.string().min(1) });
+export const SecretKeyDerivationInput = v.object({ info: v.pipe(v.string(), v.minLength(1)) });
 
-export const SecretHmacSigningInput = z.object({
-  payload: z.union([z.string(), z.instanceof(Uint8Array)]),
-  field: z.string().min(1).optional(),
-  encoding: z.enum(["hex", "base64"]).optional(),
-  derive: SecretKeyDerivationInput.optional(),
+export const SecretHmacSigningInput = v.object({
+  payload: v.union([v.string(), v.instance(Uint8Array)]),
+  field: v.optional(v.pipe(v.string(), v.minLength(1))),
+  encoding: v.optional(v.picklist(["hex", "base64"])),
+  derive: v.optional(SecretKeyDerivationInput),
 });
 
 export async function signSecretHmac(
@@ -735,12 +735,12 @@ export async function refreshSecretMaterial(
   clientSecretOf: ClientSecretOf,
 ): Promise<Record<string, unknown>> {
   const record = typeof material === "object" && material ? material : {};
-  const reads = REFRESH_READS[refresh.kind].safeParse(record);
+  const reads = v.safeParse(REFRESH_READS[refresh.kind], record);
   if (!reads.success)
     throw new Error(
-      `${refresh.kind}: the secret's material has no "${String(reads.error.issues[0]?.path[0])}"`,
+      `${refresh.kind}: the secret's material has no "${String(reads.issues[0]?.path?.[0]?.key)}"`,
     );
-  const { refreshToken, clientId, clientSecret = "" } = reads.data;
+  const { refreshToken, clientId, clientSecret = "" } = reads.output;
   const request = oauthTokenRequest({
     tokenEndpoint: refresh.tokenEndpoint,
     clientId,

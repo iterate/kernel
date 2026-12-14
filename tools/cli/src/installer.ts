@@ -12,7 +12,7 @@
 // `POST /installer/end`, and a member on the mind's /sessions page.
 import { createHash, randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import { z } from "zod";
+import * as v from "valibot";
 import {
   type Cloudflare,
   cloudflare,
@@ -69,35 +69,24 @@ export const installerEndStatement = (at: number) => ({
 });
 
 /** The mind at `domain` and its auth database, by what the access to Cloudflare reaches. */
-async function authDatabaseOf(
-  cf: Cloudflare,
-  domain: string,
-  account?: string,
-) {
+async function authDatabaseOf(cf: Cloudflare, domain: string, account?: string) {
   const zone = await zoneForRecovery(cf, domain, account);
   const routes =
     resultOf(
-      z.array(z.object({ script: z.string().nullish() })),
+      v.array(v.object({ script: v.nullish(v.string()) })),
       await cf("GET", `/zones/${zone.id}/workers/routes`),
     ) || [];
   const stageName = routes
     .map((route) => /^iterate-(.+)-boundary$/.exec(route.script || "")?.[1])
     .find(Boolean);
-  const mind =
-    stageName && (await deployedMind(cf, zone.account.id, stageName));
-  if (!mind)
-    throw new Error(
-      `No mind is at ${domain}: no route there names a mind's boundary.`,
-    );
+  const mind = stageName && (await deployedMind(cf, zone.account.id, stageName));
+  if (!mind) throw new Error(`No mind is at ${domain}: no route there names a mind's boundary.`);
   const name = `iterate-${mind.stageName}-auth-db`;
   const database = resultOf(
-    z.array(z.object({ uuid: z.string(), name: z.string() })),
+    v.array(v.object({ uuid: v.string(), name: v.string() })),
     await cf("GET", `/accounts/${zone.account.id}/d1/database?name=${name}`),
   )?.find((candidate) => candidate.name === name);
-  if (!database)
-    throw new Error(
-      `The account has no database ${name}: the mind's sign-in is there.`,
-    );
+  if (!database) throw new Error(`The account has no database ${name}: the mind's sign-in is there.`);
   return {
     mind,
     name,

@@ -1,5 +1,5 @@
 import { createRemoteJWKSet, errors, jwtVerify } from "jose";
-import { z } from "zod";
+import * as v from "valibot";
 import { AccountFacts } from "./account-facts.ts";
 import { isOwner } from "./config.ts";
 import { sessionCookie } from "./cookies.ts";
@@ -12,7 +12,10 @@ import { signInHref } from "./sign-in.ts";
 import { userOf } from "./users.ts";
 import { seeOther } from "./util.ts";
 
-const AccessClaims = z.object({ type: z.literal("app"), email: z.email().toLowerCase() });
+const AccessClaims = v.object({
+  type: v.literal("app"),
+  email: v.pipe(v.string(), v.email(), v.toLowerCase()),
+});
 
 export async function accessSignInResponse(env: Env, request: Request) {
   const url = new URL(request.url);
@@ -37,7 +40,7 @@ export async function accessSignInResponse(env: Env, request: Request) {
     audience: config.cloudflareAccessAudienceTag,
     requiredClaims: ["exp"],
   }).then(
-    ({ payload }) => AccessClaims.safeParse(payload),
+    ({ payload }) => v.safeParse(AccessClaims, payload),
     (error: unknown) => (error instanceof errors.JOSEError ? error : Promise.reject(error)),
   );
   if (claims instanceof errors.JWTExpired)
@@ -48,14 +51,14 @@ export async function accessSignInResponse(env: Env, request: Request) {
       `This is no proof of an email address that Cloudflare Access made for ${mind}. Sign in again.`,
     );
   if (await isDevMind(env)) {
-    const signedIn = await devMindSessionCookie(env, request, claims.data.email);
+    const signedIn = await devMindSessionCookie(env, request, claims.output.email);
     if ("refused" in signedIn) return refusal("no owner of a dev mind", signedIn.refused);
     console.info({ event: "auth.cloudflare-access-proof", outcome: "dev mind" });
     const headers = new Headers();
     for (const cookie of signedIn.cookies) headers.append("set-cookie", cookie);
     return signedIn.facts.on(seeOther(next, headers));
   }
-  const opened = await enrolmentCookie(env, request, claims.data.email, "cloudflare-access");
+  const opened = await enrolmentCookie(env, request, claims.output.email, "cloudflare-access");
   // an address that is no owner's, or an owner who has or had a passkey: the page says which
   if ("refused" in opened) return refusal("no owner with no passkey yet", opened.refused);
   console.info({ event: "auth.cloudflare-access-proof", outcome: "proven" });

@@ -4,7 +4,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { z } from "zod";
+import * as v from "valibot";
 import { writePrivateJson } from "./config.ts";
 
 const units: Record<string, number> = { ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
@@ -14,25 +14,30 @@ export function parseDuration(s: string) {
   for (const [, n, unit] of s.matchAll(/(\d+)(ms|s|m|h|d)/g)) ms += Number(n) * units[unit!]!;
   return ms > 0 && ms <= 2_147_483_647 ? ms : null;
 }
-const duration = z.string().refine((s) => parseDuration(s) !== null, "Use a duration like 2m");
-const text = z.string().regex(/^[^\0]*$/);
-export const Service = z.strictObject({
-  argv: z
-    .array(text)
-    .min(1)
-    .refine((args) => !!args[0]),
-  env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), text).optional(),
+const duration = v.pipe(
+  v.string(),
+  v.check((s) => parseDuration(s) !== null, "Use a duration like 2m"),
+);
+const text = v.pipe(v.string(), v.regex(/^[^\0]*$/));
+export const Service = v.strictObject({
+  argv: v.pipe(
+    v.array(text),
+    v.minLength(1),
+    v.check((args) => !!args[0]),
+  ),
+  env: v.optional(v.record(v.pipe(v.string(), v.regex(/^[A-Za-z_][A-Za-z0-9_]*$/)), text)),
 });
-export const Job = Service.extend({
-  every: duration.optional(),
-  onStart: z.boolean().optional(),
-  onWake: z.boolean().optional(),
-  timeout: duration.optional(),
-  scheduleFromResult: z.boolean().optional(),
+export const Job = v.strictObject({
+  ...Service.entries,
+  every: v.optional(duration),
+  onStart: v.optional(v.boolean()),
+  onWake: v.optional(v.boolean()),
+  timeout: v.optional(duration),
+  scheduleFromResult: v.optional(v.boolean()),
 });
-type Job = z.infer<typeof Job>;
-type Service = z.infer<typeof Service>;
-const deadline = z.iso.datetime({ offset: true }).nullable();
+type Job = v.InferOutput<typeof Job>;
+type Service = v.InferOutput<typeof Service>;
+const deadline = v.nullable(v.pipe(v.string(), v.isoTimestamp()));
 const iso = (time: number) => new Date(time).toISOString();
 type Timer = ReturnType<typeof setTimeout>;
 type Result = {
@@ -93,7 +98,7 @@ export class Supervisor {
     this.path = join(dir, "schedules.json");
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     this.schedules = existsSync(this.path)
-      ? z.record(z.string(), deadline).parse(JSON.parse(readFileSync(this.path, "utf8")))
+      ? v.parse(v.record(v.string(), deadline), JSON.parse(readFileSync(this.path, "utf8")))
       : {};
   }
 
@@ -144,7 +149,7 @@ export class Supervisor {
       for (const [name, raw] of Object.entries(specs)) {
         if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(name)) throw new Error(`Invalid name ${name}`);
         if (next.has(name)) throw new Error(`${name} is both a service and a job`);
-        next.set(name, { job, spec: (job ? Job : Service).parse(raw) });
+        next.set(name, { job, spec: v.parse(job ? Job : Service, raw) });
       }
     }
     return this.change(async () => {
@@ -252,7 +257,7 @@ export class Supervisor {
       if (!error && scheduleFromResult && !e.stopped) {
         try {
           const line = tail.trimEnd().split("\n").at(-1)!;
-          const nextAt = deadline.parse(JSON.parse(line).nextAt);
+          const nextAt = v.parse(deadline, JSON.parse(line).nextAt);
           const updated = { ...this.schedules, [e.name]: nextAt };
           writePrivateJson(this.path, updated);
           this.schedules = updated;

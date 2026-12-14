@@ -10,7 +10,7 @@
     "core-itx": "workspace:*",
     "iterate": "workspace:*",
     "oauth4webapi": "catalog:",
-    "zod": "catalog:"
+    "valibot": "catalog:"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",

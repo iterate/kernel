@@ -16,8 +16,7 @@
     "@mmkal/jsonata": "2.2.1",
     "capnweb": "catalog:",
     "iterate": "workspace:*",
-    "valibot": "catalog:",
-    "zod": "catalog:"
+    "valibot": "catalog:"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",

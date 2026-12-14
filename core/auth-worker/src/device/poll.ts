@@ -1,3 +1,4 @@
+import * as v from "valibot";
 import { calculatePKCECodeChallenge } from "oauth4webapi";
 import { AccountFacts } from "../account-facts.ts";
 import { type Env, issuerOf } from "../env.ts";
@@ -17,12 +18,12 @@ import { deviceStore } from "./store.ts";
 export async function devicePollResponse(env: Env, request: Request, ctx: ExecutionContext) {
   const fields = await formOf(request.clone());
   if (fields.grant_type !== DEVICE_CODE_GRANT) return null;
-  const form = DevicePollForm.safeParse(fields);
+  const form = v.safeParse(DevicePollForm, fields);
   if (!form.success) return refused("invalid_request", "device_code and client_id are required");
   const store = deviceStore(env.OAUTH_KV);
-  const key = await calculatePKCECodeChallenge(form.data.device_code);
+  const key = await calculatePKCECodeChallenge(form.output.device_code);
   const device = await store.byKey(key);
-  if (!device || device.clientId !== form.data.client_id)
+  if (!device || device.clientId !== form.output.client_id)
     return refused("invalid_grant", "Unknown device code");
   // a second short of the interval, so a poll's own lateness never reads as too early
   if (await store.polledWithin(key, POLL_INTERVAL_SECONDS - 1))
@@ -45,11 +46,7 @@ export async function devicePollResponse(env: Env, request: Request, ctx: Execut
     );
   const approved = device.status === "approved" && device.code;
   if (!approved && device.expiresAt <= Date.now())
-    return end(
-      "device-login.expired",
-      "expired_token",
-      "The code expired before the sign-in finished.",
-    );
+    return end("device-login.expired", "expired_token", "The code expired before the sign-in finished.");
   if (!approved) return oauthError("authorization_pending", "The person has not answered yet.");
 
   // Mark redeemed before exchange; single-use authorization code blocks concurrent polls.
@@ -59,7 +56,7 @@ export async function devicePollResponse(env: Env, request: Request, ctx: Execut
     code: approved,
     client_id: device.clientId,
     redirect_uri: `${issuerOf(env)}${CALLBACK_PATH}`,
-    code_verifier: form.data.device_code,
+    code_verifier: form.output.device_code,
     resource: device.resource,
   });
   const answer = await tokenEndpointResponse(

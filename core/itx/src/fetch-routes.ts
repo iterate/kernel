@@ -1,100 +1,99 @@
-import { z } from "zod";
+import * as v from "valibot";
 import { normalizedItxExpression, type ItxExpression } from "iterate/expression";
 
-const FetchRouteName = z
-  .string()
-  .regex(
+const FetchRouteName = v.pipe(
+  v.string(),
+  v.regex(
     /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/,
     "a fetch route name is a DNS label: lowercase letters, digits and inner hyphens, at most 63",
-  );
+  ),
+);
 
-const UrlPatternInit = z
-  .strictObject({
-    protocol: z.string().optional(),
-    username: z.string().optional(),
-    password: z.string().optional(),
-    hostname: z.string().optional(),
-    port: z.string().optional(),
-    pathname: z.string().optional(),
-    search: z.string().optional(),
-    hash: z.string().optional(),
-    baseURL: z.string().optional(),
-  })
-  .refine(
-    (init) => {
-      try {
-        new URLPattern(init);
-        return true;
-      } catch {
-        return false;
-      }
-    },
-    { message: "url is not a URLPattern" },
-  );
+const UrlPatternInit = v.pipe(
+  v.strictObject({
+    protocol: v.optional(v.string()),
+    username: v.optional(v.string()),
+    password: v.optional(v.string()),
+    hostname: v.optional(v.string()),
+    port: v.optional(v.string()),
+    pathname: v.optional(v.string()),
+    search: v.optional(v.string()),
+    hash: v.optional(v.string()),
+    baseURL: v.optional(v.string()),
+  }),
+  v.check((init) => {
+    try {
+      new URLPattern(init);
+      return true;
+    } catch {
+      return false;
+    }
+  }, "url is not a URLPattern"),
+);
 
 function namesACondition({ url, headers }: { url?: object; headers?: object }): boolean {
   return Object.keys(url || {}).length > 0 || Object.keys(headers || {}).length > 0;
 }
 
-const FetchRouteRequestMatcher = z
-  .strictObject({
-    url: UrlPatternInit.optional(),
-    headers: z.record(z.string().min(1), z.string()).optional(),
-  })
-  .refine(namesACondition, {
-    message: "a requestMatcher names a url field or a header: an empty one is no route",
-  });
-type FetchRouteRequestMatcher = z.infer<typeof FetchRouteRequestMatcher>;
+const FetchRouteRequestMatcher = v.pipe(
+  v.strictObject({
+    url: v.optional(UrlPatternInit),
+    headers: v.optional(v.record(v.pipe(v.string(), v.minLength(1)), v.string())),
+  }),
+  v.check(
+    (request) => namesACondition(request),
+    "a requestMatcher names a url field or a header: an empty one is no route",
+  ),
+);
+type FetchRouteRequestMatcher = v.InferOutput<typeof FetchRouteRequestMatcher>;
 
-const FetchRouteAuthRequirement = z.strictObject({
-  visitors: z.literal("mind-members"),
+const FetchRouteAuthRequirement = v.strictObject({
+  visitors: v.literal("mind-members"),
 });
 
-const FetchRouteTarget = z
-  .custom<ItxExpression>(
-    (value) => {
-      try {
-        normalizedItxExpression(value as ItxExpression);
-        return Array.isArray(value);
-      } catch {
-        return false;
-      }
-    },
-    { message: "target is an itx expression (the array half)" },
-  )
-  .refine(
+const FetchRouteTarget = v.pipe(
+  v.custom<ItxExpression>((value) => {
+    try {
+      normalizedItxExpression(value as ItxExpression);
+      return Array.isArray(value);
+    } catch {
+      return false;
+    }
+  }, "target is an itx expression (the array half)"),
+  v.check(
     (target) => target.every((step) => (Array.isArray(step) ? step[0] : step) !== "builtins"),
-    { message: "target has no builtins step: it runs as the config worker's call" },
-  )
-  .refine((target) => /^[\x20-\x7e]*$/.test(JSON.stringify(target)), {
-    message: "target is ASCII: it travels in the x-itx-expression header",
-  })
-  .refine(
-    (target) => {
-      const lastStep = target.at(-1);
-      return !Array.isArray(lastStep) || lastStep[0] !== "fetch" || lastStep.length === 1;
-    },
-    { message: "target's fetch takes no args: the request is its one" },
-  );
+    "target has no builtins step: it runs as the config worker's call",
+  ),
+  v.check(
+    (target) => /^[\x20-\x7e]*$/.test(JSON.stringify(target)),
+    "target is ASCII: it travels in the x-itx-expression header",
+  ),
+  v.check((target) => {
+    const lastStep = target.at(-1);
+    return !Array.isArray(lastStep) || lastStep[0] !== "fetch" || lastStep.length === 1;
+  }, "target's fetch takes no args: the request is its one"),
+);
 
-export const FetchRouteConfiguredPayload = z
-  .strictObject({
+export const FetchRouteConfiguredPayload = v.pipe(
+  v.strictObject({
     fetchRouteName: FetchRouteName,
-    requestMatcher: FetchRouteRequestMatcher.nullable(),
-    target: FetchRouteTarget.optional(),
-    authRequirement: FetchRouteAuthRequirement.nullable().optional(),
-    priority: z.number().int().optional(),
-  })
-  .refine((payload) => !payload.requestMatcher || Boolean(payload.target), {
-    message: "a route with a requestMatcher names its target",
-  });
+    requestMatcher: v.nullable(FetchRouteRequestMatcher),
+    target: v.optional(FetchRouteTarget),
+    authRequirement: v.optional(v.nullable(FetchRouteAuthRequirement)),
+    priority: v.optional(v.pipe(v.number(), v.safeInteger())),
+  }),
+  v.check(
+    (payload) => !payload.requestMatcher || Boolean(payload.target),
+    "a route with a requestMatcher names its target",
+  ),
+);
 
 export type FetchRouteTable = Record<
   string,
   {
     requestMatcher: FetchRouteRequestMatcher;
     target: ItxExpression;
-    authRequirement: z.infer<typeof FetchRouteAuthRequirement> | null;
+    authRequirement: v.InferOutput<typeof FetchRouteAuthRequirement> | null;
     priority: number;
     configuredOffset: number;
   }
@@ -107,9 +106,9 @@ export function reduceFetchRouteConfigured(
   event: { offset: number; payload?: unknown },
   writable: (table: FetchRouteTable) => FetchRouteTable = (table) => ({ ...table }),
 ): FetchRouteTable | undefined {
-  const parsed = FetchRouteConfiguredPayload.safeParse(event.payload);
+  const parsed = v.safeParse(FetchRouteConfiguredPayload, event.payload);
   if (!parsed.success) return undefined;
-  const { fetchRouteName, requestMatcher, target, authRequirement, priority } = parsed.data;
+  const { fetchRouteName, requestMatcher, target, authRequirement, priority } = parsed.output;
   if (!requestMatcher && !Object.hasOwn(table, fetchRouteName)) return undefined;
   const next = writable(table);
   // A DNS label is never `__proto__`: an assignment makes an own key, `constructor` included.

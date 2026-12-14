@@ -1,15 +1,15 @@
 import { signClaims, verifyClaims } from "core-itx";
 import { mindApiUrlOf } from "iterate/mind-api";
-import { z } from "zod";
+import * as v from "valibot";
 
 export const FILES_PATH = "/api/files/";
 
-const FileUrlClaims = z.object({
-  kind: z.literal("file-url"),
-  key: z.string().min(1),
-  method: z.enum(["GET", "PUT"]),
-  exp: z.number().int().positive(),
-  recordOn: z.string().startsWith("/").optional(),
+const FileUrlClaims = v.object({
+  kind: v.literal("file-url"),
+  key: v.pipe(v.string(), v.minLength(1)),
+  method: v.picklist(["GET", "PUT"]),
+  exp: v.pipe(v.number(), v.safeInteger(), v.gtValue(0)),
+  recordOn: v.optional(v.pipe(v.string(), v.startsWith("/"))),
 });
 
 const DEFAULT_FILE_URL_TTL_SECONDS = 7 * 24 * 60 * 60;
@@ -64,9 +64,9 @@ async function fileAnswer(input: Parameters<typeof serveMindFileRequest>[0]) {
   const url = new URL(request.url);
   const token = url.searchParams.get("token");
   if (!token) return new Response("a signed file URL carries ?token=…\n", { status: 400 });
-  const parsed = FileUrlClaims.safeParse(await verifyClaims(token, input.secret));
+  const parsed = v.safeParse(FileUrlClaims, await verifyClaims(token, input.secret));
   if (!parsed.success) return new Response("Forbidden\n", { status: 403 });
-  const claims = parsed.data;
+  const claims = parsed.output;
   const requestKey = decodeURIComponent(url.pathname.slice(FILES_PATH.length));
   const method = request.method === "HEAD" ? "GET" : request.method;
   if (claims.key !== requestKey || claims.method !== method || claims.exp * 1000 <= Date.now())

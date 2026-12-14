@@ -15,8 +15,7 @@
     "alchemy": "catalog:",
     "effect": "catalog:",
     "iterate": "workspace:*",
-    "valibot": "catalog:",
-    "zod": "catalog:"
+    "valibot": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",
