@@ -1,5 +1,6 @@
 import {
-  newWebSocketRpcSession,
+  RpcSession,
+  WebSocketTransport,
   type RpcStub,
   RpcTarget,
   upgradeWebSocketResponse,
@@ -26,6 +27,7 @@ import {
   MIND_TAKEN_OVER_CLOSE_CODE,
 } from "iterate/workers";
 import { z } from "zod";
+import { deviceWebSocketTransport, scalarDuplexProtocol } from "../vendor/capnweb/device-websocket.mjs";
 import { ApiLink } from "./api-link.ts";
 import type { MindTransport } from "./http.ts";
 import { type MindApiStub, SessionMind } from "./session-mind.ts";
@@ -102,6 +104,8 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
     );
   const pair = new WebSocketPair();
   const [client, server] = [pair[0], pair[1]];
+  const binary = request.headers.get("Sec-WebSocket-Protocol")?.split(",").some((p) => p.trim() === scalarDuplexProtocol);
+  if (binary && "binaryType" in server) server.binaryType = "arraybuffer";
   server.accept();
   let link: ApiLink | undefined;
   let over = false;
@@ -145,8 +149,10 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
   };
   const unauthenticated = () => setTimeout(() => end("unauthenticated"), 10_000);
   let timer = unauthenticated();
-  const session = newWebSocketRpcSession(
-    capnwebsSideOf(server, ours, () => link),
+  const socket = capnwebsSideOf(server, ours, () => link);
+  const wire = binary ? deviceWebSocketTransport(socket, scalarDuplexProtocol) : new WebSocketTransport(socket);
+  const session = new RpcSession(
+    wire,
     new ControlPlaneRpcTarget({
       headers: request.headers,
       auth: host.auth,
@@ -183,7 +189,7 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
         return invoke();
       },
     },
-  );
+  ).getRemoteMain();
   const ask = () => Promise.resolve().then(() =>
     (session as unknown as RpcStub<{ itxLivenessProbe(): void }>).itxLivenessProbe(),
   );
@@ -212,7 +218,10 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
     { once: true },
   );
   server.addEventListener("error", () => end(), { once: true });
-  return upgradeWebSocketResponse(client);
+  return upgradeWebSocketResponse(
+    client,
+    binary ? { headers: { "Sec-WebSocket-Protocol": scalarDuplexProtocol } } : undefined,
+  );
 }
 
 type RootDeps = Pick<ControlPlaneApiHost, "auth" | "config" | "mind" | "egressGatewayProviders"> & {

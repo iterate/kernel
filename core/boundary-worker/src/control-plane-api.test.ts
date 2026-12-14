@@ -11,6 +11,7 @@ import {
 import type { ControlPlaneApi } from "iterate/api";
 import type { ApiCaller, AuthService, MetricPoint, MindTarget } from "iterate/workers";
 import { expect, test, vi } from "vitest";
+import { scalarDuplexProtocol } from "../vendor/capnweb/device-websocket.mjs";
 import { controlPlaneApiResponse } from "./control-plane-api.ts";
 
 const CONTROL_PLANE = "https://iterate.example.com";
@@ -24,6 +25,52 @@ const MIND_ID = "a".repeat(64);
 const COOKIE = "__Host-iterate-session=a-live-session";
 const ANONYMOUS = "itan_a-petshop-visitor";
 const BROWSER_ID = "ab".repeat(8);
+
+test.each<[string, string | null]>([
+  ["capnweb.json.v1, " + scalarDuplexProtocol, scalarDuplexProtocol],
+  [scalarDuplexProtocol + ".other", null],
+  ["capnweb.json.v1", null],
+])("the frame encoding offered by %s grants no access", async (offer, expected) => {
+  const stack = stackOf();
+  const { api, selected, socket } = stack.dial({ "Sec-WebSocket-Protocol": offer });
+  try {
+    expect(selected).toBe(expected);
+    await expect(Promise.resolve(api.authenticate("a-dead-token"))).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
+    expect(stack.apis).toEqual([]);
+    expect(await api.authenticate(MEMBER).mind.whoami()).toEqual({ path: "/" });
+    expect(stack.apis).toHaveLength(1);
+  } finally {
+    socket.close();
+  }
+});
+
+test("a raw device write returns credit after delivery and leaves controls free", async () => {
+  const ready = Promise.withResolvers<Uint8Array>();
+  const drain = Promise.withResolvers<void>();
+  const stack = stackOf({ write(bytes) { ready.resolve(bytes); return drain.promise; } });
+  const { socket } = stack.connect({ "Sec-WebSocket-Protocol": scalarDuplexProtocol });
+  const replies: number[] = [];
+  socket.addEventListener("message", ({ data }) => {
+    if (typeof data !== "string") return;
+    const [op, id] = JSON.parse(data);
+    if (op === "resolve") replies.push(id);
+  });
+  try {
+    socket.send(JSON.stringify(["push", ["pipeline", 0, ["authenticate"], [MEMBER]]]));
+    socket.send(JSON.stringify(["push", ["pipeline", 1, ["mind", "cd"], ["/"]]]));
+    // Device stream write to the second pipeline result. No pull for the write.
+    socket.send(Uint8Array.of(2, 2, 0, 0, 0, 7, 0, 255).buffer);
+    expect(await ready.promise).toEqual(Uint8Array.of(7, 0, 255));
+    socket.send(JSON.stringify(["push", ["pipeline", 2, ["whoami"], []]]));
+    socket.send(JSON.stringify(["pull", 4]));
+    await vi.waitFor(() => expect(replies).toEqual([4]));
+    drain.resolve();
+    await vi.waitFor(() => expect(replies).toEqual([4, 3]));
+  } finally {
+    drain.resolve();
+    socket.close();
+  }
+});
 
 test("a token in the call: the mind is asked once, with who the token is and never the token, and the first call is pipelined", async () => {
   const stack = stackOf();
@@ -293,13 +340,16 @@ type Lend = {
   holder: { fetch(id: string, steps: [], request: Request, context: string): Promise<unknown> };
 };
 
-function mindOf(lends: Lend[] = [], at?: string) {
+function mindOf(lends: Lend[] = [], at?: string, write?: (bytes: Uint8Array) => Promise<void>) {
   class Files extends RpcTarget {
     async write(path: string, stream: ReadableStream) {
       return `wrote ${path}: ${await new Response(stream).text()}`;
     }
   }
   class Mind extends RpcTarget {
+    write(bytes: Uint8Array) {
+      return write?.(bytes);
+    }
     whoami() {
       return { path: "/" };
     }
@@ -311,7 +361,7 @@ function mindOf(lends: Lend[] = [], at?: string) {
       lends.push({ match, ...row, options, at, holder });
     }
     cd(path: string) {
-      return mindOf(lends, path);
+      return mindOf(lends, path, write);
     }
   }
   return new Mind();
@@ -437,7 +487,12 @@ test("the boundary closes the socket once, however its session ends", async () =
   }
 });
 
-function stackOf(options: { member?: boolean; tokenEndsInMs?: number; metrics?: boolean } = {}) {
+function stackOf(options: {
+  member?: boolean;
+  tokenEndsInMs?: number;
+  metrics?: boolean;
+  write?: (bytes: Uint8Array) => Promise<void>;
+} = {}) {
   const points: MetricPoint[] = [];
   const observed: Parameters<MindTarget["append"]>[] = [];
   const telemetry = {
@@ -563,7 +618,7 @@ function stackOf(options: { member?: boolean; tokenEndsInMs?: number; metrics?: 
     },
     api: async (who: ApiCaller) => {
       apis.push(who);
-      return Object.assign(mindOf(lends), {
+      return Object.assign(mindOf(lends, undefined, options.write), {
         sessionLives: () => true,
         subscribe: () => new Handle(() => void ends.push("handle disposed")),
         // Workers RPC answers a call later, and lets a stub go at once: the mind runs the drop a turn later
@@ -592,6 +647,10 @@ function stackOf(options: { member?: boolean; tokenEndsInMs?: number; metrics?: 
     points,
     observed,
     dial(headers: Record<string, string> = {}, local?: RpcTarget) {
+      const { socket, selected } = this.connect(headers);
+      return { api: newWebSocketRpcSession<ControlPlaneApi>(socket, local), socket, selected };
+    },
+    connect(headers: Record<string, string>) {
       const answer = controlPlaneApiResponse(
         new Request(`${CONTROL_PLANE}/api`, { headers: { upgrade: "websocket", ...headers } }),
         {
@@ -607,7 +666,7 @@ function stackOf(options: { member?: boolean; tokenEndsInMs?: number; metrics?: 
       );
       const socket = (answer as unknown as { webSocket: WebSocket }).webSocket;
       socket.accept();
-      return { api: newWebSocketRpcSession<ControlPlaneApi>(socket, local), socket };
+      return { socket, selected: answer.headers.get("Sec-WebSocket-Protocol") };
     },
   };
 }
