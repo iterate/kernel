@@ -260,9 +260,8 @@ function isNonImportablePackage(content: unknown): boolean {
   }
 }
 
-/** A repo that a birth names with no ref is taken at its origin's `release`, what the origin gives
- *  every other mind, and at its `main` while the origin has no release. */
-const BIRTH_REFS = ["refs/heads/release", "refs/heads/main"];
+/** A repo that a birth names with no ref is taken at its origin's `main`. */
+const BIRTH_REFS = ["refs/heads/main"];
 
 export async function fetchGitTip(origin: string, ref: string | undefined, doFetch: Fetch): Promise<string | null> {
   if (ref && /^[a-f0-9]{40}$/.test(ref)) return ref;

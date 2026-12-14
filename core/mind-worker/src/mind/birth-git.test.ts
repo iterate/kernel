@@ -16,10 +16,10 @@ function originWith(refs: Record<string, string>) {
   return { asked, doFetch };
 }
 
-test("a repo named with no ref is born from its origin's release, and from main while there is none", async () => {
+test("a repo named with no ref is born from its origin's main", async () => {
   const both = originWith({ "refs/heads/main": MAIN, "refs/heads/release": RELEASE, "refs/heads/release-line": "3".repeat(40) });
-  expect(await fetchGitTip("https://git.example.com/repos/stdlib", undefined, both.doFetch)).toBe(RELEASE);
-  expect(both.asked).toEqual(["refs/heads/release", "refs/heads/main"]);
+  expect(await fetchGitTip("https://git.example.com/repos/stdlib", undefined, both.doFetch)).toBe(MAIN);
+  expect(both.asked).toEqual(["refs/heads/main"]);
 
   const mainOnly = originWith({ "refs/heads/main": MAIN });
   expect(await fetchGitTip("https://git.example.com/repos/stdlib", undefined, mainOnly.doFetch)).toBe(MAIN);
