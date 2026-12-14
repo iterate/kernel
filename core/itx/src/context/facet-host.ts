@@ -17,7 +17,12 @@ import {
 } from "iterate/expression";
 import type { FacetProps } from "iterate/sdk";
 import type { ContextActivity, FacetSpec, WorkerSource } from "iterate/api";
-import { failureKind, isPlatformFailureKind } from "iterate/platform-retry";
+import {
+  failureKind,
+  isPlatformFailureKind,
+  RETRY_AFTER_MS,
+  unavailableError,
+} from "iterate/platform-retry";
 import type { Caller } from "../caller.ts";
 import { deepestCause, requestCausedBy, type Cause } from "../cause.ts";
 import { resendableRequest } from "../request-body.ts";
@@ -34,6 +39,7 @@ import {
   firstPartyFacetClassOf,
 } from "../first-party-facets.ts";
 import { itxLoader } from "../host.ts";
+import type { Metrics } from "../metrics.ts";
 import type { Stream } from "../stream/stream.ts";
 import { CONTEXT_ACTIVITIES_FACET } from "./context-activity-stack.ts";
 import {
@@ -44,6 +50,7 @@ import {
 } from "./dispatch.ts";
 import {
   assertFacetSourceWithinCeiling,
+  isWorkerModules,
   loadedIdentityChanges,
   keyScopeFor,
   namedWorkerLoad,
@@ -68,6 +75,8 @@ const isFacetStartPlatformFailure = (error: unknown): error is Error =>
 const FACET_CALL_WATCHDOG_MS = 60_000;
 // Workaround: start facets at birth so a stopped facet does not reset the DO on the next commit (probe: facet-abort-storage-reset.js).
 const FACET_START_WATCHDOG_MS = 10_000;
+const FACET_ACTIVATION_WATCHDOG_MS = 2_000;
+type StorageGuard = { retryAt: number; opening?: Promise<boolean> };
 const KEPT_MODULES_MAX_BYTES = 1_800_000;
 type FacetClaim = { at: number; cause?: Cause };
 
@@ -111,6 +120,7 @@ type FacetHostDeps = {
   keyScopeOf: KeyScopeOf;
   resolveItxExpression: (expression: ItxExpressionInput) => ItxExpression[];
   stream: Stream;
+  metrics: Metrics;
   reconcileAlarm: () => void;
   loadedFacetMaterialized: () => void;
   deliveriesQueuedFor: (name: string) => Promise<unknown>;
@@ -169,6 +179,7 @@ const FACET_INTERNAL_METHODS: ReadonlySet<string> = new Set([
 
 export class FacetHost {
   readonly #deps: FacetHostDeps;
+  readonly #guards = new Map<string, StorageGuard>();
   readonly #liveFacetNames = new Set<string>();
   readonly #pinnedFacets = new Set<string>();
   readonly #openedGenerations = new WeakSet<FacetGeneration>();
@@ -433,6 +444,18 @@ export class FacetHost {
     };
   }
 
+  // Workerd needs the facet's storage started before the parent commits. A keyed
+  // producer can call back into the parent, which cannot answer under the birth
+  // lock. Only substitute for a container already being reset, never a live one.
+  async #guardStorage(name: string, guard: StorageGuard): Promise<void> {
+    const { FacetStorageGuard } = this.#deps.ctx.exports as unknown as {
+      FacetStorageGuard(options: object): DurableObjectClass;
+    };
+    this.#guards.set(name, guard);
+    const stub = this.#deps.ctx.facets.get(name, () => ({ class: FacetStorageGuard({}) }));
+    await (stub as unknown as { ping(): Promise<void> }).ping();
+  }
+
   async #start(
     name: string,
     why: string,
@@ -450,6 +473,17 @@ export class FacetHost {
       const facetStartupMemo = firstPartyClassName
         ? undefined
         : this.#facetStartupMemoFor(name, undefined);
+      if (
+        (why === "birth" || why === "quiet") &&
+        this.#deps.path.startsWith("/agents/") &&
+        !this.#facetClaims.has(name) &&
+        facetStartupMemo?.cacheKey &&
+        !isWorkerModules(facetStartupMemo.source) &&
+        "FacetStorageGuard" in this.#deps.ctx.exports
+      ) {
+        await this.#guardStorage(name, { retryAt: 0 });
+        return;
+      }
       const started = await this.#materialize(name, firstPartyClassName, facetStartupMemo, {
         platformStart: true,
       });
@@ -801,7 +835,11 @@ export class FacetHost {
       const materialized = await this.#materialize(name, firstPartyClassName, facetStartupMemo, {
         platformStart: false,
       }).catch((error: unknown) => {
-        if (errorCode(error) === "INVALID_INPUT" && !this.#materializedThisIncarnation.has(name))
+        if (
+          errorCode(error) === "INVALID_INPUT" &&
+          !this.#guards.has(name) &&
+          !this.#materializedThisIncarnation.has(name)
+        )
           this.#forgetRan(name);
         throw error;
       });
@@ -949,6 +987,58 @@ export class FacetHost {
     );
   }
 
+  // Resolve all source RPCs before entering this section, but mint the loader
+  // stub *inside* it. A getCode callback created in the previous turn cannot
+  // run while open() holds the input lock. Return failures across the lock:
+  // throwing from blockConcurrencyWhile resets the entire context.
+  async #activate(
+    name: string,
+    guard: StorageGuard,
+    memo: FacetSpec,
+    loaderId: string,
+    bind: () => MaterializedFacet,
+    preparingAt: number,
+  ): Promise<boolean> {
+    const swappingAt = Date.now();
+    const started = await this.#deps.ctx.blockConcurrencyWhile(() =>
+      this.#betweenStopsAndStarts(async () => {
+        if (this.#guards.get(name) !== guard || this.#facetStartupMemoByName.get(name) !== memo)
+          return false;
+        this.#abortFacetIfRunning(name, "activate guarded facet");
+        this.#guards.set(name, guard);
+        try {
+          const real = bind();
+          await withTimeout(real.openCapabilities!(), FACET_ACTIVATION_WATCHDOG_MS, "facet open");
+          this.#guards.delete(name);
+          this.#openedGenerations.add(real.generation);
+          this.#loaderIdByName.set(name, loaderId);
+          return true;
+        } catch (error) {
+          this.#abortFacetIfRunning(name, "failed facet activation");
+          guard.retryAt = Date.now() + RETRY_AFTER_MS.overloaded;
+          try {
+            await withTimeout(
+              this.#guardStorage(name, guard),
+              FACET_ACTIVATION_WATCHDOG_MS,
+              "restore guard",
+            );
+          } catch (guardError) {
+            reportIssue("iterate-context.guard", guardError, { name, path: this.#deps.path });
+          }
+          reportIssue("iterate-context.activate", error, { name, path: this.#deps.path });
+          return false;
+        }
+      }),
+    );
+    guard.opening = undefined;
+    this.#deps.metrics(
+      "facet.activation_ms",
+      [swappingAt - preparingAt, Date.now() - swappingAt, Number(started)],
+      name.slice(0, 100),
+    );
+    return started;
+  }
+
   async #materialize(
     name: string,
     firstPartyClassName: string | undefined,
@@ -980,6 +1070,11 @@ export class FacetHost {
       mintClass = () => exportsOf[firstPartyClassName]!({ props: propsAtStart() });
     } else {
       const memo = facetStartupMemo!;
+      const guard = this.#guards.get(name);
+      const preparingAt = guard ? Date.now() : 0;
+      const unavailable = () =>
+        unavailableError("overloaded", `facet "${name}" failed to activate`);
+      if (guard && guard.retryAt > preparingAt) throw unavailable();
       const resolved = await this.#workerOf(name, memo).then(
         (worker) => ({ worker }),
         (error: unknown) => ({ error }),
@@ -998,22 +1093,25 @@ export class FacetHost {
         const { worker } = resolved;
         sharedFacet = memo.shared === true && worker.vouched === true;
         let preparedLoaderId: string | undefined;
-        const { loaderId, load, retire } = await itxLoader(`facet "${name}"`).prepareConfinedWorker(
-          {
-            iterateContextName: this.#deps.iterateContextName,
-            vouched: worker.vouched,
-            recoveryOwner: this.#deps.itxEntrypoint(false),
-            source: worker.source,
-            cacheKey: worker.cacheKey,
-            keyScope: worker.keyScope,
-            mainModule: memo.mainModule,
-            moduleIdentity: worker.moduleIdentity,
-            invoke: worker.invoke,
-            kept: this.#keptModulesOf(name, memo, () => preparedLoaderId),
-            where: `facet "${name}"`,
-          },
-        );
+        const loader = itxLoader(`facet "${name}"`);
+        const { loaderId, load, retire, prepareCode } = await loader.prepareConfinedWorker({
+          iterateContextName: this.#deps.iterateContextName,
+          vouched: worker.vouched,
+          recoveryOwner: this.#deps.itxEntrypoint(false),
+          source: worker.source,
+          cacheKey: worker.cacheKey,
+          keyScope: worker.keyScope,
+          mainModule: memo.mainModule,
+          moduleIdentity: worker.moduleIdentity,
+          invoke: worker.invoke,
+          kept: this.#keptModulesOf(name, memo, () => preparedLoaderId),
+          where: `facet "${name}"`,
+        });
         preparedLoaderId = loaderId;
+        if (guard && this.#guards.get(name) === guard) {
+          if (!prepareCode) throw unavailable();
+          await prepareCode();
+        }
         codeId = JSON.stringify([this.#deps.deployId, loaderId, memo.className]);
         if (this.#facetStartupMemoByName.get(name) !== memo)
           throw codedError(
@@ -1027,6 +1125,27 @@ export class FacetHost {
             });
           this.#namedWorkerInstalled.set(name, worker.started);
         }
+        mintClass = () =>
+          load().getDurableObjectClass("Stateful", {
+            props: { ...propsAtStart(), export: memo.className },
+          });
+        retireLoadedIdentity = retire;
+        if (guard && this.#guards.get(name) === guard) {
+          if (guard.retryAt > Date.now()) throw unavailable();
+          guard.opening ??= this.#activate(
+            name,
+            guard,
+            memo,
+            loaderId,
+            () => this.#bind(name, memo, mintClass, sharedFacet, loaderId, retire),
+            preparingAt,
+          );
+          if (!(await guard.opening)) throw unavailable();
+        }
+        if (this.#facetStartupMemoByName.get(name) !== memo)
+          throw codedError("NO_FACET", `facet "${name}" was reconfigured while activating`);
+        if (this.#guards.has(name))
+          return this.#materialize(name, firstPartyClassName, facetStartupMemo, { platformStart });
         // workerd hands back the same facet container on every `facets.get`, even one whose startup
         // rejected; only an abort clears it. The row is written once the facet started under the new identity.
         const recordedLoaderId = this.#row<string>(`facet:${name}:loader-id`);
@@ -1078,13 +1197,28 @@ export class FacetHost {
           }
           materializedLoaderId = loaderId;
         }
-        mintClass = () =>
-          load().getDurableObjectClass("Stateful", {
-            props: { ...propsAtStart(), export: memo.className },
-          });
-        retireLoadedIdentity = retire;
       }
     }
+    const bound = this.#bind(
+      name,
+      facetStartupMemo,
+      mintClass,
+      sharedFacet,
+      materializedLoaderId,
+      retireLoadedIdentity,
+    );
+    if (!firstPartyClassName && !platformStart) this.#deps.loadedFacetMaterialized();
+    return { ...bound, recordLoadedIdentity };
+  }
+
+  #bind(
+    name: string,
+    facetStartupMemo: FacetSpec | undefined,
+    mintClass: () => DurableObjectClass,
+    sharedFacet: boolean,
+    materializedLoaderId?: string,
+    retireLoadedIdentity?: () => void,
+  ): MaterializedFacet {
     // A cold facet's class is minted before `facets.get`, so a loader that refuses leaves no container
     // behind: a startup callback that throws leaves workerd's container broken until an abort.
     let startupClass = mintClass;
@@ -1104,8 +1238,7 @@ export class FacetHost {
     });
     this.#liveFacetNames.add(name);
     this.#materializedThisIncarnation.add(name);
-    if (!firstPartyClassName && !platformStart) this.#deps.loadedFacetMaterialized();
-    const openCapabilities = firstPartyClassName
+    const openCapabilities = !facetStartupMemo
       ? undefined
       : async () => {
           const opener = facet as unknown as {
@@ -1116,7 +1249,7 @@ export class FacetHost {
             ...(sharedFacet ? [this.#deps.itxEntrypoint(true, name)] : []),
           );
         };
-    const openAndCall = firstPartyClassName
+    const openAndCall = !facetStartupMemo
       ? undefined
       : async (
           cause: unknown,
@@ -1161,7 +1294,6 @@ export class FacetHost {
       retireLoadedIdentity,
       startupFailed: () => startupFailed,
       generation: this.#facetGeneration(name),
-      recordLoadedIdentity,
       loaderId: materializedLoaderId,
       openCapabilities,
       openAndCall,
@@ -1374,6 +1506,7 @@ export class FacetHost {
   ): void {
     const generation = this.#facetGeneration(name);
     if (expectedGeneration && expectedGeneration !== generation) return;
+    this.#guards.delete(name);
     this.#liveFacetNames.delete(name);
     this.#pinnedFacets.delete(name);
     try {
@@ -1426,6 +1559,7 @@ export class FacetHost {
     this.#facetStartupMemoByName.delete(name);
     this.#loaderIdByName.delete(name);
     this.#ranThisIncarnation.delete(name);
+    this.#guards.delete(name);
     this.#liveFacetNames.delete(name);
     this.#pinnedFacets.delete(name);
   }
