@@ -21,7 +21,6 @@ npx iterate use-my-computer --name myComputer
 npx iterate tunnel 5173 --name blog       # a local port on blog.<address>
 npx iterate provide ./whatsapp.ts         # a local file's functions as itx.whatsapp
 iterate daemon install                    # from a fixed release, after configuring host.json
-npx iterate chatgpt connect example.com   # a ChatGPT plan pays for the mind's Responses requests
 npx iterate git setup git.example.com     # plain git at the mind's git host, with this computer's sign-in
 npx iterate logout
 npx iterate fs read ./notes.md            # a file's bytes on stdout; also write, stat, lstat, ls, mkdir, mv, rm
@@ -761,19 +760,6 @@ await daemon.closed;
 Acquire a fresh root for each operation. The daemon re-lends registered targets on each authenticated connection, including renewal. A provider module’s default export runs again with the new root. A dropped socket can interrupt a call. Inspect its effect before retrying. The newest lend wins for the same mind, context and name. Disposing the handle or closing the local client ends the lend. A supervised client exits when the local daemon goes away.
 
 The loopback WebSocket rejects browser origins and requires the random token in `iterate/daemon.json` (mode 0600). Anyone able to read this file can act as the signed-in user on **every configured mind** and control the supervised processes. Keep it private. Use standalone `iterate provide --key` for an independently authorized bridge.
-
-## A ChatGPT plan
-
-`chatgpt connect [address]` lets a person's ChatGPT plan pay for the mind's Responses API
-requests, with OpenAI's
-[Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source). It needs a
-personal Plus or Pro account. The sign-in must end at `http://127.0.0.1:1455/auth/callback` on the
-computer the browser runs on, so the CLI listens there, opens OpenAI's consent page, and gives the
-code to the mind. One `itx.run` script in the mind trades the code for tokens and keeps them
-in `/secrets/chatgpt`, pinned to OpenAI's origins, and the secret refreshes itself. The tokens never
-reach this computer. A Codex sign-in uses the same port: close it first. Without a sign-in to the
-mind, the command runs `iterate login` first. Then it sends one test request on the plan, unless
-`--no-test`. A new sign-in replaces the plan that the mind had.
 
 ## Profiles
 

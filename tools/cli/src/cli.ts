@@ -25,7 +25,6 @@ import {
   connectMind,
   discoveredMind,
   mindToken,
-  openForSignIn,
   signInToMind,
 } from "./node.ts";
 import {
@@ -35,7 +34,6 @@ import {
   ownSandboxOf,
 } from "iterate/mind-api";
 import { MCP_CLIENTS, type McpClient, mcpAddArgvOf } from "./mcp-clients.ts";
-import { connectChatgpt } from "./chatgpt.ts";
 import { isCodingAgent } from "./coding-agent.ts";
 import {
   endKeptSignIn,
@@ -267,8 +265,7 @@ export const loginArgvOf = (argv: string[]): string[] =>
     : argv;
 
 /** `iterate login`: sign in to the mind at `address` (as `addressOf` read it from what a person
- *  typed), check who that is, and make it the profile's mind. `chatgpt connect` signs in by this
- *  too. */
+ *  typed), check who that is, and make it the profile's mind. */
 const login = async (input: {
   address: string;
   device?: boolean;
@@ -1002,49 +999,6 @@ const launcherProcedures = {
     codex: mcpCommand("codex"),
     grok: mcpCommand("grok"),
     agy: mcpCommand("agy"),
-  },
-  chatgpt: {
-    connect: os
-      .input(
-        z.object({
-          address: z
-            .string()
-            .optional()
-            .meta({ positional: true })
-            .describe(
-              "The mind's address, e.g. example.com (default: the profile's)",
-            ),
-          test: z
-            .boolean()
-            .default(true)
-            .meta({ negatable: true })
-            .describe(
-              "Send one Responses request on the plan after the sign-in",
-            ),
-        }),
-      )
-      .meta({
-        description:
-          "Connect a personal ChatGPT Plus or Pro plan to the mind: sign in with ChatGPT in this computer's browser, on 127.0.0.1:1455; the mind gets the tokens and keeps them",
-      })
-      .handler(async ({ input }) => {
-        const address = await resolveMind(input.address);
-        // a first-time user runs this one command: no sign-in here is `iterate login` first
-        if (
-          !process.env.ITERATE_MIND_TOKEN?.trim() &&
-          !readSession(mindApiUrlOf(address))
-        )
-          console.error((await login({ address })).message);
-        using connection = await connect(address);
-        return await connectChatgpt({
-          itx: connection.itx,
-          address: connection.address,
-          test: input.test,
-          print: (line) => console.error(line),
-          openBrowser: (url) =>
-            openForSignIn(url, (line) => console.error(line)),
-        });
-      }),
   },
   useMyComputer: os
     .input(
