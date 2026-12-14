@@ -11,6 +11,8 @@ test.each(["darwin", "linux"] as const)("install, upgrade, remove on %s", async 
   const calls: string[][] = [];
   const exec = (tool: string, args: string[]) => {
     calls.push([tool, ...args]);
+    if (args[0] === "bootout" && calls.length === 1)
+      throw new Error("Boot-out failed: 113: Could not find specified service");
   };
   const options = { home, platform, xdg, exec, command: ["/usr/bin/node", "/opt/v1/iterate"] };
   try {

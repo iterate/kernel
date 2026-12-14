@@ -264,9 +264,10 @@ export class Supervisor {
       const failed = e.job ? !!error : end - started < stableMs;
       e.failures = failed ? e.failures + 1 : 0;
       if (!e.stopped && !this.closed) {
-        if (!e.job || (error && (scheduleFromResult || every || e.spec.onWake || e.spec.onStart)))
-          at = end + Math.min(backoffMaxMs, backoffBaseMs * 2 ** Math.max(0, e.failures - 1));
-        else if (every && !scheduleFromResult) at = end + parseDuration(every)!;
+        if (!e.job || (error && (scheduleFromResult || every || e.spec.onWake || e.spec.onStart))) {
+          const backoff = Math.min(backoffMaxMs, backoffBaseMs * 2 ** Math.max(0, e.failures - 1));
+          at = end + Math.max(backoff, every ? parseDuration(every)! : 0);
+        } else if (every && !scheduleFromResult) at = end + parseDuration(every)!;
         if (at !== null) this.schedule(e, at);
         if (error) log(Buffer.from(`\n${e.lastExit} ${error}\n`));
       }

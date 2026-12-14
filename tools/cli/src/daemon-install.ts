@@ -86,7 +86,7 @@ async function manage(
     try {
       exec("launchctl", ["bootout", domain + "/" + LABEL]);
     } catch (error) {
-      if (!/not find service|no such process/i.test(String(error))) throw error;
+      if (!/not find (specified )?service|no such process/i.test(String(error))) throw error;
     }
     if (install) {
       exec("launchctl", ["enable", domain + "/" + LABEL]);
