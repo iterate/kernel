@@ -181,7 +181,39 @@ export default {
 };`);
   expect(result).toMatchObject({
     identical: true, ttl: 5000, length: 80, same: true, other: 80,
-    writes: [["single", 2, 3, expect.any(Number), expect.any(Number), 0]],
+    writes: [["single", 2, 3, expect.any(Number), expect.any(Number), 0, -1]],
+  });
+});
+
+test("a Durable Object records its write observation on the same root point", async () => {
+  const result = await runWorker(`
+import { DurableObject } from "cloudflare:workers";
+import { contextReach } from "../itx/src/context/stateless-context.ts";
+import { defineItxHost } from "../itx/src/host.ts";
+const writes = [];
+defineItxHost({metrics: {writeDataPoint({blobs, doubles}) {
+  writes.push([blobs[0], doubles.length, doubles[11], doubles[17] >= 0]);
+}}});
+export class Owner extends DurableObject {
+  async rulesSnapshot() {
+    await new Promise(r => setTimeout(r, 40));
+    return {version: 'current', rules: [], routing: {fetchRoutes: {}, ingressTarget: null}};
+  }
+  async test() {
+    const reach = contextReach({ namespace: this.env.OWNER, ctx: this.ctx });
+    this.ctx.storage.kv.put('waking', 1);
+    const ready = await Promise.all([reach.snapshotOf('/'), reach.snapshotOf('/')]);
+    return { versions: ready.map(x => x.version), writes };
+  }
+}
+export default {
+  async fetch(req, env) {
+    return Response.json(await env.OWNER.getByName('caller').test());
+  }
+};`);
+  expect(result).toEqual({
+    versions: ["current", "current"],
+    writes: [["rule_snapshot.root_ms", 18, 1, true]],
   });
 });
 

@@ -51,16 +51,20 @@ export function contextReach(args: {
       ifVersion,
       plain ? undefined : ROOT_TABLE_FORMAT,
     ) as unknown as Promise<RulesSnapshotAnswer>;
+  const { ctx } = args;
+  if ("storage" in ctx) readRoot.syncWrites = () => ctx.storage.sync();
   const read = (path: string) =>
     path === "/"
       ? readRoot
       : (ifVersion?: string) =>
           stubOf(path).rulesSnapshot(ifVersion) as unknown as Promise<RulesSnapshotAnswer>;
   const keepAlive = (reading: Promise<unknown>) => args.ctx.waitUntil(reading);
-  const measureRoot = (name: string, values: number[], outcome: string) => {
+  const measureRoot = (name: string, values: number[], outcome: string, writeMs: number) => {
     const source = args.rootReader ?? ("blockConcurrencyWhile" in args.ctx ? "object" : "rpc");
     const age = Date.now() - firstReach.get(args.ctx)!;
     values.splice(11, 0, reader[source], age);
+    // Column 18. -1 absent, -2 still pending at finish, -3 failed.
+    values.push(writeMs);
     metrics(itxHost().metrics, "/")(name, values, outcome);
   };
   const snapshotOf = (path: string) =>

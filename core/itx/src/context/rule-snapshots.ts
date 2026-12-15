@@ -64,8 +64,11 @@ type SnapshotRead = {
   root?: ReturnType<typeof rootRead>;
 };
 
-type Read = (ifVersion: string | undefined, plain?: true) => Promise<RulesSnapshotAnswer>;
-type RootMeasure = (name: string, values: number[], outcome: string) => void;
+type Read = {
+  (ifVersion: string | undefined, plain?: true): Promise<RulesSnapshotAnswer>;
+  syncWrites?: () => Promise<void>;
+};
+type RootMeasure = (name: string, values: number[], outcome: string, writeMs: number) => void;
 const rootStart = { cold: 1, expired: 2, renewal: 3, prediction: 4, reread: 5, worker: 6 } as const;
 // Leave room for the observed two-second dispatch stall. A busy worker
 // still waits over half of the five-second lease before starting a renewal.
@@ -271,6 +274,7 @@ export class RuleSnapshotCache {
             background ?? (rootDeadline !== undefined ? "reread" : held ? "expired" : "cold"),
             (allowSend) => this.#slowRoot(held, allowSend),
             measure,
+            read.syncWrites,
           )
         : undefined;
     const answer = retryPlatformFailures<RulesSnapshotAnswer | { reuse: RuleSnapshot } | undefined>(
@@ -351,6 +355,7 @@ function rootRead(
   reason: keyof typeof rootStart,
   slow: (allowSend: boolean) => RuleSnapshot | "send" | "limited" | undefined,
   measure?: RootMeasure,
+  syncWrites?: () => Promise<void>,
 ) {
   const reread = reason === "reread";
   const pending = new Set<Promise<RulesSnapshotAnswer>>();
@@ -364,6 +369,23 @@ function rootRead(
   let plainBytes = -1;
   let packedBytes = -1;
   let badReply = false;
+  let writeMs = -1;
+
+  // Workers can hold outbound RPC until previous writes are durable. Observe
+  // the first send's pending writes once, even with multiple readers/hedges.
+  // The callback also includes scheduling delay. Never await or retry it.
+  function observeWrites() {
+    if (!syncWrites || !measure) return;
+    writeMs = -2;
+    try {
+      void syncWrites().then(
+        () => { writeMs = Math.max(0, Date.now() - started); },
+        () => { writeMs = -3; },
+      );
+    } catch {
+      writeMs = -3;
+    }
+  }
   let attempts = 0;
   let hedgeAt: number | undefined;
   let winner = "single";
@@ -381,6 +403,7 @@ function rootRead(
       // must never discard an independent valid result or request stale data.
       rpc = send(number === 2 || badReply);
       pending.add(rpc);
+      if (number === 1) observeWrites();
       const wire = copyAnswer(await rpc);
       let answered = wire;
       if (wire.packed && inTime()) {
@@ -506,20 +529,21 @@ function rootRead(
         ms, attempts, hedgeMs, Number(blocking), waitMs,
         rootStart[reason], started, handlerAt, Math.max(lateBy, now - checkDue),
         winningCall, winningSendMs, body, plainBytes, packedBytes, Number(badReply),
-      ], outcome);
+      ], outcome, writeMs);
       if (outcome === "deadline")
         console.warn({
           event: "rule-snapshot.platform-failure-read-deadline",
           name: "rulesSnapshot",
           context: "/",
           waitedMs: blocking ? waitMs : ms,
+          writeMs,
           attempts,
           blocking,
         });
       if (hedgeAt !== undefined)
         console.info({
           event: "rule-snapshot.root-hedged",
-          ms, hedgeMs, outcome, blocking, attempts, waitMs,
+          ms, hedgeMs, outcome, blocking, attempts, waitMs, writeMs,
         });
     },
   };

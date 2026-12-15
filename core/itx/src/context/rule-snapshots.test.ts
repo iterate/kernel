@@ -51,6 +51,50 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+test("a delayed write observer runs once across coalescing, hedges and the completed hit", async () => {
+  const cache = new RuleSnapshotCache();
+  const scope = {};
+  const pending = Promise.withResolvers<void>();
+  const calls = [rpc(), rpc()];
+  const syncWrites = vi.fn(() => pending.promise);
+  let sends = 0;
+  const read = Object.assign(() => calls[sends++]!.promise, { syncWrites });
+  const timing: number[] = [];
+  const get = () => cache.get("/", scope, read, undefined, (_, __, ___, ms) => timing.push(ms));
+  const results = Promise.all([get(), get()]);
+  await vi.advanceTimersByTimeAsync(375);
+  expect(sends).toBe(2);
+  pending.resolve();
+  await vi.advanceTimersByTimeAsync(75);
+  calls[1]!.resolve(table());
+  await results;
+  await get();
+  expect(timing).toEqual([375]);
+  expect(syncWrites).toHaveBeenCalledTimes(1);
+  calls[0]!.resolve(table("stale"));
+});
+
+test.each(["pending", "reject", "throw", "absent"])(
+  "a %s write observer cannot delay or fail a read",
+  async (mode) => {
+    const cache = new RuleSnapshotCache();
+    const scope = {};
+    const pending = Promise.withResolvers<void>();
+    const read = Object.assign(async () => table(), mode === "absent" ? {} : {
+      syncWrites: () => {
+        if (mode === "throw") throw new Error("observer");
+        if (mode === "reject") return Promise.reject(new Error("observer"));
+        return pending.promise;
+      },
+    });
+    const timing: number[] = [];
+    const result = await cache.get("/", scope, read, undefined, (_, __, ___, ms) => timing.push(ms));
+    expect(result.version).toBe("first");
+    expect(timing).toEqual([mode === "absent" ? -1 : mode === "pending" ? -2 : -3]);
+    pending.resolve();
+  },
+);
+
 test("a busy named worker warms its root table before expiry without renewing the worker", async () => {
   const { cache, workerHit, get, read, behind, calls, timing, measure } = fixture();
   const start = Date.now();
