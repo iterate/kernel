@@ -142,6 +142,55 @@ export default {
   15_000,
 );
 
+test("a predicted crossing cannot spend the foreground deadline before demand", async () => {
+  const result = await runWorker(`
+import { DurableObject } from "cloudflare:workers";
+import { contextReach } from "../itx/src/context/stateless-context.ts";
+import { defineItxHost } from "../itx/src/host.ts";
+const writes = [];
+defineItxHost({metrics: {writeDataPoint({blobs, doubles}) {
+  writes.push([blobs[2], doubles[1], doubles[3], doubles[4]]);
+}}});
+export class Owner extends DurableObject {
+  calls = 0;
+  restored = false;
+  pending = Promise.withResolvers();
+  async rulesSnapshot() {
+    this.calls++;
+    const blocked = !this.restored;
+    if (blocked) await this.pending.promise;
+    return {version: blocked ? "old" : "current", rules: [],
+      routing: {fetchRoutes: {}, ingressTarget: null}};
+  }
+  restore() { this.restored = true; return this.calls; }
+  release() { this.pending.resolve(); return this.calls; }
+}
+export default {
+  async fetch(req, env, ctx) {
+    const reach = contextReach({namespace: env.OWNER, ctx});
+    const stub = env.OWNER.getByName("/");
+    reach.snapshotAhead("/");
+    reach.snapshotAhead("/");
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    const before = await stub.restore();
+    const at = Date.now();
+    const versions = await Promise.all([reach.snapshotOf("/"), reach.snapshotOf("/")]);
+    const elapsed = Date.now() - at;
+    const calls = await stub.release();
+    versions.push(await reach.snapshotOf("/"));
+    return Response.json({before, calls, elapsed, versions: versions.map(v => v.version), writes});
+  }
+};`);
+  expect(result).toMatchObject({
+    before: 2, calls: 3, versions: ["current", "current", "current"],
+    writes: [
+      ["renewal-timeout", 2, 1, expect.any(Number)],
+      ["reread", 1, 1, expect.any(Number)],
+    ],
+  });
+  expect(result.elapsed).toBeLessThan(1_000);
+}, 15_000);
+
 test("a stalled root RPC does not hold up its readers or overwrite its replacement", async () => {
   const result = await stalledReads(1, 1_600, 1_700);
   expect(result).toMatchObject({

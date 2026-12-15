@@ -30,7 +30,8 @@ function fixture(path = "/") {
   });
   const behind: Promise<unknown>[] = [];
   const get = (owner = scope) => cache.get(path, owner, read, (p) => behind.push(p), measure);
-  return { cache, get, read, measure, behind, calls };
+  const prefetch = () => cache.prefetchRoot(scope, read, (p) => behind.push(p), measure);
+  return { cache, get, prefetch, read, measure, behind, calls };
 }
 
 beforeEach(() => {
@@ -579,6 +580,85 @@ test("a background stall cannot consume the foreground wait before a caller need
   );
   expect(measure).toHaveBeenLastCalledWith("rule_snapshot.root_ms", [2_499, 1, -1, 1, 2_999], "reread");
   expect(vi.getTimerCount()).toBe(0);
+});
+
+test("unused root predictions share two calls and report no foreground wait", async () => {
+  const { prefetch, behind, calls, measure, cache } = fixture();
+  prefetch();
+  prefetch();
+  await vi.advanceTimersByTimeAsync(3_000);
+  await Promise.all(behind);
+  expect(behind).toHaveLength(1);
+  expect(calls).toHaveLength(2);
+  expect(measure).toHaveBeenCalledExactlyOnceWith(
+    "rule_snapshot.root_ms", [3_000, 2, 2_650, 0, -1], "deadline",
+  );
+  for (const call of calls) {
+    expect(call.dispose).toHaveBeenCalledTimes(1);
+    call.resolve(table("late"));
+  }
+  await vi.advanceTimersByTimeAsync(1);
+  expect(cache.held("/")).toBeUndefined();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("two late callers can recover from a stuck prediction on one fresh call", async () => {
+  const { prefetch, get, behind, calls, measure, cache } = fixture();
+  prefetch();
+  await vi.advanceTimersByTimeAsync(2_800);
+  const a = get();
+  const b = get();
+  await vi.advanceTimersByTimeAsync(200);
+  await Promise.all(behind);
+  expect(calls).toHaveLength(3);
+  await vi.advanceTimersByTimeAsync(15);
+  calls[2]!.resolve(table("current"));
+  expect((await a).version).toBe("current");
+  expect(await b).toBe(await a);
+  expect(measure.mock.calls).toEqual([
+    ["rule_snapshot.root_ms", [3_000, 2, 2_650, 1, 200], "renewal-timeout"],
+    ["rule_snapshot.root_ms", [15, 1, -1, 1, 215], "reread"],
+  ]);
+  calls[0]!.resolve(table("stale"));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(cache.held("/")).toBe(await a);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("prefetch respects live leases, conditional versions and refused replies", async () => {
+  const { prefetch, get, behind, read, calls, cache } = fixture();
+  cache.put("/", table("known"), Date.now());
+  prefetch();
+  expect(calls).toHaveLength(0);
+  await vi.advanceTimersByTimeAsync(SNAPSHOT_TTL_MS / 2);
+  prefetch();
+  expect((await get()).version).toBe("known");
+  expect(read).toHaveBeenCalledExactlyOnceWith("known");
+  calls[0]!.resolve({ version: "known" });
+  await Promise.all(behind);
+  await vi.advanceTimersByTimeAsync(SNAPSHOT_TTL_MS);
+  prefetch();
+  const waiting = get().catch((error: unknown) => error);
+  expect(read).toHaveBeenLastCalledWith("known");
+  calls[1]!.reject(codedError("FORBIDDEN", "denied"));
+  expect(await waiting).toMatchObject({ code: "FORBIDDEN" });
+  await Promise.all(behind);
+  expect(calls).toHaveLength(2);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a prefetch does not take over a foreground read or extend its deadline", async () => {
+  const { get, prefetch, calls, behind, measure } = fixture();
+  const demand = get().catch((e: unknown) => e);
+  await vi.advanceTimersByTimeAsync(2_900);
+  prefetch();
+  expect(behind).toHaveLength(0);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(await demand).toMatchObject({ code: "UNAVAILABLE" });
+  expect(calls).toHaveLength(3);
+  expect(measure).toHaveBeenCalledExactlyOnceWith(
+    "rule_snapshot.root_ms", [3_000, 3, 2_650, 1, 3_000], "deadline",
+  );
 });
 
 test("a late join on a background stall gets one shared foreground deadline", async () => {

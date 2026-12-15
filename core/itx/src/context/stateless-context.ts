@@ -38,16 +38,13 @@ export function contextReach(args: {
     });
   const loadedCodeAt = (path: string, cause: Cause | undefined) => (call: ItxExpression) =>
     resolverAt(path, cause, true).invoke(call);
+  // workerd wraps the answer in an RPC type. Each attempt gets a fresh stub.
+  const read = (path: string) => (ifVersion?: string) =>
+    stubOf(path).rulesSnapshot(ifVersion) as unknown as Promise<RulesSnapshotAnswer>;
+  const keepAlive = (reading: Promise<unknown>) => args.ctx.waitUntil(reading);
+  const rootMetrics = () => metrics(itxHost().metrics, "/");
   const snapshotOf = (path: string) =>
-    ruleSnapshots.get(
-      nameOf(path),
-      args.ctx,
-      // workerd's RPC types wrap the `RulesSnapshotAnswer` in a type that no longer matches.
-      (ifVersion) =>
-        stubOf(path).rulesSnapshot(ifVersion) as unknown as Promise<RulesSnapshotAnswer>,
-      (reading) => args.ctx.waitUntil(reading),
-      path === "/" ? metrics(itxHost().metrics, "/") : undefined,
-    );
+    ruleSnapshots.get(nameOf(path), args.ctx, read(path), keepAlive, path === "/" ? rootMetrics() : undefined);
   return {
     contextOf,
     loadedCodeAt,
@@ -55,8 +52,10 @@ export function contextReach(args: {
       args.ctx.waitUntil(stubOf(path).recordLoopLimit(cause, message)),
     snapshotOf,
     heldSnapshotOf: (path: string) => ruleSnapshots.held(nameOf(path)),
-    snapshotAhead: (path: string) =>
-      args.ctx.waitUntil(snapshotOf(path).catch(() => undefined)),
+    snapshotAhead: (path: string) => {
+      if (path === "/") ruleSnapshots.prefetchRoot(args.ctx, read(path), keepAlive, rootMetrics());
+      else keepAlive(snapshotOf(path).catch(() => undefined));
+    },
     located: (path: string, expression: ItxExpression, callArgs: unknown[], caller: Caller) => {
       const sentAt = Date.now();
       return callContext(

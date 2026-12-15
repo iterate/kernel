@@ -100,6 +100,42 @@ export class RuleSnapshotCache {
     this.#keep(name, structuredClone(answered), this.#held.get(name), readAt);
   }
 
+  #readsFor(scope: object) {
+    let reads = this.#reading.get(scope);
+    if (!reads) this.#reading.set(scope, (reads = new Map()));
+    return reads;
+  }
+
+  // A previous traversal suggests that the next one might need the root.
+  // Only get() can start the shared foreground clock or spend the last send.
+  prefetchRoot(
+    scope: object,
+    read: Read,
+    keepAlive: (reading: Promise<unknown>) => void,
+    measure?: Metrics,
+  ): void {
+    this.#background("/", this.#readsFor(scope), this.#held.get("/"), Date.now(), read, keepAlive, measure);
+  }
+
+  #background(
+    name: string,
+    reads: Map<string, SnapshotRead>,
+    held: RuleSnapshot | undefined,
+    now: number,
+    read: Read,
+    keepAlive: (reading: Promise<unknown>) => void,
+    measure?: Metrics,
+  ) {
+    if (reads.has(name)) return;
+    if (held && now < held.expiresAt) {
+      if (now < (held.readAt + held.expiresAt) / 2 || this.#readBehind.has(held)) return;
+      this.#readBehind.add(held);
+    }
+    const reading = this.#read(reads, name, read, held, measure);
+    const behind = this.#answerInTime(reads, name, reading);
+    keepAlive(behind.catch((error: unknown) => logReadBehindFailure(name, error)));
+  }
+
   async get(
     name: string,
     scope: object,
@@ -107,26 +143,19 @@ export class RuleSnapshotCache {
     keepAlive: (reading: Promise<unknown>) => void = () => {},
     measure?: Metrics,
   ): Promise<RuleSnapshot> {
-    let reads = this.#reading.get(scope);
-    if (!reads) this.#reading.set(scope, (reads = new Map()));
+    const reads = this.#readsFor(scope);
     let rootDeadline: number | undefined;
     for (let tries = 0; tries < SNAPSHOT_REREADS; tries++) {
       const held = this.#held.get(name);
       const now = Date.now();
       if (held && now < held.expiresAt) {
-        const halfLife = (held.readAt + held.expiresAt) / 2;
-        if (now >= halfLife && !this.#readBehind.has(held) && !reads.has(name)) {
-          this.#readBehind.add(held);
-          const reading = this.#read(reads, name, read, held, measure);
-          const behind = this.#answerInTime(reads, name, reading);
-          keepAlive(behind.catch((error: unknown) => logReadBehindFailure(name, error)));
-        }
+        this.#background(name, reads, held, now, read, keepAlive, measure);
         return held;
       }
       const pending = reads.get(name);
       const reading = pending ?? this.#read(reads, name, read, held, measure, rootDeadline);
       if (reading.root) {
-        // A renewal can already be several seconds old when the first caller
+        // A prefetch or renewal can be several seconds old when a caller
         // needs it. Share one foreground deadline from that caller onwards.
         reading.root.blockingDeadline ??= pending ? now + ROOT_WAIT_MS : reading.deadline;
         rootDeadline = Math.min(rootDeadline ?? Infinity, reading.root.blockingDeadline);
