@@ -64,13 +64,14 @@ import { decryptSecretMaterial, encryptSecretMaterial } from "../secret-at-rest.
 import {
   accountOf,
   beginSecretOAuth,
+  cloudflareSiteOf,
   completeSecretOAuth,
   grantRefusal,
   normalizeSecretOAuth,
   stateOf,
   type PendingSecretOAuth,
 } from "../secret-oauth.ts";
-import { startLinkOf } from "../secret-oauth-start.ts";
+import { startLinkOf, type StartTarget } from "../secret-oauth-start.ts";
 import { stackSecretDescription, stackSecretOf, stackSecretRefusal } from "../stack-secrets.ts";
 import {
   accessTokenEnded,
@@ -1096,18 +1097,7 @@ export class SecretDurableObject extends DurableObject<Env> {
     };
   }
 
-  async oauthStartTarget(
-    path: string,
-    input: { nonce: string },
-  ): Promise<{
-    authorizationUrl: string;
-    urls: string[];
-    use: SecretUse;
-    anyoneWithLink: boolean;
-    straightToProvider?: true;
-    returnTo?: string;
-    beginAt?: string;
-  } | null> {
+  async oauthStartTarget(path: string, input: { nonce: string }): Promise<StartTarget | null> {
     this.#pathOf(path);
     const pending = this.ctx.storage.kv.get<PendingAttempt>("pending");
     if (!pending || pending.nonce !== input.nonce || pending.until <= Date.now()) return null;
@@ -1118,6 +1108,7 @@ export class SecretDurableObject extends DurableObject<Env> {
       urls,
       use,
       anyoneWithLink,
+      cloudflareSite: cloudflareSiteOf(pending.options),
       straightToProvider,
       ...(cloud && {
         returnTo: callback,
@@ -1216,8 +1207,11 @@ export class SecretDurableObject extends DurableObject<Env> {
     );
     const refuse = (words: string) => this.#refuseGrant(path, pending, input.nonce, record, words);
     const ceiling = pending.options.grantedWithin;
-    const overCeiling = ceiling && grantRefusal(granted, ceiling);
-    if (overCeiling) return refuse(overCeiling);
+    if (ceiling) {
+      const provider = cloudflareSiteOf(pending.options) ? "Cloudflare" : undefined;
+      const overCeiling = grantRefusal(granted, ceiling, provider);
+      if (overCeiling) return refuse(overCeiling);
+    }
     let account: { id: string; name: string | null } | undefined;
     const lookup = pending.options.account;
     if (lookup) {
@@ -1239,7 +1233,7 @@ export class SecretDurableObject extends DurableObject<Env> {
         await identity.body?.cancel();
         if (pending.options.expectAccount)
           return refuse(
-            `The provider did not say which account the grant is for (it answered ${identity.status}). Nothing was kept.`,
+            `Couldn’t verify the account for ${pending.options.expectAccount}. The provider returned ${identity.status}.`,
           );
         throw new Error(`the account lookup answered ${identity.status}`);
       }
@@ -1249,15 +1243,13 @@ export class SecretDurableObject extends DurableObject<Env> {
       } catch (error) {
         if (!pending.options.expectAccount) throw error;
         return refuse(
-          `The provider named no one account for the grant. It must be for ${pending.options.expectAccount} alone. Nothing was kept.`,
+          `Couldn’t verify a single account for ${pending.options.expectAccount}. This connection requires just that account.`,
         );
       }
     }
     const expected = pending.options.expectAccount;
     if (expected && account?.id !== expected)
-      return refuse(
-        `The grant is for ${account ? `"${account.id}"` : "an account that was not named"}, and this connection is for ${expected} alone. Nothing was kept. Connect again, and choose only that account.`,
-      );
+      return refuse(`The provider didn’t confirm the expected account (${expected}).`);
     if (
       this.#version() !== pending.basedOn ||
       this.ctx.storage.kv.get<PendingAttempt>("pending")?.nonce !== input.nonce

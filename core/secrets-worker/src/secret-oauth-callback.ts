@@ -88,15 +88,20 @@ export async function secretOAuthCallback(
       `Storing the tokens for ${state.path} failed: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  if ("refused" in answer)
+  if ("refused" in answer) {
+    const again = new URL(startLinkOf(url.origin, state.path, state.nonce));
     return withFacts(
-      callbackPage(
+      plainPage(
         request,
         400,
-        `Storing the tokens for ${state.path} failed: ${answer.refused.message}`,
+        `<h1>Connection not saved</h1>
+        <p role="alert" data-type="error">${escaped(answer.refused.message)}</p>
+        <p><a href="${escaped(again.pathname + again.search)}">Try again</a></p>`,
+        { title: "Connection not saved" },
       ),
       answer.facts,
     );
+  }
   const page = answer.result.next
     ? seeOther(answer.result.next)
     : callbackPage(

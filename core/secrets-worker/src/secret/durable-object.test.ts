@@ -5,10 +5,12 @@ import {
   VAULT_ANSWER_HEADER,
 } from "iterate/secret-placeholder";
 import { decodeFacts, FACTS_HEADER } from "iterate/facts";
+import { ITX_PERSON_HEADER, ITX_PRINCIPAL_HEADER } from "iterate/principal";
 import { env as vaultEnv } from "cloudflare:workers";
 import { expect, onTestFinished, test, vi } from "vitest";
 import * as v from "valibot";
 import type { Envelope } from "iterate/signed";
+import { secretsResponse } from "../http.ts";
 import { hmacSha256Hex } from "../secrets.ts";
 import { APPROVED, REJECTED, SecretDurableObject } from "./durable-object.ts";
 
@@ -315,6 +317,134 @@ test("a rule cannot be loosened without a signature, and a member's signed state
     payload: { rule: null },
   });
   expect(await secret.approvals(PATH)).toEqual({ rule: null, held: [] });
+});
+
+async function startConnection({
+  provider = "https://mcp.cloudflare.com",
+  placement = "header",
+} = {}) {
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("unexpected network request")));
+  const path = "/secrets/cloudflare";
+  const state = fakeState(path);
+  const env = {
+    ...VARS,
+    SECRET: { getByName: () => secret },
+    APPROVALS: { getByName: () => ({ add: async () => {} }) },
+  };
+  const secret = new SecretDurableObject(state as never, env as never);
+  const { result } = v.parse(
+    v.object({ result: v.object({ authorizationUrl: v.string(), nonce: v.string() }) }),
+    await secret.secret(path, "beginOAuth", {
+      authorizationEndpoint: provider + "/authorize",
+      tokenEndpoint: provider + "/token",
+      clientId: "example",
+      clientAuth: "none",
+      account: { url: provider + "/mcp", id: "id" },
+      expectAccount: "example.com",
+      placement,
+      scope: "dns.read",
+      grantedWithin: ["dns.read"],
+      straightToProvider: true,
+    }),
+  );
+  const visit = (url: string | URL, cookie = "") =>
+    secretsResponse(
+      new Request(url, {
+        headers: {
+          accept: "text/html",
+          cookie,
+          [ITX_PERSON_HEADER]: JSON.stringify({
+            userId: "member",
+            method: "email",
+            name: "Member",
+            email: "member@example.com",
+          }),
+          [ITX_PRINCIPAL_HEADER]: JSON.stringify({ actor: MEMBER }),
+        },
+      }),
+      env as never,
+    );
+  const page = await visit(result.authorizationUrl);
+  const html = await page.text();
+  const cookie = page.headers.get("set-cookie")?.split(";")[0] || "";
+  const follow = () =>
+    visit(html.match(/href="([^"]+)">Continue to Cloudflare/)![1].replaceAll("&#38;", "&"), cookie);
+  const status = () => secret.secret(path, "oauthResult", { nonce: result.nonce });
+  return { page, html, cookie, visit, follow, status };
+}
+
+test("Cloudflare shows who gets access and Cancel records a decline locally", async () => {
+  const { page, html, cookie, visit, status } = await startConnection();
+  expect(page.status).toBe(200);
+  expect(html).toContain("iterate.example.com");
+  expect(html).toContain("hosts <strong>example.com</strong>");
+  expect(html).toContain("Anyone who can get this mind to act");
+  expect(html).toContain("other sites");
+  const cancel = new URL(
+    html.match(/method="get" action="([^"]+)"/)![1],
+    "https://iterate.example.com",
+  );
+  for (const [, name, value] of html.matchAll(/type="hidden" name="([^"]+)" value="([^"]+)"/g))
+    cancel.searchParams.set(name, value);
+  const declined = await visit(cancel, cookie);
+  expect(declined.status).toBe(200);
+  expect(declined.headers.get("set-cookie")).toContain("Max-Age=0");
+  expect(await status()).toMatchObject({ status: "declined" });
+});
+
+test("Cloudflare keeps the vault disclosures for unusual uses", async () => {
+  const { html } = await startConnection({ placement: "url" });
+  expect(html).toContain("Anyone who can get this mind to act");
+  expect(html).toContain("Tokens sent only to");
+  expect(html).toContain("https://mcp.cloudflare.com");
+  expect(html).toContain("It may be placed in a URL.");
+});
+
+test("other providers keep their direct flow", async () => {
+  const { page } = await startConnection({ provider: "https://login.example.com" });
+  expect(page.status).toBe(302);
+  expect(page.headers.get("location")).toMatch(/^https:\/\/login\.example\.com\/authorize\?/);
+});
+
+test.each([
+  ["dns.read", "example.com", "complete", 1],
+  ["dns.read", "other.example", "failed", 1],
+  ["dns.read", undefined, "failed", 1],
+  ["dns.read " + "workers-scripts.write ".repeat(200), "example.com", "failed", 0],
+  [undefined, "example.com", "failed", 0],
+] as const)("Cloudflare checks scopes first (case %#)", async (scope, id, outcome, lookups) => {
+  const { follow, cookie, visit, status } = await startConnection();
+  const redirect = await follow();
+  expect(redirect.status).toBe(302);
+  const provider = new URL(redirect.headers.get("location")!);
+  expect(provider.origin).toBe("https://mcp.cloudflare.com");
+  expect(provider.searchParams.get("scope")).toBe("dns.read");
+  const callback = new URL(provider.searchParams.get("redirect_uri")!);
+  callback.searchParams.set("state", provider.searchParams.get("state")!);
+  callback.searchParams.set("code", "example");
+  const requests = gatewayOf((request) =>
+    request.url.endsWith("/token")
+      ? Response.json({ access_token: "example", scope })
+      : Response.json({ id }),
+  );
+  const reply = await visit(callback, cookie);
+  const html = await reply.text();
+  expect(reply.status).toBe(outcome === "complete" ? 200 : 400);
+  expect(requests.filter(({ url }) => url.endsWith("/mcp"))).toHaveLength(lookups);
+  expect(await status()).toMatchObject({ status: outcome });
+  if (outcome === "failed") {
+    expect(html).toContain("Connection not saved");
+    expect(html).not.toContain("workers-scripts.write");
+    expect(html).not.toContain("/secrets/cloudflare");
+    expect(decodeFacts(reply.headers.get(FACTS_HEADER)!)[0].events[0].type).toBe(
+      "events.iterate.com/secret/grant-refused",
+    );
+    const retry = html.match(/href="([^"]+)">Try again/)![1].replaceAll("&#38;", "&");
+    const review = await visit(new URL(retry, callback), cookie);
+    expect(review.status).toBe(200);
+    expect(await review.text()).toContain("hosts <strong>example.com</strong>");
+    expect(review.headers.get("set-cookie")).not.toContain(cookie);
+  }
 });
 
 const VARS = {
