@@ -131,7 +131,7 @@ export async function personApi(
   who: PersonApiCaller,
 ): Promise<AttenuatedSessionTarget> {
   const namespace = contexts();
-  const reach = contextReach({ namespace, ctx });
+  const reach = contextReach({ namespace, ctx, rootReader: "session" });
   const { routing } = await reach.snapshotOf("/");
   if (!routing.ingressTarget) {
     throw codedError("UNAVAILABLE", "this mind's config is not published yet");

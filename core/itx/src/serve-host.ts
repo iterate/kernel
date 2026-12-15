@@ -102,7 +102,7 @@ export async function serveHostRequest(args: {
     });
   let label = "";
   try {
-    const reach = contextReach({ namespace, ctx });
+    const reach = contextReach({ namespace, ctx, rootReader: isWebSocket ? "upgrade" : "http" });
     const { routing, rules } = await reach.snapshotOf("/");
     const route =
       args.memberRequest || args.ingressOnly ? null : matchFetchRoute(routing.fetchRoutes, request);

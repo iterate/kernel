@@ -16,13 +16,19 @@ import { ItxExpressionResolver } from "./itx-expression-rewriting.ts";
 import { DurableObjectNameCodec, type DurableObjectAddress } from "./paths.ts";
 import { ruleSnapshots, StaleTable, type RulesSnapshotAnswer } from "./rule-snapshots.ts";
 
+// The last two columns identify the initiating reader and its context age.
+const reader = { object: 1, http: 2, upgrade: 3, session: 4, rpc: 5 } as const;
+const firstReach = new WeakMap<object, number>();
+
 export function contextReach(args: {
   namespace: IterateContextNamespace;
   ctx: DurableObjectState | ExecutionContext;
+  rootReader?: "http" | "upgrade" | "session";
   ambient?: () => Pick<Caller, "delivery" | "cause">;
   readsRunSettlements?: boolean;
 }) {
   const { namespace, readsRunSettlements } = args;
+  if (!firstReach.has(args.ctx)) firstReach.set(args.ctx, Date.now());
   const ambient: () => Pick<Caller, "delivery" | "cause"> = args.ambient || (() => ({}));
   const nameOf = (path: string) => DurableObjectNameCodec.stringify(path);
   const stubOf = (path: string) => namespace.getByName(nameOf(path));
@@ -42,9 +48,13 @@ export function contextReach(args: {
   const read = (path: string) => (ifVersion?: string) =>
     stubOf(path).rulesSnapshot(ifVersion) as unknown as Promise<RulesSnapshotAnswer>;
   const keepAlive = (reading: Promise<unknown>) => args.ctx.waitUntil(reading);
-  const rootMetrics = () => metrics(itxHost().metrics, "/");
+  const measureRoot = (name: string, values: number[], outcome: string) => {
+    const source = args.rootReader ?? ("blockConcurrencyWhile" in args.ctx ? "object" : "rpc");
+    const age = Date.now() - firstReach.get(args.ctx)!;
+    metrics(itxHost().metrics, "/")(name, [...values, reader[source], age], outcome);
+  };
   const snapshotOf = (path: string) =>
-    ruleSnapshots.get(nameOf(path), args.ctx, read(path), keepAlive, path === "/" ? rootMetrics() : undefined);
+    ruleSnapshots.get(nameOf(path), args.ctx, read(path), keepAlive, path === "/" ? measureRoot : undefined);
   return {
     contextOf,
     loadedCodeAt,
@@ -53,7 +63,7 @@ export function contextReach(args: {
     snapshotOf,
     heldSnapshotOf: (path: string) => ruleSnapshots.held(nameOf(path)),
     snapshotAhead: (path: string) => {
-      if (path === "/") ruleSnapshots.prefetchRoot(args.ctx, read(path), keepAlive, rootMetrics());
+      if (path === "/") ruleSnapshots.prefetchRoot(args.ctx, read(path), keepAlive, measureRoot);
       else keepAlive(snapshotOf(path).catch(() => undefined));
     },
     located: (path: string, expression: ItxExpression, callArgs: unknown[], caller: Caller) => {

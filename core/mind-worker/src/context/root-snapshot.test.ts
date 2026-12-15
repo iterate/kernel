@@ -24,7 +24,7 @@ export default {
     const stub = () => env.OWNER.getByName("/");
     const writes = [];
     const read = () => ruleSnapshots.get("/", ctx, v => stub().rulesSnapshot(v),
-      reading => ctx.waitUntil(reading), (...args) => writes.push(args));
+      reading => ctx.waitUntil(reading), (name, row, outcome) => writes.push([name, row.slice(0, 5), outcome]));
     const one = () => read().then(snapshot => snapshot.version, error => error.code);
     const at = Date.now();
     const versions = await Promise.all([one(), one()]);
@@ -101,7 +101,8 @@ export class Owner extends DurableObject {
     const stub = () => this.env.OWNER.getByName("/");
     const writes = [], behind = [];
     const one = () => ruleSnapshots.get("/", this.ctx, v => stub().rulesSnapshot(v),
-      p => behind.push(p), (...args) => writes.push(args)).then(s => s.version, e => e.code);
+      p => behind.push(p), (name, row, outcome) => writes.push([name, row.slice(0, 5), outcome]))
+      .then(s => s.version, e => e.code);
     if (${kind === "renewal"}) ruleSnapshots.put("/", table("seed"), Date.now() - 4950);
     const earlier = one();
     await new Promise(resolve => setTimeout(resolve, 100));
@@ -149,7 +150,7 @@ import { contextReach } from "../itx/src/context/stateless-context.ts";
 import { defineItxHost } from "../itx/src/host.ts";
 const writes = [];
 defineItxHost({metrics: {writeDataPoint({blobs, doubles}) {
-  writes.push([blobs[2], doubles[1], doubles[3], doubles[4]]);
+  writes.push([blobs[2], doubles[1], doubles[3], doubles[4], doubles[5], doubles[11]]);
 }}});
 export class Owner extends DurableObject {
   calls = 0;
@@ -184,8 +185,8 @@ export default {
   expect(result).toMatchObject({
     before: 2, calls: 3, versions: ["current", "current", "current"],
     writes: [
-      ["renewal-timeout", 2, 1, expect.any(Number)],
-      ["reread", 1, 1, expect.any(Number)],
+      ["renewal-timeout", 2, 1, expect.any(Number), 4, 5],
+      ["reread", 1, 1, expect.any(Number), 5, 5],
     ],
   });
   expect(result.elapsed).toBeLessThan(1_000);

@@ -649,8 +649,11 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   #attachWritesSnapshotRows = false;
 
   rulesSnapshot(ifVersion?: string): RulesSnapshotAnswer {
+    const enteredAt = Date.now();
     this.#readAhead();
-    return this.#tableUnless(ifVersion);
+    const reply = this.#tableUnless(ifVersion);
+    if (this.#durableObjectAddress.path === "/") reply.handlerAtMs = enteredAt;
+    return reply;
   }
 
   /** The rules that this context answers with now hold for whoever holds them until the lease

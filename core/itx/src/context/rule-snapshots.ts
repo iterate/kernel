@@ -20,6 +20,8 @@ export type RulesSnapshotAnswer = {
   rules?: ItxExpressionRewriteRule[];
   routing?: SnapshotRouting;
   ttlMs?: number;
+  // Root RPC only. The receiver has a different clock. Never use this for a lease.
+  handlerAtMs?: number;
 };
 
 type SnapshotRouting = { fetchRoutes: FetchRouteTable; ingressTarget: ItxExpression | null };
@@ -61,6 +63,8 @@ type SnapshotRead = {
 };
 
 type Read = (ifVersion: string | undefined) => Promise<RulesSnapshotAnswer>;
+type RootMeasure = (name: string, values: number[], outcome: string) => void;
+const rootStart = { cold: 1, expired: 2, renewal: 3, prediction: 4, reread: 5 } as const;
 
 export class RuleSnapshotCache {
   readonly #held = new Map<string, RuleSnapshot>();
@@ -112,7 +116,7 @@ export class RuleSnapshotCache {
     scope: object,
     read: Read,
     keepAlive: (reading: Promise<unknown>) => void,
-    measure?: Metrics,
+    measure?: RootMeasure,
   ): void {
     this.#background("/", this.#readsFor(scope), this.#held.get("/"), Date.now(), read, keepAlive, measure);
   }
@@ -124,14 +128,15 @@ export class RuleSnapshotCache {
     now: number,
     read: Read,
     keepAlive: (reading: Promise<unknown>) => void,
-    measure?: Metrics,
+    measure?: RootMeasure,
   ) {
     if (reads.has(name)) return;
-    if (held && now < held.expiresAt) {
+    const live = held && now < held.expiresAt;
+    if (live) {
       if (now < (held.readAt + held.expiresAt) / 2 || this.#readBehind.has(held)) return;
       this.#readBehind.add(held);
     }
-    const reading = this.#read(reads, name, read, held, measure);
+    const reading = this.#read(reads, name, read, held, measure, undefined, live ? "renewal" : "prediction");
     const behind = this.#answerInTime(reads, name, reading);
     keepAlive(behind.catch((error: unknown) => logReadBehindFailure(name, error)));
   }
@@ -141,7 +146,7 @@ export class RuleSnapshotCache {
     scope: object,
     read: Read,
     keepAlive: (reading: Promise<unknown>) => void = () => {},
-    measure?: Metrics,
+    measure?: RootMeasure,
   ): Promise<RuleSnapshot> {
     const reads = this.#readsFor(scope);
     let rootDeadline: number | undefined;
@@ -226,8 +231,9 @@ export class RuleSnapshotCache {
     name: string,
     read: Read,
     held: RuleSnapshot | undefined,
-    measure: Metrics | undefined,
+    measure: RootMeasure | undefined,
     rootDeadline?: number,
+    background?: "renewal" | "prediction",
   ): SnapshotRead {
     const readAt = Date.now();
     const deadline = rootDeadline ?? readAt + (name === "/" ? ROOT_WAIT_MS : SNAPSHOT_TTL_MS);
@@ -238,7 +244,7 @@ export class RuleSnapshotCache {
             send,
             readAt,
             deadline,
-            rootDeadline !== undefined,
+            background ?? (rootDeadline !== undefined ? "reread" : held ? "expired" : "cold"),
             (allowSend) => this.#slowRoot(held, allowSend),
             measure,
           )
@@ -316,12 +322,18 @@ function rootRead(
   send: () => Promise<RulesSnapshotAnswer>,
   started: number,
   deadline: number,
-  reread: boolean,
+  reason: keyof typeof rootStart,
   slow: (allowSend: boolean) => RuleSnapshot | "send" | "limited" | undefined,
-  measure?: Metrics,
+  measure?: RootMeasure,
 ) {
+  const reread = reason === "reread";
   const pending = new Set<Promise<RulesSnapshotAnswer>>();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let checkDue = deadline;
+  let lateBy = 0;
+  let handlerAt = -1;
+  let winningCall = 0;
+  let winningSendMs = -1;
   let attempts = 0;
   let hedgeAt: number | undefined;
   let winner = "single";
@@ -330,13 +342,14 @@ function rootRead(
   const inTime = () => !reading.finished && Date.now() < deadline;
   const canSend = () => !overloaded && deadline - Date.now() >= ROOT_MIN_CALL_MS;
   async function call(label: string) {
-    attempts++;
+    const number = ++attempts;
+    const sentMs = Date.now() - started;
     // Keep the raw workerd RPC promise so finish() can release a pending loser.
     let rpc: Promise<RulesSnapshotAnswer> | undefined;
     try {
       rpc = send();
       pending.add(rpc);
-      return { answered: copyAnswer(await rpc), label };
+      return { answered: copyAnswer(await rpc), label, number, sentMs };
     } catch (error) {
       if (failureKind(error) === "overloaded") overloaded = true;
       throw error;
@@ -352,11 +365,16 @@ function rootRead(
       let active = call(first);
       let interval = ROOT_HEDGE_MS;
       while (inTime()) {
+        checkDue = Date.now() + interval;
         const delayed = new Promise<undefined>((resolve) => {
           timer = setTimeout(() => resolve(undefined), interval);
         });
         const result = await Promise.race([active, delayed]);
+        lateBy = Math.max(lateBy, Date.now() - checkDue);
         if (result) {
+          handlerAt = result.answered.handlerAtMs ?? -1;
+          winningCall = result.number;
+          winningSendMs = result.sentMs;
           if (result.label !== "original" || hedgeAt !== undefined) winner = result.label;
           return result.answered;
         }
@@ -393,7 +411,10 @@ function rootRead(
 
   const reading = {
     attempt,
-    canRetry: () => attempts < 3 && inTime() && canSend(),
+    // A disconnect on both legs must not spend the foreground reserve
+    // for a prediction or renewal that nobody is waiting for.
+    canRetry: (): boolean =>
+      attempts < (reading.blockingDeadline === undefined ? 2 : 3) && inTime() && canSend(),
     // When a foreground caller joined a late renewal, reserve the last send
     // for a fresh conditional read after the renewal's own deadline.
     canRefresh: (): boolean =>
@@ -423,7 +444,14 @@ function rootRead(
       const waitUntil = reading.blockingDeadline;
       const blocking = waitUntil !== undefined;
       const waitMs = blocking ? now - (waitUntil - ROOT_WAIT_MS) : -1;
-      measure?.("rule_snapshot.root_ms", [ms, attempts, hedgeMs, Number(blocking), waitMs], outcome);
+      // The first five columns are stable. Record both clocks in the same
+      // point so a long caller can be investigated even when its trace is missing.
+      // Lateness measures observed check gaps, not CPU usage or network time.
+      measure?.("rule_snapshot.root_ms", [
+        ms, attempts, hedgeMs, Number(blocking), waitMs,
+        rootStart[reason], started, handlerAt, Math.max(lateBy, now - checkDue),
+        winningCall, winningSendMs,
+      ], outcome);
       if (outcome === "deadline")
         console.warn({
           event: "rule-snapshot.platform-failure-read-deadline",
