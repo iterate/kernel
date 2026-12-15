@@ -63,9 +63,11 @@ export class ApiLink {
     // A prefix that includes literal arguments must never leave the session.
     if (key.length > 192) return;
     const path = deviceOfLend("/", key);
-    if (!path) return;
+    // Root clients spell board slugs with underscores. They can label a
+    // connection without qualifying as a /devices/ context.
+    if (!path && (device || !/^itx\.clients\.[a-zA-Z]\w*$/.test(key))) return;
     this.#name = key;
-    if (device) this.#path = path;
+    if (device && path) this.#path = path;
   }
 
   activity() {

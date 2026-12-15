@@ -149,7 +149,7 @@ await itx.telemetry.query(
 
 | Columns | Interpretation |
 | --- | --- |
-| `path`, `rpcStubKey` | An accepted device lend identifies its context under `/devices/`. Other connections report `/` and the first accepted root lend if any. Multiple lends share one socket and one set of counts. |
+| `path`, `rpcStubKey` | An accepted device lend identifies its context under `/devices/`. Other connections report `/` and the first accepted root name, including board names such as `itx.clients.home_assistant_voice_preview_edition`. Expressions containing arguments are excluded. Multiple lends share one socket and one set of counts. |
 | `connectionId`, `state` | A random ID for this connection only. `open` is a sample. `closed` is a best-effort final interval. A recent row alone cannot prove a client is still online. |
 | `measuredAt`, `elapsedMs` | End of the interval in Unix milliseconds and its actual duration. The boundary aims for 20-second intervals. `timestamp` is when the store received the point. |
 | `pingAt`, `pingMs`, `reply` | Completion time in Unix milliseconds and round trip of the boundary’s Cap’n Web probe. `ok` means answered. `rpc-error` times a rejection from a peer, including older clients without a responder. For `pending`, `timeout` or `missing`, ignore both numeric fields. Zero can be a valid same-millisecond reply. |

@@ -73,3 +73,23 @@ test("a refused event leaves SQL usable and the next active interval can publish
     warn.mockRestore();
   }
 });
+
+test("a board's root client name identifies its link without creating a device path", async () => {
+  vi.useFakeTimers();
+  const points: MetricPoint[] = [];
+  const append = vi.fn().mockResolvedValue(undefined);
+  const link = new ApiLink({
+    telemetry: { async writeMetrics(batch) { points.push(...batch); } },
+    mind: { append },
+  });
+  const name = "itx.clients.home_assistant_voice_preview_edition";
+  link.lent(name + "('private')", false);
+  link.lent(name, false);
+  link.activity();
+  vi.advanceTimersByTime(20_000);
+  link.sample();
+  expect(points[0]?.blobs?.slice(0, 3)).toEqual(["api.link", "/", name]);
+  expect(append).toHaveBeenCalledWith("/", [expect.objectContaining({
+    ephemeral: true, payload: expect.objectContaining({ rpcStubKey: name }),
+  })]);
+});
