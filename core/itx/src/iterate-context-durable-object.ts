@@ -488,7 +488,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     );
     const startedAt = Date.now();
     void this.ctx.blockConcurrencyWhile(async () => {
-      this.#alarmCoordinator.restore(await this.ctx.storage.getAlarm());
+      const alarmAt = await this.ctx.storage.getAlarm();
+      this.#alarmCoordinator.restore(alarmAt);
       if (this.#stream.owesEmptying()) this.#emptyWhatTheEarlierVersionLeft();
       // Restore in-memory live-callback subscriptions from hibernatable pager sockets (zero SQLite I/O).
       this.#subscriptionDelivery.restoreLiveSubscriptions(this.#rpcStubs.liveSubscriptions());
@@ -499,6 +500,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       // Warm only the table. Never await a prediction or open a processor here.
       try {
         if (
+          // An overdue alarm often performs only bookkeeping and emits no wake.
+          (alarmAt === null || alarmAt > Date.now()) &&
           this.#facetHost.hasGuardedRootWakeProcessor() &&
           Date.now() >= (this.#reach.heldSnapshotOf("/")?.expiresAt ?? 0)
         )
