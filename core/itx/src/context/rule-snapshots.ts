@@ -86,7 +86,7 @@ type RootMeasure = (
   sent: number,
   readers: number,
 ) => void;
-const rootStart = { cold: 1, expired: 2, renewal: 3, prediction: 4, reread: 5, worker: 6 } as const;
+const rootStart = { cold: 1, expired: 2, renewal: 3, prediction: 4, reread: 5, worker: 6, wake: 7 } as const;
 // Leave room for the observed two-second dispatch stall. A busy worker
 // still waits over half of the five-second lease before starting a renewal.
 const WORKER_RENEW_AHEAD_MS = 2_250;
@@ -142,8 +142,11 @@ export class RuleSnapshotCache {
     read: Read,
     keepAlive: (reading: Promise<unknown>) => void,
     measure?: RootMeasure,
-  ): void {
-    this.#background("/", this.#readsFor(scope), this.#held.get("/"), Date.now(), read, keepAlive, measure);
+    trigger?: "wake",
+  ): number | undefined {
+    return this.#background(
+      "/", this.#readsFor(scope), this.#held.get("/"), Date.now(), read, keepAlive, measure, trigger,
+    );
   }
 
   // On a hit the worker resolver bypasses get() and its read-behind. Only
@@ -172,18 +175,21 @@ export class RuleSnapshotCache {
     read: Read,
     keepAlive: (reading: Promise<unknown>) => void,
     measure?: RootMeasure,
-    renewal: "renewal" | "worker" = "renewal",
+    trigger: "renewal" | "worker" | "wake" = "renewal",
   ) {
     const reads = group.active;
     if (reads.has(name) || (name === "/" && group.foreground)) return;
     const live = held && now < held.expiresAt;
     if (live) {
+      if (trigger === "wake") return;
       if (now < (held.readAt + held.expiresAt) / 2 || this.#readBehind.has(held)) return;
       this.#readBehind.add(held);
     }
-    const reading = this.#read(reads, name, read, held, measure, undefined, live ? renewal : "prediction");
+    const reason = live || trigger === "wake" ? trigger : "prediction";
+    const reading = this.#read(reads, name, read, held, measure, undefined, reason);
     const behind = this.#answerInTime(reads, name, reading);
     keepAlive(behind.catch((error: unknown) => logReadBehindFailure(name, error)));
+    return reading.root?.started;
   }
 
   get(
@@ -307,7 +313,7 @@ export class RuleSnapshotCache {
     held: RuleSnapshot | undefined,
     measure: RootMeasure | undefined,
     budget?: RootBudget,
-    background?: "renewal" | "prediction" | "worker",
+    background?: "renewal" | "prediction" | "worker" | "wake",
   ): SnapshotRead {
     const readAt = Date.now();
     const deadline = budget?.blockingDeadline ?? readAt + (name === "/" ? ROOT_WAIT_MS : SNAPSHOT_TTL_MS);
@@ -557,6 +563,7 @@ function rootRead(
   }
 
   const reading = {
+    started,
     async attempt() {
       try {
         return await raceCalls();

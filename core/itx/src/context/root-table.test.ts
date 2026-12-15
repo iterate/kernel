@@ -1,6 +1,6 @@
 import { gzipSync } from "node:zlib";
 import { expect, test, vi } from "vitest";
-import { RootTableEncoding, observeRootWrites, rootReplySpan, unpackRootTable } from "./root-table.ts";
+import { RootTableEncoding, observeRootWrites, observeWakeWrite, rootReplySpan, unpackRootTable } from "./root-table.ts";
 import type { RulesSnapshotAnswer } from "./rule-snapshots.ts";
 
 function table(version = "life:45"): RulesSnapshotAnswer {
@@ -162,5 +162,41 @@ test.each([true, false])("an owner write observation can fail independently (syn
     "rule_snapshot.owner_sync_ms",
     [-1, 101, 505],
     "unchanged",
+  );
+});
+
+test("the wake write observation can finish long after the root read", async () => {
+  const pending = Promise.withResolvers<void>();
+  const measure = vi.fn();
+  const sync = vi.fn(() => pending.promise);
+  vi.useFakeTimers();
+  try {
+    const at = Date.now();
+    expect(observeWakeWrite({ sync }, measure, at - 1)).toBeUndefined();
+    expect(sync).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(12_355);
+    expect(measure).not.toHaveBeenCalled();
+    pending.resolve();
+    await pending.promise;
+    expect(measure).toHaveBeenCalledExactlyOnceWith(
+      "rule_snapshot.wake_sync_ms",
+      [12_355, at - 1, at],
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.each(["throw", "reject"])("a wake sync %s never fails startup", async (how) => {
+  const measure = vi.fn();
+  const sync = () => {
+    if (how === "throw") throw new Error("unavailable");
+    return Promise.reject(new Error("unavailable"));
+  };
+  observeWakeWrite({ sync }, measure, 505);
+  await Promise.resolve();
+  expect(measure).toHaveBeenCalledExactlyOnceWith(
+    "rule_snapshot.wake_sync_ms",
+    [-1, 505, expect.any(Number)],
   );
 });

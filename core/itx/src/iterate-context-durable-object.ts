@@ -136,6 +136,7 @@ import {
   ROOT_TABLE_FORMAT,
   RootTableEncoding,
   observeRootWrites,
+  observeWakeWrite,
   rootReplySpan,
   type RootStartup,
 } from "./context/root-table.ts";
@@ -498,18 +499,20 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       const facetsMs = Date.now() - facetsStartedAt;
       // A pending incarnation write can hold every subsequent outbound RPC.
       // Warm only the table. Never await a prediction or open a processor here.
+      let predictedAt: number | undefined;
       try {
         if (
           // An overdue alarm often performs only bookkeeping and emits no wake.
           (alarmAt === null || alarmAt > Date.now()) &&
-          this.#facetHost.hasGuardedRootWakeProcessor() &&
-          Date.now() >= (this.#reach.heldSnapshotOf("/")?.expiresAt ?? 0)
+          this.#facetHost.hasGuardedRootWakeProcessor()
         )
-          this.#reach.snapshotAhead("/");
+          predictedAt = this.#reach.predictWakeRoot();
       } catch (error) {
         reportIssue("iterate-context.wake-prediction", error);
       }
       this.#stream.storage.countIncarnation();
+      if (predictedAt !== undefined)
+        observeWakeWrite(this.ctx.storage, this.#metrics, predictedAt);
       if (this.#stream.highestDurableOffset() > 0)
         this.#snapshotLeaseUntil = Date.now() + SNAPSHOT_TTL_MS + 250;
       this.#alarmCoordinator.rearmIfOverdue(Date.now());

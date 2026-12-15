@@ -1318,3 +1318,57 @@ test.each(["first", "coded", "other"])("an unrelated %s failure still rejects pr
   expect(relay).toHaveBeenCalledTimes(Number(mode !== "first"));
   expect(vi.getTimerCount()).toBe(0);
 });
+
+test("only a new wake prediction exposes its precise send mark to the write observer", async () => {
+  const cache = new RuleSnapshotCache();
+  const scope = {};
+  const call = rpc();
+  const mark = Date.now();
+  const measure = vi.fn();
+  const pending: Promise<unknown>[] = [];
+  const order: string[] = [];
+  const read = Object.assign(() => {
+    order.push("send");
+    return call.promise;
+  }, { syncWrites: async () => { order.push("observe"); } });
+  const predict = () => cache.prefetchRoot(scope, read, p => pending.push(p), measure, "wake");
+  expect(predict()).toBe(mark);
+  order.push("write");
+  expect(order).toEqual(["send", "observe", "write"]);
+  expect(predict()).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(4);
+  const readers = Promise.all([cache.get("/", scope, read), cache.get("/", scope, read)]);
+  expect(predict()).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(18);
+  call.resolve(table());
+  const [first, next] = await readers;
+  await Promise.all(pending);
+  expect(first).toBe(next);
+  expect(first.expiresAt).toBe(mark + SNAPSHOT_TTL_MS);
+  expect(measure).toHaveBeenCalledOnce();
+  const [name, values, outcome, , sends, waiters] = measure.mock.calls[0]!;
+  expect({ name, outcome, sends, waiters }).toEqual({
+    name: "rule_snapshot.root_ms", outcome: "single", sends: 1, waiters: 2,
+  });
+  expect(values.slice(0, 7)).toEqual([22, 1, -1, 1, 18, 7, mark]);
+  await vi.advanceTimersByTimeAsync(SNAPSHOT_TTL_MS - 23);
+  expect(predict()).toBeUndefined();
+  expect(order).toHaveLength(3);
+});
+
+test("an expired table is eligible for a wake without granting it a fresh lease", async () => {
+  const cache = new RuleSnapshotCache();
+  const scope = {};
+  const mark = Date.now();
+  cache.put("/", table("old"), mark - SNAPSHOT_TTL_MS);
+  const call = rpc();
+  const read = vi.fn((_version?: string) => call.promise);
+  const pending: Promise<unknown>[] = [];
+  expect(cache.prefetchRoot(scope, read, p => pending.push(p), undefined, "wake")).toBe(mark);
+  expect(read).toHaveBeenCalledExactlyOnceWith("old");
+  await vi.advanceTimersByTimeAsync(19);
+  expect(cache.held("/")?.expiresAt).toBe(mark);
+  call.resolve(table("new"));
+  await Promise.all(pending);
+  expect(cache.held("/")).toMatchObject({ version: "new", expiresAt: mark + SNAPSHOT_TTL_MS });
+});

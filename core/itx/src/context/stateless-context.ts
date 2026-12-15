@@ -98,6 +98,7 @@ export function contextReach(args: {
     renewRootForWorker: (known: { at: string; vouched: boolean; validUntil: number }) =>
       ruleSnapshots.renewRootForWorker(known, args.ctx, readRoot, keepAlive, measureRoot),
     heldSnapshotOf: (path: string) => ruleSnapshots.held(nameOf(path)),
+    predictWakeRoot: () => ruleSnapshots.prefetchRoot(args.ctx, readRoot, keepAlive, measureRoot, "wake"),
     snapshotAhead: (path: string) => {
       if (path === "/") ruleSnapshots.prefetchRoot(args.ctx, readRoot, keepAlive, measureRoot);
       else keepAlive(snapshotOf(path).catch(() => undefined));

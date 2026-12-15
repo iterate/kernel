@@ -27,8 +27,30 @@ export function observeRootWrites(
   enteredAt: number,
   shape: string,
 ): void {
-  const record = (elapsed: number) =>
-    measure("rule_snapshot.owner_sync_ms", [elapsed, probeAt, enteredAt], shape);
+  observeSync(storage, enteredAt, (elapsed) =>
+    measure("rule_snapshot.owner_sync_ms", [elapsed, probeAt, enteredAt], shape),
+  );
+}
+
+// Only when a guarded wake actually launched a new read. The existing
+// caller sample runs at send. This one observes the following incarnation
+// write and may finish well after the root read. Neither gates delivery.
+export function observeWakeWrite(
+  storage: Pick<DurableObjectStorage, "sync">,
+  measure: Metrics,
+  predictedAt: number,
+): void {
+  const wroteAt = Date.now();
+  observeSync(storage, wroteAt, (elapsed) =>
+    measure("rule_snapshot.wake_sync_ms", [elapsed, predictedAt, wroteAt]),
+  );
+}
+
+function observeSync(
+  storage: Pick<DurableObjectStorage, "sync">,
+  enteredAt: number,
+  record: (elapsed: number) => void,
+) {
   try {
     void storage.sync().then(
       () => record(Math.max(0, Date.now() - enteredAt)),
