@@ -64,7 +64,10 @@ type SnapshotRead = {
 
 type Read = (ifVersion: string | undefined) => Promise<RulesSnapshotAnswer>;
 type RootMeasure = (name: string, values: number[], outcome: string) => void;
-const rootStart = { cold: 1, expired: 2, renewal: 3, prediction: 4, reread: 5 } as const;
+const rootStart = { cold: 1, expired: 2, renewal: 3, prediction: 4, reread: 5, worker: 6 } as const;
+// Leave room for the observed two-second dispatch stall. A busy worker
+// still waits over half of the five-second lease before starting a renewal.
+const WORKER_RENEW_AHEAD_MS = 2_250;
 
 export class RuleSnapshotCache {
   readonly #held = new Map<string, RuleSnapshot>();
@@ -121,6 +124,24 @@ export class RuleSnapshotCache {
     this.#background("/", this.#readsFor(scope), this.#held.get("/"), Date.now(), read, keepAlive, measure);
   }
 
+  // On a hit the worker resolver bypasses get() and its read-behind. Only
+  // warm the table. The worker is still resolved again at its own deadline.
+  renewRootForWorker(
+    worker: { at: string; vouched: boolean; validUntil: number },
+    scope: object,
+    read: Read,
+    keepAlive: (reading: Promise<unknown>) => void,
+    measure?: RootMeasure,
+  ): void {
+    if (!worker.vouched || worker.at !== "/") return;
+    const now = Date.now();
+    if (now >= worker.validUntil || worker.validUntil - now > WORKER_RENEW_AHEAD_MS) return;
+    const held = this.#held.get("/");
+    if (!held || held.expiresAt !== worker.validUntil || held.expiresAt - held.readAt !== SNAPSHOT_TTL_MS)
+      return;
+    this.#background("/", this.#readsFor(scope), held, now, read, keepAlive, measure, "worker");
+  }
+
   #background(
     name: string,
     reads: Map<string, SnapshotRead>,
@@ -129,6 +150,7 @@ export class RuleSnapshotCache {
     read: Read,
     keepAlive: (reading: Promise<unknown>) => void,
     measure?: RootMeasure,
+    renewal: "renewal" | "worker" = "renewal",
   ) {
     if (reads.has(name)) return;
     const live = held && now < held.expiresAt;
@@ -136,7 +158,7 @@ export class RuleSnapshotCache {
       if (now < (held.readAt + held.expiresAt) / 2 || this.#readBehind.has(held)) return;
       this.#readBehind.add(held);
     }
-    const reading = this.#read(reads, name, read, held, measure, undefined, live ? "renewal" : "prediction");
+    const reading = this.#read(reads, name, read, held, measure, undefined, live ? renewal : "prediction");
     const behind = this.#answerInTime(reads, name, reading);
     keepAlive(behind.catch((error: unknown) => logReadBehindFailure(name, error)));
   }
@@ -233,7 +255,7 @@ export class RuleSnapshotCache {
     held: RuleSnapshot | undefined,
     measure: RootMeasure | undefined,
     rootDeadline?: number,
-    background?: "renewal" | "prediction",
+    background?: "renewal" | "prediction" | "worker",
   ): SnapshotRead {
     const readAt = Date.now();
     const deadline = rootDeadline ?? readAt + (name === "/" ? ROOT_WAIT_MS : SNAPSHOT_TTL_MS);

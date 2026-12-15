@@ -216,6 +216,7 @@ const sharedNamedWorkersByEnv = new WeakMap<
   object,
   Map<string, { at: string; spec: unknown; vouched: boolean; validUntil: number }>
 >();
+const ROOT_CONFIG_NAME = JSON.stringify(["itx", ["cd", "/"], "config"]);
 
 let rootStartsInIsolate = 0;
 
@@ -1864,7 +1865,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       }
       if (this.#namedWorkers.size >= 100) this.#namedWorkers.clear();
       this.#namedWorkers.set(key, known);
-    }
+    } else this.#reach.renewRootForWorker(known);
     const { at, spec, vouched, validUntil } = known;
     const { cause } = this.#caller;
     return {
@@ -1921,6 +1922,13 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     for (const [key, known] of this.#namedWorkers)
       if (known.rules === rules && Date.now() >= known.validUntil) {
         this.#namedWorkers.delete(key);
+        // Even an unrelated inbound read reaches here. Predict the root
+        // lookup before any wake writes, but only resolve the worker and
+        // start its foreground budget if a call actually needs the name.
+        if (key === ROOT_CONFIG_NAME && known.at === "/" && known.vouched) {
+          this.#reach.snapshotAhead("/");
+          continue;
+        }
         this.ctx.waitUntil(
           this.#namedWorker(JSON.parse(key) as ItxExpressionInput).catch(() => undefined),
         );

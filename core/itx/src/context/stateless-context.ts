@@ -47,6 +47,7 @@ export function contextReach(args: {
   // workerd wraps the answer in an RPC type. Each attempt gets a fresh stub.
   const read = (path: string) => (ifVersion?: string) =>
     stubOf(path).rulesSnapshot(ifVersion) as unknown as Promise<RulesSnapshotAnswer>;
+  const readRoot = read("/");
   const keepAlive = (reading: Promise<unknown>) => args.ctx.waitUntil(reading);
   const measureRoot = (name: string, values: number[], outcome: string) => {
     const source = args.rootReader ?? ("blockConcurrencyWhile" in args.ctx ? "object" : "rpc");
@@ -61,9 +62,11 @@ export function contextReach(args: {
     recordLoopLimit: (path: string, cause: Cause, message: string) =>
       args.ctx.waitUntil(stubOf(path).recordLoopLimit(cause, message)),
     snapshotOf,
+    renewRootForWorker: (known: { at: string; vouched: boolean; validUntil: number }) =>
+      ruleSnapshots.renewRootForWorker(known, args.ctx, readRoot, keepAlive, measureRoot),
     heldSnapshotOf: (path: string) => ruleSnapshots.held(nameOf(path)),
     snapshotAhead: (path: string) => {
-      if (path === "/") ruleSnapshots.prefetchRoot(args.ctx, read(path), keepAlive, measureRoot);
+      if (path === "/") ruleSnapshots.prefetchRoot(args.ctx, readRoot, keepAlive, measureRoot);
       else keepAlive(snapshotOf(path).catch(() => undefined));
     },
     located: (path: string, expression: ItxExpression, callArgs: unknown[], caller: Caller) => {

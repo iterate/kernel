@@ -37,7 +37,9 @@ function fixture(path = "/") {
   const behind: Promise<unknown>[] = [];
   const get = (owner = scope) => cache.get(path, owner, read, (p) => behind.push(p), record);
   const prefetch = () => cache.prefetchRoot(scope, read, (p) => behind.push(p), record);
-  return { cache, get, prefetch, read, measure, timing, behind, calls };
+  const workerHit = (worker: { at: string; vouched: boolean; validUntil: number }) =>
+    cache.renewRootForWorker(worker, scope, read, (p) => behind.push(p), record);
+  return { cache, get, prefetch, workerHit, read, measure, timing, behind, calls };
 }
 
 beforeEach(() => {
@@ -47,6 +49,92 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
 });
+
+test("a busy named worker warms its root table before expiry without renewing the worker", async () => {
+  const { cache, workerHit, get, read, behind, calls, timing, measure } = fixture();
+  const start = Date.now();
+  const worker = Object.freeze({ at: "/", vouched: true, validUntil: start + SNAPSHOT_TTL_MS });
+  cache.put("/", table(), start);
+  await vi.advanceTimersByTimeAsync(2_749);
+  workerHit(worker);
+  expect(read).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  for (let i = 0; i < 30; i++) workerHit(worker);
+  expect(read).toHaveBeenCalledExactlyOnceWith("first");
+  expect(behind).toHaveLength(1);
+  const held = cache.held("/")!;
+  expect(held.expiresAt).toBe(worker.validUntil);
+  await vi.advanceTimersByTimeAsync(2_030);
+  calls[0].resolve(table("second"));
+  await Promise.all(behind);
+  expect(measure).toHaveBeenCalledWith("rule_snapshot.root_ms", [2030, 2, 1680, 0, -1], "original");
+  expect(timing[0][0]).toBe(6);
+  expect(held.expiresAt).toBe(start + 5000);
+  expect(worker.validUntil).toBe(start + 5000);
+  await vi.advanceTimersByTimeAsync(221);
+  expect((await get()).version).toBe("second");
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(cache.held("/")?.expiresAt).toBe(start + 2750 + 5000);
+  calls[1].resolve(table("late"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(cache.held("/")?.version).toBe("second");
+});
+
+test("worker hits only renew the matching live published root lease", async () => {
+  const { cache, workerHit, read, calls, behind, prefetch } = fixture();
+  const now = Date.now(), validUntil = now + 900;
+  const hit = { at: "/", vouched: true, validUntil };
+  workerHit(hit);
+  cache.put("/", table(), validUntil - 5000);
+  workerHit({ ...hit, at: "/other" });
+  workerHit({ ...hit, vouched: false });
+  workerHit({ ...hit, validUntil: Infinity });
+  workerHit({ ...hit, validUntil: validUntil - 1 });
+  workerHit({ ...hit, validUntil: validUntil + 1 });
+  await vi.advanceTimersByTimeAsync(900);
+  workerHit(hit);
+  cache.put("/", table("unpublished", 1_000), Date.now());
+  await vi.advanceTimersByTimeAsync(600);
+  workerHit({ ...hit, validUntil: now + 1_900 });
+  expect(read).not.toHaveBeenCalled();
+  const published = { ...hit, validUntil: Date.now() + 5_000 };
+  cache.put("/", table("published"), Date.now());
+  await vi.advanceTimersByTimeAsync(2_800);
+  prefetch();
+  workerHit(published);
+  expect(read).toHaveBeenCalledExactlyOnceWith("published");
+  calls[0].resolve({ version: "published" });
+  await Promise.all(behind);
+  workerHit(published);
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+test.each([1, 10, 1_000, 2_240])(
+  "a worker renewal started %i ms before expiry preserves demand's rescue and rejects late replies",
+  async (remaining) => {
+    const { cache, workerHit, get, calls, behind } = fixture();
+    const validUntil = Date.now() + remaining;
+    cache.put("/", table(), validUntil - SNAPSHOT_TTL_MS);
+    workerHit({ at: "/", vouched: true, validUntil });
+    await vi.advanceTimersByTimeAsync(remaining);
+    const waits = [get(), get()];
+    // A very late start leaves no useful budget for a new lookup after
+    // the renewal times out. In that case hedge within the original read.
+    const rescueAt = remaining < 500 ? 2_100 : 3_000;
+    await vi.advanceTimersByTimeAsync(rescueAt - remaining - 1);
+    expect(calls).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toHaveLength(3);
+    calls[2].resolve(table("current"));
+    for (const found of await Promise.all(waits)) expect(found.version).toBe("current");
+    await Promise.all(behind);
+    calls[0].resolve(table("late"));
+    calls[1].resolve(table("late"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cache.held("/")?.version).toBe("current");
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
 
 test("one root read per scope, a hit spends no RPC or metric, and no timer survives", async () => {
   const { get, calls, measure } = fixture();
