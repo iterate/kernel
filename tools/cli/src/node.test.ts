@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 import { mindApiUrlOf } from "iterate/mind-api";
 import { readSession, writeSession, type StoredSession } from "./config.ts";
+import { computerName, computerTypes } from "./computer.ts";
 import { startDaemon } from "./daemon.ts";
 import { connectDaemon, connectMind } from "./node.ts";
 
@@ -49,8 +50,16 @@ beforeEach(async () => {
       cd(path: string) {
         return new Mind(this.token, path);
       }
-      async provide(name: string, target: { ping(): Promise<string | Response> }, options?: { typescript?: string }) {
+      async provide(
+        name: string,
+        target: { ping(): Promise<string | Response>; describe(): Promise<string>; health(): Promise<unknown> },
+        options?: { typescript?: string; device?: boolean },
+      ) {
         if (options?.typescript) contracts.push(options.typescript);
+        if (options?.device) {
+          observed.push(`${this.path} ${name} ${await target.describe()} ${JSON.stringify(await target.health())}`);
+          return new (class extends RpcTarget {})();
+        }
         const reply = await target.ping();
         if (reply instanceof Response) {
           observed.push(`${this.path} ${name} ${reply.headers.get("x-source")} ${await reply.text()}`);
@@ -134,6 +143,41 @@ test("a dropped socket is dialled again with the same token", async () => {
   sockets[0]!.terminate();
   await vi.waitFor(() => expect(authenticated).toEqual(["t1", "t1"]));
   expect(await connection.itx.whoami()).toEqual({ token: "t1" });
+});
+
+test("the daemon advertises one presence per signed-in mind and restores it on reconnect", async () => {
+  const file = join(configDir, "daemon.json");
+  const computer = (mind: string) => computerName(configDir, mind);
+  const name = computer(address);
+  expect(name).toMatch(/^computer[0-9a-f]{16}$/);
+  expect(computer("iterate.other.example")).not.toBe(name);
+  expect(statSync(join(configDir, "computers.json")).mode & 0o777).toBe(0o600);
+  const daemon = await startDaemon({
+    mind: address,
+    file,
+    version: "test",
+    computer,
+    log() {},
+    addressOf: (v) => v,
+    timing: { reconnectMs: 20 },
+    connect: () => connectMind({ address, token: "fixed", reconnect: false, WebSocketImpl: SocketHere }),
+  });
+  try {
+    using client = await connectDaemon({ file });
+    await vi.waitFor(() => expect(observed).toHaveLength(1));
+    expect(observed[0]).toMatch(`/ itx.${name} Connected Iterate CLI daemon.`);
+    expect(observed[0]).toContain(JSON.stringify({ board: "cli", mounted: true, platform: process.platform }));
+    sockets[0]!.terminate();
+    await vi.waitFor(() => expect(observed).toEqual([observed[0], observed[0]]));
+    expect(contracts).toEqual([computerTypes, computerTypes]);
+    await vi.waitFor(async () =>
+      expect((await client.status()).lends).toEqual([
+        expect.objectContaining({ mind: address, context: "/", name: `itx.${name}`, live: true }),
+      ]),
+    );
+  } finally {
+    daemon.stop();
+  }
 });
 
 test("the daemon restores context lends and rebinds file providers once per real socket", async () => {

@@ -799,3 +799,31 @@ in a checkout, so `pnpm exec iterate` here runs the source, and the build in the
 package, or when `ITERATE_FORCE_BUILT_PACKAGE=1`. It never hands a command to another iterate CLI
 of the working folder: git's credential helper and a service run in any folder, and must answer
 the same in each. To run a checkout's CLI from elsewhere: `node <checkout>/core/lib/bin/iterate.js`.
+
+## Computer presence
+
+When the CLI daemon connects to a configured mind with its stored sign-in, it
+announces this computer at the root as `itx.computer` followed by 16 random
+hexadecimal digits. Each mind gets a separate name. The daemon reuses it on
+reconnect and restart. Run `iterate daemon status` to see each live name.
+
+Anyone with access to that provider can call `describe()` and `health()`.
+The latter returns `{ board: "cli", mounted: true, platform: "darwin" }` on
+macOS. The mind can record when the device connects and disconnects and who
+lent it under `/devices/<name>`. The provider exposes no hostname, files,
+commands or network operations. Other providers have their own permissions.
+
+To hide this computer from a mind, add `"announceComputer": false` to that
+mind's entry in `$XDG_CONFIG_HOME/iterate/host.json` (default
+`~/.config/iterate/host.json`), then restart the daemon. For example,
+
+```json
+{
+  "minds": {
+    "work": { "address": "iterate.example.org", "announceComputer": false }
+  }
+}
+```
+
+This setting leaves other configured services running and doesn't erase prior
+events. The local names live in `host/computers.json` beside the daemon logs.

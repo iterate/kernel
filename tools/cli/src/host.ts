@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { isAbsolute, join } from "node:path";
 import * as v from "valibot";
 import { mindApiUrlOf } from "iterate/mind-api";
+import { computerName } from "./computer.ts";
 import { CONFIG_DIR, readSession } from "./config.ts";
 import { NAME, startDaemon, type Control } from "./daemon.ts";
 import { connectDaemon, DAEMON_FILE } from "./daemon-client.ts";
@@ -25,7 +26,14 @@ const Provider = v.strictObject({
 });
 const Manifest = v.strictObject({
   device: v.optional(v.pipe(v.string(), v.regex(NAME))),
-  minds: v.record(label, v.strictObject({ address: v.string(), configHome: v.optional(absolute) })),
+  minds: v.record(
+    label,
+    v.strictObject({
+      address: v.string(),
+      configHome: v.optional(absolute),
+      announceComputer: v.optional(v.boolean(), true),
+    }),
+  ),
   defaultMind: v.optional(label),
   services: v.optional(v.record(label, v.union([Service, Provider])), () => ({})),
   jobs: v.optional(v.record(label, Job), () => ({})),
@@ -36,10 +44,12 @@ export function readHost(path = HOST_PATH) {
   const config = v.parse(Manifest, JSON.parse(readFileSync(path, "utf8")));
   const stores = new Map<string, string>();
   const addresses = new Map<string, string>();
-  for (const [alias, { address, configHome }] of Object.entries(config.minds)) {
+  const computers = new Set<string>();
+  for (const [alias, { address, configHome, announceComputer }] of Object.entries(config.minds)) {
     const canonical = addressOf(address);
     if (stores.has(canonical)) throw new Error(`Duplicate mind ${canonical}`);
     addresses.set(alias, canonical);
+    if (announceComputer) computers.add(canonical);
     stores.set(canonical, configHome ? join(configHome, "iterate") : CONFIG_DIR);
   }
   for (const [alias, canonical] of addresses)
@@ -77,7 +87,7 @@ export function readHost(path = HOST_PATH) {
   }
   if (Object.hasOwn(config.jobs, "daemon")) throw new Error("Reserved job name daemon");
   for (const job of Object.values(config.jobs)) job.env = environment(job.env);
-  return { mind, resolve, stores, addresses, services, jobs: config.jobs };
+  return { mind, resolve, stores, addresses, computers, services, jobs: config.jobs };
 }
 
 export async function runProvider([path, mind, context, name]: string[]) {
@@ -120,6 +130,14 @@ export async function runHost(version: string) {
     log,
     connect: (address) =>
       connectMind({ address, signIn: false, reconnect: false, configDir: config.stores.get(address)! }),
+    computer(address) {
+      if (!config.computers.has(address)) return;
+      const session = readSession(mindApiUrlOf(address), config.stores.get(address));
+      // Older CLI sessions omit the default iterate scope. The authenticated root
+      // still decides whether this session may provide a device.
+      if (!session || (session.scope !== undefined && session.scope !== "iterate")) return;
+      return computerName(STATE, address);
+    },
     endsAt(address) {
       const end = readSession(mindApiUrlOf(address), config.stores.get(address))?.expiresAt;
       return end ? Date.parse(end) : undefined;
@@ -132,9 +150,10 @@ export async function runHost(version: string) {
           if (
             config.mind !== next.mind ||
             !isDeepStrictEqual(config.stores, next.stores) ||
-            !isDeepStrictEqual(config.addresses, next.addresses)
+            !isDeepStrictEqual(config.addresses, next.addresses) ||
+            !isDeepStrictEqual(config.computers, next.computers)
           )
-            throw new Error("Restart the daemon to change its minds or sign-in stores");
+            throw new Error("Restart the daemon to change minds, sign-in stores or computer visibility");
           await supervisor.apply(next.services, next.jobs);
         } else if (action === "restart") {
           if (name) return supervisor.restart(name);

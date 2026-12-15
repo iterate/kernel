@@ -20,11 +20,12 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { newWebSocketRpcSession, RpcTarget, type RpcStub } from "capnweb";
+import { newWebSocketRpcSession, RpcTarget, RpcStub } from "capnweb";
 import { withTimeout } from "iterate/lib";
 import { WebSocketServer } from "ws";
 import type { Supervisor } from "./supervisor.ts";
 import type { MindConnection, MindItx } from "./node.ts";
+import { Computer, computerTypes } from "./computer.ts";
 import { withFileLock, writePrivateJson } from "./config.ts";
 import { DAEMON_FILE, type DaemonFile, readDaemonFile, runningDaemon } from "./daemon-client.ts";
 
@@ -135,6 +136,8 @@ type DaemonOptions = {
   addressOf: (typed: string) => string;
   version: string;
   host?: HostControl;
+  /** Called only after authentication, once per connection. */
+  computer?: (address: string) => string | undefined;
   /** 0, the default: any free port */
   port?: number;
   file?: string;
@@ -164,6 +167,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
     address: string;
     live: MindConnection | null;
     pending?: MindConnection;
+    computer?: Lend;
     state: "connecting" | "connected" | "reconnecting";
     since: number;
     lastFailure?: string;
@@ -212,6 +216,40 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
     log(`${lend.client.name} no longer lends itx.${lend.name} to ${lend.mind}`);
   };
 
+  // Use the same registry, renewal and disposal paths as local providers. A
+  // reconnect restores this lend once, without creating a second local client.
+  const owner: Client = { id: 0, name: "daemon", lends: new Set() };
+  const registerComputer = (link: Link) => {
+    let name;
+    try {
+      name = input.computer?.(link.address);
+    } catch (error) {
+      log(`Could not identify this computer on ${link.address}: ${messageOf(error)}`);
+    }
+    if (link.computer?.name === name) return;
+    if (link.computer) endLend(link.computer);
+    link.computer = undefined;
+    if (!name) return;
+    const key = JSON.stringify([link.address, "/", name]);
+    if (lends.has(key)) return;
+    const target = new Computer();
+    const lend: Lend = {
+      key,
+      mind: link.address,
+      name,
+      context: "/",
+      device: true,
+      description: target.describe(),
+      typescript: computerTypes,
+      target: new RpcStub(target),
+      client: owner,
+      handles: new Map(),
+    };
+    link.computer = lend;
+    lends.set(key, lend);
+    owner.lends.add(lend);
+  };
+
   const retiring = new Map<MindConnection, ReturnType<typeof setTimeout>>();
   const forget = (connection: MindConnection) => {
     clearTimeout(retiring.get(connection));
@@ -226,6 +264,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
       throw new Error("Daemon stopped");
     }
     link.pending = connection;
+    registerComputer(link);
     if (!link.live) {
       link.live = connection;
       for (const waiter of link.waiters.splice(0)) waiter();
@@ -424,6 +463,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
       if (options?.device && context !== "/") throw new Error("Device lends require the root context");
       const key = JSON.stringify([link.address, context, name]);
       const earlier = lends.get(key);
+      if (earlier?.client === owner) throw new Error("This computer name belongs to the daemon");
       if (earlier) endLend(earlier); // the newest lend of a name wins, as at the mind
       const client = this.#client;
       const lend: Lend = {

@@ -24,6 +24,11 @@ test("the manifest is an offline allowlist, with no shell or implicit fallback",
   try {
     const provider = { provide: "/local dir/bridge.mjs", name: "bridge", mind: "home", context: "/test" };
     const host = parse({ services: { a: provider, b: { ...provider, context: "/" } } });
+    expect(host.computers).toEqual(new Set(host.stores.keys()));
+    const privateHome = parse({
+      minds: { ...options.minds, home: { ...options.minds.home, announceComputer: false } },
+    });
+    expect(privateHome.computers).toEqual(new Set([host.mind]));
     expect(host.stores.get(host.resolve("home"))).toBe("/two/iterate");
     expect(host.resolve("https://iterate.work.example/")).toBe(host.mind);
     expect(host.stores.get(host.mind)).toBe("/one/iterate");
