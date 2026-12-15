@@ -337,6 +337,7 @@ async function startConnection({
     await secret.secret(path, "beginOAuth", {
       authorizationEndpoint: provider + "/authorize",
       tokenEndpoint: provider + "/token",
+      revocationEndpoint: provider + "/revoke",
       clientId: "example",
       clientAuth: "none",
       account: { url: provider + "/mcp", id: "id" },
@@ -365,63 +366,69 @@ async function startConnection({
       env as never,
     );
   const page = await visit(result.authorizationUrl);
-  const html = await page.text();
   const cookie = page.headers.get("set-cookie")?.split(";")[0] || "";
-  const follow = () =>
-    visit(html.match(/href="([^"]+)">Continue to Cloudflare/)![1].replaceAll("&#38;", "&"), cookie);
   const status = () => secret.secret(path, "oauthResult", { nonce: result.nonce });
-  return { page, html, cookie, visit, follow, status };
+  const saved = () => !!state.storage.kv.get("current");
+  return { page, cookie, visit, status, saved };
 }
 
-test("Cloudflare shows who gets access and Cancel records a decline locally", async () => {
-  const { page, html, cookie, visit, status } = await startConnection();
-  expect(page.status).toBe(200);
-  expect(html).toContain("iterate.example.com");
-  expect(html).toContain("Connect Cloudflare?");
-  expect(html).toContain('aria-describedby="account-warning"');
-  expect(html).toContain('id="account-warning"');
-  const styleNonce = html.match(/<style nonce="([^"]+)">/)?.[1];
-  expect(styleNonce).toBeTruthy();
-  const styles = page.headers.get("content-security-policy")?.match(/style-src [^;]+/)?.[0];
-  expect(styles).toContain(`'nonce-${styleNonce}'`);
-  expect(html).toContain("for <strong>example.com</strong>");
-  expect(html).toContain("Anyone who can get this mind to act");
-  expect(html).toContain("other sites");
-  const cancel = new URL(
-    html.match(/method="get" action="([^"]+)"/)![1],
-    "https://iterate.example.com",
-  );
-  for (const [, name, value] of html.matchAll(/type="hidden" name="([^"]+)" value="([^"]+)"/g))
-    cancel.searchParams.set(name, value);
-  const declined = await visit(cancel, cookie);
+function callbackOf(page: Response) {
+  expect(page.status).toBe(302);
+  const provider = new URL(page.headers.get("location")!);
+  expect(provider.searchParams.get("scope")).toBe("dns.read");
+  const callback = new URL(provider.searchParams.get("redirect_uri")!);
+  callback.searchParams.set("state", provider.searchParams.get("state")!);
+  return callback;
+}
+
+test("Cloudflare starts at the provider and a decline needs the original browser", async () => {
+  const { page, cookie, visit, status } = await startConnection();
+  const callback = callbackOf(page);
+  expect(new URL(page.headers.get("location")!).origin).toBe("https://mcp.cloudflare.com");
+  expect(await page.text()).toBe("");
+  expect(cookie).toContain("__Host-itx-oauth-start-");
+  callback.searchParams.set("error", "access_denied");
+  expect((await visit(callback)).status).toBe(403);
+  expect(await status()).toMatchObject({ status: "pending" });
+  const declined = await visit(callback, cookie);
   expect(declined.status).toBe(200);
   expect(declined.headers.get("set-cookie")).toContain("Max-Age=0");
+  expect(await declined.text()).not.toContain("account-warning");
   expect(await status()).toMatchObject({ status: "declined" });
 });
 
-test("Cloudflare keeps the vault disclosures for unusual uses", async () => {
-  const { html } = await startConnection({ placement: "url" });
-  expect(html).toContain("Anyone who can get this mind to act");
-  expect(html).toContain("Tokens sent only to");
-  expect(html).toContain("https://mcp.cloudflare.com");
-  expect(html).toContain("It may be placed in a URL.");
+test("a provider error mentioning write access is not a grant", async () => {
+  const { page, cookie, visit, saved } = await startConnection();
+  const callback = callbackOf(page);
+  callback.searchParams.set("error", "invalid_scope");
+  callback.searchParams.set("scope", "dns.write");
+  const reply = await visit(callback, cookie);
+  expect(reply.status).toBe(400);
+  const html = await reply.text();
+  expect(html).toContain("invalid_scope");
+  expect(html).not.toContain("account-warning");
+  expect(saved()).toBe(false);
 });
 
-test("other providers keep the standard disclosures without the Cloudflare warning or styles", async () => {
-  const { html } = await startConnection({ provider: "https://login.example.com", placement: "url" });
-  expect(html).toContain("Connect an account");
-  expect(html).toContain("It may be placed in a URL.");
-  expect(html).not.toContain("Connect Cloudflare?");
-  expect(html).not.toContain("<style nonce=");
-});
+test.each(["https://mcp.cloudflare.com", "https://login.example.com"])(
+  "unusual uses keep the standard disclosures for %s",
+  async (provider) => {
+    const { page } = await startConnection({ provider, placement: "url" });
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain("Connect an account");
+    expect(html).toContain("Tokens sent only to");
+    expect(html).toContain(provider);
+    expect(html).toContain("It may be placed in a URL.");
+    expect(html).not.toContain("account-warning");
+    expect(html).not.toContain("<style nonce=");
+  },
+);
 
-test("other providers keep their direct flow and their original refusal", async () => {
+test("other providers keep their direct flow and original refusal for writes", async () => {
   const { page, cookie, visit } = await startConnection({ provider: "https://login.example.com" });
-  expect(page.status).toBe(302);
-  const provider = new URL(page.headers.get("location")!);
-  expect(provider.origin).toBe("https://login.example.com");
-  const callback = new URL(provider.searchParams.get("redirect_uri")!);
-  callback.searchParams.set("state", provider.searchParams.get("state")!);
+  const callback = callbackOf(page);
+  expect(new URL(page.headers.get("location")!).origin).toBe("https://login.example.com");
   callback.searchParams.set("code", "example");
   gatewayOf(() => Response.json({ access_token: "example", scope: "dns.write" }));
   const reply = await visit(callback, cookie);
@@ -429,6 +436,7 @@ test("other providers keep their direct flow and their original refusal", async 
   const html = await reply.text();
   expect(html).toContain("Storing the tokens for /secrets/cloudflare failed");
   expect(html).toContain("dns.write");
+  expect(html).not.toContain("account-warning");
   expect(html).not.toContain("Try again");
 });
 
@@ -436,18 +444,16 @@ test.each([
   ["dns.read", "example.com", "complete", 1],
   ["dns.read", "other.example", "failed", 1],
   ["dns.read", undefined, "failed", 1],
-  ["dns.read " + "workers-scripts.write ".repeat(200), "example.com", "failed", 0],
+  ["dns.read billing:read", "example.com", "failed", 0],
+  ["dns.read workers-scripts.content_read", "example.com", "failed", 0],
+  ["dns.read unknown.permission", "example.com", "failed", 0],
+  ["dns.read ai-search.run", "example.com", "failed", 0],
   [undefined, "example.com", "failed", 0],
-] as const)("Cloudflare checks scopes first (case %#)", async (scope, id, outcome, lookups) => {
-  const { follow, cookie, visit, status } = await startConnection();
-  const redirect = await follow();
-  expect(redirect.status).toBe(302);
-  const provider = new URL(redirect.headers.get("location")!);
-  expect(provider.origin).toBe("https://mcp.cloudflare.com");
-  expect(provider.searchParams.get("scope")).toBe("dns.read");
-  const callback = new URL(provider.searchParams.get("redirect_uri")!);
-  callback.searchParams.set("state", provider.searchParams.get("state")!);
+] as const)("Cloudflare makes no write claim without a write grant (case %#)", async (scope, id, outcome, lookups) => {
+  const { page, cookie, visit, status, saved } = await startConnection();
+  const callback = callbackOf(page);
   callback.searchParams.set("code", "example");
+  callback.searchParams.set("scope", "dns.write");
   const requests = gatewayOf((request) =>
     request.url.endsWith("/token")
       ? Response.json({ access_token: "example", scope })
@@ -458,19 +464,73 @@ test.each([
   expect(reply.status).toBe(outcome === "complete" ? 200 : 400);
   expect(requests.filter(({ url }) => url.endsWith("/mcp"))).toHaveLength(lookups);
   expect(await status()).toMatchObject({ status: outcome });
+  expect(saved()).toBe(outcome === "complete");
+  expect(html).not.toContain("account-warning");
+  expect(html).not.toContain("write access");
+  expect(html).not.toContain("<style nonce=");
   if (outcome === "failed") {
     expect(html).toContain("Connection not saved");
-    expect(html).not.toContain("workers-scripts.write");
     expect(html).not.toContain("/secrets/cloudflare");
     expect(decodeFacts(reply.headers.get(FACTS_HEADER)!)[0].events[0].type).toBe(
       "events.iterate.com/secret/grant-refused",
     );
     const retry = html.match(/href="([^"]+)">Try again/)![1].replaceAll("&#38;", "&");
-    const review = await visit(new URL(retry, callback), cookie);
-    expect(review.status).toBe(200);
-    expect(await review.text()).toContain("for <strong>example.com</strong>");
-    expect(review.headers.get("set-cookie")).not.toContain(cookie);
+    callbackOf(await visit(new URL(retry, callback), cookie));
   }
+});
+
+test.each([
+  "dns.read " + "workers-scripts.write ".repeat(200),
+  "dns.read,billing:write",
+  "workers-scripts.edit",
+  "workers-scripts.admin",
+  "access.revoke",
+  "cache.purge",
+])("Cloudflare warns on a refused write grant and retries read-only (case %#)", async (scope) => {
+  const { page, cookie, visit, status, saved } = await startConnection();
+  const callback = callbackOf(page);
+  callback.searchParams.set("code", "example");
+  callback.searchParams.set("scope", "dns.read");
+  let retrying = false;
+  const requests = gatewayOf((request) =>
+    request.url.endsWith("/token")
+      ? Response.json({ access_token: "example", refresh_token: "refresh", scope: retrying ? "dns.read" : scope })
+      : Response.json({ id: "example.com" }),
+  );
+  const reply = await visit(callback, cookie);
+  expect(reply.status).toBe(400);
+  expect(saved()).toBe(false);
+  expect(await status()).toMatchObject({ status: "failed" });
+  expect(requests.some(({ url }) => url.endsWith("/mcp"))).toBe(false);
+  expect(requests.filter(({ url }) => url.endsWith("/revoke"))).toHaveLength(2);
+  expect(decodeFacts(reply.headers.get(FACTS_HEADER)!)[0].events[0]).toMatchObject({
+    type: "events.iterate.com/secret/grant-refused",
+    payload: { revoked: true },
+  });
+  const html = await reply.text();
+  expect(html).toContain("Connection not saved");
+  expect(html).toContain("write access");
+  expect(html).toContain("Anyone who can get this mind to act");
+  expect(html).toContain('aria-describedby="account-warning"');
+  expect(html).not.toContain("workers-scripts.write");
+  expect(html).not.toContain("/secrets/cloudflare");
+  const styleNonce = html.match(/<style nonce="([^"]+)">/)?.[1];
+  expect(styleNonce).toBeTruthy();
+  const styles = reply.headers.get("content-security-policy")?.match(/style-src [^;]+/)?.[0];
+  expect(styles).toContain("'nonce-" + styleNonce + "'");
+  const retry = html.match(/href="([^"]+)">Retry with read-only access/)![1].replaceAll("&#38;", "&");
+  const redirect = await visit(new URL(retry, callback), cookie);
+  const next = callbackOf(redirect);
+  const newCookie = redirect.headers.get("set-cookie")!.split(";")[0];
+  expect(newCookie).not.toBe(cookie);
+  next.searchParams.set("code", "retry");
+  retrying = true;
+  expect((await visit(next, cookie)).status).toBe(403);
+  const done = await visit(next, newCookie);
+  expect(done.status).toBe(200);
+  expect(await done.text()).not.toContain("account-warning");
+  expect(await status()).toMatchObject({ status: "complete", scopes: ["dns.read"] });
+  expect(saved()).toBe(true);
 });
 
 const VARS = {

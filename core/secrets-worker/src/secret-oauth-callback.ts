@@ -2,19 +2,21 @@ import { withFacts } from "iterate/facts";
 import { SECRET_PATH } from "iterate/secret-placeholder";
 import type { SecretAnswer, SecretRefusal } from "iterate/workers";
 import { admitted, callbackPage, escaped, plainPage, type PageCaller } from "./callback-page.ts";
+import { cloudflareWriteWarning } from "./cloudflare-consent.ts";
 import { parseSecretOAuthState } from "./secret-oauth.ts";
 import {
   notStartedHere,
   startedHere,
   startLinkOf,
   withStartCleared,
-  type StartTarget,
 } from "./secret-oauth-start.ts";
+
+export type OAuthRefusal = SecretRefusal & { cloudflare?: "write" | "other" };
 
 type CompleteOAuth = (
   path: string,
   input: { code: string; nonce: string; by: PageCaller; cloudProof: string },
-) => Promise<SecretAnswer<{ next: string | null; scopes: string[] }> | SecretRefusal>;
+) => Promise<SecretAnswer<{ next: string | null; scopes: string[] }> | OAuthRefusal>;
 type RecordOAuthError = (
   path: string,
   input: { nonce: string; error: string; by: PageCaller },
@@ -23,7 +25,7 @@ type RecordOAuthError = (
 export async function secretOAuthCallback(
   request: Request,
   completeOAuth: CompleteOAuth,
-  targetOf: (path: string, nonce: string) => Promise<StartTarget | null>,
+  anyoneWithLinkOf: (path: string, nonce: string) => Promise<boolean>,
   recordOAuthError: RecordOAuthError,
 ): Promise<Response> {
   const url = new URL(request.url);
@@ -37,8 +39,7 @@ export async function secretOAuthCallback(
   const { start } = state;
   if (!start || !(await startedHere(request, start, state.path, state.nonce)))
     return notStartedHere(request);
-  const target = await targetOf(state.path, state.nonce);
-  const admission = admitted(request, target?.anyoneWithLink === true);
+  const admission = admitted(request, await anyoneWithLinkOf(state.path, state.nonce));
   if (admission instanceof Response) return admission;
   const providerError = url.searchParams.get("error");
   if (providerError) {
@@ -90,15 +91,18 @@ export async function secretOAuthCallback(
       `Storing the tokens for ${state.path} failed: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  if ("refused" in answer && target?.cloudflareSite) {
+  if ("refused" in answer && answer.cloudflare) {
     const again = new URL(startLinkOf(url.origin, state.path, state.nonce));
+    const retry = again.pathname + again.search;
+    if (answer.cloudflare === "write")
+      return withFacts(cloudflareWriteWarning(request, retry), answer.facts);
     return withFacts(
       plainPage(
         request,
         400,
         `<h1>Connection not saved</h1>
         <p role="alert" data-type="error">${escaped(answer.refused.message)}</p>
-        <p><a href="${escaped(again.pathname + again.search)}">Try again</a></p>`,
+        <p><a href="${escaped(retry)}">Try again</a></p>`,
         { title: "Connection not saved" },
       ),
       answer.facts,

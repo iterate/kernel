@@ -57,7 +57,7 @@ import {
   cloudClientOf,
   cloudPinRefusal,
 } from "../cloud-client.ts";
-import { cloudflareSiteOf } from "../cloudflare-consent.ts";
+import { cloudflareSiteOf, cloudflareWriteScope } from "../cloudflare-consent.ts";
 import { configOf, type Env } from "../env.ts";
 import { meldSecretPathOf } from "iterate/simple-identity";
 import { isMindControlPlaneHostname } from "iterate/signed";
@@ -71,6 +71,7 @@ import {
   stateOf,
   type PendingSecretOAuth,
 } from "../secret-oauth.ts";
+import type { OAuthRefusal } from "../secret-oauth-callback.ts";
 import { startLinkOf, type StartTarget } from "../secret-oauth-start.ts";
 import { stackSecretDescription, stackSecretOf, stackSecretRefusal } from "../stack-secrets.ts";
 import {
@@ -1108,7 +1109,6 @@ export class SecretDurableObject extends DurableObject<Env> {
       urls,
       use,
       anyoneWithLink,
-      cloudflareSite: cloudflareSiteOf(pending.options),
       straightToProvider,
       ...(cloud && {
         returnTo: callback,
@@ -1163,7 +1163,7 @@ export class SecretDurableObject extends DurableObject<Env> {
   async completeOAuth(
     path: string,
     input: { code: string; nonce: string; by: PageCaller; cloudProof?: string },
-  ): Promise<SecretAnswer<{ next: string | null; scopes: string[] }> | SecretRefusal> {
+  ): Promise<SecretAnswer<{ next: string | null; scopes: string[] }> | OAuthRefusal> {
     this.#pathOf(path);
     const { by } = input;
     const pending = this.ctx.storage.kv.get<PendingAttempt>("pending");
@@ -1205,11 +1205,22 @@ export class SecretDurableObject extends DurableObject<Env> {
       this.#clientSecretOf(path),
       input.cloudProof,
     );
-    const refuse = (words: string) => this.#refuseGrant(path, pending, input.nonce, record, words);
     const site = cloudflareSiteOf(pending.options);
+    const refuse = async (words: string, kind: "write" | "other" = "other") => {
+      const refusal = await this.#refuseGrant(path, pending, input.nonce, record, words);
+      return site ? { ...refusal, cloudflare: kind } : refusal;
+    };
     const ceiling = pending.options.grantedWithin;
     const overCeiling = ceiling && grantRefusal(granted, ceiling, !!site);
-    if (overCeiling) return refuse(overCeiling);
+    if (overCeiling) {
+      // Without a reported grant, scopes falls back to the original request.
+      if (
+        site && granted &&
+        scopes.some((scope) => cloudflareWriteScope(scope) && !ceiling.includes(scope))
+      )
+        return refuse("Cloudflare included write access.", "write");
+      return refuse(overCeiling);
+    }
     let account: { id: string; name: string | null } | undefined;
     const lookup = pending.options.account;
     if (lookup) {

@@ -4,7 +4,6 @@ import { cookieValueOf } from "iterate/lib";
 import { base64url } from "iterate/signed";
 import { factsTable } from "iterate/standalone-page";
 import { admitted, callbackPage, escaped, plainPage, useLines } from "./callback-page.ts";
-import { cloudflareConsent } from "./cloudflare-consent.ts";
 import { parseSecretOAuthState, stateOf } from "./secret-oauth.ts";
 import { secretsEqual, sha256Hex } from "./secrets.ts";
 
@@ -36,7 +35,6 @@ export type StartTarget = {
   urls: string[];
   use: Parameters<typeof useLines>[0];
   anyoneWithLink: boolean;
-  cloudflareSite?: string;
   straightToProvider?: true;
   returnTo?: string;
   beginAt?: string;
@@ -60,32 +58,22 @@ export async function secretOAuthStart(
   const began = !!given && (await startedHere(request, given, path, nonce));
   const start = began ? given : base64url(crypto.getRandomValues(new Uint8Array(16)));
   const bound = `${await startCookieNameOf(start, path, nonce)}=${start}; ${cookieAttributes}; Max-Age=3600`;
+  const unusual = useLines(target.use, false);
   const confirmedElsewhere = !!target.beginAt || target.straightToProvider === true;
-  const showDetails = !confirmedElsewhere || !!useLines(target.use, false);
-  const site = target.cloudflareSite;
-  if (!began && (site || showDetails)) {
+  if (!began && (!confirmedElsewhere || unusual)) {
     url.searchParams.set("start", start);
-    let details = "";
-    if (showDetails) {
-      details = factsTable([
+    const page = plainPage(
+      request,
+      200,
+      `<h1>Connect an account</h1>${factsTable([
         { label: "Secret", value: `<code>${escaped(path)}</code>` },
         {
           label: "Tokens sent only to",
           value: target.urls.map(escaped).join(", "),
           help: "You sign in to the account on the next page. The mind keeps the tokens that come back in its vault, as this secret.",
         },
-      ]);
-      if (target.returnTo)
-        details += "<p>The app you approve is iterate's own. iterate Cloud adds the app's secret when the tokens are fetched, and keeps none of them.</p>";
-    }
-    details += useLines(target.use, target.anyoneWithLink);
-    const page = site
-      ? cloudflareConsent(request, site, details, url.href, stateOf({ path, nonce, start }))
-      : plainPage(
-          request,
-          200,
-          `<h1>Connect an account</h1>${details}<a class="button" href="${escaped(url.href)}">Continue</a>`,
-        );
+      ])}${target.returnTo ? "<p>The app you approve is iterate's own. iterate Cloud adds the app's secret when the tokens are fetched, and keeps none of them.</p>" : ""}${useLines(target.use, target.anyoneWithLink)}<a class="button" href="${escaped(url.href)}">Continue</a>`,
+    );
     page.headers.append("set-cookie", bound);
     return page;
   }
