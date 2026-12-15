@@ -64,6 +64,7 @@ import { PROCESSOR_READS } from "./facet-line.ts";
 import { namesAWorker } from "./itx-expression-rewriting.ts";
 import { fetchStepsForLoadedCode } from "./rpc-stubs.ts";
 import { criticalSectionDeadline } from "./critical-section-deadline.ts";
+import { ruleSnapshots } from "./rule-snapshots.ts";
 
 // Workaround for a platform defect (https://github.com/iterate/alarm-loader-facet-repro): on prd, a
 // loaded facet started in an alarm-woken incarnation can reject at start. Remove when it is fixed.
@@ -383,7 +384,7 @@ export class FacetHost {
     startMs?: Map<string, number>,
   ): Promise<boolean[]> {
     if (restarts.length === 0) return Promise.resolve([]);
-    return this.#deps.ctx.blockConcurrencyWhile(() =>
+    return ruleSnapshots.withInputLock(this.#deps.ctx, this.#deps.metrics, () =>
       this.#betweenStopsAndStarts(async () => {
         for (const { abort } of restarts) abort?.();
         const owed: (() => void)[] = [];
@@ -1012,7 +1013,7 @@ export class FacetHost {
     replacing?: { generation: FacetGeneration; live: boolean },
   ): Promise<boolean> {
     const swappingAt = Date.now();
-    const started = await this.#deps.ctx.blockConcurrencyWhile(() =>
+    const started = await ruleSnapshots.withInputLock(this.#deps.ctx, this.#deps.metrics, () =>
       this.#betweenStopsAndStarts(async () => {
         if (this.#guards.get(name) !== guard) return false;
         if (

@@ -72,6 +72,30 @@ export class RuleSnapshotCache {
     return this.#held.get(name);
   }
 
+  withInputLock<T>(
+    ctx: Pick<DurableObjectState, "blockConcurrencyWhile">,
+    measure: Metrics,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    return ctx.blockConcurrencyWhile(() => {
+      // The object keeps the same ctx, but the new lock blocks delivery of
+      // earlier RPC replies and timers. Joining one here would wait on our
+      // own lock. Detach only pending reads, leaving their waiters and all
+      // completed leases intact. Readers inside the lock still coalesce.
+      const pending = this.#reading.get(ctx);
+      this.#reading.delete(ctx);
+      if (pending?.size) {
+        const root = pending.get("/")?.root;
+        measure("rule_snapshot.lock_detached", [
+          pending.size,
+          Number(!!root),
+          Number(root?.blockingDeadline !== undefined),
+        ]);
+      }
+      return work();
+    });
+  }
+
   put(name: string, answered: RulesSnapshotAnswer, readAt: number): void {
     this.#keep(name, structuredClone(answered), this.#held.get(name), readAt);
   }

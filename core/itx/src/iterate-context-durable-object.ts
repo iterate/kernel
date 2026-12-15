@@ -217,7 +217,10 @@ const sharedNamedWorkersByEnv = new WeakMap<
   Map<string, { at: string; spec: unknown; vouched: boolean; validUntil: number }>
 >();
 
+let rootStartsInIsolate = 0;
+
 export class IterateContextDurableObject extends DurableObject<Env> {
+  readonly #initializingAt = Date.now();
   readonly #durableObjectAddress = iterateContextAddressOf(this.ctx);
   readonly #implicitRoots = implicitRootsAt(this.#durableObjectAddress.path);
   readonly #reach = contextReach({
@@ -475,7 +478,19 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       if (this.#stream.highestDurableOffset() > 0)
         this.#snapshotLeaseUntil = Date.now() + SNAPSHOT_TTL_MS + 250;
       this.#alarmCoordinator.rearmIfOverdue(Date.now());
-      this.#wakeTook = { wakeMs: Date.now() - startedAt, facetsMs };
+      const readyAt = Date.now();
+      this.#wakeTook = { wakeMs: readyAt - startedAt, facetsMs };
+      // Snapshot calls can arrive long before the first wake record. Match
+      // the first JS timestamp here to the receiving object's trace clock.
+      if (this.#durableObjectAddress.name === "/")
+        this.#metrics("rule_snapshot.root_ready_ms", [
+          readyAt - this.#initializingAt,
+          startedAt - this.#initializingAt,
+          facetsStartedAt - startedAt,
+          facetsMs,
+          this.#initializingAt,
+          ++rootStartsInIsolate,
+        ]);
     });
   }
 
@@ -648,7 +663,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
 
   #tableUnless(ifVersion?: string): RulesSnapshotAnswer {
     this.#nameActiveSpan();
-    this.#residency.inboundCallInOneTurn();
+    this.#residency.snapshotRead();
     const { snapshotVersion, itxExpressionRewriteRules, fetchRoutes, ingressTarget } =
       this.#stream.coreReducedState;
     const rules = Object.values(itxExpressionRewriteRules);

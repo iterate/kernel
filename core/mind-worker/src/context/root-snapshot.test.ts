@@ -35,6 +35,10 @@ export default {
     return Response.json({ elapsed, writes, versions, cached, calls: await stub().count() });
   }
 };`;
+  return runWorker(worker);
+}
+
+async function runWorker(worker: string) {
   const contents = (
     await build({
       stdin: { resolveDir: new URL("../../", import.meta.url).pathname, contents: worker },
@@ -74,6 +78,69 @@ export default {
     await runtime.dispose();
   }
 }
+
+test.each(["renewal", "foreground"])(
+  "a facet input lock does not wait for a %s whose reply it blocks",
+  async (kind) => {
+    const result = await runWorker(`
+import { DurableObject } from "cloudflare:workers";
+import { ruleSnapshots } from "../itx/src/context/rule-snapshots.ts";
+const table = version => ({ version, rules: [], routing: { fetchRoutes: {}, ingressTarget: null } });
+export class Owner extends DurableObject {
+  calls = 0;
+  pending = Promise.withResolvers();
+  async rulesSnapshot() {
+    if (++this.calls > 1) return table("current");
+    await this.pending.promise;
+    return table("old");
+  }
+  release() { this.pending.resolve(); }
+  count() { return this.calls; }
+
+  async run() {
+    const stub = () => this.env.OWNER.getByName("/");
+    const writes = [], behind = [];
+    const one = () => ruleSnapshots.get("/", this.ctx, v => stub().rulesSnapshot(v),
+      p => behind.push(p), (...args) => writes.push(args)).then(s => s.version, e => e.code);
+    if (${kind === "renewal"}) ruleSnapshots.put("/", table("seed"), Date.now() - 4950);
+    const earlier = one();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const at = Date.now();
+    const versions = await ruleSnapshots.withInputLock(this.ctx, (...args) => writes.push(args), async () => {
+      // The owner replies immediately. Only the input lock delays delivery.
+      await stub().release();
+      return Promise.all([one(), one()]);
+    });
+    const elapsed = Date.now() - at;
+    const outer = await earlier;
+    await Promise.all(behind);
+    return { elapsed, outer, versions, cached: ruleSnapshots.held("/")?.version,
+      calls: await stub().count(), writes };
+  }
+}
+export default {
+  async fetch(req, env) {
+    return Response.json(await env.OWNER.getByName("caller").run());
+  }
+};`);
+    expect(result).toMatchObject({
+      calls: 2,
+      outer: kind === "renewal" ? "seed" : "old",
+      versions: ["current", "current"],
+      cached: "current",
+      writes: [
+        ["rule_snapshot.lock_detached", [1, 1, Number(kind === "foreground")]],
+        ["rule_snapshot.root_ms", [expect.any(Number), 1, -1, 1, expect.any(Number)], "single"],
+        ["rule_snapshot.root_ms", [
+          expect.any(Number), 1, -1, Number(kind === "foreground"),
+          kind === "renewal" ? -1 : expect.any(Number),
+        ], "single"],
+      ],
+    });
+    expect(result.elapsed).toBeLessThan(1_000);
+  },
+  15_000,
+);
 
 test("a stalled root RPC does not hold up its readers or overwrite its replacement", async () => {
   const result = await stalledReads(1, 1_600, 1_700);

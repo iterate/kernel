@@ -1,6 +1,7 @@
 import { expect, test, vi } from "vitest";
 import { defineItxHost } from "../host.ts";
 import { FacetHost } from "./facet-host.ts";
+import { ruleSnapshots, type RulesSnapshotAnswer } from "./rule-snapshots.ts";
 
 defineItxHost({
   firstPartyFacets: {},
@@ -20,7 +21,7 @@ defineItxHost({
   },
 });
 
-function setup(claimed = false, path = "/agents/test") {
+function setup(claimed = false, path = "/agents/test", beforeLock?: (ctx: object) => void) {
   const kv = new Map<string, unknown>([
     ["facet:app", { source: ["itx", ["produce"]], cacheKey: "v1", className: "App" }],
     ["facet:app:loader-id", "old"],
@@ -65,7 +66,8 @@ function setup(claimed = false, path = "/agents/test") {
         },
       },
       exports: { FacetStorageGuard: () => "guard" },
-      blockConcurrencyWhile: async (work: () => Promise<unknown>) => {
+      async blockConcurrencyWhile(work: () => Promise<unknown>) {
+        beforeLock?.(this);
         locked = true;
         try {
           return await work();
@@ -109,6 +111,25 @@ function setup(claimed = false, path = "/agents/test") {
     read: () => host.callFacetAsPlatform("app", [["read"]]),
   };
 }
+
+test("restart and activation each isolate reads started while waiting for the lock", async () => {
+  const earlier = Promise.withResolvers<RulesSnapshotAnswer>();
+  const reads: Promise<unknown>[] = [];
+  const app = setup(false, "/agents/test", (ctx) => {
+    reads.push(ruleSnapshots.get("/", ctx, () => earlier.promise));
+  });
+  try {
+    const detached = ["rule_snapshot.lock_detached", [1, 1, 1]];
+    await app.host.startFacetsTheLastIncarnationRan();
+    expect(app.metrics).toEqual([detached]);
+    expect(await app.read()).toBe("prepared");
+    expect(app.metrics.filter((row) => Array.isArray(row) && row[0] === detached[0]))
+      .toEqual([detached, detached]);
+  } finally {
+    earlier.resolve({ version: "first", rules: [], routing: { fetchRoutes: {}, ingressTarget: null } });
+    await Promise.all(reads);
+  }
+});
 
 test("birth guards storage, and a stalled keyed producer holds no input lock", async () => {
   const app = setup();

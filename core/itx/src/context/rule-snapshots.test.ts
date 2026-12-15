@@ -57,6 +57,69 @@ test("one root read per scope, a hit spends no RPC or metric, and no timer survi
   expect(vi.getTimerCount()).toBe(0);
 });
 
+test.each(["/", "/elsewhere"])(
+  "each nested input lock isolates pending reads of %s and shares live leases",
+  async (name) => {
+    const { cache, get, calls } = fixture(name);
+    const ctx = { blockConcurrencyWhile: <T>(work: () => Promise<T>) => work() };
+    const measure = vi.fn();
+    const other = {};
+    const outside = get(ctx);
+    const unrelated = get(other);
+    await vi.advanceTimersByTimeAsync(1);
+    await cache.withInputLock(ctx, measure, async () => {
+      const pending = get(ctx);
+      await vi.advanceTimersByTimeAsync(1);
+      await cache.withInputLock(ctx, measure, async () => {
+        const inner = get(ctx);
+        const pair = get(ctx);
+        const peer = get(other);
+        expect(calls).toHaveLength(4);
+        calls[3]!.resolve(table("inside"));
+        expect(await pair).toBe(await inner);
+        calls[1]!.resolve(table("peer"));
+        expect(await peer).toBe(await unrelated);
+      });
+      calls[2]!.resolve(table("middle"));
+      expect((await pending).version).toBe("middle");
+    });
+    calls[0]!.resolve(table("outside"));
+    expect((await outside).version).toBe("outside");
+    const held = cache.held(name);
+    expect(held?.version).toBe("inside");
+    expect(await cache.withInputLock(ctx, measure, () => get(ctx))).toBe(held);
+    const root = Number(name === "/");
+    expect(measure.mock.calls).toEqual([
+      ["rule_snapshot.lock_detached", [1, root, root]],
+      ["rule_snapshot.lock_detached", [1, root, root]],
+    ]);
+    expect(calls).toHaveLength(4);
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+test("a refusal inside the lock and an expired outer reply leave the next lookup free", async () => {
+  const { cache, get, calls, measure } = fixture();
+  const ctx = { blockConcurrencyWhile: <T>(work: () => Promise<T>) => work() };
+  const outer = get(ctx).catch((error: unknown) => error);
+  const refused = await cache.withInputLock(ctx, measure, async () => {
+    const inside = get(ctx).catch((error: unknown) => error);
+    calls[1]!.reject(codedError("FORBIDDEN", "denied"));
+    const result = await inside;
+    // The earlier RPC and its timer can only resume after this turn ends.
+    vi.setSystemTime(Date.now() + SNAPSHOT_TTL_MS + 1);
+    return result;
+  });
+  expect(refused).toMatchObject({ code: "FORBIDDEN" });
+  calls[0]!.resolve(table("expired"));
+  expect(await outer).toMatchObject({ code: "UNAVAILABLE" });
+  expect(cache.held("/")).toBeUndefined();
+  const next = get(ctx);
+  calls[2]!.resolve(table("current"));
+  expect((await next).version).toBe("current");
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 test("a fresh stub bypasses a stalled call for all waiters without extending the lease", async () => {
   const { cache, get, calls, measure, read } = fixture();
   const at = Date.now();

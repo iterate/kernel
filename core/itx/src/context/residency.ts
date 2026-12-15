@@ -1,6 +1,11 @@
 import { UNCLAIMED_FACET_SWEEP_AFTER_QUIET_MS, type FacetHost } from "./facet-host.ts";
 import type { RpcStubDirectory } from "./rpc-stubs.ts";
 
+// One object per mind serves the rule table for all callers. Quiet gaps of
+// 10–50s between bursts otherwise repeatedly pay for a cold root. A pending
+// timer inhibits idle hibernation. It makes no request and grants no lease.
+const ROOT_SNAPSHOT_IDLE_MS = 60_000;
+
 function decideQuietDeadline(input: {
   armedFor: number | null;
   now: number;
@@ -55,6 +60,24 @@ export class Residency {
 
   inboundCallInOneTurn(): void {
     this.#lastOutsideActivityEndedAt = Date.now();
+  }
+
+  #lastRootRead: number | undefined;
+
+  snapshotRead(): void {
+    this.inboundCallInOneTurn();
+    if (this.#deps.name !== "/") return;
+    // One timer even on a busy root. Stop after a quiet minute without
+    // scheduling an alarm or affecting the object's work/quiet decisions.
+    if (this.#lastRootRead === undefined)
+      setTimeout(() => this.#releaseIdleRoot(), ROOT_SNAPSHOT_IDLE_MS);
+    this.#lastRootRead = Date.now();
+  }
+
+  #releaseIdleRoot(): void {
+    const left = this.#lastRootRead! + ROOT_SNAPSHOT_IDLE_MS - Date.now();
+    if (left > 0) setTimeout(() => this.#releaseIdleRoot(), left);
+    else this.#lastRootRead = undefined;
   }
 
   outsideActivityEnded(): void {
