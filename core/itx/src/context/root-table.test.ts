@@ -1,6 +1,6 @@
 import { gzipSync } from "node:zlib";
-import { expect, test } from "vitest";
-import { RootTableEncoding, rootReplySpan, unpackRootTable } from "./root-table.ts";
+import { expect, test, vi } from "vitest";
+import { RootTableEncoding, observeRootWrites, rootReplySpan, unpackRootTable } from "./root-table.ts";
 import type { RulesSnapshotAnswer } from "./rule-snapshots.ts";
 
 function table(version = "life:45"): RulesSnapshotAnswer {
@@ -122,4 +122,45 @@ test("ambiguous, over-limit, truncated or incomplete packed data is rejected", (
   expect(() => unpack(data.slice(0, -3), bytes)).toThrow();
   const missing = JSON.stringify({ rules: [], other: "x".repeat(20_000) });
   expect(() => unpack(gzipSync(missing), missing.length)).toThrow("Incomplete");
+});
+
+test("a pending owner write is measured independently of the answer", async () => {
+  const pending = Promise.withResolvers<void>();
+  const measure = vi.fn();
+  const sync = vi.fn(() => pending.promise);
+  vi.useFakeTimers();
+  try {
+    const at = Date.now();
+    expect(observeRootWrites({ sync }, measure, at - 412, at, "full")).toBeUndefined();
+    expect(sync).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(800);
+    expect(measure).not.toHaveBeenCalled();
+    pending.resolve();
+    await pending.promise;
+    expect(measure).toHaveBeenCalledExactlyOnceWith(
+      "rule_snapshot.owner_sync_ms",
+      [800, at - 412, at],
+      "full",
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.each([true, false])("an owner write observation can fail independently (sync %s)", async (sync) => {
+  const measure = vi.fn();
+  const storage = {
+    sync() {
+      const error = new Error("storage disconnected");
+      if (sync) throw error;
+      return Promise.reject(error);
+    },
+  };
+  observeRootWrites(storage, measure, 101, 505, "unchanged");
+  await Promise.resolve();
+  expect(measure).toHaveBeenCalledExactlyOnceWith(
+    "rule_snapshot.owner_sync_ms",
+    [-1, 101, 505],
+    "unchanged",
+  );
 });

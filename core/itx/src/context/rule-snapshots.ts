@@ -65,7 +65,7 @@ type SnapshotRead = {
 };
 
 type Read = {
-  (ifVersion: string | undefined, plain?: true): Promise<RulesSnapshotAnswer>;
+  (ifVersion: string | undefined, plain?: true, probeAt?: number): Promise<RulesSnapshotAnswer>;
   syncWrites?: () => Promise<void>;
 };
 type RootMeasure = (name: string, values: number[], outcome: string, writeMs: number) => void;
@@ -264,7 +264,8 @@ export class RuleSnapshotCache {
   ): SnapshotRead {
     const readAt = Date.now();
     const deadline = rootDeadline ?? readAt + (name === "/" ? ROOT_WAIT_MS : SNAPSHOT_TTL_MS);
-    const send = (plain = false) => (plain ? read(held?.version, true) : read(held?.version));
+    const send = (plain = false, probeAt?: number) =>
+      plain ? read(held?.version, true, probeAt) : read(held?.version);
     const root =
       name === "/"
         ? rootRead(
@@ -349,7 +350,7 @@ class BadRootReply extends Error {}
 // The first read gets at most three sends, including any platform retry.
 // Use the same conditional version, lease start and deadline for all legs.
 function rootRead(
-  send: (plain: boolean) => Promise<RulesSnapshotAnswer>,
+  send: (plain: boolean, probeAt?: number) => Promise<RulesSnapshotAnswer>,
   started: number,
   deadline: number,
   reason: keyof typeof rootStart,
@@ -401,7 +402,9 @@ function rootRead(
     try {
       // Keep one leg on the original representation. A decoder failure
       // must never discard an independent valid result or request stale data.
-      rpc = send(number === 2 || badReply);
+      // A slow read already has an extra call. Only that second leg asks
+      // the owner about pending writes, using the caller point's start mark.
+      rpc = send(number === 2 || badReply, number === 2 ? started : undefined);
       pending.add(rpc);
       if (number === 1) observeWrites();
       const wire = copyAnswer(await rpc);

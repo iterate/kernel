@@ -46,11 +46,12 @@ export function contextReach(args: {
   const loadedCodeAt = (path: string, cause: Cause | undefined) => (call: ItxExpression) =>
     resolverAt(path, cause, true).invoke(call);
   // workerd wraps the answer in an RPC type. Each attempt gets a fresh stub.
-  const readRoot = (ifVersion?: string, plain?: true) =>
-    stubOf("/").rulesSnapshot(
-      ifVersion,
-      plain ? undefined : ROOT_TABLE_FORMAT,
-    ) as unknown as Promise<RulesSnapshotAnswer>;
+  const readRoot = (ifVersion?: string, plain?: true, probeAt?: number) => {
+    const root = stubOf("/");
+    return (plain
+      ? root.rulesSnapshot(ifVersion, undefined, probeAt)
+      : root.rulesSnapshot(ifVersion, ROOT_TABLE_FORMAT)) as unknown as Promise<RulesSnapshotAnswer>;
+  };
   const { ctx } = args;
   if ("storage" in ctx) readRoot.syncWrites = () => ctx.storage.sync();
   const read = (path: string) =>

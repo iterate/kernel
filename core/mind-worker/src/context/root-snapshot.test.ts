@@ -303,3 +303,53 @@ test("a stuck owner consumes one budget, leaves no table and can recover on the 
   expect(result.elapsed).toBeGreaterThanOrEqual(2_990);
   expect(result.elapsed).toBeLessThan(4_000);
 }, 15_000);
+
+test("only the second call observes owner writes and carries the caller clock", async () => {
+  const result = await runWorker(`
+import { DurableObject } from "cloudflare:workers";
+import { contextReach } from "../itx/src/context/stateless-context.ts";
+import { observeRootWrites } from "../itx/src/context/root-table.ts";
+import { defineItxHost } from "../itx/src/host.ts";
+const reads = [];
+defineItxHost({metrics:{writeDataPoint({blobs,doubles}) {
+  reads.push({outcome:blobs[2],start:doubles[6],tries:doubles[1],handler:doubles[7]});
+}}});
+export class Owner extends DurableObject {
+  calls = [];
+  rows = [];
+  async rulesSnapshot(version, accept, probeAt) {
+    const handlerAtMs = Date.now();
+    this.calls.push([accept ?? null, probeAt ?? null]);
+    if (this.calls.length===1) await new Promise(resolve=>setTimeout(resolve, 1800));
+    if (probeAt!==undefined) {
+      this.ctx.storage.kv.put('waking', 1);
+      observeRootWrites(this.ctx.storage,(name,[ms,start,handler])=>{
+        this.rows.push({name,observed:ms>=0,start,handler});
+      },probeAt,handlerAtMs,"full");
+    }
+    return {version: "live", handlerAtMs, rules: [], routing: {fetchRoutes:{},ingressTarget:null}};
+  }
+  facts() { return {calls:this.calls,rows:this.rows}; }
+}
+export default {
+  async fetch(req,env,ctx) {
+    const reach=contextReach({namespace:env.OWNER,ctx,rootReader:"http"});
+    const pair = await Promise.all([reach.snapshotOf('/'),reach.snapshotOf('/')]);
+    const {rows,calls} = await env.OWNER.getByName('/').facts();
+    return Response.json({versions:pair.map(t=>t.version),count:reads.length,
+      attempts:reads[0].tries,outcome:reads[0].outcome,shapes:calls.map(c=>c[0]),
+      initial:calls[0][1],matched:calls[1][1]===reads[0].start && rows[0]?.start===reads[0].start &&
+        rows[0]?.handler===reads[0].handler,rows});
+  }
+};`);
+  expect(result).toMatchObject({
+    versions: ["live", "live"],
+    count: 1,
+    attempts: 2,
+    outcome: "hedge",
+    shapes: ["gzip-v1", null],
+    initial: null,
+    matched: true,
+    rows: [{ name: "rule_snapshot.owner_sync_ms", observed: true }],
+  });
+});

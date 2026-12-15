@@ -271,7 +271,7 @@ test.each([0, 360])("a malformed reply at %i ms can only recover from a valid re
   reply.packed!.data[0] = 0;
   calls[0].resolve(reply);
   await vi.advanceTimersByTimeAsync(0);
-  expect(read.mock.calls).toEqual([[undefined], [undefined, true]]);
+  expect(read.mock.calls).toEqual([[undefined], [undefined, true, before]]);
   expect(cache.held("/")).toBeUndefined();
   await vi.advanceTimersByTimeAsync(10);
   calls[1].resolve(table("fresh"));
@@ -291,7 +291,11 @@ test("a malformed reply cannot consume extra attempts or reset the deadline", as
   calls[0].resolve(reply);
   await vi.advanceTimersByTimeAsync(2_800);
   expect(await waiting).toMatchObject({ code: "UNAVAILABLE" });
-  expect(read.mock.calls).toEqual([[undefined], [undefined, true], [undefined, true]]);
+  expect(read.mock.calls).toEqual([
+    [undefined],
+    [undefined, true, Date.now() - 3000],
+    [undefined, true, undefined],
+  ]);
   expect(measure).toHaveBeenCalledWith("rule_snapshot.root_ms", [3000, 3, 900, 1, 3000], "deadline");
   expect(vi.getTimerCount()).toBe(0);
 });
@@ -399,7 +403,7 @@ test("a fresh stub bypasses a stalled call for all waiters without extending the
   const a = get();
   const b = get();
   await vi.advanceTimersByTimeAsync(350);
-  expect(read.mock.calls).toEqual([["held"], ["held", true]]);
+  expect(read.mock.calls).toEqual([["held"], ["held", true, at]]);
   await vi.advanceTimersByTimeAsync(15);
   calls[1]!.resolve({ version: "held" });
   const snapshot = await a;
@@ -606,7 +610,7 @@ test("a fresh conditional call can rescue two wedged paths inside the same lease
   await vi.advanceTimersByTimeAsync(2_099);
   expect(calls).toHaveLength(2);
   await vi.advanceTimersByTimeAsync(16);
-  expect(read.mock.calls).toEqual([["held"], ["held", true], ["held"]]);
+  expect(read.mock.calls).toEqual([["held"], ["held", true, at], ["held"]]);
   calls[2]!.resolve({ version: "held" });
   expect(await answer).toMatchObject({ version: "held", readAt: at, expiresAt: at + SNAPSHOT_TTL_MS });
   expect(measure).toHaveBeenCalledExactlyOnceWith(

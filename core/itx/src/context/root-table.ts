@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { gzipSync, gunzipSync } from "node:zlib";
+import type { Metrics } from "../metrics.ts";
 import type { RulesSnapshotAnswer } from "./rule-snapshots.ts";
 
 // The caller opts in. During a rolling deploy either end may still
@@ -15,6 +16,28 @@ export type RootStartup = {
   facetsMs: number;
   setupMs: number;
 };
+
+// A handler can run promptly and still wait on earlier writes before its
+// answer can leave. Observe the existing write buffer on the second leg only.
+// The callback includes owner scheduling and must never hold up the response.
+export function observeRootWrites(
+  storage: Pick<DurableObjectStorage, "sync">,
+  measure: Metrics,
+  probeAt: number,
+  enteredAt: number,
+  shape: string,
+): void {
+  const record = (elapsed: number) =>
+    measure("rule_snapshot.owner_sync_ms", [elapsed, probeAt, enteredAt], shape);
+  try {
+    void storage.sync().then(
+      () => record(Math.max(0, Date.now() - enteredAt)),
+      () => record(-1),
+    );
+  } catch {
+    record(-1);
+  }
+}
 
 // A single startup metric can be sampled away on a busy root. Attach the
 // owner's clock to early reply spans, including replies the caller never sees.

@@ -132,7 +132,13 @@ import {
   UNPUBLISHED_ROOT_SNAPSHOT_TTL_MS,
   type RulesSnapshotAnswer,
 } from "./context/rule-snapshots.ts";
-import { ROOT_TABLE_FORMAT, RootTableEncoding, rootReplySpan, type RootStartup } from "./context/root-table.ts";
+import {
+  ROOT_TABLE_FORMAT,
+  RootTableEncoding,
+  observeRootWrites,
+  rootReplySpan,
+  type RootStartup,
+} from "./context/root-table.ts";
 import { SubscriptionDelivery, type DeliveryDeadline } from "./stream/subscription-delivery.ts";
 import { requestWithOwnedBody } from "./request-body.ts";
 
@@ -660,7 +666,11 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   #rootTable?: RootTableEncoding;
   #rootStartup?: RootStartup;
 
-  rulesSnapshot(ifVersion?: string, accept?: typeof ROOT_TABLE_FORMAT): RulesSnapshotAnswer {
+  rulesSnapshot(
+    ifVersion?: string,
+    accept?: typeof ROOT_TABLE_FORMAT,
+    probeAt?: number,
+  ): RulesSnapshotAnswer {
     const enteredAt = Date.now();
     this.#readAhead();
     const reply = this.#tableUnless(ifVersion);
@@ -670,7 +680,18 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       ? (this.#rootTable ??= new RootTableEncoding()).encode(reply)
       : reply;
     // This trace survives even if the caller never receives the result.
-    nameActiveSpanCall(rootReplySpan(sent, this.#rootStartup, enteredAt, SNAPSHOT_TTL_MS));
+    const marks = rootReplySpan(sent, this.#rootStartup, enteredAt, SNAPSHOT_TTL_MS);
+    if (probeAt !== undefined && Number.isSafeInteger(probeAt)) {
+      marks["iterate.root.lookup_start_ms"] = String(probeAt);
+      observeRootWrites(
+        this.ctx.storage,
+        this.#metrics,
+        probeAt,
+        enteredAt,
+        marks["iterate.root.reply"],
+      );
+    }
+    nameActiveSpanCall(marks);
     return sent;
   }
 
