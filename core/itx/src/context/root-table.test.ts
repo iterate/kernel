@@ -1,6 +1,6 @@
 import { gzipSync } from "node:zlib";
 import { expect, test } from "vitest";
-import { RootTableEncoding, unpackRootTable } from "./root-table.ts";
+import { RootTableEncoding, rootReplySpan, unpackRootTable } from "./root-table.ts";
 import type { RulesSnapshotAnswer } from "./rule-snapshots.ts";
 
 function table(version = "life:45"): RulesSnapshotAnswer {
@@ -43,6 +43,25 @@ function table(version = "life:45"): RulesSnapshotAnswer {
     },
   };
 }
+
+test("only early root replies attach the startup clock and phase lengths", () => {
+  const startup = { firstMs: 400, readyMs: 630, facetsMs: 200, setupMs: 5 };
+  const full = table();
+  const packed = new RootTableEncoding().encode(full);
+  const phases = {
+    "iterate.root.first_ms": "400",
+    "iterate.root.ready_ms": "630",
+    "iterate.root.facets_ms": "200",
+    "iterate.root.setup_ms": "5",
+  };
+  expect(rootReplySpan(full, startup, 630, 5000)).toEqual({ ...phases, "iterate.root.reply": "full" });
+  expect(rootReplySpan(packed, startup, 5629, 5000)).toEqual({ ...phases, "iterate.root.reply": "gzip" });
+  expect(rootReplySpan({ version: full.version }, startup, 5630, 5000)).toEqual({
+    "iterate.root.reply": "unchanged",
+  });
+  expect(rootReplySpan(full, undefined, 700, 5000)).toEqual({ "iterate.root.reply": "full" });
+  expect(rootReplySpan(full, startup, 620, 5000)).toEqual({ "iterate.root.reply": "full" });
+});
 
 test("packing round-trips rules, routes, metadata, masks and nested arguments exactly", () => {
   const cache = new RootTableEncoding();

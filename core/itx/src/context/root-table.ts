@@ -9,6 +9,33 @@ export type PackedRootTable = { data: Uint8Array; bytes: number };
 const MIN_BYTES = 16 * 1024;
 const MAX_BYTES = 256 * 1024;
 
+export type RootStartup = {
+  firstMs: number;
+  readyMs: number;
+  facetsMs: number;
+  setupMs: number;
+};
+
+// A single startup metric can be sampled away on a busy root. Attach the
+// owner's clock to early reply spans, including replies the caller never sees.
+export function rootReplySpan(
+  sent: RulesSnapshotAnswer,
+  startup: RootStartup | undefined,
+  enteredAt: number,
+  windowMs: number,
+): Record<string, string> {
+  const attributes: Record<string, string> = {
+    "iterate.root.reply": sent.packed ? "gzip" : sent.rules ? "full" : "unchanged",
+  };
+  if (startup && enteredAt >= startup.readyMs && enteredAt - startup.readyMs < windowMs) {
+    attributes["iterate.root.first_ms"] = String(startup.firstMs);
+    attributes["iterate.root.ready_ms"] = String(startup.readyMs);
+    attributes["iterate.root.facets_ms"] = String(startup.facetsMs);
+    attributes["iterate.root.setup_ms"] = String(startup.setupMs);
+  }
+  return attributes;
+}
+
 function pack(answer: RulesSnapshotAnswer): PackedRootTable | undefined {
   try {
     const body = { rules: answer.rules, routing: answer.routing };

@@ -132,7 +132,7 @@ import {
   UNPUBLISHED_ROOT_SNAPSHOT_TTL_MS,
   type RulesSnapshotAnswer,
 } from "./context/rule-snapshots.ts";
-import { ROOT_TABLE_FORMAT, RootTableEncoding } from "./context/root-table.ts";
+import { ROOT_TABLE_FORMAT, RootTableEncoding, rootReplySpan, type RootStartup } from "./context/root-table.ts";
 import { SubscriptionDelivery, type DeliveryDeadline } from "./stream/subscription-delivery.ts";
 import { requestWithOwnedBody } from "./request-body.ts";
 
@@ -484,7 +484,13 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       this.#wakeTook = { wakeMs: readyAt - startedAt, facetsMs };
       // Snapshot calls can arrive long before the first wake record. Match
       // the first JS timestamp here to the receiving object's trace clock.
-      if (this.#durableObjectAddress.name === "/")
+      if (this.#durableObjectAddress.name === "/") {
+        this.#rootStartup = {
+          firstMs: this.#initializingAt,
+          readyMs: readyAt,
+          facetsMs,
+          setupMs: facetsStartedAt - startedAt,
+        };
         this.#metrics("rule_snapshot.root_ready_ms", [
           readyAt - this.#initializingAt,
           startedAt - this.#initializingAt,
@@ -493,6 +499,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
           this.#initializingAt,
           ++rootStartsInIsolate,
         ]);
+      }
     });
   }
 
@@ -651,6 +658,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   #attachWritesSnapshotRows = false;
 
   #rootTable?: RootTableEncoding;
+  #rootStartup?: RootStartup;
 
   rulesSnapshot(ifVersion?: string, accept?: typeof ROOT_TABLE_FORMAT): RulesSnapshotAnswer {
     const enteredAt = Date.now();
@@ -662,9 +670,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       ? (this.#rootTable ??= new RootTableEncoding()).encode(reply)
       : reply;
     // This trace survives even if the caller never receives the result.
-    nameActiveSpanCall({
-      "iterate.root.reply": sent.packed ? "gzip" : sent.rules ? "full" : "unchanged",
-    });
+    nameActiveSpanCall(rootReplySpan(sent, this.#rootStartup, enteredAt, SNAPSHOT_TTL_MS));
     return sent;
   }
 
