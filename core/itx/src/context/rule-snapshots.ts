@@ -37,6 +37,14 @@ export const SNAPSHOT_REREADS = 3;
 // Above the measured p99 of calls to /, including intercontinental calls. The lease
 // bounds how long we can use an answer, not how long to wait on a single RPC session.
 const ROOT_HEDGE_MS = 350;
+// Even the slowest blocking cold wake we measured completed in 2,078ms.
+// Reserve the last 900ms for one fresh stub if both earlier paths are wedged.
+// An expired short lease or a platform retry must not restart the wait.
+const ROOT_RESCUE_MS = 2_100;
+const ROOT_WAIT_MS = 3_000;
+// Once slow, check for other completed reads more often than we send.
+const ROOT_RECHECK_MS = 50;
+const ROOT_MIN_CALL_MS = 500;
 
 export class StaleTable extends Error {
   readonly table: RulesSnapshotAnswer | undefined;
@@ -48,7 +56,7 @@ export class StaleTable extends Error {
 
 type SnapshotRead = {
   answer: Promise<RuleSnapshot | undefined>;
-  expiresAt: number;
+  deadline: number;
   root?: ReturnType<typeof rootRead>;
 };
 
@@ -77,6 +85,7 @@ export class RuleSnapshotCache {
   ): Promise<RuleSnapshot> {
     let reads = this.#reading.get(scope);
     if (!reads) this.#reading.set(scope, (reads = new Map()));
+    let rootDeadline: number | undefined;
     for (let tries = 0; tries < SNAPSHOT_REREADS; tries++) {
       const held = this.#held.get(name);
       const now = Date.now();
@@ -84,17 +93,31 @@ export class RuleSnapshotCache {
         const halfLife = (held.readAt + held.expiresAt) / 2;
         if (now >= halfLife && !this.#readBehind.has(held) && !reads.has(name)) {
           this.#readBehind.add(held);
-          const reading = this.#read(reads, name, read, held, measure, "behind");
+          const reading = this.#read(reads, name, read, held, measure);
           const behind = this.#answerInTime(reads, name, reading);
           keepAlive(behind.catch((error: unknown) => logReadBehindFailure(name, error)));
         }
         return held;
       }
-      const reading =
-        reads.get(name) || this.#read(reads, name, read, held, measure, tries ? "reread" : "wait");
-      if (reading.root) reading.root.blocking = true;
-      const snapshot = await this.#answerInTime(reads, name, reading);
+      const pending = reads.get(name);
+      const reading = pending ?? this.#read(reads, name, read, held, measure, rootDeadline);
+      if (reading.root) {
+        // A renewal can already be several seconds old when the first caller
+        // needs it. Share one foreground deadline from that caller onwards.
+        reading.root.blockingDeadline ??= pending ? now + ROOT_WAIT_MS : reading.deadline;
+        rootDeadline = Math.min(rootDeadline ?? Infinity, reading.root.blockingDeadline);
+      }
+      const deadline = Math.min(rootDeadline ?? Infinity, reading.deadline);
+      const snapshot = await this.#answerInTime(reads, name, reading, deadline);
       if (snapshot && Date.now() < snapshot.expiresAt) return snapshot;
+      if (
+        rootDeadline !== undefined &&
+        ((!snapshot && !reading.root?.canRefresh()) || rootDeadline - Date.now() < ROOT_MIN_CALL_MS)
+      )
+        throw unavailableError(
+          "overloaded",
+          `root rule snapshot could not complete within ${ROOT_WAIT_MS}ms`,
+        );
     }
     throw unavailableError(
       "overloaded",
@@ -106,17 +129,23 @@ export class RuleSnapshotCache {
     reads: Map<string, SnapshotRead>,
     name: string,
     reading: SnapshotRead,
+    deadline = reading.deadline,
   ): Promise<RuleSnapshot | undefined> {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const lifetimeOver = new Promise<undefined>((resolve) => {
-      timer = setTimeout(() => resolve(undefined), Math.max(0, reading.expiresAt - Date.now()));
+    const timedOut = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), Math.max(0, deadline - Date.now()));
     });
-    const snapshot = await Promise.race([reading.answer, lifetimeOver]).finally(() =>
+    const snapshot = await Promise.race([reading.answer, timedOut]).finally(() =>
       clearTimeout(timer),
     );
-    if (snapshot || reads.get(name) !== reading) return snapshot;
+    // A reread can join work that started later. Don't cancel its other waiters.
+    if (snapshot || deadline < reading.deadline) return snapshot;
+    if (reading.root) {
+      if (reads.get(name) === reading) reads.delete(name);
+      return reading.root.timeout();
+    }
+    if (reads.get(name) !== reading) return;
     reads.delete(name);
-    reading.root?.finish("deadline");
     console.warn({
       event: "rule-snapshot.platform-failure-read-deadline",
       name: "rulesSnapshot",
@@ -129,10 +158,11 @@ export class RuleSnapshotCache {
   // An isolate may have many unrelated waiters. Reuse only completed, live
   // answers, never another request's I/O. Space the extra calls even on a cold
   // burst. A cancelled request cannot leave a permanent slot occupied.
-  #slowRoot(held: RuleSnapshot | undefined) {
+  #slowRoot(held: RuleSnapshot | undefined, allowSend: boolean) {
     const ready = this.#held.get("/");
     const now = Date.now();
     if (ready && ready !== held && now < ready.expiresAt) return ready;
+    if (!allowSend) return;
     if (now < this.#nextHedgeAt) return "limited" as const;
     this.#nextHedgeAt = now + ROOT_HEDGE_MS;
     return "send" as const;
@@ -144,14 +174,21 @@ export class RuleSnapshotCache {
     read: Read,
     held: RuleSnapshot | undefined,
     measure: Metrics | undefined,
-    mode: "wait" | "behind" | "reread",
+    rootDeadline?: number,
   ): SnapshotRead {
     const readAt = Date.now();
-    const expiresAt = readAt + SNAPSHOT_TTL_MS;
+    const deadline = rootDeadline ?? readAt + (name === "/" ? ROOT_WAIT_MS : SNAPSHOT_TTL_MS);
     const send = () => read(held?.version);
     const root =
       name === "/"
-        ? rootRead(send, readAt, mode === "reread" ? undefined : () => this.#slowRoot(held), measure)
+        ? rootRead(
+            send,
+            readAt,
+            deadline,
+            rootDeadline !== undefined,
+            (allowSend) => this.#slowRoot(held, allowSend),
+            measure,
+          )
         : undefined;
     const answer = retryPlatformFailures<RulesSnapshotAnswer | { reuse: RuleSnapshot } | undefined>(
       root?.attempt ?? (() => send().then(copyAnswer)),
@@ -165,10 +202,8 @@ export class RuleSnapshotCache {
     )
       .then((answered) => {
         if (root?.finished) return;
-        if (!answered) {
-          root?.finish("deadline");
-          return;
-        }
+        // A late RPC may run before its timer after a scheduling pause.
+        if (!answered || (root && Date.now() >= deadline)) return root?.timeout();
         const snapshot =
           "reuse" in answered ? answered.reuse : this.#keep(name, answered, held, readAt);
         root?.finish(Date.now() >= snapshot.expiresAt ? "expired" : undefined);
@@ -181,7 +216,7 @@ export class RuleSnapshotCache {
       .finally(() => {
         if (reads.get(name) === reading) reads.delete(name);
       });
-    const reading = { answer, expiresAt, root };
+    const reading = { answer, deadline, root };
     reads.set(name, reading);
     return reading;
   }
@@ -222,21 +257,25 @@ function copyAnswer(result: RulesSnapshotAnswer): RulesSnapshotAnswer {
   }
 }
 
-// At most one extra RPC on the first read. A transport failure can still use
-// the existing unhedged platform retry, including when a deploy resets both.
+// The first read gets at most three sends, including any platform retry.
+// Use the same conditional version, lease start and deadline for all legs.
 function rootRead(
   send: () => Promise<RulesSnapshotAnswer>,
   started: number,
-  slow: (() => RuleSnapshot | "send" | "limited") | undefined,
+  deadline: number,
+  reread: boolean,
+  slow: (allowSend: boolean) => RuleSnapshot | "send" | "limited" | undefined,
   measure?: Metrics,
 ) {
   const pending = new Set<Promise<RulesSnapshotAnswer>>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
   let attempts = 0;
   let hedgeAt: number | undefined;
   let winner = "single";
   let overloaded = false;
 
-  const inTime = () => !reading.finished && Date.now() < started + SNAPSHOT_TTL_MS;
+  const inTime = () => !reading.finished && Date.now() < deadline;
+  const canSend = () => !overloaded && deadline - Date.now() >= ROOT_MIN_CALL_MS;
   async function call(label: string) {
     attempts++;
     // Keep the raw workerd RPC promise so finish() can release a pending loser.
@@ -254,38 +293,43 @@ function rootRead(
   }
 
   async function attempt() {
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      if (!inTime()) return;
-      if (attempts || !slow) {
-        winner = attempts ? "retry" : "reread";
-        return (await call(winner)).answered;
-      }
-      const original = call("original");
+      if (!inTime() || !canSend()) return;
+      const first = attempts ? "retry" : reread ? "reread" : "original";
+      let active = call(first);
+      let interval = ROOT_HEDGE_MS;
       while (inTime()) {
         const delayed = new Promise<undefined>((resolve) => {
-          timer = setTimeout(() => resolve(undefined), ROOT_HEDGE_MS);
+          timer = setTimeout(() => resolve(undefined), interval);
         });
-        const early = await Promise.race([original, delayed]);
-        if (early) return early.answered;
+        const result = await Promise.race([active, delayed]);
+        if (result) {
+          if (result.label !== "original" || hedgeAt !== undefined) winner = result.label;
+          return result.answered;
+        }
         if (!inTime()) return;
-        const next = slow();
+        interval = ROOT_RECHECK_MS;
+        // Another request can refresh the lease even after both calls stall.
+        // Only a blocking reader can spend the final send, whether the
+        // second call was a hedge or a retry after an early disconnect.
+        const rescue =
+          attempts === 2 &&
+          reading.blockingDeadline !== undefined &&
+          !reading.canRefresh() &&
+          Date.now() - started >= ROOT_RESCUE_MS;
+        const next = slow(!reread && canSend() && (attempts === 1 || rescue));
+        if (!next) continue;
         if (next === "limited") {
-          // A different scope just hedged. Recheck the completed cache on the
-          // next tick rather than waiting out the full lease on a stuck call.
-          winner = next;
+          if (hedgeAt === undefined) winner = next;
           continue;
         }
         if (next !== "send") {
           winner = "reused";
           return { reuse: next };
         }
-        // Fresh stub, same conditional version, original lease start. Only the
-        // winner can reach the cache, even if the loser resolves after disposal.
-        hedgeAt = Date.now();
-        const result = await firstAnswer(original, call("hedge"));
-        winner = result.label;
-        return result.answered;
+        const label = rescue ? "rescue" : "hedge";
+        hedgeAt ??= Date.now();
+        active = firstAnswer(active, call(label));
       }
     } catch (error) {
       if (!reading.finished) throw error;
@@ -296,21 +340,51 @@ function rootRead(
 
   const reading = {
     attempt,
-    canRetry: () => !overloaded && inTime(),
-    blocking: false,
+    canRetry: () => attempts < 3 && inTime() && canSend(),
+    // When a foreground caller joined a late renewal, reserve the last send
+    // for a fresh conditional read after the renewal's own deadline.
+    canRefresh: (): boolean =>
+      !overloaded && attempts < 3 && (reading.blockingDeadline ?? 0) - deadline >= ROOT_MIN_CALL_MS,
+    blockingDeadline: undefined as number | undefined,
     finished: false,
+    timeout() {
+      // A different scope may have completed after the last polling tick.
+      const ready = slow(false);
+      if (typeof ready === "object") {
+        reading.finish("reused");
+        return ready;
+      }
+      reading.finish(reading.canRefresh() ? "renewal-timeout" : "deadline");
+    },
     finish(outcome = winner) {
       if (reading.finished) return;
       reading.finished = true;
+      clearTimeout(timer);
       releaseRpcSessions([...pending]);
       pending.clear();
       const now = Date.now();
       const ms = now - started;
       const hedgeMs = hedgeAt === undefined ? -1 : now - hedgeAt;
-      const blocking = reading.blocking;
-      measure?.("rule_snapshot.root_ms", [ms, attempts, hedgeMs, Number(blocking)], outcome);
+      // Keep the original columns. Time spent blocking excludes work done
+      // ahead of demand and includes any earlier expired read in this lookup.
+      const waitUntil = reading.blockingDeadline;
+      const blocking = waitUntil !== undefined;
+      const waitMs = blocking ? now - (waitUntil - ROOT_WAIT_MS) : -1;
+      measure?.("rule_snapshot.root_ms", [ms, attempts, hedgeMs, Number(blocking), waitMs], outcome);
+      if (outcome === "deadline")
+        console.warn({
+          event: "rule-snapshot.platform-failure-read-deadline",
+          name: "rulesSnapshot",
+          context: "/",
+          waitedMs: blocking ? waitMs : ms,
+          attempts,
+          blocking,
+        });
       if (hedgeAt !== undefined)
-        console.info({ event: "rule-snapshot.root-hedged", ms, hedgeMs, outcome, blocking });
+        console.info({
+          event: "rule-snapshot.root-hedged",
+          ms, hedgeMs, outcome, blocking, attempts, waitMs,
+        });
     },
   };
   return reading;

@@ -53,7 +53,7 @@ test("one root read per scope, a hit spends no RPC or metric, and no timer survi
   expect(await get()).toBe(snapshot);
   expect(calls).toHaveLength(1);
   expect(release).toHaveBeenCalledTimes(1);
-  expect(measure).toHaveBeenCalledExactlyOnceWith("rule_snapshot.root_ms", [349, 1, -1, 1], "single");
+  expect(measure).toHaveBeenCalledExactlyOnceWith("rule_snapshot.root_ms", [349, 1, -1, 1, 349], "single");
   expect(vi.getTimerCount()).toBe(0);
 });
 
@@ -70,7 +70,7 @@ test("a fresh stub bypasses a stalled call for all waiters without extending the
   const snapshot = await a;
   expect(await b).toBe(snapshot);
   expect(snapshot).toMatchObject({ readAt: at, expiresAt: at + SNAPSHOT_TTL_MS, rules: [] });
-  expect(measure).toHaveBeenCalledExactlyOnceWith("rule_snapshot.root_ms", [365, 2, 15, 1], "hedge");
+  expect(measure).toHaveBeenCalledExactlyOnceWith("rule_snapshot.root_ms", [365, 2, 15, 1, 365], "hedge");
   expect(calls[0]!.dispose).toHaveBeenCalledTimes(1);
   const release = vi.fn();
   calls[0]!.resolve({ ...table("late"), ...{ [Symbol.dispose]: release } });
@@ -90,7 +90,7 @@ test("the original can win and a cancelled backup cannot retry", async () => {
   calls[1]!.reject(new Error("Network connection lost"));
   await vi.advanceTimersByTimeAsync(1_000);
   expect(calls).toHaveLength(2);
-  expect(measure).toHaveBeenCalledExactlyOnceWith("rule_snapshot.root_ms", [370, 2, 20, 1], "original");
+  expect(measure).toHaveBeenCalledExactlyOnceWith("rule_snapshot.root_ms", [370, 2, 20, 1, 370], "original");
 });
 
 test("a transient failure on either side keeps the other read alive", async () => {
@@ -129,7 +129,7 @@ test("one unhedged retry survives a deploy reset affecting both legs", async () 
   calls[2]!.resolve(table());
   expect((await result).version).toBe("first");
   expect(measure).toHaveBeenCalledExactlyOnceWith(
-    "rule_snapshot.root_ms", [850, 3, 500, 1], "retry",
+    "rule_snapshot.root_ms", [850, 3, 500, 1, 850], "retry",
   );
 });
 
@@ -172,7 +172,7 @@ test("a delayed read can reuse a newly completed snapshot without renewing its l
   expect(await a).toBe(snapshot);
   expect(calls).toHaveLength(2);
   expect(calls[0]!.dispose).toHaveBeenCalledTimes(1);
-  expect(measure).toHaveBeenLastCalledWith("rule_snapshot.root_ms", [350, 1, -1, 1], "reused");
+  expect(measure).toHaveBeenLastCalledWith("rule_snapshot.root_ms", [350, 1, -1, 1, 350], "reused");
 });
 
 test("no hedge on overload, ordinary retry, or a non-root context", async () => {
@@ -210,7 +210,7 @@ test("background renewal hedges once and never replaces a newer table", async ()
   calls[1]!.resolve(table("old"));
   await Promise.all(behind);
   expect(cache.held("/")?.version).toBe("new");
-  expect(measure).toHaveBeenCalledExactlyOnceWith("rule_snapshot.root_ms", [350, 2, 0, 0], "hedge");
+  expect(measure).toHaveBeenCalledExactlyOnceWith("rule_snapshot.root_ms", [350, 2, 0, 0, -1], "hedge");
 });
 
 test("a short lease that expired in transit forces a reread", async () => {
@@ -223,26 +223,344 @@ test("a short lease that expired in transit forces a reread", async () => {
   expect((await reading).version).toBe("published");
 });
 
-test("a double stall closes both calls at the deadline and never doubles the rereads", async () => {
+test("a hung root gets one three-second budget for all waiters and releases every leg", async () => {
   const { calls, get, measure, cache } = fixture();
   const result = get().catch((e: unknown) => e);
+  await vi.advanceTimersByTimeAsync(2_800);
   const joined = get().catch((e: unknown) => e);
-  await vi.advanceTimersByTimeAsync(SNAPSHOT_TTL_MS * 3);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(measure).toHaveBeenCalledExactlyOnceWith(
+    "rule_snapshot.root_ms", [3_000, 3, 2_650, 1, 3_000], "deadline",
+  );
   expect(await joined).toMatchObject({ code: "UNAVAILABLE" });
   expect(await result).toMatchObject({ code: "UNAVAILABLE" });
-  expect(calls).toHaveLength(4);
+  expect(calls).toHaveLength(3);
   for (const call of calls) {
     expect(call.dispose).toHaveBeenCalledTimes(1);
-    call.resolve(table());
+    call.resolve(table("late"));
   }
   await vi.advanceTimersByTimeAsync(0);
   expect(cache.held("/")).toBeUndefined();
-  expect(measure).toHaveBeenCalledTimes(3);
-  expect(measure).toHaveBeenNthCalledWith(
-    1,
-    "rule_snapshot.root_ms",
-    [SNAPSHOT_TTL_MS, 2, SNAPSHOT_TTL_MS - 350, 1],
-    "deadline",
+  expect(vi.getTimerCount()).toBe(0);
+  const next = get();
+  calls[3]!.resolve(table("recovered"));
+  expect((await next).version).toBe("recovered");
+});
+
+test("a completed table can free both stalled legs without sending another RPC", async () => {
+  const { calls, get, measure } = fixture();
+  const a = get();
+  await vi.advanceTimersByTimeAsync(400);
+  const b = get({});
+  calls[2]!.resolve(table("fresh"));
+  const fresh = await b;
+  await vi.advanceTimersByTimeAsync(50);
+  expect(measure).toHaveBeenLastCalledWith("rule_snapshot.root_ms", [450, 2, 100, 1, 450], "reused");
+  expect(await a).toBe(fresh);
+  expect(calls).toHaveLength(3);
+  expect(calls[0]!.dispose).toHaveBeenCalledTimes(1);
+  expect(calls[1]!.dispose).toHaveBeenCalledTimes(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a fresh conditional call can rescue two wedged paths inside the same lease", async () => {
+  const { calls, get, measure, cache, read } = fixture();
+  const at = Date.now();
+  cache.put("/", table("held"), at - SNAPSHOT_TTL_MS);
+  const answer = get();
+  await vi.advanceTimersByTimeAsync(2_099);
+  expect(calls).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(16);
+  expect(read.mock.calls).toEqual([["held"], ["held"], ["held"]]);
+  calls[2]!.resolve({ version: "held" });
+  expect(await answer).toMatchObject({ version: "held", readAt: at, expiresAt: at + SNAPSHOT_TTL_MS });
+  expect(measure).toHaveBeenCalledExactlyOnceWith(
+    "rule_snapshot.root_ms", [2_115, 3, 1_765, 1, 2_115], "rescue",
   );
+  calls[0]!.reject(new Error("connection lost"));
+  calls[1]!.resolve(table("late"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(cache.held("/")?.version).toBe("held");
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("an expired short lease cannot give a reread a new wait budget", async () => {
+  const { calls, get, measure } = fixture();
+  const result = get().catch((e: unknown) => e);
+  await vi.advanceTimersByTimeAsync(1_200);
+  calls[0]!.resolve(table("unpublished", UNPUBLISHED_ROOT_SNAPSHOT_TTL_MS));
+  await vi.advanceTimersByTimeAsync(1_800);
+  expect(measure).toHaveBeenLastCalledWith(
+    "rule_snapshot.root_ms", [1_800, 1, -1, 1, 3_000], "deadline",
+  );
+  expect(await result).toMatchObject({ code: "UNAVAILABLE" });
+  expect(calls).toHaveLength(3);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("resetting both stubs near the limit cannot extend the recovery window", async () => {
+  const { calls, get, measure } = fixture();
+  const result = get().catch((e: unknown) => e);
+  await vi.advanceTimersByTimeAsync(1_900);
+  for (const call of calls) call.reject(new Error("reset because its code was updated"));
+  await vi.advanceTimersByTimeAsync(1_100);
+  expect(measure).toHaveBeenCalledExactlyOnceWith(
+    "rule_snapshot.root_ms", [3_000, 3, 2_650, 1, 3_000], "deadline",
+  );
+  expect(await result).toMatchObject({ code: "UNAVAILABLE" });
+  expect(calls).toHaveLength(3);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("both waiters can reuse a live answer completed during the final timer interval", async () => {
+  const { calls, get, measure } = fixture();
+  const a = get().catch((e: unknown) => e);
+  const b = get().catch((e: unknown) => e);
+  await vi.advanceTimersByTimeAsync(2_990);
+  const live = get({});
+  calls.at(-1)!.resolve(table("other"));
+  const ready = await live;
+  await vi.advanceTimersByTimeAsync(10);
+  expect(await a).toBe(ready);
+  expect(await b).toBe(ready);
+  expect(measure).toHaveBeenLastCalledWith("rule_snapshot.root_ms", [3_000, 3, 2_650, 1, 3_000], "reused");
+  expect(measure).toHaveBeenCalledTimes(2);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("an expired table cannot rescue a stalled read or get a new lease", async () => {
+  const { calls, cache, get, measure } = fixture();
+  const result = get().catch((e: unknown) => e);
+  await vi.advanceTimersByTimeAsync(2_990);
+  cache.put("/", table("too old", 10), Date.now());
+  await vi.advanceTimersByTimeAsync(10);
+  expect(await result).toMatchObject({ code: "UNAVAILABLE" });
+  expect(cache.held("/")?.expiresAt).toBe(Date.now());
+  expect(measure).toHaveBeenCalledExactlyOnceWith(
+    "rule_snapshot.root_ms", [3_000, 3, 2_650, 1, 3_000], "deadline",
+  );
+  expect(calls).toHaveLength(3);
+});
+
+test("a slow cold wake can still beat the last call without changing the lease", async () => {
+  const { get, calls, measure } = fixture();
+  const at = Date.now();
+  const result = get();
+  await vi.advanceTimersByTimeAsync(2_990);
+  expect(calls).toHaveLength(3);
+  calls[0]!.resolve(table("primary"));
+  expect(await result).toMatchObject({ version: "primary", expiresAt: at + SNAPSHOT_TTL_MS });
+  expect(calls[1]!.dispose).toHaveBeenCalledTimes(1);
+  expect(calls[2]!.dispose).toHaveBeenCalledTimes(1);
+  expect(measure).toHaveBeenCalledExactlyOnceWith(
+    "rule_snapshot.root_ms", [2_990, 3, 2_640, 1, 2_990], "original",
+  );
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a scheduler pause cannot admit a late answer even when its timer has not run", async () => {
+  const { get, calls, cache, measure } = fixture();
+  const result = get().catch((e: unknown) => e);
+  const now = Date.now;
+  const paused = now() + 3_100;
+  try {
+    Date.now = () => paused;
+    calls[0]!.resolve(table());
+    expect(await result).toMatchObject({ code: "UNAVAILABLE" });
+    expect(cache.held("/")).toBeUndefined();
+    expect(measure).toHaveBeenCalledExactlyOnceWith(
+      "rule_snapshot.root_ms", [3_100, 1, -1, 1, 3_100], "deadline",
+    );
+  } finally {
+    Date.now = now;
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a background renewal alone never triggers the last call", async () => {
+  const { cache, get, calls, behind, measure } = fixture();
+  const at = Date.now();
+  cache.put("/", table("old"), at - SNAPSHOT_TTL_MS / 2);
+  expect((await get()).version).toBe("old");
+  await vi.advanceTimersByTimeAsync(3_000);
+  await Promise.all(behind);
+  expect(calls).toHaveLength(2);
+  expect(measure).toHaveBeenCalledExactlyOnceWith(
+    "rule_snapshot.root_ms", [3_000, 2, 2_650, 0, -1], "deadline",
+  );
+  expect(cache.held("/")?.expiresAt).toBe(at + SNAPSHOT_TTL_MS / 2);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a reported overload suppresses the last send while the other RPC is stalled", async () => {
+  const { calls, get } = fixture();
+  const result = get().catch((e: unknown) => e);
+  await vi.advanceTimersByTimeAsync(360);
+  calls[1]!.reject(new Error("object is overloaded"));
+  await vi.advanceTimersByTimeAsync(2_640);
+  expect(await result).toMatchObject({ code: "UNAVAILABLE" });
+  expect(calls).toHaveLength(2);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a refusal on the last leg fails closed without another attempt", async () => {
+  const { calls, cache, get } = fixture();
+  const result = get().catch((e: unknown) => e);
+  await vi.advanceTimersByTimeAsync(2_100);
+  calls[2]!.reject(codedError("FORBIDDEN", "denied"));
+  expect(await result).toMatchObject({ code: "FORBIDDEN" });
+  expect(cache.held("/")).toBeUndefined();
+  expect(calls).toHaveLength(3);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("48 waiters behind 26 hung RPCs all get the next live answer within one more tick", async () => {
+  const { get, calls, measure } = fixture();
+  const waiters = Array.from({ length: 24 }, () => {
+    const scope = {};
+    return [get(scope), get(scope)];
+  }).flat();
+  expect(calls).toHaveLength(24);
+  await vi.advanceTimersByTimeAsync(1_050);
+  expect(calls).toHaveLength(27);
+  calls[26]!.resolve(table("current"));
+  await vi.advanceTimersByTimeAsync(50);
+  expect(measure).toHaveBeenCalledTimes(24);
+  const snapshots = await Promise.all(waiters);
+  expect(new Set(snapshots).size).toBe(1);
+  expect(snapshots[0]?.version).toBe("current");
+  for (const call of calls.slice(0, 26)) expect(call.dispose).toHaveBeenCalledTimes(1);
+  expect(calls).toHaveLength(27);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a shared outage stays rate limited through the last recovery window", async () => {
+  const { get, calls, measure } = fixture();
+  const results = Array.from({ length: 24 }, () => get({}).catch((e: unknown) => e));
+  await vi.advanceTimersByTimeAsync(3_000);
+  // 24 initial reads, one extra per 350ms per isolate, none in the last 500ms.
+  expect(calls).toHaveLength(31);
+  expect(measure).toHaveBeenCalledTimes(24);
+  for (const error of await Promise.all(results)) expect(error).toMatchObject({ code: "UNAVAILABLE" });
+  for (const call of calls) expect(call.dispose).toHaveBeenCalledTimes(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("three failed legs cannot schedule a fourth RPC on a transport error", async () => {
+  const { calls, get } = fixture();
+  const result = get().catch((e: unknown) => e);
+  await vi.advanceTimersByTimeAsync(2_100);
+  for (const call of calls) call.reject(new Error("Network connection lost"));
+  await vi.advanceTimersByTimeAsync(10);
+  expect(calls).toHaveLength(3);
+  expect(await result).toMatchObject({ code: "UNAVAILABLE" });
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a foreground waiter lets a slow renewal finish without sending a third call", async () => {
+  const { cache, get, calls, behind, measure } = fixture();
+  const at = Date.now();
+  cache.put("/", table("old"), at - SNAPSHOT_TTL_MS / 2);
+  expect((await get()).version).toBe("old");
+  await vi.advanceTimersByTimeAsync(2_500);
+  expect(calls).toHaveLength(2);
+  const waiting = get();
+  await vi.advanceTimersByTimeAsync(384);
+  expect(calls).toHaveLength(2);
+  calls[0]!.resolve(table("new"));
+  expect(await waiting).toMatchObject({ version: "new", expiresAt: at + SNAPSHOT_TTL_MS });
+  await Promise.all(behind);
+  expect(measure).toHaveBeenCalledExactlyOnceWith(
+    "rule_snapshot.root_ms", [2_884, 2, 2_534, 1, 384], "original",
+  );
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("an early disconnect and a stalled retry can still use the final call", async () => {
+  const { get, calls, measure } = fixture();
+  const waiting = get();
+  calls[0]!.reject(new Error("Network connection lost"));
+  await vi.advanceTimersByTimeAsync(2_099);
+  expect(calls).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(16);
+  expect(calls).toHaveLength(3);
+  calls[2]!.resolve(table("new"));
+  expect((await waiting).version).toBe("new");
+  expect(calls[1]!.dispose).toHaveBeenCalledTimes(1);
+  expect(measure).toHaveBeenCalledExactlyOnceWith(
+    "rule_snapshot.root_ms", [2_115, 3, 15, 1, 2_115], "rescue",
+  );
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a background stall cannot consume the foreground wait before a caller needs it", async () => {
+  const { cache, get, calls, behind, measure } = fixture();
+  const at = Date.now();
+  cache.put("/", table("old"), at - SNAPSHOT_TTL_MS / 2);
+  expect((await get()).version).toBe("old");
+  await vi.advanceTimersByTimeAsync(2_500);
+  const waiting = get().catch((e: unknown) => e);
+  await vi.advanceTimersByTimeAsync(490);
+  const joined = get().catch((e: unknown) => e);
+  expect(calls).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(10);
+  await Promise.all(behind);
+  expect(calls).toHaveLength(3);
+  for (const call of calls.slice(0, 2)) expect(call.dispose).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(2_499);
+  calls[2]!.resolve(table("new"));
+  expect(await waiting).toMatchObject({ version: "new", readAt: at + 3_000 });
+  expect(await joined).toBe(await waiting);
+  expect(measure).toHaveBeenNthCalledWith(
+    1, "rule_snapshot.root_ms", [3_000, 2, 2_650, 1, 500], "renewal-timeout",
+  );
+  expect(measure).toHaveBeenLastCalledWith("rule_snapshot.root_ms", [2_499, 1, -1, 1, 2_999], "reread");
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a late join on a background stall gets one shared foreground deadline", async () => {
+  const { cache, get, calls, behind } = fixture();
+  cache.put("/", table("old"), Date.now() - SNAPSHOT_TTL_MS / 2);
+  await get();
+  await vi.advanceTimersByTimeAsync(2_999);
+  const waiting = get().catch((e: unknown) => e);
+  await vi.advanceTimersByTimeAsync(1);
+  await Promise.all(behind);
+  expect(calls).toHaveLength(3);
+  await vi.advanceTimersByTimeAsync(2_998);
+  const joined = get().catch((e: unknown) => e);
+  expect(calls[2]!.dispose).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  for (const failure of await Promise.all([waiting, joined]))
+    expect(failure).toMatchObject({ code: "UNAVAILABLE" });
+  expect(calls).toHaveLength(3);
+  for (const call of calls) expect(call.dispose).toHaveBeenCalledTimes(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a joined renewal that has reported overload never makes an extra call", async () => {
+  const { cache, get, calls, behind } = fixture();
+  cache.put("/", table("old"), Date.now() - SNAPSHOT_TTL_MS / 2);
+  await get();
+  await vi.advanceTimersByTimeAsync(2_500);
+  calls[1]!.reject(new Error("object is overloaded"));
+  const waiting = get().catch((e: unknown) => e);
+  await vi.advanceTimersByTimeAsync(500);
+  await Promise.all(behind);
+  expect(calls).toHaveLength(2);
+  expect(await waiting).toMatchObject({ code: "UNAVAILABLE" });
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a late timer and a disconnect cannot spend the last half second on extra calls", async () => {
+  const { get, calls } = fixture();
+  const waiting = get().catch((e: unknown) => e);
+  vi.setSystemTime(Date.now() + 2_200);
+  await vi.advanceTimersByTimeAsync(350);
+  expect(calls).toHaveLength(1);
+  calls[0]!.reject(new Error("Network connection lost"));
+  await vi.advanceTimersByTimeAsync(450);
+  expect(calls).toHaveLength(1);
+  expect(await waiting).toMatchObject({ code: "UNAVAILABLE" });
   expect(vi.getTimerCount()).toBe(0);
 });
