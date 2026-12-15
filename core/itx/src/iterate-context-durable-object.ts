@@ -132,6 +132,7 @@ import {
   UNPUBLISHED_ROOT_SNAPSHOT_TTL_MS,
   type RulesSnapshotAnswer,
 } from "./context/rule-snapshots.ts";
+import { ROOT_TABLE_FORMAT, RootTableEncoding } from "./context/root-table.ts";
 import { SubscriptionDelivery, type DeliveryDeadline } from "./stream/subscription-delivery.ts";
 import { requestWithOwnedBody } from "./request-body.ts";
 
@@ -649,12 +650,22 @@ export class IterateContextDurableObject extends DurableObject<Env> {
 
   #attachWritesSnapshotRows = false;
 
-  rulesSnapshot(ifVersion?: string): RulesSnapshotAnswer {
+  #rootTable?: RootTableEncoding;
+
+  rulesSnapshot(ifVersion?: string, accept?: typeof ROOT_TABLE_FORMAT): RulesSnapshotAnswer {
     const enteredAt = Date.now();
     this.#readAhead();
     const reply = this.#tableUnless(ifVersion);
-    if (this.#durableObjectAddress.path === "/") reply.handlerAtMs = enteredAt;
-    return reply;
+    if (this.#durableObjectAddress.path !== "/") return reply;
+    reply.handlerAtMs = enteredAt;
+    const sent = accept === ROOT_TABLE_FORMAT && reply.rules
+      ? (this.#rootTable ??= new RootTableEncoding()).encode(reply)
+      : reply;
+    // This trace survives even if the caller never receives the result.
+    nameActiveSpanCall({
+      "iterate.root.reply": sent.packed ? "gzip" : sent.rules ? "full" : "unchanged",
+    });
+    return sent;
   }
 
   /** The rules that this context answers with now hold for whoever holds them until the lease

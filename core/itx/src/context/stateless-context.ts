@@ -15,8 +15,9 @@ import { egress } from "./egress.ts";
 import { ItxExpressionResolver } from "./itx-expression-rewriting.ts";
 import { DurableObjectNameCodec, type DurableObjectAddress } from "./paths.ts";
 import { ruleSnapshots, StaleTable, type RulesSnapshotAnswer } from "./rule-snapshots.ts";
+import { ROOT_TABLE_FORMAT } from "./root-table.ts";
 
-// The last two columns identify the initiating reader and its context age.
+// Columns 12 and 13 identify the initiating reader and its context age.
 const reader = { object: 1, http: 2, upgrade: 3, session: 4, rpc: 5 } as const;
 const firstReach = new WeakMap<object, number>();
 
@@ -45,14 +46,22 @@ export function contextReach(args: {
   const loadedCodeAt = (path: string, cause: Cause | undefined) => (call: ItxExpression) =>
     resolverAt(path, cause, true).invoke(call);
   // workerd wraps the answer in an RPC type. Each attempt gets a fresh stub.
-  const read = (path: string) => (ifVersion?: string) =>
-    stubOf(path).rulesSnapshot(ifVersion) as unknown as Promise<RulesSnapshotAnswer>;
-  const readRoot = read("/");
+  const readRoot = (ifVersion?: string, plain?: true) =>
+    stubOf("/").rulesSnapshot(
+      ifVersion,
+      plain ? undefined : ROOT_TABLE_FORMAT,
+    ) as unknown as Promise<RulesSnapshotAnswer>;
+  const read = (path: string) =>
+    path === "/"
+      ? readRoot
+      : (ifVersion?: string) =>
+          stubOf(path).rulesSnapshot(ifVersion) as unknown as Promise<RulesSnapshotAnswer>;
   const keepAlive = (reading: Promise<unknown>) => args.ctx.waitUntil(reading);
   const measureRoot = (name: string, values: number[], outcome: string) => {
     const source = args.rootReader ?? ("blockConcurrencyWhile" in args.ctx ? "object" : "rpc");
     const age = Date.now() - firstReach.get(args.ctx)!;
-    metrics(itxHost().metrics, "/")(name, [...values, reader[source], age], outcome);
+    values.splice(11, 0, reader[source], age);
+    metrics(itxHost().metrics, "/")(name, values, outcome);
   };
   const snapshotOf = (path: string) =>
     ruleSnapshots.get(nameOf(path), args.ctx, read(path), keepAlive, path === "/" ? measureRoot : undefined);

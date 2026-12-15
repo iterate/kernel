@@ -1,0 +1,106 @@
+import { gzipSync } from "node:zlib";
+import { expect, test } from "vitest";
+import { RootTableEncoding, unpackRootTable } from "./root-table.ts";
+import type { RulesSnapshotAnswer } from "./rule-snapshots.ts";
+
+function table(version = "life:45"): RulesSnapshotAnswer {
+  return {
+    version,
+    handlerAtMs: 123,
+    ttlMs: 5000,
+    rules: Array.from({ length: 80 }, (_, n) => ({
+      match: ["itx", "tool" + n],
+      target:
+        n === 0
+          ? null
+          : [
+              "itx",
+              ["cd", "/"],
+              "workers",
+              [
+                "get",
+                {
+                  source: ["itx", "config"],
+                  props: { n, literal: ["@", { "@": true }, null, false] },
+                },
+              ],
+            ],
+      ...(n === 0 ? { byConfig: true } : { lentBy: "example" }),
+      description: "Some text in the published interface. 🗂 ".repeat(6),
+      typescript: "interface Actor { example(): Promise<void> }",
+    })),
+    routing: {
+      ingressTarget: ["itx", "config"],
+      fetchRoutes: {
+        example: {
+          requestMatcher: { url: { pathname: "/example" } },
+          target: ["itx", "example"],
+          authRequirement: { visitors: "mind-members" },
+          priority: 2,
+          configuredOffset: 104,
+        },
+      },
+    },
+  };
+}
+
+test("packing round-trips rules, routes, metadata, masks and nested arguments exactly", () => {
+  const cache = new RootTableEncoding();
+  const original = table();
+  const first = cache.encode(original);
+  expect(first.packed!.data.byteLength).toBeLessThan(first.packed!.bytes / 2);
+  expect(first.rules).toBeUndefined();
+  expect(first.routing).toBeUndefined();
+  const decoded = unpackRootTable(structuredClone(first));
+  expect(decoded).toStrictEqual(original);
+  expect(decoded.rules).not.toBe(original.rules);
+  const next = { ...original, handlerAtMs: 200, ttlMs: 1000 };
+  const again = cache.encode(next);
+  expect(again.packed).toBe(first.packed);
+  expect(unpackRootTable(again)).toStrictEqual(next);
+  const conditional = { version: original.version, ttlMs: 1000 };
+  expect(cache.encode(conditional)).toBe(conditional);
+  expect(unpackRootTable(conditional)).toBe(conditional);
+});
+
+test("a different rule version or new context life always replaces the body", () => {
+  const cache = new RootTableEncoding();
+  for (const version of ["life:45", "life:46", "second-life:46"]) {
+    const next = table(version);
+    next.rules![0]!.description = version;
+    next.routing!.ingressTarget = ["itx", version];
+    const packed = cache.encode(next);
+    expect(packed.packed).toBeDefined();
+    expect(unpackRootTable(packed)).toStrictEqual(next);
+  }
+});
+
+test.each([undefined, -0, Infinity, NaN, 1n, new Date(), new Uint8Array([1]), [, 1]])(
+  "a value that cannot round-trip through JSON uses the original structured reply (%#)",
+  (value) => {
+    const original = table();
+    original.rules![2]!.target = ["itx", ["get", value]];
+    expect(new RootTableEncoding().encode(original)).toBe(original);
+  },
+);
+
+test("small or unusually large root tables still travel unchanged", () => {
+  const small = { ...table(), rules: [] };
+  expect(new RootTableEncoding().encode(small)).toBe(small);
+  const large = table();
+  large.rules![1]!.description = "x".repeat(260 * 1024);
+  expect(new RootTableEncoding().encode(large)).toBe(large);
+});
+
+test("ambiguous, over-limit, truncated or incomplete packed data is rejected", () => {
+  const answer = new RootTableEncoding().encode(table());
+  const { data, bytes } = answer.packed!;
+  const unpack = (input: Uint8Array, size: number) =>
+    unpackRootTable({ ...answer, packed: { data: input, bytes: size } });
+  expect(() => unpackRootTable({ ...answer, rules: [] })).toThrow();
+  for (const size of [0, -1, bytes + 1, bytes - 1, bytes + 0.5, Infinity, 300_000])
+    expect(() => unpack(data, size)).toThrow();
+  expect(() => unpack(data.slice(0, -3), bytes)).toThrow();
+  const missing = JSON.stringify({ rules: [], other: "x".repeat(20_000) });
+  expect(() => unpack(gzipSync(missing), missing.length)).toThrow("Incomplete");
+});

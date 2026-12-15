@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { codedError } from "iterate/lib";
+import * as rootTable from "./root-table.ts";
 import {
   RuleSnapshotCache,
   SNAPSHOT_TTL_MS,
@@ -162,7 +163,114 @@ test("record the winning receiver clock without letting it move the lease", asyn
   expect(await answer).toMatchObject({ readAt: started, expiresAt: started + SNAPSHOT_TTL_MS });
   calls[0]!.resolve({ ...table("old"), handlerAtMs: started });
   await vi.advanceTimersByTimeAsync(0);
-  expect(timing).toEqual([[1, started, skewed, 0, 2, 350]]);
+  expect(timing).toEqual([[1, started, skewed, 0, 2, 350, 2, -1, -1, 0]]);
+});
+
+function encoded() {
+  const answer = table("packed");
+  answer.rules = Array.from({ length: 60 }, (_, i) => ({
+    match: ["itx", "tool" + i], target: ["itx", "workers", ["get", { index: i }]],
+    description: "A real description can be a few hundred characters. ".repeat(6),
+  }));
+  return new rootTable.RootTableEncoding().encode(answer);
+}
+
+test("a packed root reply is decoded once, measured and renewed conditionally", async () => {
+  const { cache, calls, get, timing, read } = fixture();
+  const started = Date.now();
+  const reply = encoded();
+  const packed = reply.packed!;
+  const waits = [get(), get()];
+  await vi.advanceTimersByTimeAsync(50);
+  calls[0].resolve(reply);
+  const [a, b] = await Promise.all(waits);
+  expect(a).toBe(b);
+  expect(a.rules).toHaveLength(60);
+  expect(a.expiresAt).toBe(started + SNAPSHOT_TTL_MS);
+  expect(timing[0].slice(6)).toEqual([3, packed.bytes, packed.data.length, 0]);
+  await vi.advanceTimersByTimeAsync(SNAPSHOT_TTL_MS);
+  const conditional = get();
+  expect(read).toHaveBeenLastCalledWith("packed");
+  calls[1].resolve({ version: "packed" });
+  const renewed = await conditional;
+  expect(renewed).toBe(cache.held("/"));
+  expect(renewed.rules).toBe(a.rules);
+  expect(renewed.routing).toBe(a.routing);
+  expect(timing[1].slice(6)).toEqual([1, -1, -1, 0]);
+});
+
+test("a damaged packed reply never extends the previous rule grant", async () => {
+  const { get, cache, calls } = fixture();
+  cache.put("/", table(), Date.now() - SNAPSHOT_TTL_MS);
+  const previous = cache.held("/");
+  const waiting = get();
+  const reply = encoded();
+  reply.packed!.data[0] = 0;
+  calls[0].resolve(reply);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(calls).toHaveLength(2);
+  calls[1].resolve(reply);
+  await expect(waiting).rejects.toThrow("decode");
+  expect(cache.held("/")).toBe(previous);
+  expect(vi.getTimerCount()).toBe(0);
+  const next = get();
+  calls[2].resolve(table("new"));
+  expect((await next).version).toBe("new");
+});
+
+test.each([0, 360])("a malformed reply at %i ms can only recover from a valid reply under the same budget", async (age) => {
+  const { get, cache, calls, timing, read } = fixture();
+  const before = Date.now();
+  const waiting = get();
+  await vi.advanceTimersByTimeAsync(age);
+  const reply = encoded();
+  reply.packed!.data[0] = 0;
+  calls[0].resolve(reply);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(read.mock.calls).toEqual([[undefined], [undefined, true]]);
+  expect(cache.held("/")).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(10);
+  calls[1].resolve(table("fresh"));
+  expect(await waiting).toMatchObject({
+    readAt: before, expiresAt: before + SNAPSHOT_TTL_MS, version: "fresh",
+  });
+  expect(timing[0].slice(6)).toEqual([2, -1, -1, 1]);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a malformed reply cannot consume extra attempts or reset the deadline", async () => {
+  const { get, calls, read, measure } = fixture();
+  const waiting = get().catch((error: unknown) => error);
+  const reply = encoded();
+  reply.packed!.data[0] = 0;
+  await vi.advanceTimersByTimeAsync(200);
+  calls[0].resolve(reply);
+  await vi.advanceTimersByTimeAsync(2_800);
+  expect(await waiting).toMatchObject({ code: "UNAVAILABLE" });
+  expect(read.mock.calls).toEqual([[undefined], [undefined, true], [undefined, true]]);
+  expect(measure).toHaveBeenCalledWith("rule_snapshot.root_ms", [3000, 3, 900, 1, 3000], "deadline");
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a packed answer finishing decode at the wait deadline is discarded", async () => {
+  const { get, cache, calls, measure } = fixture();
+  const started = Date.now();
+  const unpack = rootTable.unpackRootTable;
+  const waiting = get();
+  const decode = vi.spyOn(rootTable, "unpackRootTable").mockImplementationOnce((value) => {
+    const answer = unpack(value);
+    vi.setSystemTime(started + 3_000);
+    return answer;
+  });
+  try {
+    calls[0].resolve(encoded());
+    await expect(waiting).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    expect(decode).toHaveBeenCalledOnce();
+    expect(cache.held("/")).toBeUndefined();
+    expect(measure).toHaveBeenCalledWith("rule_snapshot.root_ms", [3000, 1, -1, 1, 3000], "deadline");
+  } finally {
+    decode.mockRestore();
+  }
 });
 
 test("measure a missed check separately from a slow call, even with an older receiver", async () => {
@@ -174,7 +282,7 @@ test("measure a missed check separately from a slow call, even with an older rec
   await vi.advanceTimersByTimeAsync(350);
   calls[0]!.resolve(table("current"));
   expect((await answer).version).toBe("current");
-  expect(timing).toEqual([[2, started, -1, 830, 1, 0]]);
+  expect(timing).toEqual([[2, started, -1, 830, 1, 0, 2, -1, -1, 0]]);
 });
 
 test.each(["/", "/elsewhere"])(
@@ -247,7 +355,7 @@ test("a fresh stub bypasses a stalled call for all waiters without extending the
   const a = get();
   const b = get();
   await vi.advanceTimersByTimeAsync(350);
-  expect(read.mock.calls).toEqual([["held"], ["held"]]);
+  expect(read.mock.calls).toEqual([["held"], ["held", true]]);
   await vi.advanceTimersByTimeAsync(15);
   calls[1]!.resolve({ version: "held" });
   const snapshot = await a;
@@ -454,7 +562,7 @@ test("a fresh conditional call can rescue two wedged paths inside the same lease
   await vi.advanceTimersByTimeAsync(2_099);
   expect(calls).toHaveLength(2);
   await vi.advanceTimersByTimeAsync(16);
-  expect(read.mock.calls).toEqual([["held"], ["held"], ["held"]]);
+  expect(read.mock.calls).toEqual([["held"], ["held", true], ["held"]]);
   calls[2]!.resolve({ version: "held" });
   expect(await answer).toMatchObject({ version: "held", readAt: at, expiresAt: at + SNAPSHOT_TTL_MS });
   expect(measure).toHaveBeenCalledExactlyOnceWith(
@@ -753,7 +861,10 @@ test("two late callers can recover from a stuck prediction on one fresh call", a
     ["rule_snapshot.root_ms", [3_000, 2, 2_650, 1, 200], "renewal-timeout"],
     ["rule_snapshot.root_ms", [15, 1, -1, 1, 215], "reread"],
   ]);
-  expect(timing).toEqual([[4, started, -1, 0, 0, -1], [5, started + 3_000, -1, 0, 1, 0]]);
+  expect(timing).toEqual([
+    [4, started, -1, 0, 0, -1, 0, -1, -1, 0],
+    [5, started + 3_000, -1, 0, 1, 0, 2, -1, -1, 0],
+  ]);
   calls[0]!.resolve(table("stale"));
   await vi.advanceTimersByTimeAsync(1);
   expect(cache.held("/")).toBe(await a);

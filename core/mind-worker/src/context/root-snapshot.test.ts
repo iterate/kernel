@@ -143,6 +143,48 @@ export default {
   15_000,
 );
 
+test("workerd negotiates packed root replies without changing a non-root or legacy call", async () => {
+  const result = await runWorker(`
+import { DurableObject } from "cloudflare:workers";
+import { contextReach } from "../itx/src/context/stateless-context.ts";
+import { defineItxHost } from "../itx/src/host.ts";
+import { RootTableEncoding, ROOT_TABLE_FORMAT } from "../itx/src/context/root-table.ts";
+const writes = [];
+defineItxHost({metrics: {writeDataPoint({blobs, doubles}) {
+  writes.push([blobs[2], doubles[11], ...doubles.slice(13)]);
+}}});
+export class Owner extends DurableObject {
+  transport = new RootTableEncoding();
+  rulesSnapshot(version, accept) {
+    if (version === 'one') return {version};
+    const answer = { version:'one', ttlMs:5000,
+      rules:Array.from({length:80}, (_, i) => ({
+        match:['itx','item'+i], target:['itx','elsewhere'], description:'x'.repeat(260),
+      })), routing:{fetchRoutes:{},ingressTarget:null} };
+    return accept === ROOT_TABLE_FORMAT ? this.transport.encode(answer) : answer;
+  }
+}
+export default {
+  async fetch(req, env, ctx) {
+    const reach = contextReach({namespace: env.OWNER, ctx, rootReader:'http'});
+    const stub = env.OWNER.getByName('/');
+    const original = await stub.rulesSnapshot();
+    const full = await reach.snapshotOf('/');
+    const again = await stub.rulesSnapshot(full.version, ROOT_TABLE_FORMAT);
+    const other = await reach.snapshotOf('/other');
+    return Response.json({
+      identical: JSON.stringify(original.rules) === JSON.stringify(full.rules),
+      ttl:full.expiresAt-full.readAt, length:full.rules.length,
+      same:!again.rules && !again.packed, other:other.rules.length, writes,
+    });
+  }
+};`);
+  expect(result).toMatchObject({
+    identical: true, ttl: 5000, length: 80, same: true, other: 80,
+    writes: [["single", 2, 3, expect.any(Number), expect.any(Number), 0]],
+  });
+});
+
 test("a predicted crossing cannot spend the foreground deadline before demand", async () => {
   const result = await runWorker(`
 import { DurableObject } from "cloudflare:workers";

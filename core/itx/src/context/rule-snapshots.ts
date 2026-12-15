@@ -10,6 +10,7 @@ import type { FetchRouteTable } from "../fetch-routes.ts";
 import type { Metrics } from "../metrics.ts";
 import { unavailable, unavailableError } from "../unavailable.ts";
 import type { ItxExpressionRewriteRule } from "./itx-expression-rewriting.ts";
+import { unpackRootTable, type PackedRootTable } from "./root-table.ts";
 
 export const SNAPSHOT_TTL_MS = 5_000;
 
@@ -19,6 +20,7 @@ export type RulesSnapshotAnswer = {
   version: string;
   rules?: ItxExpressionRewriteRule[];
   routing?: SnapshotRouting;
+  packed?: PackedRootTable;
   ttlMs?: number;
   // Root RPC only. The receiver has a different clock. Never use this for a lease.
   handlerAtMs?: number;
@@ -62,7 +64,7 @@ type SnapshotRead = {
   root?: ReturnType<typeof rootRead>;
 };
 
-type Read = (ifVersion: string | undefined) => Promise<RulesSnapshotAnswer>;
+type Read = (ifVersion: string | undefined, plain?: true) => Promise<RulesSnapshotAnswer>;
 type RootMeasure = (name: string, values: number[], outcome: string) => void;
 const rootStart = { cold: 1, expired: 2, renewal: 3, prediction: 4, reread: 5, worker: 6 } as const;
 // Leave room for the observed two-second dispatch stall. A busy worker
@@ -259,7 +261,7 @@ export class RuleSnapshotCache {
   ): SnapshotRead {
     const readAt = Date.now();
     const deadline = rootDeadline ?? readAt + (name === "/" ? ROOT_WAIT_MS : SNAPSHOT_TTL_MS);
-    const send = () => read(held?.version);
+    const send = (plain = false) => (plain ? read(held?.version, true) : read(held?.version));
     const root =
       name === "/"
         ? rootRead(
@@ -338,10 +340,12 @@ function copyAnswer(result: RulesSnapshotAnswer): RulesSnapshotAnswer {
   }
 }
 
+class BadRootReply extends Error {}
+
 // The first read gets at most three sends, including any platform retry.
 // Use the same conditional version, lease start and deadline for all legs.
 function rootRead(
-  send: () => Promise<RulesSnapshotAnswer>,
+  send: (plain: boolean) => Promise<RulesSnapshotAnswer>,
   started: number,
   deadline: number,
   reason: keyof typeof rootStart,
@@ -356,6 +360,10 @@ function rootRead(
   let handlerAt = -1;
   let winningCall = 0;
   let winningSendMs = -1;
+  let body = 0;
+  let plainBytes = -1;
+  let packedBytes = -1;
+  let badReply = false;
   let attempts = 0;
   let hedgeAt: number | undefined;
   let winner = "single";
@@ -369,9 +377,21 @@ function rootRead(
     // Keep the raw workerd RPC promise so finish() can release a pending loser.
     let rpc: Promise<RulesSnapshotAnswer> | undefined;
     try {
-      rpc = send();
+      // Keep one leg on the original representation. A decoder failure
+      // must never discard an independent valid result or request stale data.
+      rpc = send(number === 2 || badReply);
       pending.add(rpc);
-      return { answered: copyAnswer(await rpc), label, number, sentMs };
+      const wire = copyAnswer(await rpc);
+      let answered = wire;
+      if (wire.packed && inTime()) {
+        try {
+          answered = unpackRootTable(wire);
+        } catch {
+          badReply = true;
+          throw new BadRootReply("Could not decode the root table");
+        }
+      }
+      return { answered, packed: wire.packed, label, number, sentMs };
     } catch (error) {
       if (failureKind(error) === "overloaded") overloaded = true;
       throw error;
@@ -380,7 +400,7 @@ function rootRead(
     }
   }
 
-  async function attempt() {
+  async function raceCalls() {
     try {
       if (!inTime() || !canSend()) return;
       const first = attempts ? "retry" : reread ? "reread" : "original";
@@ -397,6 +417,9 @@ function rootRead(
           handlerAt = result.answered.handlerAtMs ?? -1;
           winningCall = result.number;
           winningSendMs = result.sentMs;
+          body = result.packed ? 3 : result.answered.rules ? 2 : 1;
+          plainBytes = result.packed?.bytes ?? -1;
+          packedBytes = result.packed?.data?.byteLength ?? -1;
           if (result.label !== "original" || hedgeAt !== undefined) winner = result.label;
           return result.answered;
         }
@@ -432,7 +455,15 @@ function rootRead(
   }
 
   const reading = {
-    attempt,
+    async attempt() {
+      try {
+        return await raceCalls();
+      } catch (error) {
+        if (error instanceof BadRootReply && attempts === 1 && !reread && reading.canRetry())
+          return raceCalls();
+        throw error;
+      }
+    },
     // A disconnect on both legs must not spend the foreground reserve
     // for a prediction or renewal that nobody is waiting for.
     canRetry: (): boolean =>
@@ -469,10 +500,12 @@ function rootRead(
       // The first five columns are stable. Record both clocks in the same
       // point so a long caller can be investigated even when its trace is missing.
       // Lateness measures observed check gaps, not CPU usage or network time.
+      // The host inserts reader and age before reply format, decoded bytes,
+      // encoded bytes and whether any reply failed to decode.
       measure?.("rule_snapshot.root_ms", [
         ms, attempts, hedgeMs, Number(blocking), waitMs,
         rootStart[reason], started, handlerAt, Math.max(lateBy, now - checkDue),
-        winningCall, winningSendMs,
+        winningCall, winningSendMs, body, plainBytes, packedBytes, Number(badReply),
       ], outcome);
       if (outcome === "deadline")
         console.warn({
@@ -497,7 +530,7 @@ function rootRead(
 // other. Surface a refusal or application error immediately, even after a stall.
 async function firstAnswer<T>(a: Promise<T>, b: Promise<T>): Promise<T> {
   const withFallback = (other: Promise<T>) => (error: unknown) => {
-    if (!isPlatformFailureKind(failureKind(error))) throw error;
+    if (!(error instanceof BadRootReply) && !isPlatformFailureKind(failureKind(error))) throw error;
     return other;
   };
   return Promise.race([a.catch(withFallback(b)), b.catch(withFallback(a))]);
