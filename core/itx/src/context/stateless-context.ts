@@ -2,8 +2,9 @@ import { InvokeHandle, type ItxExpression } from "iterate/expression";
 import { crossingOneMore, type Cause } from "../cause.ts";
 import type { Caller } from "../caller.ts";
 import type { IterateContextNamespace } from "../iterate-context.ts";
+import { metrics } from "../metrics.ts";
 import { reachableContext } from "../context-stub.ts";
-import { itxEntrypointFor, type LibraryItx } from "../host.ts";
+import { itxEntrypointFor, itxHost, type LibraryItx } from "../host.ts";
 import {
   buildIdentityRoots,
   buildPortableBuiltIns,
@@ -45,6 +46,7 @@ export function contextReach(args: {
       (ifVersion) =>
         stubOf(path).rulesSnapshot(ifVersion) as unknown as Promise<RulesSnapshotAnswer>,
       (reading) => args.ctx.waitUntil(reading),
+      path === "/" ? metrics(itxHost().metrics, "/") : undefined,
     );
   return {
     contextOf,
