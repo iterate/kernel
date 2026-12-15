@@ -1,10 +1,10 @@
 // RFC 9700 §4.7.1: the state is bound to the browser that opened the start page, by a cookie, so no
 // link the mind writes skips the page and a start learned from one attempt completes no other.
 import { cookieValueOf } from "iterate/lib";
-import { SECRET_OAUTH_CALLBACK_PATH } from "iterate/secret-placeholder";
 import { base64url } from "iterate/signed";
 import { factsTable } from "iterate/standalone-page";
 import { admitted, callbackPage, escaped, plainPage, useLines } from "./callback-page.ts";
+import { cloudflareConsent } from "./cloudflare-consent.ts";
 import { parseSecretOAuthState, stateOf } from "./secret-oauth.ts";
 import { secretsEqual, sha256Hex } from "./secrets.ts";
 
@@ -79,26 +79,13 @@ export async function secretOAuthStart(
         details += "<p>The app you approve is iterate's own. iterate Cloud adds the app's secret when the tokens are fetched, and keeps none of them.</p>";
     }
     details += useLines(target.use, target.anyoneWithLink);
-    // Cloudflare describes the permissions. The mind also needs to explain who can use them.
-    const body = site
-      ? `<h1>Let this mind access Cloudflare?</h1>
-        <p>This connects the whole mind to the Cloudflare account that hosts <strong>${escaped(site)}</strong>.</p>
-        <p><strong>Anyone who can get this mind to act could read all the data covered by the permissions you grant.</strong> That can include DNS records and logs for other sites on the same account.</p>
-        <p>Cloudflare will show you the requested permissions. If it grants any others, this connection won’t be saved.</p>
-        ${details}
-        <form class="actions" method="get" action="${SECRET_OAUTH_CALLBACK_PATH}">
-          <input type="hidden" name="state" value="${stateOf({ path, nonce, start })}">
-          <input type="hidden" name="error" value="access_denied">
-          <a class="button" href="${escaped(url.href)}">Continue to Cloudflare</a>
-          <button type="submit" class="link">Cancel</button>
-        </form>`
-      : `<h1>Connect an account</h1>${details}<a class="button" href="${escaped(url.href)}">Continue</a>`;
-    const page = plainPage(
-      request,
-      200,
-      body,
-      site ? { title: "Connect Cloudflare", formAction: "'self'" } : {},
-    );
+    const page = site
+      ? cloudflareConsent(request, site, details, url.href, stateOf({ path, nonce, start }))
+      : plainPage(
+          request,
+          200,
+          `<h1>Connect an account</h1>${details}<a class="button" href="${escaped(url.href)}">Continue</a>`,
+        );
     page.headers.append("set-cookie", bound);
     return page;
   }

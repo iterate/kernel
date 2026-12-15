@@ -57,6 +57,7 @@ import {
   cloudClientOf,
   cloudPinRefusal,
 } from "../cloud-client.ts";
+import { cloudflareSiteOf } from "../cloudflare-consent.ts";
 import { configOf, type Env } from "../env.ts";
 import { meldSecretPathOf } from "iterate/simple-identity";
 import { isMindControlPlaneHostname } from "iterate/signed";
@@ -64,7 +65,6 @@ import { decryptSecretMaterial, encryptSecretMaterial } from "../secret-at-rest.
 import {
   accountOf,
   beginSecretOAuth,
-  cloudflareSiteOf,
   completeSecretOAuth,
   grantRefusal,
   normalizeSecretOAuth,
@@ -1206,12 +1206,10 @@ export class SecretDurableObject extends DurableObject<Env> {
       input.cloudProof,
     );
     const refuse = (words: string) => this.#refuseGrant(path, pending, input.nonce, record, words);
+    const site = cloudflareSiteOf(pending.options);
     const ceiling = pending.options.grantedWithin;
-    if (ceiling) {
-      const provider = cloudflareSiteOf(pending.options) ? "Cloudflare" : undefined;
-      const overCeiling = grantRefusal(granted, ceiling, provider);
-      if (overCeiling) return refuse(overCeiling);
-    }
+    const overCeiling = ceiling && grantRefusal(granted, ceiling, !!site);
+    if (overCeiling) return refuse(overCeiling);
     let account: { id: string; name: string | null } | undefined;
     const lookup = pending.options.account;
     if (lookup) {
@@ -1231,9 +1229,10 @@ export class SecretDurableObject extends DurableObject<Env> {
       );
       if (!identity.ok) {
         await identity.body?.cancel();
+        if (site) return refuse(`Cloudflare couldn’t verify which account hosts ${site}.`);
         if (pending.options.expectAccount)
           return refuse(
-            `Couldn’t verify the account for ${pending.options.expectAccount}. The provider returned ${identity.status}.`,
+            `The provider did not say which account the grant is for (it answered ${identity.status}). Nothing was kept.`,
           );
         throw new Error(`the account lookup answered ${identity.status}`);
       }
@@ -1241,15 +1240,20 @@ export class SecretDurableObject extends DurableObject<Env> {
       try {
         account = accountOf(named, lookup);
       } catch (error) {
+        if (site) return refuse(`Cloudflare didn’t confirm a single account hosting ${site}.`);
         if (!pending.options.expectAccount) throw error;
         return refuse(
-          `Couldn’t verify a single account for ${pending.options.expectAccount}. This connection requires just that account.`,
+          `The provider named no one account for the grant. It must be for ${pending.options.expectAccount} alone. Nothing was kept.`,
         );
       }
     }
     const expected = pending.options.expectAccount;
-    if (expected && account?.id !== expected)
-      return refuse(`The provider didn’t confirm the expected account (${expected}).`);
+    if (expected && account?.id !== expected) {
+      if (site) return refuse(`This account doesn’t host ${site}.`);
+      return refuse(
+        `The grant is for ${account ? `"${account.id}"` : "an account that was not named"}, and this connection is for ${expected} alone. Nothing was kept. Connect again, and choose only that account.`,
+      );
+    }
     if (
       this.#version() !== pending.basedOn ||
       this.ctx.storage.kv.get<PendingAttempt>("pending")?.nonce !== input.nonce

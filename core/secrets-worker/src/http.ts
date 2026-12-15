@@ -17,8 +17,7 @@ export async function secretsResponse(request: Request, env: Env) {
     return secretOAuthCallback(
       request,
       (path, input) => secretObject(env, path).completeOAuth(path, input),
-      async (path, nonce) =>
-        (await secretObject(env, path).oauthStartTarget(path, { nonce }))?.anyoneWithLink === true,
+      (path, nonce) => secretObject(env, path).oauthStartTarget(path, { nonce }),
       (path, input) => secretObject(env, path).recordOAuthError(path, input),
     );
   if (pathname === SECRET_COLLECT_PATH)

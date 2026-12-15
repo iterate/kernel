@@ -276,30 +276,20 @@ function revocationEndpointOf(value: unknown, issuer: string): string | undefine
   return url.href;
 }
 
-// The Cloudflare app identifies the intended account by the site it hosts. The
-// account itself is verified only after the provider returns a grant.
-export function cloudflareSiteOf(options: NormalizedSecretOAuthOptions) {
-  const provider = "https://mcp.cloudflare.com";
-  if (
-    options.authorizationEndpoint === provider + "/authorize" &&
-    options.urls.length === 1 &&
-    options.urls[0] === provider &&
-    options.grantedWithin
-  )
-    return options.expectAccount;
-}
-
 export function grantRefusal(
   granted: string | undefined,
   within: readonly string[],
-  provider = "The provider",
+  cloudflare = false,
 ) {
   const scopes = (granted || "").split(/[\s,]+/).filter(Boolean);
-  if (!scopes.length) return `${provider} didn’t report which permissions it granted.`;
-  if (scopes.some((scope) => !within.includes(scope)))
-    return `${provider} granted permissions this connection didn’t request.`;
+  if (!scopes.length && cloudflare) return "Cloudflare didn’t report which permissions it granted.";
+  if (!scopes.length)
+    return "The provider did not say which permissions it granted, and this connection keeps only a grant whose permissions it can check. Nothing was kept.";
+  const outside = scopes.filter((scope) => !within.includes(scope));
+  if (!outside.length) return undefined;
+  if (cloudflare) return "Cloudflare granted permissions this connection didn’t request.";
+  return `The grant holds permissions that this connection may not hold: ${outside.join(", ")}. Nothing was kept. Connect again, and approve only the permissions that were asked for: do not add any, and do not choose a wider set such as "Full access".`;
 }
-
 function accountLookupOf(value: unknown, urls: string[]): AccountLookup | null {
   if (value === undefined) return null;
   const parsed = v.safeParse(AccountLookupInput, value);

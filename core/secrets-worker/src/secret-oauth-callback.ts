@@ -8,6 +8,7 @@ import {
   startedHere,
   startLinkOf,
   withStartCleared,
+  type StartTarget,
 } from "./secret-oauth-start.ts";
 
 type CompleteOAuth = (
@@ -22,7 +23,7 @@ type RecordOAuthError = (
 export async function secretOAuthCallback(
   request: Request,
   completeOAuth: CompleteOAuth,
-  anyoneWithLinkOf: (path: string, nonce: string) => Promise<boolean>,
+  targetOf: (path: string, nonce: string) => Promise<StartTarget | null>,
   recordOAuthError: RecordOAuthError,
 ): Promise<Response> {
   const url = new URL(request.url);
@@ -36,7 +37,8 @@ export async function secretOAuthCallback(
   const { start } = state;
   if (!start || !(await startedHere(request, start, state.path, state.nonce)))
     return notStartedHere(request);
-  const admission = admitted(request, await anyoneWithLinkOf(state.path, state.nonce));
+  const target = await targetOf(state.path, state.nonce);
+  const admission = admitted(request, target?.anyoneWithLink === true);
   if (admission instanceof Response) return admission;
   const providerError = url.searchParams.get("error");
   if (providerError) {
@@ -88,7 +90,7 @@ export async function secretOAuthCallback(
       `Storing the tokens for ${state.path} failed: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  if ("refused" in answer) {
+  if ("refused" in answer && target?.cloudflareSite) {
     const again = new URL(startLinkOf(url.origin, state.path, state.nonce));
     return withFacts(
       plainPage(
@@ -102,6 +104,15 @@ export async function secretOAuthCallback(
       answer.facts,
     );
   }
+  if ("refused" in answer)
+    return withFacts(
+      callbackPage(
+        request,
+        400,
+        `Storing the tokens for ${state.path} failed: ${answer.refused.message}`,
+      ),
+      answer.facts,
+    );
   const page = answer.result.next
     ? seeOther(answer.result.next)
     : callbackPage(

@@ -377,6 +377,12 @@ test("Cloudflare shows who gets access and Cancel records a decline locally", as
   const { page, html, cookie, visit, status } = await startConnection();
   expect(page.status).toBe(200);
   expect(html).toContain("iterate.example.com");
+  expect(html).toContain("Account-wide access");
+  expect(html).toContain('aria-labelledby="account-warning"');
+  const styleNonce = html.match(/<style nonce="([^"]+)">/)?.[1];
+  expect(styleNonce).toBeTruthy();
+  const styles = page.headers.get("content-security-policy")?.match(/style-src [^;]+/)?.[0];
+  expect(styles).toContain(`'nonce-${styleNonce}'`);
   expect(html).toContain("hosts <strong>example.com</strong>");
   expect(html).toContain("Anyone who can get this mind to act");
   expect(html).toContain("other sites");
@@ -400,10 +406,29 @@ test("Cloudflare keeps the vault disclosures for unusual uses", async () => {
   expect(html).toContain("It may be placed in a URL.");
 });
 
-test("other providers keep their direct flow", async () => {
-  const { page } = await startConnection({ provider: "https://login.example.com" });
+test("other providers keep the standard disclosures without the Cloudflare warning or styles", async () => {
+  const { html } = await startConnection({ provider: "https://login.example.com", placement: "url" });
+  expect(html).toContain("Connect an account");
+  expect(html).toContain("It may be placed in a URL.");
+  expect(html).not.toContain("Account-wide access");
+  expect(html).not.toContain("<style nonce=");
+});
+
+test("other providers keep their direct flow and their original refusal", async () => {
+  const { page, cookie, visit } = await startConnection({ provider: "https://login.example.com" });
   expect(page.status).toBe(302);
-  expect(page.headers.get("location")).toMatch(/^https:\/\/login\.example\.com\/authorize\?/);
+  const provider = new URL(page.headers.get("location")!);
+  expect(provider.origin).toBe("https://login.example.com");
+  const callback = new URL(provider.searchParams.get("redirect_uri")!);
+  callback.searchParams.set("state", provider.searchParams.get("state")!);
+  callback.searchParams.set("code", "example");
+  gatewayOf(() => Response.json({ access_token: "example", scope: "dns.write" }));
+  const reply = await visit(callback, cookie);
+  expect(reply.status).toBe(400);
+  const html = await reply.text();
+  expect(html).toContain("Storing the tokens for /secrets/cloudflare failed");
+  expect(html).toContain("dns.write");
+  expect(html).not.toContain("Try again");
 });
 
 test.each([

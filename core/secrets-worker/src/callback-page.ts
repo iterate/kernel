@@ -13,22 +13,25 @@ export function plainPage(
   {
     formAction = "'none'",
     scriptNonce,
+    style,
     wide = false,
     title = "iterate",
     mind = new URL(request.url).hostname,
   }: {
     formAction?: string;
     scriptNonce?: string;
+    style?: string;
     wide?: boolean;
     title?: string;
     mind?: string;
   } = {},
 ): Response {
   const nonce = scriptNonce || crypto.randomUUID();
+  const styles = style ? `${plainPageCssHash} 'nonce-${nonce}'` : plainPageCssHash;
   return new Response(
     standalonePage({
       title,
-      head: "",
+      head: style ? `<style nonce="${nonce}">${style}</style>` : "",
       body,
       wide,
       mind,
@@ -39,7 +42,7 @@ export function plainPage(
       headers: {
         "content-type": "text/html; charset=utf-8",
         "cache-control": "no-store",
-        "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; style-src ${plainPageCssHash}; img-src 'self' ${PLAIN_PAGE_ICON_SRC}; base-uri 'none'; form-action ${formAction}; frame-ancestors 'none'`,
+        "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; style-src ${styles}; img-src 'self' ${PLAIN_PAGE_ICON_SRC}; base-uri 'none'; form-action ${formAction}; frame-ancestors 'none'`,
         "x-frame-options": "DENY",
         // Not `no-referrer`: under it a form's POST sends `Origin: null`, and the boundary counts a
         // member's cookie on a write only from this origin, so the member would arrive signed out.
