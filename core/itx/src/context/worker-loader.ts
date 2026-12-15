@@ -43,6 +43,7 @@ export type NamedWorker = {
   spec: unknown;
   vouched: boolean;
   invoke: (call: ItxExpression) => Promise<unknown>;
+  isCurrent?: () => boolean;
 };
 
 export function namedWorkerLoad(

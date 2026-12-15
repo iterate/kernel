@@ -36,6 +36,20 @@ function setup(claimed = false, path = "/agents/test", beforeLock?: (ctx: object
   let running: string | undefined;
   let locked = false;
   let produce = async () => {};
+  const invoke = async () => {
+    calls.push(locked ? "blocked" : "produce");
+    await produce();
+  };
+  let publication = 1;
+  const namedWorker = vi.fn(async () => {
+    const generation = publication;
+    return {
+      spec: { source: ["itx", ["produce"]], cacheKey: "published-" + generation },
+      vouched: true,
+      invoke,
+      isCurrent: () => generation === publication,
+    };
+  });
   const host = new FacetHost({
     ctx: {
       facets: {
@@ -81,10 +95,8 @@ function setup(claimed = false, path = "/agents/test", beforeLock?: (ctx: object
     path,
     itxEntrypoint: () => ({}),
     keyScopeOf: async () => undefined,
-    invoke: async () => {
-      calls.push(locked ? "blocked" : "produce");
-      await produce();
-    },
+    invoke,
+    namedWorker,
     stream: { coreReducedState: { subscriptions, pushes: {}, itxExpressionRewriteRules: {} } },
     reconcileAlarm: () => {},
     loadedFacetMaterialized: () => {},
@@ -98,6 +110,8 @@ function setup(claimed = false, path = "/agents/test", beforeLock?: (ctx: object
     metrics,
     subscriptions,
     kv,
+    namedWorker,
+    publish: () => publication++,
     locked: () => locked,
     hangOpen: () => {
       hangOpen = true;
@@ -153,6 +167,89 @@ test("birth guards storage, and a stalled keyed producer holds no input lock", a
   await app.host.resetUnclaimedLoadedFacets();
   expect(app.calls.at(-1)).toBe("ping guard");
   expect(await app.read()).toBe("prepared");
+});
+
+const published = {
+  source: ["itx", ["cd", "/"], "config"],
+  mainModule: "app.ts",
+  className: "App",
+};
+
+test("an unclaimed published agent resolves the current name on demand after birth and quiet", async () => {
+  const app = setup();
+  app.kv.set("facet:app", published);
+  await app.host.startFacetsTheLastIncarnationRan();
+  expect(app.calls).toEqual(["ping guard"]);
+  expect(app.namedWorker).not.toHaveBeenCalled();
+  expect(app.metrics).toEqual([["facet.published_guard_ms", [expect.any(Number), 1], "app"]]);
+  expect(await app.read()).toBe("prepared");
+  expect(app.calls).toEqual(["ping guard", "produce", "open prepared"]);
+
+  app.host.pin("app", true);
+  expect(await app.host.resetUnclaimedLoadedFacets()).toEqual([]);
+  app.host.pin("app", false);
+  expect(await app.host.resetUnclaimedLoadedFacets()).toEqual(["app"]);
+  expect(app.metrics.at(-1)).toEqual(["facet.published_guard_ms", [expect.any(Number), 0], "app"]);
+  expect(app.namedWorker).toHaveBeenCalledTimes(1);
+  app.namedWorker.mockRejectedValueOnce(new Error("revoked"));
+  await expect(app.read()).rejects.toThrow("revoked");
+  expect(app.calls.at(-1)).toBe("ping guard");
+  expect(await app.read()).toBe("prepared");
+  expect(app.calls.slice(-3)).toEqual(["ping guard", "produce", "open prepared"]);
+});
+
+test("a publication while waiting for the lock discards prepared code before opening", async () => {
+  let change = false;
+  const app = setup(false, "/agents/test", () => {
+    if (change) app.publish();
+    change = false;
+  });
+  app.kv.set("facet:app", published);
+  await app.host.startFacetsTheLastIncarnationRan();
+  change = true;
+  expect(await app.read()).toBe("prepared");
+  expect(app.namedWorker).toHaveBeenCalledTimes(2);
+  expect(app.calls).toEqual(["ping guard", "produce", "produce", "open prepared"]);
+});
+
+test("a revoked name during preparation leaves storage guarded and propagates the refusal", async () => {
+  const app = setup();
+  app.kv.set("facet:app", published);
+  await app.host.startFacetsTheLastIncarnationRan();
+  app.producer(async () => {
+    app.publish();
+    app.namedWorker.mockRejectedValueOnce(new Error("revoked"));
+  });
+  await expect(app.read()).rejects.toThrow("revoked");
+  expect(app.calls).toEqual(["ping guard", "produce"]);
+  expect(app.kv.get("facet:app:loader-id")).toBe("old");
+  app.producer(async () => {});
+  expect(await app.read()).toBe("prepared");
+});
+
+test("continuous publication changes cannot start an unbounded resolve loop", async () => {
+  const app = setup();
+  app.kv.set("facet:app", published);
+  await app.host.startFacetsTheLastIncarnationRan();
+  app.producer(async () => { app.publish(); });
+  await expect(app.read()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+  expect(app.calls).toEqual(["ping guard", "produce", "produce"]);
+  expect(app.kv.get("facet:app:loader-id")).toBe("old");
+});
+
+test.each([
+  { path: "/", spec: published, claimed: false },
+  { path: "/apps/test", spec: published, claimed: false },
+  { path: "/agents/test", spec: published, claimed: true },
+  { path: "/agents/test", spec: { ...published, mainModule: undefined }, claimed: false },
+  { path: "/agents/test", spec: { ...published, source: ["itx", "config"] }, claimed: false },
+  { path: "/agents/test", spec: { ...published, source: [...published.source, "other"] }, claimed: false },
+])("other named workers start normally at $path, claimed=$claimed, $spec", async ({ path, spec, claimed }) => {
+  const app = setup(claimed, path);
+  app.kv.set("facet:app", spec);
+  await app.host.startFacetsTheLastIncarnationRan();
+  expect(app.namedWorker).toHaveBeenCalledOnce();
+  expect(app.calls).toEqual(["open ordinary"]);
 });
 
 test("failed production leaves the guard and the previous identity for a retry", async () => {

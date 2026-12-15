@@ -77,7 +77,8 @@ const FACET_CALL_WATCHDOG_MS = 60_000;
 // Workaround: start facets at birth so a stopped facet does not reset the DO on the next commit (probe: facet-abort-storage-reset.js).
 const FACET_START_WATCHDOG_MS = 10_000;
 const FACET_ACTIVATION_WATCHDOG_MS = 2_000;
-type StorageGuard = { retryAt: number; opening?: Promise<boolean>; reviveOnOpen?: boolean };
+type Activation = boolean | "resolve-again";
+type StorageGuard = { retryAt: number; opening?: Promise<Activation>; reviveOnOpen?: boolean };
 const KEPT_MODULES_MAX_BYTES = 1_800_000;
 type FacetClaim = { at: number; cause?: Cause };
 
@@ -150,6 +151,7 @@ type FacetWorker = {
   vouched?: boolean;
   invoke: (call: ItxExpression) => Promise<unknown>;
   started?: NamedWorkerStarted;
+  isCurrent?: () => boolean;
 };
 
 type MaterializedFacet = {
@@ -449,15 +451,19 @@ export class FacetHost {
     };
   }
 
-  // Workerd needs the facet's storage started before the parent commits. A keyed
-  // producer can call back into the parent, which cannot answer under the birth
-  // lock. Only substitute for a container already being reset, never a live one.
-  #canGuard(memo: FacetSpec): boolean {
+  // Workerd needs storage started before the parent commits. A producer can call
+  // back into the parent, which cannot answer under the input lock. At wake the
+  // root config pointer hides its producer key until the name has been resolved.
+  // Defer that lookup too, without changing how a live named worker is replaced.
+  #canGuard(memo: FacetSpec, during: "reset" | "replacement"): boolean {
     return (
       this.#deps.path.startsWith("/agents/") &&
-      !!memo.cacheKey &&
       !isWorkerModules(memo.source) &&
-      "FacetStorageGuard" in this.#deps.ctx.exports
+      "FacetStorageGuard" in this.#deps.ctx.exports &&
+      (!!memo.cacheKey ||
+        (during === "reset" &&
+          !!memo.mainModule &&
+          jsonEqual(memo.source, ["itx", ["cd", "/"], "config"])))
     );
   }
 
@@ -491,9 +497,15 @@ export class FacetHost {
         (why === "birth" || why === "quiet") &&
         !this.#facetClaims.has(name) &&
         facetStartupMemo &&
-        this.#canGuard(facetStartupMemo)
+        this.#canGuard(facetStartupMemo, "reset")
       ) {
         await this.#guardStorage(name, { retryAt: 0 });
+        if (!facetStartupMemo.cacheKey)
+          this.#deps.metrics(
+            "facet.published_guard_ms",
+            [Date.now() - startedAt, Number(why === "birth")],
+            name.slice(0, 100),
+          );
         return;
       }
       const started = await this.#materialize(name, firstPartyClassName, facetStartupMemo, {
@@ -1010,8 +1022,9 @@ export class FacetHost {
     loaderId: string,
     bind: () => MaterializedFacet,
     preparingAt: number,
+    isCurrent?: () => boolean,
     replacing?: { generation: FacetGeneration; live: boolean },
-  ): Promise<boolean> {
+  ): Promise<Activation> {
     const swappingAt = Date.now();
     const started = await ruleSnapshots.withInputLock(this.#deps.ctx, this.#deps.metrics, () =>
       this.#betweenStopsAndStarts(async () => {
@@ -1027,6 +1040,7 @@ export class FacetHost {
           if (replacing) this.#guards.delete(name);
           return false;
         }
+        if (!replacing && isCurrent && !isCurrent()) return "resolve-again" as const;
         if (replacing) {
           this.#abortForRestart(name, "loaded identity changed", replacing.generation);
           // If open fails, the eventual retry still owes the stopped processor a wake.
@@ -1057,12 +1071,12 @@ export class FacetHost {
         }
       }),
     );
-    if (guard.reviveOnOpen && (started || this.#guards.get(name) === guard))
+    if (guard.reviveOnOpen && started !== "resolve-again" && (started || this.#guards.get(name) === guard))
       this.#reviveAfterRestart(name, started ? Date.now() : guard.retryAt);
     guard.opening = undefined;
     this.#deps.metrics(
       "facet.activation_ms",
-      [swappingAt - preparingAt, Date.now() - swappingAt, Number(started)],
+      [swappingAt - preparingAt, Date.now() - swappingAt, Number(started === true)],
       name.slice(0, 100),
     );
     return started;
@@ -1072,7 +1086,7 @@ export class FacetHost {
     name: string,
     firstPartyClassName: string | undefined,
     facetStartupMemo: FacetSpec | undefined,
-    { platformStart }: { platformStart: boolean },
+    { platformStart, refreshed }: { platformStart: boolean; refreshed?: boolean },
   ): Promise<MaterializedFacet> {
     let codeId = this.#deps.deployId;
     let sharedFacet = false;
@@ -1178,7 +1192,11 @@ export class FacetHost {
           // before replacing anything, never try that producer again inside the lock.
           const existing = this.#guards.get(name);
           const replace =
-            !existing && !platformStart && !!previousLoaderId && changed && this.#canGuard(memo);
+            !existing &&
+            !platformStart &&
+            !!previousLoaderId &&
+            changed &&
+            this.#canGuard(memo, "replacement");
           if (previousLoaderId && changed && !existing) {
             console.info({
               event: "facet.loaded-identity-changed",
@@ -1226,9 +1244,16 @@ export class FacetHost {
               loaderId,
               () => this.#bind(name, memo, mintClass, sharedFacet, loaderId, retire),
               preparingAt,
+              worker.isCurrent,
               replace ? { generation, live } : undefined,
             );
-            if (!(await swap.opening)) throw unavailable();
+            const activated = await swap.opening;
+            if (activated === "resolve-again" && !refreshed)
+              return this.#materialize(name, firstPartyClassName, memo, {
+                platformStart,
+                refreshed: true,
+              });
+            if (activated !== true) throw unavailable();
             if (this.#facetStartupMemoByName.get(name) !== memo)
               throw codedError("NO_FACET", `facet "${name}" was reconfigured while activating`);
             if (this.#guards.has(name) || this.#loaderIdByName.get(name) !== loaderId)
@@ -1375,17 +1400,18 @@ export class FacetHost {
       `facet "${name}"`,
       memo.className,
     );
-    if (generation === undefined)
-      return { source, cacheKey, vouched: named.vouched, invoke: named.invoke };
+    const { vouched, invoke, isCurrent } = named;
+    if (generation === undefined) return { source, cacheKey, vouched, invoke, isCurrent };
     const started = this.#namedWorkerStarted(name, memo);
     if (started && started.generation > generation)
-      return { ...started, vouched: started.vouched ?? named.vouched, invoke: named.invoke };
+      return { ...started, vouched: started.vouched ?? vouched, invoke, isCurrent };
     return {
       source,
       cacheKey,
       moduleIdentity,
-      vouched: named.vouched,
-      invoke: named.invoke,
+      vouched,
+      invoke,
+      isCurrent,
       started: {
         name: memo.source,
         mainModule: memo.mainModule,

@@ -8,6 +8,7 @@ import { COMPATIBILITY_DATE } from "iterate/compatibility-date";
 const worker = `
 import { DurableObject } from "cloudflare:workers";
 import { FacetHost } from "../itx/src/context/facet-host.ts";
+import { moduleIdentityOf } from "./src/context/worker-loader.ts";
 export { FacetStorageGuard, LoadedWorkerTail } from "./src/worker.ts";
 
 export class Host extends DurableObject {
@@ -31,24 +32,39 @@ export class Host extends DurableObject {
       '    return { found, version: ' + version + ' }; }' +
       '}';
   }
-  host() {
+  files(code) {
+    return { "package.json": '{"main":"worker.js"}', "worker.js": code };
+  }
+  host(identity) {
     return new FacetHost({
       ctx: this.ctx, deployId:"deploy", iterateContextName:"/agents/test", path:"/agents/test",
       itxEntrypoint: () => this.ctx.exports.default({}), keyScopeOf: async () => undefined,
       invoke: (expr) => this.env.CTX.getByName("host").supply(expr[1][1]),
+      namedWorker: async () => ({
+        vouched: true,
+        spec: {
+          source: ["itx", ["produce", 2]], cacheKey: "published",
+          manifest: { generation: 2, modules: { "worker.js": { identity, classes: ["App"] } } },
+        },
+        invoke: async (expr) => this.files(await this.env.CTX.getByName("host").supply(expr[1][1])),
+      }),
       stream: {coreReducedState:{subscriptions:{},pushes:{}}}, loadedFacetMaterialized:()=>{},
       metrics: (...a) => this.metric=a, cause: () => ({chain: "test", depth: 0}), caller: () => ({path:"/agents/test"})
     });
   }
-  async run() {
+  async run(named) {
     const first = this.host();
-    const spec = {source:{"package.json":'{"main":"worker.js"}', "worker.js":this.code(1)},className:"App"};
+    const spec = {source:this.files(this.code(1)),className:"App"};
     await first.callFacetAsPlatform(first.handle("app",spec),[["write"]]);
     const keyed = version => ({
       source: ["itx",["produce", version]], cacheKey: "version-" + version, className: "App"
     });
-    this.ctx.storage.kv.put("facet:app", keyed(2));
-    const second = this.host();
+    const published = {
+      source: ["itx", ["cd", "/"], "config"], mainModule: "worker.js", className: "App"
+    };
+    this.ctx.storage.kv.put("facet:app", named ? published : keyed(2));
+    const identityAtPublication = named && await moduleIdentityOf(this.files(this.code(2)), "worker.js", "test");
+    const second = this.host(identityAtPublication);
     const at = Date.now();
     await this.ctx.blockConcurrencyWhile(() => second.startFacetsTheLastIncarnationRan());
     const wakeMs = Date.now()-at;
@@ -78,15 +94,15 @@ export class Host extends DurableObject {
 }
 export default {
   async fetch(req, env) {
-    return Response.json(await env.CTX.getByName("host").run());
+    return Response.json(await env.CTX.getByName("host").run(new URL(req.url).pathname === "/published"));
   }
 };
 `;
 
-test(
-  "a new keyed loader can call its host after wake and preserve stored rows",
+test.each(["keyed", "published"])(
+  "a new %s loader can call its host after wake and preserve stored rows",
   { timeout: 25_000 },
-  async () => {
+  async (loader) => {
     const contents = (
       await build({
         stdin: { resolveDir: new URL("../../", import.meta.url).pathname, contents: worker },
@@ -124,9 +140,10 @@ test(
     });
     try {
       await runtime.ready;
-      const response = await runtime.dispatchFetch("http://mind.example/");
+      const response = await runtime.dispatchFetch("http://mind.example/" + loader);
       expect(response.status).toBe(200);
       const result = (await response.json()) as { wakeMs: number; refusalMs: number };
+      expect(result.wakeMs).toBeLessThan(2_000);
       expect(result).toMatchObject({
         refused: expect.stringContaining("absent-library"),
         brokenCalls: 1,
@@ -146,7 +163,6 @@ test(
         ],
         metric: ["facet.activation_ms", [expect.any(Number), expect.any(Number), 1], "app"],
       });
-      expect(result.wakeMs).toBeLessThan(2_000);
       expect(result.refusalMs).toBeLessThan(2_000);
     } finally {
       await runtime.dispose();

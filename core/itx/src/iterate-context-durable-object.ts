@@ -1862,11 +1862,24 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       if (this.#namedWorkers.size >= 100) this.#namedWorkers.clear();
       this.#namedWorkers.set(key, known);
     }
-    const { at, spec, vouched } = known;
+    const { at, spec, vouched, validUntil } = known;
     const { cause } = this.#caller;
     return {
       spec,
       vouched,
+      // A deferred open may wait for source I/O and then for the input lock.
+      // Check the same local rules and lease again without I/O under that lock.
+      isCurrent: () => {
+        const current = this.#namedWorkers.get(key);
+        return (
+          Date.now() < validUntil &&
+          this.#stream.coreReducedState.itxExpressionRewriteRules === rules &&
+          current?.rules === rules &&
+          current.at === at &&
+          current.spec === spec &&
+          current.vouched === vouched
+        );
+      },
       invoke: (call) =>
         at === this.#durableObjectAddress.path
           ? this.#invokeInProcess(call, [], { principal: null, app: true, cause })
