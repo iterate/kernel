@@ -1,7 +1,7 @@
 // One authenticated /api WebSocket. Measure completed application frames
 // at the boundary, where browser and native clients have the same semantics.
 import { deviceOfLend, ITX_SILENCE } from "iterate/lib";
-import type { MetricPoint, MindTarget, TelemetryService } from "iterate/workers";
+import { metricPathIndex, type MetricPoint, type MindTarget, type TelemetryService } from "iterate/workers";
 
 const encode = new TextEncoder();
 const empty = () => ({ jsonFrames: 0, binaryFrames: 0, bytes: 0 });
@@ -110,7 +110,7 @@ export class ApiLink {
     const reply = ping?.reply ?? (this.#pending === undefined ? "missing" :
       now - this.#pending >= ITX_SILENCE.answerWithinMs ? "timeout" : "pending");
     const point: MetricPoint = {
-      indexes: [this.#path.length <= 96 ? this.#path : "/"],
+      indexes: [metricPathIndex(this.#path)],
       blobs: ["api.link", this.#path, this.#name, this.#id, reply, closing ? "closed" : "open"],
       doubles: [
         ping?.pingMs ?? 0, uploadKbps, downloadKbps, elapsedMs,

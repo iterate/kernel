@@ -32,6 +32,20 @@ test("one socket measures delivered UTF-8 payloads and binary views in decimal k
   expect(points[1]?.blobs?.slice(4)).toEqual(["missing", "closed"]);
 });
 
+test("long device paths keep their sampling separate from root", () => {
+  vi.useFakeTimers();
+  const points: MetricPoint[] = [];
+  const link = new ApiLink({ telemetry: { async writeMetrics(batch) { points.push(...batch); } } });
+  const name = "device".repeat(18);
+  link.lent("itx." + name, true);
+  vi.advanceTimersByTime(20_000);
+  link.sample();
+  expect(points[0]?.blobs?.[1]).toBe("/devices/" + name);
+  const key = points[0]!.indexes![0]!;
+  expect(key).not.toBe("/");
+  expect(key.length).toBeLessThanOrEqual(96);
+});
+
 test("an unresponsive RPC and a blocked exporter cannot fill the socket with probes or samples", async () => {
   vi.useFakeTimers();
   const never = new Promise<void>(() => {});

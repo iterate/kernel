@@ -1,11 +1,14 @@
+import { metricPathIndex } from "iterate/workers";
+
 export function metrics(
   dataset: Pick<AnalyticsEngineDataset, "writeDataPoint"> | undefined,
   path: string,
 ) {
+  const index = metricPathIndex(path);
   return (name: string, value: number | number[], label = ""): void => {
     try {
       dataset?.writeDataPoint({
-        indexes: [path],
+        indexes: [index],
         blobs: [name, path, label],
         doubles: Array.isArray(value) ? value : [value],
       });

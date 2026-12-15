@@ -1,6 +1,7 @@
 // event-points.ts — A MIND'S EVENTS AS POINTS OF THE STACK'S ANALYTICS ENGINE DATASET: one
 // `event.committed` point for each context path and event type of a batch, in the kernel's layout
 // (core/itx/src/metrics.ts), so `metrics` counts the mind's events with no token.
+import { metricPathIndex } from "iterate/workers";
 import type { EventsRow } from "./events-row.ts";
 
 // Analytics Engine takes 250 data points an invocation, and loses the rest with a throw
@@ -75,5 +76,5 @@ function distinctPathsOfEachSuffix(groups: Group[]) {
 }
 
 function point({ path, type, count, bytes }: Group) {
-  return { indexes: [path], blobs: ["event.committed", path, type], doubles: [count, bytes] };
+  return { indexes: [metricPathIndex(path)], blobs: ["event.committed", path, type], doubles: [count, bytes] };
 }

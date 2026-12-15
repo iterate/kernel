@@ -91,6 +91,17 @@ export interface Door {
 
 export type MetricPoint = { indexes?: string[]; blobs?: string[]; doubles?: number[] };
 
+// Analytics Engine limits a sampling key to 96 UTF-8 bytes. Keep the full path
+// in blob2 for queries. Only the sampling bucket needs a shorter substitute.
+export function metricPathIndex(path: string): string {
+  if (path.length <= 32) return path;
+  const bytes = new TextEncoder().encode(path);
+  if (bytes.length <= 96) return path;
+  let hash = 0x811c9dc5;
+  for (const byte of bytes) hash = Math.imul(hash ^ byte, 0x01000193);
+  return "path-" + (hash >>> 0).toString(36);
+}
+
 export type TelemetryRefusal = { refused: { code: "INVALID_INPUT"; message: string } };
 
 export interface TelemetryService {
