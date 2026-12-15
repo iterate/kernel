@@ -495,6 +495,17 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       const facetsStartedAt = Date.now();
       await this.#residency.resetUnclaimedFacetsAtBirth();
       const facetsMs = Date.now() - facetsStartedAt;
+      // A pending incarnation write can hold every subsequent outbound RPC.
+      // Warm only the table. Never await a prediction or open a processor here.
+      try {
+        if (
+          this.#facetHost.hasGuardedRootWakeProcessor() &&
+          Date.now() >= (this.#reach.heldSnapshotOf("/")?.expiresAt ?? 0)
+        )
+          this.#reach.snapshotAhead("/");
+      } catch (error) {
+        reportIssue("iterate-context.wake-prediction", error);
+      }
       this.#stream.storage.countIncarnation();
       if (this.#stream.highestDurableOffset() > 0)
         this.#snapshotLeaseUntil = Date.now() + SNAPSHOT_TTL_MS + 250;

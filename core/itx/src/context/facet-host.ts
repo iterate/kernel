@@ -7,7 +7,7 @@ import {
   reportIssue,
   withTimeout,
 } from "iterate/lib";
-import { REVIVE_AFTER_MAX_MS, REVIVE_AFTER_MS, type StreamEvent } from "iterate/stream/processor";
+import { consumesEvent, REVIVE_AFTER_MAX_MS, REVIVE_AFTER_MS, type StreamEvent } from "iterate/stream/processor";
 import {
   itxExpressionStepName,
   normalizedItxExpression,
@@ -339,6 +339,28 @@ export class FacetHost {
       startMs,
     );
     return { reset, startMs };
+  }
+
+  // Only an unclaimed agent facet using the published root config can be
+  // guarded without a cache key at birth. Predict a read only for its direct
+  // processor row, without resolving expressions or inspecting user events.
+  hasGuardedRootWakeProcessor(): boolean {
+    if (!this.#guards.size) return false;
+    const state = this.#deps.stream.coreReducedState;
+    if (state.paused) return false;
+    const wake = { type: "events.iterate.com/itx/woken" };
+    return Object.values(state.subscriptions).some((row) => {
+      const facet = row.hostedFacet;
+      if (!facet || facet.cacheKey || row.halted || !this.#guards.has(facet.name)) return false;
+      const memo = this.#facetStartupMemoByName.get(facet.name);
+      return (
+        !!memo &&
+        !memo.cacheKey &&
+        jsonEqual(memo.source, facet.source) &&
+        jsonEqual(row.target, ["itx", "builtins", "facets", ["get", facet.name], "processEventBatch"]) &&
+        consumesEvent(row.consumes, wake)
+      );
+    });
   }
 
   async resetUnclaimedLoadedFacets(): Promise<string[]> {

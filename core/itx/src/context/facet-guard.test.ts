@@ -31,6 +31,7 @@ function setup(claimed = false, path = "/agents/test", beforeLock?: (ctx: object
   const calls: string[] = [];
   const metrics: unknown[] = [];
   const subscriptions: Record<string, unknown> = {};
+  const state = { subscriptions, pushes: {}, itxExpressionRewriteRules: {}, paused: null as object | null };
   let failOpen = false;
   let hangOpen = false;
   let running: string | undefined;
@@ -97,7 +98,7 @@ function setup(claimed = false, path = "/agents/test", beforeLock?: (ctx: object
     keyScopeOf: async () => undefined,
     invoke,
     namedWorker,
-    stream: { coreReducedState: { subscriptions, pushes: {}, itxExpressionRewriteRules: {} } },
+    stream: { coreReducedState: state },
     reconcileAlarm: () => {},
     loadedFacetMaterialized: () => {},
     metrics: (...args: unknown[]) => metrics.push(args),
@@ -109,6 +110,7 @@ function setup(claimed = false, path = "/agents/test", beforeLock?: (ctx: object
     calls,
     metrics,
     subscriptions,
+    state,
     kv,
     namedWorker,
     publish: () => publication++,
@@ -174,6 +176,61 @@ const published = {
   mainModule: "app.ts",
   className: "App",
 };
+
+const wakeRow = {
+  target: ["itx", "builtins", "facets", ["get", "app"], "processEventBatch"],
+  hostedFacet: { name: "app", ...published },
+};
+
+test("only a guarded wake delivery predicts the published root without loading code", async () => {
+  const app = setup();
+  app.kv.set("facet:app", published);
+  app.subscriptions.events = wakeRow;
+  expect(app.host.hasGuardedRootWakeProcessor()).toBe(false);
+  await app.host.startFacetsTheLastIncarnationRan();
+  expect(app.host.hasGuardedRootWakeProcessor()).toBe(true);
+  app.state.paused = { reason: "test" };
+  expect(app.host.hasGuardedRootWakeProcessor()).toBe(false);
+  app.state.paused = null;
+  delete app.subscriptions.events;
+  expect(app.host.hasGuardedRootWakeProcessor()).toBe(false);
+  app.subscriptions.other = { ...wakeRow, consumes: ["unrelated"] };
+  for (const consumes of [["events.iterate.com/itx/woken"], ["*"]]) {
+    app.subscriptions.events = { ...wakeRow, consumes };
+    expect(app.host.hasGuardedRootWakeProcessor()).toBe(true);
+  }
+  expect(app.namedWorker).not.toHaveBeenCalled();
+  expect(app.calls).toEqual(["ping guard"]);
+  await app.read();
+  expect(app.host.hasGuardedRootWakeProcessor()).toBe(false);
+});
+
+test.each([
+  { consumes: [] },
+  { consumes: ["events.iterate.com/test/push"] },
+  { halted: { afterOffset: 1, attempts: 2 } },
+  { hostedFacet: undefined },
+  { hostedFacet: { ...wakeRow.hostedFacet, name: "unrelated" } },
+  { hostedFacet: { ...wakeRow.hostedFacet, cacheKey: "pinned" } },
+  { hostedFacet: { ...wakeRow.hostedFacet, source: ["itx", "other"] } },
+  { target: ["itx", "builtins", "facets", ["get", "other"], "processEventBatch"] },
+  { target: ["itx", "builtins", "facets", ["get", "app"], "deliverEvent"] },
+])("skip a row that does not deliver this wake to this guard (%#)", async (overrides) => {
+  const app = setup();
+  app.kv.set("facet:app", published);
+  app.subscriptions.events = { ...wakeRow, ...overrides };
+  await app.host.startFacetsTheLastIncarnationRan();
+  expect(app.host.hasGuardedRootWakeProcessor()).toBe(false);
+});
+
+test("a pinned startup memo cannot predict even for a published row", async () => {
+  const app = setup();
+  app.kv.set("facet:app", { ...published, cacheKey: "pinned" });
+  app.subscriptions.events = wakeRow;
+  await app.host.startFacetsTheLastIncarnationRan();
+  expect(app.calls).toEqual(["ping guard"]);
+  expect(app.host.hasGuardedRootWakeProcessor()).toBe(false);
+});
 
 test("an unclaimed published agent resolves the current name on demand after birth and quiet", async () => {
   const app = setup();
@@ -247,7 +304,9 @@ test.each([
 ])("other named workers start normally at $path, claimed=$claimed, $spec", async ({ path, spec, claimed }) => {
   const app = setup(claimed, path);
   app.kv.set("facet:app", spec);
+  app.subscriptions.events = wakeRow;
   await app.host.startFacetsTheLastIncarnationRan();
+  expect(app.host.hasGuardedRootWakeProcessor()).toBe(false);
   expect(app.namedWorker).toHaveBeenCalledOnce();
   expect(app.calls).toEqual(["open ordinary"]);
 });
