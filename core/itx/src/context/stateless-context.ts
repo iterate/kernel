@@ -60,12 +60,21 @@ export function contextReach(args: {
       : (ifVersion?: string) =>
           stubOf(path).rulesSnapshot(ifVersion) as unknown as Promise<RulesSnapshotAnswer>;
   const keepAlive = (reading: Promise<unknown>) => args.ctx.waitUntil(reading);
-  const measureRoot = (name: string, values: number[], outcome: string, writeMs: number) => {
+  const measureRoot = (
+    name: string,
+    values: number[],
+    outcome: string,
+    writeMs: number,
+    totalSends: number,
+    readers: number,
+  ) => {
     const source = args.rootReader ?? ("blockConcurrencyWhile" in args.ctx ? "object" : "rpc");
     const age = Date.now() - firstReach.get(args.ctx)!;
     values.splice(11, 0, reader[source], age);
     // Column 18. -1 absent, -2 still pending at finish, -3 failed.
-    values.push(writeMs);
+    // 19–20 are cumulative over the same lookup including an earlier
+    // prediction. Use the terminal point instead of summing these values.
+    values.push(writeMs, totalSends, readers);
     metrics(itxHost().metrics, "/")(name, values, outcome);
   };
   const snapshotOf = (path: string) =>

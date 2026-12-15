@@ -181,7 +181,7 @@ export default {
 };`);
   expect(result).toMatchObject({
     identical: true, ttl: 5000, length: 80, same: true, other: 80,
-    writes: [["single", 2, 3, expect.any(Number), expect.any(Number), 0, -1]],
+    writes: [["single", 2, 3, expect.any(Number), expect.any(Number), 0, -1, 1, 1]],
   });
 });
 
@@ -192,7 +192,7 @@ import { contextReach } from "../itx/src/context/stateless-context.ts";
 import { defineItxHost } from "../itx/src/host.ts";
 const writes = [];
 defineItxHost({metrics: {writeDataPoint({blobs, doubles}) {
-  writes.push([blobs[0], doubles.length, doubles[11], doubles[17] >= 0]);
+  writes.push([blobs[0], doubles.length, doubles[11], doubles[17] >= 0, doubles[18], doubles[19]]);
 }}});
 export class Owner extends DurableObject {
   async rulesSnapshot() {
@@ -213,7 +213,7 @@ export default {
 };`);
   expect(result).toEqual({
     versions: ["current", "current"],
-    writes: [["rule_snapshot.root_ms", 18, 1, true]],
+    writes: [["rule_snapshot.root_ms", 20, 1, true, 1, 2]],
   });
 });
 
@@ -353,3 +353,53 @@ export default {
     rows: [{ name: "rule_snapshot.owner_sync_ms", observed: true }],
   });
 });
+
+test("one overloaded reread settles all 48 prediction waiters without a retry storm", async () => {
+  // Fake timers can wake every waiter before processing the first reply.
+  // Workerd can deliver a fast refusal between two timers due at the same time.
+  const result = await runWorker(`
+import { DurableObject } from "cloudflare:workers";
+import { ruleSnapshots } from "../itx/src/context/rule-snapshots.ts";
+export class Owner extends DurableObject {
+  calls = 0;
+  pending = Promise.withResolvers();
+  async rulesSnapshot() {
+    const n = ++this.calls;
+    if (n <= 2) await this.pending.promise;
+    if (n === 3) throw new Error("object is overloaded");
+    return {version: n <= 2 ? "late" : "current", rules: [],
+      routing: {fetchRoutes: {}, ingressTarget: null}};
+  }
+  release() { this.pending.resolve(); return this.calls; }
+  count() { return this.calls; }
+}
+export default {
+  async fetch(req, env, ctx) {
+    const stub = () => env.OWNER.getByName("/");
+    const send = () => stub().rulesSnapshot();
+    const keep = p => ctx.waitUntil(p);
+    const points = [];
+    const metric = (_, row, outcome, ms, sent, readers) => points.push([outcome, row[1], sent, readers]);
+    const read = () => ruleSnapshots.get("/", ctx, send, keep, metric)
+      .then(s => s.version, e => e.code);
+    ruleSnapshots.prefetchRoot(ctx, send, keep, metric);
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    const at = Date.now();
+    const answers = await Promise.all(Array.from({length: 48}, read));
+    const elapsed = Date.now() - at;
+    const calls = await stub().release();
+    const next = await read();
+    const hit = await read();
+    return Response.json({answers, calls, elapsed, next, hit, total: await stub().count(), points});
+  }
+};`);
+  expect(result).toMatchObject({
+    answers: Array(48).fill("UNAVAILABLE"),
+    calls: 3,
+    next: "current",
+    hit: "current",
+    total: 4,
+    points: [["renewal-timeout", 2, 2, 48], ["error", 1, 3, 48], ["single", 1, 1, 1]],
+  });
+  expect(result.elapsed).toBeLessThan(1_500);
+}, 15_000);

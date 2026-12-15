@@ -64,11 +64,27 @@ type SnapshotRead = {
   root?: ReturnType<typeof rootRead>;
 };
 
+// The foreground clock and send limit survive a change of stubs and
+// an expired short lease. Each attempt retains its own lease origin.
+type RootBudget = { blockingDeadline?: number; remaining: number; sent: number; readers: number };
+
+type ScopeReads = {
+  active: Map<string, SnapshotRead>;
+  foreground?: { result: Promise<RuleSnapshot>; budget: RootBudget };
+};
+
 type Read = {
   (ifVersion: string | undefined, plain?: true, probeAt?: number): Promise<RulesSnapshotAnswer>;
   syncWrites?: () => Promise<void>;
 };
-type RootMeasure = (name: string, values: number[], outcome: string, writeMs: number) => void;
+type RootMeasure = (
+  name: string,
+  values: number[],
+  outcome: string,
+  writeMs: number,
+  sent: number,
+  readers: number,
+) => void;
 const rootStart = { cold: 1, expired: 2, renewal: 3, prediction: 4, reread: 5, worker: 6 } as const;
 // Leave room for the observed two-second dispatch stall. A busy worker
 // still waits over half of the five-second lease before starting a renewal.
@@ -76,7 +92,7 @@ const WORKER_RENEW_AHEAD_MS = 2_250;
 
 export class RuleSnapshotCache {
   readonly #held = new Map<string, RuleSnapshot>();
-  readonly #reading = new WeakMap<object, Map<string, SnapshotRead>>();
+  readonly #reading = new WeakMap<object, ScopeReads>();
   readonly #readBehind = new WeakSet<RuleSnapshot>();
   #nextHedgeAt = -Infinity;
 
@@ -94,14 +110,14 @@ export class RuleSnapshotCache {
       // earlier RPC replies and timers. Joining one here would wait on our
       // own lock. Detach only pending reads, leaving their waiters and all
       // completed leases intact. Readers inside the lock still coalesce.
-      const pending = this.#reading.get(ctx);
+      const pending = this.#reading.get(ctx)?.active;
       this.#reading.delete(ctx);
       if (pending?.size) {
         const root = pending.get("/")?.root;
         measure("rule_snapshot.lock_detached", [
           pending.size,
           Number(!!root),
-          Number(root?.blockingDeadline !== undefined),
+          Number(root?.budget.blockingDeadline !== undefined),
         ]);
       }
       return work();
@@ -114,7 +130,7 @@ export class RuleSnapshotCache {
 
   #readsFor(scope: object) {
     let reads = this.#reading.get(scope);
-    if (!reads) this.#reading.set(scope, (reads = new Map()));
+    if (!reads) this.#reading.set(scope, (reads = { active: new Map() }));
     return reads;
   }
 
@@ -149,7 +165,7 @@ export class RuleSnapshotCache {
 
   #background(
     name: string,
-    reads: Map<string, SnapshotRead>,
+    group: ScopeReads,
     held: RuleSnapshot | undefined,
     now: number,
     read: Read,
@@ -157,7 +173,8 @@ export class RuleSnapshotCache {
     measure?: RootMeasure,
     renewal: "renewal" | "worker" = "renewal",
   ) {
-    if (reads.has(name)) return;
+    const reads = group.active;
+    if (reads.has(name) || (name === "/" && group.foreground)) return;
     const live = held && now < held.expiresAt;
     if (live) {
       if (now < (held.readAt + held.expiresAt) / 2 || this.#readBehind.has(held)) return;
@@ -168,36 +185,65 @@ export class RuleSnapshotCache {
     keepAlive(behind.catch((error: unknown) => logReadBehindFailure(name, error)));
   }
 
-  async get(
+  get(
     name: string,
     scope: object,
     read: Read,
     keepAlive: (reading: Promise<unknown>) => void = () => {},
     measure?: RootMeasure,
   ): Promise<RuleSnapshot> {
-    const reads = this.#readsFor(scope);
-    let rootDeadline: number | undefined;
+    const group = this.#readsFor(scope);
+    const held = this.#held.get(name);
+    const now = Date.now();
+    if (held && now < held.expiresAt) {
+      this.#background(name, group, held, now, read, keepAlive, measure);
+      return Promise.resolve(held);
+    }
+    if (name !== "/") return this.#lookup(group.active, name, read, measure);
+
+    // A timer per waiter can run after a fast refusal has already removed
+    // the reread. Share the whole lookup, including the refusal, within
+    // this scope. A new input lock always gets a different group.
+    if (group.foreground) {
+      group.foreground.budget.readers++;
+      return group.foreground.result;
+    }
+    const budget = group.active.get("/")?.root?.budget ?? { remaining: 3, sent: 0, readers: 0 };
+    budget.readers++;
+    const result = this.#lookup(group.active, name, read, measure, budget).finally(() => {
+      group.foreground = undefined;
+    });
+    group.foreground = { result, budget };
+    return result;
+  }
+
+  async #lookup(
+    reads: Map<string, SnapshotRead>,
+    name: string,
+    read: Read,
+    measure?: RootMeasure,
+    budget?: RootBudget,
+  ): Promise<RuleSnapshot> {
     for (let tries = 0; tries < SNAPSHOT_REREADS; tries++) {
       const held = this.#held.get(name);
       const now = Date.now();
-      if (held && now < held.expiresAt) {
-        this.#background(name, reads, held, now, read, keepAlive, measure);
-        return held;
-      }
+      if (held && now < held.expiresAt) return held;
       const pending = reads.get(name);
-      const reading = pending ?? this.#read(reads, name, read, held, measure, rootDeadline);
+      const reading = pending ?? this.#read(reads, name, read, held, measure, budget);
       if (reading.root) {
         // A prefetch or renewal can be several seconds old when a caller
         // needs it. Share one foreground deadline from that caller onwards.
-        reading.root.blockingDeadline ??= pending ? now + ROOT_WAIT_MS : reading.deadline;
-        rootDeadline = Math.min(rootDeadline ?? Infinity, reading.root.blockingDeadline);
+        budget = reading.root.budget;
+        budget.blockingDeadline ??= pending ? now + ROOT_WAIT_MS : reading.deadline;
       }
-      const deadline = Math.min(rootDeadline ?? Infinity, reading.deadline);
+      const deadline = Math.min(budget?.blockingDeadline ?? Infinity, reading.deadline);
       const snapshot = await this.#answerInTime(reads, name, reading, deadline);
       if (snapshot && Date.now() < snapshot.expiresAt) return snapshot;
       if (
-        rootDeadline !== undefined &&
-        ((!snapshot && !reading.root?.canRefresh()) || rootDeadline - Date.now() < ROOT_MIN_CALL_MS)
+        budget?.blockingDeadline !== undefined &&
+        (budget.remaining === 0 ||
+          (!snapshot && !reading.root?.canRefresh()) ||
+          budget.blockingDeadline - Date.now() < ROOT_MIN_CALL_MS)
       )
         throw unavailableError(
           "overloaded",
@@ -259,11 +305,11 @@ export class RuleSnapshotCache {
     read: Read,
     held: RuleSnapshot | undefined,
     measure: RootMeasure | undefined,
-    rootDeadline?: number,
+    budget?: RootBudget,
     background?: "renewal" | "prediction" | "worker",
   ): SnapshotRead {
     const readAt = Date.now();
-    const deadline = rootDeadline ?? readAt + (name === "/" ? ROOT_WAIT_MS : SNAPSHOT_TTL_MS);
+    const deadline = budget?.blockingDeadline ?? readAt + (name === "/" ? ROOT_WAIT_MS : SNAPSHOT_TTL_MS);
     const send = (plain = false, probeAt?: number) =>
       plain ? read(held?.version, true, probeAt) : read(held?.version);
     const root =
@@ -272,7 +318,10 @@ export class RuleSnapshotCache {
             send,
             readAt,
             deadline,
-            background ?? (rootDeadline !== undefined ? "reread" : held ? "expired" : "cold"),
+            background ?? (budget?.blockingDeadline !== undefined ? "reread" : held ? "expired" : "cold"),
+            // A joined prediction can have spent both sends before
+            // demand. Leave room for a fresh read and a disconnect retry.
+            budget ?? { remaining: 4, sent: 0, readers: 0 },
             (allowSend) => this.#slowRoot(held, allowSend),
             measure,
             read.syncWrites,
@@ -354,6 +403,7 @@ function rootRead(
   started: number,
   deadline: number,
   reason: keyof typeof rootStart,
+  budget: RootBudget,
   slow: (allowSend: boolean) => RuleSnapshot | "send" | "limited" | undefined,
   measure?: RootMeasure,
   syncWrites?: () => Promise<void>,
@@ -390,11 +440,12 @@ function rootRead(
   let attempts = 0;
   let hedgeAt: number | undefined;
   let winner = "single";
-  let overloaded = false;
 
   const inTime = () => !reading.finished && Date.now() < deadline;
-  const canSend = () => !overloaded && deadline - Date.now() >= ROOT_MIN_CALL_MS;
+  const canSend = () => budget.remaining > 0 && deadline - Date.now() >= ROOT_MIN_CALL_MS;
   async function call(label: string) {
+    budget.remaining--;
+    budget.sent++;
     const number = ++attempts;
     const sentMs = Date.now() - started;
     // Keep the raw workerd RPC promise so finish() can release a pending loser.
@@ -419,7 +470,7 @@ function rootRead(
       }
       return { answered, packed: wire.packed, label, number, sentMs };
     } catch (error) {
-      if (failureKind(error) === "overloaded") overloaded = true;
+      if (!reading.finished && failureKind(error) === "overloaded") budget.remaining = 0;
       throw error;
     } finally {
       if (rpc) pending.delete(rpc);
@@ -456,7 +507,7 @@ function rootRead(
         // second call was a hedge or a retry after an early disconnect.
         const rescue =
           attempts === 2 &&
-          reading.blockingDeadline !== undefined &&
+          budget.blockingDeadline !== undefined &&
           !reading.canRefresh() &&
           Date.now() - started >= ROOT_RESCUE_MS;
         const next = slow(!reread && canSend() && (attempts === 1 || rescue));
@@ -487,18 +538,31 @@ function rootRead(
       } catch (error) {
         if (error instanceof BadRootReply && attempts === 1 && !reread && reading.canRetry())
           return raceCalls();
+        // A disconnect in the last 500ms of a prediction cannot be
+        // retried on that clock. The waiting caller can still have a
+        // full send left. Never turn a refusal or overload into a retry.
+        const kind = failureKind(error);
+        if (
+          (kind === "disconnected" || kind === "deploy-reset") &&
+          !canSend() &&
+          reading.canRefresh()
+        ) {
+          reading.finish("renewal-disconnect");
+          return;
+        }
         throw error;
       }
     },
     // A disconnect on both legs must not spend the foreground reserve
     // for a prediction or renewal that nobody is waiting for.
     canRetry: (): boolean =>
-      attempts < (reading.blockingDeadline === undefined ? 2 : 3) && inTime() && canSend(),
+      attempts < (budget.blockingDeadline === undefined ? 2 : 3) && inTime() && canSend(),
     // When a foreground caller joined a late renewal, reserve the last send
     // for a fresh conditional read after the renewal's own deadline.
     canRefresh: (): boolean =>
-      !overloaded && attempts < 3 && (reading.blockingDeadline ?? 0) - deadline >= ROOT_MIN_CALL_MS,
-    blockingDeadline: undefined as number | undefined,
+      budget.remaining > 0 && attempts < 3 &&
+      (budget.blockingDeadline ?? 0) - deadline >= ROOT_MIN_CALL_MS,
+    budget,
     finished: false,
     timeout() {
       // A different scope may have completed after the last polling tick.
@@ -520,7 +584,7 @@ function rootRead(
       const hedgeMs = hedgeAt === undefined ? -1 : now - hedgeAt;
       // Keep the original columns. Time spent blocking excludes work done
       // ahead of demand and includes any earlier expired read in this lookup.
-      const waitUntil = reading.blockingDeadline;
+      const waitUntil = budget.blockingDeadline;
       const blocking = waitUntil !== undefined;
       const waitMs = blocking ? now - (waitUntil - ROOT_WAIT_MS) : -1;
       // The first five columns are stable. Record both clocks in the same
@@ -532,7 +596,7 @@ function rootRead(
         ms, attempts, hedgeMs, Number(blocking), waitMs,
         rootStart[reason], started, handlerAt, Math.max(lateBy, now - checkDue),
         winningCall, winningSendMs, body, plainBytes, packedBytes, Number(badReply),
-      ], outcome, writeMs);
+      ], outcome, writeMs, budget.sent, budget.readers);
       if (outcome === "deadline")
         console.warn({
           event: "rule-snapshot.platform-failure-read-deadline",
@@ -540,6 +604,8 @@ function rootRead(
           context: "/",
           waitedMs: blocking ? waitMs : ms,
           writeMs,
+          totalSends: budget.sent,
+          readers: budget.readers,
           attempts,
           blocking,
         });
@@ -547,6 +613,7 @@ function rootRead(
         console.info({
           event: "rule-snapshot.root-hedged",
           ms, hedgeMs, outcome, blocking, attempts, waitMs, writeMs,
+          totalSends: budget.sent, readers: budget.readers,
         });
     },
   };

@@ -1044,3 +1044,127 @@ test("a late timer and a disconnect cannot spend the last half second on extra c
   expect(await waiting).toMatchObject({ code: "UNAVAILABLE" });
   expect(vi.getTimerCount()).toBe(0);
 });
+
+test("a single short lease leaves room for an effective retry after a disconnect", async () => {
+  const { get, calls, measure } = fixture();
+  const waiting = get();
+  // The event loop wakes on the first reply before the hedge timer can run.
+  vi.setSystemTime(Date.now() + 1_100);
+  calls[0]!.resolve(table("short", UNPUBLISHED_ROOT_SNAPSHOT_TTL_MS));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(calls).toHaveLength(2);
+  const joined = get();
+  calls[1]!.reject(new Error("Network connection lost"));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(calls).toHaveLength(3);
+  calls[2]!.resolve(table("live"));
+  const current = await waiting;
+  expect(current.version).toBe("live");
+  expect(await joined).toBe(current);
+  expect(measure.mock.calls.map(([, row]) => row[1])).toEqual([1, 2]);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test.each(["Network connection lost", "reset because its code was updated"])(
+  "a late prediction with two failed stubs can spend the remaining foreground send on %s",
+  async (reason) => {
+    const { get, prefetch, calls, behind, measure, cache } = fixture();
+    prefetch();
+    await vi.advanceTimersByTimeAsync(2_750);
+    expect(calls).toHaveLength(2);
+    const pair = Promise.all([get(), get()]).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(50);
+    for (const call of [...calls]) call.reject(new Error(reason));
+    await vi.advanceTimersByTimeAsync(1);
+    await Promise.all(behind);
+    expect(calls).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(14);
+    calls[2]!.resolve(table("fresh"));
+    const current = await pair;
+    expect(current).toMatchObject([{ version: "fresh" }, { version: "fresh" }]);
+    expect(cache.held("/")?.version).toBe("fresh");
+    expect(measure.mock.calls.map(([, row]) => [row[1], row[4]])).toEqual([[2, 50], [1, 65]]);
+    expect(measure.mock.calls.map(([, , outcome]) => outcome)).toEqual(["renewal-disconnect", "reread"]);
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+test.each([new Error("object is overloaded"), codedError("FORBIDDEN", "refused"), new Error("bad owner")])(
+  "a competing disconnect near renewal expiry cannot retry %s",
+  async (failure) => {
+    const { get, prefetch, calls, behind } = fixture();
+    prefetch();
+    await vi.advanceTimersByTimeAsync(2_750);
+    const wait = get().catch((error: unknown) => error);
+    calls[0]!.reject(failure);
+    calls[1]!.reject(new Error("Network connection lost"));
+    await vi.advanceTimersByTimeAsync(3_000);
+    await Promise.all(behind);
+    expect(calls).toHaveLength(2);
+    expect(await wait).toBeInstanceOf(Error);
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+test("a short unpublished lease and a failed reread share the cold lookup limit", async () => {
+  const { get, calls } = fixture();
+  const answer = get().catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(1_100);
+  calls[0]!.resolve(table("short", UNPUBLISHED_ROOT_SNAPSHOT_TTL_MS));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(calls).toHaveLength(3);
+  calls[2]!.reject(new Error("Network connection lost"));
+  await vi.advanceTimersByTimeAsync(1_900);
+  expect(calls).toHaveLength(3);
+  expect(await answer).toMatchObject({ code: "UNAVAILABLE" });
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test.each([false, true])("no fresh read after the last send arrives expired, predicted %s", async (ahead) => {
+  const { prefetch, get, calls, behind, cache } = fixture();
+  if (ahead) {
+    prefetch();
+    await vi.advanceTimersByTimeAsync(2_800);
+  }
+  const answer = get().catch((error: unknown) => error);
+  if (ahead) {
+    await vi.advanceTimersByTimeAsync(200);
+    await Promise.all(behind);
+    calls[2]!.reject(new Error("Network connection lost"));
+    await vi.advanceTimersByTimeAsync(1_100);
+  } else await vi.advanceTimersByTimeAsync(2_160);
+  const limit = ahead ? 4 : 3;
+  expect(calls).toHaveLength(limit);
+  calls[limit - 1]!.resolve(table("short", UNPUBLISHED_ROOT_SNAPSHOT_TTL_MS));
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(await answer).toMatchObject({ code: "UNAVAILABLE" });
+  expect(calls).toHaveLength(limit);
+  expect(cache.held("/")!.expiresAt).toBeLessThan(Date.now());
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test.each([false, true])("all readers inherit one fresh disconnect retry, offline %s", async (offline) => {
+  const { prefetch, get, calls, behind, cache } = fixture();
+  prefetch();
+  await vi.advanceTimersByTimeAsync(2_750);
+  const answered = () => get().then(s => s.version, e => e.code);
+  const waiting = Array.from({ length: 24 }, answered);
+  await vi.advanceTimersByTimeAsync(240);
+  waiting.push(...Array.from({ length: 23 }, answered));
+  await vi.advanceTimersByTimeAsync(10);
+  await Promise.all(behind);
+  expect(calls).toHaveLength(3);
+  waiting.push(answered());
+  calls[2]!.reject(new Error("Network connection lost"));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(calls).toHaveLength(4);
+  if (offline) calls[3]!.reject(new Error("Network connection lost"));
+  else calls[3]!.resolve(table("current"));
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(await Promise.all(waiting)).toEqual(Array(48).fill(offline ? "UNAVAILABLE" : "current"));
+  expect(calls).toHaveLength(4);
+  for (const call of calls.slice(0, 2)) call.resolve(table("late"));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(cache.held("/")?.version).toEqual(offline ? undefined : "current");
+  expect(vi.getTimerCount()).toBe(0);
+});
