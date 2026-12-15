@@ -377,13 +377,14 @@ test("Cloudflare shows who gets access and Cancel records a decline locally", as
   const { page, html, cookie, visit, status } = await startConnection();
   expect(page.status).toBe(200);
   expect(html).toContain("iterate.example.com");
-  expect(html).toContain("Account-wide access");
-  expect(html).toContain('aria-labelledby="account-warning"');
+  expect(html).toContain("Connect Cloudflare?");
+  expect(html).toContain('aria-describedby="account-warning"');
+  expect(html).toContain('id="account-warning"');
   const styleNonce = html.match(/<style nonce="([^"]+)">/)?.[1];
   expect(styleNonce).toBeTruthy();
   const styles = page.headers.get("content-security-policy")?.match(/style-src [^;]+/)?.[0];
   expect(styles).toContain(`'nonce-${styleNonce}'`);
-  expect(html).toContain("hosts <strong>example.com</strong>");
+  expect(html).toContain("for <strong>example.com</strong>");
   expect(html).toContain("Anyone who can get this mind to act");
   expect(html).toContain("other sites");
   const cancel = new URL(
@@ -410,7 +411,7 @@ test("other providers keep the standard disclosures without the Cloudflare warni
   const { html } = await startConnection({ provider: "https://login.example.com", placement: "url" });
   expect(html).toContain("Connect an account");
   expect(html).toContain("It may be placed in a URL.");
-  expect(html).not.toContain("Account-wide access");
+  expect(html).not.toContain("Connect Cloudflare?");
   expect(html).not.toContain("<style nonce=");
 });
 
@@ -467,7 +468,7 @@ test.each([
     const retry = html.match(/href="([^"]+)">Try again/)![1].replaceAll("&#38;", "&");
     const review = await visit(new URL(retry, callback), cookie);
     expect(review.status).toBe(200);
-    expect(await review.text()).toContain("hosts <strong>example.com</strong>");
+    expect(await review.text()).toContain("for <strong>example.com</strong>");
     expect(review.headers.get("set-cookie")).not.toContain(cookie);
   }
 });
