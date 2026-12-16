@@ -11,7 +11,7 @@ import { NAME, startDaemon, type Control } from "./daemon.ts";
 import { connectDaemon, DAEMON_FILE } from "./daemon-client.ts";
 import { addressOf, connectMind } from "./node.ts";
 import { importProvidedFile } from "./provide.ts";
-import { appendLog, Job, Service, Supervisor } from "./supervisor.ts";
+import { appendLog, Job, readRotatedLog, Service, Supervisor } from "./supervisor.ts";
 
 const HOST_PATH = join(CONFIG_DIR, "host.json");
 const STATE = join(CONFIG_DIR, "host");
@@ -106,9 +106,7 @@ export async function runProvider([path, mind, context, name]: string[]) {
 
 export function hostLogs(name = "daemon") {
   const path = join(STATE, v.parse(label, name) + ".log");
-  return readFileSync(path)
-    .subarray(-32 * 1024)
-    .toString();
+  return readRotatedLog(path, 32 * 1024);
 }
 
 function log(line: string) {
@@ -126,7 +124,7 @@ export async function runHost(version: string) {
   const config = readHost();
   // Ambient bearer tokens must reach neither supervised programs nor other minds.
   if (process.env.ITERATE_MIND_TOKEN) throw new Error("Unset ITERATE_MIND_TOKEN and use a per-mind store");
-  const supervisor = new Supervisor(STATE);
+  const supervisor = new Supervisor(STATE, { onAlert: log });
   const shutdown = Promise.withResolvers<void>();
   const stop = () => shutdown.resolve();
   const daemon = await startDaemon({

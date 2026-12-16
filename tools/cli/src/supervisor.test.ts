@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { Job, parseDuration, Service, Supervisor } from "./supervisor.ts";
+import { appendLog, Job, parseDuration, readRotatedLog, Service, Supervisor } from "./supervisor.ts";
 
 const NODE = process.execPath;
 const tempDirs: string[] = [];
@@ -703,4 +703,82 @@ test("every limits failed dynamic retries without overriding a successful null d
   );
   expect((await sup.runJob("probe")).ok).toBe(true);
   expect(sup.status().jobs.probe!.disarmed).toBe(true);
+});
+
+describe("rotating logs and runaway service watchdog", () => {
+  test("rotates service logs across bounded backups and stitches tail via readRotatedLog", () => {
+    const dir = makeStateDir();
+    const logPath = join(dir, "svc.log");
+    for (let i = 0; i < 6; i++) {
+      appendLog(logPath, Buffer.from(`chunk-${i}-` + "x".repeat(40) + "\n"), 60, 2);
+    }
+    expect(existsSync(logPath)).toBe(true);
+    expect(existsSync(`${logPath}.1`)).toBe(true);
+    expect(existsSync(`${logPath}.2`)).toBe(true);
+    expect(existsSync(`${logPath}.3`)).toBe(false);
+    expect(statSync(logPath).mode & 0o777).toBe(0o600);
+    expect(statSync(`${logPath}.1`).mode & 0o777).toBe(0o600);
+    const stitched = readRotatedLog(logPath, 150, 2);
+    expect(stitched).toContain("chunk-4-");
+    expect(stitched).toContain("chunk-5-");
+  });
+
+  test("detects sustained high CPU on a supervised service, logs alerts, and clears on recovery", async () => {
+    const dir = makeStateDir();
+    let clock = 1_700_000_000_000;
+    let fakeCpu = 88.4;
+    const alerts: string[] = [];
+    const sup = track(
+      new Supervisor(dir, {
+        now: () => clock,
+        healthCheckMs: 60_000,
+        runawayCpuPercent: 75,
+        runawayWindowMs: 120_000,
+        runawayAlertEveryMs: 300_000,
+        sampleProcesses: async (pids) =>
+          new Map(pids.map((pid) => [pid, { cpuPercent: fakeCpu, rssBytes: 320 * 1024 * 1024 }])),
+        onAlert: (line) => alerts.push(line),
+      }),
+    );
+
+    await sup.apply({ bridge: { argv: LONG_RUNNING_ARGV } }, {});
+    const pid = sup.status().services.bridge!.pid!;
+    expect(pid).toBeGreaterThan(0);
+
+    // First high sample starts the window without flagging runaway yet.
+    await sup.checkHealth();
+    expect(sup.status().services.bridge!.cpuPercent).toBe(88.4);
+    expect(sup.status().services.bridge!.runaway).toBe(false);
+    expect(alerts).toHaveLength(0);
+
+    // Still under runawayWindowMs (60s < 120s).
+    clock += 60_000;
+    await sup.checkHealth();
+    expect(sup.status().services.bridge!.runaway).toBe(false);
+    expect(alerts).toHaveLength(0);
+
+    // Crossing runawayWindowMs (125s >= 120s) flags runaway and logs to both daemon + service log.
+    clock += 65_000;
+    await sup.checkHealth();
+    const st = sup.status().services.bridge!;
+    expect(st.runaway).toBe(true);
+    expect(st.runawayReason).toMatch(/Sustained high CPU \(88\.4% >= 75% for 125s, rss 320 MiB\)/);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toContain(`[daemon watchdog] runaway service bridge (pid ${pid})`);
+    expect(readFileSync(join(dir, "bridge.log"), "utf8")).toContain("runaway service bridge");
+
+    // Throttled within runawayAlertEveryMs.
+    clock += 60_000;
+    await sup.checkHealth();
+    expect(alerts).toHaveLength(1);
+
+    // Recovery clears runaway and logs recovery.
+    fakeCpu = 2.1;
+    clock += 15_000;
+    await sup.checkHealth();
+    expect(sup.status().services.bridge!.runaway).toBe(false);
+    expect(sup.status().services.bridge!.runawayReason).toBeNull();
+    expect(alerts).toHaveLength(2);
+    expect(alerts[1]).toContain("recovered: cpu 2.1%");
+  });
 });

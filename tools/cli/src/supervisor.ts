@@ -1,7 +1,7 @@
 // One child per name. A service runs again when it exits. A job runs when due.
 // Reconfiguration replaces only changed entries. Child output is always bounded.
-import { spawn, type ChildProcess } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import * as v from "valibot";
@@ -47,6 +47,11 @@ type Result = {
   error: string | null;
   nextAt: string | null;
 };
+export type ProcessSample = {
+  cpuPercent: number;
+  rssBytes: number;
+};
+
 type Entry = {
   name: string;
   spec: Job;
@@ -62,7 +67,36 @@ type Entry = {
   next: string | null;
   code: number | null;
   last?: Result;
+  cpuPercent: number | null;
+  rssBytes: number | null;
+  highCpuSince: number | null;
+  runaway: boolean;
+  runawaySince: string | null;
+  runawayReason: string | null;
+  lastRunawayAlertAt: number;
 };
+
+export function sampleProcesses(pids: number[]): Promise<Map<number, ProcessSample>> {
+  const unique = [...new Set(pids.filter((pid) => Number.isInteger(pid) && pid > 0))];
+  if (!unique.length) return Promise.resolve(new Map());
+  return new Promise((resolve) => {
+    execFile("ps", ["-o", "pid=,pcpu=,rss=", "-p", unique.join(",")], { timeout: 5_000 }, (err, stdout) => {
+      const out = new Map<number, ProcessSample>();
+      if (err && !stdout) return resolve(out);
+      for (const line of String(stdout).split("\n")) {
+        const parts = line.trim().split(/\s+/);
+        if (parts.length < 3) continue;
+        const pid = Number(parts[0]);
+        const cpuPercent = Number(parts[1]);
+        const rssKb = Number(parts[2]);
+        if (Number.isInteger(pid) && Number.isFinite(cpuPercent) && Number.isFinite(rssKb)) {
+          out.set(pid, { cpuPercent, rssBytes: Math.round(rssKb * 1024) });
+        }
+      }
+      resolve(out);
+    });
+  });
+}
 
 const defaults = {
   backoffBaseMs: 1000,
@@ -70,16 +104,54 @@ const defaults = {
   stableMs: 30_000,
   termGraceMs: 5000,
   wakeCoalesceMs: 3000,
-  maxLogBytes: 256 * 1024,
+  maxLogBytes: 1024 * 1024,
+  logRotations: 4,
+  healthCheckMs: 15_000,
+  runawayCpuPercent: 75,
+  runawayWindowMs: 120_000,
+  runawayAlertEveryMs: 300_000,
+  sampleProcesses,
+  onAlert: undefined as ((line: string) => void) | undefined,
   now: Date.now,
 };
 
-export function appendLog(path: string, data: Buffer, limit = defaults.maxLogBytes) {
+export function appendLog(
+  path: string,
+  data: Buffer,
+  limit = defaults.maxLogBytes,
+  rotations = defaults.logRotations,
+) {
   const size = statSync(path, { throwIfNoEntry: false })?.size ?? 0;
   if (size + data.length <= limit) return appendFileSync(path, data, { mode: 0o600 });
+  if (rotations > 0) {
+    if (existsSync(path)) {
+      for (let i = rotations - 1; i >= 1; i--) {
+        const from = `${path}.${i}`;
+        if (existsSync(from)) renameSync(from, `${path}.${i + 1}`);
+      }
+      renameSync(path, `${path}.1`);
+    }
+    return writeFileSync(path, data.length > limit ? data.subarray(-limit) : data, { mode: 0o600 });
+  }
   const tail =
     size && data.length < limit ? readFileSync(path).subarray(-Math.floor(limit / 2)) : Buffer.alloc(0);
   writeFileSync(path, Buffer.concat([tail, data]).subarray(-limit), { mode: 0o600 });
+}
+
+export function readRotatedLog(path: string, maxBytes = 32 * 1024, rotations = defaults.logRotations) {
+  const current = readFileSync(path);
+  if (current.length >= maxBytes || rotations <= 0) return current.subarray(-maxBytes).toString("utf8");
+  const chunks: Buffer[] = [current];
+  let total = current.length;
+  for (let i = 1; i <= rotations && total < maxBytes; i++) {
+    const olderPath = `${path}.${i}`;
+    if (!existsSync(olderPath)) break;
+    const older = readFileSync(olderPath);
+    const need = maxBytes - total;
+    chunks.unshift(older.length > need ? older.subarray(-need) : older);
+    total += Math.min(older.length, need);
+  }
+  return Buffer.concat(chunks).subarray(-maxBytes).toString("utf8");
 }
 
 export class Supervisor {
@@ -89,6 +161,8 @@ export class Supervisor {
   private path: string;
   private settings: typeof defaults;
   private wakeTimer?: Timer;
+  private healthTimer?: ReturnType<typeof setInterval>;
+  private healthRun?: Promise<void>;
   private closed = false;
   private changes = Promise.resolve();
 
@@ -124,6 +198,11 @@ export class Supervisor {
                   consecutiveFailures: e.failures,
                   nextAt: e.next,
                   disarmed: !!e.spec.scheduleFromResult && !e.next && this.schedules[e.name] === null,
+                  cpuPercent: e.cpuPercent,
+                  rssBytes: e.rssBytes,
+                  runaway: e.runaway,
+                  runawaySince: e.runawaySince,
+                  runawayReason: e.runawayReason,
                 },
               ] as const,
           ),
@@ -177,6 +256,13 @@ export class Supervisor {
           lastExit: null,
           next: null,
           code: null,
+          cpuPercent: null,
+          rssBytes: null,
+          highCpuSince: null,
+          runaway: false,
+          runawaySince: null,
+          runawayReason: null,
+          lastRunawayAlertAt: 0,
         };
         this.entries.set(name, entry);
         const saved = spec.scheduleFromResult && this.schedules[name];
@@ -185,7 +271,83 @@ export class Supervisor {
         else if (spec.every && !spec.scheduleFromResult)
           this.schedule(entry, this.settings.now() + parseDuration(spec.every)!);
       }
+      this.syncHealthTimer();
     });
+  }
+
+  private syncHealthTimer() {
+    const hasServices = [...this.entries.values()].some((e) => !e.job && !e.stopped);
+    if (!hasServices || this.closed || this.settings.healthCheckMs <= 0) {
+      if (this.healthTimer) {
+        clearInterval(this.healthTimer);
+        this.healthTimer = undefined;
+      }
+      return;
+    }
+    if (!this.healthTimer) {
+      this.healthTimer = setInterval(() => {
+        void this.checkHealth();
+      }, this.settings.healthCheckMs);
+    }
+  }
+
+  checkHealth(): Promise<void> {
+    if (this.closed) return Promise.resolve();
+    if (this.healthRun) return this.healthRun;
+    const run = (async () => {
+      const active = [...this.entries.values()].filter((e) => !e.job && e.child?.pid && !e.stopped);
+      if (!active.length) return;
+      const samples = await this.settings.sampleProcesses(active.map((e) => e.child!.pid!));
+      if (this.closed) return;
+      const now = this.settings.now();
+      const { runawayCpuPercent, runawayWindowMs, runawayAlertEveryMs, maxLogBytes, logRotations, onAlert } =
+        this.settings;
+      for (const e of active) {
+        const pid = e.child?.pid;
+        if (!pid) continue;
+        const sample = samples.get(pid);
+        if (!sample) continue;
+        const cpu = Math.round(sample.cpuPercent * 10) / 10;
+        const rssMb = Math.round(sample.rssBytes / (1024 * 1024));
+        e.cpuPercent = cpu;
+        e.rssBytes = sample.rssBytes;
+        const path = join(this.dir, e.name + ".log");
+        if (cpu >= runawayCpuPercent) {
+          if (e.highCpuSince === null) e.highCpuSince = now;
+          const sustainedMs = now - e.highCpuSince;
+          if (sustainedMs >= runawayWindowMs) {
+            e.runaway = true;
+            e.runawaySince ??= iso(e.highCpuSince);
+            e.runawayReason = `Sustained high CPU (${cpu}% >= ${runawayCpuPercent}% for ${Math.round(sustainedMs / 1000)}s, rss ${rssMb} MiB)`;
+            if (now - e.lastRunawayAlertAt >= runawayAlertEveryMs) {
+              e.lastRunawayAlertAt = now;
+              const message = `[daemon watchdog] runaway service ${e.name} (pid ${pid}): ${e.runawayReason}`;
+              try {
+                appendLog(path, Buffer.from(`\n${iso(now)} ${message}\n`), maxLogBytes, logRotations);
+              } catch {}
+              onAlert?.(message);
+            }
+          }
+        } else {
+          if (e.runaway) {
+            const message = `[daemon watchdog] service ${e.name} (pid ${pid}) recovered: cpu ${cpu}%, rss ${rssMb} MiB`;
+            try {
+              appendLog(path, Buffer.from(`\n${iso(now)} ${message}\n`), maxLogBytes, logRotations);
+            } catch {}
+            onAlert?.(message);
+          }
+          e.highCpuSince = null;
+          e.runaway = false;
+          e.runawaySince = null;
+          e.runawayReason = null;
+        }
+      }
+    })();
+    const tracked = run.finally(() => {
+      if (this.healthRun === tracked) this.healthRun = undefined;
+    });
+    this.healthRun = tracked;
+    return tracked;
   }
 
   private schedule(e: Entry, at: number) {
@@ -227,12 +389,19 @@ export class Supervisor {
     e.next = null;
     e.runs++;
     const { argv, env, timeout, scheduleFromResult, every } = e.spec;
-    const { now, backoffBaseMs, backoffMaxMs, stableMs, maxLogBytes } = this.settings;
+    const { now, backoffBaseMs, backoffMaxMs, stableMs, maxLogBytes, logRotations } = this.settings;
     const started = now();
+    e.cpuPercent = null;
+    e.rssBytes = null;
+    e.highCpuSince = null;
+    e.runaway = false;
+    e.runawaySince = null;
+    e.runawayReason = null;
+    e.lastRunawayAlertAt = 0;
     const path = join(this.dir, e.name + ".log");
     const log = (data: Buffer) => {
       try {
-        appendLog(path, data, maxLogBytes);
+        appendLog(path, data, maxLogBytes, logRotations);
       } catch {
         /* Keep draining output even on a full disk. */
       }
@@ -248,6 +417,12 @@ export class Supervisor {
       clearTimeout(timer);
       clearTimeout(e.kill);
       e.kill = e.child = e.running = undefined;
+      e.cpuPercent = null;
+      e.rssBytes = null;
+      e.highCpuSince = null;
+      e.runaway = false;
+      e.runawaySince = null;
+      e.runawayReason = null;
       e.code = code;
       const end = now();
       e.lastExit = iso(end);
@@ -347,7 +522,12 @@ export class Supervisor {
   async close() {
     this.closed = true;
     clearTimeout(this.wakeTimer);
+    if (this.healthTimer) {
+      clearInterval(this.healthTimer);
+      this.healthTimer = undefined;
+    }
     await this.changes;
+    await this.healthRun;
     await Promise.all([...this.entries.values()].map((e) => this.stop(e)));
   }
 }
