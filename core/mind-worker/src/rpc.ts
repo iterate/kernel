@@ -29,7 +29,7 @@ export class Mind extends WorkerEntrypoint<Env> implements MindTarget {
     if ("person" in who) return personApi(this.ctx, who);
     const { lender } = who;
     return new LenderRoot(
-      sessionContext(this.ctx, { principal: { actor: lender.actor }, grant: lender.key }),
+      sessionContext(this.ctx, { principal: { actor: lender.actor }, grant: lender.key, approvedBy: lender.approvedBy }),
       lender,
       implicitRootsAt("/"),
     );

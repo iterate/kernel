@@ -550,7 +550,9 @@ export class IterateContextRpcTarget extends RpcTarget {
 
   get #lenderStamp(): LenderStamp {
     const { principal, grant, via, onBehalfOf } = this.#caller;
-    return { principal: grant?.startsWith("key:") ? null : principal, grant, via, onBehalfOf };
+    return grant?.startsWith("key:")
+      ? { principal: null, grant, via, onBehalfOf, approvedBy: this.#caller.approvedBy }
+      : { principal, grant, via, onBehalfOf };
   }
 
   #append(event: StreamEventInput): Promise<unknown> {

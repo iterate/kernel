@@ -28,6 +28,7 @@ test("a key a member allowed to lend gets a token for the API, for an hour, as n
     expiresAt: expect.any(Number),
     member: false,
     provide: "whatsapp.jonas",
+    approvedBy: "member",
   });
   // for the API alone: the MCP server, a hostname and the right to hand in a mind never take it
   expect(await keyTokenIdentity(env, token, `https://${MIND}/mcp`)).toBeNull();
@@ -175,8 +176,8 @@ async function stack() {
       const kept = rows.get(String(bound[0]));
       const live = kept && !kept.revoked_at ? kept : null;
       if (sql.includes("from keys k left join users")) return live;
-      if (sql.startsWith("select 1 from keys where id = ?1 and actor = ?2 and provide = ?3"))
-        return live && live.actor === bound[1] && live.provide === bound[2] ? { 1: 1 } : null;
+      if (sql.startsWith("select added_by from keys where id = ?1 and actor = ?2 and provide = ?3"))
+        return live && live.actor === bound[1] && live.provide === bound[2] ? { added_by: "member" } : null;
       throw new Error(`not expected: ${sql}`);
     },
     run: async () => {

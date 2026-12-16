@@ -564,6 +564,7 @@ async function credentialOf(
             actor: identity.principal.actor,
             key: identity.grant,
             provide: identity.provide,
+            approvedBy: identity.approvedBy,
           },
         },
         endsAt: identity.expiresAt * 1000,

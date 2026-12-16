@@ -77,10 +77,10 @@ export async function keyTokenIdentity(
   );
   if (!claims) return null;
   const live = await env.DB.prepare(
-    "select 1 from keys where id = ?1 and actor = ?2 and provide = ?3 and revoked_at is null",
+    "select added_by from keys where id = ?1 and actor = ?2 and provide = ?3 and revoked_at is null",
   )
     .bind(claims.key, claims.sub, claims.provide)
-    .first();
+    .first<{ added_by: string }>();
   if (!live) return null;
   return {
     principal: { actor: claims.sub },
@@ -88,6 +88,7 @@ export async function keyTokenIdentity(
     expiresAt: claims.exp,
     member: false,
     provide: claims.provide,
+    approvedBy: live.added_by,
   };
 }
 

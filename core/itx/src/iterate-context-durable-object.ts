@@ -325,6 +325,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       ...(gadget && { gadget }),
       ...(principal && { actor: principal.actor }),
       ...(grant && { lentBy: grant }),
+      ...(grant?.startsWith("key:") && lenderStamp?.approvedBy && { approvedBy: lenderStamp.approvedBy }),
     });
   }
 

@@ -61,6 +61,8 @@ export type TokenIdentity = {
   name?: string;
   mind?: { id: string; hostname: string; userId: string };
   provide?: string;
+  /** The member who enrolled a scoped key, never its acting principal. */
+  approvedBy?: string;
 };
 
 export interface Door {

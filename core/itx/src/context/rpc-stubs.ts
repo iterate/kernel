@@ -80,10 +80,11 @@ export const LEND_ENDED = "events.iterate.com/gadgets/lend-ended";
 export type LendEndReason = "closed" | "dropped" | "lost";
 
 export { gadgetOfLend } from "iterate/lib";
-export type LenderStamp = Pick<Caller, "principal" | "grant" | "via" | "onBehalfOf">;
+export type LenderStamp = Pick<Caller, "principal" | "grant" | "approvedBy" | "via" | "onBehalfOf">;
 const LenderStampHeader = v.object({
   principal: v.nullable(MemberPrincipal),
   grant: v.optional(v.string()),
+  approvedBy: v.optional(v.string()),
   via: v.optional(v.object({ appPage: v.string() })),
   onBehalfOf: v.optional(OnBehalfOfStamp),
 });

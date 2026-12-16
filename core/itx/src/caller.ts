@@ -18,6 +18,8 @@ export type Caller = {
   principal: MemberPrincipal | null;
   proofs?: readonly Proof[];
   grant?: string;
+  /** Scoped key enrollment, never used to act as the member. */
+  approvedBy?: string;
   person?: Person;
   mind?: MindPrincipal;
   via?: { appPage: string };

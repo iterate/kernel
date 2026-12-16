@@ -19,7 +19,7 @@ export const ITX_GRANT_HEADER = "x-itx-grant";
 
 export const ITX_EXPIRES_HEADER = "x-itx-expires";
 
-export type Lender = { actor: string; key: string; provide: string };
+export type Lender = { actor: string; key: string; provide: string; approvedBy?: string };
 
 export const SignInMethod = v.picklist(["passkey", "email", "guest", "mind", "anonymous"]);
 export type SignInMethod = v.InferOutput<typeof SignInMethod>;

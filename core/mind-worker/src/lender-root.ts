@@ -48,6 +48,10 @@ export class LenderRoot extends RpcTarget {
       throw codedError("FORBIDDEN", `this key lends its own functions as ${own}: a live stub`);
     if (Object.keys(options).some((option) => !["description", "typescript", "gadget"].includes(option)))
       throw codedError("FORBIDDEN", "a scoped key may only describe its own lend");
+    // Scoped keys may register only the member-approved Mac bridge surface.
+    // The directory checks that member and selects only capture and call.
+    if (options.gadget !== undefined && (options.gadget !== "mac" || !this.#lender.approvedBy))
+      throw codedError("FORBIDDEN", "this key cannot register that gadget");
     const description = typeof options.description === "string" ? { description: options.description } : {};
     return this.#nameInTheTable(own).then((mine) => {
       if (!mine)
