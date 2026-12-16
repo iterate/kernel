@@ -21,7 +21,7 @@ import { rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { newWebSocketRpcSession, RpcTarget, RpcStub } from "capnweb";
-import { withTimeout } from "iterate/lib";
+import { gadgetKind, withTimeout } from "iterate/lib";
 import { WebSocketServer } from "ws";
 import type { Supervisor } from "./supervisor.ts";
 import type { MindConnection, MindItx } from "./node.ts";
@@ -514,7 +514,8 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
       const context = options?.context || "/";
       if (typeof context !== "string" || !context.startsWith("/") || /\s/.test(context))
         throw new Error("Expected an absolute context path");
-      if (options?.gadget && context !== "/") throw new Error("Gadget lends require the root context");
+      const gadget = gadgetKind(options?.gadget);
+      if (gadget && context !== "/") throw new Error("Gadget lends require the root context");
       const key = JSON.stringify([link.address, context, name]);
       const earlier = lends.get(key);
       if (earlier?.client === owner) throw new Error("This computer name belongs to the daemon");
@@ -527,7 +528,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
         description: options?.description,
         typescript: options?.typescript,
         context,
-        gadget: options?.gadget,
+        gadget,
         factory: options?.factory,
         // the argument's stub ends with this call: the lend keeps its own
         target: target.dup(),

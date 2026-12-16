@@ -682,9 +682,9 @@ function installGlobalIterateFacade() {
       const connected = await facade.connect({ binaryWrites: opts?.binaryWrites, token: exchanged.access_token, url: `${exchanged.cleanOrigin.replace(/^http/i, "ws")}/api` });
       return { guest: exchanged.guest, mind: connected.caps.mind, controller: connected.controller };
     },
-    // ONE SOCKET FOR A PAGE'S ANONYMOUS SESSION. Each part of a page asks for itself (the kit's probe,
-    // which lends the tab; the page's own chat), and a new socket ends what the one before it lent
-    // and subscribed. So a call of the same browser id gets the live connection, and the calls
+    // ONE SOCKET FOR A PAGE'S ANONYMOUS SESSION. The tab probe and the page's chat can each
+    // ask for a session. A new socket ends the previous one's lends and subscriptions.
+    // A call with the same browser id gets the live connection, and the calls
     // take turns: two at once would each fetch a token, and the second would reconnect.
     //
     // THE SESSION OUTLIVES ITS TOKEN. Each dial asks for the token again (the kept one, or a new

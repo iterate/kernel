@@ -1182,6 +1182,8 @@ export interface IterateContextApi {
       typescript?: string;
       fetchRoute?: Omit<FetchRouteInput, "target"> & { fetchRouteName: string };
       onlyFromItself?: true;
+      /** A live root lend at itx.<name>. Use a lowercase kind (1–32 characters)
+       * such as "custom". This adds discovery metadata, never a grant. */
       gadget?: string;
     },
   ): Promise<{ [Symbol.dispose](): void; lendEnded(): Promise<string> }>;

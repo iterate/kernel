@@ -228,6 +228,10 @@ test("the daemon restores context lends and rebinds file providers once per real
     expect(statSync(file).mode & 0o777).toBe(0o600);
     using client = await connectDaemon({ file });
     using first = await client.provide("probe", { ping: () => "plain" });
+    // Refuse a malformed registration before displacing the active one.
+    await expect(client.provide("probe", { ping: () => "bad" }, { gadget: "" })).rejects.toThrow(/gadget kind/);
+    await expect(client.provide("probe", { ping: () => "bad" }, { gadget: "custom", context: "/test" }))
+      .rejects.toThrow(/root context/);
     const typescript = "interface Actor { ping(): Promise<string> }";
     using second = await client.provideFile(
       "probe",

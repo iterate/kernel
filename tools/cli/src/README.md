@@ -610,7 +610,7 @@ console.log(`https://${hostname}/`);
 ## Provide
 
 `provide <file>` lends a local file's functions to a mind as `itx.<name>` until Ctrl-C, for
-code that has to run on this computer: a device on its network, a session tied to its IP, local
+code that has to run on this computer: a gadget on its network, a session tied to its IP, local
 state. The file is `.ts`, `.mts`, `.mjs` or `.js` alike, imported by Node itself (which strips a
 TypeScript file's types), and its default export answers the functions:
 
@@ -647,6 +647,9 @@ string declaring `interface Actor`. The factory also receives `signal` for
 this registration and `rpcTargetOf` for wrapping a retained handle. Return
 `{ gadget: rpcTargetOf(handle) }` from `retain({ ports })` and stop pending
 work when the registration signal aborts. A reconnect calls the factory again.
+During renewal, a standalone provider can use `connectionSignal` to let direct
+calls already in flight finish on the old connection. Retained gadget handles
+always stop with their registration.
 
 - **Dependencies are the file's folder's.** Node resolves the file's bare imports from its own
   folder's `node_modules`, never the CLI's: install them there first (`npm install`, `pnpm
@@ -656,10 +659,10 @@ install`). A missing one is refused before any sign-in, naming the folder to ins
   only its own copy's, which a file's own `capnweb` install is not. A plain object's own functions
   are lent, or a class instance's methods (never its fields). Arguments and answers cross as they
   are, so they must be plain data, bytes or stubs.
-- **Every connection calls it again.** The CLI reconnects when its connection closes or the lend
-  ends under it (for about five minutes, as `tunnel` does), calls the default export with the new
-  connection's mind, and lends the answer at the same name. Keep long-lived state in module
-  scope and reach the mind through the newest `itx`.
+- **Every connection calls it again.** The CLI retries a dropped connection for about five
+  minutes. It calls the default export with the new connection's mind and lends the answer
+  at the same name. Explicit gadget revocation stops the standalone provider. Keep long-lived
+  state in module scope and reach the mind through the newest `itx`.
 - **Share only with a mind you trust.** Its callers run the file's functions with this
   computer's authority. A killed or stopped `provide` takes the name with it: the mind's calls
   answer `NO_ITX_EXPRESSION_MATCH`, as before it was lent.
@@ -688,6 +691,9 @@ iterate provide ./whatsapp.ts --key ~/.iterate/whatsapp.key --mind example.com
   `provide` and nothing else, so the file cannot read or write the mind through it. With
   `--paths /integrations/whatsapp/` the link also asks for those paths, and the file's default
   export gets `append(path, { type, payload })`: it adds an event there, signed by the key.
+- **Mac gadget registration** requires an enrolled key for the exact name. The mind records
+  which member approved the key. Only that member can select the bridge's `capture` and `call`
+  ports through the gadget directory. Use a member sign-in for a custom gadget.
 - **The key has no end date.** The member who allowed it sees it on `<mind>/keys`, with
   what it may do and the day it last asked for a token, and removes it there. After a removal the
   mind gives it no new token, and its open connection ends when its token does, within the hour.
@@ -859,12 +865,12 @@ dependencies under your control. A mind cannot choose the path.
 This example shares one diagnostic event, the time this provider started.
 
 ```ts
-import type { GadgetInterfaces } from "@repos/gadgets/api/gadget.mjs";
+import type { ProviderInterfaces } from "@repos/gadgets/api/gadget.mjs";
 
 export default function computer({ signal }: { mind: string; signal: AbortSignal }) {
   const started = Date.now();
   const health = () => ({ mounted: !signal.aborted, capabilities: ["diagnostics"] });
-  const port: Pick<GadgetInterfaces, "diagnostics"> = {
+  const port: Pick<ProviderInterfaces, "diagnostics"> = {
     async diagnostics({ minutes = 10, limit = 50, beforeMS = Date.now() + 1, issuesOnly } = {}) {
       const recent = started >= Date.now() - minutes * 60_000 && started < beforeMS;
       const events = recent && limit > 0 && !issuesOnly ? [{ at: started, event: "started" }] : [];
@@ -889,7 +895,9 @@ health results. Include limits such as the audio format and maximum packet
 size in health. A retained handle may supply its own `signal: AbortSignal`.
 Abort it as soon as the grant changes to cancel the whole selection. With
 this signal the daemon skips local health checks on each packet. Without
-it the daemon checks both health results before every operation.
+it the daemon checks both health results before every operation. Removing one
+port from either health result retires that port on the handle. Other ports
+stay open. A fresh selection is required to regain a retired port.
 
 A signed-in member can select the computer from `mind.gadgets.list()` and
 use `await mind.gadgets.get(path, { ports: ["diagnostics"] })`. Call

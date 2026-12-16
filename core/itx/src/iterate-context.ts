@@ -1,6 +1,6 @@
 import { RpcPromise as CapnwebRpcPromise, RpcStub as CapnwebRpcStub, RpcTarget } from "capnweb";
 import * as v from "valibot";
-import { codedError, ITERATE_CAUSE_HEADER, loopLimitOf, resolveContextPath } from "iterate/lib";
+import { codedError, gadgetKind, ITERATE_CAUSE_HEADER, loopLimitOf, resolveContextPath } from "iterate/lib";
 import * as cloudflareWorkers from "cloudflare:workers";
 import {
   canonicalItxExpressionPrefix,
@@ -40,7 +40,6 @@ import {
   parseFetchExpression,
   itxExpressionEndingInFetch,
   gadgetOfLend,
-  gadgetKind,
   isRpcStubLendTicket,
   stampCallerHeaders,
   terminalFetchOf,

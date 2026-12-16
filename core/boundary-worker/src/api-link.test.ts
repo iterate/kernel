@@ -32,11 +32,11 @@ test("one socket measures delivered UTF-8 payloads and binary views in decimal k
   expect(points[1]?.blobs?.slice(4)).toEqual(["missing", "closed"]);
 });
 
-test("long device paths keep their sampling separate from root", () => {
+test("long gadget paths keep their sampling separate from root", () => {
   vi.useFakeTimers();
   const points: MetricPoint[] = [];
   const link = new ApiLink({ telemetry: { async writeMetrics(batch) { points.push(...batch); } } });
-  const name = "device".repeat(18);
+  const name = "gadget".repeat(18);
   link.lent("itx." + name, true);
   vi.advanceTimersByTime(20_000);
   link.sample();
@@ -88,7 +88,7 @@ test("a refused event leaves SQL usable and the next active interval can publish
   }
 });
 
-test("a board's root client name identifies its link without creating a device path", async () => {
+test("a board's root client name identifies its link without creating a gadget path", async () => {
   vi.useFakeTimers();
   const points: MetricPoint[] = [];
   const append = vi.fn().mockResolvedValue(undefined);

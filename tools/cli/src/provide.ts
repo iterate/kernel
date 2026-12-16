@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { RpcTarget } from "capnweb";
+import { gadgetKind } from "iterate/lib";
 import type { MindConnection } from "./node.ts";
 import { ProvideRefusal, type ProvideState } from "./provide-state.ts";
 
@@ -65,8 +66,7 @@ export async function importProvidedFile(file: string): Promise<ProvidedFile> {
   }
   if (imported.typescript !== undefined && (typeof imported.typescript !== "string" || imported.typescript.length > 16_384 || !/\binterface\s+Actor\b/.test(imported.typescript)))
     throw new Error(`${basename(path)}: export typescript as a string declaring interface Actor in at most 16384 characters`);
-  if (imported.gadget !== undefined && (typeof imported.gadget !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(imported.gadget)))
-    throw new Error(`${basename(path)}: export gadget as a lowercase kind of 1 to 32 characters`);
+  const gadget = gadgetKind(imported.gadget);
   if (typeof imported.default !== "function")
     throw new Error(
       `${basename(path)} has no default export to provide: export default function ({ itx }) { return { someFunction() {} } }`,
@@ -76,7 +76,7 @@ export async function importProvidedFile(file: string): Promise<ProvidedFile> {
     provide: imported.default as ProvidedFile["provide"],
     description: typeof imported.description === "string" ? imported.description : undefined,
     ...(imported.typescript && { typescript: imported.typescript }),
-    ...(imported.gadget && { gadget: imported.gadget }),
+    ...(gadget && { gadget }),
   };
 }
 

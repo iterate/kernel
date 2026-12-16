@@ -1,7 +1,7 @@
 import * as v from "valibot";
 import { RpcTarget } from "capnweb";
 import { failureKind } from "iterate/platform-retry";
-import { codedError, errorCode, jsonEqual, ITERATE_CAUSE_HEADER, ITX_OWN_HEADER } from "iterate/lib";
+import { codedError, errorCode, gadgetKind, jsonEqual, ITERATE_CAUSE_HEADER, ITX_OWN_HEADER } from "iterate/lib";
 import { ITERATE_VISITOR_HEADER } from "iterate/mind-ingress";
 import { ITERATE_STATEMENT_HEADER } from "iterate/signed";
 import {
@@ -64,13 +64,6 @@ export type RpcStubPagerAttachRequest = {
   device?: true;
   gadget?: string;
 };
-
-export function gadgetKind(value: unknown): string | undefined {
-  if (value === undefined) return;
-  if (typeof value !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(value))
-    throw codedError("INVALID_INPUT", "Expected a lowercase gadget kind of 1 to 32 characters");
-  return value;
-}
 
 export const GADGET_REVOKED = "gadget registration revoked";
 export type GadgetRegistration = { pager: string; registration: string; gadget?: string; grant?: string };

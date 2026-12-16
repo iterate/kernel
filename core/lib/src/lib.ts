@@ -370,6 +370,13 @@ export function mindNamesOf(who: { mindId?: string; mindSlug?: string }): {
   };
 }
 
+export function gadgetKind(value: unknown): string | undefined {
+  if (value === undefined) return;
+  if (typeof value !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(value))
+    throw codedError("INVALID_INPUT", "Expected a lowercase gadget kind of 1 to 32 characters");
+  return value;
+}
+
 export function gadgetOfLend(path: string, rpcStubKey: string): string | null {
   if (path !== "/" || !/^itx(\.[a-zA-Z][a-zA-Z0-9]*)+$/.test(rpcStubKey)) return null;
   return `/gadgets/live/${rpcStubKey.slice("itx.".length)}`;

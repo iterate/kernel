@@ -56,7 +56,7 @@ export async function runningDaemon(path = DAEMON_FILE): Promise<DaemonFile | nu
 export type DaemonConnection = Disposable & {
   status(): Promise<DaemonStatus>;
   control(action: Control, name?: string): Promise<void>;
-  provideFile(name: string, file: ProvidedFile, options?: LendOptions): Promise<Disposable>;
+  provideFile(name: string, file: ProvidedFile, options?: Pick<LendOptions, "mind" | "context">): Promise<Disposable>;
   /** THE MIND'S ROOT CONTEXT over the daemon's connection (`mind`: another mind than the
    *  daemon's own). Ask for it at each use and dispose of it after (`using`): the calls on it
    *  go with the call that asks for it, so a use costs one round trip to the daemon. A copy
