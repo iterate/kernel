@@ -1,5 +1,5 @@
 import { DurableObjectNameCodec, signClaims, verifyClaims } from "core-itx";
-import { errorCode } from "iterate/lib";
+import { codedError, errorCode } from "iterate/lib";
 import { mindApiUrlOf } from "iterate/mind-api";
 import * as v from "valibot";
 
@@ -11,9 +11,52 @@ const FileUrlClaims = v.object({
   method: v.picklist(["GET", "PUT"]),
   exp: v.pipe(v.number(), v.safeInteger(), v.gtValue(0)),
   recordOn: v.optional(v.pipe(v.string(), v.startsWith("/"))),
+  createOnly: v.optional(v.literal(true)),
 });
 
 const DEFAULT_FILE_URL_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+const CREATE_ONLY_PREFLIGHT_HEADERS = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "PUT",
+  "access-control-allow-headers": "content-type",
+  "access-control-max-age": "600",
+} as const;
+
+const INLINE_PASSIVE_MEDIA = new Set([
+  "application/pdf",
+  "image/avif",
+  "image/bmp",
+  "image/gif",
+  "image/heic",
+  "image/heif",
+  "image/jpeg",
+  "image/png",
+  "image/tiff",
+  "image/vnd.microsoft.icon",
+  "image/webp",
+  "image/x-icon",
+]);
+
+function isPassiveInlineMedia(contentType: string): boolean {
+  const mime = contentType.split(";", 1)[0]!.trim().toLowerCase();
+  return (
+    INLINE_PASSIVE_MEDIA.has(mime) ||
+    mime.startsWith("audio/") ||
+    mime.startsWith("video/")
+  );
+}
+
+function isAllowedCreateOnlyPreflight(headers: Headers): boolean {
+  if (headers.get("access-control-request-method")?.trim().toUpperCase() !== "PUT") return false;
+  const requestedHeaders = headers.get("access-control-request-headers");
+  if (!requestedHeaders) return true;
+  return requestedHeaders
+    .split(",")
+    .map((header) => header.trim().toLowerCase())
+    .filter(Boolean)
+    .every((header) => header === "content-type");
+}
 
 export async function signedFileUrl(input: {
   secret: string;
@@ -22,7 +65,12 @@ export async function signedFileUrl(input: {
   method: "GET" | "PUT";
   expiresInSeconds?: number;
   recordOn?: string;
+  createOnly?: boolean;
 }): Promise<{ url: string; expiresAt: string }> {
+  if (input.createOnly !== undefined && typeof input.createOnly !== "boolean")
+    throw codedError("INVALID_INPUT", "signedFileUrl: createOnly must be a boolean");
+  if (input.createOnly && input.method !== "PUT")
+    throw codedError("INVALID_INPUT", "signedFileUrl: createOnly is only allowed for PUT");
   if (input.method === "PUT" && input.recordOn !== undefined)
     DurableObjectNameCodec.parse(input.recordOn);
   const url = new URL(
@@ -38,6 +86,7 @@ export async function signedFileUrl(input: {
       method: input.method,
       exp,
       ...(input.recordOn && input.recordOn !== "/" && { recordOn: input.recordOn }),
+      ...(input.createOnly && { createOnly: true as const }),
     },
     input.secret,
   );
@@ -59,6 +108,7 @@ export async function serveMindFileRequest(input: {
     "content-security-policy",
     "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads",
   );
+  answer.headers.set("x-content-type-options", "nosniff");
   return answer;
 }
 
@@ -70,13 +120,33 @@ async function fileAnswer(input: Parameters<typeof serveMindFileRequest>[0]) {
   const parsed = v.safeParse(FileUrlClaims, await verifyClaims(token, input.secret));
   if (!parsed.success) return new Response("Forbidden\n", { status: 403 });
   const claims = parsed.output;
-  const requestKey = decodeURIComponent(url.pathname.slice(FILES_PATH.length));
-  const method = request.method === "HEAD" ? "GET" : request.method;
-  if (claims.key !== requestKey || claims.method !== method || claims.exp * 1000 <= Date.now())
+  if (claims.createOnly && claims.method !== "PUT")
     return new Response("Forbidden\n", { status: 403 });
+  let requestKey: string;
+  try {
+    requestKey = decodeURIComponent(url.pathname.slice(FILES_PATH.length));
+  } catch {
+    return new Response("Forbidden\n", { status: 403 });
+  }
+  if (claims.key !== requestKey || claims.exp * 1000 <= Date.now())
+    return new Response("Forbidden\n", { status: 403 });
+
+  if (request.method === "OPTIONS") {
+    if (
+      claims.method !== "PUT" ||
+      !claims.createOnly ||
+      !isAllowedCreateOnlyPreflight(request.headers)
+    )
+      return new Response("Forbidden\n", { status: 403 });
+    return new Response(null, { status: 204, headers: CREATE_ONLY_PREFLIGHT_HEADERS });
+  }
+
+  const method = request.method === "HEAD" ? "GET" : request.method;
+  if (claims.method !== method) return new Response("Forbidden\n", { status: 403 });
   const { key } = claims;
 
   if (claims.method === "PUT") {
+    const corsHeaders = claims.createOnly ? { "access-control-allow-origin": "*" } : undefined;
     // A signed upload can outlive the context that would receive its receipt.
     // Validate the destination before committing any bytes to the bucket.
     const recordOn = claims.recordOn ?? "/";
@@ -84,21 +154,28 @@ async function fileAnswer(input: Parameters<typeof serveMindFileRequest>[0]) {
       DurableObjectNameCodec.parse(recordOn);
     } catch (error) {
       if (errorCode(error) !== "INVALID_CONTEXT") throw error;
-      return new Response("Invalid upload context\n", { status: 400 });
+      return new Response("Invalid upload context\n", { status: 400, headers: corsHeaders });
     }
     const contentType = request.headers.get("content-type") || "application/octet-stream";
-    const length = Number(request.headers.get("content-length") ?? NaN);
+    const rawLength = request.headers.get("content-length");
+    const length = rawLength !== null && /^\d+$/.test(rawLength.trim()) ? Number(rawLength) : NaN;
     const body =
-      request.body && Number.isSafeInteger(length)
+      request.body && Number.isSafeInteger(length) && typeof FixedLengthStream === "function"
         ? request.body.pipeThrough(new FixedLengthStream(length))
         : request.body;
-    const object = await input.bucket.put(key, body, { httpMetadata: { contentType } });
+    const object = claims.createOnly
+      ? await input.bucket.put(key, body, {
+          httpMetadata: { contentType },
+          onlyIf: { etagDoesNotMatch: "*" },
+        })
+      : await input.bucket.put(key, body, { httpMetadata: { contentType } });
+    if (!object) return new Response("Precondition Failed\n", { status: 412, headers: corsHeaders });
     const path = `/${claims.key}`;
     await input.recordUpload(
       { path, size: object.size, contentType, etag: object.etag },
       recordOn,
     );
-    return Response.json({ path, contentType, size: object.size });
+    return Response.json({ path, contentType, size: object.size }, { headers: corsHeaders });
   }
   const rangeHeader = request.headers.get("range");
   const object = await input.bucket.get(key, rangeHeader ? { range: request.headers } : {});
@@ -108,7 +185,17 @@ async function fileAnswer(input: Parameters<typeof serveMindFileRequest>[0]) {
   headers.set("etag", object.httpEtag);
   headers.set("accept-ranges", "bytes");
   headers.set("cache-control", "private, no-store");
-  if (!headers.has("content-type")) headers.set("content-type", "application/octet-stream");
+  const contentType = headers.get("content-type") || "application/octet-stream";
+  headers.set("content-type", contentType);
+  const disposition = headers.get("content-disposition");
+  if (isPassiveInlineMedia(contentType)) {
+    if (!disposition) headers.set("content-disposition", "inline");
+  } else {
+    headers.set(
+      "content-disposition",
+      disposition ? disposition.replace(/^[^;]*/, "attachment") : "attachment",
+    );
+  }
   let status = 200;
   const range = rangeHeader ? object.range : undefined;
   if (range && "offset" in range) {

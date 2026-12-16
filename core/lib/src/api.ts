@@ -611,6 +611,7 @@ export type FileHandle = {
   url(input?: {
     method?: "GET" | "PUT";
     expiresInSeconds?: number;
+    createOnly?: boolean;
   }): Promise<{ url: string; expiresAt: string }>;
 };
 
@@ -999,6 +1000,7 @@ export interface IterateContextApi {
       method?: "GET" | "PUT";
       expiresInSeconds?: number;
       recordOn?: string;
+      createOnly?: boolean;
     }): Promise<{ url: string; expiresAt: string }>;
   };
   secrets: {

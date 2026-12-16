@@ -76,6 +76,7 @@ export function r2Root(
         method: input.method || "GET",
         expiresInSeconds: input.expiresInSeconds,
         recordOn: input.recordOn === undefined ? undefined : recordOnOf(context, input.recordOn),
+        createOnly: input.createOnly,
         controlPlaneHostname,
         secret: await secret(),
       }),
