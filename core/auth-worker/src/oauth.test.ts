@@ -675,6 +675,25 @@ test("a meld token names its mind by the id that the mind proved, not by its hos
   });
 });
 
+test("only app-associated issuers publish view links for the native app", async () => {
+  const path = "/.well-known/apple-app-site-association";
+  for (const zone of ["iterate.com", "garple.com", "templestein.family"]) {
+    const hostname = "iterate." + zone;
+    const stack = stackOf({ zones: [zone], controlPlaneHostname: hostname });
+    const get = (method: string) => authResponse(new Request("https://" + hostname + path, { method }), stack, ctx);
+    const doc = await get("GET");
+    expect(doc.status).toBe(200);
+    expect(doc.headers.get("content-type")).toBe("application/json");
+    expect(await doc.json()).toEqual({ applinks: { details: [{
+      appIDs: ["383MMMT8UG.com.iterate.app"],
+      components: [{ "/": "/", "#": "*&bare=*", exclude: true }, { "/": "/", "#": "name=/*" }],
+    }] } });
+    expect((await get("HEAD")).body).toBeNull();
+    expect((await get("POST")).status).toBe(405);
+  }
+  expect((await authResponse(new Request(ISSUER + path), stackOf(), ctx)).status).toBe(404);
+});
+
 test("iOS metadata and return are served on this issuer alone, with a fixed app callback", async () => {
   const stack = stackOf();
   const serve = (url: string, method = "GET") => authResponse(new Request(url, { method }), stack, ctx);

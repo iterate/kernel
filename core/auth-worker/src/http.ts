@@ -24,7 +24,7 @@ import { TOO_MANY } from "./device/limits.ts";
 import { emailAddressPage, emailSignInResponse } from "./email-sign-in.ts";
 import { mindSignInResponse } from "./mind-sign-in.ts";
 import { vouchResponse } from "./vouch.ts";
-import { IOS_CLIENT_PATH, IOS_RETURN_PATH, iosClientResponse, iosReturnResponse } from "./ios.ts";
+import { IOS_ASSOCIATION_PATH, IOS_CLIENT_PATH, IOS_RETURN_PATH, iosAssociationResponse, iosClientResponse, iosReturnResponse } from "./ios.ts";
 import { isDevMind } from "./dev-mind.ts";
 import { firstPasskeyResponse } from "./enrolment.ts";
 import { configOf, type Env, homepageOf, issuerOf } from "./env.ts";
@@ -69,7 +69,7 @@ import {
   installerOf,
 } from "./installer.ts";
 import { SESSIONS_PATH, sessionsResponse } from "./sessions-page.ts";
-import { applicationPage, applicationPath } from "./application.ts";
+import { applicationPage } from "./application.ts";
 import { launchOf, mindMarkOf } from "./mind-mark.ts";
 import { AFTER_SIGN_OUT, SIGN_IN_PATH, signOutResponse } from "./sign-in.ts";
 import { statementDraftsResponse } from "./statement-drafts.ts";
@@ -107,8 +107,9 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
       ? await withKnownResource(env, asked)
       : asked;
   const get = request.method === "GET" || request.method === "HEAD";
-  if (pathname === IOS_CLIENT_PATH || pathname === IOS_RETURN_PATH) {
+  if (pathname === IOS_ASSOCIATION_PATH || pathname === IOS_CLIENT_PATH || pathname === IOS_RETURN_PATH) {
     if (!get) return new Response(null, { status: 405, headers: { allow: "GET, HEAD" } });
+    if (pathname === IOS_ASSOCIATION_PATH) return iosAssociationResponse(url.hostname, request.method === "HEAD");
     return pathname === IOS_CLIENT_PATH ? iosClientResponse(url.origin) : iosReturnResponse(url);
   }
   if (pathname === AUTHORIZE_ENDPOINT) return authorizeResponse(env, request);
@@ -153,8 +154,8 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
     });
   if (pathname === MIND_IDENTITY_PATH && request.method === "POST")
     return identityIntakeResponse(env, request);
-  if (get && applicationPath(pathname)) {
-    const [session, launch] = await Promise.all([personSessionOf(env, request), launchOf(env, pathname !== "/")]);
+  if (get && pathname === "/") {
+    const [session, launch] = await Promise.all([personSessionOf(env, request), launchOf(env)]);
     if (session && !(await isMemberSession(env, session)))
       return notMemberPage({
         mind: configOf(env).controlPlaneHostname,
@@ -162,7 +163,6 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
       });
     if (launch.application)
       return applicationPage(launch.application, url.origin, !!session, request.method === "HEAD");
-    if (pathname !== "/") return new Response("Not found", { status: 404 });
     const home = launch.home ?? homepageOf(env);
     return new Response(null, {
       status: 302,

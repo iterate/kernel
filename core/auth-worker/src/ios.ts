@@ -3,6 +3,25 @@ import { noStoreJson, seeOther } from "./util.ts";
 export const IOS_CLIENT_PATH = "/ios/client.json";
 export const IOS_RETURN_PATH = "/ios/return";
 
+export const IOS_ASSOCIATION_PATH = "/.well-known/apple-app-site-association";
+
+// Match only public view links on the app’s associated domains. Keep account
+// pages, the browser-only public line and OAuth on their existing paths.
+export function iosAssociationResponse(hostname: string, head: boolean) {
+  if (!["iterate.iterate.com", "iterate.garple.com", "iterate.templestein.family"].includes(hostname))
+    return new Response(null, { status: 404 });
+  const details = [{
+    appIDs: ["383MMMT8UG.com.iterate.app"],
+    components: [
+      { "/": "/", "#": "*&bare=*", exclude: true },
+      { "/": "/", "#": "name=/*" },
+    ],
+  }];
+  return new Response(head ? null : JSON.stringify({ applinks: { details } }), {
+    headers: { "content-type": "application/json", "cache-control": "public, max-age=3600" },
+  });
+}
+
 // The issuer hosts both the public app description and the HTTPS handoff to iOS.
 export function iosClientResponse(issuer: string) {
   return noStoreJson({

@@ -13,13 +13,9 @@ export function applicationOrigin(raw: string | null | undefined, config: Domain
     ? url.origin : null;
 }
 
-export function applicationPath(path: string) {
-  return path === "/" || path.startsWith("/~/");
-}
-
 // One frame for the life of the tab. The child owns history, so a navigation
 // creates only one entry. Mirror the current address on the parent, including
-// after Back. A child can only name app paths, never an account or API route.
+// after Back. Only the fragment travels between the two roots.
 export function applicationPage(origin: string, issuer: string, signedIn: boolean, head: boolean) {
   const nonce = crypto.randomUUID();
   const html = `<!doctype html>
@@ -43,14 +39,10 @@ function signIn() {
   location.replace("/sign-in?" + new URLSearchParams({next: location.href}));
 }
 function target() {
-  const url = new URL(app);
-  url.pathname = location.pathname.slice(2) || "/";
-  url.search = location.search;
-  url.hash = location.hash;
-  return url;
+  return app + "/" + location.hash;
 }
 const initial = target();
-const ticket = initial.searchParams.has("ticket") || new URLSearchParams(initial.hash.slice(1)).has("ticket");
+const ticket = new URLSearchParams(location.hash.slice(1)).has("ticket");
 if (!${signedIn} && !ticket) {
   signIn();
 } else {
@@ -68,9 +60,9 @@ if (!${signedIn} && !ticket) {
   }
   // A blocked module or sign-in page can't report a failed launch to its parent.
   const help = document.querySelector("aside");
-  const timer = initial.searchParams.has("bare") ? null : setTimeout(() => { help.hidden = false; }, 12000);
+  const timer = setTimeout(() => { help.hidden = false; }, 12000);
   function connected() {
-    if (timer !== null) clearTimeout(timer);
+    clearTimeout(timer);
     help.hidden = true;
   }
   document.getElementById("retry").onclick = () => location.reload();
@@ -85,14 +77,13 @@ if (!${signedIn} && !ticket) {
     if (message?.type === "iterate:sign-in") return signIn();
     if (message?.type !== "iterate:location" || typeof message.href !== "string" || !URL.canParse(message.href)) return;
     const url = new URL(message.href);
-    if (url.origin !== app || url.username || url.password || url.searchParams.has("code")) return;
+    if (url.origin !== app || url.username || url.password || url.pathname !== "/" || url.search) return;
     connected();
-    const path = url.pathname === "/" ? "/" : "/~" + url.pathname;
-    const next = path + url.search + url.hash;
+    const next = "/" + url.hash;
     if (next !== location.pathname + location.search + location.hash) history.replaceState(null, "", next);
   });
-  addEventListener("hashchange", () => frame.contentWindow.postMessage({type: "iterate:open", href: target().href}, app));
-  frame.src = initial.href;
+  addEventListener("hashchange", () => frame.contentWindow.postMessage({type: "iterate:open", href: target()}, app));
+  frame.src = initial;
   document.body.append(frame);
 }
 </script>

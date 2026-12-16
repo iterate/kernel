@@ -1,6 +1,6 @@
 import vm from "node:vm";
 import { describe, expect, it, vi } from "vitest";
-import { applicationOrigin, applicationPage, applicationPath } from "./application.ts";
+import { applicationOrigin, applicationPage } from "./application.ts";
 
 const mind = { controlPlaneHostname: "iterate.example.org", zones: ["example.org"] };
 const frame = "https://view.example.org";
@@ -13,14 +13,6 @@ describe("application launcher", () => {
       "http://view.example.org", frame + ":81", frame + "/app", frame + "#hash",
       "https://me@view.example.org", "https://example.org.evil.example", "https://view.example.org."])
       expect(applicationOrigin(raw, mind), String(raw)).toBeNull();
-  });
-  it("keeps all account, protocol and secret routes out of app history", () => {
-    for (const path of ["/sessions", "/secrets", "/sign-in", "/oauth2/auth", "/api", "/mcp"]) {
-      expect(applicationPath(path)).toBe(false);
-      expect(applicationPath("/~" + path)).toBe(true);
-    }
-    expect(applicationPath("/")).toBe(true);
-    expect(applicationPath("/~secrets")).toBe(false);
   });
   it("the kernel document may not itself be framed or cached", async () => {
     const answer = applicationPage(frame, issuer, true, false);
@@ -40,8 +32,9 @@ describe("application launcher", () => {
     const replaceState = vi.fn();
     const handlers: Record<string, (e: unknown) => void> = {};
     let timeout = () => {};
+    const location = new URL("/?name=/other&code=callback#name=/agents/a&dock=chat", issuer);
     vm.runInNewContext(script, {
-      URL, URLSearchParams, location: new URL("/~/agents/a#dock=chat", issuer), history: { replaceState },
+      URL, URLSearchParams, location, history: { replaceState },
       window: { visualViewport: viewport, scrollTo },
       setTimeout(fn: () => void) { timeout = fn; return 1; }, clearTimeout() { timeout = () => {}; },
       addEventListener(type: string, fn: (e: unknown) => void) { handlers[type] = fn; },
@@ -50,7 +43,12 @@ describe("application launcher", () => {
         getElementById: () => ({}), addEventListener() {},
       },
     });
-    expect(child.src).toBe(frame + "/agents/a#dock=chat");
+    expect(child.src).toBe(frame + "/#name=/agents/a&dock=chat");
+    location.hash = "#name=/room&view=notes&call=join&dock=chat";
+    handlers.hashchange!({});
+    expect(child.contentWindow.postMessage).toHaveBeenCalledWith({
+      type: "iterate:open", href: frame + "/" + location.hash,
+    }, frame);
     expect(child.style.height).toBe("830px");
     viewport.height = 465;
     viewport.dispatchEvent(new Event("resize"));
@@ -62,7 +60,14 @@ describe("application launcher", () => {
     expect(child.style.height).toBe("465px");
     expect(scrollTo).not.toHaveBeenCalled();
 
-    const data = { type: "iterate:location", href: frame + "/agents/b?view=canvas" };
+    const data = { type: "iterate:location", href: frame + "/#name=/agents/b&view=canvas" };
+    const invalid = [
+      "/sessions", "/secrets", "/sign-in", "/oauth2/auth", "/api", "/mcp",
+      "/~/agents/b", "/?code=callback", "/?name=/other#dock=chat",
+    ];
+    for (const href of [issuer + "/", ...invalid.map(path => frame + path)]) {
+      handlers.message!({ origin: frame, source: child.contentWindow, data: { ...data, href } });
+    }
     handlers.message!({ origin: issuer, source: child.contentWindow, data });
     handlers.message!({ origin: frame, source: {}, data });
     timeout();
@@ -71,6 +76,8 @@ describe("application launcher", () => {
     handlers.message!({ origin: frame, source: child.contentWindow, data });
     timeout();
     expect(help.hidden).toBe(true);
-    expect(replaceState).toHaveBeenCalledWith(null, "", "/~/agents/b?view=canvas");
+    expect(replaceState).toHaveBeenCalledWith(null, "", "/#name=/agents/b&view=canvas");
+    handlers.message!({ origin: frame, source: child.contentWindow, data: { ...data, href: frame + "/" } });
+    expect(replaceState).toHaveBeenLastCalledWith(null, "", "/");
   });
 });
