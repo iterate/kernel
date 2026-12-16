@@ -295,7 +295,7 @@ export class RpcStubDirectory {
   // workerd may deliver both webSocketError and webSocketClose for one drop
   readonly #closedRpcStubPagerSockets = new WeakSet<WebSocket>();
   // keys in a drop's grace: held for their lender's re-dial, so a census counts them as there
-  readonly #heldForRedial = new Set<string>();
+  readonly #heldForRedial = new Map<string, ReturnType<typeof setTimeout>>();
 
   readonly #appendEvents: (
     events: StreamEventInput[],
@@ -306,7 +306,7 @@ export class RpcStubDirectory {
       lenderStamp?: LenderStamp;
       device?: true;
     },
-  ) => void;
+  ) => Promise<boolean> | undefined;
   readonly #liveSubscriptionFor?: (rpcStubKey: string) => RpcStubLiveSubscription | undefined;
   readonly #headOffset?: () => number;
 
@@ -324,7 +324,7 @@ export class RpcStubDirectory {
         lenderStamp?: LenderStamp;
         device?: true;
       },
-    ) => void;
+    ) => Promise<boolean> | undefined;
     /** Returns the in-memory live subscription for `rpcStubKey`, stored on the hibernatable socket. */
     liveSubscriptionFor?: (rpcStubKey: string) => RpcStubLiveSubscription | undefined;
     headOffset?: () => number;
@@ -385,7 +385,9 @@ export class RpcStubDirectory {
     for (const rpcStubKey of this.#borrowedRpcStubs.keys()) this.#returnBorrowedRpcStub(rpcStubKey);
   }
 
-  acceptRpcStubPagerWebSocket(request: Request): Response | null {
+  acceptRpcStubPagerWebSocket(request: Request): Response | {
+    afterConnect: () => Promise<Response>;
+  } | null {
     const header = request.headers.get(RPC_STUB_PAGER_WEBSOCKET_HEADER);
     // oxlint-disable-next-line iterate/simple-truthiness-check -- an ABSENT header (null) means "not this request"; a present-but-empty one is malformed input that must fall through to the parse/tag below and be refused, never quietly treated as absent (the same present-vs-absent distinction the DO's `fetch` keeps)
     if (header === null) return null;
@@ -404,8 +406,9 @@ export class RpcStubDirectory {
     const pair = new WebSocketPair();
     this.#ctx.acceptWebSocket(pair[1], [RPC_STUB_PAGER_WEBSOCKET_TAG]);
     pair[1].serializeAttachment({ rpcStubKey } satisfies RpcStubPagerRecord);
+    let receipt: Promise<boolean> | undefined;
     try {
-      this.#appendEvents(appendEvents, {
+      receipt = this.#appendEvents(appendEvents, {
         rpcStubKey,
         redial: redial === true,
         onlyFrom,
@@ -425,6 +428,9 @@ export class RpcStubDirectory {
         { status: code ? 409 : 500 },
       );
     }
+    // Only a successful attach takes ownership. A refused replacement
+    // leaves the previous lender's remaining grace untouched.
+    this.#cancelGrace(rpcStubKey);
     // Persist the in-memory live subscription on the hibernatable socket so it survives hibernation
     // with zero SQLite writes.
     const liveSubscription = this.#liveSubscriptionFor?.(rpcStubKey);
@@ -434,18 +440,41 @@ export class RpcStubDirectory {
       } catch {
       }
     }
-    for (const ws of this.#rpcStubPagerSockets())
-      if (ws !== pair[1] && this.#rpcStubPagerRecord(ws).rpcStubKey === rpcStubKey)
+    // A socket already closing can still have an undelivered close event.
+    // Retire it too, even if the new pager drops before that event arrives.
+    for (const ws of this.#ctx.getWebSockets(RPC_STUB_PAGER_WEBSOCKET_TAG))
+      if (
+        ws !== pair[1] &&
+        !this.#closedRpcStubPagerSockets.has(ws) &&
+        this.#rpcStubPagerRecord(ws).rpcStubKey === rpcStubKey
+      )
         this.#dropReplacedRpcStubPager(ws);
     if (this.#rpcStubPagesInFlight.has(rpcStubKey)) pair[1].send(JSON.stringify({ type: "page" }));
     if (!hadPager) this.#onPresence("attached", rpcStubKey);
-    return new Response(null, {
+    const response = new Response(null, {
       status: 101,
       webSocket: pair[0],
       ...(headOffset !== undefined && {
         headers: { [RPC_STUB_PAGER_HEAD_OFFSET_HEADER]: String(headOffset) },
       }),
     });
+    if (!device || redial) return response;
+    // A new provider may offer its controls as soon as it receives the
+    // upgrade. The device context must already know which lend owns them.
+    return {
+      afterConnect: async () => {
+        const connected = await receipt;
+        const ws = pair[1];
+        if (this.#closedRpcStubPagerSockets.has(ws) || ws.readyState !== WebSocket.OPEN)
+          return Response.json({ message: "device lend superseded" }, { status: 409 });
+        if (connected) return response;
+        // The event may have committed despite the failed acknowledgement.
+        // Retire exactly this socket and order an end after that attempt.
+        this.rpcStubPagerClosed(ws, 1000);
+        ws.close(1000, "device registration failed");
+        return Response.json({ message: "device registration failed" }, { status: 503 });
+      },
+    };
   }
 
   rpcStubPagerClosed(ws: WebSocket, code: number): void {
@@ -456,7 +485,7 @@ export class RpcStubDirectory {
     this.#returnRpcStubAndFailItsPage(rpcStubKey);
     this.#onPresence("detached", rpcStubKey);
     if (code === 1000) {
-      this.#heldForRedial.delete(rpcStubKey);
+      this.#cancelGrace(rpcStubKey);
       return this.#unsetWhatNamesRpcStub(rpcStubKey, "closed");
     }
     this.#unsetUnlessRedialed(rpcStubKey, "dropped");
@@ -469,12 +498,19 @@ export class RpcStubDirectory {
     this.#unsetUnlessRedialed(rpcStubKey, "lost");
   }
 
+  #cancelGrace(rpcStubKey: string): void {
+    clearTimeout(this.#heldForRedial.get(rpcStubKey));
+    this.#heldForRedial.delete(rpcStubKey);
+  }
+
   #unsetUnlessRedialed(rpcStubKey: string, reason: LendEndReason): void {
-    this.#heldForRedial.add(rpcStubKey);
-    setTimeout(() => {
+    this.#cancelGrace(rpcStubKey);
+    const timer = setTimeout(() => {
+      if (this.#heldForRedial.get(rpcStubKey) !== timer) return;
       this.#heldForRedial.delete(rpcStubKey);
       if (!this.#rpcStubPagerFor(rpcStubKey)) this.#unsetWhatNamesRpcStub(rpcStubKey, reason);
     }, RPC_STUB_PAGER_DROP_GRACE_MS);
+    this.#heldForRedial.set(rpcStubKey, timer);
   }
 
   #dropReplacedRpcStubPager(ws: WebSocket): void {
@@ -510,7 +546,7 @@ export class RpcStubDirectory {
   listRpcStubKeys(): string[] {
     return [
       ...new Set([
-        ...this.#heldForRedial,
+        ...this.#heldForRedial.keys(),
         ...this.#borrowedRpcStubs.keys(),
         ...this.#rpcStubPagerRecords().map((record) => record.rpcStubKey),
       ]),
@@ -526,7 +562,7 @@ export class RpcStubDirectory {
   #rpcStubPagerSockets(): WebSocket[] {
     return this.#ctx
       .getWebSockets(RPC_STUB_PAGER_WEBSOCKET_TAG)
-      .filter((ws) => ws.readyState === WebSocket.OPEN);
+      .filter((ws) => ws.readyState === WebSocket.OPEN && !this.#closedRpcStubPagerSockets.has(ws));
   }
   #rpcStubPagerRecords(): RpcStubPagerRecord[] {
     return this.#rpcStubPagerSockets().map((ws) => this.#rpcStubPagerRecord(ws));

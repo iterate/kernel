@@ -272,7 +272,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
             ),
           ),
       });
-      if (device) this.#sayLendConnected(rpcStubKey, redial, lenderStamp);
+      return device ? this.#sayLendConnected(rpcStubKey, redial, lenderStamp) : undefined;
     },
     liveSubscriptionFor: (rpcStubKey) => {
       if (!rpcStubKey.startsWith("subscription:")) return undefined;
@@ -304,7 +304,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     if (!device || (redial && this.ctx.storage.kv.get(record))) return;
     this.ctx.storage.kv.put(record, true);
     const { principal, grant } = lenderStamp || {};
-    this.#sayLendFact(device, LEND_CONNECTED, {
+    return this.#sayLendFact(device, LEND_CONNECTED, {
       rpcStubKey,
       ...(principal && { actor: principal.actor }),
       ...(grant && { lentBy: grant }),
@@ -319,23 +319,32 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     this.#sayLendFact(device, LEND_ENDED, { rpcStubKey, reason });
   }
 
-  #lendFacts: Promise<unknown> = Promise.resolve();
-  #sayLendFact(device: string, type: string, payload: Record<string, unknown>): void {
+  // Preserve order for one gadget without making a slow registration hold
+  // up unrelated connections. The fresh pager waits for its own commit.
+  readonly #lendFacts = new Map<string, Promise<boolean>>();
+  #sayLendFact(device: string, type: string, payload: Record<string, unknown>) {
     const origin = this.#durableObjectAddress.path;
-    const said = (this.#lendFacts = this.#lendFacts
+    const previous = this.#lendFacts.get(device) ?? Promise.resolve(true);
+    const said = previous
       .then(() =>
-        this.#reach
-          .contextOf(device)
-          .invoke(
-            ["itx", "builtins", ["append", { type, payload, source: { origin } }]],
-            [],
-            { principal: null, platform: true },
-          ),
+        this.#reach.contextOf(device).invoke(
+          ["itx", "builtins", ["append", { type, payload, source: { origin } }]],
+          [],
+          { principal: null, platform: true },
+        ),
       )
-      .catch((error: unknown) =>
-        console.error({ event: "context.lend-fact-failed", device, type, error: String(error) }),
-      ));
-    this.ctx.waitUntil(said);
+      .then(
+        () => true,
+        (error: unknown) => {
+          console.error({ event: "context.lend-fact-failed", device, type, error: String(error) });
+          return false;
+        },
+      );
+    this.#lendFacts.set(device, said);
+    this.ctx.waitUntil(said.then(() => {
+      if (this.#lendFacts.get(device) === said) this.#lendFacts.delete(device);
+    }));
+    return said;
   }
 
   #unsetWhatNamesRpcStub(rpcStubKey: string, reason: LendEndReason): void {
@@ -2028,7 +2037,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       const pager = this.#rpcStubs.acceptRpcStubPagerWebSocket(request);
       if (pager) {
         await this.#waitOutOlderSnapshots(before, this.#attachWritesSnapshotRows);
-        return pager;
+        return "afterConnect" in pager ? pager.afterConnect() : pager;
       }
       const upgradeLeg = this.#rpcStubFetch.acceptFetchUpgradeLeg(request);
       if (upgradeLeg) return upgradeLeg;
