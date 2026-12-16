@@ -703,7 +703,7 @@ Install a fixed release of the **iterate** package and sign in once with `iterat
 
 ```json
 {
-  "device": "laptop",
+  "gadget": "laptop",
   "minds": {
     "work": { "address": "iterate.example.com" },
     "home": { "address": "iterate.example.org", "configHome": "/home/me/.config/home/xdg" }
@@ -744,7 +744,7 @@ iterate daemon uninstall       # stop and remove the OS job, retain local data
 
 The OS launches `iterate daemon run` using absolute paths to Node and the installed CLI. Run it directly for foreground debugging with the service stopped. On macOS install in the logged-in Aqua session. On Linux use the systemd user manager. Enable lingering separately for a host that runs without an interactive login. Re-run install when the Node or CLI path changes.
 
-Both child forms take an optional string-to-string `env` map. Supply a PATH for tools they launch. The daemon sets `ITERATE_DAEMON_FILE` and, if configured, `ITERATE_DEVICE`. Keep credentials out of argv, env and logs. Each process has a bounded log in `iterate/host/`. Service failures back off up to a minute. A stop sends TERM to the process group and escalates after five seconds.
+Both child forms take an optional string-to-string `env` map. Supply a PATH for tools they launch. The daemon sets `ITERATE_DAEMON_FILE` and, if configured, `ITERATE_GADGET`. Keep credentials out of argv, env and logs. Each process has a bounded log in `iterate/host/`. Service failures back off up to a minute. A stop sends TERM to the process group and escalates after five seconds.
 
 Jobs run at most once concurrently. Use `every` for a fixed delay after completion. A dynamic job prints a final JSON line such as `{"nextAt":"2027-01-01T12:00:00Z"}` or `{"nextAt":null}` to disarm the timer. Missed deadlines are checked at startup and after sleep. `onStart` and `onWake` request fresh evaluations even for a disarmed job. A failed automatic job retries with backoff. With `scheduleFromResult`, `every` sets the minimum retry delay on failure only. Use a nonzero exit on failure. The default timeout is five minutes. A gap over 15 seconds in a five-second wall-clock check triggers one wake evaluation after a short delay.
 
@@ -816,7 +816,7 @@ reconnect and restart. Run `iterate daemon status` to see each live name.
 By default anyone with access to that provider can call `describe()` and `health()`.
 The latter returns `{ board: "cli", mounted: true, platform: "darwin" }` on
 macOS. The mind can record when the gadget connects and disconnects and who
-lent it under `/devices/<name>`. The provider exposes no hostname, files,
+lent it under `/gadgets/live/<name>`. The provider exposes no hostname, files,
 commands or network operations. Other providers have their own permissions.
 
 To hide this computer from a mind, add `"announceComputer": false` to that

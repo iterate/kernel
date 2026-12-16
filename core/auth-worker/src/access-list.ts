@@ -132,7 +132,7 @@ const tileOf = (client: ClientWithAccess) =>
   );
 
 function clientOriginWords(client: ClientWithAccess): string {
-  if (client.device) return "Device sign-in";
+  if (client.gadget) return "Gadget sign-in";
   return client.goesTo ? `goes to ${text(client.goesTo)}` : "";
 }
 

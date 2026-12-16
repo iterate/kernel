@@ -3,7 +3,7 @@ import { APP_DESCRIPTION_PATH, AppDescription } from "iterate/app-description";
 import { domainOfOwnerEmailPattern, isOwnerEmail } from "iterate/mind-config";
 import { reportIssue } from "iterate/lib";
 import type { SignInMethod } from "iterate/principal";
-import { admitted } from "./device/limits.ts";
+import { admitted } from "./gadget/limits.ts";
 import { configOf, type Env, issuerOf } from "./env.ts";
 import {
   AUTHORIZE_ENDPOINT,

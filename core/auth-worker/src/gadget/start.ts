@@ -12,8 +12,8 @@ import {
   DEVICE_AUTHORIZATION_PATH,
   DEVICE_CODE_GRANT,
   DEVICE_CODE_SECONDS,
-  DeviceAuthorizationForm,
-  DeviceRegistration,
+  GadgetAuthorizationForm,
+  GadgetRegistration,
   formOf,
   LET_IN_MAX_SECONDS,
   LET_IN_STATEMENT_TYPE,
@@ -26,7 +26,7 @@ import {
   VERIFICATION_PATH,
 } from "./protocol.ts";
 import { admitted, TOO_MANY } from "./limits.ts";
-import { type DeviceRequest, deviceStore } from "./store.ts";
+import { type GadgetRequest, gadgetStore } from "./store.ts";
 
 export async function metadataResponse(env: Env, request: Request, ctx: ExecutionContext) {
   const answer = await authorizationServer(env).fetch(request, env, ctx);
@@ -48,12 +48,12 @@ export async function metadataResponse(env: Env, request: Request, ctx: Executio
   );
 }
 
-export async function deviceRegistrationResponse(env: Env, request: Request, ctx: ExecutionContext) {
+export async function gadgetRegistrationResponse(env: Env, request: Request, ctx: ExecutionContext) {
   const body: unknown = await request
     .clone()
     .json()
     .catch(() => null);
-  const asked = v.safeParse(DeviceRegistration, body);
+  const asked = v.safeParse(GadgetRegistration, body);
   if (!asked.success) return null;
   const registration = await authorizationServer(env).fetch(
     new Request(request.url, {
@@ -64,7 +64,7 @@ export async function deviceRegistrationResponse(env: Env, request: Request, ctx
         "cf-connecting-ip": request.headers.get("cf-connecting-ip") || "",
       },
       body: JSON.stringify({
-        client_name: asked.output.client_name || "a device",
+        client_name: asked.output.client_name || "a gadget",
         logo_uri: localPhotoUri(env, asked.output.logo_uri),
         redirect_uris: [`${issuerOf(env)}${CALLBACK_PATH}`],
         token_endpoint_auth_method: "none",
@@ -77,15 +77,15 @@ export async function deviceRegistrationResponse(env: Env, request: Request, ctx
   );
   if (!registration.ok) return registration;
   const registered = (await registration.json()) as Record<string, unknown>;
-  console.info({ event: "device-login.client-registered", clientId: registered.client_id });
+  console.info({ event: "code-login.client-registered", clientId: registered.client_id });
   return Response.json(
     { ...registered, grant_types: [DEVICE_CODE_GRANT, "refresh_token"] },
     { status: registration.status, headers: { "cache-control": "no-store" } },
   );
 }
 
-export async function deviceAuthorizationResponse(env: Env, request: Request) {
-  const form = v.safeParse(DeviceAuthorizationForm, await formOf(request));
+export async function gadgetAuthorizationResponse(env: Env, request: Request) {
+  const form = v.safeParse(GadgetAuthorizationForm, await formOf(request));
   if (!form.success)
     return refused(
       "invalid_request",
@@ -93,11 +93,11 @@ export async function deviceAuthorizationResponse(env: Env, request: Request) {
     );
   const { client_id: clientId, resource, access_seconds: seconds, reason, signed } = form.output;
   if (form.output.scope.split(" ").some((scope) => scope && scope !== "iterate"))
-    return refused("invalid_scope", "The device sign-in grants the iterate scope alone.");
+    return refused("invalid_scope", "The gadget sign-in grants the iterate scope alone.");
   if (!tokenAudiencesOf(configOf(env)).includes(resource))
     return refused(
       "invalid_target",
-      "The device sign-in is for the mind's API, its MCP server, or the right to hand in the mind.",
+      "The gadget sign-in is for the mind's API, its MCP server, or the right to hand in the mind.",
     );
   const callback = `${issuerOf(env)}${CALLBACK_PATH}`;
   const client = await oauthHelpers(env)
@@ -109,7 +109,7 @@ export async function deviceAuthorizationResponse(env: Env, request: Request) {
   if (!client) return refused("invalid_client", "Unknown client", 401);
   if (client.tokenEndpointAuthMethod !== "none" || !client.redirectUris.includes(callback))
     return refused("unauthorized_client", "Register this client for the device grant first.");
-  let letIn: DeviceRequest["letIn"];
+  let letIn: GadgetRequest["letIn"];
   if (seconds && reason) {
     const signer = signed ? await signerOf(env, signed, { client: clientId, seconds, reason }) : null;
     if (signer && "refused" in signer) return refused("invalid_request", signer.refused);
@@ -126,12 +126,12 @@ export async function deviceAuthorizationResponse(env: Env, request: Request) {
   // three taken codes in a row mean the store answers wrongly, not chance
   for (let attempt = 0; attempt < 3; attempt++) {
     const userCode = newUserCode();
-    const stored = await deviceStore(env.OAUTH_KV).start(key, userCode, {
+    const stored = await gadgetStore(env.OAUTH_KV).start(key, userCode, {
       status: "pending",
       clientId,
       clientName: client.clientName || clientId,
       logoUri: localPhotoUri(env, client.logoUri),
-      model: form.output.device_model,
+      model: form.output.gadget_model,
       resource,
       requestedFrom,
       createdAt: now,
@@ -140,7 +140,7 @@ export async function deviceAuthorizationResponse(env: Env, request: Request) {
     });
     if (!stored) continue;
     console.info({
-      event: "device-login.started",
+      event: "code-login.started",
       clientId,
       country: requestedFrom.country,
       letIn: Boolean(letIn),
@@ -204,6 +204,6 @@ export function requesterOf(signer: Exclude<Verified, { refused: string }>["sign
 }
 
 export function refused(error: string, description: string, status = 400) {
-  console.warn({ event: "oauth.refusal", category: "device-login", code: error });
+  console.warn({ event: "oauth.refusal", category: "code-login", code: error });
   return oauthError(error, description, status);
 }

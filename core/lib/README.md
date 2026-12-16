@@ -433,7 +433,7 @@ that the boundary kept for a mind that runs elsewhere while it was away (`iterat
   follows its name (`itx/child-created:<path>`). Broader concepts, modules and Workers log
   event names keep theirs: the Stream, scheduled appends, `core`, `scheduled-append.completed`.
 - **Renaming.** A rename has to serve one of these rules, not taste. If a type is stored outside the
-  platform's Durable Objects (device firmware, a published SDK, a mind's config repo),
+  platform's Durable Objects (gadget firmware, a published SDK, a mind's config repo),
   rename it only in a change that migrates that store too.
 
 | Namespace                 | Defined in |
@@ -447,7 +447,7 @@ that the boundary kept for a mind that runs elsewhere while it was away (`iterat
 | `mind-meld`               | `core/auth-worker/src/statements.ts` (the rule that lets another mind add events here) |
 | `email`                   | `core/lib/src/email.ts` |
 | `mcp`                     | stdlib's `mcp-facet.ts` (what the connection of `itx.connectToMcp` tells its context: a webhook delivery, a subscription that ended, a task that settled) |
-| `cloud`                   | `core/auth-worker/src/device/protocol.ts` (the statement the iterate Cloud signs to ask to be let in: shown with the request, never appended) |
+| `cloud`                   | `core/auth-worker/src/gadget/protocol.ts` (the statement the iterate Cloud signs to ask to be let in: shown with the request, never appended) |
 | `integration`             | stdlib's `integrations.ts` (the registry a mind's packages write into; its fold is `integrations-facet.ts`) |
 | `test`                    | tests only |
 

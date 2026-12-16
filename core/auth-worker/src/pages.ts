@@ -1,4 +1,4 @@
-import type { GadgetPhoto } from "./device/catalog.ts";
+import type { GadgetPhoto } from "./gadget/catalog.ts";
 import type { ConsentDescription } from "@cloudflare/workers-oauth-provider";
 import { PLAIN_PAGE_ICON_SRC, plainPageCssHash, standalonePage } from "iterate/standalone-page";
 import { type AskingApp, appTile } from "./asking-app.ts";

@@ -55,7 +55,7 @@ import { IDENTITIES, type IdentityIo, postIdentity, shownIdentity } from "./iden
 import { installerAccess } from "./installer.ts";
 import { recoverOwner } from "./recover.ts";
 import { runFs } from "./fs.ts";
-import { loginFlowFor, unexpectedUser } from "./device-login/flow.ts";
+import { loginFlowFor, unexpectedUser } from "./code-login/flow.ts";
 import { revokeSession } from "./oauth.ts";
 import { bridgeAppend, bridgeKeyOf, bridgeToken } from "./bridge-key.ts";
 import { importProvidedFile, nameOfFile, type ProvidedFile, runProvide } from "./provide.ts";

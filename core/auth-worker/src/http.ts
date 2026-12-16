@@ -7,20 +7,20 @@ import { accessSignInResponse } from "./access-sign-in.ts";
 import { signInOf } from "./asking-app.ts";
 import { authorizeResponse, installerApproves } from "./authorize.ts";
 import { personSessionOf } from "./cookies.ts";
-import { deviceCallbackResponse } from "./device/callback.ts";
-import { devicePageResponse } from "./device/page.ts";
-import { devicePollResponse } from "./device/poll.ts";
+import { gadgetCallbackResponse } from "./gadget/callback.ts";
+import { gadgetPageResponse } from "./gadget/page.ts";
+import { gadgetPollResponse } from "./gadget/poll.ts";
 import {
-  CALLBACK_PATH as DEVICE_CALLBACK_PATH,
+  CALLBACK_PATH as GADGET_CALLBACK_PATH,
   DEVICE_AUTHORIZATION_PATH,
   VERIFICATION_PATH,
-} from "./device/protocol.ts";
+} from "./gadget/protocol.ts";
 import {
-  deviceAuthorizationResponse,
-  deviceRegistrationResponse,
+  gadgetAuthorizationResponse,
+  gadgetRegistrationResponse,
   metadataResponse,
-} from "./device/start.ts";
-import { TOO_MANY } from "./device/limits.ts";
+} from "./gadget/start.ts";
+import { TOO_MANY } from "./gadget/limits.ts";
 import { emailAddressPage, emailSignInResponse } from "./email-sign-in.ts";
 import { mindSignInResponse } from "./mind-sign-in.ts";
 import { vouchResponse } from "./vouch.ts";
@@ -116,7 +116,7 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
   if (pathname === USERINFO_ENDPOINT) return userinfoResponse(env, request);
   if (pathname === TOKEN_ENDPOINT && request.method === "POST")
     return (
-      (await devicePollResponse(env, request, ctx)) ||
+      (await gadgetPollResponse(env, request, ctx)) ||
       (await hostTokenResponse(env, request)) ||
       tokenEndpointResponse(env, request, ctx)
     );
@@ -126,15 +126,15 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
   )
     return metadataResponse(env, request, ctx);
   if (pathname === CLIENT_REGISTRATION_ENDPOINT && request.method === "POST") {
-    const registered = await deviceRegistrationResponse(env, request, ctx);
+    const registered = await gadgetRegistrationResponse(env, request, ctx);
     if (registered) return registered;
   }
   if (pathname === DEVICE_AUTHORIZATION_PATH && request.method === "POST")
-    return deviceAuthorizationResponse(env, request);
+    return gadgetAuthorizationResponse(env, request);
   if (pathname === VERIFICATION_PATH && (get || request.method === "POST"))
-    return devicePageResponse(env, request);
-  if (pathname === DEVICE_CALLBACK_PATH && get)
-    return deviceCallbackResponse(env, request);
+    return gadgetPageResponse(env, request);
+  if (pathname === GADGET_CALLBACK_PATH && get)
+    return gadgetCallbackResponse(env, request);
   if (pathname === MIND_IDENTITY_PATH && configOf(env).identity === "simple")
     return get
       ? simpleIdentityResponse(env, url.hostname)

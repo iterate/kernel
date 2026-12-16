@@ -1,6 +1,6 @@
 import { mindApiUrlOf, mindMcpUrlOf } from "iterate/mind-api";
 import type { TokenIdentity } from "iterate/workers";
-import { sha256Hex } from "./device/protocol.ts";
+import { sha256Hex } from "./gadget/protocol.ts";
 import { configOf, type Env } from "./env.ts";
 import { noStoreJson } from "./util.ts";
 

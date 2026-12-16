@@ -3,7 +3,7 @@ import { mindApiUrlOf } from "iterate/mind-api";
 import { SignInMethod } from "iterate/principal";
 import { jwtVerify, SignJWT } from "jose";
 import * as v from "valibot";
-import { formOf, oauthError } from "./device/protocol.ts";
+import { formOf, oauthError } from "./gadget/protocol.ts";
 import { configOf, type Env, issuerOf } from "./env.ts";
 import { isMember, isMemberByName } from "./members.ts";
 import { mindHostResourceOf, tokenIdentity } from "./oauth.ts";

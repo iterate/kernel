@@ -69,7 +69,7 @@ const limits = {
   setup: v.object({
     open: v.literal(true),
     foreground: v.literal(true),
-    deviceWiFi: v.boolean(),
+    gadgetWiFi: v.boolean(),
     bluetooth: v.optional(v.literal("catalog")),
     sessionSeconds: size,
   }),
@@ -100,6 +100,18 @@ function project(raw: unknown, ports: readonly Port[] = gadgetPorts) {
   return { ...presence, capabilities, ...metadata };
 }
 
+async function untilStopped<T>(signal: AbortSignal, run: () => Promise<T>, reason = "Computer handle closed") {
+  if (signal.aborted) throw Error(reason);
+  const stopped = Promise.withResolvers<never>();
+  const stop = () => stopped.reject(Error(reason));
+  signal.addEventListener("abort", stop, { once: true });
+  try {
+    return await Promise.race([run(), stopped.promise]);
+  } finally {
+    signal.removeEventListener("abort", stop);
+  }
+}
+
 export function createComputer(mind: string, path?: string, log: (line: string) => void = () => {}) {
   if (!path) return { target: new Computer() };
   if (!isAbsolute(path)) throw Error("Expected an absolute computer provider path");
@@ -115,6 +127,81 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
   const check = () => {
     if (signal.aborted) throw Error("Computer disconnected");
   };
+  async function currentStatus() {
+    check();
+    const local = await provider;
+    check();
+    const current = local ? project(await local.health()) : { ...presence, capabilities: [] };
+    check();
+    return current;
+  }
+  async function acquire(input: unknown) {
+    const selected = v.safeParse(selection, input);
+    if (!selected.success) return { error: "closed" };
+    const { ports } = selected.output;
+    const local = await provider;
+    if (!local || new Set(ports).size !== ports.length) return { error: "closed" };
+    const initial = await currentStatus();
+    check();
+    if (!ports.every((key) => initial.capabilities.includes(key))) return { error: "closed" };
+    const result = await local.retain({ ports: [...ports] });
+    if (!("gadget" in result)) return { error: "closed" };
+    const { gadget } = result;
+    const lifetime = new AbortController();
+    const grant = gadget.signal;
+    const close = async () => {
+      if (!handles.delete(close)) return;
+      lifetime.abort();
+      grant?.removeEventListener("abort", dispose);
+      await gadget.close();
+    };
+    const dispose = () => void close().catch(() => {});
+    handles.add(close);
+    const active = () => {
+      check();
+      if (lifetime.signal.aborted || grant?.aborted) throw Error("Computer handle closed");
+    };
+    const health = async () => {
+      active();
+      const current = await currentStatus();
+      active();
+      const retained = project(await gadget.health(), ports);
+      active();
+      if (!ports.every((key) => current.capabilities.includes(key) && retained.capabilities.includes(key))) {
+        dispose();
+        throw Error("Computer capability revoked");
+      }
+      return retained;
+    };
+    try {
+      grant?.addEventListener("abort", dispose, { once: true });
+      const methods: Record<string, unknown> = { health, close };
+      await untilStopped(lifetime.signal, health);
+      active();
+      for (const key of ports) {
+        const port = gadget[key];
+        if (!port) throw Error(`Missing computer capability ${key}`);
+        methods[key] = typeof port === "function" ? port.bind(gadget) : port;
+      }
+      const target = rpcTargetOf(methods, async (key, call) => {
+        if (key === "close") return close();
+        active();
+        return untilStopped(lifetime.signal, async () => {
+          // A local provider with immediate revocation needs no health round trip per packet.
+          if (!grant && key !== "health") await health();
+          active();
+          const answer = await call();
+          active();
+          return answer;
+        });
+      });
+      Object.defineProperty(target, Symbol.dispose, { value: dispose });
+      return { gadget: target };
+    } catch (error) {
+      dispose();
+      throw error;
+    }
+  }
   class Configured extends Computer {
     override describe() {
       return {
@@ -126,87 +213,11 @@ interface Actor extends Provider {
 }`,
       };
     }
-    override async health() {
-      check();
-      const local = await provider;
-      check();
-      const current = local ? project(await local.health()) : { ...presence, capabilities: [] };
-      check();
-      return current;
+    override health() {
+      return untilStopped(signal, currentStatus, "Computer disconnected");
     }
-    async retain(input: unknown) {
-      const selected = v.safeParse(selection, input);
-      if (!selected.success) return { error: "closed" };
-      const { ports } = selected.output;
-      const local = await provider;
-      if (!local || new Set(ports).size !== ports.length) return { error: "closed" };
-      const initial = await this.health();
-      check();
-      if (!ports.every((key) => initial.capabilities.includes(key))) return { error: "closed" };
-      const result = await local.retain({ ports: [...ports] });
-      if (!("gadget" in result)) return { error: "closed" };
-      const { gadget } = result;
-      const lifetime = new AbortController();
-      const close = async () => {
-        if (!handles.delete(close)) return;
-        lifetime.abort();
-        gadget.signal?.removeEventListener("abort", dispose);
-        await gadget.close();
-      };
-      const dispose = () => void close().catch(() => {});
-      handles.add(close);
-      const active = () => {
-        check();
-        if (lifetime.signal.aborted || gadget.signal?.aborted) throw Error("Computer handle closed");
-      };
-      const health = async () => {
-        active();
-        const current = await this.health();
-        active();
-        const retained = project(await gadget.health(), ports);
-        active();
-        if (!ports.every((key) => current.capabilities.includes(key) && retained.capabilities.includes(key))) {
-          dispose();
-          throw Error("Computer capability revoked");
-        }
-        return retained;
-      };
-      try {
-        gadget.signal?.addEventListener("abort", dispose, { once: true });
-        const methods: Record<string, unknown> = { health, close };
-        await health();
-        active();
-        for (const key of ports) {
-          const port = gadget[key];
-          if (!port) throw Error(`Missing computer capability ${key}`);
-          methods[key] = typeof port === "function" ? port.bind(gadget) : port;
-        }
-        const target = rpcTargetOf(methods, async (key, call) => {
-          if (key === "close") return close();
-          active();
-          const stopped = Promise.withResolvers<never>();
-          const stop = () => stopped.reject(Error("Computer handle closed"));
-          lifetime.signal.addEventListener("abort", stop, { once: true });
-          try {
-            const run = async () => {
-              // A local provider with immediate revocation needs no health round trip per packet.
-              if (!gadget.signal && key !== "health") await health();
-              active();
-              const answer = await call();
-              active();
-              return answer;
-            };
-            return await Promise.race([run(), stopped.promise]);
-          } finally {
-            lifetime.signal.removeEventListener("abort", stop);
-          }
-        });
-        Object.defineProperty(target, Symbol.dispose, { value: dispose });
-        return { gadget: target };
-      } catch (error) {
-        await close();
-        throw error;
-      }
+    retain(input: unknown) {
+      return untilStopped(signal, () => acquire(input), "Computer disconnected");
     }
   }
   return {

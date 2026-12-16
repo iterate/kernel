@@ -25,7 +25,7 @@ const Provider = v.strictObject({
   env: Service.entries.env,
 });
 const Manifest = v.strictObject({
-  device: v.optional(v.pipe(v.string(), v.regex(NAME))),
+  gadget: v.optional(v.pipe(v.string(), v.regex(NAME))),
   minds: v.record(
     label,
     v.strictObject({
@@ -42,7 +42,14 @@ const Manifest = v.strictObject({
 
 export function readHost(path = HOST_PATH) {
   if (!existsSync(path)) throw new Error(`Create ${path} with at least one mind before installing.`);
-  const config = v.parse(Manifest, JSON.parse(readFileSync(path, "utf8")));
+  // Normalize saved manifests in memory. Never rewrite a person's config on
+  // inspection or allow two names for the same host in one manifest.
+  const saved: unknown = JSON.parse(readFileSync(path, "utf8"));
+  if (saved && typeof saved === "object" && "device" in saved && !("gadget" in saved)) {
+    Object.assign(saved, { gadget: saved.device });
+    Reflect.deleteProperty(saved, "device");
+  }
+  const config = v.parse(Manifest, saved);
   const stores = new Map<string, string>();
   const addresses = new Map<string, string>();
   const computers = new Set<string>();
@@ -70,7 +77,7 @@ export function readHost(path = HOST_PATH) {
   const environment = (values?: Record<string, string>) => ({
     ...values,
     ITERATE_DAEMON_FILE: DAEMON_FILE,
-    ...(config.device && { ITERATE_DEVICE: config.device }),
+    ...(config.gadget && { ITERATE_GADGET: config.gadget }),
   });
   const services: Record<string, v.InferOutput<typeof Service>> = {};
   const lends = new Set<string>();
@@ -138,7 +145,7 @@ export async function runHost(version: string) {
       if (!config.computers.has(address)) return;
       const session = readSession(mindApiUrlOf(address), config.stores.get(address));
       // Older CLI sessions omit the default iterate scope. The authenticated root
-      // still decides whether this session may provide a device.
+      // still decides whether this session may provide a gadget.
       if (!session || (session.scope !== undefined && session.scope !== "iterate")) return;
       return computerName(STATE, address);
     },

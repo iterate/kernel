@@ -3,7 +3,7 @@ import * as v from "valibot";
 import { AccountFacts } from "./account-facts.ts";
 import { isOwner } from "./config.ts";
 import { cookieClaimsOf, cookieOf, newSessionId, sessionCookie, userAgentOf } from "./cookies.ts";
-import { sha256Hex } from "./device/protocol.ts";
+import { sha256Hex } from "./gadget/protocol.ts";
 import { configOf, type Env, explicitFirstPasskeyNext, issuerOf, homepageOf } from "./env.ts";
 import { outsiderKeysRevoked, outsiderKeysRevokedFacts } from "./keys-pages.ts";
 import { isMember } from "./members.ts";

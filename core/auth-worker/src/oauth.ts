@@ -1,4 +1,4 @@
-import { gadgetPhotos, type GadgetPhoto } from "./device/catalog.ts";
+import { gadgetPhotos, type GadgetPhoto } from "./gadget/catalog.ts";
 import {
   GrantType,
   OAuthAuthorizationServer,
@@ -16,8 +16,8 @@ import type { TokenIdentity } from "iterate/workers";
 import * as v from "valibot";
 import { AccountFacts } from "./account-facts.ts";
 import { appOf } from "./asking-app.ts";
-import { admitted, TOO_MANY } from "./device/limits.ts";
-import { CALLBACK_PATH as DEVICE_CALLBACK_PATH } from "./device/protocol.ts";
+import { admitted, TOO_MANY } from "./gadget/limits.ts";
+import { CALLBACK_PATH as GADGET_CALLBACK_PATH } from "./gadget/protocol.ts";
 import { isBlocked } from "./blocked.ts";
 import type { Reach } from "./cookies.ts";
 import { tokenAudiencesOf } from "./config.ts";
@@ -520,9 +520,9 @@ export type SignIn = {
   resource?: string;
   redirectUri?: string;
   goesTo?: string;
-  device: boolean;
+  gadget: boolean;
   scopes: string[];
-  deviceModel?: string;
+  gadgetModel?: string;
   logoUri?: string;
   clientDomain?: string;
   createdAt: number;
@@ -537,6 +537,7 @@ export const SignInMetadata = v.object({
   method: v.fallback(v.optional(SignInMethod), undefined),
   resource: v.optional(v.string()),
   logoUri: v.optional(v.string()),
+  // Persisted with the grant so existing sign-ins keep their catalogue association.
   deviceModel: v.optional(v.string()),
   until: v.optional(v.number()),
 });
@@ -547,7 +548,7 @@ export type ClientWithAccess = {
   name: string;
   redirectUri?: string;
   goesTo?: string;
-  device: boolean;
+  gadget: boolean;
   logoUri?: string;
   clientDomain?: string;
   signIns: SignIn[];
@@ -571,7 +572,7 @@ export async function sessionsByClientOf(
       name: signIn.clientName,
       redirectUri: signIn.redirectUri,
       goesTo: signIn.goesTo,
-      device: signIn.device,
+      gadget: signIn.gadget,
       logoUri: signIn.logoUri,
       clientDomain: signIn.clientDomain,
       signIns: [signIn],
@@ -581,8 +582,8 @@ export async function sessionsByClientOf(
   const list = [...clients.values()];
   await Promise.all(list.map(async (client) => {
     // A shared installer can sign in different boards under one client.
-    const model = client.signIns[0]?.deviceModel;
-    if (client.signIns.some((signIn) => signIn.deviceModel !== model)) return;
+    const model = client.signIns[0]?.gadgetModel;
+    if (client.signIns.some((signIn) => signIn.gadgetModel !== model)) return;
     const image = await photo({ ...client, model });
     if (image) client.gadgetPhoto = image;
   }));
@@ -638,10 +639,10 @@ async function signInsOf(env: Env, userId: string, reach: Reach): Promise<SignIn
         goesTo: URL.canParse(grant.redirectUri || "")
           ? new URL(grant.redirectUri!).host
           : undefined,
-        device: grant.redirectUri === `${issuerOf(env)}${DEVICE_CALLBACK_PATH}`,
+        gadget: grant.redirectUri === `${issuerOf(env)}${GADGET_CALLBACK_PATH}`,
         scopes: grant.scope,
         logoUri: metadata?.logoUri,
-        deviceModel: metadata?.deviceModel,
+        gadgetModel: metadata?.deviceModel,
         // as the library says it on the consent page: a client ID that is a document or origin on a domain
         clientDomain: /^https:\/\/[^/]+\/./.test(grant.clientId)
           ? new URL(grant.clientId).hostname

@@ -21,8 +21,8 @@ import {
   writeSession,
   type StoredSession,
 } from "./config.ts";
-import { loginFlowFor, type LoginFlow } from "./device-login/flow.ts";
-import { deviceLogin, showsColors } from "./device-login/index.ts";
+import { loginFlowFor, type LoginFlow } from "./code-login/flow.ts";
+import { codeLogin, showsColors } from "./code-login/index.ts";
 import { oauthLogin, refreshOAuthSession } from "./oauth.ts";
 import { openPageCommand } from "./open-page.ts";
 import {
@@ -67,14 +67,14 @@ export async function discoveredMind(address: string): Promise<DiscoveredMind> {
   return found;
 }
 
-/** How a sign-in reaches the person: the flow (cli/device-login/flow.ts `loginFlowFor` when not
+/** How a sign-in reaches the person: the flow (cli/code-login/flow.ts `loginFlowFor` when not
  *  given), where its lines go, and how a browser opens the authorization URL. */
 export type SignInOptions = {
   flow?: LoginFlow;
   print?: (line: string) => void;
   openBrowser?: (url: URL) => void | Promise<void>;
-  /** A page that leads to the issuer's own page (cli/oauth.ts `oauthLogin`, cli/device-login
-   *  `deviceLogin`): a new mind's first sign-in, which adds the owner's first passkey on the way. */
+  /** A page that leads to the issuer's own page (cli/oauth.ts `oauthLogin`, cli/code-login
+   *  `codeLogin`): a new mind's first sign-in, which adds the owner's first passkey on the way. */
   through?: (issuerPage: string) => string;
   /** The browser flow: where the browser goes on after the sign-in, and how long it may take. */
   then?: string;
@@ -94,10 +94,10 @@ export async function signInToMind(
   const device = flow === "device" && Boolean(mind.endpoints.deviceAuthorization);
   print(`Signing in to ${mind.address} at ${new URL(mind.issuer).host}...`);
   const session = device
-    ? await deviceLogin({
+    ? await codeLogin({
         mind,
         resource,
-        deviceName: `iterate CLI on ${hostname()}`,
+        clientName: `iterate CLI on ${hostname()}`,
         print,
         colors: showsColors(process.stderr.isTTY, process.env),
         screen: process.stderr,

@@ -2,7 +2,7 @@ import { challengeOf, statementText } from "iterate/signed";
 import * as v from "valibot";
 import { AccountFacts } from "./account-facts.ts";
 import { sessionCookie } from "./cookies.ts";
-import { clientOf, TOO_MANY } from "./device/limits.ts";
+import { clientOf, TOO_MANY } from "./gadget/limits.ts";
 import { configOf, type Env, homeOf, issuerOf } from "./env.ts";
 import { honouredNext } from "./key-rules.ts";
 import { verifiedStatement } from "./keys.ts";

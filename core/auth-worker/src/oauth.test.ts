@@ -4,7 +4,7 @@ import { expect, test, vi } from "vitest";
 import * as v from "valibot";
 import { authorizeResponse } from "./authorize.ts";
 import { cookieOf } from "./cookies.ts";
-import { CALLBACK_PATH as DEVICE_CALLBACK_PATH } from "./device/protocol.ts";
+import { CALLBACK_PATH as GADGET_CALLBACK_PATH } from "./gadget/protocol.ts";
 import type { Env } from "./env.ts";
 import {
   AUTHORIZE_ENDPOINT,
@@ -136,7 +136,7 @@ test("a code for a mind hostname is taken only when the token request names the 
 // `grantRefusal`). What it is to the stack is its address's membership, asked at every use.
 test("a grant acts as a member while its address is a member's", async () => {
   const stack = stackOf();
-  expect(await standingIn(stack, await granted(stack, owner, "device"))).toEqual({
+  expect(await standingIn(stack, await granted(stack, owner, "gadget"))).toEqual({
     host: expect.objectContaining({ member: true }),
     api: expect.objectContaining({ member: true }),
     refreshed: 200,
@@ -253,13 +253,13 @@ function stackOf(config: Parameters<typeof configVars>[0] = {}, kv = new Map<str
 }
 
 /** A grant of `resource` with `props`, for a client that may refresh, and the token endpoint's
- *  answer for its code. A device's client is the one ./device/start.ts registers: its one
- *  redirect is the device callback. */
+ *  answer for its code. A gadget's client is the one ./gadget/start.ts registers: its one
+ *  redirect is the gadget callback. */
 async function exchanged(
   stack: Env,
   resource: string,
   props: GrantProps,
-  client: "app" | "device" = "app",
+  client: "app" | "gadget" = "app",
   /** The token endpoint that takes the code: the stack's own, or another server's on its store. */
   tokenEndpoint: (request: Request) => Promise<Response> = (request) =>
     tokenEndpointResponse(stack, request, ctx),
@@ -267,7 +267,7 @@ async function exchanged(
   const hostResource = resource === API ? null : resource;
   const helpers = oauthHelpers(stack, hostResource);
   const redirectUri =
-    client === "device" ? `${ISSUER}${DEVICE_CALLBACK_PATH}` : "http://127.0.0.1:7777/callback";
+    client === "gadget" ? `${ISSUER}${GADGET_CALLBACK_PATH}` : "http://127.0.0.1:7777/callback";
   const { clientId } = await helpers.createClient({
     redirectUris: [redirectUri],
     tokenEndpointAuthMethod: "none",
@@ -308,7 +308,7 @@ async function exchanged(
 
 /** Grants of `props` for a mind hostname, by the app's client, and for the API, by `client`, with
  *  their tokens. `api` is null when the stack refused the API grant's code. */
-async function granted(stack: Env, props: GrantProps, client: "app" | "device") {
+async function granted(stack: Env, props: GrantProps, client: "app" | "gadget") {
   const host = await exchanged(stack, HOST, props);
   const api = await exchanged(stack, API, props, client);
   return {

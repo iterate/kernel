@@ -1,6 +1,6 @@
 import { isCodingAgent } from "../coding-agent.ts";
 
-/** `browser`: the loopback login (oauth.ts `oauthLogin`); `device`: index.ts `deviceLogin`. */
+/** `browser`: the loopback login (oauth.ts `oauthLogin`); `device`: index.ts `codeLogin`. */
 export type LoginFlow = "browser" | "device";
 
 /** The flow for this process (README "Login without a browser"). A coding agent gets the device

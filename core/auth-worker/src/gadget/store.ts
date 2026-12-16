@@ -1,7 +1,7 @@
 import * as v from "valibot";
 import { RequestedFrom, sha256Hex } from "./protocol.ts";
 
-export const DeviceRequest = v.object({
+export const GadgetRequest = v.object({
   // pending → confirmed → approved → redeemed, or → ended with the error its next poll answers
   status: v.picklist(["pending", "confirmed", "approved", "redeemed", "ended"]),
   clientId: v.string(),
@@ -26,20 +26,20 @@ export const DeviceRequest = v.object({
     }),
   ),
 });
-export type DeviceRequest = v.InferOutput<typeof DeviceRequest>;
+export type GadgetRequest = v.InferOutput<typeof GadgetRequest>;
 
 // A row outlives its code, so a late poll reads `expired_token`. KV refuses an expiry under 60 s away.
 const ROW_GRACE_SECONDS = 60;
-const expirationOf = (request: DeviceRequest) =>
+const expirationOf = (request: GadgetRequest) =>
   Math.max(
     Math.ceil(request.expiresAt / 1000) + ROW_GRACE_SECONDS,
     Math.ceil(Date.now() / 1000) + ROW_GRACE_SECONDS,
   );
 
-export function deviceStore(kv: KVNamespace) {
+export function gadgetStore(kv: KVNamespace) {
   const userKey = async (userCode: string) => `device-user:${await sha256Hex(userCode)}`;
   const store = {
-    async start(key: string, userCode: string, request: DeviceRequest) {
+    async start(key: string, userCode: string, request: GadgetRequest) {
       const byUser = await userKey(userCode);
       if (await kv.get(byUser)) return false;
       await store.put(key, request);
@@ -47,9 +47,9 @@ export function deviceStore(kv: KVNamespace) {
       return true;
     },
 
-    async byKey(key: string): Promise<DeviceRequest | null> {
+    async byKey(key: string): Promise<GadgetRequest | null> {
       const value = await kv.get(`device:${key}`);
-      return value ? v.parse(DeviceRequest, JSON.parse(value)) : null;
+      return value ? v.parse(GadgetRequest, JSON.parse(value)) : null;
     },
 
     async byUserCode(userCode: string) {
@@ -58,7 +58,7 @@ export function deviceStore(kv: KVNamespace) {
       return key && request ? { key, request } : null;
     },
 
-    async put(key: string, request: DeviceRequest) {
+    async put(key: string, request: GadgetRequest) {
       await kv.put(`device:${key}`, JSON.stringify(request), {
         expiration: expirationOf(request),
       });

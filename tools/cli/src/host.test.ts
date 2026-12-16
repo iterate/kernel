@@ -27,6 +27,14 @@ test("the manifest is an offline allowlist, with no shell or implicit fallback",
     const provider = { provide: "/local dir/bridge.mjs", name: "bridge", mind: "home", context: "/test" };
     const host = parse({ services: { a: provider, b: { ...provider, context: "/" } } });
     expect(host.computers).toEqual(new Set(host.stores.keys()));
+    const spec = { services: { a: provider } };
+    const upgraded = parse({ ...spec, device: "desk" });
+    const current = parse({ ...spec, gadget: "desk" });
+    expect(upgraded.services).toEqual(current.services);
+    expect(current.services.a!.env).toMatchObject({ ITERATE_GADGET: "desk" });
+    expect(current.services.a!.env).not.toHaveProperty("ITERATE_DEVICE");
+    expect(upgraded.stores).toEqual(current.stores);
+    expect(() => parse({ gadget: "desk", device: "other" })).toThrow();
     const privateHome = parse({
       minds: { ...options.minds, home: { ...options.minds.home, announceComputer: false } },
     });
@@ -106,7 +114,45 @@ test("a late retain cannot outlive the connection that requested it", async () =
     await vi.waitFor(() => expect(existsSync(entered)).toBe(true));
     computer.revoke?.();
     await expect(pending).rejects.toThrow(/disconnected/);
-    expect(existsSync(closed)).toBe(true);
+    await vi.waitFor(() => expect(existsSync(closed)).toBe(true));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test.each(["retain", "health", "refusal"])("cancelled or failed %s closes the grant once", async stage => {
+  const dir = mkdtempSync(join(tmpdir(), "computer-"));
+  const path = join(dir, "grant.mjs");
+  try {
+    writeFileSync(path, `
+      export const entered = Promise.withResolvers();
+      export const waiting = Promise.withResolvers();
+      export let closed = 0;
+      const health = () => ({ mounted: true, capabilities: ["lights"] });
+      const wait = () => { entered.resolve(); return waiting.promise; };
+      export default () => ({
+        health,
+        async retain() {
+          if ("${stage}" === "retain") await wait();
+          return { gadget: { health: wait, close() { closed++; } } };
+        }
+      });
+    `);
+    const fixture = await import(pathToFileURL(path).href);
+    const computer = createComputer("iterate.example", path);
+    if (!("retain" in computer.target)) throw Error("Missing local provider");
+    const pending = computer.target.retain({ ports: ["lights"] });
+    await fixture.entered.promise;
+    if (stage === "refusal") {
+      fixture.waiting.reject(Error("No access"));
+      await expect(pending).rejects.toThrow("No access");
+      computer.revoke?.();
+    } else {
+      computer.revoke?.();
+      await expect(pending).rejects.toThrow(/disconnected/);
+      fixture.waiting.resolve();
+    }
+    await vi.waitFor(() => expect(fixture.closed).toBe(1));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

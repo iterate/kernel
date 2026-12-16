@@ -4,7 +4,7 @@
 // mind this is how the dev account's operator enters, as on any other mind.
 import { mindApiUrlOf, mindMcpUrlOf } from "iterate/mind-api";
 import { expect, test } from "vitest";
-import { sha256Hex } from "./device/protocol.ts";
+import { sha256Hex } from "./gadget/protocol.ts";
 import { authResponse } from "./http.ts";
 import { INSTALLER_END_PATH } from "./installer.ts";
 import { sqliteStack } from "./test-support/index.ts";

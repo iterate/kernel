@@ -1,4 +1,4 @@
-import { gadgetPhotos } from "./device/catalog.ts";
+import { gadgetPhotos } from "./gadget/catalog.ts";
 import {
   type AuthRequest,
   AuthorizationError,
@@ -40,10 +40,10 @@ import { isMemberSession } from "./members.ts";
 import { mindMarkOf } from "./mind-mark.ts";
 import { CHOICE_FIELD, chooserPage, consentPage, errorPage, notMemberPage } from "./pages.ts";
 import { signInHref } from "./sign-in.ts";
-import { TOO_MANY } from "./device/limits.ts";
+import { TOO_MANY } from "./gadget/limits.ts";
 import { mindPersonName, mindSignInHref } from "./mind-sign-in.ts";
-import { CALLBACK_PATH as DEVICE_CALLBACK_PATH } from "./device/protocol.ts";
-import { deviceStore } from "./device/store.ts";
+import { CALLBACK_PATH as GADGET_CALLBACK_PATH } from "./gadget/protocol.ts";
+import { gadgetStore } from "./gadget/store.ts";
 
 export async function authorizeResponse(env: Env, request: Request) {
   const answer = await authorizeAnswer(env, request);
@@ -268,20 +268,20 @@ async function describe(env: Env, request: Request, choice?: Choice) {
   }
   // describe first: a failed lookup leaves nothing in KV
   const details = await helpers.describeConsent(authRequest);
-  const device =
-    authRequest.redirectUri === issuerOf(env) + DEVICE_CALLBACK_PATH &&
+  const gadget =
+    authRequest.redirectUri === issuerOf(env) + GADGET_CALLBACK_PATH &&
     authRequest.state === authRequest.codeChallenge &&
     /^[A-Za-z0-9_-]{43}$/.test(authRequest.state)
-      ? await deviceStore(env.OAUTH_KV).byKey(authRequest.state)
+      ? await gadgetStore(env.OAUTH_KV).byKey(authRequest.state)
       : null;
-  const confirmed = device?.status === "confirmed" && device.clientId === authRequest.clientId &&
-    device.confirmedBy === session.userId && !device.letIn;
+  const confirmed = gadget?.status === "confirmed" && gadget.clientId === authRequest.clientId &&
+    gadget.confirmedBy === session.userId && !gadget.letIn;
   const gadgetPhoto = !details.clientDomain || confirmed
     ? await gadgetPhotos(env)({
         name: details.clientName,
-        device: confirmed,
-        model: confirmed ? device.model : undefined,
-        logoUri: confirmed ? device.logoUri : details.logoUri,
+        gadget: confirmed,
+        model: confirmed ? gadget.model : undefined,
+        logoUri: confirmed ? gadget.logoUri : details.logoUri,
       })
     : undefined;
   const consent = await helpers.beginConsent(authRequest);
@@ -541,12 +541,12 @@ async function complete(
   client?: AskingClient,
 ) {
   const clientName = client?.clientName;
-  // a device's request: its code goes to this stack's own device callback
-  const device =
-    authRequest.redirectUri === `${issuerOf(env)}${DEVICE_CALLBACK_PATH}`
-      ? await deviceStore(env.OAUTH_KV).byKey(authRequest.state)
+  // a gadget's request: its code goes to this stack's own gadget callback
+  const gadget =
+    authRequest.redirectUri === `${issuerOf(env)}${GADGET_CALLBACK_PATH}`
+      ? await gadgetStore(env.OAUTH_KV).byKey(authRequest.state)
       : null;
-  const letIn = device?.letIn;
+  const letIn = gadget?.letIn;
   // a mind's grant names the client mind, read again as the grant is made
   const mindScope = mindScopeOf(authRequest.scope);
   const clientMind = mindScope ? await mindOfClient(authRequest.clientId) : null;
@@ -584,7 +584,7 @@ async function complete(
       method: session.method,
       resource: authRequest.resource,
       logoUri: client?.logoUri,
-      ...(device?.clientId === authRequest.clientId && device?.model && { deviceModel: device.model }),
+      ...(gadget?.clientId === authRequest.clientId && gadget?.model && { deviceModel: gadget.model }),
       until: props.deadline,
     } satisfies SignInMetadata,
     scope: authRequest.scope,

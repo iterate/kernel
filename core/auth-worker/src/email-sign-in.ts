@@ -13,8 +13,8 @@ import {
 import { isBlocked } from "./blocked.ts";
 import { isOwner } from "./config.ts";
 import { emailSessionCookie, MIND_FORM_PATH, sessionsOverRemoved } from "./cookies.ts";
-import { sha256Hex } from "./device/protocol.ts";
-import { clientOf, TOO_MANY } from "./device/limits.ts";
+import { sha256Hex } from "./gadget/protocol.ts";
+import { clientOf, TOO_MANY } from "./gadget/limits.ts";
 import { passkeysOf } from "./enrolment.ts";
 import { configOf, type Env, homeOf, issuerOf } from "./env.ts";
 import { honouredNext } from "./key-rules.ts";

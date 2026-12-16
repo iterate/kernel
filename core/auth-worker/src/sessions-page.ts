@@ -173,7 +173,7 @@ function browserItem(browser: SessionRow, current: string, now: number): string 
   const here = browser.id === current;
   const { browser: kind, system } = parsedAgent(browser.userAgent);
   const name = formatBrowser(kind, system);
-  const iconKey = kind?.key || system?.device || "unknown";
+  const iconKey = kind?.key || system?.formFactor || "unknown";
   const method = browser.byAccess
     ? "Cloudflare Access"
     : browser.method === "passkey"
@@ -218,7 +218,7 @@ function browserActivityOf(browser: SessionRow, here: boolean, now: number): str
 }
 
 type BrowserKey = "edge" | "opera" | "samsung" | "firefox" | "chrome" | "safari";
-type DeviceKind = "phone" | "tablet";
+type FormFactor = "phone" | "tablet";
 
 function parsedAgent(userAgent: string) {
   const browser = BROWSERS.find(({ pattern }) => pattern.test(userAgent));
@@ -235,10 +235,10 @@ const BROWSERS: { pattern: RegExp; key: BrowserKey; name: string }[] = [
   { pattern: /\bVersion\/[\d.]+.*\bSafari\//, key: "safari", name: "Safari" },
 ];
 
-const SYSTEMS: { pattern: RegExp; name: string; device?: DeviceKind }[] = [
-  { pattern: /\biPhone\b/, name: "iPhone", device: "phone" },
-  { pattern: /\biPad\b/, name: "iPad", device: "tablet" },
-  { pattern: /\bAndroid\b/, name: "Android", device: "phone" },
+const SYSTEMS: { pattern: RegExp; name: string; formFactor?: FormFactor }[] = [
+  { pattern: /\biPhone\b/, name: "iPhone", formFactor: "phone" },
+  { pattern: /\biPad\b/, name: "iPad", formFactor: "tablet" },
+  { pattern: /\bAndroid\b/, name: "Android", formFactor: "phone" },
   { pattern: /\bCrOS\b/, name: "ChromeOS" },
   { pattern: /\bWindows\b/, name: "Windows" },
   { pattern: /\bMac OS X\b|\bMacintosh\b/, name: "macOS" },
@@ -246,7 +246,7 @@ const SYSTEMS: { pattern: RegExp; name: string; device?: DeviceKind }[] = [
 ];
 
 // Inline SVGs because the page's CSP allows no outside image (`pages.ts`).
-const BROWSER_SVGS: Record<BrowserKey | DeviceKind | "unknown", string> = {
+const BROWSER_SVGS: Record<BrowserKey | FormFactor | "unknown", string> = {
   chrome: CHROME_SVG,
   safari: `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="12" r="10" fill="#006CFF"/><path stroke="#fff" stroke-opacity=".55" stroke-width="1.25" stroke-linecap="round" d="M12 3.5v1.6M12 18.9v1.6M3.5 12h1.6M18.9 12h1.6"/><polygon fill="#FF453A" points="17.3,6.7 13.5,13.5 10.5,10.5"/><polygon fill="#fff" points="6.7,17.3 10.5,10.5 13.5,13.5"/></svg>`,
   firefox: `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><circle cx="12.2" cy="12.6" r="5.8" fill="#7542E5"/><path fill="#FF7139" d="M19.6 6.2A9.8 9.8 0 0 0 14.8 3c.5 1.1.6 2.3.2 3.4a4.2 4.2 0 0 0-3.3-1.6c-2.3 0-4.2 1.8-4.3 4.1-1-.4-1.8-1.2-2.1-2.2A9.9 9.9 0 0 0 2.2 13c0 5.4 4.4 9.5 9.8 9.5s9.8-4.3 9.8-9.7c0-2.4-.8-4.7-2.2-6.6m-7.4 11.4a4.3 4.3 0 0 1-4.3-4.3c0-1.6.9-3 2.3-3.7-.2 1.5.7 2.9 2.2 3.2 1.2.3 2.5-.3 3.1-1.4.7 1.1.8 2.5.2 3.7a4 4 0 0 1-3.5 2.5"/><path fill="#FFBD4F" d="M19.6 6.2c-1-1.3-2.5-2.4-4.8-3.2.5 1.1.6 2.3.2 3.4 1.5.3 2.8 1.3 3.4 2.8.4 1 .5 2.2.2 3.3 1.4-2 .9-4.6-1-6.3z"/></svg>`,

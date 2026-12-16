@@ -64,7 +64,7 @@ test("removing a lost passkey with make-link removes keys, ends access, and imme
   });
   expect(page).toContain("Sign-in link for member@example.org");
   expect(page).toContain(
-    "member@example.org has no keys now, and is signed out of every app and device.",
+    "member@example.org has no keys now, and is signed out of every app and gadget.",
   );
   expect(page).toContain('data-copy="https://iterate.example.com/keys/first#');
   expect(page).toContain(">Copy link</button>");

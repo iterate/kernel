@@ -8,16 +8,16 @@ import { pollUntilAnswered, type PollAnswer } from "./poll.ts";
 import { terminalQrCode, type TerminalScreen } from "./qr.ts";
 
 /** Sign in to `mind`'s issuer from a browser on any device, for `resource`: the person opens the
- *  printed page, checks the code, and approves. `deviceName` is the registration's `client_name`,
+ *  printed page, checks the code, and approves. `clientName` is the registration's `client_name`,
  *  which that page shows. `print` writes a line for the person, or the agent that relays it;
  *  `colors` says whether the person sees its colors (`showsColors`), and `screen` how large their
  *  terminal is: a QR code that does not fit it is left out, and the link stands alone. `through`
  *  makes the page to print from the approval page with its code filled in: a page that leads
  *  there (a new mind's first sign-in, which adds the owner's first passkey on the way). */
-export async function deviceLogin(input: {
+export async function codeLogin(input: {
   mind: DiscoveredMind;
   resource: string;
-  deviceName: string;
+  clientName: string;
   print: (line: string) => void;
   colors: boolean;
   screen?: TerminalScreen;
@@ -29,11 +29,11 @@ export async function deviceLogin(input: {
     throw new Error(`${new URL(issuer).host} does not offer the device sign-in.`);
   const as = authorizationServerOf(mind);
   const client = await registerClient(mind, {
-    client_name: input.deviceName,
+    client_name: input.clientName,
     token_endpoint_auth_method: "none",
     grant_types: ["urn:ietf:params:oauth:grant-type:device_code", "refresh_token"],
   });
-  const device = await oauth.processDeviceAuthorizationResponse(
+  const challenge = await oauth.processDeviceAuthorizationResponse(
     as,
     client,
     await oauth.deviceAuthorizationRequest(
@@ -44,14 +44,14 @@ export async function deviceLogin(input: {
       requestOptions(issuer),
     ),
   );
-  const expiresInSeconds = Math.min(device.expires_in, 300);
+  const expiresInSeconds = Math.min(challenge.expires_in, 300);
   const waiting = `The code expires in ${Math.round(expiresInSeconds / 60)} minutes. Waiting for approval...`;
   // the page and the link on lines of their own, so a terminal or an agent's transcript copies them
-  const through = input.through?.(device.verification_uri_complete || device.verification_uri);
+  const through = input.through?.(challenge.verification_uri_complete || challenge.verification_uri);
   if (through) {
     input.print("\nTo sign in, open this page in a browser on any device:\n");
     input.print(`  ${through}\n`);
-    input.print(`It ends at the code:  ${device.user_code}\n`);
+    input.print(`It ends at the code:  ${challenge.user_code}\n`);
     const qrCode = terminalQrCode(through, input.colors, input.screen, ["", waiting]);
     if (qrCode) {
       input.print("Or scan this QR code. It opens the same page:\n");
@@ -59,12 +59,12 @@ export async function deviceLogin(input: {
     }
   } else {
     input.print("\nTo sign in, open this page in a browser on any device:\n");
-    input.print(`  ${device.verification_uri}\n`);
-    input.print(`and enter the code:  ${device.user_code}\n`);
+    input.print(`  ${challenge.verification_uri}\n`);
+    input.print(`and enter the code:  ${challenge.user_code}\n`);
   }
-  if (!through && device.verification_uri_complete) {
-    const link = `  ${device.verification_uri_complete}`;
-    const qrCode = terminalQrCode(device.verification_uri_complete, input.colors, input.screen, [
+  if (!through && challenge.verification_uri_complete) {
+    const link = `  ${challenge.verification_uri_complete}`;
+    const qrCode = terminalQrCode(challenge.verification_uri_complete, input.colors, input.screen, [
       "",
       link,
       "",
@@ -78,9 +78,9 @@ export async function deviceLogin(input: {
   }
   input.print(waiting);
   const answer = await pollUntilAnswered({
-    intervalSeconds: device.interval || 5,
+    intervalSeconds: challenge.interval || 5,
     deadline: Date.now() + expiresInSeconds * 1000,
-    poll: () => pollOnce(as, client, issuer, device.device_code, resource),
+    poll: () => pollOnce(as, client, issuer, challenge.device_code, resource),
     onRetry: (reason, waitMs) =>
       input.print(`Could not reach ${issuer} (${reason}); trying again in ${waitMs / 1000} s.`),
   });

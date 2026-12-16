@@ -75,7 +75,7 @@ import {
   withSessionsLock,
   writeSession,
 } from "./config.ts";
-import { loginFlowFor } from "./device-login/flow.ts";
+import { loginFlowFor } from "./code-login/flow.ts";
 import {
   IDENTITIES,
   identityMadeFor,
@@ -1248,7 +1248,7 @@ export const isInteractiveEnv = (env: NodeJS.ProcessEnv, isTTY: boolean) => {
 const interactive = () =>
   isInteractiveEnv(process.env, Boolean(process.stdin.isTTY && process.stdout.isTTY));
 
-/** How the CLI's own sign-in reaches the person from this process (device-login/flow.ts).
+/** How the CLI's own sign-in reaches the person from this process (code-login/flow.ts).
  *  "device" says that the person's browser may be on another computer than this terminal (over
  *  SSH, on Linux with no display): no page is opened here then, and a step whose page comes back
  *  to this computer's own loopback address says where to run it instead. */

@@ -1,4 +1,4 @@
-import type { GadgetPhoto } from "./device/catalog.ts";
+import type { GadgetPhoto } from "./gadget/catalog.ts";
 import { initialsOf, text } from "./util.ts";
 
 export const CHROME_SVG = `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path fill="#EA4335" d="M3.64 6.52A10 10 0 0 1 20.93 7.5H12A4.5 4.5 0 0 0 8.1 14.25Z"/><path fill="#FBBC05" d="M20.93 7.5A10 10 0 0 1 11.43 21.98L15.9 14.25A4.5 4.5 0 0 0 12 7.5Z"/><path fill="#34A853" d="M11.43 21.98A10 10 0 0 1 3.64 6.52L8.1 14.25A4.5 4.5 0 0 0 15.9 14.25Z"/><circle cx="12" cy="12" r="3.4" fill="#4285F4"/></svg>`;

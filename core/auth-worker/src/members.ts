@@ -4,7 +4,7 @@ import * as v from "valibot";
 import { base64url } from "iterate/signed";
 import { AccountFacts } from "./account-facts.ts";
 import { atMindsZone, isOwner, isOwnerByPattern } from "./config.ts";
-import { sha256Hex } from "./device/protocol.ts";
+import { sha256Hex } from "./gadget/protocol.ts";
 import {
   endSessions,
   GUEST_KEY_PREFIX,
@@ -380,7 +380,7 @@ async function removeKeys(
         : `${email} has no keys here.`,
     };
   const facts = new AccountFacts();
-  // what the lost device was given outlives its passkey: the apps, the CLI, a hostname's cookie
+  // what the lost gadget was given outlives its passkey: the apps, the CLI, a hostname's cookie
   await endAllOf(env, results[0]!.userId, facts);
   for (const key of results)
     facts.add(key.userId, {
@@ -394,18 +394,18 @@ async function removeKeys(
       const link = await issueMemberLink(env, actor, email, press, facts);
       return {
         facts,
-        notice: `${email} has no keys now, and is signed out of every app and device.`,
+        notice: `${email} has no keys now, and is signed out of every app and gadget.`,
         link,
       };
     }
     return {
       facts,
-      notice: `${email} has no keys now, and is signed out of every app and device. No sign-in link was made because ${email} is not a member.`,
+      notice: `${email} has no keys now, and is signed out of every app and gadget. No sign-in link was made because ${email} is not a member.`,
     };
   }
   return {
     facts,
-    notice: `${email} has no keys now, and is signed out of every app and device. Make a sign-in link for this member below when you are ready: it lets them add a new passkey. A code by email does not.`,
+    notice: `${email} has no keys now, and is signed out of every app and gadget. Make a sign-in link for this member below when you are ready: it lets them add a new passkey. A code by email does not.`,
   };
 }
 
@@ -468,7 +468,7 @@ async function block(
   return {
     facts,
     notice: byPattern
-      ? `${email} is blocked: it is no owner and no member now, its passkeys sign nobody in, and it is signed out of every app and device. It stays so while the block is there, whatever the owner email patterns say.`
+      ? `${email} is blocked: it is no owner and no member now, its passkeys sign nobody in, and it is signed out of every app and gadget. It stays so while the block is there, whatever the owner email patterns say.`
       : email.startsWith(GUEST_KEY_PREFIX)
         ? `The guest ${typed.trim()} is blocked, and is signed out of every app. A person who comes back as a new guest is a new guest: end the link they came by.`
         : `${email} is blocked: no sign-in code goes to it, and it is signed out of every app.`,
@@ -636,9 +636,9 @@ async function membersPage(
       }, to set up a passkey of their own.</p>
       ${
         owner
-          ? `<h2 id="access">Apps and devices with access</h2>
+          ? `<h2 id="access">Apps and gadgets with access</h2>
       <p>What each member let in, and what it reaches. Revoke one and it stops working at once. The member can let it in again.</p>
-      ${accessRows ? `<ul class="access-list">${accessRows}</ul>` : `<p class="muted">No app or device has access.</p>`}
+      ${accessRows ? `<ul class="access-list">${accessRows}</ul>` : `<p class="muted">No app or gadget has access.</p>`}
       <h2>A member lost a passkey</h2>
       <p>Removes the member's keys and signs them out everywhere. Leave the box ticked to make a new sign-in link in the same step.</p>
       <form method="post" action="${MEMBERS_PATH}" class="stack" data-signed="${MEMBER_KEYS_REMOVED}">

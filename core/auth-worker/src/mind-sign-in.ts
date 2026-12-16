@@ -29,7 +29,7 @@ import {
   mindSessionCookie,
   requestHashOf,
 } from "./cookies.ts";
-import { admitted, TOO_MANY } from "./device/limits.ts";
+import { admitted, TOO_MANY } from "./gadget/limits.ts";
 import { configOf, type Env, issuerOf } from "./env.ts";
 import { honouredNext } from "./key-rules.ts";
 import { mindSignerOf } from "./minds.ts";

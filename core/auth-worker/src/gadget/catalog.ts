@@ -3,7 +3,7 @@ import * as v from "valibot";
 import { configOf, type Env } from "../env.ts";
 import { textUpTo } from "../util.ts";
 
-// Only local catalogue art can decorate a self-registered client. A device's
+// Only local catalogue art can decorate a self-registered client. A gadget's
 // name, label, code and registration URL never leave the issuer in a lookup.
 const Model = v.object({
   id: v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9-]{0,79}$/)),
@@ -12,10 +12,10 @@ const Model = v.object({
   shortName: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(90))),
   image: v.pipe(v.string(), v.regex(/^\/device-images\/[a-z0-9_-]{1,90}\.(?:jpg|png|webp)$/)),
 });
-const Catalog = v.object({ version: v.literal(1), devices: v.pipe(v.array(Model), v.maxLength(256)) });
+const Catalog = v.object({ version: v.literal(1), gadgets: v.pipe(v.array(Model), v.maxLength(256)) });
 type Model = v.InferOutput<typeof Model>;
 export type GadgetPhoto = { href: string; origin: string };
-type Hint = { name: string; logoUri?: string; model?: string; device: boolean };
+type Hint = { name: string; logoUri?: string; model?: string; gadget: boolean };
 
 function originOf(env: Env) {
   const config = configOf(env);
@@ -30,10 +30,10 @@ export function localPhotoUri(env: Env, uri?: string) {
 }
 
 async function load(env: Env, origin: string): Promise<Model[]> {
-  const key = "device-catalog:" + origin;
+  const key = "gadget-catalog:" + origin;
   const cached = await env.OAUTH_KV.get(key);
-  if (cached) return v.parse(Catalog, JSON.parse(cached)).devices;
-  const response = await fetch(origin + "/devices/catalog.json", {
+  if (cached) return v.parse(Catalog, JSON.parse(cached)).gadgets;
+  const response = await fetch(origin + "/gadgets/catalog.json", {
     headers: { accept: "application/json" },
     redirect: "manual",
     signal: AbortSignal.timeout(2000),
@@ -43,7 +43,7 @@ async function load(env: Env, origin: string): Promise<Model[]> {
   if (!raw) return [];
   const catalog = v.parse(Catalog, JSON.parse(raw));
   await env.OAUTH_KV.put(key, JSON.stringify(catalog), { expirationTtl: 3600 }).catch(() => {});
-  return catalog.devices;
+  return catalog.gadgets;
 }
 
 // Older setups sent a catalogue name or radio name, sometimes preceded by
@@ -67,7 +67,7 @@ export function gadgetPhotos(env: Env) {
   const origin = originOf(env);
   let models: Promise<Model[]> | undefined;
   return async (hint: Hint): Promise<GadgetPhoto | undefined> => {
-    if (!origin || (!hint.device && !hint.logoUri)) return;
+    if (!origin || (!hint.gadget && !hint.logoUri)) return;
     if (hint.logoUri && !localPhotoUri(env, hint.logoUri)) return;
     models ??= load(env, origin).catch(() => []);
     const matching = (await models).filter((row) => {

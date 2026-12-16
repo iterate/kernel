@@ -1,6 +1,6 @@
 // A deploy takes every pager with no close event: a key that a row names and no pager holds at the
 // wake has the grace of a dropped pager, so a lender that re-dials in it keeps its rows.
-import { RpcStub } from "capnweb";
+import { RpcStub, RpcTarget } from "capnweb";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { SessionTeardown } from "../session.ts";
 import { lendRpcStubOverPager } from "./rpc-stub-relay.ts";
@@ -392,4 +392,29 @@ test("a binding crosses an RPC call as a live target, and close ends only its ow
   await expect(Promise.resolve(host.health())).rejects.toThrow("Registration ended");
   expect(await other.target.invoke([["health"]])).toBe("this registration");
   expect(invoke).toHaveBeenCalledTimes(2);
+});
+
+test("a retained target streams without re-entering the directory or pinning each call", async () => {
+  const { bind, attach, registrations, rpcStubs, pins } = directory();
+  const key = "itx.example";
+  attach(key);
+  const disposed = vi.fn();
+  class Stream extends RpcTarget {
+    read(index: number) { return index; }
+    [Symbol.dispose]() { disposed(); }
+  }
+  const invoke = vi.fn(async () => ({ gadget: new Stream() }));
+  rpcStubs.lendRpcStub({ rpcStubKey: key, registration: registrations.get(key)!.pager, stub: { invoke } as never });
+  using lease = new RpcStub(bind(key));
+  const host = lease.target as unknown as { retain(): Promise<{ gadget: RpcStub<Stream> }> };
+  const { gadget } = await host.retain();
+  for (let i = 0; i < 64; ++i) expect(await gadget.read(i)).toBe(i);
+  expect(invoke).toHaveBeenCalledOnce();
+  expect(pins.pinCallStarted).toHaveBeenCalledOnce();
+  expect(pins.pinCallEnded).toHaveBeenCalledOnce();
+  const done = lease.ended();
+  gadget[Symbol.dispose]();
+  await lease.close();
+  await done;
+  expect(disposed).toHaveBeenCalledOnce();
 });
