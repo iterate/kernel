@@ -63,6 +63,12 @@ export class ContextCatalog {
     this.#sql.exec(
       "CREATE INDEX IF NOT EXISTS context_catalog_active_at ON context_catalog (active_at DESC)",
     );
+    // Move the catalog index only. A conflicting key aborts the whole
+    // statement. Never replace one context with another or replay events.
+    this.#sql.exec(
+      `UPDATE context_catalog SET path = '/gadgets/live' || substr(path, length('/devices') + 1)
+       WHERE path = '/devices' OR path GLOB '/devices/*'`,
+    );
     this.#tableMade = true;
   }
 

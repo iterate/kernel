@@ -7,21 +7,33 @@ export function ancestorPathsOf(path: string): string[] {
 
 export type DurableObjectAddress = { path: string; name: string };
 
+// Preserve the storage identity of the entire lender subtree. Only physical
+// names and persisted context locations may enter through the old spelling.
+const storage = "/devices";
+const live = "/gadgets/live";
+const within = (root: string, path: string) => path === root || path.startsWith(root + "/");
+
+export function storedContextPath(path: string): string {
+  return within(storage, path) ? live + path.slice(storage.length) : path;
+}
+
+function address(path: string): DurableObjectAddress {
+  const canonical = resolveContextPath("/", path);
+  if (within(storage, canonical))
+    throw codedError("INVALID_CONTEXT", "Lent gadgets live under /gadgets/live");
+  const name = within(live, canonical) ? storage + canonical.slice(live.length) : canonical;
+  return { path: canonical, name };
+}
+
 export const DurableObjectNameCodec = {
+  address,
   stringify(path: string): string {
-    return resolveContextPath("/", path);
-  },
-  address(path: string): DurableObjectAddress {
-    const canonical = resolveContextPath("/", path);
-    return { path: canonical, name: canonical };
+    return address(path).name;
   },
   parse(name: string): DurableObjectAddress {
-    const address = DurableObjectNameCodec.address(name);
-    if (address.name !== name)
-      throw codedError(
-        "INVALID_CONTEXT",
-        `invalid context name ${JSON.stringify(name)}: a context's name is its canonical path, ${JSON.stringify(address.name)}`,
-      );
-    return address;
+    const decoded = address(storedContextPath(name));
+    if (decoded.name !== name)
+      throw codedError("INVALID_CONTEXT", `invalid context name ${JSON.stringify(name)}`);
+    return decoded;
   },
 };

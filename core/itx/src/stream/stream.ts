@@ -18,6 +18,7 @@ import {
   type Cause,
 } from "../cause.ts";
 import type { Caller } from "../caller.ts";
+import { storedContextPath } from "../context/paths.ts";
 import { unavailableError } from "../unavailable.ts";
 import { reduceScheduledAppends } from "./scheduled-appends.ts";
 import { eventsOwedAtWake } from "./wake-events.ts";
@@ -182,6 +183,11 @@ export class Stream {
         this.#coreReducedThroughOffset = page.scannedThroughOffset;
       }
     }
+    // A relocated log keeps its immutable birth record and checkpoint. Route
+    // current work from the public address, including after a full reduction.
+    const bornAt = this.#coreReducedState.path;
+    if (bornAt && bornAt !== this.#path && storedContextPath(bornAt) === this.#path)
+      this.#coreReducedState = { ...this.#coreReducedState, path: this.#path };
     this.storage.version = this.#coreReducedState.version ?? 1;
   }
 

@@ -64,3 +64,15 @@ test("a handle that is no session's carries its caller's one cause on every call
   await loaded.cd("/agents/main").invoke(["itx", "whoami"]);
   expect(callers.map(({ caller }) => caller.cause)).toEqual([cause, cause]);
 });
+
+test("a session reaches each gadget at one public path with its own caller stamp", async () => {
+  const { callers, handle } = recorded();
+  const session = handle({ principal: null, grant: "grant" });
+  await session.cd("/gadgets/live/clients.note").invoke(["itx", "whoami"]);
+  await session.cd("/gadgets/clients.note").invoke(["itx", "whoami"]);
+  expect(() => session.cd("/devices/clients.note")).toThrow();
+  expect(callers).toMatchObject([
+    { path: "/gadgets/live/clients.note", caller: { grant: "grant" } },
+    { path: "/gadgets/clients.note", caller: { grant: "grant" } },
+  ]);
+});

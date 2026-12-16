@@ -74,7 +74,7 @@ import { RpcStubFetchServer } from "./context/fetch-upgrade.ts";
 import { waitForEventOnContext } from "./context-stub.ts";
 import { PRUNED_TYPES, Stream, type ReachableContext } from "./stream/stream.ts";
 import { ALARM_MAX_REARMS, AlarmCoordinator } from "./alarm-coordinator.ts";
-import { ancestorPathsOf, DurableObjectNameCodec } from "./context/paths.ts";
+import { ancestorPathsOf, DurableObjectNameCodec, storedContextPath } from "./context/paths.ts";
 import { expressionFetchErrorAnswer } from "./unavailable.ts";
 import { contexts, deployId, itxEntrypointFor, itxHost, type LibraryItx } from "./host.ts";
 import { untilBodyEnds } from "./context/answer-body.ts";
@@ -184,7 +184,7 @@ function iterateContextAddressOf(ctx: DurableObjectState) {
     console.info({ event: "context.unborn-by-id", message });
     throw new Error(message);
   }
-  return DurableObjectNameCodec.address(born.payload.path);
+  return DurableObjectNameCodec.address(storedContextPath(born.payload.path));
 }
 
 export type AlarmTrace = {
