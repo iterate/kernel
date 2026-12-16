@@ -1,3 +1,4 @@
+import type { FacetSpec } from "iterate/api";
 import { expect, test, vi } from "vitest";
 import { defineItxHost } from "../host.ts";
 import { FacetHost } from "./facet-host.ts";
@@ -175,7 +176,7 @@ const published = {
   source: ["itx", ["cd", "/"], "config"],
   mainModule: "app.ts",
   className: "App",
-};
+} satisfies FacetSpec;
 
 const wakeRow = {
   target: ["itx", "builtins", "facets", ["get", "app"], "processEventBatch"],
@@ -481,4 +482,54 @@ test("a failed replacement retains the pending processor wake across the retry",
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("a superseded publication never stops the running child while preparing its source", async () => {
+  let changed = false;
+  const app = setup(false, "/repos", () => {
+    if (changed) app.publish();
+  });
+  await app.host.startFacetsTheLastIncarnationRan();
+  const update = app.host.handle("app", { ...published, className: "Other" });
+  changed = true;
+  await expect(app.host.callFacetAsPlatform(update, [["read"]])).rejects.toMatchObject({
+    code: "UNAVAILABLE",
+  });
+  expect(app.calls).toEqual(["open ordinary", "produce", "produce"]);
+  changed = false;
+  expect(await app.read()).toBe("prepared");
+  expect(app.calls.slice(-2)).toEqual(["produce", "open prepared"]);
+});
+
+test("a pin at the lock preserves the current live export until unpin", async () => {
+  let pin = false;
+  const app = setup(false, "/repos", () => {
+    if (pin) app.host.pin("app", true);
+  });
+  await app.host.startFacetsTheLastIncarnationRan();
+  const update = app.host.handle("app", { ...published, className: "Other" });
+  pin = true;
+  expect(await app.host.callFacetAsPlatform(update, [["read"]])).toBe("ordinary");
+  expect(app.calls).toEqual(["open ordinary", "produce"]);
+  pin = false;
+  app.host.pin("app", false);
+  expect(await app.read()).toBe("prepared");
+  expect(app.calls).toEqual(["open ordinary", "produce", "produce", "open prepared"]);
+});
+
+test("failed preparation leaves a published call available to its pinned session", async () => {
+  const app = setup(false, "/agents/test");
+  app.kv.set("facet:app", published);
+  await app.host.startFacetsTheLastIncarnationRan();
+  expect(await app.read()).toBe("prepared");
+  const next = app.host.handle("app", { ...published, className: "Other" });
+  app.producer(async () => { throw new Error("missing import"); });
+  await expect(app.host.callFacetAsPlatform(next, [["read"]])).rejects.toThrow("missing import");
+  app.host.pin("app", true);
+  expect(await app.read()).toBe("prepared");
+  expect(app.calls).toEqual(["ping guard", "produce", "open prepared", "produce"]);
+  app.host.pin("app", false);
+  app.producer(async () => {});
+  expect(await app.read()).toBe("prepared");
+  expect(app.calls.slice(-2)).toEqual(["produce", "open prepared"]);
 });

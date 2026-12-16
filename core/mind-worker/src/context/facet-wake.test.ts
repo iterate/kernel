@@ -14,6 +14,7 @@ export { FacetStorageGuard, LoadedWorkerTail } from "./src/worker.ts";
 export class Host extends DurableObject {
   supply(version) {
     this.ctx.storage.kv.put("answered", true);
+    if (version === 2) this.startCalls = (this.startCalls ?? 0) + 1;
     if (version === "broken") {
       const calls = this.ctx.storage.kv.get("brokenCalls") ?? 0;
       this.ctx.storage.kv.put("brokenCalls", calls + 1);
@@ -36,32 +37,63 @@ export class Host extends DurableObject {
     return { "package.json": '{"main":"worker.js"}', "worker.js": code };
   }
   host(identity) {
+    const path = this.revision && !this.session ? "/rooms/test" : "/agents/test";
     return new FacetHost({
-      ctx: this.ctx, deployId:"deploy", iterateContextName:"/agents/test", path:"/agents/test",
+      ctx: this.ctx, deployId:"deploy", iterateContextName:path, path,
       itxEntrypoint: () => this.ctx.exports.default({}), keyScopeOf: async () => undefined,
       invoke: (expr) => this.env.CTX.getByName("host").supply(expr[1][1]),
-      namedWorker: async () => ({
-        vouched: true,
-        spec: {
-          source: ["itx", ["produce", 2]], cacheKey: "published",
-          manifest: { generation: 2, modules: { "worker.js": { identity, classes: ["App"] } } },
-        },
-        invoke: async (expr) => this.files(await this.env.CTX.getByName("host").supply(expr[1][1])),
-      }),
-      stream: {coreReducedState:{subscriptions:{},pushes:{}}}, loadedFacetMaterialized:()=>{},
-      metrics: (...a) => this.metric=a, cause: () => ({chain: "test", depth: 0}), caller: () => ({path:"/agents/test"})
+      namedWorker: async () => {
+        const revision = this.revision ?? 2;
+        return {
+          vouched: true,
+          spec: {
+            source: ["itx", ["produce", revision]], cacheKey: "published-" + revision,
+            manifest: { generation: revision, modules: { "worker.js": {
+              identity: this.ids?.[revision] ?? identity, classes: ["App"],
+            } } },
+          },
+          isCurrent: () => revision === (this.revision ?? 2),
+          invoke: async (expr) => this.files(await this.env.CTX.getByName("host").supply(expr[1][1])),
+        };
+      },
+      stream: {coreReducedState:{subscriptions:{},pushes:{},itxExpressionRewriteRules:{}}}, loadedFacetMaterialized:()=>{},
+      reconcileAlarm: () => {},
+      metrics: (...a) => this.metric=a, cause: () => ({chain: "test", depth: 0}), caller: () => ({path})
     });
   }
-  async run(named) {
-    const first = this.host();
-    const spec = {source:this.files(this.code(1)),className:"App"};
-    await first.callFacetAsPlatform(first.handle("app",spec),[["write"]]);
+  async run(loader) {
+    const named = loader === "published";
+    const updating = loader.startsWith("live-");
+    this.session = loader === "live-pinned";
     const keyed = version => ({
       source: ["itx",["produce", version]], cacheKey: "version-" + version, className: "App"
     });
     const published = {
       source: ["itx", ["cd", "/"], "config"], mainModule: "worker.js", className: "App"
     };
+    if (updating) {
+      this.revision = 1;
+      this.ids = {};
+      for (const v of [1, 2])
+        this.ids[v] = await moduleIdentityOf(this.files(this.code(v)), "worker.js", "test");
+    }
+    const first = this.host();
+    const spec = loader === "live-published" || this.session ? published : {source:this.files(this.code(1)),className:"App"};
+    await first.callFacetAsPlatform(first.handle("app",spec),[["write"]]);
+    if (updating) {
+      this.revision = 2;
+      const start = Date.now();
+      const handle = first.handle("app",published);
+      let pinned;
+      if (this.session) {
+        first.pin("app", true);
+        pinned = await first.callFacetAsPlatform(handle, [["read"]]);
+        first.pin("app", false);
+      }
+      const reads = await Promise.all(Array.from({length:20}, () =>
+        first.callFacetAsPlatform(handle,[["read"]]).catch(e=>e.code??"rejected")));
+      return {readMs: Date.now() - start, reads, pinned, productions: this.startCalls ?? 0};
+    }
     this.ctx.storage.kv.put("facet:app", named ? published : keyed(2));
     const identityAtPublication = named && await moduleIdentityOf(this.files(this.code(2)), "worker.js", "test");
     const second = this.host(identityAtPublication);
@@ -72,6 +104,8 @@ export class Host extends DurableObject {
     this.ctx.storage.kv.put("other",5);
     await this.ctx.storage.sync();
     const reads = await Promise.all([1,2].map(() => second.callFacetAsPlatform("app",[["read"]])));
+    const readMs = Date.now()-at;
+    const productions = this.startCalls;
     const metric = this.metric;
     const identity = this.ctx.storage.kv.get("facet:app:loader-id");
     const replace = version => second.callFacetAsPlatform(second.handle("app", keyed(version)), [["read"]]);
@@ -88,19 +122,19 @@ export class Host extends DurableObject {
     second.pin("app", false);
     const upgraded = await Promise.all([replace(3), replace(3)]);
     const recovered = await replace("broken");
-    return { wakeMs, duringWake, reads, answered:this.ctx.storage.kv.get("answered"), metric,
+    return { wakeMs, readMs, productions, duringWake, reads, answered:this.ctx.storage.kv.get("answered"), metric,
       refused, refusalMs, brokenCalls, unchanged, restored, pinned, upgraded, recovered };
   }
 }
 export default {
   async fetch(req, env) {
-    return Response.json(await env.CTX.getByName("host").run(new URL(req.url).pathname === "/published"));
+    return Response.json(await env.CTX.getByName("host").run(new URL(req.url).pathname.slice(1)));
   }
 };
 `;
 
-test.each(["keyed", "published"])(
-  "a new %s loader can call its host after wake and preserve stored rows",
+test.each(["live-published", "live-export", "live-pinned", "keyed", "published"])(
+  "a new %s loader can call its host and preserve stored rows",
   { timeout: 25_000 },
   async (loader) => {
     const contents = (
@@ -142,8 +176,23 @@ test.each(["keyed", "published"])(
       await runtime.ready;
       const response = await runtime.dispatchFetch("http://mind.example/" + loader);
       expect(response.status).toBe(200);
-      const result = (await response.json()) as { wakeMs: number; refusalMs: number };
+      const result = (await response.json()) as {
+        wakeMs: number;
+        readMs: number;
+        refusalMs: number;
+      };
+      if (loader.startsWith("live-")) {
+        if (loader === "live-pinned")
+          expect(result).toMatchObject({ pinned: { found: 40, version: 1 } });
+        expect(result.readMs).toBeLessThan(2_000);
+        expect(result).toMatchObject({
+          productions: 1,
+          reads: Array(20).fill({ found: 40, version: 2 }),
+        });
+        return;
+      }
       expect(result.wakeMs).toBeLessThan(2_000);
+      expect(result.readMs).toBeLessThan(2_000);
       expect(result).toMatchObject({
         refused: expect.stringContaining("absent-library"),
         brokenCalls: 1,
@@ -155,6 +204,7 @@ test.each(["keyed", "published"])(
           { found: 40, version: 3 },
           { found: 40, version: 3 },
         ],
+        productions: 1,
         duringWake: false,
         answered: true,
         reads: [

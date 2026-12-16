@@ -473,20 +473,16 @@ export class FacetHost {
     };
   }
 
-  // Workerd needs storage started before the parent commits. A producer can call
-  // back into the parent, which cannot answer under the input lock. At wake the
-  // root config pointer hides its producer key until the name has been resolved.
-  // Defer that lookup too, without changing how a live named worker is replaced.
+  // The published name hides its cache key until resolution. Its code
+  // producer can call back into this parent. Prepare before taking the lock
+  // to replace a running child. Leave birth and quiet eligibility unchanged.
   #canGuard(memo: FacetSpec, during: "reset" | "replacement"): boolean {
-    return (
-      this.#deps.path.startsWith("/agents/") &&
-      !isWorkerModules(memo.source) &&
-      "FacetStorageGuard" in this.#deps.ctx.exports &&
-      (!!memo.cacheKey ||
-        (during === "reset" &&
-          !!memo.mainModule &&
-          jsonEqual(memo.source, ["itx", ["cd", "/"], "config"])))
-    );
+    if (isWorkerModules(memo.source) || !("FacetStorageGuard" in this.#deps.ctx.exports))
+      return false;
+    const agent = this.#deps.path.startsWith("/agents/");
+    if (memo.cacheKey) return agent;
+    const published = !!memo.mainModule && jsonEqual(memo.source, ["itx", ["cd", "/"], "config"]);
+    return published && (during === "replacement" ? this.#deps.path !== "/" : agent);
   }
 
   async #guardStorage(name: string, guard: StorageGuard): Promise<void> {
@@ -1051,18 +1047,22 @@ export class FacetHost {
     const started = await ruleSnapshots.withInputLock(this.#deps.ctx, this.#deps.metrics, () =>
       this.#betweenStopsAndStarts(async () => {
         if (this.#guards.get(name) !== guard) return false;
+        if (this.#facetStartupMemoByName.get(name) !== memo) {
+          if (replacing) this.#guards.delete(name);
+          return false;
+        }
         if (
-          this.#facetStartupMemoByName.get(name) !== memo ||
+          (isCurrent && !isCurrent()) ||
           (replacing &&
             (this.#facetGeneration(name) !== replacing.generation ||
               this.#liveFacetNames.has(name) !== replacing.live ||
               this.#pinnedFacets.has(name)))
         ) {
-          // No stop occurred. Only an existing storage guard needs to stay.
+          // Nothing stopped. Re-resolve once so a new pin keeps the live
+          // child and a superseded publication cannot displace it.
           if (replacing) this.#guards.delete(name);
-          return false;
+          return "resolve-again" as const;
         }
-        if (!replacing && isCurrent && !isCurrent()) return "resolve-again" as const;
         if (replacing) {
           this.#abortForRestart(name, "loaded identity changed", replacing.generation);
           // If open fails, the eventual retry still owes the stopped processor a wake.
