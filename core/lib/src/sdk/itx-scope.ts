@@ -122,7 +122,10 @@ export function recordPipelinedSteps<T>(stub: T, steps: unknown[]): T {
             lend.forget();
             return Reflect.apply(member, target, []);
           };
-        if (typeof key === "symbol" || key === "then" || key === "catch" || key === "finally")
+        // A duplicate belongs to its new owner. Wrapping it would both release
+        // it with this scope and make Workers transmit it as a bare function.
+        const duplicate = key === "dup" && typeof Object.getPrototypeOf(target)?.dup === "function";
+        if (duplicate || typeof key === "symbol" || key === "then" || key === "catch" || key === "finally")
           return typeof member === "function" ? member.bind(target) : member;
         return record(member, target, key);
       },

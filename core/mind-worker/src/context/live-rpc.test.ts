@@ -8,6 +8,7 @@ import { expect, test } from "vitest";
 const worker = `
 import { DurableObject, RpcTarget } from "cloudflare:workers";
 import { newWebSocketRpcSession, RpcStub } from "capnweb";
+import { itxScope } from "../lib/src/sdk/itx-scope.ts";
 import { walkUnderCause } from "../lib/src/sdk/call-with-cause.ts";
 import { InvokeHandle } from "iterate/expression";
 import { itxAnswerDetachedFromSession, walkSteps } from "../itx/src/context/dispatch.ts";
@@ -40,6 +41,11 @@ export class Room extends DurableObject {
     return () => ++count;
   }
   relay() { return new RpcStub(new Counter()); }
+  async forwarded(wrap) {
+    using itx = itxScope({ get: () => this.env.ROOM.getByName("producer") });
+    const counter = await itx.open();
+    return wrap ? { counter: counter.dup() } : counter.dup();
+  }
   dynamic() {
     let count = 0;
     return new InvokeHandle(() => ++count, { takesTheRest: true });
@@ -86,9 +92,18 @@ export default {
       const twice = async counter => [await counter.increment(), await counter.increment()];
       using fn = await call("fn");
       using relay = await call("loaded", "relay");
+      using forwarded = await call("forwarded", false);
+      using nested = await call("forwarded", true);
       using dynamic = await call("loaded", "dynamic");
-      const counts = [await twice(bare), await twice(wrapped.counter), [await fn(), await fn()],
-        await twice(relay), await twice(dynamic)];
+      const counts = {
+        bare: await twice(bare),
+        wrapped: await twice(wrapped.counter),
+        fn: [await fn(), await fn()],
+        relay: await twice(relay),
+        forwarded: await twice(forwarded),
+        nested: await twice(nested.counter),
+        dynamic: await twice(dynamic),
+      };
 
       // Both edit calls have returned before the first callback crosses back.
       const left = await call("edit", { sink: new Sink("left") });
@@ -137,7 +152,15 @@ test("a live answer keeps its identity and callbacks across Cap'n Web and the co
     const response = await runtime.dispatchFetch("https://mind.example/");
     if (!response.ok) throw new Error(await response.text());
     expect(await response.json()).toEqual({
-      counts: [[1, 2], [1, 2], [1, 2], [1, 2], [1, 2]],
+      counts: {
+        bare: [1, 2],
+        wrapped: [1, 2],
+        fn: [1, 2],
+        relay: [1, 2],
+        forwarded: [1, 2],
+        nested: [1, 2],
+        dynamic: [1, 2],
+      },
       opened: 2,
       marks: ["left:one", "right:two", "right:three"],
       rejected: true,
