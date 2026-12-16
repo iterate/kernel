@@ -1,4 +1,5 @@
-import { signClaims, verifyClaims } from "core-itx";
+import { DurableObjectNameCodec, signClaims, verifyClaims } from "core-itx";
+import { errorCode } from "iterate/lib";
 import { mindApiUrlOf } from "iterate/mind-api";
 import * as v from "valibot";
 
@@ -22,6 +23,8 @@ export async function signedFileUrl(input: {
   expiresInSeconds?: number;
   recordOn?: string;
 }): Promise<{ url: string; expiresAt: string }> {
+  if (input.method === "PUT" && input.recordOn !== undefined)
+    DurableObjectNameCodec.parse(input.recordOn);
   const url = new URL(
     `${mindApiUrlOf(input.controlPlaneHostname)}/files/${input.key.split("/").map(encodeURIComponent).join("/")}`,
   );
@@ -74,6 +77,15 @@ async function fileAnswer(input: Parameters<typeof serveMindFileRequest>[0]) {
   const { key } = claims;
 
   if (claims.method === "PUT") {
+    // A signed upload can outlive the context that would receive its receipt.
+    // Validate the destination before committing any bytes to the bucket.
+    const recordOn = claims.recordOn ?? "/";
+    try {
+      DurableObjectNameCodec.parse(recordOn);
+    } catch (error) {
+      if (errorCode(error) !== "INVALID_CONTEXT") throw error;
+      return new Response("Invalid upload context\n", { status: 400 });
+    }
     const contentType = request.headers.get("content-type") || "application/octet-stream";
     const length = Number(request.headers.get("content-length") ?? NaN);
     const body =
@@ -84,7 +96,7 @@ async function fileAnswer(input: Parameters<typeof serveMindFileRequest>[0]) {
     const path = `/${claims.key}`;
     await input.recordUpload(
       { path, size: object.size, contentType, etag: object.etag },
-      claims.recordOn || "/",
+      recordOn,
     );
     return Response.json({ path, contentType, size: object.size });
   }
