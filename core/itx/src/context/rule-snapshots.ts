@@ -76,6 +76,7 @@ type ScopeReads = {
 type Read = {
   (ifVersion: string | undefined, plain?: true, probeAt?: number): Promise<RulesSnapshotAnswer>;
   syncWrites?: () => Promise<void>;
+  relay?: (version: string | undefined, probeAt: number) => Promise<RulesSnapshotAnswer> | undefined;
 };
 type RootMeasure = (
   name: string,
@@ -312,6 +313,7 @@ export class RuleSnapshotCache {
     const deadline = budget?.blockingDeadline ?? readAt + (name === "/" ? ROOT_WAIT_MS : SNAPSHOT_TTL_MS);
     const send = (plain = false, probeAt?: number) =>
       plain ? read(held?.version, true, probeAt) : read(held?.version);
+    const relay = read.relay;
     const root =
       name === "/"
         ? rootRead(
@@ -325,6 +327,7 @@ export class RuleSnapshotCache {
             (allowSend) => this.#slowRoot(held, allowSend),
             measure,
             read.syncWrites,
+            relay && (() => relay(held?.version, readAt)),
           )
         : undefined;
     const answer = retryPlatformFailures<RulesSnapshotAnswer | { reuse: RuleSnapshot } | undefined>(
@@ -407,6 +410,7 @@ function rootRead(
   slow: (allowSend: boolean) => RuleSnapshot | "send" | "limited" | undefined,
   measure?: RootMeasure,
   syncWrites?: () => Promise<void>,
+  relay?: () => Promise<RulesSnapshotAnswer> | undefined,
 ) {
   const reread = reason === "reread";
   const pending = new Set<Promise<RulesSnapshotAnswer>>();
@@ -437,6 +441,7 @@ function rootRead(
       writeMs = -3;
     }
   }
+  let relayState: "sent" | "depth" | undefined;
   let attempts = 0;
   let hedgeAt: number | undefined;
   let winner = "single";
@@ -455,7 +460,17 @@ function rootRead(
       // must never discard an independent valid result or request stale data.
       // A slow read already has an extra call. Only that second leg asks
       // the owner about pending writes, using the caller point's start mark.
-      rpc = send(number === 2 || badReply, number === 2 ? started : undefined);
+      // Only replace a foreground hedge. Keep direct sends for retries,
+      // background reads, malformed replies and the final rescue.
+      if (
+        relay && number === 2 && label === "hedge" &&
+        !badReply && budget.blockingDeadline !== undefined
+      ) {
+        relayState = "sent";
+        rpc = relay();
+        if (!rpc) relayState = undefined;
+      }
+      rpc ??= send(number === 2 || badReply, number === 2 ? started : undefined);
       pending.add(rpc);
       if (number === 1) observeWrites();
       const wire = copyAnswer(await rpc);
@@ -470,6 +485,16 @@ function rootRead(
       }
       return { answered, packed: wire.packed, label, number, sentMs };
     } catch (error) {
+      // The optional Worker hop may hit a platform depth limit where
+      // the direct read still fits. Keep that read, send nothing further.
+      if (
+        !reading.finished && number === 2 && relayState && error instanceof Error &&
+        !errorCode(error) && error.message.startsWith("Subrequest depth limit exceeded.")
+      ) {
+        relayState = "depth";
+        budget.remaining = 0;
+        throw unavailableError("overloaded", error.message);
+      }
       if (!reading.finished && failureKind(error) === "overloaded") budget.remaining = 0;
       throw error;
     } finally {
@@ -613,6 +638,7 @@ function rootRead(
         console.info({
           event: "rule-snapshot.root-hedged",
           ms, hedgeMs, outcome, blocking, attempts, waitMs, writeMs,
+          ...(relayState && { relay: relayState, lookupStartMs: started }),
           totalSends: budget.sent, readers: budget.readers,
         });
     },

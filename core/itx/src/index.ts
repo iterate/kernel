@@ -6,6 +6,7 @@ export {
   type LibraryItx,
   type SecretArgPlace,
 } from "./host.ts";
+export { RootSnapshotRelay } from "./context/root-relay.ts";
 export { IterateContextDurableObject } from "./iterate-context-durable-object.ts";
 export {
   ItxEntrypoint,

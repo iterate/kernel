@@ -1168,3 +1168,153 @@ test.each([false, true])("all readers inherit one fresh disconnect retry, offlin
   expect(cache.held("/")?.version).toEqual(offline ? undefined : "current");
   expect(vi.getTimerCount()).toBe(0);
 });
+
+function relayFixture() {
+  const base = fixture();
+  const relay = vi.fn((version: string | undefined, _at: number) => base.read(version));
+  Object.assign(base.read, { relay });
+  return { ...base, relay };
+}
+
+test.each([false, true])(
+  "only the existing slow foreground hedge takes the relay, cached=%s",
+  async (cached) => {
+    const { cache, calls, get, relay, measure } = relayFixture();
+    const start = Date.now();
+    if (cached) cache.put("/", table("old"), start - SNAPSHOT_TTL_MS);
+    const waiting = Promise.all(Array.from({ length: 48 }, () => get()));
+    await vi.advanceTimersByTimeAsync(349);
+    expect(calls).toHaveLength(1);
+    expect(relay).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(relay).toHaveBeenCalledExactlyOnceWith(cached ? "old" : undefined, start);
+    expect(calls).toHaveLength(2);
+    calls[1]!.resolve(cached ? { version: "old" } : table("new"));
+    const answers = await waiting;
+    expect(answers.every((x) => x === answers[0])).toBe(true);
+    expect(answers[0]).toMatchObject({
+      version: cached ? "old" : "new", readAt: start, expiresAt: start + SNAPSHOT_TTL_MS,
+    });
+    expect(measure).toHaveBeenCalledExactlyOnceWith("rule_snapshot.root_ms", [350, 2, 0, 1, 350], "hedge");
+    expect(calls[0]!.dispose).toHaveBeenCalledOnce();
+    calls[0]!.resolve(table("late"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await get()).toBe(answers[0]);
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+test("a relayed reply cannot extend a short lease or hold the remaining direct send", async () => {
+  const { calls, get, relay, measure } = relayFixture();
+  const at = Date.now();
+  const waiting = get();
+  await vi.advanceTimersByTimeAsync(1_010);
+  calls[1]!.resolve(table("short", UNPUBLISHED_ROOT_SNAPSHOT_TTL_MS));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(calls).toHaveLength(3);
+  calls[2]!.resolve(table("current"));
+  expect(await waiting).toMatchObject({ version: "current", readAt: at + 1010 });
+  expect(relay).toHaveBeenCalledOnce();
+  expect(measure.mock.calls.map(([, , label]) => label)).toEqual(["expired", "reread"]);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test.each(["overload", "refused", "disconnected", "no-reply", "late"])(
+  "a %s relay preserves the direct send budget and cannot revive the old table",
+  async (mode) => {
+    const { calls, cache, get, relay } = relayFixture();
+    const start = Date.now();
+    cache.put("/", table("old"), start - SNAPSHOT_TTL_MS);
+    const waiting = get().catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(360);
+    if (mode === "refused") calls[1]!.reject(codedError("FORBIDDEN", "denied"));
+    if (mode === "overload") calls[1]!.reject(new Error("object is overloaded"));
+    if (mode === "disconnected") calls[1]!.reject(new Error("Network connection lost"));
+    if (mode === "late") calls[0]!.resolve(table("direct"));
+    await vi.advanceTimersByTimeAsync(1_740);
+    const third = mode === "disconnected" || mode === "no-reply";
+    expect(calls).toHaveLength(third ? 3 : 2);
+    expect(relay).toHaveBeenCalledExactlyOnceWith("old", start);
+    if (mode === "disconnected") calls[2]!.resolve(table("direct"));
+    await vi.advanceTimersByTimeAsync(900);
+    const won = mode === "disconnected" || mode === "late";
+    expect(await waiting).toMatchObject(
+      won ? { version: "direct" } : { code: mode === "refused" ? "FORBIDDEN" : "UNAVAILABLE" },
+    );
+    if (mode === "no-reply" || mode === "late") {
+      expect(calls[1]!.dispose).toHaveBeenCalledOnce();
+      const done = vi.fn();
+      calls[1]!.resolve({ ...table("late"), ...{ [Symbol.dispose]: done } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(done).toHaveBeenCalledOnce();
+    }
+    expect(cache.held("/")?.version).toBe(won ? "direct" : "old");
+    if (!won) expect(cache.held("/")?.expiresAt).toBe(start);
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+test.each(["background", "joined", "disconnect", "decode"])(
+  "the %s case relays only a hedge with a waiting foreground reader",
+  async (mode) => {
+    const { calls, cache, get, relay, prefetch, behind } = relayFixture();
+    const background = mode === "background" || mode === "joined";
+    if (background) prefetch();
+    const waiting = background ? undefined : get();
+    if (mode === "disconnect") calls[0]!.reject(new Error("Network connection lost"));
+    if (mode === "decode")
+      calls[0]!.resolve({ version: "bad", packed: { data: new Uint8Array(), bytes: -1 } });
+    await vi.advanceTimersByTimeAsync(300);
+    const joined = mode === "joined" ? get() : undefined;
+    await vi.advanceTimersByTimeAsync(50);
+    expect(calls).toHaveLength(2);
+    expect(relay).toHaveBeenCalledTimes(mode === "joined" ? 1 : 0);
+    calls[1]!.resolve(table("ready"));
+    await Promise.all([waiting, joined, ...behind]);
+    expect(cache.held("/")?.version).toBe("ready");
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+const depthLimit =
+  "Subrequest depth limit exceeded. This request looped back into the Workers runtime too many times.";
+
+test.each(["first wins", "no reply", "late refusal", "synchronous"])(
+  "a relay at the platform depth limit spends no more sends and respects the first reply, %s",
+  async (mode) => {
+    const { cache, calls, relay, get, measure } = relayFixture();
+    const synchronous = mode === "synchronous";
+    if (synchronous) relay.mockImplementationOnce(() => { throw new Error(depthLimit); });
+    const pending = Promise.all(Array.from({ length: 48 }, () => get())).then(
+      (list) => list.every((x) => x.version === "ready"),
+      (error: unknown) => error,
+    );
+    await vi.advanceTimersByTimeAsync(350);
+    if (!synchronous) calls[1]!.reject(new Error(depthLimit));
+    await vi.advanceTimersByTimeAsync(300);
+    if (mode === "late refusal") calls[0]!.reject(codedError("FORBIDDEN", "denied"));
+    else if (mode !== "no reply") calls[0]!.resolve(table("ready"));
+    await vi.advanceTimersByTimeAsync(2_350);
+    const label = mode === "late refusal" ? "error" : mode === "no reply" ? "deadline" : "original";
+    if (label === "original") expect(await pending).toBe(true);
+    else expect(await pending).toMatchObject({ code: label === "error" ? "FORBIDDEN" : "UNAVAILABLE" });
+    expect(measure.mock.calls.map(([, , name]) => name)).toEqual([label]);
+    expect(cache.held("/")?.version).toBe(label === "original" ? "ready" : undefined);
+    expect(calls).toHaveLength(synchronous ? 1 : 2);
+    expect(relay).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+test.each(["first", "coded", "other"])("an unrelated %s failure still rejects promptly", async (mode) => {
+  const { calls, get, relay } = relayFixture();
+  const error = mode === "coded" ? codedError("FORBIDDEN", depthLimit) :
+    new Error(mode === "other" ? "unexpected error" : depthLimit);
+  const pending = get().catch((e: unknown) => e);
+  if (mode !== "first") await vi.advanceTimersByTimeAsync(350);
+  calls.at(-1)!.reject(error);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(await pending).toBe(error);
+  expect(relay).toHaveBeenCalledTimes(Number(mode !== "first"));
+  expect(vi.getTimerCount()).toBe(0);
+});

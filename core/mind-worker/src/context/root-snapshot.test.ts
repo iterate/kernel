@@ -38,7 +38,7 @@ export default {
   return runWorker(worker);
 }
 
-async function runWorker(worker: string) {
+async function runWorker(worker: string, relay = false) {
   const contents = (
     await build({
       stdin: { resolveDir: new URL("../../", import.meta.url).pathname, contents: worker },
@@ -63,8 +63,14 @@ async function runWorker(worker: string) {
             mainModule: "worker.js",
             modules: { "worker.js": { type: "esm", contents } },
           },
-          env: { OWNER: { type: "durable-object", worker: "mind", exportName: "Owner" } },
-          exports: { Owner: { type: "durable-object", storage: "sqlite" } },
+          env: {
+            OWNER: { type: "durable-object", worker: "mind", exportName: "Owner" },
+            ...(relay && { CONTEXTS: { type: "durable-object", worker: "mind", exportName: "Owner" } }),
+          },
+          exports: {
+            Owner: { type: "durable-object", storage: "sqlite" },
+            ...(relay && { RootSnapshotRelay: { type: "worker" } }),
+          },
         },
       },
     ],
@@ -351,6 +357,53 @@ export default {
     initial: null,
     matched: true,
     rows: [{ name: "rule_snapshot.owner_sync_ms", observed: true }],
+  });
+});
+
+test("the host relay uses the real root once and preserves the caller's clock and version", async () => {
+  const result = await runWorker(`
+import { DurableObject } from "cloudflare:workers";
+import { contextReach } from "../itx/src/context/stateless-context.ts";
+import { ruleSnapshots } from "../itx/src/context/rule-snapshots.ts";
+import { defineItxHost } from "../itx/src/host.ts";
+export { RootSnapshotRelay } from "core-itx";
+const points = {};
+defineItxHost({metrics:{writeDataPoint({blobs,doubles}) {
+  (points[blobs[0]] ??= []).push([blobs[2], ...doubles]);
+}}});
+export class Owner extends DurableObject {
+  calls = [];
+  rulesSnapshot(version, format, start) {
+    this.calls.push([version, format, start]);
+    return { version, ttlMs: 1000, handlerAtMs: Date.now() };
+  }
+  facts() { return this.calls; }
+}
+export default {
+  async fetch(req, env, ctx) {
+    const denied = await ctx.exports.RootSnapshotRelay.read("held", 1).then(() => false, () => true);
+    ruleSnapshots.put("/", {version: "held", rules: [], routing: {fetchRoutes:{},ingressTarget:null}},
+      Date.now() - 5000);
+    // The first session cannot deliver. A second direct call would also stall.
+    let direct = 0;
+    const namespace = { getByName() { return { rulesSnapshot() {
+      direct++;
+      return new Promise(() => {});
+    } }; } };
+    const reach = contextReach({namespace, ctx, rootReader:"http"});
+    const pair = await Promise.all([reach.snapshotOf("/"), reach.snapshotOf("/")]);
+    const calls = await env.OWNER.getByName("/").facts();
+    const [[outcome,,attempts,,,,,start,handler]] = points["rule_snapshot.root_ms"];
+    const rows = points["rule_snapshot.relay_ms"];
+    return Response.json({denied, direct, attempts, outcome, calls, one: pair[0] === pair[1],
+      current: pair[0].expiresAt === start + 1000 && pair[0].version === "held",
+      matched: calls[0]?.[2] === start && rows[0][2] === start && rows[0][6] === handler, rows});
+  }
+};`, true);
+  expect(result).toEqual({
+    denied: true, direct: 1, attempts: 2, outcome: "hedge",
+    calls: [["held", null, expect.any(Number)]], one: true, current: true, matched: true,
+    rows: [["unchanged", expect.any(Number), expect.any(Number), expect.any(Number), 0, 1, expect.any(Number)]],
   });
 });
 

@@ -2,7 +2,7 @@ import "./itx-host.ts";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env.ts";
 
-export { IterateContextDurableObject, ItxEntrypoint } from "core-itx";
+export { IterateContextDurableObject, ItxEntrypoint, RootSnapshotRelay } from "core-itx";
 export { LoadedWorkerTail } from "./context/loaded-tail.ts";
 export { MindFacet } from "./mind/durable-object.ts";
 export { ModuleResolution } from "./mind/resolution.ts";
