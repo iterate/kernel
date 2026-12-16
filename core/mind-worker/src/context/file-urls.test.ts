@@ -5,23 +5,70 @@ import { serveMindFileRequest, signedFileUrl } from "./file-urls.ts";
 const upload = { controlPlaneHostname: "iterate.example.org", secret: "local test fixture", method: "PUT", key: "record/slot" } as const;
 const SANDBOX_CSP = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads";
 
-type Entry = { bytes: Uint8Array; contentType: string; contentDisposition?: string; etag: string };
+type Entry = {
+  bytes: Uint8Array;
+  contentType: string;
+  contentDisposition?: string;
+  customMetadata?: Record<string, string>;
+  etag: string;
+  version: string;
+};
 
 afterEach(() => vi.unstubAllGlobals());
 
 function memoryBucket() {
   const store = new Map<string, Entry>();
-  const put = vi.fn(async (key: string, value: BodyInit | null, options?: { httpMetadata?: { contentType?: string; contentDisposition?: string }; onlyIf?: { etagDoesNotMatch?: string } }) => {
-    if (options?.onlyIf?.etagDoesNotMatch === "*" && store.has(key)) return null;
-    const bytes = value === null ? new Uint8Array(0) : new Uint8Array(await new Response(value).arrayBuffer());
-    const entry: Entry = {
-      bytes,
-      contentType: options?.httpMetadata?.contentType || "application/octet-stream",
-      contentDisposition: options?.httpMetadata?.contentDisposition,
-      etag: `etag-${store.size + 1}`,
+  let nextVersion = 0;
+  const put = vi.fn(
+    async (
+      key: string,
+      value: BodyInit | null,
+      options?: {
+        httpMetadata?: { contentType?: string; contentDisposition?: string };
+        customMetadata?: Record<string, string>;
+        onlyIf?: { etagDoesNotMatch?: string };
+      },
+    ) => {
+      if (options?.onlyIf?.etagDoesNotMatch === "*" && store.has(key)) return null;
+      const bytes = value === null ? new Uint8Array(0) : new Uint8Array(await new Response(value).arrayBuffer());
+      const id = ++nextVersion;
+      const entry: Entry = {
+        bytes,
+        contentType: options?.httpMetadata?.contentType || "application/octet-stream",
+        contentDisposition: options?.httpMetadata?.contentDisposition,
+        customMetadata: options?.customMetadata ? { ...options.customMetadata } : undefined,
+        etag: `etag-${id}`,
+        version: `v-${id}`,
+      };
+      store.set(key, entry);
+      return {
+        key,
+        version: entry.version,
+        size: bytes.byteLength,
+        etag: entry.etag,
+        httpMetadata: {
+          contentType: entry.contentType,
+          ...(entry.contentDisposition ? { contentDisposition: entry.contentDisposition } : {}),
+        },
+        customMetadata: entry.customMetadata ?? {},
+      };
+    },
+  );
+  const head = vi.fn(async (key: string) => {
+    const entry = store.get(key);
+    if (!entry) return null;
+    return {
+      key,
+      version: entry.version,
+      size: entry.bytes.byteLength,
+      etag: entry.etag,
+      httpEtag: `"${entry.etag}"`,
+      httpMetadata: {
+        contentType: entry.contentType,
+        ...(entry.contentDisposition ? { contentDisposition: entry.contentDisposition } : {}),
+      },
+      customMetadata: entry.customMetadata ?? {},
     };
-    store.set(key, entry);
-    return { size: bytes.byteLength, etag: entry.etag };
   });
   const get = vi.fn(async (key: string) => {
     const entry = store.get(key);
@@ -37,11 +84,16 @@ function memoryBucket() {
       },
     };
   });
-  return { store, put, get, asBucket: () => ({ put, get }) as unknown as R2Bucket };
+  return { store, put, head, get, asBucket: () => ({ put, head, get }) as unknown as R2Bucket };
 }
 
-const serve = (request: Request, bucket = memoryBucket(), recordUpload = vi.fn(async () => {})) =>
-  serveMindFileRequest({ request, secret: upload.secret, bucket: bucket.asBucket(), recordUpload });
+type RecordUpload = Parameters<typeof serveMindFileRequest>[0]["recordUpload"];
+
+const serve = (
+  request: Request,
+  bucket = memoryBucket(),
+  recordUpload: RecordUpload = vi.fn(async () => {}),
+) => serveMindFileRequest({ request, secret: upload.secret, bucket: bucket.asBucket(), recordUpload });
 
 function stubFixedLengthStream() {
   const lengths: number[] = [];
@@ -89,13 +141,14 @@ test("createOnly is refused for GET on sign and forged token", async () => {
 });
 
 test.each([
-  { key: upload.key, recordOn: "/gadgets/live/desk", contentType: "image/png", size: 5, text: "hello", makeBody: () => new TextEncoder().encode("hello"), replayBody: new TextEncoder().encode("overwrite") },
-  { key: "empty/stream", recordOn: "/", contentType: "application/octet-stream", size: 0, text: "", makeBody: () => new ReadableStream<Uint8Array>({ start(c) { c.close(); } }), replayBody: null },
-])("createOnly PUT streams $size-byte body via FixedLengthStream, returns CORS receipt, and refuses replay with 412", async ({ key, recordOn, contentType, size, text, makeBody, replayBody }) => {
+  { key: upload.key, recordOn: "/gadgets/live/desk", contentType: "image/png", size: 5, text: "hello", makeBody: () => new TextEncoder().encode("hello"), replayBody: new TextEncoder().encode("overwrite"), replayStatus: 409, replayCalls: 1 },
+  { key: "empty/stream", recordOn: "/", contentType: "application/octet-stream", size: 0, text: "", makeBody: () => new ReadableStream<Uint8Array>({ start(c) { c.close(); } }), replayBody: null, replayStatus: 412, replayCalls: 2 },
+])("createOnly PUT streams $size-byte body via FixedLengthStream, returns CORS receipt, and handles replay with $replayStatus", async ({ key, recordOn, contentType, size, text, makeBody, replayBody, replayStatus, replayCalls }) => {
   const lengths = stubFixedLengthStream();
   const bucket = memoryBucket();
   const recordUpload = vi.fn(async () => {});
   const { url } = await signedFileUrl({ ...upload, key, createOnly: true, recordOn });
+  const expectedKey = `itx/file-set:${JSON.stringify([key, "v-1"])}`;
 
   const first = await serve(
     new Request(url, { method: "PUT", headers: { origin: "null", "content-type": contentType, "content-length": String(size) }, body: makeBody(), duplex: "half" } as RequestInit),
@@ -107,19 +160,184 @@ test.each([
   expect(first.headers.get("access-control-allow-credentials")).toBeNull();
   expect(await first.json()).toEqual({ path: "/" + key, contentType, size });
   expect(lengths).toEqual([size]);
-  expect(bucket.put).toHaveBeenCalledWith(key, expect.any(ReadableStream), { httpMetadata: { contentType }, onlyIf: { etagDoesNotMatch: "*" } });
-  expect(recordUpload).toHaveBeenCalledExactlyOnceWith({ path: "/" + key, size, contentType, etag: "etag-1" }, recordOn);
+  expect(bucket.put).toHaveBeenCalledWith(key, expect.any(ReadableStream), {
+    httpMetadata: { contentType },
+    customMetadata: { "iterate-create-only-record-on": recordOn },
+    onlyIf: { etagDoesNotMatch: "*" },
+  });
+  expect(recordUpload).toHaveBeenCalledExactlyOnceWith({ path: "/" + key, size, contentType, etag: "etag-1" }, recordOn, expectedKey);
 
   const replay = await serve(
     new Request(url, { method: "PUT", headers: { origin: "https://shell.example.org", "content-type": contentType, "content-length": String(replayBody?.byteLength ?? 0) }, body: replayBody }),
     bucket,
     recordUpload,
   );
-  expect(replay.status).toBe(412);
+  expect(replay.status).toBe(replayStatus);
   expect(replay.headers.get("access-control-allow-origin")).toBe("*");
   expect(replay.headers.get("access-control-allow-credentials")).toBeNull();
-  expect(recordUpload).toHaveBeenCalledTimes(1);
+  expect(recordUpload).toHaveBeenCalledTimes(replayCalls);
   expect(new TextDecoder().decode(bucket.store.get(key)?.bytes)).toBe(text);
+});
+
+test("createOnly retry recovers exact file-set after rejected receipt and only returns 412 after recovery succeeds", async () => {
+  const bucket = memoryBucket();
+  const recordOn = "/gadgets/live/desk";
+  const { url } = await signedFileUrl({ ...upload, createOnly: true, recordOn });
+  const expectedKey = `itx/file-set:${JSON.stringify([upload.key, "v-1"])}`;
+  const expectedReceipt = { path: "/" + upload.key, size: 5, contentType: "image/png", etag: "etag-1" };
+  const makeRetry = () =>
+    new Request(url, {
+      method: "PUT",
+      headers: { "content-type": "image/png", "content-length": "5" },
+      body: new TextEncoder().encode("hello"),
+    });
+
+  const recordUpload = vi
+    .fn<RecordUpload>()
+    .mockRejectedValueOnce(new Error("receipt append failed"))
+    .mockRejectedValueOnce(new Error("still unavailable"))
+    .mockResolvedValueOnce(undefined);
+
+  await expect(serve(makeRetry(), bucket, recordUpload)).rejects.toThrow("receipt append failed");
+  await expect(serve(makeRetry(), bucket, recordUpload)).rejects.toThrow("still unavailable");
+
+  const recovered = await serve(makeRetry(), bucket, recordUpload);
+  expect(recovered.status).toBe(412);
+  expect(recovered.headers.get("access-control-allow-origin")).toBe("*");
+  expect(recordUpload).toHaveBeenCalledTimes(3);
+  for (const call of recordUpload.mock.calls) {
+    expect(call).toEqual([expectedReceipt, recordOn, expectedKey]);
+  }
+});
+
+test("createOnly lost response and duplicate retries stay idempotent on the same file-set", async () => {
+  const bucket = memoryBucket();
+  const recordOn = "/gadgets/live/desk";
+  const { url } = await signedFileUrl({ ...upload, createOnly: true, recordOn });
+  const committed = new Map<string, { file: unknown; context: string }>();
+  const recordUpload = vi.fn<RecordUpload>(async (file, context, idempotencyKey) => {
+    const key = `${context}:${idempotencyKey ?? ""}`;
+    if (!committed.has(key)) committed.set(key, { file, context });
+  });
+  const makeReq = () =>
+    new Request(url, {
+      method: "PUT",
+      headers: { "content-type": "image/png", "content-length": "5" },
+      body: new TextEncoder().encode("hello"),
+    });
+
+  const first = await serve(makeReq(), bucket, recordUpload);
+  expect(first.status).toBe(200);
+  const lostRetry = await serve(makeReq(), bucket, recordUpload);
+  const duplicateRetry = await serve(makeReq(), bucket, recordUpload);
+  expect(lostRetry.status).toBe(412);
+  expect(duplicateRetry.status).toBe(412);
+  expect(recordUpload).toHaveBeenCalledTimes(3);
+  expect(committed.size).toBe(1);
+  expect(recordUpload.mock.calls[0]?.[2]).toBe(recordUpload.mock.calls[1]?.[2]);
+  expect(recordUpload.mock.calls[1]?.[2]).toBe(recordUpload.mock.calls[2]?.[2]);
+});
+
+test("createOnly retry rejects unrelated, mismatched, or missing objects with 409 without recording", async () => {
+  const recordOn = "/gadgets/live/desk";
+  const { url } = await signedFileUrl({ ...upload, createOnly: true, recordOn });
+  const makeReq = (headers: Record<string, string>, body: BodyInit | null = new TextEncoder().encode("hello")) =>
+    new Request(url, { method: "PUT", headers, body });
+
+  // Unrelated object (no createOnly marker, e.g. ordinary PUT or r2.put)
+  const unrelatedBucket = memoryBucket();
+  unrelatedBucket.store.set(upload.key, {
+    bytes: new TextEncoder().encode("hello"),
+    contentType: "image/png",
+    etag: "etag-unrelated",
+    version: "v-unrelated",
+  });
+  const unrelatedRecord = vi.fn(async () => {});
+  const unrelatedRes = await serve(makeReq({ "content-type": "image/png", "content-length": "5" }), unrelatedBucket, unrelatedRecord);
+  expect(unrelatedRes.status).toBe(409);
+  expect(unrelatedRes.headers.get("access-control-allow-origin")).toBe("*");
+  expect(unrelatedRecord).not.toHaveBeenCalled();
+
+  // Different signed recordOn destination
+  const otherDestBucket = memoryBucket();
+  const otherDestUrl = (await signedFileUrl({ ...upload, createOnly: true, recordOn: "/gadgets/live/other" })).url;
+  await serve(
+    new Request(otherDestUrl, {
+      method: "PUT",
+      headers: { "content-type": "image/png", "content-length": "5" },
+      body: new TextEncoder().encode("hello"),
+    }),
+    otherDestBucket,
+  );
+  const otherDestRecord = vi.fn(async () => {});
+  const otherDestRes = await serve(makeReq({ "content-type": "image/png", "content-length": "5" }), otherDestBucket, otherDestRecord);
+  expect(otherDestRes.status).toBe(409);
+  expect(otherDestRecord).not.toHaveBeenCalled();
+
+  // Mismatched content-type, mismatched content-length, and missing content-length with body
+  const mismatchBucket = memoryBucket();
+  await serve(makeReq({ "content-type": "image/png", "content-length": "5" }), mismatchBucket);
+  const mismatchRecord = vi.fn(async () => {});
+  for (const req of [
+    makeReq({ "content-type": "image/jpeg", "content-length": "5" }),
+    makeReq({ "content-type": "image/png", "content-length": "6" }, new TextEncoder().encode("hello!")),
+    makeReq({ "content-type": "image/png" }),
+  ]) {
+    const res = await serve(req, mismatchBucket, mismatchRecord);
+    expect(res.status).toBe(409);
+    expect(res.headers.get("access-control-allow-origin")).toBe("*");
+  }
+  expect(mismatchRecord).not.toHaveBeenCalled();
+
+  // Concurrent delete between conditional put and head
+  const vanishedBucket = memoryBucket();
+  vanishedBucket.put.mockResolvedValueOnce(null);
+  const vanishedRecord = vi.fn(async () => {});
+  const vanishedRes = await serve(makeReq({ "content-type": "image/png", "content-length": "5" }), vanishedBucket, vanishedRecord);
+  expect(vanishedRes.status).toBe(409);
+  expect(vanishedRecord).not.toHaveBeenCalled();
+});
+
+test("createOnly delete and recreate uses a new version idempotencyKey and recovers the new object", async () => {
+  const bucket = memoryBucket();
+  const recordOn = "/gadgets/live/desk";
+  const { url } = await signedFileUrl({ ...upload, createOnly: true, recordOn });
+  const recordUpload = vi.fn<RecordUpload>(async () => {});
+
+  const first = await serve(
+    new Request(url, {
+      method: "PUT",
+      headers: { "content-type": "text/plain", "content-length": "5" },
+      body: new TextEncoder().encode("first"),
+    }),
+    bucket,
+    recordUpload,
+  );
+  expect(first.status).toBe(200);
+  expect(recordUpload).toHaveBeenLastCalledWith(
+    { path: "/" + upload.key, size: 5, contentType: "text/plain", etag: "etag-1" },
+    recordOn,
+    `itx/file-set:${JSON.stringify([upload.key, "v-1"])}`,
+  );
+
+  bucket.store.delete(upload.key);
+
+  recordUpload.mockRejectedValueOnce(new Error("transient"));
+  const makeSecond = () =>
+    new Request(url, {
+      method: "PUT",
+      headers: { "content-type": "image/png", "content-length": "9" },
+      body: new TextEncoder().encode("recreated"),
+    });
+  await expect(serve(makeSecond(), bucket, recordUpload)).rejects.toThrow("transient");
+
+  const recovered = await serve(makeSecond(), bucket, recordUpload);
+  expect(recovered.status).toBe(412);
+  expect(recordUpload).toHaveBeenLastCalledWith(
+    { path: "/" + upload.key, size: 9, contentType: "image/png", etag: "etag-2" },
+    recordOn,
+    `itx/file-set:${JSON.stringify([upload.key, "v-2"])}`,
+  );
 });
 
 test("CORS OPTIONS allows exact signed createOnly PUT and rejects invalid preflights", async () => {
@@ -165,6 +383,7 @@ test.each([
     contentType,
     contentDisposition: disposition === "attachment" ? "inline" : undefined,
     etag: "etag-get",
+    version: "v-get",
   });
   const { url } = await signedFileUrl({ ...upload, method: "GET" });
   const res = await serve(new Request(url, { method: "GET" }), bucket);

@@ -74,9 +74,20 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
     return serveMindFileRequest({
       bucket: env.FILES,
       secret: config.signingKey.exposeSecret(),
-      recordUpload: (payload, context) =>
+      recordUpload: (payload, context, idempotencyKey) =>
         contextAt(context).invoke(
-          ["itx", "builtins", ["append", { type: "events.iterate.com/itx/file-set", payload }]],
+          [
+            "itx",
+            "builtins",
+            [
+              "append",
+              {
+                type: "events.iterate.com/itx/file-set",
+                payload,
+                ...(idempotencyKey ? { idempotencyKey } : {}),
+              },
+            ],
+          ],
           [],
           { principal: null, platform: true },
         ),

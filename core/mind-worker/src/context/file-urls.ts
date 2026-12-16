@@ -16,6 +16,12 @@ const FileUrlClaims = v.object({
 
 const DEFAULT_FILE_URL_TTL_SECONDS = 7 * 24 * 60 * 60;
 
+const CREATE_ONLY_RECORD_ON_META = "iterate-create-only-record-on";
+
+function createOnlyIdempotencyKey(key: string, version: string): string {
+  return `itx/file-set:${JSON.stringify([key, version])}`;
+}
+
 const CREATE_ONLY_PREFLIGHT_HEADERS = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "PUT",
@@ -100,6 +106,7 @@ export async function serveMindFileRequest(input: {
   recordUpload: (
     file: { path: string; size: number; contentType: string; etag: string },
     context: string,
+    idempotencyKey?: string,
   ) => Promise<unknown>;
   request: Request;
 }): Promise<Response> {
@@ -159,18 +166,55 @@ async function fileAnswer(input: Parameters<typeof serveMindFileRequest>[0]) {
     const contentType = request.headers.get("content-type") || "application/octet-stream";
     const rawLength = request.headers.get("content-length");
     const length = rawLength !== null && /^\d+$/.test(rawLength.trim()) ? Number(rawLength) : NaN;
+    const requestLength = Number.isSafeInteger(length)
+      ? length
+      : request.body === null && rawLength === null
+        ? 0
+        : NaN;
     const body =
       request.body && Number.isSafeInteger(length) && typeof FixedLengthStream === "function"
         ? request.body.pipeThrough(new FixedLengthStream(length))
         : request.body;
+    const path = `/${claims.key}`;
     const object = claims.createOnly
       ? await input.bucket.put(key, body, {
           httpMetadata: { contentType },
+          customMetadata: { [CREATE_ONLY_RECORD_ON_META]: recordOn },
           onlyIf: { etagDoesNotMatch: "*" },
         })
       : await input.bucket.put(key, body, { httpMetadata: { contentType } });
-    if (!object) return new Response("Precondition Failed\n", { status: 412, headers: corsHeaders });
-    const path = `/${claims.key}`;
+    if (!object) {
+      if (!claims.createOnly)
+        return new Response("Precondition Failed\n", { status: 412, headers: corsHeaders });
+      const existing = await input.bucket.head(key);
+      const existingContentType = existing?.httpMetadata?.contentType || "application/octet-stream";
+      if (
+        !existing ||
+        !existing.version ||
+        existing.customMetadata?.[CREATE_ONLY_RECORD_ON_META] !== recordOn ||
+        existingContentType !== contentType ||
+        existing.size !== requestLength
+      )
+        return new Response("Conflict\n", { status: 409, headers: corsHeaders });
+      await input.recordUpload(
+        { path, size: existing.size, contentType: existingContentType, etag: existing.etag },
+        recordOn,
+        createOnlyIdempotencyKey(key, existing.version),
+      );
+      return new Response("Precondition Failed\n", { status: 412, headers: corsHeaders });
+    }
+    if (claims.createOnly) {
+      const storedContentType = object.httpMetadata?.contentType || contentType;
+      await input.recordUpload(
+        { path, size: object.size, contentType: storedContentType, etag: object.etag },
+        recordOn,
+        createOnlyIdempotencyKey(key, object.version),
+      );
+      return Response.json(
+        { path, contentType: storedContentType, size: object.size },
+        { headers: corsHeaders },
+      );
+    }
     await input.recordUpload(
       { path, size: object.size, contentType, etag: object.etag },
       recordOn,
