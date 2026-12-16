@@ -989,6 +989,8 @@ export type SubscriptionCursor = {
   parkedProbes?: number;
   route?: string;
   facetCatchUpOwed?: true;
+  // Last partial checkpoint from the target. Never use it to discard source rows.
+  facetProgressThrough?: number;
 };
 
 export type FanOutDeliveryRecord = {

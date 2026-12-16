@@ -844,7 +844,7 @@ async function timedOutOpen(failGuard = false, ordinary = false) {
   await initial;
   app.hangOpen(false);
   const catchUp = (first = true) =>
-    app.host.callFacetAsPlatform(child, [["catchUpFromLog"]], undefined, first ? retry : undefined);
+    app.host.callFacetAsPlatform(child, [["catchUpFromLog", { reportProgress: true }]], undefined, first ? retry : undefined);
   return { app, child, catchUp };
 }
 

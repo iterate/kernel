@@ -8,7 +8,7 @@ import { SubscriptionDelivery } from "./subscription-delivery.ts";
 
 defineItxHost({ firstPartyFacets: {} });
 
-function setup(pair = false) {
+function setup(pair = false, head = 10) {
   let now = 1000;
   vi.spyOn(Date, "now").mockImplementation(() => now);
   const row = {
@@ -17,19 +17,20 @@ function setup(pair = false) {
   };
   const metrics = vi.fn();
   const push = vi.fn(async () => {});
-  const catchUp = vi.fn(async () => {});
+  const catchUp = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined);
   const subscriptions = pair ? { test: row, sibling: row } : { test: row };
   const delivery = new SubscriptionDelivery({
     stream: {
       path: "/test",
       coreReducedState: { path: "/test", subscriptions, itxExpressionRewriteRules: {} },
-      highestDurableOffset: () => 10,
+      highestDurableOffset: () => head,
       versionEnded: () => false,
       storage: {
         listSubscriptionCursors: () => [],
         listSubscriptionDeliveries: () => [],
         writeSubscriptionCursor() {},
         deleteSubscriptionCursor() {},
+        deleteSubscriptionDeliveries() {},
       },
       read: () => ({ events: [] }),
     } as never,
@@ -63,6 +64,7 @@ function setup(pair = false) {
     push,
     catchUp,
     send,
+    row,
     done: () => delivery.deliveriesQueuedFor("test"),
     advance(ms: number) {
       now += ms;
@@ -219,9 +221,71 @@ test("only the first durable alarm offers recovery after a failed push", async (
   expect(catchUp).toHaveBeenCalledWith(expect.any(FacetHandle), undefined, {
     ...expected,
     stillOwed: expect.any(Function),
-  });
+  }, true);
   advance(2_500);
   await delivery.deliverEveryCursorSubscription();
-  expect(catchUp).toHaveBeenLastCalledWith(expect.any(FacetHandle), undefined, undefined);
+  expect(catchUp).toHaveBeenLastCalledWith(expect.any(FacetHandle), undefined, undefined, true);
+  expect(delivery.cursor("test")).toBeUndefined();
+});
+
+test("advancing pages keep the debt without spending the consecutive failure limit", async () => {
+  const { delivery, push, catchUp, send, done, advance, metrics } = setup(false, 500);
+  push.mockRejectedValueOnce(unavailableError("overloaded", "busy"));
+  send(2);
+  await done();
+  for (let i = 1; i <= 20; i++) {
+    catchUp.mockResolvedValueOnce({ moreThrough: 2 + i });
+    advance(1_500);
+    await delivery.deliverEveryCursorSubscription();
+    expect(delivery.cursor("test")).toMatchObject({
+      facetCatchUpOwed: true, attempt: 0, confirmedOffset: 1, facetProgressThrough: 2 + i,
+    });
+    expect(catchUp.mock.calls[i - 1]?.[3]).toBe(true);
+    if (i > 1) expect(catchUp.mock.calls[i - 1]?.[2]).toBeUndefined();
+    await delivery.deliverEveryCursorSubscription();
+    expect(catchUp).toHaveBeenCalledTimes(i);
+  }
+  expect(metrics.mock.calls.filter(([key]) => key === "subscription.facet_progress")).toHaveLength(20);
+  advance(1_500);
+  await delivery.deliverEveryCursorSubscription();
+  expect(delivery.cursor("test")).toBeUndefined();
+});
+
+test.each([3, 2, 0, 1.5, 11, null, "5"])("an invalid or repeated progress mark %s cannot clear or refresh a claim", async mark => {
+  const { delivery, push, catchUp, send, done, advance } = setup();
+  push.mockRejectedValueOnce(unavailableError("overloaded", "busy"));
+  send(2);
+  await done();
+  catchUp.mockResolvedValueOnce({ moreThrough: 3 });
+  advance(1_500);
+  await delivery.deliverEveryCursorSubscription();
+  catchUp.mockResolvedValueOnce({ moreThrough: mark });
+  advance(1_500);
+  await delivery.deliverEveryCursorSubscription();
+  expect(delivery.cursor("test")).toMatchObject({
+    facetCatchUpOwed: true, confirmedOffset: 1, attempt: 1, facetProgressThrough: 3,
+  });
+});
+
+test("a row replaced during checkpointing cannot inherit an old continuation", async () => {
+  const { delivery, push, catchUp, send, done, advance, row } = setup();
+  push.mockRejectedValueOnce(unavailableError("overloaded", "busy"));
+  send(2);
+  await done();
+  const paused = Promise.withResolvers<unknown>();
+  const ready = Promise.withResolvers<void>();
+  catchUp.mockImplementationOnce(async () => { ready.resolve(); return paused.promise; });
+  advance(1_500);
+  const attempt = delivery.deliverEveryCursorSubscription();
+  await ready.promise;
+  row.configuredAtOffset = 9;
+  // Remove the durable obligation as the replacement would.
+  delivery.onCommit([{
+    path: "/test", type: "events.iterate.com/itx/subscription-configured", offset: 9,
+    payload: { name: "test", target: row.target }, source: { origin: "/test" },
+    createdAt: new Date().toISOString(),
+  }], 8, 9);
+  paused.resolve({ moreThrough: 7 });
+  await attempt;
   expect(delivery.cursor("test")).toBeUndefined();
 });

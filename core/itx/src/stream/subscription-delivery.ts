@@ -181,6 +181,7 @@ type SubscriptionDeliveryDeps = {
     facetHandle: FacetHandle,
     cause: Cause | undefined,
     delivery?: FacetDelivery,
+    reportProgress?: true,
   ) => Promise<unknown>;
   reconcileAlarm: () => void;
   runAsDelivery: <T>(
@@ -419,7 +420,7 @@ export class SubscriptionDelivery {
     return mayHaveClaimed;
   }
 
-  async #catchUpFacetRow(name: string, row: Subscription, alarmAttempt?: number): Promise<void> {
+  async #catchUpFacetRow(name: string, row: Subscription, alarmAttempt?: number): Promise<number | undefined> {
     const started = Date.now();
     const { head } = await this.#evaluateItxExpressionTargetHead(name, row);
     if (!this.#isStillTheRow(name, row)) return;
@@ -428,10 +429,11 @@ export class SubscriptionDelivery {
     const called = Date.now();
     let failure = 0;
     try {
-      await this.#catchUpFacetFromLog(
+      const result = await this.#catchUpFacetFromLog(
         head,
         this.#causeAt(row.configuredAtOffset),
-        alarmAttempt === 1 && owed?.facetCatchUpOwed && owed.attempt === 1
+        alarmAttempt === 1 && owed?.facetCatchUpOwed && owed.attempt === 1 &&
+          owed.facetProgressThrough === undefined
           ? {
               name,
               configuredAtOffset: row.configuredAtOffset,
@@ -439,7 +441,16 @@ export class SubscriptionDelivery {
               stillOwed: () => this.cursor(name) === owed && this.#isStillTheRow(name, row),
             }
           : undefined,
+        alarmAttempt === undefined ? undefined : true,
       );
+      if (alarmAttempt !== undefined && result && typeof result === "object" && "moreThrough" in result) {
+        const mark = result.moreThrough;
+        if (
+          typeof mark !== "number" || !Number.isSafeInteger(mark) ||
+          mark <= (owed?.facetProgressThrough ?? 0) || mark > this.#stream.highestDurableOffset()
+        ) throw new Error("facet catch-up returned a checkpoint outside its remaining log");
+        return mark;
+      }
     } catch (error) {
       failure = deliveryFailure(error);
       if (deterministicFailure(error)) {
@@ -840,22 +851,32 @@ export class SubscriptionDelivery {
         ),
       );
     const attempt = owed.attempt + 1;
-    this.#adoptCursor(
-      name,
-      { ...owed, attempt, nextAttemptAtMs: Date.now() + durableLadderDelayMs(attempt + 1) },
-      true,
-    );
+    const claim = { ...owed, attempt, nextAttemptAtMs: Date.now() + durableLadderDelayMs(attempt + 1) };
+    this.#adoptCursor(name, claim, true);
+    const current = () => this.cursor(name) === claim && this.#isStillTheRow(name, row);
+    let through: number | undefined;
     try {
-      await this.#catchUpFacetRow(name, row, attempt);
+      through = await this.#catchUpFacetRow(name, row, attempt);
     } catch (error) {
-      if (!this.cursor(name)?.facetCatchUpOwed || !this.#isStillTheRow(name, row)) return;
+      if (!current()) return;
       if (deterministicFailure(error) || attempt >= DELIVERY_MAX_ATTEMPTS)
         return giveUp(attempt, error);
       this.#metrics("subscription.retries", 1, name);
       this.#reportFacetRowFailure("catch-up", name, row, error);
       return;
     }
-    if (!this.cursor(name)?.facetCatchUpOwed || !this.#isStillTheRow(name, row)) return;
+    if (!current()) return;
+    if (through !== undefined) {
+      // A page is progress, not a receipt. Keep the original debt across restarts.
+      // Only consecutive failures count against the retry limit. Yield between pages.
+      const nextAttemptAtMs = Date.now() + durableLadderDelayMs(1);
+      this.#adoptCursor(name, { ...owed, attempt: 0, nextAttemptAtMs, facetProgressThrough: through }, true);
+      this.#metrics("subscription.facet_progress", [
+        through, this.#stream.highestDurableOffset(), owed.facetProgressThrough ?? -1, attempt,
+      ], name);
+      this.#reconcileAlarm();
+      return;
+    }
     this.#settleFacetCatchUp(name, row);
     if (this.#stream.coreReducedState.subscriptions[name]!.halted) return;
     console.log({

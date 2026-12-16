@@ -1306,8 +1306,13 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         cause,
         delivery,
       ),
-    catchUpFacetFromLog: (facetHandle, cause, delivery) =>
-      this.#facetHost.callFacetAsPlatform(facetHandle, [["catchUpFromLog"]], cause, delivery),
+    catchUpFacetFromLog: (facetHandle, cause, delivery, reportProgress) =>
+      this.#facetHost.callFacetAsPlatform(
+        facetHandle,
+        reportProgress ? [["catchUpFromLog", { reportProgress }]] : [["catchUpFromLog"]],
+        cause,
+        delivery,
+      ),
     reconcileAlarm: () => this.#alarmCoordinator.reconcile(),
     runAsDelivery: async (events, call, delivery) => {
       const caller: Caller = { principal: null, runsRow: true, cause: causeOfDelivery(events) };

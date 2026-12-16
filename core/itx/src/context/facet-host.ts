@@ -939,7 +939,9 @@ export class FacetHost {
     return this.#callFacet(facetAddress.name, facetAddress.spec, itxExpressionSteps, {
       cause,
       delivery: delivery?.stillOwed
-        ? jsonEqual(itxExpressionSteps, [["catchUpFromLog"]]) ? delivery : undefined
+        ? jsonEqual(itxExpressionSteps, [["catchUpFromLog"]]) ||
+          jsonEqual(itxExpressionSteps, [["catchUpFromLog", { reportProgress: true }]])
+          ? delivery : undefined
         : delivery && itxExpressionStepName(itxExpressionSteps[0]) === "processEventBatch"
           ? delivery
           : undefined,
