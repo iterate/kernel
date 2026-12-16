@@ -30,7 +30,7 @@ import * as v from "valibot";
 import {
   binaryWritesProtocol,
   byteCallsProtocol,
-  deviceWebSocketTransport as byteWebSocketTransport,
+  byteWebSocketTransport,
 } from "../../lib/vendor/capnweb/byte-transport.mjs";
 import { ApiLink } from "./api-link.ts";
 import type { MindTransport } from "./http.ts";

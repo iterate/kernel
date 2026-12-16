@@ -13,7 +13,7 @@ const DEFAULT_LIMITS = {
 	maxMessageSize: 33554432
 };
 //#endregion
-//#region src/device-codec.ts
+//#region src/byte-codec.ts
 const bytesReply = 1;
 const bytesWrite = 2;
 const bytesCall = 3;
@@ -83,7 +83,7 @@ function outgoing(message, allow) {
 	}
 	return jsonWithBytes(message);
 }
-/** Decode device messages before passing their expressions to `RpcSession`. */
+/** Decode byte messages before passing their expressions to `RpcSession`. */
 function incoming(frame, limit = DEFAULT_LIMITS.maxMessageSize, writesOnly = false) {
 	if (typeof frame === "string") {
 		if (frame.length > limit) throw new RangeError("Cap'n Web text frame exceeds the limit");
@@ -190,7 +190,7 @@ var Inbox = class {
 };
 //#endregion
 //#region src/messageport-transport.ts
-/** Native structured clone by default. The device adapter requests bounded text/byte frames. */
+/** Native structured clone by default. The byte adapter requests bounded text/byte frames. */
 var MessagePortTransport = class {
 	encodingLevel = "structuredClonable";
 	#port;
@@ -204,7 +204,7 @@ var MessagePortTransport = class {
 			if (data === null) {
 				closed();
 				this.#port.close();
-			} else if (backlog && typeof data !== "string" && !(data instanceof ArrayBuffer)) this.abort(/* @__PURE__ */ new TypeError("Expected a device frame from MessagePort."));
+			} else if (backlog && typeof data !== "string" && !(data instanceof ArrayBuffer)) this.abort(/* @__PURE__ */ new TypeError("Expected a byte frame from MessagePort."));
 			else try {
 				this.#inbox.push(data);
 			} catch (err) {
@@ -305,25 +305,25 @@ var WebSocketTransport = class {
 	}
 };
 //#endregion
-//#region src/device-transport.ts
+//#region src/byte-transport.ts
 /** Symmetric JS peers encode write(bytes) calls and streams. Control stays JSON.
-* This is separate from the directional device protocol. */
+* This is separate from the directional byte protocol. */
 const binaryWritesProtocol = "capnweb.writes.v1";
 const byteCallsProtocol = "capnweb.scalar.client.v4";
-const deviceWebSocketProtocols = [byteCallsProtocol];
+const byteWebSocketProtocols = [byteCallsProtocol];
 const allMethods = () => true;
-function selectDeviceWebSocketProtocol(offered) {
+function selectByteWebSocketProtocol(offered) {
 	return offered.has("capnweb.scalar.client.v4") && "capnweb.scalar.client.v4";
 }
-/** Use a dedicated port for complete device frames. Both ends must agree on the profile. */
-function deviceMessagePortTransport(port, selected, options = {}) {
-	return deviceTransport((backlog) => new MessagePortTransport(port, backlog), selected, options);
+/** Use a dedicated port for complete byte frames. Both ends must agree on the profile. */
+function byteMessagePortTransport(port, selected, options = {}) {
+	return byteTransport((backlog) => new MessagePortTransport(port, backlog), selected, options);
 }
-/** Wrap the service end of an upgraded device WebSocket using the protocol actually selected. */
-function deviceWebSocketTransport(socket, selected, options = {}) {
-	return deviceTransport((backlog) => new WebSocketTransport(socket, backlog), selected, options);
+/** Wrap the service end of an upgraded WebSocket using the protocol actually selected. */
+function byteWebSocketTransport(socket, selected, options = {}) {
+	return byteTransport((backlog) => new WebSocketTransport(socket, backlog), selected, options);
 }
-function deviceTransport(open, selected, options) {
+function byteTransport(open, selected, options) {
 	const writesOnly = selected === binaryWritesProtocol;
 	if (!writesOnly && selected !== "capnweb.scalar.client.v4") throw new TypeError("Unsupported Cap'n Web subprotocol");
 	const limit = options.maxMessageSize ?? DEFAULT_LIMITS.maxMessageSize;
@@ -350,4 +350,4 @@ function deviceTransport(open, selected, options) {
 	};
 }
 //#endregion
-export { binaryWritesProtocol, byteCallsProtocol, deviceMessagePortTransport, deviceWebSocketProtocols, deviceWebSocketTransport, selectDeviceWebSocketProtocol };
+export { binaryWritesProtocol, byteCallsProtocol, byteMessagePortTransport, byteWebSocketProtocols, byteWebSocketTransport, selectByteWebSocketProtocol };

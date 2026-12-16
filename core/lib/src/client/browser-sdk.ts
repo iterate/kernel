@@ -2,7 +2,7 @@
 import * as capnweb from "capnweb";
 import {
   binaryWritesProtocol,
-  deviceWebSocketTransport as byteWebSocketTransport,
+  byteWebSocketTransport,
 } from "../../vendor/capnweb/byte-transport.mjs";
 import type { GoldenTicket } from "../api.ts";
 import { ANONYMOUS_SESSION_PATH, TICKET_REDEEM_PATH } from "../mind-ingress.ts";
