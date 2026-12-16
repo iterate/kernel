@@ -1126,6 +1126,8 @@ export interface IterateContextApi {
         | { consumes?: string[]; personAppends?: PersonAppendRule[] }
         | RepoFacetRef,
     ): Promise<{ name: string }>;
+    /** Install a repo processor only if no subscription owns this name. */
+    enableIfAbsent(name: string, spec: RepoFacetRef): Promise<{ name: string; enabled: boolean }>;
     disable(name: string): Promise<void>;
     list(): SubscriptionListEntry[];
     claim(name: string, at: number | null): Promise<void>;

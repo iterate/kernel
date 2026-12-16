@@ -215,7 +215,7 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
         : undefined;
     return { ...caller, onBehalfOf };
   };
-  const append = async (...events: StreamEventInput[]) => {
+  const write = async (events: StreamEventInput[], unlessSubscribed?: string) => {
     const caller = deps.caller();
     admitRowsOfCall(caller, events, path);
     refusePlatformIdempotencyKeys(events, caller);
@@ -233,7 +233,74 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
         )
       : events;
     const stamped = await withVerifiedOnBehalfOf(caller);
-    return ownContext().append(...keyed.map((event) => stampCaller(event, stamped, path)));
+    const rows = keyed.map((event) => stampCaller(event, stamped, path));
+    // All asynchronous work must precede this check. The owning DO's local
+    // append commits and reduces synchronously before waiting for snapshots.
+    if (unlessSubscribed !== undefined && deps.subscriptions.get(unlessSubscribed)) return [];
+    return ownContext().append(...rows);
+  };
+  const append = (...events: StreamEventInput[]) => write(events);
+  const enableProcessor = async (
+    name: string,
+    input: Parameters<BuiltInScope["processors"]["enable"]>[1],
+    onlyIfAbsent: boolean,
+  ) => {
+    const spec = isRepoFacetRef(input)
+      ? await facetSpecFromRepo(input, (call) => deps.invokeAs(deps.caller(), call))
+      : input;
+    const firstPartyClassName = firstPartyFacetClassOf(name);
+    const { personAppends, ...given } = (spec ?? {}) as FacetSpec & {
+      consumes?: string[];
+      personAppends?: PersonAppendRule[];
+    };
+    const loaded =
+      spec && !given.cacheKey && isWorkerModules(given.source)
+        ? { ...given, cacheKey: contentHashOfWorkerModules(given.source) }
+        : spec && given;
+    if (firstPartyClassName) {
+      if (loaded && ("source" in loaded || "className" in loaded))
+        throw new Error(
+          `processors.enable(${JSON.stringify(name)}): "${name}" is first-party — hosted from this worker's own ${firstPartyClassName}; pass { consumes? } at most, never a source`,
+        );
+    } else {
+      // oxlint-disable-next-line iterate/simple-truthiness-check -- runtime validation of a caller-supplied spec (its static type is a claim, not a guarantee, across the capability boundary)
+      if (typeof loaded !== "object" || loaded === null || typeof loaded.className !== "string")
+        throw new Error(
+          `processors.enable(${JSON.stringify(name)}, { source, className, consumes? }): name the host class the source exports — only a first-party name (${firstPartyFacetNames().join(", ")}) is enabled without one`,
+        );
+      assertFacetSourceWithinCeiling(loaded, `processors.enable("${name}")`);
+    }
+    assertFacetPlacement(name, path);
+    const consumes = spec?.consumes || firstPartyRowConsumesOf(name);
+    const row = deps.subscriptions.get(name);
+    const { restarts: _restarts, ...existing } = row?.hostedFacet ?? { restarts: 0 };
+    const requested = firstPartyClassName
+      ? { name, className: firstPartyClassName }
+      : hostedFacetMarkerOf({ name, ...facetSpecOf(loaded!) });
+    if (
+      jsonEqual(existing, requested) &&
+      jsonEqual(row?.consumes ?? null, consumes || null) &&
+      jsonEqual(row?.personAppends ?? null, personAppends || null)
+    )
+      return false;
+    const event: StreamEventInput = {
+      type: "events.iterate.com/itx/subscription-configured",
+      payload: {
+        name,
+        target: [
+          "itx",
+          ...(deps.caller().app ? [] : ["builtins"]),
+          "facets",
+          firstPartyClassName ? ["get", name] : ["get", name, facetSpecOf(loaded!)],
+          "processEventBatch",
+        ],
+        consumes,
+        // oxlint-disable-next-line iterate/simple-truthiness-check -- an absent list stays absent on the row
+        ...(personAppends && { personAppends }),
+      },
+    };
+    const committed = await write([event], onlyIfAbsent ? name : undefined);
+    return committed.length > 0;
   };
   const assertOnMindRoot = (verb: string) => {
     if (path !== "/")
@@ -391,63 +458,15 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
     subscriptions: deps.subscriptions,
     processors: {
       enable: async (name, input) => {
-        const spec = isRepoFacetRef(input)
-          ? await facetSpecFromRepo(input, (call) => deps.invokeAs(deps.caller(), call))
-          : input;
-        const firstPartyClassName = firstPartyFacetClassOf(name);
-        const { personAppends, ...given } = (spec ?? {}) as FacetSpec & {
-          consumes?: string[];
-          personAppends?: PersonAppendRule[];
-        };
-        const loaded =
-          spec && !given.cacheKey && isWorkerModules(given.source)
-            ? { ...given, cacheKey: contentHashOfWorkerModules(given.source) }
-            : spec && given;
-        if (firstPartyClassName) {
-          if (loaded && ("source" in loaded || "className" in loaded))
-            throw new Error(
-              `processors.enable(${JSON.stringify(name)}): "${name}" is first-party — hosted from this worker's own ${firstPartyClassName}; pass { consumes? } at most, never a source`,
-            );
-        } else {
-          // oxlint-disable-next-line iterate/simple-truthiness-check -- runtime validation of a caller-supplied spec (its static type is a claim, not a guarantee, across the capability boundary)
-          if (typeof loaded !== "object" || loaded === null || typeof loaded.className !== "string")
-            throw new Error(
-              `processors.enable(${JSON.stringify(name)}, { source, className, consumes? }): name the host class the source exports — only a first-party name (${firstPartyFacetNames().join(", ")}) is enabled without one`,
-            );
-          assertFacetSourceWithinCeiling(loaded, `processors.enable("${name}")`);
-        }
-        assertFacetPlacement(name, path);
-        const consumes = spec?.consumes || firstPartyRowConsumesOf(name);
-        const { restarts: _restarts, ...existing } = deps.subscriptions.get(name)?.hostedFacet ?? {
-          restarts: 0,
-        };
-        const requested = firstPartyClassName
-          ? { name, className: firstPartyClassName }
-          : hostedFacetMarkerOf({ name, ...facetSpecOf(loaded!) });
-        const row = deps.subscriptions.get(name);
-        if (
-          jsonEqual(existing, requested) &&
-          jsonEqual(row?.consumes ?? null, consumes || null) &&
-          jsonEqual(row?.personAppends ?? null, personAppends || null)
-        )
-          return { name };
-        await append({
-          type: "events.iterate.com/itx/subscription-configured",
-          payload: {
-            name,
-            target: [
-              "itx",
-              ...(deps.caller().app ? [] : ["builtins"]),
-              "facets",
-              firstPartyClassName ? ["get", name] : ["get", name, facetSpecOf(loaded!)],
-              "processEventBatch",
-            ],
-            consumes,
-            // oxlint-disable-next-line iterate/simple-truthiness-check -- an absent list stays absent on the row
-            ...(personAppends && { personAppends }),
-          },
-        });
+        await enableProcessor(name, input, false);
         return { name };
+      },
+      enableIfAbsent: async (name, input) => {
+        if (!isRepoFacetRef(input))
+          throw codedError("INVALID_INPUT", "processors.enableIfAbsent requires a repo facet");
+        // A private installation can outlive access to its source repo.
+        if (deps.subscriptions.get(name)) return { name, enabled: false };
+        return { name, enabled: await enableProcessor(name, input, true) };
       },
       disable: async (name) => {
         await append({
