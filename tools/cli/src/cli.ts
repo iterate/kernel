@@ -1109,7 +1109,7 @@ const launcherProcedures = {
     reload: os
       .input(v.object({}))
       .meta({
-        description: "Validate host.json and apply service and job changes",
+        description: "Validate host.json and apply computer, service and job changes",
       })
       .handler(async () => hostCommand("reload")),
     restart: os

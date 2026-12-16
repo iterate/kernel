@@ -728,7 +728,7 @@ Only `minds` is required for a single mind. For multiple minds, set `defaultMind
 iterate daemon check           # validate the manifest offline
 iterate daemon install         # install or upgrade the running user service
 iterate daemon                 # status, children, schedules, clients and live lends
-iterate daemon reload          # apply changed services and jobs
+iterate daemon reload          # apply computer, service and job changes
 iterate daemon restart codex   # replace a single service
 iterate daemon run-job sync    # run now or join an active run
 iterate daemon logs monitor    # tail a private local log
@@ -807,7 +807,7 @@ announces this computer at the root as `itx.computer` followed by 16 random
 hexadecimal digits. Each mind gets a separate name. The daemon reuses it on
 reconnect and restart. Run `iterate daemon status` to see each live name.
 
-Anyone with access to that provider can call `describe()` and `health()`.
+By default anyone with access to that provider can call `describe()` and `health()`.
 The latter returns `{ board: "cli", mounted: true, platform: "darwin" }` on
 macOS. The mind can record when the device connects and disconnects and who
 lent it under `/devices/<name>`. The provider exposes no hostname, files,
@@ -815,7 +815,7 @@ commands or network operations. Other providers have their own permissions.
 
 To hide this computer from a mind, add `"announceComputer": false` to that
 mind's entry in `$XDG_CONFIG_HOME/iterate/host.json` (default
-`~/.config/iterate/host.json`), then restart the daemon. For example,
+`~/.config/iterate/host.json`), then run `iterate daemon reload`. For example,
 
 ```json
 {
@@ -827,3 +827,65 @@ mind's entry in `$XDG_CONFIG_HOME/iterate/host.json` (default
 
 This setting leaves other configured services running and doesn't erase prior
 events. The local names live in `host/computers.json` beside the daemon logs.
+
+### Give one mind a computer capability
+
+Add an absolute path to a trusted local module on that mind's entry.
+Run `iterate daemon reload`. The same computer now advertises the ports
+you implement. Other minds keep their own settings.
+
+```json
+{
+  "minds": {
+    "work": {
+      "address": "iterate.example.org",
+      "computerProvider": "/home/me/connection.ts"
+    }
+  }
+}
+```
+
+The module runs **inside the daemon with your local permissions**. The CLI
+passes the canonical mind address and an abort signal. It supplies no shell,
+file access, radio or network port to the mind. Keep the module and its
+dependencies under your control. A mind cannot choose the path.
+
+This example shares one diagnostic event, the time this provider started.
+
+```ts
+import type { WithDiagnostics } from "@repos/gadgets/devices/gadget.mjs";
+
+export default function computer({ signal }: { mind: string; signal: AbortSignal }) {
+  const started = Date.now();
+  const health = () => ({ mounted: !signal.aborted, capabilities: ["diagnostics"] });
+  const port: WithDiagnostics = {
+    async diagnostics({ minutes = 10, limit = 50, beforeMS = Date.now() + 1, issuesOnly } = {}) {
+      const recent = started >= Date.now() - minutes * 60_000 && started < beforeMS;
+      const events = recent && limit > 0 && !issuesOnly ? [{ at: started, event: "started" }] : [];
+      return { version: 1, minutes, events };
+    },
+  };
+  return {
+    health,
+    retain() {
+      return { device: { ...port, health, close() {} } };
+    },
+  };
+}
+```
+
+Use the gadget TypeScript interfaces from your local Gadgets checkout.
+Type-only imports disappear at runtime. Return plain objects of functions
+as for `iterate provide`. The daemon supplies the board name and platform.
+Only ports named in both health results reach the handle. A retained
+handle can lose ports. To add one, acquire a new handle.
+
+A signed-in member can select the computer from `mind.gadgets.list()` and
+use `await mind.gadgets.get(path, { ports: ["diagnostics"] })`. Call
+`await device.close()` when finished. Implement `close()` to release each
+handle's resources and use the signal to cancel pending work. The daemon
+aborts the provider and closes its handles on reload, disconnect, replacement
+or shutdown. Node caches imported code. Restart the daemon after editing the
+module in place. To revoke all ports, remove `computerProvider` and reload.
+The computer returns to presence only. To hide it too, set `announceComputer`
+to false in the same change.

@@ -25,7 +25,7 @@ import { withTimeout } from "iterate/lib";
 import { WebSocketServer } from "ws";
 import type { Supervisor } from "./supervisor.ts";
 import type { MindConnection, MindItx } from "./node.ts";
-import { Computer } from "./computer.ts";
+import { createComputer } from "./computer.ts";
 import { withFileLock, writePrivateJson } from "./config.ts";
 import { DAEMON_FILE, type DaemonFile, readDaemonFile, runningDaemon } from "./daemon-client.ts";
 
@@ -97,6 +97,7 @@ type Lend = {
   typescript?: string;
   device?: boolean;
   factory?: boolean;
+  revoke?: () => void;
   error?: string;
   target: RpcStub<RpcTarget>;
   client: Client;
@@ -138,6 +139,7 @@ type DaemonOptions = {
   host?: HostControl;
   /** Called only after authentication, once per connection. */
   computer?: (address: string) => string | undefined;
+  computerProvider?: (address: string) => string | undefined;
   /** 0, the default: any free port */
   port?: number;
   file?: string;
@@ -194,14 +196,22 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
         description: lend.description,
         typescript: lend.typescript,
         ...(lend.device && { device: true }),
+        ...(lend.revoke && { onlyFromItself: true }),
       });
       // Awaiting lendEnded here would keep a disconnected client's capability alive.
       if (!active()) return handle[Symbol.dispose]();
       lend.handles.set(connection, handle);
       lend.error = undefined;
+      if (lend.revoke) {
+        const ended = () => endLend(lend);
+        void handle.lendEnded().then(ended, ended);
+      }
     };
     try {
       await withTimeout(bind(), CONNECTION_WAIT_MS, `Lending ${lend.name}`);
+    } catch (error) {
+      if (lend.revoke) endLend(lend);
+      throw error;
     } finally {
       cancelled = true;
     }
@@ -210,6 +220,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
     if (!lend.client.lends.has(lend)) return;
     if (lends.get(lend.key) === lend) lends.delete(lend.key);
     lend.client.lends.delete(lend);
+    lend.revoke?.();
     for (const handle of lend.handles.values()) quietly(() => handle[Symbol.dispose]());
     lend.handles.clear();
     quietly(() => lend.target[Symbol.dispose]());
@@ -226,13 +237,14 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
     } catch (error) {
       log(`Could not identify this computer on ${link.address}: ${messageOf(error)}`);
     }
-    if (link.computer?.name === name) return;
+    const path = name && input.computerProvider?.(link.address);
+    if (link.computer?.name === name && !link.computer?.revoke && !path) return;
     if (link.computer) endLend(link.computer);
     link.computer = undefined;
     if (!name) return;
     const key = JSON.stringify([link.address, "/", name]);
     if (lends.has(key)) return;
-    const target = new Computer();
+    const { target, revoke } = createComputer(link.address, path, log);
     const lend: Lend = {
       key,
       mind: link.address,
@@ -242,6 +254,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
       ...target.describe(),
       target: new RpcStub(target),
       client: owner,
+      revoke,
       handles: new Map(),
     };
     link.computer = lend;
@@ -253,6 +266,11 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
   const forget = (connection: MindConnection) => {
     clearTimeout(retiring.get(connection));
     retiring.delete(connection);
+    const link = links.get(connection.address);
+    if (link?.live === connection && !link.pending && link.computer?.revoke) {
+      endLend(link.computer);
+      link.computer = undefined;
+    }
     for (const lend of lends.values()) lend.handles.delete(connection);
     quietly(() => connection[Symbol.dispose]());
   };
@@ -441,7 +459,16 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
     }
     async control(action: Control, name?: string) {
       if (!input.host) throw new Error("No host configured");
-      return input.host.control(action, name);
+      await input.host.control(action, name);
+      if (action === "reload" && !stopping) {
+        await Promise.all([...links.values()].map(async link => {
+          const connection = link.pending ?? link.live;
+          if (!connection) return;
+          const old = link.computer;
+          registerComputer(link);
+          if (link.computer && old !== link.computer) await lendOver(link.computer, connection);
+        }));
+      }
     }
     async itx(mind?: string): Promise<MindItx> {
       return (await connected(linkOf(mind))).itx.dup();

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newWebSocketRpcSession, RpcTarget } from "capnweb";
@@ -29,10 +29,22 @@ let SocketHere: typeof WebSocket;
 const authenticated: string[] = [];
 const sockets: WebSocket[] = [];
 let probe: () => Promise<true>;
+type LocalComputer = {
+  dup(): LocalComputer;
+  retain(): Promise<{ device: {
+    health(): Promise<unknown>;
+    lights: { set(value: unknown): Promise<{ accepted: true }> };
+    exec(): Promise<string>;
+    close(): Promise<void>;
+  } }>;
+};
+let configured: LocalComputer | undefined;
+let endComputer: () => void;
 
 beforeEach(async () => {
   configDir = mkdtempSync(join(tmpdir(), "iterate-cli-"));
   observed.length = contracts.length = 0;
+  configured = undefined;
   vi.stubEnv("ITERATE_MIND_TOKEN", "");
   authenticated.length = sockets.length = 0;
   // The boundary's /api: `authenticate(token).mind`, and a probe of the line.
@@ -57,13 +69,21 @@ beforeEach(async () => {
           describe(): Promise<{ description: string; typescript: string }>;
           health(): Promise<unknown>;
         },
-        options?: { description?: string; typescript?: string; device?: boolean },
+        options?: { description?: string; typescript?: string; device?: boolean; onlyFromItself?: boolean },
       ) {
         if (options?.typescript) contracts.push(options.typescript);
         if (options?.device) {
           const contract = await target.describe();
           expect(contract).toEqual({ description: options.description, typescript: options.typescript });
           observed.push(`${this.path} ${name} ${contract.description} ${JSON.stringify(await target.health())}`);
+          if (options.onlyFromItself) {
+            configured = (target as unknown as LocalComputer).dup();
+            const ended = Promise.withResolvers<string>();
+            endComputer = () => ended.resolve("replaced");
+            return new (class extends RpcTarget {
+              lendEnded() { return ended.promise; }
+            })();
+          }
           return new (class extends RpcTarget {})();
         }
         const reply = await target.ping();
@@ -287,4 +307,58 @@ test("a selected store never uses an ambient token or another store's rotating g
   using connection = await connectMind({ address, configDir, signIn: false, WebSocketImpl: SocketHere });
   expect(await connection.itx.whoami()).toEqual({ token: "t1+" });
   expect(readSession(resource, other)?.token).toBe("other");
+});
+
+test("a computer grants only local ports and retires retained handles with its lend", async () => {
+  const file = join(configDir, "daemon.json");
+  const path = join(configDir, "my computer.mjs");
+  const events = join(configDir, "events");
+  writeFileSync(path, `
+    import { appendFileSync } from "node:fs";
+    export default ({mind, signal}) => {
+      const mark = e => appendFileSync(${JSON.stringify(events)}, e + "\\n");
+      signal.addEventListener("abort", () => mark("abort"));
+      const health = () => ({board:"spoof", platform:"other", mounted:true, capabilities:["lights", "exec"]});
+      return {health, retain: () => ({device: {
+        health, exec: () => "never", close: () => mark("close"),
+        lights:{ set() { mark(mind); return {accepted:true}; } }
+      }})};
+    };
+  `);
+  let active = true;
+  const daemon = await startDaemon({
+    mind: address, file, version: "test", log() {},
+    computer: (mind) => computerName(configDir, mind),
+    computerProvider: () => active ? path : undefined,
+    addressOf: (v) => v,
+    host: { status: () => ({ closed: false, jobs: {}, services: {} }), async control() {} },
+    connect: () => connectMind({ address, token: "fixed", reconnect: false, WebSocketImpl: SocketHere }),
+  });
+  try {
+    using client = await connectDaemon({ file });
+    await vi.waitFor(() => expect(configured).toBeDefined());
+    const { device } = await configured!.retain();
+    expect(await device.health()).toEqual({ board: "cli", mounted: true, platform: process.platform, capabilities: ["lights"] });
+    await expect(Promise.resolve(device.exec())).rejects.toThrow();
+    expect(await device.lights.set(null)).toEqual({ accepted: true });
+    await client.control("reload");
+    await expect(Promise.resolve(device.lights.set(null))).rejects.toThrow(/disconnected/);
+    expect(readFileSync(events, "utf8")).toBe(address + "\nabort\nclose\n");
+    const fresh = (await configured!.retain()).device;
+    await fresh.close();
+    await fresh.close();
+    await expect(Promise.resolve(fresh.lights.set(null))).rejects.toThrow(/closed/);
+    const other = (await configured!.retain()).device;
+    endComputer();
+    await vi.waitFor(() => expect(readFileSync(events, "utf8")).toBe(address + "\nabort\nclose\nclose\nabort\nclose\n"));
+    await expect(Promise.resolve(other.lights.set(null))).rejects.toThrow(/disconnected/);
+    active = false;
+    await client.control("reload");
+    expect(observed.at(-1)).toBe(observed[0]!.split("Connected")[0] +
+      "Connected Iterate CLI daemon. health() reports the platform and connection only. " +
+      JSON.stringify({ board: "cli", mounted: true, platform: process.platform }));
+    expect((await client.status()).lends).toHaveLength(1);
+  } finally {
+    daemon.stop();
+  }
 });

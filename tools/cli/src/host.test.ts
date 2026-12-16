@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import { createComputer } from "./computer.ts";
 import { startDaemon } from "./daemon.ts";
 import { readHost } from "./host.ts";
 import { connectDaemon } from "./node.ts";
@@ -29,6 +30,13 @@ test("the manifest is an offline allowlist, with no shell or implicit fallback",
       minds: { ...options.minds, home: { ...options.minds.home, announceComputer: false } },
     });
     expect(privateHome.computers).toEqual(new Set([host.mind]));
+    const grant = (computerProvider: string, announceComputer = true) =>
+      parse({ minds: { ...options.minds, work: { ...options.minds.work, computerProvider, announceComputer } } });
+    const local = "/local dir/grant.ts";
+    expect(grant(local).computerProviders).toEqual(new Map([[host.mind, local]]));
+    for (const path of ["relative.ts", "~/grant.ts", "https://iterate.example/grant.ts"])
+      expect(() => grant(path)).toThrow();
+    expect(() => grant(local, false)).toThrow();
     expect(host.stores.get(host.resolve("home"))).toBe("/two/iterate");
     expect(host.resolve("https://iterate.work.example/")).toBe(host.mind);
     expect(host.stores.get(host.mind)).toBe("/one/iterate");
@@ -70,6 +78,35 @@ test("simultaneous starts elect one owner even offline", async () => {
     expect((await daemon.status()).minds[0]?.state).toBe("reconnecting");
   } finally {
     for (const a of attempts) if (a.status === "fulfilled") a.value.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a late retain cannot outlive the connection that requested it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "computer-"));
+  const path = join(dir, "grant.mjs");
+  const entered = join(dir, "entered");
+  const closed = join(dir, "closed");
+  try {
+    writeFileSync(path, `
+      import { writeFileSync } from "node:fs";
+      export default ({signal}) => ({
+        health: () => ({ mounted: true, capabilities: ["lights"] }),
+        async retain() {
+          writeFileSync(${JSON.stringify(entered)}, "");
+          await new Promise(done => signal.addEventListener("abort", done));
+          return { device: { close() { writeFileSync(${JSON.stringify(closed)}, "yes"); } } };
+        }
+      });
+    `);
+    const computer = createComputer("iterate.example", path);
+    if (!("retain" in computer.target)) throw Error("Missing local provider");
+    const pending = computer.target.retain();
+    await vi.waitFor(() => expect(existsSync(entered)).toBe(true));
+    computer.revoke?.();
+    await expect(pending).rejects.toThrow(/disconnected/);
+    expect(existsSync(closed)).toBe(true);
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

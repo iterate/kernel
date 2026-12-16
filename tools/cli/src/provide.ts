@@ -85,6 +85,8 @@ export function nameOfFile(file: string): string {
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   value instanceof Object && Object.getPrototypeOf(value) === Object.prototype;
 
+type Guard = (port: string) => Promise<void>;
+
 /** THE LENT STUB: the functions of `provided` as the methods of one RpcTarget of THIS process's
  *  capnweb. capnweb lends only instances of its own `RpcTarget`, and in Node that is a class of each
  *  installed copy: an RpcTarget from the file's own copy of capnweb would not be one here, so the
@@ -92,20 +94,20 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> =>
  *  object's own properties, a class instance's methods (never its fields). A plain object of
  *  functions is lent as a member of its own (`files.read`), to any depth. Arguments and answers
  *  cross as they are (plain data, bytes, streams, stubs); anything else fails the call. */
-export function rpcTargetOf(provided: unknown): RpcTarget {
+export function rpcTargetOf(provided: unknown, guard?: Guard): RpcTarget {
   if (typeof provided !== "object" || !provided)
     throw new Error(
       `The default export answered ${String(provided)}: it must answer an object of functions.`,
     );
   // an object, checked above: its properties are read by name, each checked as it is lent
-  const target = lend(provided as Record<string, unknown>);
+  const target = lend(provided as Record<string, unknown>, guard);
   if (!target)
     throw new Error("The default export answered an object with no functions: nothing to lend.");
   return target;
 }
 
 /** `object`'s functions and its plain objects of functions as one RpcTarget; null when it has none. */
-function lend(object: Record<string, unknown>): RpcTarget | null {
+function lend(object: Record<string, unknown>, guard?: Guard, port?: string): RpcTarget | null {
   const prototype = Object.getPrototypeOf(object);
   const layers: object[] = [];
   if (prototype === Object.prototype || prototype === null) layers.push(object);
@@ -126,11 +128,13 @@ function lend(object: Record<string, unknown>): RpcTarget | null {
         lent += 1;
         Object.defineProperty(Provided.prototype, name, {
           // `member` is a function, checked above; `this` stays the provided object
-          value: (...args: unknown[]) =>
-            (member as (...args: unknown[]) => unknown).apply(object, args),
+          value: (...args: unknown[]) => {
+            const call = () => (member as (...args: unknown[]) => unknown).apply(object, args);
+            return guard ? guard(port ?? name).then(call) : call();
+          },
         });
       } else if (isPlainObject(member)) {
-        const nested = lend(member);
+        const nested = lend(member, guard, port ?? name);
         if (!nested) continue;
         lent += 1;
         Object.defineProperty(Provided.prototype, name, { get: () => nested });

@@ -32,6 +32,7 @@ const Manifest = v.strictObject({
       address: v.string(),
       configHome: v.optional(absolute),
       announceComputer: v.optional(v.boolean(), true),
+      computerProvider: v.optional(absolute),
     }),
   ),
   defaultMind: v.optional(label),
@@ -45,11 +46,16 @@ export function readHost(path = HOST_PATH) {
   const stores = new Map<string, string>();
   const addresses = new Map<string, string>();
   const computers = new Set<string>();
-  for (const [alias, { address, configHome, announceComputer }] of Object.entries(config.minds)) {
+  const computerProviders = new Map<string, string>();
+  for (const [alias, { address, configHome, announceComputer, computerProvider }] of Object.entries(config.minds)) {
     const canonical = addressOf(address);
     if (stores.has(canonical)) throw new Error(`Duplicate mind ${canonical}`);
     addresses.set(alias, canonical);
     if (announceComputer) computers.add(canonical);
+    if (computerProvider) {
+      if (!announceComputer) throw Error("computerProvider requires announceComputer");
+      computerProviders.set(canonical, computerProvider);
+    }
     stores.set(canonical, configHome ? join(configHome, "iterate") : CONFIG_DIR);
   }
   for (const [alias, canonical] of addresses)
@@ -87,7 +93,7 @@ export function readHost(path = HOST_PATH) {
   }
   if (Object.hasOwn(config.jobs, "daemon")) throw new Error("Reserved job name daemon");
   for (const job of Object.values(config.jobs)) job.env = environment(job.env);
-  return { mind, resolve, stores, addresses, computers, services, jobs: config.jobs };
+  return { mind, resolve, stores, addresses, computers, computerProviders, services, jobs: config.jobs };
 }
 
 export async function runProvider([path, mind, context, name]: string[]) {
@@ -138,6 +144,7 @@ export async function runHost(version: string) {
       if (!session || (session.scope !== undefined && session.scope !== "iterate")) return;
       return computerName(STATE, address);
     },
+    computerProvider: (address) => config.computerProviders.get(address),
     endsAt(address) {
       const end = readSession(mindApiUrlOf(address), config.stores.get(address))?.expiresAt;
       return end ? Date.parse(end) : undefined;
@@ -150,11 +157,12 @@ export async function runHost(version: string) {
           if (
             config.mind !== next.mind ||
             !isDeepStrictEqual(config.stores, next.stores) ||
-            !isDeepStrictEqual(config.addresses, next.addresses) ||
-            !isDeepStrictEqual(config.computers, next.computers)
+            !isDeepStrictEqual(config.addresses, next.addresses)
           )
-            throw new Error("Restart the daemon to change minds, sign-in stores or computer visibility");
+            throw new Error("Restart the daemon to change minds or sign-in stores");
           await supervisor.apply(next.services, next.jobs);
+          config.computers = next.computers;
+          config.computerProviders = next.computerProviders;
         } else if (action === "restart") {
           if (name) return supervisor.restart(name);
           setTimeout(stop, 100);
