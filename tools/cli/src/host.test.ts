@@ -220,7 +220,7 @@ test("selected ports project safe limits, stream without polling, and stop toget
     fixture.waiting.resolve({});
     await handle.close();
     computer.revoke?.();
-    expect(fixture.events).toEqual(["reading", "waiting", "closed"]);
+    expect(fixture.events).toEqual(["health", "health", "reading", "waiting", "closed"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -325,3 +325,56 @@ test.each(["open", "signal", "provider"] as const)(
     }
   },
 );
+
+test("raw computer calls recheck named grants but signalled stream packets do not poll", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "computer-"));
+  const path = join(dir, "raw.mjs");
+  try {
+    writeFileSync(path, `
+      export const offered = ["fetch", "ble", "audio", "http"];
+      export const held = [...offered];
+      export const events = [];
+      const health = capabilities => () => {
+        events.push("health");
+        return { mounted: true, capabilities };
+      };
+      export default () => ({
+        health: health(offered),
+        retain: () => ({ gadget: {
+          health: health(held), signal: new AbortController().signal, close() {},
+          fetch() { events.push("fetch"); },
+          ble: { run() { events.push("ble"); } },
+          audio: { write() { events.push("write"); } },
+          http: { next() { events.push("next"); } },
+        }}),
+      });
+    `);
+    const fixture = await import(pathToFileURL(path).href);
+    const computer = createComputer("iterate.example", path);
+    const host = computer.target;
+    if (!("retain" in host)) throw Error("Missing local provider");
+    const { gadget } = await host.retain({ ports: [...fixture.offered] });
+    const handle = gadget as unknown as {
+      fetch(): Promise<void>;
+      ble: { run(): Promise<void> };
+      audio: { write(): Promise<void> };
+      http: { next(): Promise<void> };
+    };
+    fixture.offered.shift();
+    await expect(handle.fetch()).rejects.toThrow();
+    fixture.offered.unshift("fetch");
+    fixture.held.splice(1, 1);
+    await expect(handle.ble.run()).rejects.toThrow();
+    fixture.held.splice(1, 0, "ble");
+    await expect(handle.fetch()).rejects.toThrow();
+    await expect(handle.ble.run()).rejects.toThrow();
+    expect(fixture.events.every((event: string) => event === "health")).toBe(true);
+    fixture.events.length = 0;
+    await handle.audio.write();
+    await handle.http.next();
+    expect(fixture.events).toEqual(["write", "next"]);
+    computer.revoke?.();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

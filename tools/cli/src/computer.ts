@@ -49,6 +49,13 @@ type Local = { health(): unknown };
 type Port = (typeof gadgetPorts)[number];
 type Handle = Local & Record<string, unknown> & { close(): unknown; signal?: AbortSignal };
 type Provider = Local & { retain(input: { ports: Port[] }): Promise<{ gadget: Handle } | { error: string }> };
+// Only operations on an existing, signal-backed stream may skip local checks.
+const streamCalls: Record<string, readonly string[]> = {
+  tcp: ["read", "write", "stop"],
+  udp: ["receive", "send", "stop"],
+  audio: ["write", "finish", "stop"],
+  http: ["next", "respond", "stop"],
+};
 const selection = v.object({
   ports: v.pipe(v.array(v.picklist(gadgetPorts)), v.minLength(1), v.maxLength(gadgetPorts.length)),
 });
@@ -174,10 +181,7 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
         active();
         const access = calls.get(key) ?? lifetime.signal;
         return untilStopped(access, async () => {
-          // A whole-handle signal cannot prove that an individual port is still
-          // offered. Check before opening a resource, never per signalled packet.
-          if (method === "open" || method === "listen" || (!grant && key !== "health"))
-            await health();
+          if (key !== "health" && !(grant && streamCalls[key]?.includes(method))) await health();
           active();
           if (access.aborted) throw Error("Computer capability revoked");
           const answer = await call();
