@@ -120,6 +120,22 @@ const isItxHandleReference = (value: unknown): value is ItxHandleReference =>
 const isRpcResultWithDisposer = (value: unknown): value is Disposable =>
   typeof (value as Partial<Disposable> | null | undefined)?.[Symbol.dispose] === "function";
 
+export function rpcSuccess(data: unknown) {
+  // A disposer on ordinary data keeps the context open. A native stub's
+  // disposer must run on that stub, never on the envelope workerd releases.
+  if (!isRpcResultWithDisposer(data)) return { ok: true as const, data };
+  let live = true;
+  return {
+    ok: true as const,
+    data,
+    [Symbol.dispose]() {
+      if (!live) return;
+      live = false;
+      data[Symbol.dispose]();
+    },
+  };
+}
+
 export function itxAnswerDetachedFromSession(
   result: unknown,
   call: ItxExpressionInput,

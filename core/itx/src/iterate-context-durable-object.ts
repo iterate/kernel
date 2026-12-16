@@ -40,7 +40,7 @@ import {
   stampCaller,
   type Caller,
 } from "./caller.ts";
-import { FacetHandle, RpcStubHandle, itxAnswerDetachedFromSession } from "./context/dispatch.ts";
+import { FacetHandle, RpcStubHandle, itxAnswerDetachedFromSession, rpcSuccess } from "./context/dispatch.ts";
 import { FACET_LINE_KEY, type FacetLineLease } from "./context/facet-line.ts";
 import {
   isSessionOf,
@@ -1937,13 +1937,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       if (table.rules) return { ok: false as const, staleTable: table };
     }
     try {
-      const data = (await this.invoke(call, args, caller)) as Partial<Disposable> | undefined;
-      // Never add a disposer to every answer: workerd would keep this context open after each call.
-      return {
-        ok: true as const,
-        data,
-        ...(data?.[Symbol.dispose] && { [Symbol.dispose]: data[Symbol.dispose] }),
-      };
+      return rpcSuccess(await this.invoke(call, args, caller));
     } catch (error) {
       const code = errorCode(error);
       if (error instanceof Error && code) {

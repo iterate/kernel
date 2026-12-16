@@ -3,7 +3,20 @@ import { InvokeHandle } from "iterate/expression";
 import { expect, test, vi } from "vitest";
 import { IterateContextRpcTarget, type IterateContextNamespace } from "../iterate-context.ts";
 import { SessionTeardown } from "../session.ts";
-import { itxAnswerDetachedFromSession, itxHandleReferenceOf, LookupHandle } from "./dispatch.ts";
+import { itxAnswerDetachedFromSession, itxHandleReferenceOf, LookupHandle, rpcSuccess } from "./dispatch.ts";
+
+test("an RPC success releases the original receiver exactly once, only for disposable results", () => {
+  const dispose = vi.fn();
+  const stub = Object.create(RpcStub.prototype, { [Symbol.dispose]: { value: dispose } });
+  const result = rpcSuccess(stub);
+  expect(result.data).toBe(stub);
+  expect(dispose).not.toHaveBeenCalled();
+  result[Symbol.dispose]!();
+  result[Symbol.dispose]!();
+  expect(dispose.mock.contexts).toEqual([stub]);
+  for (const value of [undefined, null, 1, { data: "ok" }])
+    expect(Symbol.dispose in rpcSuccess(value)).toBe(false);
+});
 import { FACET_LINE_KEY } from "./facet-line.ts";
 import { DurableObjectNameCodec } from "./paths.ts";
 
