@@ -224,6 +224,8 @@ const PLATFORM_FACT_TYPES: ReadonlySet<string> = new Set([
   "events.iterate.com/itx/rpc-stub-detached",
   "events.iterate.com/devices/lend-connected",
   "events.iterate.com/devices/lend-ended",
+  "events.iterate.com/gadgets/lend-connected",
+  "events.iterate.com/gadgets/lend-ended",
 ]);
 
 export const isConfigPointerMatch = (match: ItxExpressionPrefix) =>

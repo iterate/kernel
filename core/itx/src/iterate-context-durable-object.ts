@@ -1885,16 +1885,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
 
   reserveSend(key: string): { recorded?: StreamEvent; reserved: boolean } {
     this.#nameActiveSpan();
-    const row = this.#stream.storage.readEventByIdempotencyKey(key);
-    if (row)
-      return {
-        recorded: {
-          ...(JSON.parse(row.body) as object),
-          offset: row.offset,
-          path: this.#durableObjectAddress.path,
-        } as StreamEvent,
-        reserved: false,
-      };
+    const recorded = this.#stream.eventByIdempotencyKey(key);
+    if (recorded) return { recorded, reserved: false };
     if (this.ctx.storage.kv.get(`send:${key}`)) return { reserved: false };
     this.ctx.storage.kv.put(`send:${key}`, true);
     return { reserved: true };

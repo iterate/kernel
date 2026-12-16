@@ -5,6 +5,7 @@ import { statelessResolverFor } from "./stateless-context.ts";
 import { defineItxHost } from "../host.ts";
 import { Stream } from "../stream/stream.ts";
 import { normalizeControlEvent } from "../stream/core-processor.ts";
+import { appendAtAttach } from "./rpc-stubs.ts";
 import { awakeContextOf } from "./awake.ts";
 import { ContextCatalog } from "./context-catalog.ts";
 import { DurableObjectNameCodec as codec, storedContextPath } from "./paths.ts";
@@ -86,11 +87,42 @@ test.each([false, true])("reopen preserves log, grants and cursors (rebuild %s)"
   expect(Object.values(after.coreReducedState.itxExpressionRewriteRules)).toContainEqual(
     expect.objectContaining({ lentBy: "grant" }),
   );
-  expect(after.read(0, 100).events).toEqual(history.map((event) => ({ ...event, path: live })));
-  expect(after.read(0, 1, { before: true, types: [lend.type] }).events).toEqual([
-    { ...stamp, path: live },
+  const rules = Object.values(after.coreReducedState.itxExpressionRewriteRules);
+  expect(() =>
+    appendAtAttach({
+      events: [
+        {
+          type: "events.iterate.com/itx/rewrite-rule-configured",
+          payload: { match: "itx.greet", target: "itx.builtins.whoami", lentBy: "stranger" },
+        },
+      ],
+      redial: false,
+      onlyFrom: "stranger",
+      rows: { rules, subscriptionTargets: {}, fetchRouteTargets: {} },
+      record: { read: () => undefined, end() {} },
+      append: () => {
+        throw Error("unexpected append");
+      },
+    }),
+  ).toThrow(/another lender/);
+  const publicLend = { ...lend, type: "events.iterate.com/gadgets/lend-connected" };
+  expect(after.read(0, 100).events).toEqual(
+    history.map((event) => ({
+      ...event,
+      path: live,
+      type: event.type === lend.type ? publicLend.type : event.type,
+    })),
+  );
+  expect(after.read(0, 1, { before: true, types: [lend.type] }).events).toEqual([]);
+  expect(after.read(0, 1, { before: true, types: [publicLend.type] }).events).toEqual([
+    { ...stamp, type: publicLend.type, path: live },
   ]);
-  expect(after.append(lend)).toEqual([{ ...stamp, path: live }]);
+  expect(after.eventByIdempotencyKey("open")).toEqual({
+    ...stamp,
+    type: publicLend.type,
+    path: live,
+  });
+  expect(after.append(publicLend)).toEqual([{ ...stamp, type: publicLend.type, path: live }]);
   expect(commits).toBe(0);
   expect(after.append({ type: "example" })[0]?.offset).toBe(stamp!.offset + 1);
 });

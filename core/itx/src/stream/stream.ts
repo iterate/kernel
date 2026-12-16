@@ -18,6 +18,7 @@ import {
   type Cause,
 } from "../cause.ts";
 import type { Caller } from "../caller.ts";
+import { gadgetContext, gadgetEventType, storageTypes } from "../context/gadget-schema.ts";
 import { storedContextPath } from "../context/paths.ts";
 import { unavailableError } from "../unavailable.ts";
 import { reduceScheduledAppends } from "./scheduled-appends.ts";
@@ -118,6 +119,8 @@ interface StreamDeps {
 export class Stream {
   readonly storage: StreamStorage;
   readonly #path: string;
+  readonly #gadget: boolean;
+  readonly #legacyThrough: number;
   readonly #birthEvents: readonly StreamEventInput[];
   readonly #wakeEvents: NonNullable<StreamDeps["wakeEvents"]>;
   readonly #onCommit: StreamDeps["onCommit"];
@@ -137,6 +140,8 @@ export class Stream {
   constructor(deps: StreamDeps) {
     this.storage = new StreamStorage(deps.storage, deps.deployId || "this deploy");
     this.#path = deps.path;
+    this.#gadget = gadgetContext(deps.path);
+    this.#legacyThrough = this.#gadget ? this.storage.gadgetCutover() : 0;
     this.#birthEvents = deps.birthEvents || [];
     this.#wakeEvents = deps.wakeEvents || (() => []);
     this.#onCommit = deps.onCommit;
@@ -188,6 +193,19 @@ export class Stream {
     const bornAt = this.#coreReducedState.path;
     if (bornAt && bornAt !== this.#path && storedContextPath(bornAt) === this.#path)
       this.#coreReducedState = { ...this.#coreReducedState, path: this.#path };
+    // Keep old installations visible for owner-driven replacement, with
+    // their cursors intact. Never deliver to or rename a stored code snapshot.
+    if (this.#gadget) {
+      const { subscriptions } = this.#coreReducedState;
+      const row = subscriptions.device;
+      if (row?.hostedFacet?.name === "device" && !row.halted) {
+        const halted = { afterOffset: this.#legacyThrough, attempts: 0, error: "Retired gadget processor" };
+        this.#coreReducedState = {
+          ...this.#coreReducedState,
+          subscriptions: { ...subscriptions, device: { ...row, halted } },
+        };
+      }
+    }
     this.storage.version = this.#coreReducedState.version ?? 1;
   }
 
@@ -492,6 +510,8 @@ export class Stream {
     if (events.length === 0) return [];
     for (const event of events) {
       // oxlint-disable-next-line iterate/simple-truthiness-check -- append is the SOLE enforcement point (no boundary validator); event.type arrives from callers/the wire, so the static string type is not a runtime guarantee
+      if (this.#gadget && gadgetEventType(event.type) !== event.type)
+        throw codedError("INVALID_INPUT", "Retired gadget event type");
       if (typeof event.type !== "string" || event.type.trim() === "")
         throw new Error("append: every event needs a non-empty type");
     }
@@ -535,15 +555,8 @@ export class Stream {
       let existingEvent = eventInput.idempotencyKey
         ? eventsByIdempotencyKey.get(eventInput.idempotencyKey)
         : undefined;
-      if (eventInput.idempotencyKey && !existingEvent) {
-        const row = this.storage.readEventByIdempotencyKey(eventInput.idempotencyKey);
-        if (row)
-          existingEvent = {
-            ...(JSON.parse(row.body) as object),
-            offset: row.offset,
-            path: this.#path,
-          } as StreamEvent;
-      }
+      if (eventInput.idempotencyKey && !existingEvent)
+        existingEvent = this.eventByIdempotencyKey(eventInput.idempotencyKey);
       if (existingEvent) {
         if (!sameIdempotentEvent(existingEvent, eventInput))
           throw codedError(
@@ -652,6 +665,11 @@ export class Stream {
     );
   }
 
+  eventByIdempotencyKey(key: string): StreamEvent | undefined {
+    const row = this.storage.readEventByIdempotencyKey(key);
+    return row && this.#parseStoredEvent(row);
+  }
+
   #parseStoredEvent(row: StoredEventRow): StreamEvent {
     let body: Omit<StreamEvent, "offset" | "path">;
     try {
@@ -663,6 +681,7 @@ export class Stream {
         { offset: row.offset },
       );
     }
+    if (row.offset <= this.#legacyThrough) body.type = gadgetEventType(body.type);
     return { ...body, offset: row.offset, path: this.#path };
   }
 
@@ -713,6 +732,7 @@ export class Stream {
     }
 
     const typeSet = options.types !== undefined ? new Set(options.types) : undefined;
+    const storedTypes = typeSet && (floor < this.#legacyThrough ? storageTypes(typeSet) : [...typeSet]);
 
     if (options.before !== undefined) {
       const upperBound = options.before === true ? highestDurableOffset + 1 : options.before;
@@ -733,7 +753,7 @@ export class Stream {
             afterOffset: floor,
             beforeOffset: upperBound,
             limit,
-            types: [...typeSet],
+            types: storedTypes!,
             terminalOffset: floor + 1,
           })
         : this.storage.readEventPageDescending(floor, upperBound, limit, READ_PAGE_BUDGET_BYTES);
@@ -774,7 +794,7 @@ export class Stream {
       afterOffset: floor,
       beforeOffset: undefined,
       limit,
-      types: [...typeSet!],
+      types: storedTypes!,
       terminalOffset: highestDurableOffset,
     });
     const events = scan.rows.map((row) => this.#parseStoredEvent(row));
@@ -1082,6 +1102,18 @@ class StreamStorage {
       "INSERT OR REPLACE INTO stream_meta (key, value) VALUES ('emptied_version', ?)",
       String(version),
     );
+  }
+
+  // Fixed high-water mark for the previous schema. Never reinterpret new
+  // work as part of a historical migration, including after another restart.
+  gadgetCutover(): number {
+    const row = this.#sql.exec<{ value: string }>(
+      "SELECT value FROM stream_meta WHERE key = 'gadget_cutover'",
+    ).toArray()[0];
+    if (row) return Number(row.value);
+    const through = this.highestEventOffset();
+    this.#sql.exec("INSERT INTO stream_meta (key, value) VALUES ('gadget_cutover', ?)", String(through));
+    return through;
   }
 
   countIncarnation(): void {

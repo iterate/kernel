@@ -1,4 +1,5 @@
 import { codedError } from "iterate/lib";
+import { retiredFacet } from "./context/gadget-schema.ts";
 import { itxHost } from "./host.ts";
 
 function firstPartyFacet(name: string) {
@@ -20,6 +21,8 @@ export function firstPartyRowConsumesOf(name: string): string[] | undefined {
 }
 
 export function assertFacetPlacement(name: string, path: string): void {
+  if (retiredFacet(path, name))
+    throw codedError("NO_FACET", "The old gadget processor was retired");
   const placement = firstPartyFacet(name)?.placement;
   if (!placement || placement.mayBeHostedOn(path)) return;
   throw codedError(

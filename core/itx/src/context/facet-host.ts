@@ -41,6 +41,7 @@ import {
 import { itxLoader } from "../host.ts";
 import type { Metrics } from "../metrics.ts";
 import type { Stream } from "../stream/stream.ts";
+import { retiredFacet } from "./gadget-schema.ts";
 import { CONTEXT_ACTIVITIES_FACET } from "./context-activity-stack.ts";
 import {
   walkSteps,
@@ -221,6 +222,7 @@ export class FacetHost {
     const bornAt = Date.now();
     for (const [key, row] of deps.ctx.storage.kv.list({ prefix: "facet-claim:" })) {
       const name = key.slice("facet-claim:".length);
+      if (retiredFacet(deps.path, name)) continue;
       const claim = row as FacetClaim;
       const dueAtBirth = firstPartyFacetClassOf(name) && !this.#facetReviveFailures.has(name);
       this.#facetClaims.set(name, dueAtBirth ? { ...claim, at: Math.min(claim.at, bornAt) } : claim);
@@ -246,6 +248,7 @@ export class FacetHost {
         "INVALID_INPUT",
         "itx.facets.pin(name, pinned): name the facet and pass a boolean",
       );
+    if (pinned && retiredFacet(this.#deps.path, name)) assertFacetPlacement(name, this.#deps.path);
     if (pinned) this.#pinnedFacets.add(name);
     else this.#pinnedFacets.delete(name);
   }
@@ -259,6 +262,7 @@ export class FacetHost {
   }
 
   claim(name: string, at: number | null, cause?: Cause): void {
+    if (at !== null && retiredFacet(this.#deps.path, name)) assertFacetPlacement(name, this.#deps.path);
     this.#facetRevived(name);
     this.#claimFacetAlarm(name, at, cause);
     if (firstPartyFacetClassOf(name) || this.#deps.ctx.storage.kv.get(`facet:${name}`) !== undefined)
@@ -500,6 +504,7 @@ export class FacetHost {
     owed: (() => void)[],
     deadline: Promise<void>,
   ): Promise<boolean> {
+    if (retiredFacet(this.#deps.path, name)) return false;
     const startedAt = Date.now();
     const steps: ItxExpression = [["ping"]];
     const watchdog: FacetCallWatchdog = { watchdogMs: FACET_START_WATCHDOG_MS, onTimeout: "leave" };

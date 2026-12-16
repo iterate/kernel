@@ -75,8 +75,8 @@ export function gadgetKind(value: unknown): string | undefined {
 export const GADGET_REVOKED = "gadget registration revoked";
 export type GadgetRegistration = { pager: string; registration: string; gadget?: string; grant?: string };
 
-export const LEND_CONNECTED = "events.iterate.com/devices/lend-connected";
-export const LEND_ENDED = "events.iterate.com/devices/lend-ended";
+export const LEND_CONNECTED = "events.iterate.com/gadgets/lend-connected";
+export const LEND_ENDED = "events.iterate.com/gadgets/lend-ended";
 export type LendEndReason = "closed" | "dropped" | "lost";
 
 export { gadgetOfLend } from "iterate/lib";

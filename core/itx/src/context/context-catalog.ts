@@ -2,6 +2,7 @@ import * as v from "valibot";
 import type { ContextListing, ContextListOptions } from "iterate/api";
 import type { AwakeContextState } from "./awake.ts";
 import { activeContextActivities, ContextActivity } from "./context-activity-stack.ts";
+import { migrateSummary } from "./gadget-schema.ts";
 import { ContextSummary } from "./context-summary.ts";
 
 export function compareTextBinary(a: string, b: string): number {
@@ -82,6 +83,7 @@ export class ContextCatalog {
     } catch (error) {
       throw new NotASummary(error instanceof Error ? error.message : String(error));
     }
+    migrateSummary(path, parsed);
     const { activities, ...durable } = parsed;
     this.#table();
     const { rowsWritten } = this.#sql.exec(
@@ -148,6 +150,7 @@ export class ContextCatalog {
       .toArray();
     const toListing = (path: string, summaryJson: string): ContextListing => {
       const { throughOffset: _, ...stored } = v.parse(StoredContextSummary, JSON.parse(summaryJson));
+      migrateSummary(path, stored);
       const awakeState = awake.get(path);
       if (!awakeState) return { path, ...stored };
       const liveActivities = activeContextActivities(awakeState.activities, now);
