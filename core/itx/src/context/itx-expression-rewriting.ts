@@ -1222,7 +1222,8 @@ export class ItxExpressionResolver {
           configChosenGet = hopConfigWorker?.cd === cdStep[1] ? hopConfigWorker.getStep : undefined;
           at = resolveContextPath(origin, cdStep[1]);
           entered = ["itx", ...fixedPoint.slice(3)];
-          cause = crossingOneMore(cause, JSON.stringify(print(expression)));
+          // Only the refusal needs a label. Never format RPC arguments (including file bodies).
+          cause = crossingOneMore(cause, "itx.cd");
           continue;
         }
       }

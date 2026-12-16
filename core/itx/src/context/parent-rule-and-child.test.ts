@@ -30,6 +30,24 @@ import {
 
 const REFUSED = "refused";
 
+test("a context hop counts without formatting arguments, even on refusal", async () => {
+  let hops = 15;
+  const resolver = new ItxExpressionResolver({
+    builtIns: {}, path: "/from",
+    caller: () => ({ principal: null, cause: { chain: "fixture", depth: 0, hops } }),
+    reach: {
+      snapshotOf: async () => ({ rules: [], readAt: 0, expiresAt: Infinity }),
+      located: async (_path, _call, _args, caller) => caller.cause?.hops,
+      workersOf: () => {}, recordLoopLimit: () => {},
+    },
+  });
+  const body = { get contents(): never { throw new Error("read the file body"); } };
+  const run = () => resolver.invoke(["itx", ["cd", "/to"], ["append", body]]);
+  expect(await run()).toBe(16);
+  hops++;
+  await expect(run()).rejects.toThrow(/^itx\.cd refused: one call crossed more than 16 contexts/);
+});
+
 test("a root of every context is read by the child's own table alone, even when the parent masks it or sets bare null", async () => {
   const mind = mindWith({ "/box": [mask("itx")] });
   expect(await mind.live("/box", "itx.append({})")).toBe(REFUSED);
