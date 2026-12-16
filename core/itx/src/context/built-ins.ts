@@ -10,7 +10,7 @@ import {
   print,
   type ItxExpression,
   type ItxExpressionInput,
-  InvokeHandle,
+  type InvokeHandle,
 } from "iterate/expression";
 import type {
   FacetSpec,
@@ -56,7 +56,7 @@ import { facetSpecOf, hostedFacetMarkerOf } from "../stream/core-processor.ts";
 import { AWAKE_CONTEXT_PATH } from "./awake.ts";
 import { DurableObjectNameCodec } from "./paths.ts";
 import { requestScriptRun } from "./run.ts";
-import { FacetHandle, RpcStubHandle, materializeItxHandleReference } from "./dispatch.ts";
+import { FacetHandle, LookupHandle, RpcStubHandle, materializeItxHandleReference } from "./dispatch.ts";
 import {
   ITX_EXPRESSION_FETCH_HEADER,
   encodeFetchExpression,
@@ -537,7 +537,7 @@ export function buildPortableBuiltIns(deps: PortableBuiltInsDeps) {
     ...Object.fromEntries(hostRoots),
     cd: (contextPath: string) => {
       const made = deps.caller();
-      return new InvokeHandle((steps) => {
+      return new LookupHandle((steps) => {
         const now = deps.caller();
         return deps.invokeAs(
           {
@@ -691,7 +691,7 @@ export function workersRoot(deps: {
   return {
     get: (spec: Parameters<BuiltInScope["workers"]["get"]>[0], ...more: unknown[]) => {
       refuseMoreArguments("workers.get(spec)", more);
-      return new InvokeHandle(
+      return new LookupHandle(
         async (methodSteps) => {
           const [first, ...rest] = methodSteps;
           if (!first || (Array.isArray(first) && first[0] === ""))

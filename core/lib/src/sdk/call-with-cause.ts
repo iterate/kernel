@@ -1,7 +1,6 @@
 import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 import { runCausedBy } from "../cause.ts";
 import { codedError } from "../rpc.ts";
-import { watchesDisconnect } from "./itx-scope.ts";
 import { walkCaller, type OnBehalfOf } from "./caller.ts";
 
 export type RpcSteps = (string | [string, ...unknown[]])[];
@@ -19,8 +18,6 @@ const PLATFORM_ONLY_WALK_METHODS: ReadonlySet<string> = new Set([
   "keepCode",
   "email",
 ]);
-
-class HandleSentinel extends RpcTarget {}
 
 function isRestTakingHandle(
   value: unknown,
@@ -65,11 +62,6 @@ export function walkUnderCause(
             :
               await Reflect.apply(member as (...a: unknown[]) => unknown, value, args);
       }
-      if (watchesDisconnect(value)) {
-        (value as Partial<Disposable>)[Symbol.dispose]?.();
-        return new HandleSentinel();
-      }
-      if (isRestTakingHandle(value)) return new HandleSentinel();
       return value;
     }),
   );

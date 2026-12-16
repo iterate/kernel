@@ -100,9 +100,13 @@ export async function callOn(value: unknown, receiver: unknown, args: unknown[])
   throw codedError("NOT_A_METHOD", `target is not callable but ${args.length} arg(s) were passed`);
 }
 
-export class FacetHandle extends InvokeHandle {}
+// Only a kernel lookup can be reconstructed by repeating its expression.
+// A user program can return an InvokeHandle with state of its own.
+export class LookupHandle extends InvokeHandle {}
 
-export class RpcStubHandle extends InvokeHandle {}
+export class FacetHandle extends LookupHandle {}
+
+export class RpcStubHandle extends LookupHandle {}
 
 const ITX_HANDLE_REFERENCE_KEY = "$itxHandleExpression";
 type ItxHandleReference = { [ITX_HANDLE_REFERENCE_KEY]: ItxExpression };
@@ -133,15 +137,11 @@ export function itxAnswerDetachedFromSession(
             : [...expression, ["", ...args]],
     };
   };
-  if (holdsRpcSession(result)) {
-    // Authentication hands out one live capability. Replaying the call would mint another.
-    const last = normalizedItxExpression(call).at(-1);
-    if (Array.isArray(last) && last[0] === "authenticate") return result;
-    releaseRpcSessions([result]);
-    return reference();
-  }
-  if (result instanceof RpcTarget || typeof result === "function" || isItxHandleReference(result))
-    return reference();
+  // Only the kernel's expression handles describe a lookup. Replaying an ordinary
+  // factory would create a different object and could repeat its side effects.
+  if (holdsRpcSession(result)) return result;
+  if (result instanceof LookupHandle || isItxHandleReference(result)) return reference();
+  if (result instanceof RpcTarget || typeof result === "function") return result;
   if (!isRpcResultWithDisposer(result)) return result;
   let copy: unknown;
   try {
@@ -163,7 +163,7 @@ export function materializeItxHandleReference(
 ): unknown {
   if (!isItxHandleReference(result)) return result;
   const expression = result[ITX_HANDLE_REFERENCE_KEY];
-  return new InvokeHandle((steps) =>
+  return new LookupHandle((steps) =>
     invoke(
       typeof steps === "string" || steps[0] === "itx"
         ? normalizedItxExpression(steps as ItxExpressionInput)

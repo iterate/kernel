@@ -1,5 +1,5 @@
-import type { ItxHostRootContext } from "core-itx";
-import { InvokeHandle, print } from "iterate/expression";
+import { LookupHandle, type ItxHostRootContext } from "core-itx";
+import { type InvokeHandle, print } from "iterate/expression";
 import { codedError } from "iterate/lib";
 import { publishedMindOf } from "iterate/mind-identity-log";
 import {
@@ -52,7 +52,7 @@ export function mindsRoot(
           "minds.get(mind): another mind's control-plane hostname, or its id, lowercase",
         );
       const delivery = (at?: string): InvokeHandle =>
-        new InvokeHandle(async (methodSteps) => {
+        new LookupHandle(async (methodSteps) => {
           const [first, ...rest] = methodSteps;
           if (!at && Array.isArray(first) && first[0] === "at") {
             const path = first[1];

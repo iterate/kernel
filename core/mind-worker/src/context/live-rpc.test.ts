@@ -1,0 +1,149 @@
+import { build } from "esbuild";
+import { COMPATIBILITY_DATE } from "iterate/compatibility-date";
+import { Miniflare } from "miniflare";
+import { expect, test } from "vitest";
+
+// A real Workers RPC hop gives the client a native stub, even for a bare function.
+// Testing just the local objects misses the session disposer on a wrapped answer.
+const worker = `
+import { DurableObject, RpcTarget } from "cloudflare:workers";
+import { newWebSocketRpcSession, RpcStub } from "capnweb";
+import { walkUnderCause } from "../lib/src/sdk/call-with-cause.ts";
+import { InvokeHandle } from "iterate/expression";
+import { itxAnswerDetachedFromSession, walkSteps } from "../itx/src/context/dispatch.ts";
+import { DurableObjectNameCodec } from "../itx/src/context/paths.ts";
+import { IterateContextRpcTarget } from "../itx/src/iterate-context.ts";
+import { SessionTeardown } from "../itx/src/session.ts";
+
+class Counter extends RpcTarget {
+  #n = 0;
+  increment() { return ++this.#n; }
+}
+
+class Editor extends RpcTarget {
+  #sink;
+  #closed;
+  constructor(sink, closed) { super(); this.#sink = sink.dup(); this.#closed = closed; }
+  async draw(text) {
+    using layer = await this.#sink.createLayer();
+    return await layer.paint(text);
+  }
+  [Symbol.dispose]() { this.#sink[Symbol.dispose](); this.#closed(); }
+}
+
+export class Room extends DurableObject {
+  #opened = 0;
+  open() { this.#opened++; return new Counter(); }
+  wrapped() { return { counter: this.open() }; }
+  fn() {
+    let count = 0;
+    return () => ++count;
+  }
+  relay() { return new RpcStub(new Counter()); }
+  dynamic() {
+    let count = 0;
+    return new InvokeHandle(() => ++count, { takesTheRest: true });
+  }
+  loaded(name) { return walkUnderCause(this, undefined, [[name]]); }
+  opened() { return this.#opened; }
+  #closed = 0;
+  closed() { return this.#closed; }
+  edit({ sink }) { return new Editor(sink, () => this.#closed++); }
+
+  // Only stand in for the room's routing and response envelope.
+  async invokeSafe(expression, args) {
+    const { value } = await walkSteps({ value: this, receiver: undefined }, expression.slice(1));
+    return { ok: true, data: itxAnswerDetachedFromSession(value, expression, args) };
+  }
+}
+
+class Sink extends RpcTarget {
+  #name;
+  constructor(name) { super(); this.#name = name; }
+  createLayer() {
+    const name = this.#name;
+    return new class extends RpcTarget {
+      paint(text) { return name + ":" + text; }
+    }();
+  }
+}
+
+export default {
+  async fetch(req, env, ctx) {
+    const target = new IterateContextRpcTarget(
+      env.ROOM, DurableObjectNameCodec.address("/"), new SessionTeardown(),
+      p => ctx.waitUntil(p), { principal: null }, undefined, true,
+    );
+    const [client, server] = Object.values(new WebSocketPair());
+    client.accept();
+    server.accept();
+    try {
+      using peer = newWebSocketRpcSession(server, target);
+      using api = newWebSocketRpcSession(client);
+      const call = (method, ...args) => api.invoke(["itx", [method, ...args]]);
+      using bare = await call("open");
+      using wrapped = await call("wrapped");
+      const twice = async counter => [await counter.increment(), await counter.increment()];
+      using fn = await call("fn");
+      using relay = await call("loaded", "relay");
+      using dynamic = await call("loaded", "dynamic");
+      const counts = [await twice(bare), await twice(wrapped.counter), [await fn(), await fn()],
+        await twice(relay), await twice(dynamic)];
+
+      // Both edit calls have returned before the first callback crosses back.
+      const left = await call("edit", { sink: new Sink("left") });
+      using right = await call("edit", { sink: new Sink("right") });
+      const marks = [await left.draw("one"), await right.draw("two")];
+      left[Symbol.dispose]();
+      let rejected = false;
+      try { await left.draw("stale"); } catch { rejected = true; }
+      marks.push(await right.draw("three"));
+      return Response.json({ counts, opened: await call("opened"), marks, rejected, closed: await call("closed") });
+    } finally {
+      client.close();
+    }
+  },
+};`;
+
+test("a live answer keeps its identity and callbacks across Cap'n Web and the context RPC hop", { timeout: 30_000 }, async () => {
+  const result = await build({
+    stdin: { resolveDir: new URL("../../", import.meta.url).pathname, contents: worker },
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "neutral",
+    mainFields: ["module", "main"],
+    conditions: ["workerd"],
+    target: "es2022",
+    external: ["cloudflare:*", "node:*"],
+  });
+  const runtime = new Miniflare({
+    workers: [{
+      config: {
+        name: "mind",
+        compatibilityDate: COMPATIBILITY_DATE,
+        compatibilityFlags: ["nodejs_compat"],
+        manifest: {
+          mainModule: "worker.js",
+          modules: { "worker.js": { type: "esm", contents: result.outputFiles[0]!.text } },
+        },
+        env: { ROOM: { type: "durable-object", worker: "mind", exportName: "Room" } },
+        exports: { Room: { type: "durable-object", storage: "sqlite" } },
+      },
+    }],
+  });
+  try {
+    await runtime.ready;
+    const response = await runtime.dispatchFetch("https://mind.example/");
+    if (!response.ok) throw new Error(await response.text());
+    expect(await response.json()).toEqual({
+      counts: [[1, 2], [1, 2], [1, 2], [1, 2], [1, 2]],
+      opened: 2,
+      marks: ["left:one", "right:two", "right:three"],
+      rejected: true,
+      closed: 1,
+    });
+  } finally {
+    await runtime.dispose();
+  }
+});

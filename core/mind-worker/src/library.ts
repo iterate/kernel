@@ -1,6 +1,6 @@
-import { InvokeHandle, print, type ItxExpression } from "iterate/expression";
+import { type InvokeHandle, print, type ItxExpression } from "iterate/expression";
 import type { FileHandle, FileRecord, IterateContextApi } from "iterate/api";
-import type { ItxHostRoot, LibraryItx } from "core-itx";
+import { LookupHandle, type ItxHostRoot, type LibraryItx } from "core-itx";
 import { decodeBase64 } from "./bytes.ts";
 
 type FilesItx = LibraryItx & Pick<IterateContextApi, "r2">;
@@ -81,7 +81,7 @@ function fileHandle(itx: FilesItx, path: string): InvokeHandle & FileHandle {
     delete: () => itx.r2.delete(key),
     url: (input = {}) => itx.r2.presign({ key, ...input }),
   };
-  return new InvokeHandle(async (itxExpressionSteps) => {
+  return new LookupHandle(async (itxExpressionSteps) => {
     const [step, ...rest] = itxExpressionSteps;
     if (rest.length > 0 || !Array.isArray(step) || !(step[0] in verbs))
       throw new Error(
