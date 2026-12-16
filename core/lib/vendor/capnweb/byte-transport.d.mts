@@ -1,5 +1,5 @@
 // Unmodified browser/device-websocket.js and LICENSE.txt from /repos/capnweb
-// at 2a7f68d. The pinned npm package does not export the device transport.
+// at 2a7f68d. The pinned npm package does not export the byte transport.
 import type { RpcTransportWithCustomEncoding } from "capnweb";
 
 export const binaryWritesProtocol: "capnweb.writes.v1";

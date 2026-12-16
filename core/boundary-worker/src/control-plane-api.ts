@@ -27,7 +27,11 @@ import {
   MIND_TAKEN_OVER_CLOSE_CODE,
 } from "iterate/workers";
 import * as v from "valibot";
-import { binaryWritesProtocol, byteCallsProtocol, deviceWebSocketTransport } from "../../lib/vendor/capnweb/device-websocket.mjs";
+import {
+  binaryWritesProtocol,
+  byteCallsProtocol,
+  deviceWebSocketTransport as byteWebSocketTransport,
+} from "../../lib/vendor/capnweb/byte-transport.mjs";
 import { ApiLink } from "./api-link.ts";
 import type { MindTransport } from "./http.ts";
 import { type MindApiStub, SessionMind } from "./session-mind.ts";
@@ -152,7 +156,7 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
   const unauthenticated = () => setTimeout(() => end("unauthenticated"), 10_000);
   let timer = unauthenticated();
   const socket = capnwebsSideOf(server, ours, () => link);
-  const wire = binary ? deviceWebSocketTransport(socket, binary) : new WebSocketTransport(socket);
+  const wire = binary ? byteWebSocketTransport(socket, binary) : new WebSocketTransport(socket);
   const session = new RpcSession(
     wire,
     new ControlPlaneRpcTarget({

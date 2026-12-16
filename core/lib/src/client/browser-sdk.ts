@@ -1,6 +1,9 @@
 // Minimal kernel Layer-0 browser SDK (`https://iterate.<domain>/sdk.js`).
 import * as capnweb from "capnweb";
-import { binaryWritesProtocol, deviceWebSocketTransport } from "../../vendor/capnweb/device-websocket.mjs";
+import {
+  binaryWritesProtocol,
+  deviceWebSocketTransport as byteWebSocketTransport,
+} from "../../vendor/capnweb/byte-transport.mjs";
 import type { GoldenTicket } from "../api.ts";
 import { ANONYMOUS_SESSION_PATH, TICKET_REDEEM_PATH } from "../mind-ingress.ts";
 import {
@@ -612,7 +615,7 @@ function installGlobalIterateFacade() {
         const socket = ws as unknown as WebSocket;
         if (!opts.binaryWrites) return newWebSocketRpcSession(socket, local);
         if (socket.protocol !== binaryWritesProtocol) throw new Error("Binary writes were not negotiated");
-        const transport = deviceWebSocketTransport(socket, socket.protocol);
+        const transport = byteWebSocketTransport(socket, socket.protocol);
         return new capnweb.RpcSession(transport, local).getRemoteMain();
       },
       enter: async (rpc) => {

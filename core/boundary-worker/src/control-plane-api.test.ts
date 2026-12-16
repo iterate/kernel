@@ -11,7 +11,7 @@ import {
 import type { ControlPlaneApi } from "iterate/api";
 import type { ApiCaller, AuthService, MetricPoint, MindTarget } from "iterate/workers";
 import { expect, test, vi } from "vitest";
-import { binaryWritesProtocol, byteCallsProtocol } from "../../lib/vendor/capnweb/device-websocket.mjs";
+import { binaryWritesProtocol, byteCallsProtocol } from "../../lib/vendor/capnweb/byte-transport.mjs";
 import { controlPlaneApiResponse } from "./control-plane-api.ts";
 
 const CONTROL_PLANE = "https://iterate.example.com";
