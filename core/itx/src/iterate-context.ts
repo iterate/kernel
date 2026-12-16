@@ -923,12 +923,13 @@ function isBufferableRpcResponse(answer: Response): boolean {
     const n = Number(length);
     return Number.isFinite(n) && n >= 0 && n <= RPC_RESPONSE_BUFFER_MAX;
   }
+  // Egress can lose the SSE content type. With neither type nor length,
+  // draining even a small prefix can block the caller until the stream ends.
   return (
     type.startsWith("application/json") ||
     type.includes("+json") ||
     type.startsWith("text/plain") ||
-    type.startsWith("text/html") ||
-    type === ""
+    type.startsWith("text/html")
   );
 }
 
