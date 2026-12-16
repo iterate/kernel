@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { RpcTarget } from "capnweb";
 import * as v from "valibot";
 import { writePrivateJson } from "./config.ts";
-import { gadgetPorts } from "./gadget-ports.ts";
+import { gadgetPorts, limits } from "./gadget-ports.ts";
 import { rpcTargetOf } from "./provide.ts";
 
 const names = v.record(v.string(), v.pipe(v.string(), v.regex(/^computer[0-9a-f]{16}$/)));
@@ -52,38 +52,6 @@ type Provider = Local & { retain(input: { ports: Port[] }): Promise<{ gadget: Ha
 const selection = v.object({
   ports: v.pipe(v.array(v.picklist(gadgetPorts)), v.minLength(1), v.maxLength(gadgetPorts.length)),
 });
-const size = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
-const limits = {
-  lights: v.object({
-    kind: v.picklist(["mono-green", "backlight", "ring"]),
-    color: v.boolean(),
-    mask: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  }),
-  audio: v.object({ format: v.literal("pcm_s16le"), rate: v.literal(48000), channels: v.literal(1), maxBytes: size }),
-  ble: v.object({ pairing: v.literal("catalog"), approval: v.literal("system") }),
-  wifi: v.object({
-    pairing: v.literal("hotspot"),
-    transports: v.array(v.picklist(["tcp", "udp", "http"])),
-    encodings: v.array(v.picklist(["json", "form"])),
-  }),
-  setup: v.object({
-    open: v.literal(true),
-    foreground: v.literal(true),
-    gadgetWiFi: v.boolean(),
-    bluetooth: v.optional(v.literal("catalog")),
-    sessionSeconds: size,
-  }),
-  fetch: v.object({ maxBytes: size }),
-  udp: v.object({ maxBytes: size, maxSockets: size }),
-  tcp: v.object({ maxBytes: size, tls: v.boolean() }),
-  http: v.object({
-    fetch: v.literal(true),
-    methods: v.pipe(v.array(v.picklist(["GET", "POST"])), v.maxLength(2)),
-    maxBytes: size,
-    maxResponseBytes: size,
-    bonjour: v.optional(v.pipe(v.array(v.pipe(v.string(), v.maxLength(80))), v.maxLength(32))),
-  }),
-};
 const status = v.looseObject({
   mounted: v.literal(true),
   capabilities: v.pipe(v.array(v.string()), v.maxLength(32)),
@@ -92,12 +60,10 @@ const status = v.looseObject({
 function project(raw: unknown, ports: readonly Port[] = gadgetPorts) {
   const local = v.parse(status, raw);
   const capabilities = ports.filter((key) => local.capabilities.includes(key));
-  const metadata: Record<string, unknown> = {};
-  for (const key of capabilities) {
-    if (Object.hasOwn(limits, key) && local[key] !== undefined)
-      metadata[key] = v.parse(limits[key as keyof typeof limits], local[key]);
-  }
-  return { ...presence, capabilities, ...metadata };
+  const values = Object.fromEntries(
+    capabilities.filter((key) => Object.hasOwn(local, key)).map((key) => [key, local[key]]),
+  );
+  return { ...presence, capabilities, ...v.parse(limits, values) };
 }
 
 async function untilStopped<T>(signal: AbortSignal, run: () => Promise<T>, reason = "Computer handle closed") {

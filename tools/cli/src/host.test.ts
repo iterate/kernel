@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,6 +8,11 @@ import { createComputer } from "./computer.ts";
 import { startDaemon } from "./daemon.ts";
 import { readHost } from "./host.ts";
 import { connectDaemon } from "./node.ts";
+
+const source = join(import.meta.dirname, "../../../../gadgets/api/gadget.mjs");
+test.skipIf(!existsSync(source))("the CLI matches the sibling Gadgets port and limits contract", () => {
+  execFileSync(process.execPath, [join(import.meta.dirname, "../scripts/gadget-ports.mjs"), "--check"]);
+});
 
 const options = {
   minds: {
