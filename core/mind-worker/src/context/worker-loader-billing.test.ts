@@ -1,5 +1,5 @@
-// BILLING. Cloudflare bills each distinct LOADER id once a day ($0.002), so a loader id may change
-// only when the loaded code does. A keyed source's key is a name (a commit, a build id): many
+// BILLING. Cloudflare bills each distinct LOADER id once a day. Each mode therefore reuses its
+// id for the same code. A keyed source's key is a name (a commit, a build id). Many
 // commits of a repo leave an app's reachable code as it was, and each must keep the app's id
 // (./worker-loader.ts `codeIdOfName`). A test here that fails means a bill that grows with commits.
 import { env } from "cloudflare:workers";
@@ -54,6 +54,41 @@ test("forty commits that leave the code as it was are one billed worker", async 
   for (let commit = 0; commit < 40; commit++)
     ids.add(await idOf(`/repos/app:same-code-${commit}`, app("1")));
   expect(ids.size).toBe(1);
+});
+
+test("guarded and ordinary opens each reuse one key and retire together", async () => {
+  const original = env.LOADER;
+  const keys: string[] = [];
+  Object.assign(env, { LOADER: { get: (key: string) => keys.push(key) } });
+  try {
+    const make = (commit: number) =>
+      prepareConfinedWorker({
+        iterateContextName: "/billing",
+        source: "itx.billing.files()",
+        cacheKey: "swap-" + commit,
+        invoke: async () => app("7"),
+        where: "test",
+      });
+    const first = await make(0);
+    const open = async (commit: number) => {
+      const regular = await make(commit);
+      const swap = await make(commit);
+      regular.load();
+      await swap.prepareCode();
+      swap.load();
+      expect(swap.loaderId).toBe(regular.loaderId);
+      return regular.loaderId;
+    };
+    for (let i = 0; i < 40; i++) expect(await open(i)).toBe(first.loaderId);
+    expect(keys[0]).toBe(first.loaderId);
+    expect(keys[1]).not.toBe(keys[0]);
+    expect(keys).toEqual(Array.from({ length: 80 }, (_, i) => keys[i % 2]));
+    first.retire();
+    expect(await open(0)).not.toBe(first.loaderId);
+    expect(new Set(keys).size).toBe(4);
+  } finally {
+    Object.assign(env, { LOADER: original });
+  }
 });
 
 test("a commit that changes only a file the worker never loads keeps its id", async () => {

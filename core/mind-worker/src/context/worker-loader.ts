@@ -97,9 +97,9 @@ const hasDependencies = new WeakMap<WorkerModules, boolean>();
 
 const keepsInFlight = new Set<string>();
 
-// BILLING: Cloudflare bills each distinct LOADER id once a day, so an id must change only when the
-// code does. A keyed source's key is a name (a commit, a build id), and most new names bring the
-// same code: its id is the hash of the worker it produced, and this is the name's memory of it.
+// BILLING: Cloudflare bills each distinct LOADER id once a day. Within each load mode an id
+// must change only when the code does. Many commits produce the same worker. Each name
+// remembers the hash of the worker it produced.
 const CODE_ID = /^code:[0-9a-f]{64}$/;
 const CODE_ID_NAMES_KEPT = 1_000;
 const codeIdByName = new Map<string, { codeId: string; until: number }>();
@@ -474,16 +474,22 @@ export async function prepareConfinedWorker(
     workerForCode = async () => resolved;
   }
   const loaderId = generationId(loaderIdBase, generation);
-  const load = () =>
-    env.LOADER.get(loaderId, () => getCodeSpan(where, async (span) => {
+  // A lazy getCode can run on this parent or call back to it from another
+  // object. A swap holds the parent's input lock through open, so it must
+  // never join such a callback, even one that hasn't started yet. A second
+  // stable cache key only for prepared swaps keeps code, scopes, retirement
+  // and the identity recorded in storage independent of the path to open.
+  let prepared: ProducedWorker | undefined;
+  const load = (ready: ProducedWorker | undefined) =>
+    env.LOADER.get(ready ? "prepared:" + loaderId : loaderId, () => getCodeSpan(where, async (span) => {
       let resolved: ProducedWorker;
       try {
-        resolved = await workerForCode();
+        resolved = ready ?? (await workerForCode());
       } catch (error) {
         loaderIdGenerations.set(loaderIdBase, { generation, dead: true });
         throw error;
       }
-      span?.setAttributes({ modules: resolved.modules, resolveMs: resolved.resolveMs });
+      span?.setAttributes({ modules: resolved.modules, resolveMs: resolved.resolveMs, prepared: !!ready });
       // the name's code changed under it (a key that did not change with its code): next time, a new id
       if (namedCodeId && (await codeIdOf(resolved.worker)) !== namedCodeId) {
         forgetCodeId(opts, nameBase);
@@ -497,6 +503,7 @@ export async function prepareConfinedWorker(
       }
       console.info({
         event: "worker-loader.built",
+        prepared: !!ready,
         name: opts.iterateContextName,
         where,
         loaderId,
@@ -519,15 +526,14 @@ export async function prepareConfinedWorker(
     }));
   return {
     loaderId,
-    load,
+    load: () => load(prepared),
     // A facet swap must finish source RPCs before it stops the old container.
     // Hold the result for this load even if the shared cache evicts it.
     prepareCode: async () => {
       // A swap must not retry a failed producer under the fallback id. Let the
       // next caller obtain the actual code hash before replacing a live class.
       if (namingFailure) throw namingFailure.error;
-      const ready = await workerForCode();
-      workerForCode = async () => ready;
+      prepared ??= await workerForCode();
     },
     keep: async () => {
       const started = Date.now();

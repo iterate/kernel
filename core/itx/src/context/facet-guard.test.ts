@@ -35,7 +35,8 @@ function setup(claimed = false, path = "/agents/test", beforeLock?: (ctx: object
   const state = { subscriptions, pushes: {}, itxExpressionRewriteRules: {}, paused: null as object | null };
   let failOpen = false;
   let hangOpen = false;
-  let running: string | undefined;
+  const running = new Map<string, string>();
+  let failBind = false;
   let locked = false;
   let produce = async () => {};
   const invoke = async () => {
@@ -55,9 +56,13 @@ function setup(claimed = false, path = "/agents/test", beforeLock?: (ctx: object
   const host = new FacetHost({
     ctx: {
       facets: {
-        get: (_: string, start: () => { class: string }) => {
-          running ??= start().class;
-          const target = running;
+        get: (name: string, start: () => { class: string }) => {
+          const target = running.get(name) ?? start().class;
+          if (failBind && name === "app" && target === "prepared") {
+            failBind = false;
+            throw new Error("failed before binding");
+          }
+          running.set(name, target);
           return {
             ping: async () => calls.push("ping " + target),
             open: async () => {
@@ -68,8 +73,11 @@ function setup(claimed = false, path = "/agents/test", beforeLock?: (ctx: object
             read: () => target,
           };
         },
-        abort: () => {
-          running = undefined;
+        delete: (name: string) => {
+          running.delete(name);
+        },
+        abort: (name: string) => {
+          running.delete(name);
         },
       },
       storage: {
@@ -114,6 +122,10 @@ function setup(claimed = false, path = "/agents/test", beforeLock?: (ctx: object
     state,
     kv,
     namedWorker,
+    running,
+    failNextBind: () => {
+      failBind = true;
+    },
     publish: () => publication++,
     locked: () => locked,
     hangOpen: () => {
@@ -182,6 +194,268 @@ const wakeRow = {
   target: ["itx", "builtins", "facets", ["get", "app"], "processEventBatch"],
   hostedFacet: { name: "app", ...published },
 };
+
+const sharedRootTree: FacetSpec = {
+  ...published,
+  cacheKey: "app:v1",
+  shared: true,
+  source: [...published.source, ["appTree", { app: "/repos/sample" }]],
+};
+
+function rootWith(spec: FacetSpec = published, beforeLock?: (ctx: object) => void) {
+  const app = setup(false, "/", beforeLock);
+  app.kv.set("facet:app", spec);
+  app.subscriptions.events = wakeRow;
+  return app;
+}
+
+test.each([published, sharedRootTree])(
+  "root birth protects storage then opens even without a caller",
+  async (spec) => {
+    const app = rootWith(spec);
+    await app.host.startFacetsTheLastIncarnationRan();
+    expect(app.calls).toEqual(["ping guard"]);
+    expect(app.host.hasGuardedRootWakeProcessor()).toBe(false);
+    expect(app.host.rootBirthGuardCount()).toBe(1);
+    expect(app.kv.get("facet:app:loader-id")).toBe("old");
+    await app.host.resumeRootBirth();
+    expect(app.calls).toEqual(["ping guard", "produce", "open prepared"]);
+    expect(app.kv.get("facet:app:loader-id")).toBe("new");
+    expect(app.host.rootBirthGuardCount()).toBe(0);
+    expect(app.metrics).toContainEqual([
+      "facet.root_open_ms",
+      [expect.any(Number), expect.any(Number), expect.any(Number), 1, 1, expect.any(Number), 0],
+      "app",
+    ]);
+    expect(await app.read()).toBe("prepared");
+    await app.host.resetUnclaimedLoadedFacets();
+    expect(app.calls.at(-1)).toBe("open ordinary");
+  },
+);
+
+test.each([
+  { ...sharedRootTree, shared: false },
+  {
+    ...sharedRootTree,
+    source: [...published.source, ["appTree", { app: "/repos/sample", commits: {} }]],
+  },
+  { ...sharedRootTree, source: [...published.source, ["other", { app: "/repos/sample" }]] },
+  {
+    ...sharedRootTree,
+    source: [...published.source, ["appTree", { app: "/repos/sample" }], "extra"],
+  },
+  { ...sharedRootTree, source: [...published.source, ["appTree", {}]] },
+  { ...published, mainModule: undefined },
+  { ...published, cacheKey: "pinned" },
+  { ...published, source: ["itx", "config"] },
+])("custom or pinned source leaves the whole root batch eager", async (spec) => {
+  const app = rootWith();
+  app.kv.set("facet:second", spec);
+  app.kv.set("facet-ran:second", true);
+  await app.host.startFacetsTheLastIncarnationRan();
+  await app.host.resumeRootBirth();
+  expect(app.calls).toEqual(["open ordinary", "open ordinary"]);
+});
+
+test.each(["claim", "pin"])("a root %s leaves all loaded children eager", async (reason) => {
+  const app = rootWith();
+  app.kv.set("facet:other", sharedRootTree);
+  app.kv.set("facet-ran:other", true);
+  if (reason === "claim") app.host.claim("other", Date.now() + 5000);
+  else app.host.pin("other", true);
+  await app.host.startFacetsTheLastIncarnationRan();
+  await app.host.resumeRootBirth();
+  expect(app.calls).toEqual(["open ordinary", "open ordinary"]);
+});
+
+test.each([published, sharedRootTree])(
+  "a publication change during preparation is rechecked under lock",
+  async (spec) => {
+    const app = rootWith(spec);
+    await app.host.startFacetsTheLastIncarnationRan();
+    let n = 0;
+    app.producer(async () => {
+      expect(app.locked()).toBe(false);
+      if (++n === 1) {
+        app.publish();
+        app.state.itxExpressionRewriteRules = {};
+        app.host.pin("app", true);
+      }
+    });
+    await app.host.resumeRootBirth();
+    expect(app.calls).toEqual(["ping guard", "produce", "produce", "open prepared"]);
+    expect(app.host.hasPinnedFacet()).toBe(true);
+    expect(await app.read()).toBe("prepared");
+    expect(app.calls.filter((c) => c.startsWith("open"))).toHaveLength(1);
+  },
+);
+
+test("an earlier root resume stops when a real caller has already opened the child", async () => {
+  const app = rootWith();
+  await app.host.startFacetsTheLastIncarnationRan();
+  const first = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  let n = 0;
+  app.producer(async () => {
+    if (++n === 1) {
+      first.resolve();
+      await gate.promise;
+    }
+  });
+  const resuming = app.host.resumeRootBirth();
+  await first.promise;
+  app.publish();
+  expect(await app.read()).toBe("prepared");
+  app.publish();
+  gate.resolve();
+  await resuming;
+  expect(app.calls).toEqual(["ping guard", "produce", "produce", "open prepared"]);
+  expect(app.namedWorker).toHaveBeenCalledTimes(2);
+});
+
+test("root restart cannot resurrect a deleted facet", async () => {
+  const app = rootWith();
+  await app.host.startFacetsTheLastIncarnationRan();
+  const pending = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  app.producer(async () => {
+    pending.resolve();
+    await gate.promise;
+  });
+  const resuming = app.host.resumeRootBirth();
+  await pending.promise;
+  expect(app.locked()).toBe(false);
+  app.host.deleteEveryFacet();
+  gate.resolve();
+  await resuming;
+  expect(app.calls).toEqual(["ping guard", "produce"]);
+  expect(app.kv.has("facet:app:loader-id")).toBe(false);
+});
+
+test("an unavailable root producer does not prevent the other child from starting", async () => {
+  vi.useFakeTimers();
+  try {
+    const app = rootWith();
+    app.kv.set("facet:other", published);
+    app.kv.set("facet-ran:other", true);
+    await app.host.startFacetsTheLastIncarnationRan();
+    const stalled = Promise.withResolvers<void>();
+    let n = 0;
+    app.producer(async () => {
+      if (++n === 1) await stalled.promise;
+    });
+    const resuming = app.host.resumeRootBirth();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(app.calls.filter((x) => x === "open prepared")).toHaveLength(1);
+    expect(app.locked()).toBe(false);
+    stalled.resolve();
+    await vi.advanceTimersByTimeAsync(50);
+    await resuming;
+    expect(app.calls.filter((x) => x === "open prepared")).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a hung root open reseats storage and cools down racing readers", async () => {
+  vi.useFakeTimers();
+  try {
+    const app = rootWith();
+    await app.host.startFacetsTheLastIncarnationRan();
+    app.hangOpen();
+    const resuming = app.host.resumeRootBirth();
+    const reads = Promise.allSettled([app.read(), app.read()]);
+    await vi.advanceTimersByTimeAsync(2_050);
+    for (const result of await reads)
+      expect(result).toMatchObject({ status: "rejected", reason: { code: "UNAVAILABLE" } });
+    expect(app.locked()).toBe(false);
+    expect(app.calls.filter((x) => x === "open prepared")).toHaveLength(1);
+    expect(app.calls.at(-1)).toBe("ping guard");
+    await expect(app.read()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    expect(app.kv.get("facet:app:loader-id")).toBe("old");
+    await vi.advanceTimersByTimeAsync(25_000);
+    await resuming;
+    expect(app.calls.filter((x) => x === "open prepared")).toHaveLength(2);
+    expect(app.running.get("app")).toBe("guard");
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a transient source failure retries once without demand, a refusal does not", async () => {
+  vi.useFakeTimers();
+  try {
+    for (const refused of [false, true]) {
+      const app = rootWith();
+      await app.host.startFacetsTheLastIncarnationRan();
+      app.namedWorker.mockRejectedValueOnce(
+        Object.assign(new Error("failed"), refused ? { code: "FORBIDDEN" } : { retryable: true }),
+      );
+      const resuming = app.host.resumeRootBirth();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(app.running.get("app")).toBe("guard");
+      await vi.advanceTimersByTimeAsync(12_000);
+      await resuming;
+      expect(app.namedWorker).toHaveBeenCalledTimes(refused ? 1 : 2);
+      expect(app.running.get("app")).toBe(refused ? "guard" : "prepared");
+      expect(app.kv.get("facet:app:loader-id")).toBe(refused ? "old" : "new");
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a failed bind reopens storage before any write and preserves a late pin", async () => {
+  vi.useFakeTimers();
+  try {
+    const app = rootWith();
+    app.kv.set("facet:other", published);
+    app.kv.set("facet-ran:other", true);
+    await app.host.startFacetsTheLastIncarnationRan();
+    app.failNextBind();
+    const observations: string[][] = [];
+    const write = app.kv.set.bind(app.kv);
+    app.kv.set = (key: string, value: unknown) => {
+      observations.push([...app.running.keys()].sort());
+      return write(key, value);
+    };
+    const resuming = app.host.resumeRootBirth();
+    app.host.pin("app", true);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(app.running.get("app")).toBe("guard");
+    expect(app.running.get("other")).toBe("prepared");
+    expect(app.host.hasPinnedFacet()).toBe(true);
+    await vi.advanceTimersByTimeAsync(10_050);
+    await resuming;
+    expect(app.running.get("app")).toBe("prepared");
+    expect(app.host.hasPinnedFacet()).toBe(true);
+    expect(app.kv.get("facet:app:loader-id")).toBe("new");
+    expect(observations.length).toBeGreaterThan(0);
+    for (const open of observations) expect(open).toEqual(["app", "other"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a background retry cannot touch a child deleted during cooldown", async () => {
+  vi.useFakeTimers();
+  try {
+    const app = rootWith();
+    await app.host.startFacetsTheLastIncarnationRan();
+    app.failOpen(true);
+    const resuming = app.host.resumeRootBirth();
+    await vi.advanceTimersByTimeAsync(50);
+    app.host.deleteEveryFacet();
+    app.failOpen(false);
+    await vi.advanceTimersByTimeAsync(10_050);
+    await resuming;
+    expect(app.running.size).toBe(0);
+    expect(app.calls.filter((x) => x === "open prepared")).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 test("only a guarded wake delivery predicts the published root without loading code", async () => {
   const app = setup();
@@ -296,7 +570,7 @@ test("continuous publication changes cannot start an unbounded resolve loop", as
 });
 
 test.each([
-  { path: "/", spec: published, claimed: false },
+  { path: "/", spec: published, claimed: true },
   { path: "/apps/test", spec: published, claimed: false },
   { path: "/agents/test", spec: published, claimed: true },
   { path: "/agents/test", spec: { ...published, mainModule: undefined }, claimed: false },
@@ -391,16 +665,22 @@ test("the root keeps its normal startup path", async () => {
 });
 
 test("a hung open is bounded, leaves storage guarded and cools down all callers", async () => {
-  const app = setup();
+  const app = setup(false, "/agents/test", () => {
+    if (vi.isFakeTimers()) vi.advanceTimersByTime(325);
+  });
   await app.host.startFacetsTheLastIncarnationRan();
   app.hangOpen();
   vi.useFakeTimers();
   try {
+    const start = Date.now();
     const reads = Promise.allSettled([app.read(), app.read()]);
-    await vi.advanceTimersByTimeAsync(2_001);
+    await vi.advanceTimersByTimeAsync(2_326);
     for (const result of await reads)
       expect(result).toMatchObject({ status: "rejected", reason: { code: "UNAVAILABLE" } });
     expect(app.locked()).toBe(false);
+    expect(app.metrics).toEqual([
+      ["facet.activation_ms", [0, 2_325, 0, start, 325, 2_000, 0, 1, 1, 0], "app"],
+    ]);
     await expect(app.read()).rejects.toMatchObject({ code: "UNAVAILABLE" });
     expect(app.calls.filter((entry) => entry.startsWith("open"))).toHaveLength(1);
     expect(app.calls.at(-1)).toBe("ping guard");
@@ -430,7 +710,9 @@ test("a recorded identity without a ran marker never retries a rejected source u
   await expect(app.read()).rejects.toThrow("missing import");
   expect(app.kv.get("facet:app:loader-id")).toBe("old");
   expect(app.calls).toEqual(["produce"]);
-  expect(app.metrics).toEqual([["facet.activation_ms", [expect.any(Number), -1, 0], "app"]]);
+  expect(app.metrics).toEqual([
+    ["facet.activation_ms", [expect.any(Number), -1, 0, expect.any(Number), -1, -1, -1, 0, 0, 1], "app"],
+  ]);
   app.producer(async () => {});
   expect(await app.read()).toBe("prepared");
   expect(app.kv.get("facet:app:loader-id")).toBe("new");

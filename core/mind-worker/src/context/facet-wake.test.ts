@@ -61,6 +61,62 @@ export class Host extends DurableObject {
       metrics: (...a) => this.metric=a, cause: () => ({chain: "test", depth: 0}), caller: () => ({path})
     });
   }
+  started() { this.begun.resolve(); }
+  visit() { this.visits++; }
+  async freshSibling(ids, spec, localHost) {
+    this.revision = 2;
+    this.session = true;
+    this.ids = ids;
+    const host = localHost ?? this.host();
+    const owner = !localHost && this.env.CTX.getByName("host");
+    // Intercept only this cold load. The callback either belongs to the
+    // locked parent itself or needs a response from it before returning.
+    const binding = this.env.LOADER;
+    const original = binding.get;
+    binding.get = (id, code) => {
+      binding.get = original;
+      return original.call(binding, id, async () => {
+        if (owner) await owner.started();
+        else this.started();
+        await new Promise(resolve => setTimeout(resolve, 50));
+        if (owner) await owner.visit();
+        return code();
+      });
+    };
+    try {
+      const value = await host.callFacetAsPlatform(host.handle("fresh",spec), [["read"]]);
+      return { value, id: this.ctx.storage.kv.get("facet:fresh:loader-id") };
+    } finally {
+      binding.get = original;
+    }
+  }
+  async siblings(loader, spec) {
+    this.session = true;
+    const first = this.host();
+    const prior = ["a", "b"];
+    for (const name of prior)
+      await first.callFacetAsPlatform(first.handle(name, spec), [["write"]]);
+    this.revision = 2;
+    const owner = loader.endsWith("-wake") ? this.host() : first;
+    if (owner !== first)
+      await this.ctx.blockConcurrencyWhile(() => owner.startFacetsTheLastIncarnationRan());
+
+    this.visits = 0;
+    this.begun = Promise.withResolvers();
+    const peer = loader.includes("-peer");
+    const read = name => owner.callFacetAsPlatform(owner.handle(name, spec), [["read"]])
+      .catch(error => error.code ?? "rejected");
+    const start = Date.now();
+    const fresh = peer
+      ? this.env.CTX.getByName("other").freshSibling(this.ids, spec)
+      : this.freshSibling(this.ids, spec, owner);
+    await this.begun.promise;
+    const [{ value, id }, ...reads] = await Promise.all([fresh, ...prior.map(read)]);
+    const readMs = Date.now()-start;
+    const again = await Promise.all(prior.map(read));
+    return { value, reads, again, readMs, visits: this.visits, productions: this.startCalls,
+      sameIdentity: !!id && prior.every(n => this.ctx.storage.kv.get("facet:" + n + ":loader-id") === id) };
+  }
   async run(loader) {
     const named = loader === "published";
     const updating = loader.startsWith("live-");
@@ -71,12 +127,13 @@ export class Host extends DurableObject {
     const published = {
       source: ["itx", ["cd", "/"], "config"], mainModule: "worker.js", className: "App"
     };
-    if (updating) {
+    if (updating || loader.startsWith("siblings-")) {
       this.revision = 1;
       this.ids = {};
       for (const v of [1, 2])
         this.ids[v] = await moduleIdentityOf(this.files(this.code(v)), "worker.js", "test");
     }
+    if (loader.startsWith("siblings-")) return this.siblings(loader, published);
     const first = this.host();
     const spec = loader === "live-published" || this.session ? published : {source:this.files(this.code(1)),className:"App"};
     await first.callFacetAsPlatform(first.handle("app",spec),[["write"]]);
@@ -133,7 +190,17 @@ export default {
 };
 `;
 
-test.each(["live-published", "live-export", "live-pinned", "keyed", "published"])(
+test.each([
+  "live-published",
+  "live-export",
+  "live-pinned",
+  "keyed",
+  "published",
+  "siblings-wake",
+  "siblings-live",
+  "siblings-peer-live",
+  "siblings-peer-wake",
+])(
   "a new %s loader can call its host and preserve stored rows",
   { timeout: 25_000 },
   async (loader) => {
@@ -181,6 +248,19 @@ test.each(["live-published", "live-export", "live-pinned", "keyed", "published"]
         readMs: number;
         refusalMs: number;
       };
+      if (loader.startsWith("siblings-")) {
+        const prior = { found: 40, version: 2 };
+        expect(result).toMatchObject({
+          productions: 1,
+          value: { found: 0, version: 2 },
+          reads: [prior, prior],
+          again: [prior, prior],
+          sameIdentity: true,
+          visits: loader.includes("-peer") ? 1 : 0,
+        });
+        expect(result.readMs).toBeLessThan(1_000);
+        return;
+      }
       if (loader.startsWith("live-")) {
         if (loader === "live-pinned")
           expect(result).toMatchObject({ pinned: { found: 40, version: 1 } });
@@ -211,7 +291,11 @@ test.each(["live-published", "live-export", "live-pinned", "keyed", "published"]
           { found: 40, version: 2 },
           { found: 40, version: 2 },
         ],
-        metric: ["facet.activation_ms", [expect.any(Number), expect.any(Number), 1], "app"],
+        metric: [
+          "facet.activation_ms",
+          [expect.any(Number), expect.any(Number), 1, expect.any(Number), expect.any(Number), expect.any(Number), -1, 0, 0, 0],
+          "app",
+        ],
       });
       expect(result.refusalMs).toBeLessThan(2_000);
     } finally {
