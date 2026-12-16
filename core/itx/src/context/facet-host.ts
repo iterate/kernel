@@ -41,6 +41,7 @@ import {
 import { itxLoader } from "../host.ts";
 import type { Metrics } from "../metrics.ts";
 import type { Stream } from "../stream/stream.ts";
+import type { FacetDelivery } from "../stream/subscription-delivery.ts";
 import { CONTEXT_ACTIVITIES_FACET } from "./context-activity-stack.ts";
 import {
   walkSteps,
@@ -82,6 +83,7 @@ type OpenRootChild = (batchSize: number) => Promise<Activation>;
 type OpenAtBirth = (name: string, open: OpenRootChild) => Promise<Activation>;
 type StorageGuard = {
   retryAt: number;
+  catchUp?: FacetDelivery | "spent";
   opening?: Promise<Activation>;
   reviveOnOpen?: boolean;
   openAtBirth?: OpenAtBirth;
@@ -168,6 +170,7 @@ const FACET_CALL_WATCHDOG: FacetCallWatchdog = {
   onTimeout: "restart",
 };
 type FacetCallOptions = {
+  delivery?: FacetDelivery;
   byItxExpression?: boolean;
   cause?: Cause;
   onBehalfOf?: OnBehalfOf;
@@ -921,20 +924,28 @@ export class FacetHost {
     facet: string | FacetHandle,
     itxExpressionSteps: ItxExpression,
     cause = this.#deps.cause(),
+    delivery?: FacetDelivery,
   ): Promise<unknown> {
     if (typeof facet === "string")
       return this.#callFacet(facet, undefined, itxExpressionSteps, { cause });
     const facetAddress = this.#facetAddressByFacetHandle.get(facet);
     if (!facetAddress)
       throw new Error("facet: a FacetHandle this context's facet host never minted");
-    return this.#callFacet(facetAddress.name, facetAddress.spec, itxExpressionSteps, { cause });
+    return this.#callFacet(facetAddress.name, facetAddress.spec, itxExpressionSteps, {
+      cause,
+      delivery: delivery?.stillOwed
+        ? jsonEqual(itxExpressionSteps, [["catchUpFromLog"]]) ? delivery : undefined
+        : delivery && itxExpressionStepName(itxExpressionSteps[0]) === "processEventBatch"
+          ? delivery
+          : undefined,
+    });
   }
 
   async #callFacet(
     name: string,
     spec: FacetSpec | undefined,
     itxExpressionSteps: ItxExpression,
-    { byItxExpression = false, cause, onBehalfOf }: FacetCallOptions = {},
+    { byItxExpression = false, cause, onBehalfOf, delivery }: FacetCallOptions = {},
   ): Promise<unknown> {
     // oxlint-disable-next-line iterate/simple-truthiness-check -- name arrives as a client-authored itx expression argument; the static string type is the API contract, not a runtime guarantee, so a non-string is rejected with a usage error
     if (typeof name !== "string")
@@ -995,6 +1006,7 @@ export class FacetHost {
     try {
       const materialized = await this.#materialize(name, firstPartyClassName, facetStartupMemo, {
         platformStart: false,
+        delivery,
       }).catch((error: unknown) => {
         if (
           errorCode(error) === "INVALID_INPUT" &&
@@ -1005,6 +1017,8 @@ export class FacetHost {
         throw error;
       });
       try {
+        if (delivery?.stillOwed && !delivery.stillOwed())
+          throw unavailableError("overloaded", "facet catch-up superseded");
         const answer = await this.#callOn(
           materialized,
           name,
@@ -1161,6 +1175,7 @@ export class FacetHost {
     preparingAt: number,
     isCurrent?: () => boolean,
     replacing?: { generation: FacetGeneration; live: boolean },
+    delivery?: FacetDelivery,
   ): Promise<Activation> {
     const swappingAt = Date.now();
     let queuedMs = -1;
@@ -1181,6 +1196,7 @@ export class FacetHost {
           if (replacing) this.#guards.delete(name);
           return false;
         }
+        if (delivery?.stillOwed && !delivery.stillOwed()) return false;
         if (
           (isCurrent && !isCurrent()) ||
           (replacing &&
@@ -1233,6 +1249,20 @@ export class FacetHost {
             reportIssue("iterate-context.guard", guardError, { name, path: this.#deps.path });
           }
           restoreMs = Date.now() - restoringAt;
+          // Only a local open watchdog followed by a confirmed storage
+          // restore can make the first durable catch-up eligible. A failed
+          // retry, a replacement or an explicit refusal keeps full backoff.
+          guard.catchUp =
+            openTimedOut &&
+            restored &&
+            delivery &&
+            !delivery.stillOwed &&
+            !guard.catchUp &&
+            !guard.reviveOnOpen &&
+            !guard.openAtBirth &&
+            this.#deps.path.startsWith("/agents/")
+              ? delivery
+              : "spent";
           reportIssue("iterate-context.activate", error, { name, path: this.#deps.path });
           return false;
         }
@@ -1281,6 +1311,7 @@ export class FacetHost {
         Number(openTimedOut),
         Number(restored),
         Number(!!replacing),
+        Number(!!delivery?.stillOwed),
       ],
       name.slice(0, 100),
     );
@@ -1293,6 +1324,37 @@ export class FacetHost {
       throw codedError("NO_FACET", `facet "${name}" no longer needs its root start`);
   }
 
+  // Delivery tries again after about 1, 3, 7 and 15 seconds. Without
+  // this one chance the first three alarms only observe the cooldown.
+  // Reserve synchronously and leave every other caller's deadline intact.
+  #reserveCatchUp(name: string, guard: StorageGuard, delivery: FacetDelivery, now: number) {
+    const { catchUp: failed, retryAt } = guard;
+    const { stillOwed } = delivery;
+    if (
+      !failed ||
+      failed === "spent" ||
+      failed.name !== delivery.name ||
+      failed.configuredAtOffset !== delivery.configuredAtOffset ||
+      failed.after !== delivery.after ||
+      guard.opening ||
+      retryAt <= now ||
+      this.#pinnedFacets.has(name) ||
+      !stillOwed?.()
+    )
+      return;
+    guard.catchUp = "spent";
+    const generation = this.#facetGeneration(name);
+    return {
+      ...delivery,
+      stillOwed: () =>
+        this.#guards.get(name) === guard &&
+        guard.retryAt === retryAt &&
+        this.#facetGeneration(name) === generation &&
+        !this.#pinnedFacets.has(name) &&
+        stillOwed(),
+    };
+  }
+
   async #materialize(
     name: string,
     firstPartyClassName: string | undefined,
@@ -1301,10 +1363,12 @@ export class FacetHost {
       platformStart,
       refreshed,
       resuming,
+      delivery,
     }: {
       platformStart: boolean;
       refreshed?: boolean;
       resuming?: StorageGuard;
+      delivery?: FacetDelivery;
     },
   ): Promise<MaterializedFacet> {
     let codeId = this.#deps.deployId;
@@ -1341,12 +1405,19 @@ export class FacetHost {
           : undefined;
       const unavailable = () =>
         unavailableError("overloaded", `facet "${name}" failed to activate`);
-      if (guard && (platformStart || guard.retryAt > preparingAt)) throw unavailable();
+      const early =
+        guard && delivery?.stillOwed
+          ? this.#reserveCatchUp(name, guard, delivery, preparingAt)
+          : undefined;
+      const cooling = (owner: StorageGuard) =>
+        owner.retryAt > Date.now() && (owner !== guard || !early?.stillOwed());
+      if (guard && (platformStart || cooling(guard))) throw unavailable();
       const resolved = await this.#workerOf(name, memo).then(
         (worker) => ({ worker }),
         (error: unknown) => ({ error }),
       );
       if (resuming) this.#checkResume(name, resuming);
+      if (early && !early.stillOwed()) throw unavailable();
       const liveLoaderId = this.#liveFacetNames.has(name)
         ? this.#loaderIdByName.get(name)
         : undefined;
@@ -1376,6 +1447,7 @@ export class FacetHost {
           where: `facet "${name}"`,
         });
         if (resuming) this.#checkResume(name, resuming);
+        if (early && !early.stillOwed()) throw unavailable();
         preparedLoaderId = loaderId;
         codeId = JSON.stringify([this.#deps.deployId, loaderId, memo.className]);
         if (this.#facetStartupMemoByName.get(name) !== memo)
@@ -1438,7 +1510,7 @@ export class FacetHost {
           if (existing || replace) {
             // A platform start holds the input lock. It cannot wait for a
             // concurrent activation to acquire that same lock.
-            if (platformStart || !prepareCode || (existing && existing.retryAt > Date.now()))
+            if (platformStart || !prepareCode || (existing && cooling(existing)))
               throw unavailable();
             const generation = this.#facetGeneration(name);
             const live = this.#liveFacetNames.has(name);
@@ -1447,11 +1519,15 @@ export class FacetHost {
             } catch (error) {
               this.#deps.metrics(
                 "facet.activation_ms",
-                [Date.now() - preparingAt, -1, 0, preparingAt, -1, -1, -1, 0, 0, Number(replace)],
+                [
+                  Date.now() - preparingAt, -1, 0, preparingAt, -1, -1, -1, 0, 0,
+                  Number(replace), Number(!!early),
+                ],
                 name.slice(0, 100),
               );
               throw error;
             }
+            if (early && !early.stillOwed()) throw unavailable();
             if (this.#facetStartupMemoByName.get(name) !== memo)
               throw codedError("NO_FACET", `facet "${name}" was reconfigured while preparing`);
             if (
@@ -1465,7 +1541,7 @@ export class FacetHost {
                 resuming,
               });
             const swap: StorageGuard = existing ?? { retryAt: 0 };
-            if (swap.retryAt > Date.now()) throw unavailable();
+            if (cooling(swap)) throw unavailable();
             this.#guards.set(name, swap);
             swap.opening ??= this.#activate(
               name,
@@ -1480,6 +1556,7 @@ export class FacetHost {
                     worker.isCurrent?.() !== false
                 : worker.isCurrent,
               replace ? { generation, live } : undefined,
+              delivery?.stillOwed ? early : delivery,
             );
             const activated = await swap.opening;
             if (activated === "resolve-again" && !refreshed)

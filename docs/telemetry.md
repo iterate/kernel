@@ -151,6 +151,7 @@ three fields are unchanged. Use `double4 > 0` to select points with the phase br
 | `double8` | 1 only if the open watchdog fired |
 | `double9` | 1 if the guard was restored after failure |
 | `double10` | 1 for a changed identity replacing a child without an existing guard |
+| `double11` | 1 when the first owed alarm used an early retry for the same subscription, revision and offset |
 
 A phase that did not run takes -1 ms. A superseded publication or a new pin can skip
 the open without a failure. Use `double6 >= 0 AND double3 = 0` for failed binds or opens.

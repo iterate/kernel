@@ -35,6 +35,7 @@ function setup(claimed = false, path = "/agents/test", beforeLock?: (ctx: object
   const state = { subscriptions, pushes: {}, itxExpressionRewriteRules: {}, paused: null as object | null };
   let failOpen = false;
   let hangOpen = false;
+  let failGuard = false;
   const running = new Map<string, string>();
   let failBind = false;
   let locked = false;
@@ -64,7 +65,14 @@ function setup(claimed = false, path = "/agents/test", beforeLock?: (ctx: object
           }
           running.set(name, target);
           return {
-            ping: async () => calls.push("ping " + target),
+            ping: async () => {
+              calls.push("ping " + target);
+              if (target === "guard" && failGuard) throw new Error("guard unavailable");
+            },
+            catchUpFromLog: () => {
+              calls.push("catch up " + target);
+              return target;
+            },
             open: async () => {
               calls.push("open " + target);
               if (hangOpen) await new Promise(() => {});
@@ -128,8 +136,11 @@ function setup(claimed = false, path = "/agents/test", beforeLock?: (ctx: object
     },
     publish: () => publication++,
     locked: () => locked,
-    hangOpen: () => {
-      hangOpen = true;
+    hangOpen: (block = true) => {
+      hangOpen = block;
+    },
+    failGuard: () => {
+      failGuard = true;
     },
     failOpen: (fail: boolean) => {
       failOpen = fail;
@@ -679,7 +690,7 @@ test("a hung open is bounded, leaves storage guarded and cools down all callers"
       expect(result).toMatchObject({ status: "rejected", reason: { code: "UNAVAILABLE" } });
     expect(app.locked()).toBe(false);
     expect(app.metrics).toEqual([
-      ["facet.activation_ms", [0, 2_325, 0, start, 325, 2_000, 0, 1, 1, 0], "app"],
+      ["facet.activation_ms", [0, 2_325, 0, start, 325, 2_000, 0, 1, 1, 0, 0], "app"],
     ]);
     await expect(app.read()).rejects.toMatchObject({ code: "UNAVAILABLE" });
     expect(app.calls.filter((entry) => entry.startsWith("open"))).toHaveLength(1);
@@ -711,7 +722,7 @@ test("a recorded identity without a ran marker never retries a rejected source u
   expect(app.kv.get("facet:app:loader-id")).toBe("old");
   expect(app.calls).toEqual(["produce"]);
   expect(app.metrics).toEqual([
-    ["facet.activation_ms", [expect.any(Number), -1, 0, expect.any(Number), -1, -1, -1, 0, 0, 1], "app"],
+    ["facet.activation_ms", [expect.any(Number), -1, 0, expect.any(Number), -1, -1, -1, 0, 0, 1, 0], "app"],
   ]);
   app.producer(async () => {});
   expect(await app.read()).toBe("prepared");
@@ -814,4 +825,185 @@ test("failed preparation leaves a published call available to its pinned session
   app.producer(async () => {});
   expect(await app.read()).toBe("prepared");
   expect(app.calls.slice(-2)).toEqual(["produce", "open prepared"]);
+});
+
+const push = { name: "listener", configuredAtOffset: 3, after: 9 };
+const retry = { ...push, stillOwed: () => true };
+
+async function timedOutOpen(failGuard = false, ordinary = false) {
+  const app = setup();
+  await app.host.startFacetsTheLastIncarnationRan();
+  app.hangOpen();
+  if (failGuard) app.failGuard();
+  const child = app.host.handle("app");
+  const firstOpen = ordinary
+    ? app.read()
+    : app.host.callFacetAsPlatform(child, [["processEventBatch"]], undefined, push);
+  const initial = expect(firstOpen).rejects.toMatchObject({ code: "UNAVAILABLE" });
+  await vi.advanceTimersByTimeAsync(2_001);
+  await initial;
+  app.hangOpen(false);
+  const catchUp = (first = true) =>
+    app.host.callFacetAsPlatform(child, [["catchUpFromLog"]], undefined, first ? retry : undefined);
+  return { app, child, catchUp };
+}
+
+test("only the first owed alarm may reopen after a watchdog and confirmed guard restore", async () => {
+  vi.useFakeTimers();
+  try {
+    const { app, child, catchUp } = await timedOutOpen();
+    await vi.advanceTimersByTimeAsync(900);
+    await expect(app.read()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    await expect(catchUp(false)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    await expect(
+      app.host.callFacetAsPlatform(child, [["read"]], undefined, retry),
+    ).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    expect(app.calls.at(-1)).toBe("ping guard");
+    expect(await catchUp()).toBe("prepared");
+    expect(app.calls.slice(-3)).toEqual(["produce", "open prepared", "catch up prepared"]);
+    expect(app.kv.get("facet:app:loader-id")).toBe("new");
+    expect(await app.read()).toBe("prepared");
+    expect(app.metrics).toEqual([
+      ["facet.activation_ms", [0, 2_000, 0, expect.any(Number), 0, 2_000, 0, 1, 1, 0, 0], "app"],
+      ["facet.activation_ms", [0, 0, 1, expect.any(Number), 0, 0, -1, 0, 0, 0, 1], "app"],
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("one alarm owns recovery during preparation and ordinary callers still cool down", async () => {
+  vi.useFakeTimers();
+  try {
+    const { app, catchUp } = await timedOutOpen();
+    const started = Promise.withResolvers<void>();
+    const wait = Promise.withResolvers<void>();
+    app.producer(async () => {
+      started.resolve();
+      await wait.promise;
+    });
+    const first = catchUp();
+    await Promise.race([first.then(() => { throw new Error("no preparation"); }), started.promise]);
+    expect(app.locked()).toBe(false);
+    await expect(catchUp()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    await expect(app.read()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    wait.resolve();
+    expect(await first).toBe("prepared");
+    expect(app.calls.filter((x) => x.startsWith("catch up"))).toEqual(["catch up prepared"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("an unconfirmed restore or an explicit open failure never waives the cooldown", async () => {
+  vi.useFakeTimers();
+  try {
+    const failed = await timedOutOpen(true);
+    await expect(failed.catchUp()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    const app = setup();
+    await app.host.startFacetsTheLastIncarnationRan();
+    app.failOpen(true);
+    await expect(
+      app.host.callFacetAsPlatform(app.host.handle("app"), [["processEventBatch"]], undefined, push),
+    ).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    app.failOpen(false);
+    await expect(
+      app.host.callFacetAsPlatform(app.host.handle("app"), [["catchUpFromLog"]], undefined, retry),
+    ).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    for (const sample of [failed.app, app]) {
+      expect(sample.calls).toEqual(["ping guard", "produce", "open prepared", "ping guard"]);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a second timeout consumes the opportunity and keeps the full new deadline", async () => {
+  vi.useFakeTimers();
+  try {
+    const { app, catchUp } = await timedOutOpen();
+    app.hangOpen();
+    const next = expect(catchUp()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    await vi.advanceTimersByTimeAsync(2_001);
+    await next;
+    app.hangOpen(false);
+    await vi.advanceTimersByTimeAsync(9_995);
+    await expect(catchUp()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    expect(app.calls.filter((x) => x === "open prepared")).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await catchUp(false)).toBe("prepared");
+    expect(app.calls.filter((x) => x.startsWith("catch up"))).toEqual(["catch up prepared"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a read cannot grant a push retry and a different cursor cannot spend it", async () => {
+  vi.useFakeTimers();
+  try {
+    const ordinary = await timedOutOpen(false, true);
+    await expect(ordinary.catchUp()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    const { app, child, catchUp } = await timedOutOpen();
+    for (const change of [
+      { name: "other" },
+      { after: 10 },
+      { configuredAtOffset: 4 },
+      { stillOwed: () => false },
+    ]) {
+      await expect(
+        app.host.callFacetAsPlatform(child, [["catchUpFromLog"]], undefined, { ...retry, ...change }),
+      ).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    }
+    expect(app.calls.at(-1)).toBe("ping guard");
+    expect(await catchUp()).toBe("prepared");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("retiring a cursor during preparation leaves the guard and its deadline intact", async () => {
+  vi.useFakeTimers();
+  try {
+    const { app, child, catchUp } = await timedOutOpen();
+    let current = true;
+    app.producer(async () => {
+      current = false;
+    });
+    await expect(
+      app.host.callFacetAsPlatform(child, [["catchUpFromLog"]], undefined, {
+        ...retry,
+        stillOwed: () => current,
+      }),
+    ).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    expect(current).toBe(false);
+    expect(app.calls.at(-1)).toBe("produce");
+    await expect(catchUp()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    expect(app.running.get("app")).toBe("guard");
+    expect(app.kv.get("facet:app:loader-id")).toBe("old");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a new pin or abort during early preparation cannot be displaced by a retry", async () => {
+  vi.useFakeTimers();
+  try {
+    for (const action of ["pin", "abort"]) {
+      const { app, catchUp } = await timedOutOpen();
+      app.producer(async () => {
+        if (action === "pin") app.host.pin("app", true);
+        else await app.host.abort("app", "new owner");
+      });
+      await expect(catchUp()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+      // An explicit abort starts the replacement itself. The old
+      // preparation must neither bind again nor invoke that replacement.
+      expect(app.calls.filter((call) => call.startsWith("open"))).toEqual(
+        action === "pin" ? ["open prepared"] : ["open prepared", "open ordinary"],
+      );
+      expect(app.calls.filter((call) => call.startsWith("catch up"))).toHaveLength(0);
+      if (action === "pin") expect(app.running.get("app")).toBe("guard");
+    }
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -1284,14 +1284,15 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       this.#callerStorage.run({ principal: null, runsRow: true }, () =>
         this.#itxExpressionResolver.evaluate(itxExpression),
       ),
-    pushEventBatchToFacet: (facetHandle, events, range, cause) =>
+    pushEventBatchToFacet: (facetHandle, events, range, cause, delivery) =>
       this.#facetHost.callFacetAsPlatform(
         facetHandle,
         [["processEventBatch", events, range, this.#directAppendFor(facetHandle)]],
         cause,
+        delivery,
       ),
-    catchUpFacetFromLog: (facetHandle, cause) =>
-      this.#facetHost.callFacetAsPlatform(facetHandle, [["catchUpFromLog"]], cause),
+    catchUpFacetFromLog: (facetHandle, cause, delivery) =>
+      this.#facetHost.callFacetAsPlatform(facetHandle, [["catchUpFromLog"]], cause, delivery),
     reconcileAlarm: () => this.#alarmCoordinator.reconcile(),
     runAsDelivery: async (events, call, delivery) => {
       const caller: Caller = { principal: null, runsRow: true, cause: causeOfDelivery(events) };

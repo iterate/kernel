@@ -293,7 +293,7 @@ test.each([
         ],
         metric: [
           "facet.activation_ms",
-          [expect.any(Number), expect.any(Number), 1, expect.any(Number), expect.any(Number), expect.any(Number), -1, 0, 0, 0],
+          [expect.any(Number), expect.any(Number), 1, expect.any(Number), expect.any(Number), expect.any(Number), -1, 0, 0, 0, 0],
           "app",
         ],
       });

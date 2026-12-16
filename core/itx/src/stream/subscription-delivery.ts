@@ -157,6 +157,14 @@ class DeliveryCharsBudget {
   }
 }
 
+// Local only. Never persist a callback or pass it through a facet RPC.
+export type FacetDelivery = {
+  name: string;
+  configuredAtOffset: number;
+  after: number;
+  stillOwed?: () => boolean;
+};
+
 type SubscriptionDeliveryDeps = {
   stream: Stream;
   evaluateItxExpression: (
@@ -167,8 +175,13 @@ type SubscriptionDeliveryDeps = {
     events: StreamEvent[],
     range: ScannedRange,
     cause: Cause,
+    delivery: FacetDelivery,
   ) => Promise<unknown>;
-  catchUpFacetFromLog: (facetHandle: FacetHandle, cause: Cause | undefined) => Promise<unknown>;
+  catchUpFacetFromLog: (
+    facetHandle: FacetHandle,
+    cause: Cause | undefined,
+    delivery?: FacetDelivery,
+  ) => Promise<unknown>;
   reconcileAlarm: () => void;
   runAsDelivery: <T>(
     events: StreamEvent[],
@@ -406,7 +419,7 @@ export class SubscriptionDelivery {
     return mayHaveClaimed;
   }
 
-  async #catchUpFacetRow(name: string, row: Subscription, againAfterRestart = true): Promise<void> {
+  async #catchUpFacetRow(name: string, row: Subscription, alarmAttempt?: number): Promise<void> {
     const started = Date.now();
     const { head } = await this.#evaluateItxExpressionTargetHead(name, row);
     if (!this.#isStillTheRow(name, row)) return;
@@ -415,7 +428,18 @@ export class SubscriptionDelivery {
     const called = Date.now();
     let failure = 0;
     try {
-      await this.#catchUpFacetFromLog(head, this.#causeAt(row.configuredAtOffset));
+      await this.#catchUpFacetFromLog(
+        head,
+        this.#causeAt(row.configuredAtOffset),
+        alarmAttempt === 1 && owed?.facetCatchUpOwed && owed.attempt === 1
+          ? {
+              name,
+              configuredAtOffset: row.configuredAtOffset,
+              after: owed.confirmedOffset,
+              stillOwed: () => this.cursor(name) === owed && this.#isStillTheRow(name, row),
+            }
+          : undefined,
+      );
     } catch (error) {
       failure = deliveryFailure(error);
       if (deterministicFailure(error)) {
@@ -423,7 +447,7 @@ export class SubscriptionDelivery {
         return;
       }
       const code = errorCode(error);
-      if (againAfterRestart && (code === "FACET_ABORTED" || code === "FACET_RESTARTED"))
+      if (alarmAttempt === undefined && (code === "FACET_ABORTED" || code === "FACET_RESTARTED"))
         return this.#catchUpFacetRow(name, row);
       throw error;
     } finally {
@@ -822,7 +846,7 @@ export class SubscriptionDelivery {
       true,
     );
     try {
-      await this.#catchUpFacetRow(name, row, false);
+      await this.#catchUpFacetRow(name, row, attempt);
     } catch (error) {
       if (!this.cursor(name)?.facetCatchUpOwed || !this.#isStillTheRow(name, row)) return;
       if (deterministicFailure(error) || attempt >= DELIVERY_MAX_ATTEMPTS)
@@ -965,7 +989,7 @@ export class SubscriptionDelivery {
 
   async #evaluateItxExpressionTargetHead(
     name: string,
-    { target, copy }: Subscription,
+    { target, copy, configuredAtOffset }: Subscription,
   ): Promise<EvaluatedTargetHead> {
     const last = target.at(-1);
     const method = typeof last === "string" && target.length > 2 ? last : undefined;
@@ -986,7 +1010,11 @@ export class SubscriptionDelivery {
     };
     const call = async (events: StreamEvent[], range: ScannedRange): Promise<void> => {
       if (head instanceof FacetHandle && method === "processEventBatch") {
-        await this.#pushEventBatchToFacet(head, events, range, causeOfDelivery(events));
+        await this.#pushEventBatchToFacet(head, events, range, causeOfDelivery(events), {
+          name,
+          configuredAtOffset,
+          after: range.after,
+        });
         return;
       }
       await invoke([events, range]);
