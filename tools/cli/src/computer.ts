@@ -115,6 +115,10 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
     const { gadget } = result;
     const lifetime = new AbortController();
     const grant = gadget.signal;
+    const allowed = new Map(ports.map(key => [key, new AbortController()]));
+    const calls = new Map<string, AbortSignal>([...allowed].map(([key, controller]) =>
+      [key, AbortSignal.any([lifetime.signal, controller.signal])],
+    ));
     const close = async () => {
       if (!handles.delete(close)) return;
       lifetime.abort();
@@ -131,11 +135,13 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
       active();
       const current = await currentStatus();
       active();
-      const retained = project(await gadget.health(), ports);
+      const raw = await gadget.health();
       active();
-      if (!ports.every((key) => current.capabilities.includes(key) && retained.capabilities.includes(key))) {
-        dispose();
-        throw Error("Computer capability revoked");
+      const retained = project(raw, [...allowed.keys()].filter(key => current.capabilities.includes(key)));
+      for (const [key, controller] of allowed) {
+        if (retained.capabilities.includes(key)) continue;
+        allowed.delete(key);
+        controller.abort();
       }
       return retained;
     };
@@ -143,6 +149,7 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
       grant?.addEventListener("abort", dispose, { once: true });
       const methods: Record<string, unknown> = { health, close };
       await untilStopped(lifetime.signal, health);
+      if (allowed.size !== ports.length) throw Error("Computer capability revoked");
       active();
       for (const key of ports) {
         const port = gadget[key];
@@ -152,10 +159,12 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
       const target = rpcTargetOf(methods, async (key, call) => {
         if (key === "close") return close();
         active();
-        return untilStopped(lifetime.signal, async () => {
+        const access = calls.get(key) ?? lifetime.signal;
+        return untilStopped(access, async () => {
           // A local provider with immediate revocation needs no health round trip per packet.
           if (!grant && key !== "health") await health();
           active();
+          if (access.aborted) throw Error("Computer capability revoked");
           const answer = await call();
           active();
           return answer;

@@ -249,6 +249,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     rpcStubFetch: this.#rpcStubFetch,
     ctx: this.ctx,
     ruleFor: (key) => this.#stream.coreReducedState.itxExpressionRewriteRules[key],
+    revokeRegistration: (key) => this.#sayLendEnded(key, "closed"),
     gadgetRegistration: (key) => {
       // Older persisted lends can still redial but had no public registration to bind.
       // Their next fresh provide writes both identities together.
@@ -316,8 +317,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     if (!path) return;
     // A public correlation id must never authorize a private pager recovery.
     const registration = crypto.randomUUID();
-    this.ctx.storage.kv.put(record, { pager, registration } satisfies GadgetRegistration);
     const { principal, grant } = lenderStamp || {};
+    this.ctx.storage.kv.put(record, { pager, registration, gadget, grant } satisfies GadgetRegistration);
     return this.#sayLendFact(path, LEND_CONNECTED, {
       rpcStubKey,
       registration,

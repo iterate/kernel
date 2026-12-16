@@ -121,7 +121,7 @@ export async function connectDaemon(input: { name?: string; file?: string } = {}
             itx[Symbol.dispose]();
           };
           try {
-            const target = rpcTargetOf(await file.provide({ itx, signal: controller.signal, rpcTargetOf }));
+            const target = rpcTargetOf(await file.provide({ itx, signal: controller.signal, connectionSignal: controller.signal, rpcTargetOf }));
             Object.defineProperty(target, Symbol.dispose, { value: end });
             return target;
           } catch (error) {

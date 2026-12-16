@@ -73,10 +73,14 @@ function directory(receipt = Promise.resolve(true)) {
       target: ["itx", "builtins", "rpcStubs", ["get", key]],
       lentBy: grants.get(key),
     }),
+    revokeRegistration: (key) => {
+      registrations.delete(key);
+      unsets.push([key, "closed"]);
+    },
     gadgetRegistration: (key) => registrations.get(key),
     rpcStubFetch: {} as never,
-    appendEvents: (_, { rpcStubKey, registration, redial, device }) => {
-      if (device && !redial) registrations.set(rpcStubKey, { pager: registration, registration: crypto.randomUUID() });
+    appendEvents: (_, { rpcStubKey, registration, redial, device, gadget }) => {
+      if (device && !redial) registrations.set(rpcStubKey, { pager: registration, registration: crypto.randomUUID(), gadget });
       if (device) attaches.push(`${redial ? "redial" : "provide"} ${rpcStubKey}`);
       return device && !redial ? receipt : undefined;
     },
@@ -105,7 +109,7 @@ function directory(receipt = Promise.resolve(true)) {
     rpcStubs.rpcStubPagerClosed(socket, code);
   }
   const pins = { pinCallStarted: vi.fn(), pinCallEnded: vi.fn() };
-  const bind = (key: string, id = registrations.get(key)!.registration) =>
+  const bind = (key: string, id = registrations.get(key)?.registration ?? "") =>
     rpcStubs.bind(key, id, { principal: null }, pins);
   return { rpcStubs, attach, upgrade, close, attaches, unsets, presence, pagers, registrations, bind, pins, grants };
 }
@@ -342,7 +346,7 @@ test.each(["close", "replace", "drop", "dispose"])("binding wakes a blocked fact
   await lease.ended();
   await expect(pending).rejects.toThrow("Registration ended");
   const disposed = vi.fn();
-  factory.resolve({ [Symbol.dispose]: disposed });
+  factory.resolve(how === "dispose" ? { [Symbol.dispose]: disposed } : { gadget: { [Symbol.dispose]: disposed } });
   await factory.promise;
   await Promise.resolve();
   expect(disposed).toHaveBeenCalledOnce();
@@ -417,4 +421,46 @@ test("a retained target streams without re-entering the directory or pinning eac
   await lease.close();
   await done;
   expect(disposed).toHaveBeenCalledOnce();
+});
+
+
+test.each(["live", "dropped"])("a revoked %s gadget cannot revive when the same rule returns", async state => {
+  const { grants, upgrade, close, pagers, registrations, unsets, rpcStubs } = directory();
+  const key = "itx.example";
+  const result = upgrade(key, false, undefined, "custom");
+  if (!("afterConnect" in result)) throw Error("missing registration wait");
+  await result.afterConnect();
+  const pager = registrations.get(key)!.pager;
+  const socket = pagers[0]!;
+  const shutdown = vi.spyOn(socket, "close");
+  if (state === "dropped") close(socket, 1006);
+  grants.set(key, "other");
+  rpcStubs.endUnboundRegistrations();
+  if (state === "live") expect(shutdown).toHaveBeenCalledWith(1000, "gadget registration revoked");
+  grants.delete(key);
+  expect(registrations.has(key)).toBe(false);
+  expect(upgrade(key, true, pager, "custom")).toHaveProperty("status", 409);
+  expect(rpcStubs.gadgets()).toEqual([]);
+  vi.advanceTimersByTime(RPC_STUB_PAGER_DROP_GRACE_MS);
+  expect(unsets).toEqual([[key, "closed"]]);
+});
+
+test("rule revocation reaches the relay's lendEnded without another pager dial", async () => {
+  const { rpcStubs, grants, attaches } = directory();
+  const key = "itx.example";
+  const server = {
+    async fetch(url: string, init: RequestInit) {
+      const result = rpcStubs.acceptRpcStubPagerWebSocket(new Request(url, init))!;
+      return "afterConnect" in result ? result.afterConnect() : result;
+    },
+  };
+  const handle = await lendRpcStubOverPager(
+    () => server as never, { dup() { return this; } }, key, [], () => {}, { principal: null },
+    undefined, undefined, undefined, "custom",
+  );
+  grants.set(key, "other");
+  rpcStubs.endUnboundRegistrations();
+  await expect(handle.lendEnded).resolves.toBe("gadget registration revoked");
+  expect(attaches).toEqual([`provide ${key}`]);
+  handle.dispose();
 });

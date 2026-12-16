@@ -43,3 +43,46 @@ test("a standalone gadget starts a fresh factory on lend loss and aborts each re
   expect(publish).toHaveBeenCalledTimes(2);
   expect(publish).toHaveBeenCalledWith("itx.example", expect.any(RpcTarget), { gadget: "custom", typescript });
 });
+
+test("renewal retires the grant immediately, drains direct calls and stops on revocation", async () => {
+  const grants: AbortSignal[] = [];
+  const connections: AbortSignal[] = [];
+  const old = Promise.withResolvers<string>();
+  const current = Promise.withResolvers<string>();
+  const connection = (ended: typeof old) => ({
+    address: "mind.example",
+    itx: {
+      async provide() {
+        if (ended === current) old.resolve("replaced");
+        return { lendEnded: () => ended.promise, [Symbol.dispose]() {} };
+      },
+      whoami: async () => ({ path: "/" }),
+    },
+    closed: new Promise(() => {}),
+    [Symbol.dispose]() {},
+  }) as unknown as MindConnection;
+  const reconnect = vi.fn(async () => connection(current));
+  const pending = runProvide({
+    name: "example",
+    connection: connection(old),
+    reconnect, reconnectDelaysMs: [], report() {},
+    endsAt: () => grants.length === 1 ? Date.now() : undefined,
+    renewBeforeMs: 1, retireAfterMs: 5000,
+    file: {
+      gadget: "mac",
+      provide({ signal, connectionSignal }) {
+        grants.push(signal);
+        connections.push(connectionSignal);
+        return { health: () => !signal.aborted };
+      },
+    },
+  });
+  await vi.waitFor(() => expect(grants[0]?.aborted).toBe(true));
+  expect(connections[0]!.aborted).toBe(false);
+  expect(grants[1]!.aborted).toBe(false);
+  current.resolve("gadget registration revoked");
+  await pending;
+  expect(reconnect).toHaveBeenCalledOnce();
+  expect(connections.every(signal => signal.aborted)).toBe(true);
+  expect(grants.every(signal => signal.aborted)).toBe(true);
+});

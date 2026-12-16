@@ -16,7 +16,10 @@ export type ProvidedFile = {
   provide: (input: {
     itx: unknown;
     append?: BridgeAppend;
+    /** Ends with the lend, including replacement. */
     signal: AbortSignal;
+    /** Allows direct calls already in flight to drain after renewal. */
+    connectionSignal: AbortSignal;
     rpcTargetOf: typeof rpcTargetOf;
   }) => unknown;
   gadget?: string;
@@ -214,9 +217,14 @@ export async function runProvide(input: {
     const controller = new AbortController();
     const { signal } = controller;
     const cancel = () => controller.abort();
-    void connection.closed.then(cancel, cancel);
+    const transport = new AbortController();
+    const disconnect = () => {
+      cancel();
+      transport.abort();
+    };
+    void connection.closed.then(disconnect, disconnect);
     const lend = await (async () => {
-      const target = rpcTargetOf(await input.file.provide({ itx: mind, append: input.append, signal, rpcTargetOf }));
+      const target = rpcTargetOf(await input.file.provide({ itx: mind, append: input.append, signal, connectionSignal: transport.signal, rpcTargetOf }));
       signal.throwIfAborted();
       return await host.provide(match, target, {
         ...(input.file.description && { description: input.file.description }),
@@ -224,11 +232,11 @@ export async function runProvide(input: {
         ...(input.file.gadget && { gadget: input.file.gadget }),
       });
     })().catch((error: unknown) => {
-      cancel();
+      disconnect();
       throw error;
     });
     const lendEnded = lend.lendEnded().then(
-      (reason) => `its lend ended: the stub ${reason}`,
+      (reason) => reason === "gadget registration revoked" ? "revoked" : `its lend ended: the stub ${reason}`,
       (error: unknown) => `its lend ended: ${messageOf(error)}`,
     );
     void lendEnded.then(cancel);
@@ -257,7 +265,7 @@ export async function runProvide(input: {
       endsAt: input.endsAt?.(),
       [Symbol.dispose]() {
         try {
-          cancel();
+          disconnect();
           lend[Symbol.dispose]();
         } finally {
           connection[Symbol.dispose]();
@@ -317,7 +325,7 @@ export async function runProvide(input: {
           stopped,
           ...(renewInMs === undefined ? [] : [after(Math.max(renewInMs, 0), "renew")]),
         ]);
-        if (outcome === "stopped") return;
+        if (outcome === "stopped" || outcome === "revoked") return;
         if (outcome === "renew") {
           const next = await (async () => {
             const connection = await input.reconnect();

@@ -23,6 +23,7 @@ import {
   RPC_STUB_PAGER_HEAD_OFFSET_HEADER,
   RPC_STUB_PAGER_KEEPALIVE_REQUEST,
   RPC_STUB_PAGER_WEBSOCKET_HEADER,
+  GADGET_REVOKED,
   SUBSCRIPTION_ENDED_CLOSE_REASON,
 } from "./rpc-stubs.ts";
 
@@ -388,7 +389,7 @@ export async function lendRpcStubOverPager(
         disposeSessionRpcStub(
           event.reason === SUBSCRIPTION_ENDED_CLOSE_REASON
             ? "ended at the context (no row of it names this subscription now)"
-            : "was returned (its pager closed)",
+            : event.reason === GADGET_REVOKED ? GADGET_REVOKED : "was returned (its pager closed)",
         );
         return;
       }

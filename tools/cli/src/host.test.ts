@@ -225,3 +225,39 @@ test("selected ports project safe limits, stream without polling, and stop toget
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("dropping a local port cancels its pending calls and preserves other ports", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "computer-"));
+  const path = join(dir, "ports.mjs");
+  try {
+    writeFileSync(path, `
+      export const ports = ["reading", "udp"];
+      export const entered = Promise.withResolvers();
+      const health = () => ({ mounted: true, capabilities: ports });
+      export default () => ({ health, retain: () => ({ gadget: {
+        health, close() {}, reading: () => 7,
+        udp: { receive() { entered.resolve(); return new Promise(() => {}); } },
+      }}) });
+    `);
+    const fixture = await import(pathToFileURL(path).href);
+    const computer = createComputer("iterate.example", path);
+    if (!("retain" in computer.target)) throw Error("Missing local provider");
+    const { gadget } = await computer.target.retain({ ports: ["reading", "udp"] });
+    const handle = gadget as unknown as {
+      health(): Promise<unknown>;
+      reading(): Promise<number>;
+      udp: { receive(): Promise<unknown> };
+    };
+    const pending = handle.udp.receive();
+    await fixture.entered.promise;
+    fixture.ports.pop();
+    expect(await handle.health()).toMatchObject({ capabilities: ["reading"] });
+    await expect(pending).rejects.toThrow("closed");
+    fixture.ports.push("udp");
+    await expect(handle.udp.receive()).rejects.toThrow("closed");
+    expect(await handle.reading()).toBe(7);
+    computer.revoke?.();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

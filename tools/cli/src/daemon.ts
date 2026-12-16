@@ -170,6 +170,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
     live: MindConnection | null;
     pending?: MindConnection;
     computer?: Lend;
+    candidate?: Lend;
     state: "connecting" | "connected" | "reconnecting";
     since: number;
     lastFailure?: string;
@@ -186,7 +187,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
       const link = links.get(lend.mind)!;
       const active = () =>
         !cancelled &&
-        lends.get(lend.key) === lend &&
+        (lends.get(lend.key) === lend || link.candidate === lend) &&
         (link.live === connection || link.pending === connection);
       const factory = lend.target as unknown as RpcStub<{ bind(itx: MindItx): Promise<RpcTarget> }>;
       using target = lend.factory ? await factory.bind(connection.itx) : lend.target.dup();
@@ -230,7 +231,11 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
   // Use the same registry, renewal and disposal paths as local providers. A
   // reconnect restores this lend once, without creating a second local client.
   const owner: Client = { id: 0, name: "daemon", lends: new Set() };
-  const registerComputer = (link: Link) => {
+  const registerComputer = (link: Link, renewing = false) => {
+    if (link.candidate) {
+      endLend(link.candidate);
+      link.candidate = undefined;
+    }
     let name;
     try {
       name = input.computer?.(link.address);
@@ -239,11 +244,14 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
     }
     const path = name && input.computerProvider?.(link.address);
     if (link.computer?.name === name && !link.computer?.revoke && !path) return;
-    if (link.computer) endLend(link.computer);
-    link.computer = undefined;
+    const stage = renewing && path && link.computer?.revoke && link.computer.name === name;
+    if (!stage) {
+      if (link.computer) endLend(link.computer);
+      link.computer = undefined;
+    }
     if (!name) return;
     const key = JSON.stringify([link.address, "/", name]);
-    if (lends.has(key)) return;
+    if (lends.has(key) && !stage) return;
     const { target, revoke } = createComputer(link.address, path, log);
     const lend: Lend = {
       key,
@@ -257,9 +265,10 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
       revoke,
       handles: new Map(),
     };
+    owner.lends.add(lend);
+    if (stage) return (link.candidate = lend);
     link.computer = lend;
     lends.set(key, lend);
-    owner.lends.add(lend);
   };
 
   const retiring = new Map<MindConnection, ReturnType<typeof setTimeout>>();
@@ -281,7 +290,26 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
       throw new Error("Daemon stopped");
     }
     link.pending = connection;
-    registerComputer(link);
+    const candidate = registerComputer(link, !!link.live);
+    if (candidate) {
+      // Renew the computer first. A refused renewal must not strand a half-migrated
+      // set of services or cancel the previous registration.
+      try {
+        await lendOver(candidate, connection);
+        if (link.candidate !== candidate || !candidate.handles.has(connection))
+          throw Error("Computer renewal superseded");
+        if (link.computer) endLend(link.computer);
+        link.computer = candidate;
+        lends.set(candidate.key, candidate);
+      } catch (error) {
+        endLend(candidate);
+        link.pending = undefined;
+        forget(connection);
+        throw error;
+      } finally {
+        if (link.candidate === candidate) link.candidate = undefined;
+      }
+    }
     if (!link.live) {
       link.live = connection;
       for (const waiter of link.waiters.splice(0)) waiter();
@@ -289,7 +317,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
     // One bad provider must not take every other service or the mind offline.
     await Promise.all(
       [...lends.values()]
-        .filter((l) => l.mind === link.address)
+        .filter((l) => l.mind === link.address && l !== candidate)
         .map(async (lend) => {
           try {
             await lendOver(lend, connection);
@@ -604,6 +632,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
       for (const waiter of link.waiters.splice(0)) waiter(true);
       if (link.live) forget(link.live);
       if (link.pending) forget(link.pending);
+      if (link.candidate) endLend(link.candidate);
     }
     for (const connection of retiring.keys()) forget(connection);
     for (const webSocket of sockets.clients) webSocket.terminate();

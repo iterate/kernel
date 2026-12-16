@@ -77,6 +77,7 @@ beforeEach(async () => {
           expect(contract).toEqual({ description: options.description, typescript: options.typescript });
           observed.push(`${this.path} ${name} ${contract.description} ${JSON.stringify(await target.health())}`);
           if (options.onlyFromItself) {
+            if (this.token === "refuse") throw Error("Renewal refused");
             configured = (target as unknown as LocalComputer).dup();
             const ended = Promise.withResolvers<string>();
             endComputer = () => ended.resolve("replaced");
@@ -361,6 +362,47 @@ test("a computer grants only local ports and retires retained handles with its l
       "Connected Iterate CLI daemon. health() reports the platform and connection only. " +
       JSON.stringify({ board: "cli", mounted: true, platform: process.platform }));
     expect((await client.status()).lends).toHaveLength(1);
+  } finally {
+    daemon.stop();
+  }
+});
+
+test.each(["refuse", "renew"])("computer renewal %s keeps the old provider until replacement", async outcome => {
+  const file = join(configDir, "daemon.json");
+  const path = join(configDir, "provider.mjs");
+  writeFileSync(path, `
+    const health = () => ({mounted:true, capabilities:["lights"]});
+    export default () => ({ health, retain: () => ({ gadget: {
+      health, close() {}, lights: {set() {return {accepted:true}}}
+    }})});
+  `);
+  const logs: string[] = [];
+  const daemon = await startDaemon({
+    mind: address, file, version: "test", log(line) { logs.push(line); },
+    computer: (mind) => computerName(configDir, mind),
+    computerProvider: () => path,
+    addressOf: (v) => v,
+    endsAt: () => authenticated.length === 1 ? Date.now() + 150 : undefined,
+    timing: {renewBeforeMs: 1, retireAfterMs: 5000},
+    connect: () => connectMind({
+      address, token: authenticated.length ? outcome : "first", reconnect: false, WebSocketImpl: SocketHere,
+    }),
+  });
+  try {
+    using client = await connectDaemon({ file });
+    await vi.waitFor(() => expect(configured).toBeDefined());
+    const old = configured!;
+    const { gadget } = await old.retain({ ports: ["lights"] });
+    await vi.waitFor(() => expect(logs.join(" ")).toContain(outcome === "refuse" ? "could not renew" : "renewed"));
+    if (outcome === "refuse") {
+      expect(configured).toBe(old);
+      expect(await gadget.lights.set(null)).toEqual({accepted:true});
+    } else {
+      expect(configured).not.toBe(old);
+      await expect(Promise.resolve(gadget.lights.set(null))).rejects.toThrow(/disconnected/);
+    }
+    expect((await client.status()).lends).toMatchObject([{live:true}]);
+    expect(authenticated).toEqual(["first", outcome]);
   } finally {
     daemon.stop();
   }

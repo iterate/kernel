@@ -72,7 +72,8 @@ export function gadgetKind(value: unknown): string | undefined {
   return value;
 }
 
-export type GadgetRegistration = { pager: string; registration: string };
+export const GADGET_REVOKED = "gadget registration revoked";
+export type GadgetRegistration = { pager: string; registration: string; gadget?: string; grant?: string };
 
 export const LEND_CONNECTED = "events.iterate.com/devices/lend-connected";
 export const LEND_ENDED = "events.iterate.com/devices/lend-ended";
@@ -286,6 +287,7 @@ type RpcStubPagerRecord = {
   rpcStubKey: string;
   registration: string;
   liveSubscription?: RpcStubLiveSubscription;
+  pendingGadget?: string;
   gadget?: string;
   grant?: string;
 };
@@ -339,6 +341,7 @@ export class RpcStubDirectory {
   // keys in a drop's grace: held for their lender's re-dial, so a census counts them as there
   readonly #heldForRedial = new Map<string, ReturnType<typeof setTimeout>>();
 
+  readonly #revokeRegistration: (key: string) => void;
   readonly #gadgetRegistration: (rpcStubKey: string) => GadgetRegistration | undefined;
   readonly #appendEvents: AppendAtPager;
   readonly #ruleFor: (key: string) => ItxExpressionRewriteRule | undefined;
@@ -351,6 +354,7 @@ export class RpcStubDirectory {
     onPresence: (kind: "attached" | "detached", rpcStubKey: string) => void;
     unsetWhatNamesRpcStub: (rpcStubKey: string, reason: LendEndReason) => void;
     rpcStubFetch: RpcStubFetchServer;
+    revokeRegistration: (key: string) => void;
     gadgetRegistration: (rpcStubKey: string) => GadgetRegistration | undefined;
     ruleFor: (key: string) => ItxExpressionRewriteRule | undefined;
     appendEvents: AppendAtPager;
@@ -362,6 +366,7 @@ export class RpcStubDirectory {
     this.#onPresence = deps.onPresence;
     this.#unsetWhatNamesRpcStub = deps.unsetWhatNamesRpcStub;
     this.#rpcStubFetch = deps.rpcStubFetch;
+    this.#revokeRegistration = deps.revokeRegistration;
     this.#gadgetRegistration = deps.gadgetRegistration;
     this.#ruleFor = deps.ruleFor;
     this.#appendEvents = deps.appendEvents;
@@ -392,6 +397,30 @@ export class RpcStubDirectory {
   }
 
   endUnboundRegistrations(): void {
+    const revoke = (key: string) => {
+      this.#cancelGrace(key);
+      this.#endBindings(key);
+      this.#returnRpcStubAndFailItsPage(key);
+      // The new rule may name the same key with a different grant. Never unset it.
+      this.#revokeRegistration(key);
+    };
+    for (const ws of this.#rpcStubPagerSockets()) {
+      const { rpcStubKey: key, gadget, pendingGadget, grant } = this.#rpcStubPagerRecord(ws);
+      if ((!gadget && !pendingGadget) || this.#named(key, grant)) continue;
+      this.#closedRpcStubPagerSockets.add(ws);
+      try {
+        ws.close(1000, GADGET_REVOKED);
+      } catch {
+        // already closing
+      }
+      if (this.#rpcStubPagerFor(key)) continue; // a new provide is installing its rule
+      this.#onPresence("detached", key);
+      revoke(key);
+    }
+    for (const key of this.#heldForRedial.keys()) {
+      const owner = this.#gadgetRegistration(key);
+      if (owner?.gadget && !this.#named(key, owner.grant) && !this.#rpcStubPagerFor(key)) revoke(key);
+    }
     for (const [key, { grant }] of this.#bindings)
       if (!this.#named(key, grant)) this.#endBindings(key);
   }
@@ -417,6 +446,7 @@ export class RpcStubDirectory {
     const owner = record && this.#gadgetRegistration(key);
     if (
       !owner ||
+      record.pendingGadget ||
       !registration ||
       owner.registration !== registration ||
       owner.pager !== record.registration ||
@@ -440,7 +470,11 @@ export class RpcStubDirectory {
       try {
         const invoked = this.invokeRpcStub(key, steps, caller, signal).then((result) => {
           if (signal.aborted) {
-            disposeRpcStub(result);
+            // Workerd aggregates nested stubs on its result disposer. A local
+            // transport can return the plain retained envelope instead.
+            if (result && typeof result === "object" && !(Symbol.dispose in result) && Object.hasOwn(result, "gadget"))
+              disposeRpcStub((result as { gadget: unknown }).gadget);
+            else disposeRpcStub(result);
             throw codedError("RPC_STUB_OFFLINE", "Registration ended");
           }
           return result;
@@ -591,6 +625,7 @@ export class RpcStubDirectory {
       }),
     });
     if (!device || redial) return response;
+    if (gadget) pair[1].serializeAttachment({ ...record, pendingGadget: gadget });
     // A new provider may offer its controls as soon as it receives the
     // upgrade. The gadget context must already know which lend owns them.
     return {
@@ -599,7 +634,7 @@ export class RpcStubDirectory {
         const ws = pair[1];
         if (this.#closedRpcStubPagerSockets.has(ws) || ws.readyState !== WebSocket.OPEN)
           return Response.json({ message: "gadget lend superseded" }, { status: 409 });
-        if (connected) {
+        if (connected && (!gadget || this.#named(rpcStubKey, record.grant))) {
           if (gadget) ws.serializeAttachment({ ...record, gadget });
           return response;
         }
