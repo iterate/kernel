@@ -58,7 +58,7 @@ export async function verifySshsig({
     if (application) {
       const flags = inner.take(1);
       const counter = inner.take(4);
-      if (!(flags[0]! & 0x01)) return { refused: "the device reports no touch" };
+      if (!(flags[0]! & 0x01)) return { refused: "the authenticator reports no touch" };
       answer = { userVerified: Boolean(flags[0]! & 0x04) };
       signed = concat(
         await digest("SHA-256", utf8(application)),

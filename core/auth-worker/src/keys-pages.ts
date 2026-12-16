@@ -165,7 +165,7 @@ async function keysPage(env: Env, session: Session, next: string | null): Promis
     : "until an owner gives you a sign-in link";
   const second =
     passkeys === 1
-      ? `<p><strong>Add a second passkey</strong> on another device or a security key. Lose your only one and you are locked out ${locked}.</p>`
+      ? `<p><strong>Add a second passkey</strong> on another phone, computer or security key. Lose your only one and you are locked out ${locked}.</p>`
       : "";
   // A new passkey is confirmed with one the person already has. On a dev mind where nobody has a
   // passkey (./dev-mind.ts) there is none to confirm with, so the page offers none to add: the
@@ -203,16 +203,16 @@ form.addEventListener("submit", async (event) => {
   try {
     if (!made) {
       statusSay(status, "Waiting for your new passkey…");
-      // With no name typed the passkey is named after the device, where the browser says which,
+      // With no name typed the passkey is named after the platform, where the browser says which,
       // and the day: the press never waits for a name.
       const day = new Date().toISOString().slice(0, 10);
       const typed = form.label.value.trim();
-      const device = navigator.userAgentData && navigator.userAgentData.platform ? navigator.userAgentData.platform + " passkey" : "Passkey";
+      const platformPasskey = navigator.userAgentData && navigator.userAgentData.platform ? navigator.userAgentData.platform + " passkey" : "Passkey";
       const credential = await navigator.credentials.create({ publicKey: {
         rp: { id: rp, name: rp },
         // The name is what a password manager lists the passkey under: its name here, this host and
         // the day, so that a person's passkeys are told apart there. The address is the displayName.
-        user: { id: enc.encode(user), name: [typed || device, rp, day].join(" · "), displayName: email },
+        user: { id: enc.encode(user), name: [typed || platformPasskey, rp, day].join(" · "), displayName: email },
         challenge: unb64u(challenge),
         pubKeyCredParams: [{ type: "public-key", alg: -7 }],
         excludeCredentials: (await passkeys).map((key) => ({ type: "public-key", id: unb64u(key.credentialId) })),
@@ -222,7 +222,7 @@ form.addEventListener("submit", async (event) => {
       const publicKey = credential.response.getPublicKey();
       made = {
         key: b64u(await sha256(publicKey)),
-        body: { label: typed || device + ", " + day, publicKey: b64u(publicKey), credentialId: credential.id, clientDataJSON: b64u(credential.response.clientDataJSON) },
+        body: { label: typed || platformPasskey + ", " + day, publicKey: b64u(publicKey), credentialId: credential.id, clientDataJSON: b64u(credential.response.clientDataJSON) },
       };
       form.querySelector("button").textContent = "Confirm with a passkey you have";
       statusSay(status, "New passkey made. Now confirm with one you already have.");
@@ -234,7 +234,7 @@ form.addEventListener("submit", async (event) => {
     if (!response.ok) throw new Error((await response.json()).error);
     location.reload();
   } catch (error) {
-    if (error.name === "InvalidStateError") statusRefused(status, "This device already has a passkey of yours for this site. Use another device or a security key.");
+    if (error.name === "InvalidStateError") statusRefused(status, "You already have a passkey here. Use another phone, computer or security key.");
     else statusFailed(status, error, "The passkey was not added.");
   }
 });`;

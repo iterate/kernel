@@ -27,7 +27,7 @@ export async function signedChange(
     return { refused: `the statement is not ${type} at /` };
   const { email } = signer.principal;
   if (!signer.member || !email) return { refused: "only a member's key signs this" };
-  // as a sign-in asks: a passkey that checked nobody is anyone's who holds the device
+  // as a sign-in asks: a passkey that checked nobody is anyone's who holds the authenticator
   if (signer.userVerified === false)
     return {
       refused: "the passkey did not check that it is you, by a PIN, a fingerprint or a face",

@@ -395,6 +395,7 @@ export class IterateContextRpcTarget extends RpcTarget {
         "FORBIDDEN",
         "loaded code writes a row with itx.append({ type: 'events.iterate.com/itx/rewrite-rule-configured', payload: { match, target, description } }); provide lends a live stub only",
       );
+    const gadget = gadgetKind(options);
     const description = {
       ...(options.description && { description: options.description }),
       ...(options.typescript !== undefined && { typescript: options.typescript }),
@@ -410,7 +411,6 @@ export class IterateContextRpcTarget extends RpcTarget {
         "INVALID_INPUT",
         "provide's fetchRoute rides a lent stub on the mind's root \"/\"; set any other route with itx.fetchRoutes.set",
       );
-    const gadget = gadgetKind(options);
     if (gadget && (isRow || !gadgetOfLend(this.#durableObjectAddress.path, matchString)))
       throw codedError(
         "INVALID_INPUT",

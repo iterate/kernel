@@ -165,22 +165,22 @@ form.addEventListener("submit", async (event) => {
   const { challenge, user, email, rp, next } = form.dataset;
   try {
     statusSay(status, "Waiting for your new passkey…");
-    // With no name typed the passkey is named after the device, where the browser says which,
+    // With no name typed the passkey is named after the platform, where the browser says which,
     // and the day: the press never waits for a name.
     const day = new Date().toISOString().slice(0, 10);
     const typed = form.label.value.trim();
-    const device = navigator.userAgentData && navigator.userAgentData.platform ? navigator.userAgentData.platform + " passkey" : "Passkey";
+    const platformPasskey = navigator.userAgentData && navigator.userAgentData.platform ? navigator.userAgentData.platform + " passkey" : "Passkey";
     const credential = await navigator.credentials.create({ publicKey: {
       rp: { id: rp, name: rp },
       // The name is what a password manager lists the passkey under: its name here, this host and
       // the day, so that a person's passkeys are told apart there. The address is the displayName.
-      user: { id: enc.encode(user), name: [typed || device, rp, day].join(" · "), displayName: email },
+      user: { id: enc.encode(user), name: [typed || platformPasskey, rp, day].join(" · "), displayName: email },
       challenge: unb64u(challenge),
       pubKeyCredParams: [{ type: "public-key", alg: -7 }],
       authenticatorSelection: { residentKey: "required", userVerification: "preferred" },
       attestation: "none",
     } });
-    const body = { label: typed || device + ", " + day, publicKey: b64u(credential.response.getPublicKey()), credentialId: credential.id, clientDataJSON: b64u(credential.response.clientDataJSON), next };
+    const body = { label: typed || platformPasskey + ", " + day, publicKey: b64u(credential.response.getPublicKey()), credentialId: credential.id, clientDataJSON: b64u(credential.response.clientDataJSON), next };
     const response = await fetch("${FIRST_PASSKEY_PATH}", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const answer = await response.json();
     if (!response.ok) throw new Error(answer.error);

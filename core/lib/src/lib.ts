@@ -371,8 +371,10 @@ export function mindNamesOf(who: { mindId?: string; mindSlug?: string }): {
 }
 
 export function gadgetKind(options: { gadget?: unknown } = {}): string | undefined {
+  if (options === null || typeof options !== "object" || Array.isArray(options))
+    throw codedError("INVALID_INPUT", "Expected registration options to be an object.");
   if (Object.hasOwn(options, "device"))
-    throw codedError("INVALID_INPUT", "Retired device registration. Supply a gadget kind.");
+    throw codedError("INVALID_INPUT", "Unsupported registration. Supply a gadget kind.");
   const value = options.gadget;
   if (value === undefined) return;
   if (typeof value !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(value))

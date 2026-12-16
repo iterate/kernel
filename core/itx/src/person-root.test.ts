@@ -201,7 +201,9 @@ test("a scoped gadget stamps its authenticated grant and kind on the root pager 
     new SessionTeardown(), () => {}, { principal: { actor: "bridge-sample" }, grant: "key:sample", approvedBy: "member" });
   const target = { dup() { return this; } };
   const metadata = { onlyFromItself: true, gadget: "mac", typescript: "interface Actor {}" } as const;
-  await expect(scope.provide("itx.sample.mac", target, { device: true } as never)).rejects.toThrow(/Retired device registration/);
+  for (const input of [null, true, "mac", []])
+    await expect(scope.provide("itx.sample.mac", target, input as never)).rejects.toThrow("registration options");
+  await expect(scope.provide("itx.sample.mac", target, { device: true } as never)).rejects.toThrow(/Unsupported registration/);
   await expect(scope.provide("itx.sample.mac", target, { gadget: "Bad kind" })).rejects.toThrow("lowercase");
   await expect(scope.cd("/other").provide("itx.sample.mac", target, metadata)).rejects.toThrow("root");
   await expect(scope.provide("itx.sample.mac", target, metadata)).rejects.toThrow("no pager");
