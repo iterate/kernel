@@ -24,6 +24,7 @@ export class AlarmCoordinator {
   #writtenAt: number | null = null;
   #rearms = 0;
   #passInProgress = false;
+  #coverDuringPass: number | null = null;
   #lastPassStartedAt: number | null = null;
   #passThrew = false;
   #passFailures = 0;
@@ -69,7 +70,8 @@ export class AlarmCoordinator {
       hasError = true;
     } finally {
       this.#passInProgress = false;
-      this.#armedAt = null;
+      this.#armedAt = this.#coverDuringPass;
+      this.#coverDuringPass = null;
     }
     if (!hasError) {
       this.#passFailures = 0;
@@ -93,6 +95,17 @@ export class AlarmCoordinator {
     this.#rearms = 0;
     this.watch();
     return { ok: false, error: failed, retryAt, failures };
+  }
+
+  // A firing alarm is consumed. Leave a replacement with new durable work
+  // before yielding, even if the pass never reaches its final reconciliation.
+  cover(at: number) {
+    if (!this.#passInProgress) return this.reconcile();
+    if (this.#coverDuringPass !== null && this.#coverDuringPass <= at) return;
+    this.#coverDuringPass = at;
+    this.#writtenAt = Date.now();
+    this.#rearms = 0;
+    void this.#deps.setAlarm(at);
   }
 
   reconcile() {

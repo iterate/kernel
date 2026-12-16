@@ -185,7 +185,7 @@ type SubscriptionDeliveryDeps = {
     delivery?: FacetDelivery,
     reportProgress?: true,
   ) => Promise<unknown>;
-  reconcileAlarm: () => void;
+  reconcileAlarm: (protectAt?: number) => void;
   runAsDelivery: <T>(
     events: StreamEvent[],
     call: () => Promise<T>,
@@ -832,17 +832,18 @@ export class SubscriptionDelivery {
       this.cursor(name)?.facetCatchUpOwed
     )
       return;
+    const nextAttemptAtMs = Date.now() + durableLadderDelayMs(1);
     this.#adoptCursor(
       name,
       {
         confirmedOffset: range.after,
         attempt: 0,
-        nextAttemptAtMs: Date.now() + durableLadderDelayMs(1),
+        nextAttemptAtMs,
         facetCatchUpOwed: true,
       },
       true,
     );
-    this.#reconcileAlarm();
+    this.#reconcileAlarm(nextAttemptAtMs);
   }
 
   #settleFacetCatchUp(name: string, row: Subscription): void {
@@ -904,7 +905,8 @@ export class SubscriptionDelivery {
       return;
     }
     this.#settleFacetCatchUp(name, row);
-    if (this.#stream.coreReducedState.subscriptions[name]!.halted) return;
+    if (this.cursor(name)?.facetCatchUpOwed || this.#stream.coreReducedState.subscriptions[name]!.halted)
+      return;
     console.log({
       event: "delivery.facet-caught-up",
       namespace: "subscription-delivery",

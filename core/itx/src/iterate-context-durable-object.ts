@@ -504,6 +504,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       const alarmAt = await this.ctx.storage.getAlarm();
       this.#alarmCoordinator.restore(alarmAt);
       if (this.#stream.owesEmptying()) this.#emptyWhatTheEarlierVersionLeft();
+      this.#restoreUnstartedRuns();
       // Restore in-memory live-callback subscriptions from hibernatable pager sockets (zero SQLite I/O).
       this.#subscriptionDelivery.restoreLiveSubscriptions(this.#rpcStubs.liveSubscriptions());
       const facetsStartedAt = Date.now();
@@ -574,6 +575,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     wakeRecordDetail: () => this.#residency.wakeRecordDetail(),
     wakeLogDetail: () => ({ ...this.#wakeTook, ...this.#residency.wakeLogDetail() }),
     wakeSaid: () => this.#wakeSaid(),
+    queuedForAlarm: (offset) => this.#runsOwedToTheAlarm.has(offset),
     cause: () => this.#callerStorage.getStore()?.cause,
     onCommit: (freshEvents, afterOffset, throughOffset) => {
       for (const event of freshEvents) if (event.ephemeral) measureEvent(this.#metrics, event);
@@ -853,27 +855,67 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   readonly #connections = {};
 
   readonly #scriptRunsInFlight = new Set<number>();
+  #checkRunAt: number | null = null;
   readonly #runsOwedToTheAlarm = new Map<
     number,
     { run: RunRequested; requestedAt: number; requester: Requester | undefined }
   >();
+
+  // The committed request alone says nothing about external effects. Only
+  // the producer writes this marker. The alarm consumes it before starting
+  // the first invocation. Historical and already-claimed runs never qualify.
+  #restoreUnstartedRuns(): void {
+    const { scriptRuns, paused } = this.#stream.coreReducedState;
+    for (const [key, state] of Object.entries(scriptRuns)) {
+      const offset = Number(key);
+      const pending = `run-awaiting-alarm:${offset}`;
+      const version = this.ctx.storage.kv.get<string>(pending);
+      if (version === undefined) continue;
+      const age = Date.now() - Date.parse(state.requestedAt);
+      if (!paused && version === deployId() && age >= 0 && age <= 5_000) {
+        const [event] = this.#stream.read(offset - 1, 1).events;
+        if (
+          event?.offset === offset &&
+          event.type === "events.iterate.com/itx/run-requested" &&
+          event.source.processor
+        ) {
+          this.#runsOwedToTheAlarm.set(offset, {
+            run: event.payload as RunRequested,
+            requestedAt: Date.parse(state.requestedAt),
+            requester: requesterOf(event),
+          });
+          this.#metrics("run.recovered_before_start_ms", [age, offset]);
+          continue;
+        }
+      }
+      this.ctx.storage.kv.delete(pending);
+    }
+    if (this.#runsOwedToTheAlarm.size) this.#alarmCoordinator.reconcile();
+  }
 
   #startRequestedRuns(committedEvents: StreamEvent[]): void {
     for (const event of committedEvents) {
       if (event.type !== "events.iterate.com/itx/run-requested") continue;
       const run = event.payload as RunRequested;
       const requester = requesterOf(event);
-      if (event.source?.processor)
-        this.#runsOwedToTheAlarm.set(event.offset, { run, requestedAt: Date.now(), requester });
-      else this.#startRun(event.offset, run, requester);
+      if (event.source?.processor) {
+        const requestedAt = Date.now();
+        this.ctx.storage.kv.put(`run-awaiting-alarm:${event.offset}`, deployId());
+        this.#runsOwedToTheAlarm.set(event.offset, { run, requestedAt, requester });
+        this.#alarmCoordinator.cover(requestedAt + 1_000);
+      } else this.#startRun(event.offset, run, requester);
     }
   }
 
   #startRunsOwedToTheAlarm(): number {
     const owed = [...this.#runsOwedToTheAlarm];
     this.#runsOwedToTheAlarm.clear();
-    return owed.filter(([offset, { run, requester }]) => this.#startRun(offset, run, requester))
-      .length;
+    return owed.filter(([offset, { run, requester }]) => {
+      // Synchronous deletion and replacement alarm share the storage turn.
+      // The output gate holds the script's calls until both are durable.
+      this.ctx.storage.kv.delete(`run-awaiting-alarm:${offset}`);
+      return this.#startRun(offset, run, requester);
+    }).length;
   }
 
   #startRun(requestOffset: number, run: RunRequested, requester: Requester | undefined): boolean {
@@ -883,6 +925,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     )
       return false;
     this.#scriptRunsInFlight.add(requestOffset);
+    if (this.#checkRunAt === null) {
+      this.#checkRunAt = Date.now() + 1_000;
+      this.#alarmCoordinator.cover(this.#checkRunAt);
+    }
     void this.#executeRun(requestOffset, run, requester);
     return true;
   }
@@ -993,6 +1039,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         });
     } finally {
       this.#scriptRunsInFlight.delete(requestOffset);
+      if (this.#scriptRunsInFlight.size === 0) {
+        this.#checkRunAt = null;
+        this.#alarmCoordinator.reconcile();
+      }
     }
   }
 
@@ -1313,7 +1363,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         cause,
         delivery,
       ),
-    reconcileAlarm: () => this.#alarmCoordinator.reconcile(),
+    reconcileAlarm: (protectAt) =>
+      protectAt === undefined
+        ? this.#alarmCoordinator.reconcile()
+        : this.#alarmCoordinator.cover(protectAt),
     runAsDelivery: async (events, call, delivery) => {
       const caller: Caller = { principal: null, runsRow: true, cause: causeOfDelivery(events) };
       if (delivery) caller.cause = { ...caller.cause!, writeKey: delivery };
@@ -1342,6 +1395,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       ...this.#durableAlarmDeadlines(),
       ...Object.values(this.#residency.deadlines()),
       ...[...this.#runsOwedToTheAlarm.values()].map(({ requestedAt }) => requestedAt),
+      this.#checkRunAt,
       this.#awakeSocket.recoverAt(),
     ],
     held: () => this.#residency.holdsResident() || this.#runsOwedToTheAlarm.size > 0,
@@ -1603,6 +1657,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     this.#measureSize();
     const { armedAt: fired } = this.#alarmCoordinator.snapshot();
     const wokeAt = Date.now();
+    // A live long run keeps one check. In a new incarnation the wake
+    // settles a claimed run as interrupted even with no external traffic.
+    if (this.#checkRunAt !== null && this.#checkRunAt <= wokeAt)
+      this.#checkRunAt = wokeAt + 5_000;
     const wakeRecordSettlesARun =
       !this.#stream.wakeRecorded() &&
       Object.keys(this.#stream.coreReducedState.scriptRuns).length > 0;

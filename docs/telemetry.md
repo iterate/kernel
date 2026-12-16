@@ -409,3 +409,19 @@ and at most 128 characters. Name starts with a lowercase letter and contains at
 most 96 lowercase letters, digits, periods, underscores or hyphens. Other events,
 including unsigned or durable copies, produce no such point. Use no secret or
 message content. Live events expire and Analytics Engine samples and may drop points.
+
+### Delivery across an object reset
+
+A committed event for a durable batch processor leaves a catch-up obligation before the push.
+The source clears it when the processor acknowledges the last queued batch. Ephemeral events,
+lent callbacks and a wake alone do not create a new obligation. The ordinary successful push
+keeps the existing slow threshold. A recovery appears in `subscription.facet_catch_up_ms`.
+
+A processor's script request can survive a reset between enqueue and initial dispatch.
+`run.recovered_before_start_ms` records the age in milliseconds and local request offset of
+a queued run restored at startup. Join by context and offset to `itx/run-settled` before counting
+a success. Recovery requires a pending marker, the same deployment, an unpaused context and
+a request at most five seconds old. Starting a run consumes the marker before dispatch.
+A restart after that point records an interruption and never repeats the run. The alarm
+checks after one second and then every five seconds while execution continues. A version
+change ends outstanding runs. No historic requests are enrolled.

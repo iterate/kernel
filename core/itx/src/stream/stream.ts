@@ -110,6 +110,8 @@ interface StreamDeps {
   wakeRecordDetail?: () => Record<string, unknown>;
   wakeLogDetail?: () => Record<string, unknown>;
   wakeSaid?: () => void;
+  /** Only jobs with durable proof that execution has not begun survive a wake. */
+  queuedForAlarm?: (offset: number) => boolean;
   cause?: () => Cause | undefined;
   deployId?: string;
 }
@@ -123,6 +125,7 @@ export class Stream {
   readonly #wakeRecordDetail: StreamDeps["wakeRecordDetail"];
   readonly #wakeLogDetail: StreamDeps["wakeLogDetail"];
   readonly #wakeSaid: StreamDeps["wakeSaid"];
+  readonly #queuedForAlarm: StreamDeps["queuedForAlarm"];
   readonly #ambientCause: StreamDeps["cause"];
   #highestAssignedOffset: number;
   #highestDurableOffset: number;
@@ -142,6 +145,7 @@ export class Stream {
     this.#wakeRecordDetail = deps.wakeRecordDetail;
     this.#wakeLogDetail = deps.wakeLogDetail;
     this.#wakeSaid = deps.wakeSaid;
+    this.#queuedForAlarm = deps.queuedForAlarm;
     this.#ambientCause = deps.cause;
     const checkpoint = this.storage.reduceCheckpoints.read<CoreState>(CoreContract.slug);
     const highestDurableOffset = checkpoint
@@ -311,6 +315,7 @@ export class Stream {
       },
       ...this.#interruptedRunSettlements(
         "the context restarted before the script's result was recorded; it may have partly or fully run, and it is not run again",
+        this.#queuedForAlarm,
       ),
     );
     this.#wakeRecorded = true;
@@ -371,16 +376,21 @@ export class Stream {
     return this.#wakeRecorded || this.#owedWake !== undefined;
   }
 
-  #interruptedRunSettlements(error: string): StreamEventInput[] {
-    return Object.entries(this.#coreReducedState.scriptRuns).map(([requestOffset, run]) => ({
-      type: "events.iterate.com/itx/run-settled",
-      idempotencyKey: `itx/run-settled:${requestOffset}`,
-      source: run.cause && { cause: run.cause },
-      payload: {
-        requestOffset: Number(requestOffset),
-        settlement: { status: "failed", error, failureKind: "interrupted" },
-      },
-    }));
+  #interruptedRunSettlements(
+    error: string,
+    queued?: StreamDeps["queuedForAlarm"],
+  ): StreamEventInput[] {
+    return Object.entries(this.#coreReducedState.scriptRuns)
+      .filter(([offset]) => !queued?.(Number(offset)))
+      .map(([requestOffset, run]) => ({
+        type: "events.iterate.com/itx/run-settled",
+        idempotencyKey: `itx/run-settled:${requestOffset}`,
+        source: run.cause && { cause: run.cause },
+        payload: {
+          requestOffset: Number(requestOffset),
+          settlement: { status: "failed", error, failureKind: "interrupted" },
+        },
+      }));
   }
 
   #appendOwedAtWake(source: StreamEventInput["source"]): void {

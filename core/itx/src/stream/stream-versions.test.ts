@@ -308,3 +308,28 @@ function storageOf(db: DatabaseSync) {
 
 // the kernel's reducer reads the host's roots when it resolves a row's target
 defineItxHost({ firstPartyFacets: {} });
+
+test("a wake interrupts only runs without a queued marker, and a version end interrupts both", () => {
+  const db = new DatabaseSync(":memory:");
+  const run = { type: "events.iterate.com/itx/run-requested", payload: { code: "return 1" } };
+  const [pending, claimed] = born(db).append(run, run);
+  const next = new Stream({
+    storage: storageOf(db) as never,
+    path: "/x",
+    onCommit: () => {},
+    queuedForAlarm: (offset) => offset === pending!.offset,
+  });
+  next.appendWakeRecord({ cause: "alarm", due: ["run"] });
+  const settled = () => next.read(0, 50, { allVersions: true }).events
+    .filter((e) => e.type === "events.iterate.com/itx/run-settled")
+    .map((e) => e.payload);
+  expect(settled()).toEqual([expect.objectContaining({ requestOffset: claimed!.offset })]);
+  expect(Object.keys(next.coreReducedState.scriptRuns)).toEqual([String(pending!.offset)]);
+  next.startNewVersion({}, undefined);
+  expect(settled()).toEqual([claimed, pending].map((e) =>
+    expect.objectContaining({
+      requestOffset: e!.offset,
+      settlement: expect.objectContaining({ status: "failed", failureKind: "interrupted" }),
+    }),
+  ));
+});
