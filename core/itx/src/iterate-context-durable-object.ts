@@ -227,6 +227,9 @@ const sharedNamedWorkersByEnv = new WeakMap<
 const ROOT_CONFIG_NAME = JSON.stringify(["itx", ["cd", "/"], "config"]);
 
 let rootStartsInIsolate = 0;
+// An older context in this isolate rules out a new isolate for this
+// startup. The converse does not hold. Loading can predate any context.
+let firstContextAt: number | undefined;
 
 export class IterateContextDurableObject extends DurableObject<Env> {
   readonly #initializingAt = Date.now();
@@ -481,6 +484,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    const firstContext = (firstContextAt ??= this.#initializingAt);
     this.ctx.setWebSocketAutoResponse(
       new WebSocketRequestResponsePair(
         RPC_STUB_PAGER_KEEPALIVE_REQUEST,
@@ -488,7 +492,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       ),
     );
     const startedAt = Date.now();
-    void this.ctx.blockConcurrencyWhile(async () => {
+    const ready = this.ctx.blockConcurrencyWhile(async () => {
       const alarmAt = await this.ctx.storage.getAlarm();
       this.#alarmCoordinator.restore(alarmAt);
       if (this.#stream.owesEmptying()) this.#emptyWhatTheEarlierVersionLeft();
@@ -526,6 +530,9 @@ export class IterateContextDurableObject extends DurableObject<Env> {
           readyMs: readyAt,
           facetsMs,
           setupMs: facetsStartedAt - startedAt,
+          startsInIsolate: ++rootStartsInIsolate,
+          priorContextMs: this.#initializingAt - firstContext,
+          guarded: this.#facetHost.rootBirthGuardCount(),
         };
         this.#metrics("rule_snapshot.root_ready_ms", [
           readyAt - this.#initializingAt,
@@ -533,10 +540,14 @@ export class IterateContextDurableObject extends DurableObject<Env> {
           facetsStartedAt - startedAt,
           facetsMs,
           this.#initializingAt,
-          ++rootStartsInIsolate,
+          this.#rootStartup.startsInIsolate,
+          this.#rootStartup.priorContextMs,
+          this.#rootStartup.guarded,
         ]);
       }
     });
+    if (this.#durableObjectAddress.name === "/")
+      this.ctx.waitUntil(ready.then(() => this.#facetHost.resumeRootBirth()));
   }
 
   #wakeTook: { wakeMs: number; facetsMs: number } | undefined;

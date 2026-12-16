@@ -45,7 +45,15 @@ function table(version = "life:45"): RulesSnapshotAnswer {
 }
 
 test("only early root replies attach the startup clock and phase lengths", () => {
-  const startup = { firstMs: 400, readyMs: 630, facetsMs: 200, setupMs: 5 };
+  const startup = {
+    firstMs: 400,
+    readyMs: 630,
+    facetsMs: 200,
+    setupMs: 5,
+    startsInIsolate: 2,
+    priorContextMs: 310,
+    guarded: 4,
+  };
   const full = table();
   const packed = new RootTableEncoding().encode(full);
   const phases = {
@@ -53,6 +61,9 @@ test("only early root replies attach the startup clock and phase lengths", () =>
     "iterate.root.ready_ms": "630",
     "iterate.root.facets_ms": "200",
     "iterate.root.setup_ms": "5",
+    "iterate.root.starts_in_isolate": "2",
+    "iterate.root.prior_context_ms": "310",
+    "iterate.root.guarded": "4",
   };
   expect(rootReplySpan(full, startup, 630, 5000)).toEqual({ ...phases, "iterate.root.reply": "full" });
   expect(rootReplySpan(packed, startup, 5629, 5000)).toEqual({ ...phases, "iterate.root.reply": "gzip" });

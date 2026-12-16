@@ -15,6 +15,9 @@ export type RootStartup = {
   readyMs: number;
   facetsMs: number;
   setupMs: number;
+  startsInIsolate: number;
+  priorContextMs: number;
+  guarded: number;
 };
 
 // A handler can run promptly and still wait on earlier writes before its
@@ -77,6 +80,9 @@ export function rootReplySpan(
     attributes["iterate.root.ready_ms"] = String(startup.readyMs);
     attributes["iterate.root.facets_ms"] = String(startup.facetsMs);
     attributes["iterate.root.setup_ms"] = String(startup.setupMs);
+    attributes["iterate.root.starts_in_isolate"] = String(startup.startsInIsolate);
+    attributes["iterate.root.prior_context_ms"] = String(startup.priorContextMs);
+    attributes["iterate.root.guarded"] = String(startup.guarded);
   }
   return attributes;
 }
