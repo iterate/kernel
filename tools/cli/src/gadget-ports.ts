@@ -19,7 +19,9 @@ export const limits = v.object({
       maxBytes: count,
     }),
   ),
-  ble: v.optional(v.object({ pairing: v.literal("catalog"), approval: v.literal("system") })),
+  ble: v.optional(
+    v.object({ pairing: v.picklist(["catalog", "unavailable"]), approval: v.literal("system") }),
+  ),
   wifi: v.optional(
     v.object({
       pairing: v.literal("hotspot"),
