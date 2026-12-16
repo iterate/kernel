@@ -725,8 +725,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     const enteredAt = Date.now();
     this.#readAhead();
     const reply = this.#tableUnless(ifVersion);
-    if (this.#durableObjectAddress.path !== "/") return reply;
     reply.handlerAtMs = enteredAt;
+    if (this.#durableObjectAddress.path !== "/") return reply;
     const sent = accept === ROOT_TABLE_FORMAT && reply.rules
       ? (this.#rootTable ??= new RootTableEncoding()).encode(reply)
       : reply;

@@ -514,7 +514,7 @@ test("a delayed read can reuse a newly completed snapshot without renewing its l
   expect(measure).toHaveBeenLastCalledWith("rule_snapshot.root_ms", [350, 1, -1, 1, 350], "reused");
 });
 
-test("no hedge on overload, ordinary retry, or a non-root context", async () => {
+test("no hedge on overload, ordinary retry, or the first 700ms of a non-root read", async () => {
   const overloaded = fixture();
   const failed = overloaded.get().catch((e: unknown) => e);
   overloaded.calls[0]!.reject(new Error("object is overloaded"));
@@ -1371,4 +1371,207 @@ test("an expired table is eligible for a wake without granting it a fresh lease"
   call.resolve(table("new"));
   await Promise.all(pending);
   expect(cache.held("/")).toMatchObject({ version: "new", expiresAt: mark + SNAPSHOT_TTL_MS });
+});
+
+test("a slow sibling owner gets one fresh stub for all readers with the original lease clock", async () => {
+  const { cache, calls, get, measure, read } = fixture("/repos/demo");
+  const at = Date.now();
+  cache.put("/repos/demo", table(), at - SNAPSHOT_TTL_MS);
+  const waiters = Array.from({ length: 48 }, () => get());
+  await vi.advanceTimersByTimeAsync(749);
+  expect(calls).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(calls).toHaveLength(2);
+  expect(read.mock.calls).toEqual([["first"], ["first"]]);
+  await vi.advanceTimersByTimeAsync(39);
+  calls[1]!.resolve({ version: "first", ttlMs: SNAPSHOT_TTL_MS });
+  const results = await Promise.all(waiters);
+  expect(new Set(results).size).toBe(1);
+  expect(results[0]).toMatchObject({ version: "first", readAt: at, expiresAt: at + SNAPSHOT_TTL_MS });
+  expect(measure).toHaveBeenCalledExactlyOnceWith("rule_snapshot.context_ms", [789, 2, 39, 1, 789], "hedge");
+  expect(calls[0]!.dispose).toHaveBeenCalledTimes(1);
+  calls[0]!.resolve(table("late"));
+  await vi.advanceTimersByTimeAsync(10);
+  expect(cache.held("/repos/demo")).toBe(results[0]);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a non-root owner cannot restart the full wait or install any result after its last deadline", async () => {
+  const { cache, calls, get, measure } = fixture("/agent");
+  const waiting = Promise.all(Array.from({ length: 48 }, () => get().catch((x: unknown) => x)));
+  await vi.advanceTimersByTimeAsync(2100);
+  expect(calls).toHaveLength(3);
+  await vi.advanceTimersByTimeAsync(2900);
+  const outcomes = await waiting;
+  expect(outcomes.every((e) => (e as { code: string }).code === "UNAVAILABLE")).toBe(true);
+  expect(measure).toHaveBeenCalledExactlyOnceWith("rule_snapshot.context_ms", [5000, 3, 4250, 1, 5000], "deadline");
+  for (const call of calls) {
+    expect(call.dispose).toHaveBeenCalledTimes(1);
+    call.resolve(table("late"));
+  }
+  await vi.advanceTimersByTimeAsync(4);
+  expect(cache.held("/agent")).toBeUndefined();
+  const fresh = get();
+  expect(calls).toHaveLength(4);
+  calls[3]!.resolve(table("fresh"));
+  expect(await fresh).toMatchObject({ version: "fresh" });
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a slow but live context reply after three seconds still wins", async () => {
+  const { get, calls } = fixture("/child");
+  const waiting = get();
+  await vi.advanceTimersByTimeAsync(3654);
+  calls[0]!.resolve(table("slow"));
+  expect(await waiting).toMatchObject({ version: "slow" });
+  expect(calls).toHaveLength(3);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("an unrelated owner cannot consume the root's hedge slot or return the root table", async () => {
+  const cache = new RuleSnapshotCache();
+  const ctx = {};
+  const child = [rpc(), rpc()];
+  const root = [rpc(), rpc()];
+  let c = 0;
+  let r = 0;
+  const here = cache.get("/child", ctx, () => child[c++]!.promise);
+  await vi.advanceTimersByTimeAsync(400);
+  const there = cache.get("/", ctx, () => root[r++]!.promise);
+  await vi.advanceTimersByTimeAsync(350);
+  expect([c, r]).toEqual([2, 2]);
+  child[1]!.resolve(table("here"));
+  root[1]!.resolve(table("there"));
+  expect((await here).version).toBe("here");
+  expect((await there).version).toBe("there");
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("ordinary non-root renewals do not hedge without demand", async () => {
+  const { get, cache, calls, behind, measure } = fixture("/worker");
+  cache.put("/worker", table(), Date.now() - 2700);
+  expect((await get()).version).toBe("first");
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(calls).toHaveLength(1);
+  calls[0]!.resolve(table("renewed"));
+  await Promise.all(behind);
+  expect(cache.held("/worker")?.version).toBe("renewed");
+  expect(measure).toHaveBeenCalledExactlyOnceWith("rule_snapshot.context_ms", [2000, 1, -1, 0, -1], "single");
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("an application refusal on the non-root hedge does not retry or trust a later success", async () => {
+  const { get, cache, calls } = fixture("/child");
+  const refused = get().catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(750);
+  calls[1]!.reject(codedError("REFUSED", "no"));
+  expect(await refused).toMatchObject({ code: "REFUSED" });
+  calls[0]!.resolve(table("late"));
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(calls).toHaveLength(2);
+  expect(cache.held("/child")).toBeUndefined();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("slow sibling calls share completed snapshots across scopes, never live requests", async () => {
+  const { calls, get } = fixture("/agents/sample");
+  const waiting = Promise.all(Array.from({ length: 48 }, () => get({})));
+  await vi.advanceTimersByTimeAsync(750);
+  expect(calls).toHaveLength(49);
+  calls[48]!.resolve(table("sibling"));
+  await vi.advanceTimersByTimeAsync(50);
+  const results = await waiting;
+  expect(new Set(results).size).toBe(1);
+  expect(results[0]?.version).toBe("sibling");
+  expect(calls).toHaveLength(49);
+  for (const call of calls.slice(0, 48)) expect(call.dispose).toHaveBeenCalledTimes(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a saturated group of distinct owners has a bounded extra call rate", async () => {
+  const cache = new RuleSnapshotCache();
+  const ctx = {};
+  const calls: ReturnType<typeof rpc>[] = [];
+  const results = Promise.all(Array.from({ length: 48 }, (_, i) =>
+    cache.get("/sibling/" + i, ctx, () => {
+      const call = rpc();
+      calls.push(call);
+      return call.promise;
+    }).catch((e: unknown) => e),
+  ));
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(calls.length).toBeGreaterThan(48);
+  // 48 originals plus at most one extra every 50 ms from 750 through 4500 ms.
+  expect(calls.length).toBeLessThanOrEqual(48 + 76);
+  expect((await results).every((e) => (e as { code: string }).code === "UNAVAILABLE")).toBe(true);
+  for (const call of calls) expect(call.dispose).toHaveBeenCalledTimes(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a non-root lookup joining an old renewal can retry without resetting the foreground clock", async () => {
+  const { cache, get, calls, measure, behind } = fixture("/agent");
+  cache.put("/agent", table(), Date.now() - 3000);
+  expect((await get()).version).toBe("first");
+  await vi.advanceTimersByTimeAsync(4900);
+  const foreground = Promise.all([get(), get()]);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(calls).toHaveLength(2);
+  calls[1]!.resolve(table("fresh"));
+  const [a, b] = await foreground;
+  await Promise.all(behind);
+  expect(a).toBe(b);
+  expect(a.version).toBe("fresh");
+  expect(measure).toHaveBeenCalledWith("rule_snapshot.context_ms", [5000, 1, -1, 1, 100], "renewal-timeout");
+  expect(calls[0]!.dispose).toHaveBeenCalledTimes(1);
+  calls[0]!.resolve(table("old"));
+  await vi.advanceTimersByTimeAsync(15);
+  expect(cache.held("/agent")).toBe(a);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("overload from a child is final even with 48 local readers", async () => {
+  const { calls, get } = fixture("/agent");
+  const result = Promise.all(Array.from({ length: 48 }, () => get().catch((e: unknown) => e)));
+  calls[0]!.reject(new Error("object is overloaded"));
+  expect((await result).every((e) => (e as { code: string }).code === "UNAVAILABLE")).toBe(true);
+  await vi.advanceTimersByTimeAsync(5100);
+  expect(calls).toHaveLength(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("one slow read on each of 48 independent owners does not strand the last ones", async () => {
+  const cache = new RuleSnapshotCache();
+  const ctx = {};
+  const first = Array.from({ length: 48 }, () => rpc());
+  const starts: number[] = [];
+  const counts = first.map(() => 0);
+  const results = Promise.allSettled(first.map((call, i) =>
+    cache.get("/batch/" + i, ctx, () => {
+      counts[i]!++;
+      if (counts[i] === 1) return call.promise;
+      starts.push(Date.now());
+      return Promise.resolve(table("fresh-" + i));
+    }),
+  ));
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(starts).toHaveLength(48);
+  for (let i = 1; i < starts.length; i++) expect(starts[i]! - starts[i - 1]!).toBeGreaterThanOrEqual(50);
+  expect(await results).toMatchObject(first.map((_, i) => ({
+    status: "fulfilled", value: { version: "fresh-" + i },
+  })));
+  for (const call of first) expect(call.dispose).toHaveBeenCalledTimes(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("the global context allowance cannot concentrate on one overloaded owner", async () => {
+  const { calls, get } = fixture("/one");
+  const waiting = Promise.allSettled(Array.from({ length: 48 }, () => get({})));
+  await vi.advanceTimersByTimeAsync(749);
+  expect(calls).toHaveLength(48);
+  await vi.advanceTimersByTimeAsync(4251);
+  // Extra sends at 750, 1100, ... 4250. The final 500 ms are reserved for replies.
+  expect(calls).toHaveLength(48 + 11);
+  expect((await waiting).every((result) => result.status === "rejected")).toBe(true);
+  for (const call of calls) expect(call.dispose).toHaveBeenCalledTimes(1);
+  expect(vi.getTimerCount()).toBe(0);
 });

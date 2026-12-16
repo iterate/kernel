@@ -283,6 +283,27 @@ await itx.telemetry.query(
 );
 ```
 
+**Rule reads.** `rule_snapshot.root_ms` covers reads of /. The same columns on
+`rule_snapshot.context_ms` cover other owners. Ordinary successful single sends under 750 ms
+to other owners are omitted, so the latter cannot measure overall latency percentiles.
+Both metrics go straight to the synchronous dataset. Group by owner (`blob2`) and outcome
+(`blob3`). For user impact, filter to `double4 = 1` and use `double5` on the last point of a
+lookup. A background renewal that times out can precede a foreground refresh.
+
+| Columns | Meaning in order |
+| --- | --- |
+| 1–5 | Elapsed ms, sends, ms since first hedge or −1, any waiting reader, total blocked ms or −1 |
+| 6–9 | Start kind (cold 1, expired 2, renewal 3, prediction 4, reread 5, Worker 6, wake 7), caller start and winning handler entry in epoch ms, longest observed check delay in ms |
+| 10–13 | Winning send number, send offset in ms, caller (object 1, HTTP 2, upgrade 3, session 4, RPC 5), age of that caller scope in ms |
+| 14–17 | Reply (none 0, unchanged 1, plain 2, packed 3), decoded and packed bytes or −1, any decode failure |
+| 18–20 | First write sync in ms (−1 absent, −2 pending, −3 failed), cumulative sends and readers |
+
+Handler entry is −1 if unobserved. Caller and owner clocks can differ. Use spans to verify
+queueing, never compute a lease or an exact network delay from their difference.
+A direct foreground read has at most three sends within 3 s at root or 5 s elsewhere.
+A joined prediction or renewal can use four sends in total including work before demand.
+Overload can end a read earlier. A scheduled deadline can run late if execution is suspended.
+
 **The mind's events.** For each batch of events that a context commits, the Telemetry Worker
 writes one `event.committed` point to `metrics` for each context path and event type
 (`core/telemetry-worker/src/event-points.ts`): `blob2` is the path, `blob3` the type, `double1` the

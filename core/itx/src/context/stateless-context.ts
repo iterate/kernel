@@ -70,13 +70,14 @@ export function contextReach(args: {
       : (ifVersion?: string) =>
           stubOf(path).rulesSnapshot(ifVersion) as unknown as Promise<RulesSnapshotAnswer>;
   const keepAlive = (reading: Promise<unknown>) => args.ctx.waitUntil(reading);
-  const measureRoot = (
+  const measureSnapshot = (
     name: string,
     values: number[],
     outcome: string,
     writeMs: number,
     totalSends: number,
     readers: number,
+    context: string,
   ) => {
     const source = args.rootReader ?? ("blockConcurrencyWhile" in args.ctx ? "object" : "rpc");
     const age = Date.now() - firstReach.get(args.ctx)!;
@@ -85,10 +86,10 @@ export function contextReach(args: {
     // 19–20 are cumulative over the same lookup including an earlier
     // prediction. Use the terminal point instead of summing these values.
     values.push(writeMs, totalSends, readers);
-    metrics(itxHost().metrics, "/")(name, values, outcome);
+    metrics(itxHost().metrics, context)(name, values, outcome);
   };
   const snapshotOf = (path: string) =>
-    ruleSnapshots.get(nameOf(path), args.ctx, read(path), keepAlive, path === "/" ? measureRoot : undefined);
+    ruleSnapshots.get(nameOf(path), args.ctx, read(path), keepAlive, measureSnapshot);
   return {
     contextOf,
     loadedCodeAt,
@@ -96,11 +97,11 @@ export function contextReach(args: {
       args.ctx.waitUntil(stubOf(path).recordLoopLimit(cause, message)),
     snapshotOf,
     renewRootForWorker: (known: { at: string; vouched: boolean; validUntil: number }) =>
-      ruleSnapshots.renewRootForWorker(known, args.ctx, readRoot, keepAlive, measureRoot),
+      ruleSnapshots.renewRootForWorker(known, args.ctx, readRoot, keepAlive, measureSnapshot),
     heldSnapshotOf: (path: string) => ruleSnapshots.held(nameOf(path)),
-    predictWakeRoot: () => ruleSnapshots.prefetchRoot(args.ctx, readRoot, keepAlive, measureRoot, "wake"),
+    predictWakeRoot: () => ruleSnapshots.prefetchRoot(args.ctx, readRoot, keepAlive, measureSnapshot, "wake"),
     snapshotAhead: (path: string) => {
-      if (path === "/") ruleSnapshots.prefetchRoot(args.ctx, readRoot, keepAlive, measureRoot);
+      if (path === "/") ruleSnapshots.prefetchRoot(args.ctx, readRoot, keepAlive, measureSnapshot);
       else keepAlive(snapshotOf(path).catch(() => undefined));
     },
     located: (path: string, expression: ItxExpression, callArgs: unknown[], caller: Caller) => {
