@@ -199,3 +199,29 @@ test("a timed out push and failed catch-up retain their retry and separate costs
     ["subscription.facet_catch_up_ms", [3005, 61005, 5, 3000, 1, 1, 1, 0], "test"],
   ]);
 });
+
+test("only the first durable alarm offers recovery after a failed push", async () => {
+  const { send, push, catchUp, delivery, advance, done } = setup();
+  push.mockRejectedValueOnce(unavailableError("overloaded", "busy"));
+  catchUp.mockRejectedValueOnce(unavailableError("overloaded", "busy"));
+  send(2);
+  await done();
+  advance(1_500);
+  await delivery.deliverEveryCursorSubscription();
+  const expected = { name: "test", configuredAtOffset: 1, after: 1 };
+  expect(push).toHaveBeenCalledWith(
+    expect.any(FacetHandle),
+    expect.any(Array),
+    { after: 1, through: 2 },
+    expect.anything(),
+    expected,
+  );
+  expect(catchUp).toHaveBeenCalledWith(expect.any(FacetHandle), undefined, {
+    ...expected,
+    stillOwed: expect.any(Function),
+  });
+  advance(2_500);
+  await delivery.deliverEveryCursorSubscription();
+  expect(catchUp).toHaveBeenLastCalledWith(expect.any(FacetHandle), undefined, undefined);
+  expect(delivery.cursor("test")).toBeUndefined();
+});
