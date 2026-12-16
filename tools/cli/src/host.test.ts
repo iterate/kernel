@@ -232,11 +232,15 @@ test("dropping a local port cancels its pending calls and preserves other ports"
   try {
     writeFileSync(path, `
       export const ports = ["reading", "udp"];
+      export let sent = 0;
       export const entered = Promise.withResolvers();
       const health = () => ({ mounted: true, capabilities: ports });
       export default () => ({ health, retain: () => ({ gadget: {
         health, close() {}, reading: () => 7,
-        udp: { receive() { entered.resolve(); return new Promise(() => {}); } },
+        udp: {
+          receive() { entered.resolve(); return new Promise(() => {}); },
+          send() { sent++; },
+        },
       }}) });
     `);
     const fixture = await import(pathToFileURL(path).href);
@@ -246,11 +250,14 @@ test("dropping a local port cancels its pending calls and preserves other ports"
     const handle = gadget as unknown as {
       health(): Promise<unknown>;
       reading(): Promise<number>;
-      udp: { receive(): Promise<unknown> };
+      udp: { receive(): Promise<unknown>; send(): Promise<void> };
     };
     const pending = handle.udp.receive();
     await fixture.entered.promise;
     fixture.ports.pop();
+    // Existing resource operations must enforce revocation without a preceding health call.
+    await expect(handle.udp.send()).rejects.toThrow("closed");
+    expect(fixture.sent).toBe(0);
     expect(await handle.health()).toMatchObject({ capabilities: ["reading"] });
     await expect(pending).rejects.toThrow("closed");
     fixture.ports.push("udp");

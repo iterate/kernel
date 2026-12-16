@@ -642,8 +642,9 @@ iterate provide ./dummy.ts --name whatsappDummy
 scripts and agents call it like any capability (`await itx.whatsapp.sendMessage(…)`); the file
 reaches the mind through the `itx` it was handed.
 
-For a gadget at the root, export `const gadget = "custom"` and a `typescript`
-string declaring `interface Actor`. The factory also receives `signal` for
+For a custom gadget, use a member grant and register at the root. A browser
+cookie alone cannot register a gadget. Export `const gadget = "custom"` and
+a `typescript` string declaring `interface Actor`. The factory also receives `signal` for
 this registration and `rpcTargetOf` for wrapping a retained handle. Return
 `{ gadget: rpcTargetOf(handle) }` from `retain({ ports })` and stop pending
 work when the registration signal aborts. A reconnect calls the factory again.

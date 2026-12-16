@@ -416,6 +416,10 @@ export class IterateContextRpcTarget extends RpcTarget {
         "INVALID_INPUT",
         "provide's gadget is a live stub lent on the mind's root \"/\" as itx.<name>: its facts go to /gadgets/live/<name>",
       );
+    // A browser session can lend its page by name, but that name is not an
+    // authenticated grant. Reject before writing a rule or announcing a lend.
+    if (gadget && !this.#caller.grant)
+      throw codedError("FORBIDDEN", "Registering a gadget requires a grant");
     const lender = this.#lender;
     if (options.onlyFromItself && (isRow || this.#caller.app || !lender))
       throw codedError(

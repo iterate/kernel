@@ -337,7 +337,7 @@ test.each(["close", "replace", "drop", "dispose"])("binding wakes a blocked fact
   const invoke = vi.fn(() => factory.promise);
   rpcStubs.lendRpcStub({ rpcStubKey: key, registration: registrations.get(key)!.pager, stub: { invoke } as never });
   using lease = bind(key);
-  const pending = lease.target.invoke([["retain"]]);
+  const pending = lease.target.invoke([[how === "replace" ? "retainScreen" : "retain"]]);
   expect(invoke).toHaveBeenCalledOnce();
   if (how === "close") close(socket, 1000);
   if (how === "replace") await attach(key);
@@ -349,7 +349,10 @@ test.each(["close", "replace", "drop", "dispose"])("binding wakes a blocked fact
   await lease.ended();
   await expect(pending).rejects.toThrow("Registration ended");
   const disposed = vi.fn();
-  factory.resolve(how === "dispose" ? { [Symbol.dispose]: disposed } : { gadget: { [Symbol.dispose]: disposed } });
+  const handle = { [Symbol.dispose]: disposed };
+  if (how === "replace") factory.resolve({ screen: handle, ordered: true });
+  else if (how === "dispose") factory.resolve({ gadget: handle, [Symbol.dispose]: disposed });
+  else factory.resolve({ gadget: handle });
   await factory.promise;
   await Promise.resolve();
   expect(disposed).toHaveBeenCalledOnce();

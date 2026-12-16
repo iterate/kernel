@@ -213,3 +213,23 @@ test("a scoped gadget stamps its authenticated grant and kind on the root pager 
     })],
   })]);
 });
+
+test("a cookie-only member cannot register a gadget or change its name before obtaining a grant", async () => {
+  let dials = 0;
+  const namespace = {
+    getByName: () => ({
+      async fetch() {
+        dials++;
+        return Response.json({ message: "ordinary page lend" }, { status: 503 });
+      },
+    }),
+  } as unknown as IterateContextNamespace;
+  const cookie = new IterateContextRpcTarget(namespace, DurableObjectNameCodec.address("/"),
+    new SessionTeardown(), () => {}, { principal: { actor: MEMBER.userId, email: MEMBER.email } });
+  const target = { dup() { return this; } };
+  await expect(cookie.provide("itx.custom.x", target, { gadget: "custom" }))
+    .rejects.toMatchObject({ code: "FORBIDDEN" });
+  expect(dials).toBe(0);
+  await expect(cookie.provide("itx.custom.x", target)).rejects.toThrow("ordinary page lend");
+  expect(dials).toBe(1);
+});

@@ -304,6 +304,20 @@ export function disposeRpcStub(x: unknown): void {
   (x as Partial<Disposable> | null)?.[Symbol.dispose]?.();
 }
 
+// Workerd disposes an entire reply, including every nested stub. A local
+// transport may instead return a plain envelope with one or more retained
+// handles. Release each distinct handle once, without inspecting its members.
+function disposeLateReply(result: unknown) {
+  if (!result || typeof result !== "object" || Symbol.dispose in result) return disposeRpcStub(result);
+  const prototype = Object.getPrototypeOf(result);
+  if (prototype !== Object.prototype && prototype !== null) return;
+  const handles = new Set<unknown>();
+  for (const field of Object.values(Object.getOwnPropertyDescriptors(result))) {
+    if ("value" in field) handles.add(field.value);
+  }
+  for (const handle of handles) disposeRpcStub(handle);
+}
+
 type AppendAtPager = (
   events: StreamEventInput[],
   lend: Omit<RpcStubPagerAttachRequest, "appendEvents" | "redial"> & { redial: boolean },
@@ -480,11 +494,7 @@ export class RpcStubDirectory {
       try {
         const invoked = this.invokeRpcStub(key, steps, caller, signal).then((result) => {
           if (signal.aborted) {
-            // Workerd aggregates nested stubs on its result disposer. A local
-            // transport can return the plain retained envelope instead.
-            if (result && typeof result === "object" && !(Symbol.dispose in result) && Object.hasOwn(result, "gadget"))
-              disposeRpcStub((result as { gadget: unknown }).gadget);
-            else disposeRpcStub(result);
+            disposeLateReply(result);
             throw codedError("RPC_STUB_OFFLINE", "Registration ended");
           }
           return result;
