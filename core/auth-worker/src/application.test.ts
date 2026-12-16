@@ -28,6 +28,12 @@ describe("application launcher", () => {
     const viewport = Object.assign(new EventTarget(), { scale: 1, height: 830 });
     const child = { style: { height: "" }, src: "", contentWindow: { postMessage: vi.fn() } };
     const help = { hidden: true };
+    const classes = new Set<string>();
+    const opening = { classList: {
+      toggle(name: string, on: boolean) { if (on) classes.add(name); else classes.delete(name); },
+      contains: (name: string) => classes.has(name),
+      remove: (name: string) => classes.delete(name),
+    } };
     const scrollTo = vi.fn();
     const replaceState = vi.fn();
     const handlers: Record<string, (e: unknown) => void> = {};
@@ -36,7 +42,7 @@ describe("application launcher", () => {
     const page = {
       title: "Iterate",
       body: { append() {} }, createElement: () => child, querySelector: () => help,
-      getElementById: () => ({}), addEventListener() {},
+      getElementById: (id: string) => id === "opening" ? opening : {}, addEventListener() {},
     };
     vm.runInNewContext(script, {
       URL, URLSearchParams, location, history: { replaceState },
@@ -95,5 +101,23 @@ describe("application launcher", () => {
     expect(replaceState).toHaveBeenCalledWith(null, "", "/#name=/agents/b&view=canvas");
     handlers.message!({ origin: frame, source: child.contentWindow, data: { ...data, href: frame + "/" } });
     expect(replaceState).toHaveBeenLastCalledWith(null, "", "/");
+
+    // The first document can report a location and then redirect. Only
+    // content in the returning frame should end its loading indication.
+    const send = (data: unknown, origin = frame, source: object = child.contentWindow) =>
+      handlers.message!({ origin, source, data });
+    send({ type: "iterate:ready" });
+    expect(classes.has("active")).toBe(false);
+    for (let document = 0; document < 2; document++) {
+      send({ type: "iterate:ready", opening: true });
+      expect(child.contentWindow.postMessage).toHaveBeenLastCalledWith({ type: "iterate:attached", opening: true }, frame);
+      send(data);
+      expect(classes.has("active")).toBe(true);
+    }
+    send({ type: "iterate:drawn" }, issuer);
+    send({ type: "iterate:drawn" }, frame, {});
+    expect(classes.has("active")).toBe(true);
+    send({ type: "iterate:drawn" });
+    expect(classes.has("active")).toBe(false);
   });
 });
