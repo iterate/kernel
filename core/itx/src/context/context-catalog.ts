@@ -2,8 +2,6 @@ import * as v from "valibot";
 import type { ContextListing, ContextListOptions } from "iterate/api";
 import type { AwakeContextState } from "./awake.ts";
 import { activeContextActivities, ContextActivity } from "./context-activity-stack.ts";
-import { DurableObjectNameCodec } from "./paths.ts";
-import { migrateSummary } from "./gadget-schema.ts";
 import { ContextSummary } from "./context-summary.ts";
 
 export function compareTextBinary(a: string, b: string): number {
@@ -65,18 +63,6 @@ export class ContextCatalog {
     this.#sql.exec(
       "CREATE INDEX IF NOT EXISTS context_catalog_active_at ON context_catalog (active_at DESC)",
     );
-    // Validate the whole inventory before moving any index keys. The same
-    // codec serves lookups and alarms. One SQL statement makes collisions
-    // abort the whole move without changing logs, offsets or metadata.
-    const moves = [];
-    for (const { path } of this.#sql.exec<{ path: string }>(
-      "SELECT path FROM context_catalog WHERE path = '/devices' OR path GLOB '/devices/*'",
-    )) moves.push(DurableObjectNameCodec.parse(path));
-    if (moves.length) this.#sql.exec(
-      `UPDATE context_catalog AS c SET path = json_extract(m.value, '$.path')
-       FROM json_each(?) AS m WHERE c.path = json_extract(m.value, '$.name')`,
-      JSON.stringify(moves),
-    );
     this.#tableMade = true;
   }
 
@@ -90,7 +76,6 @@ export class ContextCatalog {
     } catch (error) {
       throw new NotASummary(error instanceof Error ? error.message : String(error));
     }
-    migrateSummary(path, parsed);
     const { activities, ...durable } = parsed;
     this.#table();
     const { rowsWritten } = this.#sql.exec(
@@ -157,7 +142,6 @@ export class ContextCatalog {
       .toArray();
     const toListing = (path: string, summaryJson: string): ContextListing => {
       const { throughOffset: _, ...stored } = v.parse(StoredContextSummary, JSON.parse(summaryJson));
-      migrateSummary(path, stored);
       const awakeState = awake.get(path);
       if (!awakeState) return { path, ...stored };
       const liveActivities = activeContextActivities(awakeState.activities, now);

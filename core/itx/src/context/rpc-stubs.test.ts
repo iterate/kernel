@@ -9,7 +9,6 @@ import {
   RPC_STUB_PAGER_WEBSOCKET_HEADER,
   RpcStubDirectory,
   type GadgetRegistration,
-  migrateGadgetRegistrations,
   type LendEndReason,
 } from "./rpc-stubs.ts";
 
@@ -471,31 +470,10 @@ test("rule revocation reaches the relay's lendEnded without another pager dial",
   handle.dispose();
 });
 
-test("a migrated UUID keeps a fence but cannot authorize a gadget or plain redial", async () => {
+test("retired pager requests cannot register or recover a gadget", async () => {
   const { rpcStubs, registrations, attaches, pagers, upgrade } = directory();
   const key = "itx.example";
   const pager = crypto.randomUUID();
-  const other = { pager: crypto.randomUUID(), registration: crypto.randomUUID(), gadget: "custom" };
-  const rows = new Map<string, unknown>([
-    ["lend-device:" + key, pager],
-    ["lend-device:itx.other", pager],
-    ["lend-gadget:itx.other", other],
-    ["unrelated", "stay"],
-  ]);
-  const storage = {
-    list: ({ prefix }: { prefix: string }) => [...rows].filter(([name]) => name.startsWith(prefix)),
-    get: (name: string) => rows.get(name),
-    put: (name: string, value: unknown) => rows.set(name, value),
-    delete: (name: string) => rows.delete(name),
-  };
-  migrateGadgetRegistrations(storage as never);
-  migrateGadgetRegistrations(storage as never);
-  expect(rows).toEqual(new Map<string, unknown>([
-    ["lend-gadget:" + key, { pager, registration: "" }],
-    ["lend-gadget:itx.other", other],
-    ["unrelated", "stay"],
-  ]));
-  registrations.set(key, rows.get("lend-gadget:" + key) as GadgetRegistration);
   const dial = (fields: object) => rpcStubs.acceptRpcStubPagerWebSocket(
     new Request("https://context.test", {
       headers: { [RPC_STUB_PAGER_WEBSOCKET_HEADER]: encodeURIComponent(JSON.stringify({
@@ -505,7 +483,6 @@ test("a migrated UUID keeps a fence but cannot authorize a gadget or plain redia
   );
   expect(dial({ device: true })).toHaveProperty("status", 400);
   expect(dial({ device: true, redial: false })).toHaveProperty("status", 400);
-  expect(dial({})).toHaveProperty("status", 409);
   expect(dial({ gadget: "custom" })).toHaveProperty("status", 409);
   expect(attaches).toEqual([]);
   expect(pagers).toEqual([]);
@@ -514,6 +491,7 @@ test("a migrated UUID keeps a fence but cannot authorize a gadget or plain redia
   expect((await fresh.afterConnect()).status).toBe(101);
   const current = registrations.get(key)!;
   expect(current.pager).not.toBe(pager);
+  expect(dial({ registration: current.pager })).toHaveProperty("status", 409);
   expect(dial({ gadget: "custom" })).toHaveProperty("status", 409);
   expect(dial({ registration: current.pager, gadget: "ios" })).toHaveProperty("status", 409);
   expect(dial({ registration: current.pager, gadget: "custom", lenderStamp: {

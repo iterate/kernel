@@ -1,5 +1,4 @@
 import { codedError } from "iterate/lib";
-import { retiredFacet } from "./context/gadget-schema.ts";
 import { itxHost } from "./host.ts";
 
 function firstPartyFacet(name: string) {
@@ -18,6 +17,10 @@ export function firstPartyFacetNames(): string[] {
 export function firstPartyRowConsumesOf(name: string): string[] | undefined {
   const consumes = firstPartyFacet(name)?.consumes;
   return consumes ? [...consumes, "events.iterate.com/itx/woken"] : undefined;
+}
+
+export function retiredFacet(path: string, name: string) {
+  return name === "device" && path !== "/gadgets/live" && /^\/gadgets\/(?:live\/)?[A-Za-z0-9_][\w.-]*$/.test(path);
 }
 
 export function assertFacetPlacement(name: string, path: string): void {

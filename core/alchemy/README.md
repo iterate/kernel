@@ -63,15 +63,9 @@ each field has its doc. No environment variable changes what it means. The bound
 the whole input as its variable `DEPLOY_CONFIG`, which no Worker reads: `iterate deploy` over a
 mind starts from it, so a field that no Worker holds, such as `cloudflare.containerImage`, stays.
 
-A hosted mind requires `gadgetStorage`. For the first upgrade use the reviewed physical
-inventory from [the CLI procedure](../../tools/cli/src/README.md#deploy-a-mind). Use an
-empty list only for a new namespace or a verified empty one. Both the mind and boundary
-Worker plans check the pinned inventory against the stack's saved settings.
-
 ```json
 {
   "mindId": "<the mind's id: 64 hex characters>",
-  "gadgetStorage": { "mindId": "<the same mind id>", "paths": [] },
   "controlPlaneHostname": "iterate.example.com",
   "ownerEmails": ["ada@example.org"],
   "topology": "full-cloudflare",
@@ -98,7 +92,7 @@ Cloudflare Access is signed in at once, with no passkey (core/auth-worker/src/de
 holds only on a mind where no passkey was ever added, which the mind decides once, at the first
 sign-in under the field: every mind in use has a passkey, so on such a mind the field opens
 nothing, then or later. A deploy without it ends every session that it opened. Such a session
-signs nothing, so adding a member or a key still asks for a passkey. Signing in a gadget
+signs nothing, so adding a member or a key still asks for a passkey. Signing in a device
 (`iterate login`) is the one thing it confirms with no press, while nobody in the mind ever added
 a passkey: the first one ends that, for good. Until then its pages offer no passkey: the sign-in
 page has Cloudflare's way alone, and the keys page adds none (a new passkey is confirmed with one

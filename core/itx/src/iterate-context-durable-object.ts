@@ -64,7 +64,6 @@ import {
   RPC_STUB_PAGER_WEBSOCKET_HEADER,
   type BorrowedRpcStub,
   type GadgetRegistration,
-  migrateGadgetRegistrations,
   gadgetOfLend,
   LEND_CONNECTED,
   LEND_ENDED,
@@ -75,7 +74,7 @@ import { RpcStubFetchServer } from "./context/fetch-upgrade.ts";
 import { waitForEventOnContext } from "./context-stub.ts";
 import { PRUNED_TYPES, Stream, type ReachableContext } from "./stream/stream.ts";
 import { ALARM_MAX_REARMS, AlarmCoordinator } from "./alarm-coordinator.ts";
-import { ancestorPathsOf, DurableObjectNameCodec, storedContextPath } from "./context/paths.ts";
+import { ancestorPathsOf, DurableObjectNameCodec } from "./context/paths.ts";
 import { expressionFetchErrorAnswer } from "./unavailable.ts";
 import { contexts, deployId, itxEntrypointFor, itxHost, type LibraryItx } from "./host.ts";
 import { untilBodyEnds } from "./context/answer-body.ts";
@@ -168,12 +167,8 @@ function isRpcStubPagerAttach(request: Request, fromLoadedCode: boolean): boolea
   return !fromLoadedCode && request.headers.has(RPC_STUB_PAGER_WEBSOCKET_HEADER);
 }
 
-export function iterateContextAddressOf(ctx: DurableObjectState) {
-  if (ctx.id.name) {
-    const address = DurableObjectNameCodec.parse(ctx.id.name);
-    // An inventory entry can only reopen a born object, never create old storage.
-    if (address.name === address.path) return address;
-  }
+function iterateContextAddressOf(ctx: DurableObjectState) {
+  if (ctx.id.name) return DurableObjectNameCodec.parse(ctx.id.name);
   let body: string | undefined;
   try {
     body = ctx.storage.sql
@@ -184,16 +179,12 @@ export function iterateContextAddressOf(ctx: DurableObjectState) {
     ? (JSON.parse(body) as { type?: string; payload?: { path?: string } })
     : undefined;
   if (born?.type !== "events.iterate.com/itx/created" || !born.payload?.path) {
-    if (ctx.id.name) throw new Error("Missing inventoried gadget context");
     const message =
       "IterateContextDurableObject must be addressed by name (reach it via getByName); by id, only a context that was born answers.";
     console.info({ event: "context.unborn-by-id", message });
     throw new Error(message);
   }
-  const address = DurableObjectNameCodec.address(storedContextPath(born.payload.path));
-  if (ctx.id.name ? address.name !== ctx.id.name : !contexts().idFromName(address.name).equals(ctx.id))
-    throw new Error("Context storage identity mismatch");
-  return address;
+  return DurableObjectNameCodec.address(born.payload.path);
 }
 
 export type AlarmTrace = {
@@ -502,7 +493,6 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const firstContext = (firstContextAt ??= this.#initializingAt);
-    if (this.#durableObjectAddress.path === "/") migrateGadgetRegistrations(this.ctx.storage.kv);
     this.ctx.setWebSocketAutoResponse(
       new WebSocketRequestResponsePair(
         RPC_STUB_PAGER_KEEPALIVE_REQUEST,
@@ -1903,8 +1893,16 @@ export class IterateContextDurableObject extends DurableObject<Env> {
 
   reserveSend(key: string): { recorded?: StreamEvent; reserved: boolean } {
     this.#nameActiveSpan();
-    const recorded = this.#stream.eventByIdempotencyKey(key);
-    if (recorded) return { recorded, reserved: false };
+    const row = this.#stream.storage.readEventByIdempotencyKey(key);
+    if (row)
+      return {
+        recorded: {
+          ...(JSON.parse(row.body) as object),
+          offset: row.offset,
+          path: this.#durableObjectAddress.path,
+        } as StreamEvent,
+        reserved: false,
+      };
     if (this.ctx.storage.kv.get(`send:${key}`)) return { reserved: false };
     this.ctx.storage.kv.put(`send:${key}`, true);
     return { reserved: true };

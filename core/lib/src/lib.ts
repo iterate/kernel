@@ -370,7 +370,10 @@ export function mindNamesOf(who: { mindId?: string; mindSlug?: string }): {
   };
 }
 
-export function gadgetKind(value: unknown): string | undefined {
+export function gadgetKind(options: { gadget?: unknown } = {}): string | undefined {
+  if (Object.hasOwn(options, "device"))
+    throw codedError("INVALID_INPUT", "Retired device registration. Supply a gadget kind.");
+  const value = options.gadget;
   if (value === undefined) return;
   if (typeof value !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(value))
     throw codedError("INVALID_INPUT", "Expected a lowercase gadget kind of 1 to 32 characters");

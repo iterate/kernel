@@ -34,12 +34,10 @@ test("the manifest is an offline allowlist, with no shell or implicit fallback",
     const host = parse({ services: { a: provider, b: { ...provider, context: "/" } } });
     expect(host.computers).toEqual(new Set(host.stores.keys()));
     const spec = { services: { a: provider } };
-    const upgraded = parse({ ...spec, device: "desk" });
+    expect(() => parse({ ...spec, device: "desk" })).toThrow();
     const current = parse({ ...spec, gadget: "desk" });
-    expect(upgraded.services).toEqual(current.services);
     expect(current.services.a!.env).toMatchObject({ ITERATE_GADGET: "desk" });
     expect(current.services.a!.env).not.toHaveProperty("ITERATE_DEVICE");
-    expect(upgraded.stores).toEqual(current.stores);
     expect(() => parse({ gadget: "desk", device: "other" })).toThrow();
     const privateHome = parse({
       minds: { ...options.minds, home: { ...options.minds.home, announceComputer: false } },

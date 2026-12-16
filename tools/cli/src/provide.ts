@@ -66,7 +66,7 @@ export async function importProvidedFile(file: string): Promise<ProvidedFile> {
   }
   if (imported.typescript !== undefined && (typeof imported.typescript !== "string" || imported.typescript.length > 16_384 || !/\binterface\s+Actor\b/.test(imported.typescript)))
     throw new Error(`${basename(path)}: export typescript as a string declaring interface Actor in at most 16384 characters`);
-  const gadget = gadgetKind(imported.gadget);
+  const gadget = gadgetKind(imported);
   if (typeof imported.default !== "function")
     throw new Error(
       `${basename(path)} has no default export to provide: export default function ({ itx }) { return { someFunction() {} } }`,

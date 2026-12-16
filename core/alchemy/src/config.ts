@@ -4,8 +4,7 @@ import * as v from "valibot";
 // for a reason of history, and no variable of the environment changes what it means.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { isDeepStrictEqual } from "node:util";
-import { domainOfOwnerEmailPattern, GadgetStorage, OwnerEmailPattern } from "iterate/mind-config";
+import { domainOfOwnerEmailPattern, OwnerEmailPattern } from "iterate/mind-config";
 
 const hostname = v.pipe(
   v.string(),
@@ -80,7 +79,6 @@ export const MindConfig = v.pipe(v.strictObject({
           consumes: v.optional(v.array(v.pipe(v.string(), v.minLength(1)))),
           replace: v.optional(v.boolean()),
         }))),
-    gadgetStorage: v.optional(GadgetStorage),
     alchemy: v.strictObject({
       /** The Alchemy stage, and the middle of every resource's name: `iterate-<stageName>-auth`.
        *  `iterate deploy` infers it from the first zone. At most 32 characters: the state store's
@@ -119,10 +117,7 @@ export const MindConfig = v.pipe(v.strictObject({
      *  (https://developers.cloudflare.com/workers/observability/traces/). Log lines are always
      *  kept whole. Absent: 1, every trace. `iterate deploy --trace-sampling` sets it. */
     telemetry: v.optional(v.strictObject({ traceSampling: v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(1)) })),
-  }), v.forward(v.check(({ topology, mindId, gadgetStorage }) =>
-      gadgetStorage ? gadgetStorage.mindId === mindId : topology !== "full-cloudflare",
-      "hosted minds require a verified gadget storage inventory for this mind before cutover",
-    ), ["gadgetStorage"]), v.forward(v.check(({ identity, mindId, controlPlaneHostname }) =>
+  }), v.forward(v.check(({ identity, mindId, controlPlaneHostname }) =>
       identity !== "simple" ||
       mindId === createHash("sha256").update(`iterate-mind:${controlPlaneHostname}`).digest("hex"), "a simple mind's id is the SHA-256 of `iterate-mind:<controlPlaneHostname>` (iterate/simple-identity `simpleMindIdOf`)"), ["mindId"]), v.forward(v.check(({ controlPlaneHostname, cloudflare }) =>
       cloudflare.zones.some(
@@ -143,27 +138,6 @@ export const MindConfig = v.pipe(v.strictObject({
         (zone) => !`.${mail.forwardTo.split("@")[1]}`.toLowerCase().endsWith(`.${zone}`),
       ), "not an address at a zone of the mind: its mail comes to the mind, so the forward would come back"), ["mail", "forwardTo"]));
 export type MindConfig = v.InferOutput<typeof MindConfig>;
-
-// Both are literal JSON bindings. Compare the stack's previous props at plan time,
-// including a half-finished rollout where only one Worker has received its pins.
-export function checkGadgetStorage(
-  worker: string,
-  before: Record<string, unknown> | undefined,
-  after: Record<string, unknown> | undefined,
-): void {
-  const key = worker === "Mind" ? "ITERATE" : worker === "Boundary" ? "DEPLOY_CONFIG" : undefined;
-  if (!key || before?.[key] === undefined) return;
-  const read = (text: unknown) => {
-    if (typeof text !== "string") throw new Error(`Cannot verify ${worker} gadget storage`);
-    return JSON.parse(text) as { mindId?: string; gadgetStorage?: GadgetStorage };
-  };
-  const old = read(before[key]);
-  const next = read(after?.[key]);
-  if (old.mindId && old.mindId !== next.mindId)
-    throw new Error(`Cannot change the deployed mind ID of ${worker}`);
-  if (old.gadgetStorage !== undefined && !isDeepStrictEqual(old.gadgetStorage, next.gadgetStorage))
-    throw new Error(`Cannot change the gadget storage inventory pinned by ${worker}`);
-}
 
 /** The config of this deploy, from the JSON file that ITERATE_MIND_CONFIG names. */
 export function loadMindConfig(): MindConfig {

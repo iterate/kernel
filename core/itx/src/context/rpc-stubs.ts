@@ -65,21 +65,7 @@ export type RpcStubPagerAttachRequest = {
 };
 
 export const GADGET_REVOKED = "gadget registration revoked";
-export type GadgetRegistration = { pager: string; registration: string; gadget?: string; grant?: string };
-
-// During a coordinated cutover, preserve fences but grant no authority to
-// an old UUID by itself. A current record always wins over a stale copy.
-export function migrateGadgetRegistrations(kv: DurableObjectStorage["kv"]) {
-  const prefix = "lend-device:";
-  for (const [old, value] of Array.from(kv.list({ prefix }))) {
-    const key = "lend-gadget:" + old.slice(prefix.length);
-    if (kv.get(key) === undefined) {
-      const row = typeof value === "string" ? { pager: value, registration: "" } : value;
-      kv.put(key, row);
-    }
-    kv.delete(old);
-  }
-}
+export type GadgetRegistration = { pager: string; registration: string; gadget: string; grant?: string };
 
 export const LEND_CONNECTED = "events.iterate.com/gadgets/lend-connected";
 export const LEND_ENDED = "events.iterate.com/gadgets/lend-ended";
@@ -162,7 +148,6 @@ function decodeRpcStubPagerAttachRequest(header: string): RpcStubPagerAttachRequ
   // oxlint-disable-next-line iterate/simple-truthiness-check -- runtime validation of JSON.parse output; the `Partial<...>` cast is a claim, not a guarantee
   if (typeof decoded?.rpcStubKey !== "string" || !Array.isArray(decoded.appendEvents))
     throw new Error("expected { rpcStubKey: string, appendEvents: [] }");
-  if (Object.hasOwn(decoded, "device")) throw Error("retired pager protocol");
   const { rpcStubKey, registration } = decoded;
   if (!v.is(v.pipe(v.string(), v.uuid()), registration))
     throw new Error("expected a pager registration UUID");
@@ -184,7 +169,7 @@ function decodeRpcStubPagerAttachRequest(header: string): RpcStubPagerAttachRequ
     // oxlint-disable-next-line iterate/simple-truthiness-check -- runtime validation of JSON.parse output, as above: a present non-string is dropped, never coerced
     ...(typeof decoded.onlyFrom === "string" && { onlyFrom: decoded.onlyFrom }),
     lenderStamp: lenderStamp.output,
-    gadget: gadgetKind(decoded.gadget),
+    gadget: gadgetKind(decoded),
   };
 }
 

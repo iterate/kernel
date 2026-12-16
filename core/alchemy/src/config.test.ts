@@ -1,7 +1,7 @@
 import * as v from "valibot";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkGadgetStorage, MindConfig, namesOf } from "./config.ts";
+import { MindConfig, namesOf } from "./config.ts";
 
 void test("MindConfig validates strict fields, mindId, hostname zones, owner emails, and state store", () => {
   assert.equal(v.safeParse(MindConfig, config()).success, true);
@@ -51,7 +51,6 @@ void test("owner email patterns refuse own zones and non-wildcard addresses", ()
 function config() {
   return {
     mindId: "a".repeat(64),
-    gadgetStorage: { mindId: "a".repeat(64), paths: [] },
     controlPlaneHostname: "iterate.example.com",
     ownerEmails: ["ada@example.org"],
     topology: "full-cloudflare",
@@ -87,35 +86,4 @@ void test("the mind's code is a module of one of the repos it is born with, each
   assert.equal(at("aaaaabbbbbccccc111112222233333aaaaabbbbb"), true);
   assert.equal(at("next"), false);
   assert.equal(at("aaaaabbbbbcc"), false);
-});
-
-void test("hosted gadget storage requires an exact inventory for this mind", () => {
-  const { gadgetStorage, ...base } = config();
-  assert.equal(v.safeParse(MindConfig, base).success, false);
-  assert.equal(v.safeParse(MindConfig, { ...base, topology: "external-mind-connects-into-cloudflare-boundary" }).success, true);
-  const valid = (paths: string[], mindId = gadgetStorage.mindId) =>
-    v.safeParse(MindConfig, { ...base, gadgetStorage: { mindId, paths } }).success;
-  assert.equal(valid(["/devices", "/devices/a/child"]), true);
-  assert.equal(valid([], "b".repeat(64)), false);
-  assert.equal(valid(["/devices/a", "/devices/a"]), false);
-  for (const bad of ["/devices-old", "/devices/", "/devices//a", "/devices/../a", "/devices/.", "/gadgets/live/a", "/devices/x\0y"])
-    assert.equal(valid([bad]), false);
-});
-
-void test("both Worker plans retain the first inventory, including interrupted upgrades", () => {
-  for (const [worker, key] of [["Mind", "ITERATE"], ["Boundary", "DEPLOY_CONFIG"]]) {
-    const mindId = "a".repeat(64);
-    const env = (paths?: string[], id = mindId) => ({
-      [key]: JSON.stringify({ mindId: id, gadgetStorage: paths && { mindId: id, paths } }),
-    });
-    const pins = ["/devices/board", "/devices/board/sensors"];
-    checkGadgetStorage(worker, undefined, env([]));
-    checkGadgetStorage(worker, env(), env(pins));
-    checkGadgetStorage(worker, env(pins), env(pins));
-    assert.throws(() => checkGadgetStorage(worker, env(), env(pins, "b".repeat(64))), /mind ID/);
-    for (const changed of [undefined, [], pins.slice(0, 1), [...pins, "/devices/extra"]])
-      assert.throws(() => checkGadgetStorage(worker, env(pins), env(changed)), /pinned/);
-    assert.throws(() => checkGadgetStorage(worker, env([]), env(pins)), /pinned/);
-    assert.throws(() => checkGadgetStorage(worker, env(pins), {}), /verify/);
-  }
 });

@@ -42,14 +42,7 @@ const Manifest = v.strictObject({
 
 export function readHost(path = HOST_PATH) {
   if (!existsSync(path)) throw new Error(`Create ${path} with at least one mind before installing.`);
-  // Normalize saved manifests in memory. Never rewrite a person's config on
-  // inspection or allow two names for the same host in one manifest.
-  const saved: unknown = JSON.parse(readFileSync(path, "utf8"));
-  if (saved && typeof saved === "object" && "device" in saved && !("gadget" in saved)) {
-    Object.assign(saved, { gadget: saved.device });
-    Reflect.deleteProperty(saved, "device");
-  }
-  const config = v.parse(Manifest, saved);
+  const config = v.parse(Manifest, JSON.parse(readFileSync(path, "utf8")));
   const stores = new Map<string, string>();
   const addresses = new Map<string, string>();
   const computers = new Set<string>();

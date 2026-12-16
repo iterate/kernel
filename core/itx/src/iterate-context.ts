@@ -410,7 +410,7 @@ export class IterateContextRpcTarget extends RpcTarget {
         "INVALID_INPUT",
         "provide's fetchRoute rides a lent stub on the mind's root \"/\"; set any other route with itx.fetchRoutes.set",
       );
-    const gadget = gadgetKind(options.gadget);
+    const gadget = gadgetKind(options);
     if (gadget && (isRow || !gadgetOfLend(this.#durableObjectAddress.path, matchString)))
       throw codedError(
         "INVALID_INPUT",

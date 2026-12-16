@@ -551,7 +551,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
       const context = options?.context || "/";
       if (typeof context !== "string" || !context.startsWith("/") || /\s/.test(context))
         throw new Error("Expected an absolute context path");
-      const gadget = gadgetKind(options?.gadget);
+      const gadget = gadgetKind(options);
       if (gadget && context !== "/") throw new Error("Gadget lends require the root context");
       const key = JSON.stringify([link.address, context, name]);
       const earlier = lends.get(key);

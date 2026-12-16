@@ -43,7 +43,6 @@ import { birthFailureOnPage } from "iterate/lib";
 import { mindAddressAsTyped, mindApiUrlOf, mindMcpNameOf, mindMcpUrlOf } from "iterate/mind-api";
 import {
   domainOfOwnerEmailPattern,
-  GadgetStorage,
   Hostname,
   MindConfig,
   OwnerEmailPattern,
@@ -115,7 +114,6 @@ export type DeployInput = {
   mcpTarget?: string;
   /** JSON array of context facets to attach to every context (`ITERATE.contextFacets`); `none` takes them away (`deployConfigOf`) */
   contextFacets?: string;
-  gadgetStorage?: string;
   controlPlaneHostname?: string;
   egressGateway?: string;
   /** where each mail is forwarded as it arrived; `none` stops the forward (`deployConfigOf`) */
@@ -934,7 +932,6 @@ export function redactMindConfig(value: unknown): unknown {
   for (const [key, entry] of Object.entries(value)) {
     if (entry === undefined) continue;
     redacted[key] =
-      key === "gadgetStorage" ||
       /(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|credential|authorization)/i.test(
         key,
       )
@@ -2543,43 +2540,6 @@ export async function deployedMind(cf: Cloudflare, account: string, stageName: s
   return { ...config, stageName };
 }
 
-// Only the deployed boundary identifies a first import. A cached config from an
-// interrupted deploy may resume with its existing pins, never import new ones.
-export function withGadgetStorage(
-  deployed: DeployedMind | undefined,
-  unfinished: DeployedMind | undefined,
-  file?: string,
-): DeployedMind | undefined {
-  const mind = deployed || unfinished;
-  const kept = mind?.deployConfig;
-  if (file !== undefined) {
-    if (
-      !deployed?.mindId ||
-      deployed.topology !== "full-cloudflare" ||
-      kept?.mindId !== deployed.mindId ||
-      kept.alchemy.stageName !== deployed.stageName ||
-      kept.topology !== deployed.topology
-    )
-      throw new Error(
-        "--gadget-storage requires an existing hosted mind with its matching deploy config.",
-      );
-    if ("gadgetStorage" in kept)
-      throw new Error("Gadget storage is already pinned. Omit --gadget-storage.");
-    const gadgetStorage = parsed(GadgetStorage, readFileSync(file, "utf8"));
-    if (!gadgetStorage || gadgetStorage.mindId !== deployed.mindId)
-      throw new Error("--gadget-storage requires a valid inventory for this mind.");
-    return { ...deployed, deployConfig: { ...kept, gadgetStorage } };
-  }
-  if (mind?.topology === "full-cloudflare") {
-    const inventory = v.safeParse(GadgetStorage, kept?.gadgetStorage);
-    if (!inventory.success || inventory.output.mindId !== mind.mindId)
-      throw new Error(
-        "This mind needs its verified inventory. Use --gadget-storage <file> on the first upgrade.",
-      );
-  }
-  return mind;
-}
-
 /** THE STACK'S OTHER WORKERS, by which a state store with no mind is told apart: the script makes
  *  the state store first, and a destroy erases every other Worker and leaves the store
  *  (core/alchemy/README.md, "What a destroy leaves"). The boundary is read before (`deployedMind`). */
@@ -3183,7 +3143,7 @@ export async function deployMind(input: DeployInput) {
           configFile,
         );
     const unfinished = earlier?.mind;
-    const mind = withGadgetStorage(deployed, unfinished, input.gadgetStorage);
+    const mind = deployed || unfinished;
     const primaryOwner = mind ? input.owner : await newOwner();
     const extraOwners =
       !mind && !input.owner && interactive() && primaryOwner
@@ -3275,7 +3235,6 @@ export async function deployMind(input: DeployInput) {
       const patternsBefore = patternsOf(deployed.deployConfig).join(", ");
       const patternsAfter = patternsOf(config).join(", ");
       const changes = [
-        ...(input.gadgetStorage ? ["the reviewed gadget storage inventory, permanently pinned"] : []),
         ...(controlPlaneHostname === deployed.controlPlaneHostname
           ? []
           : [`its control plane at ${controlPlaneHostname}`]),
@@ -3438,12 +3397,7 @@ export async function deployMind(input: DeployInput) {
     // and this run signs nothing.
     const mindId =
       config.mindId || (await identityOfNewMind(controlPlaneHostname, Boolean(earlier?.leftover)));
-    // Only a new namespace is known empty. Redeploys must carry the verified inventory.
-    const deployedConfig = {
-      ...config,
-      mindId,
-      ...(!mind && { gadgetStorage: { mindId, paths: [] } }),
-    };
+    const deployedConfig = { ...config, mindId };
     writeFileSync(configFile, `${JSON.stringify(deployedConfig, null, 2)}\n`);
     access = await renewed();
     // HTTP/3 on and 0-RTT off on each zone of the mind (./zone-protocols.ts): read at every run,

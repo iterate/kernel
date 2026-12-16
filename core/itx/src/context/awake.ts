@@ -1,6 +1,5 @@
 import * as v from "valibot";
 import type { ContextActivity } from "iterate/api";
-import { storedContextPath } from "./paths.ts";
 
 export const AWAKE_CONTEXT_PATH = "/awake";
 export const AWAKE_WEBSOCKET_HEADER = "x-itx-awake";
@@ -66,9 +65,7 @@ export function isAwakeWebSocket(ctx: Pick<DurableObjectState, "getTags">, ws: W
 }
 
 export function awakeContextOf(ws: WebSocket): AwakeContext {
-  const row = ws.deserializeAttachment() as AwakeContext;
-  const path = storedContextPath(row.path);
-  return row.path === path ? row : { ...row, path };
+  return ws.deserializeAttachment() as AwakeContext;
 }
 
 export function setAwakeActivities(

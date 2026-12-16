@@ -239,6 +239,8 @@ test("the daemon restores context lends and rebinds file providers once per real
     using client = await connectDaemon({ file });
     using first = await client.provide("probe", { ping: () => "plain" });
     // Refuse a malformed registration before displacing the active one.
+    await expect(client.provide("probe", { ping: () => "bad" }, { device: true } as never))
+      .rejects.toThrow(/Retired device registration/);
     await expect(client.provide("probe", { ping: () => "bad" }, { gadget: "" })).rejects.toThrow(/gadget kind/);
     await expect(client.provide("probe", { ping: () => "bad" }, { gadget: "custom", context: "/test" }))
       .rejects.toThrow(/root context/);

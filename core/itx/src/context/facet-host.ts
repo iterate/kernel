@@ -37,11 +37,11 @@ import {
 import {
   assertFacetPlacement,
   firstPartyFacetClassOf,
+  retiredFacet,
 } from "../first-party-facets.ts";
 import { itxLoader } from "../host.ts";
 import type { Metrics } from "../metrics.ts";
 import type { Stream } from "../stream/stream.ts";
-import { retiredFacet } from "./gadget-schema.ts";
 import type { FacetDelivery } from "../stream/subscription-delivery.ts";
 import { CONTEXT_ACTIVITIES_FACET } from "./context-activity-stack.ts";
 import {
