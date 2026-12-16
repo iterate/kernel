@@ -105,6 +105,8 @@ type FanOutFailure = { type: string; offset: number; attempts: number; error: un
 type SubscriptionDeliveryRecord = {
   deliveryChain: Promise<unknown>;
   pendingPush?: PendingPush;
+  // A normal in-flight push is silent. On restart only the durable cursor remains.
+  guardedPush?: SubscriptionCursor;
   lastDeliveredThroughOffset?: number;
   cursor?: SubscriptionCursor;
   evaluatedTargetHead?: {
@@ -388,7 +390,20 @@ export class SubscriptionDelivery {
         if (events.length === 0) continue;
         const after = record.lastDeliveredThroughOffset ?? afterOffset;
         record.lastDeliveredThroughOffset = throughOffset;
-        this.#queuePushBehindInFlightDelivery(name, events, { after, through: throughOffset });
+        const range = { after, through: throughOffset };
+        // onCommit runs in the append's synchronous storage turn. If the object
+        // dies before a callback returns, its rejection handler may never run.
+        // A filtered processor might not see the next wake or any other event.
+        if (
+          row.target.at(-1) === "processEventBatch" &&
+          state.subscriptions[name] === row &&
+          events.some((e) => !e.ephemeral && e.type !== "events.iterate.com/itx/woken") &&
+          !record.cursor?.facetCatchUpOwed
+        ) {
+          this.#oweFacetCatchUp(name, row, events, range);
+          record.guardedPush = record.cursor;
+        }
+        this.#queuePushBehindInFlightDelivery(name, events, range);
         continue;
       }
       if (row.ordered === false) {
@@ -509,8 +524,9 @@ export class SubscriptionDelivery {
     record.deliveryChain = record.deliveryChain
       .then(async () => {
         const current = this.#deliveryRecordByName.get(name);
-        const push = current?.pendingPush;
-        if (current) current.pendingPush = undefined;
+        if (current !== record) return;
+        const push = current.pendingPush;
+        current.pendingPush = undefined;
         const row = this.#subscription(name);
         if (!push || !row || row.halted) return;
         if (push.droppedEvents > 0)
@@ -723,7 +739,8 @@ export class SubscriptionDelivery {
         const ready = Date.now();
         await this.#deliveryCharsInFlight.acquire(chars);
         const called = Date.now();
-        const owed = this.cursor(name);
+        const record = this.#deliveryRecordFor(name);
+        const owed = record.cursor === record.guardedPush ? undefined : record.cursor;
         let failure = 0;
         try {
           await call(events, range).catch((error: unknown) => {
@@ -776,8 +793,13 @@ export class SubscriptionDelivery {
       }
     } catch (error) {
       const code = errorCode(error);
-      if (code === "NO_ITX_EXPRESSION_MATCH") return;
-      if (code === "NO_FACET" && this.#isStillTheRow(name, row)) return;
+      if (!this.#isStillTheRow(name, row)) return;
+      const record = this.#deliveryRecordFor(name);
+      if (code === "NO_ITX_EXPRESSION_MATCH" || code === "NO_FACET") {
+        if (record.guardedPush === record.cursor) this.#settleFacetCatchUp(name, row);
+        return;
+      }
+      record.guardedPush = undefined;
       this.#oweFacetCatchUp(name, row, events, range);
       if (code === "FACET_ABORTED") return;
       if (code === "FACET_RESTARTED") {
@@ -826,6 +848,10 @@ export class SubscriptionDelivery {
   #settleFacetCatchUp(name: string, row: Subscription): void {
     const record = this.#deliveryRecordByName.get(name);
     if (!record?.cursor?.facetCatchUpOwed || !this.#isStillTheRow(name, row)) return;
+    // The outstanding alarm covers all matching commits through the latest
+    // push. An earlier push or catch-up must not acknowledge a queued batch.
+    if (record.pendingPush?.events.some((event) => !event.ephemeral)) return;
+    record.guardedPush = undefined;
     record.cursor = undefined;
     this.#stream.storage.deleteSubscriptionCursor(name);
     this.#reconcileAlarm();

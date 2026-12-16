@@ -5,6 +5,7 @@ import type { StreamEvent } from "iterate/stream/processor";
 import { FacetHandle } from "../context/dispatch.ts";
 import { defineItxHost } from "../host.ts";
 import { SubscriptionDelivery } from "./subscription-delivery.ts";
+import type { SubscriptionCursor } from "./stream.ts";
 
 defineItxHost({ firstPartyFacets: {} });
 
@@ -287,5 +288,146 @@ test("a row replaced during checkpointing cannot inherit an old continuation", a
   }], 8, 9);
   paused.resolve({ moreThrough: 7 });
   await attempt;
+  // The newly installed row has its own push covering offset 9.
+  expect(delivery.cursor("test")?.facetProgressThrough).toBeUndefined();
+  await done();
   expect(delivery.cursor("test")).toBeUndefined();
+});
+
+function restartFixture() {
+  const stored = new Map<string, SubscriptionCursor>();
+  let now = 1000;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  const row = {
+    target: ["itx", "builtins", "facets", ["get", "test"], "processEventBatch"],
+    consumes: ["test/script-requested"], configuredAtOffset: 1,
+  };
+  const state = { path: "/test", subscriptions: { test: row }, itxExpressionRewriteRules: {} };
+  const stream = {
+    path: "/test", coreReducedState: state,
+    highestDurableOffset: () => 500, versionEnded: () => false,
+    read: () => ({ events: [] }),
+    storage: {
+      listSubscriptionCursors: () => [...stored.entries()],
+      listSubscriptionDeliveries: () => [],
+      writeSubscriptionCursor(name: string, data: SubscriptionCursor) {
+        stored.set(name, structuredClone(data));
+      },
+      deleteSubscriptionCursor(name: string) { stored.delete(name); },
+      deleteSubscriptionDeliveries() {},
+    },
+  };
+  const start = () => {
+    const push = vi.fn(async () => {});
+    const recover = vi.fn(async (): Promise<unknown> => undefined);
+    const metrics = vi.fn();
+    const reconcile = vi.fn();
+    const delivery = new SubscriptionDelivery({
+      stream: stream as never,
+      evaluateItxExpression: async () => ({ value: new FacetHandle(() => {}), validUntil: 0, routedTo: "" }),
+      pushEventBatchToFacet: push, catchUpFacetFromLog: recover, metrics, reconcileAlarm: reconcile,
+      runAsDelivery: (_, work) => work(),
+      appendCopy: async () => {}, abortIncarnation() {},
+    });
+    const send = (offset: number, type = "test/script-requested", ephemeral = false) =>
+      delivery.onCommit([{
+        path: "/test", type, offset, payload: {}, source: { origin: "/test" },
+        createdAt: new Date().toISOString(), ...(ephemeral && { ephemeral: true }),
+      }], offset - 1, offset);
+    return { delivery, send, push, recover, metrics, reconcile, done: () => delivery.deliveriesQueuedFor("test") };
+  };
+  return { start, stored, row, advance(ms: number) { now += ms; } };
+}
+
+test("a restart before the first push recovers a filtered request without a snapshot or another append", async () => {
+  const { start, stored, advance } = restartFixture();
+  const first = start();
+  first.push.mockImplementationOnce(() => new Promise(() => {}));
+  first.send(319);
+  expect(first.push).not.toHaveBeenCalled();
+  expect(stored.get("test")).toMatchObject({ confirmedOffset: 318, attempt: 0, facetCatchUpOwed: true });
+  expect(first.reconcile).toHaveBeenCalled();
+  const restored = start();
+  restored.delivery.pushWakeAtHead();
+  expect(restored.delivery.deadlines()).toHaveLength(1);
+  advance(1500);
+  await restored.delivery.deliverEveryCursorSubscription();
+  expect(restored.recover).toHaveBeenCalledOnce();
+  expect(restored.push).not.toHaveBeenCalled();
+  expect(stored.size).toBe(0);
+  const next = start();
+  advance(5000);
+  await next.delivery.deliverEveryCursorSubscription();
+  expect(next.recover).not.toHaveBeenCalled();
+});
+
+test("an earlier answer must not clear the durable reservation for a coalesced push", async () => {
+  const { start, stored, advance } = restartFixture();
+  const current = start();
+  const answer = Promise.withResolvers<void>();
+  const first = Promise.withResolvers<void>();
+  const second = Promise.withResolvers<void>();
+  current.push.mockImplementationOnce(async () => { first.resolve(); await answer.promise; });
+  current.push.mockImplementationOnce(async () => { second.resolve(); await new Promise(() => {}); });
+  current.send(319);
+  await first.promise;
+  current.send(362);
+  current.send(403);
+  answer.resolve();
+  await second.promise;
+  expect(stored.get("test")?.facetCatchUpOwed).toBe(true);
+  const restored = start();
+  advance(1500);
+  await restored.delivery.deliverEveryCursorSubscription();
+  expect(restored.recover).toHaveBeenCalledOnce();
+  expect(stored.size).toBe(0);
+});
+
+test("a clean push clears its reservation without an extra call or a slow-push metric", async () => {
+  const { start, advance, stored } = restartFixture();
+  const live = start();
+  live.send(2);
+  expect(stored.size).toBe(1);
+  await live.done();
+  expect(stored.size).toBe(0);
+  expect(live.delivery.deadlines()).toEqual([]);
+  expect(live.metrics).not.toHaveBeenCalled();
+  advance(1500);
+  await live.delivery.deliverEveryCursorSubscription();
+  expect(live.recover).not.toHaveBeenCalled();
+  expect(live.push).toHaveBeenCalledOnce();
+});
+
+test("a filtered-out event, a transient event and a lent callback never acquire a durable reservation", async () => {
+  const { start, row, stored } = restartFixture();
+  const current = start();
+  current.send(2, "unrelated");
+  current.send(3, "test/script-requested", true);
+  expect(stored.size).toBe(0);
+  await current.done();
+  row.target[2] = "rpcStubs";
+  current.send(4);
+  expect(stored.size).toBe(0);
+  expect(current.reconcile).not.toHaveBeenCalled();
+  await current.done();
+});
+
+test("bounded catch-up checkpoints survive a second reset and preserve the original obligation", async () => {
+  const { start, stored, advance } = restartFixture();
+  const first = start();
+  first.push.mockImplementationOnce(() => new Promise(() => {}));
+  first.send(319);
+  advance(1500);
+  const next = start();
+  next.recover.mockResolvedValueOnce({ moreThrough: 300 });
+  await next.delivery.deliverEveryCursorSubscription();
+  expect(stored.get("test")).toMatchObject({ confirmedOffset: 318, attempt: 0, facetProgressThrough: 300 });
+  const again = start();
+  advance(1500);
+  again.recover.mockResolvedValueOnce({ moreThrough: 300 });
+  await again.delivery.deliverEveryCursorSubscription();
+  expect(stored.get("test")).toMatchObject({ confirmedOffset: 318, attempt: 1, facetProgressThrough: 300 });
+  advance(2500);
+  await again.delivery.deliverEveryCursorSubscription();
+  expect(stored.size).toBe(0);
 });
