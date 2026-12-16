@@ -33,6 +33,17 @@ import {
 
 const CURSOR_DELIVERY_CALL_WATCHDOG_MS = 20_000;
 const DELIVERY_MAX_ATTEMPTS = 15;
+const SLOW_FACET_DELIVERY_MS = 750;
+
+// Zero denotes a returned call. Keep timeouts and restarts distinct even
+// when the subscription heals immediately and the next call is fast.
+function deliveryFailure(error: unknown): number {
+  const code = errorCode(error);
+  if (code === "TIMEOUT") return 2;
+  if (code === "FACET_RESTARTED" || code === "FACET_ABORTED") return 3;
+  if (code === "LOOP_LIMIT") return 4;
+  return 1;
+}
 
 const DELIVERY_IN_FLIGHT_BUDGET_CHARS = 8 * 1024 * 1024;
 const CURSOR_READ_PAGE_CHARS = 8 * 1024 * 1024;
@@ -60,6 +71,7 @@ export const TARGET_FAILURE_CODES: ReadonlySet<string> = new Set([
 ]);
 
 type PendingPush = {
+  queuedAt: number;
   events: StreamEvent[];
   range: ScannedRange;
   chars?: number;
@@ -395,12 +407,17 @@ export class SubscriptionDelivery {
   }
 
   async #catchUpFacetRow(name: string, row: Subscription, againAfterRestart = true): Promise<void> {
+    const started = Date.now();
     const { head } = await this.#evaluateItxExpressionTargetHead(name, row);
     if (!this.#isStillTheRow(name, row)) return;
     if (!(head instanceof FacetHandle)) return;
+    const owed = this.cursor(name);
+    const called = Date.now();
+    let failure = 0;
     try {
       await this.#catchUpFacetFromLog(head, this.#causeAt(row.configuredAtOffset));
     } catch (error) {
+      failure = deliveryFailure(error);
       if (deterministicFailure(error)) {
         this.#haltRow(name, row.configuredAtOffset, row.configuredAtOffset, 1, error);
         return;
@@ -409,6 +426,23 @@ export class SubscriptionDelivery {
       if (againAfterRestart && (code === "FACET_ABORTED" || code === "FACET_RESTARTED"))
         return this.#catchUpFacetRow(name, row);
       throw error;
+    } finally {
+      const end = Date.now();
+      if (failure || owed?.facetCatchUpOwed || end - started >= SLOW_FACET_DELIVERY_MS)
+        this.#metrics(
+          "subscription.facet_catch_up_ms",
+          [
+            end - started,
+            started,
+            called - started,
+            end - called,
+            failure,
+            row.configuredAtOffset,
+            owed?.confirmedOffset ?? -1,
+            owed?.attempt ?? -1,
+          ],
+          name,
+        );
     }
   }
 
@@ -435,7 +469,8 @@ export class SubscriptionDelivery {
       this.#dropPendingEventsOverTotalBudget();
       return;
     }
-    record.pendingPush = { events, range, droppedEvents: 0 };
+    // A coalesced batch measures the first enqueue, including an empty wake.
+    record.pendingPush = { queuedAt: Date.now(), events, range, droppedEvents: 0 };
     record.deliveryChain = record.deliveryChain
       .then(async () => {
         const current = this.#deliveryRecordByName.get(name);
@@ -453,7 +488,7 @@ export class SubscriptionDelivery {
             droppedEvents: push.droppedEvents,
             healFromOffset: push.range.after,
           });
-        await this.#pushEventBatch(name, row, push.events, push.range);
+        await this.#pushEventBatch(name, row, push);
       })
       .catch(() => undefined);
   }
@@ -612,12 +647,9 @@ export class SubscriptionDelivery {
     else this.#stream.storage.writeSubscriptionCursor(name, stored);
   }
 
-  async #pushEventBatch(
-    name: string,
-    row: Subscription,
-    events: StreamEvent[],
-    range: ScannedRange,
-  ): Promise<void> {
+  async #pushEventBatch(name: string, row: Subscription, push: PendingPush): Promise<void> {
+    const { events, range, queuedAt, droppedEvents } = push;
+    const started = Date.now();
     try {
       if (!this.#isStillTheRow(name, row)) return;
       const { head, call } = await this.#evaluateTargetHeadForRow(name, row);
@@ -653,11 +685,48 @@ export class SubscriptionDelivery {
       }
       try {
         const chars = serializedChars(events);
+        const ready = Date.now();
         await this.#deliveryCharsInFlight.acquire(chars);
+        const called = Date.now();
+        const owed = this.cursor(name);
+        let failure = 0;
         try {
-          await call(events, range).catch((error: unknown) => this.#settleLoopLimit(error));
+          await call(events, range).catch((error: unknown) => {
+            failure = deliveryFailure(error);
+            this.#settleLoopLimit(error);
+          });
         } finally {
           this.#deliveryCharsInFlight.release(chars);
+          const end = Date.now();
+          // All four intervals are on the source object. The target owns
+          // progress, so this range is offered work, never a receipt.
+          if (
+            failure ||
+            droppedEvents ||
+            owed?.facetCatchUpOwed ||
+            end - queuedAt >= SLOW_FACET_DELIVERY_MS
+          )
+            this.#metrics(
+              "subscription.facet_push_ms",
+              [
+                end - queuedAt,
+                queuedAt,
+                started - queuedAt,
+                ready - started,
+                called - ready,
+                end - called,
+                failure,
+                range.after,
+                range.through,
+                events.length,
+                droppedEvents,
+                chars,
+                row.configuredAtOffset,
+                owed?.confirmedOffset ?? -1,
+                owed?.attempt ?? -1,
+              ],
+              name,
+            );
         }
         this.#settleFacetCatchUp(name, row);
       } catch (error) {
