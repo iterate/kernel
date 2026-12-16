@@ -4,6 +4,7 @@ import * as v from "valibot";
 // for a reason of history, and no variable of the environment changes what it means.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import { domainOfOwnerEmailPattern, GadgetStorage, OwnerEmailPattern } from "iterate/mind-config";
 
 const hostname = v.pipe(
@@ -142,6 +143,27 @@ export const MindConfig = v.pipe(v.strictObject({
         (zone) => !`.${mail.forwardTo.split("@")[1]}`.toLowerCase().endsWith(`.${zone}`),
       ), "not an address at a zone of the mind: its mail comes to the mind, so the forward would come back"), ["mail", "forwardTo"]));
 export type MindConfig = v.InferOutput<typeof MindConfig>;
+
+// Both are literal JSON bindings. Compare the stack's previous props at plan time,
+// including a half-finished rollout where only one Worker has received its pins.
+export function checkGadgetStorage(
+  worker: string,
+  before: Record<string, unknown> | undefined,
+  after: Record<string, unknown> | undefined,
+): void {
+  const key = worker === "Mind" ? "ITERATE" : worker === "Boundary" ? "DEPLOY_CONFIG" : undefined;
+  if (!key || before?.[key] === undefined) return;
+  const read = (text: unknown) => {
+    if (typeof text !== "string") throw new Error(`Cannot verify ${worker} gadget storage`);
+    return JSON.parse(text) as { mindId?: string; gadgetStorage?: GadgetStorage };
+  };
+  const old = read(before[key]);
+  const next = read(after?.[key]);
+  if (old.mindId && old.mindId !== next.mindId)
+    throw new Error(`Cannot change the deployed mind ID of ${worker}`);
+  if (old.gadgetStorage !== undefined && !isDeepStrictEqual(old.gadgetStorage, next.gadgetStorage))
+    throw new Error(`Cannot change the gadget storage inventory pinned by ${worker}`);
+}
 
 /** The config of this deploy, from the JSON file that ITERATE_MIND_CONFIG names. */
 export function loadMindConfig(): MindConfig {

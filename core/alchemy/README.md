@@ -63,9 +63,15 @@ each field has its doc. No environment variable changes what it means. The bound
 the whole input as its variable `DEPLOY_CONFIG`, which no Worker reads: `iterate deploy` over a
 mind starts from it, so a field that no Worker holds, such as `cloudflare.containerImage`, stays.
 
+A hosted mind requires `gadgetStorage`. For the first upgrade use the reviewed physical
+inventory from [the CLI procedure](../../tools/cli/src/README.md#deploy-a-mind). Use an
+empty list only for a new namespace or a verified empty one. Both the mind and boundary
+Worker plans check the pinned inventory against the stack's saved settings.
+
 ```json
 {
   "mindId": "<the mind's id: 64 hex characters>",
+  "gadgetStorage": { "mindId": "<the same mind id>", "paths": [] },
   "controlPlaneHostname": "iterate.example.com",
   "ownerEmails": ["ada@example.org"],
   "topology": "full-cloudflare",

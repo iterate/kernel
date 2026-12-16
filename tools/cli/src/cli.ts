@@ -442,6 +442,12 @@ const launcherProcedures = {
             "The method of the config's class that says what the mind's own MCP server offers: its instructions, the description of run, more tools and skills (the default config has mcp); none takes it away, and the platform's defaults then answer (for a mind that is there already: what it has)",
           ),
         ),
+        gadgetStorage: v.pipe(
+          v.optional(v.string()),
+          v.description(
+            "First upgrade of a hosted mind only. Local JSON file with its reviewed gadget storage inventory {mindId, paths}. Pinned on deploy.",
+          ),
+        ),
         contextFacets: v.pipe(
           v.optional(v.string()),
           v.description(

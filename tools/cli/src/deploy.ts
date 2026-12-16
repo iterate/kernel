@@ -115,6 +115,7 @@ export type DeployInput = {
   mcpTarget?: string;
   /** JSON array of context facets to attach to every context (`ITERATE.contextFacets`); `none` takes them away (`deployConfigOf`) */
   contextFacets?: string;
+  gadgetStorage?: string;
   controlPlaneHostname?: string;
   egressGateway?: string;
   /** where each mail is forwarded as it arrived; `none` stops the forward (`deployConfigOf`) */
@@ -933,6 +934,7 @@ export function redactMindConfig(value: unknown): unknown {
   for (const [key, entry] of Object.entries(value)) {
     if (entry === undefined) continue;
     redacted[key] =
+      key === "gadgetStorage" ||
       /(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|credential|authorization)/i.test(
         key,
       )
@@ -2541,6 +2543,43 @@ export async function deployedMind(cf: Cloudflare, account: string, stageName: s
   return { ...config, stageName };
 }
 
+// Only the deployed boundary identifies a first import. A cached config from an
+// interrupted deploy may resume with its existing pins, never import new ones.
+export function withGadgetStorage(
+  deployed: DeployedMind | undefined,
+  unfinished: DeployedMind | undefined,
+  file?: string,
+): DeployedMind | undefined {
+  const mind = deployed || unfinished;
+  const kept = mind?.deployConfig;
+  if (file !== undefined) {
+    if (
+      !deployed?.mindId ||
+      deployed.topology !== "full-cloudflare" ||
+      kept?.mindId !== deployed.mindId ||
+      kept.alchemy.stageName !== deployed.stageName ||
+      kept.topology !== deployed.topology
+    )
+      throw new Error(
+        "--gadget-storage requires an existing hosted mind with its matching deploy config.",
+      );
+    if ("gadgetStorage" in kept)
+      throw new Error("Gadget storage is already pinned. Omit --gadget-storage.");
+    const gadgetStorage = parsed(GadgetStorage, readFileSync(file, "utf8"));
+    if (!gadgetStorage || gadgetStorage.mindId !== deployed.mindId)
+      throw new Error("--gadget-storage requires a valid inventory for this mind.");
+    return { ...deployed, deployConfig: { ...kept, gadgetStorage } };
+  }
+  if (mind?.topology === "full-cloudflare") {
+    const inventory = v.safeParse(GadgetStorage, kept?.gadgetStorage);
+    if (!inventory.success || inventory.output.mindId !== mind.mindId)
+      throw new Error(
+        "This mind needs its verified inventory. Use --gadget-storage <file> on the first upgrade.",
+      );
+  }
+  return mind;
+}
+
 /** THE STACK'S OTHER WORKERS, by which a state store with no mind is told apart: the script makes
  *  the state store first, and a destroy erases every other Worker and leaves the store
  *  (core/alchemy/README.md, "What a destroy leaves"). The boundary is read before (`deployedMind`). */
@@ -2549,7 +2588,7 @@ const otherWorkersOf = (stageName: string) =>
 
 /** AN EARLIER DEPLOY OF THE STAGE `stageName`, for an account where `deployedMind` found no mind:
  *
- *  - no state store of the stage (`iterate-<stage>-state`): undefined, a new mind;
+ *  - no state store or other Worker of the stage: undefined, a new mind;
  *  - the store, and this computer holds the config of that stage, account and domain, with a mind
  *    id, which this command wrote to `configFile` before it deployed: `mind`, which the run goes
  *    on with. That is a deploy that stopped before its end, or a mind destroyed and deployed again
@@ -2578,7 +2617,13 @@ export async function earlierDeployOf(
     throw new Error(
       `Cloudflare did not answer whether the account holds the Worker ${workers[unread]} (${answers[unread]!.status}: ${answers[unread]!.error}). Nothing was changed. Run the command again.`,
     );
-  if (answers[0]!.status === 404) return undefined;
+  if (answers[0]!.status === 404) {
+    if (answers.some((answer) => answer.status === 200))
+      throw new Error(
+        `The stack at ${domain} has Workers but no state store. Cannot treat it as a new mind.`,
+      );
+    return undefined;
+  }
   const deployConfig = parsed(
     KeptDeployConfig,
     existsSync(configFile) ? readFileSync(configFile, "utf8") : "",
@@ -3138,14 +3183,7 @@ export async function deployMind(input: DeployInput) {
           configFile,
         );
     const unfinished = earlier?.mind;
-    const mind = deployed || unfinished;
-    if (mind?.topology === "full-cloudflare") {
-      const inventory = v.safeParse(GadgetStorage, mind.deployConfig?.gadgetStorage);
-      if (!inventory.success || inventory.output.mindId !== mind.mindId)
-        throw new Error(
-          "This mind needs its verified gadgetStorage inventory in the stack config before redeploying.",
-        );
-    }
+    const mind = withGadgetStorage(deployed, unfinished, input.gadgetStorage);
     const primaryOwner = mind ? input.owner : await newOwner();
     const extraOwners =
       !mind && !input.owner && interactive() && primaryOwner
@@ -3237,6 +3275,7 @@ export async function deployMind(input: DeployInput) {
       const patternsBefore = patternsOf(deployed.deployConfig).join(", ");
       const patternsAfter = patternsOf(config).join(", ");
       const changes = [
+        ...(input.gadgetStorage ? ["the reviewed gadget storage inventory, permanently pinned"] : []),
         ...(controlPlaneHostname === deployed.controlPlaneHostname
           ? []
           : [`its control plane at ${controlPlaneHostname}`]),

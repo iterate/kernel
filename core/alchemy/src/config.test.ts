@@ -1,7 +1,7 @@
 import * as v from "valibot";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MindConfig, namesOf } from "./config.ts";
+import { checkGadgetStorage, MindConfig, namesOf } from "./config.ts";
 
 void test("MindConfig validates strict fields, mindId, hostname zones, owner emails, and state store", () => {
   assert.equal(v.safeParse(MindConfig, config()).success, true);
@@ -100,4 +100,22 @@ void test("hosted gadget storage requires an exact inventory for this mind", () 
   assert.equal(valid(["/devices/a", "/devices/a"]), false);
   for (const bad of ["/devices-old", "/devices/", "/devices//a", "/devices/../a", "/devices/.", "/gadgets/live/a", "/devices/x\0y"])
     assert.equal(valid([bad]), false);
+});
+
+void test("both Worker plans retain the first inventory, including interrupted upgrades", () => {
+  for (const [worker, key] of [["Mind", "ITERATE"], ["Boundary", "DEPLOY_CONFIG"]]) {
+    const mindId = "a".repeat(64);
+    const env = (paths?: string[], id = mindId) => ({
+      [key]: JSON.stringify({ mindId: id, gadgetStorage: paths && { mindId: id, paths } }),
+    });
+    const pins = ["/devices/board", "/devices/board/sensors"];
+    checkGadgetStorage(worker, undefined, env([]));
+    checkGadgetStorage(worker, env(), env(pins));
+    checkGadgetStorage(worker, env(pins), env(pins));
+    assert.throws(() => checkGadgetStorage(worker, env(), env(pins, "b".repeat(64))), /mind ID/);
+    for (const changed of [undefined, [], pins.slice(0, 1), [...pins, "/devices/extra"]])
+      assert.throws(() => checkGadgetStorage(worker, env(pins), env(changed)), /pinned/);
+    assert.throws(() => checkGadgetStorage(worker, env([]), env(pins)), /pinned/);
+    assert.throws(() => checkGadgetStorage(worker, env(pins), {}), /verify/);
+  }
 });

@@ -17,6 +17,7 @@ import * as Provider from "alchemy/Provider";
 import type { ProviderError } from "alchemy/Provider";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import { checkGadgetStorage } from "./config.ts";
 import { eachLineOnce } from "./realtime.ts";
 
 type WorkerService = Provider.ProviderService<Cloudflare.Worker>;
@@ -58,6 +59,11 @@ export function rolledBackWorkerProvider(
     ...(service.diff && {
       diff: (input) =>
         Effect.gen(function* () {
+          checkGadgetStorage(
+            input.id,
+            input.olds?.env,
+            "env" in input.news ? input.news.env : undefined,
+          );
           const diff = yield* service.diff!(input);
           if ((diff && diff.action !== "noop") || !input.output) return diff;
           const to = rolledBackTo(input.output, yield* servingOf(input.output));
