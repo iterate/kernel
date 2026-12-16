@@ -247,6 +247,9 @@ export async function lendRpcStubOverPager(
   const sessionRpcStub = clientRpcStub.dup();
   const throughHolder = through && { ...through, holder: through.holder.dup() };
   const lendEnded: { reason: string | null } = { reason: null };
+  // One identity per provide, shared by its recovery dials and page replies.
+  // It is minted inside the relay and never supplied by the lender.
+  const registration = crypto.randomUUID();
   const dialPager = (redial = false) =>
     durableObjectStub().fetch("https://rpc-stub-pager.internal/", {
       headers: {
@@ -254,6 +257,7 @@ export async function lendRpcStubOverPager(
         [RPC_STUB_PAGER_WEBSOCKET_HEADER]: encodeURIComponent(
           JSON.stringify({
             rpcStubKey,
+            registration,
             appendEvents,
             redial,
             onlyFrom,
@@ -301,6 +305,7 @@ export async function lendRpcStubOverPager(
           if (lendEnded.reason) return;
           await durableObjectStub().lendRpcStub({
             rpcStubKey,
+            registration,
             stub: new LentRpcStub(
               sessionRpcStub,
               rpcStubKey,

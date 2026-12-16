@@ -28,7 +28,9 @@ const strip = (s) => {
 };
 const root = path.resolve(process.argv[2] ?? path.join(import.meta.dirname, ".."));
 const walk = (d, out = []) => { for (const e of fs.readdirSync(path.join(root, d), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) { if (SKIP_DIR.has(e.name)) continue; const r = path.posix.join(d, e.name); if (e.isDirectory()) walk(r, out); else if (CODE_EXT.has(path.extname(e.name)) && !/\.(test|spec|d)\./.test(e.name)) out.push(r); } return out; };
+// The HTML viewport directive names browser keyboard behavior.
+const viewport = /(<meta\s+name=["']viewport["']\s+content=["'][^"'>]*?)\binteractive-widget=(?:resizes-content|resizes-visual|overlays-content)(?=[,"'])/gi;
 const hits = [];
-for (const rel of walk("core")) strip(fs.readFileSync(path.join(root, rel), "utf8")).split("\n").forEach((raw, i) => { const line = raw.replace(/https?:\/\/[^/\s"'`<>)]+/gi, ""); for (const [w, re] of WORDS) if (!(w === "mcp" && MCP_ALLOW.has(rel)) && re.test(line)) hits.push(`${rel}:${i + 1} ${w}`); if (STDLIB_IMP.test(raw)) hits.push(`${rel}:${i + 1} stdlib-import`); });
+for (const rel of walk("core")) strip(fs.readFileSync(path.join(root, rel), "utf8")).split("\n").forEach((raw, i) => { const line = raw.replace(viewport, "$1").replace(/https?:\/\/[^/\s"'`<>)]+/gi, ""); for (const [w, re] of WORDS) if (!(w === "mcp" && MCP_ALLOW.has(rel)) && re.test(line)) hits.push(`${rel}:${i + 1} ${w}`); if (STDLIB_IMP.test(raw)) hits.push(`${rel}:${i + 1} stdlib-import`); });
 for (const h of hits) console.log(h);
 if (hits.length) process.exitCode = 1;

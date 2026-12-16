@@ -52,6 +52,7 @@ export const RPC_STUB_PAGER_HEAD_OFFSET_HEADER = "x-itx-head-offset";
 export const SUBSCRIPTION_ENDED_CLOSE_REASON = "no row of the context names this subscription";
 export type RpcStubPagerAttachRequest = {
   rpcStubKey: string;
+  registration: string;
   appendEvents: StreamEventInput[];
   redial?: boolean;
   onlyFrom?: string;
@@ -139,7 +140,9 @@ function decodeRpcStubPagerAttachRequest(header: string): RpcStubPagerAttachRequ
   // oxlint-disable-next-line iterate/simple-truthiness-check -- runtime validation of JSON.parse output; the `Partial<...>` cast is a claim, not a guarantee
   if (typeof decoded?.rpcStubKey !== "string" || !Array.isArray(decoded.appendEvents))
     throw new Error("expected { rpcStubKey: string, appendEvents: [] }");
-  const { rpcStubKey } = decoded;
+  const { rpcStubKey, registration } = decoded;
+  if (!v.is(v.pipe(v.string(), v.uuid()), registration))
+    throw new Error("expected a pager registration UUID");
   const foreign = decoded.appendEvents.findIndex((event) => !isRowOfLend(event, rpcStubKey));
   if (foreign !== -1)
     throw new Error(
@@ -152,6 +155,7 @@ function decodeRpcStubPagerAttachRequest(header: string): RpcStubPagerAttachRequ
     );
   return {
     rpcStubKey,
+    registration,
     appendEvents: decoded.appendEvents,
     redial: decoded.redial === true,
     // oxlint-disable-next-line iterate/simple-truthiness-check -- runtime validation of JSON.parse output, as above: a present non-string is dropped, never coerced
@@ -266,6 +270,7 @@ export type RpcStubLiveSubscription = { name: string; row: Subscription };
 
 type RpcStubPagerRecord = {
   rpcStubKey: string;
+  registration: string;
   liveSubscription?: RpcStubLiveSubscription;
 };
 
@@ -297,10 +302,12 @@ export class RpcStubDirectory {
   // keys in a drop's grace: held for their lender's re-dial, so a census counts them as there
   readonly #heldForRedial = new Map<string, ReturnType<typeof setTimeout>>();
 
+  readonly #deviceRegistration: (rpcStubKey: string) => string | undefined;
   readonly #appendEvents: (
     events: StreamEventInput[],
     lend: {
       rpcStubKey: string;
+      registration: string;
       redial: boolean;
       onlyFrom?: string;
       lenderStamp?: LenderStamp;
@@ -315,10 +322,12 @@ export class RpcStubDirectory {
     onPresence: (kind: "attached" | "detached", rpcStubKey: string) => void;
     unsetWhatNamesRpcStub: (rpcStubKey: string, reason: LendEndReason) => void;
     rpcStubFetch: RpcStubFetchServer;
+    deviceRegistration: (rpcStubKey: string) => string | undefined;
     appendEvents: (
       events: StreamEventInput[],
       lend: {
         rpcStubKey: string;
+        registration: string;
         redial: boolean;
         onlyFrom?: string;
         lenderStamp?: LenderStamp;
@@ -333,12 +342,17 @@ export class RpcStubDirectory {
     this.#onPresence = deps.onPresence;
     this.#unsetWhatNamesRpcStub = deps.unsetWhatNamesRpcStub;
     this.#rpcStubFetch = deps.rpcStubFetch;
+    this.#deviceRegistration = deps.deviceRegistration;
     this.#appendEvents = deps.appendEvents;
     this.#liveSubscriptionFor = deps.liveSubscriptionFor;
     this.#headOffset = deps.headOffset;
   }
 
-  lendRpcStub(input: { rpcStubKey: string; stub: BorrowedRpcStub }): void {
+  lendRpcStub(input: { rpcStubKey: string; registration: string; stub: BorrowedRpcStub }): void {
+    // A page answered after replacement must not supply the new pager's stub.
+    const pager = this.#rpcStubPagerFor(input.rpcStubKey);
+    if (!pager || !input.registration || this.#rpcStubPagerRecord(pager).registration !== input.registration)
+      return;
     const previous = this.#borrowedRpcStubs.get(input.rpcStubKey);
     this.#borrowedRpcStubs.set(input.rpcStubKey, input.stub.dup?.() ?? input.stub);
     if (previous) disposeRpcStub(previous);
@@ -400,16 +414,29 @@ export class RpcStubDirectory {
         { status: 400 },
       );
     }
-    const { rpcStubKey, appendEvents, redial, onlyFrom, lenderStamp, device } = attachRequest;
-    const hadPager = this.#rpcStubPagerFor(rpcStubKey) !== undefined;
+    const { rpcStubKey, registration, appendEvents, redial, onlyFrom, lenderStamp, device } =
+      attachRequest;
+    const current = this.#rpcStubPagerFor(rpcStubKey);
+    if (redial) {
+      // A retired relay may already have a recovery request in flight.
+      // Check ownership before accepting a socket, applying rows or cancelling grace.
+      const owner = this.#deviceRegistration(rpcStubKey);
+      if (
+        (device ? owner !== registration : owner !== undefined) ||
+        (current && this.#rpcStubPagerRecord(current).registration !== registration)
+      )
+        return Response.json({ message: "pager registration ended" }, { status: 409 });
+    }
+    const hadPager = current !== undefined;
     const headOffset = this.#headOffset?.();
     const pair = new WebSocketPair();
     this.#ctx.acceptWebSocket(pair[1], [RPC_STUB_PAGER_WEBSOCKET_TAG]);
-    pair[1].serializeAttachment({ rpcStubKey } satisfies RpcStubPagerRecord);
+    pair[1].serializeAttachment({ rpcStubKey, registration } satisfies RpcStubPagerRecord);
     let receipt: Promise<boolean> | undefined;
     try {
       receipt = this.#appendEvents(appendEvents, {
         rpcStubKey,
+        registration,
         redial: redial === true,
         onlyFrom,
         lenderStamp,
@@ -436,7 +463,11 @@ export class RpcStubDirectory {
     const liveSubscription = this.#liveSubscriptionFor?.(rpcStubKey);
     if (liveSubscription) {
       try {
-        pair[1].serializeAttachment({ rpcStubKey, liveSubscription } satisfies RpcStubPagerRecord);
+        pair[1].serializeAttachment({
+          rpcStubKey,
+          registration,
+          liveSubscription,
+        } satisfies RpcStubPagerRecord);
       } catch {
       }
     }

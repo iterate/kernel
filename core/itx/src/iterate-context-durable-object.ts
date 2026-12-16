@@ -246,7 +246,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   readonly #rpcStubs = new RpcStubDirectory({
     rpcStubFetch: this.#rpcStubFetch,
     ctx: this.ctx,
-    appendEvents: (events, { rpcStubKey, redial, onlyFrom, lenderStamp, device }) => {
+    deviceRegistration: (key) => this.ctx.storage.kv.get<string>(`lend-device:${key}`),
+    appendEvents: (events, { rpcStubKey, registration, redial, onlyFrom, lenderStamp, device }) => {
       this.#attachWritesSnapshotRows = events.some((event) => SNAPSHOT_ROW_TYPES.has(event.type));
       const record = `rpc-stub-unset:${rpcStubKey}`;
       const ephemeralOnly = events.length > 0 && events.every((event) => event.ephemeral);
@@ -272,7 +273,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
             ),
           ),
       });
-      return device ? this.#sayLendConnected(rpcStubKey, redial, lenderStamp) : undefined;
+      if (redial) return;
+      if (device) return this.#sayLendConnected(rpcStubKey, registration, lenderStamp);
+      // A plain provide can also replace a device under the same name.
+      this.#sayLendEnded(rpcStubKey, "closed");
     },
     liveSubscriptionFor: (rpcStubKey) => {
       if (!rpcStubKey.startsWith("subscription:")) return undefined;
@@ -298,11 +302,11 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       .catch(() => undefined);
   }
 
-  #sayLendConnected(rpcStubKey: string, redial: boolean, lenderStamp: LenderStamp | undefined) {
+  #sayLendConnected(rpcStubKey: string, registration: string, lenderStamp: LenderStamp | undefined) {
     const device = deviceOfLend(this.#durableObjectAddress.path, rpcStubKey);
     const record = `lend-device:${rpcStubKey}`;
-    if (!device || (redial && this.ctx.storage.kv.get(record))) return;
-    this.ctx.storage.kv.put(record, true);
+    if (!device) return;
+    this.ctx.storage.kv.put(record, registration);
     const { principal, grant } = lenderStamp || {};
     return this.#sayLendFact(device, LEND_CONNECTED, {
       rpcStubKey,
@@ -2131,10 +2135,11 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     this.webSocketClose(ws, 1006, "transport error");
   }
 
-  lendRpcStub(input: { rpcStubKey: string; stub: unknown }): void {
+  lendRpcStub(input: { rpcStubKey: string; registration: string; stub: unknown }): void {
     this.#inboundRequestInOneTurn("lendRpcStub");
     this.#rpcStubs.lendRpcStub({
       rpcStubKey: input.rpcStubKey,
+      registration: input.registration,
       stub: input.stub as BorrowedRpcStub,
     });
   }
