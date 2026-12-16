@@ -415,7 +415,7 @@ export class IterateContextRpcTarget extends RpcTarget {
     if (gadget && (isRow || !gadgetOfLend(this.#durableObjectAddress.path, matchString)))
       throw codedError(
         "INVALID_INPUT",
-        "provide's gadget is a live stub lent on the mind's root \"/\" as itx.<name>: its facts go to /devices/<name>",
+        "provide's gadget is a live stub lent on the mind's root \"/\" as itx.<name>: its facts go to /gadgets/live/<name>",
       );
     const lender = this.#lender;
     if (options.onlyFromItself && (isRow || this.#caller.app || !lender))

@@ -372,7 +372,7 @@ export function mindNamesOf(who: { mindId?: string; mindSlug?: string }): {
 
 export function gadgetOfLend(path: string, rpcStubKey: string): string | null {
   if (path !== "/" || !/^itx(\.[a-zA-Z][a-zA-Z0-9]*)+$/.test(rpcStubKey)) return null;
-  return `/devices/${rpcStubKey.slice("itx.".length)}`;
+  return `/gadgets/live/${rpcStubKey.slice("itx.".length)}`;
 }
 
 export const ITX_SILENCE = { checkEveryMs: 10_000, silentMs: 20_000, answerWithinMs: 10_000 } as const;

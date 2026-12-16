@@ -64,7 +64,7 @@ export class ApiLink {
     if (key.length > 192) return;
     const path = gadgetOfLend("/", key);
     // Root clients spell board slugs with underscores. They can label a
-    // connection without qualifying as a /devices/ context.
+    // connection without qualifying as a /gadgets/live/ context.
     if (!path && (gadget || !/^itx\.clients\.[a-zA-Z]\w*$/.test(key))) return;
     this.#name = key;
     if (gadget && path) this.#path = path;

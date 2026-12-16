@@ -412,10 +412,10 @@ test("a busy gadget and a quiet peer without an actor share the API's link sampl
     await vi.advanceTimersByTimeAsync(5_000);
     expect(stack.points).toHaveLength(2);
     const [first, second] = stack.points;
-    expect(first!.blobs).toEqual(["api.link", "/devices/clients.note", key, expect.any(String), "ok", "open"]);
+    expect(first!.blobs).toEqual(["api.link", "/gadgets/live/clients.note", key, expect.any(String), "ok", "open"]);
     expect(second!.blobs).toEqual(["api.link", "/", "", expect.any(String), "rpc-error", "open"]);
     expect(second!.blobs![3]).not.toBe(first!.blobs![3]);
-    expect(stack.observed[0]).toMatchObject(["/devices/clients.note", [{
+    expect(stack.observed[0]).toMatchObject(["/gadgets/live/clients.note", [{
       type: "events.iterate.com/itx/link-measured", ephemeral: true,
       payload: { connectionId: first!.blobs![3], rpcStubKey: key, measuredAt: Date.now(), elapsedMs: 20_000 },
     }]]);
@@ -432,7 +432,7 @@ test("a busy gadget and a quiet peer without an actor share the API's link sampl
     await vi.advanceTimersByTimeAsync(15_000);
     expect(stack.points).toHaveLength(8);
     // The gadget stayed active. Heartbeats alone never wake the mind.
-    expect(stack.observed.map(([path]) => path)).toEqual(["/devices/clients.note", "/", "/devices/clients.note"]);
+    expect(stack.observed.map(([path]) => path)).toEqual(["/gadgets/live/clients.note", "/", "/gadgets/live/clients.note"]);
     expect(replies).toBe(5);
     expect(JSON.stringify([stack.observed, stack.points])).not.toContain(MEMBER);
     expect(stack.apis).toHaveLength(2);

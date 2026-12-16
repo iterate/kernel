@@ -22,7 +22,7 @@ test("one socket measures delivered UTF-8 payloads and binary views in decimal k
   vi.advanceTimersByTime(19_971);
   link.sample();
   expect(points[0]?.doubles).toEqual([29, 0.4, 0.8, 20_000, 1, 1, 1, 1, 1000, 2000, start + 20_000, start + 29]);
-  expect(points[0]?.blobs?.slice(0, 3)).toEqual(["api.link", "/devices/client.one", "itx.client.one"]);
+  expect(points[0]?.blobs?.slice(0, 3)).toEqual(["api.link", "/gadgets/live/client.one", "itx.client.one"]);
   vi.advanceTimersByTime(250);
   link.download("ok");
   link.sample(true);
@@ -40,7 +40,7 @@ test("long device paths keep their sampling separate from root", () => {
   link.lent("itx." + name, true);
   vi.advanceTimersByTime(20_000);
   link.sample();
-  expect(points[0]?.blobs?.[1]).toBe("/devices/" + name);
+  expect(points[0]?.blobs?.[1]).toBe("/gadgets/live/" + name);
   const key = points[0]!.indexes![0]!;
   expect(key).not.toBe("/");
   expect(key.length).toBeLessThanOrEqual(96);
