@@ -64,6 +64,7 @@ import {
   RPC_STUB_PAGER_WEBSOCKET_HEADER,
   type BorrowedRpcStub,
   type GadgetRegistration,
+  migrateGadgetRegistrations,
   gadgetOfLend,
   LEND_CONNECTED,
   LEND_ENDED,
@@ -250,13 +251,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     ctx: this.ctx,
     ruleFor: (key) => this.#stream.coreReducedState.itxExpressionRewriteRules[key],
     revokeRegistration: (key) => this.#sayLendEnded(key, "closed"),
-    gadgetRegistration: (key) => {
-      // Older persisted lends can still redial but had no public registration to bind.
-      // Their next fresh provide writes both identities together.
-      const row = this.ctx.storage.kv.get<GadgetRegistration | string>(`lend-device:${key}`);
-      return typeof row === "string" ? { pager: row, registration: "" } : row;
-    },
-    appendEvents: (events, { rpcStubKey, registration, redial, onlyFrom, lenderStamp, device, gadget }) => {
+    gadgetRegistration: (key) => this.ctx.storage.kv.get<GadgetRegistration>(`lend-gadget:${key}`),
+    appendEvents: (events, { rpcStubKey, registration, redial, onlyFrom, lenderStamp, gadget }) => {
       this.#attachWritesSnapshotRows = events.some((event) => SNAPSHOT_ROW_TYPES.has(event.type));
       const record = `rpc-stub-unset:${rpcStubKey}`;
       const ephemeralOnly = events.length > 0 && events.every((event) => event.ephemeral);
@@ -283,7 +279,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
           ),
       });
       if (redial) return;
-      if (device) return this.#sayLendConnected(rpcStubKey, registration, lenderStamp, gadget);
+      if (gadget) return this.#sayLendConnected(rpcStubKey, registration, lenderStamp, gadget);
       // A plain provide can also replace a gadget under the same name.
       this.#sayLendEnded(rpcStubKey, "closed");
     },
@@ -311,9 +307,9 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       .catch(() => undefined);
   }
 
-  #sayLendConnected(rpcStubKey: string, pager: string, lenderStamp: LenderStamp | undefined, gadget?: string) {
+  #sayLendConnected(rpcStubKey: string, pager: string, lenderStamp: LenderStamp | undefined, gadget: string) {
     const path = gadgetOfLend(this.#durableObjectAddress.path, rpcStubKey);
-    const record = `lend-device:${rpcStubKey}`;
+    const record = `lend-gadget:${rpcStubKey}`;
     if (!path) return;
     // A public correlation id must never authorize a private pager recovery.
     const registration = crypto.randomUUID();
@@ -322,7 +318,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     return this.#sayLendFact(path, LEND_CONNECTED, {
       rpcStubKey,
       registration,
-      ...(gadget && { gadget }),
+      gadget,
       ...(principal && { actor: principal.actor }),
       ...(grant && { lentBy: grant }),
       ...(grant?.startsWith("key:") && lenderStamp?.approvedBy && { approvedBy: lenderStamp.approvedBy }),
@@ -331,7 +327,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
 
   #sayLendEnded(rpcStubKey: string, reason: LendEndReason): void {
     const path = gadgetOfLend(this.#durableObjectAddress.path, rpcStubKey);
-    const record = `lend-device:${rpcStubKey}`;
+    const record = `lend-gadget:${rpcStubKey}`;
     if (!path || !this.ctx.storage.kv.get(record)) return;
     this.ctx.storage.kv.delete(record);
     this.#sayLendFact(path, LEND_ENDED, { rpcStubKey, reason });
@@ -494,6 +490,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    if (this.#durableObjectAddress.path === "/") migrateGadgetRegistrations(this.ctx.storage.kv);
     this.ctx.setWebSocketAutoResponse(
       new WebSocketRequestResponsePair(
         RPC_STUB_PAGER_KEEPALIVE_REQUEST,

@@ -198,15 +198,16 @@ test("a scoped gadget stamps its authenticated grant and kind on the root pager 
     }),
   } as unknown as IterateContextNamespace;
   const scope = new IterateContextRpcTarget(namespace, DurableObjectNameCodec.address("/"),
-    new SessionTeardown(), () => {}, { principal: { actor: "bridge-sample" }, grant: "key:sample" });
+    new SessionTeardown(), () => {}, { principal: { actor: "bridge-sample" }, grant: "key:sample", approvedBy: "member" });
   const target = { dup() { return this; } };
   const metadata = { onlyFromItself: true, gadget: "mac", typescript: "interface Actor {}" } as const;
   await expect(scope.provide("itx.sample.mac", target, { gadget: "Bad kind" })).rejects.toThrow("lowercase");
   await expect(scope.cd("/other").provide("itx.sample.mac", target, metadata)).rejects.toThrow("root");
   await expect(scope.provide("itx.sample.mac", target, metadata)).rejects.toThrow("no pager");
+  expect(attachments[0]).not.toHaveProperty("device");
   expect(attachments).toEqual([expect.objectContaining({
     rpcStubKey: "itx.sample.mac", gadget: "mac", onlyFrom: "key:sample",
-    lenderStamp: { principal: null, grant: "key:sample" },
+    lenderStamp: { principal: null, grant: "key:sample", approvedBy: "member" },
     appendEvents: [expect.objectContaining({
       payload: expect.objectContaining({ lentBy: "key:sample", typescript: metadata.typescript }),
     })],

@@ -23,6 +23,7 @@ import {
   RPC_STUB_PAGER_HEAD_OFFSET_HEADER,
   RPC_STUB_PAGER_KEEPALIVE_REQUEST,
   RPC_STUB_PAGER_WEBSOCKET_HEADER,
+  GADGET_PAGER_ACK,
   GADGET_REVOKED,
   SUBSCRIPTION_ENDED_CLOSE_REASON,
 } from "./rpc-stubs.ts";
@@ -251,8 +252,8 @@ export async function lendRpcStubOverPager(
   // One identity per provide, shared by its recovery dials and page replies.
   // It is minted inside the relay and never supplied by the lender.
   const registration = crypto.randomUUID();
-  const dialPager = (redial = false) =>
-    durableObjectStub().fetch("https://rpc-stub-pager.internal/", {
+  const dialPager = async (redial = false) => {
+    const reply = await durableObjectStub().fetch("https://rpc-stub-pager.internal/", {
       headers: {
         Upgrade: "websocket",
         [RPC_STUB_PAGER_WEBSOCKET_HEADER]: encodeURIComponent(
@@ -263,12 +264,24 @@ export async function lendRpcStubOverPager(
             redial,
             onlyFrom,
             lenderStamp,
-            device: gadget ? true : undefined,
             gadget,
           } satisfies RpcStubPagerAttachRequest),
         ),
       },
     });
+    // A pre-cutover context would accept the name as an ordinary lend.
+    // Never give that socket a capability or try to recover it as a gadget.
+    if (gadget && reply.status === 101 && reply.headers.get(GADGET_PAGER_ACK) !== gadget) {
+      try {
+        reply.webSocket?.accept();
+        reply.webSocket?.close(1000, "unacknowledged gadget");
+      } catch {
+        // already closing
+      }
+      return Response.json({ message: "context did not acknowledge the gadget" }, { status: 409 });
+    }
+    return reply;
+  };
   let response: Response;
   try {
     response = await dialPager();

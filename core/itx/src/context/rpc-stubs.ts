@@ -51,6 +51,7 @@ import type { Residency } from "./residency.ts";
 import type { Subscription } from "../stream/core-processor.ts";
 
 export const RPC_STUB_PAGER_WEBSOCKET_HEADER = "x-itx-rpc-stub-pager";
+export const GADGET_PAGER_ACK = "x-itx-gadget-pager";
 export const RPC_STUB_PAGER_HEAD_OFFSET_HEADER = "x-itx-head-offset";
 export const SUBSCRIPTION_ENDED_CLOSE_REASON = "no row of the context names this subscription";
 export type RpcStubPagerAttachRequest = {
@@ -60,13 +61,25 @@ export type RpcStubPagerAttachRequest = {
   redial?: boolean;
   onlyFrom?: string;
   lenderStamp?: LenderStamp;
-  // The wire flag also identifies pre-upgrade pagers that can still recover.
-  device?: true;
   gadget?: string;
 };
 
 export const GADGET_REVOKED = "gadget registration revoked";
 export type GadgetRegistration = { pager: string; registration: string; gadget?: string; grant?: string };
+
+// During a coordinated cutover, preserve fences but grant no authority to
+// an old UUID by itself. A current record always wins over a stale copy.
+export function migrateGadgetRegistrations(kv: DurableObjectStorage["kv"]) {
+  const prefix = "lend-device:";
+  for (const [old, value] of Array.from(kv.list({ prefix }))) {
+    const key = "lend-gadget:" + old.slice(prefix.length);
+    if (kv.get(key) === undefined) {
+      const row = typeof value === "string" ? { pager: value, registration: "" } : value;
+      kv.put(key, row);
+    }
+    kv.delete(old);
+  }
+}
 
 export const LEND_CONNECTED = "events.iterate.com/gadgets/lend-connected";
 export const LEND_ENDED = "events.iterate.com/gadgets/lend-ended";
@@ -149,6 +162,7 @@ function decodeRpcStubPagerAttachRequest(header: string): RpcStubPagerAttachRequ
   // oxlint-disable-next-line iterate/simple-truthiness-check -- runtime validation of JSON.parse output; the `Partial<...>` cast is a claim, not a guarantee
   if (typeof decoded?.rpcStubKey !== "string" || !Array.isArray(decoded.appendEvents))
     throw new Error("expected { rpcStubKey: string, appendEvents: [] }");
+  if (Object.hasOwn(decoded, "device")) throw Error("retired pager protocol");
   const { rpcStubKey, registration } = decoded;
   if (!v.is(v.pipe(v.string(), v.uuid()), registration))
     throw new Error("expected a pager registration UUID");
@@ -170,7 +184,7 @@ function decodeRpcStubPagerAttachRequest(header: string): RpcStubPagerAttachRequ
     // oxlint-disable-next-line iterate/simple-truthiness-check -- runtime validation of JSON.parse output, as above: a present non-string is dropped, never coerced
     ...(typeof decoded.onlyFrom === "string" && { onlyFrom: decoded.onlyFrom }),
     lenderStamp: lenderStamp.output,
-    ...(decoded.device === true && { device: true, gadget: gadgetKind(decoded.gadget) }),
+    gadget: gadgetKind(decoded.gadget),
   };
 }
 
@@ -440,7 +454,9 @@ export class RpcStubDirectory {
     const owner = record && this.#gadgetRegistration(key);
     if (
       !owner ||
-      record.pendingGadget ||
+      !record.gadget ||
+      record.gadget !== owner.gadget ||
+      record.grant !== owner.grant ||
       !registration ||
       owner.registration !== registration ||
       owner.pager !== record.registration ||
@@ -537,7 +553,7 @@ export class RpcStubDirectory {
         { status: 400 },
       );
     }
-    const { rpcStubKey, registration, appendEvents, redial, onlyFrom, lenderStamp, device, gadget } =
+    const { rpcStubKey, registration, appendEvents, redial, onlyFrom, lenderStamp, gadget } =
       attachRequest;
     const current = this.#rpcStubPagerFor(rpcStubKey);
     if (redial) {
@@ -545,8 +561,10 @@ export class RpcStubDirectory {
       // Check ownership before accepting a socket, applying rows or cancelling grace.
       const owner = this.#gadgetRegistration(rpcStubKey);
       if (
-        (device ? owner?.pager !== registration : owner !== undefined) ||
-        (gadget && !this.#named(rpcStubKey, lenderStamp?.grant)) ||
+        (gadget
+          ? owner?.pager !== registration || !owner.registration || owner.gadget !== gadget ||
+            owner.grant !== lenderStamp?.grant || !this.#named(rpcStubKey, owner.grant)
+          : owner !== undefined) ||
         (current && this.#rpcStubPagerRecord(current).registration !== registration)
       )
         return Response.json({ message: "pager registration ended" }, { status: 409 });
@@ -556,7 +574,7 @@ export class RpcStubDirectory {
     const pair = new WebSocketPair();
     this.#ctx.acceptWebSocket(pair[1], [RPC_STUB_PAGER_WEBSOCKET_TAG]);
     const record: RpcStubPagerRecord = { rpcStubKey, registration };
-    if (device) record.grant = lenderStamp?.grant;
+    if (gadget) record.grant = lenderStamp?.grant;
     if (redial && gadget) record.gadget = gadget;
     pair[1].serializeAttachment(record);
     let receipt: Promise<boolean> | undefined;
@@ -567,7 +585,6 @@ export class RpcStubDirectory {
         redial: redial === true,
         onlyFrom,
         lenderStamp,
-        device,
         gadget,
       });
     } catch (error) {
@@ -614,12 +631,13 @@ export class RpcStubDirectory {
     const response = new Response(null, {
       status: 101,
       webSocket: pair[0],
-      ...(headOffset !== undefined && {
-        headers: { [RPC_STUB_PAGER_HEAD_OFFSET_HEADER]: String(headOffset) },
-      }),
+      headers: {
+        ...(headOffset !== undefined && { [RPC_STUB_PAGER_HEAD_OFFSET_HEADER]: String(headOffset) }),
+        ...(gadget && { [GADGET_PAGER_ACK]: gadget }),
+      },
     });
-    if (!device || redial) return response;
-    if (gadget) pair[1].serializeAttachment({ ...record, pendingGadget: gadget });
+    if (!gadget || redial) return response;
+    pair[1].serializeAttachment({ ...record, pendingGadget: gadget });
     // A new provider may offer its controls as soon as it receives the
     // upgrade. The gadget context must already know which lend owns them.
     return {
@@ -628,8 +646,8 @@ export class RpcStubDirectory {
         const ws = pair[1];
         if (this.#closedRpcStubPagerSockets.has(ws) || ws.readyState !== WebSocket.OPEN)
           return Response.json({ message: "gadget lend superseded" }, { status: 409 });
-        if (connected && (!gadget || this.#named(rpcStubKey, record.grant))) {
-          if (gadget) ws.serializeAttachment({ ...record, gadget });
+        if (connected && this.#named(rpcStubKey, record.grant)) {
+          ws.serializeAttachment({ ...record, gadget });
           return response;
         }
         // The event may have committed despite the failed acknowledgement.
