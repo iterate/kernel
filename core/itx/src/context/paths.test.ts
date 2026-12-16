@@ -19,7 +19,7 @@ const mindId = "a".repeat(64);
 defineItxHost({
   firstPartyFacets: {},
   mindId,
-  gadgetStorage: { mindId, paths: ["/devices", old, old + "/child", old + "/log", "/devices/another"] },
+  gadgetStorage: { mindId, paths: ["/devices", old, old + "/child", old + "/log", "/devices/another", "/devices/test.a/photos"] },
 });
 
 test("one public path per physical name, including the parent and children", () => {
@@ -170,6 +170,25 @@ test("cold index and hibernated contacts agree, preserving summaries and managed
     expect(catalog.list({ under: "/devices" }, new Map())).toEqual([]);
     expect(catalog.list({ under: "/devices-old" }, new Map())).toHaveLength(1);
   }
+});
+
+test("photo logs remain separate from lenders, including through a cold catalog", () => {
+  const name = "/devices/test.a/photos";
+  const path = "/photos/test.a";
+  expect(codec.address(path)).toEqual({ name, path });
+  expect(codec.parse(name)).toEqual({ name, path });
+  expect(() => codec.address(name)).toThrow();
+  expect(codec.stringify("/gadgets/live/test.a/photos")).toBe("/gadgets/live/test.a/photos");
+  expect(codec.stringify(path + "/child")).toBe(path + "/child");
+  expect(codec.stringify("/photos/new")).toBe("/photos/new");
+  const catalog = new ContextCatalog(catalogWith([name, old]));
+  expect(catalog.list({ under: "/photos" }, new Map())).toMatchObject([{ path, metadata: { title: name } }]);
+  expect(catalog.list({ under: "/gadgets" }, new Map())).toMatchObject([{ path: live }]);
+  const conflict = catalogWith([old, name, path]);
+  expect(() => new ContextCatalog(conflict).list({}, new Map())).toThrow();
+  expect(conflict.exec("SELECT path FROM context_catalog ORDER BY path").toArray()).toEqual([
+    { path: old }, { path: name }, { path },
+  ]);
 });
 
 test("an existing destination fails the whole catalog update without a partial merge", () => {

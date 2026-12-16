@@ -65,15 +65,17 @@ export class ContextCatalog {
     this.#sql.exec(
       "CREATE INDEX IF NOT EXISTS context_catalog_active_at ON context_catalog (active_at DESC)",
     );
-    // Refuse a partial inventory before changing any keys.
+    // Validate the whole inventory before moving any index keys. The same
+    // codec serves lookups and alarms. One SQL statement makes collisions
+    // abort the whole move without changing logs, offsets or metadata.
+    const moves = [];
     for (const { path } of this.#sql.exec<{ path: string }>(
       "SELECT path FROM context_catalog WHERE path = '/devices' OR path GLOB '/devices/*'",
-    )) DurableObjectNameCodec.parse(path);
-    // Move the catalog index only. A conflicting key aborts the whole
-    // statement. Never replace one context with another or replay events.
-    this.#sql.exec(
-      `UPDATE context_catalog SET path = '/gadgets/live' || substr(path, length('/devices') + 1)
-       WHERE path = '/devices' OR path GLOB '/devices/*'`,
+    )) moves.push(DurableObjectNameCodec.parse(path));
+    if (moves.length) this.#sql.exec(
+      `UPDATE context_catalog AS c SET path = json_extract(m.value, '$.path')
+       FROM json_each(?) AS m WHERE c.path = json_extract(m.value, '$.name')`,
+      JSON.stringify(moves),
     );
     this.#tableMade = true;
   }

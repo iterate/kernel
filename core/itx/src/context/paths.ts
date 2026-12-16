@@ -1,4 +1,5 @@
 import { codedError, resolveContextPath } from "iterate/lib";
+import { migratedContextPath } from "iterate/mind-config";
 
 export function ancestorPathsOf(path: string): string[] {
   const segments = resolveContextPath("/", path).split("/").filter(Boolean);
@@ -9,19 +10,19 @@ export type DurableObjectAddress = { path: string; name: string };
 
 // Only inventoried physical names survive. Bind lazily because the Worker
 // environment is unavailable when its module defines the host.
-let legacy = (_name: string) => false;
+let physical = (_path: string): string | undefined => undefined;
 export function bindGadgetStorage(
   host: Pick<import("../host.ts").ItxHost, "mindId" | "gadgetStorage">,
 ) {
-  let names: Set<string> | undefined;
-  legacy = (name) => {
+  let names: Map<string, string> | undefined;
+  physical = (path) => {
     if (!names) {
       const inventory = host.gadgetStorage;
       if (inventory?.mindId !== host.mindId)
         throw codedError("INVALID_CONTEXT", "Missing or mismatched gadget storage inventory");
-      names = new Set(inventory?.paths);
+      names = new Map(inventory?.paths.map(name => [migratedContextPath(name), name]));
     }
-    return names.has(name);
+    return names.get(path);
   };
 }
 
@@ -31,19 +32,17 @@ const within = (root: string, path: string) => path === root || path.startsWith(
 
 export function storedContextPath(path: string): string {
   if (!within(storage, path)) return path;
-  if (!legacy(path)) throw codedError("INVALID_CONTEXT", "Unlisted gadget storage name");
-  return live + path.slice(storage.length);
+  const canonical = migratedContextPath(path);
+  if (physical(canonical) !== path) throw codedError("INVALID_CONTEXT", "Unlisted gadget storage name");
+  return canonical;
 }
 
 function address(path: string): DurableObjectAddress {
   const canonical = resolveContextPath("/", path);
   if (within(storage, canonical))
     throw codedError("INVALID_CONTEXT", "Lent gadgets live under /gadgets/live");
-  if (within(live, canonical)) {
-    const name = storage + canonical.slice(live.length);
-    if (legacy(name)) return { path: canonical, name };
-  }
-  return { path: canonical, name: canonical };
+  const name = within(live, canonical) || within("/photos", canonical) ? physical(canonical) : undefined;
+  return { path: canonical, name: name ?? canonical };
 }
 
 export const DurableObjectNameCodec = {
