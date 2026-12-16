@@ -732,26 +732,34 @@ test("iOS metadata and return are served on this issuer alone, with a fixed app 
   }
 });
 
-test.each(["current", "previous"])(
-  "iOS %s client renews while only the mind is reachable",
-  async (version) => {
+const gadgetHost = "https://gadgets.example.com";
+const setupId = "abcd1234-1111-4111-8111-111111111111.json";
+const oldSetup = gadgetHost + "/devices/voice/clients/" + setupId;
+const oldCode = "https://gadgets.iterate.com/device-code/clients/example.com.json";
+test.each([
+  ["current iOS", ISSUER + "/ios/client.json", ISSUER + "/ios/return"],
+  ["previous iOS", "https://app.iterate.com/ios/client.json", "https://app.iterate.com/ios/return"],
+  ["current installer", gadgetHost + "/gadgets/voice/clients/" + setupId, gadgetHost + "/gadgets/voice/mind"],
+  ["current sound setup", gadgetHost + "/gadget-code/clients/example.com.json", ISSUER + GADGET_CALLBACK_PATH],
+  ["previous installer", oldSetup, gadgetHost + "/devices/voice/mind"],
+  ["previous sound setup", oldCode, ISSUER + GADGET_CALLBACK_PATH],
+] as const)(
+  "%s client renews using its exact public identity",
+  async (version, client, redirect) => {
     const stack = stackOf();
-    const previous = version === "previous";
-    const base = previous ? "https://app.iterate.com" : ISSUER;
-    const client = base + "/ios/client.json";
-    const redirect = base + "/ios/return";
+    const previous = version.startsWith("previous");
     const requests: string[] = [];
-    let beforeUpgrade = previous;
+    let published = true;
     vi.stubGlobal("Cloudflare", { compatibilityFlags: { global_fetch_strictly_public: true } });
     vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
       const request = new Request(input);
       requests.push(request.url);
       if (request.url === ISSUER + "/ios/client.json") return authResponse(request, stack, ctx);
-      // Only to create an existing grant, as an older build would have received it.
-      if (beforeUpgrade && request.url === client)
+      // Retired metadata is available only while creating a pre-migration grant.
+      if (published && request.url === client)
         return Response.json({
           client_id: client,
-          client_name: "iterate for iPhone",
+          client_name: version,
           redirect_uris: [redirect],
           token_endpoint_auth_method: "none",
           grant_types: ["authorization_code", "refresh_token"],
@@ -776,14 +784,14 @@ test.each(["current", "previous"])(
       const { redirectTo } = await helpers.completeAuthorization({
         request: await parse(),
         userId: owner.userId,
-        metadata: { clientName: "iOS" },
+        metadata: { clientName: version },
         scope: ["iterate"],
         revokeExistingGrants: false,
         props: owner,
       });
       expect(redirectTo.split("?")[0]).toBe(redirect);
       let callback = new URL(redirectTo);
-      if (!previous) {
+      if (version === "current iOS") {
         const response = await authResponse(new Request(redirectTo), stack, ctx);
         expect(response.status).toBe(303);
         callback = new URL(response.headers.get("location")!);
@@ -808,7 +816,7 @@ test.each(["current", "previous"])(
       expect(token.status).toBe(200);
       const tokens = v.parse(TokenAnswer, await token.json());
       if (previous) {
-        beforeUpgrade = false;
+        published = false;
         requests.length = 0;
       }
       const refresh = (id: string) =>
@@ -823,12 +831,19 @@ test.each(["current", "previous"])(
           ctx,
         );
       if (!previous) expect((await refresh("https://app.iterate.com/ios/client.json")).ok).toBe(false);
+      // A historical client cannot renew another client's grant or authorize a new one.
+      if (client === oldCode || client === oldSetup) {
+        expect((await refresh(client === oldCode ? oldSetup : oldCode)).ok).toBe(false);
+        expect(requests).toEqual([]);
+        await expect(parse()).rejects.toThrow();
+        requests.length = 0;
+      }
       const renewed = await refresh(client);
       expect(renewed.status).toBe(200);
       const { access_token } = v.parse(TokenAnswer, await renewed.json());
       expect(await whoIs(stack, access_token, API)).toMatchObject({ member: true });
       if (previous) expect(requests).toEqual([]);
-      else expect([...new Set(requests)]).toEqual([ISSUER + "/ios/client.json"]);
+      else expect([...new Set(requests)]).toEqual([client]);
     } finally {
       vi.unstubAllGlobals();
     }

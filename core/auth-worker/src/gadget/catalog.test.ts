@@ -14,15 +14,15 @@ const models = [
     name: "Home Voice Preview",
     target: "voice",
     shortName: "Voice PE",
-    image: "/device-images/voice.png",
+    image: "/gadget-images/voice.png",
   },
   {
     id: "satellite1",
     name: "Example Satellite1",
     target: "satellite1",
-    image: "/device-images/satellite1.jpg",
+    image: "/gadget-images/satellite1.jpg",
   },
-  { id: "desk-display", name: "Desk Display", target: "lcd_2", image: "/device-images/lcd_2.webp" },
+  { id: "desk-display", name: "Desk Display", target: "lcd_2", image: "/gadget-images/lcd_2.webp" },
 ];
 const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
 afterEach(() => {
@@ -48,7 +48,7 @@ test("older gadget labels resolve only one model and send no gadget details to t
   ]) {
     expect(await photo({ name: name!, gadget: true })).toEqual({
       origin: gadgets,
-      href: gadgets + "/device-images/" + file,
+      href: gadgets + "/gadget-images/" + file,
     });
   }
   expect(await photo({ name: "Satellite1", gadget: false })).toBeUndefined();
@@ -70,24 +70,25 @@ test("a claimed image is never fetched or rendered unless it is in this mind's c
   const get = catalog();
   const photo = gadgetPhotos(sqliteStack().env);
   for (const uri of [
-    "https://other.example.com/device-images/voice.png",
-    gadgets + ".evil.example/device-images/voice.png",
-    gadgets + "/device-images/voice.png?visitor=me",
-    gadgets + "/device-images/../track.png",
-    gadgets + "/device-images/voice.svg",
-    gadgets + "/device-images/voice.png#x",
+    gadgets + "/device-images/voice.png",
+    "https://other.example.com/gadget-images/voice.png",
+    gadgets + ".evil.example/gadget-images/voice.png",
+    gadgets + "/gadget-images/voice.png?visitor=me",
+    gadgets + "/gadget-images/../track.png",
+    gadgets + "/gadget-images/voice.svg",
+    gadgets + "/gadget-images/voice.png#x",
   ])
     expect(await photo({ name: "Kitchen", logoUri: uri, gadget: false })).toBeUndefined();
   expect(get).not.toHaveBeenCalled();
   expect(
-    await photo({ name: "Kitchen", logoUri: gadgets + "/device-images/unknown.png", gadget: true }),
+    await photo({ name: "Kitchen", logoUri: gadgets + "/gadget-images/unknown.png", gadget: true }),
   ).toBeUndefined();
   expect(get).toHaveBeenCalledTimes(1);
 });
 
 test("a missing, malformed or ambiguous catalogue falls back without stopping sign-in", async () => {
   const hint = { name: "Voice PE", gadget: true };
-  for (const bad of ["//somewhere.example/file.png", "/device-images/a.png?x", "/../evil.webp"]) {
+  for (const bad of ["//somewhere.example/file.png", "/gadget-images/a.png?x", "/../evil.webp"]) {
     catalog([{ ...models[0]!, image: bad }]);
     expect(await gadgetPhotos(sqliteStack().env)(hint)).toBeUndefined();
   }
@@ -102,7 +103,7 @@ test("a missing, malformed or ambiguous catalogue falls back without stopping si
 test.for([
   {
     label: "Iterate Kitchen",
-    logo_uri: gadgets + "/device-images/voice.png",
+    logo_uri: gadgets + "/gadget-images/voice.png",
     model: "",
     file: "voice.png",
   },
@@ -157,7 +158,7 @@ test.for([
       expect(policy).not.toContain("foreign.example");
       if (file) {
         expect(html).toContain(
-          'src="' + gadgets + "/device-images/" + file + '" alt="" referrerpolicy="no-referrer"',
+          'src="' + gadgets + "/gadget-images/" + file + '" alt="" referrerpolicy="no-referrer"',
         );
         expect(policy).toContain("img-src data: " + gadgets);
       } else {

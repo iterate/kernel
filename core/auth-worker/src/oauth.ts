@@ -9,7 +9,7 @@ import {
 import { mindApiUrlOf } from "iterate/mind-api";
 import { type MindConfig, controlPlaneOriginOf, zoneOf } from "iterate/mind-config";
 import { SignInMethod } from "iterate/principal";
-import { oldIosClient } from "./ios.ts";
+import { retiredClient } from "./retired-clients.ts";
 import { INSTALLER_USER } from "./installer.ts";
 import { MELD_SCOPE, MIND_SIGN_IN_SCOPE } from "iterate/simple-identity";
 import type { TokenIdentity } from "iterate/workers";
@@ -158,10 +158,10 @@ const CLIENT_METADATA_MAX_CHARACTERS = 4096;
 
 export function authorizationServer(
   env: Env,
-  { hostResource, facts, oldIosRefresh }: {
+  { hostResource, facts, retiredRefresh }: {
     hostResource?: string | null;
     facts?: AccountFacts;
-    oldIosRefresh?: boolean;
+    retiredRefresh?: boolean;
   } = {},
 ) {
   const audiences = tokenAudiencesOf(configOf(env));
@@ -183,9 +183,9 @@ export function authorizationServer(
         return { code: "temporarily_unavailable", description: TOO_MANY, status: 429 };
     },
     // the library advertises CIMD only with the Worker's `global_fetch_strictly_public` flag too
-    // For existing iOS renewals use the original public client in oauthEnv. The
+    // For existing iOS and gadget renewals use the original public client in oauthEnv. The
     // provider still verifies the refresh token, its client, scope and audience.
-    clientIdMetadataDocumentEnabled: !oldIosRefresh,
+    clientIdMetadataDocumentEnabled: !retiredRefresh,
     scopesSupported: OAuthScope.options,
     accessTokenTTL: ACCESS_TOKEN_SECONDS,
     refreshTokenTTL: SESSION_IDLE_SECONDS,
@@ -224,7 +224,7 @@ export function originClientOf(clientId: string) {
   };
 }
 
-export function oauthEnv(env: Env, oldIosRefresh = false): Env {
+export function oauthEnv(env: Env, renewal?: ReturnType<typeof retiredClient>): Env {
   const kv = env.OAUTH_KV;
   const wrapped = new Proxy(kv, {
     get(target, prop, receiver) {
@@ -232,7 +232,7 @@ export function oauthEnv(env: Env, oldIosRefresh = false): Env {
         return (key: string, ...rest: unknown[]) => {
           if (typeof key === "string" && key.startsWith("client:")) {
             const id = key.slice("client:".length);
-            const client = oldIosRefresh && id === oldIosClient.clientId ? oldIosClient : originClientOf(id);
+            const client = id === renewal?.clientId ? renewal : originClientOf(id);
             if (client) {
               const type =
                 typeof rest[0] === "string"
@@ -465,15 +465,10 @@ export async function tokenEndpointResponse(env: Env, request: Request, ctx: Exe
     .catch(() => null);
   const facts = new AccountFacts();
   const resource = form?.get("resource");
-  const oldIosRefresh =
-    form?.get("grant_type") === "refresh_token" &&
-    form.getAll("grant_type").length === 1 &&
-    form.get("client_id") === oldIosClient.clientId &&
-    form.getAll("client_id").length === 1 &&
-    !request.headers.has("authorization");
-  const wrapped = oauthEnv(env, oldIosRefresh);
+  const renewal = retiredClient(env, form, request);
+  const wrapped = oauthEnv(env, renewal);
   const server = authorizationServer(wrapped, {
-    oldIosRefresh,
+    retiredRefresh: !!renewal,
     hostResource: identityResourceOf(configOf(env), typeof resource === "string" ? resource : null),
     facts,
   });
@@ -537,11 +532,12 @@ export const SignInMetadata = v.object({
   method: v.fallback(v.optional(SignInMethod), undefined),
   resource: v.optional(v.string()),
   logoUri: v.optional(v.string()),
-  // Persisted with the grant so existing sign-ins keep their catalogue association.
-  deviceModel: v.optional(v.string()),
+  gadgetModel: v.optional(v.string()),
   until: v.optional(v.number()),
 });
 export type SignInMetadata = v.InferOutput<typeof SignInMetadata>;
+// Only persisted grants may carry the previous model field.
+const storedSignIn = v.object({ ...SignInMetadata.entries, deviceModel: v.optional(v.string()) });
 
 export type ClientWithAccess = {
   clientId: string;
@@ -619,7 +615,7 @@ async function signInsOf(env: Env, userId: string, reach: Reach): Promise<SignIn
   do {
     const page = await helpers.listUserGrants(userId, { cursor });
     for (const grant of page.items) {
-      const parsed = v.safeParse(SignInMetadata, grant.metadata);
+      const parsed = v.safeParse(storedSignIn, grant.metadata);
       const metadata = parsed.success ? parsed.output : undefined;
       if (reach !== "all" && metadata?.method !== reach) continue;
       const renewedAt = grant.expiresAt && grant.expiresAt - SESSION_IDLE_SECONDS;
@@ -642,7 +638,7 @@ async function signInsOf(env: Env, userId: string, reach: Reach): Promise<SignIn
         gadget: grant.redirectUri === `${issuerOf(env)}${GADGET_CALLBACK_PATH}`,
         scopes: grant.scope,
         logoUri: metadata?.logoUri,
-        gadgetModel: metadata?.deviceModel,
+        gadgetModel: metadata?.gadgetModel ?? metadata?.deviceModel,
         // as the library says it on the consent page: a client ID that is a document or origin on a domain
         clientDomain: /^https:\/\/[^/]+\/./.test(grant.clientId)
           ? new URL(grant.clientId).hostname

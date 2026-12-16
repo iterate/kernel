@@ -584,7 +584,7 @@ async function complete(
       method: session.method,
       resource: authRequest.resource,
       logoUri: client?.logoUri,
-      ...(gadget?.clientId === authRequest.clientId && gadget?.model && { deviceModel: gadget.model }),
+      ...(gadget?.clientId === authRequest.clientId && gadget?.model && { gadgetModel: gadget.model }),
       until: props.deadline,
     } satisfies SignInMetadata,
     scope: authRequest.scope,

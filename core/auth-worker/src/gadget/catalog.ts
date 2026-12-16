@@ -10,27 +10,27 @@ const Model = v.object({
   target: v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9_]{0,63}$/)),
   name: v.pipe(v.string(), v.minLength(1), v.maxLength(90)),
   shortName: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(90))),
-  image: v.pipe(v.string(), v.regex(/^\/device-images\/[a-z0-9_-]{1,90}\.(?:jpg|png|webp)$/)),
+  image: v.pipe(v.string(), v.regex(/^\/gadget-images\/[a-z0-9_-]{1,90}\.(?:jpg|png|webp)$/)),
 });
 const Catalog = v.object({ version: v.literal(1), gadgets: v.pipe(v.array(Model), v.maxLength(256)) });
 type Model = v.InferOutput<typeof Model>;
 export type GadgetPhoto = { href: string; origin: string };
 type Hint = { name: string; logoUri?: string; model?: string; gadget: boolean };
 
-function originOf(env: Env) {
+export function gadgetOrigin(env: Env) {
   const config = configOf(env);
   const zone = zoneOf(config, config.controlPlaneHostname);
   return zone && "https://gadgets." + zone;
 }
 
 export function localPhotoUri(env: Env, uri?: string) {
-  const origin = originOf(env);
-  if (!origin || !uri?.startsWith(origin + "/device-images/")) return;
+  const origin = gadgetOrigin(env);
+  if (!origin || !uri?.startsWith(origin + "/gadget-images/")) return;
   if (v.safeParse(Model.entries.image, uri.slice(origin.length)).success) return uri;
 }
 
 async function load(env: Env, origin: string): Promise<Model[]> {
-  const key = "gadget-catalog:" + origin;
+  const key = "gadget-catalog:v2:" + origin;
   const cached = await env.OAUTH_KV.get(key);
   if (cached) return v.parse(Catalog, JSON.parse(cached)).gadgets;
   const response = await fetch(origin + "/gadgets/catalog.json", {
@@ -64,7 +64,7 @@ function matchesLabel(model: Model, name: string) {
 
 // A per-page reader shares a single bounded lookup across the entire access list.
 export function gadgetPhotos(env: Env) {
-  const origin = originOf(env);
+  const origin = gadgetOrigin(env);
   let models: Promise<Model[]> | undefined;
   return async (hint: Hint): Promise<GadgetPhoto | undefined> => {
     if (!origin || (!hint.gadget && !hint.logoUri)) return;
