@@ -40,10 +40,12 @@ type LocalComputer = {
 };
 let configured: LocalComputer | undefined;
 let endComputer: () => void;
+const fileEnds: ((reason: string) => void)[] = [];
 
 beforeEach(async () => {
   configDir = mkdtempSync(join(tmpdir(), "iterate-cli-"));
   observed.length = contracts.length = 0;
+  fileEnds.length = 0;
   configured = undefined;
   vi.stubEnv("ITERATE_MIND_TOKEN", "");
   authenticated.length = sockets.length = 0;
@@ -93,7 +95,15 @@ beforeEach(async () => {
         } else {
           observed.push(`${this.path} ${name} ${reply}`);
         }
-        return new (class extends RpcTarget {})();
+        const retained = (target as unknown as { dup(): Disposable }).dup();
+        const end = Promise.withResolvers<string>();
+        if (name === "itx.renewFile" && fileEnds.length === 1) fileEnds[0]!("was returned (its pager closed)");
+        fileEnds.push(end.resolve);
+        void end.promise.then(() => retained[Symbol.dispose]());
+        return new (class extends RpcTarget {
+          lendEnded() { return end.promise; }
+          [Symbol.dispose]() { end.resolve("was recalled by its lender"); }
+        })();
       }
       whoami() {
         return { token: this.token };
@@ -407,6 +417,49 @@ test.each(["refuse", "renew"])("computer renewal %s keeps the old provider until
     }
     expect((await client.status()).lends).toMatchObject([{live:true}]);
     expect(authenticated).toEqual(["first", outcome]);
+  } finally {
+    daemon.stop();
+  }
+});
+
+test.each(["revoke", "renew", "disconnect"] as const)("a file provider follows its registration and transport separately (%s)", async mode => {
+  const file = join(configDir, "daemon.json");
+  const daemon = await startDaemon({
+    mind: address, file, version: "test", log() {},
+    addressOf: value => value,
+    endsAt: () => mode !== "revoke" && authenticated.length === 1 ? Date.now() + 250 : undefined,
+    timing: { renewBeforeMs: 1, retireAfterMs: mode === "disconnect" ? 10000 : 550, reconnectMs: 20 },
+    connect: () => connectMind({
+      address, token: "t" + (authenticated.length + 1), reconnect: false, WebSocketImpl: SocketHere,
+    }),
+  });
+  try {
+    using client = await connectDaemon({ file });
+    const calls: { signal: AbortSignal; connectionSignal: AbortSignal; read(): Promise<unknown> }[] = [];
+    using provider = await client.provideFile("renewFile", {
+      provide({ signal, connectionSignal, itx }) {
+        const read = () => (itx as { whoami(): Promise<unknown> }).whoami();
+        calls.push({ signal, connectionSignal, read });
+        return { ping: () => "ok" };
+      },
+    });
+    await vi.waitFor(() => expect(fileEnds).toHaveLength(1));
+    if (mode !== "revoke") {
+      await vi.waitFor(() => expect(fileEnds).toHaveLength(2));
+      await vi.waitFor(() => expect(calls[0]!.signal.aborted).toBe(true));
+      expect(calls[0]!.connectionSignal.aborted).toBe(false);
+      expect(await calls[0]!.read()).toMatchObject({ token: "t1" });
+      expect(calls[1]!.signal.aborted).toBe(false);
+      if (mode === "disconnect") sockets[0]!.terminate();
+      await vi.waitFor(() => expect(calls[0]!.connectionSignal.aborted).toBe(true), { timeout: 2000 });
+      expect((await client.status()).lends).toMatchObject([{ live: true }]);
+    }
+    fileEnds.at(-1)!("gadget registration revoked");
+    await vi.waitFor(async () => expect((await client.status()).lends).toHaveLength(0));
+    await vi.waitFor(() => expect(calls.at(-1)!.connectionSignal.aborted).toBe(true));
+    expect(calls.at(-1)!.signal.aborted).toBe(true);
+    sockets.at(-1)!.terminate();
+    await vi.waitFor(() => expect(authenticated.length).toBe(calls.length + 1));
   } finally {
     daemon.stop();
   }

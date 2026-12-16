@@ -102,7 +102,7 @@ type Lend = {
   target: RpcStub<RpcTarget>;
   client: Client;
   /** the mind's handle of this lend, for each connection it is lent over */
-  handles: Map<MindConnection, Disposable>;
+  handles: Map<MindConnection, Disposable & { retire(): void }>;
 };
 type Client = { id: number; name: string; pid?: number; lends: Set<Lend> };
 
@@ -189,8 +189,11 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
         !cancelled &&
         (lends.get(lend.key) === lend || link.candidate === lend) &&
         (link.live === connection || link.pending === connection);
-      const factory = lend.target as unknown as RpcStub<{ bind(itx: MindItx): Promise<RpcTarget> }>;
-      using target = lend.factory ? await factory.bind(connection.itx) : lend.target.dup();
+      const factory = lend.target as unknown as RpcStub<{
+        bind(itx: MindItx): Promise<{ target: RpcTarget; lifetime: RpcTarget & { retire(): void } }>;
+      }>;
+      using binding = lend.factory ? await factory.bind(connection.itx) : undefined;
+      using target = binding ? binding.target.dup() : lend.target.dup();
       if (!active()) return;
       using context = lend.context === "/" ? connection.itx.dup() : connection.itx.cd(lend.context);
       const handle = await context.provide(`itx.${lend.name}`, target, {
@@ -201,12 +204,38 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
       });
       // Awaiting lendEnded here would keep a disconnected client's capability alive.
       if (!active()) return handle[Symbol.dispose]();
-      lend.handles.set(connection, handle);
+      const lifetime = binding?.lifetime.dup();
+      let retired = false;
+      const lease = {
+        retire() {
+          if (retired) return;
+          retired = true;
+          if (lifetime) void lifetime.retire().catch(() => {});
+        },
+        [Symbol.dispose]() {
+          retired = true;
+          quietly(() => lifetime?.[Symbol.dispose]());
+          handle[Symbol.dispose]();
+        },
+      };
+      // A successful replacement stops new calls on the previous file. The
+      // transport and its root remain available until the old connection drains.
+      for (const prior of lend.handles.values()) prior.retire();
+      lend.handles.set(connection, lease);
       lend.error = undefined;
-      if (lend.revoke) {
-        const ended = () => endLend(lend);
-        void handle.lendEnded().then(ended, ended);
-      }
+      void handle.lendEnded().then(
+        reason => {
+          if (retired || lend.handles.get(connection) !== lease) return;
+          // The old pager can be returned before the new provide() resolves.
+          if (link.pending && link.pending !== connection && reason === "was returned (its pager closed)")
+            lease.retire();
+          else endLend(lend);
+        },
+        () => {
+          // Transport failure is handled by reconnect. It is not a revocation.
+          if (lend.revoke) endLend(lend);
+        },
+      );
     };
     try {
       await withTimeout(bind(), CONNECTION_WAIT_MS, `Lending ${lend.name}`);
@@ -280,7 +309,11 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
       endLend(link.computer);
       link.computer = undefined;
     }
-    for (const lend of lends.values()) lend.handles.delete(connection);
+    for (const lend of lends.values()) {
+      const lease = lend.handles.get(connection);
+      lend.handles.delete(connection);
+      if (lease) quietly(() => lease[Symbol.dispose]());
+    }
     quietly(() => connection[Symbol.dispose]());
   };
   const open = async (link: Link) => {
@@ -404,9 +437,13 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
             const old = connection;
             ({ connection, endsAt } = next);
             // the calls already on the old connection end on it
-            const retire = setTimeout(() => forget(old), input.timing?.retireAfterMs ?? RETIRE_AFTER_MS);
+            const drained = () => {
+              if (retiring.has(old)) forget(old);
+            };
+            const retire = setTimeout(drained, input.timing?.retireAfterMs ?? RETIRE_AFTER_MS);
             retiring.set(old, retire);
             retire.unref();
+            void old.closed.then(drained, drained);
             log(`renewed the connection to ${address} before its sign-in ended`);
           }
         } catch (error) {

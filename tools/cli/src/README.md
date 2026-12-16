@@ -660,9 +660,10 @@ a `typescript` string declaring `interface Actor`. The factory also receives `si
 this registration and `rpcTargetOf` for wrapping a retained handle. Return
 `{ gadget: rpcTargetOf(handle) }` from `retain({ ports })` and stop pending
 work when the registration signal aborts. A reconnect calls the factory again.
-During renewal, a standalone provider can use `connectionSignal` to let direct
-calls already in flight finish on the old connection. Retained gadget handles
-always stop with their registration.
+Both standalone and daemon file providers can use `connectionSignal` to let
+direct calls already in flight finish on the old connection during renewal.
+Retained gadget handles always stop with their registration. Revocation or
+disconnection ends both signals.
 
 - **Dependencies are the file's folder's.** Node resolves the file's bare imports from its own
   folder's `node_modules`, never the CLI's: install them there first (`npm install`, `pnpm
@@ -906,11 +907,13 @@ as for `iterate provide`. The daemon supplies the board name and platform.
 The selection must be nonempty and every requested port must appear in both
 health results. Include limits such as the audio format and maximum packet
 size in health. A retained handle may supply its own `signal: AbortSignal`.
-Abort it as soon as the grant changes to cancel the whole selection. With
-this signal the daemon skips local health checks on each packet. Without
-it the daemon checks both health results before every operation. Removing one
-port from either health result retires that port on the handle. Other ports
-stay open. A fresh selection is required to regain a retired port.
+Abort it to cancel the whole selection. To withdraw a single stream while
+a read is blocked, supply a signal on the port (for example, `tcp.signal`)
+and abort that signal. Without a per-port signal, abort the whole selection
+when a grant changes. The daemon checks both health results on `open` and
+`listen`. With a handle signal it skips those checks on individual packets.
+Otherwise it checks before each operation. A port removed from either health
+result stays retired on that handle. Request a fresh handle to use it again.
 
 A signed-in member can select the computer from `mind.gadgets.list()` and
 use `await mind.gadgets.get(path, { ports: ["diagnostics"] })`. Call

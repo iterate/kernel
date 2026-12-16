@@ -83,7 +83,7 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
   if (!isAbsolute(path)) throw Error("Expected an absolute computer provider path");
   const controller = new AbortController();
   const { signal } = controller;
-  const handles = new Set<() => Promise<void>>();
+  const handles = new Map<() => Promise<void>, (ports: readonly Port[]) => void>();
   const provider: Promise<Provider | undefined> = import(pathToFileURL(path).href)
     .then((module) => signal.aborted ? undefined : module.default({ mind, signal }))
     .catch(() => {
@@ -99,6 +99,7 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
     check();
     const current = local ? project(await local.health()) : { ...presence, capabilities: [] };
     check();
+    for (const narrow of handles.values()) narrow(current.capabilities);
     return current;
   }
   async function acquire(input: unknown) {
@@ -126,7 +127,15 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
       await gadget.close();
     };
     const dispose = () => void close().catch(() => {});
-    handles.add(close);
+    const revokePort = (key: Port) => {
+      const controller = allowed.get(key);
+      allowed.delete(key);
+      controller?.abort();
+    };
+    const narrow = (keys: readonly Port[]) => {
+      for (const key of allowed.keys()) if (!keys.includes(key)) revokePort(key);
+    };
+    handles.set(close, narrow);
     const active = () => {
       check();
       if (lifetime.signal.aborted || grant?.aborted) throw Error("Computer handle closed");
@@ -138,11 +147,7 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
       const raw = await gadget.health();
       active();
       const retained = project(raw, [...allowed.keys()].filter(key => current.capabilities.includes(key)));
-      for (const [key, controller] of allowed) {
-        if (retained.capabilities.includes(key)) continue;
-        allowed.delete(key);
-        controller.abort();
-      }
+      narrow(retained.capabilities);
       return retained;
     };
     try {
@@ -154,15 +159,25 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
       for (const key of ports) {
         const port = gadget[key];
         if (!port) throw Error(`Missing computer capability ${key}`);
+        // A provider can withdraw a single stream while a read is blocked.
+        const scoped = (port as { signal?: AbortSignal }).signal;
+        if (scoped) {
+          if (scoped.aborted) throw Error("Computer capability revoked");
+          scoped.addEventListener("abort", () => revokePort(key), {
+            once: true, signal: calls.get(key),
+          });
+        }
         methods[key] = typeof port === "function" ? port.bind(gadget) : port;
       }
-      const target = rpcTargetOf(methods, async (key, call) => {
+      const target = rpcTargetOf(methods, async (key, call, method) => {
         if (key === "close") return close();
         active();
         const access = calls.get(key) ?? lifetime.signal;
         return untilStopped(access, async () => {
-          // A local provider with immediate revocation needs no health round trip per packet.
-          if (!grant && key !== "health") await health();
+          // A whole-handle signal cannot prove that an individual port is still
+          // offered. Check before opening a resource, never per signalled packet.
+          if (method === "open" || method === "listen" || (!grant && key !== "health"))
+            await health();
           active();
           if (access.aborted) throw Error("Computer capability revoked");
           const answer = await call();
@@ -199,7 +214,7 @@ interface Actor extends Provider {
     target: new Configured(),
     revoke() {
       controller.abort();
-      for (const close of handles) void close().catch(() => {});
+      for (const close of handles.keys()) void close().catch(() => {});
     },
   };
 }

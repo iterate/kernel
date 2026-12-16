@@ -116,14 +116,28 @@ export async function connectDaemon(input: { name?: string; file?: string } = {}
         async bind(root: MindItx) {
           const itx = root.dup();
           const controller = new AbortController();
+          const connection = new AbortController();
           const end = () => {
+            if (connection.signal.aborted) return;
             controller.abort();
+            connection.abort();
             itx[Symbol.dispose]();
           };
           try {
-            const target = rpcTargetOf(await file.provide({ itx, signal: controller.signal, connectionSignal: controller.signal, rpcTargetOf }));
-            Object.defineProperty(target, Symbol.dispose, { value: end });
-            return target;
+            const provided = await file.provide({
+              itx, signal: controller.signal, connectionSignal: connection.signal, rpcTargetOf,
+            });
+            // The daemon owns this private lifetime, separately from the
+            // public target. Returning a pager must not tear down its streams.
+            const lifetime = new (class extends RpcTarget {
+              retire() { controller.abort(); }
+              [Symbol.dispose]() { end(); }
+            })();
+            const target = rpcTargetOf(provided, (_, call) => {
+              controller.signal.throwIfAborted();
+              return call();
+            });
+            return { target, lifetime };
           } catch (error) {
             end();
             throw error;

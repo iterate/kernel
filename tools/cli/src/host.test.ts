@@ -268,3 +268,60 @@ test("dropping a local port cancels its pending calls and preserves other ports"
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test.each(["open", "signal", "provider"] as const)(
+  "a single streaming grant stays revoked on a retained handle (%s)",
+  async (trigger) => {
+    const dir = mkdtempSync(join(tmpdir(), "computer-"));
+    const path = join(dir, "selection.mjs");
+    try {
+      writeFileSync(path, `
+        export const events = [];
+        export const scoped = new AbortController();
+        export const selected = ["tcp", "reading"];
+        const health = () => {
+          events.push("health");
+          return {mounted:true, capabilities:[...selected]};
+        };
+        let count = 0;
+        export default () => ({health, retain: () => ({gadget: {
+          signal: new AbortController().signal,
+          health, close() {}, reading: () => 7,
+          tcp: {
+            signal: count++ === 0 ? scoped.signal : new AbortController().signal,
+            open() { events.push("opened"); return {id:"1"}; },
+            read() { events.push("blocked"); return new Promise(() => {}); },
+            write() { events.push("write"); },
+          },
+        }})});
+      `);
+      const fixture = await import(pathToFileURL(path).href);
+      const computer = createComputer("iterate.example", path);
+      const host = computer.target;
+      if (!("retain" in host)) throw Error("Missing local provider");
+      const retain = async () => (await host.retain({ ports: ["tcp", "reading"] })).gadget as unknown as {
+        reading(): Promise<number>;
+        tcp: { open(): Promise<unknown>; read(): Promise<unknown>; write(): Promise<unknown> };
+      };
+      const old = await retain();
+      await old.tcp.open();
+      fixture.events.length = 0;
+      await old.tcp.write();
+      const stopped = old.tcp.read().then(() => "returned", () => "closed");
+      expect(fixture.events).toEqual(["write", "blocked"]);
+      fixture.selected.shift();
+      if (trigger === "open") await expect(old.tcp.open()).rejects.toThrow();
+      if (trigger === "signal") fixture.scoped.abort();
+      if (trigger === "provider") await host.health();
+      expect(await Promise.race([stopped, new Promise(resolve => setTimeout(resolve, 100))])).toBe("closed");
+      fixture.selected.unshift("tcp");
+      await expect(old.tcp.open()).rejects.toThrow();
+      await expect(old.tcp.write()).rejects.toThrow();
+      expect(await old.reading()).toBe(7);
+      expect(await (await retain()).tcp.open()).toEqual({ id: "1" });
+      computer.revoke?.();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
