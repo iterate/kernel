@@ -17,6 +17,7 @@ function sandbox(exec: () => unknown) {
     mindId: "a".repeat(64), controlPlaneHostname: "iterate.test.example", zones: ["test.example"],
     ownerEmails: ["qa@test.example"], topology: "full-cloudflare", signingKey: "test",
     repos: [{ path: "/repos/config", origin: null }], entry: { repo: "/repos/config", module: "worker.ts" },
+    gadgetStorage: { mindId: "a".repeat(64), paths: [] },
     reposRemote: "https://git.test.example", kernel: { commit: "a".repeat(40), dirty: false },
   } } as unknown as Cloudflare.Env;
   return { worker: new SandboxContainer(ctx, env), container };

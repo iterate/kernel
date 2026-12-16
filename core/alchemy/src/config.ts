@@ -4,7 +4,7 @@ import * as v from "valibot";
 // for a reason of history, and no variable of the environment changes what it means.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { domainOfOwnerEmailPattern, OwnerEmailPattern } from "iterate/mind-config";
+import { domainOfOwnerEmailPattern, GadgetStorage, OwnerEmailPattern } from "iterate/mind-config";
 
 const hostname = v.pipe(
   v.string(),
@@ -79,6 +79,7 @@ export const MindConfig = v.pipe(v.strictObject({
           consumes: v.optional(v.array(v.pipe(v.string(), v.minLength(1)))),
           replace: v.optional(v.boolean()),
         }))),
+    gadgetStorage: v.optional(GadgetStorage),
     alchemy: v.strictObject({
       /** The Alchemy stage, and the middle of every resource's name: `iterate-<stageName>-auth`.
        *  `iterate deploy` infers it from the first zone. At most 32 characters: the state store's
@@ -117,7 +118,10 @@ export const MindConfig = v.pipe(v.strictObject({
      *  (https://developers.cloudflare.com/workers/observability/traces/). Log lines are always
      *  kept whole. Absent: 1, every trace. `iterate deploy --trace-sampling` sets it. */
     telemetry: v.optional(v.strictObject({ traceSampling: v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(1)) })),
-  }), v.forward(v.check(({ identity, mindId, controlPlaneHostname }) =>
+  }), v.forward(v.check(({ topology, mindId, gadgetStorage }) =>
+      gadgetStorage ? gadgetStorage.mindId === mindId : topology !== "full-cloudflare",
+      "hosted minds require a verified gadget storage inventory for this mind before cutover",
+    ), ["gadgetStorage"]), v.forward(v.check(({ identity, mindId, controlPlaneHostname }) =>
       identity !== "simple" ||
       mindId === createHash("sha256").update(`iterate-mind:${controlPlaneHostname}`).digest("hex"), "a simple mind's id is the SHA-256 of `iterate-mind:<controlPlaneHostname>` (iterate/simple-identity `simpleMindIdOf`)"), ["mindId"]), v.forward(v.check(({ controlPlaneHostname, cloudflare }) =>
       cloudflare.zones.some(

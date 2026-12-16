@@ -1,3 +1,5 @@
+import { env } from "cloudflare:workers";
+import { iterateContextAddressOf } from "../iterate-context-durable-object.ts";
 import { expect, test } from "vitest";
 import { nodeSqliteDurableObjectStorage } from "iterate/stream/test-support";
 import type { IterateContextNamespace } from "../iterate-context.ts";
@@ -10,9 +12,15 @@ import { awakeContextOf } from "./awake.ts";
 import { ContextCatalog } from "./context-catalog.ts";
 import { DurableObjectNameCodec as codec, storedContextPath } from "./paths.ts";
 
-defineItxHost({ firstPartyFacets: {} });
 const old = "/devices/clients.note";
 const live = "/gadgets/live/clients.note";
+
+const mindId = "a".repeat(64);
+defineItxHost({
+  firstPartyFacets: {},
+  mindId,
+  gadgetStorage: { mindId, paths: ["/devices", old, old + "/child", old + "/log", "/devices/another"] },
+});
 
 test("one public path per physical name, including the parent and children", () => {
   for (const [path, name] of [
@@ -20,6 +28,8 @@ test("one public path per physical name, including the parent and children", () 
     ["/gadgets", "/gadgets"],
     ["/gadgets/live", "/devices"],
     [live, old],
+    [live + "/fresh", live + "/fresh"],
+    ["/gadgets/live/new", "/gadgets/live/new"],
     [live + "/child", old + "/child"],
     ["/gadgets/clients.note", "/gadgets/clients.note"],
     ["/gadgets/lively", "/gadgets/lively"],
@@ -32,7 +42,7 @@ test("one public path per physical name, including the parent and children", () 
   }
   for (const path of ["/devices", old, old + "/child", "/agents/../devices/clients.note"])
     expect(() => codec.address(path)).toThrow();
-  for (const name of [live, "/gadgets/live", old + "/", old + "/../other"])
+  for (const name of [live, "/gadgets/live", old + "/", old + "/../other", old + "/fresh", "/devices/new"])
     expect(() => codec.parse(name)).toThrow();
   expect(codec.address("/gadgets//live/./clients.note")).toEqual({ path: live, name: old });
 });
@@ -192,5 +202,43 @@ test("the stateless root router has no second public spelling", async () => {
   await expect(resolver.invoke(["itx", ["cd", live], ["readEvents", 0, 1]])).resolves.toBe("read");
   expect(seen).toContain(old);
   expect(seen).not.toContain(live);
+  await resolver.invoke(["itx", ["cd", live + "/new"], ["readEvents", 0, 1]]);
+  expect(seen).toContain(live + "/new");
+  expect(seen).not.toContain(old + "/new");
   await expect(resolver.invoke(["itx", ["cd", old], ["readEvents", 0, 1]])).rejects.toThrow();
+});
+
+test("unlisted historical locations block migration before any catalog edits", () => {
+  const sql = catalogWith([old, old + "/missing"]);
+  expect(() => new ContextCatalog(sql).list({}, new Map())).toThrow(/Unlisted/);
+  const ws = { deserializeAttachment: () => ({ path: old + "/missing" }) } as unknown as WebSocket;
+  expect(() => awakeContextOf(ws)).toThrow(/Unlisted/);
+  expect(sql.exec("SELECT path FROM context_catalog ORDER BY path").toArray()).toEqual([
+    { path: old },
+    { path: old + "/missing" },
+  ]);
+});
+
+test("a physical pin must match a real birth, including alarm wakes by ID", () => {
+  const storage = nodeSqliteDurableObjectStorage();
+  const open = (name?: string) => iterateContextAddressOf({
+    id: { name, physical: old },
+    storage,
+  } as unknown as DurableObjectState);
+  expect(open(live + "/new")).toEqual({ path: live + "/new", name: live + "/new" });
+  expect(() => open(old)).toThrow(/Missing inventoried/);
+  new Stream({ storage: storage as never, path: old, onCommit() {} }).appendBirthRecord();
+  expect(open(old)).toEqual({ path: live, name: old });
+  expect(() => open(old + "/child")).toThrow(/mismatch/);
+  let match = old;
+  Object.assign(env, {
+    CONTEXTS: { idFromName: (name: string) => ({ equals: () => name === match }) },
+  });
+  try {
+    expect(open()).toEqual({ path: live, name: old });
+    match = live;
+    expect(() => open()).toThrow(/mismatch/);
+  } finally {
+    Reflect.deleteProperty(env, "CONTEXTS");
+  }
 });

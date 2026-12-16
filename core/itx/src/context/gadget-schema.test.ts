@@ -9,7 +9,12 @@ import { LEND_CONNECTED, LEND_ENDED } from "./rpc-stubs.ts";
 import { FacetHost } from "./facet-host.ts";
 import { migrateSummary } from "./gadget-schema.ts";
 
-defineItxHost({ firstPartyFacets: {} });
+const mindId = "a".repeat(64);
+defineItxHost({
+  firstPartyFacets: {},
+  mindId,
+  gadgetStorage: { mindId, paths: ["/devices/clients.note", "/devices/note"] },
+});
 
 const prior = "events.iterate.com/devices/lend-connected";
 const live = "/gadgets/live/clients.note";

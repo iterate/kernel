@@ -1,4 +1,5 @@
 import * as v from "valibot";
+import { resolveContextPath } from "./lib.ts";
 import { parseAppConfigVars } from "./app-config.ts";
 
 export const Hostname = v.pipe(v.string(), v.toLowerCase(), v.regex(/^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/, "a hostname"));
@@ -20,6 +21,19 @@ export const OwnerEmailPattern = v.pipe(v.string(), v.regex(
   ));
 
 export const domainOfOwnerEmailPattern = (pattern: string) => pattern.slice(2);
+
+// Frozen physical names from the pre-cutover inventory. Never infer descendants.
+export const GadgetStorage = v.strictObject({
+  mindId: v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/)),
+  paths: v.pipe(
+    v.array(v.pipe(v.string(), v.check(path =>
+      (path === "/devices" || path.startsWith("/devices/")) &&
+      !path.includes("\0") && resolveContextPath("/", path) === path,
+    ))),
+    v.check(paths => new Set(paths).size === paths.length, "duplicate gadget storage name"),
+  ),
+});
+export type GadgetStorage = v.InferOutput<typeof GadgetStorage>;
 
 const fields = {
     mindId: v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/, "a mind id: 64 lowercase hex characters")),

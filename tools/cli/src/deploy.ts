@@ -43,6 +43,7 @@ import { birthFailureOnPage } from "iterate/lib";
 import { mindAddressAsTyped, mindApiUrlOf, mindMcpNameOf, mindMcpUrlOf } from "iterate/mind-api";
 import {
   domainOfOwnerEmailPattern,
+  GadgetStorage,
   Hostname,
   MindConfig,
   OwnerEmailPattern,
@@ -3138,6 +3139,13 @@ export async function deployMind(input: DeployInput) {
         );
     const unfinished = earlier?.mind;
     const mind = deployed || unfinished;
+    if (mind?.topology === "full-cloudflare") {
+      const inventory = v.safeParse(GadgetStorage, mind.deployConfig?.gadgetStorage);
+      if (!inventory.success || inventory.output.mindId !== mind.mindId)
+        throw new Error(
+          "This mind needs its verified gadgetStorage inventory in the stack config before redeploying.",
+        );
+    }
     const primaryOwner = mind ? input.owner : await newOwner();
     const extraOwners =
       !mind && !input.owner && interactive() && primaryOwner
@@ -3391,7 +3399,12 @@ export async function deployMind(input: DeployInput) {
     // and this run signs nothing.
     const mindId =
       config.mindId || (await identityOfNewMind(controlPlaneHostname, Boolean(earlier?.leftover)));
-    const deployedConfig = { ...config, mindId };
+    // Only a new namespace is known empty. Redeploys must carry the verified inventory.
+    const deployedConfig = {
+      ...config,
+      mindId,
+      ...(!mind && { gadgetStorage: { mindId, paths: [] } }),
+    };
     writeFileSync(configFile, `${JSON.stringify(deployedConfig, null, 2)}\n`);
     access = await renewed();
     // HTTP/3 on and 0-RTT off on each zone of the mind (./zone-protocols.ts): read at every run,

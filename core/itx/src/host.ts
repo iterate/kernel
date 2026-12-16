@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import type { StreamEventInput } from "iterate/stream/processor";
 import { codedError } from "iterate/lib";
 import { reachableContext } from "./context-stub.ts";
-import { DurableObjectNameCodec } from "./context/paths.ts";
+import { bindGadgetStorage, DurableObjectNameCodec } from "./context/paths.ts";
 import type { MemberOfRequest } from "./caller.ts";
 import type { BuildBuiltInsDeps, BuiltInScope } from "./context/built-ins.ts";
 import type { PrepareConfinedWorkerOptions } from "./context/worker-loader.ts";
@@ -12,6 +12,7 @@ import type { ReachableContext } from "./stream/stream.ts";
 export interface ItxHost {
   mindSlug?: string;
   mindId?: string;
+  gadgetStorage?: import("iterate/mind-config").GadgetStorage;
   birthEvents?(path: string): readonly StreamEventInput[];
   wakeEvents?(path: string): readonly StreamEventInput[];
   signingSecret?(): Promise<string>;
@@ -62,6 +63,7 @@ let definedHost: ItxHost | undefined;
 
 export function defineItxHost(host: ItxHost): void {
   if (definedHost) throw new Error("defineItxHost: this Worker already defined its host");
+  bindGadgetStorage(host);
   definedHost = host;
 }
 

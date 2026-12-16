@@ -168,8 +168,12 @@ function isRpcStubPagerAttach(request: Request, fromLoadedCode: boolean): boolea
   return !fromLoadedCode && request.headers.has(RPC_STUB_PAGER_WEBSOCKET_HEADER);
 }
 
-function iterateContextAddressOf(ctx: DurableObjectState) {
-  if (ctx.id.name) return DurableObjectNameCodec.parse(ctx.id.name);
+export function iterateContextAddressOf(ctx: DurableObjectState) {
+  if (ctx.id.name) {
+    const address = DurableObjectNameCodec.parse(ctx.id.name);
+    // An inventory entry can only reopen a born object, never create old storage.
+    if (address.name === address.path) return address;
+  }
   let body: string | undefined;
   try {
     body = ctx.storage.sql
@@ -180,12 +184,16 @@ function iterateContextAddressOf(ctx: DurableObjectState) {
     ? (JSON.parse(body) as { type?: string; payload?: { path?: string } })
     : undefined;
   if (born?.type !== "events.iterate.com/itx/created" || !born.payload?.path) {
+    if (ctx.id.name) throw new Error("Missing inventoried gadget context");
     const message =
       "IterateContextDurableObject must be addressed by name (reach it via getByName); by id, only a context that was born answers.";
     console.info({ event: "context.unborn-by-id", message });
     throw new Error(message);
   }
-  return DurableObjectNameCodec.address(storedContextPath(born.payload.path));
+  const address = DurableObjectNameCodec.address(storedContextPath(born.payload.path));
+  if (ctx.id.name ? address.name !== ctx.id.name : !contexts().idFromName(address.name).equals(ctx.id))
+    throw new Error("Context storage identity mismatch");
+  return address;
 }
 
 export type AlarmTrace = {

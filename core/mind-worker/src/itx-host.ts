@@ -50,6 +50,9 @@ defineItxHost({
   get mindId() {
     return config().mindId;
   },
+  get gadgetStorage() {
+    return config().gadgetStorage;
+  },
   firstPartyFacets: {
     mind: {
       className: "MindFacet",

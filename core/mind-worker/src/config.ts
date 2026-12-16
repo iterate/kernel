@@ -1,5 +1,5 @@
 import { redacted } from "iterate/app-config";
-import { mindConfigOf } from "iterate/mind-config";
+import { GadgetStorage, mindConfigOf } from "iterate/mind-config";
 import * as v from "valibot";
 
 export const RepoPath = v.pipe(v.string(), v.regex(/^\/repos\/[a-z0-9][a-z0-9-]*$/, "a repo path: /repos/<name>"));
@@ -20,6 +20,7 @@ export const ContextFacetConfig = v.object({
 export type ContextFacetConfig = v.InferOutput<typeof ContextFacetConfig>;
 
 const own = {
+  gadgetStorage: GadgetStorage,
   signingKey: redacted(v.pipe(v.string(), v.minLength(1))),
   ...MindRepos.entries,
   reposRemote: v.pipe(v.string(), v.url()),

@@ -2,6 +2,7 @@ import * as v from "valibot";
 import type { ContextListing, ContextListOptions } from "iterate/api";
 import type { AwakeContextState } from "./awake.ts";
 import { activeContextActivities, ContextActivity } from "./context-activity-stack.ts";
+import { DurableObjectNameCodec } from "./paths.ts";
 import { migrateSummary } from "./gadget-schema.ts";
 import { ContextSummary } from "./context-summary.ts";
 
@@ -64,6 +65,10 @@ export class ContextCatalog {
     this.#sql.exec(
       "CREATE INDEX IF NOT EXISTS context_catalog_active_at ON context_catalog (active_at DESC)",
     );
+    // Refuse a partial inventory before changing any keys.
+    for (const { path } of this.#sql.exec<{ path: string }>(
+      "SELECT path FROM context_catalog WHERE path = '/devices' OR path GLOB '/devices/*'",
+    )) DurableObjectNameCodec.parse(path);
     // Move the catalog index only. A conflicting key aborts the whole
     // statement. Never replace one context with another or replay events.
     this.#sql.exec(

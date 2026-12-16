@@ -549,6 +549,7 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
             // where its repos are in Artifacts, the remote of each but its own name
             reposRemote: `https://${accountId}.artifacts.cloudflare.net/git/${names.repos}/`,
             entry: config.entry,
+            gadgetStorage: config.gadgetStorage,
             ...(config.contextFacets && { contextFacets: config.contextFacets }),
             kernel: kernelCommit(),
           }),
