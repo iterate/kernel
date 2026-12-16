@@ -269,7 +269,9 @@ export class SandboxContainer extends DurableObject {
     });
     try {
       await container.setInactivityTimeout(INACTIVITY_BACKSTOP_MS);
-      await this.#untilAnswering();
+      // exec waits through startup. A failed probe should surface the original error.
+      const probe = await container.exec(["true"], { signal: AbortSignal.timeout(90_000) });
+      if ((await probe.exitCode) !== 0) throw new Error("container startup probe failed");
     } catch (error) {
       const why = await this.#whyStopped();
       await container.destroy("start failed").catch(() => undefined);
@@ -300,23 +302,6 @@ export class SandboxContainer extends DurableObject {
     const egress = SandboxEgress({ props: { iterateContextName: this.ctx.id.name } });
     await this.#container.interceptAllOutboundHttp(egress);
     await this.#container.interceptOutboundHttps("*", egress);
-  }
-
-  async #untilAnswering(): Promise<void> {
-    const container = this.#container;
-    const deadline = Date.now() + 90_000;
-    for (let lastError: unknown; ; ) {
-      try {
-        if ((await (await container.exec(["true"])).exitCode) === 0) return;
-      } catch (error) {
-        lastError = error;
-      }
-      if (Date.now() > deadline || !container.running)
-        throw new Error(
-          `the container did not come up: ${lastError instanceof Error ? lastError.message : "no answer"}`,
-        );
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
   }
 
   invoke(steps: Steps): Promise<unknown> {
