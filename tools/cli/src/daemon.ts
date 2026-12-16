@@ -25,7 +25,7 @@ import { withTimeout } from "iterate/lib";
 import { WebSocketServer } from "ws";
 import type { Supervisor } from "./supervisor.ts";
 import type { MindConnection, MindItx } from "./node.ts";
-import { Computer, computerTypes } from "./computer.ts";
+import { Computer } from "./computer.ts";
 import { withFileLock, writePrivateJson } from "./config.ts";
 import { DAEMON_FILE, type DaemonFile, readDaemonFile, runningDaemon } from "./daemon-client.ts";
 
@@ -239,8 +239,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
       name,
       context: "/",
       device: true,
-      description: target.describe(),
-      typescript: computerTypes,
+      ...target.describe(),
       target: new RpcStub(target),
       client: owner,
       handles: new Map(),

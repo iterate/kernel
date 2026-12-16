@@ -22,7 +22,10 @@ export function computerName(directory: string, address: string) {
 
 export class Computer extends RpcTarget {
   describe() {
-    return "Connected Iterate CLI daemon. health() reports the platform and connection only.";
+    return {
+      description: "Connected Iterate CLI daemon. health() reports the platform and connection only.",
+      typescript: computerTypes,
+    };
   }
 
   health() {
@@ -31,6 +34,6 @@ export class Computer extends RpcTarget {
 }
 
 export const computerTypes = `interface Actor {
-  describe(): Promise<string>;
+  describe(): Promise<{ description: string; typescript: string }>;
   health(): Promise<{ board: "cli"; mounted: true; platform: string }>;
 }`;

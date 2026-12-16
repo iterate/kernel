@@ -52,12 +52,18 @@ beforeEach(async () => {
       }
       async provide(
         name: string,
-        target: { ping(): Promise<string | Response>; describe(): Promise<string>; health(): Promise<unknown> },
-        options?: { typescript?: string; device?: boolean },
+        target: {
+          ping(): Promise<string | Response>;
+          describe(): Promise<{ description: string; typescript: string }>;
+          health(): Promise<unknown>;
+        },
+        options?: { description?: string; typescript?: string; device?: boolean },
       ) {
         if (options?.typescript) contracts.push(options.typescript);
         if (options?.device) {
-          observed.push(`${this.path} ${name} ${await target.describe()} ${JSON.stringify(await target.health())}`);
+          const contract = await target.describe();
+          expect(contract).toEqual({ description: options.description, typescript: options.typescript });
+          observed.push(`${this.path} ${name} ${contract.description} ${JSON.stringify(await target.health())}`);
           return new (class extends RpcTarget {})();
         }
         const reply = await target.ping();
