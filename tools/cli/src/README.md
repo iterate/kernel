@@ -281,7 +281,9 @@ contexts under `/gadgets/live` before proceeding. A catalog listing alone can mi
 objects. An omitted name can split its history.
 
 Use `--gadget-storage <file>` on both the plan and the first deploy, with the same reviewed
-local JSON file containing only `{"mindId":"<the mind's ID>","paths":["/devices/example"]}`.
+private JSON file containing only `mindId` and the complete array of original storage names in `paths`.
+Use `scripts/gadget-migration.mjs` from the matching Gadgets source to preflight and export it.
+The mind itself does not need to install Gadgets.
 Use `"paths":[]` only after verifying the absence of old gadget storage. Keep the file private.
 Once deployed, omit the flag. Subsequent plans and deploys retain the inventory unchanged.
 
