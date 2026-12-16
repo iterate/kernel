@@ -1044,8 +1044,14 @@ export class FacetHost {
     replacing?: { generation: FacetGeneration; live: boolean },
   ): Promise<Activation> {
     const swappingAt = Date.now();
+    let queuedMs = -1;
+    let openMs = -1;
+    let restoreMs = -1;
+    let openTimedOut = false;
+    let restored = false;
     const started = await ruleSnapshots.withInputLock(this.#deps.ctx, this.#deps.metrics, () =>
       this.#betweenStopsAndStarts(async () => {
+        queuedMs = Date.now() - swappingAt;
         if (this.#guards.get(name) !== guard) return false;
         if (this.#facetStartupMemoByName.get(name) !== memo) {
           if (replacing) this.#guards.delete(name);
@@ -1069,14 +1075,21 @@ export class FacetHost {
           guard.reviveOnOpen = true;
         } else this.#abortFacetIfRunning(name, "activate guarded facet");
         this.#guards.set(name, guard);
+        const openingAt = Date.now();
         try {
           const real = bind();
-          await withTimeout(real.openCapabilities!(), FACET_ACTIVATION_WATCHDOG_MS, "facet open");
+          await withTimeout(real.openCapabilities!(), FACET_ACTIVATION_WATCHDOG_MS, () => {
+            openTimedOut = true;
+            return "facet open";
+          });
+          openMs = Date.now() - openingAt;
           this.#guards.delete(name);
           this.#openedGenerations.add(real.generation);
           this.#loaderIdByName.set(name, loaderId);
           return true;
         } catch (error) {
+          const restoringAt = Date.now();
+          openMs = restoringAt - openingAt;
           this.#abortFacetIfRunning(name, "failed facet activation");
           guard.retryAt = Date.now() + RETRY_AFTER_MS.overloaded;
           try {
@@ -1085,9 +1098,11 @@ export class FacetHost {
               FACET_ACTIVATION_WATCHDOG_MS,
               "restore guard",
             );
+            restored = true;
           } catch (guardError) {
             reportIssue("iterate-context.guard", guardError, { name, path: this.#deps.path });
           }
+          restoreMs = Date.now() - restoringAt;
           reportIssue("iterate-context.activate", error, { name, path: this.#deps.path });
           return false;
         }
@@ -1098,7 +1113,20 @@ export class FacetHost {
     guard.opening = undefined;
     this.#deps.metrics(
       "facet.activation_ms",
-      [swappingAt - preparingAt, Date.now() - swappingAt, Number(started === true)],
+      // The swap includes any wait behind earlier activations. Keep the
+      // first three fields stable and report each phase on the same point.
+      [
+        swappingAt - preparingAt,
+        Date.now() - swappingAt,
+        Number(started === true),
+        preparingAt,
+        queuedMs,
+        openMs,
+        restoreMs,
+        Number(openTimedOut),
+        Number(restored),
+        Number(!!replacing),
+      ],
       name.slice(0, 100),
     );
     return started;
@@ -1242,7 +1270,7 @@ export class FacetHost {
             } catch (error) {
               this.#deps.metrics(
                 "facet.activation_ms",
-                [Date.now() - preparingAt, -1, 0],
+                [Date.now() - preparingAt, -1, 0, preparingAt, -1, -1, -1, 0, 0, Number(replace)],
                 name.slice(0, 100),
               );
               throw error;

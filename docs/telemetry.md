@@ -134,6 +134,31 @@ constructor is in none of them. Each facet's ms runs from the batch's start unti
 start answered: the starts run side by side. On 6 Dec 2026 `wakeMs` equalled `facetsMs` on every
 line; warm, p50 27 ms and p90 133 ms. The invocation's `cpuTimeMs` is the other half.
 
+**Replacing a stored child.** One synchronous `facet.activation_ms` point per activation
+separates the caller's preparation, time queued behind another open, the child open itself
+and any storage recovery. `blob2` is the parent path and `blob3` the child name. The original
+three fields are unchanged. Use `double4 > 0` to select points with the phase breakdown.
+
+| Column | Meaning |
+| --- | --- |
+| `double1` | Preparation in ms before requesting the parent input lock |
+| `double2` | Entire swap in ms, including the queue and recovery, or -1 if preparation failed |
+| `double3` | 1 when the real child opened |
+| `double4` | Start of preparation in Unix ms |
+| `double5` | Time in ms from requesting the lock to entry |
+| `double6` | Time in ms from binding the class through the open reply or failure |
+| `double7` | Time in ms to stop the failed child and restore the storage guard |
+| `double8` | 1 only if the open watchdog fired |
+| `double9` | 1 if the guard was restored after failure |
+| `double10` | 1 for a changed identity replacing a child without an existing guard |
+
+A phase that did not run takes -1 ms. A superseded publication or a new pin can skip
+the open without a failure. Use `double6 >= 0 AND double3 = 0` for failed binds or opens.
+The interval in `double2` already includes `double5` through `double7`. Sibling intervals can
+overlap. The `prepared` flag on `worker-loader.getCode` spans and `worker-loader.built` lines
+distinguishes the prepared swap from a lazy load. A hit in the Worker Loader cache may
+produce neither a span nor a log line.
+
 ### Connected clients
 
 Each authenticated `/api` WebSocket gets a fresh connection ID. A browser,

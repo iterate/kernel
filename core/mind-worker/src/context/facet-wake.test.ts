@@ -291,7 +291,11 @@ test.each([
           { found: 40, version: 2 },
           { found: 40, version: 2 },
         ],
-        metric: ["facet.activation_ms", [expect.any(Number), expect.any(Number), 1], "app"],
+        metric: [
+          "facet.activation_ms",
+          [expect.any(Number), expect.any(Number), 1, expect.any(Number), expect.any(Number), expect.any(Number), -1, 0, 0, 0],
+          "app",
+        ],
       });
       expect(result.refusalMs).toBeLessThan(2_000);
     } finally {

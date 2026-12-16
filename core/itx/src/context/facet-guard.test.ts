@@ -391,16 +391,22 @@ test("the root keeps its normal startup path", async () => {
 });
 
 test("a hung open is bounded, leaves storage guarded and cools down all callers", async () => {
-  const app = setup();
+  const app = setup(false, "/agents/test", () => {
+    if (vi.isFakeTimers()) vi.advanceTimersByTime(325);
+  });
   await app.host.startFacetsTheLastIncarnationRan();
   app.hangOpen();
   vi.useFakeTimers();
   try {
+    const start = Date.now();
     const reads = Promise.allSettled([app.read(), app.read()]);
-    await vi.advanceTimersByTimeAsync(2_001);
+    await vi.advanceTimersByTimeAsync(2_326);
     for (const result of await reads)
       expect(result).toMatchObject({ status: "rejected", reason: { code: "UNAVAILABLE" } });
     expect(app.locked()).toBe(false);
+    expect(app.metrics).toEqual([
+      ["facet.activation_ms", [0, 2_325, 0, start, 325, 2_000, 0, 1, 1, 0], "app"],
+    ]);
     await expect(app.read()).rejects.toMatchObject({ code: "UNAVAILABLE" });
     expect(app.calls.filter((entry) => entry.startsWith("open"))).toHaveLength(1);
     expect(app.calls.at(-1)).toBe("ping guard");
@@ -430,7 +436,9 @@ test("a recorded identity without a ran marker never retries a rejected source u
   await expect(app.read()).rejects.toThrow("missing import");
   expect(app.kv.get("facet:app:loader-id")).toBe("old");
   expect(app.calls).toEqual(["produce"]);
-  expect(app.metrics).toEqual([["facet.activation_ms", [expect.any(Number), -1, 0], "app"]]);
+  expect(app.metrics).toEqual([
+    ["facet.activation_ms", [expect.any(Number), -1, 0, expect.any(Number), -1, -1, -1, 0, 0, 1], "app"],
+  ]);
   app.producer(async () => {});
   expect(await app.read()).toBe("prepared");
   expect(app.kv.get("facet:app:loader-id")).toBe("new");
