@@ -17,6 +17,7 @@ import {
   mindHostResourceOf,
   mindOfToken,
   oauthHelpers,
+  sessionsByClientOf,
   TOKEN_ENDPOINT,
   tokenEndpointResponse,
 } from "./oauth.ts";
@@ -263,6 +264,7 @@ async function exchanged(
   /** The token endpoint that takes the code: the stack's own, or another server's on its store. */
   tokenEndpoint: (request: Request) => Promise<Response> = (request) =>
     tokenEndpointResponse(stack, request, ctx),
+  metadata: Record<string, string> = { clientName: "a client" },
 ) {
   const hostResource = resource === API ? null : resource;
   const helpers = oauthHelpers(stack, hostResource);
@@ -288,7 +290,7 @@ async function exchanged(
   const { redirectTo } = await helpers.completeAuthorization({
     request,
     userId: props.userId,
-    metadata: { clientName: "a client" },
+    metadata,
     scope: request.scope,
     revokeExistingGrants: false,
     props,
@@ -733,6 +735,42 @@ test("iOS metadata and return are served on this issuer alone, with a fixed app 
 });
 
 const gadgetHost = "https://gadgets.example.com";
+test("only a stored gadget grant with a local retired logo can use its confirmed model photo", async () => {
+  const stack = stackOf();
+  const oldLogo = gadgetHost + "/device-images/previous.png";
+  const current = { id: "voice-unit", name: "Voice", target: "voice", image: "/gadget-images/current.jpg" };
+  const get = vi.fn(async () => Response.json({ version: 1, gadgets: [current] }));
+  vi.stubGlobal("fetch", get);
+  try {
+    for (const [kind, logoUri, fields, accepted] of [
+      ["app", oldLogo, { deviceModel: "voice" }, false],
+      ["gadget", "https://other.example.com/device-images/previous.png", { deviceModel: "voice" }, false],
+      ["gadget", gadgetHost + ".foreign.example/device-images/previous.png", { deviceModel: "voice" }, false],
+      ["gadget", oldLogo + "?tag=private", { deviceModel: "voice" }, false],
+      ["gadget", oldLogo, { gadgetModel: "voice" }, false],
+      ["gadget", oldLogo, {}, false],
+      ["gadget", oldLogo, { deviceModel: "unknown" }, false],
+      ["gadget", oldLogo, { deviceModel: "voice" }, true],
+    ] as const) {
+      const { clientId } = await exchanged(stack, API, owner, kind, undefined, {
+        clientName: "Voice", logoUri, ...fields,
+      });
+      const clients = await sessionsByClientOf(stack, owner.userId, "all");
+      const client = clients.find((row) => row.clientId === clientId)!;
+      expect(client.gadget).toBe(kind === "gadget");
+      expect(client.gadgetPhoto).toEqual(
+        accepted ? { origin: gadgetHost, href: gadgetHost + current.image } : undefined,
+      );
+      if (accepted) expect(client.logoUri).toBeUndefined();
+    }
+    expect(get).toHaveBeenCalledExactlyOnceWith(
+      gadgetHost + "/gadgets/catalog.json", expect.objectContaining({ redirect: "manual" }),
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 const setupId = "abcd1234-1111-4111-8111-111111111111.json";
 const oldSetup = gadgetHost + "/devices/voice/clients/" + setupId;
 const oldCode = "https://gadgets.iterate.com/device-code/clients/example.com.json";

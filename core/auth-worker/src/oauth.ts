@@ -1,4 +1,4 @@
-import { gadgetPhotos, type GadgetPhoto } from "./gadget/catalog.ts";
+import { gadgetOrigin, gadgetPhotos, type GadgetPhoto } from "./gadget/catalog.ts";
 import {
   GrantType,
   OAuthAuthorizationServer,
@@ -611,6 +611,7 @@ export async function endAccess(
 async function signInsOf(env: Env, userId: string, reach: Reach): Promise<SignIn[]> {
   const helpers = oauthHelpers(env);
   const signIns: SignIn[] = [];
+  const origin = gadgetOrigin(env);
   let cursor: string | undefined;
   do {
     const page = await helpers.listUserGrants(userId, { cursor });
@@ -621,6 +622,13 @@ async function signInsOf(env: Env, userId: string, reach: Reach): Promise<SignIn
       const renewedAt = grant.expiresAt && grant.expiresAt - SESSION_IDLE_SECONDS;
       const renews =
         !metadata?.until && !!renewedAt && renewedAt >= grant.createdAt - 60;
+      const gadget = grant.redirectUri === `${issuerOf(env)}${GADGET_CALLBACK_PATH}`;
+      // On old grants the issuer recorded deviceModel for the matching client.
+      // Ignore its retired local URL and resolve that target in today's catalogue.
+      const retiredPhoto =
+        gadget && metadata?.deviceModel && metadata.gadgetModel === undefined &&
+        origin && metadata.logoUri?.startsWith(origin + "/") &&
+        /^\/device-images\/[a-z0-9_-]{1,90}\.(?:jpg|png|webp)$/.test(metadata.logoUri.slice(origin.length));
       signIns.push({
         id: grant.id,
         userId,
@@ -635,9 +643,9 @@ async function signInsOf(env: Env, userId: string, reach: Reach): Promise<SignIn
         goesTo: URL.canParse(grant.redirectUri || "")
           ? new URL(grant.redirectUri!).host
           : undefined,
-        gadget: grant.redirectUri === `${issuerOf(env)}${GADGET_CALLBACK_PATH}`,
+        gadget,
         scopes: grant.scope,
-        logoUri: metadata?.logoUri,
+        logoUri: retiredPhoto ? undefined : metadata?.logoUri,
         gadgetModel: metadata?.gadgetModel ?? metadata?.deviceModel,
         // as the library says it on the consent page: a client ID that is a document or origin on a domain
         clientDomain: /^https:\/\/[^/]+\/./.test(grant.clientId)
