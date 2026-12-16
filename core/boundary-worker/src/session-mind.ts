@@ -36,14 +36,14 @@ export class SessionMind extends RpcTarget {
   readonly #fetchInMind: FetchInMind;
   readonly #mode: SessionMindMode;
   readonly #ownsStub: boolean;
-  readonly #lent?: (key: string, device: boolean) => void;
+  readonly #lent?: (key: string, gadget: boolean) => void;
 
   constructor(
     mind: MindApiStub,
     fetchInMind: FetchInMind,
     mode: SessionMindMode,
     ownsStub = false,
-    lent?: (key: string, device: boolean) => void,
+    lent?: (key: string, gadget: boolean) => void,
   ) {
     super();
     this.#mind = mind;
@@ -63,9 +63,10 @@ export class SessionMind extends RpcTarget {
     );
     // An unaccepted lend or a subcontext cannot name the root connection.
     if (!this.#lent) return answer;
-    const device = (options as { device?: unknown } | undefined)?.device === true;
+    const metadata = options as { gadget?: unknown } | undefined;
+    const gadget = typeof metadata?.gadget === "string";
     return Promise.resolve(answer).then((result) => {
-      this.#lent?.(canonicalItxExpressionPrefix(match), device);
+      this.#lent?.(canonicalItxExpressionPrefix(match), gadget);
       return result;
     });
   }

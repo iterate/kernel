@@ -186,3 +186,29 @@ test("historical subscription-configured events with legacy persons fields still
   expect(s1.subscriptions.frame?.hostedFacet?.name).toBe("frame");
   expect("persons" in (s1.subscriptions.frame ?? {})).toBe(false);
 });
+
+test("a scoped gadget stamps its authenticated grant and kind on the root pager alone", async () => {
+  const attachments: unknown[] = [];
+  const namespace = {
+    getByName: () => ({
+      fetch: async (_url: string, init: { headers: Record<string, string> }) => {
+        attachments.push(JSON.parse(decodeURIComponent(init.headers[RPC_STUB_PAGER_WEBSOCKET_HEADER]!)));
+        return Response.json({ message: "no pager in a unit test" }, { status: 503 });
+      },
+    }),
+  } as unknown as IterateContextNamespace;
+  const scope = new IterateContextRpcTarget(namespace, DurableObjectNameCodec.address("/"),
+    new SessionTeardown(), () => {}, { principal: { actor: "bridge-sample" }, grant: "key:sample" });
+  const target = { dup() { return this; } };
+  const metadata = { onlyFromItself: true, gadget: "mac", typescript: "interface Actor {}" } as const;
+  await expect(scope.provide("itx.sample.mac", target, { gadget: "Bad kind" })).rejects.toThrow("lowercase");
+  await expect(scope.cd("/other").provide("itx.sample.mac", target, metadata)).rejects.toThrow("root");
+  await expect(scope.provide("itx.sample.mac", target, metadata)).rejects.toThrow("no pager");
+  expect(attachments).toEqual([expect.objectContaining({
+    rpcStubKey: "itx.sample.mac", gadget: "mac", onlyFrom: "key:sample",
+    lenderStamp: { principal: null, grant: "key:sample" },
+    appendEvents: [expect.objectContaining({
+      payload: expect.objectContaining({ lentBy: "key:sample", typescript: metadata.typescript }),
+    })],
+  })]);
+});

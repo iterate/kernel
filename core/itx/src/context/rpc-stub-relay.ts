@@ -237,7 +237,7 @@ export async function lendRpcStubOverPager(
   onlyFrom?: string,
   through?: ThroughHolder,
   sessionPeer?: () => SessionPeer | undefined,
-  device?: true,
+  gadget?: string,
 ): Promise<{
   dispose(): void;
   drop(): void;
@@ -262,7 +262,8 @@ export async function lendRpcStubOverPager(
             redial,
             onlyFrom,
             lenderStamp,
-            device,
+            device: gadget ? true : undefined,
+            gadget,
           } satisfies RpcStubPagerAttachRequest),
         ),
       },

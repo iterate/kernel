@@ -1,6 +1,6 @@
 // One authenticated /api WebSocket. Measure completed application frames
 // at the boundary, where browser and native clients have the same semantics.
-import { deviceOfLend, ITX_SILENCE } from "iterate/lib";
+import { gadgetOfLend, ITX_SILENCE } from "iterate/lib";
 import { metricPathIndex, type MetricPoint, type MindTarget, type TelemetryService } from "iterate/workers";
 
 const encode = new TextEncoder();
@@ -56,18 +56,18 @@ export class ApiLink {
     count(this.#down, frame);
   }
 
-  // One socket can lend several capabilities. Keep its first device as
+  // One socket can lend several capabilities. Keep its first gadget as
   // its name. Count the bytes just once across all of its lends.
-  lent(key: string, device: boolean) {
-    if (this.#path !== "/" || (this.#name && !device)) return;
+  lent(key: string, gadget: boolean) {
+    if (this.#path !== "/" || (this.#name && !gadget)) return;
     // A prefix that includes literal arguments must never leave the session.
     if (key.length > 192) return;
-    const path = deviceOfLend("/", key);
+    const path = gadgetOfLend("/", key);
     // Root clients spell board slugs with underscores. They can label a
     // connection without qualifying as a /devices/ context.
-    if (!path && (device || !/^itx\.clients\.[a-zA-Z]\w*$/.test(key))) return;
+    if (!path && (gadget || !/^itx\.clients\.[a-zA-Z]\w*$/.test(key))) return;
     this.#name = key;
-    if (device && path) this.#path = path;
+    if (gadget && path) this.#path = path;
   }
 
   activity() {

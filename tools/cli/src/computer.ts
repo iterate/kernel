@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { RpcTarget } from "capnweb";
 import * as v from "valibot";
 import { writePrivateJson } from "./config.ts";
+import { gadgetPorts } from "./gadget-ports.ts";
 import { rpcTargetOf } from "./provide.ts";
 
 const names = v.record(v.string(), v.pipe(v.string(), v.regex(/^computer[0-9a-f]{16}$/)));
@@ -45,15 +46,59 @@ export const computerTypes = `interface Actor {
 // A trusted local module supplies only this mind's opted-in gadget methods.
 // Never pass it the authenticated root, or take its location from a remote call.
 type Local = { health(): unknown };
-type Handle = Local & Record<string, unknown> & { close(): unknown };
-type Provider = Local & { retain(): Promise<{ device: Handle } | { error: string }> };
-const status = v.object({
+type Port = (typeof gadgetPorts)[number];
+type Handle = Local & Record<string, unknown> & { close(): unknown; signal?: AbortSignal };
+type Provider = Local & { retain(input: { ports: Port[] }): Promise<{ gadget: Handle } | { error: string }> };
+const selection = v.object({
+  ports: v.pipe(v.array(v.picklist(gadgetPorts)), v.minLength(1), v.maxLength(gadgetPorts.length)),
+});
+const size = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
+const limits = {
+  lights: v.object({
+    kind: v.picklist(["mono-green", "backlight", "ring"]),
+    color: v.boolean(),
+    mask: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
+  }),
+  audio: v.object({ format: v.literal("pcm_s16le"), rate: v.literal(48000), channels: v.literal(1), maxBytes: size }),
+  ble: v.object({ pairing: v.literal("catalog"), approval: v.literal("system") }),
+  wifi: v.object({
+    pairing: v.literal("hotspot"),
+    transports: v.array(v.picklist(["tcp", "udp", "http"])),
+    encodings: v.array(v.picklist(["json", "form"])),
+  }),
+  setup: v.object({
+    open: v.literal(true),
+    foreground: v.literal(true),
+    deviceWiFi: v.boolean(),
+    bluetooth: v.optional(v.literal("catalog")),
+    sessionSeconds: size,
+  }),
+  fetch: v.object({ maxBytes: size }),
+  udp: v.object({ maxBytes: size, maxSockets: size }),
+  tcp: v.object({ maxBytes: size, tls: v.boolean() }),
+  http: v.object({
+    fetch: v.literal(true),
+    methods: v.pipe(v.array(v.picklist(["GET", "POST"])), v.maxLength(2)),
+    maxBytes: size,
+    maxResponseBytes: size,
+    bonjour: v.optional(v.pipe(v.array(v.pipe(v.string(), v.maxLength(80))), v.maxLength(32))),
+  }),
+};
+const status = v.looseObject({
   mounted: v.literal(true),
   capabilities: v.pipe(v.array(v.string()), v.maxLength(32)),
 });
-const ports = new Set([
-  "lights", "screen", "setup", "ble", "wifi", "audio", "fetch", "tcp", "udp", "http", "diagnostics",
-]);
+
+function project(raw: unknown, ports: readonly Port[] = gadgetPorts) {
+  const local = v.parse(status, raw);
+  const capabilities = ports.filter((key) => local.capabilities.includes(key));
+  const metadata: Record<string, unknown> = {};
+  for (const key of capabilities) {
+    if (Object.hasOwn(limits, key) && local[key] !== undefined)
+      metadata[key] = v.parse(limits[key as keyof typeof limits], local[key]);
+  }
+  return { ...presence, capabilities, ...metadata };
+}
 
 export function createComputer(mind: string, path?: string, log: (line: string) => void = () => {}) {
   if (!path) return { target: new Computer() };
@@ -74,10 +119,10 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
     override describe() {
       return {
         description: "Connected Iterate CLI daemon. Use health() to see locally granted capabilities.",
-        typescript: `interface Actor {
+        typescript: `type Provider = import("@repos/gadgets/api/gadget.mjs").CustomProvider;
+interface Actor extends Provider {
   describe(): Promise<{ description: string; typescript: string }>;
-  health(): Promise<{ board: "cli"; mounted: true; platform: string; capabilities: string[] }>;
-  retain(): ReturnType<import("@repos/gadgets/devices/gadget.mjs").CustomProvider["retain"]>;
+  health(): Promise<import("@repos/gadgets/api/gadget.mjs").GadgetStatus & { board: "cli"; mounted: true; platform: string }>;
 }`,
       };
     }
@@ -85,58 +130,79 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
       check();
       const local = await provider;
       check();
-      const current = local && v.parse(status, await local.health());
+      const current = local ? project(await local.health()) : { ...presence, capabilities: [] };
       check();
-      return { ...presence, capabilities: current?.capabilities.filter((k) => ports.has(k)) ?? [] };
+      return current;
     }
-    async retain() {
-      let initial = (await this.health()).capabilities;
+    async retain(input: unknown) {
+      const selected = v.safeParse(selection, input);
+      if (!selected.success) return { error: "closed" };
+      const { ports } = selected.output;
       const local = await provider;
+      if (!local || new Set(ports).size !== ports.length) return { error: "closed" };
+      const initial = await this.health();
       check();
-      if (!local || !initial.length) return { error: "closed" };
-      const result = await local.retain();
-      if (!("device" in result)) return { error: "closed" };
-      const device = result.device;
+      if (!ports.every((key) => initial.capabilities.includes(key))) return { error: "closed" };
+      const result = await local.retain({ ports: [...ports] });
+      if (!("gadget" in result)) return { error: "closed" };
+      const { gadget } = result;
+      const lifetime = new AbortController();
       const close = async () => {
-        if (handles.delete(close)) await device.close();
+        if (!handles.delete(close)) return;
+        lifetime.abort();
+        gadget.signal?.removeEventListener("abort", dispose);
+        await gadget.close();
       };
+      const dispose = () => void close().catch(() => {});
       handles.add(close);
       const active = () => {
         check();
-        if (!handles.has(close)) throw Error("Computer handle closed");
+        if (lifetime.signal.aborted || gadget.signal?.aborted) throw Error("Computer handle closed");
       };
       const health = async () => {
         active();
         const current = await this.health();
         active();
-        const retained = v.parse(status, await device.health());
+        const retained = project(await gadget.health(), ports);
         active();
-        initial = initial.filter((k) => current.capabilities.includes(k) && retained.capabilities.includes(k));
-        if (!initial.length) await close();
-        return { ...presence, capabilities: [...initial] };
+        if (!ports.every((key) => current.capabilities.includes(key) && retained.capabilities.includes(key))) {
+          dispose();
+          throw Error("Computer capability revoked");
+        }
+        return retained;
       };
       try {
-        const methods: Record<string, unknown> = {
-          health,
-          close,
-          describe: () => typeof device.describe === "function" ? device.describe() : this.describe(),
-        };
-        const grant = await health();
-        if (!grant.capabilities.length) return { error: "closed" };
-        for (const key of grant.capabilities) {
-          const port = device[key];
+        gadget.signal?.addEventListener("abort", dispose, { once: true });
+        const methods: Record<string, unknown> = { health, close };
+        await health();
+        active();
+        for (const key of ports) {
+          const port = gadget[key];
           if (!port) throw Error(`Missing computer capability ${key}`);
-          methods[key] = typeof port === "function" ? port.bind(device) : port;
+          methods[key] = typeof port === "function" ? port.bind(gadget) : port;
         }
-        const target = rpcTargetOf(methods, async key => {
-          if (key === "close" || key === "health") return;
-          const live = await health();
+        const target = rpcTargetOf(methods, async (key, call) => {
+          if (key === "close") return close();
           active();
-          if (key !== "describe" && !live.capabilities.includes(key))
-            throw Error("Computer capability revoked");
+          const stopped = Promise.withResolvers<never>();
+          const stop = () => stopped.reject(Error("Computer handle closed"));
+          lifetime.signal.addEventListener("abort", stop, { once: true });
+          try {
+            const run = async () => {
+              // A local provider with immediate revocation needs no health round trip per packet.
+              if (!gadget.signal && key !== "health") await health();
+              active();
+              const answer = await call();
+              active();
+              return answer;
+            };
+            return await Promise.race([run(), stopped.promise]);
+          } finally {
+            lifetime.signal.removeEventListener("abort", stop);
+          }
         });
-        Object.defineProperty(target, Symbol.dispose, { value: () => void close().catch(() => {}) });
-        return { device: target };
+        Object.defineProperty(target, Symbol.dispose, { value: dispose });
+        return { gadget: target };
       } catch (error) {
         await close();
         throw error;

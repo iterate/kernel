@@ -63,7 +63,8 @@ import {
   RPC_STUB_PAGER_KEEPALIVE_RESPONSE,
   RPC_STUB_PAGER_WEBSOCKET_HEADER,
   type BorrowedRpcStub,
-  deviceOfLend,
+  type GadgetRegistration,
+  gadgetOfLend,
   LEND_CONNECTED,
   LEND_ENDED,
   type LendEndReason,
@@ -247,8 +248,14 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   readonly #rpcStubs = new RpcStubDirectory({
     rpcStubFetch: this.#rpcStubFetch,
     ctx: this.ctx,
-    deviceRegistration: (key) => this.ctx.storage.kv.get<string>(`lend-device:${key}`),
-    appendEvents: (events, { rpcStubKey, registration, redial, onlyFrom, lenderStamp, device }) => {
+    ruleFor: (key) => this.#stream.coreReducedState.itxExpressionRewriteRules[key],
+    gadgetRegistration: (key) => {
+      // Older persisted lends can still redial but had no public registration to bind.
+      // Their next fresh provide writes both identities together.
+      const row = this.ctx.storage.kv.get<GadgetRegistration | string>(`lend-device:${key}`);
+      return typeof row === "string" ? { pager: row, registration: "" } : row;
+    },
+    appendEvents: (events, { rpcStubKey, registration, redial, onlyFrom, lenderStamp, device, gadget }) => {
       this.#attachWritesSnapshotRows = events.some((event) => SNAPSHOT_ROW_TYPES.has(event.type));
       const record = `rpc-stub-unset:${rpcStubKey}`;
       const ephemeralOnly = events.length > 0 && events.every((event) => event.ephemeral);
@@ -275,8 +282,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
           ),
       });
       if (redial) return;
-      if (device) return this.#sayLendConnected(rpcStubKey, registration, lenderStamp);
-      // A plain provide can also replace a device under the same name.
+      if (device) return this.#sayLendConnected(rpcStubKey, registration, lenderStamp, gadget);
+      // A plain provide can also replace a gadget under the same name.
       this.#sayLendEnded(rpcStubKey, "closed");
     },
     liveSubscriptionFor: (rpcStubKey) => {
@@ -303,36 +310,40 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       .catch(() => undefined);
   }
 
-  #sayLendConnected(rpcStubKey: string, registration: string, lenderStamp: LenderStamp | undefined) {
-    const device = deviceOfLend(this.#durableObjectAddress.path, rpcStubKey);
+  #sayLendConnected(rpcStubKey: string, pager: string, lenderStamp: LenderStamp | undefined, gadget?: string) {
+    const path = gadgetOfLend(this.#durableObjectAddress.path, rpcStubKey);
     const record = `lend-device:${rpcStubKey}`;
-    if (!device) return;
-    this.ctx.storage.kv.put(record, registration);
+    if (!path) return;
+    // A public correlation id must never authorize a private pager recovery.
+    const registration = crypto.randomUUID();
+    this.ctx.storage.kv.put(record, { pager, registration } satisfies GadgetRegistration);
     const { principal, grant } = lenderStamp || {};
-    return this.#sayLendFact(device, LEND_CONNECTED, {
+    return this.#sayLendFact(path, LEND_CONNECTED, {
       rpcStubKey,
+      registration,
+      ...(gadget && { gadget }),
       ...(principal && { actor: principal.actor }),
       ...(grant && { lentBy: grant }),
     });
   }
 
   #sayLendEnded(rpcStubKey: string, reason: LendEndReason): void {
-    const device = deviceOfLend(this.#durableObjectAddress.path, rpcStubKey);
+    const path = gadgetOfLend(this.#durableObjectAddress.path, rpcStubKey);
     const record = `lend-device:${rpcStubKey}`;
-    if (!device || !this.ctx.storage.kv.get(record)) return;
+    if (!path || !this.ctx.storage.kv.get(record)) return;
     this.ctx.storage.kv.delete(record);
-    this.#sayLendFact(device, LEND_ENDED, { rpcStubKey, reason });
+    this.#sayLendFact(path, LEND_ENDED, { rpcStubKey, reason });
   }
 
   // Preserve order for one gadget without making a slow registration hold
   // up unrelated connections. The fresh pager waits for its own commit.
   readonly #lendFacts = new Map<string, Promise<boolean>>();
-  #sayLendFact(device: string, type: string, payload: Record<string, unknown>) {
+  #sayLendFact(path: string, type: string, payload: Record<string, unknown>) {
     const origin = this.#durableObjectAddress.path;
-    const previous = this.#lendFacts.get(device) ?? Promise.resolve(true);
+    const previous = this.#lendFacts.get(path) ?? Promise.resolve(true);
     const said = previous
       .then(() =>
-        this.#reach.contextOf(device).invoke(
+        this.#reach.contextOf(path).invoke(
           ["itx", "builtins", ["append", { type, payload, source: { origin } }]],
           [],
           { principal: null, platform: true },
@@ -341,13 +352,13 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       .then(
         () => true,
         (error: unknown) => {
-          console.error({ event: "context.lend-fact-failed", device, type, error: String(error) });
+          console.error({ event: "context.lend-fact-failed", path, type, error: String(error) });
           return false;
         },
       );
-    this.#lendFacts.set(device, said);
+    this.#lendFacts.set(path, said);
     this.ctx.waitUntil(said.then(() => {
-      if (this.#lendFacts.get(device) === said) this.#lendFacts.delete(device);
+      if (this.#lendFacts.get(path) === said) this.#lendFacts.delete(path);
     }));
     return said;
   }
@@ -575,6 +586,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       if (woken) this.#announceToAncestors(woken.source?.cause);
       this.#measureSize();
       const wake = !!woken && this.#firstWakeOfIncarnation();
+      if (events.some((event) => event.type === "events.iterate.com/itx/rewrite-rule-configured"))
+        this.#rpcStubs.endUnboundRegistrations();
       this.#unsetWhatNamesDeadRpcStubs(events, wake);
       this.#endLiveSubscriptionsWithNoRow(events, wake);
       if (
@@ -1041,6 +1054,11 @@ export class IterateContextDurableObject extends DurableObject<Env> {
             .invokeRpcStub(rpcStubKey, itxExpressionSteps, this.#caller)
             .finally(() => this.#residency.pinCallEnded());
         });
+      },
+      gadgets: async () => this.#rpcStubs.gadgets(),
+      bind: async (key, registration, ...more: unknown[]) => {
+        refuseMoreArguments("rpcStubs.bind(key, registration)", more);
+        return this.#rpcStubs.bind(key, registration, this.#caller, this.#residency);
       },
       list: () => this.#rpcStubs.listRpcStubKeys(),
       lend: (rpcStubKey, ...more: unknown[]) => {

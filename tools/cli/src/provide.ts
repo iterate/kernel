@@ -13,13 +13,16 @@ import { ProvideRefusal, type ProvideState } from "./provide-state.ts";
  *  exported, is the one line a model reads for the name. With `--key` the connection is the key's:
  *  `itx` lends and does nothing else, and `append` adds an event as the key (bridge-key.ts). */
 export type ProvidedFile = {
-  provide: (input: { itx: unknown; append?: BridgeAppend }) => unknown;
+  provide: (input: {
+    itx: unknown;
+    append?: BridgeAppend;
+    signal: AbortSignal;
+    rpcTargetOf: typeof rpcTargetOf;
+  }) => unknown;
+  gadget?: string;
   description?: string;
   /** Export interface Actor as text. Older providers can use an installed protocol. */
   typescript?: string;
-  /** `export const device = true`: the lend is a device's, whose start and end the mind says on
-   *  /devices/<name> (core-itx iterate-context.ts `provide`). */
-  device?: true;
 };
 
 type BridgeAppend = (
@@ -37,7 +40,7 @@ const NAME = /^[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z][a-zA-Z0-9]*)*$/;
 export async function importProvidedFile(file: string): Promise<ProvidedFile> {
   const path = resolve(file);
   if (!existsSync(path)) throw new Error(`No file ${path}.`);
-  let imported: { default?: unknown; description?: unknown; typescript?: unknown; device?: unknown };
+  let imported: { default?: unknown; description?: unknown; typescript?: unknown; gadget?: unknown };
   try {
     imported = await import(pathToFileURL(path).href);
   } catch (error) {
@@ -57,8 +60,10 @@ export async function importProvidedFile(file: string): Promise<ProvidedFile> {
       );
     throw error;
   }
-  if (imported.typescript !== undefined && (typeof imported.typescript !== "string" || !/\binterface\s+Actor\b/.test(imported.typescript)))
-    throw new Error(`${basename(path)}: export typescript as a string declaring interface Actor`);
+  if (imported.typescript !== undefined && (typeof imported.typescript !== "string" || imported.typescript.length > 16_384 || !/\binterface\s+Actor\b/.test(imported.typescript)))
+    throw new Error(`${basename(path)}: export typescript as a string declaring interface Actor in at most 16384 characters`);
+  if (imported.gadget !== undefined && (typeof imported.gadget !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(imported.gadget)))
+    throw new Error(`${basename(path)}: export gadget as a lowercase kind of 1 to 32 characters`);
   if (typeof imported.default !== "function")
     throw new Error(
       `${basename(path)} has no default export to provide: export default function ({ itx }) { return { someFunction() {} } }`,
@@ -68,7 +73,7 @@ export async function importProvidedFile(file: string): Promise<ProvidedFile> {
     provide: imported.default as ProvidedFile["provide"],
     description: typeof imported.description === "string" ? imported.description : undefined,
     ...(imported.typescript && { typescript: imported.typescript }),
-    ...(imported.device === true && { device: true }),
+    ...(imported.gadget && { gadget: imported.gadget }),
   };
 }
 
@@ -85,7 +90,7 @@ export function nameOfFile(file: string): string {
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   value instanceof Object && Object.getPrototypeOf(value) === Object.prototype;
 
-type Guard = (port: string) => Promise<void>;
+type Guard = (port: string, call: () => unknown) => unknown;
 
 /** THE LENT STUB: the functions of `provided` as the methods of one RpcTarget of THIS process's
  *  capnweb. capnweb lends only instances of its own `RpcTarget`, and in Node that is a class of each
@@ -130,7 +135,7 @@ function lend(object: Record<string, unknown>, guard?: Guard, port?: string): Rp
           // `member` is a function, checked above; `this` stays the provided object
           value: (...args: unknown[]) => {
             const call = () => (member as (...args: unknown[]) => unknown).apply(object, args);
-            return guard ? guard(port ?? name).then(call) : call();
+            return guard ? guard(port ?? name, call) : call();
           },
         });
       } else if (isPlainObject(member)) {
@@ -206,12 +211,27 @@ export async function runProvide(input: {
   const lendOver = async (connection: MindConnection, how: "first" | "again" | "renewed") => {
     const mind = connection.itx;
     const host = contextPath ? mind.cd(contextPath) : mind;
-    const target = rpcTargetOf(await input.file.provide({ itx: mind, append: input.append }));
-    const lend = await host.provide(match, target, {
-      ...(input.file.description && { description: input.file.description }),
-      ...(input.file.typescript && { typescript: input.file.typescript }),
-      ...(input.file.device && { device: true }),
+    const controller = new AbortController();
+    const { signal } = controller;
+    const cancel = () => controller.abort();
+    void connection.closed.then(cancel, cancel);
+    const lend = await (async () => {
+      const target = rpcTargetOf(await input.file.provide({ itx: mind, append: input.append, signal, rpcTargetOf }));
+      signal.throwIfAborted();
+      return await host.provide(match, target, {
+        ...(input.file.description && { description: input.file.description }),
+        ...(input.file.typescript && { typescript: input.file.typescript }),
+        ...(input.file.gadget && { gadget: input.file.gadget }),
+      });
+    })().catch((error: unknown) => {
+      cancel();
+      throw error;
     });
+    const lendEnded = lend.lendEnded().then(
+      (reason) => `its lend ended: the stub ${reason}`,
+      (error: unknown) => `its lend ended: ${messageOf(error)}`,
+    );
+    void lendEnded.then(cancel);
     if (how === "first") {
       // A session's root is `/` for a member, and a sandbox's own context for code in a sandbox:
       // the lend sits there, and the mind calls it through that context.
@@ -225,10 +245,6 @@ export async function runProvide(input: {
       console.error(`Reconnected: ${match} is live again.`);
       input.report?.({ state: "live", mind: connection.address, name: spelled, again: true });
     }
-    const lendEnded = lend.lendEnded().then(
-      (reason) => `its lend ended: the stub ${reason}`,
-      (error: unknown) => `its lend ended: ${messageOf(error)}`,
-    );
     const connectionClosed = connection.closed.then(
       ({ code, reason }) => `${code}: ${reason || "connection closed"}`,
     );
@@ -241,6 +257,7 @@ export async function runProvide(input: {
       endsAt: input.endsAt?.(),
       [Symbol.dispose]() {
         try {
+          cancel();
           lend[Symbol.dispose]();
         } finally {
           connection[Symbol.dispose]();

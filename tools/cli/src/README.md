@@ -642,6 +642,12 @@ iterate provide ./dummy.ts --name whatsappDummy
 scripts and agents call it like any capability (`await itx.whatsapp.sendMessage(…)`); the file
 reaches the mind through the `itx` it was handed.
 
+For a gadget at the root, export `const gadget = "custom"` and a `typescript`
+string declaring `interface Actor`. The factory also receives `signal` for
+this registration and `rpcTargetOf` for wrapping a retained handle. Return
+`{ gadget: rpcTargetOf(handle) }` from `retain({ ports })` and stop pending
+work when the registration signal aborts. A reconnect calls the factory again.
+
 - **Dependencies are the file's folder's.** Node resolves the file's bare imports from its own
   folder's `node_modules`, never the CLI's: install them there first (`npm install`, `pnpm
 install`). A missing one is refused before any sign-in, naming the folder to install in. The CLI
@@ -809,7 +815,7 @@ reconnect and restart. Run `iterate daemon status` to see each live name.
 
 By default anyone with access to that provider can call `describe()` and `health()`.
 The latter returns `{ board: "cli", mounted: true, platform: "darwin" }` on
-macOS. The mind can record when the device connects and disconnects and who
+macOS. The mind can record when the gadget connects and disconnects and who
 lent it under `/devices/<name>`. The provider exposes no hostname, files,
 commands or network operations. Other providers have their own permissions.
 
@@ -853,12 +859,12 @@ dependencies under your control. A mind cannot choose the path.
 This example shares one diagnostic event, the time this provider started.
 
 ```ts
-import type { WithDiagnostics } from "@repos/gadgets/devices/gadget.mjs";
+import type { GadgetInterfaces } from "@repos/gadgets/api/gadget.mjs";
 
 export default function computer({ signal }: { mind: string; signal: AbortSignal }) {
   const started = Date.now();
   const health = () => ({ mounted: !signal.aborted, capabilities: ["diagnostics"] });
-  const port: WithDiagnostics = {
+  const port: Pick<GadgetInterfaces, "diagnostics"> = {
     async diagnostics({ minutes = 10, limit = 50, beforeMS = Date.now() + 1, issuesOnly } = {}) {
       const recent = started >= Date.now() - minutes * 60_000 && started < beforeMS;
       const events = recent && limit > 0 && !issuesOnly ? [{ at: started, event: "started" }] : [];
@@ -867,8 +873,9 @@ export default function computer({ signal }: { mind: string; signal: AbortSignal
   };
   return {
     health,
-    retain() {
-      return { device: { ...port, health, close() {} } };
+    retain({ ports }: { ports: string[] }) {
+      if (ports.length !== 1 || ports[0] !== "diagnostics") return { error: "closed" };
+      return { gadget: { ...port, health, close() {} } };
     },
   };
 }
@@ -877,12 +884,16 @@ export default function computer({ signal }: { mind: string; signal: AbortSignal
 Use the gadget TypeScript interfaces from your local Gadgets checkout.
 Type-only imports disappear at runtime. Return plain objects of functions
 as for `iterate provide`. The daemon supplies the board name and platform.
-Only ports named in both health results reach the handle. A retained
-handle can lose ports. To add one, acquire a new handle.
+The selection must be nonempty and every requested port must appear in both
+health results. Include limits such as the audio format and maximum packet
+size in health. A retained handle may supply its own `signal: AbortSignal`.
+Abort it as soon as the grant changes to cancel the whole selection. With
+this signal the daemon skips local health checks on each packet. Without
+it the daemon checks both health results before every operation.
 
 A signed-in member can select the computer from `mind.gadgets.list()` and
 use `await mind.gadgets.get(path, { ports: ["diagnostics"] })`. Call
-`await device.close()` when finished. Implement `close()` to release each
+`await gadget.close()` when finished. Implement `close()` to release each
 handle's resources and use the signal to cancel pending work. The daemon
 aborts the provider and closes its handles on reload, disconnect, replacement
 or shutdown. Node caches imported code. Restart the daemon after editing the

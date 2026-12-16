@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -95,17 +96,79 @@ test("a late retain cannot outlive the connection that requested it", async () =
         async retain() {
           writeFileSync(${JSON.stringify(entered)}, "");
           await new Promise(done => signal.addEventListener("abort", done));
-          return { device: { close() { writeFileSync(${JSON.stringify(closed)}, "yes"); } } };
+          return { gadget: { close() { writeFileSync(${JSON.stringify(closed)}, "yes"); } } };
         }
       });
     `);
     const computer = createComputer("iterate.example", path);
     if (!("retain" in computer.target)) throw Error("Missing local provider");
-    const pending = computer.target.retain();
+    const pending = computer.target.retain({ ports: ["lights"] });
     await vi.waitFor(() => expect(existsSync(entered)).toBe(true));
     computer.revoke?.();
     await expect(pending).rejects.toThrow(/disconnected/);
     expect(existsSync(closed)).toBe(true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("selected ports project safe limits, stream without polling, and stop together on revocation", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "computer-"));
+  const path = join(dir, "ports.mjs");
+  try {
+    writeFileSync(path, `
+      export const events = [];
+      export const access = new AbortController();
+      export const waiting = Promise.withResolvers();
+      export default () => {
+        const health = () => {
+          events.push("health");
+          return {
+            mounted: true, capabilities: ["reading", "udp", "audio", "exec"],
+            udp: {maxBytes: 500, maxSockets: 2, address: "hidden"},
+            audio: {format:"pcm_s16le", rate:48000, channels:1, maxBytes:2048},
+            private: "hidden",
+          };
+        };
+        return {health, retain: ({ports}) => {
+          events.push(ports);
+          return {gadget: {
+            health, signal: access.signal,
+            close() { events.push("closed"); },
+            reading() { events.push("reading"); return {value: 4}; },
+            udp: { receive() { events.push("waiting"); return waiting.promise; } }
+          }};
+        }};
+      };
+    `);
+    const fixture = await import(pathToFileURL(path).href);
+    const computer = createComputer("iterate.example", path);
+    if (!("retain" in computer.target)) throw Error("Missing local provider");
+    const registration = await computer.target.health();
+    expect(registration.capabilities).toEqual(["audio", "udp", "reading"]);
+    const reply = await computer.target.retain({ ports: ["udp", "reading"] });
+    if (!reply.gadget) throw Error("Missing retained handle");
+    const handle = reply.gadget as unknown as {
+      health(): Promise<unknown>;
+      reading(): Promise<unknown>;
+      udp: { receive(): Promise<unknown> };
+      close(): Promise<void>;
+    };
+    expect(await handle.health()).toEqual({
+      board: "cli", platform: process.platform, mounted: true,
+      capabilities: ["udp", "reading"], udp: { maxBytes: 500, maxSockets: 2 },
+    });
+    expect(fixture.events).toContainEqual(["udp", "reading"]);
+    fixture.events.length = 0;
+    expect(await handle.reading()).toEqual({ value: 4 });
+    const pending = handle.udp.receive();
+    fixture.access.abort();
+    await expect(pending).rejects.toThrow("closed");
+    await expect(handle.reading()).rejects.toThrow("closed");
+    fixture.waiting.resolve({});
+    await handle.close();
+    computer.revoke?.();
+    expect(fixture.events).toEqual(["reading", "waiting", "closed"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

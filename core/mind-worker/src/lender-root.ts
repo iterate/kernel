@@ -36,7 +36,7 @@ export class LenderRoot extends RpcTarget {
   provide(
     match: ItxExpressionInput,
     target: unknown,
-    options: { description?: unknown; device?: unknown } = {},
+    options: { description?: unknown; typescript?: unknown; gadget?: unknown } = {},
     lentFetch?: LentFetchHolder,
   ) {
     const own = `itx.${this.#lender.provide}`;
@@ -46,10 +46,9 @@ export class LenderRoot extends RpcTarget {
     if (refused) throw codedError("FORBIDDEN", `this key lends nothing: ${refused}`);
     if (!target || typeof target === "string" || Array.isArray(target))
       throw codedError("FORBIDDEN", `this key lends its own functions as ${own}: a live stub`);
-    if (Object.keys(options).some((option) => option !== "description" && option !== "device"))
-      throw codedError("FORBIDDEN", "this key's lend takes a description and device, and no other option");
+    if (Object.keys(options).some((option) => !["description", "typescript", "gadget"].includes(option)))
+      throw codedError("FORBIDDEN", "a scoped key may only describe its own lend");
     const description = typeof options.description === "string" ? { description: options.description } : {};
-    const device = options.device === true ? { device: true as const } : {};
     return this.#nameInTheTable(own).then((mine) => {
       if (!mine)
         throw codedError(
@@ -59,7 +58,12 @@ export class LenderRoot extends RpcTarget {
       return this.#root.provide(
         own,
         target as ClientRpcStub,
-        { ...description, ...device, onlyFromItself: true },
+        {
+          ...description,
+          ...(typeof options.typescript === "string" && { typescript: options.typescript }),
+          ...(typeof options.gadget === "string" && { gadget: options.gadget }),
+          onlyFromItself: true,
+        },
         lentFetch,
       );
     });

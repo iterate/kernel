@@ -1106,6 +1106,15 @@ export interface IterateContextApi {
   };
   rpcStubs: {
     get(rpcStubKey: string): InvokeHandle;
+    /** Active gadget registrations only. The kind is descriptive and confers no authority. */
+    gadgets(): Promise<{ name: string; gadget: string }[]>;
+    /** Bind one registration from a platform lend-connected fact. A replacement
+     *  ends this binding. A pager redial of the same registration keeps it. */
+    bind(rpcStubKey: string, registration: string): Promise<Disposable & {
+      readonly target: InvokeHandle;
+      ended(): Promise<void>;
+      close(): Promise<void>;
+    }>;
     list(): string[];
     lend(
       rpcStubKey: string,
@@ -1173,7 +1182,7 @@ export interface IterateContextApi {
       typescript?: string;
       fetchRoute?: Omit<FetchRouteInput, "target"> & { fetchRouteName: string };
       onlyFromItself?: true;
-      device?: true;
+      gadget?: string;
     },
   ): Promise<{ [Symbol.dispose](): void; lendEnded(): Promise<string> }>;
   /** The raw function receives (itx, origin) when the caller supplies provenance.

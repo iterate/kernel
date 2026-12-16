@@ -31,7 +31,7 @@ const sockets: WebSocket[] = [];
 let probe: () => Promise<true>;
 type LocalComputer = {
   dup(): LocalComputer;
-  retain(): Promise<{ device: {
+  retain(input: {ports: string[]}): Promise<{ gadget: {
     health(): Promise<unknown>;
     lights: { set(value: unknown): Promise<{ accepted: true }> };
     exec(): Promise<string>;
@@ -69,10 +69,10 @@ beforeEach(async () => {
           describe(): Promise<{ description: string; typescript: string }>;
           health(): Promise<unknown>;
         },
-        options?: { description?: string; typescript?: string; device?: boolean; onlyFromItself?: boolean },
+        options?: { description?: string; typescript?: string; gadget?: string; onlyFromItself?: boolean },
       ) {
         if (options?.typescript) contracts.push(options.typescript);
-        if (options?.device) {
+        if (options?.gadget === "cli") {
           const contract = await target.describe();
           expect(contract).toEqual({ description: options.description, typescript: options.typescript });
           observed.push(`${this.path} ${name} ${contract.description} ${JSON.stringify(await target.health())}`);
@@ -319,7 +319,7 @@ test("a computer grants only local ports and retires retained handles with its l
       const mark = e => appendFileSync(${JSON.stringify(events)}, e + "\\n");
       signal.addEventListener("abort", () => mark("abort"));
       const health = () => ({board:"spoof", platform:"other", mounted:true, capabilities:["lights", "exec"]});
-      return {health, retain: () => ({device: {
+      return {health, retain: () => ({gadget: {
         health, exec: () => "never", close: () => mark("close"),
         lights:{ set() { mark(mind); return {accepted:true}; } }
       }})};
@@ -337,18 +337,21 @@ test("a computer grants only local ports and retires retained handles with its l
   try {
     using client = await connectDaemon({ file });
     await vi.waitFor(() => expect(configured).toBeDefined());
-    const { device } = await configured!.retain();
-    expect(await device.health()).toEqual({ board: "cli", mounted: true, platform: process.platform, capabilities: ["lights"] });
-    await expect(Promise.resolve(device.exec())).rejects.toThrow();
-    expect(await device.lights.set(null)).toEqual({ accepted: true });
+    await expect(configured!.retain({ ports: [] })).resolves.toEqual({ error: "closed" });
+    await expect(configured!.retain({ ports: ["exec"] })).resolves.toEqual({ error: "closed" });
+    await expect(configured!.retain({ ports: ["reading"] })).resolves.toEqual({ error: "closed" });
+    const { gadget } = await configured!.retain({ ports: ["lights"] });
+    expect(await gadget.health()).toEqual({ board: "cli", mounted: true, platform: process.platform, capabilities: ["lights"] });
+    await expect(Promise.resolve(gadget.exec())).rejects.toThrow();
+    expect(await gadget.lights.set(null)).toEqual({ accepted: true });
     await client.control("reload");
-    await expect(Promise.resolve(device.lights.set(null))).rejects.toThrow(/disconnected/);
+    await expect(Promise.resolve(gadget.lights.set(null))).rejects.toThrow(/disconnected/);
     expect(readFileSync(events, "utf8")).toBe(address + "\nabort\nclose\n");
-    const fresh = (await configured!.retain()).device;
+    const fresh = (await configured!.retain({ ports: ["lights"] })).gadget;
     await fresh.close();
     await fresh.close();
     await expect(Promise.resolve(fresh.lights.set(null))).rejects.toThrow(/closed/);
-    const other = (await configured!.retain()).device;
+    const other = (await configured!.retain({ ports: ["lights"] })).gadget;
     endComputer();
     await vi.waitFor(() => expect(readFileSync(events, "utf8")).toBe(address + "\nabort\nclose\nclose\nabort\nclose\n"));
     await expect(Promise.resolve(other.lights.set(null))).rejects.toThrow(/disconnected/);

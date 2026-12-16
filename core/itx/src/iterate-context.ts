@@ -39,7 +39,8 @@ import {
   encodeFetchExpression,
   parseFetchExpression,
   itxExpressionEndingInFetch,
-  deviceOfLend,
+  gadgetOfLend,
+  gadgetKind,
   isRpcStubLendTicket,
   stampCallerHeaders,
   terminalFetchOf,
@@ -386,7 +387,7 @@ export class IterateContextRpcTarget extends RpcTarget {
       typescript?: string;
       fetchRoute?: Omit<FetchRouteInput, "target"> & { fetchRouteName: string };
       onlyFromItself?: true;
-      device?: true;
+      gadget?: string;
     } = {},
     lentFetch?: LentFetchHolder,
   ): Promise<RewriteRuleHandleRpcTarget> {
@@ -410,10 +411,11 @@ export class IterateContextRpcTarget extends RpcTarget {
         "INVALID_INPUT",
         "provide's fetchRoute rides a lent stub on the mind's root \"/\"; set any other route with itx.fetchRoutes.set",
       );
-    if (options.device && (isRow || !deviceOfLend(this.#durableObjectAddress.path, matchString)))
+    const gadget = gadgetKind(options.gadget);
+    if (gadget && (isRow || !gadgetOfLend(this.#durableObjectAddress.path, matchString)))
       throw codedError(
         "INVALID_INPUT",
-        "provide's device is a live stub lent on the mind's root \"/\" as itx.<name>: its facts go to /devices/<name>",
+        "provide's gadget is a live stub lent on the mind's root \"/\" as itx.<name>: its facts go to /devices/<name>",
       );
     const lender = this.#lender;
     if (options.onlyFromItself && (isRow || this.#caller.app || !lender))
@@ -462,7 +464,7 @@ export class IterateContextRpcTarget extends RpcTarget {
       options.onlyFromItself && lender,
       lentFetch && { holder: lentFetch, context: this.#durableObjectAddress.name },
       () => this.#sessionTeardown.peer,
-      options.device === true || undefined,
+      gadget,
     );
     const lease = this.#sessionTeardown.add(sessionTeardownKey, pager);
     return new RewriteRuleHandleRpcTarget(() => lease.dispose(), pager.lendEnded);

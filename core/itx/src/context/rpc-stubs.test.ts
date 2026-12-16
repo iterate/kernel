@@ -1,5 +1,6 @@
 // A deploy takes every pager with no close event: a key that a row names and no pager holds at the
 // wake has the grace of a dropped pager, so a lender that re-dials in it keeps its rows.
+import { RpcStub } from "capnweb";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { SessionTeardown } from "../session.ts";
 import { lendRpcStubOverPager } from "./rpc-stub-relay.ts";
@@ -7,6 +8,7 @@ import {
   RPC_STUB_PAGER_DROP_GRACE_MS,
   RPC_STUB_PAGER_WEBSOCKET_HEADER,
   RpcStubDirectory,
+  type GadgetRegistration,
   type LendEndReason,
 } from "./rpc-stubs.ts";
 
@@ -50,7 +52,8 @@ function directory(receipt = Promise.resolve(true)) {
       this.webSocket = init.webSocket;
     }
   });
-  const registrations = new Map<string, string>();
+  const grants = new Map<string, string>();
+  const registrations = new Map<string, GadgetRegistration>();
   const pagers: WebSocket[] = [];
   const attaches: string[] = [];
   const unsets: [string, LendEndReason][] = [];
@@ -65,10 +68,15 @@ function directory(receipt = Promise.resolve(true)) {
       registrations.delete(rpcStubKey);
       unsets.push([rpcStubKey, reason]);
     },
-    deviceRegistration: (key) => registrations.get(key),
+    ruleFor: (key) => ({
+      match: ["itx", "example"],
+      target: ["itx", "builtins", "rpcStubs", ["get", key]],
+      lentBy: grants.get(key),
+    }),
+    gadgetRegistration: (key) => registrations.get(key),
     rpcStubFetch: {} as never,
     appendEvents: (_, { rpcStubKey, registration, redial, device }) => {
-      if (device && !redial) registrations.set(rpcStubKey, registration);
+      if (device && !redial) registrations.set(rpcStubKey, { pager: registration, registration: crypto.randomUUID() });
       if (device) attaches.push(`${redial ? "redial" : "provide"} ${rpcStubKey}`);
       return device && !redial ? receipt : undefined;
     },
@@ -76,10 +84,11 @@ function directory(receipt = Promise.resolve(true)) {
   function upgrade(
     rpcStubKey: string,
     redial = false,
-    registration = (redial && registrations.get(rpcStubKey)) || crypto.randomUUID(),
+    registration = (redial && registrations.get(rpcStubKey)?.pager) || crypto.randomUUID(),
+    gadget?: string,
   ) {
     const header = encodeURIComponent(JSON.stringify({
-      rpcStubKey, registration, appendEvents: [], device: rpcStubKey.startsWith("itx."), redial,
+      rpcStubKey, registration, gadget, appendEvents: [], device: rpcStubKey.startsWith("itx."), redial,
     }));
     return rpcStubs.acceptRpcStubPagerWebSocket(
       new Request("https://context.test", {
@@ -95,7 +104,10 @@ function directory(receipt = Promise.resolve(true)) {
     socket.close();
     rpcStubs.rpcStubPagerClosed(socket, code);
   }
-  return { rpcStubs, attach, upgrade, close, attaches, unsets, presence, pagers, registrations };
+  const pins = { pinCallStarted: vi.fn(), pinCallEnded: vi.fn() };
+  const bind = (key: string, id = registrations.get(key)!.registration) =>
+    rpcStubs.bind(key, id, { principal: null }, pins);
+  return { rpcStubs, attach, upgrade, close, attaches, unsets, presence, pagers, registrations, bind, pins, grants };
 }
 
 test("a key lost at a wake keeps its rows when its lender re-dials within the drop's grace", () => {
@@ -125,7 +137,7 @@ test("a key in a drop's grace is listed as held, so a census at the wake leaves 
   expect(rpcStubs.listRpcStubKeys()).toEqual([]);
 });
 
-test("a fresh device lend replaces the same key without a late end from the prior pager", () => {
+test("a fresh gadget lend replaces the same key without a late end from the prior pager", () => {
   const { attach, close, attaches, unsets, presence } = directory();
   const key = "itx.computer0123456789abcdef";
   const first = attach(key);
@@ -167,7 +179,7 @@ test("an already-closing pager cannot end a replacement during its grace", () =>
   expect(unsets).toEqual([[key, "dropped"]]);
 });
 
-test("only fresh device upgrades wait for their platform registration", async () => {
+test("only fresh gadget upgrades wait for their platform registration", async () => {
   const receipt = Promise.withResolvers<boolean>();
   const { upgrade } = directory(receipt.promise);
   const key = "itx.computer0123456789abcdef";
@@ -189,7 +201,7 @@ test("failed registration retires only the socket that still holds the name", as
   const key = "itx.computer0123456789abcdef";
   const old = upgrade(key);
   const current = upgrade(key);
-  if (!("afterConnect" in old) || !("afterConnect" in current)) throw Error("expected device");
+  if (!("afterConnect" in old) || !("afterConnect" in current)) throw Error("expected gadget");
   expect((await old.afterConnect()).status).toBe(409);
   expect(unsets).toEqual([]);
   expect(rpcStubs.listRpcStubKeys()).toEqual([key]);
@@ -230,7 +242,7 @@ test.each([
         () => server as never,
         { dup() { return this; }, health: () => name },
         key, [], (task) => tasks.push(task), { principal: null },
-        undefined, undefined, undefined, true,
+        undefined, undefined, undefined, "custom",
       );
       session.add(key, handle);
     }
@@ -258,14 +270,14 @@ test.each([
     ]);
     expect(unsets).toEqual([]);
     const dup = vi.fn();
-    rpcStubs.lendRpcStub({ rpcStubKey: key, registration: first, stub: { dup } as never });
+    rpcStubs.lendRpcStub({ rpcStubKey: key, registration: first.pager, stub: { dup } as never });
     expect(dup).not.toHaveBeenCalled();
     expect(await rpcStubs.invokeRpcStub(key, [["health"]], { principal: null })).toBe("new");
     fresh.disposeAll();
   },
 );
 
-test("stale recovery neither cancels a replacement's grace nor revives an ended device", () => {
+test("stale recovery neither cancels a replacement's grace nor revives an ended gadget", () => {
   const { attach, close, upgrade, registrations, attaches, unsets } = directory();
   const key = "itx.computer0123456789abcdef";
   close(attach(key), 1006);
@@ -274,9 +286,110 @@ test("stale recovery neither cancels a replacement's grace nor revives an ended 
   expect(registrations.get(key)).toBe(first);
   close(attach(key), 1006);
   const second = registrations.get(key)!;
-  expect(upgrade(key, true, first)).toHaveProperty("status", 409);
+  expect(upgrade(key, true, first.pager)).toHaveProperty("status", 409);
   vi.advanceTimersByTime(RPC_STUB_PAGER_DROP_GRACE_MS);
   expect(unsets).toEqual([[key, "dropped"]]);
-  expect(upgrade(key, true, second)).toHaveProperty("status", 409);
+  expect(upgrade(key, true, second.pager)).toHaveProperty("status", 409);
   expect(attaches).toEqual([`provide ${key}`, `redial ${key}`, `provide ${key}`]);
+});
+
+test("a binding survives redial but never pages a replacement for an outstanding call", async () => {
+  const { bind, attach, close, registrations, upgrade, rpcStubs, pins } = directory();
+  const key = "itx.example";
+  const socket = attach(key);
+  const first = registrations.get(key)!;
+  expect(upgrade(key, true, first.registration)).toHaveProperty("status", 409);
+  expect(() => bind(key, first.pager)).toThrow("Registration unavailable");
+  using lease = bind(key);
+  const ended = vi.fn();
+  void lease.ended().then(ended);
+  close(socket, 1006);
+  attach(key, true);
+  await Promise.resolve();
+  expect(ended).not.toHaveBeenCalled();
+  const waiting = lease.target.invoke([["retain"]]);
+  attach(key);
+  await lease.ended();
+  await expect(waiting).rejects.toThrow("Registration ended");
+  const invoke = vi.fn(async () => "new");
+  rpcStubs.lendRpcStub({ rpcStubKey: key, registration: registrations.get(key)!.pager, stub: { invoke } as never });
+  await expect(lease.target.invoke([["retain"]])).rejects.toThrow("Registration ended");
+  expect(invoke).not.toHaveBeenCalled();
+  expect(() => bind(key, first.registration)).toThrow("Registration unavailable");
+  using next = bind(key);
+  expect(await next.target.invoke([["health"]])).toBe("new");
+  expect(invoke).toHaveBeenCalledOnce();
+  expect(pins.pinCallEnded.mock.calls).toHaveLength(pins.pinCallStarted.mock.calls.length);
+});
+
+test.each(["close", "replace", "drop", "dispose"])("binding wakes a blocked factory on %s and disposes late replies", async how => {
+  const { bind, attach, close, registrations, rpcStubs } = directory();
+  const key = "itx.example";
+  const socket = attach(key);
+  const factory = Promise.withResolvers<unknown>();
+  const invoke = vi.fn(() => factory.promise);
+  rpcStubs.lendRpcStub({ rpcStubKey: key, registration: registrations.get(key)!.pager, stub: { invoke } as never });
+  using lease = bind(key);
+  const pending = lease.target.invoke([["retain"]]);
+  expect(invoke).toHaveBeenCalledOnce();
+  if (how === "close") close(socket, 1000);
+  if (how === "replace") attach(key);
+  if (how === "drop") {
+    close(socket, 1006);
+    vi.advanceTimersByTime(RPC_STUB_PAGER_DROP_GRACE_MS);
+  }
+  if (how === "dispose") await lease.close();
+  await lease.ended();
+  await expect(pending).rejects.toThrow("Registration ended");
+  const disposed = vi.fn();
+  factory.resolve({ [Symbol.dispose]: disposed });
+  await factory.promise;
+  await Promise.resolve();
+  expect(disposed).toHaveBeenCalledOnce();
+});
+
+test("discovery lists committed live registrations, revoking only the binding whose rule changed", async () => {
+  const { bind, grants, upgrade, pagers, close, rpcStubs } = directory();
+  const key = "itx.example";
+  const open = upgrade(key, false, undefined, "custom");
+  expect(rpcStubs.gadgets()).toEqual([]);
+  if (!("afterConnect" in open)) throw Error("missing registration wait");
+  await open.afterConnect();
+  expect(rpcStubs.gadgets()).toEqual([{ name: "example", gadget: "custom" }]);
+  using lease = bind(key);
+  const waiting = lease.target.invoke([["retain"]]);
+  grants.set("itx.other", "elsewhere");
+  rpcStubs.endUnboundRegistrations();
+  expect(rpcStubs.gadgets()).toHaveLength(1);
+  close(pagers[0]!, 1006);
+  await expect(waiting).rejects.toThrow();
+  expect(rpcStubs.gadgets()).toEqual([]);
+  expect(upgrade(key, true, undefined, "custom")).toHaveProperty("status", 101);
+  const pending = lease.target.invoke([["retain"]]);
+  grants.set(key, "another");
+  rpcStubs.endUnboundRegistrations();
+  await lease.ended();
+  await expect(pending).rejects.toThrow("Registration ended");
+  expect(() => bind(key)).toThrow("Registration unavailable");
+  expect(rpcStubs.gadgets()).toEqual([]);
+  expect(upgrade(key, true, undefined, "custom")).toHaveProperty("status", 409);
+  expect(upgrade("itx.other", false, undefined, "bad actor")).toHaveProperty("status", 400);
+});
+
+test("a binding crosses an RPC call as a live target, and close ends only its own calls", async () => {
+  const { bind, attach, registrations, rpcStubs } = directory();
+  const key = "itx.example";
+  attach(key);
+  const invoke = vi.fn(async () => "this registration");
+  rpcStubs.lendRpcStub({ rpcStubKey: key, registration: registrations.get(key)!.pager, stub: { invoke } as never });
+  using first = new RpcStub(bind(key));
+  using other = bind(key);
+  const host = first.target as unknown as { health(): Promise<string> };
+  expect(await host.health()).toBe("this registration");
+  const done = first.ended();
+  await first.close();
+  await done;
+  await expect(Promise.resolve(host.health())).rejects.toThrow("Registration ended");
+  expect(await other.target.invoke([["health"]])).toBe("this registration");
+  expect(invoke).toHaveBeenCalledTimes(2);
 });

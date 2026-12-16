@@ -370,7 +370,7 @@ export function mindNamesOf(who: { mindId?: string; mindSlug?: string }): {
   };
 }
 
-export function deviceOfLend(path: string, rpcStubKey: string): string | null {
+export function gadgetOfLend(path: string, rpcStubKey: string): string | null {
   if (path !== "/" || !/^itx(\.[a-zA-Z][a-zA-Z0-9]*)+$/.test(rpcStubKey)) return null;
   return `/devices/${rpcStubKey.slice("itx.".length)}`;
 }

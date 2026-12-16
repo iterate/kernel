@@ -390,7 +390,7 @@ test("a page's liveness probe is answered at the socket's own end: no auth Worke
   expect(stack.apis).toHaveLength(1);
 });
 
-test("a busy device and a quiet peer without an actor share the API's link sampling", async () => {
+test("a busy gadget and a quiet peer without an actor share the API's link sampling", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   try {
     const stack = stackOf({ metrics: true });
@@ -401,10 +401,10 @@ test("a busy device and a quiet peer without an actor share the API's link sampl
         return true;
       }
     }
-    const device = stack.dial({}, new Actor());
+    const gadget = stack.dial({}, new Actor());
     const key = "itx.clients.note";
-    const itx = device.api.authenticate(MEMBER).mind.cd("/");
-    await itx.provide(["itx", "clients", "note"], new Actor() as never, { device: true });
+    const itx = gadget.api.authenticate(MEMBER).mind.cd("/");
+    await itx.provide(["itx", "clients", "note"], new Actor() as never, { gadget: "esp" });
     const legacy = stack.dial();
     await legacy.api.authenticate(MEMBER).mind.whoami();
     await vi.advanceTimersByTimeAsync(15_000);
@@ -431,12 +431,12 @@ test("a busy device and a quiet peer without an actor share the API's link sampl
     await legacy.api.itxLivenessProbe();
     await vi.advanceTimersByTimeAsync(15_000);
     expect(stack.points).toHaveLength(8);
-    // The device stayed active. Heartbeats alone never wake the mind.
+    // The gadget stayed active. Heartbeats alone never wake the mind.
     expect(stack.observed.map(([path]) => path)).toEqual(["/devices/clients.note", "/", "/devices/clients.note"]);
     expect(replies).toBe(5);
     expect(JSON.stringify([stack.observed, stack.points])).not.toContain(MEMBER);
     expect(stack.apis).toHaveLength(2);
-    device.socket.close(1000);
+    gadget.socket.close(1000);
     legacy.socket.close(1000);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(stack.points).toHaveLength(8);

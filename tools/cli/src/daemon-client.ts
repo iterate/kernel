@@ -115,12 +115,17 @@ export async function connectDaemon(input: { name?: string; file?: string } = {}
       class Factory extends RpcTarget {
         async bind(root: MindItx) {
           const itx = root.dup();
+          const controller = new AbortController();
+          const end = () => {
+            controller.abort();
+            itx[Symbol.dispose]();
+          };
           try {
-            const target = rpcTargetOf(await file.provide({ itx }));
-            Object.defineProperty(target, Symbol.dispose, { value: () => itx[Symbol.dispose]() });
+            const target = rpcTargetOf(await file.provide({ itx, signal: controller.signal, rpcTargetOf }));
+            Object.defineProperty(target, Symbol.dispose, { value: end });
             return target;
           } catch (error) {
-            itx[Symbol.dispose]();
+            end();
             throw error;
           }
         }
@@ -129,7 +134,7 @@ export async function connectDaemon(input: { name?: string; file?: string } = {}
         ...options,
         description: file.description,
         typescript: file.typescript,
-        device: file.device,
+        gadget: file.gadget,
         factory: true,
       })) as unknown as Disposable;
     },

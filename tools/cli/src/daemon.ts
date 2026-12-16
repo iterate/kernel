@@ -32,7 +32,7 @@ import { DAEMON_FILE, type DaemonFile, readDaemonFile, runningDaemon } from "./d
 /** A capability's name: `itx.<name>`, dotted segments allowed (`beelink.codex`), as provide.ts. */
 export const NAME = /^[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z][a-zA-Z0-9]*)*$/;
 
-export type LendOptions = { description?: string; typescript?: string; mind?: string; context?: string; device?: boolean };
+export type LendOptions = { description?: string; typescript?: string; mind?: string; context?: string; gadget?: string };
 export type Control = "reload" | "restart" | "run-job";
 export type HostControl = {
   status(): ReturnType<Supervisor["status"]>;
@@ -95,7 +95,7 @@ type Lend = {
   context: string;
   description?: string;
   typescript?: string;
-  device?: boolean;
+  gadget?: string;
   factory?: boolean;
   revoke?: () => void;
   error?: string;
@@ -195,7 +195,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
       const handle = await context.provide(`itx.${lend.name}`, target, {
         description: lend.description,
         typescript: lend.typescript,
-        ...(lend.device && { device: true }),
+        ...(lend.gadget && { gadget: lend.gadget }),
         ...(lend.revoke && { onlyFromItself: true }),
       });
       // Awaiting lendEnded here would keep a disconnected client's capability alive.
@@ -250,7 +250,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
       mind: link.address,
       name,
       context: "/",
-      device: true,
+      gadget: "cli",
       ...target.describe(),
       target: new RpcStub(target),
       client: owner,
@@ -486,7 +486,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
       const context = options?.context || "/";
       if (typeof context !== "string" || !context.startsWith("/") || /\s/.test(context))
         throw new Error("Expected an absolute context path");
-      if (options?.device && context !== "/") throw new Error("Device lends require the root context");
+      if (options?.gadget && context !== "/") throw new Error("Gadget lends require the root context");
       const key = JSON.stringify([link.address, context, name]);
       const earlier = lends.get(key);
       if (earlier?.client === owner) throw new Error("This computer name belongs to the daemon");
@@ -499,7 +499,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
         description: options?.description,
         typescript: options?.typescript,
         context,
-        device: options?.device,
+        gadget: options?.gadget,
         factory: options?.factory,
         // the argument's stub ends with this call: the lend keeps its own
         target: target.dup(),

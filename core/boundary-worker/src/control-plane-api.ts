@@ -166,7 +166,7 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
       refused: () => {
         if (!over) timer = unauthenticated();
       },
-      lent: (key, device) => link?.lent(key, device),
+      lent: (key, gadget) => link?.lent(key, gadget),
       authenticated: (authenticated) => {
         if (over) return authenticated.release(dropped);
         release = authenticated.release;
@@ -231,7 +231,7 @@ type RootDeps = Pick<ControlPlaneApiHost, "auth" | "config" | "mind" | "egressGa
   handIn?: (connect: ConnectStub) => Promise<void>;
   authenticating(): void;
   refused(): void;
-  lent(key: string, device: boolean): void;
+  lent(key: string, gadget: boolean): void;
   authenticated(session: { endsAt: number; release(dropped: boolean): Promise<void> | void }): void;
   mindChanged(): void;
   credentialEnded(): void;

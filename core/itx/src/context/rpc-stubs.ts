@@ -1,6 +1,7 @@
 import * as v from "valibot";
+import { RpcTarget } from "capnweb";
 import { failureKind } from "iterate/platform-retry";
-import { codedError, errorCode, ITERATE_CAUSE_HEADER, ITX_OWN_HEADER } from "iterate/lib";
+import { codedError, errorCode, jsonEqual, ITERATE_CAUSE_HEADER, ITX_OWN_HEADER } from "iterate/lib";
 import { ITERATE_VISITOR_HEADER } from "iterate/mind-ingress";
 import { ITERATE_STATEMENT_HEADER } from "iterate/signed";
 import {
@@ -15,6 +16,7 @@ import {
 import type { StreamEventInput } from "iterate/stream/processor";
 import type { RewriteRuleConfigured } from "iterate/api";
 import {
+  InvokeHandle,
   canonicalItxExpressionPrefix,
   normalizedItxExpression,
   parse,
@@ -45,6 +47,7 @@ import {
   type ItxExpressionRewriteRule,
   normalizeRewriteRuleConfigured,
 } from "./itx-expression-rewriting.ts";
+import type { Residency } from "./residency.ts";
 import type { Subscription } from "../stream/core-processor.ts";
 
 export const RPC_STUB_PAGER_WEBSOCKET_HEADER = "x-itx-rpc-stub-pager";
@@ -57,14 +60,25 @@ export type RpcStubPagerAttachRequest = {
   redial?: boolean;
   onlyFrom?: string;
   lenderStamp?: LenderStamp;
+  // The wire flag also identifies pre-upgrade pagers that can still recover.
   device?: true;
+  gadget?: string;
 };
+
+export function gadgetKind(value: unknown): string | undefined {
+  if (value === undefined) return;
+  if (typeof value !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(value))
+    throw codedError("INVALID_INPUT", "Expected a lowercase gadget kind of 1 to 32 characters");
+  return value;
+}
+
+export type GadgetRegistration = { pager: string; registration: string };
 
 export const LEND_CONNECTED = "events.iterate.com/devices/lend-connected";
 export const LEND_ENDED = "events.iterate.com/devices/lend-ended";
 export type LendEndReason = "closed" | "dropped" | "lost";
 
-export { deviceOfLend } from "iterate/lib";
+export { gadgetOfLend } from "iterate/lib";
 export type LenderStamp = Pick<Caller, "principal" | "grant" | "via" | "onBehalfOf">;
 const LenderStampHeader = v.object({
   principal: v.nullable(MemberPrincipal),
@@ -161,7 +175,7 @@ function decodeRpcStubPagerAttachRequest(header: string): RpcStubPagerAttachRequ
     // oxlint-disable-next-line iterate/simple-truthiness-check -- runtime validation of JSON.parse output, as above: a present non-string is dropped, never coerced
     ...(typeof decoded.onlyFrom === "string" && { onlyFrom: decoded.onlyFrom }),
     lenderStamp: lenderStamp.output,
-    ...(decoded.device === true && { device: true }),
+    ...(decoded.device === true && { device: true, gadget: gadgetKind(decoded.gadget) }),
   };
 }
 
@@ -272,10 +286,33 @@ type RpcStubPagerRecord = {
   rpcStubKey: string;
   registration: string;
   liveSubscription?: RpcStubLiveSubscription;
+  gadget?: string;
+  grant?: string;
 };
 
 export function disposeRpcStub(x: unknown): void {
   (x as Partial<Disposable> | null)?.[Symbol.dispose]?.();
+}
+
+type AppendAtPager = (
+  events: StreamEventInput[],
+  lend: Omit<RpcStubPagerAttachRequest, "appendEvents" | "redial"> & { redial: boolean },
+) => Promise<boolean> | undefined;
+
+class Binding extends RpcTarget {
+  readonly #ended = Promise.withResolvers<void>();
+  readonly #target: InvokeHandle;
+  readonly #controller: AbortController;
+  constructor(controller: AbortController, target: InvokeHandle) {
+    super();
+    this.#controller = controller;
+    this.#target = target;
+    controller.signal.addEventListener("abort", () => this.#ended.resolve(), { once: true });
+  }
+  get target() { return this.#target; }
+  ended() { return this.#ended.promise; }
+  async close() { this[Symbol.dispose](); }
+  [Symbol.dispose]() { this.#controller.abort(); }
 }
 
 export class RpcStubDirectory {
@@ -302,18 +339,10 @@ export class RpcStubDirectory {
   // keys in a drop's grace: held for their lender's re-dial, so a census counts them as there
   readonly #heldForRedial = new Map<string, ReturnType<typeof setTimeout>>();
 
-  readonly #deviceRegistration: (rpcStubKey: string) => string | undefined;
-  readonly #appendEvents: (
-    events: StreamEventInput[],
-    lend: {
-      rpcStubKey: string;
-      registration: string;
-      redial: boolean;
-      onlyFrom?: string;
-      lenderStamp?: LenderStamp;
-      device?: true;
-    },
-  ) => Promise<boolean> | undefined;
+  readonly #gadgetRegistration: (rpcStubKey: string) => GadgetRegistration | undefined;
+  readonly #appendEvents: AppendAtPager;
+  readonly #ruleFor: (key: string) => ItxExpressionRewriteRule | undefined;
+  readonly #bindings = new Map<string, { grant?: string; owners: Set<AbortController> }>();
   readonly #liveSubscriptionFor?: (rpcStubKey: string) => RpcStubLiveSubscription | undefined;
   readonly #headOffset?: () => number;
 
@@ -322,18 +351,9 @@ export class RpcStubDirectory {
     onPresence: (kind: "attached" | "detached", rpcStubKey: string) => void;
     unsetWhatNamesRpcStub: (rpcStubKey: string, reason: LendEndReason) => void;
     rpcStubFetch: RpcStubFetchServer;
-    deviceRegistration: (rpcStubKey: string) => string | undefined;
-    appendEvents: (
-      events: StreamEventInput[],
-      lend: {
-        rpcStubKey: string;
-        registration: string;
-        redial: boolean;
-        onlyFrom?: string;
-        lenderStamp?: LenderStamp;
-        device?: true;
-      },
-    ) => Promise<boolean> | undefined;
+    gadgetRegistration: (rpcStubKey: string) => GadgetRegistration | undefined;
+    ruleFor: (key: string) => ItxExpressionRewriteRule | undefined;
+    appendEvents: AppendAtPager;
     /** Returns the in-memory live subscription for `rpcStubKey`, stored on the hibernatable socket. */
     liveSubscriptionFor?: (rpcStubKey: string) => RpcStubLiveSubscription | undefined;
     headOffset?: () => number;
@@ -342,7 +362,8 @@ export class RpcStubDirectory {
     this.#onPresence = deps.onPresence;
     this.#unsetWhatNamesRpcStub = deps.unsetWhatNamesRpcStub;
     this.#rpcStubFetch = deps.rpcStubFetch;
-    this.#deviceRegistration = deps.deviceRegistration;
+    this.#gadgetRegistration = deps.gadgetRegistration;
+    this.#ruleFor = deps.ruleFor;
     this.#appendEvents = deps.appendEvents;
     this.#liveSubscriptionFor = deps.liveSubscriptionFor;
     this.#headOffset = deps.headOffset;
@@ -364,12 +385,86 @@ export class RpcStubDirectory {
     }
   }
 
-  async invokeRpcStub(rpcStubKey: string, steps: ItxExpression, caller: Caller): Promise<unknown> {
+  #named(key: string, grant?: string): boolean {
+    const rule = this.#ruleFor(key);
+    return !!rule && rule.lentBy === grant &&
+      jsonEqual(rule.target, ["itx", "builtins", "rpcStubs", ["get", key]]);
+  }
+
+  endUnboundRegistrations(): void {
+    for (const [key, { grant }] of this.#bindings)
+      if (!this.#named(key, grant)) this.#endBindings(key);
+  }
+
+  gadgets() {
+    return this.#rpcStubPagerRecords().flatMap(({ rpcStubKey, grant, gadget }) =>
+      gadget && this.#named(rpcStubKey, grant)
+        ? [{ name: rpcStubKey.slice("itx.".length), gadget }]
+        : [],
+    );
+  }
+
+  // The target only serves this registration. Handles returned by a factory are
+  // already real RPC stubs, so they need a single end signal, not a lookup per call.
+  bind(
+    key: string,
+    registration: string,
+    caller: Caller,
+    pins: Pick<Residency, "pinCallStarted" | "pinCallEnded">,
+  ) {
+    const pager = this.#rpcStubPagerFor(key);
+    const record = pager && this.#rpcStubPagerRecord(pager);
+    const owner = record && this.#gadgetRegistration(key);
+    if (
+      !owner ||
+      !registration ||
+      owner.registration !== registration ||
+      owner.pager !== record.registration ||
+      !this.#named(key, record.grant)
+    )
+      throw codedError("RPC_STUB_OFFLINE", "Registration unavailable");
+    const bound = this.#bindings.get(key) ?? { grant: record.grant, owners: new Set<AbortController>() };
+    this.#bindings.set(key, bound);
+    const controller = new AbortController();
+    bound.owners.add(controller);
+    const { signal } = controller;
+    signal.addEventListener("abort", () => {
+      bound.owners.delete(controller);
+      if (!bound.owners.size) this.#bindings.delete(key);
+    }, { once: true });
+    const target = new InvokeHandle(async (steps) => {
+      const cancelled = Promise.withResolvers<never>();
+      const stop = () => cancelled.reject(codedError("RPC_STUB_OFFLINE", "Registration ended"));
+      signal.addEventListener("abort", stop, { once: true });
+      pins.pinCallStarted();
+      try {
+        const invoked = this.invokeRpcStub(key, steps, caller, signal).then((result) => {
+          if (signal.aborted) {
+            disposeRpcStub(result);
+            throw codedError("RPC_STUB_OFFLINE", "Registration ended");
+          }
+          return result;
+        });
+        return await Promise.race([cancelled.promise, invoked]);
+      } finally {
+        signal.removeEventListener("abort", stop);
+        pins.pinCallEnded();
+      }
+    });
+    return new Binding(controller, target);
+  }
+
+  #endBindings(key: string): void {
+    for (const controller of this.#bindings.get(key)?.owners ?? []) controller.abort();
+  }
+
+  async invokeRpcStub(rpcStubKey: string, steps: ItxExpression, caller: Caller, signal?: AbortSignal): Promise<unknown> {
+    if (signal?.aborted) throw codedError("RPC_STUB_OFFLINE", "Registration ended");
     const itxExpressionSteps = fetchStepsForLoadedCode(steps, caller);
     let borrowed = this.#borrowedRpcStubs.get(rpcStubKey);
     if (!borrowed && this.#rpcStubPagerFor(rpcStubKey))
       borrowed = await this.#pageRpcStub(rpcStubKey);
-    if (!borrowed)
+    if (!borrowed || signal?.aborted)
       throw codedError("RPC_STUB_OFFLINE", `rpc stub ${JSON.stringify(rpcStubKey)} is offline`);
     try {
       const terminalFetch = terminalFetchOf(itxExpressionSteps, []);
@@ -414,15 +509,16 @@ export class RpcStubDirectory {
         { status: 400 },
       );
     }
-    const { rpcStubKey, registration, appendEvents, redial, onlyFrom, lenderStamp, device } =
+    const { rpcStubKey, registration, appendEvents, redial, onlyFrom, lenderStamp, device, gadget } =
       attachRequest;
     const current = this.#rpcStubPagerFor(rpcStubKey);
     if (redial) {
       // A retired relay may already have a recovery request in flight.
       // Check ownership before accepting a socket, applying rows or cancelling grace.
-      const owner = this.#deviceRegistration(rpcStubKey);
+      const owner = this.#gadgetRegistration(rpcStubKey);
       if (
-        (device ? owner !== registration : owner !== undefined) ||
+        (device ? owner?.pager !== registration : owner !== undefined) ||
+        (gadget && !this.#named(rpcStubKey, lenderStamp?.grant)) ||
         (current && this.#rpcStubPagerRecord(current).registration !== registration)
       )
         return Response.json({ message: "pager registration ended" }, { status: 409 });
@@ -431,7 +527,10 @@ export class RpcStubDirectory {
     const headOffset = this.#headOffset?.();
     const pair = new WebSocketPair();
     this.#ctx.acceptWebSocket(pair[1], [RPC_STUB_PAGER_WEBSOCKET_TAG]);
-    pair[1].serializeAttachment({ rpcStubKey, registration } satisfies RpcStubPagerRecord);
+    const record: RpcStubPagerRecord = { rpcStubKey, registration };
+    if (device) record.grant = lenderStamp?.grant;
+    if (redial && gadget) record.gadget = gadget;
+    pair[1].serializeAttachment(record);
     let receipt: Promise<boolean> | undefined;
     try {
       receipt = this.#appendEvents(appendEvents, {
@@ -441,6 +540,7 @@ export class RpcStubDirectory {
         onlyFrom,
         lenderStamp,
         device,
+        gadget,
       });
     } catch (error) {
       this.#closedRpcStubPagerSockets.add(pair[1]); // its close must not report a presence it never had
@@ -457,6 +557,7 @@ export class RpcStubDirectory {
     }
     // Only a successful attach takes ownership. A refused replacement
     // leaves the previous lender's remaining grace untouched.
+    if (!redial) this.#endBindings(rpcStubKey);
     this.#cancelGrace(rpcStubKey);
     // Persist the in-memory live subscription on the hibernatable socket so it survives hibernation
     // with zero SQLite writes.
@@ -491,19 +592,22 @@ export class RpcStubDirectory {
     });
     if (!device || redial) return response;
     // A new provider may offer its controls as soon as it receives the
-    // upgrade. The device context must already know which lend owns them.
+    // upgrade. The gadget context must already know which lend owns them.
     return {
       afterConnect: async () => {
         const connected = await receipt;
         const ws = pair[1];
         if (this.#closedRpcStubPagerSockets.has(ws) || ws.readyState !== WebSocket.OPEN)
-          return Response.json({ message: "device lend superseded" }, { status: 409 });
-        if (connected) return response;
+          return Response.json({ message: "gadget lend superseded" }, { status: 409 });
+        if (connected) {
+          if (gadget) ws.serializeAttachment({ ...record, gadget });
+          return response;
+        }
         // The event may have committed despite the failed acknowledgement.
         // Retire exactly this socket and order an end after that attempt.
         this.rpcStubPagerClosed(ws, 1000);
-        ws.close(1000, "device registration failed");
-        return Response.json({ message: "device registration failed" }, { status: 503 });
+        ws.close(1000, "gadget registration failed");
+        return Response.json({ message: "gadget registration failed" }, { status: 503 });
       },
     };
   }
@@ -517,6 +621,7 @@ export class RpcStubDirectory {
     this.#onPresence("detached", rpcStubKey);
     if (code === 1000) {
       this.#cancelGrace(rpcStubKey);
+      this.#endBindings(rpcStubKey);
       return this.#unsetWhatNamesRpcStub(rpcStubKey, "closed");
     }
     this.#unsetUnlessRedialed(rpcStubKey, "dropped");
@@ -539,7 +644,10 @@ export class RpcStubDirectory {
     const timer = setTimeout(() => {
       if (this.#heldForRedial.get(rpcStubKey) !== timer) return;
       this.#heldForRedial.delete(rpcStubKey);
-      if (!this.#rpcStubPagerFor(rpcStubKey)) this.#unsetWhatNamesRpcStub(rpcStubKey, reason);
+      if (!this.#rpcStubPagerFor(rpcStubKey)) {
+        this.#endBindings(rpcStubKey);
+        this.#unsetWhatNamesRpcStub(rpcStubKey, reason);
+      }
     }, RPC_STUB_PAGER_DROP_GRACE_MS);
     this.#heldForRedial.set(rpcStubKey, timer);
   }
