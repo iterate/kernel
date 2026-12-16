@@ -33,15 +33,17 @@ describe("application launcher", () => {
     const handlers: Record<string, (e: unknown) => void> = {};
     let timeout = () => {};
     const location = new URL("/?name=/other&code=callback#name=/agents/a&dock=chat", issuer);
+    const page = {
+      title: "Iterate",
+      body: { append() {} }, createElement: () => child, querySelector: () => help,
+      getElementById: () => ({}), addEventListener() {},
+    };
     vm.runInNewContext(script, {
       URL, URLSearchParams, location, history: { replaceState },
       window: { visualViewport: viewport, scrollTo },
       setTimeout(fn: () => void) { timeout = fn; return 1; }, clearTimeout() { timeout = () => {}; },
       addEventListener(type: string, fn: (e: unknown) => void) { handlers[type] = fn; },
-      document: {
-        body: { append() {} }, createElement: () => child, querySelector: () => help,
-        getElementById: () => ({}), addEventListener() {},
-      },
+      document: page,
     });
     expect(child.src).toBe(frame + "/#name=/agents/a&dock=chat");
     location.hash = "#name=/room&view=notes&call=join&dock=chat";
@@ -59,6 +61,20 @@ describe("application launcher", () => {
     viewport.dispatchEvent(new Event("resize"));
     expect(child.style.height).toBe("465px");
     expect(scrollTo).not.toHaveBeenCalled();
+
+    const badge = (count: unknown, origin = frame, source: object = child.contentWindow) =>
+      handlers.message!({ origin, source, data: { type: "iterate:attention", count } });
+    badge(1, issuer);
+    badge(1, frame, {});
+    badge(-1);
+    badge("arbitrary title");
+    expect(page.title).toBe("Iterate");
+    badge(2);
+    expect(page.title).toBe("(2) Iterate");
+    badge(100);
+    expect(page.title).toBe("(99+) Iterate");
+    badge(0);
+    expect(page.title).toBe("Iterate");
 
     const data = { type: "iterate:location", href: frame + "/#name=/agents/b&view=canvas" };
     const invalid = [

@@ -75,6 +75,13 @@ if (!${signedIn} && !ticket) {
       return frame.contentWindow.postMessage({type: "iterate:attached"}, app);
     }
     if (message?.type === "iterate:sign-in") return signIn();
+    // The frame can badge the tab without supplying a title or message content.
+    if (message?.type === "iterate:attention") {
+      const count = message.count;
+      if (Number.isSafeInteger(count) && count >= 0)
+        document.title = count ? "(" + (count > 99 ? "99+" : count) + ") Iterate" : "Iterate";
+      return;
+    }
     if (message?.type !== "iterate:location" || typeof message.href !== "string" || !URL.canParse(message.href)) return;
     const url = new URL(message.href);
     if (url.origin !== app || url.username || url.password || url.pathname !== "/" || url.search) return;
