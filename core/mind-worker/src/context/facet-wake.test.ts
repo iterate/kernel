@@ -8,7 +8,7 @@ import { COMPATIBILITY_DATE } from "iterate/compatibility-date";
 const worker = `
 import { DurableObject } from "cloudflare:workers";
 import { FacetHost } from "../itx/src/context/facet-host.ts";
-import { moduleIdentityOf } from "./src/context/worker-loader.ts";
+import { keepModulesOfIdentity, moduleIdentityOf } from "./src/context/worker-loader.ts";
 export { FacetStorageGuard, LoadedWorkerTail } from "./src/worker.ts";
 
 export class Host extends DurableObject {
@@ -54,7 +54,8 @@ export class Host extends DurableObject {
           vouched: true,
           spec: {
             source: ["itx", ["produce", revision]], cacheKey: "published-" + revision,
-            manifest: { generation: revision, modules: { "worker.js": {
+            mainModule: this.entry,
+            manifest: { generation: revision, modules: { [this.entry ? "config/worker.js" : "worker.js"]: {
               identity: this.ids?.[revision] ?? identity, classes: ["App"],
             } } },
           },
@@ -151,6 +152,40 @@ export class Host extends DurableObject {
     const reads = await Promise.all(names.map(name => call(name, 2, "read")));
     return { refusalMs, failed, misses: this.misses, unchanged, reads, productions: this.startCalls };
   }
+  async publishedSibling(spec) {
+    // Publication knows config/worker.js. The room names worker.js beneath
+    // the entry repo and already has a live sibling pinned to version 1.
+    this.session = true;
+    this.entry = "config/main.js";
+    this.files = code => ({
+      "package.json": '{"main":"config/main.js"}',
+      "config/main.js": "export default {};",
+      "config/worker.js": code,
+    });
+    this.revision = 1;
+    this.ids = {};
+    const entry = "config/worker.js";
+    for (const v of [1, 2]) {
+      const files = this.files(this.code(v));
+      this.ids[v] = await moduleIdentityOf(files, entry, "test");
+      await keepModulesOfIdentity(files, [entry], () => "published");
+    }
+    const host = this.host();
+    const call = (name, method) => host.callFacetAsPlatform(host.handle(name, spec), [[method]]);
+    for (const child of ["line", "first", "second"]) await call(child, "write");
+    const id = name => this.ctx.storage.kv.get("facet:" + name + ":loader-id");
+    const before = id("line");
+    host.pin("line", true);
+    this.revision = 2;
+    const reads = await Promise.all(["first", "second", "line"].map(n => call(n, "read")));
+    const stayed = id("line") === before;
+    host.pin("line", false);
+    const after = await call("line", "read");
+    return {
+      reads, stayed, after, productions: this.startCalls ?? 0,
+      advanced: id("line") !== before && id("line") === id("first") && id("line") === id("second"),
+    };
+  }
   async run(loader) {
     const named = loader === "published";
     const updating = loader.startsWith("live-");
@@ -162,6 +197,7 @@ export class Host extends DurableObject {
     const published = {
       source: ["itx", ["cd", "/"], "config"], mainModule: "worker.js", className: "App"
     };
+    if (loader === "published-sibling") return this.publishedSibling(published);
     if (updating || loader.startsWith("siblings-")) {
       this.revision = 1;
       this.ids = {};
@@ -226,6 +262,7 @@ export default {
 `;
 
 test.each([
+  "published-sibling",
   "scoped-pair",
   "live-published",
   "live-export",
@@ -285,6 +322,15 @@ test.each([
         readMs: number;
         refusalMs: number;
       };
+      if (loader === "published-sibling") {
+        const live = { found: 40, version: 2 };
+        expect(result).toEqual({
+          productions: 0, stayed: true, advanced: true,
+          reads: [live, live, { found: 40, version: 1 }],
+          after: live,
+        });
+        return;
+      }
       if (loader === "scoped-pair") {
         expect(result.refusalMs).toBeLessThan(2_000);
         expect(result).toMatchObject({

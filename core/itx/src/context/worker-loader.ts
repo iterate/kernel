@@ -46,12 +46,20 @@ export type NamedWorker = {
   isCurrent?: () => boolean;
 };
 
+type NamedWorkerLoad = {
+  source: WorkerSource;
+  cacheKey?: string;
+  moduleIdentity?: string;
+  publishedModule?: string;
+  generation?: number;
+};
+
 export function namedWorkerLoad(
   named: { spec: unknown; vouched: boolean },
   mainModule: string | undefined,
   where: string,
   className?: string,
-): { source: WorkerSource; cacheKey?: string; moduleIdentity?: string; generation?: number } {
+): NamedWorkerLoad {
   const memoKey = `${named.vouched}\0${mainModule || ""}\0${className || ""}`;
   // oxlint-disable-next-line iterate/simple-truthiness-check -- a WeakMap key must be an object, and the spec is data a rule carried: a primitive one is parsed, never remembered
   const spec = named.spec && typeof named.spec === "object" ? named.spec : undefined;
@@ -77,14 +85,17 @@ function parseNamedWorkerLoad(
   mainModule: string | undefined,
   where: string,
   className?: string,
-): { source: WorkerSource; cacheKey?: string; moduleIdentity?: string; generation?: number } {
+): NamedWorkerLoad {
   const { source, cacheKey, mainModule: main, manifest: given } = v.parse(NamedWorkerSpec, named.spec);
   const manifest = named.vouched && given !== undefined ? v.parse(WorkerManifest, given) : undefined;
   if (!manifest || !mainModule) return { source, cacheKey, generation: manifest?.generation };
   const entryFolder = main?.includes("/") ? main.slice(0, main.indexOf("/")) : undefined;
-  const published =
-    manifest.modules[mainModule] ||
-    (entryFolder ? manifest.modules[`${entryFolder}/${mainModule}`] : undefined);
+  const publishedModule = !Object.hasOwn(manifest.modules, mainModule) && entryFolder
+    ? `${entryFolder}/${mainModule}`
+    : mainModule;
+  const published = Object.hasOwn(manifest.modules, publishedModule)
+    ? manifest.modules[publishedModule]
+    : undefined;
   if (!published)
     throw codedError(
       "INVALID_INPUT",
@@ -97,7 +108,10 @@ function parseNamedWorkerLoad(
         published.loadError ? `: that module threw at load when it was published: ${published.loadError}` : ""
       }`,
     );
-  return { source, cacheKey, moduleIdentity: published.identity, generation: manifest.generation };
+  return {
+    source, cacheKey, moduleIdentity: published.identity, generation: manifest.generation,
+    ...(publishedModule !== mainModule && { publishedModule }),
+  };
 }
 
 const COMMIT_OID = /^[0-9a-f]{40}$/;
@@ -188,9 +202,12 @@ export type PrepareConfinedWorkerOptions = {
   cacheKey?: string;
   mainModule?: string;
   moduleIdentity?: string;
+  /** Entry-relative names may use a different path in the vouched manifest's code cache. */
+  publishedModule?: string;
   invoke: (call: ItxExpression) => Promise<unknown>;
   kept?: KeptModules;
   onLoaderReady?: (ms: number, outcome: 0 | 1 | 2) => void;
+  onPublishedLookup?: (ms: number, result: "memo" | "files" | "producer", producerMs: number) => void;
   where: string;
 };
 

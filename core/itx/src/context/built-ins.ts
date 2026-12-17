@@ -807,6 +807,7 @@ export function workersRoot(deps: {
           keyScope,
           mainModule: spec.mainModule,
           moduleIdentity: worker.moduleIdentity,
+          publishedModule: worker.publishedModule,
           invoke: worker.invoke,
           where: "workers.get",
         };

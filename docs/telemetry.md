@@ -186,6 +186,14 @@ point. Compare these samples with the durable `itx/woken` incarnation, the const
 storage spans and the source offsets. An incarnation change alone does not name its cause.
 An idle alarm may start an incarnation without recording a wake.
 
+`facet.published_lookup_ms` measures a completed lookup for a relative facet entry that
+matched a longer path in the published manifest. The label is the facet name. The numbers
+are lookup time in ms, result (1 resolved memo, 2 saved files, 3 source producer), ms in the
+producer including retries (−1 if unused) and finish time in Unix ms. Timing ends before
+transformation or class opening. Only the caller doing the lookup records a point. Warm
+isolates and other callers joining that work may have no sample. A source request with no
+completion may still have a `worker-loader.produced` row.
+
 `facet.loader_ready_ms` measures a readiness probe before an input lock. The second value
 is 0 for a shared key, 1 for the separate ready-code key and 2 for a failed probe. The
 `separate` flag on `worker-loader.built` identifies the latter key when its code is built.

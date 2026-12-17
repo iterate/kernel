@@ -2,7 +2,7 @@
 // cacheKey are two loaded workers (./worker-loader.ts `prepareConfinedWorker`).
 import { env, exports } from "cloudflare:workers";
 import { expect, test } from "vitest";
-import { prepareConfinedWorker } from "./worker-loader.ts";
+import { keepModulesOfIdentity, moduleIdentityOf, prepareConfinedWorker } from "./worker-loader.ts";
 
 const files = (body: string) => ({ "package.json": '{"main":"facets.js"}', "facets.js": body });
 const idOf = async (source: Record<string, string> | string, cacheKey = "v1") =>
@@ -66,6 +66,61 @@ test("a self-contained inline worker shares local code without a KV round trip",
     Object.assign(env, { MIND_KV: previous });
   }
 });
+
+test.each(["memo", "files", "invalid", "miss"])(
+  "entry-relative names keep their live loader id with a %s cache",
+  async (mode) => {
+    const store = new Map<string, string>();
+    const before = env.MIND_KV;
+    const publishedModule = "entry/child.js";
+    const tree = {
+      "package.json": '{"main":"entry/main.js"}',
+      "entry/main.js": "export default {};",
+      [publishedModule]: `export class Child { mode() { return "${mode}"; } }`,
+    };
+    let invocations = 0;
+    try {
+      Object.assign(env, {
+        MIND_KV: {
+          get: async (key: string) => store.get(key) ?? null,
+          getWithMetadata: async (key: string) => ({ value: JSON.parse(store.get(key) ?? "null") }),
+          put: async (key: string, value: string) => { store.set(key, value); },
+          list: async () => ({ keys: [] }),
+        },
+      });
+      const moduleIdentity = await moduleIdentityOf(tree, publishedModule, "test");
+      await keepModulesOfIdentity(tree, [publishedModule], () => "test");
+      expect(store.size).toBe(2);
+      for (const key of store.keys()) {
+        if (mode === "miss") store.delete(key);
+        else if (key.startsWith("resolved-modules-")) {
+          if (mode === "invalid") store.set(key, "corrupt");
+          if (mode === "files") store.delete(key);
+        }
+      }
+      const opts = {
+        iterateContextName: "/test", source: "itx.files()", mainModule: "child.js",
+        moduleIdentity, vouched: true, where: "test",
+        invoke: async () => { invocations++; return tree; },
+      };
+      const original = await prepareConfinedWorker(opts);
+      const lookups: [number, string, number][] = [];
+      const loader = await prepareConfinedWorker({
+        ...opts, publishedModule, onPublishedLookup: (...point) => lookups.push(point),
+      });
+      expect(loader.loaderId).toBe(original.loaderId);
+      expect((await loader.keep()).modules).toBe(mode === "memo" ? "resolved-memo" : "transformed");
+      expect(invocations).toBe(mode === "miss" ? 1 : 0);
+      expect(lookups).toEqual([[
+        expect.any(Number), mode === "memo" ? "memo" : mode === "miss" ? "producer" : "files",
+        mode === "miss" ? expect.any(Number) : -1,
+      ]]);
+      if (mode === "miss") expect(lookups[0]![2]).toBeGreaterThanOrEqual(0);
+    } finally {
+      Object.assign(env, { MIND_KV: before });
+    }
+  },
+);
 
 // A callback is allowed to run more than once for an id. Emulate two cold
 // isolates. A warmed isolate would keep only the first callback's bindings.

@@ -207,6 +207,7 @@ type NamedWorkerStarted = {
   source: WorkerSource;
   cacheKey?: string;
   moduleIdentity?: string;
+  publishedModule?: string;
   vouched?: boolean;
 };
 
@@ -215,6 +216,7 @@ type FacetWorker = {
   cacheKey?: string;
   keyScope?: string;
   moduleIdentity?: string;
+  publishedModule?: string;
   vouched?: boolean;
   invoke: (call: ItxExpression) => Promise<unknown>;
   started?: NamedWorkerStarted;
@@ -1455,10 +1457,15 @@ export class FacetHost {
           keyScope: worker.keyScope,
           mainModule: memo.mainModule,
           moduleIdentity: worker.moduleIdentity,
+          publishedModule: worker.publishedModule,
           invoke: worker.invoke,
           kept: this.#keptModulesOf(name, memo, () => preparedLoaderId),
           onLoaderReady: (ms, outcome) =>
             this.#deps.metrics("facet.loader_ready_ms", [ms, outcome], name.slice(0, 100)),
+          onPublishedLookup: (ms, result, producerMs) =>
+            this.#deps.metrics("facet.published_lookup_ms", [
+              ms, result === "memo" ? 1 : result === "files" ? 2 : 3, producerMs, Date.now(),
+            ], name.slice(0, 100)),
           where: `facet "${name}"`,
         });
         if (resuming) this.#checkResume(name, resuming);
@@ -1731,7 +1738,7 @@ export class FacetHost {
       };
     }
     const named = await this.#deps.namedWorker(memo.source);
-    const { source, cacheKey, moduleIdentity, generation } = namedWorkerLoad(
+    const { source, cacheKey, moduleIdentity, publishedModule, generation } = namedWorkerLoad(
       named,
       memo.mainModule,
       `facet "${name}"`,
@@ -1746,6 +1753,7 @@ export class FacetHost {
       source,
       cacheKey,
       moduleIdentity,
+      publishedModule,
       vouched,
       invoke,
       isCurrent,
@@ -1756,6 +1764,7 @@ export class FacetHost {
         source,
         cacheKey,
         moduleIdentity,
+        publishedModule,
         vouched: named.vouched,
       },
     };

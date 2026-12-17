@@ -49,6 +49,7 @@ type ResolvedWorker = Awaited<ReturnType<typeof resolveModules>>;
 type StartedWorker = ReturnType<typeof enteredThroughPlatform>;
 type ObtainedModules = {
   files: WorkerModules;
+  producerMs?: number;
   keep?: (resolved: ResolvedWorker, named: () => Promise<boolean>) => Promise<void> | void;
   expiresAt: number | undefined;
 };
@@ -199,6 +200,12 @@ export async function prepareConfinedWorker(
   retire: () => void;
 }> {
   const { where, source, cacheKey, mainModule } = opts;
+  // Publication kept the files and resolved code by manifest path. A relative
+  // entry can reuse both. Keep its requested name for the live loader id,
+  // existing pins, and the normal source resolver on a miss.
+  const published = opts.vouched && opts.moduleIdentity && !isWorkerModules(source);
+  const cacheModule = published ? opts.publishedModule ?? mainModule : mainModule;
+  const observe = published && opts.publishedModule ? opts.onPublishedLookup : undefined;
   const requireFiles = (files: unknown): WorkerModules => {
     if (!isWorkerModules(files)) throw new Error(`${where}: a source is its files, path → code`);
     return files;
@@ -280,7 +287,7 @@ export async function prepareConfinedWorker(
     let producedKey: Promise<string> | undefined;
     sourceKey = () =>
       (producedKey ||= opts.moduleIdentity
-        ? keptModulesKey(opts.moduleIdentity, mainModule)
+        ? keptModulesKey(opts.moduleIdentity, cacheModule)
         : sha256Hex(
             JSON.stringify([
               opts.vouched || opts.keyScope ? "" : opts.iterateContextName,
@@ -310,6 +317,7 @@ export async function prepareConfinedWorker(
         where,
         source: named,
       });
+      const requestedAt = Date.now();
       const produced = await retryPlatformFailures(() => opts.invoke(producer), {
         area: "worker-loader",
         schedule: ONCE_NOW,
@@ -317,6 +325,7 @@ export async function prepareConfinedWorker(
         kind: failureKind,
         describe: () => ({ name: opts.iterateContextName, where }),
       });
+      const producerMs = Date.now() - requestedAt;
       const files = {
         ...requireFiles(
           typeof produced === "string"
@@ -325,10 +334,11 @@ export async function prepareConfinedWorker(
         ),
       };
       const expiresAt = aDayFromNow();
-      if (!loadable(files)) return { files, expiresAt };
+      if (!loadable(files)) return { files, expiresAt, producerMs };
       return {
         files,
         expiresAt,
+        producerMs,
         keep: (resolved, isNamed) => {
           const keptFiles = opts.moduleIdentity ? resolved.files : files;
           keepCopy(kvKey, keptFiles, isNamed);
@@ -351,7 +361,7 @@ export async function prepareConfinedWorker(
     JSON.stringify([await platformCodeIdentity(), sourceId, ...(mainModule ? [mainModule] : [])]);
   const nameBase = await idOf(sourceVersion);
   const produce = async (writes?: (written: Promise<unknown>) => void): Promise<ProducedWorker> => {
-    const memoKey = useKv ? await resolvedMemoKey(await sourceKey(), mainModule) : undefined;
+    const memoKey = useKv ? await resolvedMemoKey(await sourceKey(), cacheModule) : undefined;
     const { value, shared, tookOver } = await productions.get(
       memoKey ?? nameBase,
       async () => {
@@ -385,6 +395,7 @@ export async function prepareConfinedWorker(
     let started = Date.now();
     const remembered = memoKey && (await readResolvedMemo(opts, memoKey));
     if (remembered) {
+      observe?.(Date.now() - started, "memo", -1);
       keepCopyOnMemoHit?.();
       return {
         worker: remembered,
@@ -393,7 +404,8 @@ export async function prepareConfinedWorker(
         written: Promise.resolve(),
       };
     }
-    const { files, keep, expiresAt } = await getModules();
+    const { files, keep, expiresAt, producerMs } = await getModules();
+    observe?.(Date.now() - started, producerMs === undefined ? "files" : "producer", producerMs ?? -1);
     const { store, locks, wroteLock } = lockReadingStore();
     started = Date.now();
     const resolved = await resolveModules(files, {
