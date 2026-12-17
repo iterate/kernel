@@ -476,11 +476,10 @@ export async function prepareConfinedWorker(
   }
   const loaderId = generationId(loaderIdBase, generation);
   // A normal getCode callback for this identity can need an RPC back into
-  // the parent. Join it before the swap takes the input lock. Use the very
-  // same stub to mint the guarded class. Its own callback has the code in
-  // hand even if workerd needs another isolate.
-  let warmed: WorkerStub | undefined;
-  let separate: ProducedWorker | undefined;
+  // the parent. Join it before taking the input lock. Never carry a
+  // WorkerStub into that lock: its class lookup can be delivered through
+  // the original input gate. Keep just the resolved code and chosen key.
+  let prepared: { ready: ProducedWorker; key: string } | undefined;
   const load = (ready: ProducedWorker | undefined, key = loaderId) =>
     env.LOADER.get(key, () => getCodeSpan(where, async (span) => {
       let resolved: ProducedWorker;
@@ -527,16 +526,14 @@ export async function prepareConfinedWorker(
     }));
   return {
     loaderId,
-    load: () => warmed ?? (separate
-      ? (warmed = load(separate, "prepared:" + loaderId))
-      : load(undefined)),
+    load: () => prepared ? load(prepared.ready, prepared.key) : load(undefined),
     // A facet swap must finish source RPCs before it stops the old container.
     // Hold the result for this load even if the shared cache evicts it.
     prepareCode: async () => {
       // A swap must not retry a failed producer under the fallback id. Let the
       // next caller obtain the actual code hash before replacing a live class.
       if (namingFailure) throw namingFailure.error;
-      if (warmed || separate) return;
+      if (prepared) return;
       const ready = await workerForCode();
       const started = Date.now();
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -552,12 +549,10 @@ export async function prepareConfinedWorker(
         });
         const result = await Promise.race([target.loaderReady(), slow]);
         if (result === true) {
-          warmed = stub;
+          prepared = { ready, key: loaderId };
           outcome = 0;
         } else if (result === "slow") {
-          // Create this stub inside the later open. Worker Loader binds
-          // its callback to the gate under which we obtain the stub.
-          separate = ready;
+          prepared = { ready, key: "prepared:" + loaderId };
           outcome = 1;
         } else throw new Error("Worker did not confirm loading");
       } finally {
