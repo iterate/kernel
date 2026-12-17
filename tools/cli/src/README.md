@@ -903,6 +903,12 @@ when a grant changes. The daemon checks both health results on `open` and
 Otherwise it checks before each operation. A port removed from either health
 result stays retired on that handle. Request a fresh handle to use it again.
 
+On withdrawal the daemon calls the local port's `stop(id)` once for each
+open stream, including opens that complete after withdrawal. Release the
+resource before returning `{ stopped: true }`. If it is already gone, return
+`{ error: "closed" }`. An unconfirmed release closes the retained handle.
+An explicit stop, completed audio drain or final TCP read retires the ID.
+
 A signed-in member can select the computer from `mind.gadgets.list()` and
 use `await mind.gadgets.get(path, { ports: ["diagnostics"] })`. Call
 `await gadget.close()` when finished. Implement `close()` to release each

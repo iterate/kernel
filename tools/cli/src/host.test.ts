@@ -268,6 +268,111 @@ test("dropping a local port cancels its pending calls and preserves other ports"
   }
 });
 
+test("UDP withdrawal frees the local bind, including a late open, without interrupting TCP", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "computer-"));
+  const path = join(dir, "bind.mjs");
+  try {
+    writeFileSync(path, `
+      export const ports = ["tcp", "udp"];
+      export const bound = new Set();
+      export const stops = [];
+      export const late = Promise.withResolvers();
+      export const waiting = Promise.withResolvers();
+      export const opening = Promise.withResolvers();
+      const health = () => ({ mounted: true, capabilities: ports });
+      export default () => ({ health, retain: () => ({ gadget: {
+        health, close() { bound.clear(); },
+        tcp: { open: () => ({id:"peer"}), write: () => ({written:1}) },
+        udp: {
+          async open(id) {
+            if (bound.has(id)) return { error:"busy" };
+            bound.add(id);
+            if (id === "late") { opening.resolve(); await late.promise; }
+            return {id};
+          },
+          receive() { waiting.resolve(); return new Promise(() => {}); },
+          stop(id) { stops.push(id); bound.delete(id); return {stopped:true}; }
+        },
+      }}) });
+    `);
+    const local = await import(pathToFileURL(path).href);
+    const computer = createComputer("iterate.example", path);
+    const host = computer.target;
+    if (!("retain" in host)) throw Error("Missing local provider");
+    const retain = async () => (await host.retain({ ports: ["tcp", "udp"] })).gadget as unknown as {
+      tcp: { open(): Promise<unknown>; write(id: string): Promise<unknown> };
+      udp: { open(id: string): Promise<unknown>; stop(id: string): Promise<unknown>; receive(id: string): Promise<unknown> };
+    };
+    const old = await retain();
+    await old.tcp.open();
+    await old.udp.open("done");
+    await old.udp.stop("done");
+    await old.udp.open("peer");
+    const read = expect(old.udp.receive("peer")).rejects.toThrow("closed");
+    const opening = expect(old.udp.open("late")).rejects.toThrow("closed");
+    await Promise.all([local.waiting.promise, local.opening.promise]);
+    local.ports.pop();
+    await host.health();
+    await Promise.all([read, opening]);
+    expect(local.stops).toEqual(["done", "peer"]);
+    local.ports.push("udp");
+    await expect(old.udp.open("peer")).rejects.toThrow();
+    const fresh = await retain();
+    expect(await fresh.udp.open("peer")).toEqual({ id: "peer" });
+    local.late.resolve();
+    await vi.waitFor(() => expect(local.stops).toEqual(["done", "peer", "late"]));
+    expect([...local.bound]).toEqual(["peer"]);
+    expect(await old.tcp.write("peer")).toEqual({ written: 1 });
+    computer.revoke?.();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("port cleanup ignores completed drains and EOF but releases a reused ID after a late read", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "computer-"));
+  const path = join(dir, "retire.mjs");
+  try {
+    writeFileSync(path, `
+      export const ports = ["audio", "http", "tcp"];
+      export const stops = [];
+      export const late = Promise.withResolvers();
+      const health = () => ({ mounted: true, capabilities: ports });
+      const open = id => ({id});
+      export default () => ({ health, retain: () => ({ gadget: {
+        health, signal: new AbortController().signal, close() { stops.push("closed"); },
+        audio: {open, finish: () => ({stopped:true}), stop() { stops.push("audio"); }},
+        tcp: {open, read: id => id === "old" ? late.promise : {done:true},
+              stop(id) { stops.push(id); return {stopped:true}; }},
+        http: {listen:open, stop(id) { stops.push(id); return {error:"failed"}; }}
+      }}) });
+    `);
+    const local = await import(pathToFileURL(path).href);
+    const computer = createComputer("iterate.example", path);
+    const host = computer.target;
+    if (!("retain" in host)) throw Error("Missing local provider");
+    const { gadget } = await host.retain({ ports: [...local.ports] });
+    const { audio, tcp, http } = gadget as unknown as Record<string, Record<string, (id: string) => Promise<unknown>>>;
+    await audio.open("end");
+    await audio.finish("end");
+    await tcp.open("end");
+    await tcp.read("end");
+    await tcp.open("old");
+    const read = tcp.read("old");
+    await tcp.stop("old");
+    await tcp.open("old");
+    local.late.resolve({done:true});
+    await read;
+    await http.listen("server");
+    local.ports.splice(0, 3);
+    await host.health();
+    expect(local.stops.toSorted()).toEqual(["closed", "old", "old", "server"]);
+    computer.revoke?.();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test.each(["open", "signal", "provider"] as const)(
   "a single streaming grant stays revoked on a retained handle (%s)",
   async (trigger) => {
@@ -289,6 +394,7 @@ test.each(["open", "signal", "provider"] as const)(
           tcp: {
             signal: count++ === 0 ? scoped.signal : new AbortController().signal,
             open() { events.push("opened"); return {id:"1"}; },
+            stop() { events.push("stopped"); return {stopped:true}; },
             read() { events.push("blocked"); return new Promise(() => {}); },
             write(block) { events.push("write"); if (block) return new Promise(() => {}); },
           },
@@ -319,6 +425,7 @@ test.each(["open", "signal", "provider"] as const)(
       await expect(old.tcp.open()).rejects.toThrow();
       await expect(old.tcp.write()).resolves.toEqual({ error: "closed" });
       expect(fixture.events.filter((event: string) => event === "write")).toHaveLength(2);
+      expect(fixture.events.filter((event: string) => event === "stopped")).toHaveLength(1);
       expect(await old.reading()).toBe(7);
       expect(await (await retain()).tcp.open()).toEqual({ id: "1" });
       computer.revoke?.();

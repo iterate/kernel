@@ -93,7 +93,7 @@ export function nameOfFile(file: string): string {
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   value instanceof Object && Object.getPrototypeOf(value) === Object.prototype;
 
-type Guard = (port: string, call: () => unknown, method: string) => unknown;
+type Guard = (port: string, call: () => unknown, method: string, args: readonly unknown[]) => unknown;
 
 /** THE LENT STUB: the functions of `provided` as the methods of one RpcTarget of THIS process's
  *  capnweb. capnweb lends only instances of its own `RpcTarget`, and in Node that is a class of each
@@ -138,7 +138,7 @@ function lend(object: Record<string, unknown>, guard?: Guard, port?: string): Rp
           // `member` is a function, checked above; `this` stays the provided object
           value: (...args: unknown[]) => {
             const call = () => (member as (...args: unknown[]) => unknown).apply(object, args);
-            return guard ? guard(port ?? name, call, name) : call();
+            return guard ? guard(port ?? name, call, name, args) : call();
           },
         });
       } else if (isPlainObject(member)) {

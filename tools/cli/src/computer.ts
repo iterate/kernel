@@ -49,6 +49,7 @@ type Local = { health(): unknown };
 type Port = (typeof gadgetPorts)[number];
 type Handle = Local & Record<string, unknown> & { close(): unknown; signal?: AbortSignal };
 type Provider = Local & { retain(input: { ports: Port[] }): Promise<{ gadget: Handle } | { error: string }> };
+type StreamReply = { id?: string; done?: boolean; stopped?: boolean; error?: string };
 // Only operations on an existing, signal-backed stream may skip local checks.
 const streamCalls: Record<string, readonly string[]> = {
   tcp: ["read", "write", "stop"],
@@ -129,17 +130,36 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
     const calls = new Map<string, AbortSignal>([...allowed].map(([key, controller]) =>
       [key, AbortSignal.any([lifetime.signal, controller.signal])],
     ));
+    // Revoking a port interrupts the RPC, but the module still owns the local
+    // resources. Keep their release calls scoped to this selection and port.
+    const streams = new Map<string, Map<unknown, () => void>>();
     const close = async () => {
       if (!handles.delete(close)) return;
       lifetime.abort();
+      streams.clear();
       grant?.removeEventListener("abort", dispose);
       await gadget.close();
     };
     const dispose = () => void close().catch(() => {});
+    const track = (key: string, id: string, access: AbortSignal) => {
+      const port = methods[key] as { stop(id: string): StreamReply | Promise<StreamReply> };
+      const release = async () => {
+        const reply = await port.stop(id);
+        if (reply?.stopped !== true && reply?.error !== "closed") dispose();
+      };
+      const stop = () => void release().catch(dispose);
+      if (access.aborted) return stop(); // Open completed after withdrawal.
+      const open = streams.get(key) ?? new Map<unknown, () => void>();
+      open.set(id, stop);
+      streams.set(key, open);
+    };
     const revokePort = (key: Port) => {
       const controller = allowed.get(key);
       allowed.delete(key);
       controller?.abort();
+      const open = streams.get(key);
+      streams.delete(key);
+      if (open) for (const stop of open.values()) stop();
     };
     const narrow = (keys: readonly Port[]) => {
       for (const key of allowed.keys()) if (!keys.includes(key)) revokePort(key);
@@ -159,9 +179,9 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
       narrow(retained.capabilities);
       return retained;
     };
+    const methods: Record<string, unknown> = { health, close };
     try {
       grant?.addEventListener("abort", dispose, { once: true });
-      const methods: Record<string, unknown> = { health, close };
       await untilStopped(lifetime.signal, health);
       if (allowed.size !== ports.length) throw Error("Computer capability revoked");
       active();
@@ -178,7 +198,7 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
         }
         methods[key] = typeof port === "function" ? port.bind(gadget) : port;
       }
-      const target = rpcTargetOf(methods, async (key, call, method) => {
+      const target = rpcTargetOf(methods, async (key, call, method, args) => {
         if (key === "close") return close();
         const access = calls.get(key) ?? lifetime.signal;
         // A known refusal is safe to report. Losing a reply in flight still throws.
@@ -191,7 +211,19 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
             if (access.aborted) throw Error("Computer capability revoked");
           }
           active();
-          const answer = await call();
+          const resources = method === "stop" || method === "finish" || method === "read"
+            ? streams.get(key) : undefined;
+          const id = args[0];
+          const current = resources?.get(id);
+          // Explicit Stop takes ownership before dispatch. Never send it again.
+          if (method === "stop") resources?.delete(id);
+          const answer = await call() as StreamReply | undefined;
+          if ((method === "open" || method === "listen") && streamCalls[key] &&
+              typeof answer?.id === "string" && answer.id && !answer.error)
+            track(key, answer.id, access);
+          // A final reply from a previous use of this ID cannot retire its successor.
+          if (current && (answer?.done === true || answer?.stopped === true) && resources?.get(id) === current)
+            resources.delete(id);
           active();
           return answer;
         });
