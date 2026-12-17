@@ -178,6 +178,13 @@ export function targetIsAnotherService(state: CoreState, row: Subscription): boo
   );
 }
 
+// A committed processor can be addressed through a rewrite. Check its
+// actual destination including the method, without resolving other rows.
+export function directlyPushesFacet(state: CoreState, row: Subscription, name: string): boolean {
+  const resolved = resolveThroughCommittedState(state, row.target);
+  return jsonEqual(resolved, ["itx", "builtins", "facets", ["get", name], "processEventBatch"]);
+}
+
 export function rowsPushingFacet(state: CoreState, facetName: string) {
   return Object.entries(state.subscriptions)
     .filter(([, row]) => {

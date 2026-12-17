@@ -231,6 +231,75 @@ const published = {
   className: "App",
 } satisfies FacetSpec;
 
+const installedAgent = {
+  target: ["itx", "facets", ["get", "agent"], "processEventBatch"],
+  consumes: ["events.iterate.com/agent/context-added"],
+  hostedFacet: { ...published, name: "agent", className: "AgentFacet" },
+};
+
+test.each(["/scratch/test", "/spaces/nested/room"])(
+  "an installed agent at %s also keeps its producers outside the birth and quiet locks",
+  async (path) => {
+    const app = setup(false, path);
+    app.subscriptions.agent = installedAgent;
+    app.kv.set("facet:app", published);
+    await app.host.startFacetsTheLastIncarnationRan();
+    expect(app.calls).toEqual(["ping guard"]);
+    expect(app.namedWorker).not.toHaveBeenCalled();
+    expect(await app.read()).toBe("prepared");
+    expect(app.calls).toEqual(["ping guard", "produce", "open prepared"]);
+    expect(await app.host.resetUnclaimedLoadedFacets()).toEqual(["app"]);
+    expect(app.calls.at(-1)).toBe("ping guard");
+
+    // Removing the agent stops extending the policy to other children.
+    delete app.subscriptions.agent;
+    expect(await app.read()).toBe("prepared");
+    await app.host.resetUnclaimedLoadedFacets();
+    expect(app.calls.at(-1)).toBe("open ordinary");
+  },
+);
+
+test("an installed agent protects its keyed production too, without opening on a list", async () => {
+  const app = setup(false, "/projects/sample");
+  app.subscriptions.agent = installedAgent;
+  await app.host.startFacetsTheLastIncarnationRan();
+  expect(app.calls).toEqual(["ping guard"]);
+  expect(await app.read()).toBe("prepared");
+  expect(app.calls).toEqual(["ping guard", "produce", "open prepared"]);
+});
+
+test.each([
+  { target: ["itx", "facets", ["get", "agent"], "deliverEvent"] },
+  { target: ["itx", "facets", ["get", "different"], "processEventBatch"] },
+  { target: ["itx", "facets", ["get", "agent", { className: "Other" }], "processEventBatch"] },
+  { consumes: ["events.iterate.com/itx/woken"] },
+  { halted: { attempts: 1 } },
+  { hostedFacet: undefined },
+  { hostedFacet: { ...installedAgent.hostedFacet, name: "different" } },
+  { hostedFacet: { ...installedAgent.hostedFacet, cacheKey: "pinned" } },
+  { hostedFacet: { ...installedAgent.hostedFacet, source: ["itx", "custom"] } },
+  { hostedFacet: { ...installedAgent.hostedFacet, className: "Custom" } },
+])("a different subscription at the same address keeps normal startup (%#)", async (changes) => {
+  const app = setup(false, "/scratch/test");
+  app.subscriptions.agent = { ...installedAgent, ...changes };
+  app.kv.set("facet:app", published);
+  await app.host.startFacetsTheLastIncarnationRan();
+  expect(app.calls).toEqual(["open ordinary"]);
+});
+
+test.each(["paused", "claimed", "root", "unrelated"])(
+  "an agent row does not defer a %s start",
+  async (mode) => {
+    const app = setup(mode === "claimed", mode === "root" ? "/" : "/projects/sample");
+    app.subscriptions.agent = installedAgent;
+    if (mode === "paused") app.state.paused = { reason: "paused" };
+    if (mode === "unrelated")
+      app.kv.set("facet:app", { ...published, source: ["itx", "custom"] });
+    await app.host.startFacetsTheLastIncarnationRan();
+    expect(app.calls).toEqual(["open ordinary"]);
+  },
+);
+
 const wakeRow = {
   target: ["itx", "builtins", "facets", ["get", "app"], "processEventBatch"],
   hostedFacet: { name: "app", ...published },
@@ -1082,8 +1151,9 @@ test("failed preparation leaves a published call available to its pinned session
 const push = { name: "listener", configuredAtOffset: 3, after: 9 };
 const retry = { ...push, stillOwed: () => true };
 
-async function timedOutOpen(failGuard = false, ordinary = false) {
-  const app = setup();
+async function timedOutOpen(failGuard = false, ordinary = false, inRoom = false) {
+  const app = inRoom ? setup(false, "/projects/sample") : setup();
+  if (inRoom) app.subscriptions.agent = installedAgent;
   await app.host.startFacetsTheLastIncarnationRan();
   app.hangOpen();
   if (failGuard) app.failGuard();
@@ -1124,10 +1194,10 @@ test("only the first owed alarm may reopen after a watchdog and confirmed guard 
   }
 });
 
-test("one alarm owns recovery during preparation and ordinary callers still cool down", async () => {
+test.each([false, true])("one alarm owns recovery during preparation, hosted in a room = %s", async (inRoom) => {
   vi.useFakeTimers();
   try {
-    const { app, catchUp } = await timedOutOpen();
+    const { app, catchUp } = await timedOutOpen(false, false, inRoom);
     const started = Promise.withResolvers<void>();
     const wait = Promise.withResolvers<void>();
     app.producer(async () => {

@@ -41,7 +41,8 @@ export class Host extends DurableObject {
     return { "package.json": '{"main":"worker.js"}', "worker.js": code };
   }
   host(identity) {
-    const path = this.revision && !this.session ? "/rooms/test" : "/agents/test";
+    const path = this.otherPath ? "/projects/sample" :
+      this.revision && !this.session ? "/rooms/test" : "/agents/test";
     return new FacetHost({
       ctx: this.ctx, deployId:"deploy", iterateContextName:path, path,
       itxEntrypoint: () => this.ctx.exports.default({}),
@@ -63,7 +64,7 @@ export class Host extends DurableObject {
           invoke: async (expr) => this.files(await this.env.CTX.getByName("host").supply(expr[1][1])),
         };
       },
-      stream: {coreReducedState:{subscriptions:{},pushes:{},itxExpressionRewriteRules:{}}}, loadedFacetMaterialized:()=>{},
+      stream: {coreReducedState:{path,subscriptions:this.subscriptions ?? {},pushes:{},itxExpressionRewriteRules:{}}}, loadedFacetMaterialized:()=>{},
       reconcileAlarm: () => {},
       metrics: (...a) => {
         if (a[0] === "facet.activation_ms") this.metric = a;
@@ -195,7 +196,8 @@ export class Host extends DurableObject {
     };
   }
   async run(loader) {
-    const named = loader === "published";
+    this.otherPath = loader.startsWith("hosted-");
+    const named = loader === "published" || loader === "hosted-published";
     const updating = loader.startsWith("live-");
     this.session = loader === "live-pinned";
     const keyed = version => ({
@@ -231,6 +233,11 @@ export class Host extends DurableObject {
         first.callFacetAsPlatform(handle,[["read"]]).catch(e=>e.code??"rejected")));
       return {readMs: Date.now() - start, reads, pinned, productions: this.startCalls ?? 0};
     }
+    if (this.otherPath) this.subscriptions = { agent: {
+      target: ["itx","facets",["get","agent"],"processEventBatch"],
+      consumes: ["events.iterate.com/agent/context-added"],
+      hostedFacet: { ...published, name:"agent", className:"AgentFacet" },
+    } };
     this.ctx.storage.kv.put("facet:app", named ? published : keyed(2));
     const identityAtPublication = named && await moduleIdentityOf(this.files(this.code(2)), "worker.js", "test");
     const second = this.host(identityAtPublication);
@@ -279,6 +286,8 @@ test.each([
   "live-pinned",
   "keyed",
   "published",
+  "hosted-keyed",
+  "hosted-published",
   "siblings-wake",
   "siblings-live",
   "siblings-peer-live",

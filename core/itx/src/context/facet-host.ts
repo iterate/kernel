@@ -29,6 +29,7 @@ import { resendableRequest } from "../request-body.ts";
 import { askerOf, type OnBehalfOf } from "../on-behalf-of.ts";
 import {
   CoreContract,
+  directlyPushesFacet,
   facetSpecFromHostingTarget,
   facetSpecOf,
   rowsPushingFacet,
@@ -664,13 +665,34 @@ export class FacetHost {
     };
   }
 
+  // A room can also host an agent. Its producers have the same callbacks
+  // into this context as those on the conventional path. Use the current
+  // committed subscription, never a description, a path guess or an RPC.
+  #hostsAgent(): boolean {
+    if (this.#deps.path.startsWith("/agents/")) return true;
+    if (this.#deps.path === "/") return false;
+    const state = this.#deps.stream.coreReducedState;
+    const row = state.subscriptions.agent;
+    if (state.paused || !row || row.halted || !row.hostedFacet) return false;
+    const facet = row.hostedFacet;
+    return !!(
+      facet.name === "agent" &&
+      facet.className === "AgentFacet" &&
+      facet.mainModule &&
+      !facet.cacheKey &&
+      jsonEqual(facet.source, ["itx", ["cd", "/"], "config"]) &&
+      row.consumes?.includes("events.iterate.com/agent/context-added") &&
+      directlyPushesFacet(state, row, "agent")
+    );
+  }
+
   // Both a published name and a keyed call into a published config can
   // call back into the parent. Only the resolver can attest the latter.
   // Prepare replacements before stopping anything. Keep reset policy separate.
   #canGuard(memo: FacetSpec, during: "reset" | "replacement", keyScope?: string): boolean {
     if (isWorkerModules(memo.source) || !("FacetStorageGuard" in this.#deps.ctx.exports))
       return false;
-    const agent = this.#deps.path.startsWith("/agents/");
+    const agent = this.#hostsAgent();
     if (memo.cacheKey)
       return agent || (during === "replacement" && this.#deps.path !== "/" && !!keyScope);
     const published = !!memo.mainModule && jsonEqual(memo.source, ["itx", ["cd", "/"], "config"]);
@@ -1336,7 +1358,7 @@ export class FacetHost {
             !guard.catchUp &&
             !guard.reviveOnOpen &&
             !guard.openAtBirth &&
-            this.#deps.path.startsWith("/agents/")
+            this.#hostsAgent()
               ? delivery
               : "spent";
           reportIssue("iterate-context.activate", error, { name, path: this.#deps.path });
