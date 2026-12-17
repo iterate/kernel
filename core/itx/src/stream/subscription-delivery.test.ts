@@ -431,3 +431,61 @@ test("bounded catch-up checkpoints survive a second reset and preserve the origi
   await again.delivery.deliverEveryCursorSubscription();
   expect(stored.size).toBe(0);
 });
+
+const WAKE = "events.iterate.com/itx/woken";
+for (const empty of [true, false]) {
+  test(`a due read owns the ${empty ? "empty" : "durable"} wake across restart`, async () => {
+    const { start, stored, advance, row } = restartFixture();
+    row.consumes.push(WAKE);
+    const first = start();
+    first.push.mockImplementationOnce(() => new Promise(() => {}));
+    first.send(319);
+    advance(1500);
+    const restored = start();
+    if (empty) restored.delivery.pushWakeAtHead();
+    else restored.send(500, WAKE);
+    await restored.done();
+    expect(restored.push).not.toHaveBeenCalled();
+    expect(stored.get("test")).toMatchObject({ confirmedOffset: 318, attempt: 0 });
+    restored.recover.mockResolvedValueOnce({ moreThrough: 400 });
+    await restored.delivery.deliverEveryCursorSubscription();
+    expect(restored.recover).toHaveBeenCalledOnce();
+    expect(stored.get("test")).toMatchObject({ confirmedOffset: 318, facetProgressThrough: 400 });
+    advance(1500);
+    await restored.delivery.deliverEveryCursorSubscription();
+    expect(stored.size).toBe(0);
+  });
+}
+
+test("a real input coalesced with an owed wake still reaches the push target", async () => {
+  const { start, stored, advance, row } = restartFixture();
+  row.consumes.push(WAKE);
+  const first = start();
+  first.push.mockImplementationOnce(() => new Promise(() => {}));
+  first.send(319);
+  advance(1500);
+  const restored = start();
+  restored.send(499, WAKE);
+  restored.send(500);
+  await restored.done();
+  expect(restored.push).toHaveBeenCalledOnce();
+  expect(restored.push).toHaveBeenCalledWith(expect.any(FacetHandle),
+    [expect.objectContaining({ offset: 499 }), expect.objectContaining({ offset: 500 })],
+    { after: 498, through: 500 }, expect.anything(), expect.anything());
+  expect(stored.size).toBe(0);
+});
+
+test("wake pushes still run without debt and during future backoff", async () => {
+  const { start, row } = restartFixture();
+  row.consumes.push(WAKE);
+  const first = start();
+  first.delivery.pushWakeAtHead();
+  await first.done();
+  expect(first.push).toHaveBeenCalledOnce();
+  first.push.mockImplementationOnce(() => new Promise(() => {}));
+  first.send(501);
+  const restored = start();
+  restored.send(502, WAKE);
+  await restored.done();
+  expect(restored.push).toHaveBeenCalledOnce();
+});

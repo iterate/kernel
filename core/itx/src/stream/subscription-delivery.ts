@@ -520,7 +520,15 @@ export class SubscriptionDelivery {
       return;
     }
     // A coalesced batch measures the first enqueue, including an empty wake.
-    record.pendingPush = { queuedAt: Date.now(), events, range, droppedEvents: 0 };
+    const queuedAt = Date.now();
+    const owed = record.cursor;
+    // On restart the alarm can itself commit a wake before claiming the
+    // outstanding read. Running both makes the push fill the entire gap
+    // ahead of the bounded alarm page. Remember who owned it at enqueue:
+    // claiming the alarm moves its deadline forward.
+    const due = owed?.facetCatchUpOwed && owed !== record.guardedPush &&
+      owed.attempt < DELIVERY_MAX_ATTEMPTS && (owed.nextAttemptAtMs ?? 0) <= queuedAt;
+    record.pendingPush = { queuedAt, events, range, droppedEvents: 0 };
     record.deliveryChain = record.deliveryChain
       .then(async () => {
         const current = this.#deliveryRecordByName.get(name);
@@ -529,6 +537,18 @@ export class SubscriptionDelivery {
         current.pendingPush = undefined;
         const row = this.#subscription(name);
         if (!push || !row || row.halted) return;
+        // An alarm reads durable wakes from the log. Never defer a real
+        // input coalesced with the wake, an ephemeral, or a dropped batch.
+        if (
+          due && current.cursor?.facetCatchUpOwed && push.droppedEvents === 0 &&
+          row.target.at(-1) === "processEventBatch" &&
+          push.events.every((event) => !event.ephemeral && isWake(event))
+        ) {
+          this.#metrics("subscription.wake_deferred", [
+            push.range.through, owed.confirmedOffset, owed.facetProgressThrough ?? -1, owed.attempt,
+          ], name);
+          return;
+        }
         if (push.droppedEvents > 0)
           console.warn({
             event: "delivery.pending-push.dropped",
