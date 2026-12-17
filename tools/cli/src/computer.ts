@@ -178,12 +178,17 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
       }
       const target = rpcTargetOf(methods, async (key, call, method) => {
         if (key === "close") return close();
-        active();
         const access = calls.get(key) ?? lifetime.signal;
+        // A known refusal is safe to report. Losing a reply in flight still throws.
+        if (access.aborted && (key === "tcp" || key === "udp") && streamCalls[key]?.includes(method))
+          return { error: "closed" };
+        active();
         return untilStopped(access, async () => {
-          if (key !== "health" && !(grant && streamCalls[key]?.includes(method))) await health();
+          if (key !== "health" && !(grant && streamCalls[key]?.includes(method))) {
+            await health();
+            if (access.aborted) throw Error("Computer capability revoked");
+          }
           active();
-          if (access.aborted) throw Error("Computer capability revoked");
           const answer = await call();
           active();
           return answer;

@@ -214,6 +214,7 @@ test("selected ports project safe limits, stream without polling, and stop toget
     const pending = handle.udp.receive();
     fixture.access.abort();
     await expect(pending).rejects.toThrow("closed");
+    await expect(handle.udp.receive()).resolves.toEqual({ error: "closed" });
     await expect(handle.reading()).rejects.toThrow("closed");
     fixture.waiting.resolve({});
     await handle.close();
@@ -259,7 +260,7 @@ test("dropping a local port cancels its pending calls and preserves other ports"
     expect(await handle.health()).toMatchObject({ capabilities: ["reading"] });
     await expect(pending).rejects.toThrow("closed");
     fixture.ports.push("udp");
-    await expect(handle.udp.receive()).rejects.toThrow("closed");
+    await expect(handle.udp.receive()).resolves.toEqual({ error: "closed" });
     expect(await handle.reading()).toBe(7);
     computer.revoke?.();
   } finally {
@@ -289,7 +290,7 @@ test.each(["open", "signal", "provider"] as const)(
             signal: count++ === 0 ? scoped.signal : new AbortController().signal,
             open() { events.push("opened"); return {id:"1"}; },
             read() { events.push("blocked"); return new Promise(() => {}); },
-            write() { events.push("write"); },
+            write(block) { events.push("write"); if (block) return new Promise(() => {}); },
           },
         }})});
       `);
@@ -299,22 +300,25 @@ test.each(["open", "signal", "provider"] as const)(
       if (!("retain" in host)) throw Error("Missing local provider");
       const retain = async () => (await host.retain({ ports: ["tcp", "reading"] })).gadget as unknown as {
         reading(): Promise<number>;
-        tcp: { open(): Promise<unknown>; read(): Promise<unknown>; write(): Promise<unknown> };
+        tcp: { open(): Promise<unknown>; read(): Promise<unknown>; write(block?: boolean): Promise<unknown> };
       };
       const old = await retain();
       await old.tcp.open();
       fixture.events.length = 0;
       await old.tcp.write();
       const stopped = old.tcp.read().then(() => "returned", () => "closed");
-      expect(fixture.events).toEqual(["write", "blocked"]);
+      const inFlight = old.tcp.write(true).then(() => "returned", () => "closed");
+      expect(fixture.events).toEqual(["write", "blocked", "write"]);
       fixture.selected.shift();
       if (trigger === "open") await expect(old.tcp.open()).rejects.toThrow();
       if (trigger === "signal") fixture.scoped.abort();
       if (trigger === "provider") await host.health();
       expect(await Promise.race([stopped, new Promise(resolve => setTimeout(resolve, 100))])).toBe("closed");
+      expect(await inFlight).toBe("closed");
       fixture.selected.unshift("tcp");
       await expect(old.tcp.open()).rejects.toThrow();
-      await expect(old.tcp.write()).rejects.toThrow();
+      await expect(old.tcp.write()).resolves.toEqual({ error: "closed" });
+      expect(fixture.events.filter((event: string) => event === "write")).toHaveLength(2);
       expect(await old.reading()).toBe(7);
       expect(await (await retain()).tcp.open()).toEqual({ id: "1" });
       computer.revoke?.();
