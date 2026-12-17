@@ -354,6 +354,11 @@ export class SubscriptionDelivery {
             }
             break;
           }
+          // The core reducer has already applied this batch. If a row remains,
+          // an old handle's conditional teardown cannot own its delivery state.
+          // Still deliver the event itself to any observers below.
+          if (payload.target === null && "ifConfiguredAtOffset" in payload && this.#subscription(name))
+            break;
           this.#liveSubscriptions.delete(name);
           mayHaveClaimed = true;
           this.#forgetSubscription(name);

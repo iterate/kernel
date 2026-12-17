@@ -4,6 +4,7 @@ import { unavailableError } from "iterate/platform-retry";
 import type { StreamEvent } from "iterate/stream/processor";
 import { FacetHandle } from "../context/dispatch.ts";
 import { defineItxHost } from "../host.ts";
+import type { Subscription } from "./core-processor.ts";
 import { SubscriptionDelivery } from "./subscription-delivery.ts";
 import type { SubscriptionCursor } from "./stream.ts";
 
@@ -298,11 +299,12 @@ function restartFixture() {
   const stored = new Map<string, SubscriptionCursor>();
   let now = 1000;
   vi.spyOn(Date, "now").mockImplementation(() => now);
-  const row = {
+  const row: Subscription & { consumes: string[] } = {
     target: ["itx", "builtins", "facets", ["get", "test"], "processEventBatch"],
     consumes: ["test/script-requested"], configuredAtOffset: 1,
   };
-  const state = { path: "/test", subscriptions: { test: row }, itxExpressionRewriteRules: {} };
+  const subscriptions: Record<string, Subscription> = { test: row };
+  const state = { path: "/test", subscriptions, itxExpressionRewriteRules: {} };
   const stream = {
     path: "/test", coreReducedState: state,
     highestDurableOffset: () => 500, versionEnded: () => false,
@@ -336,8 +338,83 @@ function restartFixture() {
       }], offset - 1, offset);
     return { delivery, send, push, recover, metrics, reconcile, done: () => delivery.deliveriesQueuedFor("test") };
   };
-  return { start, stored, row, advance(ms: number) { now += ms; } };
+  return { start, stored, row, stream, advance(ms: number) { now += ms; } };
 }
+
+function unsubscribe(offset: number, ifConfiguredAtOffset: number, name = "test"): StreamEvent {
+  return {
+    path: "/test", type: "events.iterate.com/itx/subscription-configured", offset,
+    payload: { name, target: null, ifConfiguredAtOffset },
+    source: { origin: "/test" }, createdAt: new Date().toISOString(),
+  };
+}
+
+test("a stale unsubscribe cannot cancel a replacement's pending input across a restart", async () => {
+  const { start, stored, advance, row } = restartFixture();
+  row.configuredAtOffset = 12;
+  const live = start();
+  live.push.mockImplementationOnce(() => new Promise(() => {}));
+  live.send(13);
+  const saved = stored.get("test");
+  expect(saved).toMatchObject({ confirmedOffset: 12, facetCatchUpOwed: true });
+  live.delivery.onCommit([unsubscribe(14, 10)], 13, 14);
+  expect(stored.get("test")).toEqual(saved);
+  expect(live.delivery.cursor("test")).toEqual(saved);
+  const restored = start();
+  expect(restored.delivery.deadlines()).toHaveLength(1);
+  advance(1500);
+  await restored.delivery.deliverEveryCursorSubscription();
+  expect(live.recover).not.toHaveBeenCalled();
+  expect(restored.recover).toHaveBeenCalledOnce();
+  expect(stored.size).toBe(0);
+});
+
+test("a delayed durable unsubscribe leaves a replacement live callback attached", () => {
+  const { start } = restartFixture();
+  const live = start();
+  const old = unsubscribe(14, 10, "feed");
+  live.delivery.restoreLiveSubscriptions([{
+    name: "feed",
+    row: {
+      target: ["itx", "builtins", "rpcStubs", ["get", "replacement"]],
+      configuredAtOffset: 12, consumes: ["test/tick"],
+    },
+  }]);
+  live.delivery.onCommit([old], 13, 14);
+  expect(live.delivery.liveSubscriptions().get("feed")?.configuredAtOffset).toBe(12);
+});
+
+test("a stale unsubscribe is observable without starting a second catch-up", async () => {
+  const { start, row } = restartFixture();
+  row.configuredAtOffset = 12;
+  const stale = unsubscribe(14, 10);
+  row.consumes.push(stale.type);
+  const live = start();
+  live.delivery.onCommit([stale], 13, 14);
+  await live.done();
+  expect(live.push).toHaveBeenCalledOnce();
+  expect(live.recover).not.toHaveBeenCalled();
+});
+
+test("only the removal that takes effect clears a halted fan-out's delivery records", () => {
+  const { start, stored, stream } = restartFixture();
+  const { subscriptions } = stream.coreReducedState;
+  subscriptions.test = {
+    configuredAtOffset: 12, ordered: false, target: ["itx", ["cd", "/sink"]],
+    halted: { afterOffset: 13, attempts: 3 },
+  };
+  stored.set("test", { confirmedOffset: 13, attempt: 3 });
+  const clear = vi.spyOn(stream.storage, "deleteSubscriptionDeliveries");
+  const { delivery } = start();
+  delivery.onCommit([unsubscribe(14, 10)], 13, 14);
+  expect(clear).not.toHaveBeenCalled();
+  expect(stored.get("test")).toMatchObject({ confirmedOffset: 13, attempt: 3 });
+  // The core reducer removed the row on the matching conditional unsubscribe.
+  delete subscriptions.test;
+  delivery.onCommit([unsubscribe(15, 12)], 14, 15);
+  expect(clear).toHaveBeenCalledExactlyOnceWith("test");
+  expect(stored.size).toBe(0);
+});
 
 test("a restart before the first push recovers a filtered request without a snapshot or another append", async () => {
   const { start, stored, advance } = restartFixture();
