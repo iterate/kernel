@@ -152,7 +152,7 @@ export class Host extends DurableObject {
     const reads = await Promise.all(names.map(name => call(name, 2, "read")));
     return { refusalMs, failed, misses: this.misses, unchanged, reads, productions: this.startCalls };
   }
-  async publishedSibling(spec) {
+  async publishedSibling(spec, keep = false) {
     // Publication knows config/worker.js. The room names worker.js beneath
     // the entry repo and already has a live sibling pinned to version 1.
     this.session = true;
@@ -175,13 +175,21 @@ export class Host extends DurableObject {
     for (const child of ["line", "first", "second"]) await call(child, "write");
     const id = name => this.ctx.storage.kv.get("facet:" + name + ":loader-id");
     const before = id("line");
-    host.pin("line", true);
+    host.pin("line", true, keep ? ["first"] : []);
+    const quiet = keep && await host.resetUnclaimedLoadedFacets();
     this.revision = 2;
     const reads = await Promise.all(["first", "second", "line"].map(n => call(n, "read")));
     const stayed = id("line") === before;
+    const check = (name, revision) =>
+      host.runningModuleTag(name) === Number.parseInt(this.ids[revision].slice(4, 16), 16);
+    const observation = keep && {
+      quiet, lineOld: check("line", 1), peerNew: check("first", 2),
+      changed: (await host.resetUnclaimedLoadedFacets()).sort(),
+    };
     host.pin("line", false);
     const after = await call("line", "read");
     return {
+      ...(keep && { observation, lineNew: check("line", 2) }),
       reads, stayed, after, productions: this.startCalls ?? 0,
       advanced: id("line") !== before && id("line") === id("first") && id("line") === id("second"),
     };
@@ -198,6 +206,7 @@ export class Host extends DurableObject {
       source: ["itx", ["cd", "/"], "config"], mainModule: "worker.js", className: "App"
     };
     if (loader === "published-sibling") return this.publishedSibling(published);
+    if (loader === "warm-sibling") return this.publishedSibling(published, true);
     if (updating || loader.startsWith("siblings-")) {
       this.revision = 1;
       this.ids = {};
@@ -263,6 +272,7 @@ export default {
 
 test.each([
   "published-sibling",
+  "warm-sibling",
   "scoped-pair",
   "live-published",
   "live-export",
@@ -322,9 +332,13 @@ test.each([
         readMs: number;
         refusalMs: number;
       };
-      if (loader === "published-sibling") {
+      if (loader === "published-sibling" || loader === "warm-sibling") {
         const live = { found: 40, version: 2 };
         expect(result).toEqual({
+          ...(loader === "warm-sibling" && {
+            observation: { quiet: ["second"], lineOld: true, peerNew: true, changed: ["first", "second"] },
+            lineNew: true,
+          }),
           productions: 0, stayed: true, advanced: true,
           reads: [live, live, { found: 40, version: 1 }],
           after: live,

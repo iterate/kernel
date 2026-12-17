@@ -1100,7 +1100,9 @@ export interface IterateContextApi {
   facets: {
     get<Facet = unknown>(name: string, spec?: FacetSpec): InvokeHandle & Facet;
     abort(name: string, reason?: string): Promise<StreamEvent>;
-    pin(name: string, pinned: boolean): Promise<void>;
+    /** While pinned, also spare named live siblings of the same published
+     *  module from idle cleanup. They still follow publication changes. */
+    pin(name: string, pinned: boolean, keepWarm?: readonly string[]): Promise<void>;
   };
   subscriptions: {
     list(): SubscriptionListEntry[];

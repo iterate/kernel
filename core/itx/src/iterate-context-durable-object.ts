@@ -1148,13 +1148,15 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         return this.#facetHost.handle(name, spec);
       },
       abort: (name, reason) => this.#facetHost.abort(name, reason),
-      pin: (name, pinned) => {
-        if (this.#facetHost.pin(name, pinned))
+      pin: (name, pinned, keepWarm) => {
+        if (this.#facetHost.pin(name, pinned, keepWarm))
           this.#metrics("facet.pin", [
             Number(pinned),
             this.#stream.storage.incarnation,
             this.#stream.highestDurableOffset(),
             Date.now(),
+            this.#facetHost.runningModuleTag(name),
+            pinned ? keepWarm?.length ?? 0 : 0,
           ], name.slice(0, 100));
         if (!pinned && !firstPartyFacetClassOf(name)) this.#residency.armUnclaimedFacetSweep();
       },

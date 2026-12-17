@@ -151,6 +151,7 @@ type FacetClaim = { at: number; cause?: Cause };
 
 type FacetGeneration = {
   className?: string;
+  moduleIdentity?: string;
   endedBy?: { code: "FACET_ABORTED" | "FACET_RESTARTED" | "NO_FACET"; message: string };
 };
 
@@ -254,7 +255,7 @@ export class FacetHost {
   readonly #deps: FacetHostDeps;
   readonly #guards = new Map<string, StorageGuard>();
   readonly #liveFacetNames = new Set<string>();
-  readonly #pinnedFacets = new Set<string>();
+  readonly #pinnedFacets = new Map<string, ReadonlySet<string>>();
   readonly #openedGenerations = new WeakSet<FacetGeneration>();
   readonly #facetStartupMemoByName = new Map<string, FacetSpec>();
   readonly #facetGenerationByName = new Map<string, FacetGeneration>();
@@ -311,17 +312,28 @@ export class FacetHost {
     };
   }
 
-  pin(name: string, pinned: boolean): boolean {
+  pin(name: string, pinned: boolean, keepWarm: readonly string[] = []): boolean {
     if (typeof name !== "string" || !name || typeof pinned !== "boolean")
       throw codedError(
         "INVALID_INPUT",
         "itx.facets.pin(name, pinned): name the facet and pass a boolean",
       );
     if (pinned && retiredFacet(this.#deps.path, name)) assertFacetPlacement(name, this.#deps.path);
+    if (!Array.isArray(keepWarm) || keepWarm.some((peer) => typeof peer !== "string" || !peer))
+      throw codedError("INVALID_INPUT", "itx.facets.pin: keepWarm must be a list of facet names");
     if (this.#pinnedFacets.has(name) === pinned) return false;
-    if (pinned) this.#pinnedFacets.add(name);
+    if (pinned) this.#pinnedFacets.set(name, new Set(keepWarm));
     else this.#pinnedFacets.delete(name);
     return true;
+  }
+
+  // Only report the published class that was minted. A lookup can see the
+  // next revision while the live container still serves a pinned socket.
+  runningModuleTag(name: string): number {
+    if (!this.#liveFacetNames.has(name)) return -1;
+    const identity = this.#facetGenerationByName.get(name)?.moduleIdentity;
+    const prefix = identity && /^(?:own:)?([a-f0-9]{12})[a-f0-9]{52}$/.exec(identity)?.[1];
+    return prefix ? Number.parseInt(prefix, 16) : -1;
   }
 
   hasPinnedFacet(): boolean {
@@ -492,6 +504,26 @@ export class FacetHost {
     });
   }
 
+  // This is only a quiet-sweep exception. Do not create a pin, wake a
+  // sibling or keep it on an old publication. Use actual loaded identities
+  // since a pinned child can still be serving an earlier publication.
+  #keptForPin(name: string): boolean {
+    if (!this.#pinnedFacets.size || !this.#liveFacetNames.has(name)) return false;
+    const peer = this.#facetStartupMemoByName.get(name);
+    const loader = this.#loaderIdByName.get(name);
+    if (!loader || !peer?.mainModule || peer.cacheKey || !this.#canGuard(peer, "reset")) return false;
+    for (const [owner, peers] of this.#pinnedFacets) {
+      if (!peers.has(name) || !this.#liveFacetNames.has(owner)) continue;
+      if (this.#loaderIdByName.get(owner) !== loader) continue;
+      const holder = this.#facetStartupMemoByName.get(owner);
+      if (
+        holder && !holder.cacheKey && holder.mainModule === peer.mainModule &&
+        jsonEqual(holder.source, peer.source)
+      ) return true;
+    }
+    return false;
+  }
+
   async resetUnclaimedLoadedFacets(): Promise<string[]> {
     const start = Date.now();
     const reset: string[] = [];
@@ -505,7 +537,8 @@ export class FacetHost {
     const idle = Array.from(this.#deps.ctx.storage.kv.list({ prefix: "facet-ran:" }), ([key]) =>
       key.slice("facet-ran:".length),
     ).filter((name) => !firstPartyFacetClassOf(name) && unheld(name));
-    const candidates = idle.filter((name) => !guarded(name));
+    const unguarded = idle.filter((name) => !guarded(name));
+    const candidates = unguarded.filter((name) => !this.#keptForPin(name));
     await this.#restartAll(
       "quiet",
       candidates.map((name) => {
@@ -514,7 +547,8 @@ export class FacetHost {
           name,
           // Recheck in the gate. A new pin, claim or generation wins.
           when: () =>
-            this.#facetGenerationByName.get(name) === generation && unheld(name) && !guarded(name),
+            this.#facetGenerationByName.get(name) === generation &&
+            unheld(name) && !guarded(name) && !this.#keptForPin(name),
           abort: () => {
             reset.push(name);
             this.#abortFacetIfRunning(name, "reset: loaded, unclaimed, and its context quiet");
@@ -526,11 +560,12 @@ export class FacetHost {
       this.#deps.metrics("facet.quiet_ms", [
         Date.now() - start,
         idle.length,
-        idle.length - candidates.length,
+        idle.length - unguarded.length,
         candidates.length - reset.length,
         reset.length,
         this.#pinnedFacets.size,
         start,
+        unguarded.length - candidates.length,
       ]);
     return reset;
   }
@@ -1250,15 +1285,15 @@ export class FacetHost {
           if (replacing) this.#guards.delete(name);
           return "resolve-again" as const;
         }
-        const pendingPin = guard.openAtBirth && this.#pinnedFacets.has(name);
+        const pendingPin = this.#pinnedFacets.get(name);
         if (replacing) {
           this.#abortForRestart(name, "loaded identity changed", replacing.generation);
           // If open fails, the eventual retry still owes the stopped processor a wake.
           guard.reviveOnOpen = true;
         } else this.#abortFacetIfRunning(name, "activate guarded facet");
-        // A pin issued since birth belongs to the real child, never the
+        // A pin issued during preparation belongs to the real child, never the
         // temporary storage guard we just stopped.
-        if (pendingPin) this.#pinnedFacets.add(name);
+        if (pendingPin) this.#pinnedFacets.set(name, pendingPin);
         this.#guards.set(name, guard);
         const openingAt = Date.now();
         try {
@@ -1277,7 +1312,7 @@ export class FacetHost {
           const restoringAt = Date.now();
           openMs = restoringAt - openingAt;
           this.#abortFacetIfRunning(name, "failed facet activation");
-          if (pendingPin) this.#pinnedFacets.add(name);
+          if (pendingPin) this.#pinnedFacets.set(name, pendingPin);
           guard.retryAt = Date.now() + RETRY_AFTER_MS.overloaded;
           try {
             await withTimeout(
@@ -1514,10 +1549,13 @@ export class FacetHost {
             });
           this.#namedWorkerInstalled.set(name, worker.started);
         }
-        mintClass = () =>
-          load().getDurableObjectClass("Stateful", {
+        mintClass = () => {
+          const minted = load().getDurableObjectClass("Stateful", {
             props: { ...propsAtStart(), export: memo.className },
           });
+          this.#facetGeneration(name).moduleIdentity = worker.vouched ? worker.moduleIdentity : undefined;
+          return minted;
+        };
         retireLoadedIdentity = retire;
         // workerd hands back the same facet container on every `facets.get`, even one whose startup
         // rejected; only an abort clears it. The row is written once the facet started under the new identity.

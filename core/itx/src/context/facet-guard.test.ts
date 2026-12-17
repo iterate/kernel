@@ -172,6 +172,16 @@ test("only pin transitions report a change, independently for each child", () =>
   expect(host.hasPinnedFacet()).toBe(false);
 });
 
+test("a bad list cannot install or remove a pin", () => {
+  const { host } = setup();
+  expect(() => host.pin("line", true, [""])).toThrow("keepWarm");
+  expect(host.hasPinnedFacet()).toBe(false);
+  host.pin("line", true, ["app"]);
+  expect(() => host.pin("line", false, "app" as never)).toThrow("keepWarm");
+  expect(host.hasPinnedFacet()).toBe(true);
+  expect(host.runningModuleTag("line")).toBe(-1);
+});
+
 test("restart and activation each isolate reads started while waiting for the lock", async () => {
   const earlier = Promise.withResolvers<RulesSnapshotAnswer>();
   const reads: Promise<unknown>[] = [];
@@ -663,7 +673,7 @@ test("an unclaimed published agent resolves the current name on demand after bir
   expect(await app.host.resetUnclaimedLoadedFacets()).toEqual(["app"]);
   expect(app.metrics.at(-2)).toEqual(["facet.published_guard_ms", [expect.any(Number), 0], "app"]);
   expect(app.metrics.at(-1)).toEqual([
-    "facet.quiet_ms", [expect.any(Number), 1, 0, 0, 1, 0, expect.any(Number)],
+    "facet.quiet_ms", [expect.any(Number), 1, 0, 0, 1, 0, expect.any(Number), 0],
   ]);
   expect(app.namedWorker).toHaveBeenCalledTimes(1);
   app.namedWorker.mockRejectedValueOnce(new Error("revoked"));
@@ -849,7 +859,7 @@ test.each(["pin", "claim"])("quiet respects a new %s when the input gate opens",
   expect(app.calls).toEqual(["ping guard", "produce", "open prepared"]);
   expect(app.host.hasPinnedFacet()).toBe(reason === "pin");
   expect(app.metrics.at(-1)).toEqual([
-    "facet.quiet_ms", [expect.any(Number), 1, 0, 1, 0, Number(reason === "pin"), expect.any(Number)],
+    "facet.quiet_ms", [expect.any(Number), 1, 0, 1, 0, Number(reason === "pin"), expect.any(Number), 0],
   ]);
 });
 
@@ -861,7 +871,7 @@ test("quiet keeps storage-only guards and avoids opening a new input gate", asyn
   expect(await app.host.resetUnclaimedLoadedFacets()).toEqual([]);
   expect(locks).toBe(before);
   expect(app.metrics.at(-1)).toEqual([
-    "facet.quiet_ms", [expect.any(Number), 1, 1, 0, 0, 0, expect.any(Number)],
+    "facet.quiet_ms", [expect.any(Number), 1, 1, 0, 0, 0, expect.any(Number), 0],
   ]);
   expect(app.calls).toEqual(["ping guard"]);
   expect(await app.read()).toBe("prepared");
@@ -884,6 +894,61 @@ test("quiet retries a guard that never confirmed storage readiness", async () =>
   await app.host.startFacetsTheLastIncarnationRan();
   expect(await app.host.resetUnclaimedLoadedFacets()).toEqual(["app"]);
   expect(app.calls).toEqual(["ping guard", "ping guard"]);
+});
+
+test("only named live peers of the pinned publication skip a quiet restart", async () => {
+  const app = setup();
+  for (const [name, spec] of Object.entries({
+    line: published,
+    app: { ...published, className: "Sibling" },
+    unlisted: published,
+    idle: published,
+    other: { ...published, mainModule: "other.ts" },
+    keyed: { ...published, cacheKey: "private" },
+  })) {
+    app.kv.set("facet:" + name, spec);
+    app.kv.set("facet-ran:" + name, true);
+  }
+  await app.host.startFacetsTheLastIncarnationRan();
+  for (const name of ["line", "app", "other", "unlisted", "keyed"])
+    await app.host.callFacetAsPlatform(name, [["read"]]);
+  const keep = ["app", "other", "idle", "keyed", "missing"];
+  app.host.pin("line", true, keep);
+  keep.push("unlisted");
+  expect(app.host.pin("line", true, ["unlisted"])).toBe(false);
+  expect(app.host.runningModuleTag("line")).toBe(-1);
+  expect((await app.host.resetUnclaimedLoadedFacets()).sort()).toEqual(["keyed", "other", "unlisted"]);
+  expect(app.running.get("idle")).toBe("guard");
+  expect(app.running.has("missing")).toBe(false);
+  expect(app.running.get("app")).toBe("prepared");
+  expect(app.running.get("line")).toBe("prepared");
+  app.host.pin("line", false);
+  expect((await app.host.resetUnclaimedLoadedFacets()).sort()).toEqual(["app", "line"]);
+});
+
+test("an independent peer pin survives release of the holder", async () => {
+  const app = setup();
+  app.kv.set("facet:app", published);
+  app.kv.set("facet:line", published);
+  app.kv.set("facet-ran:line", true);
+  await app.host.startFacetsTheLastIncarnationRan();
+  await app.read();
+  await app.host.callFacetAsPlatform("line", [["read"]]);
+  app.host.pin("line", true, ["app"]);
+  app.host.pin("app", true);
+  app.host.pin("line", false);
+  expect(await app.host.resetUnclaimedLoadedFacets()).toEqual(["line"]);
+  expect(app.running.get("app")).toBe("prepared");
+});
+
+test("a pin requested during an agent's first open belongs to the real child", async () => {
+  const app = setup();
+  app.kv.set("facet:app", published);
+  await app.host.startFacetsTheLastIncarnationRan();
+  app.producer(async () => { app.host.pin("app", true); });
+  expect(await app.read()).toBe("prepared");
+  expect(await app.host.resetUnclaimedLoadedFacets()).toEqual([]);
+  expect(app.host.hasPinnedFacet()).toBe(true);
 });
 
 test("a pinned live facet is left running on quiet", async () => {

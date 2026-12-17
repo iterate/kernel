@@ -180,15 +180,20 @@ the hosting Worker revision in `blob3`. They require no log scan or storage writ
 | `double8` through `double10` | Unclaimed facets reset, script runs retained for the alarm and ms since this isolate first constructed a context |
 
 `facet.quiet_ms` measures one completed quiet sweep that found at least one unpinned
-and unclaimed application facet. The seven values are elapsed ms, eligible children,
+and unclaimed application facet. The eight values are elapsed ms, eligible children,
 guards retained or opening, candidates skipped on recheck inside the input lock, actual
-restart attempts, explicit pins at completion and start time in Unix ms. The middle three
-counts sum to the eligible count. A restart attempt can still fail. No input lock is taken
-when all eligible children are already guarded.
+restart attempts, explicit pins at completion, start time in Unix ms and live siblings
+kept warm by another pin. Columns 3, 4, 5 and 8 sum to the eligible count. A restart
+attempt can still fail. No input lock is taken if all candidates are already guarded
+or kept warm. A sibling can still upgrade when the publication changes.
 
 `facet.pin` measures explicit changes to a facet's pin in the running context. Its label is
-the facet name, limited to 100 characters. The four numbers are the new state (1 pinned or
-0 released), incarnation, durable head and Unix ms. A reset can end a pin without a release
+the facet name, limited to 100 characters. The first four numbers are the new state (1 pinned
+or 0 released), incarnation, durable head and Unix ms. Column 5 carries the running class's
+published module hash prefix (first 12 hex digits as a number, excluding `own:`, or -1
+when unknown). Compare with the manifest for this module, since the newest publication
+can differ from the class held by a socket. Column 6 counts requested warm siblings at
+pin time. It does not assert that they are loaded. A reset can end a pin without a release
 point. Compare these samples with the durable `itx/woken` incarnation, the constructor's
 storage spans and the source offsets. An incarnation change alone does not name its cause.
 An idle alarm may start an incarnation without recording a wake.

@@ -167,7 +167,7 @@ export interface BuildBuiltInsDeps {
   facets: {
     get: BuiltInScope["facets"]["get"];
     abort(name: string, reason: string | undefined): Promise<void>;
-    pin(name: string, pinned: boolean): void;
+    pin(name: string, pinned: boolean, keepWarm?: readonly string[]): void;
   };
   abortAfterTheAnswer: (message: string) => void;
   startNewVersion: (
@@ -451,8 +451,8 @@ export function buildBuiltIns(deps: BuildBuiltInsDeps): Record<string, unknown> 
         });
         return aborted;
       },
-      pin: async (name, pinned) => {
-        deps.facets.pin(name, pinned);
+      pin: async (name, pinned, keepWarm) => {
+        deps.facets.pin(name, pinned, keepWarm);
       },
     },
     subscriptions: deps.subscriptions,
