@@ -1,5 +1,5 @@
-// BILLING. Cloudflare bills each distinct LOADER id once a day. Each mode therefore reuses its
-// id for the same code. A keyed source's key is a name (a commit, a build id). Many
+// BILLING. Ordinary and guarded loads share an id. Only a stalled load can add one
+// prepared id for the same generation. A keyed source's key is a name (a commit, a build id). Many
 // commits of a repo leave an app's reachable code as it was, and each must keep the app's id
 // (./worker-loader.ts `codeIdOfName`). A test here that fails means a bill that grows with commits.
 import { env } from "cloudflare:workers";
@@ -10,7 +10,8 @@ import { prepareConfinedWorker } from "./worker-loader.ts";
 const stored = new Map<string, { value: string; metadata: unknown }>();
 const kv = {
   get: async (key: string) => stored.get(key)?.value ?? null,
-  getWithMetadata: async (key: string) => stored.get(key) ?? { value: null, metadata: null },
+  getWithMetadata: async (key: string) =>
+    stored.get(key) ?? { value: null, metadata: null },
   put: async (key: string, value: string, options?: { metadata?: unknown }) => {
     stored.set(key, { value, metadata: options?.metadata ?? null });
   },
@@ -36,7 +37,11 @@ const app = (body: string, unreached = "") => ({
 const idOf = async (
   key: string,
   files: Record<string, string>,
-  who: { iterateContextName?: string; keyScope?: string; vouched?: boolean } = {},
+  who: {
+    iterateContextName?: string;
+    keyScope?: string;
+    vouched?: boolean;
+  } = {},
 ) =>
   (
     await prepareConfinedWorker({
@@ -56,10 +61,25 @@ test("forty commits that leave the code as it was are one billed worker", async 
   expect(ids.size).toBe(1);
 });
 
-test("guarded and ordinary opens each reuse one key and retire together", async () => {
+test("guarded and ordinary opens share one identity and retire together", async () => {
   const original = env.LOADER;
   const keys: string[] = [];
-  Object.assign(env, { LOADER: { get: (key: string) => keys.push(key) } });
+  let probes = 0;
+  Object.assign(env, {
+    LOADER: {
+      get(key: string) {
+        keys.push(key);
+        return {
+          getEntrypoint: () => ({
+            loaderReady: async () => {
+              probes++;
+              return true;
+            },
+          }),
+        };
+      },
+    },
+  });
   try {
     const make = (commit: number) =>
       prepareConfinedWorker({
@@ -74,27 +94,65 @@ test("guarded and ordinary opens each reuse one key and retire together", async 
       const regular = await make(commit);
       const swap = await make(commit);
       regular.load();
+      const calls = probes;
       await swap.prepareCode();
-      swap.load();
+      await swap.prepareCode();
+      expect(probes).toBe(calls + 1);
+      const after = keys.length;
+      expect(swap.load()).toBe(swap.load());
+      expect(keys).toHaveLength(after);
       expect(swap.loaderId).toBe(regular.loaderId);
       return regular.loaderId;
     };
     for (let i = 0; i < 40; i++) expect(await open(i)).toBe(first.loaderId);
     expect(keys[0]).toBe(first.loaderId);
-    expect(keys[1]).not.toBe(keys[0]);
-    expect(keys).toEqual(Array.from({ length: 80 }, (_, i) => keys[i % 2]));
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys).toEqual(Array(80).fill(first.loaderId));
     first.retire();
     expect(await open(0)).not.toBe(first.loaderId);
-    expect(new Set(keys).size).toBe(4);
+    expect(new Set(keys).size).toBe(2);
+  } finally {
+    Object.assign(env, { LOADER: original });
+  }
+});
+
+test("a failed readiness check leaves no prepared binding", async () => {
+  const original = env.LOADER;
+  const warm = { getEntrypoint: () => ({ loaderReady: async () => true }) };
+  let probes = 0;
+  const cold = {
+    getEntrypoint: () => ({
+      loaderReady: async () => {
+        probes++;
+        if (probes === 1) throw new Error("not loaded");
+        return false;
+      },
+    }),
+  };
+  Object.assign(env, { LOADER: { get: () => (probes < 2 ? cold : warm) } });
+  try {
+    const swap = await prepareConfinedWorker({
+      iterateContextName: "/billing",
+      source: app("42"),
+      where: "test",
+      invoke: async () => {
+        throw new Error("unexpected code callback");
+      },
+    });
+    await expect(swap.prepareCode()).rejects.toThrow("not loaded");
+    await expect(swap.prepareCode()).rejects.toThrow("did not confirm loading");
+    await swap.prepareCode();
+    expect(swap.load()).toBe(warm);
+    expect(probes).toBe(2);
   } finally {
     Object.assign(env, { LOADER: original });
   }
 });
 
 test("a commit that changes only a file the worker never loads keeps its id", async () => {
-  expect(await idOf("/repos/app:unreached-a", app("2", "export const a = 1;"))).toBe(
-    await idOf("/repos/app:unreached-b", app("2", "export const b = 2;")),
-  );
+  expect(
+    await idOf("/repos/app:unreached-a", app("2", "export const a = 1;")),
+  ).toBe(await idOf("/repos/app:unreached-b", app("2", "export const b = 2;")));
 });
 
 test("a commit that changes the loaded code is a new id, and never runs under the old one", async () => {
@@ -119,7 +177,9 @@ test("the same code is shared exactly as far as its key was: a key scope, a vouc
     await inScope("/repos/app:scope-b", "call-b"),
   );
   expect(await inScope("/repos/app:scope-a", "call-a")).not.toBe(
-    await idOf("/repos/app:scope-a", files, { keyScope: "published-elsewhere/call-a" }),
+    await idOf("/repos/app:scope-a", files, {
+      keyScope: "published-elsewhere/call-a",
+    }),
   );
   const vouched = (key: string, iterateContextName: string) =>
     idOf(key, files, { vouched: true, iterateContextName });
@@ -127,7 +187,9 @@ test("the same code is shared exactly as far as its key was: a key scope, a vouc
     await vouched("/repos/app:vouched-b", "/two"),
   );
   // an unvouched context's code keeps an isolate of its own: one billed worker for each context
-  expect(await idOf("/repos/app:context-a", files, { iterateContextName: "/one" })).not.toBe(
+  expect(
+    await idOf("/repos/app:context-a", files, { iterateContextName: "/one" }),
+  ).not.toBe(
     await idOf("/repos/app:context-a", files, { iterateContextName: "/two" }),
   );
 });
@@ -146,4 +208,40 @@ test("a source that cannot be produced keeps its name as its id", async () => {
   const a = await failing("/repos/app:missing-a");
   expect(a.loaderId).toBe((await failing("/repos/app:missing-a")).loaderId);
   expect(a.loaderId).not.toBe((await failing("/repos/app:missing-b")).loaderId);
+});
+
+test("a blocked sibling uses a bounded prepared key, and a late check cannot replace it", async () => {
+  const original = env.LOADER;
+  const late = Promise.withResolvers<boolean>();
+  const keys: string[] = [];
+  const outcomes: number[] = [];
+  const held = { getEntrypoint: () => ({ loaderReady: () => late.promise }) };
+  const prepared = {};
+  Object.assign(env, {
+    LOADER: {
+      get(key: string) {
+        keys.push(key);
+        return key.startsWith("prepared:") ? prepared : held;
+      },
+    },
+  });
+  try {
+    const swap = await prepareConfinedWorker({
+      iterateContextName: "/billing",
+      source: app("43"),
+      where: "test",
+      onLoaderReady: (_, outcome) => outcomes.push(outcome),
+      invoke: async () => { throw new Error("unexpected code callback"); },
+    });
+    await swap.prepareCode();
+    expect(swap.load()).toBe(prepared);
+    expect(keys).toEqual([swap.loaderId, "prepared:" + swap.loaderId]);
+    late.resolve(true);
+    await late.promise;
+    await swap.prepareCode();
+    expect(swap.load()).toBe(prepared);
+    expect(outcomes).toEqual([1]);
+  } finally {
+    Object.assign(env, { LOADER: original });
+  }
 });

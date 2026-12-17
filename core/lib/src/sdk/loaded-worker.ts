@@ -195,6 +195,12 @@ export function hosts(code: Record<string, unknown>): {
   ) => StatefulHost;
 } {
   class Stateless extends WorkerEntrypoint<Record<string, never>, StatelessHostProps> {
+    // A loaded class may share a pending source callback with another actor.
+    // Complete module loading without resolving an export or creating an app.
+    loaderReady(): boolean {
+      return true;
+    }
+
     #resolveExport(): { exported: unknown; exportName: string } {
       const exportName = this.ctx.props.export || "default";
       const exported = code[exportName];

@@ -97,8 +97,9 @@ const hasDependencies = new WeakMap<WorkerModules, boolean>();
 
 const keepsInFlight = new Set<string>();
 
-// BILLING: Cloudflare bills each distinct LOADER id once a day. Within each load mode an id
-// must change only when the code does. Many commits produce the same worker. Each name
+// BILLING: Cloudflare bills each distinct LOADER id once a day. A single id
+// is shared by ordinary and guarded opens. A slow load can use one additional
+// stable prepared key for that generation. Each name
 // remembers the hash of the worker it produced.
 const CODE_ID = /^code:[0-9a-f]{64}$/;
 const CODE_ID_NAMES_KEPT = 1_000;
@@ -474,14 +475,14 @@ export async function prepareConfinedWorker(
     workerForCode = async () => resolved;
   }
   const loaderId = generationId(loaderIdBase, generation);
-  // A lazy getCode can run on this parent or call back to it from another
-  // object. A swap holds the parent's input lock through open, so it must
-  // never join such a callback, even one that hasn't started yet. A second
-  // stable cache key only for prepared swaps keeps code, scopes, retirement
-  // and the identity recorded in storage independent of the path to open.
-  let prepared: ProducedWorker | undefined;
-  const load = (ready: ProducedWorker | undefined) =>
-    env.LOADER.get(ready ? "prepared:" + loaderId : loaderId, () => getCodeSpan(where, async (span) => {
+  // A normal getCode callback for this identity can need an RPC back into
+  // the parent. Join it before the swap takes the input lock. Use the very
+  // same stub to mint the guarded class. Its own callback has the code in
+  // hand even if workerd needs another isolate.
+  let warmed: WorkerStub | undefined;
+  let separate: ProducedWorker | undefined;
+  const load = (ready: ProducedWorker | undefined, key = loaderId) =>
+    env.LOADER.get(key, () => getCodeSpan(where, async (span) => {
       let resolved: ProducedWorker;
       try {
         resolved = ready ?? (await workerForCode());
@@ -526,14 +527,43 @@ export async function prepareConfinedWorker(
     }));
   return {
     loaderId,
-    load: () => load(prepared),
+    load: () => warmed ?? (separate
+      ? (warmed = load(separate, "prepared:" + loaderId))
+      : load(undefined)),
     // A facet swap must finish source RPCs before it stops the old container.
     // Hold the result for this load even if the shared cache evicts it.
     prepareCode: async () => {
       // A swap must not retry a failed producer under the fallback id. Let the
       // next caller obtain the actual code hash before replacing a live class.
       if (namingFailure) throw namingFailure.error;
-      prepared ??= await workerForCode();
+      if (warmed || separate) return;
+      const ready = await workerForCode();
+      const started = Date.now();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let outcome: 0 | 1 | 2 = 2;
+      try {
+        const stub = load(ready);
+        const target = stub.getEntrypoint() as unknown as { loaderReady(): Promise<boolean> };
+        // A sibling may own a lazy callback that hasn't even started yet.
+        // Only race a side-effect-free check of the wrapper. The late reply
+        // cannot change the chosen binding or open an application instance.
+        const slow = new Promise<"slow">((resolve) => {
+          timer = setTimeout(() => resolve("slow"), 80);
+        });
+        const result = await Promise.race([target.loaderReady(), slow]);
+        if (result === true) {
+          warmed = stub;
+          outcome = 0;
+        } else if (result === "slow") {
+          // Create this stub inside the later open. Worker Loader binds
+          // its callback to the gate under which we obtain the stub.
+          separate = ready;
+          outcome = 1;
+        } else throw new Error("Worker did not confirm loading");
+      } finally {
+        clearTimeout(timer);
+        opts.onLoaderReady?.(Date.now() - started, outcome);
+      }
     },
     keep: async () => {
       const started = Date.now();

@@ -190,6 +190,7 @@ export type PrepareConfinedWorkerOptions = {
   moduleIdentity?: string;
   invoke: (call: ItxExpression) => Promise<unknown>;
   kept?: KeptModules;
+  onLoaderReady?: (ms: number, outcome: 0 | 1 | 2) => void;
   where: string;
 };
 

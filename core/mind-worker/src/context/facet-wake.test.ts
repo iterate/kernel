@@ -58,12 +58,15 @@ export class Host extends DurableObject {
       },
       stream: {coreReducedState:{subscriptions:{},pushes:{},itxExpressionRewriteRules:{}}}, loadedFacetMaterialized:()=>{},
       reconcileAlarm: () => {},
-      metrics: (...a) => this.metric=a, cause: () => ({chain: "test", depth: 0}), caller: () => ({path})
+      metrics: (...a) => {
+        if (a[0] === "facet.activation_ms") this.metric = a;
+        if (a[0] === "facet.loader_ready_ms") this.ready = a;
+      }, cause: () => ({chain: "test", depth: 0}), caller: () => ({path})
     });
   }
   started() { this.begun.resolve(); }
   visit() { this.visits++; }
-  async freshSibling(ids, spec, localHost) {
+  async freshSibling(ids, spec, localHost, delay = 50) {
     this.revision = 2;
     this.session = true;
     this.ids = ids;
@@ -78,7 +81,7 @@ export class Host extends DurableObject {
       return original.call(binding, id, async () => {
         if (owner) await owner.started();
         else this.started();
-        await new Promise(resolve => setTimeout(resolve, 50));
+        await new Promise(resolve => setTimeout(resolve, delay));
         if (owner) await owner.visit();
         return code();
       });
@@ -104,17 +107,21 @@ export class Host extends DurableObject {
     this.visits = 0;
     this.begun = Promise.withResolvers();
     const peer = loader.includes("-peer");
+    const stalled = loader.includes("-stalled");
     const read = name => owner.callFacetAsPlatform(owner.handle(name, spec), [["read"]])
       .catch(error => error.code ?? "rejected");
     const start = Date.now();
     const fresh = peer
-      ? this.env.CTX.getByName("other").freshSibling(this.ids, spec)
+      ? this.env.CTX.getByName("other").freshSibling(this.ids, spec, null, stalled ? 750 : 50)
       : this.freshSibling(this.ids, spec, owner);
     await this.begun.promise;
-    const [{ value, id }, ...reads] = await Promise.all([fresh, ...prior.map(read)]);
+    // Observe completion before letting a slow loader finish its visit.
+    // Joining that callback inside the parent lock deadlocks both reads.
+    const done = Promise.all(prior.map(read)).then(reads => ({ reads, visitsAtRead: this.visits }));
+    const [{ value, id }, { reads, visitsAtRead }] = await Promise.all([fresh, done]);
     const readMs = Date.now()-start;
     const again = await Promise.all(prior.map(read));
-    return { value, reads, again, readMs, visits: this.visits, productions: this.startCalls,
+    return { value, reads, again, readMs, visitsAtRead, ready: this.ready, visits: this.visits, productions: this.startCalls,
       sameIdentity: !!id && prior.every(n => this.ctx.storage.kv.get("facet:" + n + ":loader-id") === id) };
   }
   async run(loader) {
@@ -163,7 +170,7 @@ export class Host extends DurableObject {
     const reads = await Promise.all([1,2].map(() => second.callFacetAsPlatform("app",[["read"]])));
     const readMs = Date.now()-at;
     const productions = this.startCalls;
-    const metric = this.metric;
+    const metric = this.metric, ready = this.ready;
     const identity = this.ctx.storage.kv.get("facet:app:loader-id");
     const replace = version => second.callFacetAsPlatform(second.handle("app", keyed(version)), [["read"]]);
     // Producing a missing dependency can yield a fallback id. Re-resolving
@@ -179,7 +186,7 @@ export class Host extends DurableObject {
     second.pin("app", false);
     const upgraded = await Promise.all([replace(3), replace(3)]);
     const recovered = await replace("broken");
-    return { wakeMs, readMs, productions, duringWake, reads, answered:this.ctx.storage.kv.get("answered"), metric,
+    return { wakeMs, readMs, productions, duringWake, reads, answered:this.ctx.storage.kv.get("answered"), metric, ready,
       refused, refusalMs, brokenCalls, unchanged, restored, pinned, upgraded, recovered };
   }
 }
@@ -200,6 +207,7 @@ test.each([
   "siblings-live",
   "siblings-peer-live",
   "siblings-peer-wake",
+  "siblings-peer-stalled-wake",
 ])(
   "a new %s loader can call its host and preserve stored rows",
   { timeout: 25_000 },
@@ -258,7 +266,13 @@ test.each([
           sameIdentity: true,
           visits: loader.includes("-peer") ? 1 : 0,
         });
-        expect(result.readMs).toBeLessThan(1_000);
+        if (loader.includes("-stalled")) {
+          expect(result).toMatchObject({
+            visitsAtRead: 0,
+            ready: ["facet.loader_ready_ms", [expect.any(Number), 1], expect.any(String)],
+          });
+          expect(result.readMs).toBeLessThan(1_900);
+        } else expect(result.readMs).toBeLessThan(1_000);
         return;
       }
       if (loader.startsWith("live-")) {
@@ -291,6 +305,7 @@ test.each([
           { found: 40, version: 2 },
           { found: 40, version: 2 },
         ],
+        ready: ["facet.loader_ready_ms", [expect.any(Number), expect.any(Number)], "app"],
         metric: [
           "facet.activation_ms",
           [expect.any(Number), expect.any(Number), 1, expect.any(Number), expect.any(Number), expect.any(Number), -1, 0, 0, 0, 0],

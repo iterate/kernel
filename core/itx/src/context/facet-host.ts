@@ -1451,6 +1451,8 @@ export class FacetHost {
           moduleIdentity: worker.moduleIdentity,
           invoke: worker.invoke,
           kept: this.#keptModulesOf(name, memo, () => preparedLoaderId),
+          onLoaderReady: (ms, outcome) =>
+            this.#deps.metrics("facet.loader_ready_ms", [ms, outcome], name.slice(0, 100)),
           where: `facet "${name}"`,
         });
         if (resuming) this.#checkResume(name, resuming);
