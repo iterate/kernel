@@ -160,6 +160,12 @@ overlap. The `prepared` flag on `worker-loader.getCode` spans and `worker-loader
 distinguishes the prepared swap from a lazy load. A hit in the Worker Loader cache may
 produce neither a span nor a log line.
 
+For a keyed call into a published config on a non-root context, a changed loader
+also uses this path. A removed producer gives `double10 = 1 AND double2 = -1`.
+It failed before the parent lock was requested. Check the owning publication before
+retrying. A previous `facet.loaded-identity-changed` line records a proposed change
+and does not establish that the old child stopped.
+
 ### Restarts during a request
 
 A successful constructor outside the root emits one synchronous `context.ready_ms` point

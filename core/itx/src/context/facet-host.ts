@@ -186,7 +186,7 @@ type FacetHostDeps = {
   itxEntrypoint: (config?: boolean, facet?: string) => Fetcher;
   invoke: (call: ItxExpressionInput) => Promise<unknown>;
   namedWorker: (source: ItxExpressionInput) => Promise<NamedWorker>;
-  keyScopeOf: KeyScopeOf;
+  keyScopeOf: KeyScopeOf<{ scope: string; isCurrent: () => boolean }>;
   resolveItxExpression: (expression: ItxExpressionInput) => ItxExpression[];
   stream: Stream;
   metrics: Metrics;
@@ -600,14 +600,15 @@ export class FacetHost {
     };
   }
 
-  // The published name hides its cache key until resolution. Its code
-  // producer can call back into this parent. Prepare before taking the lock
-  // to replace a running child. Leave birth and quiet eligibility unchanged.
-  #canGuard(memo: FacetSpec, during: "reset" | "replacement"): boolean {
+  // Both a published name and a keyed call into a published config can
+  // call back into the parent. Only the resolver can attest the latter.
+  // Prepare replacements before stopping anything. Keep reset policy separate.
+  #canGuard(memo: FacetSpec, during: "reset" | "replacement", keyScope?: string): boolean {
     if (isWorkerModules(memo.source) || !("FacetStorageGuard" in this.#deps.ctx.exports))
       return false;
     const agent = this.#deps.path.startsWith("/agents/");
-    if (memo.cacheKey) return agent;
+    if (memo.cacheKey)
+      return agent || (during === "replacement" && this.#deps.path !== "/" && !!keyScope);
     const published = !!memo.mainModule && jsonEqual(memo.source, ["itx", ["cd", "/"], "config"]);
     return published && (during === "replacement" ? this.#deps.path !== "/" : agent);
   }
@@ -1375,7 +1376,7 @@ export class FacetHost {
       delivery,
     }: {
       platformStart: boolean;
-      refreshed?: boolean;
+      refreshed?: "scoped" | "ordinary";
       resuming?: StorageGuard;
       delivery?: FacetDelivery;
     },
@@ -1439,6 +1440,9 @@ export class FacetHost {
         };
       } else {
         const { worker } = resolved;
+        // If the publisher disappeared during preparation, don't fall back
+        // to an unscoped restart under the lock on the same request.
+        if (refreshed === "scoped" && !worker.keyScope) throw unavailable();
         sharedFacet = memo.shared === true && worker.vouched === true;
         let preparedLoaderId: string | undefined;
         const loader = itxLoader(`facet "${name}"`);
@@ -1506,7 +1510,7 @@ export class FacetHost {
             !platformStart &&
             !!previousLoaderId &&
             changed &&
-            this.#canGuard(memo, "replacement");
+            this.#canGuard(memo, "replacement", worker.keyScope);
           if (previousLoaderId && changed && !existing) {
             console.info({
               event: "facet.loaded-identity-changed",
@@ -1553,6 +1557,10 @@ export class FacetHost {
               });
             const swap: StorageGuard = existing ?? { retryAt: 0 };
             if (cooling(swap)) throw unavailable();
+            // A restore after a failed swap is also a replacement. Birth and
+            // quiet guards keep their own publication policy.
+            const scopedSwap = !!worker.keyScope && (replace || !!existing?.reviveOnOpen);
+            const isCurrent = worker.keyScope && !scopedSwap ? undefined : worker.isCurrent;
             this.#guards.set(name, swap);
             swap.opening ??= this.#activate(
               name,
@@ -1564,8 +1572,8 @@ export class FacetHost {
               birthRules
                 ? () =>
                     this.#deps.stream.coreReducedState.itxExpressionRewriteRules === birthRules &&
-                    worker.isCurrent?.() !== false
-                : worker.isCurrent,
+                    isCurrent?.() !== false
+                : isCurrent,
               replace ? { generation, live } : undefined,
               delivery?.stillOwed ? early : delivery,
             );
@@ -1574,7 +1582,7 @@ export class FacetHost {
               return this.#materialize(name, firstPartyClassName, memo, {
                 platformStart,
                 resuming,
-                refreshed: true,
+                refreshed: scopedSwap ? "scoped" : "ordinary",
               });
             if (activated !== true) throw unavailable();
             if (this.#facetStartupMemoByName.get(name) !== memo)
@@ -1712,13 +1720,16 @@ export class FacetHost {
   }
 
   async #workerOf(name: string, memo: FacetSpec): Promise<FacetWorker> {
-    if (!namesAWorker(memo))
+    if (!namesAWorker(memo)) {
+      const published = await keyScopeFor(memo, this.#deps.keyScopeOf);
       return {
         source: memo.source,
         cacheKey: memo.cacheKey,
-        keyScope: await keyScopeFor(memo, this.#deps.keyScopeOf),
+        keyScope: published?.scope,
+        isCurrent: published?.isCurrent,
         invoke: this.#deps.invoke,
       };
+    }
     const named = await this.#deps.namedWorker(memo.source);
     const { source, cacheKey, moduleIdentity, generation } = namedWorkerLoad(
       named,

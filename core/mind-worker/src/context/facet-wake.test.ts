@@ -15,6 +15,10 @@ export class Host extends DurableObject {
   supply(version) {
     this.ctx.storage.kv.put("answered", true);
     if (version === 2) this.startCalls = (this.startCalls ?? 0) + 1;
+    if (version === "retired") {
+      this.misses = (this.misses ?? 0) + 1;
+      throw new Error("app tree removed");
+    }
     if (version === "broken") {
       const calls = this.ctx.storage.kv.get("brokenCalls") ?? 0;
       this.ctx.storage.kv.put("brokenCalls", calls + 1);
@@ -40,7 +44,9 @@ export class Host extends DurableObject {
     const path = this.revision && !this.session ? "/rooms/test" : "/agents/test";
     return new FacetHost({
       ctx: this.ctx, deployId:"deploy", iterateContextName:path, path,
-      itxEntrypoint: () => this.ctx.exports.default({}), keyScopeOf: async () => undefined,
+      itxEntrypoint: () => this.ctx.exports.default({}),
+      keyScopeOf: async () => this.scoped
+        ? { scope: "publisher/tree", isCurrent: () => true } : undefined,
       invoke: (expr) => this.env.CTX.getByName("host").supply(expr[1][1]),
       namedWorker: async () => {
         const revision = this.revision ?? 2;
@@ -124,6 +130,27 @@ export class Host extends DurableObject {
     return { value, reads, again, readMs, visitsAtRead, ready: this.ready, visits: this.visits, productions: this.startCalls,
       sameIdentity: !!id && prior.every(n => this.ctx.storage.kv.get("facet:" + n + ":loader-id") === id) };
   }
+  async scopedPair(keyed) {
+    this.revision = 1;
+    this.scoped = true;
+    const host = this.host();
+    const names = ["first", "second"];
+    const id = name => this.ctx.storage.kv.get("facet:" + name + ":loader-id");
+    const call = (name, version, method) =>
+      host.callFacetAsPlatform(host.handle(name, keyed(version)), [[method]]);
+    for (const name of names) await call(name, 1, "write");
+    const prior = names.map(id);
+    const failed = [];
+    const started = Date.now();
+    // Two removed exports under one publisher. Re-entering supply() under the
+    // input lock costs one entire start watchdog for each replacement.
+    for (const name of names)
+      failed.push(await call(name, "retired", "read").then(() => "", error => error.message));
+    const refusalMs = Date.now() - started;
+    const unchanged = names.every((name, i) => prior[i] && id(name) === prior[i]);
+    const reads = await Promise.all(names.map(name => call(name, 2, "read")));
+    return { refusalMs, failed, misses: this.misses, unchanged, reads, productions: this.startCalls };
+  }
   async run(loader) {
     const named = loader === "published";
     const updating = loader.startsWith("live-");
@@ -131,6 +158,7 @@ export class Host extends DurableObject {
     const keyed = version => ({
       source: ["itx",["produce", version]], cacheKey: "version-" + version, className: "App"
     });
+    if (loader === "scoped-pair") return this.scopedPair(keyed);
     const published = {
       source: ["itx", ["cd", "/"], "config"], mainModule: "worker.js", className: "App"
     };
@@ -198,6 +226,7 @@ export default {
 `;
 
 test.each([
+  "scoped-pair",
   "live-published",
   "live-export",
   "live-pinned",
@@ -256,6 +285,17 @@ test.each([
         readMs: number;
         refusalMs: number;
       };
+      if (loader === "scoped-pair") {
+        expect(result.refusalMs).toBeLessThan(2_000);
+        expect(result).toMatchObject({
+          failed: [expect.stringContaining("app tree removed"), expect.stringContaining("app tree removed")],
+          misses: 2,
+          unchanged: true,
+          reads: Array(2).fill({ found: 40, version: 2 }),
+          productions: 1,
+        });
+        return;
+      }
       if (loader.startsWith("siblings-")) {
         const prior = { found: 40, version: 2 };
         expect(result).toMatchObject({

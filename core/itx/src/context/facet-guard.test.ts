@@ -45,6 +45,7 @@ function setup(claimed = false, path = "/agents/test", beforeLock?: (ctx: object
     await produce();
   };
   let publication = 1;
+  let scoped = false;
   const namedWorker = vi.fn(async () => {
     const generation = publication;
     return {
@@ -112,7 +113,10 @@ function setup(claimed = false, path = "/agents/test", beforeLock?: (ctx: object
     iterateContextName: path,
     path,
     itxEntrypoint: () => ({}),
-    keyScopeOf: async () => undefined,
+    keyScopeOf: async () => {
+      const generation = publication;
+      return scoped ? { scope: "publisher/tree", isCurrent: () => generation === publication } : undefined;
+    },
     invoke,
     namedWorker,
     stream: { coreReducedState: state },
@@ -135,6 +139,9 @@ function setup(claimed = false, path = "/agents/test", beforeLock?: (ctx: object
       failBind = true;
     },
     publish: () => publication++,
+    scope: (active = true) => {
+      scoped = active;
+    },
     locked: () => locked,
     hangOpen: (block = true) => {
       hangOpen = block;
@@ -225,6 +232,115 @@ const sharedRootTree: FacetSpec = {
   shared: true,
   source: [...published.source, ["appTree", { app: "/repos/sample" }]],
 };
+
+const keyedTree = {
+  ...published,
+  cacheKey: "app:v1",
+  source: [...published.source, ["appTree", { app: "/repos/sample", only: ["sample/app.ts"] }]],
+} satisfies FacetSpec;
+
+test("a failed published tree replacement never retries under the lock or loses a claim", async () => {
+  const app = setup(false, "/users/test");
+  app.scope();
+  app.kv.set("facet:app", keyedTree);
+  app.kv.delete("facet-ran:app");
+  const due = Date.now() + 60_000;
+  app.host.claim("app", due);
+  app.producer(async () => {
+    throw new Error("missing app");
+  });
+  await expect(app.read()).rejects.toThrow("missing app");
+  expect(app.calls).toEqual(["produce"]);
+  expect(app.kv.get("facet:app:loader-id")).toBe("old");
+  expect(app.host.deadlines()).toEqual([{ name: "app", at: due }]);
+  app.producer(async () => {});
+  expect(await Promise.all([app.read(), app.read()])).toEqual(["prepared", "prepared"]);
+  expect(app.calls.filter((s) => s.startsWith("open"))).toEqual(["open prepared"]);
+  expect(app.kv.get("facet:app:loader-id")).toBe("new");
+});
+
+test("a superseded tree cannot evict a live child and a pin still wins at the lock", async () => {
+  let invalidate = false;
+  let pin = false;
+  const app = setup(false, "/users/test", () => {
+    if (invalidate) app.publish();
+    if (pin) app.host.pin("app", true);
+  });
+  app.scope();
+  app.kv.set("facet:app", keyedTree);
+  await app.host.startFacetsTheLastIncarnationRan();
+  expect(app.calls).toEqual(["open ordinary"]);
+  const update = app.host.handle("app", { ...keyedTree, className: "Other" });
+  invalidate = true;
+  await expect(app.host.callFacetAsPlatform(update, [["read"]])).rejects.toMatchObject({
+    code: "UNAVAILABLE",
+  });
+  expect(app.calls).toEqual(["open ordinary", "produce", "produce"]);
+  invalidate = false;
+  pin = true;
+  expect(await app.read()).toBe("ordinary");
+  pin = false;
+  app.host.pin("app", false);
+  expect(await app.read()).toBe("prepared");
+  expect(app.calls.slice(-3)).toEqual(["produce", "produce", "open prepared"]);
+  await app.host.resetUnclaimedLoadedFacets();
+  expect(app.calls.at(-1)).toBe("open ordinary");
+});
+
+test("losing the publisher while queued cannot turn a prepared swap into a private restart", async () => {
+  let revoke = false;
+  const app = setup(false, "/users/test", () => {
+    if (revoke) {
+      app.scope(false);
+      app.publish();
+    }
+  });
+  app.scope();
+  app.kv.set("facet:app", keyedTree);
+  await app.host.startFacetsTheLastIncarnationRan();
+  revoke = true;
+  const update = app.host.handle("app", { ...keyedTree, className: "Other" });
+  await expect(app.host.callFacetAsPlatform(update, [["read"]])).rejects.toMatchObject({
+    code: "UNAVAILABLE",
+  });
+  expect(app.calls).toEqual(["open ordinary", "produce"]);
+  expect(app.running.get("app")).toBe("ordinary");
+});
+
+test("a failed keyed swap checks the publisher again when restoring the real child", async () => {
+  let stale = false;
+  const app = setup(false, "/users/test", () => {
+    if (stale) app.publish();
+  });
+  app.scope();
+  app.kv.set("facet:app", keyedTree);
+  app.kv.delete("facet-ran:app");
+  vi.useFakeTimers();
+  try {
+    app.failOpen(true);
+    await expect(app.read()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    expect(app.running.get("app")).toBe("guard");
+    vi.advanceTimersByTime(10_001);
+    app.failOpen(false);
+    stale = true;
+    await expect(app.read()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    expect(app.running.get("app")).toBe("guard");
+    expect(app.kv.get("facet:app:loader-id")).toBe("old");
+    stale = false;
+    expect(await app.read()).toBe("prepared");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.each(["/", "/users/test"])("the root and private trees at %s keep ordinary replacement", async (path) => {
+  const app = setup(false, path);
+  if (path === "/") app.scope();
+  app.kv.set("facet:app", keyedTree);
+  app.kv.delete("facet-ran:app");
+  expect(await app.read()).toBe("ordinary");
+  expect(app.calls).toEqual(["open ordinary"]);
+});
 
 function rootWith(spec: FacetSpec = published, beforeLock?: (ctx: object) => void) {
   const app = setup(false, "/", beforeLock);

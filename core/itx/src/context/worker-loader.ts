@@ -32,11 +32,11 @@ const NamedWorkerSpec = v.object({
   manifest: v.optional(v.unknown()),
 });
 
-export type KeyScopeOf = (source: ItxExpressionInput) => Promise<string | undefined>;
-export const keyScopeFor = (
+export type KeyScopeOf<T = string> = (source: ItxExpressionInput) => Promise<T | undefined>;
+export const keyScopeFor = <T>(
   spec: { source: WorkerSource; cacheKey?: string },
-  keyScopeOf: KeyScopeOf,
-): Promise<string | undefined> | undefined =>
+  keyScopeOf: KeyScopeOf<T>,
+): Promise<T | undefined> | undefined =>
   spec.cacheKey && !isWorkerModules(spec.source) ? keyScopeOf(spec.source) : undefined;
 
 export type NamedWorker = {

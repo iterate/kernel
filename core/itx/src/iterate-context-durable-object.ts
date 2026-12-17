@@ -1104,7 +1104,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     iterateContextName: this.#durableObjectAddress.name,
     invoke: (call) => this.#invokeAsLoadedCode(call),
     namedWorker: (source) => this.#namedWorker(source),
-    keyScopeOf: (source) => this.#keyScopeOf(source),
+    keyScopeOf: async (source) => (await this.#keyScopeOf(source))?.scope,
     context: (p) =>
       p === this.#durableObjectAddress.path ? this.#localContext : this.#reach.contextOf(p),
     egress: (request, options) => this.#egress(request, options),
@@ -2067,7 +2067,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     { rules: object; at: string; spec: unknown; vouched: boolean; validUntil: number }
   >();
 
-  async #keyScopeOf(source: ItxExpressionInput): Promise<string | undefined> {
+  async #keyScopeOf(source: ItxExpressionInput) {
     const rules = this.#stream.coreReducedState.itxExpressionRewriteRules;
     const key = JSON.stringify(source);
     let known = this.#keyScopes.get(key);
@@ -2080,7 +2080,23 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       if (this.#keyScopes.size >= 100) this.#keyScopes.clear();
       this.#keyScopes.set(key, known);
     }
-    return known.scope;
+    const { scope, validUntil } = known;
+    if (!scope) return undefined;
+    return {
+      scope,
+      // A replacement can wait for both a producer and the input gate.
+      // Recheck the original lease without routing another RPC inside it.
+      isCurrent: () => {
+        const current = this.#keyScopes.get(key);
+        // Concurrent readers can cache the same answer independently.
+        return (
+          this.#stream.coreReducedState.itxExpressionRewriteRules === rules &&
+          current?.rules === rules &&
+          current.scope === scope &&
+          Date.now() < Math.min(validUntil, current.validUntil)
+        );
+      },
+    };
   }
 
   readonly #keyScopes = new Map<
