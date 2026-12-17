@@ -179,6 +179,13 @@ the hosting Worker revision in `blob3`. They require no log scan or storage writ
 | `double5` through `double7` | First JS in Unix ms, incarnation and durable head before the new wake record |
 | `double8` through `double10` | Unclaimed facets reset, script runs retained for the alarm and ms since this isolate first constructed a context |
 
+`facet.quiet_ms` measures one completed quiet sweep that found at least one unpinned
+and unclaimed application facet. The seven values are elapsed ms, eligible children,
+guards retained or opening, candidates skipped on recheck inside the input lock, actual
+restart attempts, explicit pins at completion and start time in Unix ms. The middle three
+counts sum to the eligible count. A restart attempt can still fail. No input lock is taken
+when all eligible children are already guarded.
+
 `facet.pin` measures explicit changes to a facet's pin in the running context. Its label is
 the facet name, limited to 100 characters. The four numbers are the new state (1 pinned or
 0 released), incarnation, durable head and Unix ms. A reset can end a pin without a release

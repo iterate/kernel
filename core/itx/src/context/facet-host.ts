@@ -84,6 +84,7 @@ type OpenRootChild = (batchSize: number) => Promise<Activation>;
 type OpenAtBirth = (name: string, open: OpenRootChild) => Promise<Activation>;
 type StorageGuard = {
   retryAt: number;
+  confirmed?: boolean;
   catchUp?: FacetDelivery | "spent";
   opening?: Promise<Activation>;
   reviveOnOpen?: boolean;
@@ -492,20 +493,45 @@ export class FacetHost {
   }
 
   async resetUnclaimedLoadedFacets(): Promise<string[]> {
-    const reset = Array.from(this.#deps.ctx.storage.kv.list({ prefix: "facet-ran:" }), ([key]) =>
+    const start = Date.now();
+    const reset: string[] = [];
+    const unheld = (name: string) => !this.#facetClaims.has(name) && !this.#pinnedFacets.has(name);
+    // A confirmed storage guard has no app to stop. Replacing it discards
+    // backoff and recovery ownership. A failed guard still needs a start.
+    const guarded = (name: string) => {
+      const guard = this.#guards.get(name);
+      return guard?.confirmed || !!guard?.opening;
+    };
+    const idle = Array.from(this.#deps.ctx.storage.kv.list({ prefix: "facet-ran:" }), ([key]) =>
       key.slice("facet-ran:".length),
-    ).filter(
-      (name) =>
-        !firstPartyFacetClassOf(name) && !this.#facetClaims.has(name) && !this.#pinnedFacets.has(name),
-    );
+    ).filter((name) => !firstPartyFacetClassOf(name) && unheld(name));
+    const candidates = idle.filter((name) => !guarded(name));
     await this.#restartAll(
       "quiet",
-      reset.map((name) => ({
-        name,
-        abort: () =>
-          this.#abortFacetIfRunning(name, "reset: loaded, unclaimed, and its context quiet"),
-      })),
+      candidates.map((name) => {
+        const generation = this.#facetGeneration(name);
+        return {
+          name,
+          // Recheck in the gate. A new pin, claim or generation wins.
+          when: () =>
+            this.#facetGenerationByName.get(name) === generation && unheld(name) && !guarded(name),
+          abort: () => {
+            reset.push(name);
+            this.#abortFacetIfRunning(name, "reset: loaded, unclaimed, and its context quiet");
+          },
+        };
+      }),
     );
+    if (idle.length)
+      this.#deps.metrics("facet.quiet_ms", [
+        Date.now() - start,
+        idle.length,
+        idle.length - candidates.length,
+        candidates.length - reset.length,
+        reset.length,
+        this.#pinnedFacets.size,
+        start,
+      ]);
     return reset;
   }
 
@@ -532,20 +558,21 @@ export class FacetHost {
   // (FACET_START_WATCHDOG_MS). Never throws: a callback that throws there resets the object.
   #restartAll(
     why: string,
-    restarts: { name: string; abort: (() => void) | null }[],
+    restarts: { name: string; abort: (() => void) | null; when?: () => boolean }[],
     startMs?: Map<string, number>,
     openAtBirth?: OpenAtBirth,
   ): Promise<boolean[]> {
     if (restarts.length === 0) return Promise.resolve([]);
     return ruleSnapshots.withInputLock(this.#deps.ctx, this.#deps.metrics, () =>
       this.#betweenStopsAndStarts(async () => {
-        for (const { abort } of restarts) abort?.();
+        const selected = restarts.filter(({ when }) => !when || when());
+        for (const { abort } of selected) abort?.();
         const owed: (() => void)[] = [];
         const batch = new AbortController();
         const deadline = criticalSectionDeadline(FACET_START_WATCHDOG_MS, batch.signal);
         const startedAt = Date.now();
         const started = await Promise.all(
-          restarts.map(({ name }) =>
+          selected.map(({ name }) =>
             this.#start(name, why, owed, deadline, openAtBirth).finally(() =>
               startMs?.set(name, Date.now() - startedAt),
             ),
@@ -619,9 +646,11 @@ export class FacetHost {
     const { FacetStorageGuard } = this.#deps.ctx.exports as unknown as {
       FacetStorageGuard(options: object): DurableObjectClass;
     };
+    guard.confirmed = false;
     this.#guards.set(name, guard);
     const stub = this.#deps.ctx.facets.get(name, () => ({ class: FacetStorageGuard({}) }));
     await (stub as unknown as { ping(): Promise<void> }).ping();
+    guard.confirmed = true;
   }
 
   async #start(

@@ -661,7 +661,10 @@ test("an unclaimed published agent resolves the current name on demand after bir
   expect(await app.host.resetUnclaimedLoadedFacets()).toEqual([]);
   app.host.pin("app", false);
   expect(await app.host.resetUnclaimedLoadedFacets()).toEqual(["app"]);
-  expect(app.metrics.at(-1)).toEqual(["facet.published_guard_ms", [expect.any(Number), 0], "app"]);
+  expect(app.metrics.at(-2)).toEqual(["facet.published_guard_ms", [expect.any(Number), 0], "app"]);
+  expect(app.metrics.at(-1)).toEqual([
+    "facet.quiet_ms", [expect.any(Number), 1, 0, 0, 1, 0, expect.any(Number)],
+  ]);
   expect(app.namedWorker).toHaveBeenCalledTimes(1);
   app.namedWorker.mockRejectedValueOnce(new Error("revoked"));
   await expect(app.read()).rejects.toThrow("revoked");
@@ -828,6 +831,59 @@ test("a hung open is bounded, leaves storage guarded and cools down all callers"
   } finally {
     vi.useRealTimers();
   }
+});
+
+test.each(["pin", "claim"])("quiet respects a new %s when the input gate opens", async (reason) => {
+  let quiet = false;
+  const app = setup(false, "/agents/test", () => {
+    if (!quiet) return;
+    if (reason === "pin") app.host.pin("app", true);
+    else app.host.claim("app", Date.now() + 5000);
+  });
+  await app.host.startFacetsTheLastIncarnationRan();
+  await app.read();
+  quiet = true;
+  expect(await app.host.resetUnclaimedLoadedFacets()).toEqual([]);
+  expect(app.running.get("app")).toBe("prepared");
+  expect(await app.read()).toBe("prepared");
+  expect(app.calls).toEqual(["ping guard", "produce", "open prepared"]);
+  expect(app.host.hasPinnedFacet()).toBe(reason === "pin");
+  expect(app.metrics.at(-1)).toEqual([
+    "facet.quiet_ms", [expect.any(Number), 1, 0, 1, 0, Number(reason === "pin"), expect.any(Number)],
+  ]);
+});
+
+test("quiet keeps storage-only guards and avoids opening a new input gate", async () => {
+  let locks = 0;
+  const app = setup(false, "/agents/test", () => locks++);
+  await app.host.startFacetsTheLastIncarnationRan();
+  const before = locks;
+  expect(await app.host.resetUnclaimedLoadedFacets()).toEqual([]);
+  expect(locks).toBe(before);
+  expect(app.metrics.at(-1)).toEqual([
+    "facet.quiet_ms", [expect.any(Number), 1, 1, 0, 0, 0, expect.any(Number)],
+  ]);
+  expect(app.calls).toEqual(["ping guard"]);
+  expect(await app.read()).toBe("prepared");
+});
+
+test("quiet leaves a restored storage guard's refusal and cooldown intact", async () => {
+  const app = setup();
+  await app.host.startFacetsTheLastIncarnationRan();
+  app.failOpen(true);
+  await expect(app.read()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+  app.failOpen(false);
+  await app.host.resetUnclaimedLoadedFacets();
+  await expect(app.read()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+  expect(app.calls.filter((entry) => entry === "ping guard")).toHaveLength(2);
+});
+
+test("quiet retries a guard that never confirmed storage readiness", async () => {
+  const app = setup();
+  app.failGuard();
+  await app.host.startFacetsTheLastIncarnationRan();
+  expect(await app.host.resetUnclaimedLoadedFacets()).toEqual(["app"]);
+  expect(app.calls).toEqual(["ping guard", "ping guard"]);
 });
 
 test("a pinned live facet is left running on quiet", async () => {
