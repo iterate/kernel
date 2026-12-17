@@ -141,13 +141,25 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
       await gadget.close();
     };
     const dispose = () => void close().catch(() => {});
+    // Once Stop is dispatched, only the owning handle can safely clean up
+    // an unconfirmed release. Retrying the ID could stop a newer stream.
+    const release = async (call: () => unknown, access?: AbortSignal) => {
+      let confirmed = false;
+      // Withdrawal can interrupt an explicit Stop before the provider replies.
+      access?.addEventListener("abort", dispose, { once: true });
+      try {
+        const reply = await call() as StreamReply | undefined;
+        confirmed = (reply?.stopped === true && reply.error === undefined) ||
+          (reply?.error === "closed" && reply.stopped === undefined);
+        return reply;
+      } finally {
+        access?.removeEventListener("abort", dispose);
+        if (!confirmed) dispose();
+      }
+    };
     const track = (key: string, id: string, access: AbortSignal) => {
       const port = methods[key] as { stop(id: string): StreamReply | Promise<StreamReply> };
-      const release = async () => {
-        const reply = await port.stop(id);
-        if (reply?.stopped !== true && reply?.error !== "closed") dispose();
-      };
-      const stop = () => void release().catch(dispose);
+      const stop = () => void release(() => port.stop(id)).catch(() => {});
       if (access.aborted) return stop(); // Open completed after withdrawal.
       const open = streams.get(key) ?? new Map<unknown, () => void>();
       open.set(id, stop);
@@ -215,8 +227,7 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
             ? streams.get(key) : undefined;
           const id = args[0];
           const current = resources?.get(id);
-          // Explicit Stop takes ownership before dispatch. Never send it again.
-          if (method === "stop") resources?.delete(id);
+          if (method === "stop" && resources?.delete(id)) return release(call, access);
           const answer = await call() as StreamReply | undefined;
           if ((method === "open" || method === "listen") && streamCalls[key] &&
               typeof answer?.id === "string" && answer.id && !answer.error)

@@ -329,6 +329,93 @@ test("UDP withdrawal frees the local bind, including a late open, without interr
   }
 });
 
+test.each(["throw", "reject", "pending", "failed", "missing", "malformed", "conflict", "closed", "stopped"])(
+  "explicit UDP Stop (%s) releases the binding exactly once",
+  async (result) => {
+    const dir = mkdtempSync(join(tmpdir(), "computer-"));
+    const path = join(dir, "stop.mjs");
+    try {
+      writeFileSync(path, `
+        export const ports = ["udp", "tcp"];
+        export const events = [];
+        export const entered = Promise.withResolvers();
+        let owner;
+        const health = () => ({ mounted: true, capabilities: ports });
+        export default () => ({ health, retain() {
+          const handle = {};
+          return { gadget: {
+            health, signal: new AbortController().signal,
+            close() {
+              events.push("close");
+              if (owner === handle) owner = undefined;
+            },
+            tcp: { open: () => ({ id: "peer" }), write: () => ({ written: 1 }) },
+            udp: {
+              open() {
+                if (owner) return { error: "busy" };
+                owner = handle;
+                return { id: "5050" };
+              },
+              stop(id) {
+                events.push(id);
+                const result = "${result}";
+                entered.resolve();
+                if (result === "pending") return new Promise(() => {});
+                if (result === "throw") throw Error("stop failed");
+                if (result === "reject") return Promise.reject(Error("stop failed"));
+                if (result === "failed") return { error: "failed" };
+                if (result === "missing") return;
+                if (result === "conflict") return { stopped: true, error: "failed" };
+                if (result === "malformed") return { stopped: "yes" };
+                owner = undefined;
+                return result === "closed" ? { error: "closed" } : { stopped: true };
+              }
+            }
+          }};
+        }});
+      `);
+      const local = await import(pathToFileURL(path).href);
+      const computer = createComputer("iterate.example", path);
+      const host = computer.target;
+      if (!("retain" in host)) throw Error("Missing local provider");
+      const retain = async () => (await host.retain({ ports: ["udp", "tcp"] })).gadget as unknown as {
+        udp: { open(): Promise<unknown>; stop(id: string): Promise<unknown> };
+        tcp: { open(): Promise<unknown>; write(id: string): Promise<unknown> };
+        close(): Promise<void>;
+      };
+      const old = await retain();
+      await old.tcp.open();
+      expect(await old.udp.open()).toEqual({ id: "5050" });
+      const stop = old.udp.stop("5050");
+      if (result === "closed" || result === "stopped") {
+        expect(await stop).toEqual(result === "closed" ? { error: "closed" } : { stopped: true });
+        expect(await old.tcp.write("peer")).toEqual({ written: 1 });
+        expect(local.events).toEqual(["5050"]);
+      } else {
+        if (result === "pending") {
+          await local.entered.promise;
+          local.ports.shift();
+          await host.health();
+          local.ports.unshift("udp");
+        }
+        await expect(stop).rejects.toThrow();
+        expect(local.events).toEqual(["5050", "close"]);
+      }
+      local.ports.shift();
+      await host.health();
+      local.ports.unshift("udp");
+      const fresh = await retain();
+      expect(await fresh.udp.open()).toEqual({ id: "5050" });
+      await old.close();
+      expect(local.events).toEqual(["5050", "close"]);
+      computer.revoke?.();
+      expect(local.events).toEqual(["5050", "close", "close"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
 test("port cleanup ignores completed drains and EOF but releases a reused ID after a late read", async () => {
   const dir = mkdtempSync(join(tmpdir(), "computer-"));
   const path = join(dir, "retire.mjs");
