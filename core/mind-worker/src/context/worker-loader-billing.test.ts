@@ -101,14 +101,14 @@ test("guarded and ordinary opens share one identity and retire together", async 
       const after = keys.length;
       expect(swap.load()).not.toBe(swap.load());
       expect(keys).toHaveLength(after + 2);
-      expect(keys.slice(-2)).toEqual([regular.loaderId, regular.loaderId]);
+      expect(keys.slice(-2)).toEqual(Array(2).fill("tail-2:" + regular.loaderId));
       expect(swap.loaderId).toBe(regular.loaderId);
       return regular.loaderId;
     };
     for (let i = 0; i < 40; i++) expect(await open(i)).toBe(first.loaderId);
-    expect(keys[0]).toBe(first.loaderId);
+    expect(keys[0]).toBe("tail-2:" + first.loaderId);
     expect(keys[1]).toBe(keys[0]);
-    expect(keys).toEqual(Array(160).fill(first.loaderId));
+    expect(keys).toEqual(Array(160).fill(keys[0]));
     first.retire();
     expect(await open(0)).not.toBe(first.loaderId);
     expect(new Set(keys).size).toBe(2);
@@ -236,7 +236,7 @@ test("a blocked sibling uses a bounded prepared key, and a late check cannot rep
     });
     await swap.prepareCode();
     expect(swap.load()).toBe(prepared);
-    expect(keys).toEqual([swap.loaderId, "prepared:" + swap.loaderId]);
+    expect(keys).toEqual(["tail-2:" + swap.loaderId, "prepared:tail-2:" + swap.loaderId]);
     late.resolve(true);
     await late.promise;
     await swap.prepareCode();

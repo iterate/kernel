@@ -1,9 +1,8 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 
 export type LoadedTailProps = {
-  where: string;
   loaderId: string;
-  loadedBy: string;
+  separate?: true;
 };
 
 const CPU_MS_LOGGED = 10;

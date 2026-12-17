@@ -475,12 +475,15 @@ export async function prepareConfinedWorker(
     workerForCode = async () => resolved;
   }
   const loaderId = generationId(loaderIdBase, generation);
+  // Version the WorkerCode binding without expiring the module memo, changing
+  // a facet's durable source identity or adding a key per caller.
+  const workerKey = "tail-2:" + loaderId;
   // A normal getCode callback for this identity can need an RPC back into
   // the parent. Join it before taking the input lock. Never carry a
   // WorkerStub into that lock: its class lookup can be delivered through
   // the original input gate. Keep just the resolved code and chosen key.
   let prepared: { ready: ProducedWorker; key: string } | undefined;
-  const load = (ready: ProducedWorker | undefined, key = loaderId) =>
+  const load = (ready: ProducedWorker | undefined, key = workerKey) =>
     env.LOADER.get(key, () => getCodeSpan(where, async (span) => {
       let resolved: ProducedWorker;
       try {
@@ -504,6 +507,7 @@ export async function prepareConfinedWorker(
       console.info({
         event: "worker-loader.built",
         prepared: !!ready,
+        separate: key !== workerKey,
         name: opts.iterateContextName,
         where,
         loaderId,
@@ -521,7 +525,11 @@ export async function prepareConfinedWorker(
         modules: loaderModules(worker.modules),
         env: {},
         globalOutbound: null,
-        tails: [loadedTail({ where, loaderId, loadedBy: opts.iterateContextName })],
+        // A cached Worker can serve many contexts and classes. Its tail is
+        // part of WorkerCode, so first-loader metadata both misattributes
+        // later calls and changes the definition for the same key. Keep
+        // per-build attribution on worker-loader.built above.
+        tails: [loadedTail({ loaderId, ...(key !== workerKey && { separate: true }) })],
       };
     }));
   return {
@@ -549,10 +557,10 @@ export async function prepareConfinedWorker(
         });
         const result = await Promise.race([target.loaderReady(), slow]);
         if (result === true) {
-          prepared = { ready, key: loaderId };
+          prepared = { ready, key: workerKey };
           outcome = 0;
         } else if (result === "slow") {
-          prepared = { ready, key: "prepared:" + loaderId };
+          prepared = { ready, key: "prepared:" + workerKey };
           outcome = 1;
         } else throw new Error("Worker did not confirm loading");
       } finally {
