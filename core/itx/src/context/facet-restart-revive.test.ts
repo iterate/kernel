@@ -43,6 +43,7 @@ test("an aborted processor facet is revived at its start", async () => {
     path: "/scratch/call",
     itxEntrypoint: () => ({}),
     stream: {
+      versionEnded: () => false,
       coreReducedState: {
         path: "/scratch/call",
         itxExpressionRewriteRules: {},

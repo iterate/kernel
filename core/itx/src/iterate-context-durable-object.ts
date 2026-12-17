@@ -1469,7 +1469,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     keyScopeOf: (source) => this.#keyScopeOf(source),
     resolveItxExpression: (expression) => this.#itxExpressionResolver.resolve(expression),
     stream: this.#stream,
-    reconcileAlarm: () => this.#alarmCoordinator.reconcile(),
+    reconcileAlarm: (protectAt) =>
+      protectAt === undefined
+        ? this.#alarmCoordinator.reconcile()
+        : this.#alarmCoordinator.cover(protectAt),
     metrics: this.#metrics,
     loadedFacetMaterialized: () => this.#residency.armUnclaimedFacetSweep(),
     deliveriesQueuedFor: (name) => this.#subscriptionDelivery.deliveriesQueuedFor(name),
@@ -1803,10 +1806,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
             });
           }
         }
-        // Delivery owns its cursor and replacement alarm before it yields.
-        // A target can depend on a later alarm on this same object.
+        // Both paths cover their durable work before yielding. A subscriber
+        // or a processor can depend on a later alarm on this same object.
         this.ctx.waitUntil(this.#subscriptionDelivery.deliverEveryCursorSubscription());
-        await this.#facetHost.reviveDueClaims();
+        this.ctx.waitUntil(this.#facetHost.reviveDueClaims());
       });
     } catch (error) {
       this.#traceAlarm("alarm-abandoned", fired, { error: String(error).slice(0, 256) });

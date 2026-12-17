@@ -18,6 +18,7 @@ import {
 import type { FacetProps } from "iterate/sdk";
 import type { ContextActivity, FacetSpec, WorkerSource } from "iterate/api";
 import {
+  durableLadderDelayMs,
   failureKind,
   isPlatformFailureKind,
   RETRY_AFTER_MS,
@@ -193,7 +194,7 @@ type FacetHostDeps = {
   resolveItxExpression: (expression: ItxExpressionInput) => ItxExpression[];
   stream: Stream;
   metrics: Metrics;
-  reconcileAlarm: () => void;
+  reconcileAlarm: (protectAt?: number) => void;
   loadedFacetMaterialized: () => void;
   deliveriesQueuedFor: (name: string) => Promise<unknown>;
   cause: () => Cause | undefined;
@@ -263,6 +264,8 @@ export class FacetHost {
   readonly #facetRecoveryByName = new Map<string, Promise<void>>();
   #facetWorkInFlight = 0;
   readonly #facetClaims = new Map<string, FacetClaim>();
+  readonly #reviving = new Set<string>();
+  #checkRevivesAt = 0;
   readonly #facetReviveFailures = new Map<string, number>();
   readonly #facetAddressByFacetHandle = new WeakMap<
     FacetHandle,
@@ -300,9 +303,13 @@ export class FacetHost {
     }
   }
 
+  #due(name: string, at: number): number {
+    return this.#reviving.has(name) ? Math.max(at, this.#checkRevivesAt) : at;
+  }
+
   deadlines(): { name: string; at: number }[] {
     return [...this.#facetClaims]
-      .map(([name, { at }]) => ({ name, at }))
+      .map(([name, { at }]) => ({ name, at: this.#due(name, at) }))
       .sort((a, b) => a.at - b.at);
   }
 
@@ -354,35 +361,71 @@ export class FacetHost {
   }
 
   async reviveDueClaims(): Promise<void> {
-    for (const [name, { at, cause }] of [...this.#facetClaims]) {
-      if (at > Date.now()) continue;
+    const now = Date.now();
+    const due: [string, FacetClaim][] = [];
+    for (const [name, claim] of this.#facetClaims) {
+      if (this.#due(name, claim.at) > now) continue;
+      if (this.#checkRevivesAt <= now) this.#checkRevivesAt = now + durableLadderDelayMs(1);
+      if (this.#reviving.has(name)) continue;
+      this.#reviving.add(name);
+      due.push([name, claim]);
+    }
+    // Keep the original durable claim throughout the call. Only this
+    // incarnation knows which facets are busy. Arm before crossing any RPC.
+    const first = this.deadlines()[0];
+    if (first) this.#deps.reconcileAlarm(first.at);
+    await Promise.all(due.map(([name, claim]) => this.#revive(name, claim)));
+  }
+
+  async #revive(name: string, claim: FacetClaim) {
+    const { cause } = claim;
+    const current = () => this.#facetClaims.get(name) === claim;
+    const start = Date.now();
+    const late = Math.max(0, start - claim.at);
+    let failed = false;
+    let replaced = false;
+    try {
+      if (!current() || this.#deps.stream.versionEnded()) return;
+      await this.callFacetAsPlatform(name, [["revive"]], cause);
+      replaced = !current();
+      if (replaced || this.#deps.stream.versionEnded()) return;
       this.#claimFacetAlarm(name, null);
-      try {
-        await this.callFacetAsPlatform(name, [["revive"]], cause);
-        this.#facetRevived(name);
-      } catch (error) {
-        if (this.#deps.stream.versionEnded()) return;
-        const code = errorCode(error);
-        if (code === "FACET_ABORTED" || code === "FACET_RESTARTED") {
-          this.#claimFacetAlarm(name, Date.now(), cause);
-          continue;
-        }
-        if (code === "PERMANENT_FAILURE") {
-          this.#deps.stream.append({
-            type: "events.iterate.com/itx/work-failed",
-            payload: { facet: name, error: error instanceof Error ? error.message : String(error) },
-          });
-          continue;
-        }
-        reportIssue("iterate-context.revive", error, { name, path: this.#deps.path });
-        if (errorCode(error) === "NO_FACET") continue;
-        const failures = this.#facetReviveFailed(name);
-        this.#claimFacetAlarm(
-          name,
-          Date.now() + Math.min(REVIVE_AFTER_MS * 2 ** failures, REVIVE_AFTER_MAX_MS),
-          cause,
-        );
+      this.#facetRevived(name);
+    } catch (error) {
+      // The processor can cancel or schedule its next wake inside revive.
+      // Even an identical timestamp denotes a different claim.
+      failed = true;
+      replaced = !current();
+      if (replaced || this.#deps.stream.versionEnded()) return;
+      const code = errorCode(error);
+      if (code === "FACET_ABORTED" || code === "FACET_RESTARTED") {
+        this.#claimFacetAlarm(name, Date.now(), cause);
+        return;
       }
+      if (code === "PERMANENT_FAILURE") {
+        this.#deps.stream.append({
+          type: "events.iterate.com/itx/work-failed",
+          payload: { facet: name, error: error instanceof Error ? error.message : String(error) },
+        });
+        if (current()) this.#claimFacetAlarm(name, null);
+        return;
+      }
+      reportIssue("iterate-context.revive", error, { name, path: this.#deps.path });
+      if (code === "NO_FACET") return this.#claimFacetAlarm(name, null);
+      const failures = this.#facetReviveFailed(name);
+      this.#claimFacetAlarm(
+        name,
+        Date.now() + Math.min(REVIVE_AFTER_MS * 2 ** failures, REVIVE_AFTER_MAX_MS),
+        cause,
+      );
+    } finally {
+      this.#reviving.delete(name);
+      if (!this.#deps.stream.versionEnded()) this.#deps.reconcileAlarm();
+      const duration = Date.now() - start;
+      if (failed || late >= 250 || duration >= 250)
+        this.#deps.metrics("facet.revive_ms", [
+          duration, late, start, Number(failed), Number(replaced),
+        ], name.slice(0, 100));
     }
   }
 
@@ -860,12 +903,14 @@ export class FacetHost {
       this.#facetClaims.set(name, claim);
       this.#deps.ctx.storage.kv.put(`facet-claim:${name}`, claim);
     }
-    this.#deps.reconcileAlarm();
+    this.#deps.reconcileAlarm(at === null ? undefined : this.#due(name, at));
   }
 
   owedCause(dueBy: number): Cause | undefined {
     return deepestCause(
-      [...this.#facetClaims.values()].filter(({ at }) => at <= dueBy).map(({ cause }) => cause),
+      [...this.#facetClaims]
+        .filter(([name, claim]) => this.#due(name, claim.at) <= dueBy)
+        .map(([, claim]) => claim.cause),
     );
   }
 
