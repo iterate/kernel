@@ -104,9 +104,11 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
     check();
     const local = await provider;
     check();
+    // A delayed observation cannot revoke grants issued after the check began.
+    const recipients = [...handles.values()];
     const current = local ? project(await local.health()) : { ...presence, capabilities: [] };
     check();
-    for (const narrow of handles.values()) narrow(current.capabilities);
+    for (const narrow of recipients) narrow(current.capabilities);
     return current;
   }
   async function acquire(input: unknown) {
@@ -180,7 +182,7 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
         if (key === "close") return close();
         const access = calls.get(key) ?? lifetime.signal;
         // A known refusal is safe to report. Losing a reply in flight still throws.
-        if (access.aborted && (key === "tcp" || key === "udp") && streamCalls[key]?.includes(method))
+        if (access.aborted && streamCalls[key]?.includes(method))
           return { error: "closed" };
         active();
         return untilStopped(access, async () => {

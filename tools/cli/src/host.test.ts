@@ -328,6 +328,65 @@ test.each(["open", "signal", "provider"] as const)(
   },
 );
 
+test("an older health check cannot withdraw a newer UDP grant", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "computer-"));
+  const path = join(dir, "health.mjs");
+  try {
+    writeFileSync(path, `
+      export const ports = ["udp"];
+      export const entered = Promise.withResolvers();
+      export const release = Promise.withResolvers();
+      export const packets = [];
+      const health = () => ({ mounted: true, capabilities: [...ports] });
+      export default () => ({
+        async health() {
+          const snapshot = health();
+          if (!ports.length) {
+            entered.resolve();
+            await release.promise;
+          }
+          return snapshot;
+        },
+        retain: () => ({ gadget: {
+          health, close() {}, signal: new AbortController().signal,
+          udp: { receive() {
+            const packet = Promise.withResolvers();
+            packets.push(packet);
+            return packet.promise;
+          } },
+        } }),
+      });
+    `);
+    const fixture = await import(pathToFileURL(path).href);
+    const computer = createComputer("iterate.example", path);
+    const host = computer.target;
+    if (!("retain" in host)) throw Error("Missing local provider");
+    const retain = async () => (await host.retain({ ports: ["udp"] })).gadget as unknown as {
+      udp: { receive(): Promise<unknown> };
+    };
+    const old = await retain();
+    fixture.ports.pop();
+    const stale = host.health();
+    await fixture.entered.promise;
+    fixture.ports.push("udp");
+    const fresh = await retain();
+    const delivery = fresh.udp.receive();
+    fixture.release.resolve();
+    await stale;
+    await expect(old.udp.receive()).resolves.toEqual({ error: "closed" });
+    fixture.packets[0].resolve("first");
+    await expect(delivery).resolves.toBe("first");
+    const pending = fresh.udp.receive();
+    fixture.ports.pop();
+    await host.health();
+    await expect(pending).rejects.toThrow("closed");
+    await expect(fresh.udp.receive()).resolves.toEqual({ error: "closed" });
+    computer.revoke?.();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("raw computer calls recheck named grants but signalled stream packets do not poll", async () => {
   const dir = mkdtempSync(join(tmpdir(), "computer-"));
   const path = join(dir, "raw.mjs");
@@ -335,6 +394,7 @@ test("raw computer calls recheck named grants but signalled stream packets do no
     writeFileSync(path, `
       export const offered = ["fetch", "ble", "audio", "http"];
       export const held = [...offered];
+      export const audio = new AbortController();
       export const events = [];
       const health = capabilities => () => {
         events.push("health");
@@ -346,7 +406,7 @@ test("raw computer calls recheck named grants but signalled stream packets do no
           health: health(held), signal: new AbortController().signal, close() {},
           fetch() { events.push("fetch"); },
           ble: { run() { events.push("ble"); } },
-          audio: { write() { events.push("write"); } },
+          audio: { signal: audio.signal, write() { events.push("write"); } },
           http: { next() { events.push("next"); } },
         }}),
       });
@@ -359,8 +419,8 @@ test("raw computer calls recheck named grants but signalled stream packets do no
     const handle = gadget as unknown as {
       fetch(): Promise<void>;
       ble: { run(): Promise<void> };
-      audio: { write(): Promise<void> };
-      http: { next(): Promise<void> };
+      audio: { write(): Promise<unknown> };
+      http: { next(): Promise<unknown> };
     };
     fixture.offered.shift();
     await expect(handle.fetch()).rejects.toThrow();
@@ -375,6 +435,13 @@ test("raw computer calls recheck named grants but signalled stream packets do no
     await handle.audio.write();
     await handle.http.next();
     expect(fixture.events).toEqual(["write", "next"]);
+    fixture.audio.abort();
+    fixture.offered.pop();
+    await host.health();
+    fixture.events.length = 0;
+    await expect(handle.audio.write()).resolves.toEqual({ error: "closed" });
+    await expect(handle.http.next()).resolves.toEqual({ error: "closed" });
+    expect(fixture.events).toEqual([]);
     computer.revoke?.();
   } finally {
     rmSync(dir, { recursive: true, force: true });
