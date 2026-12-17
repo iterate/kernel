@@ -1512,7 +1512,9 @@ export class IterateContextDurableObject extends DurableObject<Env> {
 
   readonly #awakeSocket = new AwakeSocket({
     path: this.#durableObjectAddress.path,
+    measure: this.#metrics,
     busy: () => this.#residency.busy(),
+    through: () => this.#stream.highestDurableOffset(),
     summary: () => {
       const activities = this.#activityStack.active();
       return JSON.stringify({

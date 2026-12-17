@@ -1,5 +1,7 @@
 import * as v from "valibot";
 import type { ContextActivity } from "iterate/api";
+import { failureKind } from "iterate/platform-retry";
+import type { Metrics } from "../metrics.ts";
 
 export const AWAKE_CONTEXT_PATH = "/awake";
 export const AWAKE_WEBSOCKET_HEADER = "x-itx-awake";
@@ -140,8 +142,10 @@ type AwakeSocketDeps = {
   dial: () => Promise<{ status: number; webSocket?: AwakeDialedSocket | null }>;
   busy: () => boolean;
   summary?: () => string;
+  through?: () => number;
   recoveryChanged?: () => void;
   unanswered?: { count(): number; set(count: number): void };
+  measure?: Metrics;
 };
 
 export class AwakeSocket {
@@ -155,19 +159,21 @@ export class AwakeSocket {
   #activityDirty = false;
   #sentSummary: string | undefined;
   #sentSummaryAt = 0;
+  #unchanged?: { until: number; through?: number; skipped: number };
   #unanswered = 0;
   #answerWait: ReturnType<typeof setTimeout> | undefined;
   #sayAgain = false;
   #recoverAt: number | undefined;
   #counted = false;
   #triesInMemory = 0;
+  #retired = false;
 
   constructor(deps: AwakeSocketDeps) {
     this.#deps = deps;
   }
 
   entered(): void {
-    if (this.#deps.path === AWAKE_CONTEXT_PATH) return;
+    if (this.#retired || this.#deps.path === AWAKE_CONTEXT_PATH) return;
     const now = Date.now();
     this.#lastEntryAt = now;
     this.#stopAnswerWait();
@@ -182,7 +188,7 @@ export class AwakeSocket {
   }
 
   recover(now: number): boolean {
-    if (this.#deps.path === AWAKE_CONTEXT_PATH) return false;
+    if (this.#retired || this.#deps.path === AWAKE_CONTEXT_PATH) return false;
     const neverEntered = this.#lastEntryAt === 0;
     if (!neverEntered && (this.#recoverAt === undefined || this.#recoverAt > now)) return false;
     if (this.#timer !== undefined) {
@@ -209,7 +215,7 @@ export class AwakeSocket {
   }
 
   #recoverBy(at: number | undefined): void {
-    if (at === this.#recoverAt) return;
+    if (this.#retired || at === this.#recoverAt) return;
     this.#recoverAt = at;
     this.#deps.recoveryChanged?.();
   }
@@ -224,12 +230,24 @@ export class AwakeSocket {
       });
       if (decision.action === "close") return this.#close();
       this.#open();
-      if (this.#activityDirty || Date.now() - this.#sentSummaryAt >= AWAKE_SUMMARY_EVERY_MS) {
+      if (this.#activityDirty || this.#summaryDue(Date.now())) {
         this.#activityDirty = false;
         this.#sendSummary();
       }
-      this.#recheckIn(decision.recheckInMs);
+      if (!this.#retired) this.#recheckIn(decision.recheckInMs);
     }, ms);
+  }
+
+  #summaryDue(now: number): boolean {
+    if (now - this.#sentSummaryAt < AWAKE_SUMMARY_EVERY_MS) return false;
+    // Once a comparison finds no changes, the last send stays in the past.
+    // Check the in-memory head on quiet ticks instead of reading storage
+    // every second. Activity notifications and the final send bypass this.
+    const stable = this.#unchanged;
+    if (!stable || this.#sayAgain || now >= stable.until) return true;
+    if (stable.through !== this.#deps.through?.()) return true;
+    stable.skipped++;
+    return false;
   }
 
   #open(): void {
@@ -243,6 +261,9 @@ export class AwakeSocket {
           throw new Error(`the dial was answered ${response.status}`);
         socket.accept();
         this.#socket = socket;
+        // The first send can itself need a new connection, even if this
+        // response arrived after the quiet timer already fired.
+        this.#dialing = false;
         this.#unanswered = 0;
         const gone = () => {
           if (this.#socket !== socket) return;
@@ -273,6 +294,7 @@ export class AwakeSocket {
         }
       })
       .catch((error: unknown) => {
+        this.#dialing = false;
         this.#noDialBefore = Date.now() + AWAKE_REDIAL_AFTER_MS;
         console.info({
           event: "context.awake-dial-failed",
@@ -281,24 +303,62 @@ export class AwakeSocket {
         });
         if (this.#timer === undefined && this.#answerWait === undefined)
           this.#wentQuietUnanswered("its dial failed");
-      })
-      .finally(() => {
-        this.#dialing = false;
       });
+  }
+
+  // An in-flight request can outlive its local storage. The successor now
+  // owns recovery. Never infer that from a failure of the remote socket.
+  #local<T>(operation: "summary" | "count" | "set", readOrWrite: () => T): T | undefined {
+    try {
+      return readOrWrite();
+    } catch (error) {
+      if (failureKind(error) !== "deploy-reset") throw error;
+      this.#retired = true;
+      this.#recoverAt = undefined;
+      if (this.#timer !== undefined) clearTimeout(this.#timer);
+      if (this.#activityTimer !== undefined) clearTimeout(this.#activityTimer);
+      this.#timer = undefined;
+      this.#activityTimer = undefined;
+      this.#stopAnswerWait();
+      this.#closeSocket();
+      this.#deps.measure?.("context.awake_retired", 1, operation);
+    }
   }
 
   #sendSummary(): void {
     if (!this.#socket || !this.#deps.summary) return;
+    if (this.#unchanged?.skipped)
+      this.#deps.measure?.("context.awake_checks_skipped", this.#unchanged.skipped);
+    this.#unchanged = undefined;
     try {
-      const summary = this.#deps.summary();
-      if (summary === this.#sentSummary) return;
+      const summary = this.#local("summary", this.#deps.summary);
+      if (summary === undefined) return;
+      if (summary === this.#sentSummary) {
+        this.#unchanged = {
+          until: Date.now() + AWAKE_SUMMARY_EVERY_MS,
+          through: this.#deps.through?.(),
+          skipped: 0,
+        };
+        return;
+      }
       this.#socket.send(summary);
       this.#sentSummary = summary;
       this.#sentSummaryAt = Date.now();
       this.#sayAgain = false;
       this.#unanswered += 1;
     } catch (error) {
+      const retrying = this.#sayAgain;
       this.#sayAgain = true;
+      // #local consumed any reset of our own storage. A reset on send
+      // needs one fresh connection. Back off if that one fails too.
+      if (failureKind(error) === "deploy-reset") {
+        this.#sentSummary = undefined;
+        this.#closeSocket();
+        this.#deps.measure?.("context.awake_peer_reset", 1);
+        if (retrying) this.#noDialBefore = Date.now() + AWAKE_REDIAL_AFTER_MS;
+        else this.#open();
+        return;
+      }
       console.info({
         event: "context.awake-summary-failed",
         path: this.#deps.path,
@@ -315,6 +375,7 @@ export class AwakeSocket {
     this.#activityDirty = false;
     if (!this.#deps.summary) return this.#closeAnswered();
     this.#sendSummary();
+    if (this.#retired) return;
     if (!this.#socket) {
       if (!this.#dialing) this.#wentQuietUnanswered("it had no socket");
       return;
@@ -357,18 +418,20 @@ export class AwakeSocket {
     if (this.#counted) {
       this.#counted = false;
       this.#triesInMemory = 0;
-      this.#deps.unanswered?.set(0);
+      this.#local("set", () => this.#deps.unanswered?.set(0));
     }
     this.#recoverBy(undefined);
   }
 
   #wentQuietUnanswered(why: string): void {
     this.#sentSummary = undefined;
-    const tries = (this.#deps.unanswered?.count() ?? this.#triesInMemory) + 1;
+    const tries = this.#local("count", () => (this.#deps.unanswered?.count() ?? this.#triesInMemory) + 1);
+    if (tries === undefined) return;
     const gaveUp = tries > AWAKE_SAY_AGAIN_TRIES;
     this.#counted = !gaveUp;
     this.#triesInMemory = gaveUp ? 0 : tries;
-    this.#deps.unanswered?.set(this.#triesInMemory);
+    this.#local("set", () => this.#deps.unanswered?.set(this.#triesInMemory));
+    if (this.#retired) return;
     if (gaveUp) {
       console.warn({
         event: "context.awake-summary-gave-up",
