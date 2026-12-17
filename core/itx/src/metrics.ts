@@ -29,6 +29,41 @@ export type Metrics = ReturnType<typeof metrics>;
 
 let droppedDataPointWarned = false;
 
+// A wake event can be deferred or never written. Observe a completed
+// constructor before its first caller can be canceled. No second read of
+// the log or write to storage, even if it is an alarm that woke us.
+export function measureContextReady(
+  write: Metrics,
+  build: string,
+  timing: {
+    entered: number;
+    setup: number;
+    restoring: number;
+    restoreMs: number;
+    ready: number;
+    incarnation: number;
+    through: number;
+    reset: number;
+    queued: number;
+    isolateSince: number;
+  },
+): void {
+  const elapsed = timing.ready - timing.entered;
+  if (!timing.reset && !timing.queued && elapsed < 100) return;
+  write("context.ready_ms", [
+    elapsed,
+    timing.setup - timing.entered,
+    timing.restoring - timing.setup,
+    timing.restoreMs,
+    timing.entered,
+    timing.incarnation,
+    timing.through,
+    timing.reset,
+    timing.queued,
+    timing.entered - timing.isolateSince,
+  ], build);
+}
+
 // Published code can emit a live sample and a synchronous Analytics Engine point in one
 // append. Keep the path host-owned and the namespace separate from platform counters.
 export function measureEvent(

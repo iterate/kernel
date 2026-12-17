@@ -160,6 +160,34 @@ overlap. The `prepared` flag on `worker-loader.getCode` spans and `worker-loader
 distinguishes the prepared swap from a lazy load. A hit in the Worker Loader cache may
 produce neither a span nor a log line.
 
+### Restarts during a request
+
+A successful constructor outside the root emits one synchronous `context.ready_ms` point
+when it resets unclaimed facets, recovers queued scripts or takes at least 100 ms. The root
+has its own `rule_snapshot.root_ready_ms`. The other points use the path in `blob2` and
+the hosting Worker revision in `blob3`. They require no log scan or storage write.
+
+| Columns | Measurements |
+| --- | --- |
+| `double1` through `double4` | Total time from first JS to ready, field initialization, setup before facet restore and facet restore in ms |
+| `double5` through `double7` | First JS in Unix ms, incarnation and durable head before the new wake record |
+| `double8` through `double10` | Unclaimed facets reset, script runs retained for the alarm and ms since this isolate first constructed a context |
+
+`facet.pin` measures explicit changes to a facet's pin in the running context. Its label is
+the facet name, limited to 100 characters. The four numbers are the new state (1 pinned or
+0 released), incarnation, durable head and Unix ms. A reset can end a pin without a release
+point. Compare these samples with the durable `itx/woken` incarnation, the constructor's
+storage spans and the source offsets. An incarnation change alone does not name its cause.
+An idle alarm may start an incarnation without recording a wake.
+
+`facet.loader_ready_ms` measures a readiness probe before an input lock. The second value
+is 0 for a shared key, 1 for the separate ready-code key and 2 for a failed probe. The
+`separate` flag on `worker-loader.built` identifies the latter key when its code is built.
+`loaded.loaderId` identifies shared code. A tail belongs to that code across calls from
+different facets and paths. For caller attribution use the invocation's trace or an explicit
+path on the application event. The builder's name and site belong only to the build event.
+`loaded.at` is the inner timestamp. Forwarding can lag the event.
+
 ### Connected clients
 
 Each authenticated `/api` WebSocket gets a fresh connection ID. A browser,

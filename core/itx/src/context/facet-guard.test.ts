@@ -152,6 +152,19 @@ function setup(claimed = false, path = "/agents/test", beforeLock?: (ctx: object
   };
 }
 
+test("only pin transitions report a change, independently for each child", () => {
+  const { host } = setup();
+  expect(host.pin("a", false)).toBe(false);
+  expect(host.pin("a", true)).toBe(true);
+  expect(host.pin("a", true)).toBe(false);
+  expect(host.pin("b", true)).toBe(true);
+  expect(host.pin("a", false)).toBe(true);
+  expect(host.hasPinnedFacet()).toBe(true);
+  expect(host.pin("b", false)).toBe(true);
+  expect(host.pin("b", false)).toBe(false);
+  expect(host.hasPinnedFacet()).toBe(false);
+});
+
 test("restart and activation each isolate reads started while waiting for the lock", async () => {
   const earlier = Promise.withResolvers<RulesSnapshotAnswer>();
   const reads: Promise<unknown>[] = [];
@@ -738,7 +751,9 @@ test("a pin racing replacement preserves the session and the next swap revives i
   };
   const later = Date.now() + 60_000;
   app.host.claim("app", later);
-  app.producer(async () => app.host.pin("app", true));
+  app.producer(async () => {
+    app.host.pin("app", true);
+  });
   const next = app.host.handle("app", {
     source: ["itx", ["produce"]],
     cacheKey: "v2",

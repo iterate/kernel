@@ -308,15 +308,17 @@ export class FacetHost {
     };
   }
 
-  pin(name: string, pinned: boolean): void {
+  pin(name: string, pinned: boolean): boolean {
     if (typeof name !== "string" || !name || typeof pinned !== "boolean")
       throw codedError(
         "INVALID_INPUT",
         "itx.facets.pin(name, pinned): name the facet and pass a boolean",
       );
     if (pinned && retiredFacet(this.#deps.path, name)) assertFacetPlacement(name, this.#deps.path);
+    if (this.#pinnedFacets.has(name) === pinned) return false;
     if (pinned) this.#pinnedFacets.add(name);
     else this.#pinnedFacets.delete(name);
+    return true;
   }
 
   hasPinnedFacet(): boolean {

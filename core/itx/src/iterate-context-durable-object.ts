@@ -79,7 +79,7 @@ import { expressionFetchErrorAnswer } from "./unavailable.ts";
 import { contexts, deployId, itxEntrypointFor, itxHost, type LibraryItx } from "./host.ts";
 import { untilBodyEnds } from "./context/answer-body.ts";
 import { executeScript, runSettlementOf, settlementOfRun } from "./context/run.ts";
-import { measureEvent, metrics } from "./metrics.ts";
+import { measureContextReady, measureEvent, metrics } from "./metrics.ts";
 import {
   ItxExpressionResolver,
   REWRITE_BUDGET,
@@ -553,6 +553,19 @@ export class IterateContextDurableObject extends DurableObject<Env> {
           this.#rootStartup.priorContextMs,
           this.#rootStartup.guarded,
         ]);
+      } else {
+        measureContextReady(this.#metrics, deployId(), {
+          entered: this.#initializingAt,
+          setup: startedAt,
+          restoring: facetsStartedAt,
+          restoreMs: facetsMs,
+          ready: readyAt,
+          incarnation: this.#stream.storage.incarnation,
+          through: this.#stream.highestDurableOffset(),
+          reset: this.#residency.wakeRecordDetail().facetsReset?.length ?? 0,
+          queued: this.#runsOwedToTheAlarm.size,
+          isolateSince: firstContext,
+        });
       }
     });
     if (this.#durableObjectAddress.name === "/")
@@ -1136,7 +1149,13 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       },
       abort: (name, reason) => this.#facetHost.abort(name, reason),
       pin: (name, pinned) => {
-        this.#facetHost.pin(name, pinned);
+        if (this.#facetHost.pin(name, pinned))
+          this.#metrics("facet.pin", [
+            Number(pinned),
+            this.#stream.storage.incarnation,
+            this.#stream.highestDurableOffset(),
+            Date.now(),
+          ], name.slice(0, 100));
         if (!pinned && !firstPartyFacetClassOf(name)) this.#residency.armUnclaimedFacetSweep();
       },
     },

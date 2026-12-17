@@ -1,5 +1,5 @@
 import { expect, test, vi } from "vitest";
-import { measureEvent, metrics } from "./metrics.ts";
+import { measureContextReady, measureEvent, metrics } from "./metrics.ts";
 
 const sample = {
   type: "events.iterate.com/metric/measured",
@@ -48,4 +48,22 @@ test("durable, unsigned, unrelated or malformed events never write points", () =
       .map((patch) => ({ ...sample, payload: { ...sample.payload, ...patch } })),
   ]) measureEvent(write, event);
   expect(write).toHaveBeenCalledTimes(0);
+});
+
+test("context startup links the next incarnation to the prior head without a wake callback", () => {
+  const write = vi.fn();
+  const fast = {
+    entered: 3001, setup: 3003, restoring: 3010, restoreMs: 27, ready: 3041,
+    incarnation: 243, through: 4607, reset: 0, queued: 0, isolateSince: 1250,
+  };
+  measureContextReady(write, "version", fast);
+  expect(write).not.toHaveBeenCalled();
+  measureContextReady(write, "version", { ...fast, reset: 3 });
+  measureContextReady(write, "version", { ...fast, queued: 1 });
+  measureContextReady(write, "version", { ...fast, ready: 3101 });
+  expect(write.mock.calls).toEqual([
+    ["context.ready_ms", [40, 2, 7, 27, 3001, 243, 4607, 3, 0, 1751], "version"],
+    ["context.ready_ms", [40, 2, 7, 27, 3001, 243, 4607, 0, 1, 1751], "version"],
+    ["context.ready_ms", [100, 2, 7, 27, 3001, 243, 4607, 0, 0, 1751], "version"],
+  ]);
 });
