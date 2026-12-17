@@ -460,6 +460,210 @@ test("an earlier answer must not clear the durable reservation for a coalesced p
   expect(stored.size).toBe(0);
 });
 
+for (const when of ["early", "due"] as const) {
+  test(`the ${when} alarm leaves an in-flight push to its owner`, async () => {
+    const { start, advance, stored } = restartFixture();
+    const live = start();
+    live.reconcile.mockImplementation(() => live.delivery.deadlines());
+    const began = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    live.push.mockImplementationOnce(() => {
+      began.resolve();
+      return release.promise;
+    });
+    live.send(319);
+    await began.promise;
+    const saved = stored.get("test");
+    advance(when === "early" ? 100 : 1500);
+    try {
+      const pass = live.delivery.deliverEveryCursorSubscription().then(() => "finished");
+      expect(await Promise.race([pass, new Promise((resolve) =>
+        setTimeout(() => resolve("blocked"), 100))])).toBe("finished");
+      const [next] = live.delivery.deadlines();
+      expect(next!.at).toBeGreaterThan(Date.now());
+      if (when === "early") expect(next!.at).toBe(saved?.nextAttemptAtMs);
+      expect(stored.get("test")).toEqual(saved);
+      expect(live.push).toHaveBeenCalledOnce();
+      expect(live.recover).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      await live.done();
+    }
+    expect(live.delivery.deadlines()).toEqual([]);
+    expect(live.recover).not.toHaveBeenCalled();
+    expect(stored.size).toBe(0);
+  });
+}
+
+test("a busy check cannot move the stored deadline, consume a retry or delay recovery on restart", async () => {
+  const { start, advance, stored } = restartFixture();
+  stored.set("test", {
+    confirmedOffset: 318, attempt: 2, nextAttemptAtMs: 1500, facetCatchUpOwed: true,
+  });
+  const live = start();
+  const began = Promise.withResolvers<void>();
+  live.push.mockImplementationOnce(() => {
+    began.resolve();
+    return new Promise(() => {});
+  });
+  live.send(320);
+  await began.promise;
+  const original = stored.get("test");
+  advance(1500);
+  await live.delivery.deliverEveryCursorSubscription();
+  const [deferred] = live.delivery.deadlines();
+  expect(deferred!.at).toBeGreaterThan(Date.now());
+  expect(deferred!.attempt).toBe(2);
+  expect(live.reconcile).toHaveBeenCalledWith(deferred!.at);
+  await live.delivery.deliverEveryCursorSubscription();
+  expect(live.delivery.deadlines()).toEqual([deferred]);
+  expect(live.metrics).toHaveBeenCalledOnce();
+  expect(live.metrics).toHaveBeenCalledWith("subscription.push_busy_ms",
+    [1000, deferred!.at - Date.now(), 1, 318, 2], "test");
+  expect(stored.get("test")).toEqual(original);
+  expect(live.recover).not.toHaveBeenCalled();
+
+  // Simulate losing the incarnation before the next check.
+  const next = start();
+  expect(next.delivery.deadlines()).toEqual([{ name: "test", at: 1500, attempt: 2 }]);
+  await next.delivery.deliverEveryCursorSubscription();
+  expect(next.recover).toHaveBeenCalledOnce();
+  expect(stored.size).toBe(0);
+});
+
+test("a failed push returns an overdue row to the alarm immediately", async () => {
+  const { start, advance, stored } = restartFixture();
+  const live = start();
+  const answer = Promise.withResolvers<void>();
+  const began = Promise.withResolvers<void>();
+  live.push.mockImplementationOnce(() => {
+    began.resolve();
+    return answer.promise;
+  });
+  live.send(319);
+  await began.promise;
+  const due = live.delivery.deadlines();
+  advance(1500);
+  await live.delivery.deliverEveryCursorSubscription();
+  expect(live.delivery.deadlines()[0]!.at).toBeGreaterThan(Date.now());
+  live.reconcile.mockClear();
+  answer.reject(unavailableError("overloaded", "busy"));
+  await live.done();
+  expect(live.reconcile).toHaveBeenCalled();
+  expect(live.delivery.deadlines()).toEqual(due);
+  await live.delivery.deliverEveryCursorSubscription();
+  expect(live.recover).toHaveBeenCalledOnce();
+  expect(stored.size).toBe(0);
+});
+
+test("a blocked coalesced push keeps one check with the original receipt until the last batch", async () => {
+  const { start, advance, stored } = restartFixture();
+  const live = start();
+  const a = Promise.withResolvers<void>();
+  const b = Promise.withResolvers<void>();
+  const first = Promise.withResolvers<void>();
+  const second = Promise.withResolvers<void>();
+  live.push.mockImplementationOnce(() => { first.resolve(); return a.promise; });
+  live.push.mockImplementationOnce(() => { second.resolve(); return b.promise; });
+  live.send(319);
+  await first.promise;
+  advance(1500);
+  live.send(362);
+  live.send(403);
+  await live.delivery.deliverEveryCursorSubscription();
+  a.resolve();
+  await second.promise;
+  expect(live.delivery.deadlines()[0]!.at).toBeGreaterThan(Date.now());
+  advance(1500);
+  await live.delivery.deliverEveryCursorSubscription();
+  expect(stored.get("test")).toMatchObject({ confirmedOffset: 318, attempt: 0 });
+  expect(live.recover).not.toHaveBeenCalled();
+  b.resolve();
+  await live.done();
+  expect(live.push).toHaveBeenCalledTimes(2);
+  expect(live.delivery.deadlines()).toEqual([]);
+  expect(stored.size).toBe(0);
+});
+
+test("one busy check serves all overdue rows without spending their attempts", async () => {
+  const { start, row, stream, stored, advance } = restartFixture();
+  for (let n = 1; n < 16; n++) stream.coreReducedState.subscriptions["row" + n] = { ...row };
+  const live = start();
+  const release = Promise.withResolvers<void>();
+  live.push.mockImplementation(() => release.promise);
+  live.send(319);
+  advance(1500);
+  // A push can still be enqueued when an alarm finds it due.
+  await live.delivery.deliverEveryCursorSubscription();
+  for (let i = 0; i < 3; i++) {
+    const d = live.delivery.deadlines();
+    expect(d).toHaveLength(16);
+    expect(new Set(d.map(r => r.at)).size).toBe(1);
+    expect(d.every(r => r.at > Date.now() && r.attempt === 0)).toBe(true);
+    advance(1500);
+    await live.delivery.deliverEveryCursorSubscription();
+  }
+  expect(live.recover).not.toHaveBeenCalled();
+  expect(live.push).toHaveBeenCalledTimes(16);
+  release.resolve();
+  await live.done();
+  expect(stored.size).toBe(0);
+});
+
+test("a retired owner's return cannot settle or defer a replacement", async () => {
+  const { start, row, stream, stored, advance } = restartFixture();
+  const live = start();
+  const stale = Promise.withResolvers<void>();
+  const began = Promise.withResolvers<void>();
+  live.push.mockImplementationOnce(() => { began.resolve(); return stale.promise; });
+  live.send(319);
+  await began.promise;
+  const old = live.done();
+  advance(1500);
+  await live.delivery.deliverEveryCursorSubscription();
+  const replacement = { ...row, configuredAtOffset: 320 };
+  stream.coreReducedState.subscriptions.test = replacement;
+  live.delivery.onCommit([{
+    ...unsubscribe(320, 1),
+    payload: { name: "test", target: replacement.target, consumes: replacement.consumes },
+  }], 319, 320);
+  await live.done();
+  live.push.mockRejectedValueOnce(unavailableError("overloaded", "busy"));
+  live.send(321);
+  await live.done();
+  const saved = stored.get("test");
+  expect(saved).toMatchObject({ confirmedOffset: 320, attempt: 0 });
+  stale.resolve();
+  await old;
+  expect(stored.get("test")).toEqual(saved);
+  expect(live.delivery.deadlines()[0]!.at).toBe(saved!.nextAttemptAtMs);
+  advance(1500);
+  await live.delivery.deliverEveryCursorSubscription();
+  expect(stored.size).toBe(0);
+});
+
+test("a slow alarm retry remains exclusive across later alarms and retains a fallback wake", async () => {
+  const { start, stored, advance } = restartFixture();
+  stored.set("test", { confirmedOffset: 318, attempt: 0, nextAttemptAtMs: 999, facetCatchUpOwed: true });
+  const live = start();
+  const started = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  live.recover.mockImplementationOnce(() => { started.resolve(); return answer.promise; });
+  const first = live.delivery.deliverEveryCursorSubscription();
+  expect(live.reconcile).toHaveBeenCalledWith(expect.any(Number));
+  expect(live.reconcile.mock.calls[0]![0]).toBeGreaterThan(Date.now());
+  await started.promise;
+  advance(2600);
+  await live.delivery.deliverEveryCursorSubscription();
+  expect(live.delivery.deadlines()[0]!.at).toBeGreaterThan(Date.now());
+  expect(stored.get("test")?.attempt).toBe(1);
+  expect(live.recover).toHaveBeenCalledOnce();
+  answer.resolve();
+  await first;
+  expect(live.delivery.deadlines()).toEqual([]);
+  expect(stored.size).toBe(0);
+});
+
 test("a clean push clears its reservation without an extra call or a slow-push metric", async () => {
   const { start, advance, stored } = restartFixture();
   const live = start();

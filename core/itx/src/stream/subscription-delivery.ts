@@ -105,6 +105,8 @@ type FanOutFailure = { type: string; offset: number; attempts: number; error: un
 type SubscriptionDeliveryRecord = {
   deliveryChain: Promise<unknown>;
   pendingPush?: PendingPush;
+  pushing?: boolean;
+  recovering?: boolean;
   // A normal in-flight push is silent. On restart only the durable cursor remains.
   guardedPush?: SubscriptionCursor;
   lastDeliveredThroughOffset?: number;
@@ -116,6 +118,11 @@ type SubscriptionDeliveryRecord = {
   deliveries: Map<number, FanOutDeliveryRecord>;
   fanOut?: FanOutRow;
 };
+
+function facetBusy(record: SubscriptionDeliveryRecord): boolean {
+  return !!(record.pushing || record.recovering ||
+    (record.pendingPush && record.guardedPush === record.cursor));
+}
 
 type EvaluatedTargetHead = {
   head: unknown;
@@ -213,6 +220,7 @@ export class SubscriptionDelivery {
   // restored across DO hibernation from the pager WebSocket's attachment.
   readonly #liveSubscriptions = new Map<string, Subscription>();
   readonly #cursorDeliveryLoops = new Map<string, Promise<void>>();
+  #checkBusyAt = 0;
   readonly #deliveryCharsInFlight = new DeliveryCharsBudget(DELIVERY_IN_FLIGHT_BUDGET_CHARS);
   readonly #cursorReadCharsInFlight = new DeliveryCharsBudget(CURSOR_READ_BUDGET_CHARS);
 
@@ -263,6 +271,15 @@ export class SubscriptionDelivery {
     return record;
   }
 
+  // A single recheck for the whole object. Only live owners can defer a
+  // deadline. Restored rows keep the original cursor, due time and attempts.
+  #cursorDeadline(name: string, record: SubscriptionDeliveryRecord): number | undefined {
+    const at = record.cursor?.nextAttemptAtMs;
+    return at !== undefined && at < this.#checkBusyAt &&
+      (record.cursor?.facetCatchUpOwed ? facetBusy(record) : this.#cursorDeliveryLoops.has(name))
+      ? this.#checkBusyAt : at;
+  }
+
   deadlines(): DeliveryDeadline[] {
     const state = this.#stream.coreReducedState;
     const now = Date.now();
@@ -270,7 +287,7 @@ export class SubscriptionDelivery {
     for (const [name, record] of this.#deliveryRecordByName) {
       const row = state.subscriptions[name];
       if (!row || row.halted) continue;
-      const at = record.cursor?.nextAttemptAtMs;
+      const at = this.#cursorDeadline(name, record);
       if (at !== undefined) deadlines.push({ name, at, attempt: record.cursor!.attempt });
       for (const delivery of record.deliveries.values()) {
         const claim = fanOutClaim(record, delivery, now);
@@ -293,7 +310,7 @@ export class SubscriptionDelivery {
       const cursor = record.cursor;
       if (
         cursor &&
-        (cursor.nextAttemptAtMs ?? 0) <= dueBy &&
+        (this.#cursorDeadline(name, record) ?? 0) <= dueBy &&
         cursor.confirmedOffset < this.#stream.highestDurableOffset()
       )
         try {
@@ -564,7 +581,16 @@ export class SubscriptionDelivery {
             droppedEvents: push.droppedEvents,
             healFromOffset: push.range.after,
           });
-        await this.#pushEventBatch(name, row, push);
+        current.pushing = true;
+        try {
+          await this.#pushEventBatch(name, row, push);
+        } finally {
+          current.pushing = false;
+          if (current.cursor?.facetCatchUpOwed && !current.pendingPush &&
+            this.#checkBusyAt > (current.cursor.nextAttemptAtMs ?? 0) &&
+            this.#deliveryRecordByName.get(name) === current)
+            this.#reconcileAlarm();
+        }
       })
       .catch(() => undefined);
   }
@@ -595,8 +621,11 @@ export class SubscriptionDelivery {
     }
   }
 
-  async deliverEveryCursorSubscription(): Promise<void> {
+  // Start work and protect its next wake synchronously. A caller can observe
+  // completion without keeping the one alarm occupied until each RPC returns.
+  deliverEveryCursorSubscription(): Promise<void> {
     const state = this.#stream.coreReducedState;
+    const now = Date.now();
     const cursorRows = Object.entries(state.subscriptions).filter(
       ([, row]) => !targetOwnsProgress(state, row),
     );
@@ -608,9 +637,29 @@ export class SubscriptionDelivery {
       )
       .map(([name, row]) => {
         const record = this.#deliveryRecordFor(name);
+        const owed = record.cursor!;
+        const due = this.#cursorDeadline(name, record) ?? 0;
+        if (due > now) return;
+        // A push can take its full watchdog. Joining its chain here also
+        // holds every unrelated alarm on this object. Revisit the row while
+        // the push is live. A new incarnation has only the original cursor.
+        const busy = facetBusy(record);
+        if (this.#checkBusyAt <= now) this.#checkBusyAt = now + durableLadderDelayMs(1);
+        if (busy) {
+          this.#metrics("subscription.push_busy_ms", [
+            now - due, this.#checkBusyAt - now, row.configuredAtOffset,
+            owed.confirmedOffset, owed.attempt,
+          ], name);
+          return;
+        }
+        record.recovering = true;
         record.deliveryChain = record.deliveryChain
           .then(() => this.#catchUpOwedFacetRow(name, row))
-          .catch((error) => reportIssue("subscription-delivery.catch-up", error, this.#issueOf(name)));
+          .catch((error) => reportIssue("subscription-delivery.catch-up", error, this.#issueOf(name)))
+          .finally(() => {
+            record.recovering = false;
+            if (this.#deliveryRecordByName.get(name) === record) this.#reconcileAlarm();
+          });
         return record.deliveryChain;
       });
     for (const [name, row] of rows)
@@ -618,16 +667,28 @@ export class SubscriptionDelivery {
         this.#fanOutRowFor(name, row).dangling = false;
         this.#pumpFanOut(name);
       }
-    await Promise.all([
+    const started = Promise.all([
       ...facetCatchUps,
-      ...rows.map(([name, row]) =>
-        isFanOutRow(state, row)
-          ? Promise.all([...(this.#deliveryRecordByName.get(name)?.fanOut?.outcomes ?? [])])
-          : this.#deliverFromCursor(name).catch((error) =>
-              reportIssue("subscription-delivery.cursor", error, this.#issueOf(name)),
-            ),
-      ),
+      ...rows.map(([name, row]) => {
+        if (isFanOutRow(state, row))
+          return Promise.all([...(this.#deliveryRecordByName.get(name)?.fanOut?.outcomes ?? [])]);
+        if (this.#cursorDeliveryLoops.has(name)) {
+          const at = this.cursor(name)?.nextAttemptAtMs;
+          if (at !== undefined && at <= now && this.#checkBusyAt <= now)
+            this.#checkBusyAt = now + durableLadderDelayMs(1);
+          return;
+        }
+        return this.#deliverFromCursor(name).catch((error) =>
+          reportIssue("subscription-delivery.cursor", error, this.#issueOf(name)),
+        );
+      }),
     ]);
+    const next = this.deadlines()[0];
+    if (next) this.#reconcileAlarm(next.at);
+    return started.then(() => this.#measureBacklog(cursorRows));
+  }
+
+  #measureBacklog(cursorRows: [string, Subscription][]): void {
     const head = this.#stream.highestDurableOffset();
     for (const [name] of cursorRows) {
       const record = this.#deliveryRecordByName.get(name);

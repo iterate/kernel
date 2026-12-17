@@ -1803,7 +1803,9 @@ export class IterateContextDurableObject extends DurableObject<Env> {
             });
           }
         }
-        await this.#subscriptionDelivery.deliverEveryCursorSubscription();
+        // Delivery owns its cursor and replacement alarm before it yields.
+        // A target can depend on a later alarm on this same object.
+        this.ctx.waitUntil(this.#subscriptionDelivery.deliverEveryCursorSubscription());
         await this.#facetHost.reviveDueClaims();
       });
     } catch (error) {
