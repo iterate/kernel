@@ -365,7 +365,7 @@ test("UDP withdrawal frees the local bind, including a late open, without interr
 });
 
 test.each(["throw", "reject", "pending", "timeout", "failed", "missing", "malformed", "conflict",
-  "unconfirmed-stop", "unconfirmed-closed", "closed", "stopped"])(
+  "unconfirmed-stop", "unconfirmed-closed", "closed", "stopped", "offline"])(
   "explicit UDP Stop (%s) releases the binding exactly once",
   async (result) => {
     const dir = mkdtempSync(join(tmpdir(), "computer-"));
@@ -376,11 +376,14 @@ test.each(["throw", "reject", "pending", "timeout", "failed", "missing", "malfor
         export const events = [];
         export const entered = Promise.withResolvers();
         const owners = new Map();
-        const health = () => ({ mounted: true, capabilities: ports });
+        const health = () => {
+          if ("${result}" === "offline" && owners.has("5050")) throw Error("provider offline");
+          return { mounted: true, capabilities: ports };
+        };
         export default () => ({ health, retain() {
           const handle = {};
           return { gadget: {
-            health, signal: new AbortController().signal,
+            health, signal: ${result === "offline" ? "undefined" : "new AbortController().signal"},
             close() {
               events.push("close");
               for (const [id, owner] of owners) if (owner === handle) owners.delete(id);
@@ -428,7 +431,7 @@ test.each(["throw", "reject", "pending", "timeout", "failed", "missing", "malfor
       const stops = result === "pending" ? ["5050", "5051"] : ["5050"];
       if (result === "timeout") vi.useFakeTimers();
       const stop = old.udp.stop("5050");
-      if (result === "closed" || result === "stopped") {
+      if (result === "closed" || result === "stopped" || result === "offline") {
         expect(await stop).toEqual(result === "closed" ? { error: "closed" } : { stopped: true });
         expect(await old.tcp.write("peer")).toEqual({ written: 1 });
         expect(local.events).toEqual(["5050"]);

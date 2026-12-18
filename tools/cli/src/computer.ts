@@ -58,7 +58,7 @@ function completed(method: string, reply?: StreamReply) {
   return method === "read" ? reply.done === true : reply.stopped === true;
 }
 
-// Only operations on an existing, signal-backed stream may skip local checks.
+// Signals replace health polling for operations on an existing stream.
 const streamCalls: Record<string, readonly string[]> = {
   tcp: ["read", "write", "stop"],
   udp: ["receive", "send", "stop"],
@@ -233,16 +233,16 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
         if (access.aborted && stream) return { error: "closed" };
         active();
         return untilStopped(access, async () => {
+          // Release an owned stream even when the provider cannot report health.
+          const id = args[0];
+          if (method === "stop" && streams.get(key)?.delete(id)) return release(call, access);
           if (key !== "health" && !(stream && port?.signalled)) {
             await health();
             if (access.aborted) throw Error("Computer capability revoked");
           }
           active();
-          const resources = method === "stop" || method === "finish" || method === "read"
-            ? streams.get(key) : undefined;
-          const id = args[0];
+          const resources = method === "finish" || method === "read" ? streams.get(key) : undefined;
           const current = resources?.get(id);
-          if (method === "stop" && resources?.delete(id)) return release(call, access);
           const answer = await call() as StreamReply | undefined;
           if ((method === "open" || method === "listen") && streamCalls[key] &&
               typeof answer?.id === "string" && answer.id && !answer.error)
