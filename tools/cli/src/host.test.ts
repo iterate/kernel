@@ -124,7 +124,7 @@ test("a late retain cannot outlive the connection that requested it", async () =
   }
 });
 
-test.each(["retain", "health", "refusal"])("cancelled or failed %s closes the grant once", async stage => {
+test.each(["retain", "health", "refusal", "withdrawal"])("cancelled or failed %s closes the grant once", async stage => {
   const dir = mkdtempSync(join(tmpdir(), "computer-"));
   const path = join(dir, "grant.mjs");
   try {
@@ -132,13 +132,14 @@ test.each(["retain", "health", "refusal"])("cancelled or failed %s closes the gr
       export const entered = Promise.withResolvers();
       export const waiting = Promise.withResolvers();
       export let closed = 0;
+      export const lights = new AbortController();
       const health = () => ({ mounted: true, capabilities: ["lights"] });
       const wait = () => { entered.resolve(); return waiting.promise; };
       export default () => ({
         health,
         async retain() {
           if ("${stage}" === "retain") await wait();
-          return { gadget: { health: wait, close() { closed++; } } };
+          return { gadget: { health: wait, lights: { signal: lights.signal }, close() { closed++; } } };
         }
       });
     `);
@@ -147,7 +148,12 @@ test.each(["retain", "health", "refusal"])("cancelled or failed %s closes the gr
     if (!("retain" in computer.target)) throw Error("Missing local provider");
     const pending = computer.target.retain({ ports: ["lights"] });
     await fixture.entered.promise;
-    if (stage === "refusal") {
+    if (stage === "withdrawal") {
+      fixture.lights.abort();
+      await expect(pending).rejects.toThrow("Computer capability revoked");
+      fixture.waiting.resolve();
+      computer.revoke?.();
+    } else if (stage === "refusal") {
       fixture.waiting.reject(Error("No access"));
       await expect(pending).rejects.toThrow("No access");
       computer.revoke?.();

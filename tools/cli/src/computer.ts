@@ -239,8 +239,6 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
     const methods: Record<string, unknown> = { health, close };
     try {
       grant?.addEventListener("abort", dispose, { once: true });
-      await untilStopped(lifetime.signal, health);
-      if (allowed.size !== ports.length) throw Error("Computer capability revoked");
       active();
       for (const [key, controller] of allowed) {
         const port = gadget[key];
@@ -255,6 +253,11 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
         }
         methods[key] = typeof port === "function" ? port.bind(gadget) : port;
       }
+      // Admission requires every requested port. After delivery each has its own lifetime.
+      const admission = AbortSignal.any(Array.from(calls.values(), port => port.access));
+      await untilStopped(admission, health, "Computer capability revoked");
+      if (allowed.size !== ports.length) throw Error("Computer capability revoked");
+      active();
       const target = rpcTargetOf(methods, async (key, call, method, args) => {
         if (key === "close") return close();
         const port = calls.get(key);
