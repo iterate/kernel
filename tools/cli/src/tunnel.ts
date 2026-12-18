@@ -150,7 +150,7 @@ export class LocalPortRpcTarget extends RpcTarget {
   }
 }
 
-/** The platform's close-code policy (core/itx/src/context/websocket-close.ts `relayedCloseCode`),
+/** The platform's close-code policy (core/lib/src/websocket-close.ts `relayedCloseCode`),
  *  copied, since this package is published on its own. */
 function relayedCloseCode(code: number | undefined): number {
   if (code === undefined || code === 1005) return 1000;

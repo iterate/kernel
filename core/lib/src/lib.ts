@@ -1,5 +1,6 @@
 import { codedError, ITERATE_CAUSE_HEADER } from "./rpc.ts";
 export * from "./rpc.ts";
+export * from "./websocket-close.ts";
 
 export const MAIL_HOPS_HEADER = "X-Iterate-Mail-Hops";
 

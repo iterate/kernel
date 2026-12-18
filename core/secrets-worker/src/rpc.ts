@@ -1,11 +1,12 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { releasedAnswer } from "iterate/lib";
-import { SECRET_PATH, SECRET_USE_HEADER } from "iterate/secret-placeholder";
+import { SECRET_FRAMES_HEADER, SECRET_PATH, SECRET_USE_HEADER } from "iterate/secret-placeholder";
 import type { SecretsService, SecretVerb, SecretVerbs } from "iterate/workers";
 import { INDEX, SET } from "./approvals-index.ts";
 import { cloudOffered } from "./cloud-client.ts";
 import type { Env } from "./env.ts";
 import { refreshBrokeredGrants } from "./grant-refresh.ts";
+import { relayFillingFrames } from "./frame-relay.ts";
 import { secretsResponse } from "./http.ts";
 import { actsGate, secretObject } from "./objects.ts";
 import { listSetSecrets } from "./secret-list.ts";
@@ -95,6 +96,25 @@ export class SecretUse extends WorkerEntrypoint<Env> {
     const path = request.headers.get(SECRET_USE_HEADER) ?? "";
     if (!SECRET_PATH.test(path))
       return new Response(`itx.fetch: ${JSON.stringify(path)} names no secret\n`, { status: 403 });
-    return this.env.SECRET.getByName(path).fetch(request);
+    const answer = await this.env.SECRET.getByName(path).fetch(request);
+    // The secret's object marks the 101 of a socket whose frames it fills (SECRET_FRAMES_HEADER),
+    // having checked that its bodyFields name them. Every other answer goes back as it came, so
+    // every other socket runs with no code of the vault in its path.
+    if (!answer.headers.has(SECRET_FRAMES_HEADER) || !answer.webSocket) return answer;
+    const service = answer.webSocket;
+    const headers = new Headers(answer.headers);
+    headers.delete(SECRET_FRAMES_HEADER);
+    const [caller, relayed] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
+    service.accept();
+    relayed.accept();
+    const url = request.url.split("#")[0] ?? request.url;
+    // A fresh stub for each fill: the socket can outlive the object's code.
+    relayFillingFrames(
+      service,
+      relayed,
+      (frame) => this.env.SECRET.getByName(path).fillFrame(path, url, frame),
+      { path, url },
+    );
+    return new Response(null, { status: 101, webSocket: caller, headers });
   }
 }

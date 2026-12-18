@@ -165,6 +165,10 @@ function bodyFieldsOf(given: unknown, urls: readonly string[]): SecretBodyField[
       throw new Error(
         `secrets: bodyFields: ${url} is outside the pin ${urls.join(", ")}: a secret goes into a body only at a pinned host`,
       );
+    if (form && method.toUpperCase() === "GET")
+      throw new Error(
+        `secrets: bodyFields: the fields of a GET are those of the JSON frames a WebSocket sends, never a form's`,
+      );
     if (form && field.includes("."))
       throw new Error(
         `secrets: bodyFields: ${field} is no field of a form: a form's field is one name, with no dot`,

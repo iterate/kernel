@@ -11,7 +11,7 @@ import {
   type SpliceSocket,
   visitorEndOfSplice,
 } from "./fetch-upgrade-splice.ts";
-import { relayedCloseCode, truncateCloseReason } from "./websocket-close.ts";
+import { relayedCloseCode, truncateCloseReason } from "iterate/lib";
 
 export const FETCH_UPGRADE_SOCKET_HEADER = "x-itx-fetch-upgrade";
 export const FETCH_UPGRADE_EYEBALL_HEADER = "x-itx-fetch-upgrade-eyeball";

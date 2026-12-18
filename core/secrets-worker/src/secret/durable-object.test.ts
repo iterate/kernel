@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import {
+  SECRET_FRAMES_HEADER,
   SECRET_HELD_HEADER,
   SECRET_USE_HEADER,
   VAULT_ANSWER_HEADER,
@@ -727,3 +728,122 @@ function gatewayOf(answer: (request: Request) => Promise<Response> | Response) {
   return carried;
 }
 const MESSAGES = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
+
+const MUSE = "/secrets/muse";
+const REALTIME = "https://api.meta.ai/v1/voice/realtime";
+const HANDSHAKE = JSON.stringify({
+  model: "muse-realtime-voice-1.0",
+  authorization: { access_token: `getSecret("${MUSE}")` },
+});
+
+/** A secret for a service that takes its key in a socket's first frame. */
+async function frameVault(bodyFields?: object[]) {
+  const secret = new SecretDurableObject(fakeState(MUSE) as never, {
+    ...VARS,
+    APPROVALS: { getByName: () => ({ add: async () => {}, remove: async () => {} }) },
+  } as never);
+  await secret.secret(MUSE, "set", {
+    material: "muse-key-aaaa",
+    urls: ["https://api.meta.ai"],
+    ...(bodyFields && { bodyFields }),
+  });
+  return secret;
+}
+
+function socketTo(url: string, frames: string | null, upgrade = true) {
+  const headers = new Headers({ [SECRET_USE_HEADER]: MUSE });
+  if (upgrade) headers.set("upgrade", "websocket");
+  if (frames !== null) headers.set(SECRET_FRAMES_HEADER, frames);
+  return new Request(url, { headers });
+}
+
+test("a socket that asks for its frames to be filled is dialled without the header or the value, and each frame with the placeholder gets the value at its declared field alone", async () => {
+  const secret = await frameVault([
+    { method: "GET", url: REALTIME, field: "authorization.access_token" },
+  ]);
+  const dialled: { url: string; headers: [string, string][] }[] = [];
+  gatewayOf((request) => {
+    dialled.push({ url: request.url, headers: [...request.headers] });
+    // A service cannot make the vault's entry relay a socket by naming the header itself.
+    return new Response("dialled", { headers: { [SECRET_FRAMES_HEADER]: "fill" } });
+  });
+  const answer = await secret.fetch(socketTo(REALTIME, `getSecret("${MUSE}")`));
+  expect({
+    status: answer.status,
+    marked: answer.headers.get(SECRET_FRAMES_HEADER),
+    dialled,
+  }).toEqual({
+    status: 200,
+    marked: null,
+    dialled: [{ url: REALTIME, headers: [["upgrade", "websocket"]] }],
+  });
+  expect(await secret.fillFrame(MUSE, REALTIME, HANDSHAKE)).toEqual({
+    frame: JSON.stringify({
+      model: "muse-realtime-voice-1.0",
+      authorization: { access_token: "muse-key-aaaa" },
+    }),
+  });
+  expect(
+    await secret.fillFrame(MUSE, REALTIME, JSON.stringify({ say: `getSecret("${MUSE}")` })),
+  ).toEqual({
+    refused:
+      "itx.fetch: a frame of this socket names a secret, which goes only as the whole string at authorization.access_token of a JSON frame",
+  });
+  expect(
+    await secret.fillFrame(
+      MUSE,
+      REALTIME,
+      JSON.stringify({ authorization: { access_token: 'getSecret("/secrets/other")' } }),
+    ),
+  ).toEqual({
+    refused: 'itx.fetch: getSecret("/secrets/other") does not belong to the secret /secrets/muse',
+  });
+  expect(await secret.fillFrame(MUSE, "https://api.meta.ai/v1/other", HANDSHAKE)).toMatchObject({
+    refused: expect.stringContaining("fills no frame of a socket to https://api.meta.ai/v1/other"),
+  });
+});
+
+test("a socket's frames are filled only where the secret says so: undeclared, not an upgrade, or naming another secret, it is refused before anything is dialled", async () => {
+  const undeclared = await frameVault();
+  const declared = await frameVault([
+    { method: "GET", url: REALTIME, field: "authorization.access_token" },
+  ]);
+  const dialled = gatewayOf(() => new Response("dialled"));
+  const refusals = await Promise.all(
+    [
+      undeclared.fetch(socketTo(REALTIME, `getSecret("${MUSE}")`)),
+      declared.fetch(socketTo(REALTIME, `getSecret("${MUSE}")`, false)),
+      declared.fetch(socketTo(REALTIME, `Bearer getSecret("${MUSE}")`)),
+    ].map(async (answer) => [(await answer).status, (await (await answer).text()).trim()]),
+  );
+  expect(refusals).toEqual([
+    [
+      403,
+      `itx.fetch: ${MUSE} fills no frame of a socket to ${REALTIME}: set it with bodyFields: [{ method: "GET", url: "${REALTIME}", field }]`,
+    ],
+    [403, `itx.fetch: the ${SECRET_FRAMES_HEADER} header goes on a WebSocket upgrade alone`],
+    [
+      403,
+      `itx.fetch: the ${SECRET_FRAMES_HEADER} header is the placeholder getSecret("${MUSE}") alone`,
+    ],
+  ]);
+  expect(dialled).toEqual([]);
+});
+
+test("a socket with no frames header goes as before, even to a URL whose frames the secret fills", async () => {
+  const secret = await frameVault([
+    { method: "GET", url: REALTIME, field: "authorization.access_token" },
+  ]);
+  const dialled = gatewayOf(() => new Response("dialled"));
+  const headers = new Headers({
+    [SECRET_USE_HEADER]: MUSE,
+    upgrade: "websocket",
+    authorization: `Bearer getSecret("${MUSE}")`,
+  });
+  const answer = await secret.fetch(new Request(REALTIME, { headers }));
+  expect({ status: answer.status, dialled }).toEqual({
+    status: 200,
+    dialled: [{ url: REALTIME, authorization: "Bearer muse-key-aaaa", redirect: "manual" }],
+  });
+});
+

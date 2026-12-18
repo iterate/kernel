@@ -1,10 +1,9 @@
 import { newWebSocketRpcSession, type RpcTarget } from "capnweb";
-import { isLineGivenUp } from "iterate/lib";
+import { isLineGivenUp, truncateCloseReason } from "iterate/lib";
 import type { Caller } from "./caller.ts";
 import { DurableObjectNameCodec } from "./context/paths.ts";
 import { disposeRpcStub } from "./context/rpc-stubs.ts";
 import { endWhenSilent } from "./end-when-silent.ts";
-import { truncateCloseReason } from "./context/websocket-close.ts";
 import { contexts } from "./host.ts";
 import { IterateContextRpcTarget, sessionStatelessReach } from "./iterate-context.ts";
 

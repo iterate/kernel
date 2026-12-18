@@ -105,9 +105,10 @@ export function useLines(
     ...(use.bodyFields?.length
       ? [
           "<p>It may also be sent inside the body of a request. A secret that is sent in a body is not kept from this mind's own code if that service shows it back. So give it only the reach that you would give the mind itself.</p>",
-          ...use.bodyFields.map(
-            ({ method, url, field, form }) =>
-              `<p>It may be sent inside the body, in the field ${escaped(field)}, of a ${escaped(method)} ${form ? "of a form " : ""}to ${escaped(url)}.</p>`,
+          ...use.bodyFields.map(({ method, url, field, form }) =>
+            method === "GET"
+              ? `<p>It may be sent inside the messages, in the field ${escaped(field)}, of a WebSocket opened to ${escaped(url)}.</p>`
+              : `<p>It may be sent inside the body, in the field ${escaped(field)}, of a ${escaped(method)} ${form ? "of a form " : ""}to ${escaped(url)}.</p>`,
           ),
         ]
       : []),

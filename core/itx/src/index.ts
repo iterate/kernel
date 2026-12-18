@@ -51,7 +51,7 @@ export {
   ITX_EXPRESSION_FETCH_HEADER,
   stampCallerHeaders,
 } from "./context/rpc-stubs.ts";
-export { relayedCloseCode, truncateCloseReason } from "./context/websocket-close.ts";
+export { relayedCloseCode, truncateCloseReason } from "iterate/lib";
 export type { ReachableContext } from "./stream/stream.ts";
 export type { ClientRpcStub } from "./context/rpc-stub-relay.ts";
 export {

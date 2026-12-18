@@ -68,6 +68,15 @@ export function secretPathsIn(value: string): string[] {
 
 export const SECRET_USE_HEADER = "x-itx-secret-use";
 
+/** THE HEADER OF A WEBSOCKET UPGRADE WHOSE OWN FRAMES CARRY A SECRET, for a service that takes its
+ *  key in the socket's first message: the value is the secret's placeholder alone,
+ *  `getSecret("/secrets/<name>")`. The placeholder sends the upgrade to the vault, which takes the
+ *  header off and fills the secret into each JSON text frame the caller sends with a placeholder
+ *  in it, at the fields that the secret's `bodyFields` name for a GET to that URL. Every other
+ *  frame, and every frame the service sends, passes as written; a socket without the header never
+ *  passes through the vault's code at all. */
+export const SECRET_FRAMES_HEADER = "x-itx-secret-frames";
+
 export const VAULT_ANSWER_HEADER = "x-iterate-vault-answer";
 
 export type VaultAnswerKind = "refused" | "held" | "waiting" | "rejected" | "sent-before";

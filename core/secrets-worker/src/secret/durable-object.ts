@@ -19,6 +19,8 @@ import { controlPlaneOriginOf, zoneOf } from "iterate/mind-config";
 import {
   assertSecretPath,
   headerNamesASecret,
+  placeholderOf,
+  SECRET_FRAMES_HEADER,
   SECRET_OAUTH_CALLBACK_PATH,
   SECRET_HELD_HEADER,
   SECRET_USE_HEADER,
@@ -42,6 +44,7 @@ import {
   type Envelope,
 } from "iterate/signed";
 import type { PageCaller } from "../callback-page.ts";
+import type { FrameFill } from "../frame-relay.ts";
 import {
   bodyToFill,
   fieldsToFill,
@@ -99,6 +102,7 @@ import {
   RefreshUnanswered,
   secretMaterialStringOf,
   secretsEqual,
+  secretValueOf,
   sha256Hex,
   substituteMindSecrets,
   SecretHmacSigningInput,
@@ -1748,20 +1752,69 @@ export class SecretDurableObject extends DurableObject<Env> {
     this.#waiting.delete(digest);
   }
 
+  /** ONE FRAME OF A WEBSOCKET THAT ASKED FOR ITS FRAMES TO BE FILLED (`SECRET_FRAMES_HEADER`), sent
+   *  by its caller to `url`, filled at the fields this secret's `bodyFields` name for a GET to that
+   *  URL, as a JSON body is. Only the vault's own relay calls it (./frame-relay.ts). Each call reads
+   *  the secret as it is now: one set again, given a rule or deleted since the socket opened fills
+   *  by its new terms, or not at all. A refusal is an answer, so no RPC hop logs it as a failure. */
+  async fillFrame(path: string, url: string, frame: string): Promise<FrameFill> {
+    try {
+      this.#pathOf(path);
+      if (this.#rule()) throw new SecretRefused(noWebSocket(path));
+      const current = this.#current();
+      if (!current) throw new SecretRefused(`itx.fetch: no stored mind secret ${path}`);
+      if (current.cell.byProxy) throw new SecretRefused(framesByProxy(path));
+      const record = await this.#open(path, current);
+      if (!originPinned(url, record.urls)) throw pinRefusal(path, url, record.urls);
+      const fields = fieldsToFill(record.bodyFields, {
+        method: "GET",
+        url,
+        headers: new Headers(),
+      });
+      if (!fields.length) throw new SecretRefused(framesUndeclared(path, url));
+      let places: ReturnType<typeof bodyToFill>;
+      try {
+        places = bodyToFill(new Headers({ "content-type": "application/json" }), frame, fields);
+      } catch {
+        throw new SecretRefused(
+          `itx.fetch: a frame of this socket names a secret, which goes only as the whole string at ${fields.join(" or ")} of a JSON frame`,
+        );
+      }
+      const resolve = (named: string, field: string | undefined) => {
+        if (named !== path)
+          throw new SecretRefused(
+            `itx.fetch: getSecret(${JSON.stringify(named)}) does not belong to the secret ${path}`,
+          );
+        const refreshOnly = refreshOnlyFieldRefusal(record.refresh, path, field);
+        if (refreshOnly) throw new SecretRefused(`itx.fetch: ${refreshOnly}`);
+        return record.material;
+      };
+      for (const { match, set } of places.places)
+        set(await secretValueOf(match, "a frame of the WebSocket", url, resolve));
+      console.info({ event: "secret.used", path, method: "GET", url, inFrame: true });
+      return { frame: places.written() };
+    } catch (error) {
+      if (error instanceof SecretRefused) return { refused: error.message };
+      throw error;
+    }
+  }
+
   override async fetch(incoming: Request): Promise<Response> {
     const path = this.#pathOf(incoming.headers.get(SECRET_USE_HEADER) ?? "");
     const headers = new Headers(incoming.headers);
     headers.delete(SECRET_USE_HEADER);
     const waitFor = headers.get(SECRET_HELD_HEADER);
     headers.delete(SECRET_HELD_HEADER);
+    const frames = headers.get(SECRET_FRAMES_HEADER);
+    headers.delete(SECRET_FRAMES_HEADER);
     let request = new Request(incoming, { headers });
     const facts: SecretFact[] = [];
     const lent: Facts = [];
     const substituted = new Set<string>();
     let bodyFilled = false;
     let dispatched = false;
-    const answered = (response: Response, own?: VaultAnswerKind) =>
-      answerOf(response, [{ path, events: facts }, ...lent], substituted, own);
+    const answered = (response: Response, own?: VaultAnswerKind, fillsFrames?: boolean) =>
+      answerOf(response, [{ path, events: facts }, ...lent], substituted, own, fillsFrames);
     const stack = this.#stackSecret(path);
     const askFor = (sent: Request) => {
       const connected = stack ? undefined : this.#current()?.cell.refresh;
@@ -1886,8 +1939,9 @@ export class SecretDurableObject extends DurableObject<Env> {
       let ask = askFor(request);
       let stored = ask ? null : await read();
       let fills: HeldFills | undefined;
+      if (frames !== null) framesRefusal(path, frames, request, upgrades, stored, ask);
       const fillable =
-        stored && "record" in stored && !waitFor
+        stored && "record" in stored && !waitFor && !upgrades
           ? fieldsToFill(stored.record.bodyFields, request)
           : [];
       if (stored && "record" in stored && fillable.length) {
@@ -2000,7 +2054,7 @@ export class SecretDurableObject extends DurableObject<Env> {
         let outbound: Request;
         try {
           let written = attempt ? retry! : request;
-          const toFill = fieldsToFill(valued?.record.bodyFields, request);
+          const toFill = upgrades ? [] : fieldsToFill(valued?.record.bodyFields, request);
           if (!leavesAsRead(held ? held.fills : fills, valued?.version, toFill))
             throw new HeldAnswer(409, "refused", givenAgain(path));
           if (toFill.length) {
@@ -2026,7 +2080,7 @@ export class SecretDurableObject extends DurableObject<Env> {
         unread = outbound;
         const response = await send(outbound, attempt > 0);
         const starts = !last && this.#startsRefresh(response.status, valued?.record.refresh);
-        if (!starts || (await refreshed())) return answered(response);
+        if (!starts || (await refreshed())) return answered(response, undefined, frames !== null);
         await response.body?.cancel();
         valued = await readValue();
       }
@@ -2320,6 +2374,37 @@ const tooLarge = (path: string) =>
 const upgradesOf = (request: { headers: Headers }) =>
   request.headers.get("upgrade")?.toLowerCase() === "websocket";
 
+const framesByProxy = (path: string) =>
+  `itx.fetch: ${path} goes by proxy, so its value never reaches this mind and fills no frame`;
+
+const framesUndeclared = (path: string, url: string) =>
+  `itx.fetch: ${path} fills no frame of a socket to ${url}: set it with bodyFields: [{ method: "GET", url: "${url}", field }]`;
+
+/** WHETHER AN UPGRADE MAY ASK FOR ITS FRAMES TO BE FILLED: it names this secret alone, as the
+ *  header's whole value, and the secret holds a value here whose bodyFields name a GET to its URL,
+ *  or goes by proxy, which fills them. */
+function framesRefusal(
+  path: string,
+  named: string,
+  request: Request,
+  upgrades: boolean,
+  stored: { record: SecretRecord } | { proxy: SecretProxy } | null,
+  ask: unknown,
+): void {
+  const header = `the ${SECRET_FRAMES_HEADER} header`;
+  if (!upgrades) throw new SecretRefused(`itx.fetch: ${header} goes on a WebSocket upgrade alone`);
+  if (named !== placeholderOf(path, undefined))
+    throw new SecretRefused(
+      `itx.fetch: ${header} is the placeholder ${placeholderOf(path, undefined)} alone`,
+    );
+  if (ask) throw new SecretRefused(framesByProxy(path));
+  if (!stored) throw new SecretRefused(`itx.fetch: no stored mind secret ${path}`);
+  // The proxy holds the value, so its frames are the proxy's to fill: they go to it as written.
+  if ("proxy" in stored) return;
+  if (!fieldsToFill(stored.record.bodyFields, request).length)
+    throw new SecretRefused(framesUndeclared(path, request.url.split("#")[0] ?? request.url));
+}
+
 const noWebSocket = (path: string) =>
   `itx.fetch: ${path} has an approval rule, so it opens no WebSocket`;
 
@@ -2337,13 +2422,23 @@ function answerOf(
   facts: Facts,
   secrets: ReadonlySet<string>,
   own?: VaultAnswerKind,
+  fillsFrames?: boolean,
 ): Response {
   const headers = new Headers(response.headers);
-  let changed = response.headers.has(VAULT_ANSWER_HEADER) || Boolean(own);
+  // SECRET_FRAMES_HEADER on the answer tells the vault's entry to relay the socket and fill its
+  // frames (../rpc.ts `SecretUse`): only the vault sets it, never a service.
+  const marksFrames = Boolean(fillsFrames && response.status === 101 && response.webSocket);
+  let changed =
+    response.headers.has(VAULT_ANSWER_HEADER) ||
+    response.headers.has(SECRET_FRAMES_HEADER) ||
+    Boolean(own) ||
+    marksFrames;
   headers.delete(VAULT_ANSWER_HEADER);
+  headers.delete(SECRET_FRAMES_HEADER);
   if (own) headers.set(VAULT_ANSWER_HEADER, own);
+  if (marksFrames) headers.set(SECRET_FRAMES_HEADER, "fill");
   for (const [name, value] of response.headers) {
-    if (name === VAULT_ANSWER_HEADER) continue;
+    if (name === VAULT_ANSWER_HEADER || name === SECRET_FRAMES_HEADER) continue;
     let clean = value;
     for (const secret of secrets)
       // Skip short secrets so ordinary header tokens/dates are not redacted.

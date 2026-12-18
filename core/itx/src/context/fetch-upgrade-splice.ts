@@ -1,5 +1,5 @@
 import { redial } from "./redial.ts";
-import { DROPPED_CLOSE_CODE, relayedCloseCode, truncateCloseReason } from "./websocket-close.ts";
+import { DROPPED_CLOSE_CODE, relayedCloseCode, truncateCloseReason } from "iterate/lib";
 
 const FETCH_UPGRADE_RESUME_DEADLINE_MS = 30_000;
 const DEPLOY_SETTLE_MS = 180_000;
