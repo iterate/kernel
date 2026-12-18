@@ -276,12 +276,14 @@ test("UDP withdrawal frees the local bind, including a late open, without interr
       export const ports = ["tcp", "udp"];
       export const bound = new Set();
       export const stops = [];
+      export const stalled = [];
+      export const closed = [];
       export const late = Promise.withResolvers();
       export const waiting = Promise.withResolvers();
       export const opening = Promise.withResolvers();
       const health = () => ({ mounted: true, capabilities: ports });
       export default () => ({ health, retain: () => ({ gadget: {
-        health, close() { bound.clear(); },
+        health, close() { closed.push("close"); bound.clear(); },
         tcp: { open: () => ({id:"peer"}), write: () => ({written:1}) },
         udp: {
           async open(id) {
@@ -291,7 +293,12 @@ test("UDP withdrawal frees the local bind, including a late open, without interr
             return {id};
           },
           receive() { waiting.resolve(); return new Promise(() => {}); },
-          stop(id) { stops.push(id); bound.delete(id); return {stopped:true}; }
+          stop(id) {
+            stops.push(id);
+            if (stalled.length) return stalled.shift();
+            bound.delete(id);
+            return {stopped:true};
+          }
         },
       }}) });
     `);
@@ -300,6 +307,7 @@ test("UDP withdrawal frees the local bind, including a late open, without interr
     const host = computer.target;
     if (!("retain" in host)) throw Error("Missing local provider");
     const retain = async () => (await host.retain({ ports: ["tcp", "udp"] })).gadget as unknown as {
+      close(): Promise<void>;
       tcp: { open(): Promise<unknown>; write(id: string): Promise<unknown> };
       udp: { open(id: string): Promise<unknown>; stop(id: string): Promise<unknown>; receive(id: string): Promise<unknown> };
     };
@@ -323,8 +331,35 @@ test("UDP withdrawal frees the local bind, including a late open, without interr
     await vi.waitFor(() => expect(local.stops).toEqual(["done", "peer", "late"]));
     expect([...local.bound]).toEqual(["peer"]);
     expect(await old.tcp.write("peer")).toEqual({ written: 1 });
+    // A later withdrawal stalls on the reused bind. Only its owner must close.
+    vi.useFakeTimers();
+    const stuck = Promise.withResolvers();
+    local.stalled.push(stuck.promise);
+    local.ports.pop();
+    await host.health();
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(local.closed).toEqual([]);
+    expect(await fresh.tcp.write("peer")).toEqual({ written: 1 });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(local.closed).toEqual(["close"]);
+    expect(await old.tcp.write("peer")).toEqual({ written: 1 });
+    local.ports.push("udp");
+    const next = await retain();
+    expect(await next.udp.open("peer")).toEqual({ id: "peer" });
+    stuck.resolve({ stopped: true });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(local.closed).toEqual(["close"]);
+    expect([...local.bound]).toEqual(["peer"]);
+    local.stalled.push(new Promise(() => {}));
+    local.ports.pop();
+    await host.health();
+    expect(vi.getTimerCount()).toBe(1);
+    await next.close();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(local.stops).toEqual(["done", "peer", "late", "peer", "peer"]);
     computer.revoke?.();
   } finally {
+    vi.useRealTimers();
     rmSync(dir, { recursive: true, force: true });
   }
 });

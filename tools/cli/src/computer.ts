@@ -142,6 +142,10 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
     // Once Stop is dispatched, only the owning handle can safely clean up
     // an unconfirmed release. Retrying the ID could stop a newer stream.
     const release = async (call: () => unknown, access?: AbortSignal) => {
+      // Automatic withdrawal has no caller to bound a missing Stop receipt.
+      const timer = access || lifetime.signal.aborted ? undefined : setTimeout(dispose, 2000).unref();
+      const clear = () => clearTimeout(timer);
+      if (timer) lifetime.signal.addEventListener("abort", clear, { once: true });
       let confirmed = false;
       // Stops on one port share a signal. Each must remove only its own listener.
       const interrupted = () => dispose();
@@ -152,6 +156,10 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
           (reply?.error === "closed" && reply.stopped === undefined);
         return reply;
       } finally {
+        if (timer) {
+          lifetime.signal.removeEventListener("abort", clear);
+          clear();
+        }
         access?.removeEventListener("abort", interrupted);
         if (!confirmed) dispose();
       }
