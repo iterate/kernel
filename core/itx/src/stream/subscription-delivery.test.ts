@@ -230,6 +230,27 @@ test("only the first durable alarm offers recovery after a failed push", async (
   expect(delivery.cursor("test")).toBeUndefined();
 });
 
+test("a failed facet writing during catch-up cannot restart its retry budget", async () => {
+  const { delivery, push, catchUp, send, done, advance } = setup(false, 17);
+  const busy = unavailableError("overloaded", "busy");
+  push.mockRejectedValue(busy);
+  let head = 2;
+  catchUp.mockImplementation(async () => {
+    send(++head);
+    throw busy;
+  });
+  send(head);
+  await done();
+  for (let attempt = 1; attempt <= 16; attempt++) {
+    advance(60 * 60_000);
+    await delivery.deliverEveryCursorSubscription();
+    await done();
+    if (attempt < 15) expect(delivery.cursor("test")).toMatchObject({ confirmedOffset: 1, attempt });
+  }
+  expect(catchUp).toHaveBeenCalledTimes(15);
+  expect(delivery.cursor("test")).toBeUndefined();
+});
+
 test("advancing pages keep the debt without spending the consecutive failure limit", async () => {
   const { delivery, push, catchUp, send, done, advance, metrics } = setup(false, 500);
   push.mockRejectedValueOnce(unavailableError("overloaded", "busy"));

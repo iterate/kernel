@@ -498,6 +498,8 @@ export class Stream {
       // oxlint-disable-next-line iterate/simple-truthiness-check -- append is the SOLE enforcement point (no boundary validator); event.type arrives from callers/the wire, so the static string type is not a runtime guarantee
       if (typeof event.type !== "string" || event.type.trim() === "")
         throw new Error("append: every event needs a non-empty type");
+      if (!event.type.isWellFormed())
+        throw codedError("INVALID_INPUT", "Expected a well-formed Unicode event type");
     }
     const durable = events.some((event) => !event.ephemeral);
     if (durable) this.settleOwedWakeRecord();
@@ -1155,7 +1157,13 @@ class StreamStorage {
       .toArray()[0];
     if (!row) return undefined;
     const offset = Number(row.offset);
-    return { offset, body: this.#reassembleBody(offset, String(row.body)) };
+    const body = this.#reassembleBody(offset, String(row.body));
+    // Older logs preserve the original key in JSON even when its SQL index lost a surrogate.
+    if (idempotencyKey.includes("\ufffd") && JSON.parse(body).idempotencyKey !== idempotencyKey)
+      throw codedError("IDEMPOTENCY_CONFLICT", idempotencyConflictMessage(idempotencyKey, offset), {
+        existingOffset: offset,
+      });
+    return { offset, body };
   }
 
   readEventPage(
@@ -1526,6 +1534,9 @@ class StreamStorage {
   }
 
   #keyInVersion(idempotencyKey: string): string {
+    // SQLite binds text as UTF-8. Reject unpaired surrogates before lookup as well as insert.
+    if (typeof idempotencyKey !== "string" || !idempotencyKey.isWellFormed())
+      throw codedError("INVALID_INPUT", "Expected a well-formed Unicode idempotency key");
     return this.version === 1
       ? idempotencyKey
       : `${VERSION_KEY_MARK}v${this.version}${VERSION_KEY_MARK}${idempotencyKey}`;

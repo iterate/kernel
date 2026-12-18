@@ -87,6 +87,28 @@ test("a read from the start begins at the version; a read from a positive offset
   });
 });
 
+test("an unpaired surrogate cannot take another key's receipt", () => {
+  const db = new DatabaseSync(":memory:");
+  const stream = born(db);
+  const valid = { type: "events.iterate.com/test/said", idempotencyKey: "\ufffd" };
+  const invalid = { ...valid, idempotencyKey: "\ud800" };
+  const before = stream.highestAssignedOffset();
+  const refused = expect.objectContaining({ code: "INVALID_INPUT" }) as Error;
+  expect(() => stream.append(valid, invalid)).toThrow(refused);
+  expect(() => stream.append({ type: invalid.idempotencyKey })).toThrow(refused);
+  expect(stream.highestAssignedOffset()).toBe(before);
+  const first = stream.append(valid);
+  const next = open(db);
+  expect(() => next.append(invalid)).toThrow(refused);
+  expect(next.append(valid)).toEqual(first);
+
+  // A legacy row preserved its key in JSON but already lost its surrogate in the index.
+  db.prepare("UPDATE events SET body = ? WHERE offset = ?").run(JSON.stringify(invalid), first[0].offset);
+  expect(() => open(db).append(valid)).toThrow(
+    expect.objectContaining({ code: "IDEMPOTENCY_CONFLICT" }) as Error,
+  );
+});
+
 test("an idempotency key counts within its version", () => {
   const db = new DatabaseSync(":memory:");
   const stream = born(db);

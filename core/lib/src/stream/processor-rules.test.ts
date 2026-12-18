@@ -186,6 +186,29 @@ test("rule 4: a throwing BLOCKER on the LAST event persists NOTHING; the wake re
 
 // ── rule 5 — exactly one caughtUp per at-head batch ──
 
+test.each(["tick", "noise"])("revive cannot act on a %s page overtaken by a pushed Stop", async type => {
+  const mem = memoryStream();
+  const { RecProcessor, deliveries } = deliveryRecorder("delayed", ["tick", "stop"]);
+  const p = new ProcessorEngine(new RecProcessor(), { stream: mem.stream, storage: memoryStorage() });
+  commit(mem, { type });
+  const read = mem.stream.read;
+  const captured = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  mem.stream.read = async (...args) => {
+    const page = await read(...args);
+    captured.resolve();
+    await release.promise;
+    return page;
+  };
+  const wake = p.revive();
+  await captured.promise;
+  const stop = p.processEventBatch(commit(mem, { type: "stop" }), { after: 1, through: 2 });
+  release.resolve();
+  await Promise.all([wake, stop]);
+  expect(deliveries.filter(d => d.caughtUp)).toEqual([{ offset: 2, caughtUp: true }]);
+  expect((await p.snapshot()).offset).toBe(2);
+});
+
 test("rule 5: last event of the batch NOT consumable → the last CONSUMABLE event carries the one caughtUp (no extra eventless pass)", async () => {
   const mem = memoryStream();
   const { RecProcessor, deliveries } = deliveryRecorder("lastfiltered", ["tick"]);

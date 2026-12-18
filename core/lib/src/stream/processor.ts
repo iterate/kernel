@@ -201,11 +201,7 @@ export class ProcessorEngine<State> {
           false,
         );
       }
-      await this.#reduceAndCommitEventBatch(
-        events,
-        range,
-        range.through >= this.#pushedThroughOffset!,
-      );
+      await this.#reduceAndCommitEventBatch(events, range, true);
     });
   }
 
@@ -355,14 +351,17 @@ export class ProcessorEngine<State> {
         reducesEvent(this.#contract.consumes, event) &&
         (event.ephemeral || event.offset > reducedThroughOffsetBefore),
     );
+    // A newer push announces its head before joining the serial chain. A page read or
+    // earlier blocker may have yielded since this batch was selected.
+    const current = () => atHead && range.through >= (this.#pushedThroughOffset ?? 0);
     let caughtUpDelivered = false;
     for (let i = 0; i < consumableEvents.length; i++) {
-      const last = i === consumableEvents.length - 1;
-      const r = await this.#reduceAndProcessEvent(consumableEvents[i], state, atHead && last);
+      const head = i === consumableEvents.length - 1 && current();
+      const r = await this.#reduceAndProcessEvent(consumableEvents[i], state, head);
       state = r.state;
-      if (atHead && last && r.processed) caughtUpDelivered = true;
+      if (head && r.processed) caughtUpDelivered = true;
     }
-    if (atHead && !caughtUpDelivered)
+    if (!caughtUpDelivered && current())
       state = (await this.#reduceAndProcessEvent(null, state, true)).state;
 
     const reducedThroughOffset = Math.max(reducedThroughOffsetBefore, range.through);
@@ -377,7 +376,7 @@ export class ProcessorEngine<State> {
       );
     this.#reducedState = state;
     this.#reducedThroughOffset = reducedThroughOffset;
-    this.#lastBatchAtHead = atHead;
+    this.#lastBatchAtHead = current();
     this.#resolveWaitUntilProcessedWaiters(reducedThroughOffset);
     this.publishLiveState();
   }
@@ -448,6 +447,7 @@ export class ProcessorEngine<State> {
     await this.catchUpFromLog();
     if (!this.#lastBatchAtHead)
       await this.#runOnSerialChain(async () => {
+        if (this.#lastBatchAtHead || this.#reducedThroughOffset < (this.#pushedThroughOffset ?? 0)) return;
         this.#reducedState = (
           await this.#reduceAndProcessEvent(null, this.#reducedState, true)
         ).state;
