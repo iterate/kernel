@@ -209,6 +209,88 @@ test.each(["tick", "noise"])("revive cannot act on a %s page overtaken by a push
   expect((await p.snapshot()).offset).toBe(2);
 });
 
+test("a normal push overtaking a queued revival fallback supplies the only caughtUp", async () => {
+  const mem = memoryStream();
+  const { RecProcessor, deliveries } = deliveryRecorder("queued", ["task"]);
+  const p = new ProcessorEngine(new RecProcessor(), { stream: mem.stream, storage: memoryStorage() });
+  const read = mem.stream.read;
+  const queued = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  mem.stream.read = async (...args) => {
+    const page = await read(...args);
+    if (mem.reads === 2) {
+      queued.resolve();
+      await release.promise;
+    }
+    return page;
+  };
+  const wake = p.revive();
+  const aheadOfFallback = p.catchUpFromLog();
+  await queued.promise;
+  const task = p.processEventBatch(commit(mem, { type: "task" }), { after: 0, through: 1 });
+  release.resolve();
+  await Promise.all([wake, aheadOfFallback, task]);
+  expect(deliveries).toEqual([{ offset: 1, caughtUp: true }]);
+});
+
+test.each(["empty", "gap", "race"])(
+  "revive after failed ephemeral delivery checks the durable tail (%s)",
+  async (tail) => {
+    const mem = memoryStream();
+    const { RecProcessor, deliveries } = deliveryRecorder("wake", ["task", "frame", "stop"]);
+    class Frames extends RecProcessor {
+      override processEvent(args: ProcessEventArgs<{ n: number }>): undefined {
+        super.processEvent(args);
+        if (args.event?.type === "frame")
+          args.blockProcessorWhile(async () => {
+            throw new Error("failed frame");
+          });
+      }
+    }
+    const p = new ProcessorEngine(new Frames(), { stream: mem.stream, storage: memoryStorage() });
+    commit(mem, { type: "task" });
+    await p.catchUpFromLog();
+    deliveries.length = 0;
+    const read = mem.stream.read;
+    const captured = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let reads = 0;
+    let stop: Promise<void> | undefined;
+    mem.stream.read = async (...args) => {
+      const page = await read(...args);
+      if (++reads === 1) {
+        captured.resolve();
+        await release.promise;
+      } else if (tail === "gap" && reads === 2) {
+        throw new Error("failed gap repair");
+      } else if (tail === "race" && !stop) {
+        stop = p.processEventBatch(commit(mem, { type: "stop" }), { after: 3, through: 4 });
+      }
+      // As in Stream.read, trailing ephemeral frames are absent from the durable head.
+      return { ...page, scannedThroughOffset: page.events.at(-1)?.offset ?? (args[0] ?? 0) };
+    };
+    const wake = p.revive();
+    await captured.promise;
+    if (tail === "gap") commit(mem, { type: "stop" });
+    const frames = commit(mem, { type: "frame", ephemeral: true }, { type: "frame", ephemeral: true });
+    const push = p.processEventBatch(frames, { after: frames[0].offset - 1, through: frames[1].offset });
+    release.resolve();
+    await expect(push).rejects.toThrow(/failed/);
+    await wake;
+    await stop;
+    if (tail === "gap") {
+      expect(deliveries).toEqual([
+        { offset: 2, caughtUp: false },
+        { offset: null, caughtUp: true },
+      ]);
+    } else {
+      expect(deliveries.filter((d) => d.caughtUp)).toEqual([
+        { offset: tail === "race" ? 4 : null, caughtUp: true },
+      ]);
+    }
+  },
+);
+
 test("rule 5: last event of the batch NOT consumable → the last CONSUMABLE event carries the one caughtUp (no extra eventless pass)", async () => {
   const mem = memoryStream();
   const { RecProcessor, deliveries } = deliveryRecorder("lastfiltered", ["tick"]);

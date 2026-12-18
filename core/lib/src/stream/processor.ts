@@ -444,15 +444,22 @@ export class ProcessorEngine<State> {
         );
     }
     this.#lastBatchAtHead = false;
-    await this.catchUpFromLog();
-    if (!this.#lastBatchAtHead)
+    while (!this.#lastBatchAtHead) {
+      // A failed ephemeral push can leave the announced offset beyond the durable
+      // log forever. A stable catch-up still proves we're current. If overtaken,
+      // rejoin the queue behind the push and check again within this same wake.
+      const pushed = this.#pushedThroughOffset;
+      await this.catchUpFromLog();
+      if (this.#lastBatchAtHead) break;
       await this.#runOnSerialChain(async () => {
-        if (this.#lastBatchAtHead || this.#reducedThroughOffset < (this.#pushedThroughOffset ?? 0)) return;
+        if (this.#lastBatchAtHead || this.#pushedThroughOffset !== pushed) return;
         this.#reducedState = (
           await this.#reduceAndProcessEvent(null, this.#reducedState, true)
         ).state;
+        this.#lastBatchAtHead = true;
         this.publishLiveState();
       });
+    }
     if (this.#backgroundWorkInFlight === 0) return;
     this.#revivesWhileBusy += 1;
     this.#claim(Math.min(REVIVE_AFTER_MS * 2 ** this.#revivesWhileBusy, REVIVE_AFTER_MAX_MS));
