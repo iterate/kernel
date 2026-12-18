@@ -274,19 +274,25 @@ test("only a definite refusal leaves the opening selection usable without an ID"
   try {
     writeFileSync(path, `
       export const events = [];
+      export const gate = Promise.withResolvers();
       const health = () => ({ mounted: true, capabilities: ["udp"] });
       let owner;
       export default () => ({ health, retain() {
         const gadget = {
           health,
-          close() {
+          async close() {
             events.push("close");
-            if (owner === gadget) owner = undefined;
+            try {
+              if (gadget.pending) await gate.promise;
+            } finally {
+              if (owner === gadget) owner = undefined;
+            }
           },
           udp: {
             open(mode) {
               if (owner) return { error: "busy" };
               owner = gadget;
+              if (mode === "delayed") { gadget.pending = true; throw Error("lost reply"); }
               if (mode === "throw") throw Error("lost reply");
               if (mode === "missing") return;
               if (mode === "conflict") return { id: "local", error: "failed" };
@@ -299,7 +305,7 @@ test("only a definite refusal leaves the opening selection usable without an ID"
         return { gadget };
       }});
     `);
-    const { events } = await import(pathToFileURL(path).href);
+    const { events, gate } = await import(pathToFileURL(path).href);
     const computer = createComputer("iterate.example", path);
     const host = computer.target;
     if (!("retain" in host)) throw Error("Missing local provider");
@@ -320,6 +326,14 @@ test("only a definite refusal leaves the opening selection usable without an ID"
       await fresh.close();
       events.length = 0;
     }
+    const delayed = await retain();
+    await expect(delayed.udp.open("delayed")).rejects.toThrow();
+    const closing = delayed.close();
+    expect(await other.udp.open()).toEqual({ error: "busy" });
+    gate.reject(Error("release lost"));
+    await expect(closing).rejects.toThrow("release lost");
+    await expect(delayed.close()).rejects.toThrow("release lost");
+    expect(events).toEqual(["close"]);
     expect(await other.udp.open()).toEqual({ id: "local" });
     computer.revoke?.();
   } finally {

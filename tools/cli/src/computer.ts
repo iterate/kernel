@@ -139,12 +139,17 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
     // Revoking a port interrupts the RPC, but the module still owns the local
     // resources. Keep their release calls scoped to this selection and port.
     const streams = new Map<string, Map<unknown, () => void>>();
-    const close = async () => {
-      if (!handles.delete(close)) return;
-      lifetime.abort();
-      streams.clear();
-      grant?.removeEventListener("abort", dispose);
-      await gadget.close();
+    const closed = Promise.withResolvers<void>();
+    const close = () => {
+      if (handles.delete(close)) {
+        lifetime.abort();
+        streams.clear();
+        grant?.removeEventListener("abort", dispose);
+        // Revoke synchronously, even when the module takes time to release its bind.
+        const release = async () => { await gadget.close(); };
+        void release().then(closed.resolve, closed.reject);
+      }
+      return closed.promise;
     };
     const dispose = () => void close().catch(() => {});
     const cleanupDeadline = () => {
