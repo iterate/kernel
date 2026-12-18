@@ -26,6 +26,7 @@ export function applicationPage(origin: string, issuer: string, signedIn: boolea
 <link rel="icon" href="${origin}/icon.svg">
 <style nonce="${nonce}">html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}body{overflow:hidden;background:#f6f7f9}
 #opening{position:fixed;inset:0;margin:auto;z-index:1;pointer-events:none;visibility:hidden;fill:#0a0a0a}
+@media(prefers-color-scheme:dark){body{background:#17181d}#opening{fill:#fff}}
 #opening.active{animation:show 0s .2s forwards}
 @keyframes show{to{visibility:visible}}
 @media(prefers-reduced-motion:no-preference){
