@@ -33,11 +33,19 @@ export function contextStub(
       caller: Caller,
       givenUp?: AbortSignal,
     ): Promise<unknown> {
+      // Stamp a direct person call before the first dispatch. The receiver
+      // cannot see time spent behind its own cold startup or input gate.
+      const index = itxExpression[1] === "builtins" ? 2 : 1;
+      const step = itxExpression[index];
+      const method = Array.isArray(step) ? step[0] : step;
+      const submittedAt = (caller.principal || caller.onBehalfOf || caller.person) &&
+        itxExpression.length === index + 1 && (method === "append" || method === "appendOffsets")
+        ? Date.now() : undefined;
       let answer: unknown;
       try {
         answer = await retryPlatformFailures(
           async () => {
-            const call = namespace.getByName(address.name).invokeSafe(itxExpression, args, caller);
+            const call = namespace.getByName(address.name).invokeSafe(itxExpression, args, caller, submittedAt);
             const release = () => releaseRpcSessions([call]);
             givenUp?.addEventListener("abort", release, { once: true });
             try {

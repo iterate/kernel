@@ -79,7 +79,7 @@ import { expressionFetchErrorAnswer } from "./unavailable.ts";
 import { contexts, deployId, itxEntrypointFor, itxHost, type LibraryItx } from "./host.ts";
 import { untilBodyEnds } from "./context/answer-body.ts";
 import { executeScript, runSettlementOf, settlementOfRun } from "./context/run.ts";
-import { measureContextReady, measureEvent, metrics } from "./metrics.ts";
+import { measureAppendReceipt, measureContextReady, measureEvent, metrics } from "./metrics.ts";
 import {
   ItxExpressionResolver,
   REWRITE_BUDGET,
@@ -827,6 +827,11 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       subscriptionsBeforeCommit,
     );
     this.#facetHost.refreshFacetStartupMemosFromHostingConfigurations(freshEvents);
+    const receipt = this.#appendTiming.getStore();
+    if (receipt && !receipt.done) {
+      receipt.done = true;
+      measureAppendReceipt(this.#metrics, receipt, freshEvents, this.#stream.storage.incarnation);
+    }
     return committedEvents;
   }
 
@@ -1953,10 +1958,13 @@ export class IterateContextDurableObject extends DurableObject<Env> {
 
   // A thrown error can lose its `code` between runtimes (since workerd v1.20261030.1), and a gradual
   // rollout runs two at once; a return value arrives whatever the runtimes.
+  readonly #appendTiming = new AsyncLocalStorage<{ submittedAt: number; enteredAt: number; done: boolean }>();
+
   async invokeSafe(
     call: ItxExpressionInput,
     args: unknown[] = [],
     caller: Caller = { principal: null },
+    submittedAt?: number,
   ) {
     const { ifTable, ...sent } = caller;
     if (ifTable) caller = sent;
@@ -1965,6 +1973,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       if (table.rules) return { ok: false as const, staleTable: table };
     }
     try {
+      if (submittedAt !== undefined && Number.isSafeInteger(submittedAt)) {
+        const timing = { submittedAt, enteredAt: Date.now(), done: false };
+        return rpcSuccess(await this.#appendTiming.run(timing, () => this.invoke(call, args, caller)));
+      }
       return rpcSuccess(await this.invoke(call, args, caller));
     } catch (error) {
       const code = errorCode(error);

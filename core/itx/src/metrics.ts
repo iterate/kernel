@@ -29,6 +29,27 @@ export type Metrics = ReturnType<typeof metrics>;
 
 let droppedDataPointWarned = false;
 
+// The caller and the context have separate clocks. Keep their raw marks
+// (including skew) for analysis only. Never use these times for deadlines.
+export function measureAppendReceipt(
+  write: Metrics,
+  { submittedAt, enteredAt }: { submittedAt: number; enteredAt: number },
+  fresh: readonly { type: string; offset: number; ephemeral?: boolean; createdAt: string }[],
+  incarnation: number,
+): void {
+  const seen = new Set<number>();
+  for (const event of fresh) {
+    if (event.ephemeral || event.type.startsWith("events.iterate.com/itx/") || seen.has(event.offset))
+      continue;
+    const at = Date.parse(event.createdAt);
+    write("context.append_receipt_ms", [
+      at - submittedAt, event.offset, enteredAt - submittedAt, at - enteredAt, submittedAt, at, incarnation,
+    ]);
+    seen.add(event.offset);
+    if (seen.size === 16) break;
+  }
+}
+
 // A wake event can be deferred or never written. Observe a completed
 // constructor before its first caller can be canceled. No second read of
 // the log or write to storage, even if it is an alarm that woke us.
