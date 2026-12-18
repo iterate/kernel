@@ -15,6 +15,7 @@ import { storedCause, type Cause } from "./cause.ts";
 import type { OnBehalfOf } from "./on-behalf-of.ts";
 
 export type Caller = {
+  gadgetLend?: { path: string; registration: string };
   principal: MemberPrincipal | null;
   proofs?: readonly Proof[];
   grant?: string;

@@ -13,6 +13,7 @@ export type OnBehalfOf = {
   turn?: string;
   session?: string;
   member?: true;
+  registration?: string;
 };
 
 const PrincipalStamp = v.object({
@@ -60,10 +61,16 @@ export async function verifyOnBehalfOf(
   return claims.output.onBehalfOf;
 }
 
-export function askerOf(caller: Caller, call: string): OnBehalfOf | undefined {
+export function askerOf(caller: Caller, call: string, facetPath?: string): OnBehalfOf | undefined {
   const { principal, grant, via, onBehalfOf } = caller;
-  if (principal)
-    return { principal, grant, via, call, ...(!grant?.startsWith("key:") && { member: true }) };
+  if (principal) {
+    const lend = caller.gadgetLend;
+    return {
+      principal, grant, via, call,
+      ...(!grant?.startsWith("key:") && { member: true }),
+      ...(lend && lend.path === facetPath && { registration: lend.registration }),
+    };
+  }
   if (!onBehalfOf) return undefined;
   const { principal: person, via: page, member } = onBehalfOf;
   return { principal: person, via: page, call, member };

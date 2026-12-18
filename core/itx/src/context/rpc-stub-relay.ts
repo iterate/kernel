@@ -24,6 +24,7 @@ import {
   RPC_STUB_PAGER_KEEPALIVE_REQUEST,
   RPC_STUB_PAGER_WEBSOCKET_HEADER,
   GADGET_PAGER_ACK,
+  GADGET_REGISTRATION_HEADER,
   GADGET_REVOKED,
   SUBSCRIPTION_ENDED_CLOSE_REASON,
 } from "./rpc-stubs.ts";
@@ -245,6 +246,7 @@ export async function lendRpcStubOverPager(
   drop(): void;
   lendEnded: Promise<string>;
   headOffset: number | undefined;
+  readonly gadgetRegistration?: string;
 }> {
   const sessionRpcStub = clientRpcStub.dup();
   const throughHolder = through && { ...through, holder: through.holder.dup() };
@@ -458,7 +460,11 @@ export async function lendRpcStubOverPager(
     }
   });
   const headOffsetHeader = response.headers.get(RPC_STUB_PAGER_HEAD_OFFSET_HEADER);
+  const publicId = gadget ? response.headers.get(GADGET_REGISTRATION_HEADER) : null;
   return {
+    get gadgetRegistration() {
+      return lendEnded.reason ? undefined : publicId ?? undefined;
+    },
     dispose: () => {
       disposeSessionRpcStub("was recalled by its lender");
       try {

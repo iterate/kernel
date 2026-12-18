@@ -1059,7 +1059,7 @@ export class FacetHost {
       const isFetch = steps[0] === "fetch";
       const callName = `${name}.${steps.join(".")}`.slice(0, 200);
       const callId = `${this.#deps.path}#${callName}`;
-      const onBehalfOf = isFetch ? undefined : askerOf(caller, callId);
+      const onBehalfOf = isFetch ? undefined : askerOf(caller, callId, this.#deps.path);
       const call = (cause: Cause | undefined) =>
         this.#callFacet(name, spec, itxExpressionSteps, {
           byItxExpression: true,

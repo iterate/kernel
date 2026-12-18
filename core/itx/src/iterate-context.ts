@@ -289,7 +289,16 @@ export class IterateContextRpcTarget extends RpcTarget {
 
   async #dispatch(call: ItxExpressionInput, args: unknown[]): Promise<unknown> {
     const itxExpression = normalizedItxExpression(call);
-    const caller = this.#callerOfCall();
+    let caller = this.#callerOfCall();
+    const { path } = this.#durableObjectAddress;
+    if (
+      path.startsWith("/gadgets/live/") && caller.principal && caller.grant &&
+      !caller.app && !caller.via && !caller.onBehalfOf && !caller.grant.startsWith("key:")
+    ) {
+      const key = "itx." + path.slice("/gadgets/live/".length);
+      const registration = this.#sessionTeardown.gadgetRegistration(this.#sessionTeardownKey(key, "/"));
+      if (registration) caller = { ...caller, gadgetLend: { path, registration } };
+    }
     const resolver = this.#statelessResolverOf?.(
       this.#durableObjectAddress,
       caller,
@@ -615,8 +624,8 @@ export class IterateContextRpcTarget extends RpcTarget {
     });
   }
 
-  #sessionTeardownKey(rpcStubKey: string): string {
-    return JSON.stringify([this.#durableObjectAddress.name, rpcStubKey]);
+  #sessionTeardownKey(rpcStubKey: string, name = this.#durableObjectAddress.name): string {
+    return JSON.stringify([name, rpcStubKey]);
   }
 }
 

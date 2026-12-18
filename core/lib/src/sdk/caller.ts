@@ -2,7 +2,7 @@
 import { AsyncLocalStorage as NodeAsyncLocalStorage } from "node:async_hooks";
 import type { StreamEvent } from "../stream/processor.ts";
 
-export type OnBehalfOf = NonNullable<StreamEvent["source"]["onBehalfOf"]> & { member?: true };
+export type OnBehalfOf = NonNullable<StreamEvent["source"]["onBehalfOf"]> & { member?: true; registration?: string };
 
 export const walkCaller = new (NodeAsyncLocalStorage as new <T>() => {
   run<R>(store: T, code: () => R): R;

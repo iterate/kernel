@@ -51,6 +51,7 @@ import type { Residency } from "./residency.ts";
 import type { Subscription } from "../stream/core-processor.ts";
 
 export const RPC_STUB_PAGER_WEBSOCKET_HEADER = "x-itx-rpc-stub-pager";
+export const GADGET_REGISTRATION_HEADER = "x-itx-gadget-registration";
 export const GADGET_PAGER_ACK = "x-itx-gadget-pager";
 export const RPC_STUB_PAGER_HEAD_OFFSET_HEADER = "x-itx-head-offset";
 export const SUBSCRIPTION_ENDED_CLOSE_REASON = "no row of the context names this subscription";
@@ -641,7 +642,10 @@ export class RpcStubDirectory {
         const ws = pair[1];
         if (this.#closedRpcStubPagerSockets.has(ws) || ws.readyState !== WebSocket.OPEN)
           return Response.json({ message: "gadget lend superseded" }, { status: 409 });
-        if (connected && this.#named(rpcStubKey, record.grant)) {
+        const owner = this.#gadgetRegistration(rpcStubKey);
+        if (connected && owner?.pager === registration && this.#named(rpcStubKey, record.grant)) {
+          // Return the public event ID only to this provide. The pager ID stays private.
+          response.headers.set(GADGET_REGISTRATION_HEADER, owner.registration);
           ws.serializeAttachment({ ...record, gadget });
           return response;
         }

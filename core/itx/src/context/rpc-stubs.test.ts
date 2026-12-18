@@ -2,6 +2,12 @@
 // wake has the grace of a dropped pager, so a lender that re-dials in it keeps its rows.
 import { RpcStub, RpcTarget } from "capnweb";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { defineItxHost } from "../host.ts";
+import { IterateContextRpcTarget, type IterateContextNamespace } from "../iterate-context.ts";
+import { askerOf } from "../on-behalf-of.ts";
+import type { Caller } from "../caller.ts";
+import { itxHandleReferenceOf } from "./dispatch.ts";
+import { DurableObjectNameCodec } from "./paths.ts";
 import { SessionTeardown } from "../session.ts";
 import { lendRpcStubOverPager } from "./rpc-stub-relay.ts";
 import {
@@ -200,6 +206,66 @@ test("only fresh gadget upgrades wait for their platform registration", async ()
   await response;
   expect(done).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 101 }));
   expect(upgrade(key, true)).not.toHaveProperty("afterConnect");
+});
+
+test("only the lending session stamps the public registration of the exact gadget facet", async () => {
+  defineItxHost({ firstPartyFacets: {} });
+  const { rpcStubs, registrations, grants } = directory();
+  const key = "itx.clients.boardABCD";
+  const path = "/gadgets/live/clients.boardABCD";
+  const caller = { principal: { actor: "owner" }, grant: "same" };
+  grants.set(key, caller.grant);
+  const seen: Caller[] = [];
+  const namespace = {
+    getByName: () => ({
+      async fetch(url: string, init: RequestInit) {
+        const reply = rpcStubs.acceptRpcStubPagerWebSocket(new Request(url, init))!;
+        return "afterConnect" in reply ? reply.afterConnect() : reply;
+      },
+      async invokeSafe(steps: unknown[], _args: unknown, who: Caller) {
+        if (steps.length === 3)
+          return { ok: true, data: itxHandleReferenceOf(["itx", "facets", ["get", "gadget"]]) };
+        seen.push(who);
+        return { ok: true, data: null };
+      },
+    }),
+  } as unknown as IterateContextNamespace;
+  const session = () => new IterateContextRpcTarget(
+    namespace, DurableObjectNameCodec.address("/"), new SessionTeardown(), () => {}, caller,
+  );
+  const old = session(), fresh = session();
+  const provider = { dup() { return this; } };
+  const options = { gadget: "esp", onlyFromItself: true, registration: "fake" } as const;
+  const lend = (root: IterateContextRpcTarget) => root.provide(key, provider, options);
+  const claim = async (root: IterateContextRpcTarget, context = path) => {
+    const facet = await root.cd(context).invoke(["itx", "facets", ["get", "gadget"]]) as {
+      attachPaired(input: unknown): Promise<void>;
+    };
+    await facet.attachPaired({ registration: "fake" });
+    return askerOf(seen.at(-1)!, context + "#gadget.attachPaired", context);
+  };
+  expect((await claim(old))?.registration).toBeUndefined();
+  const a = await lend(old);
+  const first = registrations.get(key)!;
+  const delayed = await claim(old);
+  expect(delayed?.registration).toBe(first.registration);
+  expect(JSON.stringify(delayed)).not.toContain(first.pager);
+  expect(askerOf(seen.at(-1)!, "other", path + "/nested")?.registration).toBeUndefined();
+  expect(askerOf(seen.at(-1)!, "worker")?.registration).toBeUndefined();
+  expect((await claim(old, path + "/nested"))?.registration).toBeUndefined();
+  expect((await claim(fresh))?.registration).toBeUndefined();
+  expect(askerOf({ principal: null, onBehalfOf: delayed }, "forwarded", path)?.registration).toBeUndefined();
+  const b = await lend(fresh);
+  const second = registrations.get(key)!;
+  expect(delayed?.registration).not.toBe(second.registration);
+  expect((await claim(old))?.registration).toBeUndefined();
+  a[Symbol.dispose]();
+  expect((await claim(fresh))?.registration).toBe(second.registration);
+  const c = await lend(fresh);
+  b[Symbol.dispose]();
+  expect((await claim(fresh))?.registration).toBe(registrations.get(key)!.registration);
+  c[Symbol.dispose]();
+  expect((await claim(fresh))?.registration).toBeUndefined();
 });
 
 test("failed registration retires only the socket that still holds the name", async () => {
