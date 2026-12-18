@@ -9,8 +9,9 @@ export const LightProfile = v.strictObject({
 export type LightProfile = v.InferOutput<typeof LightProfile>;
 const count = v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(0xffffffff));
 export const names = v.pipe(v.array(v.pipe(v.string(), v.maxLength(80))), v.maxLength(32));
-export const limits = v.object({
-  lights: v.optional(LightProfile),
+
+// The phone advertises limits for every retained port except diagnostics.
+export const phoneLimits = {
   audio: v.optional(
     v.object({
       format: v.literal("pcm_s16le"),
@@ -51,7 +52,9 @@ export const limits = v.object({
       framed: v.optional(v.literal(true)),
     }),
   ),
-});
+};
+
+export const limits = v.object({ lights: v.optional(LightProfile), ...phoneLimits });
 
 export const gadgetPorts = [
   "lights",
