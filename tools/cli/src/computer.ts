@@ -49,7 +49,15 @@ type Local = { health(): unknown };
 type Port = (typeof gadgetPorts)[number];
 type Handle = Local & Record<string, unknown> & { close(): unknown; signal?: AbortSignal };
 type Provider = Local & { retain(input: { ports: Port[] }): Promise<{ gadget: Handle } | { error: string }> };
-type StreamReply = { id?: string; done?: boolean; stopped?: boolean; error?: string };
+type StreamReply = { id?: string; done?: boolean; stopped?: boolean; error?: string; unconfirmed?: boolean };
+
+function completed(method: string, reply?: StreamReply) {
+  if (!reply || reply.unconfirmed === true) return false;
+  if (reply.error !== undefined)
+    return method === "stop" && reply.error === "closed" && reply.stopped === undefined;
+  return method === "read" ? reply.done === true : reply.stopped === true;
+}
+
 // Only operations on an existing, signal-backed stream may skip local checks.
 const streamCalls: Record<string, readonly string[]> = {
   tcp: ["read", "write", "stop"],
@@ -142,8 +150,8 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
     // Once Stop is dispatched, only the owning handle can safely clean up
     // an unconfirmed release. Retrying the ID could stop a newer stream.
     const release = async (call: () => unknown, access?: AbortSignal) => {
-      // Automatic withdrawal has no caller to bound a missing Stop receipt.
-      const timer = access || lifetime.signal.aborted ? undefined : setTimeout(dispose, 2000).unref();
+      // A caller timing out does not release the local resource.
+      const timer = lifetime.signal.aborted ? undefined : setTimeout(dispose, 2000).unref();
       const clear = () => clearTimeout(timer);
       if (timer) lifetime.signal.addEventListener("abort", clear, { once: true });
       let confirmed = false;
@@ -152,8 +160,7 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
       access?.addEventListener("abort", interrupted, { once: true });
       try {
         const reply = await call() as StreamReply | undefined;
-        confirmed = (reply?.stopped === true && reply.error === undefined) ||
-          (reply?.error === "closed" && reply.stopped === undefined);
+        confirmed = completed("stop", reply);
         return reply;
       } finally {
         if (timer) {
@@ -241,7 +248,7 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
               typeof answer?.id === "string" && answer.id && !answer.error)
             track(key, answer.id, access);
           // A final reply from a previous use of this ID cannot retire its successor.
-          if (current && (answer?.done === true || answer?.stopped === true) && resources?.get(id) === current)
+          if (current && completed(method, answer) && resources?.get(id) === current)
             resources.delete(id);
           active();
           return answer;

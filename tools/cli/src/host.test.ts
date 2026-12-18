@@ -364,7 +364,8 @@ test("UDP withdrawal frees the local bind, including a late open, without interr
   }
 });
 
-test.each(["throw", "reject", "pending", "failed", "missing", "malformed", "conflict", "closed", "stopped"])(
+test.each(["throw", "reject", "pending", "timeout", "failed", "missing", "malformed", "conflict",
+  "unconfirmed-stop", "unconfirmed-closed", "closed", "stopped"])(
   "explicit UDP Stop (%s) releases the binding exactly once",
   async (result) => {
     const dir = mkdtempSync(join(tmpdir(), "computer-"));
@@ -395,7 +396,9 @@ test.each(["throw", "reject", "pending", "failed", "missing", "malformed", "conf
                 events.push(id);
                 const result = id === "5051" ? "stopped" : "${result}";
                 entered.resolve();
-                if (result === "pending") return new Promise(() => {});
+                if (result === "pending" || result === "timeout") return new Promise(() => {});
+                if (result === "unconfirmed-stop") return { stopped: true, unconfirmed: true };
+                if (result === "unconfirmed-closed") return { error: "closed", unconfirmed: true };
                 if (result === "throw") throw Error("stop failed");
                 if (result === "reject") return Promise.reject(Error("stop failed"));
                 if (result === "failed") return { error: "failed" };
@@ -423,6 +426,7 @@ test.each(["throw", "reject", "pending", "failed", "missing", "malformed", "conf
       expect(await old.udp.open()).toEqual({ id: "5050" });
       if (result === "pending") expect(await old.udp.open("5051")).toEqual({ id: "5051" });
       const stops = result === "pending" ? ["5050", "5051"] : ["5050"];
+      if (result === "timeout") vi.useFakeTimers();
       const stop = old.udp.stop("5050");
       if (result === "closed" || result === "stopped") {
         expect(await stop).toEqual(result === "closed" ? { error: "closed" } : { stopped: true });
@@ -438,7 +442,15 @@ test.each(["throw", "reject", "pending", "failed", "missing", "malformed", "conf
           await host.health();
           local.ports.unshift("udp");
         }
-        await expect(stop).rejects.toThrow();
+        const failed = expect(stop).rejects.toThrow();
+        if (result === "timeout") {
+          await local.entered.promise;
+          await vi.advanceTimersByTimeAsync(1999);
+          expect(local.events).toEqual(stops);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(local.events).toEqual([...stops, "close"]);
+        }
+        await failed;
         expect(local.events).toEqual([...stops, "close"]);
       }
       local.ports.shift();
@@ -451,6 +463,7 @@ test.each(["throw", "reject", "pending", "failed", "missing", "malformed", "conf
       computer.revoke?.();
       expect(local.events).toEqual([...stops, "close", "close"]);
     } finally {
+      vi.useRealTimers();
       rmSync(dir, { recursive: true, force: true });
     }
   },
@@ -468,8 +481,9 @@ test("port cleanup ignores completed drains and EOF but releases a reused ID aft
       const open = id => ({id});
       export default () => ({ health, retain: () => ({ gadget: {
         health, signal: new AbortController().signal, close() { stops.push("closed"); },
-        audio: {open, finish: () => ({stopped:true}), stop() { stops.push("audio"); }},
-        tcp: {open, read: id => id === "old" ? late.promise : {done:true},
+        audio: {open, finish: id => id === "end" ? {stopped:true} : {stopped:true,unconfirmed:true},
+                stop(id) { stops.push(id); return {stopped:true}; }},
+        tcp: {open, read: id => id === "old" ? late.promise : {done:true,unconfirmed:id !== "end"},
               stop(id) { stops.push(id); return {stopped:true}; }},
         http: {listen:open, stop(id) { stops.push(id); return {error:"failed"}; }}
       }}) });
@@ -484,6 +498,10 @@ test("port cleanup ignores completed drains and EOF but releases a reused ID aft
     await audio.finish("end");
     await tcp.open("end");
     await tcp.read("end");
+    await audio.open("drain");
+    await audio.finish("drain");
+    await tcp.open("eof");
+    await tcp.read("eof");
     await tcp.open("old");
     const read = tcp.read("old");
     await tcp.stop("old");
@@ -493,7 +511,7 @@ test("port cleanup ignores completed drains and EOF but releases a reused ID aft
     await http.listen("server");
     local.ports.splice(0, 3);
     await host.health();
-    expect(local.stops.toSorted()).toEqual(["closed", "old", "old", "server"]);
+    expect(local.stops.toSorted()).toEqual(["closed", "drain", "eof", "old", "old", "server"]);
     computer.revoke?.();
   } finally {
     rmSync(dir, { recursive: true, force: true });
