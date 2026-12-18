@@ -195,7 +195,102 @@ export class Host extends DurableObject {
       advanced: id("line") !== before && id("line") === id("first") && id("line") === id("second"),
     };
   }
+  async repoPublished() {
+    const path = "/repos/sample";
+    const repoSpec = {
+      source: ["itx", ["cd", "/"], "config"],
+      mainModule: "stdlib/repo-facet.ts",
+      className: "RepoFacet",
+    };
+    const repoCode = version =>
+      'import { RpcTarget } from "cloudflare:workers";' +
+      'export class RepoFacet extends RpcTarget {' +
+      '  constructor({kv}) { super(); this.kv = kv; }' +
+      '  write() { for (let i=0; i<40; i++) this.kv.put("k"+i, "a".repeat(2048)+i); }' +
+      '  read() { let found=0; for (let i=0; i<40; i++)' +
+      '    if (this.kv.get("k"+i) === "a".repeat(2048)+i) found++;' +
+      '    return { found, version: ' + version + ' }; }' +
+      '}';
+    const repoFiles = version => ({
+      "package.json": '{"main":"config/worker.js"}',
+      "config/worker.js": "export default {};",
+      "stdlib/repo-facet.ts": repoCode(version),
+    });
+    const ids = {};
+    for (const v of [1, 2])
+      ids[v] = await moduleIdentityOf(repoFiles(v), "stdlib/repo-facet.ts", "test");
+    const subscriptions = {
+      "repo-v2": {
+        target: ["itx", "facets", ["get", "repo-v2"], "processEventBatch"],
+        consumes: [
+          "events.iterate.com/repo/create-requested",
+          "events.iterate.com/repo/pushed",
+          "events.iterate.com/repo/commit-completed",
+        ],
+        hostedFacet: { name: "repo-v2", ...repoSpec },
+      },
+    };
+    const make = (version, withCallback) => new FacetHost({
+      ctx: this.ctx, deployId: "deploy", iterateContextName: path, path,
+      itxEntrypoint: () => this.ctx.exports.default({}),
+      keyScopeOf: async () => undefined,
+      invoke: async () => { throw new Error("unexpected direct invoke"); },
+      namedWorker: async () => {
+        if (withCallback) await this.env.CTX.getByName("host").supply(version);
+        return {
+          vouched: true,
+          spec: {
+            source: ["itx", ["produce", version]], cacheKey: "published-" + version,
+            mainModule: "config/worker.js",
+            manifest: { generation: version, modules: {
+              "stdlib/repo-facet.ts": { identity: ids[version], classes: ["RepoFacet"] },
+            } },
+          },
+          isCurrent: () => true,
+          invoke: async () => {
+            if (version === 2) this.repoCalls = (this.repoCalls ?? 0) + 1;
+            return repoFiles(version);
+          },
+        };
+      },
+      stream: { coreReducedState: {
+        path, subscriptions, pushes: {},
+        itxExpressionRewriteRules: { itx: { match: ["itx"], target: ["itx", ["cd", "/repos"]] } },
+        paused: null,
+      } },
+      loadedFacetMaterialized: () => {},
+      reconcileAlarm: () => {},
+      metrics: (...a) => {
+        if (a[0] === "facet.activation_ms") this.metric = a;
+        if (a[0] === "facet.loader_ready_ms") this.ready = a;
+      },
+      cause: () => ({ chain: "test", depth: 0 }), caller: () => ({ path }),
+    });
+    const first = make(1, false);
+    await first.callFacetAsPlatform(first.handle("repo-v2", repoSpec), [["write"]]);
+    // Also install a sibling user processor to verify only repo-v2 is deferred.
+    const siblingSpec = { source: this.files(this.code(1)), className: "App" };
+    await first.callFacetAsPlatform(first.handle("custom", siblingSpec), [["write"]]);
+    const second = make(2, true);
+    const at = Date.now();
+    await this.ctx.blockConcurrencyWhile(() => second.startFacetsTheLastIncarnationRan());
+    const wakeMs = Date.now() - at;
+    const duringWake = !!this.ctx.storage.kv.get("answered");
+    this.ctx.storage.kv.put("other", 5);
+    await this.ctx.storage.sync();
+    const reads = await Promise.all([1, 2].map(() => second.callFacetAsPlatform("repo-v2", [["read"]])));
+    const readMs = Date.now() - at;
+    const siblingRead = await second.callFacetAsPlatform("custom", [["read"]]);
+    const quiet = await second.resetUnclaimedLoadedFacets();
+    const afterQuiet = await second.callFacetAsPlatform("repo-v2", [["read"]]);
+    return {
+      wakeMs, readMs, duringWake, answered: !!this.ctx.storage.kv.get("answered"),
+      reads, siblingRead, quiet: quiet.sort(), afterQuiet, productions: this.repoCalls ?? 0,
+      ready: this.ready, metric: this.metric,
+    };
+  }
   async run(loader) {
+    if (loader === "repo-published") return this.repoPublished();
     this.otherPath = loader.startsWith("hosted-");
     const named = loader === "published" || loader === "hosted-published" || loader === "hosted-prior-published";
     const updating = loader.startsWith("live-");
@@ -295,6 +390,7 @@ test.each([
   "hosted-published",
   "hosted-prior-keyed",
   "hosted-prior-published",
+  "repo-published",
   "siblings-wake",
   "siblings-live",
   "siblings-peer-live",
@@ -348,6 +444,29 @@ test.each([
         readMs: number;
         refusalMs: number;
       };
+      if (loader === "repo-published") {
+        expect(result.wakeMs).toBeLessThan(2_000);
+        expect(result.readMs).toBeLessThan(2_000);
+        expect(result).toMatchObject({
+          duringWake: false,
+          answered: true,
+          productions: 1,
+          reads: [
+            { found: 40, version: 2 },
+            { found: 40, version: 2 },
+          ],
+          siblingRead: { found: 40, version: 1 },
+          quiet: ["custom", "repo-v2"],
+          afterQuiet: { found: 40, version: 2 },
+          ready: ["facet.loader_ready_ms", [expect.any(Number), expect.any(Number)], "repo-v2"],
+          metric: [
+            "facet.activation_ms",
+            [expect.any(Number), expect.any(Number), 1, expect.any(Number), expect.any(Number), expect.any(Number), -1, 0, 0, 0, 0],
+            "repo-v2",
+          ],
+        });
+        return;
+      }
       if (loader === "published-sibling" || loader === "warm-sibling") {
         const live = { found: 40, version: 2 };
         expect(result).toEqual({

@@ -543,7 +543,7 @@ export class FacetHost {
     );
   }
 
-  // Predict only for an agent with a direct published wake processor. The
+  // Predict only for a directly addressed published wake processor. The
   // root already has its own rules and must never predict a call to itself.
   hasGuardedRootWakeProcessor(): boolean {
     if (!this.#guards.size || this.#deps.path === "/") return false;
@@ -571,7 +571,8 @@ export class FacetHost {
     if (!this.#pinnedFacets.size || !this.#liveFacetNames.has(name)) return false;
     const peer = this.#facetStartupMemoByName.get(name);
     const loader = this.#loaderIdByName.get(name);
-    if (!loader || !peer?.mainModule || peer.cacheKey || !this.#canGuard(peer, "reset")) return false;
+    if (!loader || !peer?.mainModule || peer.cacheKey || !this.#canGuard(name, peer, "reset"))
+      return false;
     for (const [owner, peers] of this.#pinnedFacets) {
       if (!peers.has(name) || !this.#liveFacetNames.has(owner)) continue;
       if (this.#loaderIdByName.get(owner) !== loader) continue;
@@ -766,12 +767,56 @@ export class FacetHost {
     );
   }
 
+  // These three processors normally start together. Leaving either shared
+  // observer under the input lock would still block a cold repository read.
+  #canDeferRepoProcessor(name: string, memo: FacetSpec): boolean {
+    const state = this.#deps.stream.coreReducedState;
+    if (this.#deps.path === "/" || state.paused) return false;
+    const repo = state.subscriptions["repo-v2"];
+    const owner = repo?.hostedFacet;
+    const wake = { type: "events.iterate.com/itx/woken" };
+    if (
+      !owner || repo.halted || owner.name !== "repo-v2" || owner.className !== "RepoFacet" ||
+      owner.mainModule !== "stdlib/repo-facet.ts" || owner.cacheKey || owner.shared ||
+      !jsonEqual(owner.source, ["itx", ["cd", "/"], "config"]) ||
+      !repo.consumes?.includes("events.iterate.com/repo/create-requested") ||
+      !repo.consumes.includes("events.iterate.com/repo/pushed") ||
+      !repo.consumes.includes("events.iterate.com/repo/commit-completed") ||
+      consumesEvent(repo.consumes, wake) || !directlyPushesFacet(state, repo, owner.name)
+    ) return false;
+
+    const row = state.subscriptions[name];
+    const facet = row?.hostedFacet;
+    if (
+      !facet || row.halted || facet.name !== name || facet.className !== memo.className ||
+      facet.mainModule !== memo.mainModule || facet.cacheKey !== memo.cacheKey ||
+      !!facet.shared !== !!memo.shared || !directlyPushesFacet(state, row, name)
+    ) return false;
+    if (name === owner.name) return jsonEqual(memo.source, owner.source);
+    if (!memo.shared || !consumesEvent(row.consumes, wake)) return false;
+    if (name === "config")
+      return memo.className === "ProcessEventFacet" && memo.mainModule === "config/process-event.ts" &&
+        !memo.cacheKey && jsonEqual(memo.source, owner.source) && jsonEqual(facet.source, owner.source);
+    // The durable marker of a keyed processor may omit the source. Check
+    // the complete stored call and refuse even a pinned variant.
+    return name === "interests" && memo.className === "InterestsDurableObject" &&
+      memo.mainModule === "interests/worker.ts" && memo.cacheKey === "interests:1" &&
+      (facet.source === undefined || jsonEqual(facet.source, memo.source)) &&
+      jsonEqual(memo.source, ["itx", ["cd", "/"], "config", ["appTree", { app: "/repos/interests" }]]);
+  }
+
   // Both a published name and a keyed call into a published config can
   // call back into the parent. Only the resolver can attest the latter.
   // Prepare replacements before stopping anything. Keep reset policy separate.
-  #canGuard(memo: FacetSpec, during: "reset" | "replacement", keyScope?: string): boolean {
+  #canGuard(
+    name: string,
+    memo: FacetSpec,
+    during: "reset" | "replacement",
+    keyScope?: string,
+  ): boolean {
     if (isWorkerModules(memo.source) || !("FacetStorageGuard" in this.#deps.ctx.exports))
       return false;
+    if (during === "reset" && this.#canDeferRepoProcessor(name, memo)) return true;
     const agent = this.#hostsAgent();
     if (memo.cacheKey)
       return agent || (during === "replacement" && this.#deps.path !== "/" && !!keyScope);
@@ -813,7 +858,7 @@ export class FacetHost {
         (why === "birth" || why === "quiet") &&
         !this.#facetClaims.has(name) &&
         facetStartupMemo &&
-        (openAtBirth || this.#canGuard(facetStartupMemo, "reset"))
+        (openAtBirth || this.#canGuard(name, facetStartupMemo, "reset"))
       ) {
         await this.#guardStorage(name, { retryAt: 0, openAtBirth });
         if (!facetStartupMemo.cacheKey)
@@ -1440,7 +1485,7 @@ export class FacetHost {
             !guard.catchUp &&
             !guard.reviveOnOpen &&
             !guard.openAtBirth &&
-            this.#hostsAgent()
+            (this.#hostsAgent() || this.#canDeferRepoProcessor(name, memo))
               ? delivery
               : "spent";
           reportIssue("iterate-context.activate", error, { name, path: this.#deps.path });
@@ -1688,7 +1733,7 @@ export class FacetHost {
             !platformStart &&
             !!previousLoaderId &&
             changed &&
-            this.#canGuard(memo, "replacement", worker.keyScope);
+            this.#canGuard(name, memo, "replacement", worker.keyScope);
           if (previousLoaderId && changed && !existing) {
             console.info({
               event: "facet.loaded-identity-changed",

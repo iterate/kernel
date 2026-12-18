@@ -339,6 +339,209 @@ test.each(["paused", "claimed", "root", "unrelated"])(
   },
 );
 
+const repoFacetSpec = {
+  source: ["itx", ["cd", "/"], "config"],
+  mainModule: "stdlib/repo-facet.ts",
+  className: "RepoFacet",
+} satisfies FacetSpec;
+
+const repoConsumes = [
+  "events.iterate.com/repo/create-requested",
+  "events.iterate.com/repo/pushed",
+  "events.iterate.com/repo/commit-completed",
+];
+
+const installedRepo = {
+  target: ["itx", "facets", ["get", "repo-v2"], "processEventBatch"],
+  consumes: repoConsumes,
+  hostedFacet: { name: "repo-v2", ...repoFacetSpec },
+};
+
+function setupRepo(claimed = false, path = "/repos/sample", beforeLock?: (ctx: object) => void) {
+  const app = setup(false, path, beforeLock);
+  app.kv.delete("facet:app");
+  app.kv.delete("facet:app:loader-id");
+  app.kv.delete("facet-ran:app");
+  app.kv.set("facet:repo-v2", repoFacetSpec);
+  app.kv.set("facet:repo-v2:loader-id", "old");
+  app.kv.set("facet-ran:repo-v2", true);
+  if (claimed) app.host.claim("repo-v2", Date.now());
+  app.state.itxExpressionRewriteRules = {
+    itx: { match: ["itx"], target: ["itx", ["cd", "/repos"]] },
+  };
+  app.subscriptions["repo-v2"] = installedRepo;
+  return {
+    ...app,
+    readRepo: () => app.host.callFacetAsPlatform("repo-v2", [["read"]]),
+  };
+}
+
+test.each(["/repos/sample", "/projects/embedded-repo"])(
+  "a published RepoFacet at %s guards birth and quiet without predicting a root wake",
+  async (path) => {
+    const repo = setupRepo(false, path);
+    await repo.host.startFacetsTheLastIncarnationRan();
+    expect(repo.calls).toEqual(["ping guard"]);
+    expect(repo.namedWorker).not.toHaveBeenCalled();
+    expect(repo.host.hasGuardedRootWakeProcessor()).toBe(false);
+    expect(repo.kv.get("facet:repo-v2:loader-id")).toBe("old");
+    expect(repo.metrics).toEqual([["facet.published_guard_ms", [expect.any(Number), 1], "repo-v2"]]);
+    expect(await repo.host.resetUnclaimedLoadedFacets()).toEqual([]);
+    expect(repo.calls).toEqual(["ping guard"]);
+
+    expect(await repo.readRepo()).toBe("prepared");
+    expect(repo.calls).toEqual(["ping guard", "produce", "open prepared"]);
+    expect(repo.kv.get("facet:repo-v2:loader-id")).toBe("new");
+
+    expect(await repo.host.resetUnclaimedLoadedFacets()).toEqual(["repo-v2"]);
+    expect(repo.calls.at(-1)).toBe("ping guard");
+    expect(await repo.readRepo()).toBe("prepared");
+
+    delete repo.subscriptions["repo-v2"];
+    expect(await repo.host.resetUnclaimedLoadedFacets()).toEqual(["repo-v2"]);
+    expect(repo.calls.at(-1)).toBe("open ordinary");
+  },
+);
+
+test("a sibling user processor on a repository context keeps eager startup", async () => {
+  const repo = setupRepo(false, "/repos/sample");
+  repo.kv.set("facet:custom", {
+    source: ["itx", ["produce"]],
+    cacheKey: "user:v1",
+    className: "Custom",
+  });
+  repo.kv.set("facet-ran:custom", true);
+  repo.kv.set("facet:sibling", published);
+  repo.kv.set("facet-ran:sibling", true);
+  await repo.host.startFacetsTheLastIncarnationRan();
+  expect(repo.running.get("repo-v2")).toBe("guard");
+  expect(repo.running.get("custom")).toBe("ordinary");
+  expect(repo.running.get("sibling")).toBe("ordinary");
+  expect(await repo.readRepo()).toBe("prepared");
+  expect(repo.running.get("repo-v2")).toBe("prepared");
+});
+
+test.each(["published", "custom", "pinned", "observer rerouted", "repository removed"])(
+  "a repository can defer both of its shared wake observers only at their published targets (%s)",
+  async mode => {
+    const repo = setupRepo(false, "/repos/sample");
+    const config = {
+      source: repoFacetSpec.source, shared: true,
+      mainModule: "config/process-event.ts", className: "ProcessEventFacet",
+    };
+    const interests = {
+      source: [...repoFacetSpec.source, ["appTree", { app: "/repos/interests", ...(mode === "pinned" && { commits: {} }) }]],
+      shared: true, mainModule: "interests/worker.ts", className: "InterestsDurableObject", cacheKey: "interests:1",
+    };
+    if (mode === "custom") config.mainModule = interests.mainModule = "custom.ts";
+    for (const [name, spec] of Object.entries({ config, interests })) {
+      repo.kv.set("facet:" + name, spec);
+      repo.kv.set("facet-ran:" + name, true);
+      repo.subscriptions[name] = {
+        target: ["itx", "builtins", "facets", ["get", name], mode === "observer rerouted" ? "deliver" : "processEventBatch"],
+        hostedFacet: { ...spec, name, source: name === "config" ? spec.source : undefined },
+      };
+    }
+    if (mode === "repository removed") delete repo.subscriptions["repo-v2"];
+    await repo.host.startFacetsTheLastIncarnationRan();
+    const configDeferred = mode === "published" || mode === "pinned";
+    expect(repo.running.get("config")).toBe(configDeferred ? "guard" : "ordinary");
+    expect(repo.running.get("interests")).toBe(mode === "published" ? "guard" : "ordinary");
+    expect(repo.host.hasGuardedRootWakeProcessor()).toBe(configDeferred);
+    if (mode === "published") {
+      for (const name of ["config", "interests", "repo-v2"]) {
+        await repo.host.callFacetAsPlatform(name, [["catchUpFromLog"]]);
+        expect(repo.running.get(name)).toBe("prepared");
+      }
+    }
+  },
+);
+
+test("a config republication while preparing a guarded RepoFacet re-resolves before opening", async () => {
+  let change = false;
+  const repo = setupRepo(false, "/repos/config", () => {
+    if (change) repo.publish();
+    change = false;
+  });
+  await repo.host.startFacetsTheLastIncarnationRan();
+  change = true;
+  expect(await repo.readRepo()).toBe("prepared");
+  expect(repo.namedWorker).toHaveBeenCalledTimes(2);
+  expect(repo.calls).toEqual(["ping guard", "produce", "produce", "open prepared"]);
+});
+
+test.each([
+  { label: "missing subscription", mutate: (r: ReturnType<typeof setupRepo>) => delete r.subscriptions["repo-v2"] },
+  { label: "paused context", mutate: (r: ReturnType<typeof setupRepo>) => (r.state.paused = { reason: "paused" }) },
+  { label: "halted row", mutate: (r: ReturnType<typeof setupRepo>) => (r.subscriptions["repo-v2"] = { ...installedRepo, halted: { attempts: 1 } }) },
+  { label: "missing hostedFacet", mutate: (r: ReturnType<typeof setupRepo>) => (r.subscriptions["repo-v2"] = { ...installedRepo, hostedFacet: undefined }) },
+  { label: "non-batch target", mutate: (r: ReturnType<typeof setupRepo>) => (r.subscriptions["repo-v2"] = { ...installedRepo, target: ["itx", "facets", ["get", "repo-v2"], "deliverEvent"] }) },
+  { label: "different target facet", mutate: (r: ReturnType<typeof setupRepo>) => (r.subscriptions["repo-v2"] = { ...installedRepo, target: ["itx", "facets", ["get", "other"], "processEventBatch"] }) },
+  { label: "masked itx rule", mutate: (r: ReturnType<typeof setupRepo>) => (r.state.itxExpressionRewriteRules = { itx: { match: ["itx"], target: null } }) },
+  { label: "rewritten facets rule", mutate: (r: ReturnType<typeof setupRepo>) => (r.state.itxExpressionRewriteRules = { facets: { match: ["itx", "facets"], target: ["itx", ["cd", "/other"], "facets"] } }) },
+  { label: "different className", mutate: (r: ReturnType<typeof setupRepo>) => (r.subscriptions["repo-v2"] = { ...installedRepo, hostedFacet: { ...installedRepo.hostedFacet, className: "CustomRepo" } }) },
+  { label: "mismatched mainModule", mutate: (r: ReturnType<typeof setupRepo>) => (r.subscriptions["repo-v2"] = { ...installedRepo, hostedFacet: { ...installedRepo.hostedFacet, mainModule: "other.ts" } }) },
+  { label: "missing mainModule", mutate: (r: ReturnType<typeof setupRepo>) => { r.kv.set("facet:repo-v2", { ...repoFacetSpec, mainModule: undefined }); r.subscriptions["repo-v2"] = { ...installedRepo, hostedFacet: { ...installedRepo.hostedFacet, mainModule: undefined } }; } },
+  { label: "pinned cacheKey", mutate: (r: ReturnType<typeof setupRepo>) => { r.kv.set("facet:repo-v2", { ...repoFacetSpec, cacheKey: "pinned" }); r.subscriptions["repo-v2"] = { ...installedRepo, hostedFacet: { ...installedRepo.hostedFacet, cacheKey: "pinned" } }; } },
+  { label: "shared facet", mutate: (r: ReturnType<typeof setupRepo>) => { r.kv.set("facet:repo-v2", { ...repoFacetSpec, shared: true }); r.subscriptions["repo-v2"] = { ...installedRepo, hostedFacet: { ...installedRepo.hostedFacet, shared: true } }; } },
+  { label: "custom source", mutate: (r: ReturnType<typeof setupRepo>) => { r.kv.set("facet:repo-v2", { ...repoFacetSpec, source: ["itx", "custom"] }); r.subscriptions["repo-v2"] = { ...installedRepo, hostedFacet: { ...installedRepo.hostedFacet, source: ["itx", "custom"] } }; } },
+  { label: "stored memo diverges from subscription", mutate: (r: ReturnType<typeof setupRepo>) => r.kv.set("facet:repo-v2", { ...repoFacetSpec, className: "Other" }) },
+  { label: "missing repo event", mutate: (r: ReturnType<typeof setupRepo>) => (r.subscriptions["repo-v2"] = { ...installedRepo, consumes: ["events.iterate.com/repo/pushed"] }) },
+  { label: "consumes woken", mutate: (r: ReturnType<typeof setupRepo>) => (r.subscriptions["repo-v2"] = { ...installedRepo, consumes: [...repoConsumes, "events.iterate.com/itx/woken"] }) },
+  { label: "wildcard consumes", mutate: (r: ReturnType<typeof setupRepo>) => (r.subscriptions["repo-v2"] = { ...installedRepo, consumes: ["*"] }) },
+  { label: "absent consumes", mutate: (r: ReturnType<typeof setupRepo>) => (r.subscriptions["repo-v2"] = { ...installedRepo, consumes: undefined }) },
+])("a lookalike or modified repo context keeps eager startup ($label)", async ({ mutate }) => {
+  const repo = setupRepo(false, "/repos/lookalike");
+  mutate(repo);
+  await repo.host.startFacetsTheLastIncarnationRan();
+  expect(repo.calls).toEqual(["open ordinary"]);
+});
+
+test("a claimed repo-v2 still opens at birth", async () => {
+  const repo = setupRepo(true, "/repos/sample");
+  await repo.host.startFacetsTheLastIncarnationRan();
+  expect(repo.calls).toEqual(["open ordinary"]);
+});
+
+test("a repo-v2 row on the root keeps root startup and quiet rules unchanged", async () => {
+  const repo = setupRepo(false, "/");
+  repo.kv.set("facet:custom", { source: ["itx", ["produce"]], cacheKey: "v1", className: "App" });
+  repo.kv.set("facet-ran:custom", true);
+  await repo.host.startFacetsTheLastIncarnationRan();
+  expect(repo.calls).toEqual(["open ordinary", "open ordinary"]);
+  expect(repo.host.rootBirthGuardCount()).toBe(0);
+  await repo.host.resetUnclaimedLoadedFacets();
+  expect(repo.calls.slice(-2)).toEqual(["open ordinary", "open ordinary"]);
+});
+
+test("a timed-out RepoFacet push open grants one owed catch-up recovery after guard restore", async () => {
+  vi.useFakeTimers();
+  try {
+    const repo = setupRepo(false, "/repos/sample");
+    await repo.host.startFacetsTheLastIncarnationRan();
+    repo.hangOpen();
+    const child = repo.host.handle("repo-v2");
+    const first = expect(
+      repo.host.callFacetAsPlatform(child, [["processEventBatch"]], undefined, push),
+    ).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    await vi.advanceTimersByTimeAsync(2_001);
+    await first;
+    repo.hangOpen(false);
+    await vi.advanceTimersByTimeAsync(900);
+    await expect(repo.readRepo()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    expect(
+      await repo.host.callFacetAsPlatform(
+        child,
+        [["catchUpFromLog", { reportProgress: true }]],
+        undefined,
+        retry,
+      ),
+    ).toBe("prepared");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 const wakeRow = {
   target: ["itx", "builtins", "facets", ["get", "app"], "processEventBatch"],
   hostedFacet: { name: "app", ...published },
