@@ -127,9 +127,7 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
     const lifetime = new AbortController();
     const grant = gadget.signal;
     const allowed = new Map(ports.map(key => [key, new AbortController()]));
-    const calls = new Map<string, AbortSignal>([...allowed].map(([key, controller]) =>
-      [key, AbortSignal.any([lifetime.signal, controller.signal])],
-    ));
+    const calls = new Map<string, { access: AbortSignal; signalled: boolean }>();
     // Revoking a port interrupts the RPC, but the module still owns the local
     // resources. Keep their release calls scoped to this selection and port.
     const streams = new Map<string, Map<unknown, () => void>>();
@@ -145,15 +143,16 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
     // an unconfirmed release. Retrying the ID could stop a newer stream.
     const release = async (call: () => unknown, access?: AbortSignal) => {
       let confirmed = false;
-      // Withdrawal can interrupt an explicit Stop before the provider replies.
-      access?.addEventListener("abort", dispose, { once: true });
+      // Stops on one port share a signal. Each must remove only its own listener.
+      const interrupted = () => dispose();
+      access?.addEventListener("abort", interrupted, { once: true });
       try {
         const reply = await call() as StreamReply | undefined;
         confirmed = (reply?.stopped === true && reply.error === undefined) ||
           (reply?.error === "closed" && reply.stopped === undefined);
         return reply;
       } finally {
-        access?.removeEventListener("abort", dispose);
+        access?.removeEventListener("abort", interrupted);
         if (!confirmed) dispose();
       }
     };
@@ -197,28 +196,29 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
       await untilStopped(lifetime.signal, health);
       if (allowed.size !== ports.length) throw Error("Computer capability revoked");
       active();
-      for (const key of ports) {
+      for (const [key, controller] of allowed) {
         const port = gadget[key];
         if (!port) throw Error(`Missing computer capability ${key}`);
         // A provider can withdraw a single stream while a read is blocked.
         const scoped = (port as { signal?: AbortSignal }).signal;
+        const access = AbortSignal.any([lifetime.signal, controller.signal]);
+        calls.set(key, { access, signalled: grant instanceof AbortSignal || scoped instanceof AbortSignal });
         if (scoped) {
           if (scoped.aborted) throw Error("Computer capability revoked");
-          scoped.addEventListener("abort", () => revokePort(key), {
-            once: true, signal: calls.get(key),
-          });
+          scoped.addEventListener("abort", () => revokePort(key), { once: true, signal: access });
         }
         methods[key] = typeof port === "function" ? port.bind(gadget) : port;
       }
       const target = rpcTargetOf(methods, async (key, call, method, args) => {
         if (key === "close") return close();
-        const access = calls.get(key) ?? lifetime.signal;
+        const port = calls.get(key);
+        const access = port?.access ?? lifetime.signal;
+        const stream = streamCalls[key]?.includes(method);
         // A known refusal is safe to report. Losing a reply in flight still throws.
-        if (access.aborted && streamCalls[key]?.includes(method))
-          return { error: "closed" };
+        if (access.aborted && stream) return { error: "closed" };
         active();
         return untilStopped(access, async () => {
-          if (key !== "health" && !(grant && streamCalls[key]?.includes(method))) {
+          if (key !== "health" && !(stream && port?.signalled)) {
             await health();
             if (access.aborted) throw Error("Computer capability revoked");
           }

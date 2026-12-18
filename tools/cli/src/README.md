@@ -899,9 +899,10 @@ Abort it to cancel the whole selection. To withdraw a single stream while
 a read is blocked, supply a signal on the port (for example, `tcp.signal`)
 and abort that signal. Without a per-port signal, abort the whole selection
 when a grant changes. The daemon checks both health results on `open` and
-`listen`. With a handle signal it skips those checks on individual packets.
-Otherwise it checks before each operation. A port removed from either health
-result stays retired on that handle. Request a fresh handle to use it again.
+`listen`. For an existing stream it skips polling only when the handle or
+that port supplies an `AbortSignal`. The provider must abort the signal when
+the grant ends. A port removed from either health result stays retired on
+that handle. Request a fresh handle to use it again.
 
 On withdrawal the daemon calls the local port's `stop(id)` once for each
 open stream, including opens that complete after withdrawal. Release the

@@ -339,7 +339,7 @@ test.each(["throw", "reject", "pending", "failed", "missing", "malformed", "conf
         export const ports = ["udp", "tcp"];
         export const events = [];
         export const entered = Promise.withResolvers();
-        let owner;
+        const owners = new Map();
         const health = () => ({ mounted: true, capabilities: ports });
         export default () => ({ health, retain() {
           const handle = {};
@@ -347,18 +347,18 @@ test.each(["throw", "reject", "pending", "failed", "missing", "malformed", "conf
             health, signal: new AbortController().signal,
             close() {
               events.push("close");
-              if (owner === handle) owner = undefined;
+              for (const [id, owner] of owners) if (owner === handle) owners.delete(id);
             },
             tcp: { open: () => ({ id: "peer" }), write: () => ({ written: 1 }) },
             udp: {
-              open() {
-                if (owner) return { error: "busy" };
-                owner = handle;
-                return { id: "5050" };
+              open(id = "5050") {
+                if (owners.has(id)) return { error: "busy" };
+                owners.set(id, handle);
+                return { id };
               },
               stop(id) {
                 events.push(id);
-                const result = "${result}";
+                const result = id === "5051" ? "stopped" : "${result}";
                 entered.resolve();
                 if (result === "pending") return new Promise(() => {});
                 if (result === "throw") throw Error("stop failed");
@@ -367,7 +367,7 @@ test.each(["throw", "reject", "pending", "failed", "missing", "malformed", "conf
                 if (result === "missing") return;
                 if (result === "conflict") return { stopped: true, error: "failed" };
                 if (result === "malformed") return { stopped: "yes" };
-                owner = undefined;
+                owners.delete(id);
                 return result === "closed" ? { error: "closed" } : { stopped: true };
               }
             }
@@ -379,13 +379,15 @@ test.each(["throw", "reject", "pending", "failed", "missing", "malformed", "conf
       const host = computer.target;
       if (!("retain" in host)) throw Error("Missing local provider");
       const retain = async () => (await host.retain({ ports: ["udp", "tcp"] })).gadget as unknown as {
-        udp: { open(): Promise<unknown>; stop(id: string): Promise<unknown> };
+        udp: { open(id?: string): Promise<unknown>; stop(id: string): Promise<unknown> };
         tcp: { open(): Promise<unknown>; write(id: string): Promise<unknown> };
         close(): Promise<void>;
       };
       const old = await retain();
       await old.tcp.open();
       expect(await old.udp.open()).toEqual({ id: "5050" });
+      if (result === "pending") expect(await old.udp.open("5051")).toEqual({ id: "5051" });
+      const stops = result === "pending" ? ["5050", "5051"] : ["5050"];
       const stop = old.udp.stop("5050");
       if (result === "closed" || result === "stopped") {
         expect(await stop).toEqual(result === "closed" ? { error: "closed" } : { stopped: true });
@@ -394,12 +396,15 @@ test.each(["throw", "reject", "pending", "failed", "missing", "malformed", "conf
       } else {
         if (result === "pending") {
           await local.entered.promise;
+          // Completing another Stop must leave the first one's withdrawal handler intact.
+          expect(await old.udp.stop("5051")).toEqual({ stopped: true });
+          expect(local.events).toEqual(stops);
           local.ports.shift();
           await host.health();
           local.ports.unshift("udp");
         }
         await expect(stop).rejects.toThrow();
-        expect(local.events).toEqual(["5050", "close"]);
+        expect(local.events).toEqual([...stops, "close"]);
       }
       local.ports.shift();
       await host.health();
@@ -407,9 +412,9 @@ test.each(["throw", "reject", "pending", "failed", "missing", "malformed", "conf
       const fresh = await retain();
       expect(await fresh.udp.open()).toEqual({ id: "5050" });
       await old.close();
-      expect(local.events).toEqual(["5050", "close"]);
+      expect(local.events).toEqual([...stops, "close"]);
       computer.revoke?.();
-      expect(local.events).toEqual(["5050", "close", "close"]);
+      expect(local.events).toEqual([...stops, "close", "close"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -476,7 +481,6 @@ test.each(["open", "signal", "provider"] as const)(
         };
         let count = 0;
         export default () => ({health, retain: () => ({gadget: {
-          signal: new AbortController().signal,
           health, close() {}, reading: () => 7,
           tcp: {
             signal: count++ === 0 ? scoped.signal : new AbortController().signal,
@@ -581,7 +585,7 @@ test("an older health check cannot withdraw a newer UDP grant", async () => {
   }
 });
 
-test("raw computer calls recheck named grants but signalled stream packets do not poll", async () => {
+test.each([true, false])("only signalled streams skip health checks (handle signal %s)", async whole => {
   const dir = mkdtempSync(join(tmpdir(), "computer-"));
   const path = join(dir, "raw.mjs");
   try {
@@ -597,7 +601,7 @@ test("raw computer calls recheck named grants but signalled stream packets do no
       export default () => ({
         health: health(offered),
         retain: () => ({ gadget: {
-          health: health(held), signal: new AbortController().signal, close() {},
+          health: health(held), signal: ${whole ? "new AbortController().signal" : "undefined"}, close() {},
           fetch() { events.push("fetch"); },
           ble: { run() { events.push("ble"); } },
           audio: { signal: audio.signal, write() { events.push("write"); } },
@@ -628,7 +632,7 @@ test("raw computer calls recheck named grants but signalled stream packets do no
     fixture.events.length = 0;
     await handle.audio.write();
     await handle.http.next();
-    expect(fixture.events).toEqual(["write", "next"]);
+    expect(fixture.events).toEqual(whole ? ["write", "next"] : ["write", "health", "health", "next"]);
     fixture.audio.abort();
     fixture.offered.pop();
     await host.health();
