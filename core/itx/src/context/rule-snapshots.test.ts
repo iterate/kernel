@@ -1575,3 +1575,113 @@ test("the global context allowance cannot concentrate on one overloaded owner", 
   for (const call of calls) expect(call.dispose).toHaveBeenCalledTimes(1);
   expect(vi.getTimerCount()).toBe(0);
 });
+
+test("a slow background root read does not steal the hedge slot from a waiting foreground reader", async () => {
+  const { cache, calls, get, prefetch, behind, measure } = fixture();
+  prefetch();
+  await vi.advanceTimersByTimeAsync(10);
+  const foreground = get({});
+  await vi.advanceTimersByTimeAsync(340);
+  // At 350 ms the background read yields while foreground demand is active.
+  expect(calls).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(10);
+  // At 360 ms the foreground reader gets its hedge immediately without waiting another 350 ms.
+  expect(calls).toHaveLength(3);
+  calls[2]!.resolve(table("current"));
+  expect((await foreground).version).toBe("current");
+  await vi.advanceTimersByTimeAsync(50);
+  await Promise.all(behind);
+  expect(calls).toHaveLength(3);
+  expect(cache.held("/")?.version).toBe("current");
+  expect(measure.mock.calls.map(([, values, outcome]) => [values[4], outcome])).toEqual([
+    [350, "hedge"],
+    [-1, "reused"],
+  ]);
+  expect(calls[0]!.dispose).toHaveBeenCalledTimes(1);
+  expect(calls[1]!.dispose).toHaveBeenCalledTimes(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a deferred background root read can hedge once foreground demand settles without an answer", async () => {
+  const { calls, get, prefetch, behind } = fixture();
+  prefetch();
+  await vi.advanceTimersByTimeAsync(10);
+  const refused = get({}).catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(340);
+  expect(calls).toHaveLength(2);
+  calls[1]!.reject(codedError("FORBIDDEN", "denied"));
+  expect(await refused).toMatchObject({ code: "FORBIDDEN" });
+  await vi.advanceTimersByTimeAsync(50);
+  expect(calls).toHaveLength(3);
+  calls[2]!.resolve(table("recovered"));
+  await Promise.all(behind);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test.each(["disconnect", "bad-reply", "near-deadline"])(
+  "a %s retry reuses a live snapshot completed by another scope without sending another RPC",
+  async (mode) => {
+    const { cache, calls, get, measure } = fixture();
+    const start = Date.now();
+    const a = get();
+    if (mode === "near-deadline") {
+      await vi.advanceTimersByTimeAsync(2_550);
+      expect(calls).toHaveLength(3);
+      const b = get({});
+      await vi.advanceTimersByTimeAsync(10);
+      calls[3]!.resolve(table("peer"));
+      const peer = await b;
+      await vi.advanceTimersByTimeAsync(10);
+      for (const call of calls.slice(0, 3)) call.reject(new Error("Network connection lost"));
+      await vi.advanceTimersByTimeAsync(0);
+      const answer = await a;
+      expect(answer).toBe(peer);
+      expect(answer.readAt).toBe(start + 2_550);
+      expect(cache.held("/")).toBe(peer);
+      expect(calls).toHaveLength(4);
+      expect(measure).toHaveBeenLastCalledWith(
+        "rule_snapshot.root_ms",
+        [2_570, 3, 2_220, 1, 2_570],
+        "reused",
+      );
+      expect(vi.getTimerCount()).toBe(0);
+      return;
+    }
+    const b = get({});
+    await vi.advanceTimersByTimeAsync(80);
+    calls[1]!.resolve(table("peer"));
+    const peer = await b;
+    await vi.advanceTimersByTimeAsync(10);
+    if (mode === "bad-reply")
+      calls[0]!.resolve({ version: "bad", packed: { data: new Uint8Array(), bytes: -1 } });
+    else calls[0]!.reject(new Error("Network connection lost"));
+    await vi.advanceTimersByTimeAsync(0);
+    const answer = await a;
+    expect(answer).toBe(peer);
+    expect(answer.readAt).toBe(start);
+    expect(cache.held("/")).toBe(peer);
+    expect(calls).toHaveLength(2);
+    expect(measure).toHaveBeenLastCalledWith(
+      "rule_snapshot.root_ms",
+      [90, 1, -1, 1, 90],
+      "reused",
+    );
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+test("a locked object's depth-limited relay leaves its scheduled direct rescue available", async () => {
+  const { get, calls, read, relay } = relayFixture();
+  Object.assign(read, { syncWrites: async () => {} });
+  const pending = get();
+  await vi.advanceTimersByTimeAsync(350);
+  calls[1]!.reject(new Error(depthLimit));
+  await vi.advanceTimersByTimeAsync(1_700);
+  expect(calls).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(calls).toHaveLength(3);
+  expect(relay).toHaveBeenCalledOnce();
+  calls[2]!.resolve(table("rescued"));
+  expect((await pending).version).toBe("rescued");
+  expect(vi.getTimerCount()).toBe(0);
+});

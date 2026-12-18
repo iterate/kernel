@@ -407,6 +407,60 @@ export default {
   });
 });
 
+test("a Durable Object inside an input lock uses the host relay on a slow foreground hedge and keeps write sync telemetry", async () => {
+  const result = await runWorker(`
+import { DurableObject } from "cloudflare:workers";
+import { contextReach } from "../itx/src/context/stateless-context.ts";
+import { ruleSnapshots } from "../itx/src/context/rule-snapshots.ts";
+import { defineItxHost } from "../itx/src/host.ts";
+export { RootSnapshotRelay } from "core-itx";
+const points = {};
+defineItxHost({metrics:{writeDataPoint({blobs,doubles}) {
+  (points[blobs[0]] ??= []).push([blobs[2], ...doubles]);
+}}});
+export class Owner extends DurableObject {
+  calls = [];
+  rulesSnapshot(version, format, start) {
+    this.calls.push([version, format, start]);
+    return { version, ttlMs: 1000, handlerAtMs: Date.now() };
+  }
+  facts() { return this.calls; }
+
+  async testLockedRelay() {
+    ruleSnapshots.put("/", {version: "held", rules: [], routing: {fetchRoutes:{},ingressTarget:null}},
+      Date.now() - 5000);
+    let direct = 0;
+    const namespace = { getByName() { return { rulesSnapshot() {
+      direct++;
+      return new Promise(() => {});
+    } }; } };
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const reach = contextReach({ namespace, ctx: this.ctx });
+      this.ctx.storage.kv.put("waking", 1);
+      const pair = await Promise.all([reach.snapshotOf("/"), reach.snapshotOf("/")]);
+      const calls = await this.env.OWNER.getByName("/").facts();
+      const [[outcome,,attempts,,,,,start,handler,,,,reader,,,,,,writeMs]] = points["rule_snapshot.root_ms"];
+      const rows = points["rule_snapshot.relay_ms"];
+      return {
+        direct, attempts, outcome, reader, writeObserved: writeMs >= 0, calls,
+        one: pair[0] === pair[1],
+        current: pair[0].expiresAt === start + 1000 && pair[0].version === "held",
+        matched: calls[0]?.[2] === start && rows[0][2] === start && rows[0][6] === handler,
+      };
+    });
+  }
+}
+export default {
+  async fetch(req, env) {
+    return Response.json(await env.OWNER.getByName("caller").testLockedRelay());
+  }
+};`, true);
+  expect(result).toEqual({
+    direct: 1, attempts: 2, outcome: "hedge", reader: 1, writeObserved: true,
+    calls: [["held", null, expect.any(Number)]], one: true, current: true, matched: true,
+  });
+});
+
 test("one overloaded reread settles all 48 prediction waiters without a retry storm", async () => {
   // Fake timers can wake every waiter before processing the first reply.
   // Workerd can deliver a fast refusal between two timers due at the same time.

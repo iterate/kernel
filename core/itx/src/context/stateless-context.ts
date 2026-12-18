@@ -54,7 +54,7 @@ export function contextReach(args: {
   };
   const { ctx } = args;
   if ("storage" in ctx) readRoot.syncWrites = () => ctx.storage.sync();
-  else readRoot.relay = (version: string | undefined, probeAt: number) => {
+  readRoot.relay = (version: string | undefined, probeAt: number) => {
     // Only the mind host exports this loopback. A library host without it
     // keeps the direct path. A rejected relay never triggers a second send here.
     const relay = (ctx.exports as {

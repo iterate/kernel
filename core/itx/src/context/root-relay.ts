@@ -5,7 +5,7 @@ import { contexts, itxHost } from "../host.ts";
 import { metrics } from "../metrics.ts";
 import { ruleSnapshots, type RulesSnapshotAnswer } from "./rule-snapshots.ts";
 
-// A single read for a slow stateless caller. No application binding, cache
+// A single read for a slow foreground caller. No application binding, cache
 // write, local retry, lease clock or invocation of the expression resolver.
 export class RootSnapshotRelay extends WorkerEntrypoint<unknown, { rootRead?: true }> {
   async read(version: string | undefined, probeAt: number): Promise<RulesSnapshotAnswer> {

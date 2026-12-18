@@ -101,6 +101,7 @@ export class RuleSnapshotCache {
   #nextRootHedgeAt = -Infinity;
   #nextContextHedgeAt = -Infinity;
   readonly #recentHedges = new Map<string, number>();
+  readonly #blockingRoot = new Set<ReadBudget>();
 
   held(name: string): RuleSnapshot | undefined {
     return this.#held.get(name);
@@ -222,6 +223,7 @@ export class RuleSnapshotCache {
     budget.readers++;
     const result = this.#lookup(group.active, name, read, measure, budget).finally(() => {
       group.foreground.delete(name);
+      if (name === "/") this.#blockingRoot.delete(budget);
     });
     group.foreground.set(name, { result, budget });
     return result;
@@ -244,6 +246,10 @@ export class RuleSnapshotCache {
       // A prefetch can be several seconds old. Use one clock starting
       // from the first foreground reader, even if the prediction expires.
       budget.blockingDeadline ??= pending ? now + waitMs : reading.deadline;
+      if (name === "/") {
+        this.#expireRootWaiters(now);
+        this.#blockingRoot.add(budget);
+      }
       const deadline = Math.min(budget.blockingDeadline, reading.deadline);
       const snapshot = await this.#answerInTime(reads, name, reading, deadline);
       if (snapshot && Date.now() < snapshot.expiresAt) return snapshot;
@@ -282,17 +288,28 @@ export class RuleSnapshotCache {
     return reading.owner.timeout();
   }
 
+  // The isolate can outlive a cancelled caller and its finally block.
+  #expireRootWaiters(now: number): void {
+    for (const budget of this.#blockingRoot) {
+      if (budget.blockingDeadline! > now) break;
+      this.#blockingRoot.delete(budget);
+    }
+  }
+
   // An isolate may have many unrelated waiters. Reuse only completed, live
   // answers, never another request's I/O. Space the extra calls even on a cold
   // burst. A cancelled request cannot leave a permanent slot occupied.
-  #slowRead(name: string, held: RuleSnapshot | undefined, allowSend: boolean) {
+  #slowRead(name: string, held: RuleSnapshot | undefined, allowSend: boolean, blocking: boolean) {
     const ready = this.#held.get(name);
     const now = Date.now();
     if (ready && ready !== held && now < ready.expiresAt) return ready;
     if (!allowSend) return;
-    // A batch of slow child lookups must not spend the root's spare read.
+    // A batch of slow child lookups or unblocked background renewals must not
+    // spend the root's spare read while a foreground reader is waiting.
     if (name === "/") {
-      if (now < this.#nextRootHedgeAt) return "limited" as const;
+      if (!blocking) this.#expireRootWaiters(now);
+      if ((!blocking && this.#blockingRoot.size > 0) || now < this.#nextRootHedgeAt)
+        return "limited" as const;
       this.#nextRootHedgeAt = now + ROOT_HEDGE_MS;
     } else {
       // Keep a single busy owner at the root's rate. Give unrelated owners
@@ -329,7 +346,7 @@ export class RuleSnapshotCache {
       background ?? (budget?.blockingDeadline !== undefined ? "reread" : held ? "expired" : "cold"),
       // A joined prediction can have spent both sends before demand.
       budget ?? { remaining: 4, sent: 0, readers: 0 },
-      (allowSend) => this.#slowRead(name, held, allowSend),
+      (allowSend, blocking) => this.#slowRead(name, held, allowSend, blocking),
       measure,
       read.syncWrites,
       name === "/" && relay ? () => relay(held?.version, readAt) : undefined,
@@ -412,7 +429,7 @@ function ownerRead(
   deadline: number,
   reason: keyof typeof readStart,
   budget: ReadBudget,
-  slow: (allowSend: boolean) => RuleSnapshot | "send" | "limited" | undefined,
+  slow: (allowSend: boolean, blocking: boolean) => RuleSnapshot | "send" | "limited" | undefined,
   measure?: SnapshotMeasure,
   syncWrites?: () => Promise<void>,
   relay?: () => Promise<RulesSnapshotAnswer> | undefined,
@@ -493,14 +510,14 @@ function ownerRead(
       }
       return { answered, packed: wire.packed, label, number, sentMs };
     } catch (error) {
-      // The optional Worker hop may hit a platform depth limit where
-      // the direct read still fits. Keep that read, send nothing further.
+      // An extra Worker hop can exceed the depth limit even when a direct
+      // read fits. Object callers still have their scheduled direct rescue.
       if (
         !reading.finished && number === 2 && relayState && error instanceof Error &&
         !errorCode(error) && error.message.startsWith("Subrequest depth limit exceeded.")
       ) {
         relayState = "depth";
-        budget.remaining = 0;
+        if (!syncWrites) budget.remaining = 0;
         throw unavailableError("overloaded", error.message);
       }
       if (!reading.finished && failureKind(error) === "overloaded") budget.remaining = 0;
@@ -512,7 +529,15 @@ function ownerRead(
 
   async function raceCalls() {
     try {
-      if (!inTime() || !canSend()) return;
+      if (!inTime()) return;
+      if (attempts > 0) {
+        const ready = slow(false, budget.blockingDeadline !== undefined);
+        if (ready && typeof ready === "object") {
+          winner = "reused";
+          return { reuse: ready };
+        }
+      }
+      if (!canSend()) return;
       const first = attempts ? "retry" : reread ? "reread" : "original";
       let active = call(first);
       let interval = hedgeDelay;
@@ -546,6 +571,7 @@ function ownerRead(
         const next = slow(
           (root || budget.blockingDeadline !== undefined) &&
           !reread && canSend() && (attempts === 1 || rescue),
+          budget.blockingDeadline !== undefined,
         );
         if (!next) continue;
         if (next === "limited") {
@@ -579,6 +605,13 @@ function ownerRead(
         // retried on that clock. The waiting caller can still have a
         // full send left. Never turn a refusal or overload into a retry.
         const kind = failureKind(error);
+        if ((kind === "disconnected" || kind === "deploy-reset") && inTime() && !reading.canRetry()) {
+          const ready = slow(false, budget.blockingDeadline !== undefined);
+          if (ready && typeof ready === "object") {
+            winner = "reused";
+            return { reuse: ready };
+          }
+        }
         if (
           (kind === "disconnected" || kind === "deploy-reset") &&
           !canSend() &&
@@ -603,7 +636,7 @@ function ownerRead(
     finished: false,
     timeout() {
       // A different scope may have completed after the last polling tick.
-      const ready = slow(false);
+      const ready = slow(false, budget.blockingDeadline !== undefined);
       if (typeof ready === "object") {
         reading.finish("reused");
         return ready;
