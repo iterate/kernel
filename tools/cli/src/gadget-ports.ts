@@ -48,6 +48,7 @@ export const limits = v.object({
       methods: v.array(v.picklist(["GET", "POST"])),
       maxBytes: count,
       maxResponseBytes: count,
+      framed: v.optional(v.literal(true)),
     }),
   ),
 });
