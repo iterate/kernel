@@ -884,6 +884,8 @@ export interface ControlPlaneApi {
   /** One token, or a list of a person's tokens that open one session together (a visitor's
    *  `itan_` beside a sign-in's): each is proved, and the session ends with the first to end. */
   authenticate(token?: string | string[]): ControlPlaneSessionApi;
+  /** Extend a live member socket with a later OAuth token of the same sign-in. */
+  renew(token: string): Promise<boolean>;
 }
 
 export interface ControlPlaneSessionApi {

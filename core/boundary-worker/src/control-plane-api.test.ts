@@ -472,6 +472,120 @@ test("a page that gives its line up as dead ends its session in the mind as a dr
   }
 });
 
+function renewalOf(stack: ReturnType<typeof stackOf>) {
+  return {
+    principal: { actor: "user_ada", email: "ada@example.com" },
+    grant: "grant_1",
+    member: true,
+    method: "passkey" as const,
+    expiresAt: stack.tokenEndsAt / 1000 + 1,
+  };
+}
+
+test("renew keeps the same mind and handles only until the newly proved deadline", async () => {
+  vi.useFakeTimers();
+  try {
+    const stack = stackOf({ tokenEndsInMs: 1000 });
+    const { api, socket } = stack.dial({ "Sec-WebSocket-Protocol": byteCallsProtocol });
+    const mind = api.authenticate(MEMBER).mind;
+    await mind.whoami();
+    const whoIs = vi.spyOn(stack.auth, "whoIs").mockResolvedValue(renewalOf(stack));
+    expect(await api.renew("renewed")).toBe(true);
+    expect(whoIs.mock.calls).toEqual([["renewed", CONTROL_PLANE + "/api"]]);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(await mind.whoami()).toEqual({ path: "/" });
+    expect(stack.apis).toHaveLength(1);
+    expect(stack.ends).toEqual([]);
+    const closed = new Promise<number>((resolve) => socket.addEventListener("close", (e) => resolve(e.code)));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await closed).toBe(1008);
+    await vi.advanceTimersByTimeAsync(5);
+    expect(stack.ends).toEqual(["dropped", "disposed"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("renew never authenticates, switches sign-in or falls back to another proof", async () => {
+  const stack = stackOf();
+  for (const credential of [undefined, KEY, HOST_MEMBER, [ANONYMOUS, HOST_MEMBER]]) {
+    const { api, socket } = stack.dial(credential ? { origin: PETSHOP_ORIGIN } : { origin: CONTROL_PLANE, cookie: COOKIE });
+    expect(await api.renew(MEMBER)).toBe(false);
+    await api.authenticate(credential).mind.whoami();
+    const before = stack.asked.length;
+    expect(await api.renew(MEMBER)).toBe(false);
+    expect(stack.asked).toHaveLength(before);
+    socket.close();
+  }
+  const { api, socket } = stack.dial();
+  await api.authenticate(MEMBER).mind.whoami();
+  const next = renewalOf(stack);
+  const whoIs = vi.spyOn(stack.auth, "whoIs");
+  for (const change of [
+    { member: false }, { method: undefined }, { method: "email" as const },
+    { grant: "" }, { grant: "other" }, { provide: "printer" },
+    { principal: { ...next.principal, actor: "someone_else" } },
+    { principal: { ...next.principal, email: "other@example.com" } },
+    { principal: { ...next.principal, impersonatedBy: next.principal } },
+    { expiresAt: Infinity }, { expiresAt: next.expiresAt - 1 },
+  ]) {
+    whoIs.mockResolvedValueOnce({ ...next, ...change });
+    expect(await api.renew("other")).toBe(false);
+  }
+  whoIs.mockRejectedValueOnce(new Error("private"));
+  expect(await api.renew("private")).toBe(false);
+  expect(await api.renew(HOST_MEMBER)).toBe(false);
+  expect(whoIs).toHaveBeenLastCalledWith(HOST_MEMBER, CONTROL_PLANE + "/api");
+  expect(await api.itxLivenessProbe()).toBe(true);
+  socket.close();
+});
+
+test("installer, legacy and grantless identities cannot acquire renewal by presenting a member token", async () => {
+  const stack = stackOf();
+  const next = renewalOf(stack);
+  const whoIs = vi.spyOn(stack.auth, "whoIs");
+  for (const change of [
+    { principal: { actor: "installer" }, grant: "installer:test", method: undefined },
+    { method: undefined },
+    { grant: "" },
+  ]) {
+    const { api, socket } = stack.dial();
+    whoIs.mockResolvedValueOnce({ ...next, ...change, expiresAt: stack.tokenEndsAt / 1000 });
+    await api.authenticate("original").mind.whoami();
+    whoIs.mockClear();
+    expect(await api.renew(MEMBER)).toBe(false);
+    expect(whoIs).not.toHaveBeenCalled();
+    socket.close();
+  }
+});
+
+test.each(["expired", "closed"])("renew cannot overlap or revive a socket that %s during proof", async (end) => {
+  vi.useFakeTimers();
+  try {
+    const stack = stackOf({ tokenEndsInMs: 1000 });
+    const { api, socket } = stack.dial();
+    await api.authenticate(MEMBER).mind.whoami();
+    const proof = Promise.withResolvers<ReturnType<typeof renewalOf>>();
+    const whoIs = vi.spyOn(stack.auth, "whoIs").mockReturnValue(proof.promise);
+    const pending = Promise.resolve(api.renew("later")).catch(() => "disconnected");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await api.renew("overlap")).toBe(false);
+    if (end === "closed") socket.close();
+    else vi.setSystemTime(stack.tokenEndsAt);
+    await vi.advanceTimersByTimeAsync(0);
+    const timers = vi.getTimerCount();
+    proof.resolve(renewalOf(stack));
+    expect(await pending).toBe(end === "closed" ? "disconnected" : false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(timers);
+    if (end === "expired") expect(await api.renew("late")).toBe(false);
+    expect(whoIs).toHaveBeenCalledTimes(1);
+    socket.close();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 // A sign-in's end is a drop: what the page lent keeps its name for the grace, and its next socket takes it back.
 test("a session whose sign-in ends is closed 1008 and ends in the mind as a drop, before its handles go", async () => {
   const stack = stackOf({ tokenEndsInMs: 300 });
@@ -578,6 +692,7 @@ function stackOf(options: {
       return {
         principal: { actor: "user_ada", email: "ada@example.com" },
         grant: "grant_1",
+        method: "passkey",
         expiresAt: tokenEndsAt,
         member: true,
       };
@@ -649,6 +764,7 @@ function stackOf(options: {
     },
   };
   return {
+    auth,
     asked,
     fetched,
     ends,

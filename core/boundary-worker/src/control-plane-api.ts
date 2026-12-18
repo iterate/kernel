@@ -21,6 +21,7 @@ import { STACK_KEY_PATH } from "iterate/signed";
 import {
   type ApiCaller,
   type AuthService,
+  type TokenIdentity,
   type TelemetryService,
   type ControlPlaneSession,
   type EgressGatewayProviders,
@@ -155,6 +156,14 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
   };
   const unauthenticated = () => setTimeout(() => end("unauthenticated"), 10_000);
   let timer = unauthenticated();
+  const expireAt = (endsAt: number) => {
+    clearTimeout(timer);
+    if (Number.isFinite(endsAt))
+      timer = setTimeout(
+        () => end("credential"),
+        Math.max(0, Math.min(endsAt - Date.now(), MAX_TIMER_MS)),
+      );
+  };
   const socket = capnwebsSideOf(server, ours, () => link);
   const wire = binary ? byteWebSocketTransport(socket, binary) : new WebSocketTransport(socket);
   const session = new RpcSession(
@@ -179,13 +188,10 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
           link = new ApiLink({ telemetry, mind: host.mind, waitUntil: host.waitUntil });
           void link.probe(ask);
         }
-        if (Number.isFinite(authenticated.endsAt)) {
-          timer = setTimeout(
-            () => end("credential"),
-            Math.max(0, Math.min(authenticated.endsAt - Date.now(), MAX_TIMER_MS)),
-          );
-        }
+        expireAt(authenticated.endsAt);
       },
+      isOpen: ours.isOpen,
+      expireAt,
       mindChanged: () => end("mind"),
       credentialEnded: () => end("credential"),
     }),
@@ -237,6 +243,8 @@ type RootDeps = Pick<ControlPlaneApiHost, "auth" | "config" | "mind" | "egressGa
   refused(): void;
   lent(key: string, gadget: boolean): void;
   authenticated(session: { endsAt: number; release(dropped: boolean): Promise<void> | void }): void;
+  isOpen(): boolean;
+  expireAt(endsAt: number): void;
   mindChanged(): void;
   credentialEnded(): void;
 };
@@ -245,9 +253,19 @@ const EGRESS_LEASE_MS = 30_000;
 const TOKEN_END_MARGIN_MS = 5_000;
 const MIND_ASKED_EVERY_MS = 10_000;
 
+// Only the whole-mind OAuth branch of whoIs has a member's address and sign-in
+// method at the API resource. Keep the binding, never the token.
+function memberSignIn({ member, provide, grant, method, principal }: TokenIdentity) {
+  if (!member || provide || !grant || (method !== "passkey" && method !== "email")) return;
+  if (!principal.actor || !principal.email || principal.kind || principal.impersonatedBy) return;
+  return JSON.stringify([grant, method, principal]);
+}
+
 class ControlPlaneRpcTarget extends RpcTarget {
   readonly #deps: RootDeps;
   #authenticating = false;
+  #signIn?: { binding: string; endsAt: number };
+  #renewing = false;
 
   constructor(deps: RootDeps) {
     super();
@@ -268,6 +286,29 @@ class ControlPlaneRpcTarget extends RpcTarget {
       topology: config.topology,
       stackKey: published.ok ? ((await published.json()) as unknown) : null,
     };
+  }
+
+  async renew(token: unknown): Promise<boolean> {
+    const { auth, config, isOpen, expireAt } = this.#deps;
+    const signIn = this.#signIn;
+    if (!signIn || this.#renewing || typeof token !== "string" || !token) return false;
+    if (!isOpen() || Date.now() >= signIn.endsAt) return false;
+    this.#renewing = true;
+    try {
+      const identity = await auth.whoIs(token, mindApiUrlOf(config.controlPlaneHostname));
+      if (!identity || memberSignIn(identity) !== signIn.binding) return false;
+      const endsAt = identity.expiresAt * 1000;
+      if (!Number.isFinite(endsAt) || endsAt <= signIn.endsAt) return false;
+      if (!isOpen() || Date.now() >= signIn.endsAt) return false;
+      expireAt(endsAt);
+      signIn.endsAt = endsAt;
+      return true;
+    } catch {
+      // An auth error may contain the token. Leave the old deadline in force.
+      return false;
+    } finally {
+      this.#renewing = false;
+    }
   }
 
   async authenticate(...given: [token?: unknown]) {
@@ -321,6 +362,8 @@ class ControlPlaneRpcTarget extends RpcTarget {
       }
       const watched = await this.#watchedMind(mind, credential.who);
       authenticated({ endsAt: credential.endsAt, release: watched.release });
+      if (credential.binding && Number.isFinite(credential.endsAt))
+        this.#signIn = { binding: credential.binding, endsAt: credential.endsAt };
       return new ControlPlaneSessionRpcTarget(watched.mind, mindsOwnCredential);
     } catch (error) {
       this.#authenticating = false;
@@ -473,13 +516,16 @@ function originHostOf(headers: Headers): string | null {
   return parsed?.hostname ? parsed.hostname.toLowerCase() : null;
 }
 
+type VerifiedCredential = {
+  who?: ApiCaller | { providerKey: { id: string; token: string } };
+  endsAt: number;
+  binding?: string;
+};
+
 async function credentialsOf(
   deps: Pick<RootDeps, "headers" | "auth" | "config" | "mind">,
   credentials: readonly Credential[] | undefined,
-): Promise<{
-  who?: ApiCaller | { providerKey: { id: string; token: string } };
-  endsAt: number;
-} | null> {
+): Promise<VerifiedCredential | null> {
   if (!credentials || credentials.length === 0) return await credentialOf(deps, undefined);
   if (credentials.length === 1) {
     const raw = credentials[0]!.exposeSecret();
@@ -519,10 +565,7 @@ async function credentialsOf(
 async function credentialOf(
   { headers, auth, config, mind }: Pick<RootDeps, "headers" | "auth" | "config" | "mind">,
   token: string | undefined,
-): Promise<{
-  who?: ApiCaller | { providerKey: { id: string; token: string } };
-  endsAt: number;
-} | null> {
+): Promise<VerifiedCredential | null> {
   const bearer = token || bearerOf(headers);
   if (bearer) {
     if (bearer.startsWith("itgs_")) {
@@ -576,6 +619,7 @@ async function credentialOf(
     if (identity)
       return {
         who: { principal: identity.principal, grant: identity.grant },
+        binding: memberSignIn(identity),
         endsAt: identity.expiresAt * 1000,
       };
     const provider = await auth.whoIs(
