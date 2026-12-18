@@ -163,18 +163,15 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
     };
     // Once Stop is dispatched, only the owning handle can safely clean up
     // an unconfirmed release. Retrying the ID could stop a newer stream.
-    const release = async (call: () => unknown, access?: AbortSignal, clear = cleanupDeadline()) => {
+    // Withdrawal interrupts the caller, but the original Stop retains its deadline.
+    const release = async (call: () => unknown, clear = cleanupDeadline()) => {
       let confirmed = false;
-      // Stops on one port share a signal. Each must remove only its own listener.
-      const interrupted = () => dispose();
-      access?.addEventListener("abort", interrupted, { once: true });
       try {
         const reply = await call() as StreamReply | undefined;
         confirmed = completed("stop", reply);
         return reply;
       } finally {
         clear();
-        access?.removeEventListener("abort", interrupted);
         if (!confirmed) dispose();
       }
     };
@@ -197,7 +194,7 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
         if (!reply || typeof id !== "string" || !id || reply.error !== undefined || reply.unconfirmed)
           throw Error("Unconfirmed computer stream open");
         const port = methods[key] as { stop(id: string): unknown };
-        const stop = () => void release(() => port.stop(id), undefined, clear).catch(() => {});
+        const stop = () => void release(() => port.stop(id), clear).catch(() => {});
         if (clear) stop();
         else {
           const resources = streams.get(key) ?? new Map<unknown, () => void>();
@@ -269,7 +266,7 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
         return untilStopped(access, async () => {
           // Release an owned stream even when the provider cannot report health.
           const id = args[0];
-          if (method === "stop" && streams.get(key)?.delete(id)) return release(call, access);
+          if (method === "stop" && streams.get(key)?.delete(id)) return release(call);
           if (key !== "health" && !(stream && port?.signalled)) {
             await health();
             if (access.aborted) throw Error("Computer capability revoked");

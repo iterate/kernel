@@ -453,7 +453,7 @@ test.each(["open", "late Stop", "Stop"])("UDP withdrawal frees the local bind ev
   }
 });
 
-test.each(["throw", "reject", "pending", "timeout", "failed", "missing", "malformed", "conflict",
+test.each(["throw", "reject", "pending", "late", "timeout", "failed", "missing", "malformed", "conflict",
   "unconfirmed-stop", "unconfirmed-closed", "closed", "stopped", "offline"])(
   "explicit UDP Stop (%s) releases the binding exactly once",
   async (result) => {
@@ -464,6 +464,7 @@ test.each(["throw", "reject", "pending", "timeout", "failed", "missing", "malfor
         export const ports = ["udp", "tcp"];
         export const events = [];
         export const entered = Promise.withResolvers();
+        export const receipt = Promise.withResolvers();
         const owners = new Map();
         const health = () => {
           if ("${result}" === "offline" && owners.has("5050")) throw Error("provider offline");
@@ -488,6 +489,10 @@ test.each(["throw", "reject", "pending", "timeout", "failed", "missing", "malfor
                 events.push(id);
                 const result = id === "5051" ? "stopped" : "${result}";
                 entered.resolve();
+                if (result === "late") return receipt.promise.then(() => {
+                  if (owners.get(id) === handle) owners.delete(id);
+                  return { stopped: true };
+                });
                 if (result === "pending" || result === "timeout") return new Promise(() => {});
                 if (result === "unconfirmed-stop") return { stopped: true, unconfirmed: true };
                 if (result === "unconfirmed-closed") return { error: "closed", unconfirmed: true };
@@ -516,34 +521,37 @@ test.each(["throw", "reject", "pending", "timeout", "failed", "missing", "malfor
       const old = await retain();
       await old.tcp.open();
       expect(await old.udp.open()).toEqual({ id: "5050" });
-      if (result === "pending") expect(await old.udp.open("5051")).toEqual({ id: "5051" });
-      const stops = result === "pending" ? ["5050", "5051"] : ["5050"];
-      if (result === "timeout") vi.useFakeTimers();
+      const withdraw = result === "pending" || result === "late";
+      if (withdraw) expect(await old.udp.open("5051")).toEqual({ id: "5051" });
+      const stops = withdraw ? ["5050", "5051"] : ["5050"];
+      if (withdraw || result === "timeout") vi.useFakeTimers();
       const stop = old.udp.stop("5050");
       if (result === "closed" || result === "stopped" || result === "offline") {
         expect(await stop).toEqual(result === "closed" ? { error: "closed" } : { stopped: true });
         expect(await old.tcp.write("peer")).toEqual({ written: 1 });
         expect(local.events).toEqual(["5050"]);
       } else {
-        if (result === "pending") {
-          await local.entered.promise;
-          // Completing another Stop must leave the first one's withdrawal handler intact.
+        const failed = expect(stop).rejects.toThrow();
+        if (withdraw || result === "timeout") await local.entered.promise;
+        if (withdraw) {
+          // A second successful Stop must not clear the first one's deadline.
           expect(await old.udp.stop("5051")).toEqual({ stopped: true });
-          expect(local.events).toEqual(stops);
+          await vi.advanceTimersByTimeAsync(1000);
           local.ports.shift();
           await host.health();
           local.ports.unshift("udp");
+          await failed;
+          expect(await old.tcp.write("peer")).toEqual({ written: 1 });
+          if (result === "late") local.receipt.resolve();
         }
-        const failed = expect(stop).rejects.toThrow();
-        if (result === "timeout") {
-          await local.entered.promise;
-          await vi.advanceTimersByTimeAsync(1999);
+        if (withdraw || result === "timeout") {
+          await vi.advanceTimersByTimeAsync(withdraw ? 999 : 1999);
           expect(local.events).toEqual(stops);
           await vi.advanceTimersByTimeAsync(1);
-          expect(local.events).toEqual([...stops, "close"]);
         }
-        await failed;
-        expect(local.events).toEqual([...stops, "close"]);
+        if (!withdraw) await failed;
+        if (result === "late") expect(await old.tcp.write("peer")).toEqual({ written: 1 });
+        expect(local.events).toEqual(result === "late" ? stops : [...stops, "close"]);
       }
       local.ports.shift();
       await host.health();
