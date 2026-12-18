@@ -147,13 +147,18 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
       await gadget.close();
     };
     const dispose = () => void close().catch(() => {});
+    const cleanupDeadline = () => {
+      const timer = setTimeout(dispose, 2000).unref();
+      const clear = () => clearTimeout(timer);
+      lifetime.signal.addEventListener("abort", clear, { once: true });
+      return () => {
+        lifetime.signal.removeEventListener("abort", clear);
+        clear();
+      };
+    };
     // Once Stop is dispatched, only the owning handle can safely clean up
     // an unconfirmed release. Retrying the ID could stop a newer stream.
-    const release = async (call: () => unknown, access?: AbortSignal) => {
-      // A caller timing out does not release the local resource.
-      const timer = lifetime.signal.aborted ? undefined : setTimeout(dispose, 2000).unref();
-      const clear = () => clearTimeout(timer);
-      if (timer) lifetime.signal.addEventListener("abort", clear, { once: true });
+    const release = async (call: () => unknown, access?: AbortSignal, clear = cleanupDeadline()) => {
       let confirmed = false;
       // Stops on one port share a signal. Each must remove only its own listener.
       const interrupted = () => dispose();
@@ -163,21 +168,44 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
         confirmed = completed("stop", reply);
         return reply;
       } finally {
-        if (timer) {
-          lifetime.signal.removeEventListener("abort", clear);
-          clear();
-        }
+        clear();
         access?.removeEventListener("abort", interrupted);
         if (!confirmed) dispose();
       }
     };
-    const track = (key: string, id: string, access: AbortSignal) => {
-      const port = methods[key] as { stop(id: string): StreamReply | Promise<StreamReply> };
-      const stop = () => void release(() => port.stop(id)).catch(() => {});
-      if (access.aborted) return stop(); // Open completed after withdrawal.
-      const open = streams.get(key) ?? new Map<unknown, () => void>();
-      open.set(id, stop);
-      streams.set(key, open);
+    const open = async (key: string, call: () => unknown, access: AbortSignal) => {
+      // A provider may already own the bind before it returns its ID.
+      // Withdrawal starts one deadline for both the ID and the Stop receipt.
+      let clear: (() => void) | undefined;
+      const withdrawn = () => {
+        if (!lifetime.signal.aborted) clear = cleanupDeadline();
+      };
+      access.addEventListener("abort", withdrawn, { once: true });
+      try {
+        const reply = await call() as StreamReply | undefined;
+        if (lifetime.signal.aborted) return reply;
+        const id = reply?.id;
+        if (typeof id === "string" && id && reply.error === undefined) {
+          const port = methods[key] as { stop(id: string): unknown };
+          const stop = () => void release(() => port.stop(id), undefined, clear).catch(() => {});
+          if (clear) stop();
+          else {
+            const resources = streams.get(key) ?? new Map<unknown, () => void>();
+            resources.set(id, stop);
+            streams.set(key, resources);
+          }
+        } else if (clear) {
+          // Only a definite refusal guarantees there is nothing to release.
+          if (id === undefined && typeof reply?.error === "string" && reply.error && !reply.unconfirmed) clear();
+          else dispose();
+        }
+        return reply;
+      } catch (error) {
+        if (clear) dispose();
+        throw error;
+      } finally {
+        access.removeEventListener("abort", withdrawn);
+      }
     };
     const revokePort = (key: Port) => {
       const controller = allowed.get(key);
@@ -243,10 +271,9 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
           active();
           const resources = method === "finish" || method === "read" ? streams.get(key) : undefined;
           const current = resources?.get(id);
-          const answer = await call() as StreamReply | undefined;
-          if ((method === "open" || method === "listen") && streamCalls[key] &&
-              typeof answer?.id === "string" && answer.id && !answer.error)
-            track(key, answer.id, access);
+          const answer = (method === "open" || method === "listen") && streamCalls[key]
+            ? await open(key, call, access)
+            : await call() as StreamReply | undefined;
           // A final reply from a previous use of this ID cannot retire its successor.
           if (current && completed(method, answer) && resources?.get(id) === current)
             resources.delete(id);

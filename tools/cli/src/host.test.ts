@@ -268,7 +268,7 @@ test("dropping a local port cancels its pending calls and preserves other ports"
   }
 });
 
-test("UDP withdrawal frees the local bind, including a late open, without interrupting TCP", async () => {
+test.each(["open", "late Stop", "Stop"])("UDP withdrawal frees the local bind even with a stalled %s", async (stall) => {
   const dir = mkdtempSync(join(tmpdir(), "computer-"));
   const path = join(dir, "bind.mjs");
   try {
@@ -278,9 +278,8 @@ test("UDP withdrawal frees the local bind, including a late open, without interr
       export const stops = [];
       export const stalled = [];
       export const closed = [];
-      export const late = Promise.withResolvers();
+      export const delayed = new Map();
       export const waiting = Promise.withResolvers();
-      export const opening = Promise.withResolvers();
       const health = () => ({ mounted: true, capabilities: ports });
       export default () => ({ health, retain: () => ({ gadget: {
         health, close() { closed.push("close"); bound.clear(); },
@@ -289,7 +288,8 @@ test("UDP withdrawal frees the local bind, including a late open, without interr
           async open(id) {
             if (bound.has(id)) return { error:"busy" };
             bound.add(id);
-            if (id === "late") { opening.resolve(); await late.promise; }
+            const gate = delayed.get(id);
+            if (gate) { delayed.delete(id); gate.entered.resolve(); await gate.reply.promise; }
             return {id};
           },
           receive() { waiting.resolve(); return new Promise(() => {}); },
@@ -311,14 +311,20 @@ test("UDP withdrawal frees the local bind, including a late open, without interr
       tcp: { open(): Promise<unknown>; write(id: string): Promise<unknown> };
       udp: { open(id: string): Promise<unknown>; stop(id: string): Promise<unknown>; receive(id: string): Promise<unknown> };
     };
+    const delay = (id: string) => {
+      const gate = { entered: Promise.withResolvers<void>(), reply: Promise.withResolvers<void>() };
+      local.delayed.set(id, gate);
+      return gate;
+    };
     const old = await retain();
     await old.tcp.open();
     await old.udp.open("done");
     await old.udp.stop("done");
     await old.udp.open("peer");
     const read = expect(old.udp.receive("peer")).rejects.toThrow("closed");
+    const late = delay("late");
     const opening = expect(old.udp.open("late")).rejects.toThrow("closed");
-    await Promise.all([local.waiting.promise, local.opening.promise]);
+    await Promise.all([local.waiting.promise, late.entered.promise]);
     local.ports.pop();
     await host.health();
     await Promise.all([read, opening]);
@@ -326,18 +332,25 @@ test("UDP withdrawal frees the local bind, including a late open, without interr
     local.ports.push("udp");
     await expect(old.udp.open("peer")).rejects.toThrow();
     const fresh = await retain();
-    expect(await fresh.udp.open("peer")).toEqual({ id: "peer" });
-    local.late.resolve();
+    const gate = stall === "Stop" ? undefined : delay("peer");
+    const bind = fresh.udp.open("peer");
+    if (gate) await gate.entered.promise;
+    else expect(await bind).toEqual({ id: "peer" });
+    late.reply.resolve();
     await vi.waitFor(() => expect(local.stops).toEqual(["done", "peer", "late"]));
     expect([...local.bound]).toEqual(["peer"]);
     expect(await old.tcp.write("peer")).toEqual({ written: 1 });
     // A later withdrawal stalls on the reused bind. Only its owner must close.
     vi.useFakeTimers();
     const stuck = Promise.withResolvers();
-    local.stalled.push(stuck.promise);
+    if (stall !== "open") local.stalled.push(stuck.promise);
+    const withdrawn = gate && expect(bind).rejects.toThrow("closed");
     local.ports.pop();
     await host.health();
-    await vi.advanceTimersByTimeAsync(1999);
+    await withdrawn;
+    await vi.advanceTimersByTimeAsync(1500);
+    if (stall === "late Stop") gate!.reply.resolve();
+    await vi.advanceTimersByTimeAsync(499);
     expect(local.closed).toEqual([]);
     expect(await fresh.tcp.write("peer")).toEqual({ written: 1 });
     await vi.advanceTimersByTimeAsync(1);
@@ -346,6 +359,7 @@ test("UDP withdrawal frees the local bind, including a late open, without interr
     local.ports.push("udp");
     const next = await retain();
     expect(await next.udp.open("peer")).toEqual({ id: "peer" });
+    gate?.reply.resolve();
     stuck.resolve({ stopped: true });
     await vi.advanceTimersByTimeAsync(2000);
     expect(local.closed).toEqual(["close"]);
@@ -356,7 +370,9 @@ test("UDP withdrawal frees the local bind, including a late open, without interr
     expect(vi.getTimerCount()).toBe(1);
     await next.close();
     expect(vi.getTimerCount()).toBe(0);
-    expect(local.stops).toEqual(["done", "peer", "late", "peer", "peer"]);
+    expect(local.stops).toEqual(stall === "open"
+      ? ["done", "peer", "late", "peer"]
+      : ["done", "peer", "late", "peer", "peer"]);
     computer.revoke?.();
   } finally {
     vi.useRealTimers();
