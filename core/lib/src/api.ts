@@ -1185,7 +1185,12 @@ export interface IterateContextApi {
        * The lowercase kind (1–32 characters, e.g. "custom") identifies the provider for discovery. */
       gadget?: string;
     },
-  ): Promise<{ [Symbol.dispose](): void; lendEnded(): Promise<string> }>;
+  ): Promise<{
+    [Symbol.dispose](): void;
+    lendEnded(): Promise<string>;
+    /** Public registration ID of this gadget lend, matching its lend-connected event. */
+    readonly gadgetRegistration?: string;
+  }>;
   /** The raw function receives (itx, origin) when the caller supplies provenance.
    *  Origin and environment are caller data, never proof of identity. */
   run(script: string, options?: Omit<RunRequested, "code">): Promise<unknown>;

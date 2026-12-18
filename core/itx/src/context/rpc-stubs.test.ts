@@ -247,6 +247,7 @@ test("only the lending session stamps the public registration of the exact gadge
   expect((await claim(old))?.registration).toBeUndefined();
   const a = await lend(old);
   const first = registrations.get(key)!;
+  expect(a.gadgetRegistration).toBe(first.registration);
   const delayed = await claim(old);
   expect(delayed?.registration).toBe(first.registration);
   expect(JSON.stringify(delayed)).not.toContain(first.pager);
@@ -257,6 +258,8 @@ test("only the lending session stamps the public registration of the exact gadge
   expect(askerOf({ principal: null, onBehalfOf: delayed }, "forwarded", path)?.registration).toBeUndefined();
   const b = await lend(fresh);
   const second = registrations.get(key)!;
+  expect(b.gadgetRegistration).toBe(second.registration);
+  expect(a.gadgetRegistration).toBe(first.registration);
   expect(delayed?.registration).not.toBe(second.registration);
   expect((await claim(old))?.registration).toBeUndefined();
   a[Symbol.dispose]();

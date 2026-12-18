@@ -84,10 +84,15 @@ type WaitUntil = (p: Promise<unknown>) => void;
 class RewriteRuleHandleRpcTarget extends RpcTarget {
   readonly #undo: () => void;
   readonly #lendEnded: Promise<string> | null;
-  constructor(undo: () => void, lendEnded: Promise<string> | null = null) {
+  readonly #gadgetRegistration: string | undefined;
+  constructor(undo: () => void, lendEnded: Promise<string> | null = null, gadgetRegistration?: string) {
     super();
     this.#undo = undo;
     this.#lendEnded = lendEnded;
+    this.#gadgetRegistration = gadgetRegistration;
+  }
+  get gadgetRegistration() {
+    return this.#gadgetRegistration;
   }
   lendEnded(): Promise<string> {
     if (!this.#lendEnded)
@@ -479,7 +484,9 @@ export class IterateContextRpcTarget extends RpcTarget {
       gadget,
     );
     const lease = this.#sessionTeardown.add(sessionTeardownKey, pager);
-    return new RewriteRuleHandleRpcTarget(() => lease.dispose(), pager.lendEnded);
+    return new RewriteRuleHandleRpcTarget(
+      () => lease.dispose(), pager.lendEnded, pager.gadgetRegistration,
+    );
   }
 
   async subscribe(input: {
