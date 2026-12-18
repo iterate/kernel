@@ -260,6 +260,13 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
       active();
       const target = rpcTargetOf(methods, async (key, call, method, args) => {
         if (key === "close") return close();
+        // A retained admission check shares the selected port's lifetime.
+        // Whole-handle health still reports whichever siblings remain.
+        if (key === "health" && args.length) {
+          const selected = typeof args[0] === "string" && calls.get(args[0]);
+          if (!selected) throw Error("Computer capability revoked");
+          return untilStopped(selected.access, health, "Computer capability revoked");
+        }
         const port = calls.get(key);
         const access = port?.access ?? lifetime.signal;
         const stream = streamCalls[key]?.includes(method);

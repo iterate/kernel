@@ -656,6 +656,7 @@ test.each(["open", "signal", "provider"] as const)(
       const host = computer.target;
       if (!("retain" in host)) throw Error("Missing local provider");
       const retain = async () => (await host.retain({ ports: ["tcp", "reading"] })).gadget as unknown as {
+        health(key?: string): Promise<{ capabilities: string[] }>;
         reading(): Promise<number>;
         tcp: { open(): Promise<unknown>; read(): Promise<unknown>; write(block?: boolean): Promise<unknown> };
       };
@@ -673,6 +674,10 @@ test.each(["open", "signal", "provider"] as const)(
       expect(await Promise.race([stopped, new Promise(resolve => setTimeout(resolve, 100))])).toBe("closed");
       expect(await inFlight).toBe("closed");
       fixture.selected.unshift("tcp");
+      await expect(old.health("tcp")).rejects.toThrow();
+      await expect(old.health("udp")).rejects.toThrow();
+      expect((await old.health("reading")).capabilities).toEqual(["reading"]);
+      expect((await old.health()).capabilities).toEqual(["reading"]);
       await expect(old.tcp.open()).rejects.toThrow();
       await expect(old.tcp.write()).resolves.toEqual({ error: "closed" });
       expect(fixture.events.filter((event: string) => event === "write")).toHaveLength(2);
