@@ -255,7 +255,7 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
       }
       // Admission requires every requested port. After delivery each has its own lifetime.
       const admission = AbortSignal.any(Array.from(calls.values(), port => port.access));
-      await untilStopped(admission, health, "Computer capability revoked");
+      const status = await untilStopped(admission, health, "Computer capability revoked");
       if (allowed.size !== ports.length) throw Error("Computer capability revoked");
       active();
       const target = rpcTargetOf(methods, async (key, call, method, args) => {
@@ -288,7 +288,7 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
         });
       });
       Object.defineProperty(target, Symbol.dispose, { value: dispose });
-      return { gadget: target };
+      return { gadget: target, status };
     } catch (error) {
       dispose();
       throw error;
@@ -299,7 +299,9 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
       return {
         description: "Connected Iterate CLI daemon. Use health() to see locally granted capabilities.",
         typescript: `type Provider = import("@repos/gadgets/api/gadget.mjs").CustomProvider;
+type Grant = Extract<Awaited<ReturnType<Provider["retain"]>>, { gadget: unknown }>;
 interface Actor extends Provider {
+  retain(request: Parameters<Provider["retain"]>[0]): Promise<(Grant & { status: Awaited<ReturnType<Actor["health"]>> }) | { error: "closed" }>;
   describe(): Promise<{ description: string; typescript: string }>;
   health(): Promise<import("@repos/gadgets/api/gadget.mjs").GadgetStatus & { board: "cli"; mounted: true; platform: string }>;
 }`,

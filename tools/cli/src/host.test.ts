@@ -210,10 +210,11 @@ test("selected ports project safe limits, stream without polling, and stop toget
       udp: { receive(): Promise<unknown> };
       close(): Promise<void>;
     };
-    expect(await handle.health()).toEqual({
+    expect(reply.status).toEqual({
       board: "cli", platform: process.platform, mounted: true,
       capabilities: ["udp", "reading"], udp: { maxBytes: 500, maxSockets: 2 },
     });
+    expect(await handle.health()).toEqual(reply.status);
     expect(fixture.events).toContainEqual(["udp", "reading"]);
     fixture.events.length = 0;
     expect(await handle.reading()).toEqual({ value: 4 });
