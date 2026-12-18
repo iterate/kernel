@@ -268,6 +268,65 @@ test("dropping a local port cancels its pending calls and preserves other ports"
   }
 });
 
+test("only a definite refusal leaves the opening selection usable without an ID", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "computer-"));
+  const path = join(dir, "open.mjs");
+  try {
+    writeFileSync(path, `
+      export const events = [];
+      const health = () => ({ mounted: true, capabilities: ["udp"] });
+      let owner;
+      export default () => ({ health, retain() {
+        const gadget = {
+          health,
+          close() {
+            events.push("close");
+            if (owner === gadget) owner = undefined;
+          },
+          udp: {
+            open(mode) {
+              if (owner) return { error: "busy" };
+              owner = gadget;
+              if (mode === "throw") throw Error("lost reply");
+              if (mode === "missing") return;
+              if (mode === "conflict") return { id: "local", error: "failed" };
+              if (mode === "uncertain") return { id: "local", unconfirmed: true };
+              return { id: "local" };
+            },
+            stop() { events.push("stop"); }
+          }
+        };
+        return { gadget };
+      }});
+    `);
+    const { events } = await import(pathToFileURL(path).href);
+    const computer = createComputer("iterate.example", path);
+    const host = computer.target;
+    if (!("retain" in host)) throw Error("Missing local provider");
+    const retain = async () => (await host.retain({ ports: ["udp"] })).gadget as unknown as {
+      udp: { open(mode?: string): Promise<unknown> };
+      close(): Promise<void>;
+    };
+    const other = await retain();
+    for (const mode of ["throw", "missing", "conflict", "uncertain"]) {
+      const failed = await retain();
+      await expect(failed.udp.open(mode)).rejects.toThrow();
+      expect(events).toEqual(["close"]);
+      await failed.close();
+      const fresh = await retain();
+      expect(await fresh.udp.open()).toEqual({ id: "local" });
+      expect(await other.udp.open()).toEqual({ error: "busy" });
+      expect(events).toEqual(["close"]);
+      await fresh.close();
+      events.length = 0;
+    }
+    expect(await other.udp.open()).toEqual({ id: "local" });
+    computer.revoke?.();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test.each(["open", "late Stop", "Stop"])("UDP withdrawal frees the local bind even with a stalled %s", async (stall) => {
   const dir = mkdtempSync(join(tmpdir(), "computer-"));
   const path = join(dir, "bind.mjs");

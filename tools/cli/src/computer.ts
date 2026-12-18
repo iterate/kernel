@@ -185,23 +185,24 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
         const reply = await call() as StreamReply | undefined;
         if (lifetime.signal.aborted) return reply;
         const id = reply?.id;
-        if (typeof id === "string" && id && reply.error === undefined) {
-          const port = methods[key] as { stop(id: string): unknown };
-          const stop = () => void release(() => port.stop(id), undefined, clear).catch(() => {});
-          if (clear) stop();
-          else {
-            const resources = streams.get(key) ?? new Map<unknown, () => void>();
-            resources.set(id, stop);
-            streams.set(key, resources);
-          }
-        } else if (clear) {
-          // Only a definite refusal guarantees there is nothing to release.
-          if (id === undefined && typeof reply?.error === "string" && reply.error && !reply.unconfirmed) clear();
-          else dispose();
+        if (id === undefined && typeof reply?.error === "string" && reply.error && !reply.unconfirmed) {
+          clear?.();
+          return reply;
+        }
+        if (!reply || typeof id !== "string" || !id || reply.error !== undefined || reply.unconfirmed)
+          throw Error("Unconfirmed computer stream open");
+        const port = methods[key] as { stop(id: string): unknown };
+        const stop = () => void release(() => port.stop(id), undefined, clear).catch(() => {});
+        if (clear) stop();
+        else {
+          const resources = streams.get(key) ?? new Map<unknown, () => void>();
+          resources.set(id, stop);
+          streams.set(key, resources);
         }
         return reply;
       } catch (error) {
-        if (clear) dispose();
+        // Even before withdrawal, an uncertain bind has no safe ID to stop.
+        dispose();
         throw error;
       } finally {
         access.removeEventListener("abort", withdrawn);
