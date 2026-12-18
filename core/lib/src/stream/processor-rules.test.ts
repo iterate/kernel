@@ -17,7 +17,7 @@ import {
   type ProcessEventArgs,
   type ReduceArgs,
 } from "./processor.ts";
-import { memoryStorage, memoryStream, settle } from "./test-support.ts";
+import { committedEvent, memoryStorage, memoryStream, settle } from "./test-support.ts";
 
 // ── rule 2 — per-event barrier under slow blockers ──
 
@@ -314,6 +314,32 @@ test("rule 5: no consumable event at all → exactly one eventless caughtUp pass
   const committed = commit(mem, { type: "noise" }, { type: "noise" });
   await p.processEventBatch(committed, { after: 0, through: 2 });
   expect(deliveries).toEqual([{ offset: null, caughtUp: true }]);
+});
+
+test("version rebuild crosses empty filtered pages and stops at the old checkpoint", async () => {
+  const mem = memoryStream();
+  const storage = memoryStorage();
+  const effects: string[] = [];
+  storage.write("vbump", { reducerVersion: "1", reducedThroughOffset: 52_000 }, { n: 99 }, true);
+  const reads: unknown[] = [];
+  mem.stream.read = async (after, _, options) => {
+    reads.push([after, options?.types]);
+    if (!after) return { events: [committedEvent(1, "noise")], scannedThroughOffset: 1, atHead: false };
+    if (after === 1) return { events: [], scannedThroughOffset: 50_000, atHead: false };
+    if (after === 50_000) {
+      expect(storage.read("vbump#rereduce")?.reducedThroughOffset).toBe(50_000);
+    }
+    const events = [committedEvent(52_000, "e"), committedEvent(52_001, "e")];
+    return { events: events.filter((e) => e.offset > after), scannedThroughOffset: 52_001, atHead: true };
+  };
+  const engine = makeVersioned(mem, storage, "2", effects);
+  await engine.catchUpFromLog();
+  expect(reads.slice(0, 4)).toEqual([
+    [0, undefined], [1, ["e"]], [50_000, ["e"]], [52_000, undefined],
+  ]);
+  expect(effects).toEqual(["effect 52001"]);
+  expect(storage.read("vbump#rereduce")).toBeUndefined();
+  expect(storage.read("vbump")?.state).toEqual({ n: 2 });
 });
 
 test("version bump: a push in flight on a bumped incarnation keeps the NEW event's processEvent", async () => {

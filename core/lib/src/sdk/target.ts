@@ -208,9 +208,9 @@ function createProcessorEngine<State, Scope extends ProcessorScope>(
         using itx = host.getItx();
         return (await itx.append(...events)) as StreamEvent[];
       },
-      read: async (after, limit) => {
+      read: async (after, limit, options) => {
         using itx = host.getItx();
-        return (await itx.readEvents(after, limit)) as StreamPage;
+        return (await itx.readEvents(after, limit, options)) as StreamPage;
       },
       claim: async (at) => {
         using itx = host.getItx();

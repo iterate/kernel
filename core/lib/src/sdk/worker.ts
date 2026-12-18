@@ -3,6 +3,7 @@ import type {
   InstalledAppRoots,
   IterateContextApi,
   IterateContextApiWith,
+  ReadEventsOptions,
 } from "../api.ts";
 import type { StreamEvent, StreamEventInput } from "../stream/processor.ts";
 import type { Person, Principal } from "../principal.ts";
@@ -92,7 +93,7 @@ export type ItxEntrypointService = {
 };
 export type ProcessorScope = {
   append(...events: StreamEventInput[]): Promise<unknown>;
-  readEvents(afterOffset?: number, limit?: number): Promise<unknown>;
+  readEvents(afterOffset?: number, limit?: number, options?: ReadEventsOptions): Promise<unknown>;
   processors: { claim(name: string, at: number | null): Promise<unknown> };
   cd(path: string): { append(...events: StreamEventInput[]): Promise<unknown> };
 };

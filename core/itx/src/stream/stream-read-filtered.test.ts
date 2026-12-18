@@ -45,6 +45,17 @@ function freshStream() {
   return { db, stream };
 }
 
+test("filtered replay uses the same JSON semantics as ordinary reads", () => {
+  const { db, stream } = freshStream();
+  stream.append({ type: "voice" });
+  const update = db.prepare("UPDATE events SET body = ? WHERE offset = 1");
+  update.run('{"type":"voice","payload":' + "[".repeat(1100) + "0" + "]".repeat(1100) + "}");
+  expect(stream.read(0, 1, { types: ["voice"] }).events.map((e) => e.offset)).toEqual([1]);
+  expect(stream.read(0, 1, { types: ["other"] }).events).toEqual([]);
+  update.run("{");
+  expect(() => stream.read(0, 1, { types: ["voice"] })).toThrow(/not JSON/);
+});
+
 test("forward filtered read matches exact types, counts matches against limit, and reports scannedThroughOffset", () => {
   const { stream } = freshStream();
   const entries: { type: string; payload: Record<string, unknown> }[] = [

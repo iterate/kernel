@@ -1,4 +1,5 @@
 import type { SqlStorageValue } from "@cloudflare/workers-types";
+import type { ReadEventsOptions } from "../api.ts";
 import {
   applyPatch,
   codedError,
@@ -22,6 +23,7 @@ export type ProcessorStream = {
   read(
     afterOffset?: number,
     limit?: number,
+    options?: Pick<ReadEventsOptions, "types">,
   ): Promise<{ events: StreamEvent[]; scannedThroughOffset: number; atHead: boolean }>;
   claim(at: number | null): Promise<unknown>;
 };
@@ -296,8 +298,19 @@ export class ProcessorEngine<State> {
         : undefined;
     let state = resumed ? resumed.state : this.#contract.initialState();
     let reducedThroughOffset = resumed ? resumed.offset : 0;
+    const types = this.#contract.consumes;
+    const canFilter =
+      Array.isArray(types) &&
+      types.length > 0 &&
+      types.length <= 200 &&
+      types.every((t) => typeof t === "string" && t !== "*" && t.length > 0 && t.length <= 200);
+    // Start with the ordinary read. SQL filtering costs more on dense histories.
+    // Use it only on sparse rebuilds and resample when a filtered page fills up.
+    let sparse = false;
+    let savedThrough = reducedThroughOffset;
     for (let pages = 1; reducedThroughOffset < target; pages++) {
-      const page = await this.#stream.read(reducedThroughOffset, 500);
+      const filtered: boolean = canFilter && sparse && target - reducedThroughOffset > 500;
+      const page = await this.#stream.read(reducedThroughOffset, 500, filtered ? { types } : undefined);
       const run: StreamEvent[] = [];
       for (const event of page.events)
         if (event.offset <= target && reducesEvent(this.#contract.consumes, event)) {
@@ -305,9 +318,15 @@ export class ProcessorEngine<State> {
           if (normalized) run.push(normalized);
         }
       state = this.#reduceRunOrKeep(run, state);
+      sparse = filtered ? page.events.length < 500 : run.length * 4 < page.events.length;
       if (page.scannedThroughOffset <= reducedThroughOffset) break;
       reducedThroughOffset = Math.min(page.scannedThroughOffset, target);
-      if (pages % REREDUCE_PROGRESS_PAGES === 0 && reducedThroughOffset < target) {
+      if (
+        reducedThroughOffset < target &&
+        (pages >= REREDUCE_PROGRESS_PAGES || reducedThroughOffset - savedThrough >= 50_000)
+      ) {
+        savedThrough = reducedThroughOffset;
+        pages = 0;
         this.#storage.write(
           progressSlug,
           { reducerVersion: version, reducedThroughOffset },

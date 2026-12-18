@@ -41,8 +41,8 @@ const utf8Bytes = (text: string): number => textEncoder.encode(text).byteLength;
 
 const FILTERED_EVENT_COLUMNS = `offset,
   CASE
-    WHEN body = '' THEN ''
-    WHEN json_valid(body) AND json_extract(body, '$.type') IN (SELECT value FROM json_each(?)) THEN body
+    WHEN body = '' OR NOT json_valid(body) THEN ''
+    WHEN json_extract(body, '$.type') IN (SELECT value FROM json_each(?)) THEN body
     ELSE NULL
   END AS body,
   length(CAST(body AS BLOB)) AS body_bytes`;
@@ -1293,15 +1293,16 @@ class StreamStorage {
         const offset = Number(row.offset);
         let matchedBody: string | null = row.body === null ? null : String(row.body);
         if (matchedBody === "") {
-          const full = this.#reassembleBody(offset, "");
-          scannedBytes += full.length;
-          let type: unknown;
+          // SQLite may reject valid deeply nested JSON. Use the ordinary reader
+          // for these rows and chunked bodies, including its unreadable-event error.
+          const full = this.#readEventPage(offset - 1, 1, READ_PAGE_BUDGET_BYTES).rows[0]!.body;
+          scannedBytes += utf8Bytes(full);
           try {
-            type = (JSON.parse(full) as { type?: unknown }).type;
+            const type = (JSON.parse(full) as { type?: unknown }).type;
+            matchedBody = typeof type === "string" && typeSet.has(type) ? full : null;
           } catch {
-            type = undefined;
+            matchedBody = full;
           }
-          matchedBody = typeof type === "string" && typeSet.has(type) ? full : null;
         } else {
           scannedBytes += Number(row.body_bytes);
         }
