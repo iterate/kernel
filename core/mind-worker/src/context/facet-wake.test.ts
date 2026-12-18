@@ -197,7 +197,7 @@ export class Host extends DurableObject {
   }
   async run(loader) {
     this.otherPath = loader.startsWith("hosted-");
-    const named = loader === "published" || loader === "hosted-published";
+    const named = loader === "published" || loader === "hosted-published" || loader === "hosted-prior-published";
     const updating = loader.startsWith("live-");
     this.session = loader === "live-pinned";
     const keyed = version => ({
@@ -233,10 +233,15 @@ export class Host extends DurableObject {
         first.callFacetAsPlatform(handle,[["read"]]).catch(e=>e.code??"rejected")));
       return {readMs: Date.now() - start, reads, pinned, productions: this.startCalls ?? 0};
     }
+    const agent = loader.startsWith("hosted-prior-") ? {
+      source: ["itx", ["cd", "/"], "repos", ["get", "/repos/stdlib"],
+        ["modules", { dir: "agent", commitOid: "b".repeat(40) }]],
+      cacheKey: "agent:" + "a".repeat(24), mainModule: "facets.ts",
+    } : published;
     if (this.otherPath) this.subscriptions = { agent: {
       target: ["itx","facets",["get","agent"],"processEventBatch"],
       consumes: ["events.iterate.com/agent/context-added"],
-      hostedFacet: { ...published, name:"agent", className:"AgentFacet" },
+      hostedFacet: { ...agent, name:"agent", className:"AgentFacet" },
     } };
     this.ctx.storage.kv.put("facet:app", named ? published : keyed(2));
     const identityAtPublication = named && await moduleIdentityOf(this.files(this.code(2)), "worker.js", "test");
@@ -288,6 +293,8 @@ test.each([
   "published",
   "hosted-keyed",
   "hosted-published",
+  "hosted-prior-keyed",
+  "hosted-prior-published",
   "siblings-wake",
   "siblings-live",
   "siblings-peer-live",

@@ -148,6 +148,22 @@ function rootBirthSource(memo: FacetSpec): boolean {
     jsonEqual(memo.source.slice(0, 3), published)
   );
 }
+
+function pinnedAgentSource(source: unknown): boolean {
+  const commitOid: unknown = Array.isArray(source) && source[4]?.[1]?.commitOid;
+  return (
+    typeof commitOid === "string" &&
+    /^[a-f0-9]{40}$/.test(commitOid) &&
+    jsonEqual(source, [
+      "itx",
+      ["cd", "/"],
+      "repos",
+      ["get", "/repos/stdlib"],
+      ["modules", { dir: "agent", commitOid }],
+    ])
+  );
+}
+
 const KEPT_MODULES_MAX_BYTES = 1_800_000;
 type FacetClaim = { at: number; cause?: Cause };
 
@@ -718,14 +734,35 @@ export class FacetHost {
     const row = state.subscriptions.agent;
     if (state.paused || !row || row.halted || !row.hostedFacet) return false;
     const facet = row.hostedFacet;
-    return !!(
-      facet.name === "agent" &&
-      facet.className === "AgentFacet" &&
-      facet.mainModule &&
-      !facet.cacheKey &&
-      jsonEqual(facet.source, ["itx", ["cd", "/"], "config"]) &&
-      row.consumes?.includes("events.iterate.com/agent/context-added") &&
-      directlyPushesFacet(state, row, "agent")
+    if (
+      facet.name !== "agent" ||
+      facet.className !== "AgentFacet" ||
+      !facet.mainModule ||
+      !row.consumes?.includes("events.iterate.com/agent/context-added") ||
+      !directlyPushesFacet(state, row, "agent")
+    )
+      return false;
+    if (!facet.cacheKey) return jsonEqual(facet.source, ["itx", ["cd", "/"], "config"]);
+    if (
+      facet.mainModule !== "facets.ts" ||
+      facet.shared ||
+      typeof facet.cacheKey !== "string" ||
+      !/^agent:[a-f0-9]{24}$/.test(facet.cacheKey)
+    )
+      return false;
+    if (facet.source !== undefined) return pinnedAgentSource(facet.source);
+
+    // Older checkpoints omitted the source. Never infer it from the key alone.
+    const memo =
+      this.#facetStartupMemoByName.get("agent") ??
+      this.#deps.ctx.storage.kv.get<FacetSpec>("facet:agent");
+    return (
+      !!memo &&
+      !memo.shared &&
+      memo.cacheKey === facet.cacheKey &&
+      memo.className === facet.className &&
+      memo.mainModule === facet.mainModule &&
+      pinnedAgentSource(memo.source)
     );
   }
 

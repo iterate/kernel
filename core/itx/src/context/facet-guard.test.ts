@@ -268,6 +268,45 @@ test("an installed agent protects its keyed production too, without opening on a
   expect(app.calls).toEqual(["ping guard", "produce", "open prepared"]);
 });
 
+const legacyAgent = {
+  className: "AgentFacet",
+  mainModule: "facets.ts",
+  cacheKey: "agent:" + "a".repeat(24),
+};
+const legacySource = [
+  "itx", ["cd", "/"], "repos", ["get", "/repos/stdlib"],
+  ["modules", { dir: "agent", commitOid: "b".repeat(40) }],
+];
+
+test("a checkpoint without a source can use the matching stored agent spec", async () => {
+  const app = setup(false, "/scratch/test");
+  app.subscriptions.agent = { ...installedAgent, hostedFacet: { name: "agent", ...legacyAgent } };
+  app.kv.set("facet:agent", { ...legacyAgent, source: legacySource });
+  await app.host.startFacetsTheLastIncarnationRan();
+  expect(app.calls).toEqual(["ping guard"]);
+  expect(await app.read()).toBe("prepared");
+  await app.host.resetUnclaimedLoadedFacets();
+  expect(app.calls.at(-1)).toBe("ping guard");
+});
+
+test.each([
+  { cacheKey: "agent:" + "c".repeat(24) },
+  { cacheKey: "custom", source: legacySource },
+  { source: ["itx", "custom"] },
+  { source: [...legacySource.slice(0, 4), ["modules", { dir: "agent" }]] },
+  { source: [...legacySource, "custom"] },
+  { mainModule: "different.ts" },
+])("an unrelated agent source cannot use the stored spec (%#)", async (changes) => {
+  const app = setup(false, "/scratch/test");
+  app.subscriptions.agent = {
+    ...installedAgent,
+    hostedFacet: { name: "agent", ...legacyAgent, ...changes },
+  };
+  app.kv.set("facet:agent", { ...legacyAgent, source: legacySource });
+  await app.host.startFacetsTheLastIncarnationRan();
+  expect(app.calls).toEqual(["open ordinary"]);
+});
+
 test.each([
   { target: ["itx", "facets", ["get", "agent"], "deliverEvent"] },
   { target: ["itx", "facets", ["get", "different"], "processEventBatch"] },
