@@ -288,7 +288,13 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
           const id = args[0];
           if (method === "stop" && streams.get(key)?.delete(id)) return release(call);
           if (!opening && key !== "health" && !(stream && port?.signalled)) {
-            await health();
+            try {
+              await health();
+            } catch (error) {
+              // No request was submitted. A lost reply from fetch itself stays uncertain.
+              if (key === "fetch" && !access.aborted) return { error: "unavailable" };
+              throw error;
+            }
             if (access.aborted) throw Error("Computer capability revoked");
           }
           active();

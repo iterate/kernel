@@ -321,6 +321,44 @@ test.each(["withdrawn", "failed", "invalid"])("%s health check refuses only the 
   }
 });
 
+test.each(["failed", "invalid"])("%s health refuses fetch before submission only", async mode => {
+  const dir = mkdtempSync(join(tmpdir(), "computer-"));
+  const path = join(dir, "fetch.mjs");
+  try {
+    writeFileSync(path, `
+      export let posts = 0;
+      const health = () => ({ mounted: true, capabilities: ["fetch", "reading"] });
+      let checks = 0;
+      export default () => ({ health, retain: () => ({ gadget: {
+        health() {
+          if (++checks !== 2) return health();
+          if ("${mode}" === "failed") throw Error("offline");
+          return { mounted: true };
+        },
+        fetch() { posts++; throw Error("offline"); },
+        reading: () => 7, close() {},
+      } }) });
+    `);
+    const fixture = await import(pathToFileURL(path).href);
+    const computer = createComputer("iterate.example", path);
+    if (!("retain" in computer.target)) throw Error("Missing local provider");
+    const { gadget } = await computer.target.retain({ ports: ["fetch", "reading"] });
+    const handle = gadget as unknown as {
+      fetch(url: string, init: { method: string }): Promise<unknown>;
+      reading(): Promise<number>;
+    };
+    const post = () => handle.fetch("https://test.example/", { method: "POST" });
+    await expect(post()).resolves.toEqual({ error: "unavailable" });
+    expect(fixture.posts).toBe(0);
+    await expect(post()).rejects.toThrow("offline");
+    expect(fixture.posts).toBe(1);
+    expect(await handle.reading()).toBe(7);
+    computer.revoke?.();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("only a definite refusal leaves the opening selection usable without an ID", async () => {
   const dir = mkdtempSync(join(tmpdir(), "computer-"));
   const path = join(dir, "open.mjs");
