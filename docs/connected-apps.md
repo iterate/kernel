@@ -64,21 +64,47 @@ A retry retains the original pair. A submitted comment names the document
 where it was made. These are hints about the request. If the person names a
 different target, follow that choice. Ask when the target is ambiguous.
 
-For an app offering `views()`, match the exact ID in the current result.
-Reacquire after navigation. If an ID disappeared, a similar title or even
-the same URL is insufficient to identify the replacement.
+Match the exact document `id` in the current `await app.views()` result.
+Reacquire after navigation. A web tab can reuse its app address on reload
+through session storage. Chrome’s numeric `tabId` persists across visits.
+Neither identifies the replacement document.
 
-| Host | What to expect |
-| --- | --- |
-| Signed-in web, cooperating public page, iOS named HTML | A module can return a live callback. The page owns the DOM. |
-| External website in an isolated iOS WebView | Bundled programs only. The document advertises its available tools. |
-| Shared Chrome tab | A script body returns a value. The numeric `tabId` persists across document visits. |
-| Mac or another endpoint | Inspect the object's own interface. Capabilities vary by device and local grants. |
+## Run a program
 
-Check `capabilities.program`, `result` and `tools` on the view. An ordinary
-cross-origin iframe without a cooperating page offers no document access.
-The same interface works whether a public page hosts a dock or a workspace
-hosts the page.
+Use the same document interface on web, iOS and Chrome. Given the verified
+entry’s `document` as `doc`, run `await doc.run("read")` or
+`await doc.run("screenshot")` to inspect it. `await doc.run("driver")`
+returns a live page driver. `await doc.run("tools")` lists available IDs
+such as `grid`, `pen` and `pick`. Start a listed tool with
+`await doc.run("grid")` and remove it with `await doc.stop("grid")`.
+
+```js
+using readHeading = await doc.run({
+  source: `export default (root, env, selector) => {
+    const heading = root.querySelector(selector)
+    return () => heading?.textContent
+  }`
+}, "h1")
+return await readHeading()
+```
+
+`doc.run({source, id}, ...args)` returns the module’s exact Cap’n Web result,
+including `undefined`, a function or another live reference. The ID is
+optional. Register one teardown function with `env.onCleanup(fn)` to keep a
+tool active. Repeating its ID replaces it. The caller can use `await doc.stop(id)`
+and the tool can call `env.onDone()`. Use `await env.page()` for the driver.
+A website’s Content Security Policy can block module imports. Transport
+limits still apply. An ordinary cross-origin iframe without a cooperating
+page offers no document access.
+
+A named `text/javascript` view mounts the same default export in a new root
+with its granted environment. Use `env.onCleanup(fn)` on every host. Set `metadata.tool: true` on
+the `view/set` declaration to run it on an existing document instead.
+In an owned context, `await env.origin()` supplies `{surface, fromApp?}` for
+anchored feedback. Submit the event with `await env.append({type, payload})`.
+A provider can also supply a Gadgets panel using `panel()` to return
+`{source, device}`. Gadgets calls the module with `(root, env, device)` and
+supplies `env.openContext` to open another view.
 
 For questions about recent activity, read a bounded slice of the relevant
 app context. The event prefix is `events.iterate.com/gadgets/`.
@@ -153,8 +179,9 @@ redial a dropped connection while the registration is still held.
 `ended(reason, error?)` on termination. A rejected `lendEnded()` reports
 `disconnected`. Supply `renew()` only if it is safe to register again on
 the same authenticated connection. The watcher invokes it once per lost
-registration. A failed renewal ends the watch. A later loss of the new
-registration is independent. Call the returned stop function to disarm the watcher and
+registration. Web and iOS can retry transient failures inside that callback.
+A failed renewal ends the watch. A later loss of the new registration is
+independent. Call the returned stop function to disarm the watcher and
 dispose its handle.
 
 For listed apps, the app context records `events.iterate.com/gadgets/lend-connected`
