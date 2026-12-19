@@ -1105,8 +1105,6 @@ export interface IterateContextApi {
   };
   rpcStubs: {
     get(rpcStubKey: string): InvokeHandle;
-    /** Active gadget registrations only. The kind is descriptive and confers no authority. */
-    gadgets(): Promise<{ name: string; gadget: string }[]>;
     /** Bind one registration from a platform lend-connected fact. A replacement
      *  ends this binding. A pager redial of the same registration keeps it. */
     bind(rpcStubKey: string, registration: string): Promise<Disposable & {

@@ -317,7 +317,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     const registration = crypto.randomUUID();
     const { principal, grant } = lenderStamp || {};
     this.ctx.storage.kv.put(record, { pager, registration, gadget, grant } satisfies GadgetRegistration);
-    return this.#sayLendFact(path, LEND_CONNECTED, {
+    return this.#sayLendFact(path, LEND_CONNECTED, gadget, {
       rpcStubKey,
       registration,
       gadget,
@@ -330,21 +330,26 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   #sayLendEnded(rpcStubKey: string, reason: LendEndReason): void {
     const path = gadgetOfLend(this.#durableObjectAddress.path, rpcStubKey);
     const record = `lend-gadget:${rpcStubKey}`;
-    if (!path || !this.ctx.storage.kv.get(record)) return;
+    const owner = this.ctx.storage.kv.get<GadgetRegistration>(record);
+    if (!path || !owner) return;
     this.ctx.storage.kv.delete(record);
-    this.#sayLendFact(path, LEND_ENDED, { rpcStubKey, reason });
+    this.#sayLendFact(path, LEND_ENDED, owner.gadget, { rpcStubKey, reason });
   }
 
   // Preserve order for one gadget without making a slow registration hold
   // up unrelated connections. The fresh pager waits for its own commit.
   readonly #lendFacts = new Map<string, Promise<boolean>>();
-  #sayLendFact(path: string, type: string, payload: Record<string, unknown>) {
+  #sayLendFact(path: string, type: string, kind: string, payload: Record<string, unknown>) {
     const origin = this.#durableObjectAddress.path;
+    const gadget = { kind, address: payload.rpcStubKey, online: type === LEND_CONNECTED };
     const previous = this.#lendFacts.get(path) ?? Promise.resolve(true);
     const said = previous
       .then(() =>
         this.#reach.contextOf(path).invoke(
-          ["itx", "builtins", ["append", { type, payload, source: { origin } }]],
+          ["itx", "builtins", ["append",
+            { type, payload, source: { origin } },
+            { type: CONTEXT_DESCRIBED_TYPE, payload: { metadata: { gadget } }, source: { origin } },
+          ]],
           [],
           { principal: null, platform: true },
         ),
@@ -1131,7 +1136,6 @@ export class IterateContextDurableObject extends DurableObject<Env> {
             .finally(() => this.#residency.pinCallEnded());
         });
       },
-      gadgets: async () => this.#rpcStubs.gadgets(),
       bind: async (key, registration, ...more: unknown[]) => {
         refuseMoreArguments("rpcStubs.bind(key, registration)", more);
         return this.#rpcStubs.bind(key, registration, this.#caller, this.#residency);

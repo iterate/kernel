@@ -426,30 +426,35 @@ test.each(["close", "replace", "drop", "dispose"])("binding wakes a blocked fact
   expect(disposed).toHaveBeenCalledOnce();
 });
 
-test("discovery lists committed live registrations, revoking only the binding whose rule changed", async () => {
-  const { bind, grants, upgrade, pagers, close, rpcStubs } = directory();
+test("only committed live registrations bind, revoking only the binding whose rule changed", async () => {
+  const { bind, grants, upgrade, pagers, close, registrations, rpcStubs } = directory();
   const key = "itx.example";
   const open = upgrade(key, false, undefined, "custom");
-  expect(rpcStubs.gadgets()).toEqual([]);
+  expect(() => bind(key)).toThrow("Registration unavailable");
   if (!("afterConnect" in open)) throw Error("missing registration wait");
-  await open.afterConnect();
-  expect(rpcStubs.gadgets()).toEqual([{ name: "example", gadget: "custom" }]);
+  expect(await open.afterConnect()).toHaveProperty("status", 101);
+  const registration = registrations.get(key)!.registration;
   using lease = bind(key);
+  const ended = vi.fn();
+  void lease.ended().then(ended);
   const waiting = lease.target.invoke([["retain"]]);
   grants.set("itx.other", "elsewhere");
   rpcStubs.endUnboundRegistrations();
-  expect(rpcStubs.gadgets()).toHaveLength(1);
+  await Promise.resolve();
+  expect(ended).not.toHaveBeenCalled();
+  bind(key, registration)[Symbol.dispose]();
   close(pagers[0]!, 1006);
   await expect(waiting).rejects.toThrow();
-  expect(rpcStubs.gadgets()).toEqual([]);
+  expect(() => bind(key, registration)).toThrow("Registration unavailable");
   expect(upgrade(key, true, undefined, "custom")).toHaveProperty("status", 101);
+  bind(key, registration)[Symbol.dispose]();
   const pending = lease.target.invoke([["retain"]]);
   grants.set(key, "another");
   rpcStubs.endUnboundRegistrations();
   await lease.ended();
   await expect(pending).rejects.toThrow("Registration ended");
-  expect(() => bind(key)).toThrow("Registration unavailable");
-  expect(rpcStubs.gadgets()).toEqual([]);
+  expect(registrations.has(key)).toBe(false);
+  expect(() => bind(key, registration)).toThrow("Registration unavailable");
   expect(upgrade(key, true, undefined, "custom")).toHaveProperty("status", 409);
   expect(upgrade("itx.other", false, undefined, "bad actor")).toHaveProperty("status", 400);
 });
@@ -499,12 +504,12 @@ test("a retained target streams without re-entering the directory or pinning eac
 
 
 test.each(["live", "dropped"])("a revoked %s gadget cannot revive when the same rule returns", async state => {
-  const { grants, upgrade, close, pagers, registrations, unsets, rpcStubs } = directory();
+  const { bind, grants, upgrade, close, pagers, registrations, unsets, rpcStubs } = directory();
   const key = "itx.example";
   const result = upgrade(key, false, undefined, "custom");
   if (!("afterConnect" in result)) throw Error("missing registration wait");
   await result.afterConnect();
-  const pager = registrations.get(key)!.pager;
+  const { pager, registration } = registrations.get(key)!;
   const socket = pagers[0]!;
   const shutdown = vi.spyOn(socket, "close");
   if (state === "dropped") close(socket, 1006);
@@ -514,7 +519,7 @@ test.each(["live", "dropped"])("a revoked %s gadget cannot revive when the same 
   grants.delete(key);
   expect(registrations.has(key)).toBe(false);
   expect(upgrade(key, true, pager, "custom")).toHaveProperty("status", 409);
-  expect(rpcStubs.gadgets()).toEqual([]);
+  expect(() => bind(key, registration)).toThrow("Registration unavailable");
   vi.advanceTimersByTime(RPC_STUB_PAGER_DROP_GRACE_MS);
   expect(unsets).toEqual([[key, "closed"]]);
 });

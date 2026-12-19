@@ -433,14 +433,6 @@ export class RpcStubDirectory {
       if (!this.#named(key, grant)) this.#endBindings(key);
   }
 
-  gadgets() {
-    return this.#rpcStubPagerRecords().flatMap(({ rpcStubKey, grant, gadget }) =>
-      gadget && this.#named(rpcStubKey, grant)
-        ? [{ name: rpcStubKey.slice("itx.".length), gadget }]
-        : [],
-    );
-  }
-
   // The target only serves this registration. Handles returned by a factory are
   // already real RPC stubs, so they need a single end signal, not a lookup per call.
   bind(
