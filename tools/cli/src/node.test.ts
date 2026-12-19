@@ -248,7 +248,7 @@ test.each([
     using client = await connectDaemon({ file });
     const status = async () => (await client.status()).lends;
     await vi.waitFor(async () => expect(await status()).toMatchObject([{ live: true }]));
-    const restored = ["recover", "renew", "renamed", "lost twice", "fallback"].includes(outcome);
+    const restored = ["recover", "renew", "renamed", "fallback"].includes(outcome);
     const retry = ["recover", "renew", "refuse", "lost twice", "fallback"].includes(outcome);
     if (outcome === "disabled") name = undefined;
     if (outcome === "renamed") name = "computer0000000000000000";
@@ -263,8 +263,15 @@ test.each([
         expect(observed).toHaveLength(2);
         renewalGate!.resolve();
       }
-      if (outcome === "recover") await vi.waitFor(async () => expect(await status()).toMatchObject([{ live: true }]));
-      if (outcome === "lost twice") endComputer(pagerLost);
+      if (outcome === "recover" || outcome === "lost twice")
+        await vi.waitFor(async () => expect(await status()).toMatchObject([{ live: true }]));
+      if (outcome === "lost twice") {
+        endComputer(pagerLost);
+        await vi.waitFor(() => expect(observed).toHaveLength(3));
+        await vi.waitFor(async () => expect(await status()).toMatchObject([{ live: true }]));
+        expect(authenticated).toHaveLength(1);
+        endComputer("revoked");
+      }
     }
     if (outcome !== "recover" && outcome !== "renew")
       await vi.waitFor(async () => expect((await status()).some(lend => lend.live)).toBe(false));

@@ -325,7 +325,7 @@ export async function runProvide(input: {
     throw error;
   }
   let lastFailure = "";
-  let recoveringPager = false;
+  let attempts = delaysMs;
   try {
     for (let failures = 0; ;) {
       if (live) {
@@ -370,21 +370,22 @@ export async function runProvide(input: {
             }
             retire(live);
             live = next;
-            recoveringPager = false;
           } else live.endsAt = undefined; // kept until it closes, with no second try to renew
           continue;
         }
         if (outcome !== "lost" && outcome !== "disconnected") return outcome;
-        if (outcome === "lost" && recoveringPager)
-          throw Error(`${match} disconnected and could not reconnect (pager lost again).`);
-        recoveringPager = outcome === "lost";
+        // Each live registration gets one attempt after pager loss. A failed
+        // attempt never starts a new round of transport retries.
+        attempts = outcome === "lost" ? delaysMs.slice(0, 1) : delaysMs;
         lastFailure = outcome;
         console.error(`${match} disconnected (${lastFailure}). Reconnecting...`);
-        live[Symbol.dispose]();
+        // Pager loss ends the grant, but direct calls can still use this connection.
+        if (outcome === "lost") retire(live);
+        else live[Symbol.dispose]();
         live = null;
         failures = 0; // it was lent: a fresh round of attempts
       }
-      const delayMs = recoveringPager && failures ? undefined : delaysMs[failures++];
+      const delayMs = attempts[failures++];
       if (delayMs === undefined)
         throw new Error(
           `${match} disconnected and could not reconnect (${lastFailure}). Run iterate provide again.`,
@@ -392,7 +393,7 @@ export async function runProvide(input: {
       input.report?.({
         state: "reconnecting",
         attempt: failures,
-        of: recoveringPager ? 1 : delaysMs.length,
+        of: attempts.length,
         inMs: delayMs,
         lastFailure,
       });

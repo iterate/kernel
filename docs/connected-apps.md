@@ -152,8 +152,9 @@ redial a dropped connection while the registration is still held.
 `watchRegistration` from `iterate/reconnecting-rpc` owns a handle and calls
 `ended(reason, error?)` on termination. A rejected `lendEnded()` reports
 `disconnected`. Supply `renew()` only if it is safe to register again on
-the same authenticated connection. The watcher invokes it at most once
-after `lost`. Call the returned stop function to disarm the watcher and
+the same authenticated connection. The watcher invokes it once per lost
+registration. A failed renewal ends the watch. A later loss of the new
+registration is independent. Call the returned stop function to disarm the watcher and
 dispose its handle.
 
 For listed apps, the app context records `events.iterate.com/gadgets/lend-connected`

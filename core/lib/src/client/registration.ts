@@ -1,7 +1,7 @@
 import type { LendEnd } from "../api.ts";
 
-/** Own one registration until stopped. Only a lost pager can be renewed,
- * once, on the same authenticated connection. */
+/** Renew each lost pager once on the same authenticated connection.
+ * A failed renewal ends the watch. */
 export function watchRegistration<T extends { lendEnded(): PromiseLike<LendEnd>; [Symbol.dispose](): void }>(
   handle: T,
   options: { ended(reason: LendEnd, error?: unknown): void; renew?(): Promise<T> },
@@ -21,13 +21,13 @@ export function watchRegistration<T extends { lendEnded(): PromiseLike<LendEnd>;
     if (stopped) return;
     let reason: LendEnd = "disconnected";
     try {
-      reason = await handle.lendEnded();
-      if (!stopped && reason === "lost" && options.renew) {
+      while (current) {
+        reason = "disconnected";
+        reason = await current.lendEnded();
+        if (stopped || reason !== "lost" || !options.renew) break;
         release();
         current = await options.renew();
         if (stopped) return release();
-        reason = "disconnected";
-        reason = await current.lendEnded();
       }
     } catch (error) {
       if (stopped) return;

@@ -21,17 +21,19 @@ test.each(["closed", "revoked", "replaced", "recalled", "disconnected"] as const
   },
 );
 
-test("lost renews once, disposing the old handle first", async () => {
-  const first = registration(), second = registration(), ended = Promise.withResolvers<LendEnd>();
+test("each independent loss renews once, disposing the old handle first", async () => {
+  const first = registration(), second = registration(), third = registration(), ended = Promise.withResolvers<LendEnd>();
   const renew = vi.fn(async () => {
     expect(first.dispose).toHaveBeenCalledTimes(1);
-    return second.handle;
+    return second.dispose.mock.calls.length ? third.handle : second.handle;
   });
   watchRegistration(first.handle, { ended: ended.resolve, renew });
   first.resolve("lost");
   second.resolve("lost");
-  expect(await ended.promise).toBe("lost");
-  expect(renew).toHaveBeenCalledTimes(1);
+  third.resolve("revoked");
+  expect(await ended.promise).toBe("revoked");
+  expect(renew).toHaveBeenCalledTimes(2);
+  expect(third.dispose).toHaveBeenCalledTimes(1);
   expect(second.dispose).toHaveBeenCalledTimes(1);
 });
 

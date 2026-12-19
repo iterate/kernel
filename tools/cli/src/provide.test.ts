@@ -6,8 +6,9 @@ import { RpcTarget } from "capnweb";
 import { importProvidedFile, runProvide } from "./provide.ts";
 import type { MindConnection } from "./node.ts";
 
-test("a standalone gadget starts a fresh factory on lend loss and aborts each retired grant", async () => {
+test("each lost standalone registration gets one fresh factory attempt, and failure stops recovery", async () => {
   const signals: AbortSignal[] = [];
+  const connections: AbortSignal[] = [];
   const publish = vi.fn(async (_name, _target, _options) => ({
     lendEnded: async () => "lost",
     [Symbol.dispose]() {},
@@ -19,11 +20,9 @@ test("a standalone gadget starts a fresh factory on lend loss and aborts each re
     [Symbol.dispose]() {},
   }) as unknown as MindConnection;
   const reconnect = vi.fn(async (): Promise<MindConnection> => {
-    expect(signals[0]!.aborted).toBe(true);
-    throw Error("offline");
-  });
-  reconnect.mockImplementationOnce(async () => {
-    expect(signals[0]!.aborted).toBe(true);
+    expect(signals.at(-1)!.aborted).toBe(true);
+    expect(connections.at(-1)!.aborted).toBe(false);
+    if (signals.length >= 3) throw Error("offline");
     return connection();
   });
   const typescript = "interface Actor { health(): Promise<boolean> }";
@@ -33,20 +32,22 @@ test("a standalone gadget starts a fresh factory on lend loss and aborts each re
     reconnect, reconnectDelaysMs: [1, 1], report() {},
     file: {
       gadget: "custom", typescript,
-      provide({ signal, rpcTargetOf }) {
+      provide({ signal, connectionSignal, rpcTargetOf }) {
         signals.push(signal);
+        connections.push(connectionSignal);
         expect(rpcTargetOf({ close() {} })).toBeInstanceOf(RpcTarget);
         return { health: () => !signal.aborted };
       },
     },
   })).rejects.toThrow("could not reconnect");
-  expect(signals).toHaveLength(2);
-  expect(signals[0]).not.toBe(signals[1]);
+  expect(new Set(signals).size).toBe(3);
   expect(signals.every(signal => signal.aborted)).toBe(true);
-  expect(reconnect).toHaveBeenCalledOnce();
-  expect(publish).toHaveBeenCalledTimes(2);
+  expect(connections.every(signal => signal.aborted)).toBe(true);
+  expect(reconnect).toHaveBeenCalledTimes(3);
+  expect(publish).toHaveBeenCalledTimes(3);
   expect(publish).toHaveBeenNthCalledWith(1, "itx.example", expect.any(RpcTarget), { gadget: "custom", typescript });
-  expect(publish).toHaveBeenNthCalledWith(2, "itx.example", expect.any(RpcTarget), { gadget: "custom", typescript, onlyFromItself: true });
+  for (const n of [2, 3])
+    expect(publish).toHaveBeenNthCalledWith(n, "itx.example", expect.any(RpcTarget), { gadget: "custom", typescript, onlyFromItself: true });
 });
 
 test("renewal retires the grant immediately, drains direct calls and stops on revocation", async () => {

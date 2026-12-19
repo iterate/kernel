@@ -689,8 +689,10 @@ install`). A missing one is refused before any sign-in, naming the folder to ins
   are, so they must be plain data, bytes or stubs.
 - **Recovery.** The CLI retries a dropped connection for about five
   minutes. It calls the default export with the new connection's mind and lends the answer
-  at the same name. A lost pager gets one recovery attempt. A revoked, replaced,
-  closed or recalled lend stops the standalone provider. With `--json`, the final
+  at the same name. Each lost registration gets one recovery attempt. A
+  successful registration can recover from a later loss. Direct calls can
+  finish on the previous connection during recovery. Failed recovery,
+  revocation, replacement, closure or recall stops the standalone provider. With `--json`, the final
   object includes `"state": "stopped"` and the matching `reason` code. Keep long-lived state in module scope and reach
   the mind through the newest `itx`.
 - **Share only with a mind you trust.** Its callers run the file's functions with this
@@ -864,8 +866,9 @@ macOS. The mind can record when the gadget connects and disconnects and who
 lent it under `/gadgets/live/<name>`. The provider exposes no hostname, files,
 commands or network operations. Other providers have their own permissions.
 
-If the kernel loses the pager, the daemon tries once to restore presence
-on that connection, provided the name and local settings still match.
+Each time the kernel loses a pager, the daemon tries once to restore presence
+on the same connection, provided the name and local settings still match.
+A successful registration gets its own attempt if its pager is lost later.
 A transient failure can leave it offline until a fresh authenticated connection.
 A configured `computerProvider` needs a fresh local grant and skips this
 immediate retry. Revocation or replacement ends the old registration. A
