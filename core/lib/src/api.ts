@@ -1105,7 +1105,7 @@ export interface IterateContextApi {
   };
   rpcStubs: {
     get(rpcStubKey: string): InvokeHandle;
-    /** Bind one registration from a platform lend-connected fact. A replacement
+    /** Bind one public receipt from provide or a platform lend-connected fact. A replacement
      *  ends this binding. A pager redial of the same registration keeps it. */
     bind(rpcStubKey: string, registration: string): Promise<Disposable & {
       readonly target: InvokeHandle;
@@ -1186,8 +1186,8 @@ export interface IterateContextApi {
   ): Promise<{
     [Symbol.dispose](): void;
     lendEnded(): Promise<string>;
-    /** Public registration ID of this gadget lend, matching its lend-connected event. */
-    readonly gadgetRegistration?: string;
+    /** Public receipt for a registered lend, distinct from the private pager identity. */
+    readonly registration?: string;
   }>;
   /** The raw function receives (itx, origin) when the caller supplies provenance.
    *  Origin and environment are caller data, never proof of identity. */

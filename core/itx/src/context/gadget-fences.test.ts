@@ -4,7 +4,7 @@ import { refuseNonPlatformWrites } from "../caller.ts";
 import { assertFacetPlacement } from "../first-party-facets.ts";
 import { defineItxHost } from "../host.ts";
 import { Stream } from "../stream/stream.ts";
-import { LEND_CONNECTED, LEND_ENDED } from "./rpc-stubs.ts";
+import { LEND_CONNECTED, LEND_ENDED } from "iterate/lib";
 import { FacetHost } from "./facet-host.ts";
 
 defineItxHost({ firstPartyFacets: {} });

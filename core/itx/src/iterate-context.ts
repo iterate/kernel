@@ -1,6 +1,6 @@
 import { RpcPromise as CapnwebRpcPromise, RpcStub as CapnwebRpcStub, RpcTarget } from "capnweb";
 import * as v from "valibot";
-import { codedError, gadgetKind, ITERATE_CAUSE_HEADER, loopLimitOf, resolveContextPath } from "iterate/lib";
+import { codedError, gadgetKind, gadgetOfLend, ITERATE_CAUSE_HEADER, loopLimitOf, resolveContextPath } from "iterate/lib";
 import * as cloudflareWorkers from "cloudflare:workers";
 import {
   canonicalItxExpressionPrefix,
@@ -39,7 +39,6 @@ import {
   encodeFetchExpression,
   parseFetchExpression,
   itxExpressionEndingInFetch,
-  gadgetOfLend,
   isRpcStubLendTicket,
   stampCallerHeaders,
   terminalFetchOf,
@@ -84,15 +83,15 @@ type WaitUntil = (p: Promise<unknown>) => void;
 class RewriteRuleHandleRpcTarget extends RpcTarget {
   readonly #undo: () => void;
   readonly #lendEnded: Promise<string> | null;
-  readonly #gadgetRegistration: string | undefined;
-  constructor(undo: () => void, lendEnded: Promise<string> | null = null, gadgetRegistration?: string) {
+  readonly #registration: string | undefined;
+  constructor(undo: () => void, lendEnded: Promise<string> | null = null, registration?: string) {
     super();
     this.#undo = undo;
     this.#lendEnded = lendEnded;
-    this.#gadgetRegistration = gadgetRegistration;
+    this.#registration = registration;
   }
-  get gadgetRegistration() {
-    return this.#gadgetRegistration;
+  get registration() {
+    return this.#registration;
   }
   lendEnded(): Promise<string> {
     if (!this.#lendEnded)
@@ -301,8 +300,8 @@ export class IterateContextRpcTarget extends RpcTarget {
       !caller.app && !caller.via && !caller.onBehalfOf && !caller.grant.startsWith("key:")
     ) {
       const key = "itx." + path.slice("/gadgets/live/".length);
-      const registration = this.#sessionTeardown.gadgetRegistration(this.#sessionTeardownKey(key, "/"));
-      if (registration) caller = { ...caller, gadgetLend: { path, registration } };
+      const registration = this.#sessionTeardown.listedRegistration(this.#sessionTeardownKey(key, "/"));
+      if (registration) caller = { ...caller, lend: { path, registration } };
     }
     const resolver = this.#statelessResolverOf?.(
       this.#durableObjectAddress,
@@ -483,9 +482,9 @@ export class IterateContextRpcTarget extends RpcTarget {
       () => this.#sessionTeardown.peer,
       gadget,
     );
-    const lease = this.#sessionTeardown.add(sessionTeardownKey, pager);
+    const lease = this.#sessionTeardown.add(sessionTeardownKey, Object.assign(pager, { listed: !!gadget }));
     return new RewriteRuleHandleRpcTarget(
-      () => lease.dispose(), pager.lendEnded, pager.gadgetRegistration,
+      () => lease.dispose(), pager.lendEnded, pager.registration,
     );
   }
 

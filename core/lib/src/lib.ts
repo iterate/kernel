@@ -371,15 +371,21 @@ export function mindNamesOf(who: { mindId?: string; mindSlug?: string }): {
   };
 }
 
-export function gadgetKind(options: { gadget?: unknown } = {}): string | undefined {
-  if (options === null || typeof options !== "object" || Array.isArray(options))
+export const LEND_CONNECTED = "events.iterate.com/gadgets/lend-connected";
+export const LEND_ENDED = "events.iterate.com/gadgets/lend-ended";
+
+export function gadgetKind(options: { gadget?: unknown } = {}) {
+  if (!options || typeof options !== "object" || Array.isArray(options))
     throw codedError("INVALID_INPUT", "Expected registration options to be an object.");
   if (Object.hasOwn(options, "device"))
     throw codedError("INVALID_INPUT", "Unsupported registration. Supply a gadget kind.");
-  const value = options.gadget;
+  return registrationKind(options.gadget);
+}
+
+export function registrationKind(value: unknown): string | undefined {
   if (value === undefined) return;
   if (typeof value !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(value))
-    throw codedError("INVALID_INPUT", "Expected a lowercase gadget kind of 1 to 32 characters");
+    throw codedError("INVALID_INPUT", "Expected a lowercase registration kind of 1 to 32 characters");
   return value;
 }
 

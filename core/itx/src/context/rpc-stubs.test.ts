@@ -13,8 +13,10 @@ import { lendRpcStubOverPager } from "./rpc-stub-relay.ts";
 import {
   RPC_STUB_PAGER_DROP_GRACE_MS,
   RPC_STUB_PAGER_WEBSOCKET_HEADER,
+  RPC_STUB_REGISTRATION_HEADER,
   RpcStubDirectory,
-  type GadgetRegistration,
+  type Registration,
+  isRegisteredLend,
   type LendEndReason,
 } from "./rpc-stubs.ts";
 
@@ -59,7 +61,8 @@ function directory(receipt = Promise.resolve(true)) {
     }
   });
   const grants = new Map<string, string>();
-  const registrations = new Map<string, GadgetRegistration>();
+  const removed = new Set<string>();
+  const registrations = new Map<string, Registration>();
   const pagers: WebSocket[] = [];
   const attaches: string[] = [];
   const unsets: [string, LendEndReason][] = [];
@@ -74,7 +77,7 @@ function directory(receipt = Promise.resolve(true)) {
       registrations.delete(rpcStubKey);
       unsets.push([rpcStubKey, reason]);
     },
-    ruleFor: (key) => ({
+    ruleFor: (key) => removed.has(key) ? undefined : ({
       match: ["itx", "example"],
       target: ["itx", "builtins", "rpcStubs", ["get", key]],
       lentBy: grants.get(key),
@@ -83,28 +86,42 @@ function directory(receipt = Promise.resolve(true)) {
       registrations.delete(key);
       unsets.push([key, "closed"]);
     },
-    gadgetRegistration: (key) => registrations.get(key),
+    registrationFor: (key) => registrations.get(key),
     rpcStubFetch: {} as never,
-    appendEvents: (_, { rpcStubKey, registration, redial, gadget }) => {
-      if (gadget && !redial) registrations.set(rpcStubKey, { pager: registration, registration: crypto.randomUUID(), gadget });
-      if (gadget) attaches.push(`${redial ? "redial" : "provide"} ${rpcStubKey}`);
-      return gadget && !redial ? receipt : undefined;
+    appendEvents: (_, lend) => {
+      const { rpcStubKey, registration, redial, kind, lenderStamp } = lend;
+      if (!isRegisteredLend(lend)) return;
+      attaches.push(`${redial ? "redial" : "provide"} ${rpcStubKey}`);
+      if (redial) return;
+      // The rewrite commits synchronously, before the new registration is persisted.
+      if (lend.onlyFrom) {
+        grants.set(rpcStubKey, lend.onlyFrom);
+        rpcStubs.endUnboundRegistration(rpcStubKey);
+      }
+      registrations.set(rpcStubKey, { pager: registration, registration: crypto.randomUUID(), kind, grant: lenderStamp?.grant });
+      return kind ? receipt : undefined;
     },
   });
   function upgrade(
     rpcStubKey: string,
     redial = false,
     registration = (redial && registrations.get(rpcStubKey)?.pager) || crypto.randomUUID(),
-    gadget = rpcStubKey.startsWith("itx.") ? "custom" : undefined,
+    { kind, grant }: { kind?: string; grant?: string } = rpcStubKey.startsWith("itx.") ? { kind: "custom" } : {},
   ) {
     const header = encodeURIComponent(JSON.stringify({
-      rpcStubKey, registration, gadget, appendEvents: [], redial,
+      rpcStubKey, registration, kind, appendEvents: [], redial,
+      ...(grant && { onlyFrom: grant, lenderStamp: { principal: null, grant } }),
     }));
     return rpcStubs.acceptRpcStubPagerWebSocket(
       new Request("https://context.test", {
         headers: { [RPC_STUB_PAGER_WEBSOCKET_HEADER]: header },
       }),
     )!;
+  }
+  function plain(key: string, grant: string, pager?: string) {
+    const reply = upgrade(key, pager !== undefined, pager, { grant });
+    if ("afterConnect" in reply) throw Error("plain registrations must be synchronous");
+    return reply;
   }
   async function attach(rpcStubKey: string, redial = false) {
     const result = upgrade(rpcStubKey, redial);
@@ -119,7 +136,7 @@ function directory(receipt = Promise.resolve(true)) {
   const pins = { pinCallStarted: vi.fn(), pinCallEnded: vi.fn() };
   const bind = (key: string, id = registrations.get(key)?.registration ?? "") =>
     rpcStubs.bind(key, id, { principal: null }, pins);
-  return { rpcStubs, attach, upgrade, close, attaches, unsets, presence, pagers, registrations, bind, pins, grants };
+  return { rpcStubs, attach, upgrade, close, attaches, unsets, presence, pagers, registrations, bind, pins, grants, plain, removed };
 }
 
 test("a key lost at a wake keeps its rows when its lender re-dials within the drop's grace", async () => {
@@ -208,6 +225,139 @@ test("only fresh gadget upgrades wait for their platform registration", async ()
   expect(upgrade(key, true)).not.toHaveProperty("afterConnect");
 });
 
+test("a protected name redials within grace with its private pager and keeps its public receipt", async () => {
+  const { bind, close, pagers, plain, registrations, rpcStubs, unsets } = directory();
+  const key = "itx.example";
+  const first = plain(key, "owner");
+  expect(first.status).toBe(101);
+  const { pager, registration } = registrations.get(key)!;
+  expect(first.headers.get(RPC_STUB_REGISTRATION_HEADER)).toBe(registration);
+  expect(registration).not.toBe(pager);
+  using lease = bind(key, registration);
+  close(pagers[0]!, 1006);
+  vi.advanceTimersByTime(RPC_STUB_PAGER_DROP_GRACE_MS - 1);
+  expect(() => bind(key, registration)).toThrow("Registration unavailable");
+  expect(plain(key, "owner", registration).status).toBe(409);
+  expect(plain(key, "other", pager).status).toBe(409);
+  const recovered = plain(key, "owner", pager);
+  expect(recovered.status).toBe(101);
+  expect(recovered.headers.get(RPC_STUB_REGISTRATION_HEADER)).toBe(registration);
+  vi.advanceTimersByTime(1);
+  expect(unsets).toEqual([]);
+  rpcStubs.lendRpcStub({ rpcStubKey: key, registration: pager, stub: { invoke: () => "recovered" } as never });
+  expect(await lease.target.invoke([["read"]])).toBe("recovered");
+});
+
+test("a protected pager cannot recover a stored registration with no public receipt", () => {
+  const { plain, grants, registrations } = directory();
+  const key = "itx.example";
+  const pager = crypto.randomUUID();
+  grants.set(key, "owner");
+  registrations.set(key, { pager, grant: "owner", registration: "" });
+  expect(plain(key, "owner", pager).status).toBe(409);
+});
+
+test("an invalid recovery cannot extend a protected name's grace", async () => {
+  const { bind, close, pagers, plain, registrations, unsets } = directory();
+  const key = "itx.example";
+  plain(key, "owner");
+  const { pager, registration } = registrations.get(key)!;
+  using lease = bind(key);
+  close(pagers[0]!, 1006);
+  vi.advanceTimersByTime(RPC_STUB_PAGER_DROP_GRACE_MS - 1);
+  expect(plain(key, "owner", registration).status).toBe(409);
+  expect(unsets).toEqual([]);
+  vi.advanceTimersByTime(1);
+  expect(unsets).toEqual([[key, "dropped"]]);
+  await lease.ended();
+  expect(plain(key, "owner", pager).status).toBe(409);
+});
+
+test.each(["live", "dropped"])("removing a %s protected name revokes its binding and pager", async state => {
+  const { bind, close, pagers, plain, registrations, removed, rpcStubs, unsets } = directory();
+  const key = "itx.example";
+  plain(key, "owner");
+  const { pager } = registrations.get(key)!;
+  using lease = bind(key);
+  if (state === "dropped") close(pagers[0]!, 1006);
+  removed.add(key);
+  rpcStubs.endUnboundRegistration(key);
+  expect(registrations.has(key)).toBe(false);
+  expect(pagers[0]!.readyState).toBe(WebSocket.CLOSED);
+  await lease.ended();
+  removed.delete(key);
+  expect(plain(key, "owner", pager).status).toBe(409);
+  vi.advanceTimersByTime(RPC_STUB_PAGER_DROP_GRACE_MS);
+  expect(unsets).toEqual([[key, "closed"]]);
+});
+
+test.each(["plain", "custom"])("removing a %s rule on wake revokes the stored registration without a socket", kind => {
+  const { grants, registrations, removed, rpcStubs, unsets, upgrade } = directory();
+  const key = "itx.example";
+  const owner = { grant: "owner", ...(kind === "custom" && { kind }) };
+  const pager = crypto.randomUUID();
+  // A fresh directory after eviction has only durable registrations. There was no close event.
+  registrations.set(key, { ...owner, pager, registration: crypto.randomUUID() });
+  grants.set(key, owner.grant);
+  removed.add(key);
+  rpcStubs.endUnboundRegistration(key);
+  expect(registrations.has(key)).toBe(false);
+  expect(unsets).toEqual([[key, "closed"]]);
+  removed.delete(key);
+  expect(upgrade(key, true, pager, owner)).toHaveProperty("status", 409);
+});
+
+test("a protected name and a gadget replace one another without reusing registrations", async () => {
+  const { bind, plain, registrations, upgrade } = directory();
+  const key = "itx.example";
+  const owner = { grant: "same", kind: "custom" };
+  plain(key, owner.grant);
+  const first = registrations.get(key)!;
+  using original = bind(key);
+  const result = upgrade(key, false, undefined, owner);
+  if (!("afterConnect" in result)) throw Error("missing gadget registration wait");
+  expect(await result.afterConnect()).toHaveProperty("status", 101);
+  await original.ended();
+  const gadget = registrations.get(key)!;
+  using middle = bind(key);
+  expect(plain(key, owner.grant, first.pager).status).toBe(409);
+  expect(plain(key, owner.grant).status).toBe(101);
+  await middle.ended();
+  expect(upgrade(key, true, gadget.pager, owner)).toHaveProperty("status", 409);
+  expect(() => bind(key, first.registration)).toThrow("Registration unavailable");
+  expect(() => bind(key, gadget.registration)).toThrow("Registration unavailable");
+  bind(key)[Symbol.dispose]();
+});
+
+test("a new grant cannot call the previous grant's cached target during synchronous rule replacement", async () => {
+  const { bind, pagers, plain, registrations, rpcStubs } = directory();
+  const key = "itx.example";
+  plain(key, "first");
+  const old = registrations.get(key)!;
+  const dispose = vi.fn();
+  const invoke = vi.fn(async () => "first");
+  rpcStubs.lendRpcStub({
+    rpcStubKey: key, registration: old.pager, stub: { invoke, [Symbol.dispose]: dispose } as never,
+  });
+  using previous = bind(key);
+  expect(await previous.target.invoke([["read"]])).toBe("first");
+  expect(plain(key, "second").status).toBe(101);
+  expect(dispose).toHaveBeenCalledOnce();
+  const page = vi.spyOn(pagers.at(-1)!, "send");
+  using next = bind(key);
+  // Make the call before the new lender answers its page. Lending first would mask a stale cache.
+  const pending = next.target.invoke([["read"]]);
+  expect(page).toHaveBeenCalledWith(JSON.stringify({ type: "page" }));
+  rpcStubs.lendRpcStub({ rpcStubKey: key, registration: old.pager, stub: { invoke } as never });
+  rpcStubs.lendRpcStub({
+    rpcStubKey: key, registration: registrations.get(key)!.pager, stub: { invoke: async () => "second" } as never,
+  });
+  expect(await pending).toBe("second");
+  expect(invoke).toHaveBeenCalledOnce();
+  expect(dispose).toHaveBeenCalledOnce();
+  await previous.ended();
+});
+
 test("only the lending session stamps the public registration of the exact gadget facet", async () => {
   defineItxHost({ firstPartyFacets: {} });
   const { rpcStubs, registrations, grants } = directory();
@@ -244,10 +394,17 @@ test("only the lending session stamps the public registration of the exact gadge
     await facet.attachPaired({ registration: "fake" });
     return askerOf(seen.at(-1)!, context + "#gadget.attachPaired", context);
   };
+  // A plain named object can be bound exactly, without stamping scoped gadget calls.
+  {
+    using ordinary = await old.provide(key, provider, { onlyFromItself: true });
+    expect(ordinary.registration).toBeTruthy();
+    using binding = rpcStubs.bind(key, ordinary.registration!, caller, { pinCallStarted() {}, pinCallEnded() {} });
+    expect((await claim(old))?.registration).toBeUndefined();
+  }
   expect((await claim(old))?.registration).toBeUndefined();
   const a = await lend(old);
   const first = registrations.get(key)!;
-  expect(a.gadgetRegistration).toBe(first.registration);
+  expect(a.registration).toBe(first.registration);
   const delayed = await claim(old);
   expect(delayed?.registration).toBe(first.registration);
   expect(JSON.stringify(delayed)).not.toContain(first.pager);
@@ -258,8 +415,8 @@ test("only the lending session stamps the public registration of the exact gadge
   expect(askerOf({ principal: null, onBehalfOf: delayed }, "forwarded", path)?.registration).toBeUndefined();
   const b = await lend(fresh);
   const second = registrations.get(key)!;
-  expect(b.gadgetRegistration).toBe(second.registration);
-  expect(a.gadgetRegistration).toBe(first.registration);
+  expect(b.registration).toBe(second.registration);
+  expect(a.registration).toBe(first.registration);
   expect(delayed?.registration).not.toBe(second.registration);
   expect((await claim(old))?.registration).toBeUndefined();
   a[Symbol.dispose]();
@@ -429,7 +586,7 @@ test.each(["close", "replace", "drop", "dispose"])("binding wakes a blocked fact
 test("only committed live registrations bind, revoking only the binding whose rule changed", async () => {
   const { bind, grants, upgrade, pagers, close, registrations, rpcStubs } = directory();
   const key = "itx.example";
-  const open = upgrade(key, false, undefined, "custom");
+  const open = upgrade(key);
   expect(() => bind(key)).toThrow("Registration unavailable");
   if (!("afterConnect" in open)) throw Error("missing registration wait");
   expect(await open.afterConnect()).toHaveProperty("status", 101);
@@ -439,24 +596,24 @@ test("only committed live registrations bind, revoking only the binding whose ru
   void lease.ended().then(ended);
   const waiting = lease.target.invoke([["retain"]]);
   grants.set("itx.other", "elsewhere");
-  rpcStubs.endUnboundRegistrations();
+  rpcStubs.endUnboundRegistration("itx.other");
   await Promise.resolve();
   expect(ended).not.toHaveBeenCalled();
   bind(key, registration)[Symbol.dispose]();
   close(pagers[0]!, 1006);
   await expect(waiting).rejects.toThrow();
   expect(() => bind(key, registration)).toThrow("Registration unavailable");
-  expect(upgrade(key, true, undefined, "custom")).toHaveProperty("status", 101);
+  expect(upgrade(key, true)).toHaveProperty("status", 101);
   bind(key, registration)[Symbol.dispose]();
   const pending = lease.target.invoke([["retain"]]);
   grants.set(key, "another");
-  rpcStubs.endUnboundRegistrations();
+  rpcStubs.endUnboundRegistration(key);
   await lease.ended();
   await expect(pending).rejects.toThrow("Registration ended");
   expect(registrations.has(key)).toBe(false);
   expect(() => bind(key, registration)).toThrow("Registration unavailable");
-  expect(upgrade(key, true, undefined, "custom")).toHaveProperty("status", 409);
-  expect(upgrade("itx.other", false, undefined, "bad actor")).toHaveProperty("status", 400);
+  expect(upgrade(key, true)).toHaveProperty("status", 409);
+  expect(upgrade("itx.other", false, undefined, { kind: "bad actor" })).toHaveProperty("status", 400);
 });
 
 test("a binding crosses an RPC call as a live target, and close ends only its own calls", async () => {
@@ -506,7 +663,7 @@ test("a retained target streams without re-entering the directory or pinning eac
 test.each(["live", "dropped"])("a revoked %s gadget cannot revive when the same rule returns", async state => {
   const { bind, grants, upgrade, close, pagers, registrations, unsets, rpcStubs } = directory();
   const key = "itx.example";
-  const result = upgrade(key, false, undefined, "custom");
+  const result = upgrade(key);
   if (!("afterConnect" in result)) throw Error("missing registration wait");
   await result.afterConnect();
   const { pager, registration } = registrations.get(key)!;
@@ -514,11 +671,11 @@ test.each(["live", "dropped"])("a revoked %s gadget cannot revive when the same 
   const shutdown = vi.spyOn(socket, "close");
   if (state === "dropped") close(socket, 1006);
   grants.set(key, "other");
-  rpcStubs.endUnboundRegistrations();
-  if (state === "live") expect(shutdown).toHaveBeenCalledWith(1000, "gadget registration revoked");
+  rpcStubs.endUnboundRegistration(key);
+  if (state === "live") expect(shutdown).toHaveBeenCalledWith(1000, "registration revoked");
   grants.delete(key);
   expect(registrations.has(key)).toBe(false);
-  expect(upgrade(key, true, pager, "custom")).toHaveProperty("status", 409);
+  expect(upgrade(key, true, pager)).toHaveProperty("status", 409);
   expect(() => bind(key, registration)).toThrow("Registration unavailable");
   vi.advanceTimersByTime(RPC_STUB_PAGER_DROP_GRACE_MS);
   expect(unsets).toEqual([[key, "closed"]]);
@@ -538,8 +695,8 @@ test("rule revocation reaches the relay's lendEnded without another pager dial",
     undefined, undefined, undefined, "custom",
   );
   grants.set(key, "other");
-  rpcStubs.endUnboundRegistrations();
-  await expect(handle.lendEnded).resolves.toBe("gadget registration revoked");
+  rpcStubs.endUnboundRegistration(key);
+  await expect(handle.lendEnded).resolves.toBe("registration revoked");
   expect(attaches).toEqual([`provide ${key}`]);
   handle.dispose();
 });
@@ -557,7 +714,7 @@ test("retired pager requests cannot register or recover a gadget", async () => {
   );
   expect(dial({ device: true })).toHaveProperty("status", 400);
   expect(dial({ device: true, redial: false })).toHaveProperty("status", 400);
-  expect(dial({ gadget: "custom" })).toHaveProperty("status", 409);
+  expect(dial({ kind: "custom" })).toHaveProperty("status", 409);
   expect(attaches).toEqual([]);
   expect(pagers).toEqual([]);
   const fresh = upgrade(key);
@@ -566,9 +723,9 @@ test("retired pager requests cannot register or recover a gadget", async () => {
   const current = registrations.get(key)!;
   expect(current.pager).not.toBe(pager);
   expect(dial({ registration: current.pager })).toHaveProperty("status", 409);
-  expect(dial({ gadget: "custom" })).toHaveProperty("status", 409);
-  expect(dial({ registration: current.pager, gadget: "ios" })).toHaveProperty("status", 409);
-  expect(dial({ registration: current.pager, gadget: "custom", lenderStamp: {
+  expect(dial({ kind: "custom" })).toHaveProperty("status", 409);
+  expect(dial({ registration: current.pager, kind: "ios" })).toHaveProperty("status", 409);
+  expect(dial({ registration: current.pager, kind: "custom", lenderStamp: {
     principal: null, grant: "other",
   } })).toHaveProperty("status", 409);
   expect(attaches).toEqual([`provide ${key}`]);
@@ -576,7 +733,7 @@ test("retired pager requests cannot register or recover a gadget", async () => {
   expect(pagers[0]!.readyState).toBe(WebSocket.OPEN);
 });
 
-test("a relay refuses an older context's ordinary upgrade without exposing the gadget", async () => {
+test("a registered relay requires a public receipt before exposing the object", async () => {
   const close = vi.fn();
   const server = {
     fetch: async () => ({
@@ -588,7 +745,7 @@ test("a relay refuses an older context's ordinary upgrade without exposing the g
   await expect(lendRpcStubOverPager(
     () => server as never, { dup() { return this; }, [Symbol.dispose]: dispose },
     "itx.example", [], () => {}, { principal: null }, undefined, undefined, undefined, "custom",
-  )).rejects.toThrow("did not acknowledge the gadget");
-  expect(close).toHaveBeenCalledWith(1000, "unacknowledged gadget");
+  )).rejects.toThrow("invalid registration receipt");
+  expect(close).toHaveBeenCalledWith(1000, "invalid registration receipt");
   expect(dispose).toHaveBeenCalledOnce();
 });

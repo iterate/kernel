@@ -1,7 +1,7 @@
 import * as v from "valibot";
 import { RpcTarget } from "capnweb";
 import { failureKind } from "iterate/platform-retry";
-import { codedError, errorCode, gadgetKind, jsonEqual, ITERATE_CAUSE_HEADER, ITX_OWN_HEADER } from "iterate/lib";
+import { codedError, errorCode, jsonEqual, registrationKind, ITERATE_CAUSE_HEADER, ITX_OWN_HEADER } from "iterate/lib";
 import { ITERATE_VISITOR_HEADER } from "iterate/mind-ingress";
 import { ITERATE_STATEMENT_HEADER } from "iterate/signed";
 import {
@@ -51,8 +51,7 @@ import type { Residency } from "./residency.ts";
 import type { Subscription } from "../stream/core-processor.ts";
 
 export const RPC_STUB_PAGER_WEBSOCKET_HEADER = "x-itx-rpc-stub-pager";
-export const GADGET_REGISTRATION_HEADER = "x-itx-gadget-registration";
-export const GADGET_PAGER_ACK = "x-itx-gadget-pager";
+export const RPC_STUB_REGISTRATION_HEADER = "x-itx-registration";
 export const RPC_STUB_PAGER_HEAD_OFFSET_HEADER = "x-itx-head-offset";
 export const SUBSCRIPTION_ENDED_CLOSE_REASON = "no row of the context names this subscription";
 export type RpcStubPagerAttachRequest = {
@@ -62,17 +61,17 @@ export type RpcStubPagerAttachRequest = {
   redial?: boolean;
   onlyFrom?: string;
   lenderStamp?: LenderStamp;
-  gadget?: string;
+  kind?: string;
 };
 
-export const GADGET_REVOKED = "gadget registration revoked";
-export type GadgetRegistration = { pager: string; registration: string; gadget: string; grant?: string };
+export const REGISTRATION_REVOKED = "registration revoked";
+export type Registration = { pager: string; registration: string; grant?: string; kind?: string };
+export function isRegisteredLend({ kind, onlyFrom, lenderStamp, rpcStubKey }: Omit<RpcStubPagerAttachRequest, "appendEvents">) {
+  return !!kind || (!!onlyFrom && onlyFrom === lenderStamp?.grant && rpcStubKey.startsWith("itx."));
+}
 
-export const LEND_CONNECTED = "events.iterate.com/gadgets/lend-connected";
-export const LEND_ENDED = "events.iterate.com/gadgets/lend-ended";
 export type LendEndReason = "closed" | "dropped" | "lost";
 
-export { gadgetOfLend } from "iterate/lib";
 export type LenderStamp = Pick<Caller, "principal" | "grant" | "approvedBy" | "via" | "onBehalfOf">;
 const LenderStampHeader = v.object({
   principal: v.nullable(MemberPrincipal),
@@ -149,7 +148,8 @@ function decodeRpcStubPagerAttachRequest(header: string): RpcStubPagerAttachRequ
   // oxlint-disable-next-line iterate/simple-truthiness-check -- runtime validation of JSON.parse output; the `Partial<...>` cast is a claim, not a guarantee
   if (typeof decoded?.rpcStubKey !== "string" || !Array.isArray(decoded.appendEvents))
     throw new Error("expected { rpcStubKey: string, appendEvents: [] }");
-  const { rpcStubKey, registration } = decoded;
+  const { rpcStubKey, registration, kind } = decoded;
+  if ("device" in decoded || "gadget" in decoded) throw new Error("invalid pager request");
   if (!v.is(v.pipe(v.string(), v.uuid()), registration))
     throw new Error("expected a pager registration UUID");
   const foreign = decoded.appendEvents.findIndex((event) => !isRowOfLend(event, rpcStubKey));
@@ -170,7 +170,7 @@ function decodeRpcStubPagerAttachRequest(header: string): RpcStubPagerAttachRequ
     // oxlint-disable-next-line iterate/simple-truthiness-check -- runtime validation of JSON.parse output, as above: a present non-string is dropped, never coerced
     ...(typeof decoded.onlyFrom === "string" && { onlyFrom: decoded.onlyFrom }),
     lenderStamp: lenderStamp.output,
-    gadget: gadgetKind(decoded),
+    kind: registrationKind(kind),
   };
 }
 
@@ -281,9 +281,7 @@ type RpcStubPagerRecord = {
   rpcStubKey: string;
   registration: string;
   liveSubscription?: RpcStubLiveSubscription;
-  pendingGadget?: string;
-  gadget?: string;
-  grant?: string;
+  pending?: true;
 };
 
 export function disposeRpcStub(x: unknown): void {
@@ -350,10 +348,10 @@ export class RpcStubDirectory {
   readonly #heldForRedial = new Map<string, ReturnType<typeof setTimeout>>();
 
   readonly #revokeRegistration: (key: string) => void;
-  readonly #gadgetRegistration: (rpcStubKey: string) => GadgetRegistration | undefined;
+  readonly #registrationFor: (rpcStubKey: string) => Registration | undefined;
   readonly #appendEvents: AppendAtPager;
   readonly #ruleFor: (key: string) => ItxExpressionRewriteRule | undefined;
-  readonly #bindings = new Map<string, { grant?: string; owners: Set<AbortController> }>();
+  readonly #bindings = new Map<string, Set<AbortController>>();
   readonly #liveSubscriptionFor?: (rpcStubKey: string) => RpcStubLiveSubscription | undefined;
   readonly #headOffset?: () => number;
 
@@ -363,7 +361,7 @@ export class RpcStubDirectory {
     unsetWhatNamesRpcStub: (rpcStubKey: string, reason: LendEndReason) => void;
     rpcStubFetch: RpcStubFetchServer;
     revokeRegistration: (key: string) => void;
-    gadgetRegistration: (rpcStubKey: string) => GadgetRegistration | undefined;
+    registrationFor: (rpcStubKey: string) => Registration | undefined;
     ruleFor: (key: string) => ItxExpressionRewriteRule | undefined;
     appendEvents: AppendAtPager;
     /** Returns the in-memory live subscription for `rpcStubKey`, stored on the hibernatable socket. */
@@ -375,7 +373,7 @@ export class RpcStubDirectory {
     this.#unsetWhatNamesRpcStub = deps.unsetWhatNamesRpcStub;
     this.#rpcStubFetch = deps.rpcStubFetch;
     this.#revokeRegistration = deps.revokeRegistration;
-    this.#gadgetRegistration = deps.gadgetRegistration;
+    this.#registrationFor = deps.registrationFor;
     this.#ruleFor = deps.ruleFor;
     this.#appendEvents = deps.appendEvents;
     this.#liveSubscriptionFor = deps.liveSubscriptionFor;
@@ -404,33 +402,26 @@ export class RpcStubDirectory {
       jsonEqual(rule.target, ["itx", "builtins", "rpcStubs", ["get", key]]);
   }
 
-  endUnboundRegistrations(): void {
-    const revoke = (key: string) => {
-      this.#cancelGrace(key);
-      this.#endBindings(key);
-      this.#returnRpcStubAndFailItsPage(key);
-      // The new rule may name the same key with a different grant. Never unset it.
-      this.#revokeRegistration(key);
-    };
+  // A rewrite can be the first event after eviction, before any socket redials.
+  endUnboundRegistration(key: string): void {
+    const owner = this.#registrationFor(key);
+    if (!owner || this.#named(key, owner.grant)) return;
+    this.#cancelGrace(key);
+    this.#endBindings(key);
+    this.#returnRpcStubAndFailItsPage(key);
     for (const ws of this.#rpcStubPagerSockets()) {
-      const { rpcStubKey: key, gadget, pendingGadget, grant } = this.#rpcStubPagerRecord(ws);
-      if ((!gadget && !pendingGadget) || this.#named(key, grant)) continue;
+      const record = this.#rpcStubPagerRecord(ws);
+      if (record.rpcStubKey !== key || record.registration !== owner.pager) continue;
       this.#closedRpcStubPagerSockets.add(ws);
       try {
-        ws.close(1000, GADGET_REVOKED);
+        ws.close(1000, REGISTRATION_REVOKED);
       } catch {
         // already closing
       }
-      if (this.#rpcStubPagerFor(key)) continue; // a new provide is installing its rule
-      this.#onPresence("detached", key);
-      revoke(key);
+      if (!this.#rpcStubPagerFor(key)) this.#onPresence("detached", key);
     }
-    for (const key of this.#heldForRedial.keys()) {
-      const owner = this.#gadgetRegistration(key);
-      if (owner?.gadget && !this.#named(key, owner.grant) && !this.#rpcStubPagerFor(key)) revoke(key);
-    }
-    for (const [key, { grant }] of this.#bindings)
-      if (!this.#named(key, grant)) this.#endBindings(key);
+    // The new rule may name the same key with a different grant. Never unset it.
+    this.#revokeRegistration(key);
   }
 
   // The target only serves this registration. Handles returned by a factory are
@@ -443,26 +434,18 @@ export class RpcStubDirectory {
   ) {
     const pager = this.#rpcStubPagerFor(key);
     const record = pager && this.#rpcStubPagerRecord(pager);
-    const owner = record && this.#gadgetRegistration(key);
-    if (
-      !owner ||
-      !record.gadget ||
-      record.gadget !== owner.gadget ||
-      record.grant !== owner.grant ||
-      !registration ||
-      owner.registration !== registration ||
-      owner.pager !== record.registration ||
-      !this.#named(key, record.grant)
-    )
+    const owner = record && !record.pending && this.#registrationFor(key);
+    if (!owner || owner.registration !== registration || owner.pager !== record.registration ||
+        !this.#named(key, owner.grant))
       throw codedError("RPC_STUB_OFFLINE", "Registration unavailable");
-    const bound = this.#bindings.get(key) ?? { grant: record.grant, owners: new Set<AbortController>() };
+    const bound = this.#bindings.get(key) ?? new Set<AbortController>();
     this.#bindings.set(key, bound);
     const controller = new AbortController();
-    bound.owners.add(controller);
+    bound.add(controller);
     const { signal } = controller;
     signal.addEventListener("abort", () => {
-      bound.owners.delete(controller);
-      if (!bound.owners.size) this.#bindings.delete(key);
+      bound.delete(controller);
+      if (!bound.size) this.#bindings.delete(key);
     }, { once: true });
     const target = new InvokeHandle(async (steps) => {
       const cancelled = Promise.withResolvers<never>();
@@ -487,7 +470,7 @@ export class RpcStubDirectory {
   }
 
   #endBindings(key: string): void {
-    for (const controller of this.#bindings.get(key)?.owners ?? []) controller.abort();
+    for (const controller of this.#bindings.get(key) ?? []) controller.abort();
   }
 
   async invokeRpcStub(rpcStubKey: string, steps: ItxExpression, caller: Caller, signal?: AbortSignal): Promise<unknown> {
@@ -541,20 +524,17 @@ export class RpcStubDirectory {
         { status: 400 },
       );
     }
-    const { rpcStubKey, registration, appendEvents, redial, onlyFrom, lenderStamp, gadget } =
+    const { rpcStubKey, registration, appendEvents, redial, onlyFrom, lenderStamp, kind } =
       attachRequest;
     const current = this.#rpcStubPagerFor(rpcStubKey);
+    const registered = isRegisteredLend(attachRequest);
     if (redial) {
-      // A retired relay may already have a recovery request in flight.
-      // Check ownership before accepting a socket, applying rows or cancelling grace.
-      const owner = this.#gadgetRegistration(rpcStubKey);
-      if (
-        (gadget
-          ? owner?.pager !== registration || !owner.registration || owner.gadget !== gadget ||
-            owner.grant !== lenderStamp?.grant || !this.#named(rpcStubKey, owner.grant)
-          : owner !== undefined) ||
-        (current && this.#rpcStubPagerRecord(current).registration !== registration)
-      )
+      // Check ownership before touching a replacement or its grace period.
+      const owner = this.#registrationFor(rpcStubKey);
+      if (registered !== !!owner || (owner && (
+          !owner.registration || owner.pager !== registration || owner.kind !== kind ||
+          owner.grant !== lenderStamp?.grant || !this.#named(rpcStubKey, owner.grant))) ||
+        (current && this.#rpcStubPagerRecord(current).registration !== registration))
         return Response.json({ message: "pager registration ended" }, { status: 409 });
     }
     const hadPager = current !== undefined;
@@ -562,8 +542,6 @@ export class RpcStubDirectory {
     const pair = new WebSocketPair();
     this.#ctx.acceptWebSocket(pair[1], [RPC_STUB_PAGER_WEBSOCKET_TAG]);
     const record: RpcStubPagerRecord = { rpcStubKey, registration };
-    if (gadget) record.grant = lenderStamp?.grant;
-    if (redial && gadget) record.gadget = gadget;
     pair[1].serializeAttachment(record);
     let receipt: Promise<boolean> | undefined;
     try {
@@ -573,7 +551,7 @@ export class RpcStubDirectory {
         redial: redial === true,
         onlyFrom,
         lenderStamp,
-        gadget,
+        kind,
       });
     } catch (error) {
       this.#closedRpcStubPagerSockets.add(pair[1]); // its close must not report a presence it never had
@@ -591,6 +569,7 @@ export class RpcStubDirectory {
     // Only a successful attach takes ownership. A refused replacement
     // leaves the previous lender's remaining grace untouched.
     if (!redial) this.#endBindings(rpcStubKey);
+    this.#returnBorrowedRpcStub(rpcStubKey);
     this.#cancelGrace(rpcStubKey);
     // Persist the in-memory live subscription on the hibernatable socket so it survives hibernation
     // with zero SQLite writes.
@@ -616,36 +595,36 @@ export class RpcStubDirectory {
         this.#dropReplacedRpcStubPager(ws);
     if (this.#rpcStubPagesInFlight.has(rpcStubKey)) pair[1].send(JSON.stringify({ type: "page" }));
     if (!hadPager) this.#onPresence("attached", rpcStubKey);
+    const receiptId = registered && !receipt && this.#registrationFor(rpcStubKey)?.registration;
     const response = new Response(null, {
       status: 101,
       webSocket: pair[0],
       headers: {
         ...(headOffset !== undefined && { [RPC_STUB_PAGER_HEAD_OFFSET_HEADER]: String(headOffset) }),
-        ...(gadget && { [GADGET_PAGER_ACK]: gadget }),
+        ...(receiptId && { [RPC_STUB_REGISTRATION_HEADER]: receiptId }),
       },
     });
-    if (!gadget || redial) return response;
-    pair[1].serializeAttachment({ ...record, pendingGadget: gadget });
-    // A new provider may offer its controls as soon as it receives the
-    // upgrade. The gadget context must already know which lend owns them.
+    if (!receipt) return response;
+    pair[1].serializeAttachment({ ...record, pending: true });
+    // No caller can bind before the registration has committed.
     return {
       afterConnect: async () => {
         const connected = await receipt;
         const ws = pair[1];
         if (this.#closedRpcStubPagerSockets.has(ws) || ws.readyState !== WebSocket.OPEN)
-          return Response.json({ message: "gadget lend superseded" }, { status: 409 });
-        const owner = this.#gadgetRegistration(rpcStubKey);
-        if (connected && owner?.pager === registration && this.#named(rpcStubKey, record.grant)) {
+          return Response.json({ message: "lend superseded" }, { status: 409 });
+        const owner = this.#registrationFor(rpcStubKey);
+        if (connected && owner?.pager === registration && this.#named(rpcStubKey, owner.grant)) {
           // Return the public event ID only to this provide. The pager ID stays private.
-          response.headers.set(GADGET_REGISTRATION_HEADER, owner.registration);
-          ws.serializeAttachment({ ...record, gadget });
+          response.headers.set(RPC_STUB_REGISTRATION_HEADER, owner.registration);
+          ws.serializeAttachment(record);
           return response;
         }
         // The event may have committed despite the failed acknowledgement.
         // Retire exactly this socket and order an end after that attempt.
         this.rpcStubPagerClosed(ws, 1000);
-        ws.close(1000, "gadget registration failed");
-        return Response.json({ message: "gadget registration failed" }, { status: 503 });
+        ws.close(1000, "registration failed");
+        return Response.json({ message: "registration failed" }, { status: 503 });
       },
     };
   }
@@ -697,7 +676,6 @@ export class RpcStubDirectory {
     } catch {
       // already closing
     }
-    this.#returnBorrowedRpcStub(this.#rpcStubPagerRecord(ws).rpcStubKey);
   }
 
   endSubscriptionPagersNotNamed(named: ReadonlySet<string>): string[] {

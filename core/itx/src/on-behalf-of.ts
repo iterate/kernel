@@ -64,7 +64,7 @@ export async function verifyOnBehalfOf(
 export function askerOf(caller: Caller, call: string, facetPath?: string): OnBehalfOf | undefined {
   const { principal, grant, via, onBehalfOf } = caller;
   if (principal) {
-    const lend = caller.gadgetLend;
+    const lend = caller.lend;
     return {
       principal, grant, via, call,
       ...(!grant?.startsWith("key:") && { member: true }),

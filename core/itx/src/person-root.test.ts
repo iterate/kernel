@@ -209,7 +209,7 @@ test("a scoped gadget stamps its authenticated grant and kind on the root pager 
   await expect(scope.provide("itx.sample.mac", target, metadata)).rejects.toThrow("no pager");
   expect(attachments[0]).not.toHaveProperty("device");
   expect(attachments).toEqual([expect.objectContaining({
-    rpcStubKey: "itx.sample.mac", gadget: "mac", onlyFrom: "key:sample",
+    rpcStubKey: "itx.sample.mac", kind: "mac", onlyFrom: "key:sample",
     lenderStamp: { principal: null, grant: "key:sample", approvedBy: "member" },
     appendEvents: [expect.objectContaining({
       payload: expect.objectContaining({ lentBy: "key:sample", typescript: metadata.typescript }),

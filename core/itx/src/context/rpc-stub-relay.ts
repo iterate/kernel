@@ -20,12 +20,12 @@ import {
   disposeRpcStub,
   type LenderStamp,
   type RpcStubPagerAttachRequest,
+  REGISTRATION_REVOKED,
   RPC_STUB_PAGER_HEAD_OFFSET_HEADER,
   RPC_STUB_PAGER_KEEPALIVE_REQUEST,
   RPC_STUB_PAGER_WEBSOCKET_HEADER,
-  GADGET_PAGER_ACK,
-  GADGET_REGISTRATION_HEADER,
-  GADGET_REVOKED,
+  RPC_STUB_REGISTRATION_HEADER,
+  isRegisteredLend,
   SUBSCRIPTION_ENDED_CLOSE_REASON,
 } from "./rpc-stubs.ts";
 
@@ -240,13 +240,13 @@ export async function lendRpcStubOverPager(
   onlyFrom?: string,
   through?: ThroughHolder,
   sessionPeer?: () => SessionPeer | undefined,
-  gadget?: string,
+  kind?: string,
 ): Promise<{
   dispose(): void;
   drop(): void;
   lendEnded: Promise<string>;
   headOffset: number | undefined;
-  readonly gadgetRegistration?: string;
+  readonly registration?: string;
 }> {
   const sessionRpcStub = clientRpcStub.dup();
   const throughHolder = through && { ...through, holder: through.holder.dup() };
@@ -254,33 +254,27 @@ export async function lendRpcStubOverPager(
   // One identity per provide, shared by its recovery dials and page replies.
   // It is minted inside the relay and never supplied by the lender.
   const registration = crypto.randomUUID();
+  const lend = { rpcStubKey, registration, appendEvents, onlyFrom, lenderStamp, kind } satisfies RpcStubPagerAttachRequest;
+  let publicId: string | undefined;
   const dialPager = async (redial = false) => {
     const reply = await durableObjectStub().fetch("https://rpc-stub-pager.internal/", {
       headers: {
         Upgrade: "websocket",
-        [RPC_STUB_PAGER_WEBSOCKET_HEADER]: encodeURIComponent(
-          JSON.stringify({
-            rpcStubKey,
-            registration,
-            appendEvents,
-            redial,
-            onlyFrom,
-            lenderStamp,
-            gadget,
-          } satisfies RpcStubPagerAttachRequest),
-        ),
+        [RPC_STUB_PAGER_WEBSOCKET_HEADER]: encodeURIComponent(JSON.stringify({ ...lend, redial })),
       },
     });
-    // A pre-cutover context would accept the name as an ordinary lend.
-    // Never give that socket a capability or try to recover it as a gadget.
-    if (gadget && reply.status === 101 && reply.headers.get(GADGET_PAGER_ACK) !== gadget) {
-      try {
-        reply.webSocket?.accept();
-        reply.webSocket?.close(1000, "unacknowledged gadget");
-      } catch {
-        // already closing
+    if (isRegisteredLend(lend) && reply.status === 101) {
+      const receipt = reply.headers.get(RPC_STUB_REGISTRATION_HEADER);
+      if (!receipt || (redial && receipt !== publicId)) {
+        try {
+          reply.webSocket?.accept();
+          reply.webSocket?.close(1000, "invalid registration receipt");
+        } catch {
+          // already closing
+        }
+        return Response.json({ message: "invalid registration receipt" }, { status: 409 });
       }
-      return Response.json({ message: "context did not acknowledge the gadget" }, { status: 409 });
+      publicId = receipt;
     }
     return reply;
   };
@@ -404,7 +398,9 @@ export async function lendRpcStubOverPager(
         disposeSessionRpcStub(
           event.reason === SUBSCRIPTION_ENDED_CLOSE_REASON
             ? "ended at the context (no row of it names this subscription now)"
-            : event.reason === GADGET_REVOKED ? GADGET_REVOKED : "was returned (its pager closed)",
+            : event.reason === REGISTRATION_REVOKED
+              ? REGISTRATION_REVOKED
+              : "was returned (its pager closed)",
         );
         return;
       }
@@ -460,10 +456,9 @@ export async function lendRpcStubOverPager(
     }
   });
   const headOffsetHeader = response.headers.get(RPC_STUB_PAGER_HEAD_OFFSET_HEADER);
-  const publicId = gadget ? response.headers.get(GADGET_REGISTRATION_HEADER) : null;
   return {
-    get gadgetRegistration() {
-      return lendEnded.reason ? undefined : publicId ?? undefined;
+    get registration() {
+      return lendEnded.reason ? undefined : publicId;
     },
     dispose: () => {
       disposeSessionRpcStub("was recalled by its lender");

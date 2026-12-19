@@ -49,6 +49,12 @@ export default {
       const { events } = await room.invoke(["itx", ["readEvents", 0, 20]]);
       return events.filter(e => e.type.includes("/gadgets/") || e.type.endsWith("/described"));
     }
+    // An authenticated, protected name gets an exact binding without appearing in Gadgets.
+    using clock = new RpcStub(new class extends RpcTarget { value() { return 42; } });
+    using receipt = await a.provide("itx.clock", clock, { onlyFromItself: true });
+    if (!receipt.registration) throw Error("missing named lend receipt");
+    using binding = await reader.invoke(["itx", "rpcStubs", ["bind", "itx.clock", receipt.registration]]);
+    if (await binding.target.value() !== 42) throw Error("wrong bound object");
     const first = await lend(a, "tabA");
     const second = await lend(b, "tabB");
     const opened = await catalogue(true, true);

@@ -130,14 +130,15 @@ export type SessionPeer = {
   endSilent(rpcStubKey: string): void;
 };
 
-type Undo = { dispose(): void; drop?(): void; readonly gadgetRegistration?: string };
+type Undo = { dispose(): void; drop?(): void; readonly registration?: string; listed?: boolean };
 
 export class SessionTeardown {
   readonly #undoByKey = new Map<string, Undo>();
   #over = false;
   peer?: SessionPeer;
-  gadgetRegistration(key: string): string | undefined {
-    return this.#undoByKey.get(key)?.gadgetRegistration;
+  listedRegistration(key: string): string | undefined {
+    const lend = this.#undoByKey.get(key);
+    return lend?.listed ? lend.registration : undefined;
   }
   add(key: string, undo: Undo): { dispose(): void } {
     if (this.#over) {
