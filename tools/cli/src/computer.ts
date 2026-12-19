@@ -28,7 +28,8 @@ const presence = { board: "cli", mounted: true, platform: process.platform } as 
 export class Computer extends RpcTarget {
   describe() {
     return {
-      description: "Connected Iterate CLI daemon. health() reports the platform and connection only.",
+      description:
+        "Connected Iterate CLI daemon. health() reports the platform and connection only.",
       typescript: computerTypes,
     };
   }
@@ -47,27 +48,27 @@ export const computerTypes = `interface Actor {
 // Never pass it the authenticated root, or take its location from a remote call.
 type Local = { health(): unknown };
 type Port = (typeof gadgetPorts)[number];
-type Handle = Local & Record<string, unknown> & { close(): unknown; signal?: AbortSignal };
-type Provider = Local & { retain(input: { ports: Port[] }): Promise<{ gadget: Handle } | { error: string }> };
-type StreamReply = { id?: string; done?: boolean; stopped?: boolean; error?: string; unconfirmed?: boolean };
-
-function completed(method: string, reply?: StreamReply) {
-  if (!reply || reply.unconfirmed === true) return false;
-  if (reply.error !== undefined)
-    return method === "stop" && reply.error === "closed" && reply.stopped === undefined;
-  return method === "read" ? reply.done === true : reply.stopped === true;
-}
-
-// Signals replace health polling for operations on an existing stream.
-const streamCalls: Record<string, readonly string[]> = {
-  tcp: ["read", "write", "stop"],
-  udp: ["receive", "send", "stop"],
-  audio: ["write", "finish", "stop"],
-  http: ["next", "respond", "stop"],
+type Handle = Local & Partial<Record<Port, unknown>> & { close(): unknown; signal?: AbortSignal };
+type Provider = Local & {
+  retain(input: { ports: Port[] }): Promise<{ gadget: Handle } | { error: string }>;
 };
-const selection = v.object({
-  ports: v.pipe(v.array(v.picklist(gadgetPorts)), v.minLength(1), v.maxLength(gadgetPorts.length)),
-});
+type Stream = "audio" | "tcp" | "udp" | "http";
+type Reply = {
+  id?: string;
+  requestId?: string;
+  signal?: AbortSignal;
+  error?: string;
+  unconfirmed?: boolean;
+  stopped?: boolean;
+  done?: boolean;
+  sent?: boolean;
+  name?: string;
+  framed?: boolean;
+  maxResponseBytes?: number;
+};
+type Operation = (...args: unknown[]) => Promise<Reply>;
+type PortMethods = Record<string, Operation> & { signal?: AbortSignal };
+
 const status = v.looseObject({
   mounted: v.literal(true),
   capabilities: v.pipe(v.array(v.string()), v.maxLength(32)),
@@ -82,7 +83,20 @@ function project(raw: unknown, ports: readonly Port[] = gadgetPorts) {
   return { ...presence, capabilities, ...v.parse(limits, values) };
 }
 
-async function untilStopped<T>(signal: AbortSignal, run: () => Promise<T>, reason = "Computer handle closed") {
+class GadgetError extends Error {
+  readonly dispatch: "not-sent" | "replied" | "unknown";
+  constructor(cause: unknown, dispatch: GadgetError["dispatch"]) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = "GadgetError";
+    this.dispatch = dispatch;
+  }
+}
+
+async function untilStopped<T>(
+  signal: AbortSignal,
+  run: () => Promise<T>,
+  reason = "Computer handle closed",
+) {
   if (signal.aborted) throw Error(reason);
   const stopped = Promise.withResolvers<never>();
   const stop = () => stopped.reject(Error(reason));
@@ -94,14 +108,18 @@ async function untilStopped<T>(signal: AbortSignal, run: () => Promise<T>, reaso
   }
 }
 
-export function createComputer(mind: string, path?: string, log: (line: string) => void = () => {}) {
+export function createComputer(
+  mind: string,
+  path?: string,
+  log: (line: string) => void = () => {},
+) {
   if (!path) return { target: new Computer() };
   if (!isAbsolute(path)) throw Error("Expected an absolute computer provider path");
   const controller = new AbortController();
   const { signal } = controller;
-  const handles = new Map<() => Promise<void>, (ports: readonly Port[]) => void>();
+  const active = new Map<() => void, Port>();
   const provider: Promise<Provider | undefined> = import(pathToFileURL(path).href)
-    .then((module) => signal.aborted ? undefined : module.default({ mind, signal }))
+    .then((module) => (signal.aborted ? undefined : module.default({ mind, signal })))
     .catch(() => {
       log(`Could not load computer provider for ${mind}`);
       return undefined;
@@ -114,212 +132,270 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
     const local = await provider;
     check();
     // A delayed observation cannot revoke grants issued after the check began.
-    const recipients = [...handles.values()];
+    const recipients = [...active];
     const current = local ? project(await local.health()) : { ...presence, capabilities: [] };
     check();
-    for (const narrow of recipients) narrow(current.capabilities);
+    for (const [withdraw, key] of recipients) if (!current.capabilities.includes(key)) withdraw();
     return current;
   }
-  async function acquire(input: unknown) {
-    const selected = v.safeParse(selection, input);
-    if (!selected.success) return { error: "closed" };
-    const { ports } = selected.output;
-    const local = await provider;
-    if (!local || new Set(ports).size !== ports.length) return { error: "closed" };
-    const initial = await currentStatus();
+
+  // A local selection owns exactly one operation or stream. Nothing on the wire
+  // can choose another port, supply a resource ID or call the module directly.
+  async function acquire(key: Port) {
     check();
-    if (!ports.every((key) => initial.capabilities.includes(key))) return { error: "closed" };
-    const result = await local.retain({ ports: [...ports] });
-    if (!("gadget" in result)) return { error: "closed" };
+    const local = await provider;
+    if (!local || !(await currentStatus()).capabilities.includes(key))
+      throw Error("Computer capability unavailable");
+    check();
+    const result = await local.retain({ ports: [key] });
+    if (!("gadget" in result)) throw Error("Computer capability unavailable");
     const { gadget } = result;
-    const lifetime = new AbortController();
-    const grant = gadget.signal;
-    const allowed = new Map(ports.map(key => [key, new AbortController()]));
-    const calls = new Map<string, { access: AbortSignal; signalled: boolean }>();
-    // Revoking a port interrupts the RPC, but the module still owns the local
-    // resources. Keep their release calls scoped to this selection and port.
-    const streams = new Map<string, Map<unknown, () => void>>();
-    const closed = Promise.withResolvers<void>();
-    const close = () => {
-      if (handles.delete(close)) {
-        lifetime.abort();
-        streams.clear();
-        grant?.removeEventListener("abort", dispose);
-        // Revoke synchronously, even when the module takes time to release its bind.
-        const release = async () => { await gadget.close(); };
-        void release().then(closed.resolve, closed.reject);
-      }
-      return closed.promise;
+    const port = gadget[key] as PortMethods;
+    const closed = new AbortController();
+    const access = closed.signal;
+    const scoped = port?.signal;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      active.delete(withdraw);
+      closed.abort();
+      void Promise.resolve()
+        .then(() => gadget.close())
+        .catch(() => log("Computer provider close failed"));
     };
-    const dispose = () => void close().catch(() => {});
-    const cleanupDeadline = () => {
-      const timer = setTimeout(dispose, 2000).unref();
-      const clear = () => clearTimeout(timer);
-      lifetime.signal.addEventListener("abort", clear, { once: true });
-      return () => {
-        lifetime.signal.removeEventListener("abort", clear);
-        clear();
-      };
+    let cleanup = release;
+    const withdraw = () => {
+      if (access.aborted) return;
+      closed.abort();
+      cleanup();
     };
-    // Once Stop is dispatched, only the owning handle can safely clean up
-    // an unconfirmed release. Retrying the ID could stop a newer stream.
-    // Withdrawal interrupts the caller, but the original Stop retains its deadline.
-    const release = async (call: () => unknown, clear = cleanupDeadline()) => {
-      let confirmed = false;
-      try {
-        const reply = await call() as StreamReply | undefined;
-        confirmed = completed("stop", reply);
-        return reply;
-      } finally {
-        clear();
-        if (!confirmed) dispose();
-      }
+    active.set(withdraw, key);
+    const validate = async () => {
+      await currentStatus();
+      access.throwIfAborted();
+      const held = project(await gadget.health(), [key]);
+      if (!held.capabilities.includes(key)) withdraw();
+      access.throwIfAborted();
     };
-    const open = async (key: string, call: () => unknown, access: AbortSignal) => {
-      // A provider may already own the bind before it returns its ID.
-      // Withdrawal starts one deadline for both the ID and the Stop receipt.
-      let clear: (() => void) | undefined;
-      const withdrawn = () => {
-        if (!lifetime.signal.aborted) clear = cleanupDeadline();
-      };
-      access.addEventListener("abort", withdrawn, { once: true });
-      try {
-        const reply = await call() as StreamReply | undefined;
-        if (lifetime.signal.aborted) return reply;
-        const id = reply?.id;
-        if (id === undefined && typeof reply?.error === "string" && reply.error && !reply.unconfirmed) {
-          clear?.();
-          return reply;
-        }
-        if (!reply || typeof id !== "string" || !id || reply.error !== undefined || reply.unconfirmed)
-          throw Error("Unconfirmed computer stream open");
-        const port = methods[key] as { stop(id: string): unknown };
-        const stop = () => void release(() => port.stop(id), clear).catch(() => {});
-        if (clear) stop();
-        else {
-          const resources = streams.get(key) ?? new Map<unknown, () => void>();
-          resources.set(id, stop);
-          streams.set(key, resources);
-        }
-        return reply;
-      } catch (error) {
-        // Even before withdrawal, an uncertain bind has no safe ID to stop.
-        dispose();
-        throw error;
-      } finally {
-        access.removeEventListener("abort", withdrawn);
-      }
-    };
-    const revokePort = (key: Port) => {
-      const controller = allowed.get(key);
-      allowed.delete(key);
-      controller?.abort();
-      const open = streams.get(key);
-      streams.delete(key);
-      if (open) for (const stop of open.values()) stop();
-    };
-    const narrow = (keys: readonly Port[]) => {
-      for (const key of allowed.keys()) if (!keys.includes(key)) revokePort(key);
-    };
-    handles.set(close, narrow);
-    const active = () => {
-      check();
-      if (lifetime.signal.aborted || grant?.aborted) throw Error("Computer handle closed");
-    };
-    const health = async () => {
-      active();
-      const current = await currentStatus();
-      active();
-      const raw = await gadget.health();
-      active();
-      const retained = project(raw, [...allowed.keys()].filter(key => current.capabilities.includes(key)));
-      narrow(retained.capabilities);
-      return retained;
-    };
-    const methods: Record<string, unknown> = { health, close };
     try {
-      grant?.addEventListener("abort", dispose, { once: true });
-      active();
-      for (const [key, controller] of allowed) {
-        const port = gadget[key];
-        if (!port) throw Error(`Missing computer capability ${key}`);
-        // A provider can withdraw a single stream while a read is blocked.
-        const scoped = (port as { signal?: AbortSignal }).signal;
-        const access = AbortSignal.any([lifetime.signal, controller.signal]);
-        calls.set(key, { access, signalled: grant instanceof AbortSignal || scoped instanceof AbortSignal });
-        if (scoped) {
-          if (scoped.aborted) throw Error("Computer capability revoked");
-          scoped.addEventListener("abort", () => revokePort(key), { once: true, signal: access });
-        }
-        methods[key] = typeof port === "function" ? port.bind(gadget) : port;
+      check();
+      if (!port) throw Error("Missing computer capability");
+      for (const grant of [gadget.signal, scoped]) {
+        if (grant !== undefined && (!(grant instanceof AbortSignal) || grant.aborted))
+          throw Error("Computer capability revoked");
+        grant?.addEventListener("abort", withdraw, { once: true, signal: access });
       }
-      // Admission requires every requested port. After delivery each has its own lifetime.
-      const admission = AbortSignal.any(Array.from(calls.values(), port => port.access));
-      const status = await untilStopped(admission, health, "Computer capability revoked");
-      if (allowed.size !== ports.length) throw Error("Computer capability revoked");
-      active();
-      const target = rpcTargetOf(methods, async (key, call, method, args) => {
-        if (key === "close") return close();
-        // A retained admission check shares the selected port's lifetime.
-        // Whole-handle health still reports whichever siblings remain.
-        if (key === "health" && args.length) {
-          const selected = typeof args[0] === "string" && calls.get(args[0]);
-          if (!selected) throw Error("Computer capability revoked");
-          return untilStopped(selected.access, health, "Computer capability revoked");
-        }
-        const port = calls.get(key);
-        const access = port?.access ?? lifetime.signal;
-        const stream = streamCalls[key]?.includes(method);
-        const opening = (method === "open" || method === "listen") && streamCalls[key];
-        const needsAdmission = opening || key === "fetch";
-        if (access.aborted && (stream || needsAdmission)) return { error: "closed" };
-        active();
-        // Only a refusal before submission is definite. A lost bind or Fetch
-        // reply stays uncertain, even when withdrawal caused the loss.
-        if (needsAdmission) {
+      await untilStopped(access, validate, "Computer capability revoked");
+      check();
+      access.throwIfAborted();
+      return {
+        access,
+        port,
+        release,
+        onWithdraw(fn: () => void) {
+          cleanup = fn;
+        },
+        async send(method: string, args: unknown[], existing = false) {
+          let sent = false;
           try {
-            await untilStopped(access, health);
-          } catch {
-            if (!access.aborted) return { error: "unavailable" };
+            return await untilStopped(access, async () => {
+              if (existing && !scoped && !gadget.signal) await validate();
+              access.throwIfAborted();
+              check();
+              sent = true;
+              const reply = await (method
+                ? port[method](...args)
+                : (gadget[key] as Operation).apply(gadget, args));
+              if (key !== "reading") {
+                if (reply?.unconfirmed)
+                  throw new GadgetError("Computer reply unconfirmed", "unknown");
+                if (reply?.error) throw new GadgetError(reply.error, "replied");
+              }
+              return reply;
+            });
+          } catch (error) {
+            if (error instanceof GadgetError) throw error;
+            throw new GadgetError(error, sent ? "unknown" : "not-sent");
           }
-          if (access.aborted) return { error: "closed" };
-        }
-        return untilStopped(access, async () => {
-          // Release an owned stream even when the provider cannot report health.
-          const id = args[0];
-          if (method === "stop" && streams.get(key)?.delete(id)) return release(call);
-          if (!needsAdmission && key !== "health" && !(stream && port?.signalled)) {
-            await health();
-            if (access.aborted) throw Error("Computer capability revoked");
-          }
-          active();
-          const resources = method === "finish" || method === "read" ? streams.get(key) : undefined;
-          const current = resources?.get(id);
-          const answer = opening
-            ? await open(key, call, access)
-            : await call() as StreamReply | undefined;
-          // A final reply from a previous use of this ID cannot retire its successor.
-          if (current && completed(method, answer) && resources?.get(id) === current)
-            resources.delete(id);
-          active();
-          return answer;
-        });
-      });
-      Object.defineProperty(target, Symbol.dispose, { value: dispose });
-      return { gadget: target, status };
+        },
+      };
     } catch (error) {
-      dispose();
+      release();
       throw error;
     }
   }
+
+  async function admitted(key: Port) {
+    try {
+      return await untilStopped(signal, () => acquire(key), "Computer disconnected");
+    } catch (error) {
+      throw new GadgetError(error, "not-sent");
+    }
+  }
+
+  function use(key: Port, method = "") {
+    return async (...args: unknown[]) => {
+      const grant = await admitted(key);
+      try {
+        return await grant.send(method, args);
+      } finally {
+        grant.release();
+      }
+    };
+  }
+
+  function open(key: Stream) {
+    return async (...args: unknown[]) => {
+      const grant = await admitted(key);
+      const { access, port, release } = grant;
+      let id: string | undefined,
+        expired = false;
+      const withdrawal = Promise.withResolvers<never>();
+      void withdrawal.promise.catch(() => {});
+      let stopped: Promise<{ stopped: true }> | undefined;
+      let timer: NodeJS.Timeout | undefined;
+      const finish = () => {
+        clearTimeout(timer);
+        release();
+      };
+      // One deadline covers a late open and its stop. Never retry an uncertain
+      // ID: by then the module might have assigned it to a different owner.
+      const interrupted = new GadgetError("Computer handle closed", "unknown");
+      const deadline = Promise.withResolvers<never>();
+      void deadline.promise.catch(() => {});
+      function expire() {
+        timer ??= setTimeout(() => {
+          expired = true;
+          finish();
+          deadline.reject(interrupted);
+        }, 2000).unref();
+      }
+      // The local Stop continues to its receipt even if its caller loses access.
+      async function shutdown() {
+        expire();
+        try {
+          const result = await Promise.race([port.stop(id), deadline.promise]);
+          const absent = result?.error === "closed" && result.stopped === undefined;
+          if (
+            !result ||
+            result.unconfirmed ||
+            (!absent && (result.error || result.stopped !== true))
+          )
+            throw Error("Computer stop unconfirmed");
+          return { stopped: true as const };
+        } catch (error) {
+          throw new GadgetError(error, "unknown");
+        } finally {
+          finish();
+        }
+      }
+      const stop = async () => {
+        if (stopped) return stopped;
+        if (access.aborted) throw interrupted;
+        // A provider can revoke access synchronously inside stop(). Publish the
+        // pending receipt first so withdrawal cannot issue the same Stop twice.
+        const receipt = Promise.withResolvers<{ stopped: true }>();
+        stopped = Promise.race([receipt.promise, withdrawal.promise]);
+        receipt.resolve(shutdown());
+        return stopped;
+      };
+      const dispose = () => void stop().catch(() => {});
+      grant.onWithdraw(() => {
+        withdrawal.reject(interrupted);
+        if (signal.aborted) {
+          expired = true;
+          deadline.reject(interrupted);
+          finish();
+        } else if (!id) expire();
+        else if (!stopped) void shutdown().catch(() => {});
+      });
+      const opening = async () => {
+        try {
+          const reply = await port[key === "http" ? "listen" : "open"](...args);
+          if (reply?.id === undefined && reply?.error && !reply.unconfirmed)
+            throw new GadgetError(reply.error, "replied");
+          if (
+            expired ||
+            !reply ||
+            reply.unconfirmed ||
+            reply.error !== undefined ||
+            typeof reply.id !== "string" ||
+            !reply.id
+          )
+            throw Error("Invalid computer resource");
+          id = reply.id;
+          if (access.aborted) await shutdown();
+          return reply;
+        } catch (error) {
+          if (access.aborted) finish();
+          throw error;
+        }
+      };
+      if (access.aborted) throw new GadgetError("Computer handle closed", "not-sent");
+      const opened = await untilStopped(access, opening).catch((error) => {
+        if (!access.aborted) finish();
+        throw error instanceof GadgetError ? error : new GadgetError(error, "unknown");
+      });
+      const writes = new Set<Promise<Reply>>();
+      const send = async (method: string, ...data: unknown[]) => {
+        if (stopped || access.aborted) throw new GadgetError("Computer handle closed", "not-sent");
+        const pending = grant.send(method, [id, ...data], true);
+        if (method === "write") writes.add(pending);
+        const result = await pending.finally(() => writes.delete(pending));
+        if ((method === "read" && result.done) || method === "finish") {
+          if (method === "finish" && !result.stopped)
+            throw new GadgetError("Missing finish receipt", "unknown");
+          stopped ??= Promise.resolve({ stopped: true });
+          if (writes.size) {
+            expire();
+            await Promise.race([Promise.allSettled(writes), deadline.promise]).catch(() => {});
+          }
+          finish();
+        }
+        return result;
+      };
+      const next = async () => {
+        const { requestId, signal: _signal, ...request } = await send("next");
+        if (!requestId) throw new GadgetError("Invalid HTTP request", "unknown");
+        let answered = false;
+        return {
+          ...request,
+          reply: rpcTargetOf({
+            async respond(...values: unknown[]) {
+              if (answered) throw new GadgetError("Request already answered", "not-sent");
+              answered = true;
+              const receipt = await send("respond", requestId, ...values);
+              if (!receipt.sent) throw new GadgetError("Missing HTTP send receipt", "unknown");
+              return receipt;
+            },
+          }),
+        };
+      };
+      const write = (bytes: Uint8Array) => send("write", bytes);
+      const methods =
+        key === "tcp"
+          ? { write, read: () => send("read") }
+          : key === "udp"
+            ? { send: (bytes: Uint8Array) => send("send", bytes), receive: () => send("receive") }
+            : key === "audio"
+              ? { write, finish: () => send("finish") }
+              : { next };
+      const child = rpcTargetOf({ ...methods, stop });
+      Object.defineProperty(child, Symbol.dispose, { value: dispose });
+      if (key !== "http") return child;
+      const { name, maxResponseBytes, framed } = opened;
+      return { name, listener: child, maxResponseBytes, framed };
+    };
+  }
+
   class Configured extends Computer {
     override describe() {
       return {
-        description: "Connected Iterate CLI daemon. Use health() to see locally granted capabilities.",
-        typescript: `type Provider = import("@repos/gadgets/api/gadget.mjs").CustomProvider;
-type Grant = Extract<Awaited<ReturnType<Provider["retain"]>>, { gadget: unknown }>;
-interface Actor extends Provider {
-  retain(request: Parameters<Provider["retain"]>[0]): Promise<(Grant & { status: Awaited<ReturnType<Actor["health"]>> }) | { error: "closed" }>;
+        description:
+          "Connected Iterate CLI daemon. Call health() for locally enabled capabilities. Stop streams when finished.",
+        typescript: `type Ports = import("@repos/gadgets/api/gadget.mjs").GadgetInterfaces;
+interface Actor extends Partial<Ports> {
   describe(): Promise<{ description: string; typescript: string }>;
   health(): Promise<import("@repos/gadgets/api/gadget.mjs").GadgetStatus & { board: "cli"; mounted: true; platform: string }>;
 }`,
@@ -328,15 +404,55 @@ interface Actor extends Provider {
     override health() {
       return untilStopped(signal, currentStatus, "Computer disconnected");
     }
-    retain(input: unknown) {
-      return untilStopped(signal, () => acquire(input), "Computer disconnected");
+    get lights() {
+      return rpcTargetOf({ set: use("lights", "set") });
+    }
+    get screen() {
+      return rpcTargetOf({ info: use("screen", "info"), setImage: use("screen", "setImage") });
+    }
+    get capture() {
+      return rpcTargetOf({ snapshot: use("capture", "snapshot") });
+    }
+    get setup() {
+      return rpcTargetOf({ open: use("setup", "open") });
+    }
+    get ble() {
+      return rpcTargetOf({
+        pair: use("ble", "pair"),
+        run: use("ble", "run"),
+        forget: use("ble", "forget"),
+      });
+    }
+    get wifi() {
+      return rpcTargetOf({ start: use("wifi", "start"), status: use("wifi", "status") });
+    }
+    get tcp() {
+      return rpcTargetOf({ open: open("tcp") });
+    }
+    get udp() {
+      return rpcTargetOf({ open: open("udp") });
+    }
+    get audio() {
+      return rpcTargetOf({ open: open("audio") });
+    }
+    get http() {
+      return rpcTargetOf({ listen: open("http") });
+    }
+    reading() {
+      return use("reading")();
+    }
+    diagnostics(...args: unknown[]) {
+      return use("diagnostics")(...args);
+    }
+    fetch(...args: unknown[]) {
+      return use("fetch")(...args);
     }
   }
   return {
     target: new Configured(),
     revoke() {
       controller.abort();
-      for (const close of handles.keys()) void close().catch(() => {});
+      for (const withdraw of active.keys()) withdraw();
     },
   };
 }

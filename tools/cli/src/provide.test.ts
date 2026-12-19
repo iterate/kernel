@@ -80,7 +80,7 @@ test("renewal retires the grant immediately, drains direct calls and stops on re
   await vi.waitFor(() => expect(grants[0]?.aborted).toBe(true));
   expect(connections[0]!.aborted).toBe(false);
   expect(grants[1]!.aborted).toBe(false);
-  current.resolve("gadget registration revoked");
+  current.resolve("registration revoked");
   await pending;
   expect(reconnect).toHaveBeenCalledOnce();
   expect(connections.every(signal => signal.aborted)).toBe(true);

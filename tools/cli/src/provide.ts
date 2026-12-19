@@ -236,7 +236,7 @@ export async function runProvide(input: {
       throw error;
     });
     const lendEnded = lend.lendEnded().then(
-      (reason) => reason === "gadget registration revoked" ? "revoked" : `its lend ended: the stub ${reason}`,
+      (reason) => reason === "registration revoked" ? "revoked" : `its lend ended: the stub ${reason}`,
       (error: unknown) => `its lend ended: ${messageOf(error)}`,
     );
     void lendEnded.then(cancel);

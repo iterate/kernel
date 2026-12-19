@@ -645,13 +645,12 @@ reaches the mind through the `itx` it was handed.
 For a custom gadget, use a member grant and register at the root. A browser
 cookie alone cannot register a gadget. Export `const gadget = "custom"` and
 a `typescript` string declaring `interface Actor`. The factory also receives `signal` for
-this registration and `rpcTargetOf` for wrapping a retained handle. Return
-`{ gadget: rpcTargetOf(handle) }` from `retain({ ports })` and stop pending
-work when the registration signal aborts. A reconnect calls the factory again.
+this registration and `rpcTargetOf` for returning callable objects from methods.
+Expose the methods directly on the named object. Stop pending work when the
+registration signal aborts. A reconnect calls the factory again.
 Both standalone and daemon file providers can use `connectionSignal` to let
 direct calls already in flight finish on the old connection during renewal.
-Retained gadget handles always stop with their registration. Revocation or
-disconnection ends both signals.
+Revocation or disconnection ends both signals.
 
 - **Dependencies are the file's folder's.** Node resolves the file's bare imports from its own
   folder's `node_modules`, never the CLI's: install them there first (`npm install`, `pnpm
@@ -694,8 +693,8 @@ iterate provide ./whatsapp.ts --key ~/.iterate/whatsapp.key --mind example.com
   `--paths /integrations/whatsapp/` the link also asks for those paths, and the file's default
   export gets `append(path, { type, payload })`: it adds an event there, signed by the key.
 - **Mac gadget registration** requires an enrolled key for the exact name. The mind records
-  which member approved the key. Only that member can select the bridge's `capture` and `call`
-  ports through the gadget directory. Use a member sign-in for a custom gadget.
+  which member approved the key. Only that member can use the named bridge,
+  subject to the capabilities enabled on the Mac. Use a member sign-in for a custom gadget.
 - **The key has no end date.** The member who allowed it sees it on `<mind>/keys`, with
   what it may do and the day it last asked for a token, and removes it there. After a removal the
   mind gives it no new token, and its open connection ends when its token does, within the hour.
@@ -892,28 +891,27 @@ export default function computer({ signal }: { mind: string; signal: AbortSignal
 Use the gadget TypeScript interfaces from your local Gadgets checkout.
 Type-only imports disappear at runtime. Return plain objects of functions
 as for `iterate provide`. The daemon supplies the board name and platform.
-The selection must be nonempty and every requested port must appear in both
-health results. Include limits such as the audio format and maximum packet
-size in health. A retained handle may supply its own `signal: AbortSignal`.
-Abort it to cancel the whole selection. To withdraw a single stream while
-a read is blocked, supply a signal on the port (for example, `tcp.signal`)
-and abort that signal. Without a per-port signal, abort the whole selection
-when a grant changes. The daemon checks both health results on `open` and
-`listen`. For an existing stream it skips polling only when the handle or
-that port supplies an `AbortSignal`. The provider must abort the signal when
-the grant ends. A port removed from either health result stays retired on
-that handle. Request a fresh handle to use it again.
+The daemon calls the local module's `retain({ ports })` with one port for
+each operation or stream. Only the daemon sees the handle and stream IDs.
+Both health results must include the port. Include limits such as the audio
+format and maximum packet size in health. To cancel a blocked call, supply
+an `AbortSignal` on the handle or port (for example, `tcp.signal`) and abort
+it when the grant ends. Without a signal the daemon checks both health
+results before each stream operation. A withdrawn stream stays closed even
+if the same port becomes available again.
 
-On withdrawal the daemon calls the local port's `stop(id)` once for each
-open stream, including opens that complete after withdrawal. Release the
+On port withdrawal the daemon calls `stop(id)` once per open stream,
+including late opens within the two-second cleanup window. Release the
 resource before returning `{ stopped: true }`. If it is already gone, return
 `{ error: "closed" }`. An unconfirmed release closes the retained handle.
 An explicit stop, completed audio drain or final TCP read retires the ID.
 
-A signed-in member can select the computer from `mind.gadgets.list()` and
-use `await mind.gadgets.get(path, { ports: ["diagnostics"] })`. Call
-`await gadget.close()` when finished. Implement `close()` to release each
-handle's resources and use the signal to cancel pending work. The daemon
+Use the name shown by `iterate daemon status` to call the computer directly,
+for example `await itx.computer0123456789abcdef.diagnostics()`. For a stream,
+call `await socket.stop()` in a `finally` block after using the socket returned
+by `await itx.computer0123456789abcdef.tcp.open(host, port)`.
+
+Implement the local handle's `close()` to release its resources. The daemon
 aborts the provider and closes its handles on reload, disconnect, replacement
 or shutdown. Node caches imported code. Restart the daemon after editing the
 module in place. To revoke all ports, remove `computerProvider` and reload.

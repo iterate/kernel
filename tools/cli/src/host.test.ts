@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { gadgetPorts } from "./gadget-ports.ts";
 import { pathToFileURL } from "node:url";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,8 +10,8 @@ import { readHost } from "./host.ts";
 import { connectDaemon } from "./node.ts";
 
 const source = join(import.meta.dirname, "../../../../gadgets/api/gadget.mjs");
-test.skipIf(!existsSync(source))("the CLI matches the sibling Gadgets port and limits contract", () => {
-  execFileSync(process.execPath, [join(import.meta.dirname, "../scripts/gadget-ports.mjs"), "--check"]);
+test.skipIf(!existsSync(source))("the CLI matches the sibling Gadgets port contract", async () => {
+  expect(gadgetPorts).toEqual((await import(pathToFileURL(source).href)).gadgetPorts);
 });
 
 const options = {
@@ -30,7 +30,12 @@ test("the manifest is an offline allowlist, with no shell or implicit fallback",
     return readHost(file);
   };
   try {
-    const provider = { provide: "/local dir/bridge.mjs", name: "bridge", mind: "home", context: "/test" };
+    const provider = {
+      provide: "/local dir/bridge.mjs",
+      name: "bridge",
+      mind: "home",
+      context: "/test",
+    };
     const host = parse({ services: { a: provider, b: { ...provider, context: "/" } } });
     expect(host.computers).toEqual(new Set(host.stores.keys()));
     const spec = { services: { a: provider } };
@@ -44,7 +49,12 @@ test("the manifest is an offline allowlist, with no shell or implicit fallback",
     });
     expect(privateHome.computers).toEqual(new Set([host.mind]));
     const grant = (computerProvider: string, announceComputer = true) =>
-      parse({ minds: { ...options.minds, work: { ...options.minds.work, computerProvider, announceComputer } } });
+      parse({
+        minds: {
+          ...options.minds,
+          work: { ...options.minds.work, computerProvider, announceComputer },
+        },
+      });
     const local = "/local dir/grant.ts";
     expect(grant(local).computerProviders).toEqual(new Map([[host.mind, local]]));
     for (const path of ["relative.ts", "~/grant.ts", "https://iterate.example/grant.ts"])
@@ -101,7 +111,9 @@ test("a late retain cannot outlive the connection that requested it", async () =
   const entered = join(dir, "entered");
   const closed = join(dir, "closed");
   try {
-    writeFileSync(path, `
+    writeFileSync(
+      path,
+      `
       import { writeFileSync } from "node:fs";
       export default ({signal}) => ({
         health: () => ({ mounted: true, capabilities: ["lights"] }),
@@ -111,10 +123,10 @@ test("a late retain cannot outlive the connection that requested it", async () =
           return { gadget: { close() { writeFileSync(${JSON.stringify(closed)}, "yes"); } } };
         }
       });
-    `);
+    `,
+    );
     const computer = createComputer("iterate.example", path);
-    if (!("retain" in computer.target)) throw Error("Missing local provider");
-    const pending = computer.target.retain({ ports: ["lights"] });
+    const pending = direct(computer).lights.set(null);
     await vi.waitFor(() => expect(existsSync(entered)).toBe(true));
     computer.revoke?.();
     await expect(pending).rejects.toThrow(/disconnected/);
@@ -124,11 +136,15 @@ test("a late retain cannot outlive the connection that requested it", async () =
   }
 });
 
-test.each(["retain", "health", "refusal", "withdrawal"])("cancelled or failed %s closes the grant once", async stage => {
-  const dir = mkdtempSync(join(tmpdir(), "computer-"));
-  const path = join(dir, "grant.mjs");
-  try {
-    writeFileSync(path, `
+test.each(["retain", "health", "refusal", "withdrawal"])(
+  "cancelled or failed %s closes the grant once",
+  async (stage) => {
+    const dir = mkdtempSync(join(tmpdir(), "computer-"));
+    const path = join(dir, "grant.mjs");
+    try {
+      writeFileSync(
+        path,
+        `
       export const entered = Promise.withResolvers();
       export const waiting = Promise.withResolvers();
       export let closed = 0;
@@ -142,762 +158,341 @@ test.each(["retain", "health", "refusal", "withdrawal"])("cancelled or failed %s
           return { gadget: { health: wait, lights: { signal: lights.signal }, close() { closed++; } } };
         }
       });
-    `);
-    const fixture = await import(pathToFileURL(path).href);
-    const computer = createComputer("iterate.example", path);
-    if (!("retain" in computer.target)) throw Error("Missing local provider");
-    const pending = computer.target.retain({ ports: ["lights"] });
-    await fixture.entered.promise;
-    if (stage === "withdrawal") {
-      fixture.lights.abort();
-      await expect(pending).rejects.toThrow("Computer capability revoked");
-      fixture.waiting.resolve();
-      computer.revoke?.();
-    } else if (stage === "refusal") {
-      fixture.waiting.reject(Error("No access"));
-      await expect(pending).rejects.toThrow("No access");
-      computer.revoke?.();
-    } else {
-      computer.revoke?.();
-      await expect(pending).rejects.toThrow(/disconnected/);
-      fixture.waiting.resolve();
-    }
-    await vi.waitFor(() => expect(fixture.closed).toBe(1));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("selected ports project safe limits, stream without polling, and stop together on revocation", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "computer-"));
-  const path = join(dir, "ports.mjs");
-  try {
-    writeFileSync(path, `
-      export const events = [];
-      export const access = new AbortController();
-      export const waiting = Promise.withResolvers();
-      export default () => {
-        const health = () => {
-          events.push("health");
-          return {
-            mounted: true, capabilities: ["reading", "udp", "audio", "exec"],
-            udp: {maxBytes: 500, maxSockets: 2, address: "hidden"},
-            audio: {format:"pcm_s16le", rate:48000, channels:1, maxBytes:2048},
-            private: "hidden",
-          };
-        };
-        return {health, retain: ({ports}) => {
-          events.push(ports);
-          return {gadget: {
-            health, signal: access.signal,
-            close() { events.push("closed"); },
-            reading() { events.push("reading"); return {value: 4}; },
-            udp: { receive() { events.push("waiting"); return waiting.promise; } }
-          }};
-        }};
-      };
-    `);
-    const fixture = await import(pathToFileURL(path).href);
-    const computer = createComputer("iterate.example", path);
-    if (!("retain" in computer.target)) throw Error("Missing local provider");
-    const registration = await computer.target.health();
-    expect(registration.capabilities).toEqual(["audio", "udp", "reading"]);
-    const reply = await computer.target.retain({ ports: ["udp", "reading"] });
-    if (!reply.gadget) throw Error("Missing retained handle");
-    const handle = reply.gadget as unknown as {
-      health(): Promise<unknown>;
-      reading(): Promise<unknown>;
-      udp: { receive(): Promise<unknown> };
-      close(): Promise<void>;
-    };
-    expect(reply.status).toEqual({
-      board: "cli", platform: process.platform, mounted: true,
-      capabilities: ["udp", "reading"], udp: { maxBytes: 500, maxSockets: 2 },
-    });
-    expect(await handle.health()).toEqual(reply.status);
-    expect(fixture.events).toContainEqual(["udp", "reading"]);
-    fixture.events.length = 0;
-    expect(await handle.reading()).toEqual({ value: 4 });
-    const pending = handle.udp.receive();
-    fixture.access.abort();
-    await expect(pending).rejects.toThrow("closed");
-    await expect(handle.udp.receive()).resolves.toEqual({ error: "closed" });
-    await expect(handle.reading()).rejects.toThrow("closed");
-    fixture.waiting.resolve({});
-    await handle.close();
-    computer.revoke?.();
-    expect(fixture.events).toEqual(["health", "health", "reading", "waiting", "closed"]);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("dropping a local port cancels its pending calls and preserves other ports", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "computer-"));
-  const path = join(dir, "ports.mjs");
-  try {
-    writeFileSync(path, `
-      export const ports = ["reading", "udp"];
-      export let sent = 0;
-      export const entered = Promise.withResolvers();
-      const health = () => ({ mounted: true, capabilities: ports });
-      export default () => ({ health, retain: () => ({ gadget: {
-        health, close() {}, reading: () => 7,
-        udp: {
-          receive() { entered.resolve(); return new Promise(() => {}); },
-          send() { sent++; },
-        },
-      }}) });
-    `);
-    const fixture = await import(pathToFileURL(path).href);
-    const computer = createComputer("iterate.example", path);
-    if (!("retain" in computer.target)) throw Error("Missing local provider");
-    const { gadget } = await computer.target.retain({ ports: ["reading", "udp"] });
-    const handle = gadget as unknown as {
-      health(): Promise<unknown>;
-      reading(): Promise<number>;
-      udp: { receive(): Promise<unknown>; send(): Promise<void> };
-    };
-    const pending = handle.udp.receive();
-    await fixture.entered.promise;
-    fixture.ports.pop();
-    // Existing resource operations must enforce revocation without a preceding health call.
-    await expect(handle.udp.send()).rejects.toThrow("closed");
-    expect(fixture.sent).toBe(0);
-    expect(await handle.health()).toMatchObject({ capabilities: ["reading"] });
-    await expect(pending).rejects.toThrow("closed");
-    fixture.ports.push("udp");
-    await expect(handle.udp.receive()).resolves.toEqual({ error: "closed" });
-    expect(await handle.reading()).toBe(7);
-    computer.revoke?.();
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test.each(["withdrawn", "failed", "invalid"])("%s health check refuses only the pending bind", async mode => {
-  const dir = mkdtempSync(join(tmpdir(), "computer-"));
-  const path = join(dir, "listen.mjs");
-  try {
-    writeFileSync(path, `
-      export const entered = Promise.withResolvers();
-      export const resume = Promise.withResolvers();
-      export const grant = new AbortController();
-      export let binds = 0;
-      const health = () => ({ mounted: true, capabilities: ["http", "reading"] });
-      let checks = 0;
-      export default () => ({ health, retain: () => ({ gadget: {
-        async health() {
-          if (++checks === 2) { entered.resolve(); return resume.promise; }
-          return health();
-        },
-        http: { signal: grant.signal, listen() { binds++; return { id: "listener" }; } },
-        reading: () => 7, close() {},
-      } }) });
-    `);
-    const fixture = await import(pathToFileURL(path).href);
-    const computer = createComputer("iterate.example", path);
-    if (!("retain" in computer.target)) throw Error("Missing local provider");
-    const { gadget } = await computer.target.retain({ ports: ["http", "reading"] });
-    const handle = gadget as unknown as { http: { listen(): Promise<unknown> }; reading(): Promise<number> };
-    const opening = handle.http.listen();
-    await fixture.entered.promise;
-    if (mode === "withdrawn") {
-      fixture.grant.abort();
-      await expect(opening).resolves.toEqual({ error: "closed" });
-      fixture.resume.resolve({ mounted: true, capabilities: ["http", "reading"] });
-    } else {
-      if (mode === "failed") fixture.resume.reject(Error("offline"));
-      else fixture.resume.resolve({ mounted: true });
-      await expect(opening).resolves.toEqual({ error: "unavailable" });
-    }
-    expect(await handle.reading()).toBe(7);
-    expect(fixture.binds).toBe(0);
-    if (mode !== "withdrawn") await expect(handle.http.listen()).resolves.toEqual({ id: "listener" });
-    computer.revoke?.();
-    await expect(handle.http.listen()).resolves.toEqual({ error: "closed" });
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test.each(["failed", "invalid", "withdrawn"])("%s health refuses fetch before submission only", async mode => {
-  const dir = mkdtempSync(join(tmpdir(), "computer-"));
-  const path = join(dir, "fetch.mjs");
-  try {
-    writeFileSync(path, `
-      export let posts = 0;
-      const health = () => ({ mounted: true, capabilities: ["fetch", "reading"] });
-      let checks = 0;
-      export default () => ({ health, retain: () => ({ gadget: {
-        health() {
-          if (++checks !== 2) return health();
-          if ("${mode}" === "failed") throw Error("offline");
-          if ("${mode}" === "withdrawn") return { mounted: true, capabilities: ["reading"] };
-          return { mounted: true };
-        },
-        fetch() { posts++; throw Error("offline"); },
-        reading: () => 7, close() {},
-      } }) });
-    `);
-    const fixture = await import(pathToFileURL(path).href);
-    const computer = createComputer("iterate.example", path);
-    if (!("retain" in computer.target)) throw Error("Missing local provider");
-    const { gadget } = await computer.target.retain({ ports: ["fetch", "reading"] });
-    const handle = gadget as unknown as {
-      fetch(url: string, init: { method: string }): Promise<unknown>;
-      reading(): Promise<number>;
-    };
-    const post = () => handle.fetch("https://test.example/", { method: "POST" });
-    const withdrawn = mode === "withdrawn";
-    await expect(post()).resolves.toEqual({ error: withdrawn ? "closed" : "unavailable" });
-    expect(fixture.posts).toBe(0);
-    if (withdrawn) await expect(post()).resolves.toEqual({ error: "closed" });
-    else await expect(post()).rejects.toThrow("offline");
-    expect(fixture.posts).toBe(withdrawn ? 0 : 1);
-    expect(await handle.reading()).toBe(7);
-    computer.revoke?.();
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("only a definite refusal leaves the opening selection usable without an ID", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "computer-"));
-  const path = join(dir, "open.mjs");
-  try {
-    writeFileSync(path, `
-      export const events = [];
-      export const gate = Promise.withResolvers();
-      const health = () => ({ mounted: true, capabilities: ["udp"] });
-      let owner;
-      export default () => ({ health, retain() {
-        const gadget = {
-          health,
-          async close() {
-            events.push("close");
-            try {
-              if (gadget.pending) await gate.promise;
-            } finally {
-              if (owner === gadget) owner = undefined;
-            }
-          },
-          udp: {
-            open(mode) {
-              if (owner) return { error: "busy" };
-              owner = gadget;
-              if (mode === "delayed") { gadget.pending = true; throw Error("lost reply"); }
-              if (mode === "throw") throw Error("lost reply");
-              if (mode === "missing") return;
-              if (mode === "conflict") return { id: "local", error: "failed" };
-              if (mode === "uncertain") return { id: "local", unconfirmed: true };
-              return { id: "local" };
-            },
-            stop() { events.push("stop"); }
-          }
-        };
-        return { gadget };
-      }});
-    `);
-    const { events, gate } = await import(pathToFileURL(path).href);
-    const computer = createComputer("iterate.example", path);
-    const host = computer.target;
-    if (!("retain" in host)) throw Error("Missing local provider");
-    const retain = async () => (await host.retain({ ports: ["udp"] })).gadget as unknown as {
-      udp: { open(mode?: string): Promise<unknown> };
-      close(): Promise<void>;
-    };
-    const other = await retain();
-    for (const mode of ["throw", "missing", "conflict", "uncertain"]) {
-      const failed = await retain();
-      await expect(failed.udp.open(mode)).rejects.toThrow();
-      expect(events).toEqual(["close"]);
-      await failed.close();
-      const fresh = await retain();
-      expect(await fresh.udp.open()).toEqual({ id: "local" });
-      expect(await other.udp.open()).toEqual({ error: "busy" });
-      expect(events).toEqual(["close"]);
-      await fresh.close();
-      events.length = 0;
-    }
-    const delayed = await retain();
-    await expect(delayed.udp.open("delayed")).rejects.toThrow();
-    const closing = delayed.close();
-    expect(await other.udp.open()).toEqual({ error: "busy" });
-    gate.reject(Error("release lost"));
-    await expect(closing).rejects.toThrow("release lost");
-    await expect(delayed.close()).rejects.toThrow("release lost");
-    expect(events).toEqual(["close"]);
-    expect(await other.udp.open()).toEqual({ id: "local" });
-    computer.revoke?.();
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test.each(["open", "late Stop", "Stop"])("UDP withdrawal frees the local bind even with a stalled %s", async (stall) => {
-  const dir = mkdtempSync(join(tmpdir(), "computer-"));
-  const path = join(dir, "bind.mjs");
-  try {
-    writeFileSync(path, `
-      export const ports = ["tcp", "udp"];
-      export const bound = new Set();
-      export const stops = [];
-      export const stalled = [];
-      export const closed = [];
-      export const delayed = new Map();
-      export const waiting = Promise.withResolvers();
-      const health = () => ({ mounted: true, capabilities: ports });
-      export default () => ({ health, retain: () => ({ gadget: {
-        health, close() { closed.push("close"); bound.clear(); },
-        tcp: { open: () => ({id:"peer"}), write: () => ({written:1}) },
-        udp: {
-          async open(id) {
-            if (bound.has(id)) return { error:"busy" };
-            bound.add(id);
-            const gate = delayed.get(id);
-            if (gate) { delayed.delete(id); gate.entered.resolve(); await gate.reply.promise; }
-            return {id};
-          },
-          receive() { waiting.resolve(); return new Promise(() => {}); },
-          stop(id) {
-            stops.push(id);
-            if (stalled.length) return stalled.shift();
-            bound.delete(id);
-            return {stopped:true};
-          }
-        },
-      }}) });
-    `);
-    const local = await import(pathToFileURL(path).href);
-    const computer = createComputer("iterate.example", path);
-    const host = computer.target;
-    if (!("retain" in host)) throw Error("Missing local provider");
-    const retain = async () => (await host.retain({ ports: ["tcp", "udp"] })).gadget as unknown as {
-      close(): Promise<void>;
-      tcp: { open(): Promise<unknown>; write(id: string): Promise<unknown> };
-      udp: { open(id: string): Promise<unknown>; stop(id: string): Promise<unknown>; receive(id: string): Promise<unknown> };
-    };
-    const delay = (id: string) => {
-      const gate = { entered: Promise.withResolvers<void>(), reply: Promise.withResolvers<void>() };
-      local.delayed.set(id, gate);
-      return gate;
-    };
-    const old = await retain();
-    await old.tcp.open();
-    await old.udp.open("done");
-    await old.udp.stop("done");
-    await old.udp.open("peer");
-    const read = expect(old.udp.receive("peer")).rejects.toThrow("closed");
-    const late = delay("late");
-    const opening = expect(old.udp.open("late")).rejects.toThrow("closed");
-    await Promise.all([local.waiting.promise, late.entered.promise]);
-    local.ports.pop();
-    await host.health();
-    await Promise.all([read, opening]);
-    expect(local.stops).toEqual(["done", "peer"]);
-    local.ports.push("udp");
-    await expect(old.udp.open("peer")).resolves.toEqual({ error: "closed" });
-    const fresh = await retain();
-    const gate = stall === "Stop" ? undefined : delay("peer");
-    const bind = fresh.udp.open("peer");
-    if (gate) await gate.entered.promise;
-    else expect(await bind).toEqual({ id: "peer" });
-    late.reply.resolve();
-    await vi.waitFor(() => expect(local.stops).toEqual(["done", "peer", "late"]));
-    expect([...local.bound]).toEqual(["peer"]);
-    expect(await old.tcp.write("peer")).toEqual({ written: 1 });
-    // A later withdrawal stalls on the reused bind. Only its owner must close.
-    vi.useFakeTimers();
-    const stuck = Promise.withResolvers();
-    if (stall !== "open") local.stalled.push(stuck.promise);
-    const withdrawn = gate && expect(bind).rejects.toThrow("closed");
-    local.ports.pop();
-    await host.health();
-    await withdrawn;
-    await vi.advanceTimersByTimeAsync(1500);
-    if (stall === "late Stop") gate!.reply.resolve();
-    await vi.advanceTimersByTimeAsync(499);
-    expect(local.closed).toEqual([]);
-    expect(await fresh.tcp.write("peer")).toEqual({ written: 1 });
-    await vi.advanceTimersByTimeAsync(1);
-    expect(local.closed).toEqual(["close"]);
-    expect(await old.tcp.write("peer")).toEqual({ written: 1 });
-    local.ports.push("udp");
-    const next = await retain();
-    expect(await next.udp.open("peer")).toEqual({ id: "peer" });
-    gate?.reply.resolve();
-    stuck.resolve({ stopped: true });
-    await vi.advanceTimersByTimeAsync(2000);
-    expect(local.closed).toEqual(["close"]);
-    expect([...local.bound]).toEqual(["peer"]);
-    local.stalled.push(new Promise(() => {}));
-    local.ports.pop();
-    await host.health();
-    expect(vi.getTimerCount()).toBe(1);
-    await next.close();
-    expect(vi.getTimerCount()).toBe(0);
-    expect(local.stops).toEqual(stall === "open"
-      ? ["done", "peer", "late", "peer"]
-      : ["done", "peer", "late", "peer", "peer"]);
-    computer.revoke?.();
-  } finally {
-    vi.useRealTimers();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test.each(["throw", "reject", "pending", "late", "timeout", "failed", "missing", "malformed", "conflict",
-  "unconfirmed-stop", "unconfirmed-closed", "closed", "stopped", "offline"])(
-  "explicit UDP Stop (%s) releases the binding exactly once",
-  async (result) => {
-    const dir = mkdtempSync(join(tmpdir(), "computer-"));
-    const path = join(dir, "stop.mjs");
-    try {
-      writeFileSync(path, `
-        export const ports = ["udp", "tcp"];
-        export const events = [];
-        export const entered = Promise.withResolvers();
-        export const receipt = Promise.withResolvers();
-        const owners = new Map();
-        const health = () => {
-          if ("${result}" === "offline" && owners.has("5050")) throw Error("provider offline");
-          return { mounted: true, capabilities: ports };
-        };
-        export default () => ({ health, retain() {
-          const handle = {};
-          return { gadget: {
-            health, signal: ${result === "offline" ? "undefined" : "new AbortController().signal"},
-            close() {
-              events.push("close");
-              for (const [id, owner] of owners) if (owner === handle) owners.delete(id);
-            },
-            tcp: { open: () => ({ id: "peer" }), write: () => ({ written: 1 }) },
-            udp: {
-              open(id = "5050") {
-                if (owners.has(id)) return { error: "busy" };
-                owners.set(id, handle);
-                return { id };
-              },
-              stop(id) {
-                events.push(id);
-                const result = id === "5051" ? "stopped" : "${result}";
-                entered.resolve();
-                if (result === "late") return receipt.promise.then(() => {
-                  if (owners.get(id) === handle) owners.delete(id);
-                  return { stopped: true };
-                });
-                if (result === "pending" || result === "timeout") return new Promise(() => {});
-                if (result === "unconfirmed-stop") return { stopped: true, unconfirmed: true };
-                if (result === "unconfirmed-closed") return { error: "closed", unconfirmed: true };
-                if (result === "throw") throw Error("stop failed");
-                if (result === "reject") return Promise.reject(Error("stop failed"));
-                if (result === "failed") return { error: "failed" };
-                if (result === "missing") return;
-                if (result === "conflict") return { stopped: true, error: "failed" };
-                if (result === "malformed") return { stopped: "yes" };
-                owners.delete(id);
-                return result === "closed" ? { error: "closed" } : { stopped: true };
-              }
-            }
-          }};
-        }});
-      `);
-      const local = await import(pathToFileURL(path).href);
-      const computer = createComputer("iterate.example", path);
-      const host = computer.target;
-      if (!("retain" in host)) throw Error("Missing local provider");
-      const retain = async () => (await host.retain({ ports: ["udp", "tcp"] })).gadget as unknown as {
-        udp: { open(id?: string): Promise<unknown>; stop(id: string): Promise<unknown> };
-        tcp: { open(): Promise<unknown>; write(id: string): Promise<unknown> };
-        close(): Promise<void>;
-      };
-      const old = await retain();
-      await old.tcp.open();
-      expect(await old.udp.open()).toEqual({ id: "5050" });
-      const withdraw = result === "pending" || result === "late";
-      if (withdraw) expect(await old.udp.open("5051")).toEqual({ id: "5051" });
-      const stops = withdraw ? ["5050", "5051"] : ["5050"];
-      if (withdraw || result === "timeout") vi.useFakeTimers();
-      const stop = old.udp.stop("5050");
-      if (result === "closed" || result === "stopped" || result === "offline") {
-        expect(await stop).toEqual(result === "closed" ? { error: "closed" } : { stopped: true });
-        expect(await old.tcp.write("peer")).toEqual({ written: 1 });
-        expect(local.events).toEqual(["5050"]);
-      } else {
-        const failed = expect(stop).rejects.toThrow();
-        if (withdraw || result === "timeout") await local.entered.promise;
-        if (withdraw) {
-          // A second successful Stop must not clear the first one's deadline.
-          expect(await old.udp.stop("5051")).toEqual({ stopped: true });
-          await vi.advanceTimersByTimeAsync(1000);
-          local.ports.shift();
-          await host.health();
-          local.ports.unshift("udp");
-          await failed;
-          expect(await old.tcp.write("peer")).toEqual({ written: 1 });
-          if (result === "late") local.receipt.resolve();
-        }
-        if (withdraw || result === "timeout") {
-          await vi.advanceTimersByTimeAsync(withdraw ? 999 : 1999);
-          expect(local.events).toEqual(stops);
-          await vi.advanceTimersByTimeAsync(1);
-        }
-        if (!withdraw) await failed;
-        if (result === "late") expect(await old.tcp.write("peer")).toEqual({ written: 1 });
-        expect(local.events).toEqual(result === "late" ? stops : [...stops, "close"]);
-      }
-      local.ports.shift();
-      await host.health();
-      local.ports.unshift("udp");
-      const fresh = await retain();
-      expect(await fresh.udp.open()).toEqual({ id: "5050" });
-      await old.close();
-      expect(local.events).toEqual([...stops, "close"]);
-      computer.revoke?.();
-      expect(local.events).toEqual([...stops, "close", "close"]);
-    } finally {
-      vi.useRealTimers();
-      rmSync(dir, { recursive: true, force: true });
-    }
-  },
-);
-
-test("port cleanup ignores completed drains and EOF but releases a reused ID after a late read", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "computer-"));
-  const path = join(dir, "retire.mjs");
-  try {
-    writeFileSync(path, `
-      export const ports = ["audio", "http", "tcp"];
-      export const stops = [];
-      export const late = Promise.withResolvers();
-      const health = () => ({ mounted: true, capabilities: ports });
-      const open = id => ({id});
-      export default () => ({ health, retain: () => ({ gadget: {
-        health, signal: new AbortController().signal, close() { stops.push("closed"); },
-        audio: {open, finish: id => id === "end" ? {stopped:true} : {stopped:true,unconfirmed:true},
-                stop(id) { stops.push(id); return {stopped:true}; }},
-        tcp: {open, read: id => id === "old" ? late.promise : {done:true,unconfirmed:id !== "end"},
-              stop(id) { stops.push(id); return {stopped:true}; }},
-        http: {listen:open, stop(id) { stops.push(id); return {error:"failed"}; }}
-      }}) });
-    `);
-    const local = await import(pathToFileURL(path).href);
-    const computer = createComputer("iterate.example", path);
-    const host = computer.target;
-    if (!("retain" in host)) throw Error("Missing local provider");
-    const { gadget } = await host.retain({ ports: [...local.ports] });
-    const { audio, tcp, http } = gadget as unknown as Record<string, Record<string, (id: string) => Promise<unknown>>>;
-    await audio.open("end");
-    await audio.finish("end");
-    await tcp.open("end");
-    await tcp.read("end");
-    await audio.open("drain");
-    await audio.finish("drain");
-    await tcp.open("eof");
-    await tcp.read("eof");
-    await tcp.open("old");
-    const read = tcp.read("old");
-    await tcp.stop("old");
-    await tcp.open("old");
-    local.late.resolve({done:true});
-    await read;
-    await http.listen("server");
-    local.ports.splice(0, 3);
-    await host.health();
-    expect(local.stops.toSorted()).toEqual(["closed", "drain", "eof", "old", "old", "server"]);
-    computer.revoke?.();
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test.each(["open", "signal", "provider"] as const)(
-  "a single streaming grant stays revoked on a retained handle (%s)",
-  async (trigger) => {
-    const dir = mkdtempSync(join(tmpdir(), "computer-"));
-    const path = join(dir, "selection.mjs");
-    try {
-      writeFileSync(path, `
-        export const events = [];
-        export const scoped = new AbortController();
-        export const selected = ["tcp", "reading"];
-        const health = () => {
-          events.push("health");
-          return {mounted:true, capabilities:[...selected]};
-        };
-        let count = 0;
-        export default () => ({health, retain: () => ({gadget: {
-          health, close() {}, reading: () => 7,
-          tcp: {
-            signal: count++ === 0 ? scoped.signal : new AbortController().signal,
-            open() { events.push("opened"); return {id:"1"}; },
-            stop() { events.push("stopped"); return {stopped:true}; },
-            read() { events.push("blocked"); return new Promise(() => {}); },
-            write(block) { events.push("write"); if (block) return new Promise(() => {}); },
-          },
-        }})});
-      `);
+    `,
+      );
       const fixture = await import(pathToFileURL(path).href);
       const computer = createComputer("iterate.example", path);
-      const host = computer.target;
-      if (!("retain" in host)) throw Error("Missing local provider");
-      const retain = async () => (await host.retain({ ports: ["tcp", "reading"] })).gadget as unknown as {
-        health(key?: string): Promise<{ capabilities: string[] }>;
-        reading(): Promise<number>;
-        tcp: { open(): Promise<unknown>; read(): Promise<unknown>; write(block?: boolean): Promise<unknown> };
-      };
-      const old = await retain();
-      await old.tcp.open();
-      fixture.events.length = 0;
-      await old.tcp.write();
-      const stopped = old.tcp.read().then(() => "returned", () => "closed");
-      const inFlight = old.tcp.write(true).then(() => "returned", () => "closed");
-      expect(fixture.events).toEqual(["write", "blocked", "write"]);
-      fixture.selected.shift();
-      if (trigger === "open") await expect(old.tcp.open()).resolves.toEqual({ error: "closed" });
-      if (trigger === "signal") fixture.scoped.abort();
-      if (trigger === "provider") await host.health();
-      expect(await Promise.race([stopped, new Promise(resolve => setTimeout(resolve, 100))])).toBe("closed");
-      expect(await inFlight).toBe("closed");
-      fixture.selected.unshift("tcp");
-      await expect(old.health("tcp")).rejects.toThrow();
-      await expect(old.health("udp")).rejects.toThrow();
-      expect((await old.health("reading")).capabilities).toEqual(["reading"]);
-      expect((await old.health()).capabilities).toEqual(["reading"]);
-      await expect(old.tcp.open()).resolves.toEqual({ error: "closed" });
-      await expect(old.tcp.write()).resolves.toEqual({ error: "closed" });
-      expect(fixture.events).not.toContain("opened");
-      expect(fixture.events.filter((event: string) => event === "write")).toHaveLength(2);
-      expect(fixture.events.filter((event: string) => event === "stopped")).toHaveLength(1);
-      expect(await old.reading()).toBe(7);
-      const fresh = await retain();
-      expect(await fresh.tcp.open()).toEqual({ id: "1" });
-      computer.revoke?.();
-      await expect(fresh.tcp.open()).resolves.toEqual({ error: "closed" });
-      expect(fixture.events.filter((event: string) => event === "opened")).toHaveLength(1);
+      const pending = direct(computer).lights.set(null);
+      await fixture.entered.promise;
+      if (stage === "withdrawal") {
+        fixture.lights.abort();
+        await expect(pending).rejects.toThrow("Computer capability revoked");
+        fixture.waiting.resolve();
+        computer.revoke?.();
+      } else if (stage === "refusal") {
+        fixture.waiting.reject(Error("No access"));
+        await expect(pending).rejects.toThrow("No access");
+        computer.revoke?.();
+      } else {
+        computer.revoke?.();
+        await expect(pending).rejects.toThrow(/disconnected/);
+        fixture.waiting.resolve();
+      }
+      await vi.waitFor(() => expect(fixture.closed).toBe(1));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   },
 );
 
-test("an older health check cannot withdraw a newer UDP grant", async () => {
+type Socket = Disposable & {
+  stop(): Promise<{ stopped: true }>;
+  read(): Promise<unknown>;
+  send(bytes: Uint8Array): Promise<unknown>;
+  receive(): Promise<unknown>;
+  write(bytes: Uint8Array): Promise<unknown>;
+  finish(): Promise<unknown>;
+  next(): Promise<{ reply: { respond(status: number, body: Uint8Array): Promise<unknown> } }>;
+};
+type StreamPort = { open(host?: string, port?: number): Promise<Socket> };
+function direct(computer: ReturnType<typeof createComputer>) {
+  return computer.target as unknown as {
+    health(): Promise<unknown>;
+    lights: { set(value: null): Promise<unknown> };
+    reading(): Promise<unknown>;
+    fetch(url: string): Promise<unknown>;
+    udp: StreamPort;
+    tcp: StreamPort;
+    audio: StreamPort;
+    http: { listen(options: object): Promise<{ listener: Socket; name: string }> };
+  };
+}
+
+// Each local grant deliberately reuses the same private ID. Only the returned
+// RPC object knows the matching owner, even during a delayed stop or reconnect.
+async function fixture() {
   const dir = mkdtempSync(join(tmpdir(), "computer-"));
-  const path = join(dir, "health.mjs");
-  try {
-    writeFileSync(path, `
-      export const ports = ["udp"];
-      export const entered = Promise.withResolvers();
-      export const release = Promise.withResolvers();
-      export const packets = [];
-      const health = () => ({ mounted: true, capabilities: [...ports] });
-      export default () => ({
-        async health() {
-          const snapshot = health();
-          if (!ports.length) {
-            entered.resolve();
-            await release.promise;
-          }
-          return snapshot;
-        },
-        retain: () => ({ gadget: {
-          health, close() {}, signal: new AbortController().signal,
-          udp: { receive() {
-            const packet = Promise.withResolvers();
-            packets.push(packet);
-            return packet.promise;
-          } },
-        } }),
-      });
-    `);
-    const fixture = await import(pathToFileURL(path).href);
-    const computer = createComputer("iterate.example", path);
-    const host = computer.target;
-    if (!("retain" in host)) throw Error("Missing local provider");
-    const retain = async () => (await host.retain({ ports: ["udp"] })).gadget as unknown as {
-      udp: { receive(): Promise<unknown> };
+  const path = join(dir, "local.mjs");
+  writeFileSync(
+    path,
+    `
+    export const keys = ["udp", "tcp", "audio", "http", "reading", "fetch"];
+    export const owners = [], events = [];
+    export const options = {
+      health: () => ({ mounted:true, capabilities:[...keys,"exec"], private:true,
+        udp: { maxBytes:500, maxSockets:2, private:true } }),
+      retained: () => ({ mounted:true, capabilities:keys }),
+      open: () => ({id:"shared", name:"local"}),
+      stop: () => ({stopped:true}),
+      receive: () => ({bytes:Uint8Array.of(9)}),
+      signal: "port",
     };
-    const old = await retain();
-    fixture.ports.pop();
-    const stale = host.health();
-    await fixture.entered.promise;
-    fixture.ports.push("udp");
-    const fresh = await retain();
-    const delivery = fresh.udp.receive();
-    fixture.release.resolve();
-    await stale;
-    await expect(old.udp.receive()).resolves.toEqual({ error: "closed" });
-    fixture.packets[0].resolve("first");
-    await expect(delivery).resolves.toBe("first");
-    const pending = fresh.udp.receive();
-    fixture.ports.pop();
-    await host.health();
-    await expect(pending).rejects.toThrow("closed");
-    await expect(fresh.udp.receive()).resolves.toEqual({ error: "closed" });
-    computer.revoke?.();
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+    export default () => ({
+      health: () => options.health(),
+      retain({ports}) {
+        if (ports.length !== 1) throw Error("unexpected selection");
+        const [key] = ports;
+        const owner = { key, access:new AbortController(), closed:0, stops:[] };
+        owners.push(owner);
+        const check = id => {
+          if (id !== "shared") throw Error("wrong id");
+          events.push(key);
+        };
+        const open = (...args) => options.open(...args);
+        const port = {
+          signal: options.signal === "port" ? owner.access.signal : undefined,
+          open, listen:open,
+          receive(id) { check(id); return options.receive(); },
+          send(id, data) { check(id); return {sent:data.length}; },
+          write(id, data) { check(id); return {written:data.length}; },
+          read(id) { check(id); return {bytes:Uint8Array.of(1),done:true}; },
+          finish(id) { check(id); return {stopped:true}; },
+          next(id) { check(id); return {requestId:"secret",signal:owner.access.signal,method:"GET"}; },
+          respond(id, rid, status) { check(id); return {sent:rid==="secret" && status===200}; },
+          stop(id) { owner.stops.push(id); return options.stop(); },
+        };
+        return {gadget:{
+          signal: options.signal === "whole" ? owner.access.signal : undefined,
+          close() { owner.closed++; },
+          health: () => options.retained(),
+          [key]:key==="reading" ? () => ({error:7}) :
+            key==="fetch" ? () => {events.push(key);return {status:200}} : port,
+        }};
+      },
+    });
+  `,
+  );
+  const local = await import(pathToFileURL(path).href);
+  const computer = createComputer("iterate.example", path);
+  return {
+    root: direct(computer),
+    owners: local.owners as {
+      key: string;
+      access: AbortController;
+      closed: number;
+      stops: string[];
+    }[],
+    keys: local.keys as string[],
+    events: local.events as string[],
+    options: local.options,
+    [Symbol.dispose]() {
+      computer.revoke?.();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+test("only known ports and their safe limits are advertised, and one-shot calls release their own grant", async () => {
+  using f = await fixture();
+  expect(await f.root.health()).toEqual({
+    mounted: true,
+    board: "cli",
+    platform: process.platform,
+    capabilities: ["audio", "fetch", "tcp", "udp", "http", "reading"],
+    udp: { maxBytes: 500, maxSockets: 2 },
+  });
+  await expect(f.root.lights.set(null)).rejects.toThrow(/unavailable/);
+  expect(f.owners).toHaveLength(0);
+  expect(await f.root.reading()).toEqual({ error: 7 });
+  expect(f.owners).toMatchObject([{ key: "reading", closed: 1 }]);
 });
 
-test.each([true, false])("only signalled streams skip health checks (handle signal %s)", async whole => {
-  const dir = mkdtempSync(join(tmpdir(), "computer-"));
-  const path = join(dir, "raw.mjs");
-  try {
-    writeFileSync(path, `
-      export const offered = ["fetch", "ble", "audio", "http"];
-      export const held = [...offered];
-      export const audio = new AbortController();
-      export const events = [];
-      const health = capabilities => () => {
-        events.push("health");
-        return { mounted: true, capabilities };
-      };
-      export default () => ({
-        health: health(offered),
-        retain: () => ({ gadget: {
-          health: health(held), signal: ${whole ? "new AbortController().signal" : "undefined"}, close() {},
-          fetch() { events.push("fetch"); },
-          ble: { run() { events.push("ble"); } },
-          audio: { signal: audio.signal, write() { events.push("write"); } },
-          http: { next() { events.push("next"); } },
-        }}),
-      });
-    `);
-    const fixture = await import(pathToFileURL(path).href);
-    const computer = createComputer("iterate.example", path);
-    const host = computer.target;
-    if (!("retain" in host)) throw Error("Missing local provider");
-    const { gadget } = await host.retain({ ports: [...fixture.offered] });
-    const handle = gadget as unknown as {
-      fetch(): Promise<unknown>;
-      ble: { run(): Promise<void> };
-      audio: { write(): Promise<unknown> };
-      http: { next(): Promise<unknown> };
+test.each(["missing", "invalid", "failed", "withdrawn"])(
+  "a %s grant refuses bind and fetch before dispatch",
+  async (mode) => {
+    using f = await fixture();
+    f.options.retained = () => {
+      if (mode === "failed") throw Error("offline");
+      if (mode === "withdrawn") f.owners.at(-1)!.access.abort();
+      if (mode === "invalid") return {};
+      return { mounted: true, capabilities: [] };
     };
-    fixture.offered.shift();
-    await expect(handle.fetch()).resolves.toEqual({ error: "closed" });
-    fixture.offered.unshift("fetch");
-    fixture.held.splice(1, 1);
-    await expect(handle.ble.run()).rejects.toThrow();
-    fixture.held.splice(1, 0, "ble");
-    await expect(handle.fetch()).resolves.toEqual({ error: "closed" });
-    await expect(handle.ble.run()).rejects.toThrow();
-    expect(fixture.events.every((event: string) => event === "health")).toBe(true);
-    fixture.events.length = 0;
-    await handle.audio.write();
-    await handle.http.next();
-    expect(fixture.events).toEqual(whole ? ["write", "next"] : ["write", "health", "health", "next"]);
-    fixture.audio.abort();
-    fixture.offered.pop();
-    await host.health();
-    fixture.events.length = 0;
-    await expect(handle.audio.write()).resolves.toEqual({ error: "closed" });
-    await expect(handle.http.next()).resolves.toEqual({ error: "closed" });
-    expect(fixture.events).toEqual([]);
-    computer.revoke?.();
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+    f.options.open = () => f.events.push("open");
+    await expect(f.root.http.listen({})).rejects.toThrow();
+    await expect(f.root.fetch("https://example.org")).rejects.toThrow();
+    expect(f.events).toEqual([]);
+    expect(f.owners.map((x) => x.closed)).toEqual([1, 1]);
+  },
+);
+
+test.each(["port", "whole", "none"])(
+  "withdrawal interrupts only the selected operation (%s signal)",
+  async (scope) => {
+    using f = await fixture();
+    f.options.signal = scope;
+    const entered = Promise.withResolvers<void>();
+    f.options.receive = () => {
+      entered.resolve();
+      return new Promise(() => {});
+    };
+    const old = await f.root.udp.open();
+    const peer = await f.root.tcp.open();
+    let checks = 0;
+    const status = f.options.retained;
+    f.options.retained = () => {
+      checks++;
+      return status();
+    };
+    const pending = expect(old.receive()).rejects.toThrow();
+    await entered.promise;
+    expect(checks).toBe(scope === "none" ? 1 : 0);
+    if (scope === "none") {
+      f.keys.shift();
+      await expect(old.send(Uint8Array.of(1))).rejects.toThrow();
+      f.keys.unshift("udp");
+    } else f.owners[0].access.abort();
+    await pending;
+    await expect(old.receive()).rejects.toThrow();
+    expect(f.owners[0]).toMatchObject({ closed: 1, stops: ["shared"] });
+    expect(await peer.write(Uint8Array.of(2))).toEqual({ written: 1 });
+    await peer.stop();
+    const fresh = await f.root.udp.open();
+    expect(await fresh.send(Uint8Array.of(3))).toEqual({ sent: 1 });
+    fresh[Symbol.dispose]();
+    await vi.waitFor(() => expect(f.owners[2]).toMatchObject({ closed: 1, stops: ["shared"] }));
+  },
+);
+
+test("a stale health check can only withdraw sockets acquired before it started", async () => {
+  using f = await fixture();
+  const old = await f.root.udp.open();
+  const status = f.options.health;
+  const entered = Promise.withResolvers<void>(),
+    resume = Promise.withResolvers<void>();
+  f.options.health = async () => {
+    entered.resolve();
+    await resume.promise;
+    return { mounted: true, capabilities: [] };
+  };
+  const stale = f.root.health();
+  await entered.promise;
+  f.options.health = status;
+  const fresh = await f.root.udp.open();
+  resume.resolve();
+  await stale;
+  await expect(old.receive()).rejects.toThrow();
+  expect(await fresh.receive()).toEqual({ bytes: Uint8Array.of(9) });
+  await fresh.stop();
+});
+
+test.each(["throw", "conflict", "missing", "empty", "unconfirmed", "busy"])(
+  "invalid open %s closes only its grant without guessing an ID",
+  async (mode) => {
+    using f = await fixture();
+    const peer = await f.root.udp.open();
+    f.options.open = () => {
+      if (mode === "throw") throw Error("lost");
+      if (mode === "missing") return;
+      if (mode === "empty") return { id: "" };
+      if (mode === "conflict") return { id: "shared", error: "failed" };
+      if (mode === "busy") return { error: "busy" };
+      return { id: "shared", unconfirmed: true };
+    };
+    await expect(f.root.udp.open()).rejects.toThrow();
+    expect(f.owners[1]).toMatchObject({ closed: 1, stops: [] });
+    expect(await peer.receive()).toEqual({ bytes: Uint8Array.of(9) });
+    await peer.stop();
+  },
+);
+
+test.each([
+  "throw",
+  "reject",
+  "missing",
+  "malformed",
+  "conflict",
+  "unconfirmed",
+  "absent",
+  "stopped",
+])("stop %s is issued once, including concurrent calls and disposal", async (mode) => {
+  using f = await fixture();
+  const socket = await f.root.udp.open();
+  f.options.stop = () => {
+    if (mode === "throw") throw Error("lost");
+    if (mode === "reject") return Promise.reject(Error("lost"));
+    if (mode === "missing") return;
+    if (mode === "absent") return { error: "closed" };
+    if (mode === "conflict") return { error: "failed", stopped: true };
+    return { stopped: mode !== "malformed", unconfirmed: mode === "unconfirmed" };
+  };
+  const results = await Promise.allSettled([socket.stop(), socket.stop()]);
+  expect(results.map((r) => r.status)).toEqual(
+    Array(2).fill(["absent", "stopped"].includes(mode) ? "fulfilled" : "rejected"),
+  );
+  socket[Symbol.dispose]();
+  expect(f.owners[0]).toMatchObject({ closed: 1, stops: ["shared"] });
+  await expect(socket.receive()).rejects.toThrow();
+});
+
+test("a provider may withdraw synchronously inside stop without a second stop", async () => {
+  using f = await fixture();
+  const socket = await f.root.udp.open();
+  f.options.stop = () => {
+    f.owners[0].access.abort();
+    return { stopped: true };
+  };
+  await expect(socket.stop()).rejects.toMatchObject({ dispatch: "unknown" });
+  expect(f.owners[0]).toMatchObject({ closed: 1, stops: ["shared"] });
+});
+
+test.each(["open", "stop", "late stop"])(
+  "one deadline covers stalled %s without stopping a reused ID",
+  async (stall) => {
+    using f = await fixture();
+    const gate = Promise.withResolvers<{ id: string }>();
+    const entered = Promise.withResolvers<void>();
+    const original = f.options.open;
+    f.options.open = () => {
+      entered.resolve();
+      return gate.promise;
+    };
+    f.options.stop = () => new Promise(() => {});
+    const opening = f.root.udp.open();
+    await entered.promise;
+    if (stall === "stop") {
+      gate.resolve({ id: "shared" });
+      await opening;
+    }
+    vi.useFakeTimers();
+    try {
+      const pending = stall !== "stop" && expect(opening).rejects.toThrow();
+      f.owners[0].access.abort();
+      await pending;
+      await vi.advanceTimersByTimeAsync(1500);
+      if (stall === "late stop") gate.resolve({ id: "shared" });
+      await vi.advanceTimersByTimeAsync(499);
+      expect(f.owners[0].closed).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(f.owners[0].closed).toBe(1);
+      f.options.open = original;
+      f.options.stop = () => ({ stopped: true });
+      const fresh = await f.root.udp.open();
+      gate.resolve({ id: "shared" });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(f.owners[0].stops).toEqual(stall === "open" ? [] : ["shared"]);
+      expect(f.owners[1].closed).toBe(0);
+      await fresh.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test("EOF, drain and HTTP replies belong only to their returned objects", async () => {
+  using f = await fixture();
+  const tcp = await f.root.tcp.open(),
+    audio = await f.root.audio.open();
+  expect(await tcp.read()).toMatchObject({ done: true });
+  expect(await audio.finish()).toEqual({ stopped: true });
+  await Promise.all([tcp.stop(), audio.stop()]);
+  expect(f.owners.map((o) => o.stops)).toEqual([[], []]);
+  expect(f.owners.map((o) => o.closed)).toEqual([1, 1]);
+  const { listener, name } = await f.root.http.listen({});
+  expect(name).toBe("local");
+  const request = await listener.next();
+  expect(Object.keys(request).sort()).toEqual(["method", "reply"]);
+  expect(await request.reply.respond(200, new Uint8Array())).toEqual({ sent: true });
+  await expect(request.reply.respond(200, new Uint8Array())).rejects.toThrow(/answered/);
+  await listener.stop();
+  await expect(listener.next()).rejects.toThrow();
 });
