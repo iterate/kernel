@@ -270,21 +270,31 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
         const port = calls.get(key);
         const access = port?.access ?? lifetime.signal;
         const stream = streamCalls[key]?.includes(method);
-        // A known refusal is safe to report. Losing a reply in flight still throws.
-        if (access.aborted && stream) return { error: "closed" };
+        const opening = (method === "open" || method === "listen") && streamCalls[key];
+        if (access.aborted && (stream || opening)) return { error: "closed" };
         active();
+        // Withdrawal during admission is a definite refusal. Once the bind starts,
+        // its owner must still release a late ID even if the caller lost the reply.
+        if (opening) {
+          try {
+            await untilStopped(access, health);
+          } catch (error) {
+            if (!access.aborted) throw error;
+          }
+          if (access.aborted) return { error: "closed" };
+        }
         return untilStopped(access, async () => {
           // Release an owned stream even when the provider cannot report health.
           const id = args[0];
           if (method === "stop" && streams.get(key)?.delete(id)) return release(call);
-          if (key !== "health" && !(stream && port?.signalled)) {
+          if (!opening && key !== "health" && !(stream && port?.signalled)) {
             await health();
             if (access.aborted) throw Error("Computer capability revoked");
           }
           active();
           const resources = method === "finish" || method === "read" ? streams.get(key) : undefined;
           const current = resources?.get(id);
-          const answer = (method === "open" || method === "listen") && streamCalls[key]
+          const answer = opening
             ? await open(key, call, access)
             : await call() as StreamReply | undefined;
           // A final reply from a previous use of this ID cannot retire its successor.

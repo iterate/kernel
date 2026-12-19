@@ -275,6 +275,45 @@ test("dropping a local port cancels its pending calls and preserves other ports"
   }
 });
 
+test("withdrawal during a listener check refuses the bind and leaves its sibling live", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "computer-"));
+  const path = join(dir, "listen.mjs");
+  try {
+    writeFileSync(path, `
+      export const entered = Promise.withResolvers();
+      export const resume = Promise.withResolvers();
+      export const grant = new AbortController();
+      export let binds = 0;
+      const health = () => ({ mounted: true, capabilities: ["http", "reading"] });
+      let checks = 0;
+      export default () => ({ health, retain: () => ({ gadget: {
+        async health() {
+          if (++checks === 2) { entered.resolve(); await resume.promise; }
+          return health();
+        },
+        http: { signal: grant.signal, listen() { binds++; return { id: "listener" }; } },
+        reading: () => 7, close() {},
+      } }) });
+    `);
+    const fixture = await import(pathToFileURL(path).href);
+    const computer = createComputer("iterate.example", path);
+    if (!("retain" in computer.target)) throw Error("Missing local provider");
+    const { gadget } = await computer.target.retain({ ports: ["http", "reading"] });
+    const handle = gadget as unknown as { http: { listen(): Promise<unknown> }; reading(): Promise<number> };
+    const opening = handle.http.listen();
+    await fixture.entered.promise;
+    fixture.grant.abort();
+    await expect(opening).resolves.toEqual({ error: "closed" });
+    fixture.resume.resolve();
+    expect(await handle.reading()).toBe(7);
+    expect(fixture.binds).toBe(0);
+    computer.revoke?.();
+    await expect(handle.http.listen()).resolves.toEqual({ error: "closed" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("only a definite refusal leaves the opening selection usable without an ID", async () => {
   const dir = mkdtempSync(join(tmpdir(), "computer-"));
   const path = join(dir, "open.mjs");
@@ -410,7 +449,7 @@ test.each(["open", "late Stop", "Stop"])("UDP withdrawal frees the local bind ev
     await Promise.all([read, opening]);
     expect(local.stops).toEqual(["done", "peer"]);
     local.ports.push("udp");
-    await expect(old.udp.open("peer")).rejects.toThrow();
+    await expect(old.udp.open("peer")).resolves.toEqual({ error: "closed" });
     const fresh = await retain();
     const gate = stall === "Stop" ? undefined : delay("peer");
     const bind = fresh.udp.open("peer");
@@ -668,7 +707,7 @@ test.each(["open", "signal", "provider"] as const)(
       const inFlight = old.tcp.write(true).then(() => "returned", () => "closed");
       expect(fixture.events).toEqual(["write", "blocked", "write"]);
       fixture.selected.shift();
-      if (trigger === "open") await expect(old.tcp.open()).rejects.toThrow();
+      if (trigger === "open") await expect(old.tcp.open()).resolves.toEqual({ error: "closed" });
       if (trigger === "signal") fixture.scoped.abort();
       if (trigger === "provider") await host.health();
       expect(await Promise.race([stopped, new Promise(resolve => setTimeout(resolve, 100))])).toBe("closed");
@@ -678,13 +717,17 @@ test.each(["open", "signal", "provider"] as const)(
       await expect(old.health("udp")).rejects.toThrow();
       expect((await old.health("reading")).capabilities).toEqual(["reading"]);
       expect((await old.health()).capabilities).toEqual(["reading"]);
-      await expect(old.tcp.open()).rejects.toThrow();
+      await expect(old.tcp.open()).resolves.toEqual({ error: "closed" });
       await expect(old.tcp.write()).resolves.toEqual({ error: "closed" });
+      expect(fixture.events).not.toContain("opened");
       expect(fixture.events.filter((event: string) => event === "write")).toHaveLength(2);
       expect(fixture.events.filter((event: string) => event === "stopped")).toHaveLength(1);
       expect(await old.reading()).toBe(7);
-      expect(await (await retain()).tcp.open()).toEqual({ id: "1" });
+      const fresh = await retain();
+      expect(await fresh.tcp.open()).toEqual({ id: "1" });
       computer.revoke?.();
+      await expect(fresh.tcp.open()).resolves.toEqual({ error: "closed" });
+      expect(fixture.events.filter((event: string) => event === "opened")).toHaveLength(1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
