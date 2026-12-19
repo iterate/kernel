@@ -273,13 +273,13 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
         const opening = (method === "open" || method === "listen") && streamCalls[key];
         if (access.aborted && (stream || opening)) return { error: "closed" };
         active();
-        // Withdrawal during admission is a definite refusal. Once the bind starts,
-        // its owner must still release a late ID even if the caller lost the reply.
+        // A failed health check precedes the bind. Once submitted, a lost
+        // reply stays uncertain and the owner must still release a late ID.
         if (opening) {
           try {
             await untilStopped(access, health);
-          } catch (error) {
-            if (!access.aborted) throw error;
+          } catch {
+            if (!access.aborted) return { error: "unavailable" };
           }
           if (access.aborted) return { error: "closed" };
         }

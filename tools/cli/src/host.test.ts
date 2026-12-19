@@ -275,7 +275,7 @@ test("dropping a local port cancels its pending calls and preserves other ports"
   }
 });
 
-test("withdrawal during a listener check refuses the bind and leaves its sibling live", async () => {
+test.each(["withdrawn", "failed", "invalid"])("%s health check refuses only the pending bind", async mode => {
   const dir = mkdtempSync(join(tmpdir(), "computer-"));
   const path = join(dir, "listen.mjs");
   try {
@@ -288,7 +288,7 @@ test("withdrawal during a listener check refuses the bind and leaves its sibling
       let checks = 0;
       export default () => ({ health, retain: () => ({ gadget: {
         async health() {
-          if (++checks === 2) { entered.resolve(); await resume.promise; }
+          if (++checks === 2) { entered.resolve(); return resume.promise; }
           return health();
         },
         http: { signal: grant.signal, listen() { binds++; return { id: "listener" }; } },
@@ -302,11 +302,18 @@ test("withdrawal during a listener check refuses the bind and leaves its sibling
     const handle = gadget as unknown as { http: { listen(): Promise<unknown> }; reading(): Promise<number> };
     const opening = handle.http.listen();
     await fixture.entered.promise;
-    fixture.grant.abort();
-    await expect(opening).resolves.toEqual({ error: "closed" });
-    fixture.resume.resolve();
+    if (mode === "withdrawn") {
+      fixture.grant.abort();
+      await expect(opening).resolves.toEqual({ error: "closed" });
+      fixture.resume.resolve({ mounted: true, capabilities: ["http", "reading"] });
+    } else {
+      if (mode === "failed") fixture.resume.reject(Error("offline"));
+      else fixture.resume.resolve({ mounted: true });
+      await expect(opening).resolves.toEqual({ error: "unavailable" });
+    }
     expect(await handle.reading()).toBe(7);
     expect(fixture.binds).toBe(0);
+    if (mode !== "withdrawn") await expect(handle.http.listen()).resolves.toEqual({ id: "listener" });
     computer.revoke?.();
     await expect(handle.http.listen()).resolves.toEqual({ error: "closed" });
   } finally {
