@@ -3,6 +3,7 @@
 import * as cloudflareWorkers from "cloudflare:workers";
 import { RpcTarget as WorkersRpcTarget } from "cloudflare:workers";
 import { failureKind, RELAY_BURST, retryPlatformFailures } from "iterate/platform-retry";
+import type { GadgetPresentation, LendEnd } from "iterate/api";
 import { codedError, errorCode, ITX_SILENCE } from "iterate/lib";
 import type { StreamEventInput } from "iterate/stream/processor";
 import { itxExpressionStepName, type ItxExpression, walkStepsOnRpcStub } from "iterate/expression";
@@ -13,20 +14,19 @@ import {
   unwrapRemoteFrames,
 } from "../handoff.ts";
 import type { IterateContextDurableObject } from "../iterate-context-durable-object.ts";
-import type { SessionPeer } from "../session.ts";
+import type { SessionLendEnd, SessionPeer } from "../session.ts";
 import { dialRpcStubFetch, type LentFetchHolder } from "./fetch-upgrade.ts";
 import { redial } from "./redial.ts";
 import {
   disposeRpcStub,
   type LenderStamp,
   type RpcStubPagerAttachRequest,
-  REGISTRATION_REVOKED,
   RPC_STUB_PAGER_HEAD_OFFSET_HEADER,
   RPC_STUB_PAGER_KEEPALIVE_REQUEST,
   RPC_STUB_PAGER_WEBSOCKET_HEADER,
   RPC_STUB_REGISTRATION_HEADER,
+  RPC_STUB_END_HEADER,
   isRegisteredLend,
-  SUBSCRIPTION_ENDED_CLOSE_REASON,
 } from "./rpc-stubs.ts";
 
 const RPC_STUB_PAGER_REDIAL_DEADLINE_MS = 60_000;
@@ -40,14 +40,14 @@ class LentRpcStub extends WorkersRpcTarget {
   #rpcStubKey: string;
   // Shared by every page of one pager, because capnweb has no `offRpcBroken`. Set before the dup is
   // disposed, and capnweb fires onRpcBroken before rejecting, so a caught call sees the reason.
-  #lendEnded: { reason: string | null };
+  #lendEnded: { reason: LendEnd | null };
   #durableObjectStub: () => IterateContextDurableObjectStub;
   #throughHolder: ThroughHolder | undefined;
   #sessionPeer: (() => SessionPeer | undefined) | undefined;
   constructor(
     clientRpcStub: ClientRpcStub,
     rpcStubKey: string,
-    lendEnded: { reason: string | null },
+    lendEnded: { reason: LendEnd | null },
     durableObjectStub: () => IterateContextDurableObjectStub,
     throughHolder: ThroughHolder | undefined,
     sessionPeer: (() => SessionPeer | undefined) | undefined,
@@ -63,7 +63,7 @@ class LentRpcStub extends WorkersRpcTarget {
 
   #recodeIfLendEnded(e: unknown, what: string): never {
     if (this.#lendEnded.reason)
-      throw codedError("RPC_STUB_OFFLINE", `the lent rpc stub ${this.#lendEnded.reason} ${what}`);
+      throw codedError("RPC_STUB_OFFLINE", `the lent rpc stub ended (${this.#lendEnded.reason}) ${what}`);
     throw e;
   }
 
@@ -241,21 +241,23 @@ export async function lendRpcStubOverPager(
   through?: ThroughHolder,
   sessionPeer?: () => SessionPeer | undefined,
   kind?: string,
+  presentation?: GadgetPresentation,
 ): Promise<{
-  dispose(): void;
+  dispose(reason?: SessionLendEnd): void;
   drop(): void;
-  lendEnded: Promise<string>;
+  lendEnded: Promise<LendEnd>;
   headOffset: number | undefined;
   readonly registration?: string;
 }> {
   const sessionRpcStub = clientRpcStub.dup();
   const throughHolder = through && { ...through, holder: through.holder.dup() };
-  const lendEnded: { reason: string | null } = { reason: null };
+  const lendEnded: { reason: LendEnd | null } = { reason: null };
   // One identity per provide, shared by its recovery dials and page replies.
   // It is minted inside the relay and never supplied by the lender.
   const registration = crypto.randomUUID();
-  const lend = { rpcStubKey, registration, appendEvents, onlyFrom, lenderStamp, kind } satisfies RpcStubPagerAttachRequest;
+  const lend = { rpcStubKey, registration, appendEvents, onlyFrom, lenderStamp, kind, presentation } satisfies RpcStubPagerAttachRequest;
   let publicId: string | undefined;
+  let refused: "replaced" | "revoked" | undefined;
   const dialPager = async (redial = false) => {
     const reply = await durableObjectStub().fetch("https://rpc-stub-pager.internal/", {
       headers: {
@@ -263,6 +265,10 @@ export async function lendRpcStubOverPager(
         [RPC_STUB_PAGER_WEBSOCKET_HEADER]: encodeURIComponent(JSON.stringify({ ...lend, redial })),
       },
     });
+    if (redial && reply.status === 409) {
+      const reason = reply.headers.get(RPC_STUB_END_HEADER);
+      if (reason === "replaced" || reason === "revoked") refused = reason;
+    }
     if (isRegisteredLend(lend) && reply.status === 101) {
       const receipt = reply.headers.get(RPC_STUB_REGISTRATION_HEADER);
       if (!receipt || (redial && receipt !== publicId)) {
@@ -301,13 +307,13 @@ export async function lendRpcStubOverPager(
       refusal?.code ? { code: refusal.code } : {},
     );
   }
-  let resolveLendEnded = (_reason: string) => {};
-  const lendEndedPromise = new Promise<string>((resolve) => (resolveLendEnded = resolve));
-  const disposeSessionRpcStub = (reason: string) => {
-    lendEnded.reason ||= reason;
+  const ended = Promise.withResolvers<LendEnd>();
+  const disposeSessionRpcStub = (reason: LendEnd) => {
+    if (lendEnded.reason) return;
+    lendEnded.reason = reason;
     disposeRpcStub(sessionRpcStub);
     disposeRpcStub(throughHolder?.holder);
-    resolveLendEnded(lendEnded.reason);
+    ended.resolve(reason);
   };
   const answerPage = async (): Promise<void> => {
     try {
@@ -394,14 +400,10 @@ export async function lendRpcStubOverPager(
       clearInterval(keepalive);
       if (retired) return;
       retired = true;
-      if (lendEnded.reason || event.code === 1000) {
-        disposeSessionRpcStub(
-          event.reason === SUBSCRIPTION_ENDED_CLOSE_REASON
-            ? "ended at the context (no row of it names this subscription now)"
-            : event.reason === REGISTRATION_REVOKED
-              ? REGISTRATION_REVOKED
-              : "was returned (its pager closed)",
-        );
+      if (lendEnded.reason) return;
+      if (event.code === 1000) {
+        const { reason } = event;
+        disposeSessionRpcStub(reason === "revoked" || reason === "replaced" ? reason : "closed");
         return;
       }
       waitUntil(redialPager({ code: event.code, reason: event.reason, answeredAt }));
@@ -436,6 +438,7 @@ export async function lendRpcStubOverPager(
       });
       return;
     }
+    if (refused) return disposeSessionRpcStub(refused);
     console.error({
       event: "rpc-stub-pager-redial-failed",
       message:
@@ -443,41 +446,29 @@ export async function lendRpcStubOverPager(
       ...drop,
       lastFailure: redialed.gaveUp,
     });
-    disposeSessionRpcStub("went offline (its pager dropped and could not be re-dialed)");
+    disposeSessionRpcStub("lost");
   };
   pagerWebSocket.accept();
   attachPager(pagerWebSocket);
-  (sessionRpcStub as { onRpcBroken?: (cb: () => void) => void }).onRpcBroken?.(() => {
-    lendEnded.reason = "went offline (its client session broke)";
+  const closePager = (reason: SessionLendEnd | "recalled", code = 1000) => {
+    if (lendEnded.reason) return;
+    disposeSessionRpcStub(reason);
     try {
-      pagerWebSocket.close(1000, "client session broke");
+      pagerWebSocket.close(code, reason);
     } catch {
       // already closing
     }
-  });
+  };
+  (sessionRpcStub as { onRpcBroken?: (cb: () => void) => void }).onRpcBroken?.(() => closePager("disconnected"));
   const headOffsetHeader = response.headers.get(RPC_STUB_PAGER_HEAD_OFFSET_HEADER);
   return {
     get registration() {
       return lendEnded.reason ? undefined : publicId;
     },
-    dispose: () => {
-      disposeSessionRpcStub("was recalled by its lender");
-      try {
-        pagerWebSocket.close(1000, "pager disposed");
-      } catch {
-        // already closing
-      }
-    },
-    // the session's line died: a close other than 1000 gives the key a dropped pager's grace at the DO
-    drop: () => {
-      disposeSessionRpcStub("went offline (its session's line died)");
-      try {
-        pagerWebSocket.close(4000, "session dropped");
-      } catch {
-        // already closing
-      }
-    },
-    lendEnded: lendEndedPromise,
+    dispose: (reason) => closePager(reason ?? "recalled"),
+    // A dropped session still gets the pager redial grace at the DO.
+    drop: () => closePager("disconnected", 4000),
+    lendEnded: ended.promise,
     headOffset: headOffsetHeader === null ? undefined : Number(headOffsetHeader),
   };
 }

@@ -1,0 +1,170 @@
+# Connected apps
+
+An app lends a callable object to a mind with `provide()`. For example, a
+provider registered as `itx.desk` can expose `await itx.desk.status()`. A
+listed app also has a context at `/gadgets/live/desk`. The context holds
+facts about the app. Call the object at its `itx` address.
+
+## How the pieces fit
+
+A **context** holds durable facts. An **object** answers live calls. A
+**program** takes objects as arguments and can return them. A **host** runs
+the program and supplies the capabilities available in that environment.
+
+Trust programs installed in the mind. The host supplies the operations
+available on this document. Bundled, named and agent-run programs use the
+same callbacks. There is no second policy based on who launched a tool or
+what the program is called. The launcher is a useful fact for the history.
+The member session, browser origin, WebKit sandbox and local device settings
+still determine what the host can actually offer.
+
+Two web tabs and a Chrome profile can be three independent registrations.
+Each can expose many objects. A phone can offer its open documents and its
+hardware services through one connection. A hardware grant can end while a
+document remains open. The catalogue only describes what to look up.
+
+Keep short-lived work in RPC. For example, a selection tool can install a
+handler in a document, hold a DOM node in a closure and return a callable
+that reads the node. When the person submits a comment, append the comment
+and its anchor to the owning context. Clean up the widget and handler when
+the program stops. A selection by itself needs no event.
+
+## Find and call an app
+
+From a script with access to the mind, list the root catalogue and inspect
+the advertised interface before using it. This example looks for one
+known address on the first page.
+
+```js
+const root = itx.cd("/");
+const rows = await root.contexts.list({ under: "/gadgets/live", after: "", limit: 1000 });
+const desk = rows.find(row => row.metadata?.gadget?.address === "itx.desk");
+if (desk?.metadata.gadget.online) {
+  console.log(await root.desk.describe());
+}
+```
+
+For a larger catalogue, continue with the last row's `path` as `after`.
+An online entry is a discovery hint. A call can still fail if the app
+disconnected, the caller lacks permission or the device withdrew access.
+After a failure, resolve the current object again. Check whether an operation
+took effect before repeating it.
+
+A method can return a live Cap’n Web reference, such as a socket or a
+document. Use the methods on that reference and release it when finished.
+Follow the app's lifetime rules. For example, call `socket.stop()` in
+`finally`, and reacquire a document after navigation. Keep references,
+callbacks and streams in the RPC session. Store only serializable facts
+such as the app address and view ID in history.
+
+## Work with the person in the right document
+
+A direct member message can carry `fromApp.address` and `fromApp.viewId`.
+A retry retains the original pair. A submitted comment names the document
+where it was made. These are hints about the request. If the person names a
+different target, follow that choice. Ask when the target is ambiguous.
+
+For an app offering `views()`, match the exact ID in the current result.
+Reacquire after navigation. If an ID disappeared, a similar title or even
+the same URL is insufficient to identify the replacement.
+
+| Host | What to expect |
+| --- | --- |
+| Signed-in web, cooperating public page, iOS named HTML | A module can return a live callback. The page owns the DOM. |
+| External website in an isolated iOS WebView | Bundled programs only. The document advertises its available tools. |
+| Shared Chrome tab | A script body returns a value. The numeric `tabId` persists across document visits. |
+| Mac or another endpoint | Inspect the object's own interface. Capabilities vary by device and local grants. |
+
+Check `capabilities.program`, `result` and `tools` on the view. An ordinary
+cross-origin iframe without a cooperating page offers no document access.
+The same interface works whether a public page hosts a dock or a workspace
+hosts the page.
+
+For questions about recent activity, read a bounded slice of the relevant
+app context. The event prefix is `events.iterate.com/gadgets/`.
+
+| Fact | Meaning |
+| --- | --- |
+| `context-changed` | Workspace and optional reply thread on web or iOS. A null context clears the last one. |
+| `visibility-changed` | Ephemeral app visibility. Backgrounding a tab leaves its layout intact. |
+| `view-changed` | One document opened, changed state or closed. Web and iOS record layout visibility and the unambiguous subject, which may be the only document. Live `views()` also accounts for backgrounding. Chrome reports `active` within a window. |
+| `tool-activity` | Start, explicit submission or finish of a connected document tool, including the origin of the launch. |
+
+A person can move on before the agent replies. Check the live object again.
+Activity alone starts no turn. Keep input drafts, idle selections, URL
+queries, fragments, screenshots and callable references out of these facts.
+Read `stdlib/using-views` for the full example and `stdlib/demo-page` for
+a guided session.
+
+## Register and describe an app
+
+A member with a grant can list a live object at the root. A browser cookie
+alone cannot register a gadget. For a scoped Mac key, the member must have
+approved the exact name. The key can register only the Mac kind.
+
+```js
+// desk is a live RPC target exposing describe() and status().
+const handle = await itx.provide("itx.desk", desk, {
+  gadget: "custom",
+  onlyFromItself: true,
+  presentation: { title: "Desk", icon: "💻", detail: "panel", room: "/agents/main" },
+});
+```
+
+The optional `presentation` fields appear directly inside `metadata.gadget`
+alongside `address`, `kind` and `online`. A manually set context title or
+icon takes precedence. Keep credentials and private data out of these hints.
+
+| Field | Accepted value |
+| --- | --- |
+| `title` | Nonblank display text, up to 80 characters |
+| `icon` | Nonblank display text, up to 32 characters |
+| `detail` | Name of an existing view on the app's context, up to 80 characters |
+| `room` | Absolute context path for call history, up to 256 characters |
+
+A view name or path segment starts with an ASCII letter or digit, followed
+by letters, digits, dots, underscores or hyphens. Presentation grants no
+access to a view, room or device. Local permission checks still apply.
+
+`handle.registration` is a public receipt. A protected name with
+`onlyFromItself: true` and a matching grant can also receive a receipt without
+being listed. For work that must stay on one registration, use
+`await itx.rpcStubs.bind("itx.desk", handle.registration)` while the receipt is
+current. Use the binding's `target`, observe `ended()` and call `close()`
+when finished. A replacement ends that binding. The receipt cannot restore
+the private connection.
+
+## Handle a registration ending
+
+For a live lend, `await handle.lendEnded()` returns a `LendEnd` code from
+`iterate/api`. The pager is the kernel's connection to the lender. It can
+redial a dropped connection while the registration is still held.
+
+| Code | Provider action |
+| --- | --- |
+| `lost` | The pager could not recover. If local policy permits, try one guarded renewal. |
+| `disconnected` | The transport ended. Reauthenticate before restoring eligible providers. |
+| `replaced` | Retire this registration. Let the new one serve calls, including during your own token handover. |
+| `revoked` | Stop. The grant or rule no longer authorizes this registration. |
+| `closed` | Stop. The pager closed normally. |
+| `recalled` | Stop. The lender released the handle. |
+
+`watchRegistration` from `iterate/reconnecting-rpc` owns a handle and calls
+`ended(reason, error?)` on termination. A rejected `lendEnded()` reports
+`disconnected`. Supply `renew()` only if it is safe to register again on
+the same authenticated connection. The watcher invokes it at most once
+after `lost`. Call the returned stop function to disarm the watcher and
+dispose its handle.
+
+For listed apps, the app context records `events.iterate.com/gadgets/lend-connected`
+and `events.iterate.com/gadgets/lend-ended`. An end fact uses the same codes
+in `payload.reason`, based on what the kernel observed. A recall or revocation
+that reaches the kernel records `recalled` or `revoked`. A replacement on
+the same grant can leave the app online with just a new connection fact.
+
+The registration holds a dropped pager's place for 15 seconds. If the kernel saw a session
+disconnect, it can report `disconnected`. If the pager simply disappeared,
+the kernel records `lost` when grace expires, even if the lender tried to
+stop. A disconnected client may never receive the live reason. An end takes
+effect even if the catalogue write fails. See the [CLI provider guide](../tools/cli/src/README.md#provide)
+for local file providers and daemon recovery.

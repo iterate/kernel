@@ -22,3 +22,15 @@ test("a session that ends cleanly disposes everything", () => {
   teardown.disposeAll();
   expect(done).toEqual(["lend disposed", "socket disposed"]);
 });
+
+test("removing a registered rule before the pager close arrives still reports revocation", () => {
+  const teardown = new SessionTeardown();
+  const ends: (string | undefined)[] = [];
+  const handle = teardown.add("lend", {
+    registration: "receipt",
+    dispose: reason => ends.push(reason),
+  });
+  teardown.dispose("lend");
+  handle.dispose();
+  expect(ends).toEqual(["revoked"]);
+});

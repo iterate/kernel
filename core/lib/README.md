@@ -351,6 +351,18 @@ With no token, `authenticate()` takes what the socket's own request carried: its
 bearer, or, from a page of the mind's control-plane hostname alone, the browser's session cookie.
 The socket closes with 1008 when the credential ends.
 
+## Connected apps
+
+Use `itx.provide("itx.desk", target, options)` to expose a live Cap’n Web
+object. An app listed with `gadget: "custom"` publishes discovery facts at
+`/gadgets/live/desk`. Call methods through the address, for example
+`await itx.desk.status()`. Obtain new references after a session ends.
+
+The [connected apps guide](../../docs/connected-apps.md) covers presentation,
+authority, public registration receipts and all six `LendEnd` codes. Use
+`watchRegistration` from `iterate/reconnecting-rpc` to own the handle and
+observe its end. A provider can opt in to one renewal after a lost pager.
+
 ## Event types
 
 A platform event type is `events.iterate.com/<namespace>/<event>`: one namespace segment and one

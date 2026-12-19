@@ -1,7 +1,8 @@
 import * as v from "valibot";
 import { RpcTarget } from "capnweb";
 import { failureKind } from "iterate/platform-retry";
-import { codedError, errorCode, jsonEqual, registrationKind, ITERATE_CAUSE_HEADER, ITX_OWN_HEADER } from "iterate/lib";
+import type { GadgetPresentation, LendEnd } from "iterate/api";
+import { codedError, errorCode, gadgetPresentation, jsonEqual, registrationKind, ITERATE_CAUSE_HEADER, ITX_OWN_HEADER } from "iterate/lib";
 import { ITERATE_VISITOR_HEADER } from "iterate/mind-ingress";
 import { ITERATE_STATEMENT_HEADER } from "iterate/signed";
 import {
@@ -51,9 +52,9 @@ import type { Residency } from "./residency.ts";
 import type { Subscription } from "../stream/core-processor.ts";
 
 export const RPC_STUB_PAGER_WEBSOCKET_HEADER = "x-itx-rpc-stub-pager";
+export const RPC_STUB_END_HEADER = "x-itx-lend-end";
 export const RPC_STUB_REGISTRATION_HEADER = "x-itx-registration";
 export const RPC_STUB_PAGER_HEAD_OFFSET_HEADER = "x-itx-head-offset";
-export const SUBSCRIPTION_ENDED_CLOSE_REASON = "no row of the context names this subscription";
 export type RpcStubPagerAttachRequest = {
   rpcStubKey: string;
   registration: string;
@@ -62,15 +63,13 @@ export type RpcStubPagerAttachRequest = {
   onlyFrom?: string;
   lenderStamp?: LenderStamp;
   kind?: string;
+  presentation?: GadgetPresentation;
 };
 
-export const REGISTRATION_REVOKED = "registration revoked";
-export type Registration = { pager: string; registration: string; grant?: string; kind?: string };
+export type Registration = { pager: string; registration: string; grant?: string; gadget?: string; presentation?: GadgetPresentation };
 export function isRegisteredLend({ kind, onlyFrom, lenderStamp, rpcStubKey }: Omit<RpcStubPagerAttachRequest, "appendEvents">) {
   return !!kind || (!!onlyFrom && onlyFrom === lenderStamp?.grant && rpcStubKey.startsWith("itx."));
 }
-
-export type LendEndReason = "closed" | "dropped" | "lost";
 
 export type LenderStamp = Pick<Caller, "principal" | "grant" | "approvedBy" | "via" | "onBehalfOf">;
 const LenderStampHeader = v.object({
@@ -171,15 +170,11 @@ function decodeRpcStubPagerAttachRequest(header: string): RpcStubPagerAttachRequ
     ...(typeof decoded.onlyFrom === "string" && { onlyFrom: decoded.onlyFrom }),
     lenderStamp: lenderStamp.output,
     kind: registrationKind(kind),
+    presentation: gadgetPresentation(decoded.presentation, kind),
   };
 }
 
 export type UnsetByClose = { rules: string[]; subscriptions: string[]; fetchRoutes: string[] };
-
-export function unsetByClose(stored: UnsetByClose | string[] | undefined): UnsetByClose {
-  if (Array.isArray(stored)) return { rules: stored, subscriptions: [], fetchRoutes: [] };
-  return stored || { rules: [], subscriptions: [], fetchRoutes: [] };
-}
 
 export function eventsOfARedial(
   events: StreamEventInput[],
@@ -188,7 +183,7 @@ export function eventsOfARedial(
     subscriptionTargets: Readonly<Record<string, ItxExpression>>;
     fetchRouteTargets: Readonly<Record<string, ItxExpression>>;
   },
-  unset: UnsetByClose,
+  unset: UnsetByClose = { rules: [], subscriptions: [], fetchRoutes: [] },
 ): StreamEventInput[] {
   const own = (row: ItxExpression | null | undefined, target: unknown, unsetHere: boolean) =>
     // oxlint-disable-next-line iterate/simple-truthiness-check -- undefined is no row; null is a mask, which is a row and somebody's word
@@ -237,7 +232,7 @@ export function appendAtAttach(input: {
   redial: boolean;
   onlyFrom?: string;
   rows: Parameters<typeof eventsOfARedial>[1];
-  record: { read(): UnsetByClose | string[] | undefined; end(): void };
+  record: { read(): UnsetByClose | undefined; end(): void };
   append: (events: StreamEventInput[]) => void;
 }): void {
   const { events, redial, onlyFrom, rows, record } = input;
@@ -260,7 +255,7 @@ export function appendAtAttach(input: {
           `${print(match)} is lent by another lender, and this lend takes the name only from itself: stop that lend, then lend again`,
         );
     }
-  const kept = redial ? eventsOfARedial(events, rows, unsetByClose(record.read())) : events;
+  const kept = redial ? eventsOfARedial(events, rows, record.read()) : events;
   if (kept.length > 0) input.append(kept);
   record.end();
 }
@@ -326,7 +321,7 @@ class Binding extends RpcTarget {
 export class RpcStubDirectory {
   readonly #ctx: Pick<DurableObjectState, "acceptWebSocket" | "getWebSockets">;
   readonly #onPresence: (kind: "attached" | "detached", rpcStubKey: string) => void;
-  readonly #unsetWhatNamesRpcStub: (rpcStubKey: string, reason: LendEndReason) => void;
+  readonly #unsetWhatNamesRpcStub: (rpcStubKey: string, reason: LendEnd) => void;
   readonly #rpcStubFetch: RpcStubFetchServer;
 
   // A borrowed stub pins the DO awake: stubs go back at the pins' release, never per call and never
@@ -347,7 +342,8 @@ export class RpcStubDirectory {
   // keys in a drop's grace: held for their lender's re-dial, so a census counts them as there
   readonly #heldForRedial = new Map<string, ReturnType<typeof setTimeout>>();
 
-  readonly #revokeRegistration: (key: string) => void;
+  readonly #revokeRegistration: (key: string, reason: "replaced" | "revoked") => void;
+  readonly #unsetByClose: (key: string) => boolean;
   readonly #registrationFor: (rpcStubKey: string) => Registration | undefined;
   readonly #appendEvents: AppendAtPager;
   readonly #ruleFor: (key: string) => ItxExpressionRewriteRule | undefined;
@@ -358,9 +354,10 @@ export class RpcStubDirectory {
   constructor(deps: {
     ctx: Pick<DurableObjectState, "acceptWebSocket" | "getWebSockets">;
     onPresence: (kind: "attached" | "detached", rpcStubKey: string) => void;
-    unsetWhatNamesRpcStub: (rpcStubKey: string, reason: LendEndReason) => void;
+    unsetWhatNamesRpcStub: (rpcStubKey: string, reason: LendEnd) => void;
     rpcStubFetch: RpcStubFetchServer;
-    revokeRegistration: (key: string) => void;
+    revokeRegistration: (key: string, reason: "replaced" | "revoked") => void;
+    unsetByClose: (key: string) => boolean;
     registrationFor: (rpcStubKey: string) => Registration | undefined;
     ruleFor: (key: string) => ItxExpressionRewriteRule | undefined;
     appendEvents: AppendAtPager;
@@ -373,6 +370,7 @@ export class RpcStubDirectory {
     this.#unsetWhatNamesRpcStub = deps.unsetWhatNamesRpcStub;
     this.#rpcStubFetch = deps.rpcStubFetch;
     this.#revokeRegistration = deps.revokeRegistration;
+    this.#unsetByClose = deps.unsetByClose;
     this.#registrationFor = deps.registrationFor;
     this.#ruleFor = deps.ruleFor;
     this.#appendEvents = deps.appendEvents;
@@ -409,19 +407,26 @@ export class RpcStubDirectory {
     this.#cancelGrace(key);
     this.#endBindings(key);
     this.#returnRpcStubAndFailItsPage(key);
-    for (const ws of this.#rpcStubPagerSockets()) {
+    // The incoming pager is accepted before its rewrite commits. A different
+    // grant providing the same name is still a replacement, not a rule removal.
+    const sockets = this.#rpcStubPagerSockets();
+    const reason = sockets.some(ws => {
+      const record = this.#rpcStubPagerRecord(ws);
+      return record.rpcStubKey === key && record.registration !== owner.pager;
+    }) ? "replaced" : "revoked";
+    for (const ws of sockets) {
       const record = this.#rpcStubPagerRecord(ws);
       if (record.rpcStubKey !== key || record.registration !== owner.pager) continue;
       this.#closedRpcStubPagerSockets.add(ws);
       try {
-        ws.close(1000, REGISTRATION_REVOKED);
+        ws.close(1000, reason);
       } catch {
         // already closing
       }
       if (!this.#rpcStubPagerFor(key)) this.#onPresence("detached", key);
     }
     // The new rule may name the same key with a different grant. Never unset it.
-    this.#revokeRegistration(key);
+    this.#revokeRegistration(key, reason);
   }
 
   // The target only serves this registration. Handles returned by a factory are
@@ -524,18 +529,26 @@ export class RpcStubDirectory {
         { status: 400 },
       );
     }
-    const { rpcStubKey, registration, appendEvents, redial, onlyFrom, lenderStamp, kind } =
+    const { rpcStubKey, registration, appendEvents, redial, onlyFrom, lenderStamp, kind, presentation } =
       attachRequest;
     const current = this.#rpcStubPagerFor(rpcStubKey);
     const registered = isRegisteredLend(attachRequest);
     if (redial) {
       // Check ownership before touching a replacement or its grace period.
       const owner = this.#registrationFor(rpcStubKey);
-      if (registered !== !!owner || (owner && (
-          !owner.registration || owner.pager !== registration || owner.kind !== kind ||
-          owner.grant !== lenderStamp?.grant || !this.#named(rpcStubKey, owner.grant))) ||
-        (current && this.#rpcStubPagerRecord(current).registration !== registration))
-        return Response.json({ message: "pager registration ended" }, { status: 409 });
+      const superseded = (owner && owner.pager !== registration) ||
+        (current && this.#rpcStubPagerRecord(current).registration !== registration);
+      if (superseded || registered !== !!owner || (owner && (
+          !owner.registration || owner.gadget !== kind || owner.grant !== lenderStamp?.grant ||
+          !this.#named(rpcStubKey, owner.grant)))) {
+        // A dropped socket may miss a terminal close. Only an automatic unset at
+        // grace expiry can mean a retryable loss of the same registered name.
+        const reason = superseded ? "replaced" :
+          !owner && !this.#ruleFor(rpcStubKey) && this.#unsetByClose(rpcStubKey) ? "lost" : "revoked";
+        return Response.json({ message: "pager registration ended" }, {
+          status: 409, headers: { [RPC_STUB_END_HEADER]: reason },
+        });
+      }
     }
     const hadPager = current !== undefined;
     const headOffset = this.#headOffset?.();
@@ -552,6 +565,7 @@ export class RpcStubDirectory {
         onlyFrom,
         lenderStamp,
         kind,
+        presentation,
       });
     } catch (error) {
       this.#closedRpcStubPagerSockets.add(pair[1]); // its close must not report a presence it never had
@@ -629,7 +643,7 @@ export class RpcStubDirectory {
     };
   }
 
-  rpcStubPagerClosed(ws: WebSocket, code: number): void {
+  rpcStubPagerClosed(ws: WebSocket, code: number, reason = ""): void {
     if (this.#closedRpcStubPagerSockets.has(ws)) return;
     this.#closedRpcStubPagerSockets.add(ws);
     const { rpcStubKey } = this.#rpcStubPagerRecord(ws);
@@ -639,9 +653,11 @@ export class RpcStubDirectory {
     if (code === 1000) {
       this.#cancelGrace(rpcStubKey);
       this.#endBindings(rpcStubKey);
-      return this.#unsetWhatNamesRpcStub(rpcStubKey, "closed");
+      const end = reason === "recalled" || reason === "replaced" || reason === "revoked" || reason === "disconnected"
+        ? reason : "closed";
+      return this.#unsetWhatNamesRpcStub(rpcStubKey, end);
     }
-    this.#unsetUnlessRedialed(rpcStubKey, "dropped");
+    this.#unsetUnlessRedialed(rpcStubKey, code === 4000 && reason === "disconnected" ? reason : "lost");
   }
 
   /** A key that a row names and no pager holds at a wake or a resume: a deploy took its socket with
@@ -656,7 +672,7 @@ export class RpcStubDirectory {
     this.#heldForRedial.delete(rpcStubKey);
   }
 
-  #unsetUnlessRedialed(rpcStubKey: string, reason: LendEndReason): void {
+  #unsetUnlessRedialed(rpcStubKey: string, reason: LendEnd): void {
     this.#cancelGrace(rpcStubKey);
     const timer = setTimeout(() => {
       if (this.#heldForRedial.get(rpcStubKey) !== timer) return;
@@ -686,7 +702,7 @@ export class RpcStubDirectory {
       ended.push(rpcStubKey);
       this.#closedRpcStubPagerSockets.add(ws); // the key is told of here, not at its close event
       try {
-        ws.close(1000, SUBSCRIPTION_ENDED_CLOSE_REASON);
+        ws.close(1000, "closed");
       } catch {
         // already closing
       }

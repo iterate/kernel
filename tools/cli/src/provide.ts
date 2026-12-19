@@ -5,7 +5,9 @@ import { existsSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { RpcTarget } from "capnweb";
-import { gadgetKind } from "iterate/lib";
+import type { GadgetPresentation, LendEnd } from "iterate/api";
+import { watchRegistration } from "iterate/reconnecting-rpc";
+import { errorCode, gadgetKind, gadgetPresentation } from "iterate/lib";
 import type { MindConnection } from "./node.ts";
 import { ProvideRefusal, type ProvideState } from "./provide-state.ts";
 
@@ -24,6 +26,7 @@ export type ProvidedFile = {
     rpcTargetOf: typeof rpcTargetOf;
   }) => unknown;
   gadget?: string;
+  presentation?: GadgetPresentation;
   description?: string;
   /** Export interface Actor as text. Older providers can use an installed protocol. */
   typescript?: string;
@@ -44,7 +47,7 @@ const NAME = /^[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z][a-zA-Z0-9]*)*$/;
 export async function importProvidedFile(file: string): Promise<ProvidedFile> {
   const path = resolve(file);
   if (!existsSync(path)) throw new Error(`No file ${path}.`);
-  let imported: { default?: unknown; description?: unknown; typescript?: unknown; gadget?: unknown };
+  let imported: { default?: unknown; description?: unknown; typescript?: unknown; gadget?: unknown; presentation?: unknown };
   try {
     imported = await import(pathToFileURL(path).href);
   } catch (error) {
@@ -67,6 +70,7 @@ export async function importProvidedFile(file: string): Promise<ProvidedFile> {
   if (imported.typescript !== undefined && (typeof imported.typescript !== "string" || imported.typescript.length > 16_384 || !/\binterface\s+Actor\b/.test(imported.typescript)))
     throw new Error(`${basename(path)}: export typescript as a string declaring interface Actor in at most 16384 characters`);
   const gadget = gadgetKind(imported);
+  const presentation = gadgetPresentation(imported.presentation, gadget);
   if (typeof imported.default !== "function")
     throw new Error(
       `${basename(path)} has no default export to provide: export default function ({ itx }) { return { someFunction() {} } }`,
@@ -77,6 +81,7 @@ export async function importProvidedFile(file: string): Promise<ProvidedFile> {
     description: typeof imported.description === "string" ? imported.description : undefined,
     ...(imported.typescript && { typescript: imported.typescript }),
     ...(gadget && { gadget }),
+    ...(presentation && { presentation }),
   };
 }
 
@@ -189,7 +194,7 @@ export async function runProvide(input: {
   context?: string;
   /** `--json`: each change of state (provide-state.ts); the human lines go to stderr regardless */
   report?: (state: ProvideState) => void;
-}): Promise<void> {
+}): Promise<Exclude<LendEnd, "lost" | "disconnected"> | undefined> {
   if (!NAME.test(input.name))
     throw new Error(
       `${JSON.stringify(input.name)} is not a capability name: letters and digits starting with a letter, dotted segments allowed (whatsapp, whatsapp.jonas).`,
@@ -211,7 +216,10 @@ export async function runProvide(input: {
    *  or the lend ended. Lending the name again over a newer connection ends this lend too, at the
    *  mind: the newest lend of a name takes every call after it, and a call already on its way
    *  through this one is answered over this connection while it lives. */
-  const lendOver = async (connection: MindConnection, how: "first" | "again" | "renewed") => {
+  const lendOver = async (
+    connection: MindConnection, how: "first" | "again" | "renewed",
+    previous?: { readonly reason?: LendEnd },
+  ) => {
     const mind = connection.itx;
     const host = contextPath ? mind.cd(contextPath) : mind;
     const controller = new AbortController();
@@ -226,20 +234,28 @@ export async function runProvide(input: {
     const lend = await (async () => {
       const target = rpcTargetOf(await input.file.provide({ itx: mind, append: input.append, signal, connectionSignal: transport.signal, rpcTargetOf }));
       signal.throwIfAborted();
+      if (previous?.reason) throw Error("The previous lend ended before renewal");
       return await host.provide(match, target, {
         ...(input.file.description && { description: input.file.description }),
         ...(input.file.typescript && { typescript: input.file.typescript }),
         ...(input.file.gadget && { gadget: input.file.gadget }),
+        // The --key root injects this protection itself and accepts only descriptive fields.
+        ...(input.file.gadget && !input.append && how !== "first" && { onlyFromItself: true }),
+        ...(input.file.presentation && { presentation: input.file.presentation }),
       });
     })().catch((error: unknown) => {
       disconnect();
       throw error;
     });
-    const lendEnded = lend.lendEnded().then(
-      (reason) => reason === "registration revoked" ? "revoked" : `its lend ended: the stub ${reason}`,
-      (error: unknown) => `its lend ended: ${messageOf(error)}`,
-    );
-    void lendEnded.then(cancel);
+    let endReason: LendEnd | undefined;
+    const ended = Promise.withResolvers<LendEnd>();
+    const stopWatching = watchRegistration(lend, {
+      ended(reason) {
+        endReason = reason;
+        cancel();
+        ended.resolve(reason);
+      },
+    });
     if (how === "first") {
       // A session's root is `/` for a member, and a sandbox's own context for code in a sandbox:
       // the lend sits there, and the mind calls it through that context.
@@ -253,12 +269,11 @@ export async function runProvide(input: {
       console.error(`Reconnected: ${match} is live again.`);
       input.report?.({ state: "live", mind: connection.address, name: spelled, again: true });
     }
-    const connectionClosed = connection.closed.then(
-      ({ code, reason }) => `${code}: ${reason || "connection closed"}`,
-    );
+    const connectionClosed = connection.closed.then(() => "disconnected" as const, () => "disconnected" as const);
     return {
       connection,
-      ended: Promise.race([lendEnded, connectionClosed]),
+      get reason() { return endReason; },
+      ended: Promise.race([ended.promise, connectionClosed]),
       // a replaced lend's own end comes at the replacement: a retired connection waits for this
       closed: connectionClosed,
       /** when this connection's sign-in ends, read as it was made */
@@ -266,18 +281,19 @@ export async function runProvide(input: {
       [Symbol.dispose]() {
         try {
           disconnect();
-          lend[Symbol.dispose]();
+          stopWatching();
         } finally {
           connection[Symbol.dispose]();
         }
       },
     };
   };
-  /** Resolves `what` after `ms`, or "stopped" at Ctrl-C; the timer never outlives the wait. */
-  const after = async <What extends string>(ms: number, what: What) => {
+  /** Cancel the renewal timer on an early end so a terminal provider can exit. */
+  const after = async <What extends string>(ms: number, what: What, ended?: Promise<LendEnd>) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const waited = await Promise.race([
       stopped,
+      ...(ended ? [ended] : []),
       new Promise<What>((resolve) => (timer = setTimeout(() => resolve(what), ms))),
     ]);
     clearTimeout(timer);
@@ -309,6 +325,7 @@ export async function runProvide(input: {
     throw error;
   }
   let lastFailure = "";
+  let recoveringPager = false;
   try {
     for (let failures = 0; ;) {
       if (live) {
@@ -320,17 +337,20 @@ export async function runProvide(input: {
           live.endsAt === undefined
             ? undefined
             : live.endsAt - Date.now() - (input.renewBeforeMs ?? renewBeforeMs());
-        const outcome: string = await Promise.race([
-          live.ended,
-          stopped,
-          ...(renewInMs === undefined ? [] : [after(Math.max(renewInMs, 0), "renew")]),
-        ]);
-        if (outcome === "stopped" || outcome === "revoked") return;
+        const outcome = renewInMs === undefined
+          ? await Promise.race([live.ended, stopped])
+          : await after(Math.max(renewInMs, 0), "renew", live.ended);
+        if (outcome === "stopped") return;
         if (outcome === "renew") {
+          const previous: Awaited<ReturnType<typeof lendOver>> = live;
           const next = await (async () => {
             const connection = await input.reconnect();
             try {
-              return await lendOver(connection, "renewed");
+              if (previous.reason) {
+                connection[Symbol.dispose]();
+                return null;
+              }
+              return await lendOver(connection, "renewed", previous);
             } catch (error) {
               connection[Symbol.dispose]();
               throw error;
@@ -343,18 +363,28 @@ export async function runProvide(input: {
             // The name is lent over the next connection now, so this one's end is no
             // disconnection. A call on its way through it, and the body of an answer it streams,
             // still ride it: it goes when its sign-in ends, when the mind would close it anyway.
+            const end = previous.reason;
+            if (end && end !== "replaced" && end !== "disconnected" && end !== "lost") {
+              next[Symbol.dispose]();
+              return end;
+            }
             retire(live);
             live = next;
+            recoveringPager = false;
           } else live.endsAt = undefined; // kept until it closes, with no second try to renew
           continue;
         }
+        if (outcome !== "lost" && outcome !== "disconnected") return outcome;
+        if (outcome === "lost" && recoveringPager)
+          throw Error(`${match} disconnected and could not reconnect (pager lost again).`);
+        recoveringPager = outcome === "lost";
         lastFailure = outcome;
         console.error(`${match} disconnected (${lastFailure}). Reconnecting...`);
         live[Symbol.dispose]();
         live = null;
         failures = 0; // it was lent: a fresh round of attempts
       }
-      const delayMs = delaysMs[failures++];
+      const delayMs = recoveringPager && failures ? undefined : delaysMs[failures++];
       if (delayMs === undefined)
         throw new Error(
           `${match} disconnected and could not reconnect (${lastFailure}). Run iterate provide again.`,
@@ -362,7 +392,7 @@ export async function runProvide(input: {
       input.report?.({
         state: "reconnecting",
         attempt: failures,
-        of: delaysMs.length,
+        of: recoveringPager ? 1 : delaysMs.length,
         inMs: delayMs,
         lastFailure,
       });
@@ -379,6 +409,7 @@ export async function runProvide(input: {
         live = await lendOver(connection, "again");
       } catch (error) {
         connection[Symbol.dispose]();
+        if (errorCode(error) === "FORBIDDEN" || errorCode(error) === "INVALID_INPUT") throw error;
         lastFailure = messageOf(error);
         console.error(`Could not lend ${match} again: ${lastFailure}`);
       }

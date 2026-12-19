@@ -3,6 +3,7 @@
 import { randomBytes } from "node:crypto";
 import { RpcTarget, upgradeWebSocketResponse, WebSocketPair } from "capnweb";
 import WebSocket from "ws";
+import type { LendEnd } from "iterate/api";
 import type { MindConnection } from "./node.ts";
 
 /** Headers the local dial makes itself: undici throws on the hop-by-hop ones, and `host` must be
@@ -205,8 +206,8 @@ export async function runTunnel(input: {
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
   /** Serve over one connection until Ctrl-C (the route deleted), or until the connection closes or
-   *  the lend ends — why, as a line. */
-  const serve = async (connection: MindConnection, first: boolean): Promise<"stopped" | string> => {
+   *  the lend ends. */
+  const serve = async (connection: MindConnection, first: boolean): Promise<"stopped" | LendEnd> => {
     const mind = connection.itx;
     // THE MIND SAYS WHETHER THE HOSTNAME IS ONE ITS OWN CODE ANSWERS, before any route is set:
     // `itx.url` refuses a hostname outside the mind's zones, and the control-plane hostname, where no
@@ -247,14 +248,12 @@ export async function runTunnel(input: {
     } else console.error(`Reconnected: ${url} → http://localhost:${input.port}`);
     // The lend can end while the connection lives (the platform lost its pager, and the route
     // with it): serving again over a fresh connection lends and routes again.
-    const lendEnded = lend.lendEnded().then(
-      (reason) => `its lend ended: the stub ${reason}`,
-      (error: unknown) => `its lend ended: ${messageOf(error)}`,
-    );
-    const connectionClosed = connection.closed.then(
-      ({ code, reason }) => `${code}: ${reason || "connection closed"}`,
-    );
-    const outcome = await Promise.race([stopped, connectionClosed, lendEnded]);
+    const disconnected = () => "disconnected" as const;
+    const outcome = await Promise.race([
+      stopped,
+      connection.closed.then(disconnected, disconnected),
+      lend.lendEnded().catch(disconnected),
+    ]);
     // the route first: the host stops answering the moment it is gone
     if (outcome === "stopped")
       await mind.fetchRoutes.set(fetchRouteName, null).catch((error: unknown) => {
@@ -270,7 +269,7 @@ export async function runTunnel(input: {
       if (connection) {
         try {
           const outcome = await serve(connection, first);
-          if (outcome === "stopped") return;
+          if (outcome !== "lost" && outcome !== "disconnected") return;
           lastFailure = outcome;
           console.error(`The tunnel disconnected (${lastFailure}). Reconnecting...`);
           failures = 0; // it was serving: a fresh round of attempts

@@ -446,3 +446,5 @@ export function createReconnectingRpcSession(options: ReconnectingRpcOptions): R
     [Symbol.dispose]() { this.dispose(); },
   };
 }
+
+export { watchRegistration } from "./registration.ts";

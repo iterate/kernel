@@ -216,7 +216,9 @@ path on the application event. The builder's name and site belong only to the bu
 
 ### Connected clients
 
-Each authenticated `/api` WebSocket gets a fresh connection ID. A browser,
+Each authenticated `/api` WebSocket gets a fresh connection ID. One socket
+can carry several [app registrations](connected-apps.md), and an individual
+registration can end while the socket stays open. A browser,
 the extension, a Mac, an iPhone and a microcontroller use the same probe.
 To read recent observations through the Analytics SQL binding, use
 

@@ -130,7 +130,8 @@ export type SessionPeer = {
   endSilent(rpcStubKey: string): void;
 };
 
-type Undo = { dispose(): void; drop?(): void; readonly registration?: string; listed?: boolean };
+export type SessionLendEnd = "replaced" | "disconnected" | "revoked";
+type Undo = { dispose(reason?: SessionLendEnd): void; drop?(): void; readonly registration?: string; listed?: boolean };
 
 export class SessionTeardown {
   readonly #undoByKey = new Map<string, Undo>();
@@ -142,10 +143,10 @@ export class SessionTeardown {
   }
   add(key: string, undo: Undo): { dispose(): void } {
     if (this.#over) {
-      undo.dispose();
+      undo.dispose("disconnected");
       return { dispose: () => {} };
     }
-    this.#undoByKey.get(key)?.dispose();
+    this.#undoByKey.get(key)?.dispose("replaced");
     this.#undoByKey.set(key, undo);
     return {
       dispose: () => {
@@ -159,14 +160,15 @@ export class SessionTeardown {
     const undo = this.#undoByKey.get(key);
     if (!undo) return;
     this.#undoByKey.delete(key);
-    undo.dispose();
+    // An explicit rule rewrite may return before its revocation reaches the pager.
+    undo.dispose(undo.registration ? "revoked" : undefined);
   }
   /** `dropped`: the session's line died, so each undo that can ends as a drop, not as a goodbye. */
   disposeAll(dropped = false): void {
     this.#over = true;
     for (const undo of this.#undoByKey.values())
       if (dropped && undo.drop) undo.drop();
-      else undo.dispose();
+      else undo.dispose("disconnected");
     this.#undoByKey.clear();
   }
 }

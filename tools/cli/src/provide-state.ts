@@ -37,7 +37,11 @@ export const ProvideState = v.variant("state", [
     waiting: v.boolean(),
   }),
   v.object({ state: v.literal("incompatible"), why: v.string() }),
-  v.object({ state: v.literal("stopped"), why: v.string() }),
+  v.object({
+    state: v.literal("stopped"),
+    why: v.string(),
+    reason: v.optional(v.picklist(["revoked", "replaced", "closed", "recalled"])),
+  }),
 ]);
 export type ProvideState = v.InferOutput<typeof ProvideState>;
 

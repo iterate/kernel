@@ -30,6 +30,19 @@ import type { Envelope } from "./signed.ts";
 import type { StreamEvent, StreamEventInput } from "./stream/processor.ts";
 import type { RunRequested } from "./stream/run.ts";
 
+/** Why a live lend ended. Only a lost pager or a disconnected transport can recover. */
+export type LendEnd = "lost" | "revoked" | "replaced" | "closed" | "recalled" | "disconnected";
+
+/** Display hints only. The catalogue stores these fields alongside address, kind and online. */
+export type GadgetPresentation = {
+  title?: string;
+  icon?: string;
+  /** View name on this gadget's own context. */
+  detail?: string;
+  /** Absolute context path for call history. */
+  room?: string;
+};
+
 export interface StreamPage {
   events: StreamEvent[];
   scannedThroughOffset: number;
@@ -1116,7 +1129,7 @@ export interface IterateContextApi {
     lend(
       rpcStubKey: string,
       stub: unknown,
-    ): Promise<{ [Symbol.dispose](): void; lendEnded(): Promise<string> }>;
+    ): Promise<{ [Symbol.dispose](): void; lendEnded(): Promise<LendEnd> }>;
   };
   contexts: {
     list(options?: ContextListOptions): Promise<ContextListing[]>;
@@ -1168,7 +1181,7 @@ export interface IterateContextApi {
     filter?: string;
   }): Promise<{
     [Symbol.dispose](): void;
-    lendEnded(): Promise<string>;
+    lendEnded(): Promise<LendEnd>;
     headOffset?: number;
   }>;
   provide(
@@ -1182,10 +1195,11 @@ export interface IterateContextApi {
       /** A live root lend at itx.<name> requires a member or scoped key grant.
        * The lowercase kind (1–32 characters, e.g. "custom") identifies the provider for discovery. */
       gadget?: string;
+      presentation?: GadgetPresentation;
     },
   ): Promise<{
     [Symbol.dispose](): void;
-    lendEnded(): Promise<string>;
+    lendEnded(): Promise<LendEnd>;
     /** Public receipt for a registered lend, distinct from the private pager identity. */
     readonly registration?: string;
   }>;

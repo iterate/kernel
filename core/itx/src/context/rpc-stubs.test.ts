@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { defineItxHost } from "../host.ts";
 import { IterateContextRpcTarget, type IterateContextNamespace } from "../iterate-context.ts";
 import { askerOf } from "../on-behalf-of.ts";
+import type { LendEnd } from "iterate/api";
 import type { Caller } from "../caller.ts";
 import { itxHandleReferenceOf } from "./dispatch.ts";
 import { DurableObjectNameCodec } from "./paths.ts";
@@ -14,10 +15,10 @@ import {
   RPC_STUB_PAGER_DROP_GRACE_MS,
   RPC_STUB_PAGER_WEBSOCKET_HEADER,
   RPC_STUB_REGISTRATION_HEADER,
+  RPC_STUB_END_HEADER,
   RpcStubDirectory,
   type Registration,
   isRegisteredLend,
-  type LendEndReason,
 } from "./rpc-stubs.ts";
 
 beforeEach(() => void vi.useFakeTimers());
@@ -44,7 +45,7 @@ function directory(receipt = Promise.resolve(true)) {
         if (this[1].readyState !== WebSocket.OPEN) return;
         this[1].readyState = WebSocket.CLOSED;
         if (code === undefined) return; // simulate a delayed server close event
-        rpcStubs.rpcStubPagerClosed(this[1] as unknown as WebSocket, code);
+        rpcStubs.rpcStubPagerClosed(this[1] as unknown as WebSocket, code, reason);
         this[0].dispatchEvent(new CloseEvent("close", { code, reason }));
       },
     };
@@ -65,7 +66,7 @@ function directory(receipt = Promise.resolve(true)) {
   const registrations = new Map<string, Registration>();
   const pagers: WebSocket[] = [];
   const attaches: string[] = [];
-  const unsets: [string, LendEndReason][] = [];
+  const unsets: [string, LendEnd][] = [];
   const presence: string[] = [];
   const rpcStubs = new RpcStubDirectory({
     ctx: {
@@ -82,10 +83,11 @@ function directory(receipt = Promise.resolve(true)) {
       target: ["itx", "builtins", "rpcStubs", ["get", key]],
       lentBy: grants.get(key),
     }),
-    revokeRegistration: (key) => {
+    revokeRegistration: (key, reason) => {
       registrations.delete(key);
-      unsets.push([key, "closed"]);
+      unsets.push([key, reason]);
     },
+    unsetByClose: key => unsets.some(([name, reason]) => name === key && (reason === "lost" || reason === "disconnected")),
     registrationFor: (key) => registrations.get(key),
     rpcStubFetch: {} as never,
     appendEvents: (_, lend) => {
@@ -98,7 +100,7 @@ function directory(receipt = Promise.resolve(true)) {
         grants.set(rpcStubKey, lend.onlyFrom);
         rpcStubs.endUnboundRegistration(rpcStubKey);
       }
-      registrations.set(rpcStubKey, { pager: registration, registration: crypto.randomUUID(), kind, grant: lenderStamp?.grant });
+      registrations.set(rpcStubKey, { pager: registration, registration: crypto.randomUUID(), gadget: kind, grant: lenderStamp?.grant });
       return kind ? receipt : undefined;
     },
   });
@@ -192,7 +194,7 @@ test.each([false, true])("a replacement that drops gets its own full grace (redi
   expect(unsets).toEqual([]);
   expect(rpcStubs.listRpcStubKeys()).toEqual([key]);
   vi.advanceTimersByTime(1);
-  expect(unsets).toEqual([[key, "dropped"]]);
+  expect(unsets).toEqual([[key, "lost"]]);
   expect(rpcStubs.listRpcStubKeys()).toEqual([]);
 });
 
@@ -205,7 +207,7 @@ test("an already-closing pager cannot end a replacement during its grace", async
   close(first, 1000);
   expect(unsets).toEqual([]);
   vi.advanceTimersByTime(RPC_STUB_PAGER_DROP_GRACE_MS);
-  expect(unsets).toEqual([[key, "dropped"]]);
+  expect(unsets).toEqual([[key, "lost"]]);
 });
 
 test("only fresh gadget upgrades wait for their platform registration", async () => {
@@ -258,7 +260,7 @@ test("a protected pager cannot recover a stored registration with no public rece
 });
 
 test("an invalid recovery cannot extend a protected name's grace", async () => {
-  const { bind, close, pagers, plain, registrations, unsets } = directory();
+  const { bind, close, pagers, plain, registrations, removed, unsets } = directory();
   const key = "itx.example";
   plain(key, "owner");
   const { pager, registration } = registrations.get(key)!;
@@ -268,9 +270,13 @@ test("an invalid recovery cannot extend a protected name's grace", async () => {
   expect(plain(key, "owner", registration).status).toBe(409);
   expect(unsets).toEqual([]);
   vi.advanceTimersByTime(1);
-  expect(unsets).toEqual([[key, "dropped"]]);
+  expect(unsets).toEqual([[key, "lost"]]);
   await lease.ended();
-  expect(plain(key, "owner", pager).status).toBe(409);
+  // Automatic expiry removed the rule too.
+  removed.add(key);
+  const stale = plain(key, "owner", pager);
+  expect(stale.status).toBe(409);
+  expect(stale.headers.get(RPC_STUB_END_HEADER)).toBe("lost");
 });
 
 test.each(["live", "dropped"])("removing a %s protected name revokes its binding and pager", async state => {
@@ -286,9 +292,11 @@ test.each(["live", "dropped"])("removing a %s protected name revokes its binding
   expect(pagers[0]!.readyState).toBe(WebSocket.CLOSED);
   await lease.ended();
   removed.delete(key);
-  expect(plain(key, "owner", pager).status).toBe(409);
+  const stale = plain(key, "owner", pager);
+  expect(stale.status).toBe(409);
+  expect(stale.headers.get(RPC_STUB_END_HEADER)).toBe("revoked");
   vi.advanceTimersByTime(RPC_STUB_PAGER_DROP_GRACE_MS);
-  expect(unsets).toEqual([[key, "closed"]]);
+  expect(unsets).toEqual([[key, "revoked"]]);
 });
 
 test.each(["plain", "custom"])("removing a %s rule on wake revokes the stored registration without a socket", kind => {
@@ -297,12 +305,12 @@ test.each(["plain", "custom"])("removing a %s rule on wake revokes the stored re
   const owner = { grant: "owner", ...(kind === "custom" && { kind }) };
   const pager = crypto.randomUUID();
   // A fresh directory after eviction has only durable registrations. There was no close event.
-  registrations.set(key, { ...owner, pager, registration: crypto.randomUUID() });
+  registrations.set(key, { grant: owner.grant, gadget: owner.kind, pager, registration: crypto.randomUUID() });
   grants.set(key, owner.grant);
   removed.add(key);
   rpcStubs.endUnboundRegistration(key);
   expect(registrations.has(key)).toBe(false);
-  expect(unsets).toEqual([[key, "closed"]]);
+  expect(unsets).toEqual([[key, "revoked"]]);
   removed.delete(key);
   expect(upgrade(key, true, pager, owner)).toHaveProperty("status", 409);
 });
@@ -320,7 +328,9 @@ test("a protected name and a gadget replace one another without reusing registra
   await original.ended();
   const gadget = registrations.get(key)!;
   using middle = bind(key);
-  expect(plain(key, owner.grant, first.pager).status).toBe(409);
+  const stale = plain(key, owner.grant, first.pager);
+  expect(stale.status).toBe(409);
+  expect(stale.headers.get(RPC_STUB_END_HEADER)).toBe("replaced");
   expect(plain(key, owner.grant).status).toBe(101);
   await middle.ended();
   expect(upgrade(key, true, gadget.pager, owner)).toHaveProperty("status", 409);
@@ -330,7 +340,7 @@ test("a protected name and a gadget replace one another without reusing registra
 });
 
 test("a new grant cannot call the previous grant's cached target during synchronous rule replacement", async () => {
-  const { bind, pagers, plain, registrations, rpcStubs } = directory();
+  const { bind, pagers, plain, registrations, rpcStubs, unsets } = directory();
   const key = "itx.example";
   plain(key, "first");
   const old = registrations.get(key)!;
@@ -341,7 +351,10 @@ test("a new grant cannot call the previous grant's cached target during synchron
   });
   using previous = bind(key);
   expect(await previous.target.invoke([["read"]])).toBe("first");
+  const close = vi.spyOn(pagers[0]!, "close");
   expect(plain(key, "second").status).toBe(101);
+  expect(close).toHaveBeenCalledWith(1000, "replaced");
+  expect(unsets).toEqual([[key, "replaced"]]);
   expect(dispose).toHaveBeenCalledOnce();
   const page = vi.spyOn(pagers.at(-1)!, "send");
   using next = bind(key);
@@ -520,7 +533,7 @@ test("stale recovery neither cancels a replacement's grace nor revives an ended 
   const second = registrations.get(key)!;
   expect(upgrade(key, true, first.pager)).toHaveProperty("status", 409);
   vi.advanceTimersByTime(RPC_STUB_PAGER_DROP_GRACE_MS);
-  expect(unsets).toEqual([[key, "dropped"]]);
+  expect(unsets).toEqual([[key, "lost"]]);
   expect(upgrade(key, true, second.pager)).toHaveProperty("status", 409);
   expect(attaches).toEqual([`provide ${key}`, `redial ${key}`, `provide ${key}`]);
 });
@@ -672,34 +685,54 @@ test.each(["live", "dropped"])("a revoked %s gadget cannot revive when the same 
   if (state === "dropped") close(socket, 1006);
   grants.set(key, "other");
   rpcStubs.endUnboundRegistration(key);
-  if (state === "live") expect(shutdown).toHaveBeenCalledWith(1000, "registration revoked");
+  if (state === "live") expect(shutdown).toHaveBeenCalledWith(1000, "revoked");
   grants.delete(key);
   expect(registrations.has(key)).toBe(false);
   expect(upgrade(key, true, pager)).toHaveProperty("status", 409);
   expect(() => bind(key, registration)).toThrow("Registration unavailable");
   vi.advanceTimersByTime(RPC_STUB_PAGER_DROP_GRACE_MS);
-  expect(unsets).toEqual([[key, "closed"]]);
+  expect(unsets).toEqual([[key, "revoked"]]);
 });
 
-test("rule revocation reaches the relay's lendEnded without another pager dial", async () => {
-  const { rpcStubs, grants, attaches } = directory();
-  const key = "itx.example";
-  const server = {
-    async fetch(url: string, init: RequestInit) {
-      const result = rpcStubs.acceptRpcStubPagerWebSocket(new Request(url, init))!;
-      return "afterConnect" in result ? result.afterConnect() : result;
-    },
-  };
-  const handle = await lendRpcStubOverPager(
-    () => server as never, { dup() { return this; } }, key, [], () => {}, { principal: null },
-    undefined, undefined, undefined, "custom",
-  );
-  grants.set(key, "other");
-  rpcStubs.endUnboundRegistration(key);
-  await expect(handle.lendEnded).resolves.toBe("registration revoked");
-  expect(attaches).toEqual([`provide ${key}`]);
-  handle.dispose();
-});
+test.each(["revoked", "replaced", "closed", "recalled", "disconnected", "lost"])(
+  "the relay reports %s once and releases its owned stub even if the socket closes late",
+  async reason => {
+    const { rpcStubs, grants, pagers, attach, unsets } = directory();
+    const key = "itx.example";
+    let dials = 0;
+    const server = {
+      async fetch(url: string, init: RequestInit) {
+        if (dials++) return Response.json({}, { status: 409 });
+        const result = rpcStubs.acceptRpcStubPagerWebSocket(new Request(url, init))!;
+        return "afterConnect" in result ? result.afterConnect() : result;
+      },
+    };
+    const dispose = vi.fn();
+    const handle = await lendRpcStubOverPager(
+      () => server as never, { dup() { return this; }, [Symbol.dispose]: dispose }, key, [], () => {}, { principal: null },
+      undefined, undefined, undefined, "custom",
+    );
+    const pager = pagers[0]!;
+    if (reason === "revoked") {
+      grants.set(key, "other");
+      rpcStubs.endUnboundRegistration(key);
+    } else if (reason === "replaced") await attach(key);
+    else if (reason === "recalled") handle.dispose();
+    else if (reason === "disconnected") handle.drop();
+    else if (reason === "lost") pager.close(4000, "transport failed");
+    else pager.close(1000, "arbitrary words");
+    await expect(handle.lendEnded).resolves.toBe(reason);
+    expect(handle.registration).toBeUndefined();
+    handle.dispose();
+    await expect(handle.lendEnded).resolves.toBe(reason);
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(dials).toBe(reason === "lost" ? 2 : 1);
+    if (reason === "lost" || reason === "disconnected") expect(unsets).toEqual([]);
+    vi.advanceTimersByTime(RPC_STUB_PAGER_DROP_GRACE_MS);
+    // A fresh pager on the same grant keeps the app online.
+    expect(unsets).toEqual(reason === "replaced" ? [] : [[key, reason]]);
+  },
+);
 
 test("retired pager requests cannot register or recover a gadget", async () => {
   const { rpcStubs, registrations, attaches, pagers, upgrade } = directory();

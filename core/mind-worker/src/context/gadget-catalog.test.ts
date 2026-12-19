@@ -9,7 +9,18 @@ import { defineItxHost, IterateContextDurableObject, sessionContext } from "core
 import { RpcTarget, RpcStub } from "capnweb";
 export { ItxEntrypoint } from "core-itx";
 defineItxHost({ firstPartyFacets: {} });
-export class Room extends IterateContextDurableObject {}
+export class Room extends IterateContextDurableObject {
+  async invokeSafe(call, ...args) {
+    const fact = call[2]?.[1];
+    if (!this.failed && fact?.type === "events.iterate.com/gadgets/lend-ended") {
+      this.failed = true;
+      // Drop one write before it commits, and one acknowledgement after commit.
+      if (fact.payload.rpcStubKey === "itx.web.tabB") await super.invokeSafe(call, ...args);
+      return { ok: false, error: { code: "UNAVAILABLE", message: "injected", data: { kind: "disconnected" } } };
+    }
+    return super.invokeSafe(call, ...args);
+  }
+}
 
 export default {
   async fetch(req, env, ctx) {
@@ -26,7 +37,10 @@ export default {
         }
       };
       using stub = new RpcStub(tab);
-      return await root.provide("itx.web." + name, stub, { gadget: "web", onlyFromItself: true });
+      return await root.provide("itx.web." + name, stub, {
+        gadget: "web", onlyFromItself: true,
+        ...(name === "tabA" && { presentation: { title: "Desk", icon: "📄", detail: "panel", room: "/agents/main" } }),
+      });
     }
     async function catalogue(aOnline, bOnline) {
       // Each context reports its summary to the root asynchronously.
@@ -62,6 +76,8 @@ export default {
     first[Symbol.dispose]();
     const remaining = await catalogue(false, true);
     const answerB = await run("tabB");
+    using removal = await a.provide("itx.web.tabB", null);
+    if (await second.lendEnded() !== "revoked") throw Error("expected live revocation");
     second[Symbol.dispose]();
     const closed = await catalogue(false, false);
     return Response.json({ opened, remaining, closed, answerA, answerB, histories: [
@@ -88,7 +104,10 @@ export default {
     const response = await runtime.dispatchFetch("http://mind.example/");
     if (!response.ok) throw new Error(await response.text());
     const result = await response.json() as { histories: unknown[][] };
-    const gadget = (name: string, online: boolean) => ({ kind: "web", address: "itx.web." + name, online });
+    const gadget = (name: string, online: boolean) => ({
+      kind: "web", address: "itx.web." + name, online,
+      ...(name === "tabA" && { title: "Desk", icon: "📄", detail: "panel", room: "/agents/main" }),
+    });
     const row = (name: string, online: boolean) => ["/gadgets/live/web." + name, gadget(name, online)];
     expect(result).toMatchObject({
       opened: [row("tabA", true), row("tabB", true)],
@@ -106,7 +125,7 @@ export default {
         { type: "events.iterate.com/gadgets/lend-connected", source,
           payload: { rpcStubKey, gadget: "web", actor: "member", lentBy: "test-web", registration: expect.any(String) } },
         described(true),
-        { type: "events.iterate.com/gadgets/lend-ended", source, payload: { rpcStubKey, reason: "closed" } },
+        { type: "events.iterate.com/gadgets/lend-ended", source, payload: { rpcStubKey, reason: name === "tabA" ? "recalled" : "revoked" } },
         described(false),
       ]);
     }

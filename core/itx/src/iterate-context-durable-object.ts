@@ -24,6 +24,7 @@ import {
 } from "iterate/expression";
 import type { ActRule } from "iterate/acts";
 import type {
+  LendEnd,
   ContextListing,
   ContextListOptions,
   ReadEventsOptions,
@@ -67,7 +68,6 @@ import {
   RPC_STUB_PAGER_WEBSOCKET_HEADER,
   type BorrowedRpcStub,
   type Registration,
-  type LendEndReason,
   isRegisteredLend,
 } from "./context/rpc-stubs.ts";
 import { RpcStubFetchServer } from "./context/fetch-upgrade.ts";
@@ -252,10 +252,11 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     rpcStubFetch: this.#rpcStubFetch,
     ctx: this.ctx,
     ruleFor: (key) => this.#stream.coreReducedState.itxExpressionRewriteRules[key],
-    revokeRegistration: (key) => this.#sayLendEnded(key, "closed"),
+    revokeRegistration: (key, reason) => this.#sayLendEnded(key, reason),
+    unsetByClose: key => this.ctx.storage.kv.get(`rpc-stub-unset:${key}`) !== undefined,
     registrationFor: (key) => this.#registrationFor(key),
     appendEvents: (events, lend) => {
-      const { rpcStubKey, registration, redial, onlyFrom, lenderStamp, kind } = lend;
+      const { rpcStubKey, registration, redial, onlyFrom, lenderStamp, kind, presentation } = lend;
       this.#attachWritesSnapshotRows = events.some((event) => SNAPSHOT_ROW_TYPES.has(event.type));
       const record = `rpc-stub-unset:${rpcStubKey}`;
       const ephemeralOnly = events.length > 0 && events.every((event) => event.ephemeral);
@@ -267,7 +268,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         record: ephemeralOnly
           ? { read: () => undefined, end: () => {} }
           : {
-              read: () => this.ctx.storage.kv.get<UnsetByClose | string[]>(record),
+              read: () => this.ctx.storage.kv.get<UnsetByClose>(record),
               end: () => void this.ctx.storage.kv.delete(record),
             },
         append: (kept) =>
@@ -283,10 +284,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       });
       if (redial) return;
       const grant = lenderStamp?.grant;
-      if (!kind) this.#sayLendEnded(rpcStubKey, "closed");
+      if (!kind) this.#sayLendEnded(rpcStubKey, "replaced");
       if (!isRegisteredLend(lend)) return;
       // Public receipts identify an object. Only its private pager can recover it.
-      const owner = { pager: registration, registration: crypto.randomUUID(), grant, gadget: kind };
+      const owner: Registration = { pager: registration, registration: crypto.randomUUID(), grant, gadget: kind, presentation };
       this.ctx.storage.kv.put(`lend-gadget:${rpcStubKey}`, owner);
       if (!kind) return;
       return this.#sayLendFact(rpcStubKey, kind, {
@@ -295,7 +296,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         ...(lenderStamp?.principal && { actor: lenderStamp.principal.actor }),
         ...(grant && { lentBy: grant }),
         ...(grant?.startsWith("key:") && lenderStamp?.approvedBy && { approvedBy: lenderStamp.approvedBy }),
-      });
+      }, presentation);
     },
     liveSubscriptionFor: (rpcStubKey) => {
       if (!rpcStubKey.startsWith("subscription:")) return undefined;
@@ -322,34 +323,36 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   }
 
   #registrationFor(key: string): Registration | undefined {
-    const saved = this.ctx.storage.kv.get<Registration & { gadget?: string }>(`lend-gadget:${key}`);
-    return saved && { ...saved, kind: saved.gadget };
+    return this.ctx.storage.kv.get<Registration>(`lend-gadget:${key}`);
   }
 
-  #sayLendEnded(key: string, reason: LendEndReason): void {
+  #sayLendEnded(key: string, reason: LendEnd): void {
     const owner = this.#registrationFor(key);
     if (!owner) return;
     this.ctx.storage.kv.delete(`lend-gadget:${key}`);
-    if (owner.kind) void this.#sayLendFact(key, owner.kind, { reason });
+    if (owner.gadget) void this.#sayLendFact(key, owner.gadget, { reason }, owner.presentation);
   }
 
   // The catalogue observes registered apps. Binding and recovery never replay its events.
   readonly #lendFacts = new Map<string, Promise<boolean>>();
-  #sayLendFact(key: string, kind: string, fact: Record<string, unknown>) {
+  #sayLendFact(key: string, kind: string, fact: Record<string, unknown>, presentation?: Registration["presentation"]) {
     const origin = this.#durableObjectAddress.path;
     const path = gadgetOfLend(origin, key);
     if (!path) throw codedError("INVALID_INPUT", "invalid app address");
     const online = !("reason" in fact);
     const type = online ? LEND_CONNECTED : LEND_ENDED;
-    const gadget = { kind, address: key, online };
+    const gadget = { ...presentation, kind, address: key, online };
     const payload = { rpcStubKey: key, ...fact };
+    // Key both events so contextReach can retry a transient failure once, even
+    // after an acknowledgement was lost. Later facts still wait for this pair.
+    const id = crypto.randomUUID();
     const previous = this.#lendFacts.get(path) ?? Promise.resolve(true);
     const said = previous
       .then(() =>
         this.#reach.contextOf(path).invoke(
           ["itx", "builtins", ["append",
-            { type, payload, source: { origin } },
-            { type: CONTEXT_DESCRIBED_TYPE, payload: { metadata: { gadget } }, source: { origin } },
+            { type, payload, source: { origin }, idempotencyKey: id },
+            { type: CONTEXT_DESCRIBED_TYPE, payload: { metadata: { gadget } }, source: { origin }, idempotencyKey: id + "/description" },
           ]],
           [],
           { principal: null, platform: true },
@@ -369,7 +372,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     return said;
   }
 
-  #unsetWhatNamesRpcStub(rpcStubKey: string, reason: LendEndReason): void {
+  #unsetWhatNamesRpcStub(rpcStubKey: string, reason: LendEnd): void {
     this.#sayLendEnded(rpcStubKey, reason);
     const { ruleUnsets, subscriptionNames, fetchRouteNames } = rowsNamingRpcStub({
       rpcStubKey,
@@ -2293,7 +2296,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     }
     this.#inboundRequestInOneTurn("webSocketClose");
     if (this.#rpcStubFetch.handleWebSocketClose(ws, code, reason)) return;
-    this.#rpcStubs.rpcStubPagerClosed(ws, code);
+    this.#rpcStubs.rpcStubPagerClosed(ws, code, reason);
   }
   webSocketError(ws: WebSocket): void {
     this.#nameActiveSpan();

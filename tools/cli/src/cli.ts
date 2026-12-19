@@ -164,7 +164,7 @@ async function provideWith(input: {
   const { address, file, name, context, report } = input;
   if (!input.key) {
     // runProvide owns the connection from here, and every one `reconnect` opens
-    await runProvide({
+    return runProvide({
       connection: await connectMind({ address, reconnect: false }),
       reconnect: () => connectMind({ address, signIn: false, reconnect: false }),
       file,
@@ -173,7 +173,6 @@ async function provideWith(input: {
       endsAt: () => signInEndsAt(address),
       report,
     });
-    return;
   }
   // THE BRIDGE'S OWN KEY (bridge-key.ts): each connection asks for a new token, which lives
   // an hour. The first waits for a member to allow the key. A later one does not: a key that
@@ -197,7 +196,7 @@ async function provideWith(input: {
     tokenEndsAt = Date.now() + (seconds || 3600) * 1000;
     return connectMind({ address, token, signIn: false, reconnect: false });
   };
-  await runProvide({
+  return runProvide({
     connection: await connectWithKey((line) => console.error(line)),
     reconnect: () => connectWithKey(),
     file,
@@ -942,7 +941,7 @@ const launcherProcedures = {
     )
     .meta({
       description:
-        "Share this computer with a mind until Ctrl-C: run commands and read and write files (on a Mac, native dialogs and Swift too). The same as `iterate provide` of use-my-computer.ts",
+        "Share command and file access with a mind, plus native dialogs and Swift on Mac. Uses the same recovery rules as iterate provide. Press Ctrl-C to stop sharing.",
     })
     .handler(async ({ input }) => {
       const address = await resolveMind(input.mind);
@@ -985,7 +984,7 @@ const launcherProcedures = {
       }),
     )
     .meta({
-      description: "Serve a local port on a mind host until Ctrl-C, WebSockets included",
+      description: "Serve a local port on a mind host, including WebSockets. Press Ctrl-C to stop. A replacement ends the old tunnel.",
     })
     .handler(async ({ input }) => {
       const address = await resolveMind(input.mind);
@@ -1006,7 +1005,7 @@ const launcherProcedures = {
           v.string(),
           v.metadata({ positional: true }),
           v.description(
-            "A .ts, .mjs or .js file whose default export, ({ itx }) => ({ someFunction() {} }), answers the functions to lend",
+            "A .ts, .mts, .mjs or .js file whose default export returns the methods to share. Listed apps may export gadget and presentation.",
           ),
         ),
         name: v.pipe(
@@ -1036,7 +1035,7 @@ const launcherProcedures = {
         json: v.pipe(
           v.optional(v.boolean()),
           v.description(
-            "Print one JSON object per line on stdout at each change of state (connecting, live, reconnecting, notAllowed, incompatible, stopped), for a program that keeps the lend; the human lines stay on stderr",
+            "Print one JSON object per state change on stdout. A terminal lend reports state stopped and reason revoked, replaced, closed or recalled. Human messages go to stderr.",
           ),
         ),
         mind: mindOption,
@@ -1044,7 +1043,7 @@ const launcherProcedures = {
     )
     .meta({
       description:
-        "Lend a local file's functions to a mind as itx.<name> until Ctrl-C; the file's folder installs its own dependencies",
+        "Lend a local file's functions to a mind as itx.<name>. Press Ctrl-C to withdraw. A replacement or revocation ends this lend.",
     })
     .handler(async ({ input }) => {
       // --json: one state per line on stdout (provide-state.ts), the last one as it ends
@@ -1057,7 +1056,7 @@ const launcherProcedures = {
         const name = input.name || nameOfFile(input.file);
         const address = await resolveMind(input.mind);
         report?.({ state: "connecting", mind: address, name: `itx.${name}` });
-        await provideWith({
+        const reason = await provideWith({
           address,
           file,
           name,
@@ -1066,7 +1065,9 @@ const launcherProcedures = {
           paths: input.paths,
           report,
         });
-        report?.({ state: "stopped", why: "stopped by Ctrl-C or a signal" });
+        report?.(reason
+          ? { state: "stopped", reason, why: `The lend ended (${reason})` }
+          : { state: "stopped", why: "stopped by Ctrl-C or a signal" });
       } catch (error) {
         report?.(finalStateOf(error));
         throw error;

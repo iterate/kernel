@@ -7,7 +7,7 @@ import {
   nameIsFree,
 } from "core-itx";
 import { canonicalItxExpressionPrefix, type ItxExpressionInput } from "iterate/expression";
-import { codedError } from "iterate/lib";
+import { codedError, gadgetPresentation } from "iterate/lib";
 import type { Lender } from "iterate/principal";
 import * as v from "valibot";
 
@@ -36,7 +36,7 @@ export class LenderRoot extends RpcTarget {
   provide(
     match: ItxExpressionInput,
     target: unknown,
-    options: { description?: unknown; typescript?: unknown; gadget?: unknown } = {},
+    options: { description?: unknown; typescript?: unknown; gadget?: unknown; presentation?: unknown } = {},
     lentFetch?: LentFetchHolder,
   ) {
     const own = `itx.${this.#lender.provide}`;
@@ -46,12 +46,12 @@ export class LenderRoot extends RpcTarget {
     if (refused) throw codedError("FORBIDDEN", `this key lends nothing: ${refused}`);
     if (!target || typeof target === "string" || Array.isArray(target))
       throw codedError("FORBIDDEN", `this key lends its own functions as ${own}: a live stub`);
-    if (Object.keys(options).some((option) => !["description", "typescript", "gadget"].includes(option)))
+    if (Object.keys(options).some((option) => !["description", "typescript", "gadget", "presentation"].includes(option)))
       throw codedError("FORBIDDEN", "a scoped key may only describe its own lend");
     // Scoped keys may register only the member-approved Mac bridge surface.
-    // The directory checks that member and selects only capture and call.
     if (options.gadget !== undefined && (options.gadget !== "mac" || !this.#lender.approvedBy))
       throw codedError("FORBIDDEN", "this key cannot register that gadget");
+    const presentation = gadgetPresentation(options.presentation, options.gadget);
     const description = typeof options.description === "string" ? { description: options.description } : {};
     return this.#nameInTheTable(own).then((mine) => {
       if (!mine)
@@ -66,6 +66,7 @@ export class LenderRoot extends RpcTarget {
           ...description,
           ...(typeof options.typescript === "string" && { typescript: options.typescript }),
           ...(typeof options.gadget === "string" && { gadget: options.gadget }),
+          ...(presentation && { presentation }),
           onlyFromItself: true,
         },
         lentFetch,

@@ -65,6 +65,13 @@ a refusal instead of throwing it
   unrun, so a script sends it again whatever its method. `contextStub`
   ([context-stub.ts](../core/itx/src/context-stub.ts)) applies this to every
   call the platform makes on a context Durable Object, whichever hop makes it.
+- **Registration lifetime and catalogue visibility are separate.** A revoked
+  or replaced registration ends even if its catalogue write fails. The platform
+  keys both the registration fact and its description so a transient failure
+  can be retried once without duplicating either event. A provider uses the
+  [typed end code](connected-apps.md#handle-a-registration-ending) to decide
+  whether to renew. A caller never replays a method just because the provider
+  recovered.
 - **Schedules come from one short list**: `ONCE_NOW`, `UPSTREAM_ONCE`,
   `RELAY_BURST`, `CI_HTTP`, `CLOUDFLARE_API`, the durable ladder (1 s·2ⁿ,
   capped at 30 minutes), and the socket re-dial

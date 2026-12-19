@@ -42,7 +42,8 @@ type LocalComputer = {
 };
 let configured: LocalComputer | undefined;
 let endComputer: (reason?: string) => void;
-const pagerLost = "went offline (its pager dropped and could not be re-dialed)";
+const pagerLost = "lost";
+let renewalGate: PromiseWithResolvers<void> | undefined;
 const fileEnds: ((reason: string) => void)[] = [];
 
 beforeEach(async () => {
@@ -50,6 +51,7 @@ beforeEach(async () => {
   observed.length = contracts.length = 0;
   fileEnds.length = 0;
   configured = undefined;
+  renewalGate = undefined;
   vi.stubEnv("ITERATE_MIND_TOKEN", "");
   authenticated.length = sockets.length = 0;
   // The boundary's /api: `authenticate(token).mind`, and a probe of the line.
@@ -74,13 +76,18 @@ beforeEach(async () => {
           describe(): Promise<{ description: string; typescript: string }>;
           health(): Promise<unknown>;
         },
-        options?: { description?: string; typescript?: string; gadget?: string; onlyFromItself?: boolean },
+        options?: { description?: string; typescript?: string; gadget?: string; onlyFromItself?: boolean; presentation?: unknown },
       ) {
         if (options?.typescript) contracts.push(options.typescript);
+        if (options?.gadget === "mac") {
+          expect(options.presentation).toEqual({ title: "Mac", room: "/agents/main" });
+        }
         if (options?.gadget === "cli") {
+          expect(options.presentation).toEqual({ title: "CLI computer", icon: "💻" });
           const contract = await target.describe();
           expect(contract).toEqual({ description: options.description, typescript: options.typescript });
           observed.push(`${this.path} ${name} ${contract.description} ${JSON.stringify(await target.health())}`);
+          if (options.onlyFromItself && renewalGate) await renewalGate.promise;
           if (options.onlyFromItself && this.token === "refuse") throw Error("Renewal refused");
           if (contract.typescript !== computerTypes) {
             expect(options.onlyFromItself).toBe(true);
@@ -100,12 +107,12 @@ beforeEach(async () => {
         }
         const retained = (target as unknown as { dup(): Disposable }).dup();
         const end = Promise.withResolvers<string>();
-        if (name === "itx.renewFile" && fileEnds.length === 1) fileEnds[0]!("was returned (its pager closed)");
+        if (name === "itx.renewFile" && fileEnds.length === 1) fileEnds[0]!("replaced");
         fileEnds.push(end.resolve);
         void end.promise.then(() => retained[Symbol.dispose]());
         return new (class extends RpcTarget {
           lendEnded() { return end.promise; }
-          [Symbol.dispose]() { end.resolve("was recalled by its lender"); }
+          [Symbol.dispose]() { end.resolve("recalled"); }
         })();
       }
       whoami() {
@@ -221,8 +228,8 @@ test("the daemon advertises one presence per signed-in mind and restores it on r
 });
 
 test.each([
-  "recover", "renew", "refuse", "disabled", "renamed",
-  "registration revoked", "replaced", "was returned (its pager closed)", "was recalled by its lender",
+  "recover", "renew", "refuse", "disabled", "renamed", "lost twice", "fallback",
+  "revoked", "replaced", "closed", "recalled",
 ])("presence after a pager ends (%s)", async outcome => {
   const file = join(configDir, "daemon.json");
   let name: string | undefined = computerName(configDir, address);
@@ -233,33 +240,46 @@ test.each([
     endsAt: () => outcome === "renew" && authenticated.length === 1 ? Date.now() + 400 : undefined,
     timing: { reconnectMs: 10, renewBeforeMs: 1 },
     connect: () => connectMind({
-      address, token: authenticated.length ? outcome : "first", reconnect: false, WebSocketImpl: SocketHere,
+      address, token: outcome === "refuse" || (!authenticated.length && outcome === "fallback") ? "refuse" : "first",
+      reconnect: false, WebSocketImpl: SocketHere,
     }),
   });
   try {
     using client = await connectDaemon({ file });
     const status = async () => (await client.status()).lends;
     await vi.waitFor(async () => expect(await status()).toMatchObject([{ live: true }]));
-    const restored = ["recover", "renew", "renamed"].includes(outcome);
-    const lost = restored || outcome === "refuse" || outcome === "disabled";
-    endComputer(lost ? pagerLost : outcome);
-    await vi.waitFor(async () => expect(await status()).toMatchObject(lost ? [{ live: false, error: pagerLost }] : []));
-    expect(observed).toHaveLength(1);
+    const restored = ["recover", "renew", "renamed", "lost twice", "fallback"].includes(outcome);
+    const retry = ["recover", "renew", "refuse", "lost twice", "fallback"].includes(outcome);
     if (outcome === "disabled") name = undefined;
     if (outcome === "renamed") name = "computer0000000000000000";
+    if (outcome === "renew") renewalGate = Promise.withResolvers<void>();
+    endComputer(retry || restored || outcome === "disabled" ? pagerLost : outcome);
+    if (retry) {
+      await vi.waitFor(() => expect(observed).toHaveLength(2));
+      expect(authenticated).toHaveLength(1);
+      if (outcome === "renew") {
+        await vi.waitFor(() => expect(authenticated).toHaveLength(2));
+        expect(await status()).toMatchObject([{ live: false }]);
+        expect(observed).toHaveLength(2);
+        renewalGate!.resolve();
+      }
+      if (outcome === "recover") await vi.waitFor(async () => expect(await status()).toMatchObject([{ live: true }]));
+      if (outcome === "lost twice") endComputer(pagerLost);
+    }
+    if (outcome !== "recover" && outcome !== "renew")
+      await vi.waitFor(async () => expect((await status()).some(lend => lend.live)).toBe(false));
     if (outcome !== "renew") sockets[0]!.terminate();
     await vi.waitFor(() => expect(authenticated).toHaveLength(2));
     await vi.waitFor(async () => expect(await status()).toMatchObject(
       restored ? [{ name: `itx.${name}`, live: true }] : [],
     ));
-    // Only the guarded recovery is refused by a different owner.
-    expect(observed).toHaveLength(restored || outcome === "refuse" ? 2 : 1);
-    if (restored) expect(observed[1]).toContain(`itx.${name} `);
+    expect(observed).toHaveLength(retry ? 3 : restored ? 2 : 1);
+    if (restored) expect(observed.at(-1)).toContain(`itx.${name} `);
     if (outcome === "refuse") {
       sockets[1]!.terminate();
       await vi.waitFor(() => expect(authenticated).toHaveLength(3));
       expect(await status()).toEqual([]);
-      expect(observed).toHaveLength(2);
+      expect(observed).toHaveLength(3);
     }
   } finally {
     daemon.stop();
@@ -293,6 +313,9 @@ test("the daemon restores context lends and rebinds file providers once per real
     await expect(client.provide("probe", { ping: () => "bad" }, { gadget: "" })).rejects.toThrow(/registration kind/);
     await expect(client.provide("probe", { ping: () => "bad" }, { gadget: "custom", context: "/test" }))
       .rejects.toThrow(/root context/);
+    await expect(client.provide("probe", { ping: () => "bad" }, {
+      gadget: "custom", presentation: { room: "/../not-a-room" },
+    })).rejects.toThrow(/absolute presentation room/);
     const typescript = "interface Actor { ping(): Promise<string> }";
     using second = await client.provideFile(
       "probe",
@@ -564,6 +587,7 @@ test.each(["revoke", "lost", "renew", "disconnect"] as const)("a file provider f
     using client = await connectDaemon({ file });
     const calls: { signal: AbortSignal; connectionSignal: AbortSignal; read(): Promise<unknown> }[] = [];
     using provider = await client.provideFile("renewFile", {
+      gadget: "mac", presentation: { title: "Mac", room: "/agents/main" },
       provide({ signal, connectionSignal, itx }) {
         const read = () => (itx as { whoami(): Promise<unknown> }).whoami();
         calls.push({ signal, connectionSignal, read });
@@ -581,7 +605,7 @@ test.each(["revoke", "lost", "renew", "disconnect"] as const)("a file provider f
       await vi.waitFor(() => expect(calls[0]!.connectionSignal.aborted).toBe(true), { timeout: 2000 });
       expect((await client.status()).lends).toMatchObject([{ live: true }]);
     }
-    fileEnds.at(-1)!(mode === "lost" ? pagerLost : "registration revoked");
+    fileEnds.at(-1)!(mode === "lost" ? pagerLost : "revoked");
     await vi.waitFor(async () => expect((await client.status()).lends).toHaveLength(0));
     await vi.waitFor(() => expect(calls.at(-1)!.connectionSignal.aborted).toBe(true));
     expect(calls.at(-1)!.signal.aborted).toBe(true);

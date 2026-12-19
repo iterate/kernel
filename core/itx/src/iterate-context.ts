@@ -1,6 +1,6 @@
 import { RpcPromise as CapnwebRpcPromise, RpcStub as CapnwebRpcStub, RpcTarget } from "capnweb";
 import * as v from "valibot";
-import { codedError, gadgetKind, gadgetOfLend, ITERATE_CAUSE_HEADER, loopLimitOf, resolveContextPath } from "iterate/lib";
+import { codedError, gadgetKind, gadgetOfLend, gadgetPresentation, ITERATE_CAUSE_HEADER, loopLimitOf, resolveContextPath } from "iterate/lib";
 import * as cloudflareWorkers from "cloudflare:workers";
 import {
   canonicalItxExpressionPrefix,
@@ -11,7 +11,7 @@ import {
   installPrototypeInvokeFallback,
   type InvokeHandle,
 } from "iterate/expression";
-import type { EventCopyTarget, FetchRouteInput, IterateContextApi } from "iterate/api";
+import type { EventCopyTarget, FetchRouteInput, GadgetPresentation, IterateContextApi, LendEnd } from "iterate/api";
 import type { MemberRunOptions } from "iterate/sdk";
 import type { StreamEvent, StreamEventInput } from "iterate/stream/processor";
 import { newChain, parseCause, type Cause } from "./cause.ts";
@@ -82,9 +82,9 @@ type WaitUntil = (p: Promise<unknown>) => void;
 
 class RewriteRuleHandleRpcTarget extends RpcTarget {
   readonly #undo: () => void;
-  readonly #lendEnded: Promise<string> | null;
+  readonly #lendEnded: Promise<LendEnd> | null;
   readonly #registration: string | undefined;
-  constructor(undo: () => void, lendEnded: Promise<string> | null = null, registration?: string) {
+  constructor(undo: () => void, lendEnded: Promise<LendEnd> | null = null, registration?: string) {
     super();
     this.#undo = undo;
     this.#lendEnded = lendEnded;
@@ -93,7 +93,7 @@ class RewriteRuleHandleRpcTarget extends RpcTarget {
   get registration() {
     return this.#registration;
   }
-  lendEnded(): Promise<string> {
+  lendEnded(): Promise<LendEnd> {
     if (!this.#lendEnded)
       throw codedError("INVALID_INPUT", "provide lent no stub here: a rule has no lend to end");
     return this.#lendEnded;
@@ -108,12 +108,12 @@ class SubscriptionHandleRpcTarget extends RpcTarget {
   readonly #name: string;
   readonly #headOffset: number | undefined;
   readonly #undo: () => void;
-  readonly #lendEnded: Promise<string> | undefined;
+  readonly #lendEnded: Promise<LendEnd> | undefined;
   constructor(
     name: string,
     headOffset: number | undefined,
     undo: () => void,
-    lendEnded?: Promise<string>,
+    lendEnded?: Promise<LendEnd>,
   ) {
     super();
     this.#name = name;
@@ -127,7 +127,7 @@ class SubscriptionHandleRpcTarget extends RpcTarget {
   get headOffset(): number | undefined {
     return this.#headOffset;
   }
-  lendEnded(): Promise<string> {
+  lendEnded(): Promise<LendEnd> {
     if (!this.#lendEnded)
       throw codedError(
         "INVALID_INPUT",
@@ -400,6 +400,7 @@ export class IterateContextRpcTarget extends RpcTarget {
       fetchRoute?: Omit<FetchRouteInput, "target"> & { fetchRouteName: string };
       onlyFromItself?: true;
       gadget?: string;
+      presentation?: GadgetPresentation;
     } = {},
     lentFetch?: LentFetchHolder,
   ): Promise<RewriteRuleHandleRpcTarget> {
@@ -409,6 +410,7 @@ export class IterateContextRpcTarget extends RpcTarget {
         "loaded code writes a row with itx.append({ type: 'events.iterate.com/itx/rewrite-rule-configured', payload: { match, target, description } }); provide lends a live stub only",
       );
     const gadget = gadgetKind(options);
+    const presentation = gadgetPresentation(options.presentation, gadget);
     const description = {
       ...(options.description && { description: options.description }),
       ...(options.typescript !== undefined && { typescript: options.typescript }),
@@ -481,6 +483,7 @@ export class IterateContextRpcTarget extends RpcTarget {
       lentFetch && { holder: lentFetch, context: this.#durableObjectAddress.name },
       () => this.#sessionTeardown.peer,
       gadget,
+      presentation,
     );
     const lease = this.#sessionTeardown.add(sessionTeardownKey, Object.assign(pager, { listed: !!gadget }));
     return new RewriteRuleHandleRpcTarget(

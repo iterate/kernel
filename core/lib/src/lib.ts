@@ -1,3 +1,4 @@
+import type { GadgetPresentation } from "./api.ts";
 import { codedError, ITERATE_CAUSE_HEADER } from "./rpc.ts";
 export * from "./rpc.ts";
 export * from "./websocket-close.ts";
@@ -387,6 +388,36 @@ export function registrationKind(value: unknown): string | undefined {
   if (typeof value !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(value))
     throw codedError("INVALID_INPUT", "Expected a lowercase registration kind of 1 to 32 characters");
   return value;
+}
+
+const PRESENTATION_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+
+export function gadgetPresentation(value: unknown, kind?: string): GadgetPresentation | undefined {
+  if (value === undefined) return;
+  if (!registrationKind(kind))
+    throw codedError("INVALID_INPUT", "Presentation requires a gadget kind.");
+  if (!isRecord(value) || ![Object.prototype, null].includes(Object.getPrototypeOf(value)))
+    throw codedError("INVALID_INPUT", "Expected a plain gadget presentation object.");
+  const copy: GadgetPresentation = {};
+  for (const [key, field] of Object.entries(value)) {
+    if (typeof field !== "string" || !field.trim() || /\p{Cc}/u.test(field))
+      throw codedError("INVALID_INPUT", "Expected nonblank presentation text without control characters.");
+    if (key === "title" || key === "icon") {
+      if (field.length > (key === "title" ? 80 : 32))
+        throw codedError("INVALID_INPUT", "Presentation title or icon too long.");
+      copy[key] = field.trim();
+    } else if (key === "detail") {
+      if (field.length > 80 || !PRESENTATION_SEGMENT.test(field))
+        throw codedError("INVALID_INPUT", "Expected a presentation detail view name.");
+      copy.detail = field;
+    } else if (key === "room") {
+      if (field.length > 256 || !field.startsWith("/") ||
+          (field !== "/" && !field.slice(1).split("/").every(segment => PRESENTATION_SEGMENT.test(segment))))
+        throw codedError("INVALID_INPUT", "Expected an absolute presentation room path.");
+      copy.room = field;
+    } else throw codedError("INVALID_INPUT", "Unknown presentation field.");
+  }
+  return copy;
 }
 
 export function gadgetOfLend(path: string, rpcStubKey: string): string | null {

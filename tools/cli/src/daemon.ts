@@ -21,7 +21,9 @@ import { rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { newWebSocketRpcSession, RpcTarget, RpcStub } from "capnweb";
-import { gadgetKind, withTimeout } from "iterate/lib";
+import type { GadgetPresentation } from "iterate/api";
+import { watchRegistration } from "iterate/reconnecting-rpc";
+import { errorCode, gadgetKind, gadgetPresentation, withTimeout } from "iterate/lib";
 import { WebSocketServer } from "ws";
 import type { Supervisor } from "./supervisor.ts";
 import type { MindConnection, MindItx } from "./node.ts";
@@ -32,7 +34,7 @@ import { DAEMON_FILE, type DaemonFile, readDaemonFile, runningDaemon } from "./d
 /** A capability's name: `itx.<name>`, dotted segments allowed (`beelink.codex`), as provide.ts. */
 export const NAME = /^[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z][a-zA-Z0-9]*)*$/;
 
-export type LendOptions = { description?: string; typescript?: string; mind?: string; context?: string; gadget?: string };
+export type LendOptions = { description?: string; typescript?: string; mind?: string; context?: string; gadget?: string; presentation?: GadgetPresentation };
 export type Control = "reload" | "restart" | "run-job";
 export type HostControl = {
   status(): ReturnType<Supervisor["status"]>;
@@ -81,7 +83,6 @@ export interface DaemonApi {
 
 /** How long a call waits for a connection to the mind before it fails. */
 const CONNECTION_WAIT_MS = 30_000;
-const PAGER_LOST = "went offline (its pager dropped and could not be re-dialed)";
 /** How long a replaced connection stays open for the calls already on it (the mind closes it at
  *  the hour anyway). */
 const RETIRE_AFTER_MS = 30_000;
@@ -97,9 +98,12 @@ type Lend = {
   description?: string;
   typescript?: string;
   gadget?: string;
+  presentation?: GadgetPresentation;
+  renewal?: { replaced: boolean };
   factory?: boolean;
   revoke?: () => void;
   pagerLost?: boolean;
+  recovery?: Promise<unknown>;
   error?: string;
   target: RpcStub<RpcTarget>;
   client: Client;
@@ -173,6 +177,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
     pending?: MindConnection;
     computer?: Lend;
     candidate?: Lend;
+    computerStopped?: boolean;
     state: "connecting" | "connected" | "reconnecting";
     since: number;
     lastFailure?: string;
@@ -187,39 +192,51 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
     let cancelled = false;
     const link = links.get(lend.mind)!;
     const presence = link.computer === lend && !lend.revoke;
-    const recovering = lend.pagerLost;
+    const recovering = lend.pagerLost || !!lend.recovery;
+    const renewal = { replaced: false };
     const bind = async () => {
       const active = () =>
         !cancelled &&
         (lends.get(lend.key) === lend || link.candidate === lend) &&
         (link.live === connection || link.pending === connection);
+      // If the existing session is already re-announcing presence, order a
+      // token handover after it so the older offer cannot displace the new one.
+      if (lend.recovery) await lend.recovery.catch(() => {});
+      if (!active()) return;
       const factory = lend.target as unknown as RpcStub<{
         bind(itx: MindItx): Promise<{ target: RpcTarget; lifetime: RpcTarget & { retire(): void } }>;
       }>;
       using binding = lend.factory ? await factory.bind(connection.itx) : undefined;
       using target = binding ? binding.target.dup() : lend.target.dup();
       if (!active()) return;
-      using context = lend.context === "/" ? connection.itx.dup() : connection.itx.cd(lend.context);
-      const handle = await context.provide(`itx.${lend.name}`, target, {
-        description: lend.description,
-        typescript: lend.typescript,
-        ...(lend.gadget && { gadget: lend.gadget }),
-        ...((lend.revoke || recovering) && { onlyFromItself: true }),
-      });
+      const provide = async (offered: typeof target, guarded: boolean) => {
+        using context = lend.context === "/" ? connection.itx.dup() : connection.itx.cd(lend.context);
+        return await context.provide(`itx.${lend.name}`, offered, {
+          description: lend.description,
+          typescript: lend.typescript,
+          ...(lend.gadget && { gadget: lend.gadget }),
+          ...(lend.presentation && { presentation: lend.presentation }),
+          ...(guarded && { onlyFromItself: true }),
+        });
+      };
+      if (link.live && link.live !== connection && link.pending === connection) lend.renewal = renewal;
+      const handle = await provide(target, !!lend.revoke || !!recovering);
       // Awaiting lendEnded here would keep a disconnected client's capability alive.
       if (!active()) return handle[Symbol.dispose]();
       const lifetime = binding?.lifetime.dup();
       let retired = false;
+      let stop: () => void;
       const lease = {
         retire() {
           if (retired) return;
           retired = true;
+          stop();
           if (lifetime) void lifetime.retire().catch(() => {});
         },
         [Symbol.dispose]() {
           retired = true;
           quietly(() => lifetime?.[Symbol.dispose]());
-          handle[Symbol.dispose]();
+          stop();
         },
       };
       // A successful replacement stops new calls on the previous file. The
@@ -228,35 +245,63 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
       lend.handles.set(connection, lease);
       lend.pagerLost = false;
       lend.error = undefined;
-      void handle.lendEnded().then(
-        reason => {
+      stop = watchRegistration(handle, {
+        // Only the daemon's presence can be renewed on this connection. A
+        // pending handover, different name or changed local policy takes priority.
+        renew: presence ? async () => {
+          if (retired || link.live !== connection || (link.pending && link.pending !== connection) ||
+              input.computer?.(link.address) !== lend.name || input.computerProvider?.(link.address))
+            throw Error("Computer registration changed");
+          using offered = lend.target.dup();
+          const attempt = provide(offered, true);
+          lend.recovery = attempt;
+          try {
+            return await withTimeout(attempt, CONNECTION_WAIT_MS, "Restoring computer presence");
+          } catch (error) {
+            void attempt.then(late => quietly(() => late[Symbol.dispose]()), () => {});
+            throw error;
+          } finally {
+            delete lend.recovery;
+          }
+        } : undefined,
+        ended(reason, error) {
           if (retired || lend.handles.get(connection) !== lease) return;
-          // Keep only the daemon's presence for one guarded attempt on the next
-          // authenticated connection. Revocation and replacement stay terminal.
-          if (presence && reason === PAGER_LOST) {
+          // A fresh authenticated transport can restore eligible providers.
+          // Refusal or replacement must never turn into an unguarded retry.
+          if ((reason === "disconnected" && !lend.revoke) ||
+              (presence && reason === "lost" && errorCode(error) !== "FORBIDDEN")) {
             lend.handles.delete(connection);
             quietly(() => lease[Symbol.dispose]());
-            lend.pagerLost = true;
+            lend.pagerLost = reason === "lost";
             lend.error = reason;
             return;
           }
-          // The old pager can be returned before the new provide() resolves.
-          if (link.pending && link.pending !== connection && reason === "was returned (its pager closed)")
+          // Our in-flight provide can replace the old handle before returning.
+          if (reason === "replaced" && lend.renewal && link.pending !== connection) {
+            lend.renewal.replaced = true;
             lease.retire();
-          else endLend(lend);
+          } else {
+            if (link.computer === lend && reason !== "lost" && reason !== "disconnected" &&
+                !(reason === "replaced" && link.candidate)) {
+              // A normal transport renewal must not revive a revoked provider.
+              link.computerStopped = true;
+              if (link.candidate) {
+                endLend(link.candidate);
+                link.candidate = undefined;
+              }
+            }
+            endLend(lend);
+          }
         },
-        () => {
-          // Transport failure is handled by reconnect. It is not a revocation.
-          if (lend.revoke) endLend(lend);
-        },
-      );
+      });
     };
     try {
       await withTimeout(bind(), CONNECTION_WAIT_MS, `Lending ${lend.name}`);
     } catch (error) {
-      if (lend.revoke || recovering) endLend(lend);
+      if (lend.revoke || recovering || renewal.replaced) endLend(lend);
       throw error;
     } finally {
+      if (lend.renewal === renewal) delete lend.renewal;
       cancelled = true;
     }
   };
@@ -275,6 +320,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
   // reconnect restores this lend once, without creating a second local client.
   const owner: Client = { id: 0, name: "daemon", lends: new Set() };
   const registerComputer = (link: Link, renewing = false) => {
+    if (link.computerStopped) return;
     if (link.candidate) {
       endLend(link.candidate);
       link.candidate = undefined;
@@ -302,6 +348,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
       name,
       context: "/",
       gadget: "cli",
+      presentation: { title: "CLI computer", icon: "💻" },
       ...target.describe(),
       target: new RpcStub(target),
       client: owner,
@@ -532,7 +579,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
           error: lend.error,
           name: `itx.${lend.name}`,
           client: lend.client.name,
-          live: lend.handles.has(links.get(lend.mind)!.live!),
+          live: !lend.recovery && lend.handles.has(links.get(lend.mind)!.live!),
         })),
       };
     }
@@ -544,6 +591,8 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
           const connection = link.pending ?? link.live;
           if (!connection) return;
           const old = link.computer;
+          if (link.computerStopped) link.computer = undefined;
+          link.computerStopped = false;
           registerComputer(link);
           if (link.computer && old !== link.computer) await lendOver(link.computer, connection);
         }));
@@ -566,6 +615,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
       if (typeof context !== "string" || !context.startsWith("/") || /\s/.test(context))
         throw new Error("Expected an absolute context path");
       const gadget = gadgetKind(options);
+      const presentation = gadgetPresentation(options?.presentation, gadget);
       if (gadget && context !== "/") throw new Error("Gadget lends require the root context");
       const key = JSON.stringify([link.address, context, name]);
       const earlier = lends.get(key);
@@ -580,6 +630,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
         typescript: options?.typescript,
         context,
         gadget,
+        presentation,
         factory: options?.factory,
         // the argument's stub ends with this call: the lend keeps its own
         target: target.dup(),

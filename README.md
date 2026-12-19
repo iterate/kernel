@@ -21,6 +21,8 @@ The platform behind [iterate](https://iterate.com). A **mind** is one deployment
 
 ## Guides
 
+- [Connected apps](docs/connected-apps.md) covers calling an app by its `itx` address, listing it in the catalogue and handling disconnects.
+- [CLI providers](tools/cli/src/README.md#provide) explains how to lend a local file’s methods to a mind.
 - [docs/engineering-invariants.md](docs/engineering-invariants.md): expected outcomes are modeled, and recovery is bounded and observable.
 - [docs/telemetry.md](docs/telemetry.md): how a mind reads its own telemetry.
 

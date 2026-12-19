@@ -149,6 +149,7 @@ export async function connectDaemon(input: { name?: string; file?: string } = {}
         description: file.description,
         typescript: file.typescript,
         gadget: file.gadget,
+        presentation: file.presentation,
         factory: true,
       })) as unknown as Disposable;
     },

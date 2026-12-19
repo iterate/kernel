@@ -535,8 +535,9 @@ Specify exactly one of `--eval` or `--file`. `--context` is a path in the mind (
 
 ## Use my computer
 
-`use-my-computer` shares this computer as a live capability of the mind until Ctrl-C. It is
-[`provide`](#provide) of `use-my-computer.ts` (`iterate provide use-my-computer.ts --name
+`use-my-computer` explicitly shares local command and file access. The daemon's
+[computer presence](#computer-presence) exposes neither by default. This command uses
+[`provide`](#provide) with `use-my-computer.ts` (`iterate provide use-my-computer.ts --name
 jonasComputer` lends the same object), with a friendly default name:
 
 - `itx.myComputer.exec(argv, { cwd?, env?, stdin?, timeoutMs? })`: run a command; answers
@@ -548,12 +549,12 @@ jonasComputer` lends the same object), with a friendly default name:
 - `itx.myComputer.__describe()`: usage instructions and method signatures.
 
 Share only with a mind you trust: its callers can run local code, and `files` reaches
-everything you can. The capability belongs to the live connection and is released on exit. A
-disconnect reconnects as `provide` does; when every attempt fails the command ends with an error.
+everything you can. Press Ctrl-C to stop sharing. The command follows the same
+[recovery rules as a standalone provider](#provide).
 
 ## Tunnel
 
-`tunnel <port>` serves `http://localhost:<port>` on a host of the mind until Ctrl-C, WebSocket
+`tunnel <port>` serves `http://localhost:<port>` on a host of the mind, WebSocket
 upgrades included (a Vite dev server's hot module reloading works through it):
 
 ```sh
@@ -569,7 +570,8 @@ target is it. The route matches one hostname (`requestMatcher: { url: { hostname
 `<name>.<the mind's first zone>`, or the one `--hostname` names. By default only signed-in visitors
 get through. The route lives as long as the lend: Ctrl-C deletes it, and a
 tunnel that dies without it leaves the host answering 502 until the mind notices, then the
-route is gone too.
+route is gone too. The CLI retries transport or pager loss. If another provider
+takes the name, the old tunnel exits and leaves the replacement's route alone.
 
 ### Without the CLI
 
@@ -609,10 +611,10 @@ console.log(`https://${hostname}/`);
 
 ## Provide
 
-`provide <file>` lends a local file's functions to a mind as `itx.<name>` until Ctrl-C, for
-code that has to run on this computer: a gadget on its network, a session tied to its IP, local
-state. The file is `.ts`, `.mts`, `.mjs` or `.js` alike, imported by Node itself (which strips a
-TypeScript file's types), and its default export answers the functions:
+`iterate provide <file>` lends a local file's functions to a mind at `itx.<name>`.
+Use it for code that needs this computer's network, sessions or local state.
+Node imports `.ts`, `.mts`, `.mjs` and `.js` directly. The default export returns
+the methods to share. Press Ctrl-C to withdraw the lend.
 
 ```ts
 // whatsapp.ts
@@ -638,9 +640,10 @@ iterate provide ./whatsapp.ts                    # itx.whatsapp (the file's name
 iterate provide ./dummy.ts --name whatsappDummy
 ```
 
-`itx.<name>` alone goes to stdout once it is live; everything else goes to stderr. The mind's
-scripts and agents call it like any capability (`await itx.whatsapp.sendMessage(…)`); the file
-reaches the mind through the `itx` it was handed.
+By default stdout prints the address once the provider is live. With `--json`,
+stdout carries a stream of state changes. Human-readable messages go to stderr.
+Scripts and agents can call `await itx.whatsapp.sendMessage(…)`. The file
+reaches the mind through the `itx` passed to its factory.
 
 For a custom gadget, use a member grant and register at the root. A browser
 cookie alone cannot register a gadget. Export `const gadget = "custom"` and
@@ -652,6 +655,30 @@ Both standalone and daemon file providers can use `connectionSignal` to let
 direct calls already in flight finish on the old connection during renewal.
 Revocation or disconnection ends both signals.
 
+For example, save this as `desk.mjs` and run `iterate provide ./desk.mjs`.
+
+```js
+export const gadget = "custom";
+export const presentation = { title: "Desk", icon: "💻" };
+export const typescript = `interface Actor {
+  describe(): Promise<{ description: string, typescript: string }>;
+  status(): Promise<string>;
+}`;
+export default function provide() {
+  return {
+    describe: () => ({ description: "Desk availability", typescript }),
+    status: () => "ready",
+  };
+}
+```
+
+Call `await itx.desk.status()` at the mind's root. The catalogue context
+`/gadgets/live/desk` records connection facts. Keep Cap’n Web references in
+the session that returned them. The [connected apps guide](../../../docs/connected-apps.md)
+explains the optional `presentation` fields, including `detail` and `room`,
+and the recovery rules for each `lendEnded()` code. Display hints grant no
+access. Keep credentials out of them.
+
 - **Dependencies are the file's folder's.** Node resolves the file's bare imports from its own
   folder's `node_modules`, never the CLI's: install them there first (`npm install`, `pnpm
 install`). A missing one is refused before any sign-in, naming the folder to install in. The CLI
@@ -660,13 +687,15 @@ install`). A missing one is refused before any sign-in, naming the folder to ins
   only its own copy's, which a file's own `capnweb` install is not. A plain object's own functions
   are lent, or a class instance's methods (never its fields). Arguments and answers cross as they
   are, so they must be plain data, bytes or stubs.
-- **Every connection calls it again.** The CLI retries a dropped connection for about five
+- **Recovery.** The CLI retries a dropped connection for about five
   minutes. It calls the default export with the new connection's mind and lends the answer
-  at the same name. Explicit gadget revocation stops the standalone provider. Keep long-lived
-  state in module scope and reach the mind through the newest `itx`.
+  at the same name. A lost pager gets one recovery attempt. A revoked, replaced,
+  closed or recalled lend stops the standalone provider. With `--json`, the final
+  object includes `"state": "stopped"` and the matching `reason` code. Keep long-lived state in module scope and reach
+  the mind through the newest `itx`.
 - **Share only with a mind you trust.** Its callers run the file's functions with this
-  computer's authority. A killed or stopped `provide` takes the name with it: the mind's calls
-  answer `NO_ITX_EXPRESSION_MATCH`, as before it was lent.
+  computer's authority. Stopping `provide` withdraws its own registration.
+  A replacement at the same address continues to serve calls.
 
 For a machine that stays up, the stored sign-in refreshes itself, and the issuer keeps the grant
 for as long as it does: a grant ends after 7 days with no refresh, when its person stops being a
@@ -686,8 +715,9 @@ iterate provide ./whatsapp.ts --key ~/.iterate/whatsapp.key --mind example.com
   Allow, which asks for their passkey: the passkey signs the key and what it may do. The bridge
   waits for that, for 15 minutes, and then connects.
 - **Every later run** connects with no person. Each connection asks the mind for a token with a
-  statement the key signs. The token lives one hour and there is no refresh token: when it ends,
-  the connection closes and `provide` connects again with a new one.
+  statement the key signs. The token lives one hour and has no refresh token.
+  `provide` tries to hand over to a new connection before expiry. In-flight
+  calls can finish on the old connection while it remains open.
 - **The key may do one thing:** lend `itx.<name>`, the name it was allowed for. Its `itx` has
   `provide` and nothing else, so the file cannot read or write the mind through it. With
   `--paths /integrations/whatsapp/` the link also asks for those paths, and the file's default
@@ -770,7 +800,12 @@ using lend = await daemon.provide("calendar", { ping: () => "ready" },
 await daemon.closed;
 ```
 
-Acquire a fresh root for each operation. The daemon re-lends registered targets on each authenticated connection, including renewal. A provider module’s default export runs again with the new root. A dropped socket can interrupt a call. Inspect its effect before retrying. The newest lend wins for the same mind, context and name. Disposing the handle or closing the local client ends the lend. A supervised client exits when the local daemon goes away.
+Acquire a fresh root for each operation. The daemon restores eligible providers
+on each authenticated connection, including renewal. A file provider's factory
+runs again with the new root. A dropped socket can interrupt a call. Check
+its effect before retrying. The newest accepted lend wins for the same mind,
+context and name. Disposing the handle or closing the local client ends its
+lend. A supervised client exits when the local daemon goes away.
 
 The loopback WebSocket rejects browser origins and requires the random token in `iterate/daemon.json` (mode 0600). Anyone able to read this file can act as the signed-in user on **every configured mind** and control the supervised processes. Keep it private. Use standalone `iterate provide --key` for an independently authorized bridge.
 
@@ -818,13 +853,23 @@ the same in each. To run a checkout's CLI from elsewhere: `node <checkout>/core/
 When the CLI daemon connects to a configured mind with its stored sign-in, it
 announces this computer at the root as `itx.computer` followed by 16 random
 hexadecimal digits. Each mind gets a separate name. The daemon reuses it on
-reconnect and restart. Run `iterate daemon status` to see each live name.
+reconnect and restart. Run `iterate daemon status` to see each name and
+whether it is live. The optional top-level `gadget` in `host.json` sets
+`ITERATE_GADGET` for supervised programs. The daemon chooses its per-mind
+address independently.
 
 By default anyone with access to that provider can call `describe()` and `health()`.
 The latter returns `{ board: "cli", mounted: true, platform: "darwin" }` on
 macOS. The mind can record when the gadget connects and disconnects and who
 lent it under `/gadgets/live/<name>`. The provider exposes no hostname, files,
 commands or network operations. Other providers have their own permissions.
+
+If the kernel loses the pager, the daemon tries once to restore presence
+on that connection, provided the name and local settings still match.
+A transient failure can leave it offline until a fresh authenticated connection.
+A configured `computerProvider` needs a fresh local grant and skips this
+immediate retry. Revocation or replacement ends the old registration. A
+normal token handover retires only the previous connection's grant.
 
 To hide this computer from a mind, add `"announceComputer": false` to that
 mind's entry in `$XDG_CONFIG_HOME/iterate/host.json` (default
