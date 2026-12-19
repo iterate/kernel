@@ -81,6 +81,7 @@ export interface DaemonApi {
 
 /** How long a call waits for a connection to the mind before it fails. */
 const CONNECTION_WAIT_MS = 30_000;
+const PAGER_LOST = "went offline (its pager dropped and could not be re-dialed)";
 /** How long a replaced connection stays open for the calls already on it (the mind closes it at
  *  the hour anyway). */
 const RETIRE_AFTER_MS = 30_000;
@@ -98,6 +99,7 @@ type Lend = {
   gadget?: string;
   factory?: boolean;
   revoke?: () => void;
+  pagerLost?: boolean;
   error?: string;
   target: RpcStub<RpcTarget>;
   client: Client;
@@ -183,8 +185,10 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
   // endpoint already owns its target and can reuse it without holding the old root.
   const lendOver = async (lend: Lend, connection: MindConnection) => {
     let cancelled = false;
+    const link = links.get(lend.mind)!;
+    const presence = link.computer === lend && !lend.revoke;
+    const recovering = lend.pagerLost;
     const bind = async () => {
-      const link = links.get(lend.mind)!;
       const active = () =>
         !cancelled &&
         (lends.get(lend.key) === lend || link.candidate === lend) &&
@@ -200,7 +204,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
         description: lend.description,
         typescript: lend.typescript,
         ...(lend.gadget && { gadget: lend.gadget }),
-        ...(lend.revoke && { onlyFromItself: true }),
+        ...((lend.revoke || recovering) && { onlyFromItself: true }),
       });
       // Awaiting lendEnded here would keep a disconnected client's capability alive.
       if (!active()) return handle[Symbol.dispose]();
@@ -222,10 +226,20 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
       // transport and its root remain available until the old connection drains.
       for (const prior of lend.handles.values()) prior.retire();
       lend.handles.set(connection, lease);
+      lend.pagerLost = false;
       lend.error = undefined;
       void handle.lendEnded().then(
         reason => {
           if (retired || lend.handles.get(connection) !== lease) return;
+          // Keep only the daemon's presence for one guarded attempt on the next
+          // authenticated connection. Revocation and replacement stay terminal.
+          if (presence && reason === PAGER_LOST) {
+            lend.handles.delete(connection);
+            quietly(() => lease[Symbol.dispose]());
+            lend.pagerLost = true;
+            lend.error = reason;
+            return;
+          }
           // The old pager can be returned before the new provide() resolves.
           if (link.pending && link.pending !== connection && reason === "was returned (its pager closed)")
             lease.retire();
@@ -240,7 +254,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
     try {
       await withTimeout(bind(), CONNECTION_WAIT_MS, `Lending ${lend.name}`);
     } catch (error) {
-      if (lend.revoke) endLend(lend);
+      if (lend.revoke || recovering) endLend(lend);
       throw error;
     } finally {
       cancelled = true;
