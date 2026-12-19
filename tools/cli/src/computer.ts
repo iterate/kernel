@@ -271,11 +271,12 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
         const access = port?.access ?? lifetime.signal;
         const stream = streamCalls[key]?.includes(method);
         const opening = (method === "open" || method === "listen") && streamCalls[key];
-        if (access.aborted && (stream || opening)) return { error: "closed" };
+        const needsAdmission = opening || key === "fetch";
+        if (access.aborted && (stream || needsAdmission)) return { error: "closed" };
         active();
-        // A failed health check precedes the bind. Once submitted, a lost
-        // reply stays uncertain and the owner must still release a late ID.
-        if (opening) {
+        // Only a refusal before submission is definite. A lost bind or Fetch
+        // reply stays uncertain, even when withdrawal caused the loss.
+        if (needsAdmission) {
           try {
             await untilStopped(access, health);
           } catch {
@@ -287,14 +288,8 @@ export function createComputer(mind: string, path?: string, log: (line: string) 
           // Release an owned stream even when the provider cannot report health.
           const id = args[0];
           if (method === "stop" && streams.get(key)?.delete(id)) return release(call);
-          if (!opening && key !== "health" && !(stream && port?.signalled)) {
-            try {
-              await health();
-            } catch (error) {
-              // No request was submitted. A lost reply from fetch itself stays uncertain.
-              if (key === "fetch" && !access.aborted) return { error: "unavailable" };
-              throw error;
-            }
+          if (!needsAdmission && key !== "health" && !(stream && port?.signalled)) {
+            await health();
             if (access.aborted) throw Error("Computer capability revoked");
           }
           active();

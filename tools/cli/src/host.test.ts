@@ -321,7 +321,7 @@ test.each(["withdrawn", "failed", "invalid"])("%s health check refuses only the 
   }
 });
 
-test.each(["failed", "invalid"])("%s health refuses fetch before submission only", async mode => {
+test.each(["failed", "invalid", "withdrawn"])("%s health refuses fetch before submission only", async mode => {
   const dir = mkdtempSync(join(tmpdir(), "computer-"));
   const path = join(dir, "fetch.mjs");
   try {
@@ -333,6 +333,7 @@ test.each(["failed", "invalid"])("%s health refuses fetch before submission only
         health() {
           if (++checks !== 2) return health();
           if ("${mode}" === "failed") throw Error("offline");
+          if ("${mode}" === "withdrawn") return { mounted: true, capabilities: ["reading"] };
           return { mounted: true };
         },
         fetch() { posts++; throw Error("offline"); },
@@ -348,10 +349,12 @@ test.each(["failed", "invalid"])("%s health refuses fetch before submission only
       reading(): Promise<number>;
     };
     const post = () => handle.fetch("https://test.example/", { method: "POST" });
-    await expect(post()).resolves.toEqual({ error: "unavailable" });
+    const withdrawn = mode === "withdrawn";
+    await expect(post()).resolves.toEqual({ error: withdrawn ? "closed" : "unavailable" });
     expect(fixture.posts).toBe(0);
-    await expect(post()).rejects.toThrow("offline");
-    expect(fixture.posts).toBe(1);
+    if (withdrawn) await expect(post()).resolves.toEqual({ error: "closed" });
+    else await expect(post()).rejects.toThrow("offline");
+    expect(fixture.posts).toBe(withdrawn ? 0 : 1);
     expect(await handle.reading()).toBe(7);
     computer.revoke?.();
   } finally {
@@ -868,18 +871,18 @@ test.each([true, false])("only signalled streams skip health checks (handle sign
     if (!("retain" in host)) throw Error("Missing local provider");
     const { gadget } = await host.retain({ ports: [...fixture.offered] });
     const handle = gadget as unknown as {
-      fetch(): Promise<void>;
+      fetch(): Promise<unknown>;
       ble: { run(): Promise<void> };
       audio: { write(): Promise<unknown> };
       http: { next(): Promise<unknown> };
     };
     fixture.offered.shift();
-    await expect(handle.fetch()).rejects.toThrow();
+    await expect(handle.fetch()).resolves.toEqual({ error: "closed" });
     fixture.offered.unshift("fetch");
     fixture.held.splice(1, 1);
     await expect(handle.ble.run()).rejects.toThrow();
     fixture.held.splice(1, 0, "ble");
-    await expect(handle.fetch()).rejects.toThrow();
+    await expect(handle.fetch()).resolves.toEqual({ error: "closed" });
     await expect(handle.ble.run()).rejects.toThrow();
     expect(fixture.events.every((event: string) => event === "health")).toBe(true);
     fixture.events.length = 0;
