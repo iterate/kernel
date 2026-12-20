@@ -113,7 +113,28 @@ After a person submits feedback successfully, call `env.submitted?.()` to
 record the action. Appending an event alone says nothing about user intent.
 A provider can also supply a Gadgets panel using `panel()` to return
 `{source, device}`. Gadgets calls the module with `(root, env, device)` and
-supplies `env.openContext` to open another view.
+supplies `env.openContext` to open another view. A local provider can
+supply its function as `start` with a live device. The program owns its DOM,
+renderer and subscriptions. The surrounding card provides a root and keeps
+the device available during synchronous cleanup.
+
+## Add a program
+
+Choose the root and pass the objects the program needs. Put its behavior
+in the program. For example, Pen uses the pane’s `env.beginDrawing()` when
+available and draws on a canvas otherwise. Any installed program on that
+pane can ask for the same drawing object, wait for `finished()`, call
+`stop()` and release it. The iOS host only implements the native operation.
+
+Use a `view/set` event for an installed tool. The bundled JS modules export
+their own declarations alongside their implementations. The runner takes
+the catalogue as input. It handles activation, replacement and cleanup
+without checking a tool’s name. Chrome builds its panel buttons from the
+same declarations it runs. Local review programs receive a draft sink.
+Connecting a tab to a mind gives it the document API, independently of the
+local review panel.
+
+## Read activity
 
 For questions about recent activity, read a bounded slice of the relevant
 app context. The event prefix is `events.iterate.com/gadgets/`.
