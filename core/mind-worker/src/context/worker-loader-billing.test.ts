@@ -236,7 +236,7 @@ test("a blocked sibling uses a bounded prepared key, and a late check cannot rep
     });
     await swap.prepareCode();
     expect(swap.load()).toBe(prepared);
-    expect(keys).toEqual(["tail-2:" + swap.loaderId, "prepared:tail-2:" + swap.loaderId]);
+    expect(keys).toEqual(["tail-2:" + swap.loaderId, "prepared:tail-3:" + swap.loaderId]);
     late.resolve(true);
     await late.promise;
     await swap.prepareCode();

@@ -540,13 +540,13 @@ export async function prepareConfinedWorker(
         // A cached Worker can serve many contexts and classes. Its tail is
         // part of WorkerCode, so first-loader metadata both misattributes
         // later calls and changes the definition for the same key. Keep
-        // per-build attribution on worker-loader.built above.
-        tails: [loadedTail({ loaderId, ...(key !== workerKey && { separate: true }) })],
+        // per-build attribution, including the cache key chosen, on worker-loader.built.
+        tails: [loadedTail({ loaderId })],
       };
     }));
   return {
     loaderId,
-    load: () => load(prepared?.ready, prepared?.separate ? "prepared:" + workerKey : workerKey),
+    load: () => load(prepared?.ready, prepared?.separate ? "prepared:tail-3:" + loaderId : workerKey),
     // A facet swap must finish source RPCs before it stops the old container.
     // Hold the result for this load even if the shared cache evicts it.
     prepareCode: async (separate) => {

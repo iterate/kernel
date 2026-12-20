@@ -125,9 +125,10 @@ test.each(["memo", "files", "invalid", "miss"])(
 // A callback is allowed to run more than once for an id. Emulate two cold
 // isolates. A warmed isolate would keep only the first callback's bindings.
 test.each([
-  ["one context, two facets", "/room", 'facet "voice"'],
-  ["one facet, two contexts", "/another", 'facet "call"'],
-] as const)("the complete Worker definition stays equal for %s", async (_, path, where) => {
+  ["one context, two facets", "/room", 'facet "voice"', false],
+  ["one facet, two contexts", "/another", 'facet "call"', false],
+  ["a stalled loader", "/room", 'facet "call"', true],
+] as const)("the complete Worker definition stays equal for %s", async (_, path, where, stalled) => {
   const previous = env.LOADER;
   const original = (exports as Record<string, unknown>).LoadedWorkerTail;
   const bindings: { key: string; worker: Promise<WorkerLoaderWorkerCode> }[] = [];
@@ -147,7 +148,8 @@ test.each([
         get(key: string, getCode: () => Promise<WorkerLoaderWorkerCode>) {
           const worker = getCode();
           bindings.push({ key, worker });
-          return { getEntrypoint: () => ({ loaderReady: async () => !!(await worker) }) };
+          const loaderReady = () => stalled ? new Promise<boolean>(() => {}) : worker.then(Boolean);
+          return { getEntrypoint: () => ({ loaderReady }) };
         },
       },
     });
@@ -155,7 +157,7 @@ test.each([
     const second = await define(path, where, true);
     expect(first).toBe(second);
     expect(bindings).toHaveLength(3);
-    expect(new Set(bindings.map(({ key }) => key)).size).toBe(1);
+    expect(new Set(bindings.map(({ key }) => key)).size).toBe(stalled ? 2 : 1);
     const [firstCode, probe, last] = await Promise.all(bindings.map(({ worker }) => worker));
     expect(firstCode!.tails).toEqual(last!.tails);
     expect(last).toEqual(probe);
