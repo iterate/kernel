@@ -90,9 +90,10 @@ return await readHeading()
 
 `doc.run({source, id}, ...args)` returns the module’s exact Cap’n Web result,
 including `undefined`, a function or another live reference. The ID is
-optional. A returned function can use the host environment for the life of
-the document. Register `env.onCleanup(fn)` when a program leaves UI or an
-event handler mounted. Repeating its ID replaces it. The caller can use `await doc.stop(id)`
+optional. A returned function can use the host environment and the arguments
+passed to `doc.run` for the life of the document. Register `env.onCleanup(fn)`
+when a program leaves UI or an event handler mounted. Repeating its ID
+replaces it. The caller can use `await doc.stop(id)`
 and the tool can call `env.onDone()`. Use `await env.page()` for the driver.
 A website’s Content Security Policy can block module imports. Transport
 limits still apply. An ordinary cross-origin iframe without a cooperating
