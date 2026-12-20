@@ -153,7 +153,7 @@ export class Host extends DurableObject {
     const reads = await Promise.all(names.map(name => call(name, 2, "read")));
     return { refusalMs, failed, misses: this.misses, unchanged, reads, productions: this.startCalls };
   }
-  async publishedSibling(spec, keep = false) {
+  async publishedSibling(spec, keep = false, peer) {
     // Publication knows config/worker.js. The room names worker.js beneath
     // the entry repo and already has a live sibling pinned to version 1.
     this.session = true;
@@ -179,6 +179,15 @@ export class Host extends DurableObject {
     host.pin("line", true, keep ? ["first"] : []);
     const quiet = keep && await host.resetUnclaimedLoadedFacets();
     this.revision = 2;
+    if (peer) {
+      // The first class already served a call from the new publication.
+      // The pinned older class cannot vouch for it once it has stopped.
+      await call("first", "read");
+      if (peer === "retired") await host.resetUnclaimedLoadedFacets();
+      this.ready = undefined;
+      const second = await call("second", "read");
+      return { second, probed: !!this.ready, pinned: await call("line", "read") };
+    }
     const reads = await Promise.all(["first", "second", "line"].map(n => call(n, "read")));
     const stayed = id("line") === before;
     const check = (name, revision) =>
@@ -302,6 +311,8 @@ export class Host extends DurableObject {
     const published = {
       source: ["itx", ["cd", "/"], "config"], mainModule: "worker.js", className: "App"
     };
+    if (loader === "open-peer") return this.publishedSibling(published, false, "open");
+    if (loader === "retired-peer") return this.publishedSibling(published, false, "retired");
     if (loader === "published-sibling") return this.publishedSibling(published);
     if (loader === "warm-sibling") return this.publishedSibling(published, true);
     if (updating || loader.startsWith("siblings-")) {
@@ -379,6 +390,8 @@ export default {
 
 test.each([
   "published-sibling",
+  "open-peer",
+  "retired-peer",
   "warm-sibling",
   "scoped-pair",
   "live-published",
@@ -464,6 +477,14 @@ test.each([
             [expect.any(Number), expect.any(Number), 1, expect.any(Number), expect.any(Number), expect.any(Number), -1, 0, 0, 0, 0],
             "repo-v2",
           ],
+        });
+        return;
+      }
+      if (loader === "open-peer" || loader === "retired-peer") {
+        expect(result).toEqual({
+          second: { found: 40, version: 2 },
+          probed: loader === "retired-peer",
+          pinned: { found: 40, version: 1 },
         });
         return;
       }

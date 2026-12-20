@@ -14,6 +14,7 @@ defineItxHost({
         prepareCode: async () => {
           await invoke(["itx", ["produce"]]);
           ready = true;
+          return false;
         },
         load: () => ({ getDurableObjectClass: () => (ready ? "prepared" : "ordinary") }) as never,
         retire: () => {},

@@ -168,8 +168,9 @@ const KEPT_MODULES_MAX_BYTES = 1_800_000;
 type FacetClaim = { at: number; cause?: Cause };
 
 type FacetGeneration = {
+  opened?: boolean;
+  worker?: { moduleIdentity: string; loaderId: string; separate: boolean };
   className?: string;
-  moduleIdentity?: string;
   endedBy?: { code: "FACET_ABORTED" | "FACET_RESTARTED" | "NO_FACET"; message: string };
 };
 
@@ -274,7 +275,6 @@ export class FacetHost {
   readonly #guards = new Map<string, StorageGuard>();
   readonly #liveFacetNames = new Set<string>();
   readonly #pinnedFacets = new Map<string, ReadonlySet<string>>();
-  readonly #openedGenerations = new WeakSet<FacetGeneration>();
   readonly #facetStartupMemoByName = new Map<string, FacetSpec>();
   readonly #facetGenerationByName = new Map<string, FacetGeneration>();
   readonly #facetRecoveryByName = new Map<string, Promise<void>>();
@@ -351,11 +351,22 @@ export class FacetHost {
     return true;
   }
 
+  // A live sibling that has opened this exact loader already proved which
+  // binding works. A recorded id alone can outlive a stopped container.
+  #openedWorker(loaderId: string, except: string): boolean | undefined {
+    for (const name of this.#liveFacetNames) {
+      if (name === except || this.#guards.has(name)) continue;
+      const generation = this.#facetGenerationByName.get(name);
+      if (generation?.opened && generation.worker?.loaderId === loaderId)
+        return generation.worker.separate;
+    }
+  }
+
   // Only report the published class that was minted. A lookup can see the
   // next revision while the live container still serves a pinned socket.
   runningModuleTag(name: string): number {
     if (!this.#liveFacetNames.has(name)) return -1;
-    const identity = this.#facetGenerationByName.get(name)?.moduleIdentity;
+    const identity = this.#facetGenerationByName.get(name)?.worker?.moduleIdentity;
     const prefix = identity && /^(?:own:)?([a-f0-9]{12})[a-f0-9]{52}$/.exec(identity)?.[1];
     return prefix ? Number.parseInt(prefix, 16) : -1;
   }
@@ -886,7 +897,7 @@ export class FacetHost {
                 }),
               )
               .then(() => {
-                this.#openedGenerations.add(started.generation);
+                started.generation.opened = true;
               }),
             watchdog.watchdogMs,
             () => `facet "${name}" open()`,
@@ -1319,7 +1330,7 @@ export class FacetHost {
         !error.message.includes("FACET_NOT_OPENED")
       )
         throw error;
-      this.#openedGenerations.delete(materialized.generation);
+      materialized.generation.opened = false;
       return await send();
     }
   }
@@ -1454,7 +1465,7 @@ export class FacetHost {
           openMs = Date.now() - openingAt;
           if (guard.openAtBirth) childMs = Date.now() - enteredAt;
           this.#guards.delete(name);
-          this.#openedGenerations.add(real.generation);
+          real.generation.opened = true;
           this.#loaderIdByName.set(name, loaderId);
           return true;
         } catch (error) {
@@ -1698,11 +1709,14 @@ export class FacetHost {
             });
           this.#namedWorkerInstalled.set(name, worker.started);
         }
+        let separateWorker = false;
         mintClass = () => {
           const minted = load().getDurableObjectClass("Stateful", {
             props: { ...propsAtStart(), export: memo.className },
           });
-          this.#facetGeneration(name).moduleIdentity = worker.vouched ? worker.moduleIdentity : undefined;
+          this.#facetGeneration(name).worker = worker.vouched && worker.moduleIdentity
+            ? { moduleIdentity: worker.moduleIdentity, loaderId, separate: separateWorker }
+            : undefined;
           return minted;
         };
         retireLoadedIdentity = retire;
@@ -1752,8 +1766,11 @@ export class FacetHost {
               throw unavailable();
             const generation = this.#facetGeneration(name);
             const live = this.#liveFacetNames.has(name);
+            const sibling = worker.vouched && worker.moduleIdentity
+              ? this.#openedWorker(loaderId, name)
+              : undefined;
             try {
-              await prepareCode();
+              separateWorker = await prepareCode(sibling);
             } catch (error) {
               this.#deps.metrics(
                 "facet.activation_ms",
@@ -1783,7 +1800,10 @@ export class FacetHost {
             // A restore after a failed swap is also a replacement. Birth and
             // quiet guards keep their own publication policy.
             const scopedSwap = !!worker.keyScope && (replace || !!existing?.reviveOnOpen);
-            const isCurrent = worker.keyScope && !scopedSwap ? undefined : worker.isCurrent;
+            const current = worker.keyScope && !scopedSwap ? undefined : worker.isCurrent;
+            // A quiet sweep can stop the confirming sibling while we wait for the gate.
+            const isCurrent = sibling === undefined ? current : () =>
+              current?.() !== false && this.#openedWorker(loaderId, name) === sibling;
             this.#guards.set(name, swap);
             swap.opening ??= this.#activate(
               name,
@@ -2024,15 +2044,15 @@ export class FacetHost {
     const invokeOnce = async (): Promise<unknown> => {
       const rpcSessionsSteppedPast: unknown[] = [];
       const rawCall = (async () => {
-        if (openCapabilities && !this.#openedGenerations.has(generation)) {
+        if (openCapabilities && !generation.opened) {
           if (openAndCall && callWithCauseArgs) {
             const [, cause, innerSteps, onBehalfOf, callerPath] = callWithCauseArgs;
             const value = await openAndCall(cause, innerSteps, onBehalfOf, callerPath);
-            this.#openedGenerations.add(generation);
+            generation.opened = true;
             return { value };
           }
           await openCapabilities();
-          this.#openedGenerations.add(generation);
+          generation.opened = true;
         }
         return await walkSteps(
           { value: facet, receiver: undefined },

@@ -52,7 +52,8 @@ export interface ItxLoader {
   prepareConfinedWorker(options: PrepareConfinedWorkerOptions): Promise<{
     loaderId: string;
     load(): WorkerStub;
-    prepareCode?(): Promise<void>;
+    // True selects the isolated binding. Only an open sibling of this loader can vouch for one.
+    prepareCode?(separate?: boolean): Promise<boolean>;
     keep?(): Promise<{ modules: string; ms: number; shared?: true }>;
     retire(): void;
   }>;

@@ -195,7 +195,7 @@ export async function prepareConfinedWorker(
 ): Promise<{
   loaderId: string;
   load: () => WorkerStub;
-  prepareCode: () => Promise<void>;
+  prepareCode: (separate?: boolean) => Promise<boolean>;
   keep: () => Promise<{ modules: ProducedWorker["modules"]; ms: number; shared?: true }>;
   retire: () => void;
 }> {
@@ -494,7 +494,7 @@ export async function prepareConfinedWorker(
   // the parent. Join it before taking the input lock. Never carry a
   // WorkerStub into that lock: its class lookup can be delivered through
   // the original input gate. Keep just the resolved code and chosen key.
-  let prepared: { ready: ProducedWorker; key: string } | undefined;
+  let prepared: { ready: ProducedWorker; separate: boolean } | undefined;
   const load = (ready: ProducedWorker | undefined, key = workerKey) =>
     env.LOADER.get(key, () => getCodeSpan(where, async (span) => {
       let resolved: ProducedWorker;
@@ -546,15 +546,19 @@ export async function prepareConfinedWorker(
     }));
   return {
     loaderId,
-    load: () => prepared ? load(prepared.ready, prepared.key) : load(undefined),
+    load: () => load(prepared?.ready, prepared?.separate ? "prepared:" + workerKey : workerKey),
     // A facet swap must finish source RPCs before it stops the old container.
     // Hold the result for this load even if the shared cache evicts it.
-    prepareCode: async () => {
+    prepareCode: async (separate) => {
       // A swap must not retry a failed producer under the fallback id. Let the
       // next caller obtain the actual code hash before replacing a live class.
       if (namingFailure) throw namingFailure.error;
-      if (prepared) return;
+      if (prepared) return prepared.separate;
       const ready = await workerForCode();
+      if (separate !== undefined) {
+        prepared = { ready, separate };
+        return separate;
+      }
       const started = Date.now();
       let timer: ReturnType<typeof setTimeout> | undefined;
       let outcome: 0 | 1 | 2 = 2;
@@ -568,13 +572,10 @@ export async function prepareConfinedWorker(
           timer = setTimeout(() => resolve("slow"), 80);
         });
         const result = await Promise.race([target.loaderReady(), slow]);
-        if (result === true) {
-          prepared = { ready, key: workerKey };
-          outcome = 0;
-        } else if (result === "slow") {
-          prepared = { ready, key: "prepared:" + workerKey };
-          outcome = 1;
-        } else throw new Error("Worker did not confirm loading");
+        if (result !== true && result !== "slow") throw new Error("Worker did not confirm loading");
+        prepared = { ready, separate: result === "slow" };
+        outcome = prepared.separate ? 1 : 0;
+        return prepared.separate;
       } finally {
         clearTimeout(timer);
         opts.onLoaderReady?.(Date.now() - started, outcome);
