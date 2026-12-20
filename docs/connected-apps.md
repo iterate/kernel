@@ -90,18 +90,21 @@ return await readHeading()
 
 `doc.run({source, id}, ...args)` returns the module’s exact Cap’n Web result,
 including `undefined`, a function or another live reference. The ID is
-optional. Register one teardown function with `env.onCleanup(fn)` to keep a
-tool active. Repeating its ID replaces it. The caller can use `await doc.stop(id)`
+optional. A returned function can use the host environment for the life of
+the document. Register `env.onCleanup(fn)` when a program leaves UI or an
+event handler mounted. Repeating its ID replaces it. The caller can use `await doc.stop(id)`
 and the tool can call `env.onDone()`. Use `await env.page()` for the driver.
 A website’s Content Security Policy can block module imports. Transport
 limits still apply. An ordinary cross-origin iframe without a cooperating
 page offers no document access.
 
 A named `text/javascript` view mounts the same default export in a new root
-with its granted environment. Use `env.onCleanup(fn)` on every host. Set `metadata.tool: true` on
-the `view/set` declaration to run it on an existing document instead.
+with its granted environment. Set `metadata.tool: true` on the `view/set`
+declaration to run it on an existing document instead.
 In an owned context, `await env.origin()` supplies `{surface, fromApp?}` for
-anchored feedback. Submit the event with `await env.append({type, payload})`.
+anchored feedback. Append the event with `await env.append({type, payload})`.
+After a person submits feedback successfully, call `env.submitted?.()` to
+record the action. Appending an event alone says nothing about user intent.
 A provider can also supply a Gadgets panel using `panel()` to return
 `{source, device}`. Gadgets calls the module with `(root, env, device)` and
 supplies `env.openContext` to open another view.
@@ -113,8 +116,8 @@ app context. The event prefix is `events.iterate.com/gadgets/`.
 | --- | --- |
 | `context-changed` | Workspace and optional reply thread on web or iOS. A null context clears the last one. |
 | `visibility-changed` | Ephemeral app visibility. Backgrounding a tab leaves its layout intact. |
-| `view-changed` | One document opened, changed state or closed. Web and iOS record layout visibility and the unambiguous subject, which may be the only document. Live `views()` also accounts for backgrounding. Chrome reports `active` within a window. |
-| `tool-activity` | Start, explicit submission or finish of a connected document tool, including the origin of the launch. |
+| `view-changed` | One document opened, changed state or closed. Web and iOS report the visible panes and select a document only when the focused pane identifies one. Live `views()` also accounts for backgrounding. Chrome reports `active` within a window. |
+| `tool-activity` | Start, explicit submission or finish of a connected document tool, including its ID and who launched it. |
 
 A person can move on before the agent replies. Check the live object again.
 Activity alone starts no turn. Keep input drafts, idle selections, URL
