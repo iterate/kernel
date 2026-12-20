@@ -444,19 +444,22 @@ test.each(["grace", "expired", "new", "new dropped", "new expired", "new recalle
   },
 );
 
-test("only the lending session stamps the public registration of the exact gadget facet", async () => {
-  const { rpcStubs, registrations, grants } = directory();
+function gadgetSessions() {
+  const state = directory();
+  const { rpcStubs, grants } = state;
   const key = "itx.clients.boardABCD";
   const path = "/gadgets/live/clients.boardABCD";
   const caller = { principal: { actor: "owner" }, grant: "same" };
   grants.set(key, caller.grant);
   const seen: Caller[] = [];
+  async function accept(request: Request) {
+    const reply = rpcStubs.acceptRpcStubPagerWebSocket(request)!;
+    return "afterConnect" in reply ? reply.afterConnect() : reply;
+  }
+  const fetchPager = vi.fn(accept);
   const namespace = {
     getByName: () => ({
-      async fetch(url: string, init: RequestInit) {
-        const reply = rpcStubs.acceptRpcStubPagerWebSocket(new Request(url, init))!;
-        return "afterConnect" in reply ? reply.afterConnect() : reply;
-      },
+      fetch: (url: string, init: RequestInit) => fetchPager(new Request(url, init)),
       async invokeSafe(steps: unknown[], _args: unknown, who: Caller) {
         if (steps.length === 3)
           return { ok: true, data: itxHandleReferenceOf(["itx", "facets", ["get", "gadget"]]) };
@@ -479,6 +482,49 @@ test("only the lending session stamps the public registration of the exact gadge
     await facet.attachPaired({ registration: "fake" });
     return askerOf(seen.at(-1)!, context + "#gadget.attachPaired", context);
   };
+  return { state, key, path, caller, seen, old, fresh, provider, lend, claim, accept, fetchPager };
+}
+
+test("an in-flight renewal cannot displace a newer session on the same grant", async () => {
+  const { state, key, old, fresh, lend, claim, accept, fetchPager } = gadgetSessions();
+  const { pagers, attaches, registrations } = state;
+  const first = await lend(old);
+  expect((await claim(old))?.registration).toBe(first.registration);
+  fetchPager.mockResolvedValueOnce(Response.json({}, { status: 409 }));
+  pagers[0]!.close(4000, "transport failed");
+  await expect(first.lendEnded()).resolves.toBe("lost");
+  first[Symbol.dispose]();
+
+  // Hold the already constructed renewal request. The next session can attach first.
+  const waiting = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  fetchPager.mockImplementationOnce(async request => {
+    waiting.resolve();
+    await resume.promise;
+    return accept(request);
+  });
+  const delayed = lend(old);
+  await waiting.promise;
+  using replacement = await lend(fresh);
+  const current = registrations.get(key)!;
+  expect(replacement.registration).toBeTruthy();
+  expect(replacement.registration).not.toBe(first.registration);
+  expect(current.registration).toBe(replacement.registration);
+
+  resume.resolve();
+  await expect(delayed).rejects.toMatchObject({ code: "FORBIDDEN" });
+  await expect(lend(old)).rejects.toMatchObject({ code: "FORBIDDEN" });
+  expect(registrations.get(key)).toBe(current);
+  expect(attaches).toEqual([`provide ${key}`, `provide ${key}`]);
+  expect(pagers).toHaveLength(2);
+  expect(pagers[1]!.readyState).toBe(WebSocket.OPEN);
+  expect((await claim(old))?.registration).toBeUndefined();
+  expect((await claim(fresh))?.registration).toBe(replacement.registration);
+});
+
+test("only the lending session stamps the public registration of the exact gadget facet", async () => {
+  const { state, key, path, caller, seen, old, fresh, provider, lend, claim } = gadgetSessions();
+  const { rpcStubs, registrations } = state;
   // A plain named object can be bound exactly, without stamping scoped gadget calls.
   {
     using ordinary = await old.provide(key, provider, { onlyFromItself: true });
