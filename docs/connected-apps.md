@@ -80,6 +80,11 @@ returns a live page driver. `await doc.run("tools")` lists available IDs
 such as `grid`, `pen` and `pick`. Start a listed tool with
 `await doc.run("grid")` and remove it with `await doc.stop("grid")`.
 
+The document owns the running tools. On a public site, for example, the person
+can turn on Grid in the dock and an agent can turn it off in that same document.
+Check `active` before changing something the person may already be using.
+A second tap cancels a pending launch too.
+
 ```js
 using readHeading = await doc.run({
   source: `export default (root, env, selector) => {
@@ -134,6 +139,12 @@ same declarations it runs. Local review programs receive a draft sink.
 Connecting a tab to a mind gives it the document API, independently of the
 local review panel.
 
+An attached host offers its environment once per document visit. It sends
+the names, icons and revisions of installed tools to the document. The
+document requests the chosen revision when it runs. Editing or removing
+that declaration cancels a pending launch and cleans up a mounted tool.
+Reading the page and getting its driver can start before the catalogue arrives.
+
 ## Read activity
 
 For questions about recent activity, read a bounded slice of the relevant
@@ -145,6 +156,11 @@ app context. The event prefix is `events.iterate.com/gadgets/`.
 | `visibility-changed` | Ephemeral app visibility. Backgrounding a tab leaves its layout intact. |
 | `view-changed` | One document opened, changed state or closed. Web and iOS report the visible panes and select a document only when the focused pane identifies one. Live `views()` also accounts for backgrounding. Chrome reports `active` within a window. |
 | `tool-activity` | Start, explicit submission or finish of a connected document tool, including its ID and who launched it. |
+
+Web and iOS pair each recorded start with a finish when the tool stops or
+its view closes. For example, if a person opens Grid and an agent stops
+it, both facts identify the person as the launcher. A finish alone tells
+you neither who stopped the tool nor whether anyone submitted feedback.
 
 A person can move on before the agent replies. Check the live object again.
 Activity alone starts no turn. Keep input drafts, idle selections, URL
