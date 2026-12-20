@@ -60,6 +60,7 @@ export type RpcStubPagerAttachRequest = {
   registration: string;
   appendEvents: StreamEventInput[];
   redial?: boolean;
+  renewFrom?: string;
   onlyFrom?: string;
   lenderStamp?: LenderStamp;
   kind?: string;
@@ -147,10 +148,12 @@ function decodeRpcStubPagerAttachRequest(header: string): RpcStubPagerAttachRequ
   // oxlint-disable-next-line iterate/simple-truthiness-check -- runtime validation of JSON.parse output; the `Partial<...>` cast is a claim, not a guarantee
   if (typeof decoded?.rpcStubKey !== "string" || !Array.isArray(decoded.appendEvents))
     throw new Error("expected { rpcStubKey: string, appendEvents: [] }");
-  const { rpcStubKey, registration, kind } = decoded;
+  const { rpcStubKey, registration, kind, renewFrom } = decoded;
   if ("device" in decoded || "gadget" in decoded) throw new Error("invalid pager request");
   if (!v.is(v.pipe(v.string(), v.uuid()), registration))
     throw new Error("expected a pager registration UUID");
+  if (renewFrom !== undefined && (decoded.redial || !v.is(v.pipe(v.string(), v.uuid()), renewFrom)))
+    throw new Error("expected a previous pager UUID on a fresh attach");
   const foreign = decoded.appendEvents.findIndex((event) => !isRowOfLend(event, rpcStubKey));
   if (foreign !== -1)
     throw new Error(
@@ -166,6 +169,7 @@ function decodeRpcStubPagerAttachRequest(header: string): RpcStubPagerAttachRequ
     registration,
     appendEvents: decoded.appendEvents,
     redial: decoded.redial === true,
+    renewFrom,
     // oxlint-disable-next-line iterate/simple-truthiness-check -- runtime validation of JSON.parse output, as above: a present non-string is dropped, never coerced
     ...(typeof decoded.onlyFrom === "string" && { onlyFrom: decoded.onlyFrom }),
     lenderStamp: lenderStamp.output,
@@ -174,7 +178,8 @@ function decodeRpcStubPagerAttachRequest(header: string): RpcStubPagerAttachRequ
   };
 }
 
-export type UnsetByClose = { rules: string[]; subscriptions: string[]; fetchRoutes: string[] };
+type LostRegistration = Pick<Registration, "pager" | "grant" | "gadget">;
+export type UnsetByClose = { lost?: LostRegistration; rules: string[]; subscriptions: string[]; fetchRoutes: string[] };
 
 export function eventsOfARedial(
   events: StreamEventInput[],
@@ -343,7 +348,7 @@ export class RpcStubDirectory {
   readonly #heldForRedial = new Map<string, ReturnType<typeof setTimeout>>();
 
   readonly #revokeRegistration: (key: string, reason: "replaced" | "revoked") => void;
-  readonly #unsetByClose: (key: string) => boolean;
+  readonly #lostRegistrationFor: (key: string) => LostRegistration | undefined;
   readonly #registrationFor: (rpcStubKey: string) => Registration | undefined;
   readonly #appendEvents: AppendAtPager;
   readonly #ruleFor: (key: string) => ItxExpressionRewriteRule | undefined;
@@ -357,7 +362,7 @@ export class RpcStubDirectory {
     unsetWhatNamesRpcStub: (rpcStubKey: string, reason: LendEnd) => void;
     rpcStubFetch: RpcStubFetchServer;
     revokeRegistration: (key: string, reason: "replaced" | "revoked") => void;
-    unsetByClose: (key: string) => boolean;
+    lostRegistrationFor: (key: string) => LostRegistration | undefined;
     registrationFor: (rpcStubKey: string) => Registration | undefined;
     ruleFor: (key: string) => ItxExpressionRewriteRule | undefined;
     appendEvents: AppendAtPager;
@@ -370,7 +375,7 @@ export class RpcStubDirectory {
     this.#unsetWhatNamesRpcStub = deps.unsetWhatNamesRpcStub;
     this.#rpcStubFetch = deps.rpcStubFetch;
     this.#revokeRegistration = deps.revokeRegistration;
-    this.#unsetByClose = deps.unsetByClose;
+    this.#lostRegistrationFor = deps.lostRegistrationFor;
     this.#registrationFor = deps.registrationFor;
     this.#ruleFor = deps.ruleFor;
     this.#appendEvents = deps.appendEvents;
@@ -533,19 +538,26 @@ export class RpcStubDirectory {
       attachRequest;
     const current = this.#rpcStubPagerFor(rpcStubKey);
     const registered = isRegisteredLend(attachRequest);
-    if (redial) {
+    const { renewFrom } = attachRequest;
+    if (redial || renewFrom) {
       // Check ownership before touching a replacement or its grace period.
       const owner = this.#registrationFor(rpcStubKey);
-      const superseded = (owner && owner.pager !== registration) ||
-        (current && this.#rpcStubPagerRecord(current).registration !== registration);
-      if (superseded || registered !== !!owner || (owner && (
-          !owner.registration || owner.gadget !== kind || owner.grant !== lenderStamp?.grant ||
-          !this.#named(rpcStubKey, owner.grant)))) {
-        // A dropped socket may miss a terminal close. Only an automatic unset at
-        // grace expiry can mean a retryable loss of the same registered name.
-        const reason = superseded ? "replaced" :
-          !owner && !this.#ruleFor(rpcStubKey) && this.#unsetByClose(rpcStubKey) ? "lost" : "revoked";
-        return Response.json({ message: "pager registration ended" }, {
+      const expected = renewFrom ?? registration;
+      const superseded = (owner && owner.pager !== expected) ||
+        (current && this.#rpcStubPagerRecord(current).registration !== expected);
+      // Automatic expiry may authorize a fresh registration, never a redial
+      // of the old one. A later loss of the same name cannot authorize it.
+      const lost = registered && !owner && !current && !this.#ruleFor(rpcStubKey)
+        ? this.#lostRegistrationFor(rpcStubKey) : undefined;
+      const previous = owner ?? lost;
+      const matches = registered
+        ? previous && previous.pager === expected && previous.gadget === kind &&
+          previous.grant === lenderStamp?.grant &&
+          (!owner || (owner.registration && this.#named(rpcStubKey, owner.grant)))
+        : !owner && !renewFrom;
+      if (superseded || !matches || (redial && lost)) {
+        const reason = superseded ? "replaced" : matches && lost ? "lost" : "revoked";
+        return Response.json({ code: "FORBIDDEN", message: "pager registration ended" }, {
           status: 409, headers: { [RPC_STUB_END_HEADER]: reason },
         });
       }

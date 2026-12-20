@@ -484,6 +484,7 @@ export class IterateContextRpcTarget extends RpcTarget {
       () => this.#sessionTeardown.peer,
       gadget,
       presentation,
+      this.#sessionTeardown.lostPager(sessionTeardownKey),
     );
     const lease = this.#sessionTeardown.add(sessionTeardownKey, Object.assign(pager, { listed: !!gadget }));
     return new RewriteRuleHandleRpcTarget(

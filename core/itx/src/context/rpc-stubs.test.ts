@@ -21,6 +21,7 @@ import {
   isRegisteredLend,
 } from "./rpc-stubs.ts";
 
+defineItxHost({ firstPartyFacets: {} });
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -64,6 +65,7 @@ function directory(receipt = Promise.resolve(true)) {
   const grants = new Map<string, string>();
   const removed = new Set<string>();
   const registrations = new Map<string, Registration>();
+  const lost = new Map<string, Registration>();
   const pagers: WebSocket[] = [];
   const attaches: string[] = [];
   const unsets: [string, LendEnd][] = [];
@@ -75,6 +77,8 @@ function directory(receipt = Promise.resolve(true)) {
     },
     onPresence: (kind, rpcStubKey) => void presence.push(`${kind} ${rpcStubKey}`),
     unsetWhatNamesRpcStub: (rpcStubKey, reason) => {
+      const owner = registrations.get(rpcStubKey);
+      if (owner && reason === "lost") lost.set(rpcStubKey, owner);
       registrations.delete(rpcStubKey);
       unsets.push([rpcStubKey, reason]);
     },
@@ -87,7 +91,7 @@ function directory(receipt = Promise.resolve(true)) {
       registrations.delete(key);
       unsets.push([key, reason]);
     },
-    unsetByClose: key => unsets.some(([name, reason]) => name === key && (reason === "lost" || reason === "disconnected")),
+    lostRegistrationFor: key => lost.get(key),
     registrationFor: (key) => registrations.get(key),
     rpcStubFetch: {} as never,
     appendEvents: (_, lend) => {
@@ -95,8 +99,10 @@ function directory(receipt = Promise.resolve(true)) {
       if (!isRegisteredLend(lend)) return;
       attaches.push(`${redial ? "redial" : "provide"} ${rpcStubKey}`);
       if (redial) return;
+      lost.delete(rpcStubKey);
       // The rewrite commits synchronously, before the new registration is persisted.
       if (lend.onlyFrom) {
+        removed.delete(rpcStubKey);
         grants.set(rpcStubKey, lend.onlyFrom);
         rpcStubs.endUnboundRegistration(rpcStubKey);
       }
@@ -371,8 +377,74 @@ test("a new grant cannot call the previous grant's cached target during synchron
   await previous.ended();
 });
 
+test.each(["grace", "expired", "new", "new dropped", "new expired", "new recalled", "revoked", "released", "concurrent"])(
+  "same-session provide after %s only renews the exact lost registration",
+  async scenario => {
+    const { rpcStubs, registrations, pagers, removed } = directory();
+    const key = "itx.clients.boardABCD";
+    const caller = { principal: { actor: "owner" }, grant: "same" };
+    let loseRedial = false;
+    const namespace = {
+      getByName: () => ({
+        async fetch(url: string, init: RequestInit) {
+          if (loseRedial) return Response.json({}, { status: 409 });
+          const reply = rpcStubs.acceptRpcStubPagerWebSocket(new Request(url, init))!;
+          return "afterConnect" in reply ? reply.afterConnect() : reply;
+        },
+      }),
+    } as unknown as IterateContextNamespace;
+    const session = () => new IterateContextRpcTarget(
+      namespace, DurableObjectNameCodec.address("/"), new SessionTeardown(), () => {}, caller,
+    );
+    const old = session();
+    const options = { onlyFromItself: true, ...(scenario !== "new dropped" && { gadget: "esp" }) } as const;
+    const provider = { dup() { return this; } };
+    const lend = (root: IterateContextRpcTarget) => root.provide(key, provider, options);
+    const first = await lend(old);
+    if (scenario !== "released") {
+      loseRedial = true;
+      pagers[0]!.close(4000, "transport failed");
+      await expect(first.lendEnded()).resolves.toBe("lost");
+      loseRedial = false;
+    }
+    if (scenario !== "new") first[Symbol.dispose]();
+    if (scenario.startsWith("new") || scenario === "released") {
+      const replacement = await lend(session());
+      if (scenario === "new recalled") {
+        replacement[Symbol.dispose]();
+        removed.add(key);
+      }
+    }
+    if (scenario === "new dropped" || scenario === "new expired") pagers.at(-1)!.close(1006);
+    if (scenario.endsWith("expired")) {
+      vi.advanceTimersByTime(RPC_STUB_PAGER_DROP_GRACE_MS);
+      removed.add(key);
+    }
+    if (scenario === "revoked") {
+      removed.add(key);
+      rpcStubs.endUnboundRegistration(key);
+    }
+    const before = registrations.get(key);
+    if (scenario === "concurrent") {
+      const [next, duplicate] = await Promise.allSettled([lend(old), lend(old)]);
+      expect(next.status).toBe("fulfilled");
+      expect(duplicate).toMatchObject({ status: "rejected", reason: { code: "FORBIDDEN" } });
+      expect(pagers).toHaveLength(2);
+    } else if (scenario.startsWith("new") || scenario === "revoked") {
+      await expect(lend(old)).rejects.toMatchObject({ code: "FORBIDDEN" });
+      await expect(lend(old)).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(registrations.get(key)).toBe(before);
+      if (scenario === "new") expect(pagers[1]!.readyState).toBe(WebSocket.OPEN);
+    } else {
+      using next = await lend(old);
+      expect(next.registration).toBeTruthy();
+      expect(next.registration).not.toBe(first.registration);
+      expect(next.registration).not.toBe(before?.registration);
+    }
+  },
+);
+
 test("only the lending session stamps the public registration of the exact gadget facet", async () => {
-  defineItxHost({ firstPartyFacets: {} });
   const { rpcStubs, registrations, grants } = directory();
   const key = "itx.clients.boardABCD";
   const path = "/gadgets/live/clients.boardABCD";
@@ -745,6 +817,8 @@ test("retired pager requests cannot register or recover a gadget", async () => {
       })) },
     }),
   );
+  expect(dial({ renewFrom: pager })).toHaveProperty("status", 400);
+  expect(dial({ redial: false, renewFrom: "" })).toHaveProperty("status", 400);
   expect(dial({ device: true })).toHaveProperty("status", 400);
   expect(dial({ device: true, redial: false })).toHaveProperty("status", 400);
   expect(dial({ kind: "custom" })).toHaveProperty("status", 409);

@@ -242,12 +242,14 @@ export async function lendRpcStubOverPager(
   sessionPeer?: () => SessionPeer | undefined,
   kind?: string,
   presentation?: GadgetPresentation,
+  renewFrom?: string,
 ): Promise<{
   dispose(reason?: SessionLendEnd): void;
   drop(): void;
   lendEnded: Promise<LendEnd>;
   headOffset: number | undefined;
   readonly registration?: string;
+  readonly lostPager?: string;
 }> {
   const sessionRpcStub = clientRpcStub.dup();
   const throughHolder = through && { ...through, holder: through.holder.dup() };
@@ -262,7 +264,7 @@ export async function lendRpcStubOverPager(
     const reply = await durableObjectStub().fetch("https://rpc-stub-pager.internal/", {
       headers: {
         Upgrade: "websocket",
-        [RPC_STUB_PAGER_WEBSOCKET_HEADER]: encodeURIComponent(JSON.stringify({ ...lend, redial })),
+        [RPC_STUB_PAGER_WEBSOCKET_HEADER]: encodeURIComponent(JSON.stringify({ ...lend, redial, renewFrom: redial ? undefined : renewFrom })),
       },
     });
     if (redial && reply.status === 409) {
@@ -462,6 +464,9 @@ export async function lendRpcStubOverPager(
   (sessionRpcStub as { onRpcBroken?: (cb: () => void) => void }).onRpcBroken?.(() => closePager("disconnected"));
   const headOffsetHeader = response.headers.get(RPC_STUB_PAGER_HEAD_OFFSET_HEADER);
   return {
+    get lostPager() {
+      return publicId && lendEnded.reason === "lost" ? registration : undefined;
+    },
     get registration() {
       return lendEnded.reason ? undefined : publicId;
     },

@@ -131,12 +131,15 @@ export type SessionPeer = {
 };
 
 export type SessionLendEnd = "replaced" | "disconnected" | "revoked";
-type Undo = { dispose(reason?: SessionLendEnd): void; drop?(): void; readonly registration?: string; listed?: boolean };
+type Undo = { dispose(reason?: SessionLendEnd): void; drop?(): void; readonly registration?: string; readonly lostPager?: string; listed?: boolean };
 
 export class SessionTeardown {
   readonly #undoByKey = new Map<string, Undo>();
   #over = false;
   peer?: SessionPeer;
+  lostPager(key: string): string | undefined {
+    return this.#undoByKey.get(key)?.lostPager;
+  }
   listedRegistration(key: string): string | undefined {
     const lend = this.#undoByKey.get(key);
     return lend?.listed ? lend.registration : undefined;
@@ -151,7 +154,11 @@ export class SessionTeardown {
     return {
       dispose: () => {
         if (this.#undoByKey.get(key) !== undo) return;
-        this.#undoByKey.delete(key);
+        // A watcher normally disposes the handle after lendEnded. Retain just
+        // the lost pager identity, never its capabilities or a live receipt.
+        const { lostPager } = undo;
+        if (lostPager) this.#undoByKey.set(key, { lostPager, dispose() {} });
+        else this.#undoByKey.delete(key);
         undo.dispose();
       },
     };

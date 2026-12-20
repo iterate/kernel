@@ -253,7 +253,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     ctx: this.ctx,
     ruleFor: (key) => this.#stream.coreReducedState.itxExpressionRewriteRules[key],
     revokeRegistration: (key, reason) => this.#sayLendEnded(key, reason),
-    unsetByClose: key => this.ctx.storage.kv.get(`rpc-stub-unset:${key}`) !== undefined,
+    lostRegistrationFor: key => this.ctx.storage.kv.get<UnsetByClose>(`rpc-stub-unset:${key}`)?.lost,
     registrationFor: (key) => this.#registrationFor(key),
     appendEvents: (events, lend) => {
       const { rpcStubKey, registration, redial, onlyFrom, lenderStamp, kind, presentation } = lend;
@@ -326,11 +326,12 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     return this.ctx.storage.kv.get<Registration>(`lend-gadget:${key}`);
   }
 
-  #sayLendEnded(key: string, reason: LendEnd): void {
+  #sayLendEnded(key: string, reason: LendEnd): Registration | undefined {
     const owner = this.#registrationFor(key);
     if (!owner) return;
     this.ctx.storage.kv.delete(`lend-gadget:${key}`);
     if (owner.gadget) void this.#sayLendFact(key, owner.gadget, { reason }, owner.presentation);
+    return owner;
   }
 
   // The catalogue observes registered apps. Binding and recovery never replay its events.
@@ -373,7 +374,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   }
 
   #unsetWhatNamesRpcStub(rpcStubKey: string, reason: LendEnd): void {
-    this.#sayLendEnded(rpcStubKey, reason);
+    const owner = this.#sayLendEnded(rpcStubKey, reason);
     const { ruleUnsets, subscriptionNames, fetchRouteNames } = rowsNamingRpcStub({
       rpcStubKey,
       ...this.#rowsForRpcStubCensus(),
@@ -385,12 +386,6 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     const liveSubscriptionNames = subscriptionNames.filter(
       (name) => !Object.hasOwn(durableSubscriptions, name),
     );
-    if (ruleUnsets.length + durableSubscriptionNames.length + fetchRouteNames.length > 0)
-      this.ctx.storage.kv.put<UnsetByClose>(`rpc-stub-unset:${rpcStubKey}`, {
-        rules: ruleUnsets.map(({ match }) => print(match)),
-        subscriptions: durableSubscriptionNames,
-        fetchRoutes: fetchRouteNames,
-      });
     const unset = (event: StreamEventInput) => {
       try {
         this.#appendAndRunCommittedEffects([event]);
@@ -417,6 +412,16 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       unset({
         type: "events.iterate.com/itx/fetch-route-configured",
         payload: { fetchRouteName, requestMatcher: null },
+      });
+    // Record the automatic unset after its synchronous rewrite effects.
+    if (ruleUnsets.length + durableSubscriptionNames.length + fetchRouteNames.length > 0)
+      this.ctx.storage.kv.put<UnsetByClose>(`rpc-stub-unset:${rpcStubKey}`, {
+        ...(owner?.registration && reason === "lost" && {
+          lost: { pager: owner.pager, grant: owner.grant, gadget: owner.gadget },
+        }),
+        rules: ruleUnsets.map(({ match }) => print(match)),
+        subscriptions: durableSubscriptionNames,
+        fetchRoutes: fetchRouteNames,
       });
   }
 
@@ -621,7 +626,15 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       for (const event of events) {
         if (event.type !== "events.iterate.com/itx/rewrite-rule-configured") continue;
         const { match } = event.payload as { match: ItxExpressionInput };
-        this.#rpcStubs.endUnboundRegistration(canonicalItxExpressionPrefix(match));
+        const key = canonicalItxExpressionPrefix(match);
+        this.#rpcStubs.endUnboundRegistration(key);
+        // A later explicit unset, even of an already absent row, retires
+        // permission to renew. A present rewrite blocks renewal itself.
+        if (!this.#stream.coreReducedState.itxExpressionRewriteRules[key]) {
+          const record = `rpc-stub-unset:${key}`;
+          const unset = this.ctx.storage.kv.get<UnsetByClose>(record);
+          if (unset?.lost) this.ctx.storage.kv.put(record, { ...unset, lost: undefined });
+        }
       }
       this.#unsetWhatNamesDeadRpcStubs(events, wake);
       this.#endLiveSubscriptionsWithNoRow(events, wake);
