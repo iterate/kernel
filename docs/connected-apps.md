@@ -157,10 +157,11 @@ app context. The event prefix is `events.iterate.com/gadgets/`.
 | `view-changed` | One document opened, changed state or closed. Web and iOS report the visible panes and select a document only when the focused pane identifies one. Live `views()` also accounts for backgrounding. Chrome reports `active` within a window. |
 | `tool-activity` | Start, explicit submission or finish of a connected document tool, including its ID and who launched it. |
 
-Web and iOS pair each recorded start with a finish when the tool stops or
-its view closes. For example, if a person opens Grid and an agent stops
-it, both facts identify the person as the launcher. A finish alone tells
-you neither who stopped the tool nor whether anyone submitted feedback.
+Web and iOS report tool activity for each connection to a view. A start
+with `alreadyActive: true` means the tool was running when observation
+began. A finish means the tool stopped or observation ended with the view.
+If a person opens Grid and an agent stops it, both facts identify the
+person as the launcher. Look for `submitted` to confirm that someone sent feedback.
 
 A person can move on before the agent replies. Check the live object again.
 Activity alone starts no turn. Keep input drafts, idle selections, URL
