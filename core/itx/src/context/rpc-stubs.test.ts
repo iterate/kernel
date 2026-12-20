@@ -94,8 +94,13 @@ function directory(receipt = Promise.resolve(true)) {
     lostRegistrationFor: key => lost.get(key),
     registrationFor: (key) => registrations.get(key),
     rpcStubFetch: {} as never,
-    appendEvents: (_, lend) => {
+    liveSubscriptionFor: (key) => !key.startsWith("subscription:") || removed.has(key) ? undefined : {
+      name: key.slice("subscription:".length),
+      row: { target: ["itx", "builtins", "rpcStubs", ["get", key]], configuredAtOffset: 1 },
+    },
+    appendEvents: (events, lend) => {
       const { rpcStubKey, registration, redial, kind, lenderStamp } = lend;
+      if (events.some(e => e.type === "events.iterate.com/itx/subscription-configured")) removed.delete(rpcStubKey);
       if (!isRegisteredLend(lend)) return;
       attaches.push(`${redial ? "redial" : "provide"} ${rpcStubKey}`);
       if (redial) return;
@@ -114,10 +119,11 @@ function directory(receipt = Promise.resolve(true)) {
     rpcStubKey: string,
     redial = false,
     registration = (redial && registrations.get(rpcStubKey)?.pager) || crypto.randomUUID(),
-    { kind, grant }: { kind?: string; grant?: string } = rpcStubKey.startsWith("itx.") ? { kind: "custom" } : {},
+    { kind, grant, appendEvents = [] }: { kind?: string; grant?: string; appendEvents?: unknown[] } =
+      rpcStubKey.startsWith("itx.") ? { kind: "custom" } : {},
   ) {
     const header = encodeURIComponent(JSON.stringify({
-      rpcStubKey, registration, kind, appendEvents: [], redial,
+      rpcStubKey, registration, kind, appendEvents, redial,
       ...(grant && { onlyFrom: grant, lenderStamp: { principal: null, grant } }),
     }));
     return rpcStubs.acceptRpcStubPagerWebSocket(
@@ -901,4 +907,27 @@ test("a registered relay requires a public receipt before exposing the object", 
   )).rejects.toThrow("invalid registration receipt");
   expect(close).toHaveBeenCalledWith(1000, "invalid registration receipt");
   expect(dispose).toHaveBeenCalledOnce();
+});
+
+test("subscription pagers without inline events require a live row", async () => {
+  const { rpcStubs, attach, upgrade, close, pagers, presence, removed } = directory();
+  const key = "subscription:feed";
+  removed.add(key);
+  for (const redial of [false, true]) {
+    const reply = upgrade(key, redial);
+    expect(reply).toHaveProperty("status", 409);
+    expect("headers" in reply && reply.headers.get(RPC_STUB_END_HEADER)).toBeNull();
+  }
+  expect(pagers).toEqual([]);
+  expect(presence).toEqual([]);
+  const event = {
+    type: "events.iterate.com/itx/subscription-configured",
+    ephemeral: true,
+    payload: { name: "feed", target: ["itx", "builtins", "rpcStubs", ["get", key]] },
+  };
+  expect(upgrade(key, false, undefined, { appendEvents: [event] })).toHaveProperty("status", 101);
+  expect(rpcStubs.liveSubscriptions().map(s => s.name)).toEqual(["feed"]);
+  close(pagers.at(-1)!, 1006);
+  await attach(key, true);
+  expect(rpcStubs.liveSubscriptions().map(s => s.name)).toEqual(["feed"]);
 });

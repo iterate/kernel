@@ -353,7 +353,7 @@ export class RpcStubDirectory {
   readonly #appendEvents: AppendAtPager;
   readonly #ruleFor: (key: string) => ItxExpressionRewriteRule | undefined;
   readonly #bindings = new Map<string, Set<AbortController>>();
-  readonly #liveSubscriptionFor?: (rpcStubKey: string) => RpcStubLiveSubscription | undefined;
+  readonly #liveSubscriptionFor: (rpcStubKey: string) => RpcStubLiveSubscription | undefined;
   readonly #headOffset?: () => number;
 
   constructor(deps: {
@@ -367,7 +367,7 @@ export class RpcStubDirectory {
     ruleFor: (key: string) => ItxExpressionRewriteRule | undefined;
     appendEvents: AppendAtPager;
     /** Returns the in-memory live subscription for `rpcStubKey`, stored on the hibernatable socket. */
-    liveSubscriptionFor?: (rpcStubKey: string) => RpcStubLiveSubscription | undefined;
+    liveSubscriptionFor: (rpcStubKey: string) => RpcStubLiveSubscription | undefined;
     headOffset?: () => number;
   }) {
     this.#ctx = deps.ctx;
@@ -562,6 +562,16 @@ export class RpcStubDirectory {
         });
       }
     }
+    // Subscription pagers without inline events attach to a pre-appended row (inline events append their own).
+    let liveSubscription: RpcStubLiveSubscription | undefined;
+    if (rpcStubKey.startsWith("subscription:") && appendEvents.length === 0) {
+      liveSubscription = this.#liveSubscriptionFor(rpcStubKey);
+      if (!liveSubscription)
+        return Response.json(
+          { code: "FORBIDDEN", message: `live subscription ${JSON.stringify(rpcStubKey)} has no row` },
+          { status: 409 },
+        );
+    }
     const hadPager = current !== undefined;
     const headOffset = this.#headOffset?.();
     const pair = new WebSocketPair();
@@ -599,7 +609,7 @@ export class RpcStubDirectory {
     this.#cancelGrace(rpcStubKey);
     // Persist the in-memory live subscription on the hibernatable socket so it survives hibernation
     // with zero SQLite writes.
-    const liveSubscription = this.#liveSubscriptionFor?.(rpcStubKey);
+    liveSubscription ??= this.#liveSubscriptionFor(rpcStubKey);
     if (liveSubscription) {
       try {
         pair[1].serializeAttachment({
