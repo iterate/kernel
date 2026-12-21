@@ -8,15 +8,15 @@ facts about the app. Call the object at its `itx` address.
 ## How the pieces fit
 
 A **context** holds durable facts. An **object** answers live calls. A
-**program** takes objects as arguments and can return them. A **host** runs
-the program and supplies the capabilities available in that environment.
+**document** is the object for one open page. A **program** runs in that
+page, borrows actions from the app showing it and returns an object of its
+own.
 
-Trust programs installed in the mind. The host supplies the operations
-available on this document. Bundled, named and agent-run programs use the
-same callbacks. There is no second policy based on who launched a tool or
-what the program is called. The launcher is a useful fact for the history.
-The member session, browser origin, WebKit sandbox and local device settings
-still determine what the host can actually offer.
+Trust programs installed in the mind. Every program opened on a document
+gets the same actions, whoever opened it and whatever it is called. The
+launcher is a useful fact for the history. A view’s own grants stay with the
+programs in its HTML. The member session, browser origin, WebKit sandbox and
+local device settings still determine what the app can actually offer.
 
 Two web tabs and a Chrome profile can be three independent registrations.
 Each can expose many objects. A phone can offer its open documents and its
@@ -24,7 +24,7 @@ hardware services through one connection. A hardware grant can end while a
 document remains open. The catalogue only describes what to look up.
 
 Keep short-lived work in RPC. For example, a selection tool can install a
-handler in a document, hold a DOM node in a closure and return a callable
+handler in a document, hold a DOM node in a closure and return a method
 that reads the node. When the person submits a comment, append the comment
 and its anchor to the owning context. Clean up the UI and handler when
 the program stops. A selection by itself needs no event.
@@ -64,99 +64,122 @@ A retry retains the original pair. A submitted comment names the document
 where it was made. These are hints about the request. If the person names a
 different target, follow that choice. Ask when the target is ambiguous.
 
-Use `using views = await app.views()` and match the exact document `id`.
-Keep the result in scope while using a document. Disposing it releases
-references for the other entries too. Web and iOS return `OpenView` rows
-(`id`, `context`, optional `view`, `viewOffset` or `url`, `visible`,
-`selected`, `document`), where web includes signed-in named views and chat
-inline HTML views from `view/set` events alongside connected websites.
-`viewOffset` is the source event offset in `context` (absent on website
-URLs), while `id` identifies that open copy and changes on reload or
-replacement. Identical `context` and `viewOffset` can be open twice, so
-prefer exact `id`, verify `context` and `viewOffset` (or `view` / `url`)
-and avoid acting on ambiguity. Chrome rows instead carry `{id, tabId, url?,
-active, document}` with no `context` or `viewOffset`. Guest views, plain
-SDK-free frames and `resolveHtml` installed screens stay private.
-Reacquire after navigation. A web tab can reuse its app address on reload
-through session storage. Chrome’s numeric `tabId` persists across visits.
-Neither identifies the replacement document.
+Web, iOS and Chrome list open documents with `views()`. Match the exact
+`id`, then check the other facts against the request.
 
-## Run a program
+| App | Each entry |
+| --- | --- |
+| Web, iOS | `id`, `context`, `visible`, `selected`, `document` and `view`, `viewOffset` or `url` |
+| Chrome | `id`, `tabId`, `url`, `active`, `document` |
 
-Use the same document interface on web, iOS and Chrome. Given the verified
-entry’s `document` as `doc`, run `await doc.run("read")` or
-`await doc.run("screenshot")` to inspect it. `await doc.run("driver")`
-returns a live page driver. `await doc.run("tools")` lists available IDs
-such as `grid`, `pen` and `pick`. Start a listed tool with
-`await doc.run("grid")` and remove it with `await doc.stop("grid")`.
+- `id` names one open copy. It changes on reload or replacement.
+- `viewOffset` is the event in `context` that declared the HTML, named or
+  inline in Chat. Websites have none. One event can be open twice, so avoid
+  acting on ambiguity.
+- A web tab can reuse its app address on reload through session storage.
+  Chrome’s numeric `tabId` persists across visits. Neither identifies the
+  replacement document. Reacquire after navigation.
+- Guest views, plain frames and screens the app supplies itself, such as
+  review and consent, are never listed.
 
-The document owns the running tools. On a public site, for example, the person
-can turn on Grid in the dock and an agent can turn it off in that same document.
-Check `active` before changing something the person may already be using.
-A second tap cancels a pending launch too.
+## Use a document
+
+Web, iOS and Chrome share one document interface. Keep the `views()` result
+in scope while using it. Disposing it releases the other entries too.
 
 ```js
-using readHeading = await doc.run({
-  source: `export default (root, env, selector) => {
-    const heading = root.querySelector(selector)
-    return () => heading?.textContent
-  }`
-}, "h1")
-return await readHeading()
+using views = await app.views();
+const doc = views.find(view => view.id === viewId)?.document;
+if (!doc) throw Error("That document closed");
+const { address, text } = await doc.read();
 ```
 
-A view is HTML. A program is a function `(root, env, ...args)` running on its
-root, where the caller supplies capabilities and chooses lifetime. Every path
-supplies plain `env.signal`, `env.onCleanup(fn)` and `env.onDone()`, plus
-`await env.page()` on documents. Anonymous `doc.run({source}, ...args)` runs
-once and cleans up at return even when `signal` or `onCleanup` is used.
-Temporary persistent programs use `{id: "agent:name", source, capturesInput?}`
-(nonblank name after `agent:`). Named installed programs (`events.iterate.com/program/set`
-and `events.iterate.com/program/cleared`) and interactive built-ins (`pick`,
-`pen`, `grid`, `comment`) persist until `doc.stop(id)`, `env.onDone()`,
-replacement or disconnect, while `read`, `screenshot`, `driver` and `tools` are
-one-shots.
+| Call | Result |
+| --- | --- |
+| `read()` | `address`, up to 16,000 characters of visible `text` and the `fields` marked `data-iterate-edit`. Form controls, frames and private regions are left out. |
+| `screenshot()` | The part on screen, as an image data URL |
+| `driver()` | Live page controls such as `getByRole` and `snapshot` |
+| `tools()` | `{id, label, active}` for each tool, such as `grid`, `pen` and `pick` |
+| `open(id)` | The live object of a listed tool, turning it on if needed |
+| `open({id, source, capturesInput?})` | The live object of your own program. Start its ID with `agent:` and make it unique. |
+| `stop(id)` | Nothing. The program ends. |
 
-`doc.run` returns the exact Cap’n Web value, including `undefined`, a function
-or another live reference. Returned values belong to the agent who called
-`doc.run`, staying usable after return or `doc.stop(id)` until disposed or
-the visit ends (while HTML scripts and the Tools menu own disposable results
-through `ownResult()` and dispose them with the attachment). RPC arguments
-are borrowed for one call. Take `callback.dup()` to keep one past return and
-return a duplicate when keeping the original stub. A site’s Content Security
-Policy can block module imports, and an ordinary cross-origin iframe offers
-no document access.
+A document keeps one set of running programs, whoever started them. Opening
+an ID that is running returns the same object. For example, a person can turn
+on an annotation tool and an agent can call its methods without a second copy
+on the page. On a public site the person can turn on Grid in the dock and an
+agent can turn it off. Check `active` before changing something the person
+may already be using.
 
-For HTML views (`events.iterate.com/view/set`), `<script type="iterate/program">`,
-`viewGrantEvents` authorization, program-scoped `env.watch`, `resolveHtml` and
-installed-program rules, see `stdlib/using-views`. In an owned context,
-`await env.origin()` supplies `{surface, fromApp?}` for anchored feedback
-(`await env.append({type, payload})` followed by `await env.submitted?.()`).
-A Gadgets provider can supply `panel()` returning `{source, device}` (or local
-`start` with a live device). Gadgets calls `(root, env, device)` with
-`env.openContext`, and keeps the device available during synchronous cleanup.
+A program runs until `stop(id)`, its own `onDone()`, an edit to its installed
+source or the end of the visit. Releasing the object leaves the program
+running. After it ends the object’s methods fail.
 
-## Add a program
+A site’s Content Security Policy can block module imports. An ordinary
+cross-origin iframe offers no document access.
 
-Choose the root and pass the objects the program needs. Put its behavior
-in the program. For example, Pen uses the pane’s `env.beginDrawing()` when
-available and draws on a canvas otherwise. Any installed program on that
-pane can ask for the same drawing object, wait for `finished()`, call
-`stop()` and release it. The iOS host only implements the native operation.
+## Write a program
 
-Use `events.iterate.com/program/set` and `events.iterate.com/program/cleared`
-for an installed program. The bundled JS modules export their own declarations
-alongside their implementations. The runner takes the catalogue as input. It
-handles activation, replacement and cleanup without checking a tool’s name.
-Chrome builds its panel buttons from the same declarations it runs. Local review
-programs receive a draft sink. Connecting a tab to a mind gives it the document
-API, independently of the local review panel.
+A program is a module that exports a factory. Scripts in a view’s HTML
+(`<script type="iterate/program">`), installed tools and source passed to
+`open` are all written this way.
 
-An attached host offers its environment once per document visit. It sends
-the declarations and revisions of installed programs to the document. The
-document requests the chosen revision when it runs. Editing or removing
-that declaration cancels a pending launch and cleans up a mounted tool.
-Reading the page and getting its driver can start before the catalogue arrives.
+```js
+const id = "agent:heading-" + crypto.randomUUID();
+const source = `export default function heading({ root }) {
+  return {
+    open(itx) {
+      return { text: selector => root.querySelector(selector)?.textContent };
+    }
+  };
+}`;
+try {
+  using heading = await doc.open({ id, source });
+  return await heading.text("h1");
+} finally {
+  await doc.stop(id);
+}
+```
+
+- **Local.** The factory runs synchronously with `root`, the element to work
+  in, and the program’s lifetime. `signal` aborts when it ends, `onCleanup(fn)`
+  undoes its changes and `onDone()` ends it early.
+- **Borrowed.** `open(itx)` can be async. `itx` holds the data and actions
+  the app lends, never a DOM element. On a document `itx.page()` returns the
+  page controls. A signed-in conversation adds `itx.append(event)` and
+  `itx.origin()`, which gives `{surface, fromApp?}` for anchored feedback.
+- **Returned.** `open` returns the live object that callers get. Return `{}`
+  from a program that only changes the page.
+
+Methods take and return any Cap’n Web value, including bytes, callbacks and
+other live objects. Arguments are borrowed for one call. Take
+`callback.dup()` to keep one past return and release it in `onCleanup`.
+
+Put behavior in the program and let the app lend small operations. For
+example, Pen uses `itx.beginDrawing()` where the pane offers it and draws on
+a canvas otherwise. Any program on that pane can ask for the same drawing
+object, wait for `finished()`, call `stop()` and release it. The iOS app only
+implements the native operation.
+
+A Gadgets provider can supply `panel()` returning `{source, device}`. Gadgets
+opens that program with `{device, openContext}` and keeps the device
+available during synchronous cleanup.
+
+See `stdlib/using-views` for HTML views, `viewGrantEvents` authorization and
+a tool shared by a person and an agent.
+
+## Add a tool
+
+Install a tool in a context with `events.iterate.com/program/set` and remove
+it with `events.iterate.com/program/cleared`. Editing or removing that
+declaration cancels a pending launch and ends a running copy. A second tap
+cancels a pending launch too. Reading the page and getting its controls can
+start before the installed tools arrive.
+
+A bundled tool declares its ID, label and icon in the same module as its
+code. Chrome builds its panel buttons from those declarations. Its local
+review tools receive a draft sink. Connecting a tab to a mind gives it the
+document interface, independently of the local review panel.
 
 ## Read activity
 
