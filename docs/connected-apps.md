@@ -109,9 +109,20 @@ A website’s Content Security Policy can block module imports. Transport
 limits still apply. An ordinary cross-origin iframe without a cooperating
 page offers no document access.
 
-A named `text/javascript` view mounts the same default export in a new root
-with its granted environment. Set `metadata.tool: true` on the `view/set`
-declaration to run it on an existing document instead.
+An HTML view becomes a sandboxed DOM in inline Chat or as a named view.
+Inside a bridged frame, an inert `<script type="iterate/widget">` module
+exports `connected({ root, signal, onCleanup, ...caps })` with the HTML
+`Document` as `root` and no implicit RPC exposure of its return value.
+`connected` can stay active on `signal` alone, and stop or rebind aborts
+`signal` and runs `onCleanup` to clean only its own behavior while leaving
+the DOM intact. Program grants hash literal HTML and exact `narrow`, and
+hosts with `metadata.gadget` mount only installed HTML with local review and
+consent kept in the host. Named HTML documents stay attachable through the
+document API. A user-created tool is a named `text/javascript` `view/set`
+with `metadata.tool = true` exporting `default(root, env, ...args)` against
+the mounted root element (such as `document.body`), and it must register
+`env.onCleanup(fn)` to stay active after return so stop cleans only its own
+behavior. See `stdlib/using-views` for the HTML example.
 In an owned context, `await env.origin()` supplies `{surface, fromApp?}` for
 anchored feedback. Append the event with `await env.append({type, payload})`.
 After a person submits feedback successfully, call `env.submitted?.()` to
