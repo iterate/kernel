@@ -98,22 +98,29 @@ const { address, text } = await doc.read();
 | `read()` | `address`, up to 16,000 characters of visible `text` and the `fields` marked `data-iterate-edit`. Form controls, frames and private regions are left out. |
 | `screenshot()` | The part on screen, as an image data URL |
 | `driver()` | Live page controls such as `getByRole` and `snapshot` |
-| `tools()` | `{id, label, active}` for each tool, such as `grid`, `pen` and `pick` |
-| `open(id)` | The methods of a listed tool, turning it on if needed |
+| `tools()` | `{id, label, active}` for each tool and running program |
+| `open(id)` | The methods of a tool. Turns it on, or joins it if it is running. |
 | `open({id, source, capturesInput?})` | The methods of your own program. Start its ID with `agent:` and make it unique. |
-| `stop(id)` | Nothing. The program ends. |
+| `stop(id)` | Nothing. The program ends for everyone. |
 
-A document keeps one set of running programs, whoever started them. Opening
-an ID that is running reaches that program. For example, a person can turn
-on an annotation tool and an agent can call its methods without a second copy
-on the page. On a public site the person can turn on Grid in the dock and an
-agent can turn it off. Check `active` before changing something the person
-may already be using.
+A document keeps one set of running programs, whoever started them. Say a
+person turns on Layout grid, from a view’s Tools menu or a site’s dock, and
+taps its button to 64 px. An agent opens the same ID to join them.
+
+```js
+using grid = await doc.open("grid");
+await grid.spacing(); // 64, the size they tapped to
+await grid.cycle(); // presses their button, which now reads 16 px
+```
+
+Releasing the methods leaves the grid on with that setting. Leave a tool the
+person started running unless they ask you to stop it. If you only mean to
+join, check `active` in `tools()` first.
 
 A program runs until `stop(id)`, its own `onDone()`, an edit to its installed
 source or the end of the visit. Opening its ID with different source replaces
-it. Releasing its methods leaves it running. Once it ends they fail, and an
-`open` still in progress returns `undefined`.
+it. Once it ends, calls to its methods reject and so does an `open` still
+waiting for it. A method that waits should reject when `signal` aborts.
 
 A site’s Content Security Policy can block module imports. An ordinary
 cross-origin iframe offers no document access.
@@ -121,18 +128,14 @@ cross-origin iframe offers no document access.
 ## Write a program
 
 A program is a module that exports a factory. Scripts in a view’s HTML
-(`<script type="iterate/program">`), installed tools and source passed to
-`open` are all written this way.
+(`<script type="iterate/program">`), tools and source passed to `open` are all
+written this way.
 
 ```js
 const id = "agent:heading-" + crypto.randomUUID();
-const source = `export default function heading({ root }) {
-  return {
-    open(itx) {
-      return { text: selector => root.querySelector(selector)?.textContent };
-    }
-  };
-}`;
+const source = `export default ({ root }) => ({
+  open: () => ({ text: selector => root.querySelector(selector)?.textContent })
+})`;
 try {
   using heading = await doc.open({ id, source });
   return await heading.text("h1");
@@ -141,15 +144,21 @@ try {
 }
 ```
 
-- **Local.** The factory runs synchronously with `root`, the element to work
-  in, and the program’s lifetime. `signal` aborts when it ends, `onCleanup(fn)`
-  undoes its changes and `onDone()` ends it early.
-- **Borrowed.** `open(itx)` can be async. `itx` holds the data and actions
-  the app lends, never a DOM element. On a document `itx.page()` returns the
-  page controls. A signed-in conversation adds `itx.append(event)` and
-  `itx.origin()`, which gives `{surface, fromApp?}` for anchored feedback.
-- **Returned.** `open` returns a plain object holding only functions. Callers
-  borrow those methods. Return `{}` from a program that only changes the page.
+- **Local.** The factory runs synchronously with only local things: `root`,
+  the element to work in, and the program’s lifetime. `signal` aborts when it
+  ends, `onCleanup(fn)` undoes its changes and `onDone()` ends it early.
+- **Borrowed.** `open(itx)` can be async. `itx` holds data and actions, never
+  a DOM element. A script in a view’s HTML gets that view’s own `itx`, with
+  its grants. A program opened on a document gets what the app lends there,
+  such as `itx.page()` for the page controls. A signed-in conversation adds
+  `itx.append(event)` and `itx.origin()`, which gives `{surface, fromApp?}`
+  for anchored feedback.
+- **Returned.** The functions written directly on the object `open` returns go
+  to whoever opened the program. Methods inherited from a class aren’t lent.
+  The page opens the scripts in its own HTML and calls nothing, so they return
+  `{}`. Returning nothing is an error.
+
+A page has no shared registry of objects. Reach a program with `open`.
 
 Methods take and return any Cap’n Web value, including bytes, callbacks and
 other live objects. Arguments are borrowed for one call. Take
@@ -196,7 +205,7 @@ app context. The event prefix is `events.iterate.com/gadgets/`.
 Web and iOS report tool activity for each connection to a view. A start
 with `alreadyActive: true` means the tool was running when observation
 began. A finish means the tool stopped or observation ended with the view.
-If a person opens Grid and an agent stops it, both facts identify the
+If a person opens Grid and asks an agent to stop it, both facts identify the
 person as the launcher. Look for `submitted` to confirm that someone sent feedback.
 
 A person can move on before the agent replies. Check the live object again.
