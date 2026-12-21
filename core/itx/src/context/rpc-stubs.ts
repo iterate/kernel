@@ -711,11 +711,13 @@ export class RpcStubDirectory {
     }
   }
 
-  endSubscriptionPagersNotNamed(named: ReadonlySet<string>): string[] {
+  endSubscriptionPagersNotNamed(namedKeys: () => ReadonlySet<string>): string[] {
+    let named: ReadonlySet<string> | undefined;
+    const isNamed = (rpcStubKey: string) => (named ??= namedKeys()).has(rpcStubKey);
     const ended: string[] = [];
     for (const ws of this.#rpcStubPagerSockets()) {
       const { rpcStubKey } = this.#rpcStubPagerRecord(ws);
-      if (!rpcStubKey.startsWith("subscription:") || named.has(rpcStubKey)) continue;
+      if (!rpcStubKey.startsWith("subscription:") || isNamed(rpcStubKey)) continue;
       ended.push(rpcStubKey);
       this.#retirePager(ws, 1000, "closed"); // the key is told of here, not at its close event
       this.#returnRpcStubAndFailItsPage(rpcStubKey);
@@ -723,7 +725,7 @@ export class RpcStubDirectory {
     }
     // A withdrawn row must not stand again: its grace runs on, with nothing to restore.
     for (const [rpcStubKey, held] of this.#heldForRedial)
-      if (rpcStubKey.startsWith("subscription:") && !named.has(rpcStubKey))
+      if (rpcStubKey.startsWith("subscription:") && held.liveSubscription && !isNamed(rpcStubKey))
         delete held.liveSubscription;
     return ended;
   }

@@ -3,7 +3,12 @@ import { Miniflare } from "miniflare";
 import { expect, test } from "vitest";
 import { COMPATIBILITY_DATE } from "iterate/compatibility-date";
 
-test("durable replacement retires an unreferenced live subscription promptly and switches delivery", async () => {
+test.concurrent.each([
+  "alias remove",
+  "alias retarget",
+  "route remove",
+  "route retarget",
+])("durable replacement and %s retire an unreferenced live subscription promptly", async (mode) => {
   const worker = `
 import { defineItxHost, IterateContextDurableObject, sessionContext } from "core-itx";
 import { RpcStub } from "capnweb";
@@ -33,6 +38,39 @@ export default {
     const roomA = owner.cd("/room");
     const roomB = replacer.cd("/room");
     const sink = replacer.cd("/sink");
+    const list = async () => (await roomB.invoke(["itx", "rpcStubs", ["list"]])).sort();
+    const [kind, action] = new URL(req.url).pathname.slice(1).split("/");
+    const clear = action === "remove" ? null : "other";
+    const aliasTargets = {
+      kept: ["itx", "builtins", "rpcStubs", ["get", "subscription:kept"]],
+      other: ["itx", "builtins", "whoami"],
+    };
+    const routeTargets = {
+      kept: ["itx", "rpcStubs", ["get", "subscription:kept"]],
+      other: ["itx", "whoami"],
+    };
+    const ref = (refKind, name, target) => {
+      if (refKind === "alias") {
+        return {
+          type: "events.iterate.com/itx/rewrite-rule-configured",
+          payload: { match: "itx." + name, target: target ? aliasTargets[target] : null },
+        };
+      }
+      if (!target) {
+        return {
+          type: "events.iterate.com/itx/fetch-route-configured",
+          payload: { fetchRouteName: name, requestMatcher: null },
+        };
+      }
+      return {
+        type: "events.iterate.com/itx/fetch-route-configured",
+        payload: {
+          fetchRouteName: name,
+          requestMatcher: { url: { pathname: "/" + name } },
+          target: routeTargets[target],
+        },
+      };
+    };
 
     const feed = callback();
     const other = callback();
@@ -44,18 +82,15 @@ export default {
     using otherLive = await roomA.subscribe({ name: "other", target: otherStub, consumes: ["test/event"] });
     using keptLive = await roomA.subscribe({ name: "kept", target: keptStub, consumes: ["test/event"] });
 
-    await roomB.append({
-      type: "events.iterate.com/itx/rewrite-rule-configured",
-      payload: { match: "itx.alias", target: ["itx", "builtins", "rpcStubs", ["get", "subscription:kept"]] },
-    });
+    await roomB.append(ref("alias", "alias", "kept"));
     await roomB.append({ type: "test/event", payload: { stage: "before" } });
     await Promise.all([feed.before, other.before, kept.before]);
-    const keysBefore = (await roomB.invoke(["itx", "rpcStubs", ["list"]])).sort();
+    const keysBefore = await list();
 
     // Replace the still-referenced subscription first, then replace feed and check presence immediately.
     await roomB.subscribe({ name: "kept", target: { path: "/sink", type: "copied/kept", payload: "payload" }, consumes: ["test/event"] });
     await roomB.subscribe({ name: "feed", target: { path: "/sink", type: "copied/feed", payload: "payload" }, consumes: ["test/event"] });
-    const keysAfter = (await roomB.invoke(["itx", "rpcStubs", ["list"]])).sort();
+    const keysAfter = await list();
     const feedEnded = keysAfter.includes("subscription:feed") ? "still-present" : await feedLive.lendEnded();
 
     await roomB.append({ type: "test/event", payload: { stage: "after" } });
@@ -66,10 +101,23 @@ export default {
     ]);
     await roomB.invoke(["itx", ["alias", [{ type: "test/direct", payload: { stage: "alias" } }]]]);
 
+    await roomB.append(ref(kind, "first", "kept"));
+    await roomB.append(ref("alias", "alias", clear));
+    const keysWhileNamed = await list();
+    await roomB.append(ref(kind, "first", clear), ref(kind, "last", "kept"));
+    const keysAfterSwap = await list();
+    await roomB.append(ref(kind, "last", clear));
+    const keysAfterRetire = await list();
+    const keptEnded = keysAfterRetire.includes("subscription:kept") ? "still-present" : await keptLive.lendEnded();
+
     return Response.json({
       keysBefore,
       keysAfter,
+      keysWhileNamed,
+      keysAfterSwap,
+      keysAfterRetire,
       feedEnded,
+      keptEnded,
       feedSeen: feed.seen,
       otherSeen: other.seen,
       keptSeen: kept.seen,
@@ -90,12 +138,16 @@ export default {
     exports: { Room: { type: "durable-object", storage: "sqlite" }, ItxEntrypoint: { type: "worker" } },
   } }] });
   try {
-    const response = await runtime.dispatchFetch("http://mind.example/");
+    const response = await runtime.dispatchFetch(`http://mind.example/${mode.replace(" ", "/")}`);
     if (!response.ok) throw new Error(await response.text());
     expect(await response.json()).toEqual({
       keysBefore: ["subscription:feed", "subscription:kept", "subscription:other"],
       keysAfter: ["subscription:kept", "subscription:other"],
+      keysWhileNamed: ["subscription:kept", "subscription:other"],
+      keysAfterSwap: ["subscription:kept", "subscription:other"],
+      keysAfterRetire: ["subscription:other"],
       feedEnded: "closed",
+      keptEnded: "closed",
       feedSeen: ["before"],
       otherSeen: ["before", "after"],
       keptSeen: ["before", "alias"],
@@ -104,4 +156,4 @@ export default {
   } finally {
     await runtime.dispose();
   }
-});
+}, 30_000);

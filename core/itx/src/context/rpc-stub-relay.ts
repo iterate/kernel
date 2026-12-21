@@ -23,6 +23,7 @@ import {
   type RpcStubPagerAttachRequest,
   RPC_STUB_PAGER_HEAD_OFFSET_HEADER,
   RPC_STUB_PAGER_KEEPALIVE_REQUEST,
+  RPC_STUB_PAGER_KEEPALIVE_RESPONSE,
   RPC_STUB_PAGER_WEBSOCKET_HEADER,
   RPC_STUB_REGISTRATION_HEADER,
   RPC_STUB_END_HEADER,
@@ -389,6 +390,7 @@ export async function lendRpcStubOverPager(
       if (typeof event.data !== "string") return;
       answeredAt = Date.now();
       unanswered = 0;
+      if (event.data === RPC_STUB_PAGER_KEEPALIVE_RESPONSE) return;
       let page: unknown;
       try {
         page = JSON.parse(event.data);

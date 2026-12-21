@@ -13,6 +13,8 @@ import { SessionTeardown } from "../session.ts";
 import { lendRpcStubOverPager } from "./rpc-stub-relay.ts";
 import {
   RPC_STUB_PAGER_DROP_GRACE_MS,
+  RPC_STUB_PAGER_KEEPALIVE_REQUEST,
+  RPC_STUB_PAGER_KEEPALIVE_RESPONSE,
   RPC_STUB_PAGER_WEBSOCKET_HEADER,
   RPC_STUB_REGISTRATION_HEADER,
   RPC_STUB_END_HEADER,
@@ -1010,6 +1012,36 @@ test.each(["inline", "pre-appended"])("a subscription pager whose live row canno
   expect([presence, unsets]).toEqual([[`attached ${feedKey}`], []]);
 });
 
+test("endSubscriptionPagersNotNamed resolves named keys lazily once per relevant sweep", async () => {
+  const { rpcStubs, attach, close } = directory();
+  const named = vi.fn(() => new Set<string>());
+
+  expect(rpcStubs.endSubscriptionPagersNotNamed(named)).toEqual([]);
+  const toolPager = await attach("itx.tool");
+  expect(rpcStubs.endSubscriptionPagersNotNamed(named)).toEqual([]);
+  close(toolPager, 1006);
+  expect(rpcStubs.endSubscriptionPagersNotNamed(named)).toEqual([]);
+  expect(named).toHaveBeenCalledTimes(0);
+
+  await attach("subscription:a");
+  await attach("subscription:b");
+  close(await attach("subscription:c"), 1006);
+  named.mockImplementationOnce(() => new Set(["subscription:a"]));
+  expect(rpcStubs.endSubscriptionPagersNotNamed(named)).toEqual(["subscription:b"]);
+  expect(named).toHaveBeenCalledTimes(1);
+
+  expect(rpcStubs.endSubscriptionPagersNotNamed(named)).toEqual(["subscription:a"]);
+  expect(named).toHaveBeenCalledTimes(2);
+  expect(rpcStubs.endSubscriptionPagersNotNamed(named)).toEqual([]);
+  expect(named).toHaveBeenCalledTimes(2);
+
+  close(await attach(feedKey), 1006);
+  expect(rpcStubs.endSubscriptionPagersNotNamed(named)).toEqual([]);
+  expect(named).toHaveBeenCalledTimes(3);
+  expect(rpcStubs.endSubscriptionPagersNotNamed(named)).toEqual([]);
+  expect(named).toHaveBeenCalledTimes(3);
+});
+
 test.each(["closed", "lost", "removed"])("a replacement refused in a %s pager's grace restores only a row still held, at the original deadline", state => {
   const { rpcStubs, upgrade, close, pagers, unsets, faults, rejected, removed } = directory();
   if (state === "lost") rpcStubs.rpcStubPagerLost(feedKey);
@@ -1019,7 +1051,7 @@ test.each(["closed", "lost", "removed"])("a replacement refused in a %s pager's 
   }
   if (state === "removed") {
     removed.add(feedKey);
-    expect(rpcStubs.endSubscriptionPagersNotNamed(new Set())).toEqual([]);
+    expect(rpcStubs.endSubscriptionPagersNotNamed(() => new Set())).toEqual([]);
   }
   vi.advanceTimersByTime(RPC_STUB_PAGER_DROP_GRACE_MS - 1);
   faults.liveSubscription = true;
@@ -1055,4 +1087,42 @@ test("a fresh attach refuses another lender's name by key, and a redial restores
   expect(() => appendAtAttach(input)).toThrow(expect.objectContaining({ code: "FORBIDDEN" }));
   appendAtAttach({ ...input, redial: true });
   expect(append.mock.calls).toEqual([[[rule("itx.scanner"), feed("fresh")]]]);
+});
+
+test("plain keepalive ACKs keep a pager alive without JSON.parse and still answer pages", async () => {
+  const { rpcStubs, pagers } = directory();
+  const key = "subscription:keepalive";
+  const tasks: Promise<unknown>[] = [];
+  const server = {
+    lendRpcStub: rpcStubs.lendRpcStub.bind(rpcStubs),
+    fetch: vi.fn(async (url: string, init: RequestInit) => {
+      const result = rpcStubs.acceptRpcStubPagerWebSocket(new Request(url, init))!;
+      const reply = "afterConnect" in result ? await result.afterConnect() : result;
+      const peer = pagers.at(-1);
+      if (reply.webSocket && peer) {
+        reply.webSocket.send = (data) => {
+          if (data === RPC_STUB_PAGER_KEEPALIVE_REQUEST) peer.send(RPC_STUB_PAGER_KEEPALIVE_RESPONSE);
+        };
+      }
+      return reply;
+    }),
+  };
+  const handle = await lendRpcStubOverPager(
+    () => server as never,
+    { dup() { return this; }, ping: () => "pong" },
+    key, [], (task) => tasks.push(task), { principal: null },
+  );
+  const parse = vi.spyOn(JSON, "parse");
+  try {
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(server.fetch).toHaveBeenCalledOnce();
+    expect(pagers).toHaveLength(1);
+    expect(parse).not.toHaveBeenCalledWith(RPC_STUB_PAGER_KEEPALIVE_RESPONSE);
+    expect(await rpcStubs.invokeRpcStub(key, [["ping"]], { principal: null })).toBe("pong");
+    expect(server.fetch).toHaveBeenCalledOnce();
+  } finally {
+    parse.mockRestore();
+    handle.dispose();
+    await Promise.all(tasks);
+  }
 });

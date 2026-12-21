@@ -476,13 +476,15 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       committedEvents.some(
         (event) =>
           event.type === "events.iterate.com/itx/resumed" ||
+          event.type === "events.iterate.com/itx/rewrite-rule-configured" ||
+          event.type === "events.iterate.com/itx/fetch-route-configured" ||
           (event.type === "events.iterate.com/itx/subscription-configured" &&
             (!event.ephemeral ||
               (event.payload as { target?: unknown } | undefined)?.target === null)),
       );
     if (!mayHaveLostARow) return;
     queueMicrotask(() => {
-      const ended = this.#rpcStubs.endSubscriptionPagersNotNamed(
+      const ended = this.#rpcStubs.endSubscriptionPagersNotNamed(() =>
         rpcStubKeysNamed(this.#rowsForRpcStubCensus()),
       );
       if (ended.length > 0)
