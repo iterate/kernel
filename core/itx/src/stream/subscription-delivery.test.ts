@@ -18,7 +18,9 @@ function setup(pair = false, head = 10) {
     configuredAtOffset: 1,
   };
   const metrics = vi.fn();
-  const push = vi.fn(async () => {});
+  const push = vi.fn<ConstructorParameters<typeof SubscriptionDelivery>[0]["pushEventBatchToFacet"]>(
+    async () => {},
+  );
   const catchUp = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined);
   const subscriptions = pair ? { test: row, sibling: row } : { test: row };
   const delivery = new SubscriptionDelivery({
@@ -48,8 +50,8 @@ function setup(pair = false, head = 10) {
     appendCopy: async () => {},
     abortIncarnation() {},
   });
-  function send(offset: number, value = "content") {
-    const event: StreamEvent = {
+  function eventAt(offset: number, value = "content"): StreamEvent {
+    return {
       path: "/test",
       type: "test/input",
       offset,
@@ -57,6 +59,9 @@ function setup(pair = false, head = 10) {
       source: { origin: "/test" },
       createdAt: new Date(now).toISOString(),
     };
+  }
+  function send(offset: number, value = "content") {
+    const event = eventAt(offset, value);
     delivery.onCommit([event], offset - 1, offset);
     return JSON.stringify(event).length;
   }
@@ -65,6 +70,7 @@ function setup(pair = false, head = 10) {
     metrics,
     push,
     catchUp,
+    eventAt,
     send,
     row,
     done: () => delivery.deliveriesQueuedFor("test"),
@@ -100,6 +106,81 @@ test("separates a slow call from the next coalesced batch's queue time", async (
     [
       "subscription.facet_push_ms",
       [825, 1005, 820, 5, 0, 0, 0, 2, 4, 2, 0, second + third, 1, -1, -1],
+      "test",
+    ],
+  ]);
+});
+
+test("coalesced pending pushes keep caller, in-flight and sibling batches isolated", async () => {
+  const { delivery, eventAt, push, done } = setup(true);
+  const testReady = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const sibling1 = Promise.withResolvers<void>();
+  const sibling2 = Promise.withResolvers<void>();
+  push.mockImplementation(async (_facet, events, _range, _cause, info) => {
+    if (info.name === "test" && events[0]?.offset === 2) {
+      testReady.resolve();
+      await finish.promise;
+    } else if (info.name === "sibling" && events[0]?.offset === 2) sibling1.resolve();
+    else if (info.name === "sibling" && events[0]?.offset === 3) sibling2.resolve();
+  });
+  const batch1 = [eventAt(2)];
+  const batch2 = [eventAt(3)];
+  const batch3 = [eventAt(4)];
+  delivery.onCommit(batch1, 1, 2);
+  await Promise.all([testReady.promise, sibling1.promise]);
+  delivery.onCommit(batch2, 2, 3);
+  await sibling2.promise;
+  delivery.onCommit(batch3, 3, 4);
+  const callsFor = (name: string) =>
+    push.mock.calls
+      .filter(([, , , , info]) => info.name === name)
+      .map(([, events, range]) => ({ events, range }));
+  expect(callsFor("test")[0]?.events).toEqual([batch1[0]]);
+  expect([batch1, batch2, batch3].map((batch) => batch.length)).toEqual([1, 1, 1]);
+  finish.resolve();
+  await done();
+  expect(callsFor("test")).toEqual([
+    { events: [batch1[0]], range: { after: 1, through: 2 } },
+    { events: [batch2[0], batch3[0]], range: { after: 2, through: 4 } },
+  ]);
+  expect(callsFor("sibling")).toEqual([
+    { events: [batch1[0]], range: { after: 1, through: 2 } },
+    { events: [batch2[0]], range: { after: 2, through: 3 } },
+    { events: [batch3[0]], range: { after: 3, through: 4 } },
+  ]);
+});
+
+test("coalesced budget drops preserve ordering, ranges and reused char count", async () => {
+  const { send, push, done, metrics } = setup();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const ready = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  push.mockImplementationOnce(async () => {
+    ready.resolve();
+    await finish.promise;
+  });
+  let keptFirst = 0;
+  let keptSecond = 0;
+  try {
+    send(2);
+    await ready.promise;
+    send(3, "a".repeat(3 * 1024 * 1024));
+    keptFirst = send(4, "b".repeat(3 * 1024 * 1024));
+    keptSecond = send(5, "c".repeat(3 * 1024 * 1024));
+    finish.resolve();
+    await done();
+  } finally {
+    warn.mockRestore();
+  }
+  expect(push).toHaveBeenCalledTimes(2);
+  const [, events, range] = push.mock.calls[1]!;
+  expect(events.map((e) => e.offset)).toEqual([4, 5]);
+  expect(range).toEqual({ after: 3, through: 5 });
+  expect(metrics.mock.calls).toEqual([
+    [
+      "subscription.facet_push_ms",
+      [5, 1005, 0, 5, 0, 0, 0, 3, 5, 2, 1, keptFirst + keptSecond, 1, -1, -1],
       "test",
     ],
   ]);
@@ -403,6 +484,28 @@ test("a delayed durable unsubscribe leaves a replacement live callback attached"
   }]);
   live.delivery.onCommit([old], 13, 14);
   expect(live.delivery.liveSubscriptions().get("feed")?.configuredAtOffset).toBe(12);
+});
+
+test("ephemeral live callback events cannot shadow a durable row or drop its delivery record", async () => {
+  const { start, stored } = restartFixture();
+  const live = start();
+  const began = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  live.push.mockImplementationOnce(() => { began.resolve(); return finish.promise; });
+  live.send(13);
+  await began.promise;
+  const saved = stored.get("test");
+  live.delivery.onCommit([{
+    ...unsubscribe(14, 14), ephemeral: true,
+    payload: { name: "test", target: ["itx", "builtins", "rpcStubs", ["get", "subscription:test"]] },
+  }], 13, 14);
+  expect(live.delivery.liveSubscriptions().has("test")).toBe(false);
+  expect(live.delivery.cursor("test")).toEqual(saved);
+  live.delivery.onCommit([{ ...unsubscribe(15, 14), ephemeral: true }], 14, 15);
+  expect(live.delivery.cursor("test")).toEqual(saved);
+  finish.resolve();
+  await live.done();
+  expect(stored.size).toBe(0);
 });
 
 test("a stale unsubscribe is observable without starting a second catch-up", async () => {

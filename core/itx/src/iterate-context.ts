@@ -232,6 +232,7 @@ export class IterateContextRpcTarget extends RpcTarget {
     caller = this.#callerOfCall(),
   ): Promise<unknown> {
     const room = contextStub(this.#contextNamespace, this.#durableObjectAddress, "itx");
+    const readAt = Date.now();
     const result = await room.invoke(itxExpression, args, caller);
     const handle = materializeItxHandleReference(
       this.#detachAnswers ? itxAnswerDetachedFromSession(result, itxExpression, args) : result,
@@ -241,6 +242,7 @@ export class IterateContextRpcTarget extends RpcTarget {
     const lent = facetLineOf(result);
     if (!lent) return handle;
     return linedFacetHandle(lent, {
+      readAt,
       viaRoom: (steps) => (handle as InvokeHandle).invoke(steps),
       viaLine: async (line, steps) =>
         await this.#answered(
@@ -484,6 +486,7 @@ export class IterateContextRpcTarget extends RpcTarget {
       () => this.#sessionTeardown.peer,
       gadget,
       presentation,
+      this.#sessionTeardown.lostPager(sessionTeardownKey),
     );
     const lease = this.#sessionTeardown.add(sessionTeardownKey, Object.assign(pager, { listed: !!gadget }));
     return new RewriteRuleHandleRpcTarget(

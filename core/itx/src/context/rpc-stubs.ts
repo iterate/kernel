@@ -49,7 +49,7 @@ import {
   normalizeRewriteRuleConfigured,
 } from "./itx-expression-rewriting.ts";
 import type { Residency } from "./residency.ts";
-import type { Subscription } from "../stream/core-processor.ts";
+import type { CoreState, Subscription } from "../stream/core-processor.ts";
 
 export const RPC_STUB_PAGER_WEBSOCKET_HEADER = "x-itx-rpc-stub-pager";
 export const RPC_STUB_END_HEADER = "x-itx-lend-end";
@@ -60,6 +60,7 @@ export type RpcStubPagerAttachRequest = {
   registration: string;
   appendEvents: StreamEventInput[];
   redial?: boolean;
+  renewFrom?: string;
   onlyFrom?: string;
   lenderStamp?: LenderStamp;
   kind?: string;
@@ -147,10 +148,12 @@ function decodeRpcStubPagerAttachRequest(header: string): RpcStubPagerAttachRequ
   // oxlint-disable-next-line iterate/simple-truthiness-check -- runtime validation of JSON.parse output; the `Partial<...>` cast is a claim, not a guarantee
   if (typeof decoded?.rpcStubKey !== "string" || !Array.isArray(decoded.appendEvents))
     throw new Error("expected { rpcStubKey: string, appendEvents: [] }");
-  const { rpcStubKey, registration, kind } = decoded;
+  const { rpcStubKey, registration, kind, renewFrom } = decoded;
   if ("device" in decoded || "gadget" in decoded) throw new Error("invalid pager request");
   if (!v.is(v.pipe(v.string(), v.uuid()), registration))
     throw new Error("expected a pager registration UUID");
+  if (renewFrom !== undefined && (decoded.redial || !v.is(v.pipe(v.string(), v.uuid()), renewFrom)))
+    throw new Error("expected a previous pager UUID on a fresh attach");
   const foreign = decoded.appendEvents.findIndex((event) => !isRowOfLend(event, rpcStubKey));
   if (foreign !== -1)
     throw new Error(
@@ -166,6 +169,7 @@ function decodeRpcStubPagerAttachRequest(header: string): RpcStubPagerAttachRequ
     registration,
     appendEvents: decoded.appendEvents,
     redial: decoded.redial === true,
+    renewFrom,
     // oxlint-disable-next-line iterate/simple-truthiness-check -- runtime validation of JSON.parse output, as above: a present non-string is dropped, never coerced
     ...(typeof decoded.onlyFrom === "string" && { onlyFrom: decoded.onlyFrom }),
     lenderStamp: lenderStamp.output,
@@ -174,15 +178,20 @@ function decodeRpcStubPagerAttachRequest(header: string): RpcStubPagerAttachRequ
   };
 }
 
-export type UnsetByClose = { rules: string[]; subscriptions: string[]; fetchRoutes: string[] };
+type LostRegistration = Pick<Registration, "pager" | "grant" | "gadget">;
+export type UnsetByClose = { lost?: LostRegistration; rules: string[]; subscriptions: string[]; fetchRoutes: string[] };
 
-export function eventsOfARedial(
+type RowsAtAttach = Pick<CoreState, "itxExpressionRewriteRules" | "subscriptions" | "fetchRoutes">;
+function ruleAtAttach(rows: RowsAtAttach, event: StreamEventInput) {
+  const { match, target } = normalizeRewriteRuleConfigured(event.payload as RewriteRuleConfigured);
+  const key = print(match);
+  const row = Object.hasOwn(rows.itxExpressionRewriteRules, key) ? rows.itxExpressionRewriteRules[key] : undefined;
+  return { key, target, row };
+}
+function eventsOfARedial(
   events: StreamEventInput[],
-  rows: {
-    rules: readonly ItxExpressionRewriteRule[];
-    subscriptionTargets: Readonly<Record<string, ItxExpression>>;
-    fetchRouteTargets: Readonly<Record<string, ItxExpression>>;
-  },
+  rows: RowsAtAttach,
+  liveSubscriptions: ReadonlyMap<string, Subscription>,
   unset: UnsetByClose = { rules: [], subscriptions: [], fetchRoutes: [] },
 ): StreamEventInput[] {
   const own = (row: ItxExpression | null | undefined, target: unknown, unsetHere: boolean) =>
@@ -192,37 +201,22 @@ export function eventsOfARedial(
       : !!row &&
         !!target &&
         print(row) === print(normalizedItxExpression(target as ItxExpressionInput));
-  // oxlint-disable-next-line iterate/simple-truthiness-check -- undefined is no row, as in `own`
-  const stands = (row: ItxExpression | null | undefined) => row !== undefined;
   return events.filter((event) => {
     if (event.type === "events.iterate.com/itx/rewrite-rule-configured") {
-      const { match, target } = normalizeRewriteRuleConfigured(
-        event.payload as RewriteRuleConfigured,
-      );
-      const row = rows.rules.find((rule) => print(rule.match) === print(match));
+      const { key, target, row } = ruleAtAttach(rows, event);
       const { description, lentBy, typescript } = event.payload as RewriteRuleConfigured;
       const asWritten = !!row && row.description === description && row.lentBy === lentBy && row.typescript === typescript;
-      return own(row && row.target, target, unset.rules.includes(print(match))) && !asWritten;
+      return own(row?.target, target, unset.rules.includes(key)) && !asWritten;
     }
     if (event.type === "events.iterate.com/itx/subscription-configured") {
-      const { name, target } = event.payload as { name: string; target: unknown };
-      const row = Object.hasOwn(rows.subscriptionTargets, name)
-        ? rows.subscriptionTargets[name]
-        : undefined;
-      return (
-        own(row, target, event.ephemeral === true || unset.subscriptions.includes(name)) &&
-        !stands(row)
-      );
+      const { name } = event.payload as { name: string };
+      const missing = !Object.hasOwn(rows.subscriptions, name) && !liveSubscriptions.has(name);
+      return missing && (event.ephemeral === true || unset.subscriptions.includes(name));
     }
     if (event.type === "events.iterate.com/itx/fetch-route-configured") {
-      const { fetchRouteName, target } = event.payload as {
-        fetchRouteName: string;
-        target: unknown;
-      };
-      const row = Object.hasOwn(rows.fetchRouteTargets, fetchRouteName)
-        ? rows.fetchRouteTargets[fetchRouteName]
-        : undefined;
-      return own(row, target, unset.fetchRoutes.includes(fetchRouteName));
+      const { fetchRouteName, target } = event.payload as { fetchRouteName: string; target: unknown };
+      const row = Object.hasOwn(rows.fetchRoutes, fetchRouteName) ? rows.fetchRoutes[fetchRouteName] : undefined;
+      return own(row?.target, target, unset.fetchRoutes.includes(fetchRouteName));
     }
     return true;
   });
@@ -231,18 +225,16 @@ export function appendAtAttach(input: {
   events: StreamEventInput[];
   redial: boolean;
   onlyFrom?: string;
-  rows: Parameters<typeof eventsOfARedial>[1];
+  rows: RowsAtAttach;
+  liveSubscriptions: ReadonlyMap<string, Subscription>;
   record: { read(): UnsetByClose | undefined; end(): void };
   append: (events: StreamEventInput[]) => void;
 }): void {
-  const { events, redial, onlyFrom, rows, record } = input;
+  const { events, redial, onlyFrom, rows, liveSubscriptions, record } = input;
   if (!redial && onlyFrom)
     for (const event of events) {
       if (event.type !== "events.iterate.com/itx/rewrite-rule-configured") continue;
-      const { match, target } = normalizeRewriteRuleConfigured(
-        event.payload as RewriteRuleConfigured,
-      );
-      const row = rows.rules.find((rule) => print(rule.match) === print(match));
+      const { key, target, row } = ruleAtAttach(rows, event);
       if (
         row?.target &&
         target &&
@@ -252,10 +244,10 @@ export function appendAtAttach(input: {
       )
         throw codedError(
           "FORBIDDEN",
-          `${print(match)} is lent by another lender, and this lend takes the name only from itself: stop that lend, then lend again`,
+          `${key} is lent by another lender, and this lend takes the name only from itself: stop that lend, then lend again`,
         );
     }
-  const kept = redial ? eventsOfARedial(events, rows, record.read()) : events;
+  const kept = redial ? eventsOfARedial(events, rows, liveSubscriptions, record.read()) : events;
   if (kept.length > 0) input.append(kept);
   record.end();
 }
@@ -330,25 +322,25 @@ export class RpcStubDirectory {
 
   readonly #rpcStubPagesInFlight = new Map<
     string,
-    {
-      resolve(): void;
-      reject(e: Error): void;
-      timer: ReturnType<typeof setTimeout>;
-      arrived: Promise<void>;
-    }
+    PromiseWithResolvers<void> & { timer: ReturnType<typeof setTimeout> }
   >();
   // workerd may deliver both webSocketError and webSocketClose for one drop
   readonly #closedRpcStubPagerSockets = new WeakSet<WebSocket>();
-  // keys in a drop's grace: held for their lender's re-dial, so a census counts them as there
-  readonly #heldForRedial = new Map<string, ReturnType<typeof setTimeout>>();
+  // keys in a drop's grace: held for their lender's re-dial, so a census counts them as there.
+  // The dropped pager's accepted live row rides along, to stand again if a replacement is refused.
+  readonly #heldForRedial = new Map<
+    string,
+    { timer: ReturnType<typeof setTimeout>; liveSubscription?: RpcStubLiveSubscription }
+  >();
 
   readonly #revokeRegistration: (key: string, reason: "replaced" | "revoked") => void;
-  readonly #unsetByClose: (key: string) => boolean;
+  readonly #lostRegistrationFor: (key: string) => LostRegistration | undefined;
   readonly #registrationFor: (rpcStubKey: string) => Registration | undefined;
   readonly #appendEvents: AppendAtPager;
   readonly #ruleFor: (key: string) => ItxExpressionRewriteRule | undefined;
   readonly #bindings = new Map<string, Set<AbortController>>();
-  readonly #liveSubscriptionFor?: (rpcStubKey: string) => RpcStubLiveSubscription | undefined;
+  readonly #liveSubscriptionFor: (rpcStubKey: string) => RpcStubLiveSubscription | undefined;
+  readonly #rejectLiveSubscription: (failed: RpcStubLiveSubscription, previous?: RpcStubLiveSubscription) => void;
   readonly #headOffset?: () => number;
 
   constructor(deps: {
@@ -357,12 +349,15 @@ export class RpcStubDirectory {
     unsetWhatNamesRpcStub: (rpcStubKey: string, reason: LendEnd) => void;
     rpcStubFetch: RpcStubFetchServer;
     revokeRegistration: (key: string, reason: "replaced" | "revoked") => void;
-    unsetByClose: (key: string) => boolean;
+    lostRegistrationFor: (key: string) => LostRegistration | undefined;
     registrationFor: (rpcStubKey: string) => Registration | undefined;
     ruleFor: (key: string) => ItxExpressionRewriteRule | undefined;
     appendEvents: AppendAtPager;
     /** Returns the in-memory live subscription for `rpcStubKey`, stored on the hibernatable socket. */
-    liveSubscriptionFor?: (rpcStubKey: string) => RpcStubLiveSubscription | undefined;
+    liveSubscriptionFor: (rpcStubKey: string) => RpcStubLiveSubscription | undefined;
+    /** Takes back the row `failed`, which no socket could store: the row of the pager that still
+     *  holds the name stands again, and a row with no pager ends. */
+    rejectLiveSubscription: (failed: RpcStubLiveSubscription, previous?: RpcStubLiveSubscription) => void;
     headOffset?: () => number;
   }) {
     this.#ctx = deps.ctx;
@@ -370,11 +365,12 @@ export class RpcStubDirectory {
     this.#unsetWhatNamesRpcStub = deps.unsetWhatNamesRpcStub;
     this.#rpcStubFetch = deps.rpcStubFetch;
     this.#revokeRegistration = deps.revokeRegistration;
-    this.#unsetByClose = deps.unsetByClose;
+    this.#lostRegistrationFor = deps.lostRegistrationFor;
     this.#registrationFor = deps.registrationFor;
     this.#ruleFor = deps.ruleFor;
     this.#appendEvents = deps.appendEvents;
     this.#liveSubscriptionFor = deps.liveSubscriptionFor;
+    this.#rejectLiveSubscription = deps.rejectLiveSubscription;
     this.#headOffset = deps.headOffset;
   }
 
@@ -417,12 +413,7 @@ export class RpcStubDirectory {
     for (const ws of sockets) {
       const record = this.#rpcStubPagerRecord(ws);
       if (record.rpcStubKey !== key || record.registration !== owner.pager) continue;
-      this.#closedRpcStubPagerSockets.add(ws);
-      try {
-        ws.close(1000, reason);
-      } catch {
-        // already closing
-      }
+      this.#retirePager(ws, 1000, reason);
       if (!this.#rpcStubPagerFor(key)) this.#onPresence("detached", key);
     }
     // The new rule may name the same key with a different grant. Never unset it.
@@ -482,8 +473,10 @@ export class RpcStubDirectory {
     if (signal?.aborted) throw codedError("RPC_STUB_OFFLINE", "Registration ended");
     const itxExpressionSteps = fetchStepsForLoadedCode(steps, caller);
     let borrowed = this.#borrowedRpcStubs.get(rpcStubKey);
-    if (!borrowed && this.#rpcStubPagerFor(rpcStubKey))
-      borrowed = await this.#pageRpcStub(rpcStubKey);
+    if (!borrowed) {
+      const pager = this.#rpcStubPagerFor(rpcStubKey);
+      if (pager) borrowed = await this.#pageRpcStub(rpcStubKey, pager);
+    }
     if (!borrowed || signal?.aborted)
       throw codedError("RPC_STUB_OFFLINE", `rpc stub ${JSON.stringify(rpcStubKey)} is offline`);
     try {
@@ -533,31 +526,48 @@ export class RpcStubDirectory {
       attachRequest;
     const current = this.#rpcStubPagerFor(rpcStubKey);
     const registered = isRegisteredLend(attachRequest);
-    if (redial) {
+    const { renewFrom } = attachRequest;
+    if (redial || renewFrom) {
       // Check ownership before touching a replacement or its grace period.
       const owner = this.#registrationFor(rpcStubKey);
-      const superseded = (owner && owner.pager !== registration) ||
-        (current && this.#rpcStubPagerRecord(current).registration !== registration);
-      if (superseded || registered !== !!owner || (owner && (
-          !owner.registration || owner.gadget !== kind || owner.grant !== lenderStamp?.grant ||
-          !this.#named(rpcStubKey, owner.grant)))) {
-        // A dropped socket may miss a terminal close. Only an automatic unset at
-        // grace expiry can mean a retryable loss of the same registered name.
-        const reason = superseded ? "replaced" :
-          !owner && !this.#ruleFor(rpcStubKey) && this.#unsetByClose(rpcStubKey) ? "lost" : "revoked";
-        return Response.json({ message: "pager registration ended" }, {
+      const expected = renewFrom ?? registration;
+      const superseded = (owner && owner.pager !== expected) ||
+        (current && this.#rpcStubPagerRecord(current).registration !== expected);
+      // Automatic expiry may authorize a fresh registration, never a redial
+      // of the old one. A later loss of the same name cannot authorize it.
+      const lost = registered && !owner && !current && !this.#ruleFor(rpcStubKey)
+        ? this.#lostRegistrationFor(rpcStubKey) : undefined;
+      const previous = owner ?? lost;
+      const matches = registered
+        ? previous && previous.pager === expected && previous.gadget === kind &&
+          previous.grant === lenderStamp?.grant &&
+          (!owner || (owner.registration && this.#named(rpcStubKey, owner.grant)))
+        : !owner && !renewFrom;
+      if (superseded || !matches || (redial && lost)) {
+        const reason = superseded ? "replaced" : matches && lost ? "lost" : "revoked";
+        return Response.json({ code: "FORBIDDEN", message: "pager registration ended" }, {
           status: 409, headers: { [RPC_STUB_END_HEADER]: reason },
         });
       }
+    }
+    const isSubscription = rpcStubKey.startsWith("subscription:");
+    const noLiveRow = `live subscription ${JSON.stringify(rpcStubKey)} has no row`;
+    // Subscription pagers without inline events attach to a pre-appended row (inline events append their own).
+    let liveSubscription: RpcStubLiveSubscription | undefined;
+    if (isSubscription && appendEvents.length === 0) {
+      liveSubscription = this.#liveSubscriptionFor(rpcStubKey);
+      if (!liveSubscription)
+        return Response.json({ code: "FORBIDDEN", message: noLiveRow }, { status: 409 });
     }
     const hadPager = current !== undefined;
     const headOffset = this.#headOffset?.();
     const pair = new WebSocketPair();
     this.#ctx.acceptWebSocket(pair[1], [RPC_STUB_PAGER_WEBSOCKET_TAG]);
     const record: RpcStubPagerRecord = { rpcStubKey, registration };
-    pair[1].serializeAttachment(record);
     let receipt: Promise<boolean> | undefined;
     try {
+      // An inline append may inspect this socket: it carries its base record until its row exists.
+      pair[1].serializeAttachment(record);
       receipt = this.#appendEvents(appendEvents, {
         rpcStubKey,
         registration,
@@ -567,13 +577,25 @@ export class RpcStubDirectory {
         kind,
         presentation,
       });
+      liveSubscription ??= this.#liveSubscriptionFor(rpcStubKey);
+      if (isSubscription && !liveSubscription) throw codedError("FORBIDDEN", noLiveRow);
+      // The live subscription rides the hibernatable socket (zero SQLite writes), so a pager whose
+      // row cannot be stored there is refused before it takes anything over.
+      if (liveSubscription)
+        try {
+          pair[1].serializeAttachment({ ...record, liveSubscription });
+        } catch {
+          // The row of the active socket, or else of a dropped lender's grace, stands again.
+          this.#rejectLiveSubscription(
+            liveSubscription,
+            current
+              ? this.#rpcStubPagerRecord(current).liveSubscription
+              : this.#heldForRedial.get(rpcStubKey)?.liveSubscription,
+          );
+          throw codedError("INVALID_INPUT", "live subscription could not be stored on its pager");
+        }
     } catch (error) {
-      this.#closedRpcStubPagerSockets.add(pair[1]); // its close must not report a presence it never had
-      try {
-        pair[1].close(1011, "attach refused");
-      } catch {
-        // already closing
-      }
+      this.#retirePager(pair[1], 1011, "attach refused"); // its close must not report a presence it never had
       const code = errorCode(error);
       return Response.json(
         { code: code || null, message: error instanceof Error ? error.message : String(error) },
@@ -585,19 +607,6 @@ export class RpcStubDirectory {
     if (!redial) this.#endBindings(rpcStubKey);
     this.#returnBorrowedRpcStub(rpcStubKey);
     this.#cancelGrace(rpcStubKey);
-    // Persist the in-memory live subscription on the hibernatable socket so it survives hibernation
-    // with zero SQLite writes.
-    const liveSubscription = this.#liveSubscriptionFor?.(rpcStubKey);
-    if (liveSubscription) {
-      try {
-        pair[1].serializeAttachment({
-          rpcStubKey,
-          registration,
-          liveSubscription,
-        } satisfies RpcStubPagerRecord);
-      } catch {
-      }
-    }
     // A socket already closing can still have an undelivered close event.
     // Retire it too, even if the new pager drops before that event arrives.
     for (const ws of this.#ctx.getWebSockets(RPC_STUB_PAGER_WEBSOCKET_TAG))
@@ -606,7 +615,7 @@ export class RpcStubDirectory {
         !this.#closedRpcStubPagerSockets.has(ws) &&
         this.#rpcStubPagerRecord(ws).rpcStubKey === rpcStubKey
       )
-        this.#dropReplacedRpcStubPager(ws);
+        this.#retirePager(ws, 1000, "replaced");
     if (this.#rpcStubPagesInFlight.has(rpcStubKey)) pair[1].send(JSON.stringify({ type: "page" }));
     if (!hadPager) this.#onPresence("attached", rpcStubKey);
     const receiptId = registered && !receipt && this.#registrationFor(rpcStubKey)?.registration;
@@ -646,7 +655,7 @@ export class RpcStubDirectory {
   rpcStubPagerClosed(ws: WebSocket, code: number, reason = ""): void {
     if (this.#closedRpcStubPagerSockets.has(ws)) return;
     this.#closedRpcStubPagerSockets.add(ws);
-    const { rpcStubKey } = this.#rpcStubPagerRecord(ws);
+    const { rpcStubKey, liveSubscription } = this.#rpcStubPagerRecord(ws);
     if (this.#rpcStubPagerFor(rpcStubKey)) return;
     this.#returnRpcStubAndFailItsPage(rpcStubKey);
     this.#onPresence("detached", rpcStubKey);
@@ -657,58 +666,67 @@ export class RpcStubDirectory {
         ? reason : "closed";
       return this.#unsetWhatNamesRpcStub(rpcStubKey, end);
     }
-    this.#unsetUnlessRedialed(rpcStubKey, code === 4000 && reason === "disconnected" ? reason : "lost");
+    this.#unsetUnlessRedialed(
+      rpcStubKey,
+      code === 4000 && reason === "disconnected" ? reason : "lost",
+      liveSubscription,
+    );
   }
 
   /** A key that a row names and no pager holds at a wake or a resume: a deploy took its socket with
    *  no close event, so it is a drop, and its lender has the same grace to re-dial. */
   rpcStubPagerLost(rpcStubKey: string): void {
     this.#onPresence("detached", rpcStubKey);
-    this.#unsetUnlessRedialed(rpcStubKey, "lost");
+    this.#unsetUnlessRedialed(rpcStubKey, "lost", this.#liveSubscriptionFor(rpcStubKey));
   }
 
   #cancelGrace(rpcStubKey: string): void {
-    clearTimeout(this.#heldForRedial.get(rpcStubKey));
+    clearTimeout(this.#heldForRedial.get(rpcStubKey)?.timer);
     this.#heldForRedial.delete(rpcStubKey);
   }
 
-  #unsetUnlessRedialed(rpcStubKey: string, reason: LendEnd): void {
+  #unsetUnlessRedialed(
+    rpcStubKey: string,
+    reason: LendEnd,
+    liveSubscription?: RpcStubLiveSubscription,
+  ): void {
     this.#cancelGrace(rpcStubKey);
     const timer = setTimeout(() => {
-      if (this.#heldForRedial.get(rpcStubKey) !== timer) return;
+      if (this.#heldForRedial.get(rpcStubKey)?.timer !== timer) return;
       this.#heldForRedial.delete(rpcStubKey);
       if (!this.#rpcStubPagerFor(rpcStubKey)) {
         this.#endBindings(rpcStubKey);
         this.#unsetWhatNamesRpcStub(rpcStubKey, reason);
       }
     }, RPC_STUB_PAGER_DROP_GRACE_MS);
-    this.#heldForRedial.set(rpcStubKey, timer);
+    this.#heldForRedial.set(rpcStubKey, { timer, liveSubscription });
   }
 
-  #dropReplacedRpcStubPager(ws: WebSocket): void {
-    this.#closedRpcStubPagerSockets.add(ws); // its late close event must not touch the key again
+  #retirePager(ws: WebSocket, code: number, reason: string): void {
+    this.#closedRpcStubPagerSockets.add(ws); // exclude from close-event handling before any close
     try {
-      ws.close(1000, "replaced");
+      ws.close(code, reason);
     } catch {
       // already closing
     }
   }
 
-  endSubscriptionPagersNotNamed(named: ReadonlySet<string>): string[] {
+  endSubscriptionPagersNotNamed(namedKeys: () => ReadonlySet<string>): string[] {
+    let named: ReadonlySet<string> | undefined;
+    const isNamed = (rpcStubKey: string) => (named ??= namedKeys()).has(rpcStubKey);
     const ended: string[] = [];
     for (const ws of this.#rpcStubPagerSockets()) {
       const { rpcStubKey } = this.#rpcStubPagerRecord(ws);
-      if (!rpcStubKey.startsWith("subscription:") || named.has(rpcStubKey)) continue;
+      if (!rpcStubKey.startsWith("subscription:") || isNamed(rpcStubKey)) continue;
       ended.push(rpcStubKey);
-      this.#closedRpcStubPagerSockets.add(ws); // the key is told of here, not at its close event
-      try {
-        ws.close(1000, "closed");
-      } catch {
-        // already closing
-      }
+      this.#retirePager(ws, 1000, "closed"); // the key is told of here, not at its close event
       this.#returnRpcStubAndFailItsPage(rpcStubKey);
       this.#onPresence("detached", rpcStubKey);
     }
+    // A withdrawn row must not stand again: its grace runs on, with nothing to restore.
+    for (const [rpcStubKey, held] of this.#heldForRedial)
+      if (rpcStubKey.startsWith("subscription:") && held.liveSubscription && !isNamed(rpcStubKey))
+        delete held.liveSubscription;
     return ended;
   }
 
@@ -747,15 +765,10 @@ export class RpcStubDirectory {
     return ws.deserializeAttachment() as RpcStubPagerRecord;
   }
 
-  async #pageRpcStub(rpcStubKey: string): Promise<BorrowedRpcStub> {
+  async #pageRpcStub(rpcStubKey: string, ws: WebSocket): Promise<BorrowedRpcStub> {
     let page = this.#rpcStubPagesInFlight.get(rpcStubKey);
     if (!page) {
-      let resolve!: () => void;
-      let reject!: (e: Error) => void;
-      const arrived = new Promise<void>((res, rej) => {
-        resolve = res;
-        reject = rej;
-      });
+      const { promise, resolve, reject } = Promise.withResolvers<void>();
       const timer = setTimeout(() => {
         if (!this.#rpcStubPagesInFlight.delete(rpcStubKey)) return;
         console.warn({
@@ -770,16 +783,15 @@ export class RpcStubDirectory {
           codedError("RPC_STUB_OFFLINE", `rpc stub ${JSON.stringify(rpcStubKey)}: page timed out`),
         );
       }, RPC_STUB_PAGE_TIMEOUT_MS);
-      page = { resolve, reject, timer, arrived };
+      page = { promise, resolve, reject, timer };
       this.#rpcStubPagesInFlight.set(rpcStubKey, page);
-      const ws = this.#rpcStubPagerFor(rpcStubKey)!;
       try {
         ws.send(JSON.stringify({ type: "page" }));
       } catch {
         ws.close(1011, "page send failed");
       }
     }
-    await page.arrived;
+    await page.promise;
     const borrowed = this.#borrowedRpcStubs.get(rpcStubKey);
     if (!borrowed)
       throw codedError(

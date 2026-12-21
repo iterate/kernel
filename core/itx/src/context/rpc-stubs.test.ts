@@ -13,21 +13,29 @@ import { SessionTeardown } from "../session.ts";
 import { lendRpcStubOverPager } from "./rpc-stub-relay.ts";
 import {
   RPC_STUB_PAGER_DROP_GRACE_MS,
+  RPC_STUB_PAGER_KEEPALIVE_REQUEST,
+  RPC_STUB_PAGER_KEEPALIVE_RESPONSE,
   RPC_STUB_PAGER_WEBSOCKET_HEADER,
   RPC_STUB_REGISTRATION_HEADER,
   RPC_STUB_END_HEADER,
   RpcStubDirectory,
+  appendAtAttach,
   type Registration,
   isRegisteredLend,
 } from "./rpc-stubs.ts";
 
+defineItxHost({ firstPartyFacets: {} });
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
-function directory(receipt = Promise.resolve(true)) {
+function directory(
+  receipt = Promise.resolve(true),
+  onAppend?: (events: Parameters<typeof appendAtAttach>[0]["events"], redial: boolean) => void,
+) {
+  const faults = { liveSubscription: false };
   // Node has no hibernatable sockets or status 101 response.
   vi.stubGlobal("WebSocketPair", class {
     0 = Object.assign(new EventTarget(), {
@@ -39,7 +47,12 @@ function directory(receipt = Promise.resolve(true)) {
       readyState: Number(WebSocket.OPEN),
       send: (data: string) => this[0].dispatchEvent(new MessageEvent("message", { data })),
       record: undefined as unknown,
-      serializeAttachment(record: unknown) { this.record = record; },
+      serializeAttachment(record: unknown) {
+        // Only the full record carrying the live row fails, as an unserializable row would.
+        if (faults.liveSubscription && (record as { liveSubscription?: unknown }).liveSubscription)
+          throw new DOMException("attachment could not be serialized", "DataCloneError");
+        this.record = record;
+      },
       deserializeAttachment() { return this.record; },
       close: (code?: number, reason = "") => {
         if (this[1].readyState !== WebSocket.OPEN) return;
@@ -64,17 +77,22 @@ function directory(receipt = Promise.resolve(true)) {
   const grants = new Map<string, string>();
   const removed = new Set<string>();
   const registrations = new Map<string, Registration>();
+  const lost = new Map<string, Registration>();
   const pagers: WebSocket[] = [];
   const attaches: string[] = [];
   const unsets: [string, LendEnd][] = [];
   const presence: string[] = [];
+  const rejected: (string | undefined)[][] = [];
   const rpcStubs = new RpcStubDirectory({
+    rejectLiveSubscription: (failed, previous) => void rejected.push([failed.name, previous?.name]),
     ctx: {
       acceptWebSocket: (socket) => void pagers.push(socket),
       getWebSockets: () => pagers,
     },
     onPresence: (kind, rpcStubKey) => void presence.push(`${kind} ${rpcStubKey}`),
     unsetWhatNamesRpcStub: (rpcStubKey, reason) => {
+      const owner = registrations.get(rpcStubKey);
+      if (owner && reason === "lost") lost.set(rpcStubKey, owner);
       registrations.delete(rpcStubKey);
       unsets.push([rpcStubKey, reason]);
     },
@@ -87,16 +105,24 @@ function directory(receipt = Promise.resolve(true)) {
       registrations.delete(key);
       unsets.push([key, reason]);
     },
-    unsetByClose: key => unsets.some(([name, reason]) => name === key && (reason === "lost" || reason === "disconnected")),
+    lostRegistrationFor: key => lost.get(key),
     registrationFor: (key) => registrations.get(key),
     rpcStubFetch: {} as never,
-    appendEvents: (_, lend) => {
+    liveSubscriptionFor: (key) => !key.startsWith("subscription:") || removed.has(key) ? undefined : {
+      name: key.slice("subscription:".length),
+      row: { target: ["itx", "builtins", "rpcStubs", ["get", key]], configuredAtOffset: 1 },
+    },
+    appendEvents: (events, lend) => {
       const { rpcStubKey, registration, redial, kind, lenderStamp } = lend;
+      if (onAppend) onAppend(events, redial);
+      else if (events.some(e => e.type === "events.iterate.com/itx/subscription-configured")) removed.delete(rpcStubKey);
       if (!isRegisteredLend(lend)) return;
       attaches.push(`${redial ? "redial" : "provide"} ${rpcStubKey}`);
       if (redial) return;
+      lost.delete(rpcStubKey);
       // The rewrite commits synchronously, before the new registration is persisted.
       if (lend.onlyFrom) {
+        removed.delete(rpcStubKey);
         grants.set(rpcStubKey, lend.onlyFrom);
         rpcStubs.endUnboundRegistration(rpcStubKey);
       }
@@ -108,10 +134,11 @@ function directory(receipt = Promise.resolve(true)) {
     rpcStubKey: string,
     redial = false,
     registration = (redial && registrations.get(rpcStubKey)?.pager) || crypto.randomUUID(),
-    { kind, grant }: { kind?: string; grant?: string } = rpcStubKey.startsWith("itx.") ? { kind: "custom" } : {},
+    { kind, grant, appendEvents = [] }: { kind?: string; grant?: string; appendEvents?: unknown[] } =
+      rpcStubKey.startsWith("itx.") ? { kind: "custom" } : {},
   ) {
     const header = encodeURIComponent(JSON.stringify({
-      rpcStubKey, registration, kind, appendEvents: [], redial,
+      rpcStubKey, registration, kind, appendEvents, redial,
       ...(grant && { onlyFrom: grant, lenderStamp: { principal: null, grant } }),
     }));
     return rpcStubs.acceptRpcStubPagerWebSocket(
@@ -138,7 +165,7 @@ function directory(receipt = Promise.resolve(true)) {
   const pins = { pinCallStarted: vi.fn(), pinCallEnded: vi.fn() };
   const bind = (key: string, id = registrations.get(key)?.registration ?? "") =>
     rpcStubs.bind(key, id, { principal: null }, pins);
-  return { rpcStubs, attach, upgrade, close, attaches, unsets, presence, pagers, registrations, bind, pins, grants, plain, removed };
+  return { rpcStubs, attach, upgrade, close, attaches, unsets, presence, pagers, registrations, bind, pins, grants, plain, removed, faults, rejected };
 }
 
 test("a key lost at a wake keeps its rows when its lender re-dials within the drop's grace", async () => {
@@ -371,20 +398,89 @@ test("a new grant cannot call the previous grant's cached target during synchron
   await previous.ended();
 });
 
-test("only the lending session stamps the public registration of the exact gadget facet", async () => {
-  defineItxHost({ firstPartyFacets: {} });
-  const { rpcStubs, registrations, grants } = directory();
+test.each(["grace", "expired", "new", "new dropped", "new expired", "new recalled", "revoked", "released", "concurrent"])(
+  "same-session provide after %s only renews the exact lost registration",
+  async scenario => {
+    const { rpcStubs, registrations, pagers, removed } = directory();
+    const key = "itx.clients.boardABCD";
+    const caller = { principal: { actor: "owner" }, grant: "same" };
+    let loseRedial = false;
+    const namespace = {
+      getByName: () => ({
+        async fetch(url: string, init: RequestInit) {
+          if (loseRedial) return Response.json({}, { status: 409 });
+          const reply = rpcStubs.acceptRpcStubPagerWebSocket(new Request(url, init))!;
+          return "afterConnect" in reply ? reply.afterConnect() : reply;
+        },
+      }),
+    } as unknown as IterateContextNamespace;
+    const session = () => new IterateContextRpcTarget(
+      namespace, DurableObjectNameCodec.address("/"), new SessionTeardown(), () => {}, caller,
+    );
+    const old = session();
+    const options = { onlyFromItself: true, ...(scenario !== "new dropped" && { gadget: "esp" }) } as const;
+    const provider = { dup() { return this; } };
+    const lend = (root: IterateContextRpcTarget) => root.provide(key, provider, options);
+    const first = await lend(old);
+    if (scenario !== "released") {
+      loseRedial = true;
+      pagers[0]!.close(4000, "transport failed");
+      await expect(first.lendEnded()).resolves.toBe("lost");
+      loseRedial = false;
+    }
+    if (scenario !== "new") first[Symbol.dispose]();
+    if (scenario.startsWith("new") || scenario === "released") {
+      const replacement = await lend(session());
+      if (scenario === "new recalled") {
+        replacement[Symbol.dispose]();
+        removed.add(key);
+      }
+    }
+    if (scenario === "new dropped" || scenario === "new expired") pagers.at(-1)!.close(1006);
+    if (scenario.endsWith("expired")) {
+      vi.advanceTimersByTime(RPC_STUB_PAGER_DROP_GRACE_MS);
+      removed.add(key);
+    }
+    if (scenario === "revoked") {
+      removed.add(key);
+      rpcStubs.endUnboundRegistration(key);
+    }
+    const before = registrations.get(key);
+    if (scenario === "concurrent") {
+      const [next, duplicate] = await Promise.allSettled([lend(old), lend(old)]);
+      expect(next.status).toBe("fulfilled");
+      expect(duplicate).toMatchObject({ status: "rejected", reason: { code: "FORBIDDEN" } });
+      expect(pagers).toHaveLength(2);
+    } else if (scenario.startsWith("new") || scenario === "revoked") {
+      await expect(lend(old)).rejects.toMatchObject({ code: "FORBIDDEN" });
+      await expect(lend(old)).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(registrations.get(key)).toBe(before);
+      if (scenario === "new") expect(pagers[1]!.readyState).toBe(WebSocket.OPEN);
+    } else {
+      using next = await lend(old);
+      expect(next.registration).toBeTruthy();
+      expect(next.registration).not.toBe(first.registration);
+      expect(next.registration).not.toBe(before?.registration);
+    }
+  },
+);
+
+function gadgetSessions() {
+  const state = directory();
+  const { rpcStubs, grants } = state;
   const key = "itx.clients.boardABCD";
   const path = "/gadgets/live/clients.boardABCD";
   const caller = { principal: { actor: "owner" }, grant: "same" };
   grants.set(key, caller.grant);
   const seen: Caller[] = [];
+  async function accept(request: Request) {
+    const reply = rpcStubs.acceptRpcStubPagerWebSocket(request)!;
+    return "afterConnect" in reply ? reply.afterConnect() : reply;
+  }
+  const fetchPager = vi.fn(accept);
   const namespace = {
     getByName: () => ({
-      async fetch(url: string, init: RequestInit) {
-        const reply = rpcStubs.acceptRpcStubPagerWebSocket(new Request(url, init))!;
-        return "afterConnect" in reply ? reply.afterConnect() : reply;
-      },
+      fetch: (url: string, init: RequestInit) => fetchPager(new Request(url, init)),
       async invokeSafe(steps: unknown[], _args: unknown, who: Caller) {
         if (steps.length === 3)
           return { ok: true, data: itxHandleReferenceOf(["itx", "facets", ["get", "gadget"]]) };
@@ -407,6 +503,49 @@ test("only the lending session stamps the public registration of the exact gadge
     await facet.attachPaired({ registration: "fake" });
     return askerOf(seen.at(-1)!, context + "#gadget.attachPaired", context);
   };
+  return { state, key, path, caller, seen, old, fresh, provider, lend, claim, accept, fetchPager };
+}
+
+test("an in-flight renewal cannot displace a newer session on the same grant", async () => {
+  const { state, key, old, fresh, lend, claim, accept, fetchPager } = gadgetSessions();
+  const { pagers, attaches, registrations } = state;
+  const first = await lend(old);
+  expect((await claim(old))?.registration).toBe(first.registration);
+  fetchPager.mockResolvedValueOnce(Response.json({}, { status: 409 }));
+  pagers[0]!.close(4000, "transport failed");
+  await expect(first.lendEnded()).resolves.toBe("lost");
+  first[Symbol.dispose]();
+
+  // Hold the already constructed renewal request. The next session can attach first.
+  const waiting = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  fetchPager.mockImplementationOnce(async request => {
+    waiting.resolve();
+    await resume.promise;
+    return accept(request);
+  });
+  const delayed = lend(old);
+  await waiting.promise;
+  using replacement = await lend(fresh);
+  const current = registrations.get(key)!;
+  expect(replacement.registration).toBeTruthy();
+  expect(replacement.registration).not.toBe(first.registration);
+  expect(current.registration).toBe(replacement.registration);
+
+  resume.resolve();
+  await expect(delayed).rejects.toMatchObject({ code: "FORBIDDEN" });
+  await expect(lend(old)).rejects.toMatchObject({ code: "FORBIDDEN" });
+  expect(registrations.get(key)).toBe(current);
+  expect(attaches).toEqual([`provide ${key}`, `provide ${key}`]);
+  expect(pagers).toHaveLength(2);
+  expect(pagers[1]!.readyState).toBe(WebSocket.OPEN);
+  expect((await claim(old))?.registration).toBeUndefined();
+  expect((await claim(fresh))?.registration).toBe(replacement.registration);
+});
+
+test("only the lending session stamps the public registration of the exact gadget facet", async () => {
+  const { state, key, path, caller, seen, old, fresh, provider, lend, claim } = gadgetSessions();
+  const { rpcStubs, registrations } = state;
   // A plain named object can be bound exactly, without stamping scoped gadget calls.
   {
     using ordinary = await old.provide(key, provider, { onlyFromItself: true });
@@ -745,6 +884,8 @@ test("retired pager requests cannot register or recover a gadget", async () => {
       })) },
     }),
   );
+  expect(dial({ renewFrom: pager })).toHaveProperty("status", 400);
+  expect(dial({ redial: false, renewFrom: "" })).toHaveProperty("status", 400);
   expect(dial({ device: true })).toHaveProperty("status", 400);
   expect(dial({ device: true, redial: false })).toHaveProperty("status", 400);
   expect(dial({ kind: "custom" })).toHaveProperty("status", 409);
@@ -781,4 +922,207 @@ test("a registered relay requires a public receipt before exposing the object", 
   )).rejects.toThrow("invalid registration receipt");
   expect(close).toHaveBeenCalledWith(1000, "invalid registration receipt");
   expect(dispose).toHaveBeenCalledOnce();
+});
+
+const feedKey = "subscription:feed";
+const feedConfigured = {
+  type: "events.iterate.com/itx/subscription-configured",
+  ephemeral: true,
+  payload: { name: "feed", target: ["itx", "builtins", "rpcStubs", ["get", feedKey]] },
+};
+
+test("subscription pagers without inline events require a live row", async () => {
+  const { rpcStubs, attach, upgrade, close, pagers, presence, removed } = directory();
+  const key = feedKey;
+  removed.add(key);
+  for (const redial of [false, true]) {
+    const reply = upgrade(key, redial);
+    expect(reply).toHaveProperty("status", 409);
+    expect("headers" in reply && reply.headers.get(RPC_STUB_END_HEADER)).toBeNull();
+  }
+  expect(pagers).toEqual([]);
+  expect(presence).toEqual([]);
+  expect(upgrade(key, false, undefined, { appendEvents: [feedConfigured] })).toHaveProperty("status", 101);
+  expect(rpcStubs.liveSubscriptions().map(s => s.name)).toEqual(["feed"]);
+  close(pagers.at(-1)!, 1006);
+  await attach(key, true);
+  expect(rpcStubs.liveSubscriptions().map(s => s.name)).toEqual(["feed"]);
+});
+
+test("inline subscription redial fails closed when a durable subscription owns the name", () => {
+  const durable: Parameters<typeof appendAtAttach>[0]["rows"]["subscriptions"] = {};
+  const { rpcStubs, upgrade, pagers, presence, unsets, removed } = directory(undefined, (events, redial) =>
+    appendAtAttach({
+      events, redial,
+      rows: { itxExpressionRewriteRules: {}, subscriptions: durable, fetchRoutes: {} },
+      liveSubscriptions: new Map(),
+      record: { read: () => undefined, end: () => {} },
+      append: () => void removed.delete(feedKey),
+    }),
+  );
+  const first = crypto.randomUUID();
+  expect(upgrade(feedKey, false, first, { appendEvents: [feedConfigured] })).toHaveProperty("status", 101);
+  const original = pagers[0]!;
+  const dispose = vi.fn();
+  rpcStubs.lendRpcStub({ rpcStubKey: feedKey, registration: first, stub: { invoke: vi.fn(), [Symbol.dispose]: dispose } as never });
+  durable.feed = { target: ["itx", "durable"], configuredAtOffset: 5 };
+  removed.add(feedKey);
+  const reply = upgrade(feedKey, true, first, { appendEvents: [feedConfigured] });
+  expect(reply).toHaveProperty("status", 409);
+  expect("headers" in reply && reply.headers.get(RPC_STUB_END_HEADER)).toBeNull();
+  rpcStubs.rpcStubPagerClosed(pagers[1]!, 1006);
+  expect(pagers.filter(ws => ws.readyState === WebSocket.OPEN)).toEqual([original]);
+  expect([rpcStubs.hasBorrowedRpcStubs(), dispose.mock.calls.length]).toEqual([true, 0]);
+  expect([presence, unsets, durable.feed.target]).toEqual([[`attached ${feedKey}`], [], ["itx", "durable"]]);
+});
+
+test.each(["inline", "pre-appended"])("a subscription pager whose live row cannot be stored is refused, first or replacing (%s)", path => {
+  const { rpcStubs, upgrade, pagers, presence, unsets, faults, rejected } = directory();
+  const appendEvents = path === "inline" ? [feedConfigured] : [];
+  const open = () => pagers.filter(ws => ws.readyState === WebSocket.OPEN);
+  const refuse = () => {
+    const before = pagers.length;
+    faults.liveSubscription = true;
+    expect(upgrade(feedKey, false, undefined, { appendEvents })).toHaveProperty("status", 409);
+    faults.liveSubscription = false;
+    // The refused socket's close event may still arrive: it never had a presence to end.
+    for (const ws of pagers.slice(before)) rpcStubs.rpcStubPagerClosed(ws, 1006);
+    vi.advanceTimersByTime(RPC_STUB_PAGER_DROP_GRACE_MS);
+  };
+  refuse();
+  expect([open(), presence, rpcStubs.listRpcStubKeys(), rpcStubs.liveSubscriptions()]).toEqual([[], [], [], []]);
+  expect(rejected).toEqual([["feed", undefined]]);
+  const first = crypto.randomUUID();
+  expect(upgrade(feedKey, false, first, { appendEvents })).toHaveProperty("status", 101);
+  const original = pagers.at(-1)!;
+  const dispose = vi.fn();
+  rpcStubs.lendRpcStub({ rpcStubKey: feedKey, registration: first, stub: { invoke: vi.fn(), [Symbol.dispose]: dispose } as never });
+  refuse();
+  expect(open().map(ws => ws === original)).toEqual([true]);
+  expect(rejected).toEqual([["feed", undefined], ["feed", "feed"]]);
+  expect(original.deserializeAttachment()).toMatchObject({ rpcStubKey: feedKey, registration: first, liveSubscription: { name: "feed" } });
+  expect(rpcStubs.hasBorrowedRpcStubs()).toBe(true);
+  expect(dispose).not.toHaveBeenCalled();
+  expect(presence).toEqual([`attached ${feedKey}`]);
+  // The next lend that can store its row replaces the original and retires its stub.
+  expect(upgrade(feedKey, false, undefined, { appendEvents })).toHaveProperty("status", 101);
+  expect(open().map(ws => ws === pagers.at(-1) && ws !== original)).toEqual([true]);
+  expect(dispose).toHaveBeenCalledOnce();
+  expect(rpcStubs.liveSubscriptions().map(s => s.name)).toEqual(["feed"]);
+  expect([presence, unsets]).toEqual([[`attached ${feedKey}`], []]);
+});
+
+test("endSubscriptionPagersNotNamed resolves named keys lazily once per relevant sweep", async () => {
+  const { rpcStubs, attach, close } = directory();
+  const named = vi.fn(() => new Set<string>());
+
+  expect(rpcStubs.endSubscriptionPagersNotNamed(named)).toEqual([]);
+  const toolPager = await attach("itx.tool");
+  expect(rpcStubs.endSubscriptionPagersNotNamed(named)).toEqual([]);
+  close(toolPager, 1006);
+  expect(rpcStubs.endSubscriptionPagersNotNamed(named)).toEqual([]);
+  expect(named).toHaveBeenCalledTimes(0);
+
+  await attach("subscription:a");
+  await attach("subscription:b");
+  close(await attach("subscription:c"), 1006);
+  named.mockImplementationOnce(() => new Set(["subscription:a"]));
+  expect(rpcStubs.endSubscriptionPagersNotNamed(named)).toEqual(["subscription:b"]);
+  expect(named).toHaveBeenCalledTimes(1);
+
+  expect(rpcStubs.endSubscriptionPagersNotNamed(named)).toEqual(["subscription:a"]);
+  expect(named).toHaveBeenCalledTimes(2);
+  expect(rpcStubs.endSubscriptionPagersNotNamed(named)).toEqual([]);
+  expect(named).toHaveBeenCalledTimes(2);
+
+  close(await attach(feedKey), 1006);
+  expect(rpcStubs.endSubscriptionPagersNotNamed(named)).toEqual([]);
+  expect(named).toHaveBeenCalledTimes(3);
+  expect(rpcStubs.endSubscriptionPagersNotNamed(named)).toEqual([]);
+  expect(named).toHaveBeenCalledTimes(3);
+});
+
+test.each(["closed", "lost", "removed"])("a replacement refused in a %s pager's grace restores only a row still held, at the original deadline", state => {
+  const { rpcStubs, upgrade, close, pagers, unsets, faults, rejected, removed } = directory();
+  if (state === "lost") rpcStubs.rpcStubPagerLost(feedKey);
+  else {
+    expect(upgrade(feedKey)).toHaveProperty("status", 101);
+    close(pagers[0]!, 1006);
+  }
+  if (state === "removed") {
+    removed.add(feedKey);
+    expect(rpcStubs.endSubscriptionPagersNotNamed(() => new Set())).toEqual([]);
+  }
+  vi.advanceTimersByTime(RPC_STUB_PAGER_DROP_GRACE_MS - 1);
+  faults.liveSubscription = true;
+  expect(upgrade(feedKey, false, undefined, { appendEvents: [feedConfigured] })).toHaveProperty("status", 409);
+  faults.liveSubscription = false;
+  expect(rejected).toEqual([["feed", state === "removed" ? undefined : "feed"]]);
+  expect([unsets, rpcStubs.listRpcStubKeys()]).toEqual([[], [feedKey]]);
+  vi.advanceTimersByTime(1);
+  expect(unsets).toEqual([[feedKey, "lost"]]);
+});
+
+test("a fresh attach refuses another lender's name by key, and a redial restores only the rows that are missing", () => {
+  const stub = (key: string) => ["itx", "builtins", "rpcStubs", ["get", key]];
+  const rule = (match: string) => ({ type: "events.iterate.com/itx/rewrite-rule-configured", payload: { match, target: stub(match), lentBy: "grant-a" } });
+  const feed = (name: string) => ({ type: "events.iterate.com/itx/subscription-configured", ephemeral: true as const, payload: { name, target: stub(`subscription:${name}`) } });
+  const append = vi.fn();
+  const input: Parameters<typeof appendAtAttach>[0] = {
+    events: [rule("itx.printer"), rule("itx.scanner"), feed("durable"), feed("live"), feed("fresh")],
+    redial: false,
+    onlyFrom: "grant-b",
+    rows: {
+      itxExpressionRewriteRules: new Proxy(
+        { "itx.printer": { match: ["itx", "printer"], target: ["itx", "builtins", "rpcStubs", ["get", "itx.printer"]], lentBy: "grant-a" } },
+        { ownKeys: () => { throw new Error("walked the rule table"); } },
+      ),
+      subscriptions: { durable: { target: ["itx", "feeds"], configuredAtOffset: 3 } },
+      fetchRoutes: {},
+    },
+    liveSubscriptions: new Map([["live", { target: ["itx", "feeds"], configuredAtOffset: 4 }]]),
+    record: { read: () => ({ rules: ["itx.scanner"], subscriptions: [], fetchRoutes: [] }), end: vi.fn() },
+    append,
+  };
+  expect(() => appendAtAttach(input)).toThrow(expect.objectContaining({ code: "FORBIDDEN" }));
+  appendAtAttach({ ...input, redial: true });
+  expect(append.mock.calls).toEqual([[[rule("itx.scanner"), feed("fresh")]]]);
+});
+
+test("plain keepalive ACKs keep a pager alive without JSON.parse and still answer pages", async () => {
+  const { rpcStubs, pagers } = directory();
+  const key = "subscription:keepalive";
+  const tasks: Promise<unknown>[] = [];
+  const server = {
+    lendRpcStub: rpcStubs.lendRpcStub.bind(rpcStubs),
+    fetch: vi.fn(async (url: string, init: RequestInit) => {
+      const result = rpcStubs.acceptRpcStubPagerWebSocket(new Request(url, init))!;
+      const reply = "afterConnect" in result ? await result.afterConnect() : result;
+      const peer = pagers.at(-1);
+      if (reply.webSocket && peer) {
+        reply.webSocket.send = (data) => {
+          if (data === RPC_STUB_PAGER_KEEPALIVE_REQUEST) peer.send(RPC_STUB_PAGER_KEEPALIVE_RESPONSE);
+        };
+      }
+      return reply;
+    }),
+  };
+  const handle = await lendRpcStubOverPager(
+    () => server as never,
+    { dup() { return this; }, ping: () => "pong" },
+    key, [], (task) => tasks.push(task), { principal: null },
+  );
+  const parse = vi.spyOn(JSON, "parse");
+  try {
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(server.fetch).toHaveBeenCalledOnce();
+    expect(pagers).toHaveLength(1);
+    expect(parse).not.toHaveBeenCalledWith(RPC_STUB_PAGER_KEEPALIVE_RESPONSE);
+    expect(await rpcStubs.invokeRpcStub(key, [["ping"]], { principal: null })).toBe("pong");
+    expect(server.fetch).toHaveBeenCalledOnce();
+  } finally {
+    parse.mockRestore();
+    handle.dispose();
+    await Promise.all(tasks);
+  }
 });

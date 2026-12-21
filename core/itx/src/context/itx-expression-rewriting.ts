@@ -542,18 +542,19 @@ export function namesTakenAway(
     .map(([, old]) => old.match);
 }
 
-export function rowsNamingRpcStub(args: {
-  rpcStubKey: string;
+type RpcStubCensusRows = {
   rules: readonly ItxExpressionRewriteRule[];
-  subscriptionTargets: Record<string, ItxExpression>;
-  fetchRouteTargets: Record<string, ItxExpression>;
+  subscriptions: Readonly<Record<string, { target: ItxExpression }>>;
+  fetchRoutes: Readonly<Record<string, { target: ItxExpression }>>;
   implicitRoots: ReadonlySet<string>;
-}): {
+};
+
+export function rowsNamingRpcStub(args: RpcStubCensusRows & { rpcStubKey: string }): {
   ruleUnsets: { match: ItxExpressionPrefix; ifTarget: ItxExpression }[];
   subscriptionNames: string[];
   fetchRouteNames: string[];
 } {
-  const { rpcStubKey, rules, subscriptionTargets, fetchRouteTargets, implicitRoots } = args;
+  const { rpcStubKey, rules, subscriptions, fetchRoutes, implicitRoots } = args;
   const names = (target: ItxExpression | null | undefined): boolean =>
     !!target && builtInsGetStep(target, "rpcStubs")?.[1] === rpcStubKey;
   const through = (table: readonly ItxExpressionRewriteRule[], target: ItxExpression) =>
@@ -574,12 +575,12 @@ export function rowsNamingRpcStub(args: {
       match: rule.match,
       ifTarget: rule.target!,
     })),
-    subscriptionNames: Object.entries(subscriptionTargets)
-      .filter(([, target]) => namesThroughRemaining(target))
-      .map(([name]) => name),
-    fetchRouteNames: Object.entries(fetchRouteTargets)
-      .filter(([, target]) => reachesOnlyRpcStub(target))
-      .map(([fetchRouteName]) => fetchRouteName),
+    subscriptionNames: Object.keys(subscriptions).filter((name) =>
+      namesThroughRemaining(subscriptions[name]!.target),
+    ),
+    fetchRouteNames: Object.keys(fetchRoutes).filter((name) =>
+      reachesOnlyRpcStub(fetchRoutes[name]!.target),
+    ),
   };
 }
 
@@ -771,24 +772,17 @@ export function builtInsGetStep(
     : undefined;
 }
 
-export function rpcStubKeysNamed(args: {
-  rules: readonly ItxExpressionRewriteRule[];
-  subscriptionTargets: Record<string, ItxExpression>;
-  fetchRouteTargets: Record<string, ItxExpression>;
-  implicitRoots: ReadonlySet<string>;
-}): Set<string> {
-  const { rules, subscriptionTargets, fetchRouteTargets, implicitRoots } = args;
+export function rpcStubKeysNamed(args: RpcStubCensusRows): Set<string> {
+  const { rules, subscriptions, fetchRoutes, implicitRoots } = args;
   const keys = new Set<string>();
-  const targets = [
-    ...rules.flatMap((rule) => (rule.target ? [rule.target] : [])),
-    ...Object.values(subscriptionTargets),
-    ...Object.values(fetchRouteTargets),
-  ];
-  for (const target of targets) {
+  const add = (target: ItxExpression): void => {
     const resolved = fixedPointOf(() => rules, target, implicitRoots);
     const getStep = resolved && builtInsGetStep(resolved, "rpcStubs");
     if (getStep) keys.add(getStep[1]);
-  }
+  };
+  for (const rule of rules) if (rule.target) add(rule.target);
+  for (const row of Object.values(subscriptions)) add(row.target);
+  for (const row of Object.values(fetchRoutes)) add(row.target);
   return keys;
 }
 

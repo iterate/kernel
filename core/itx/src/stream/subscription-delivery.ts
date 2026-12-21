@@ -352,6 +352,7 @@ export class SubscriptionDelivery {
           };
           const name = payload.name;
           if (event.ephemeral) {
+            if (Object.hasOwn(rows, name)) break;
             if (payload.target === null) {
               const existing = this.#liveSubscriptions.get(name);
               if (
@@ -531,12 +532,13 @@ export class SubscriptionDelivery {
     }
   }
 
+  // Callers hand over a fresh per-subscriber array, detached before delivery begins.
   #queuePushBehindInFlightDelivery(name: string, events: StreamEvent[], range: ScannedRange): void {
     const record = this.#deliveryRecordFor(name);
     const pending = record.pendingPush;
     if (pending) {
       pending.chars = (pending.chars ?? serializedChars(pending.events)) + serializedChars(events);
-      pending.events = pending.events.concat(events); // the old array may be an in-flight call's argument
+      for (const event of events) pending.events.push(event);
       pending.range.through = range.through;
       this.#dropPendingEventsOverTotalBudget();
       return;
@@ -792,7 +794,7 @@ export class SubscriptionDelivery {
       const { head, call } = await this.#evaluateTargetHeadForRow(name, row);
       if (!this.#isStillTheRow(name, row)) return;
       if (head instanceof RpcStubHandle) {
-        const chars = serializedChars(events);
+        const chars = push.chars ?? serializedChars(events);
         if (!this.#deliveryCharsInFlight.tryTake(chars)) {
           console.warn({
             event: "delivery.push.dropped",
@@ -821,7 +823,7 @@ export class SubscriptionDelivery {
         return;
       }
       try {
-        const chars = serializedChars(events);
+        const chars = push.chars ?? serializedChars(events);
         const ready = Date.now();
         await this.#deliveryCharsInFlight.acquire(chars);
         const called = Date.now();

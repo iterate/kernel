@@ -253,7 +253,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     ctx: this.ctx,
     ruleFor: (key) => this.#stream.coreReducedState.itxExpressionRewriteRules[key],
     revokeRegistration: (key, reason) => this.#sayLendEnded(key, reason),
-    unsetByClose: key => this.ctx.storage.kv.get(`rpc-stub-unset:${key}`) !== undefined,
+    lostRegistrationFor: key => this.ctx.storage.kv.get<UnsetByClose>(`rpc-stub-unset:${key}`)?.lost,
     registrationFor: (key) => this.#registrationFor(key),
     appendEvents: (events, lend) => {
       const { rpcStubKey, registration, redial, onlyFrom, lenderStamp, kind, presentation } = lend;
@@ -264,7 +264,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         events,
         redial,
         onlyFrom,
-        rows: this.#rowsForRpcStubCensus(),
+        rows: this.#stream.coreReducedState,
+        liveSubscriptions: this.#subscriptionDelivery.liveSubscriptions(),
         record: ephemeralOnly
           ? { read: () => undefined, end: () => {} }
           : {
@@ -304,6 +305,18 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       const row = this.#subscriptionDelivery.liveSubscriptions().get(name);
       return row ? { name, row } : undefined;
     },
+    rejectLiveSubscription: ({ name, row }, previous) => {
+      // Only the row that was refused: a row that replaced it since is somebody else's.
+      if (this.#subscriptionDelivery.liveSubscriptions().get(name) !== row) return;
+      if (previous) return this.#subscriptionDelivery.restoreLiveSubscriptions([previous]);
+      this.#appendAndRunCommittedEffects([
+        {
+          type: "events.iterate.com/itx/subscription-configured",
+          ephemeral: true,
+          payload: { name, target: null, ifConfiguredAtOffset: row.configuredAtOffset },
+        },
+      ]);
+    },
     headOffset: () => this.#stream.highestDurableOffset(),
     onPresence: (kind, rpcStubKey) => this.#sayRpcStubPresence(kind, rpcStubKey),
     unsetWhatNamesRpcStub: (rpcStubKey, reason) =>
@@ -326,11 +339,12 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     return this.ctx.storage.kv.get<Registration>(`lend-gadget:${key}`);
   }
 
-  #sayLendEnded(key: string, reason: LendEnd): void {
+  #sayLendEnded(key: string, reason: LendEnd): Registration | undefined {
     const owner = this.#registrationFor(key);
     if (!owner) return;
     this.ctx.storage.kv.delete(`lend-gadget:${key}`);
     if (owner.gadget) void this.#sayLendFact(key, owner.gadget, { reason }, owner.presentation);
+    return owner;
   }
 
   // The catalogue observes registered apps. Binding and recovery never replay its events.
@@ -373,7 +387,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   }
 
   #unsetWhatNamesRpcStub(rpcStubKey: string, reason: LendEnd): void {
-    this.#sayLendEnded(rpcStubKey, reason);
+    const owner = this.#sayLendEnded(rpcStubKey, reason);
     const { ruleUnsets, subscriptionNames, fetchRouteNames } = rowsNamingRpcStub({
       rpcStubKey,
       ...this.#rowsForRpcStubCensus(),
@@ -385,12 +399,6 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     const liveSubscriptionNames = subscriptionNames.filter(
       (name) => !Object.hasOwn(durableSubscriptions, name),
     );
-    if (ruleUnsets.length + durableSubscriptionNames.length + fetchRouteNames.length > 0)
-      this.ctx.storage.kv.put<UnsetByClose>(`rpc-stub-unset:${rpcStubKey}`, {
-        rules: ruleUnsets.map(({ match }) => print(match)),
-        subscriptions: durableSubscriptionNames,
-        fetchRoutes: fetchRouteNames,
-      });
     const unset = (event: StreamEventInput) => {
       try {
         this.#appendAndRunCommittedEffects([event]);
@@ -418,6 +426,16 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         type: "events.iterate.com/itx/fetch-route-configured",
         payload: { fetchRouteName, requestMatcher: null },
       });
+    // Record the automatic unset after its synchronous rewrite effects.
+    if (ruleUnsets.length + durableSubscriptionNames.length + fetchRouteNames.length > 0)
+      this.ctx.storage.kv.put<UnsetByClose>(`rpc-stub-unset:${rpcStubKey}`, {
+        ...(owner?.registration && reason === "lost" && {
+          lost: { pager: owner.pager, grant: owner.grant, gadget: owner.gadget },
+        }),
+        rules: ruleUnsets.map(({ match }) => print(match)),
+        subscriptions: durableSubscriptionNames,
+        fetchRoutes: fetchRouteNames,
+      });
   }
 
   #allSubscriptions() {
@@ -427,26 +445,13 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     };
   }
 
-  #rowsForRpcStubCensus(): {
-    rules: ItxExpressionRewriteRule[];
-    subscriptionTargets: Record<string, ItxExpression>;
-    fetchRouteTargets: Record<string, ItxExpression>;
-    implicitRoots: ReadonlySet<string>;
-  } {
+  #rowsForRpcStubCensus() {
     const { itxExpressionRewriteRules, fetchRoutes } = this.#stream.coreReducedState;
-    const subscriptions = this.#allSubscriptions();
     return {
       implicitRoots: this.#implicitRoots,
       rules: Object.values(itxExpressionRewriteRules),
-      subscriptionTargets: Object.fromEntries(
-        Object.entries(subscriptions).map(([name, row]) => [name, row.target]),
-      ),
-      fetchRouteTargets: Object.fromEntries(
-        Object.entries(fetchRoutes).map(([fetchRouteName, route]) => [
-          fetchRouteName,
-          route.target,
-        ]),
-      ),
+      subscriptions: this.#allSubscriptions(),
+      fetchRoutes,
     };
   }
 
@@ -471,13 +476,16 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       committedEvents.some(
         (event) =>
           event.type === "events.iterate.com/itx/resumed" ||
+          event.type === "events.iterate.com/itx/rewrite-rule-configured" ||
+          event.type === "events.iterate.com/itx/fetch-route-configured" ||
           (event.type === "events.iterate.com/itx/subscription-configured" &&
-            (event.payload as { target?: unknown } | undefined)?.target === null),
+            (!event.ephemeral ||
+              (event.payload as { target?: unknown } | undefined)?.target === null)),
       );
     if (!mayHaveLostARow) return;
     queueMicrotask(() => {
-      const ended = this.#rpcStubs.endSubscriptionPagersNotNamed(
-        new Set(rpcStubKeysNamed(this.#rowsForRpcStubCensus())),
+      const ended = this.#rpcStubs.endSubscriptionPagersNotNamed(() =>
+        rpcStubKeysNamed(this.#rowsForRpcStubCensus()),
       );
       if (ended.length > 0)
         console.info({ event: "context.live-subscriptions-ended-with-no-row", ended });
@@ -621,7 +629,15 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       for (const event of events) {
         if (event.type !== "events.iterate.com/itx/rewrite-rule-configured") continue;
         const { match } = event.payload as { match: ItxExpressionInput };
-        this.#rpcStubs.endUnboundRegistration(canonicalItxExpressionPrefix(match));
+        const key = canonicalItxExpressionPrefix(match);
+        this.#rpcStubs.endUnboundRegistration(key);
+        // A later explicit unset, even of an already absent row, retires
+        // permission to renew. A present rewrite blocks renewal itself.
+        if (!this.#stream.coreReducedState.itxExpressionRewriteRules[key]) {
+          const record = `rpc-stub-unset:${key}`;
+          const unset = this.ctx.storage.kv.get<UnsetByClose>(record);
+          if (unset?.lost) this.ctx.storage.kv.put(record, { ...unset, lost: undefined });
+        }
       }
       this.#unsetWhatNamesDeadRpcStubs(events, wake);
       this.#endLiveSubscriptionsWithNoRow(events, wake);
@@ -1919,16 +1935,19 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       expression.length !== 3 ||
       root !== "facets" ||
       !Array.isArray(get) ||
-      get.length !== 2 ||
-      !leftToTheBuiltIn(
-        Object.values(this.#stream.coreReducedState.itxExpressionRewriteRules),
-        expression,
-        this.#implicitRoots,
-      )
+      get.length !== 2
     )
       return undefined;
+    const { snapshotVersion, itxExpressionRewriteRules } = this.#stream.coreReducedState;
+    if (!leftToTheBuiltIn(Object.values(itxExpressionRewriteRules), expression, this.#implicitRoots))
+      return undefined;
     const line = await this.#facetHost.lendLine(result, path);
-    return line ? { line: line as FacetLineLease["line"], ttlMs: this.#leaseRules() } : undefined;
+    if (!line) return undefined;
+    if (this.#stream.coreReducedState.snapshotVersion !== snapshotVersion) {
+      releaseRpcSessions([line]);
+      return undefined;
+    }
+    return { line: line as FacetLineLease["line"], ttlMs: this.#leaseRules() };
   }
 
   #entryOwed: ReturnType<typeof setTimeout> | undefined;
