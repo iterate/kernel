@@ -72,11 +72,45 @@ export const TARGET_FAILURE_CODES: ReadonlySet<string> = new Set([
 
 type PendingPush = {
   queuedAt: number;
-  events: StreamEvent[];
+  // Evicted prefix slots before start are cleared and compacted lazily, then made dense on detach.
+  events: (StreamEvent | undefined)[];
+  eventChars: number[];
+  start: number;
+  order: number;
   range: ScannedRange;
-  chars?: number;
+  chars: number;
   droppedEvents: number;
 };
+
+type PendingTarget = { pending: PendingPush; events: StreamEvent[]; next: number };
+
+const canDropPending = (pending: PendingPush): boolean =>
+  pending.events.length - pending.start > 1;
+
+// Find the earliest eligible queue with the largest char count in record order.
+// When maxBound is known, resume from firstAtMax and rescan only after that tier is exhausted.
+function findLargestPendingIndex(
+  pendingList: PendingPush[],
+  maxBound: number,
+  firstAtMax: number,
+): number {
+  if (maxBound > 0) {
+    for (let i = firstAtMax; i < pendingList.length; i++) {
+      const candidate = pendingList[i]!;
+      if (canDropPending(candidate) && candidate.chars === maxBound) return i;
+    }
+  }
+  let bestIndex = -1;
+  let bestChars = 0;
+  for (let i = 0; i < pendingList.length; i++) {
+    const candidate = pendingList[i]!;
+    if (canDropPending(candidate) && candidate.chars > bestChars) {
+      bestChars = candidate.chars;
+      bestIndex = i;
+    }
+  }
+  return bestIndex;
+}
 
 const serializedChars = (events: StreamEvent[]): number =>
   events.reduce((n, event) => n + JSON.stringify(event).length, 0);
@@ -397,6 +431,7 @@ export class SubscriptionDelivery {
         }
       }
     }
+    const pendingPushes: PendingTarget[] = [];
     for (const [name, row] of this.#allSubscriptionEntries()) {
       if (row.halted) continue;
       const record = this.#deliveryRecordFor(name);
@@ -410,7 +445,25 @@ export class SubscriptionDelivery {
           record.deliveries.clear();
           this.#stream.storage.deleteSubscriptionDeliveries(name);
         }
-        if (events.length === 0) continue;
+        if (events.length === 0) {
+          // Carry skipped offsets into a pending batch's scanned range without crossing
+          // before the row was configured.
+          const pending = record.pendingPush;
+          if (
+            pending &&
+            pending.events.length > pending.start &&
+            throughOffset > pending.range.through
+          ) {
+            pending.range.through = throughOffset;
+            record.lastDeliveredThroughOffset = throughOffset;
+          } else if (
+            record.lastDeliveredThroughOffset === undefined &&
+            afterOffset >= row.configuredAtOffset
+          ) {
+            record.lastDeliveredThroughOffset = afterOffset;
+          }
+          continue;
+        }
         const after = record.lastDeliveredThroughOffset ?? afterOffset;
         record.lastDeliveredThroughOffset = throughOffset;
         const range = { after, through: throughOffset };
@@ -426,7 +479,7 @@ export class SubscriptionDelivery {
           this.#oweFacetCatchUp(name, row, events, range);
           record.guardedPush = record.cursor;
         }
-        this.#queuePushBehindInFlightDelivery(name, events, range);
+        pendingPushes.push({ pending: this.#ensurePendingPush(name, range), events, next: 0 });
         continue;
       }
       if (row.ordered === false) {
@@ -455,6 +508,7 @@ export class SubscriptionDelivery {
         reportIssue("subscription-delivery.cursor", error, this.#issueOf(name)),
       );
     }
+    if (pendingPushes.length > 0) this.#enqueuePendingEvents(freshEvents, pendingPushes);
     return mayHaveClaimed;
   }
 
@@ -528,20 +582,16 @@ export class SubscriptionDelivery {
       const record = this.#deliveryRecordFor(name);
       const through = Math.max(record.lastDeliveredThroughOffset ?? head, head);
       record.lastDeliveredThroughOffset = through;
-      this.#queuePushBehindInFlightDelivery(name, [], { after: through, through });
+      this.#ensurePendingPush(name, { after: through, through });
     }
   }
 
-  // Callers hand over a fresh per-subscriber array, detached before delivery begins.
-  #queuePushBehindInFlightDelivery(name: string, events: StreamEvent[], range: ScannedRange): void {
+  #ensurePendingPush(name: string, range: ScannedRange): PendingPush {
     const record = this.#deliveryRecordFor(name);
     const pending = record.pendingPush;
     if (pending) {
-      pending.chars = (pending.chars ?? serializedChars(pending.events)) + serializedChars(events);
-      for (const event of events) pending.events.push(event);
       pending.range.through = range.through;
-      this.#dropPendingEventsOverTotalBudget();
-      return;
+      return pending;
     }
     // A coalesced batch measures the first enqueue, including an empty wake.
     const queuedAt = Date.now();
@@ -552,7 +602,17 @@ export class SubscriptionDelivery {
     // claiming the alarm moves its deadline forward.
     const due = owed?.facetCatchUpOwed && owed !== record.guardedPush &&
       owed.attempt < DELIVERY_MAX_ATTEMPTS && (owed.nextAttemptAtMs ?? 0) <= queuedAt;
-    record.pendingPush = { queuedAt, events, range, droppedEvents: 0 };
+    const created: PendingPush = {
+      queuedAt,
+      events: [],
+      eventChars: [],
+      start: 0,
+      order: 0,
+      range,
+      chars: 0,
+      droppedEvents: 0,
+    };
+    record.pendingPush = created;
     record.deliveryChain = record.deliveryChain
       .then(async () => {
         const current = this.#deliveryRecordByName.get(name);
@@ -561,12 +621,18 @@ export class SubscriptionDelivery {
         current.pendingPush = undefined;
         const row = this.#subscription(name);
         if (!push || !row || row.halted) return;
+        if (push.start > 0) {
+          push.events = push.events.slice(push.start);
+          push.start = 0;
+        }
+        push.eventChars.length = 0;
+        const events = push.events as StreamEvent[];
         // An alarm reads durable wakes from the log. Never defer a real
         // input coalesced with the wake, an ephemeral, or a dropped batch.
         if (
           due && current.cursor?.facetCatchUpOwed && push.droppedEvents === 0 &&
           row.target.at(-1) === "processEventBatch" &&
-          push.events.every((event) => !event.ephemeral && isWake(event))
+          events.every((event) => !event.ephemeral && isWake(event))
         ) {
           this.#metrics("subscription.wake_deferred", [
             push.range.through, owed.confirmedOffset, owed.facetProgressThrough ?? -1, owed.attempt,
@@ -585,7 +651,7 @@ export class SubscriptionDelivery {
           });
         current.pushing = true;
         try {
-          await this.#pushEventBatch(name, row, push);
+          await this.#pushEventBatch(name, row, events, push);
         } finally {
           current.pushing = false;
           if (current.cursor?.facetCatchUpOwed && !current.pendingPush &&
@@ -595,31 +661,75 @@ export class SubscriptionDelivery {
         }
       })
       .catch(() => undefined);
+    return created;
+  }
+
+  // Append incoming events in source order so budget trims stay independent of commit grouping.
+  #enqueuePendingEvents(freshEvents: StreamEvent[], targets: PendingTarget[]): void {
+    const pendingList: PendingPush[] = [];
+    let totalChars = 0;
+    for (const { pendingPush } of this.#deliveryRecordByName.values()) {
+      if (!pendingPush) continue;
+      pendingPush.order = pendingList.length;
+      pendingList.push(pendingPush);
+      totalChars += pendingPush.chars;
+    }
+    // Upper bound on eligible queue chars (-1 until first overflow, 0 when none are eligible).
+    let maxBound = -1;
+    let firstAtMax = 0;
+    for (const event of freshEvents) {
+      let chars: number | undefined;
+      for (const target of targets) {
+        if (target.events[target.next] !== event) continue;
+        target.next++;
+        chars ??= JSON.stringify(event).length;
+        const { pending } = target;
+        pending.events.push(event);
+        pending.eventChars.push(chars);
+        pending.chars += chars;
+        totalChars += chars;
+        if (maxBound >= 0 && canDropPending(pending)) {
+          if (pending.chars > maxBound) {
+            maxBound = pending.chars;
+            firstAtMax = pending.order;
+          } else if (pending.chars === maxBound && pending.order < firstAtMax) {
+            firstAtMax = pending.order;
+          }
+        }
+        while (totalChars > PENDING_PUSHES_TOTAL_BUDGET_CHARS && maxBound !== 0) {
+          const victimIndex = findLargestPendingIndex(pendingList, maxBound, firstAtMax);
+          if (victimIndex < 0) {
+            maxBound = 0;
+            break;
+          }
+          const victim = pendingList[victimIndex]!;
+          maxBound = victim.chars;
+          this.#dropOldestPendingEvents(
+            victim,
+            victim.chars - (totalChars - PENDING_PUSHES_TOTAL_BUDGET_CHARS),
+          );
+          totalChars -= maxBound - victim.chars;
+          firstAtMax = victimIndex + 1;
+        }
+      }
+    }
   }
 
   #dropOldestPendingEvents(pending: PendingPush, keepUnderChars: number): void {
-    let dropCount = 0;
-    while (pending.chars! > keepUnderChars && dropCount < pending.events.length - 1)
-      pending.chars! -= JSON.stringify(pending.events[dropCount++]).length;
-    if (dropCount === 0) return;
-    pending.range.after = pending.events[dropCount - 1].offset;
-    pending.events = pending.events.slice(dropCount);
-    pending.droppedEvents += dropCount;
-  }
-
-  #dropPendingEventsOverTotalBudget(): void {
-    for (;;) {
-      let total = 0;
-      let largest: PendingPush | undefined;
-      for (const { pendingPush } of this.#deliveryRecordByName.values()) {
-        if (pendingPush?.chars === undefined) continue;
-        total += pendingPush.chars;
-        if (pendingPush.events.length > 1 && (!largest || pendingPush.chars > largest.chars!))
-          largest = pendingPush;
-      }
-      const excess = total - PENDING_PUSHES_TOTAL_BUDGET_CHARS;
-      if (excess <= 0 || !largest) return;
-      this.#dropOldestPendingEvents(largest, largest.chars! - excess);
+    const { events, eventChars } = pending;
+    const lastIndex = events.length - 1;
+    while (pending.chars > keepUnderChars && pending.start < lastIndex) {
+      const index = pending.start++;
+      const event = events[index]!;
+      events[index] = undefined;
+      pending.chars -= eventChars[index]!;
+      pending.range.after = event.offset;
+      pending.droppedEvents++;
+    }
+    if (pending.start > 0 && pending.start * 2 >= events.length) {
+      pending.events = events.slice(pending.start);
+      pending.eventChars = eventChars.slice(pending.start);
+      pending.start = 0;
     }
   }
 
@@ -786,15 +896,19 @@ export class SubscriptionDelivery {
     else this.#stream.storage.writeSubscriptionCursor(name, stored);
   }
 
-  async #pushEventBatch(name: string, row: Subscription, push: PendingPush): Promise<void> {
-    const { events, range, queuedAt, droppedEvents } = push;
+  async #pushEventBatch(
+    name: string,
+    row: Subscription,
+    events: StreamEvent[],
+    push: PendingPush,
+  ): Promise<void> {
+    const { range, queuedAt, droppedEvents, chars } = push;
     const started = Date.now();
     try {
       if (!this.#isStillTheRow(name, row)) return;
       const { head, call } = await this.#evaluateTargetHeadForRow(name, row);
       if (!this.#isStillTheRow(name, row)) return;
       if (head instanceof RpcStubHandle) {
-        const chars = push.chars ?? serializedChars(events);
         if (!this.#deliveryCharsInFlight.tryTake(chars)) {
           console.warn({
             event: "delivery.push.dropped",
@@ -823,7 +937,6 @@ export class SubscriptionDelivery {
         return;
       }
       try {
-        const chars = push.chars ?? serializedChars(events);
         const ready = Date.now();
         await this.#deliveryCharsInFlight.acquire(chars);
         const called = Date.now();
@@ -939,7 +1052,7 @@ export class SubscriptionDelivery {
     if (!record?.cursor?.facetCatchUpOwed || !this.#isStillTheRow(name, row)) return;
     // The outstanding alarm covers all matching commits through the latest
     // push. An earlier push or catch-up must not acknowledge a queued batch.
-    if (record.pendingPush?.events.some((event) => !event.ephemeral)) return;
+    if (record.pendingPush?.events.some((event) => !!event && !event.ephemeral)) return;
     record.guardedPush = undefined;
     record.cursor = undefined;
     this.#stream.storage.deleteSubscriptionCursor(name);
