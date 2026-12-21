@@ -550,15 +550,14 @@ export class RpcStubDirectory {
         });
       }
     }
+    const isSubscription = rpcStubKey.startsWith("subscription:");
+    const noLiveRow = `live subscription ${JSON.stringify(rpcStubKey)} has no row`;
     // Subscription pagers without inline events attach to a pre-appended row (inline events append their own).
     let liveSubscription: RpcStubLiveSubscription | undefined;
-    if (rpcStubKey.startsWith("subscription:") && appendEvents.length === 0) {
+    if (isSubscription && appendEvents.length === 0) {
       liveSubscription = this.#liveSubscriptionFor(rpcStubKey);
       if (!liveSubscription)
-        return Response.json(
-          { code: "FORBIDDEN", message: `live subscription ${JSON.stringify(rpcStubKey)} has no row` },
-          { status: 409 },
-        );
+        return Response.json({ code: "FORBIDDEN", message: noLiveRow }, { status: 409 });
     }
     const hadPager = current !== undefined;
     const headOffset = this.#headOffset?.();
@@ -579,6 +578,7 @@ export class RpcStubDirectory {
         presentation,
       });
       liveSubscription ??= this.#liveSubscriptionFor(rpcStubKey);
+      if (isSubscription && !liveSubscription) throw codedError("FORBIDDEN", noLiveRow);
       // The live subscription rides the hibernatable socket (zero SQLite writes), so a pager whose
       // row cannot be stored there is refused before it takes anything over.
       if (liveSubscription)

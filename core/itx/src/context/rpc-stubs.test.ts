@@ -29,7 +29,10 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function directory(receipt = Promise.resolve(true)) {
+function directory(
+  receipt = Promise.resolve(true),
+  onAppend?: (events: Parameters<typeof appendAtAttach>[0]["events"], redial: boolean) => void,
+) {
   const faults = { liveSubscription: false };
   // Node has no hibernatable sockets or status 101 response.
   vi.stubGlobal("WebSocketPair", class {
@@ -109,7 +112,8 @@ function directory(receipt = Promise.resolve(true)) {
     },
     appendEvents: (events, lend) => {
       const { rpcStubKey, registration, redial, kind, lenderStamp } = lend;
-      if (events.some(e => e.type === "events.iterate.com/itx/subscription-configured")) removed.delete(rpcStubKey);
+      if (onAppend) onAppend(events, redial);
+      else if (events.some(e => e.type === "events.iterate.com/itx/subscription-configured")) removed.delete(rpcStubKey);
       if (!isRegisteredLend(lend)) return;
       attaches.push(`${redial ? "redial" : "provide"} ${rpcStubKey}`);
       if (redial) return;
@@ -941,6 +945,33 @@ test("subscription pagers without inline events require a live row", async () =>
   close(pagers.at(-1)!, 1006);
   await attach(key, true);
   expect(rpcStubs.liveSubscriptions().map(s => s.name)).toEqual(["feed"]);
+});
+
+test("inline subscription redial fails closed when a durable subscription owns the name", () => {
+  const durable: Parameters<typeof appendAtAttach>[0]["rows"]["subscriptions"] = {};
+  const { rpcStubs, upgrade, pagers, presence, unsets, removed } = directory(undefined, (events, redial) =>
+    appendAtAttach({
+      events, redial,
+      rows: { itxExpressionRewriteRules: {}, subscriptions: durable, fetchRoutes: {} },
+      liveSubscriptions: new Map(),
+      record: { read: () => undefined, end: () => {} },
+      append: () => void removed.delete(feedKey),
+    }),
+  );
+  const first = crypto.randomUUID();
+  expect(upgrade(feedKey, false, first, { appendEvents: [feedConfigured] })).toHaveProperty("status", 101);
+  const original = pagers[0]!;
+  const dispose = vi.fn();
+  rpcStubs.lendRpcStub({ rpcStubKey: feedKey, registration: first, stub: { invoke: vi.fn(), [Symbol.dispose]: dispose } as never });
+  durable.feed = { target: ["itx", "durable"], configuredAtOffset: 5 };
+  removed.add(feedKey);
+  const reply = upgrade(feedKey, true, first, { appendEvents: [feedConfigured] });
+  expect(reply).toHaveProperty("status", 409);
+  expect("headers" in reply && reply.headers.get(RPC_STUB_END_HEADER)).toBeNull();
+  rpcStubs.rpcStubPagerClosed(pagers[1]!, 1006);
+  expect(pagers.filter(ws => ws.readyState === WebSocket.OPEN)).toEqual([original]);
+  expect([rpcStubs.hasBorrowedRpcStubs(), dispose.mock.calls.length]).toEqual([true, 0]);
+  expect([presence, unsets, durable.feed.target]).toEqual([[`attached ${feedKey}`], [], ["itx", "durable"]]);
 });
 
 test.each(["inline", "pre-appended"])("a subscription pager whose live row cannot be stored is refused, first or replacing (%s)", path => {

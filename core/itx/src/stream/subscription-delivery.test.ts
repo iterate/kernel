@@ -405,6 +405,28 @@ test("a delayed durable unsubscribe leaves a replacement live callback attached"
   expect(live.delivery.liveSubscriptions().get("feed")?.configuredAtOffset).toBe(12);
 });
 
+test("ephemeral live callback events cannot shadow a durable row or drop its delivery record", async () => {
+  const { start, stored } = restartFixture();
+  const live = start();
+  const began = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  live.push.mockImplementationOnce(() => { began.resolve(); return finish.promise; });
+  live.send(13);
+  await began.promise;
+  const saved = stored.get("test");
+  live.delivery.onCommit([{
+    ...unsubscribe(14, 14), ephemeral: true,
+    payload: { name: "test", target: ["itx", "builtins", "rpcStubs", ["get", "subscription:test"]] },
+  }], 13, 14);
+  expect(live.delivery.liveSubscriptions().has("test")).toBe(false);
+  expect(live.delivery.cursor("test")).toEqual(saved);
+  live.delivery.onCommit([{ ...unsubscribe(15, 14), ephemeral: true }], 14, 15);
+  expect(live.delivery.cursor("test")).toEqual(saved);
+  finish.resolve();
+  await live.done();
+  expect(stored.size).toBe(0);
+});
+
 test("a stale unsubscribe is observable without starting a second catch-up", async () => {
   const { start, row } = restartFixture();
   row.configuredAtOffset = 12;

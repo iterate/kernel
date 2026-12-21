@@ -352,6 +352,7 @@ export class SubscriptionDelivery {
           };
           const name = payload.name;
           if (event.ephemeral) {
+            if (Object.hasOwn(rows, name)) break;
             if (payload.target === null) {
               const existing = this.#liveSubscriptions.get(name);
               if (
