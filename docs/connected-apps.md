@@ -66,7 +66,17 @@ different target, follow that choice. Ask when the target is ambiguous.
 
 Use `using views = await app.views()` and match the exact document `id`.
 Keep the result in scope while using a document. Disposing it releases
-references for the other entries too.
+references for the other entries too. Web and iOS return `OpenView` rows
+(`id`, `context`, optional `view`, `viewOffset` or `url`, `visible`,
+`selected`, `document`), where web includes signed-in named views and chat
+inline HTML views from `view/set` events alongside connected websites.
+`viewOffset` is the source event offset in `context` (absent on website
+URLs), while `id` identifies that open copy and changes on reload or
+replacement. Identical `context` and `viewOffset` can be open twice, so
+prefer exact `id`, verify `context` and `viewOffset` (or `view` / `url`)
+and avoid acting on ambiguity. Chrome rows instead carry `{id, tabId, url?,
+active, document}` with no `context` or `viewOffset`. Guest views, plain
+SDK-free frames and `resolveHtml` installed screens stay private.
 Reacquire after navigation. A web tab can reuse its app address on reload
 through session storage. Chrome’s numeric `tabId` persists across visits.
 Neither identifies the replacement document.
@@ -108,12 +118,14 @@ replacement or disconnect, while `read`, `screenshot`, `driver` and `tools` are
 one-shots.
 
 `doc.run` returns the exact Cap’n Web value, including `undefined`, a function
-or another live reference. Returned values belong to the caller independently
-of the attachment and stay usable after return or `doc.stop(id)` until disposed
-or the visit ends. RPC arguments are borrowed for one call. Take `callback.dup()`
-to keep one past return and return a duplicate when keeping the original stub.
-A site’s Content Security Policy can block module imports, and an ordinary
-cross-origin iframe offers no document access.
+or another live reference. Returned values belong to the agent who called
+`doc.run`, staying usable after return or `doc.stop(id)` until disposed or
+the visit ends (while HTML scripts and the Tools menu own disposable results
+through `ownResult()` and dispose them with the attachment). RPC arguments
+are borrowed for one call. Take `callback.dup()` to keep one past return and
+return a duplicate when keeping the original stub. A site’s Content Security
+Policy can block module imports, and an ordinary cross-origin iframe offers
+no document access.
 
 For HTML views (`events.iterate.com/view/set`), `<script type="iterate/program">`,
 `viewGrantEvents` authorization, program-scoped `env.watch`, `resolveHtml` and
