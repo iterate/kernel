@@ -32,7 +32,7 @@ export default {
       const tab = new class extends RpcTarget {
         views() {
           return [{ id: name, document: new class extends RpcTarget {
-            run() { return name; }
+            read() { return { address: "/" + name, text: name, fields: {} }; }
           } }];
         }
       };
@@ -53,10 +53,10 @@ export default {
         await new Promise(resolve => setTimeout(resolve, 20));
       }
     }
-    async function run(name) {
+    async function read(name) {
       const [view] = await reader.invoke(["itx", "web", name, ["views"]]);
       using doc = view.document;
-      return await doc.run();
+      return (await doc.read()).text;
     }
     async function history(name) {
       const room = reader.cd("/gadgets/live/web." + name);
@@ -72,10 +72,10 @@ export default {
     const first = await lend(a, "tabA");
     const second = await lend(b, "tabB");
     const opened = await catalogue(true, true);
-    const answerA = await run("tabA");
+    const answerA = await read("tabA");
     first[Symbol.dispose]();
     const remaining = await catalogue(false, true);
-    const answerB = await run("tabB");
+    const answerB = await read("tabB");
     using removal = await a.provide("itx.web.tabB", null);
     if (await second.lendEnded() !== "revoked") throw Error("expected live revocation");
     second[Symbol.dispose]();

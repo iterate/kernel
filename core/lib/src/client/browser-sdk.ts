@@ -515,52 +515,15 @@ export async function signOut(opts: Pick<EnsureTokenOptions, "controlPlaneOrigin
   return { ok: true };
 }
 
-export function createPageActor() {
-  const provided = new Map<string, unknown>();
-  const watchers = new Set<(names: string[]) => void>();
-  const waiters = new Map<string, Set<(target: unknown) => void>>();
-  const names = () => [...provided.keys()];
-
-  class PageActor extends RpcTarget {
-    itxLivenessProbe() { return true; }
-    capabilities() { return names(); }
-    get(name: string) { return provided.get(name) ?? null; }
-    when(name: string): Promise<unknown> {
-      if (provided.has(name)) return Promise.resolve(provided.get(name));
-      return new Promise((resolve) => {
-        let set = waiters.get(name);
-        if (!set) waiters.set(name, (set = new Set()));
-        set.add(resolve);
-      });
-    }
-    watch(onChange: (names: string[]) => void) {
-      watchers.add(onChange);
-      try { onChange(names()); } catch {}
-      return { dispose: () => { watchers.delete(onChange); } };
-    }
-  }
-
-  return {
-    actor: new PageActor(),
-    provide<T>(name: string, target: T): T {
-      provided.set(name, target);
-      const pending = waiters.get(name);
-      if (pending) {
-        waiters.delete(name);
-        for (const resolve of pending) { try { resolve(target); } catch {} }
-      }
-      const list = names();
-      for (const fn of watchers) { try { fn(list); } catch {} }
-      return target;
-    },
-  };
+class ApiPeer extends RpcTarget {
+  itxLivenessProbe() { return true; }
 }
 
 function installGlobalIterateFacade() {
   const g = globalThis as unknown as AnyRecord;
   if (g.iterate) return g.iterate;
 
-  const { actor, provide } = createPageActor();
+  const actor = new ApiPeer();
   const connectionWatchers = new Set<(snap: ConnectionSnapshot) => void>();
   let activeController: ReconnectingRpcController | null = null;
   let activeCaps: { mind: unknown; session: ReconnectingRpcController } | null = null;
@@ -670,7 +633,7 @@ function installGlobalIterateFacade() {
       }
       return connectPromise;
     },
-    ensureApiToken, signIn, getToken, user: getUser, handleCallback: handleOAuthCallback, guest, browserId: getBrowserId, provide,
+    ensureApiToken, signIn, getToken, user: getUser, handleCallback: handleOAuthCallback, guest, browserId: getBrowserId,
     async signOut(opts?: Pick<EnsureTokenOptions, "controlPlaneOrigin" | "resource" | "storage" | "flowStorage" | "fetchImpl">) {
       disconnect();
       const cp = (opts?.controlPlaneOrigin || sdkOrigin || "").replace(/\/+$/, "");
