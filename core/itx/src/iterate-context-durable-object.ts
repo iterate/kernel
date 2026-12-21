@@ -1932,16 +1932,19 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       expression.length !== 3 ||
       root !== "facets" ||
       !Array.isArray(get) ||
-      get.length !== 2 ||
-      !leftToTheBuiltIn(
-        Object.values(this.#stream.coreReducedState.itxExpressionRewriteRules),
-        expression,
-        this.#implicitRoots,
-      )
+      get.length !== 2
     )
       return undefined;
+    const { snapshotVersion, itxExpressionRewriteRules } = this.#stream.coreReducedState;
+    if (!leftToTheBuiltIn(Object.values(itxExpressionRewriteRules), expression, this.#implicitRoots))
+      return undefined;
     const line = await this.#facetHost.lendLine(result, path);
-    return line ? { line: line as FacetLineLease["line"], ttlMs: this.#leaseRules() } : undefined;
+    if (!line) return undefined;
+    if (this.#stream.coreReducedState.snapshotVersion !== snapshotVersion) {
+      releaseRpcSessions([line]);
+      return undefined;
+    }
+    return { line: line as FacetLineLease["line"], ttlMs: this.#leaseRules() };
   }
 
   #entryOwed: ReturnType<typeof setTimeout> | undefined;
