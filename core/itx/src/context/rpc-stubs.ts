@@ -335,12 +335,7 @@ export class RpcStubDirectory {
 
   readonly #rpcStubPagesInFlight = new Map<
     string,
-    {
-      resolve(): void;
-      reject(e: Error): void;
-      timer: ReturnType<typeof setTimeout>;
-      arrived: Promise<void>;
-    }
+    PromiseWithResolvers<void> & { timer: ReturnType<typeof setTimeout> }
   >();
   // workerd may deliver both webSocketError and webSocketClose for one drop
   readonly #closedRpcStubPagerSockets = new WeakSet<WebSocket>();
@@ -431,12 +426,7 @@ export class RpcStubDirectory {
     for (const ws of sockets) {
       const record = this.#rpcStubPagerRecord(ws);
       if (record.rpcStubKey !== key || record.registration !== owner.pager) continue;
-      this.#closedRpcStubPagerSockets.add(ws);
-      try {
-        ws.close(1000, reason);
-      } catch {
-        // already closing
-      }
+      this.#retirePager(ws, 1000, reason);
       if (!this.#rpcStubPagerFor(key)) this.#onPresence("detached", key);
     }
     // The new rule may name the same key with a different grant. Never unset it.
@@ -496,8 +486,10 @@ export class RpcStubDirectory {
     if (signal?.aborted) throw codedError("RPC_STUB_OFFLINE", "Registration ended");
     const itxExpressionSteps = fetchStepsForLoadedCode(steps, caller);
     let borrowed = this.#borrowedRpcStubs.get(rpcStubKey);
-    if (!borrowed && this.#rpcStubPagerFor(rpcStubKey))
-      borrowed = await this.#pageRpcStub(rpcStubKey);
+    if (!borrowed) {
+      const pager = this.#rpcStubPagerFor(rpcStubKey);
+      if (pager) borrowed = await this.#pageRpcStub(rpcStubKey, pager);
+    }
     if (!borrowed || signal?.aborted)
       throw codedError("RPC_STUB_OFFLINE", `rpc stub ${JSON.stringify(rpcStubKey)} is offline`);
     try {
@@ -616,12 +608,7 @@ export class RpcStubDirectory {
           throw codedError("INVALID_INPUT", "live subscription could not be stored on its pager");
         }
     } catch (error) {
-      this.#closedRpcStubPagerSockets.add(pair[1]); // its close must not report a presence it never had
-      try {
-        pair[1].close(1011, "attach refused");
-      } catch {
-        // already closing
-      }
+      this.#retirePager(pair[1], 1011, "attach refused"); // its close must not report a presence it never had
       const code = errorCode(error);
       return Response.json(
         { code: code || null, message: error instanceof Error ? error.message : String(error) },
@@ -641,7 +628,7 @@ export class RpcStubDirectory {
         !this.#closedRpcStubPagerSockets.has(ws) &&
         this.#rpcStubPagerRecord(ws).rpcStubKey === rpcStubKey
       )
-        this.#dropReplacedRpcStubPager(ws);
+        this.#retirePager(ws, 1000, "replaced");
     if (this.#rpcStubPagesInFlight.has(rpcStubKey)) pair[1].send(JSON.stringify({ type: "page" }));
     if (!hadPager) this.#onPresence("attached", rpcStubKey);
     const receiptId = registered && !receipt && this.#registrationFor(rpcStubKey)?.registration;
@@ -728,10 +715,10 @@ export class RpcStubDirectory {
     this.#heldForRedial.set(rpcStubKey, { timer, liveSubscription });
   }
 
-  #dropReplacedRpcStubPager(ws: WebSocket): void {
-    this.#closedRpcStubPagerSockets.add(ws); // its late close event must not touch the key again
+  #retirePager(ws: WebSocket, code: number, reason: string): void {
+    this.#closedRpcStubPagerSockets.add(ws); // exclude from close-event handling before any close
     try {
-      ws.close(1000, "replaced");
+      ws.close(code, reason);
     } catch {
       // already closing
     }
@@ -743,12 +730,7 @@ export class RpcStubDirectory {
       const { rpcStubKey } = this.#rpcStubPagerRecord(ws);
       if (!rpcStubKey.startsWith("subscription:") || named.has(rpcStubKey)) continue;
       ended.push(rpcStubKey);
-      this.#closedRpcStubPagerSockets.add(ws); // the key is told of here, not at its close event
-      try {
-        ws.close(1000, "closed");
-      } catch {
-        // already closing
-      }
+      this.#retirePager(ws, 1000, "closed"); // the key is told of here, not at its close event
       this.#returnRpcStubAndFailItsPage(rpcStubKey);
       this.#onPresence("detached", rpcStubKey);
     }
@@ -794,15 +776,10 @@ export class RpcStubDirectory {
     return ws.deserializeAttachment() as RpcStubPagerRecord;
   }
 
-  async #pageRpcStub(rpcStubKey: string): Promise<BorrowedRpcStub> {
+  async #pageRpcStub(rpcStubKey: string, ws: WebSocket): Promise<BorrowedRpcStub> {
     let page = this.#rpcStubPagesInFlight.get(rpcStubKey);
     if (!page) {
-      let resolve!: () => void;
-      let reject!: (e: Error) => void;
-      const arrived = new Promise<void>((res, rej) => {
-        resolve = res;
-        reject = rej;
-      });
+      const { promise, resolve, reject } = Promise.withResolvers<void>();
       const timer = setTimeout(() => {
         if (!this.#rpcStubPagesInFlight.delete(rpcStubKey)) return;
         console.warn({
@@ -817,16 +794,15 @@ export class RpcStubDirectory {
           codedError("RPC_STUB_OFFLINE", `rpc stub ${JSON.stringify(rpcStubKey)}: page timed out`),
         );
       }, RPC_STUB_PAGE_TIMEOUT_MS);
-      page = { resolve, reject, timer, arrived };
+      page = { promise, resolve, reject, timer };
       this.#rpcStubPagesInFlight.set(rpcStubKey, page);
-      const ws = this.#rpcStubPagerFor(rpcStubKey)!;
       try {
         ws.send(JSON.stringify({ type: "page" }));
       } catch {
         ws.close(1011, "page send failed");
       }
     }
-    await page.arrived;
+    await page.promise;
     const borrowed = this.#borrowedRpcStubs.get(rpcStubKey);
     if (!borrowed)
       throw codedError(
