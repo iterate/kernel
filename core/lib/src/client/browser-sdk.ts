@@ -523,12 +523,11 @@ function installGlobalIterateFacade() {
   const g = globalThis as unknown as AnyRecord;
   if (g.iterate) return g.iterate;
 
-  const actor = new ApiPeer();
   const connectionWatchers = new Set<(snap: ConnectionSnapshot) => void>();
   let activeController: ReconnectingRpcController | null = null;
   let activeCaps: { mind: unknown; session: ReconnectingRpcController } | null = null;
   let stopWatch: (() => void) | null = null;
-  type Connected = Promise<{ caps: AnyRecord; actor: typeof actor; controller: ReconnectingRpcController }>;
+  type Connected = Promise<{ caps: AnyRecord; controller: ReconnectingRpcController }>;
   let connectPromise: Connected | null = null;
   let connectGen = 0;
   // the connection that `anonymousSession` opened and whose it is (mind and browser id), and its calls' queue
@@ -566,11 +565,11 @@ function installGlobalIterateFacade() {
     });
 
     let lastUsedToken = await resolveToken(), reauthAttempted = false;
-    if (myGen !== connectGen) return connectPromise ?? { caps: activeCaps || {}, actor, controller: activeController! };
+    if (myGen !== connectGen) return connectPromise ?? { caps: activeCaps || {}, controller: activeController! };
 
     const controller = createReconnectingRpcSession({
       url: wsUrl,
-      localMain: actor,
+      localMain: new ApiPeer(),
       WebSocketImpl: opts.binaryWrites ? class extends WebSocket {
         constructor(url: string) { super(url, binaryWritesProtocol); }
       } : undefined,
@@ -601,13 +600,13 @@ function installGlobalIterateFacade() {
     });
     if (myGen !== connectGen) {
       try { controller.dispose(); } catch {}
-      return connectPromise ?? { caps: activeCaps || {}, actor, controller: activeController! };
+      return connectPromise ?? { caps: activeCaps || {}, controller: activeController! };
     }
     activeController = controller;
     activeCaps = { mind: controller.itx, session: controller };
     stopWatch = controller.session.watch(notifyWatchers);
     notifyWatchers();
-    return { caps: activeCaps, actor, controller };
+    return { caps: activeCaps, controller };
   }
 
   const facade = {
@@ -615,7 +614,6 @@ function installGlobalIterateFacade() {
     ITX_SESSION, itxSessionOf, RpcTarget, RpcStub, newMessagePortRpcSession,
     get caps() { return activeCaps; },
     get mind() { return activeCaps?.mind ?? null; },
-    get actor() { return actor; },
     get connection(): ConnectionSnapshot { return activeController?.session.get() ?? idle; },
     getState: () => activeController?.getState() ?? null,
     onConnectionChange(fn: (snap: ConnectionSnapshot) => void) {
