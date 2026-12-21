@@ -344,8 +344,12 @@ export class RpcStubDirectory {
   >();
   // workerd may deliver both webSocketError and webSocketClose for one drop
   readonly #closedRpcStubPagerSockets = new WeakSet<WebSocket>();
-  // keys in a drop's grace: held for their lender's re-dial, so a census counts them as there
-  readonly #heldForRedial = new Map<string, ReturnType<typeof setTimeout>>();
+  // keys in a drop's grace: held for their lender's re-dial, so a census counts them as there.
+  // The dropped pager's accepted live row rides along, to stand again if a replacement is refused.
+  readonly #heldForRedial = new Map<
+    string,
+    { timer: ReturnType<typeof setTimeout>; liveSubscription?: RpcStubLiveSubscription }
+  >();
 
   readonly #revokeRegistration: (key: string, reason: "replaced" | "revoked") => void;
   readonly #lostRegistrationFor: (key: string) => LostRegistration | undefined;
@@ -354,6 +358,7 @@ export class RpcStubDirectory {
   readonly #ruleFor: (key: string) => ItxExpressionRewriteRule | undefined;
   readonly #bindings = new Map<string, Set<AbortController>>();
   readonly #liveSubscriptionFor: (rpcStubKey: string) => RpcStubLiveSubscription | undefined;
+  readonly #rejectLiveSubscription: (failed: RpcStubLiveSubscription, previous?: RpcStubLiveSubscription) => void;
   readonly #headOffset?: () => number;
 
   constructor(deps: {
@@ -368,6 +373,9 @@ export class RpcStubDirectory {
     appendEvents: AppendAtPager;
     /** Returns the in-memory live subscription for `rpcStubKey`, stored on the hibernatable socket. */
     liveSubscriptionFor: (rpcStubKey: string) => RpcStubLiveSubscription | undefined;
+    /** Takes back the row `failed`, which no socket could store: the row of the pager that still
+     *  holds the name stands again, and a row with no pager ends. */
+    rejectLiveSubscription: (failed: RpcStubLiveSubscription, previous?: RpcStubLiveSubscription) => void;
     headOffset?: () => number;
   }) {
     this.#ctx = deps.ctx;
@@ -380,6 +388,7 @@ export class RpcStubDirectory {
     this.#ruleFor = deps.ruleFor;
     this.#appendEvents = deps.appendEvents;
     this.#liveSubscriptionFor = deps.liveSubscriptionFor;
+    this.#rejectLiveSubscription = deps.rejectLiveSubscription;
     this.#headOffset = deps.headOffset;
   }
 
@@ -577,9 +586,10 @@ export class RpcStubDirectory {
     const pair = new WebSocketPair();
     this.#ctx.acceptWebSocket(pair[1], [RPC_STUB_PAGER_WEBSOCKET_TAG]);
     const record: RpcStubPagerRecord = { rpcStubKey, registration };
-    pair[1].serializeAttachment(record);
     let receipt: Promise<boolean> | undefined;
     try {
+      // An inline append may inspect this socket: it carries its base record until its row exists.
+      pair[1].serializeAttachment(record);
       receipt = this.#appendEvents(appendEvents, {
         rpcStubKey,
         registration,
@@ -589,6 +599,22 @@ export class RpcStubDirectory {
         kind,
         presentation,
       });
+      liveSubscription ??= this.#liveSubscriptionFor(rpcStubKey);
+      // The live subscription rides the hibernatable socket (zero SQLite writes), so a pager whose
+      // row cannot be stored there is refused before it takes anything over.
+      if (liveSubscription)
+        try {
+          pair[1].serializeAttachment({ ...record, liveSubscription });
+        } catch {
+          // The row of the active socket, or else of a dropped lender's grace, stands again.
+          this.#rejectLiveSubscription(
+            liveSubscription,
+            current
+              ? this.#rpcStubPagerRecord(current).liveSubscription
+              : this.#heldForRedial.get(rpcStubKey)?.liveSubscription,
+          );
+          throw codedError("INVALID_INPUT", "live subscription could not be stored on its pager");
+        }
     } catch (error) {
       this.#closedRpcStubPagerSockets.add(pair[1]); // its close must not report a presence it never had
       try {
@@ -607,19 +633,6 @@ export class RpcStubDirectory {
     if (!redial) this.#endBindings(rpcStubKey);
     this.#returnBorrowedRpcStub(rpcStubKey);
     this.#cancelGrace(rpcStubKey);
-    // Persist the in-memory live subscription on the hibernatable socket so it survives hibernation
-    // with zero SQLite writes.
-    liveSubscription ??= this.#liveSubscriptionFor(rpcStubKey);
-    if (liveSubscription) {
-      try {
-        pair[1].serializeAttachment({
-          rpcStubKey,
-          registration,
-          liveSubscription,
-        } satisfies RpcStubPagerRecord);
-      } catch {
-      }
-    }
     // A socket already closing can still have an undelivered close event.
     // Retire it too, even if the new pager drops before that event arrives.
     for (const ws of this.#ctx.getWebSockets(RPC_STUB_PAGER_WEBSOCKET_TAG))
@@ -668,7 +681,7 @@ export class RpcStubDirectory {
   rpcStubPagerClosed(ws: WebSocket, code: number, reason = ""): void {
     if (this.#closedRpcStubPagerSockets.has(ws)) return;
     this.#closedRpcStubPagerSockets.add(ws);
-    const { rpcStubKey } = this.#rpcStubPagerRecord(ws);
+    const { rpcStubKey, liveSubscription } = this.#rpcStubPagerRecord(ws);
     if (this.#rpcStubPagerFor(rpcStubKey)) return;
     this.#returnRpcStubAndFailItsPage(rpcStubKey);
     this.#onPresence("detached", rpcStubKey);
@@ -679,32 +692,40 @@ export class RpcStubDirectory {
         ? reason : "closed";
       return this.#unsetWhatNamesRpcStub(rpcStubKey, end);
     }
-    this.#unsetUnlessRedialed(rpcStubKey, code === 4000 && reason === "disconnected" ? reason : "lost");
+    this.#unsetUnlessRedialed(
+      rpcStubKey,
+      code === 4000 && reason === "disconnected" ? reason : "lost",
+      liveSubscription,
+    );
   }
 
   /** A key that a row names and no pager holds at a wake or a resume: a deploy took its socket with
    *  no close event, so it is a drop, and its lender has the same grace to re-dial. */
   rpcStubPagerLost(rpcStubKey: string): void {
     this.#onPresence("detached", rpcStubKey);
-    this.#unsetUnlessRedialed(rpcStubKey, "lost");
+    this.#unsetUnlessRedialed(rpcStubKey, "lost", this.#liveSubscriptionFor(rpcStubKey));
   }
 
   #cancelGrace(rpcStubKey: string): void {
-    clearTimeout(this.#heldForRedial.get(rpcStubKey));
+    clearTimeout(this.#heldForRedial.get(rpcStubKey)?.timer);
     this.#heldForRedial.delete(rpcStubKey);
   }
 
-  #unsetUnlessRedialed(rpcStubKey: string, reason: LendEnd): void {
+  #unsetUnlessRedialed(
+    rpcStubKey: string,
+    reason: LendEnd,
+    liveSubscription?: RpcStubLiveSubscription,
+  ): void {
     this.#cancelGrace(rpcStubKey);
     const timer = setTimeout(() => {
-      if (this.#heldForRedial.get(rpcStubKey) !== timer) return;
+      if (this.#heldForRedial.get(rpcStubKey)?.timer !== timer) return;
       this.#heldForRedial.delete(rpcStubKey);
       if (!this.#rpcStubPagerFor(rpcStubKey)) {
         this.#endBindings(rpcStubKey);
         this.#unsetWhatNamesRpcStub(rpcStubKey, reason);
       }
     }, RPC_STUB_PAGER_DROP_GRACE_MS);
-    this.#heldForRedial.set(rpcStubKey, timer);
+    this.#heldForRedial.set(rpcStubKey, { timer, liveSubscription });
   }
 
   #dropReplacedRpcStubPager(ws: WebSocket): void {
@@ -731,6 +752,10 @@ export class RpcStubDirectory {
       this.#returnRpcStubAndFailItsPage(rpcStubKey);
       this.#onPresence("detached", rpcStubKey);
     }
+    // A withdrawn row must not stand again: its grace runs on, with nothing to restore.
+    for (const [rpcStubKey, held] of this.#heldForRedial)
+      if (rpcStubKey.startsWith("subscription:") && !named.has(rpcStubKey))
+        delete held.liveSubscription;
     return ended;
   }
 

@@ -304,6 +304,18 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       const row = this.#subscriptionDelivery.liveSubscriptions().get(name);
       return row ? { name, row } : undefined;
     },
+    rejectLiveSubscription: ({ name, row }, previous) => {
+      // Only the row that was refused: a row that replaced it since is somebody else's.
+      if (this.#subscriptionDelivery.liveSubscriptions().get(name) !== row) return;
+      if (previous) return this.#subscriptionDelivery.restoreLiveSubscriptions([previous]);
+      this.#appendAndRunCommittedEffects([
+        {
+          type: "events.iterate.com/itx/subscription-configured",
+          ephemeral: true,
+          payload: { name, target: null, ifConfiguredAtOffset: row.configuredAtOffset },
+        },
+      ]);
+    },
     headOffset: () => this.#stream.highestDurableOffset(),
     onPresence: (kind, rpcStubKey) => this.#sayRpcStubPresence(kind, rpcStubKey),
     unsetWhatNamesRpcStub: (rpcStubKey, reason) =>

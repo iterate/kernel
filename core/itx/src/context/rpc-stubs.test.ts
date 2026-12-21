@@ -29,6 +29,7 @@ afterEach(() => {
 });
 
 function directory(receipt = Promise.resolve(true)) {
+  const faults = { liveSubscription: false };
   // Node has no hibernatable sockets or status 101 response.
   vi.stubGlobal("WebSocketPair", class {
     0 = Object.assign(new EventTarget(), {
@@ -40,7 +41,12 @@ function directory(receipt = Promise.resolve(true)) {
       readyState: Number(WebSocket.OPEN),
       send: (data: string) => this[0].dispatchEvent(new MessageEvent("message", { data })),
       record: undefined as unknown,
-      serializeAttachment(record: unknown) { this.record = record; },
+      serializeAttachment(record: unknown) {
+        // Only the full record carrying the live row fails, as an unserializable row would.
+        if (faults.liveSubscription && (record as { liveSubscription?: unknown }).liveSubscription)
+          throw new DOMException("attachment could not be serialized", "DataCloneError");
+        this.record = record;
+      },
       deserializeAttachment() { return this.record; },
       close: (code?: number, reason = "") => {
         if (this[1].readyState !== WebSocket.OPEN) return;
@@ -70,7 +76,9 @@ function directory(receipt = Promise.resolve(true)) {
   const attaches: string[] = [];
   const unsets: [string, LendEnd][] = [];
   const presence: string[] = [];
+  const rejected: (string | undefined)[][] = [];
   const rpcStubs = new RpcStubDirectory({
+    rejectLiveSubscription: (failed, previous) => void rejected.push([failed.name, previous?.name]),
     ctx: {
       acceptWebSocket: (socket) => void pagers.push(socket),
       getWebSockets: () => pagers,
@@ -150,7 +158,7 @@ function directory(receipt = Promise.resolve(true)) {
   const pins = { pinCallStarted: vi.fn(), pinCallEnded: vi.fn() };
   const bind = (key: string, id = registrations.get(key)?.registration ?? "") =>
     rpcStubs.bind(key, id, { principal: null }, pins);
-  return { rpcStubs, attach, upgrade, close, attaches, unsets, presence, pagers, registrations, bind, pins, grants, plain, removed };
+  return { rpcStubs, attach, upgrade, close, attaches, unsets, presence, pagers, registrations, bind, pins, grants, plain, removed, faults, rejected };
 }
 
 test("a key lost at a wake keeps its rows when its lender re-dials within the drop's grace", async () => {
@@ -909,9 +917,16 @@ test("a registered relay requires a public receipt before exposing the object", 
   expect(dispose).toHaveBeenCalledOnce();
 });
 
+const feedKey = "subscription:feed";
+const feedConfigured = {
+  type: "events.iterate.com/itx/subscription-configured",
+  ephemeral: true,
+  payload: { name: "feed", target: ["itx", "builtins", "rpcStubs", ["get", feedKey]] },
+};
+
 test("subscription pagers without inline events require a live row", async () => {
   const { rpcStubs, attach, upgrade, close, pagers, presence, removed } = directory();
-  const key = "subscription:feed";
+  const key = feedKey;
   removed.add(key);
   for (const redial of [false, true]) {
     const reply = upgrade(key, redial);
@@ -920,14 +935,66 @@ test("subscription pagers without inline events require a live row", async () =>
   }
   expect(pagers).toEqual([]);
   expect(presence).toEqual([]);
-  const event = {
-    type: "events.iterate.com/itx/subscription-configured",
-    ephemeral: true,
-    payload: { name: "feed", target: ["itx", "builtins", "rpcStubs", ["get", key]] },
-  };
-  expect(upgrade(key, false, undefined, { appendEvents: [event] })).toHaveProperty("status", 101);
+  expect(upgrade(key, false, undefined, { appendEvents: [feedConfigured] })).toHaveProperty("status", 101);
   expect(rpcStubs.liveSubscriptions().map(s => s.name)).toEqual(["feed"]);
   close(pagers.at(-1)!, 1006);
   await attach(key, true);
   expect(rpcStubs.liveSubscriptions().map(s => s.name)).toEqual(["feed"]);
+});
+
+test.each(["inline", "pre-appended"])("a subscription pager whose live row cannot be stored is refused, first or replacing (%s)", path => {
+  const { rpcStubs, upgrade, pagers, presence, unsets, faults, rejected } = directory();
+  const appendEvents = path === "inline" ? [feedConfigured] : [];
+  const open = () => pagers.filter(ws => ws.readyState === WebSocket.OPEN);
+  const refuse = () => {
+    const before = pagers.length;
+    faults.liveSubscription = true;
+    expect(upgrade(feedKey, false, undefined, { appendEvents })).toHaveProperty("status", 409);
+    faults.liveSubscription = false;
+    // The refused socket's close event may still arrive: it never had a presence to end.
+    for (const ws of pagers.slice(before)) rpcStubs.rpcStubPagerClosed(ws, 1006);
+    vi.advanceTimersByTime(RPC_STUB_PAGER_DROP_GRACE_MS);
+  };
+  refuse();
+  expect([open(), presence, rpcStubs.listRpcStubKeys(), rpcStubs.liveSubscriptions()]).toEqual([[], [], [], []]);
+  expect(rejected).toEqual([["feed", undefined]]);
+  const first = crypto.randomUUID();
+  expect(upgrade(feedKey, false, first, { appendEvents })).toHaveProperty("status", 101);
+  const original = pagers.at(-1)!;
+  const dispose = vi.fn();
+  rpcStubs.lendRpcStub({ rpcStubKey: feedKey, registration: first, stub: { invoke: vi.fn(), [Symbol.dispose]: dispose } as never });
+  refuse();
+  expect(open().map(ws => ws === original)).toEqual([true]);
+  expect(rejected).toEqual([["feed", undefined], ["feed", "feed"]]);
+  expect(original.deserializeAttachment()).toMatchObject({ rpcStubKey: feedKey, registration: first, liveSubscription: { name: "feed" } });
+  expect(rpcStubs.hasBorrowedRpcStubs()).toBe(true);
+  expect(dispose).not.toHaveBeenCalled();
+  expect(presence).toEqual([`attached ${feedKey}`]);
+  // The next lend that can store its row replaces the original and retires its stub.
+  expect(upgrade(feedKey, false, undefined, { appendEvents })).toHaveProperty("status", 101);
+  expect(open().map(ws => ws === pagers.at(-1) && ws !== original)).toEqual([true]);
+  expect(dispose).toHaveBeenCalledOnce();
+  expect(rpcStubs.liveSubscriptions().map(s => s.name)).toEqual(["feed"]);
+  expect([presence, unsets]).toEqual([[`attached ${feedKey}`], []]);
+});
+
+test.each(["closed", "lost", "removed"])("a replacement refused in a %s pager's grace restores only a row still held, at the original deadline", state => {
+  const { rpcStubs, upgrade, close, pagers, unsets, faults, rejected, removed } = directory();
+  if (state === "lost") rpcStubs.rpcStubPagerLost(feedKey);
+  else {
+    expect(upgrade(feedKey)).toHaveProperty("status", 101);
+    close(pagers[0]!, 1006);
+  }
+  if (state === "removed") {
+    removed.add(feedKey);
+    expect(rpcStubs.endSubscriptionPagersNotNamed(new Set())).toEqual([]);
+  }
+  vi.advanceTimersByTime(RPC_STUB_PAGER_DROP_GRACE_MS - 1);
+  faults.liveSubscription = true;
+  expect(upgrade(feedKey, false, undefined, { appendEvents: [feedConfigured] })).toHaveProperty("status", 409);
+  faults.liveSubscription = false;
+  expect(rejected).toEqual([["feed", state === "removed" ? undefined : "feed"]]);
+  expect([unsets, rpcStubs.listRpcStubKeys()]).toEqual([[], [feedKey]]);
+  vi.advanceTimersByTime(1);
+  expect(unsets).toEqual([[feedKey, "lost"]]);
 });
