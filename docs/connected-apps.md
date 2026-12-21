@@ -95,46 +95,34 @@ using readHeading = await doc.run({
 return await readHeading()
 ```
 
-`doc.run({source, id}, ...args)` returns the module’s exact Cap’n Web result,
-including `undefined`, a function or another live reference. The ID is
-optional. The return value belongs to the caller independently of the
-attachment. A returned function can call `env.open("Plan")` even after
-`doc.stop(id)` ends the attachment, while the document owns the host
-environment for the visit. RPC arguments are borrowed until the call returns.
-To keep a callback, take `callback.dup()` and release the copy when its owner
-is disposed. To return a shared stub itself while keeping the original, return
-a duplicate. Reading `env.signal` keeps an attachment active. Register
-`env.onCleanup(fn)` for imperative teardown. Repeating an ID
-replaces the running attachment. The caller can use `await doc.stop(id)` and
-the program can call `env.onDone()`. Use `await env.page()` for the driver.
-A website’s Content Security Policy can block module imports. Transport
-limits still apply. An ordinary cross-origin iframe without a cooperating
-page offers no document access.
+A view is HTML. A program is a function `(root, env, ...args)` running on its
+root, where the caller supplies capabilities and chooses lifetime. Every path
+supplies plain `env.signal`, `env.onCleanup(fn)` and `env.onDone()`, plus
+`await env.page()` on documents. Anonymous `doc.run({source}, ...args)` runs
+once and cleans up at return even when `signal` or `onCleanup` is used.
+Temporary persistent programs use `{id: "agent:name", source, capturesInput?}`
+(nonblank name after `agent:`). Named installed programs (`events.iterate.com/program/set`
+and `events.iterate.com/program/cleared`) and interactive built-ins (`pick`,
+`pen`, `grid`, `comment`) persist until `doc.stop(id)`, `env.onDone()`,
+replacement or disconnect, while `read`, `screenshot`, `driver` and `tools` are
+one-shots.
 
-A view is HTML that gives a sandboxed DOM root in inline Chat or a named view.
-Zero or many programs attach to any element as
-`export default function (root, env, ...args)`, with host capabilities on
-`env`. In HTML frames, each `<script type="iterate/program">` attaches
-independently to `document.body`. Stop or rebind aborts `env.signal` and runs
-`env.onCleanup` while leaving the DOM intact. One view grant hashes literal
-HTML and `narrow` via `viewGrantAddress` in `stdlib/contracts/view.js` (`LIVE`
-is one example), separate from program identity. On unnarrowed literal HTML
-views without `metadata.tool`, a signed-in host’s `resolveHtml(metadata, container)`
-mounts only its installed HTML and capabilities, keeping review and consent
-local. Named HTML views stay attachable through the document API. Publish a
-reusable tool as a named `text/javascript` `view/set` with `metadata.tool = true`
-exporting the same default function. See `stdlib/using-views` for a shared
-counter example.
-In an owned context, `await env.origin()` supplies `{surface, fromApp?}` for
-anchored feedback. Append the event with `await env.append({type, payload})`.
-After a person submits feedback successfully, call `env.submitted?.()` to
-record the action. Appending an event alone says nothing about user intent.
-A provider can also supply a Gadgets panel using `panel()` to return
-`{source, device}`. Gadgets calls the module with `(root, env, device)` and
-supplies `env.openContext` to open another view. A local provider can
-supply its function as `start` with a live device. The program owns its DOM,
-renderer and subscriptions. The surrounding card provides a root and keeps
-the device available during synchronous cleanup.
+`doc.run` returns the exact Cap’n Web value, including `undefined`, a function
+or another live reference. Returned values belong to the caller independently
+of the attachment and stay usable after return or `doc.stop(id)` until disposed
+or the visit ends. RPC arguments are borrowed for one call. Take `callback.dup()`
+to keep one past return and return a duplicate when keeping the original stub.
+A site’s Content Security Policy can block module imports, and an ordinary
+cross-origin iframe offers no document access.
+
+For HTML views (`events.iterate.com/view/set`), `<script type="iterate/program">`,
+`viewGrantEvents` authorization, program-scoped `env.watch`, `resolveHtml` and
+installed-program rules, see `stdlib/using-views`. In an owned context,
+`await env.origin()` supplies `{surface, fromApp?}` for anchored feedback
+(`await env.append({type, payload})` followed by `await env.submitted?.()`).
+A Gadgets provider can supply `panel()` returning `{source, device}` (or local
+`start` with a live device). Gadgets calls `(root, env, device)` with
+`env.openContext`, and keeps the device available during synchronous cleanup.
 
 ## Add a program
 
@@ -144,16 +132,16 @@ available and draws on a canvas otherwise. Any installed program on that
 pane can ask for the same drawing object, wait for `finished()`, call
 `stop()` and release it. The iOS host only implements the native operation.
 
-Use a `view/set` event for an installed tool. The bundled JS modules export
-their own declarations alongside their implementations. The runner takes
-the catalogue as input. It handles activation, replacement and cleanup
-without checking a tool’s name. Chrome builds its panel buttons from the
-same declarations it runs. Local review programs receive a draft sink.
-Connecting a tab to a mind gives it the document API, independently of the
-local review panel.
+Use `events.iterate.com/program/set` and `events.iterate.com/program/cleared`
+for an installed program. The bundled JS modules export their own declarations
+alongside their implementations. The runner takes the catalogue as input. It
+handles activation, replacement and cleanup without checking a tool’s name.
+Chrome builds its panel buttons from the same declarations it runs. Local review
+programs receive a draft sink. Connecting a tab to a mind gives it the document
+API, independently of the local review panel.
 
 An attached host offers its environment once per document visit. It sends
-the names, icons and revisions of installed tools to the document. The
+the declarations and revisions of installed programs to the document. The
 document requests the chosen revision when it runs. Editing or removing
 that declaration cancels a pending launch and cleans up a mounted tool.
 Reading the page and getting its driver can start before the catalogue arrives.
