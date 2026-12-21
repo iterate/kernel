@@ -477,7 +477,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         (event) =>
           event.type === "events.iterate.com/itx/resumed" ||
           (event.type === "events.iterate.com/itx/subscription-configured" &&
-            (event.payload as { target?: unknown } | undefined)?.target === null),
+            (!event.ephemeral ||
+              (event.payload as { target?: unknown } | undefined)?.target === null)),
       );
     if (!mayHaveLostARow) return;
     queueMicrotask(() => {
