@@ -26,7 +26,7 @@ document remains open. The catalogue only describes what to look up.
 Keep short-lived work in RPC. For example, a selection tool can install a
 handler in a document, hold a DOM node in a closure and return a callable
 that reads the node. When the person submits a comment, append the comment
-and its anchor to the owning context. Clean up the widget and handler when
+and its anchor to the owning context. Clean up the UI and handler when
 the program stops. A selection by itself needs no event.
 
 ## Find and call an app
@@ -97,32 +97,34 @@ return await readHeading()
 
 `doc.run({source, id}, ...args)` returns the module’s exact Cap’n Web result,
 including `undefined`, a function or another live reference. The ID is
-optional. The document owns the host environment for the visit. A returned
-function can call `env.open("Plan")` even after the UI closes. RPC arguments
-are borrowed until the call returns. To keep a callback, take `callback.dup()`
-and release the copy when its owner is disposed. To return a shared stub
-itself while keeping the original, return a duplicate. Register `env.onCleanup(fn)`
-when a program leaves UI or an event handler mounted. Repeating its ID
-replaces it. The caller can use `await doc.stop(id)`
-and the tool can call `env.onDone()`. Use `await env.page()` for the driver.
+optional. The return value belongs to the caller independently of the
+attachment. A returned function can call `env.open("Plan")` even after
+`doc.stop(id)` ends the attachment, while the document owns the host
+environment for the visit. RPC arguments are borrowed until the call returns.
+To keep a callback, take `callback.dup()` and release the copy when its owner
+is disposed. To return a shared stub itself while keeping the original, return
+a duplicate. Reading `env.signal` keeps an attachment active. Register
+`env.onCleanup(fn)` for imperative teardown. Repeating an ID
+replaces the running attachment. The caller can use `await doc.stop(id)` and
+the program can call `env.onDone()`. Use `await env.page()` for the driver.
 A website’s Content Security Policy can block module imports. Transport
 limits still apply. An ordinary cross-origin iframe without a cooperating
 page offers no document access.
 
-An HTML view becomes a sandboxed DOM in inline Chat or as a named view.
-Inside a bridged frame, an inert `<script type="iterate/widget">` module
-exports `connected({ root, signal, onCleanup, ...caps })` with the HTML
-`Document` as `root` and no implicit RPC exposure of its return value.
-`connected` can stay active on `signal` alone, and stop or rebind aborts
-`signal` and runs `onCleanup` to clean only its own behavior while leaving
-the DOM intact. Program grants hash literal HTML and exact `narrow`, and
-hosts with `metadata.gadget` mount only installed HTML with local review and
-consent kept in the host. Named HTML documents stay attachable through the
-document API. A user-created tool is a named `text/javascript` `view/set`
-with `metadata.tool = true` exporting `default(root, env, ...args)` against
-the mounted root element (such as `document.body`), and it must register
-`env.onCleanup(fn)` to stay active after return so stop cleans only its own
-behavior. See `stdlib/using-views` for the HTML example.
+A view is HTML that gives a sandboxed DOM root in inline Chat or a named view.
+Zero or many programs attach to any element as
+`export default function (root, env, ...args)`, with host capabilities on
+`env`. In HTML frames, each `<script type="iterate/program">` attaches
+independently to `document.body`. Stop or rebind aborts `env.signal` and runs
+`env.onCleanup` while leaving the DOM intact. One view grant hashes literal
+HTML and `narrow` via `viewGrantAddress` in `stdlib/contracts/view.js` (`LIVE`
+is one example), separate from program identity. On unnarrowed literal HTML
+views without `metadata.tool`, a signed-in host’s `resolveHtml(metadata, container)`
+mounts only its installed HTML and capabilities, keeping review and consent
+local. Named HTML views stay attachable through the document API. Publish a
+reusable tool as a named `text/javascript` `view/set` with `metadata.tool = true`
+exporting the same default function. See `stdlib/using-views` for a shared
+counter example.
 In an owned context, `await env.origin()` supplies `{surface, fromApp?}` for
 anchored feedback. Append the event with `await env.append({type, payload})`.
 After a person submits feedback successfully, call `env.submitted?.()` to
