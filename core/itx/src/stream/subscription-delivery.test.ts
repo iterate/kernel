@@ -65,6 +65,15 @@ function setup(pair = false, head = 10) {
     delivery.onCommit([event], offset - 1, offset);
     return JSON.stringify(event).length;
   }
+  function holdNextPush() {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    push.mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+    });
+    return { started: started.promise, release: () => release.resolve() };
+  }
   return {
     delivery,
     metrics,
@@ -72,6 +81,7 @@ function setup(pair = false, head = 10) {
     catchUp,
     eventAt,
     send,
+    holdNextPush,
     row,
     done: () => delivery.deliveriesQueuedFor("test"),
     advance(ms: number) {
@@ -151,40 +161,150 @@ test("coalesced pending pushes keep caller, in-flight and sibling batches isolat
   ]);
 });
 
-test("coalesced budget drops preserve ordering, ranges and reused char count", async () => {
-  const { send, push, done, metrics } = setup();
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  const ready = Promise.withResolvers<void>();
-  const finish = Promise.withResolvers<void>();
-  push.mockImplementationOnce(async () => {
-    ready.resolve();
-    await finish.promise;
-  });
-  let keptFirst = 0;
-  let keptSecond = 0;
-  try {
+test.each(["separate", "grouped"] as const)(
+  "coalesced budget drops preserve ordering, ranges and reused char count (%s)",
+  async (mode) => {
+    const { delivery, eventAt, send, holdNextPush, push, done, metrics } = setup();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const held = holdNextPush();
     send(2);
-    await ready.promise;
-    send(3, "a".repeat(3 * 1024 * 1024));
-    keptFirst = send(4, "b".repeat(3 * 1024 * 1024));
-    keptSecond = send(5, "c".repeat(3 * 1024 * 1024));
-    finish.resolve();
+    await held.started;
+    const large = [3, 4, 5].map((offset, i) => eventAt(offset, "abc"[i]!.repeat(3 * 1024 * 1024)));
+    const keptChars = JSON.stringify(large[1]).length + JSON.stringify(large[2]).length;
+    if (mode === "grouped") delivery.onCommit(large, 2, 5);
+    else for (const event of large) delivery.onCommit([event], event.offset - 1, event.offset);
+    held.release();
     await done();
-  } finally {
-    warn.mockRestore();
-  }
-  expect(push).toHaveBeenCalledTimes(2);
-  const [, events, range] = push.mock.calls[1]!;
-  expect(events.map((e) => e.offset)).toEqual([4, 5]);
-  expect(range).toEqual({ after: 3, through: 5 });
-  expect(metrics.mock.calls).toEqual([
-    [
-      "subscription.facet_push_ms",
-      [5, 1005, 0, 5, 0, 0, 0, 3, 5, 2, 1, keptFirst + keptSecond, 1, -1, -1],
-      "test",
-    ],
-  ]);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        event: "delivery.pending-push.dropped",
+        name: "test",
+        droppedEvents: 1,
+        healFromOffset: 3,
+      }),
+    );
+    expect(push).toHaveBeenCalledTimes(2);
+    const [, events, range] = push.mock.calls[1]!;
+    expect(events.map((e) => e.offset)).toEqual([4, 5]);
+    expect(range).toEqual({ after: 3, through: 5 });
+    expect(metrics.mock.calls).toEqual([
+      [
+        "subscription.facet_push_ms",
+        [5, 1005, 0, 5, 0, 0, 0, 3, 5, 2, 1, keptChars, 1, -1, -1],
+        "test",
+      ],
+    ]);
+  },
+);
+
+test.each([
+  ["one commit", [[0, 4]]],
+  ["two pairs", [[0, 2], [2, 4]]],
+  ["four separate", [[0, 1], [1, 2], [2, 3], [3, 4]]],
+] as const)(
+  "shared pending character budget trims identical subscribers consistently (%s)",
+  async (_, slices) => {
+    const { delivery, eventAt, push, done } = setup(true);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // Five copies fit in the 8MiB cap and six do not. Equal-byte ties evict the earlier
+    // subscription ("test") before "sibling" in delivery-map order.
+    const body = "x".repeat(1_500_000);
+    const all = [2, 3, 4, 5].map((offset) => eventAt(offset, body));
+    for (const [start, end] of slices) {
+      delivery.onCommit(all.slice(start, end), all[start]!.offset - 1, all[end - 1]!.offset);
+    }
+    await done();
+    expect(push).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledTimes(2);
+    const expected = [
+      { name: "test", kept: all.slice(2), after: 3, droppedEvents: 2 },
+      { name: "sibling", kept: all.slice(1), after: 2, droppedEvents: 1 },
+    ];
+    for (const { name, kept, after, droppedEvents } of expected) {
+      const [, events, range] = push.mock.calls.find(([, , , , info]) => info.name === name)!;
+      expect(events.map((e) => e.offset)).toEqual(kept.map((e) => e.offset));
+      for (let i = 0; i < kept.length; i++) expect(events[i]).toBe(kept[i]);
+      expect(range).toEqual({ after, through: 5 });
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: "delivery.pending-push.dropped",
+          name,
+          droppedEvents,
+          healFromOffset: after,
+        }),
+      );
+    }
+  },
+);
+
+test("repeated pending trims preserve dense order, event identity and drop count", async () => {
+  const { delivery, eventAt, send, holdNextPush, push, done } = setup(false, 30);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const held = holdNextPush();
+  const body = "x".repeat(1_000_000);
+  const sent = Array.from({ length: 20 }, (_, i) => eventAt(3 + i, body));
+  send(2);
+  await held.started;
+  for (const event of sent) delivery.onCommit([event], event.offset - 1, event.offset);
+  held.release();
+  await done();
+  expect(warn).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      event: "delivery.pending-push.dropped",
+      name: "test",
+      droppedEvents: 12,
+      healFromOffset: 14,
+    }),
+  );
+  const [, delivered, range] = push.mock.calls[1]!;
+  expect(delivered).toHaveLength(8);
+  for (let i = 0; i < 8; i++) expect(delivered[i]).toBe(sent[12 + i]);
+  expect(range).toEqual({ after: 14, through: 22 });
 });
+
+test("measures a shared incoming event once across two pending subscribers", async () => {
+  const { delivery, eventAt, done } = setup(true);
+  const shared = eventAt(3);
+  delivery.onCommit([eventAt(2)], 1, 2);
+  const stringify = vi.spyOn(JSON, "stringify");
+  delivery.onCommit([shared], 2, 3);
+  await done();
+  expect(stringify.mock.calls.filter(([value]) => value === shared)).toHaveLength(1);
+});
+
+test.each(["separate", "grouped"] as const)(
+  "filtered non-matches keep consistent pending ranges without waking or editing in-flight pushes (%s)",
+  async (mode) => {
+    const { delivery, eventAt, holdNextPush, push, done, row } = setup();
+    (row as Subscription).consumes = ["test/input"];
+    const held = holdNextPush();
+    const skipped = (offset: number): StreamEvent => ({ ...eventAt(offset), type: "test/other" });
+    const first = [skipped(2), eventAt(3), skipped(4)];
+    if (mode === "grouped") delivery.onCommit(first, 1, 4);
+    else {
+      delivery.onCommit([first[0]!], 1, 2);
+      expect(delivery.cursor("test")).toBeUndefined();
+      delivery.onCommit([first[1]!], 2, 3);
+      delivery.onCommit([first[2]!], 3, 4);
+    }
+    await held.started;
+    const next = [skipped(5), eventAt(6), skipped(7)];
+    if (mode === "grouped") delivery.onCommit(next, 4, 7);
+    else for (const event of next) delivery.onCommit([event], event.offset - 1, event.offset);
+    held.release();
+    await done();
+    expect(push).toHaveBeenCalledTimes(2);
+    expect(
+      push.mock.calls.map(([, events, range]) => ({
+        offsets: events.map((e) => e.offset),
+        range,
+      })),
+    ).toEqual([
+      { offsets: [3], range: { after: 1, through: 4 } },
+      { offsets: [6], range: { after: 4, through: 7 } },
+    ]);
+  },
+);
 
 test("a fast push is silent, a refusal and its alarm are visible even when fast", async () => {
   const { delivery, send, push, advance, done, metrics, catchUp } = setup();
@@ -222,6 +342,12 @@ test("records backpressure separately when a sibling holds the in-flight allocat
   finish.resolve();
   await done();
   expect(push).toHaveBeenCalledTimes(2);
+  expect(
+    push.mock.calls.map(([, events, , , info]) => [info.name, events.map((e) => e.offset)]),
+  ).toEqual([
+    ["test", [2]],
+    ["sibling", [2]],
+  ]);
   expect(metrics.mock.calls.map(([name, data, label]) => [name, label, data.slice(4, 7)])).toEqual([
     ["subscription.facet_push_ms", "test", [0, 980, 0]],
     ["subscription.facet_push_ms", "sibling", [980, 0, 0]],
