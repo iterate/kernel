@@ -49,7 +49,7 @@ import {
   normalizeRewriteRuleConfigured,
 } from "./itx-expression-rewriting.ts";
 import type { Residency } from "./residency.ts";
-import type { Subscription } from "../stream/core-processor.ts";
+import type { CoreState, Subscription } from "../stream/core-processor.ts";
 
 export const RPC_STUB_PAGER_WEBSOCKET_HEADER = "x-itx-rpc-stub-pager";
 export const RPC_STUB_END_HEADER = "x-itx-lend-end";
@@ -181,13 +181,17 @@ function decodeRpcStubPagerAttachRequest(header: string): RpcStubPagerAttachRequ
 type LostRegistration = Pick<Registration, "pager" | "grant" | "gadget">;
 export type UnsetByClose = { lost?: LostRegistration; rules: string[]; subscriptions: string[]; fetchRoutes: string[] };
 
-export function eventsOfARedial(
+type RowsAtAttach = Pick<CoreState, "itxExpressionRewriteRules" | "subscriptions" | "fetchRoutes">;
+function ruleAtAttach(rows: RowsAtAttach, event: StreamEventInput) {
+  const { match, target } = normalizeRewriteRuleConfigured(event.payload as RewriteRuleConfigured);
+  const key = print(match);
+  const row = Object.hasOwn(rows.itxExpressionRewriteRules, key) ? rows.itxExpressionRewriteRules[key] : undefined;
+  return { key, target, row };
+}
+function eventsOfARedial(
   events: StreamEventInput[],
-  rows: {
-    rules: readonly ItxExpressionRewriteRule[];
-    subscriptionTargets: Readonly<Record<string, ItxExpression>>;
-    fetchRouteTargets: Readonly<Record<string, ItxExpression>>;
-  },
+  rows: RowsAtAttach,
+  liveSubscriptions: ReadonlyMap<string, Subscription>,
   unset: UnsetByClose = { rules: [], subscriptions: [], fetchRoutes: [] },
 ): StreamEventInput[] {
   const own = (row: ItxExpression | null | undefined, target: unknown, unsetHere: boolean) =>
@@ -197,37 +201,22 @@ export function eventsOfARedial(
       : !!row &&
         !!target &&
         print(row) === print(normalizedItxExpression(target as ItxExpressionInput));
-  // oxlint-disable-next-line iterate/simple-truthiness-check -- undefined is no row, as in `own`
-  const stands = (row: ItxExpression | null | undefined) => row !== undefined;
   return events.filter((event) => {
     if (event.type === "events.iterate.com/itx/rewrite-rule-configured") {
-      const { match, target } = normalizeRewriteRuleConfigured(
-        event.payload as RewriteRuleConfigured,
-      );
-      const row = rows.rules.find((rule) => print(rule.match) === print(match));
+      const { key, target, row } = ruleAtAttach(rows, event);
       const { description, lentBy, typescript } = event.payload as RewriteRuleConfigured;
       const asWritten = !!row && row.description === description && row.lentBy === lentBy && row.typescript === typescript;
-      return own(row && row.target, target, unset.rules.includes(print(match))) && !asWritten;
+      return own(row?.target, target, unset.rules.includes(key)) && !asWritten;
     }
     if (event.type === "events.iterate.com/itx/subscription-configured") {
-      const { name, target } = event.payload as { name: string; target: unknown };
-      const row = Object.hasOwn(rows.subscriptionTargets, name)
-        ? rows.subscriptionTargets[name]
-        : undefined;
-      return (
-        own(row, target, event.ephemeral === true || unset.subscriptions.includes(name)) &&
-        !stands(row)
-      );
+      const { name } = event.payload as { name: string };
+      const missing = !Object.hasOwn(rows.subscriptions, name) && !liveSubscriptions.has(name);
+      return missing && (event.ephemeral === true || unset.subscriptions.includes(name));
     }
     if (event.type === "events.iterate.com/itx/fetch-route-configured") {
-      const { fetchRouteName, target } = event.payload as {
-        fetchRouteName: string;
-        target: unknown;
-      };
-      const row = Object.hasOwn(rows.fetchRouteTargets, fetchRouteName)
-        ? rows.fetchRouteTargets[fetchRouteName]
-        : undefined;
-      return own(row, target, unset.fetchRoutes.includes(fetchRouteName));
+      const { fetchRouteName, target } = event.payload as { fetchRouteName: string; target: unknown };
+      const row = Object.hasOwn(rows.fetchRoutes, fetchRouteName) ? rows.fetchRoutes[fetchRouteName] : undefined;
+      return own(row?.target, target, unset.fetchRoutes.includes(fetchRouteName));
     }
     return true;
   });
@@ -236,18 +225,16 @@ export function appendAtAttach(input: {
   events: StreamEventInput[];
   redial: boolean;
   onlyFrom?: string;
-  rows: Parameters<typeof eventsOfARedial>[1];
+  rows: RowsAtAttach;
+  liveSubscriptions: ReadonlyMap<string, Subscription>;
   record: { read(): UnsetByClose | undefined; end(): void };
   append: (events: StreamEventInput[]) => void;
 }): void {
-  const { events, redial, onlyFrom, rows, record } = input;
+  const { events, redial, onlyFrom, rows, liveSubscriptions, record } = input;
   if (!redial && onlyFrom)
     for (const event of events) {
       if (event.type !== "events.iterate.com/itx/rewrite-rule-configured") continue;
-      const { match, target } = normalizeRewriteRuleConfigured(
-        event.payload as RewriteRuleConfigured,
-      );
-      const row = rows.rules.find((rule) => print(rule.match) === print(match));
+      const { key, target, row } = ruleAtAttach(rows, event);
       if (
         row?.target &&
         target &&
@@ -257,10 +244,10 @@ export function appendAtAttach(input: {
       )
         throw codedError(
           "FORBIDDEN",
-          `${print(match)} is lent by another lender, and this lend takes the name only from itself: stop that lend, then lend again`,
+          `${key} is lent by another lender, and this lend takes the name only from itself: stop that lend, then lend again`,
         );
     }
-  const kept = redial ? eventsOfARedial(events, rows, record.read()) : events;
+  const kept = redial ? eventsOfARedial(events, rows, liveSubscriptions, record.read()) : events;
   if (kept.length > 0) input.append(kept);
   record.end();
 }

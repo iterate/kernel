@@ -17,6 +17,7 @@ import {
   RPC_STUB_REGISTRATION_HEADER,
   RPC_STUB_END_HEADER,
   RpcStubDirectory,
+  appendAtAttach,
   type Registration,
   isRegisteredLend,
 } from "./rpc-stubs.ts";
@@ -997,4 +998,30 @@ test.each(["closed", "lost", "removed"])("a replacement refused in a %s pager's 
   expect([unsets, rpcStubs.listRpcStubKeys()]).toEqual([[], [feedKey]]);
   vi.advanceTimersByTime(1);
   expect(unsets).toEqual([[feedKey, "lost"]]);
+});
+
+test("a fresh attach refuses another lender's name by key, and a redial restores only the rows that are missing", () => {
+  const stub = (key: string) => ["itx", "builtins", "rpcStubs", ["get", key]];
+  const rule = (match: string) => ({ type: "events.iterate.com/itx/rewrite-rule-configured", payload: { match, target: stub(match), lentBy: "grant-a" } });
+  const feed = (name: string) => ({ type: "events.iterate.com/itx/subscription-configured", ephemeral: true as const, payload: { name, target: stub(`subscription:${name}`) } });
+  const append = vi.fn();
+  const input: Parameters<typeof appendAtAttach>[0] = {
+    events: [rule("itx.printer"), rule("itx.scanner"), feed("durable"), feed("live"), feed("fresh")],
+    redial: false,
+    onlyFrom: "grant-b",
+    rows: {
+      itxExpressionRewriteRules: new Proxy(
+        { "itx.printer": { match: ["itx", "printer"], target: ["itx", "builtins", "rpcStubs", ["get", "itx.printer"]], lentBy: "grant-a" } },
+        { ownKeys: () => { throw new Error("walked the rule table"); } },
+      ),
+      subscriptions: { durable: { target: ["itx", "feeds"], configuredAtOffset: 3 } },
+      fetchRoutes: {},
+    },
+    liveSubscriptions: new Map([["live", { target: ["itx", "feeds"], configuredAtOffset: 4 }]]),
+    record: { read: () => ({ rules: ["itx.scanner"], subscriptions: [], fetchRoutes: [] }), end: vi.fn() },
+    append,
+  };
+  expect(() => appendAtAttach(input)).toThrow(expect.objectContaining({ code: "FORBIDDEN" }));
+  appendAtAttach({ ...input, redial: true });
+  expect(append.mock.calls).toEqual([[[rule("itx.scanner"), feed("fresh")]]]);
 });

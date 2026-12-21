@@ -264,7 +264,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         events,
         redial,
         onlyFrom,
-        rows: this.#rowsForRpcStubCensus(),
+        rows: this.#stream.coreReducedState,
+        liveSubscriptions: this.#subscriptionDelivery.liveSubscriptions(),
         record: ephemeralOnly
           ? { read: () => undefined, end: () => {} }
           : {
@@ -444,26 +445,13 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     };
   }
 
-  #rowsForRpcStubCensus(): {
-    rules: ItxExpressionRewriteRule[];
-    subscriptionTargets: Record<string, ItxExpression>;
-    fetchRouteTargets: Record<string, ItxExpression>;
-    implicitRoots: ReadonlySet<string>;
-  } {
+  #rowsForRpcStubCensus() {
     const { itxExpressionRewriteRules, fetchRoutes } = this.#stream.coreReducedState;
-    const subscriptions = this.#allSubscriptions();
     return {
       implicitRoots: this.#implicitRoots,
       rules: Object.values(itxExpressionRewriteRules),
-      subscriptionTargets: Object.fromEntries(
-        Object.entries(subscriptions).map(([name, row]) => [name, row.target]),
-      ),
-      fetchRouteTargets: Object.fromEntries(
-        Object.entries(fetchRoutes).map(([fetchRouteName, route]) => [
-          fetchRouteName,
-          route.target,
-        ]),
-      ),
+      subscriptions: this.#allSubscriptions(),
+      fetchRoutes,
     };
   }
 
@@ -494,7 +482,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     if (!mayHaveLostARow) return;
     queueMicrotask(() => {
       const ended = this.#rpcStubs.endSubscriptionPagersNotNamed(
-        new Set(rpcStubKeysNamed(this.#rowsForRpcStubCensus())),
+        rpcStubKeysNamed(this.#rowsForRpcStubCensus()),
       );
       if (ended.length > 0)
         console.info({ event: "context.live-subscriptions-ended-with-no-row", ended });
