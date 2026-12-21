@@ -7,6 +7,7 @@
 // a room that lent none is asked again a lease later.
 import { InvokeHandle, itxExpressionStepName, type ItxExpression } from "iterate/expression";
 import type { StreamProcessorDurableObject } from "iterate/stream/target";
+import { unavailable } from "../unavailable.ts";
 
 export const FACET_LINE_KEY = "$itxFacetLine";
 
@@ -39,13 +40,15 @@ export function facetLineOf(
 }
 
 type Lent = NonNullable<ReturnType<typeof facetLineOf>>;
+type Held = Lent & { expiry: ReturnType<typeof setTimeout> };
 
 // A line holds its room's answer, and so the room, resident: it is let go when its lease ends.
 class HeldLine {
-  #lent: (Lent & { expiry: ReturnType<typeof setTimeout> }) | undefined;
+  #lent: Held | undefined;
   #ttlMs = 0;
   #askAt = 0;
   #asking = false;
+  #disposed = false;
   readonly #renew: () => Promise<Lent | undefined>;
 
   constructor(lent: Lent, renew: () => Promise<Lent | undefined>) {
@@ -53,14 +56,23 @@ class HeldLine {
     this.#hold(lent);
   }
 
+  get disposed(): boolean {
+    return this.#disposed;
+  }
+
   #hold(lent: Lent): void {
+    if (this.#disposed) {
+      lent.release();
+      return;
+    }
     this.drop();
     this.#ttlMs = lent.lease.ttlMs;
     this.#askAt = Date.now() + this.#ttlMs / 2;
-    this.#lent = { ...lent, expiry: setTimeout(() => this.drop(), this.#ttlMs) };
+    const held: Held = { ...lent, expiry: setTimeout(() => this.drop(held), this.#ttlMs) };
+    this.#lent = held;
   }
 
-  line(): FacetLine | undefined {
+  current(): Held | undefined {
     if (!this.#asking && Date.now() >= this.#askAt) {
       this.#asking = true;
       this.#askAt = Date.now() + this.#ttlMs;
@@ -69,14 +81,19 @@ class HeldLine {
         .catch(() => {})
         .finally(() => (this.#asking = false));
     }
-    return this.#lent?.lease.line;
+    return this.#lent;
   }
 
-  drop(): void {
-    if (!this.#lent) return;
-    clearTimeout(this.#lent.expiry);
-    this.#lent.release();
+  drop(expected = this.#lent): void {
+    if (!expected || this.#lent !== expected) return;
     this.#lent = undefined;
+    clearTimeout(expected.expiry);
+    expected.release();
+  }
+
+  dispose(): void {
+    this.#disposed = true;
+    this.drop();
   }
 }
 
@@ -87,7 +104,7 @@ class LinedFacetHandle extends InvokeHandle {
     this.#held = held;
   }
   [Symbol.dispose](): void {
-    this.#held.drop();
+    this.#held.dispose();
   }
 }
 
@@ -104,14 +121,15 @@ export function linedFacetHandle(
     viaLine: (line: FacetLine, steps: ItxExpression) => Promise<unknown>;
     renew: () => Promise<Lent | undefined>;
   },
-): InvokeHandle {
+): InvokeHandle & Disposable {
   const held = new HeldLine(lent, renew);
   return new LinedFacetHandle((steps) => {
-    const line = typeof steps !== "string" && ridesALine(steps) ? held.line() : undefined;
-    if (!line) return viaRoom(steps);
-    return viaLine(line, steps).catch((error: unknown) => {
-      held.drop();
-      throw error;
+    if (held.disposed) return Promise.reject(new Error("Facet handle is disposed"));
+    const active = typeof steps !== "string" && ridesALine(steps) ? held.current() : undefined;
+    if (!active) return viaRoom(steps);
+    return viaLine(active.lease.line, steps).catch((error: unknown) => {
+      held.drop(active);
+      throw unavailable(error);
     });
   }, held);
 }
