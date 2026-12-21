@@ -9,8 +9,7 @@ facts about the app. Call the object at its `itx` address.
 
 A **context** holds durable facts. An **object** answers live calls. A
 **document** is the object for one open page. A **program** runs in that
-page, borrows actions from the app showing it and returns an object of its
-own.
+page, borrows actions from the app showing it and returns methods of its own.
 
 Trust programs installed in the mind. Every program opened on a document
 gets the same actions, whoever opened it and whatever it is called. The
@@ -100,20 +99,21 @@ const { address, text } = await doc.read();
 | `screenshot()` | The part on screen, as an image data URL |
 | `driver()` | Live page controls such as `getByRole` and `snapshot` |
 | `tools()` | `{id, label, active}` for each tool, such as `grid`, `pen` and `pick` |
-| `open(id)` | The live object of a listed tool, turning it on if needed |
-| `open({id, source, capturesInput?})` | The live object of your own program. Start its ID with `agent:` and make it unique. |
+| `open(id)` | The methods of a listed tool, turning it on if needed |
+| `open({id, source, capturesInput?})` | The methods of your own program. Start its ID with `agent:` and make it unique. |
 | `stop(id)` | Nothing. The program ends. |
 
 A document keeps one set of running programs, whoever started them. Opening
-an ID that is running returns the same object. For example, a person can turn
+an ID that is running reaches that program. For example, a person can turn
 on an annotation tool and an agent can call its methods without a second copy
 on the page. On a public site the person can turn on Grid in the dock and an
 agent can turn it off. Check `active` before changing something the person
 may already be using.
 
 A program runs until `stop(id)`, its own `onDone()`, an edit to its installed
-source or the end of the visit. Releasing the object leaves the program
-running. After it ends the object’s methods fail.
+source or the end of the visit. Opening its ID with different source replaces
+it. Releasing its methods leaves it running. Once it ends they fail, and an
+`open` still in progress returns `undefined`.
 
 A site’s Content Security Policy can block module imports. An ordinary
 cross-origin iframe offers no document access.
@@ -148,8 +148,8 @@ try {
   the app lends, never a DOM element. On a document `itx.page()` returns the
   page controls. A signed-in conversation adds `itx.append(event)` and
   `itx.origin()`, which gives `{surface, fromApp?}` for anchored feedback.
-- **Returned.** `open` returns the live object that callers get. Return `{}`
-  from a program that only changes the page.
+- **Returned.** `open` returns a plain object holding only functions. Callers
+  borrow those methods. Return `{}` from a program that only changes the page.
 
 Methods take and return any Cap’n Web value, including bytes, callbacks and
 other live objects. Arguments are borrowed for one call. Take
