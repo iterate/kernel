@@ -98,8 +98,8 @@ const { address, text } = await doc.read();
 | `screenshot()` | The part on screen, as an image data URL |
 | `driver()` | Live page controls such as `getByRole` and `snapshot` |
 | `tools()` | `{id, label, active}` for each tool and running program |
-| `open(id)` | The methods of a tool. Turns it on, or joins it if it is running. |
-| `open({id, source, capturesInput?})` | The methods of your own program. Start its ID with `agent:` and make it unique. |
+| `open(id)` | What a tool returned, such as its methods. Turns it on, or joins it if it is running. |
+| `open({id, source, capturesInput?})` | What your own program returned. Start its ID with `agent:` and make it unique. |
 | `stop(id)` | Nothing. The program ends for everyone. |
 
 A document keeps one set of running programs, whoever started them. Say a
@@ -118,8 +118,13 @@ join, check `active` in `tools()` first.
 
 A program runs until `stop(id)`, its own `onDone()`, an edit to its installed
 source or the end of the visit. Opening its ID with different source replaces
-it. Once it ends, calls to its methods reject and so does an `open` still
-waiting for it. A method that waits should reject when `signal` aborts.
+it. Ending it removes what it added to the page and runs its cleanup once. An
+`open` still waiting for it rejects. A method that waits should reject when
+`signal` aborts.
+
+What `open` returned is an ordinary Cap’n Web value on the caller’s
+connection. It works until the caller releases it or the connection drops,
+even after the program ends. To take it away, end the connection.
 
 A site’s Content Security Policy can block module imports. An ordinary
 cross-origin iframe offers no document access.
@@ -151,9 +156,8 @@ try {
   its grants. A program opened on a document gets what the app lends there,
   such as `itx.page()` for the page controls. A signed-in conversation adds
   `itx.append(event)` and `itx.view`, the document’s own facts.
-- **Returned.** The functions written directly on the object `open` returns go
-  to whoever opened the program. Methods inherited from a class aren’t lent.
-  A program with nothing to lend returns nothing.
+- **Returned.** What `open` returns goes to whoever opened the program. Return
+  a plain object with methods, an `RpcTarget` or nothing.
 
 A script in a view’s HTML with an `id` is listed by `tools()` too. `open` it
 to share the instance the person is using. Only its page ends it.
@@ -184,9 +188,9 @@ cancels a pending launch too. Reading the page and getting its controls can
 start before the installed tools arrive.
 
 A bundled tool declares its ID, label and icon in the same module as its
-code. Chrome builds its panel buttons from those declarations. Its local
-review tools receive a draft sink. Connecting a tab to a mind gives it the
-document interface, independently of the local review panel.
+code. Chrome builds its panel buttons from those declarations. On a shared
+tab, a tool declared `shared` runs in the shared document, where agents can
+join it. The others stay private to the panel and hand it a draft to review.
 
 ## Read activity
 
@@ -204,8 +208,7 @@ Web and iOS report tool activity for each connection to a view. A start
 with `alreadyActive: true` means the tool was running when observation
 began. A finish means the tool stopped or observation ended with the view.
 If a person opens Grid and asks an agent to stop it, both facts identify the
-person as the launcher. A comment is its own event,
-`events.iterate.com/feedback/comment`, in the document’s context.
+person as the launcher.
 
 A person can move on before the agent replies. Check the live object again.
 Activity alone starts no turn. Keep input drafts, idle selections, URL
