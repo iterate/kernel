@@ -161,7 +161,9 @@ try {
   the element to work in, and the program’s lifetime. `signal` aborts when it
   ends, `onCleanup(fn)` undoes its changes and `onDone()` ends it early.
 - **Borrowed.** `open(itx)` can be async. `itx` holds data and actions, never
-  a DOM element. A script in a view’s HTML gets that view’s own `itx`, with
+  a DOM element. It is exactly what was offered. If an action returns
+  something live, release it in `onCleanup`.
+  A script in a view’s HTML gets that view’s own `itx`, with
   its grants. A program opened on a document gets what the app lends there,
   such as `itx.page()` for the page controls. A signed-in conversation adds
   `itx.append(event)` and `itx.view`, the document’s own facts.
