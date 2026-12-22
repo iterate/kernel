@@ -97,7 +97,7 @@ const { address, text } = await doc.read();
 | `read()` | `address`, up to 16,000 characters of visible `text` and the `fields` marked `data-iterate-edit`. Form controls, frames and private regions are left out. |
 | `screenshot()` | The part on screen, as an image data URL |
 | `driver()` | Live page controls such as `getByRole` and `snapshot` |
-| `tools()` | `{id, label, active, launchedBy}` for each tool and running program. `launchedBy` is `"human"` or `"agent"` while it runs, and always `"page"` for the page’s own scripts. |
+| `tools()` | `tools` has `{id, label, active, launchedBy}` for each tool and running program. `launchedBy` is `"human"` or `"agent"` while it runs, and always `"page"` for the page’s own scripts. If the installed tools couldn’t be read, `error` says so. What is listed still works, and calling again retries. |
 | `open(id)` | What a tool returned, such as its methods. Turns it on, or joins it if it is running. |
 | `open({id, source, capturesInput?})` | What your own program returned. Start its ID with `agent:` and make it unique. |
 | `stop(id)` | Nothing. The program ends for everyone. Rejects for one of the page’s own scripts. |
@@ -118,7 +118,7 @@ await grid.cycle(); // presses their button, which now reads 16 px
 
 Releasing the methods leaves the grid on with that setting. Leave a tool the
 person started running unless they ask you to stop it. If you only mean to
-join, check `active` in `tools()` first.
+join, check its `active` in `(await doc.tools()).tools` first.
 
 A program runs until `stop(id)`, its own `onDone()`, an edit to its installed
 source or the end of the visit. Opening its ID with different source replaces
