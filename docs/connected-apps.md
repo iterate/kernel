@@ -59,8 +59,7 @@ such as the app address and view ID in history.
 ## Work with the person in the right document
 
 A direct member message can carry `fromApp.address` and `fromApp.viewId`.
-A retry retains the original pair. A submitted comment names the document
-where it was made. These are hints about the request. If the person names a
+A retry retains the original pair. These are hints about the request. If the person names a
 different target, follow that choice. Ask when the target is ambiguous.
 
 Web, iOS and Chrome list open documents with `views()`. Match the exact
@@ -151,14 +150,13 @@ try {
   a DOM element. A script in a view’s HTML gets that view’s own `itx`, with
   its grants. A program opened on a document gets what the app lends there,
   such as `itx.page()` for the page controls. A signed-in conversation adds
-  `itx.append(event)` and `itx.origin()`, which gives `{surface, fromApp?}`
-  for anchored feedback.
+  `itx.append(event)` and `itx.view`, the document’s own facts.
 - **Returned.** The functions written directly on the object `open` returns go
   to whoever opened the program. Methods inherited from a class aren’t lent.
-  The page opens the scripts in its own HTML and calls nothing, so they return
-  `{}`. Returning nothing is an error.
+  A program with nothing to lend returns nothing.
 
-A page has no shared registry of objects. Reach a program with `open`.
+A script in a view’s HTML with an `id` is listed by `tools()` too. `open` it
+to share the instance the person is using. Only its page ends it.
 
 Methods take and return any Cap’n Web value, including bytes, callbacks and
 other live objects. Arguments are borrowed for one call. Take
@@ -200,13 +198,14 @@ app context. The event prefix is `events.iterate.com/gadgets/`.
 | `context-changed` | Workspace and optional reply thread on web or iOS. A null context clears the last one. |
 | `visibility-changed` | Ephemeral app visibility. Backgrounding a tab leaves its layout intact. |
 | `view-changed` | One document opened, changed state or closed. Web and iOS report the visible panes and select a document only when the focused pane identifies one. Live `views()` also accounts for backgrounding. Chrome reports `active` within a window. |
-| `tool-activity` | Start, explicit submission or finish of a connected document tool, including its ID and who launched it. |
+| `tool-activity` | Start or finish of a connected document tool, including its ID and who launched it. |
 
 Web and iOS report tool activity for each connection to a view. A start
 with `alreadyActive: true` means the tool was running when observation
 began. A finish means the tool stopped or observation ended with the view.
 If a person opens Grid and asks an agent to stop it, both facts identify the
-person as the launcher. Look for `submitted` to confirm that someone sent feedback.
+person as the launcher. A comment is its own event, `feedback/given`, in the
+document’s context.
 
 A person can move on before the agent replies. Check the live object again.
 Activity alone starts no turn. Keep input drafts, idle selections, URL
