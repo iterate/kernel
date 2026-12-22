@@ -97,12 +97,16 @@ const { address, text } = await doc.read();
 | `read()` | `address`, up to 16,000 characters of visible `text` and the `fields` marked `data-iterate-edit`. Form controls, frames and private regions are left out. |
 | `screenshot()` | The part on screen, as an image data URL |
 | `driver()` | Live page controls such as `getByRole` and `snapshot` |
-| `tools()` | `{id, label, active}` for each tool and running program |
+| `tools()` | `{id, label, active, launchedBy}` for each tool and running program. `launchedBy` is `"human"` or `"agent"` while it runs, and always `"page"` for the page’s own scripts. |
 | `open(id)` | What a tool returned, such as its methods. Turns it on, or joins it if it is running. |
 | `open({id, source, capturesInput?})` | What your own program returned. Start its ID with `agent:` and make it unique. |
-| `stop(id)` | Nothing. The program ends for everyone. |
+| `stop(id)` | Nothing. The program ends for everyone. Rejects for one of the page’s own scripts. |
 
-A document keeps one set of running programs, whoever started them. Say a
+A document lasts as long as its page and connection. After navigation, a
+reload or a disconnect, every call on it rejects, as do its driver and
+locators. Call `views()` again for the current one. Nothing is replayed there.
+
+A rendered page runs one program per ID, whoever started it. Say a
 person turns on Layout grid, from a view’s Tools menu or a site’s dock, and
 taps its button to 64 px. An agent opens the same ID to join them.
 
@@ -125,6 +129,11 @@ it. Ending it removes what it added to the page and runs its cleanup once. An
 What `open` returned is an ordinary Cap’n Web value on the caller’s
 connection. It works until the caller releases it or the connection drops,
 even after the program ends. To take it away, end the connection.
+
+A website’s own dock and the Chrome extension run in separate JavaScript
+worlds on one page, with a document each. Neither can join the other’s
+programs or reach its capabilities. While one runs an ID, the other’s
+`open(id)` rejects with “already running on this page”.
 
 A site’s Content Security Policy can block module imports. An ordinary
 cross-origin iframe offers no document access.
@@ -157,10 +166,12 @@ try {
   such as `itx.page()` for the page controls. A signed-in conversation adds
   `itx.append(event)` and `itx.view`, the document’s own facts.
 - **Returned.** What `open` returns goes to whoever opened the program. Return
-  a plain object with methods, an `RpcTarget` or nothing.
+  a plain object with methods, an `RpcTarget` or nothing. To hand on a
+  reference from `itx`, return its `.dup()`. The original is only borrowed.
 
-A script in a view’s HTML with an `id` is listed by `tools()` too. `open` it
-to share the instance the person is using. Only its page ends it.
+A script in a view’s HTML with an `id` is listed by `tools()` too, with
+`launchedBy: "page"`. `open` it to share the instance the person is using.
+Only its page ends it. Only the first script with an `id` runs.
 
 Methods take and return any Cap’n Web value, including bytes, callbacks and
 other live objects. Arguments are borrowed for one call. Take
@@ -187,8 +198,9 @@ declaration cancels a pending launch and ends a running copy. A second tap
 cancels a pending launch too. Reading the page and getting its controls can
 start before the installed tools arrive.
 
-A bundled tool declares its ID, label and icon in the same module as its
-code. Chrome builds its panel buttons from those declarations. On a shared
+The SDK lists its bundled tools as plain data in `ui/app/module.js`, so
+naming one loads no tool code. `ui/app/builtins.js` adds the code for the
+page that runs them. Chrome builds its panel buttons from declarations too. On a shared
 tab, a tool declared `shared` runs in the shared document, where agents can
 join it. The others stay private to the panel and hand it a draft to review.
 
