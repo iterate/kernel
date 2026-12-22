@@ -204,8 +204,8 @@ Web and iOS report tool activity for each connection to a view. A start
 with `alreadyActive: true` means the tool was running when observation
 began. A finish means the tool stopped or observation ended with the view.
 If a person opens Grid and asks an agent to stop it, both facts identify the
-person as the launcher. A comment is its own event, `feedback/comment`, in the
-document’s context.
+person as the launcher. A comment is its own event,
+`events.iterate.com/feedback/comment`, in the document’s context.
 
 A person can move on before the agent replies. Check the live object again.
 Activity alone starts no turn. Keep input drafts, idle selections, URL
