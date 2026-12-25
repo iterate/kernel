@@ -95,12 +95,16 @@ const text = await doc.run("export default ({root}) => ({open: () => root.innerT
 | Call | Result |
 | --- | --- |
 | `run(source, args)` | One call in the live page. Its module returns an ordinary Cap’n Web value, including a Blob, stream or function. |
-| `screenshot()` | Host pixels when the extension or native website supports capture |
 | `driver()` | Live page controls such as `getByRole` and `snapshot` |
 | `tools()` | `tools` has `{id, label, active, launchedBy}` for each tool and running program. `launchedBy` is `"human"` or `"agent"` while it runs, and always `"page"` for the page’s own scripts. If the installed tools couldn’t be read, `error` says so. What is listed still works, and calling again retries. |
 | `open(id)` | What a tool returned, such as its methods. Turns it on, or joins it if it is running. |
 | `open({id, source, capturesInput?})` | What your own program returned. Start its ID with `agent:` and make it unique. |
 | `stop(id)` | Nothing. The program ends for everyone. Rejects for one of the page’s own scripts. |
+
+For one card, run the program in that card’s iframe. The Chrome extension
+and native website can lend a program `itx.screenshot()` for host pixels.
+The examples in `stdlib/using-views` also cover a regular page with the
+browser share picker. Each returns a Blob through `run`.
 
 A document lasts as long as its page and connection. After navigation, a
 reload or a disconnect, every call on it rejects, as do its driver and
