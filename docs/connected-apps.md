@@ -97,8 +97,8 @@ const text = await doc.run("export default ({root}) => ({open: () => root.innerT
 | `run(source, args)` | One call in the live page. Its module returns an ordinary Cap’n Web value, including a Blob, stream or function. |
 | `driver()` | Live page controls such as `getByRole` and `snapshot` |
 | `tools()` | `tools` has `{id, label, active, launchedBy}` for each tool and running program. `launchedBy` is `"human"` or `"agent"` while it runs, and always `"page"` for the page’s own scripts. If the installed tools couldn’t be read, `error` says so. What is listed still works, and calling again retries. |
-| `open(id)` | What a tool returned, such as its methods. Turns it on, or joins it if it is running. |
-| `open({id, source, capturesInput?})` | What your own program returned. Start its ID with `agent:` and make it unique. |
+| `open(id, args)` | Starts a saved tool or joins its running instance. Only startup uses the arguments. |
+| `open({id, source, capturesInput?}, args)` | What your own module returned from `open(itx, args)`. Choose an unused name. |
 | `stop(id)` | Nothing. The program ends for everyone. Rejects for one of the page’s own scripts. |
 
 For one card, run the program in that card’s iframe. The Chrome extension
@@ -144,12 +144,27 @@ cross-origin iframe offers no document access.
 
 ## Write a program
 
-A program is a module that exports a factory. Scripts in a view’s HTML
+In CodeMode, `turn.view()` accepts a self-contained function for either lifetime.
+Only the function source is compiled in the page. Arguments and results travel
+through Cap’n Web, including streams and callbacks.
+
+```js
+using view = await turn.view()
+const doc = view.document
+const title = await doc.run(() => document.title)
+using count = await doc.open("count", n => ({ next: () => ++n }), 40)
+await count.next() // 41
+using same = await doc.open("count")
+await same.next() // 42
+await doc.stop("count")
+```
+
+The underlying RPC takes module source. Scripts in a view’s HTML
 (`<script type="iterate/program">`), tools and source passed to `open` are all
 written this way.
 
 ```js
-const id = "agent:heading-" + crypto.randomUUID();
+const id = "heading-" + crypto.randomUUID();
 const source = `export default ({ root }) => ({
   open: () => ({ text: selector => root.querySelector(selector)?.textContent })
 })`;
@@ -204,9 +219,8 @@ declaration cancels a pending launch and ends a running copy. A second tap
 cancels a pending launch too. Reading the page and getting its controls can
 start before the installed tools arrive.
 
-The SDK lists its bundled tools as plain data in `ui/app/module.js`, so
-naming one loads no tool code. `ui/app/builtins.js` adds the code for the
-page that runs them. Chrome builds its panel buttons from declarations too. On a shared
+The SDK declares each bundled tool and its lazy import together in
+`ui/app/builtins.js`. Chrome builds its panel buttons from declarations too. On a shared
 tab, a tool declared `shared` runs in the shared document, where agents can
 join it. The others stay private to the panel and hand it a draft to review.
 
