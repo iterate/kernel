@@ -294,7 +294,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       return this.#sayLendFact(rpcStubKey, kind, {
         registration: owner.registration,
         gadget: kind,
-        ...(lenderStamp?.principal && { actor: lenderStamp.principal.actor }),
+        ...(!grant?.startsWith("key:") && lenderStamp?.principal && { actor: lenderStamp.principal.actor }),
         ...(grant && { lentBy: grant }),
         ...(grant?.startsWith("key:") && lenderStamp?.approvedBy && { approvedBy: lenderStamp.approvedBy }),
       }, presentation);
@@ -355,7 +355,10 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     if (!path) throw codedError("INVALID_INPUT", "invalid app address");
     const online = !("reason" in fact);
     const type = online ? LEND_CONNECTED : LEND_ENDED;
-    const gadget = { ...presentation, kind, address: key, online };
+    const gadget = {
+      ...presentation, kind, address: key, online,
+      ...(online && { registration: fact.registration, ...(typeof fact.actor === "string" && { actor: fact.actor }) }),
+    };
     const payload = { rpcStubKey: key, ...fact };
     // Key both events so contextReach can retry a transient failure once, even
     // after an acknowledgement was lost. Later facts still wait for this pair.

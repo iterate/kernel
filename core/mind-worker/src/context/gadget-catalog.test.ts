@@ -27,8 +27,12 @@ export default {
     const caller = { principal: { actor: "member" }, grant: "test-web" };
     using a = sessionContext(ctx, caller);
     using b = sessionContext(ctx, caller);
+    using key = sessionContext(ctx, { principal: { actor: "bridge" }, grant: "key:bridge", approvedBy: "member" });
     using reader = sessionContext(ctx, { principal: caller.principal, via: { appPage: "test" } });
-    async function lend(root, name) {
+    async function lend(root, name, options = {
+      gadget: "web", onlyFromItself: true,
+      ...(name === "tabA" && { presentation: { title: "Desk", icon: "📄", detail: "panel", room: "/agents/main" } }),
+    }) {
       const tab = new class extends RpcTarget {
         views() {
           return [{ id: name, document: new class extends RpcTarget {
@@ -37,22 +41,25 @@ export default {
         }
       };
       using stub = new RpcStub(tab);
-      return await root.provide("itx.web." + name, stub, {
-        gadget: "web", onlyFromItself: true,
-        ...(name === "tabA" && { presentation: { title: "Desk", icon: "📄", detail: "panel", room: "/agents/main" } }),
-      });
+      return await root.provide("itx.web." + name, stub, options);
     }
-    async function catalogue(aOnline, bOnline) {
+    async function waitCatalogue(match) {
       // Each context reports its summary to the root asynchronously.
       const end = Date.now() + 2500;
       for (;;) {
         const rows = await reader.invoke(["itx", "contexts", ["list", { under: "/gadgets/live", after: "" }]]);
         const tabs = rows.filter(row => row.metadata?.gadget).map(row => [row.path, row.metadata.gadget]);
-        if (tabs.length === 2 && tabs[0][1].online === aOnline && tabs[1][1].online === bOnline) return tabs;
+        if (match(tabs)) return tabs;
         if (Date.now() >= end) throw Error("Unexpected catalogue: " + JSON.stringify(rows));
         await new Promise(resolve => setTimeout(resolve, 20));
       }
     }
+    const catalogue = (aOnline, bOnline) => waitCatalogue(
+      tabs => tabs.length === 2 && tabs[0][1].online === aOnline && tabs[1][1].online === bOnline,
+    );
+    const entry = (name, match) => waitCatalogue(
+      tabs => tabs.some(([path, gadget]) => path === "/gadgets/live/web." + name && match(gadget)),
+    ).then(tabs => tabs.find(([path]) => path === "/gadgets/live/web." + name)[1]);
     async function read(name) {
       const [view] = await reader.invoke(["itx", "web", name, ["views"]]);
       using doc = view.document;
@@ -80,9 +87,21 @@ export default {
     if (await second.lendEnded() !== "revoked") throw Error("expected live revocation");
     second[Symbol.dispose]();
     const closed = await catalogue(false, false);
-    return Response.json({ opened, remaining, closed, answerA, answerB, histories: [
-      await history("tabA"), await history("tabB"),
-    ] });
+    const memberTab = await lend(a, "tabC", { gadget: "web" });
+    const tabCMember = await entry("tabC", g => g.online && g.registration === memberTab.registration);
+    const keyTab = await lend(key, "tabC", { gadget: "mac" });
+    if (await memberTab.lendEnded() !== "replaced") throw Error("expected gadget replacement");
+    memberTab[Symbol.dispose]();
+    const tabCKey = await entry("tabC", g => g.online && g.registration === keyTab.registration);
+    using plainTab = await lend(key, "tabC", {});
+    if (await keyTab.lendEnded() !== "replaced") throw Error("expected non-gadget replacement");
+    keyTab[Symbol.dispose]();
+    const tabCReplaced = await entry("tabC", g => !g.online);
+    return Response.json({
+      opened, remaining, closed, answerA, answerB,
+      tabCMember, tabCKey, tabCReplaced,
+      histories: [await history("tabA"), await history("tabB")],
+    });
   }
 };`;
   const contents = (await build({
@@ -106,10 +125,15 @@ export default {
     const result = await response.json() as { histories: unknown[][] };
     const gadget = (name: string, online: boolean) => ({
       kind: "web", address: "itx.web." + name, online,
+      ...(online && { actor: "member", registration: expect.any(String) }),
       ...(name === "tabA" && { title: "Desk", icon: "📄", detail: "panel", room: "/agents/main" }),
     });
     const row = (name: string, online: boolean) => ["/gadgets/live/web." + name, gadget(name, online)];
-    expect(result).toMatchObject({
+    expect(result).toEqual({
+      histories: expect.any(Array),
+      tabCMember: gadget("tabC", true),
+      tabCKey: { kind: "mac", address: "itx.web.tabC", online: true, registration: expect.any(String) },
+      tabCReplaced: { kind: "mac", address: "itx.web.tabC", online: false },
       opened: [row("tabA", true), row("tabB", true)],
       remaining: [row("tabA", false), row("tabB", true)],
       closed: [row("tabA", false), row("tabB", false)],
