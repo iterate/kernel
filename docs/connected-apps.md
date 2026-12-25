@@ -89,13 +89,13 @@ in scope while using it. Disposing it releases the other entries too.
 using views = await app.views();
 const doc = views.find(view => view.id === viewId)?.document;
 if (!doc) throw Error("That document closed");
-const { address, text } = await doc.read();
+const text = await doc.run("export default ({root}) => ({open: () => root.innerText})");
 ```
 
 | Call | Result |
 | --- | --- |
-| `read()` | `address`, up to 16,000 characters of visible `text` and the `fields` marked `data-iterate-edit`. Form controls, frames and private regions are left out. |
-| `screenshot()` | The part on screen, as an image data URL |
+| `run(source, args)` | One call in the live page. Its module returns an ordinary Cap’n Web value, including a Blob, stream or function. |
+| `screenshot()` | Host pixels when the extension or native website supports capture |
 | `driver()` | Live page controls such as `getByRole` and `snapshot` |
 | `tools()` | `tools` has `{id, label, active, launchedBy}` for each tool and running program. `launchedBy` is `"human"` or `"agent"` while it runs, and always `"page"` for the page’s own scripts. If the installed tools couldn’t be read, `error` says so. What is listed still works, and calling again retries. |
 | `open(id)` | What a tool returned, such as its methods. Turns it on, or joins it if it is running. |

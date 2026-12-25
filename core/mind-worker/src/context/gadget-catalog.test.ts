@@ -36,7 +36,7 @@ export default {
       const tab = new class extends RpcTarget {
         views() {
           return [{ id: name, document: new class extends RpcTarget {
-            read() { return { address: "/" + name, text: name, fields: {} }; }
+            run() { return new Blob([name]); }
           } }];
         }
       };
@@ -63,7 +63,7 @@ export default {
     async function read(name) {
       const [view] = await reader.invoke(["itx", "web", name, ["views"]]);
       using doc = view.document;
-      return (await doc.read()).text;
+      return (await doc.run('export default ({root}) => ({open: () => new Blob([root.innerText])})')).text();
     }
     async function history(name) {
       const room = reader.cd("/gadgets/live/web." + name);
