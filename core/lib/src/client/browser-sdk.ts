@@ -1,4 +1,5 @@
 // Minimal kernel Layer-0 browser SDK (`https://iterate.<domain>/sdk.js`).
+import { installDebug } from "./debug.ts";
 import * as capnweb from "capnweb";
 import {
   binaryWritesProtocol,
@@ -609,7 +610,12 @@ function installGlobalIterateFacade() {
     return { caps: activeCaps, controller };
   }
 
+  const debug = installDebug((): string => [
+    sdkOrigin, location.origin, facade.connection.state + " · epoch " + facade.connection.epoch,
+    facade.debugTab?.() ?? "No registered web tab. Check iterate.connection in DevTools and reload if disconnected.",
+  ].join("\n"));
   const facade = {
+    debug, debugTab: undefined as (() => string) | undefined,
     origin: sdkOrigin, sdkUrl: sdkModuleUrl, apiWsUrl, capnweb, createReconnectingRpcSession,
     ITX_SESSION, itxSessionOf, RpcTarget, RpcStub, newMessagePortRpcSession,
     get caps() { return activeCaps; },
