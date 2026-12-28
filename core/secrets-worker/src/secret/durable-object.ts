@@ -60,7 +60,6 @@ import {
   cloudClientOf,
   cloudPinRefusal,
 } from "../cloud-client.ts";
-import { cloudflareSiteOf, cloudflareWriteScope } from "../cloudflare-consent.ts";
 import { configOf, type Env } from "../env.ts";
 import { meldSecretPathOf } from "iterate/simple-identity";
 import { isMindControlPlaneHostname } from "iterate/signed";
@@ -1209,21 +1208,19 @@ export class SecretDurableObject extends DurableObject<Env> {
       this.#clientSecretOf(path),
       input.cloudProof,
     );
-    const site = cloudflareSiteOf(pending.options);
-    const refuse = async (words: string, kind: "write" | "other" = "other") => {
-      const refusal = await this.#refuseGrant(path, pending, input.nonce, record, words);
-      return site ? { ...refusal, cloudflare: kind } : refusal;
-    };
+    const refuse = (words: string) =>
+      this.#refuseGrant(path, pending, input.nonce, record, words);
     const ceiling = pending.options.grantedWithin;
-    const overCeiling = ceiling && grantRefusal(granted, ceiling, !!site);
-    if (overCeiling) {
-      // Without a reported grant, scopes falls back to the original request.
-      if (
-        site && granted &&
-        scopes.some((scope) => cloudflareWriteScope(scope) && !ceiling.includes(scope))
-      )
-        return refuse("Cloudflare included write access.", "write");
-      return refuse(overCeiling);
+    const overCeiling = ceiling && grantRefusal(granted, ceiling);
+    if (overCeiling && ceiling) {
+      const refusal = await refuse(overCeiling);
+      // Never treat the requested scopes as evidence of what the provider granted.
+      if (!granted) return refusal;
+      return {
+        ...refusal,
+        authorizationOrigin: new URL(pending.options.authorizationEndpoint).origin,
+        outside: scopes.filter((scope) => !ceiling.includes(scope)),
+      };
     }
     let account: { id: string; name: string | null } | undefined;
     const lookup = pending.options.account;
@@ -1244,7 +1241,6 @@ export class SecretDurableObject extends DurableObject<Env> {
       );
       if (!identity.ok) {
         await identity.body?.cancel();
-        if (site) return refuse(`Cloudflare couldn’t verify which account hosts ${site}.`);
         if (pending.options.expectAccount)
           return refuse(
             `The provider did not say which account the grant is for (it answered ${identity.status}). Nothing was kept.`,
@@ -1255,7 +1251,6 @@ export class SecretDurableObject extends DurableObject<Env> {
       try {
         account = accountOf(named, lookup);
       } catch (error) {
-        if (site) return refuse(`Cloudflare didn’t confirm a single account hosting ${site}.`);
         if (!pending.options.expectAccount) throw error;
         return refuse(
           `The provider named no one account for the grant. It must be for ${pending.options.expectAccount} alone. Nothing was kept.`,
@@ -1264,7 +1259,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     }
     const expected = pending.options.expectAccount;
     if (expected && account?.id !== expected) {
-      if (site) return refuse(`This account doesn’t host ${site}.`);
       return refuse(
         `The grant is for ${account ? `"${account.id}"` : "an account that was not named"}, and this connection is for ${expected} alone. Nothing was kept. Connect again, and choose only that account.`,
       );

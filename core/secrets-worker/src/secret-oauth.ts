@@ -276,18 +276,12 @@ function revocationEndpointOf(value: unknown, issuer: string): string | undefine
   return url.href;
 }
 
-export function grantRefusal(
-  granted: string | undefined,
-  within: readonly string[],
-  cloudflare = false,
-) {
+export function grantRefusal(granted: string | undefined, within: readonly string[]) {
   const scopes = (granted || "").split(/[\s,]+/).filter(Boolean);
-  if (!scopes.length && cloudflare) return "Cloudflare didn’t report which permissions it granted.";
   if (!scopes.length)
     return "The provider did not say which permissions it granted, and this connection keeps only a grant whose permissions it can check. Nothing was kept.";
   const outside = scopes.filter((scope) => !within.includes(scope));
   if (!outside.length) return undefined;
-  if (cloudflare) return "Cloudflare granted permissions this connection didn’t request.";
   return `The grant holds permissions that this connection may not hold: ${outside.join(", ")}. Nothing was kept. Connect again, and approve only the permissions that were asked for: do not add any, and do not choose a wider set such as "Full access".`;
 }
 function accountLookupOf(value: unknown, urls: string[]): AccountLookup | null {
@@ -326,7 +320,7 @@ export function accountOf(
   return { id, name: typeof name === "string" && name ? name : null };
 }
 
-// `a.b.0.c`; a step that ends in `@json` reads a string that holds JSON (an MCP tool's text).
+// `a.b.0.c`; a step that ends in `@json` reads a string that holds JSON.
 function jsonPathOf(json: unknown, path: string): unknown {
   let value = json;
   for (const step of path.split(".")) {

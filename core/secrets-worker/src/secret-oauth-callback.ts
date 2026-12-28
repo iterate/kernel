@@ -2,7 +2,7 @@ import { withFacts } from "iterate/facts";
 import { SECRET_PATH } from "iterate/secret-placeholder";
 import type { SecretAnswer, SecretRefusal } from "iterate/workers";
 import { admitted, callbackPage, escaped, plainPage, type PageCaller } from "./callback-page.ts";
-import { cloudflareWriteWarning } from "./cloudflare-consent.ts";
+import { cloudflareWriteWarning, hasCloudflareWrite } from "./cloudflare-consent.ts";
 import { parseSecretOAuthState } from "./secret-oauth.ts";
 import {
   notStartedHere,
@@ -11,7 +11,10 @@ import {
   withStartCleared,
 } from "./secret-oauth-start.ts";
 
-export type OAuthRefusal = SecretRefusal & { cloudflare?: "write" | "other" };
+export type OAuthRefusal = SecretRefusal & {
+  authorizationOrigin?: string;
+  outside?: string[];
+};
 
 type CompleteOAuth = (
   path: string,
@@ -91,22 +94,9 @@ export async function secretOAuthCallback(
       `Storing the tokens for ${state.path} failed: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  if ("refused" in answer && answer.cloudflare) {
+  if ("refused" in answer && hasCloudflareWrite(answer.authorizationOrigin, answer.outside)) {
     const again = new URL(startLinkOf(url.origin, state.path, state.nonce));
-    const retry = again.pathname + again.search;
-    if (answer.cloudflare === "write")
-      return withFacts(cloudflareWriteWarning(request, retry), answer.facts);
-    return withFacts(
-      plainPage(
-        request,
-        400,
-        `<h1>Connection not saved</h1>
-        <p role="alert" data-type="error">${escaped(answer.refused.message)}</p>
-        <p><a href="${escaped(retry)}">Try again</a></p>`,
-        { title: "Connection not saved" },
-      ),
-      answer.facts,
-    );
+    return withFacts(cloudflareWriteWarning(request, again.pathname + again.search), answer.facts);
   }
   if ("refused" in answer)
     return withFacts(

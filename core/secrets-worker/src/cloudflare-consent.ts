@@ -1,17 +1,4 @@
 import { escaped, plainPage } from "./callback-page.ts";
-import type { NormalizedSecretOAuthOptions } from "./secret-oauth.ts";
-
-// This is the intended site. The account is verified only after its scopes pass.
-export function cloudflareSiteOf(options: NormalizedSecretOAuthOptions) {
-  const provider = "https://mcp.cloudflare.com";
-  if (
-    options.authorizationEndpoint === provider + "/authorize" &&
-    options.urls.length === 1 &&
-    options.urls[0] === provider &&
-    options.grantedWithin
-  )
-    return options.expectAccount;
-}
 
 // An unknown permission still fails the grant check. Only warn about known changes.
 const changes = new Set([
@@ -22,8 +9,11 @@ const changes = new Set([
   "pipelines.send",
 ]);
 
-export function cloudflareWriteScope(scope: string) {
-  return /[.:](write|edit|admin|revoke)$/.test(scope) || changes.has(scope);
+export function hasCloudflareWrite(origin?: string, outside?: string[]) {
+  return (
+    origin === "https://mcp.cloudflare.com" &&
+    outside?.some((scope) => /[.:](write|edit|admin|revoke)$/.test(scope) || changes.has(scope))
+  );
 }
 
 const style = `
@@ -53,7 +43,7 @@ export function cloudflareWriteWarning(request: Request, retry: string) {
         stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <path d="M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3zM12 9v4m0 4h.01"/>
       </svg>
-      <span>Cloudflare included <strong>write access</strong>. Anyone who can get this mind to act could change your Cloudflare settings.</span>
+      <span>Cloudflare included <strong>write access</strong>. Do not grant write access to the Cloudflare account that hosts this deployment. Anyone who can get this mind to act could change its settings.</span>
     </p>
     <a class="button" aria-describedby="account-warning" href="${escaped(retry)}">Retry with read-only access</a>`,
     { title: "Connection not saved", style },

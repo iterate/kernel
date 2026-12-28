@@ -323,6 +323,7 @@ test("a rule cannot be loosened without a signature, and a member's signed state
 async function startConnection({
   provider = "https://mcp.cloudflare.com",
   placement = "header",
+  checkAccount = false,
 } = {}) {
   vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("unexpected network request")));
   const path = "/secrets/cloudflare";
@@ -341,8 +342,10 @@ async function startConnection({
       revocationEndpoint: provider + "/revoke",
       clientId: "example",
       clientAuth: "none",
-      account: { url: provider + "/mcp", id: "id" },
-      expectAccount: "example.com",
+      ...(checkAccount && {
+        account: { url: provider + "/me", id: "id" },
+        expectAccount: "example.com",
+      }),
       placement,
       scope: "dns.read",
       grantedWithin: ["dns.read"],
@@ -441,6 +444,16 @@ test("other providers keep their direct flow and original refusal for writes", a
   expect(html).not.toContain("Try again");
 });
 
+test("a read-only connection needs no account lookup", async () => {
+  const { page, cookie, visit, saved } = await startConnection();
+  const callback = callbackOf(page);
+  callback.searchParams.set("code", "example");
+  const requests = gatewayOf(() => Response.json({ access_token: "example", scope: "dns.read" }));
+  expect((await visit(callback, cookie)).status).toBe(200);
+  expect(requests.map(({ url }) => url)).toEqual(["https://mcp.cloudflare.com/token"]);
+  expect(saved()).toBe(true);
+});
+
 test.each([
   ["dns.read", "example.com", "complete", 1],
   ["dns.read", "other.example", "failed", 1],
@@ -450,8 +463,11 @@ test.each([
   ["dns.read unknown.permission", "example.com", "failed", 0],
   ["dns.read ai-search.run", "example.com", "failed", 0],
   [undefined, "example.com", "failed", 0],
-] as const)("Cloudflare makes no write claim without a write grant (case %#)", async (scope, id, outcome, lookups) => {
-  const { page, cookie, visit, status, saved } = await startConnection();
+] as const)("scope ceilings precede optional account checks (case %#)", async (scope, id, outcome, lookups) => {
+  const { page, cookie, visit, status, saved } = await startConnection({
+    provider: "https://login.example.com",
+    checkAccount: true,
+  });
   const callback = callbackOf(page);
   callback.searchParams.set("code", "example");
   callback.searchParams.set("scope", "dns.write");
@@ -463,20 +479,17 @@ test.each([
   const reply = await visit(callback, cookie);
   const html = await reply.text();
   expect(reply.status).toBe(outcome === "complete" ? 200 : 400);
-  expect(requests.filter(({ url }) => url.endsWith("/mcp"))).toHaveLength(lookups);
+  expect(requests.filter(({ url }) => url.endsWith("/me"))).toHaveLength(lookups);
   expect(await status()).toMatchObject({ status: outcome });
   expect(saved()).toBe(outcome === "complete");
   expect(html).not.toContain("account-warning");
   expect(html).not.toContain("write access");
   expect(html).not.toContain("<style nonce=");
   if (outcome === "failed") {
-    expect(html).toContain("Connection not saved");
-    expect(html).not.toContain("/secrets/cloudflare");
+    expect(html).toContain("Storing the tokens");
     expect(decodeFacts(reply.headers.get(FACTS_HEADER)!)[0].events[0].type).toBe(
       "events.iterate.com/secret/grant-refused",
     );
-    const retry = html.match(/href="([^"]+)">Try again/)![1].replaceAll("&#38;", "&");
-    callbackOf(await visit(new URL(retry, callback), cookie));
   }
 });
 
@@ -511,7 +524,7 @@ test.each([
   const html = await reply.text();
   expect(html).toContain("Connection not saved");
   expect(html).toContain("write access");
-  expect(html).toContain("Anyone who can get this mind to act");
+  expect(html).toContain("Do not grant write access to the Cloudflare account that hosts this deployment");
   expect(html).toContain('aria-describedby="account-warning"');
   expect(html).not.toContain("workers-scripts.write");
   expect(html).not.toContain("/secrets/cloudflare");
