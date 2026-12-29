@@ -1,17 +1,11 @@
-// deploy.ts — LOOKUP OF A DEPLOYED MIND IN CLOUDFLARE, used by `iterate recover` and
-// `iterate installer`, plus the stage-name helper (`stageNameOf`).
+// deployed-mind.ts — LOOKUP OF A DEPLOYED MIND IN CLOUDFLARE, used by `iterate recover` and
+// `iterate installer`.
 //
 // Installing a mind is documented in ../../../INSTALL.md.
 import * as v from "valibot";
 import { jsonOf } from "iterate/mind-identity-log";
 import { MindConfig, zoneCoversControlPlaneHostname } from "iterate/mind-config";
 import { type Cloudflare, parsed } from "./cloudflare-access.ts";
-
-/** THE STAGE NAME OF A MIND'S FIRST ZONE (core/alchemy/src/config.ts `stageName`). */
-export function stageNameOf(zone: string) {
-  const name = zone.replaceAll(".", "-");
-  return (/^[a-z]/.test(name) ? name : `z${name}`).slice(0, 32).replace(/-+$/, "");
-}
 
 /** A deployed mind's config as its Workers hold it. `mindId` may be absent: the Workers of a
  *  mind that was deployed before a mind had an id hold none. Every other rule of `MindConfig`

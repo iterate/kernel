@@ -20,7 +20,7 @@ import {
   endAccess,
   resultOf,
 } from "./cloudflare-access.ts";
-import { deployedMind } from "./deploy.ts";
+import { deployedMind } from "./deployed-mind.ts";
 import { zoneForRecovery } from "./recover.ts";
 
 /** What the auth Worker's token begins with (core/auth-worker `INSTALLER_TOKEN_PREFIX`). */

@@ -27,7 +27,7 @@ const owner = user?.email || testOwner;
 if (!owner) throw Error("Sign in to Cloudflare as the future owner");
 const config = await newMind({
   domain, accountId, owner, devMind: !user?.email && !!testOwner,
-  commits: { ...JSON.parse(process.env.SIGNUP_COMMITS || "{}"), "/repos/kernel": execFileSync("git", ["rev-parse", "HEAD"], {encoding:"utf8"}).trim() },
+  kernelRef: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
 });
 const stage = config.alchemy.stageName;
 await assertFreshZone(cf, domain, accountId, stage);

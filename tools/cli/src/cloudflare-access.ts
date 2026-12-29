@@ -109,14 +109,6 @@ export const DEPLOY_SCOPES = [
   ...STACK_SCOPES,
 ];
 
-/** AN OPTIONAL SCOPE FOR AI GATEWAY READ: AI Gateway's read, by which
- *  Cloudflare says whether the account has a payment card on file (`paymentCardOf` in
- *  deploy.ts). It is in no list of needed scopes: a sign-in that did not grant it and an API
- *  token without it deploy as before, and the command then does not know about the card. ONLY
- *  THE ONE-HOUR SIGN-IN OF A PERSON AT THE TERMINAL ASKS FOR IT: a kept sign-in
- *  (`keptSignInOf`) never does. */
-export const CARD_SCOPE = "aig.read";
-
 /** WHAT `iterate recover` ASKS FOR: the reads that find the mind (its zone with the zone's
  *  account, the zone's routes, the boundary Worker's settings), and D1's write for the two
  *  statements. */
@@ -616,9 +608,7 @@ async function keptAccess(file: string, scopes: readonly string[]): Promise<Acce
 
 /** `iterate cloudflare sign-in`: a sign-in with the deploy's scopes and `offline_access`, by the
  *  same client and page as the deploy's. A grant that lacks a scope, or comes with no refresh
- *  token, could not deploy with nobody there: it is revoked and nothing is kept. IT ASKS FOR NO
- *  SCOPE THAT A DEPLOY DOES NOT NEED (`CARD_SCOPE`): this grant lives until it is signed out of,
- *  and whoever can read its file has it for that long. */
+ *  token is revoked and discarded. */
 export async function keptSignInOf(
   show: (page: { url: URL; code: string; minutes: number }) => void | Promise<void>,
 ): Promise<KeptSignIn> {

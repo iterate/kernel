@@ -5,10 +5,8 @@ import { assertFreshZone, type Cloudflare, newMind, stageNameOf } from "./new-mi
 
 const ACCOUNT_ID = "a".repeat(32);
 const SHA_A = "1".repeat(40);
-const SHA_B = "2".repeat(40);
-const SHA_C = "3".repeat(40);
 
-void test("stageNameOf matches deploy.ts rules for normal, digit-leading, and long domains", () => {
+void test("stageNameOf generates stable stack names for normal, digit-leading, and long domains", () => {
   assert.equal(stageNameOf("example.com"), "example-com");
   assert.equal(stageNameOf("Example.COM"), "example-com");
   assert.equal(stageNameOf("123.example.com"), "z123-example-com");
@@ -16,7 +14,7 @@ void test("stageNameOf matches deploy.ts rules for normal, digit-leading, and lo
   assert.equal(stageNameOf("a-very-long-subdomain-name-1234.example.com"), "a-very-long-subdomain-name-1234");
 });
 
-void test("newMind builds a valid MindConfig with default config-template when commits are omitted", async () => {
+void test("newMind builds a valid MindConfig with default config-template when no revision is given", async () => {
   const config = await newMind({
     domain: "Example.COM",
     accountId: ACCOUNT_ID,
@@ -37,24 +35,19 @@ void test("newMind builds a valid MindConfig with default config-template when c
   assert.deepEqual(config.cloudflare, { accountId: ACCOUNT_ID, zones: ["example.com"] });
 });
 
-void test("newMind pins refs from commits, pins /repos/kernel, and sets devMind only when true", async () => {
+void test("newMind pins /repos/kernel to the local build, and sets devMind only when true", async () => {
   const config = await newMind({
     domain: "fresh.example",
     accountId: ACCOUNT_ID,
     owner: "ada@example.org",
     devMind: true,
-    commits: {
-      "/repos/kernel": SHA_A,
-      "/repos/config-template": SHA_B,
-      "/repos/stdlib": SHA_C,
-    },
+    kernelRef: SHA_A,
   });
 
   assert.equal(config.devMind, true);
   assert.deepEqual(config.repos, [
-    { path: "/repos/config", origin: "https://git.iterate.com/repos/config-template", ref: SHA_B },
+    { path: "/repos/config", origin: "https://git.iterate.com/repos/config-template" },
     { path: "/repos/kernel", origin: "https://git.iterate.com/repos/kernel", ref: SHA_A },
-    { path: "/repos/stdlib", origin: "https://git.iterate.com/repos/stdlib", ref: SHA_C },
   ]);
 
   const notDev = await newMind({
@@ -78,7 +71,7 @@ void test("newMind rejects invalid inputs via MindConfig schema", async () => {
       domain: "example.com",
       accountId: ACCOUNT_ID,
       owner: "ada@example.org",
-      commits: { "/repos/config-template": "short-sha" },
+      kernelRef: "short-sha",
     }),
   );
 });

@@ -16,7 +16,11 @@ export ITERATE_MIND_CONFIG=mind.config.local.json ITERATE_USE_CF=1
 if [ ! -f "$ITERATE_MIND_CONFIG" ]; then node src/prepare.ts; fi
 stage=$(node -p 'const c=require("./mind.config.local.json"); if(c.controlPlaneHostname!=="iterate."+process.env.DOMAIN) throw Error("Wrong zone"); c.alchemy.stageName')
 pnpm exec alchemy deploy alchemy.run.ts --stage "$stage" --yes
-curl -fsSN --retry 20 --retry-delay 5 --retry-all-errors --retry-max-time 300 --max-time 300 "https://iterate.$DOMAIN/birth" | awk '{print} /"status":"created"/{ok=1} END{exit !ok}'
+deadline=$((SECONDS+420))
+until curl -fsSN --max-time 60 "https://iterate.$DOMAIN/birth" | grep '"status":"created"'; do
+  (( SECONDS < deadline )) || { echo "Check /birth" >&2; exit 1; }
+  sleep 5
+done
 ```
 
 If Cloudflare is still starting the state worker or reports `ConsumerScriptUnbound`, wait two minutes and resume. After creation, open `https://iterate.<domain>/sign-in` or your room link, verify the owner’s email and add a passkey.

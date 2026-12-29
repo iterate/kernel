@@ -27,7 +27,7 @@ import {
   RECOVER_SCOPES,
   resultOf,
 } from "./cloudflare-access.ts";
-import { deployedMind } from "./deploy.ts";
+import { deployedMind } from "./deployed-mind.ts";
 
 /** A NEW TICKET: 32 random bytes as base64url, and its SHA-256 in hex. The ticket goes into the
  *  link's fragment and nowhere else; the database gets the hash alone, as the auth Worker reads

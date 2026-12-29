@@ -7,17 +7,13 @@ export function stageNameOf(domain: string) {
   return (/^[a-z]/.test(name) ? name : "z" + name).slice(0, 32).replace(/-+$/, "");
 }
 
-export async function newMind({ domain, accountId, owner, commits = {}, devMind }: {
-  domain: string; accountId: string; owner: string; commits?: Record<string, string>; devMind?: boolean;
+export async function newMind({ domain, accountId, owner, kernelRef, devMind }: {
+  domain: string; accountId: string; owner: string; kernelRef?: string; devMind?: boolean;
 }): Promise<MindConfig> {
   domain = domain.trim().toLowerCase();
   const controlPlaneHostname = "iterate." + domain;
-  const { "/repos/config-template": template, ...other } = commits;
-  const repos = Object.entries({ "/repos/config-template": template, ...other }).map(([source, ref]) => ({
-    path: source === "/repos/config-template" ? "/repos/config" : source,
-    origin: "https://git.iterate.com" + source,
-    ...(ref && { ref }),
-  }));
+  const repos = [{ path: "/repos/config", origin: "https://git.iterate.com/repos/config-template" },
+    ...(kernelRef ? [{ path: "/repos/kernel", origin: "https://git.iterate.com/repos/kernel", ref: kernelRef }] : [])];
   return v.parse(MindConfig, {
     mindId: await simpleMindIdOf(controlPlaneHostname), identity: "simple", controlPlaneHostname,
     ownerEmails: [owner], ...(devMind && { devMind: true }),
