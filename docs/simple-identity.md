@@ -151,7 +151,6 @@ is refused as before.
   simple mind sends events to another mind with `.fetch(request)`.
 - **Readers of the signed log in a mind's own code** (`publishedMindOf` and its callers) do not
   know a simple mind. `mindAt(hostname)` reads either kind.
-- **`iterate deploy` has no flag for it.** The config field is the switch.
 
 ## The way back to a signed identity
 

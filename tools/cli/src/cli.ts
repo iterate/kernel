@@ -445,7 +445,7 @@ const launcherProcedures = {
         "For whoever installs a mind and holds its Cloudflare account: make a token that acts in the mind as a member for some minutes (ITERATE_MIND_TOKEN, a bearer for the API and MCP), or end it",
     })
     .handler(async ({ input }) => installerAccess(input)),
-  // A KEPT SIGN-IN AT CLOUDFLARE (cloudflare-access.ts): `iterate deploy` with nobody at
+  // A KEPT SIGN-IN AT CLOUDFLARE (cloudflare-access.ts): headless Cloudflare access with nobody at
   // Cloudflare's page, by the same sign-in as a person's. The sign-in goes to a file or to a secret
   // store through a pipe, never through a flag's value, which stays in the shell's history.
   cloudflare: {
@@ -465,7 +465,7 @@ const launcherProcedures = {
         }),
       )
       .meta({
-        description: `Sign in at Cloudflare for \`iterate deploy\` with nobody at Cloudflare's page: the deploy's scopes and offline_access. A deploy uses it with ${SIGN_IN_FILE}=<file>, and rewrites the file at each renewal`,
+        description: `Sign in at Cloudflare for headless access with nobody at Cloudflare's page: the stack's scopes and offline_access. Used with ${SIGN_IN_FILE}=<file>, and rewritten at each renewal`,
       })
       .handler(async ({ input }) => {
         if (Boolean(input.file) === Boolean(input.print))
@@ -558,7 +558,7 @@ const launcherProcedures = {
       .input(v.object({ mind: mindArgument }))
       .meta({
         description:
-          "Post the identity records on this computer that the mind does not publish yet, and the last one again, which makes the mind's stack deliver what it still owes its own log. Then, with the identity key on this computer, sign and post the record that lists the stack's key, when no record lists it yet: until then the mind signs nothing as itself. `iterate deploy` does this itself; this is for a post that failed",
+          "Post the identity records on this computer that the mind does not publish yet, and the last one again, which makes the mind's stack deliver what it still owes its own log. Then, with the identity key on this computer, sign and post the record that lists the stack's key, when no record lists it yet: until then the mind signs nothing as itself",
       })
       .handler(async ({ input }) => {
         const address = await identityAddressOf(input.mind);

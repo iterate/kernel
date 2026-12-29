@@ -1,4 +1,4 @@
-// cloudflare-access.ts — `iterate deploy`'S AND `iterate recover`'S ACCESS TO A PERSON'S CLOUDFLARE
+// cloudflare-access.ts — `iterate recover`'S AND `iterate installer`'S ACCESS TO A PERSON'S CLOUDFLARE
 // ACCOUNT, with no server of iterate's in between. `CLOUDFLARE_API_TOKEN` is used as it stands.
 // Without it the person signs in at Cloudflare with the device flow (RFC 8628): this process
 // shows a code and a page, the person approves in any browser, and Cloudflare gives this process
@@ -10,10 +10,10 @@
 // in the CLI's config folder (mode 600) so that a second run needs no second approval, and the
 // command that works revokes and forgets it.
 //
-// A KEPT SIGN-IN is the way to deploy with nobody at Cloudflare's page: `iterate cloudflare
-// sign-in` asks the same client for the deploy's scopes and `offline_access`, and keeps the access
-// and refresh tokens in one file (or prints them for a secret store). `iterate deploy` with
-// ITERATE_CLOUDFLARE_SIGN_IN_FILE uses it as a sign-in, renews it, and writes each renewal back
+// A KEPT SIGN-IN is the way to access Cloudflare with nobody at Cloudflare's page: `iterate cloudflare
+// sign-in` asks the same client for the stack's scopes and `offline_access`, and keeps the access
+// and refresh tokens in one file (or prints them for a secret store). Commands with
+// ITERATE_CLOUDFLARE_SIGN_IN_FILE use it as a sign-in, renew it, and write each renewal back
 // to that file before it uses it: Cloudflare replaces the refresh token at each renewal, so a
 // renewal that is not written is lost, and the file's earlier one is then stale.
 //
@@ -90,7 +90,7 @@ export const STACK_SCOPES = [
   "calls.write",
 ];
 
-/** WHAT `iterate deploy` ASKS A SIGN-IN FOR: the stack's scopes, and those of the command's own
+/** WHAT A CLOUDFLARE SIGN-IN ASKS FOR: the stack's scopes, and those of the command's own
  *  steps. Nothing here adds a zone: a domain from another registrar is added on Cloudflare's own
  *  page. The command's other calls need no scope beyond the stack's: the zone's routes and
  *  records (read, and erased after a yes), each zone's HTTP/3 and 0-RTT settings
@@ -109,7 +109,7 @@ export const DEPLOY_SCOPES = [
   ...STACK_SCOPES,
 ];
 
-/** A SCOPE THAT `iterate deploy` ASKS FOR AND DOES NOT NEED: AI Gateway's read, by which
+/** AN OPTIONAL SCOPE FOR AI GATEWAY READ: AI Gateway's read, by which
  *  Cloudflare says whether the account has a payment card on file (`paymentCardOf` in
  *  deploy.ts). It is in no list of needed scopes: a sign-in that did not grant it and an API
  *  token without it deploy as before, and the command then does not know about the card. ONLY
@@ -423,7 +423,7 @@ export async function cloudflareAccess(
 // A kept sign-in: `iterate cloudflare sign-in`, `iterate cloudflare sign-out`, and the deploy's
 // use of one with nobody at Cloudflare's page.
 
-/** THE ENVIRONMENT VARIABLE THAT NAMES THE FILE OF A KEPT SIGN-IN for `iterate deploy`. A path and
+/** THE ENVIRONMENT VARIABLE THAT NAMES THE FILE OF A KEPT SIGN-IN. A path and
  *  no token: the command rewrites the file at each renewal. It is a variable and no flag, as
  *  `CLOUDFLARE_API_TOKEN` is. */
 export const SIGN_IN_FILE = "ITERATE_CLOUDFLARE_SIGN_IN_FILE";

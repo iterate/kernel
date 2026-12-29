@@ -1,6 +1,6 @@
 // identity.ts — A MIND'S IDENTITY ON ITS PERSON'S COMPUTER (iterate/mind-identity). A mind's id is
 // the hash of its first signed record, the genesis, and a root key that signed the genesis proves
-// whose the mind is. `iterate deploy` makes that key for a new mind with no question. This file
+// whose the mind is. This file
 // is all of it: the key, the genesis, the two files, and the post of the records to the mind.
 //
 // TWO FILES FOR EACH MIND, in the CLI's config folder under `identities/`, each mode 600 in a

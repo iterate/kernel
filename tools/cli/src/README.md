@@ -8,7 +8,6 @@ and every connection it makes is the Node client's ([`iterate/node`](./node.ts))
 
 ```sh
 npx iterate                               # offline help
-npx iterate deploy                        # a new mind in your own Cloudflare account
 npx iterate cloudflare sign-in --file f  # a kept sign-in, for deploys with nobody at the page
 npx iterate identity show example.com     # the mind's id, and where its identity key is
 npx iterate login example.com             # sign in, and make it the profile's mind
@@ -121,38 +120,32 @@ A mind's id is the SHA-256 of its first signed identity record, the genesis
 Cloudflare account or its keys change. A root key that signed the genesis proves that the mind is
 yours. Its code is [identity.ts](identity.ts).
 
-`iterate deploy` makes the identity of a new mind with no question, after your last answer and
-before anything is deployed. It needs Node 24.7 or newer for that, and says so at its start. It
-writes two files to `${XDG_CONFIG_HOME:-~/.config}/iterate/identities/`, each mode 600 in a folder
-of mode 700:
+Creating a new mind's signed identity requires Node 24.7 or newer and writes two files to
+`${XDG_CONFIG_HOME:-~/.config}/iterate/identities/`, each mode 600 in a folder of mode 700:
 
 - `<mind id>.key.json`: the one root key, an ML-DSA-65 key, as its 32-byte seed. It has no
   passphrase. **Keep a copy of this file**: whoever has it can change the mind's root keys, and
-  without it nobody can. The command prints its path once, at the end of the first deploy. The
-  key is never printed and never leaves the computer.
+  without it nobody can. The key is never printed and never leaves the computer.
 - `<mind id>.json`: the signed records, oldest first. The genesis names that key alone, with
   threshold 1, and the control plane's hostname. The second lists the stack's working key.
 
-Once the mind answers, the command posts the records that the mind does not publish yet to
-`POST https://<control plane>/.well-known/iterate`. No sign-in is needed: a record proves itself.
+Once the mind answers, `iterate identity post` posts the records that the mind does not publish yet
+to `POST https://<control plane>/.well-known/iterate`. No sign-in is needed: a record proves itself.
 After a 5xx answer or a fault of the network it asks again after 1, 2, 4, 8 and 16 seconds, and
-after nothing else: a 4xx is the mind's last word. A post that fails does not fail the deploy: the
-command says what failed, and `iterate identity post` posts again.
+after nothing else: a 4xx is the mind's last word.
 
-Then the command lists the stack's working key. The stack makes an ML-DSA-65 key in the deploy and
+Then it lists the stack's working key. The stack makes an ML-DSA-65 key in the deploy and
 shows it at `https://<control plane>/keys/stack.json` as a candidate: until a record lists it, the
 mind signs nothing as itself and takes no statement from another mind. When the last record does
-not list that key, the command writes the next record (the last one's content, with that key as
-its working key for statements), signs it with the key file, saves it with the others, and posts
-it. A stack on a new database shows a new key, and the next post lists it in place of the old one.
-The key is read over TLS from the mind's own hostname: whoever answers there gets their key
+not list that key, `iterate identity post` writes the next record (the last one's content, with that
+key as its working key for statements), signs it with the key file, saves it with the others, and
+posts it. A stack on a new database shows a new key, and the next post lists it in place of the old
+one. The key is read over TLS from the mind's own hostname: whoever answers there gets their key
 listed.
 
-A deploy over a mind that has an id passes the id on, signs nothing and makes no key. From a
-computer that holds the mind's records it posts what is missing, and the last record again even
-when the mind has it: the mind then answers that it knows the record, and that request makes its
-stack deliver the events that it still owes the mind's own log. From any other computer it asks
-nothing and says nothing. `iterate recover` reads the mind's config and deploys nothing, so the id stays.
+Posting the last record again even when the mind already has it makes its stack deliver the events
+that it still owes the mind's own log. `iterate recover` reads the mind's config and deploys
+nothing, so the id stays.
 
 ```sh
 npx iterate identity show example.com   # the id, the last record's hostnames, the records here and published, the key file
