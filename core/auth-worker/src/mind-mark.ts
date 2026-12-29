@@ -29,7 +29,7 @@ export async function mindHomeOf(env: Env) {
 }
 
 export async function launchOf(env: Env) {
-  return keptProfile(env)
+  return keptProfile(env, true)
     .then(({ kept }) => ({
       home: homeAt(kept.home ?? null, env),
       application: applicationOrigin(kept.application, configOf(env)),
@@ -40,11 +40,13 @@ export async function launchOf(env: Env) {
     });
 }
 
-async function keptProfile(env: Env): Promise<{ kept: Kept; origin: string }> {
+const empty = (k: Kept) => !k.application && !k.home && !k.icon;
+
+async function keptProfile(env: Env, launching = false): Promise<{ kept: Kept; origin: string }> {
   const config = configOf(env);
   const origin = `https://${zoneOf(config, config.controlPlaneHostname) || config.zones[0]}`;
   let kept = await env.OAUTH_KV.get<Kept>(KEY, "json");
-  if (!kept) kept = await read(env, origin, null);
+  if (!kept || (launching && empty(kept))) kept = await read(env, origin, null);
   else if (kept.askAfter <= Date.now())
     waitUntil(read(env, origin, kept).catch((error) => reportIssue("mind-mark.failed", error)));
   return { kept, origin };
@@ -91,6 +93,11 @@ async function read(env: Env, origin: string, last: Kept | null): Promise<Kept> 
   const kept: Kept = heard
     ? { ...heard, askAfter: Date.now() + 5 * 60_000 }
     : { ...last, icon: last?.icon || null, askAfter: Date.now() + 60_000 };
+  // Sign-in can precede first publication. Never pin a missing app for five minutes.
+  if (empty(kept)) {
+    if (last) await env.OAUTH_KV.delete(KEY);
+    return kept;
+  }
   await env.OAUTH_KV.put(KEY, JSON.stringify(kept), { expirationTtl: 24 * 3600 }).catch((error) =>
     reportIssue("mind-mark.not-kept", error),
   );
