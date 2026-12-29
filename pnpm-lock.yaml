@@ -302,7 +302,7 @@ importers:
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261104.1
+        version: 5.20261118.1
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.6
@@ -333,7 +333,7 @@ importers:
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261104.1
+        version: 5.20261118.1
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.6
@@ -361,7 +361,7 @@ importers:
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261104.1
+        version: 5.20261118.1
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.6
@@ -407,7 +407,7 @@ importers:
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261104.1
+        version: 5.20261118.1
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.6
@@ -456,7 +456,7 @@ importers:
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261104.1
+        version: 5.20261118.1
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.6
@@ -496,7 +496,7 @@ importers:
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261104.1
+        version: 5.20261118.1
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.6
@@ -521,7 +521,7 @@ importers:
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261104.1
+        version: 5.20261118.1
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.6
