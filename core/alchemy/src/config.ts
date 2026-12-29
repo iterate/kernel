@@ -1,7 +1,7 @@
 import * as v from "valibot";
-// config.ts — THE ONE INPUT of the stack (./stack.ts): what `iterate deploy` learned from
-// the person and from Cloudflare. A JSON file, named in ITERATE_MIND_CONFIG. No field is optional
-// for a reason of history, and no variable of the environment changes what it means.
+// config.ts — THE ONE INPUT of the stack (./stack.ts). A JSON file, named in
+// ITERATE_MIND_CONFIG. No field is optional for a reason of history, and no variable of the
+// environment changes what it means.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { domainOfOwnerEmailPattern, OwnerEmailPattern } from "iterate/mind-config";
@@ -16,8 +16,8 @@ const repoPath = v.pipe(v.string(), v.regex(/^\/repos\/[a-z0-9][a-z0-9-]*$/, "a 
 
 export const MindConfig = v.pipe(v.strictObject({
     /** The mind's id: the SHA-256 of its signed genesis, 64 lowercase hex characters
-     *  (iterate/mind-identity). `iterate deploy` signs the genesis before the deploy and posts it
-     *  after: the stack does no identity cryptography. */
+     *  (iterate/mind-identity). The genesis is signed before deploy and posted after: the stack
+     *  does no identity cryptography. */
     mindId: v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/, "a mind id: 64 lowercase hex characters")),
     /** Where the mind's control plane answers: its sign-in, its API and its MCP server. A zone of
      *  the mind, or one label under one. Every other hostname of the zones is the mind's own. */
@@ -81,7 +81,7 @@ export const MindConfig = v.pipe(v.strictObject({
         }))),
     alchemy: v.strictObject({
       /** The Alchemy stage, and the middle of every resource's name: `iterate-<stageName>-auth`.
-       *  `iterate deploy` infers it from the first zone. At most 32 characters: the state store's
+       *  Typically derived from the first zone. At most 32 characters: the state store's
        *  name, `iterate-<stageName>-state`, may have 54. */
       stageName: v.pipe(v.string(), v.regex(/^[a-z][a-z0-9-]{0,31}$/, "lower case, digits and -, at most 32")),
     }),
@@ -115,7 +115,7 @@ export const MindConfig = v.pipe(v.strictObject({
      *  whose trace Cloudflare keeps, for every Worker of the stack, from 0 (no trace) to 1 (each
      *  one): the head sampling rate of Workers traces
      *  (https://developers.cloudflare.com/workers/observability/traces/). Log lines are always
-     *  kept whole. Absent: 1, every trace. `iterate deploy --trace-sampling` sets it. */
+     *  kept whole. Absent: 1, every trace. */
     telemetry: v.optional(v.strictObject({ traceSampling: v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(1)) })),
   }), v.forward(v.check(({ identity, mindId, controlPlaneHostname }) =>
       identity !== "simple" ||

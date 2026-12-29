@@ -11,6 +11,7 @@ import { mindStack, refuseDeploy } from "./src/stack.ts";
 import { stackProviders } from "./src/stack-providers.ts";
 
 const config = loadMindConfig();
+if (process.env.ITERATE_USE_CF === "1") process.env.CLOUDFLARE_API_TOKEN = await (await import("./src/cf.ts")).cloudflareToken();
 
 /** Ends a command that is for another stage or another Cloudflare account than the config's. */
 const refuseAnotherStageOrAccount = Effect.gen(function* () {
@@ -39,6 +40,7 @@ export default Alchemy.Stack(
     state: Layer.unwrap(
       Effect.gen(function* () {
         if ((yield* Alchemy.Stage) !== PLACEHOLDER_STAGE) yield* refuseAnotherStageOrAccount;
+        if (config.devMind && process.env.ITERATE_TEST_LOCAL_STATE === "1") return Alchemy.localState();
         return Cloudflare.state({
           workerName: namesOf(config).state,
           accountId: config.cloudflare.accountId,

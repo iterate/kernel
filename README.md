@@ -28,8 +28,8 @@ The platform behind [iterate](https://iterate.com). A **mind** is one deployment
 
 ## Deploy a mind
 
-- With the wizard at [cloud.iterate.com](https://cloud.iterate.com), which runs the same deploy in your Cloudflare account.
-- Or by hand: [core/alchemy/README.md](core/alchemy/README.md).
+- Fresh install: [INSTALL.md](INSTALL.md) (or the wizard at [cloud.iterate.com](https://cloud.iterate.com)).
+- Redeploy an existing stack with Alchemy: [core/alchemy/README.md](core/alchemy/README.md).
 
 ## Read the code in this order
 

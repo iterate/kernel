@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@alchemy.run/cloudflare": "catalog:",
+    "@cloudflare/workers-auth": "0.20.0",
     "@distilled.cloud/cloudflare": "catalog:",
     "@effect/platform-node": "catalog:",
     "alchemy": "catalog:",

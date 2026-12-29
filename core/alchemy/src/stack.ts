@@ -468,9 +468,9 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
       limits: { subrequests: 1_000_000, cpuMs: 300_000 },
       env: {
         ITERATE: JSON.stringify(sharedConfigOf(config)),
-        // This deploy's whole config, which no Worker reads: `iterate deploy` over the mind
-        // starts from it (tools/cli/src/deploy.ts `mindConfigIn`), so a field that no Worker
-        // holds, such as the sandboxes' image, stays at the next deploy.
+        // This deploy's whole config, which no Worker reads: redeploying the stack reads it back
+        // from the boundary Worker's settings so fields no Worker holds, such as the sandboxes'
+        // image, stay at the next deploy.
         DEPLOY_CONFIG: JSON.stringify(config),
         AUTH: Cloudflare.WorkerEntrypoint(auth, { entrypoint: "Auth" }),
         SECRETS: Cloudflare.WorkerEntrypoint(secrets, { entrypoint: "Secrets" }),

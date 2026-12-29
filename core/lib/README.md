@@ -5,12 +5,8 @@ under `iterate/*`. The package exports source in this
 workspace and compiled JavaScript with declarations when packed. Its `iterate` bin is the CLI
 ([tools/cli/src/README.md](../../tools/cli/src/README.md)).
 
-`npx iterate deploy` puts a mind into your own Cloudflare account. The CLI has no erase command:
-the stack's script erases a mind, from the source and the config that the deploy left in
-`${XDG_CACHE_HOME:-~/.cache}/iterate` (`kernel/core/alchemy` and `deploys/<stage>/config.json`):
-`ITERATE_MIND_CONFIG=<that config> pnpm run destroy --stage <stage> --yes` in that folder, with a
-Cloudflare token of the mind's account. It cannot be undone. The CLI README's "Erase a mind" has
-the steps and what a destroy leaves.
+For a fresh install of a mind into your Cloudflare account, follow [`INSTALL.md`](../../INSTALL.md).
+To redeploy or destroy an existing stack directly with Alchemy, see [`core/alchemy/README.md`](../alchemy/README.md).
 
 ## The SDK/platform line
 

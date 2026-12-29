@@ -5,9 +5,8 @@ One Alchemy script that deploys one mind into its owner's own Cloudflare account
 Worker is. `alchemy.run.ts` is the entry that Alchemy's CLI runs. This file says only what the
 script does not.
 
-[`iterate deploy`](../../tools/cli/src/README.md#deploy-a-mind) is the command for a person: it signs in
-to Cloudflare, writes the one input below and runs this script. `iterate recover` gives an owner
-with no passkey left a way back in. What follows is the deploy by hand.
+For a fresh install, follow [`INSTALL.md`](../../INSTALL.md). What follows is the stack config
+and direct Alchemy deploy/redeploy.
 
 ## What it makes
 
@@ -39,8 +38,8 @@ with no passkey left a way back in. What follows is the deploy by hand.
   - **Never roll the vault or the boundary back to a Worker version from before the deploy that
     named the gateway.** A version holds a Worker's code, bindings and variables together, so
     that version has no gateway: its requests leave by Cloudflare's own fetch, the vault's with
-    the secret in. The way back from a bad gateway is `--egress-gateway none` or a new deploy,
-    never a version id.
+    the secret in. The way back from a bad gateway is a new deploy without
+    `cloudflare.egressGatewayWorker`, never a version id.
   - **Never edit the vault's or the boundary's bindings by hand** (the dashboard, or an upload
     that keeps the variables). A version that is written without the gateway's binding sends by
     Cloudflare's own fetch, as the version from before the gateway does.
@@ -60,8 +59,9 @@ with no passkey left a way back in. What follows is the deploy by hand.
 
 A JSON file that `ITERATE_MIND_CONFIG` names, parsed by `MindConfig` in `src/config.ts`, where
 each field has its doc. No environment variable changes what it means. The boundary Worker keeps
-the whole input as its variable `DEPLOY_CONFIG`, which no Worker reads: `iterate deploy` over a
-mind starts from it, so a field that no Worker holds, such as `cloudflare.containerImage`, stays.
+the whole input as its variable `DEPLOY_CONFIG`, which no Worker reads: redeploying an existing
+mind reads `DEPLOY_CONFIG` from the boundary Worker's settings so fields no Worker holds, such as
+`cloudflare.containerImage`, stay.
 
 ```json
 {
@@ -84,7 +84,7 @@ domain only when its mail is the company's own, and never a zone of the mind. Ea
 proves an address takes a seat of the account's Zero Trust team. A person who left keeps the
 passkey that they added, whatever their mail provider does: an owner blocks that address on
 `/members`, which ends that one person (no member, no session, no way back in) while the block is
-there. `iterate deploy --owner-email-patterns none` takes the pattern away for everyone. A mail or a Slack message from a verified address
+there. Removing `ownerEmailPatterns` from the config and redeploying takes the pattern away for everyone. A mail or a Slack message from a verified address
 at the domain counts as a member's. Absent: the owners are `ownerEmails` alone.
 
 `"devMind": true` makes a dev mind, for tests: an owner who proves their address through
@@ -96,7 +96,7 @@ signs nothing, so adding a member or a key still asks for a passkey. Only `itera
 can proceed without a press. Adding the first passkey permanently ends that exception.
 Until then the sign-in page offers only Cloudflare Access. The keys page requires an existing
 passkey to confirm a new one.
-`iterate deploy --dev-mind` sets it for a new mind. The account's operator (whoever deploys it)
+The account's operator (whoever deploys it)
 enters any mind, a dev mind too, with no person's sign-in: `iterate installer --domain <zone> --out
 <file>` writes a token that acts there as a member with no address for up to two hours
 (core/auth-worker/src/installer.ts): for the API, the MCP server, and a repo's own git token. Git
@@ -109,8 +109,7 @@ through the installer's way in.
 
 Every Worker of the stack keeps every log line and, by default, every trace in Cloudflare's own
 Workers Logs. `"telemetry": { "traceSampling": 0.1 }` keeps the trace of one request in ten (from 0
-to 1; Cloudflare's head sampling rate). `iterate deploy --trace-sampling 0.1` writes it, and
-`--trace-sampling default` goes back to every trace. On iterate.com on 21 Nov 2026, spans were
+to 1; Cloudflare's head sampling rate); omit it to keep every trace. On iterate.com on 21 Nov 2026, spans were
 about 86 % of what the store took in.
 
 Each mail to an address at a zone reaches the mind: the boundary stores the raw `.eml` under
@@ -168,10 +167,9 @@ pnpm run destroy --stage <alchemy.stageName>   # --yes with nobody at the termin
   `pnpm exec alchemy plan alchemy.run.ts --stage <alchemy.stageName>`.
 - A command for another stage or another account than the config's is refused before it opens
   the state. This holds for a deploy and for a destroy.
-- What a sign-in or an API token must hold for a deploy is one list with a reason for each entry:
-  `STACK_SCOPES` in [cloudflare-access.ts](../../tools/cli/src/cloudflare-access.ts). A sign-in's
-  scope is an API token's permission under another spelling (`workers-scripts.write` is "Workers
-  Scripts Write").
+- An Alchemy login (`pnpm exec alchemy login`) or `CLOUDFLARE_API_TOKEN` must hold write
+  permissions for the stack's Cloudflare resources (Workers, D1, R2, KV, DNS, Access, Email,
+  Artifacts, Containers, Calls).
 - Telemetry tables (`events`, `logs`, `spans`, and `metrics` SQL) have three modes, read from the
   stack's state (`src/telemetry-token.ts`, `telemetryModeOf`). A deploy takes no telemetry token.
   - **`minted`:** the state holds `TelemetryCatalogToken` or `TelemetryAnalyticsToken`: the stack

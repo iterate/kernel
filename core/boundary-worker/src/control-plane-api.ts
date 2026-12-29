@@ -378,7 +378,7 @@ class ControlPlaneRpcTarget extends RpcTarget {
       if (!egressGatewayProviders)
         throw codedError(
           "NO_SERVICE",
-          "this stack has no egress gateway: its deploy names none (iterate deploy --egress-gateway <Worker name>)",
+          "this stack has no egress gateway: set cloudflare.egressGatewayWorker in DEPLOY_CONFIG and redeploy",
         );
       const given = v.safeParse(EgressLeaseInput, input);
       if (!given.success)
