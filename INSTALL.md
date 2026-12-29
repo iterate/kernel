@@ -21,6 +21,10 @@ until curl -fsSN --max-time 60 "https://iterate.$DOMAIN/birth" | grep '"status":
   (( SECONDS < deadline )) || { echo "Check /birth" >&2; exit 1; }
   sleep 5
 done
+until curl -fsS --max-time 15 -H 'Sec-Fetch-Dest: iframe' "https://itx-render.$DOMAIN/" | grep -F 'id="boot"' >/dev/null; do
+  (( SECONDS < deadline )) || { echo "Check the UI build" >&2; exit 1; }
+  sleep 5
+done
 ```
 
 If Cloudflare is still starting the state worker or reports `ConsumerScriptUnbound`, wait two minutes and resume. After creation, open `https://iterate.<domain>/sign-in` or your room link, verify the owner’s email and add a passkey.
