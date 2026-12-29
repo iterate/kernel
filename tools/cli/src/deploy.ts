@@ -1689,7 +1689,7 @@ export const planArgsOf = (stageName: string) => [
  *  whether the state store refused it or Alchemy did not see the queue's consumer. Every line goes
  *  to the log file, with any token text replaced, and any inherited
  *  CLOUDFLARE_OAUTH_CLIENT_API_TOKEN stripped from the child env. */
-function deployOnce(
+export function deployOnce(
   run: Run,
   args = deployArgsOf(run.stageName, run.adopt),
 ): Promise<{ code: number; storeRefused: boolean; consumerNotSeen: boolean }> {
