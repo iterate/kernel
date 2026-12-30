@@ -18,19 +18,23 @@ cf --version
 git ls-remote https://git.iterate.com/repos/kernel refs/heads/main
 ```
 
-Sign in with `cf auth login` (headless, `cf auth login --no-browser`) unless already authorized. Set `export DOMAIN=your-zone.com` unless your host supplies it.
+## Build
 
-## Deploy
-
-Run in Bash from a private working directory. Reuse it to resume.
+Run in Bash from a private directory. This part needs no sign-in. Keep the checkout to resume.
 
 ```bash
 set -euo pipefail
 if [ ! -d kernel/.git ]; then git clone --depth 1 https://git.iterate.com/repos/kernel; fi
-cd kernel
-pnpm install --frozen-lockfile --prefer-offline
-pnpm build
-cd core/alchemy
+(cd kernel && pnpm install --frozen-lockfile --prefer-offline && pnpm build)
+```
+
+## Deploy
+
+Sign in with `cf auth login` (headless, `cf auth login --no-browser`) unless already authorized. Set `export DOMAIN=your-zone.com` unless your host supplies it. Run from the same directory.
+
+```bash
+set -euo pipefail
+cd kernel/core/alchemy
 export ITERATE_USE_CF=1 ITERATE_MIND_CONFIG=mind.config.local.json
 stage=$(node src/prepare.ts)
 pnpm exec alchemy deploy alchemy.run.ts --stage "$stage" --yes
