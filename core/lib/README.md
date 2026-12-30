@@ -297,6 +297,16 @@ An agent's kind sends the agent's start facts, keyed, with every input. After a 
 keys are free again. So the next input starts whatever implementation the config has now, on an
 empty version: `itx.cd(path).newVersion()` starts an agent over.
 
+## Live script runs vs durable runs
+
+`itx.run(script, options?)` executes a confined script directly over live RPC on the resolved
+context (following rewrite rules such as a jail's `itx.run => itx.cd(jail).run`) and returns native
+supported RPC values (`Uint8Array`, `ReadableStream`, `Blob` when supported, callbacks/`RpcTarget`s,
+or plain data) directly to the caller without JSON roundtrips or writing `itx/run-requested` /
+`itx/run-settled` rows. Durable offline execution (for scheduled or background agent runs) uses
+`events.iterate.com/itx/run-requested` -> `events.iterate.com/itx/run-settled` and accepts
+JSON-persistable results only.
+
 ## Pruning a context's old runs
 
 `itx.pruneSettledRuns({ afterOffset?, beforeOffset?, limit?, budgetMs? })` deletes the old settled

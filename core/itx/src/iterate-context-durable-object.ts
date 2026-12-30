@@ -47,10 +47,7 @@ import {
 import { FacetHandle, RpcStubHandle, itxAnswerDetachedFromSession, rpcSuccess } from "./context/dispatch.ts";
 import { FACET_LINE_KEY, type FacetLineLease } from "./context/facet-line.ts";
 import {
-  isSessionOf,
   mintOnBehalfOf,
-  SESSION_HEAD_EVENTS,
-  turnProblem,
   type OnBehalfOf,
 } from "./on-behalf-of.ts";
 import { normalizeControlEvent, type CoreState } from "./stream/core-processor.ts";
@@ -71,14 +68,19 @@ import {
   isRegisteredLend,
 } from "./context/rpc-stubs.ts";
 import { RpcStubFetchServer } from "./context/fetch-upgrade.ts";
-import { waitForEventOnContext } from "./context-stub.ts";
 import { PRUNED_TYPES, Stream, type ReachableContext } from "./stream/stream.ts";
 import { ALARM_MAX_REARMS, AlarmCoordinator } from "./alarm-coordinator.ts";
 import { ancestorPathsOf, DurableObjectNameCodec } from "./context/paths.ts";
 import { expressionFetchErrorAnswer } from "./unavailable.ts";
 import { contexts, deployId, itxEntrypointFor, itxHost, type LibraryItx } from "./host.ts";
 import { untilBodyEnds } from "./context/answer-body.ts";
-import { executeScript, runSettlementOf, settlementOfRun } from "./context/run.ts";
+import {
+  executeScript,
+  runSettlementOf,
+  sessionOfRun,
+  turnOfRun,
+  type RunRequester,
+} from "./context/run.ts";
 import { measureAppendReceipt, measureContextReady, measureEvent, metrics } from "./metrics.ts";
 import {
   ItxExpressionResolver,
@@ -240,7 +242,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     namespace: contexts(),
     ctx: this.ctx,
     ambient: () => this.#caller,
-    readsRunSettlements: false,
+    readContext: (path) =>
+      path === this.#durableObjectAddress.path ? this.#localContext : this.#reach.contextOf(path),
   });
   readonly #rpcStubFetch = new RpcStubFetchServer(this.ctx, {
     deployId: deployId(),
@@ -907,7 +910,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   #checkRunAt: number | null = null;
   readonly #runsOwedToTheAlarm = new Map<
     number,
-    { run: RunRequested; requestedAt: number; requester: Requester | undefined }
+    { run: RunRequested; requestedAt: number; requester: RunRequester | undefined }
   >();
 
   // The committed request alone says nothing about external effects. Only
@@ -967,7 +970,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     }).length;
   }
 
-  #startRun(requestOffset: number, run: RunRequested, requester: Requester | undefined): boolean {
+  #startRun(requestOffset: number, run: RunRequested, requester: RunRequester | undefined): boolean {
     if (
       this.#scriptRunsInFlight.has(requestOffset) ||
       !this.#stream.coreReducedState.scriptRuns[requestOffset]
@@ -982,45 +985,13 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     return true;
   }
 
-  async #turnOfRun(
-    claimed: string | undefined,
-    requester: Requester | undefined,
-  ): Promise<string | undefined> {
-    if (!claimed) return requester?.turn;
-    const refusal = (why: string) =>
-      new Error(`itx.run: the turn ${claimed} is not the caller's own event: ${why}`);
-    if (!requester) throw refusal("no person asked for this run");
-    const at = claimed.lastIndexOf("@");
-    const offset = Number(claimed.slice(at + 1));
-    const { path } = DurableObjectNameCodec.address(claimed.slice(0, at));
-    const log =
-      path === this.#durableObjectAddress.path ? this.#localContext : this.#reach.contextOf(path);
-    const { events } = await log.read(offset - 1, 1, { allVersions: true });
-    const why = turnProblem(
-      events.find((event) => event.offset === offset),
-      requester.principal,
-    );
-    if (why) throw refusal(why);
-    return `${path}@${offset}`;
-  }
-
-  async #sessionOfRun(
-    claimed: string | undefined,
-    requester: Requester | undefined,
-  ): Promise<string | undefined> {
-    if (!claimed || !requester) return requester?.session;
-    const { path } = DurableObjectNameCodec.address(claimed);
-    const log =
-      path === this.#durableObjectAddress.path ? this.#localContext : this.#reach.contextOf(path);
-    const { events } = await log.read(0, SESSION_HEAD_EVENTS);
-    return isSessionOf(events, requester.principal) ? path : undefined;
-  }
-
   async #executeRun(
     requestOffset: number,
     { code, turn: claimedTurn, session: claimedSession, origin, environment }: RunRequested,
-    requester: Requester | undefined,
+    requester: RunRequester | undefined,
   ): Promise<void> {
+    const readContext = (path: string) =>
+      path === this.#durableObjectAddress.path ? this.#localContext : this.#reach.contextOf(path);
     const cause = this.#stream.coreReducedState.scriptRuns[requestOffset]?.cause;
     const settle = (settlement: RunSettlement) => {
       if (!this.#stream.coreReducedState.scriptRuns[requestOffset]) return;
@@ -1035,8 +1006,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
       const { signingSecret, loader } = itxHost();
       const scriptCause = async () => {
         const [turn, session] = await Promise.all([
-          this.#turnOfRun(claimedTurn, requester),
-          this.#sessionOfRun(claimedSession, requester),
+          turnOfRun(claimedTurn, requester, readContext),
+          sessionOfRun(claimedSession, requester, readContext),
         ]);
         const run = `${this.#durableObjectAddress.path}@${requestOffset}`;
         const from = cause && { ...cause, parent: cause.parent ?? run };
@@ -1120,8 +1091,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         executeScript(this.#libraryItx, code, origin),
       );
     }
-    const answer = await this.#itxExpressionResolver.invoke(redirect);
-    return settlementOfRun(answer, waitForEventOnContext(contexts())) ?? answer;
+    return this.#itxExpressionResolver.invoke(redirect);
   }
 
   readonly #localContext: ReachableContext = {
@@ -1242,6 +1212,8 @@ export class IterateContextDurableObject extends DurableObject<Env> {
         loadedByConfig,
       ),
     itx: this.#libraryItx,
+    run: (script, options) =>
+      this.#reach.runOf(this.#durableObjectAddress.path, this.#caller)(script, options),
     connections: this.#connections,
     pruneSettledRuns: (input) => {
       const dbBytesBefore = this.ctx.storage.sql.databaseSize;
@@ -2335,9 +2307,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
   }
 }
 
-type Requester = Pick<OnBehalfOf, "principal" | "grant" | "via" | "turn" | "session">;
-
-function requesterOf(event: StreamEvent): Requester | undefined {
+function requesterOf(event: StreamEvent): RunRequester | undefined {
   const { principal, grant, via, onBehalfOf } = event.source;
   if (principal) return { principal, grant, via };
   if (onBehalfOf) {

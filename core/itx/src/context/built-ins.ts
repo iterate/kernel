@@ -55,7 +55,6 @@ import { requestWithOwnedBody } from "../request-body.ts";
 import { facetSpecOf, hostedFacetMarkerOf } from "../stream/core-processor.ts";
 import { AWAKE_CONTEXT_PATH } from "./awake.ts";
 import { DurableObjectNameCodec } from "./paths.ts";
-import { requestScriptRun } from "./run.ts";
 import { FacetHandle, LookupHandle, RpcStubHandle, materializeItxHandleReference } from "./dispatch.ts";
 import {
   ITX_EXPRESSION_FETCH_HEADER,
@@ -198,6 +197,7 @@ export interface BuildBuiltInsDeps {
     loadedByConfig?: boolean,
   ) => Fetcher;
   itx: LibraryItx;
+  run: BuiltInScope["run"];
   connections?: object;
 }
 
@@ -543,7 +543,7 @@ export function buildIdentityRoots(
 
 type PortableBuiltInsDeps = Pick<
   BuildBuiltInsDeps,
-  "path" | "context" | "egress" | "afterTheAnswer" | "caller" | "invokeAs" | "itx" | "connections"
+  "path" | "context" | "egress" | "afterTheAnswer" | "caller" | "invokeAs" | "itx" | "run" | "connections"
 >;
 
 export function buildPortableBuiltIns(deps: PortableBuiltInsDeps) {
@@ -590,9 +590,9 @@ export function buildPortableBuiltIns(deps: PortableBuiltInsDeps) {
       );
       return sent;
     },
-    run: (script, options) => {
-      itxLoader("itx.run");
-      return requestScriptRun(deps.itx, path, script, options);
+    run: (script, options, ...more: unknown[]) => {
+      refuseMoreArguments("itx.run(script, options?)", more);
+      return deps.run(script, options);
     },
   } satisfies Pick<BuiltInScope, "cd" | "fetch" | "run">;
 }

@@ -911,6 +911,9 @@ export interface ControlPlaneSessionApi {
   readonly mind: IterateContextApi;
 }
 
+/** Options for a live `itx.run(script, options?)` call. */
+export type RunOptions = Omit<RunRequested, "code">;
+
 export interface IterateContextApi {
   invoke(call: ItxExpressionInput, ...args: unknown[]): Promise<unknown>;
   cd(path: string): IterateContextApi;
@@ -1210,9 +1213,15 @@ export interface IterateContextApi {
     /** Public receipt for a registered lend, distinct from the private pager identity. */
     readonly registration?: string;
   }>;
-  /** The raw function receives (itx, origin) when the caller supplies provenance.
-   *  Origin and environment are caller data, never proof of identity. */
-  run(script: string, options?: Omit<RunRequested, "code">): Promise<unknown>;
+  /** Execute a confined script directly over live RPC, returning native supported RPC values
+   *  (`Uint8Array`, `ReadableStream`, `Blob` when supported, callbacks/`RpcTarget`s, or plain data)
+   *  without JSON roundtrips or event-log settlement. Durable offline runs use
+   *  `events.iterate.com/itx/run-requested` -> `events.iterate.com/itx/run-settled` with
+   *  JSON-persistable results only.
+   *
+   *  The raw function receives `(itx, origin)` when the caller supplies provenance.
+   *  `origin` and `environment` are caller data, never proof of identity. */
+  run(script: string, options?: RunOptions): Promise<unknown>;
   repos: EntityCollectionApi<RepoHandle>;
   container: ContainerRootApi;
   ai: ItxAiApi;

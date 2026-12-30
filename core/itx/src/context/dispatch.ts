@@ -1,4 +1,5 @@
 import { RpcTarget } from "capnweb";
+import { RpcTarget as WorkerRpcTarget } from "cloudflare:workers";
 import {
   InvokeHandle,
   normalizedItxExpression,
@@ -157,7 +158,12 @@ export function itxAnswerDetachedFromSession(
   // factory would create a different object and could repeat its side effects.
   if (holdsRpcSession(result)) return result;
   if (result instanceof LookupHandle || isItxHandleReference(result)) return reference();
-  if (result instanceof RpcTarget || typeof result === "function") return result;
+  if (
+    result instanceof RpcTarget ||
+    result instanceof WorkerRpcTarget ||
+    typeof result === "function"
+  )
+    return result;
   if (!isRpcResultWithDisposer(result)) return result;
   let copy: unknown;
   try {

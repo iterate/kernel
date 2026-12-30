@@ -134,5 +134,5 @@ export function itxEntrypointFor(
 
 export function contextAt(path: string): ReachableContext {
   const address = DurableObjectNameCodec.address(path);
-  return reachableContext(contexts(), address, "host", { readsRunSettlements: true });
+  return reachableContext(contexts(), address, "host");
 }

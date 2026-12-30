@@ -1,6 +1,6 @@
 import * as v from "valibot";
 import { expect, test } from "vitest";
-import { RunRequested } from "./run.ts";
+import { RunEventCatalog, RunRequested } from "./run.ts";
 
 test("run requests preserve opaque origin fields and environment zero", () => {
   expect(v.parse(RunRequested, {
@@ -19,4 +19,13 @@ test("legacy run requests remain valid and origin offsets are positive", () => {
     code: "async (itx) => null",
     origin: { offset: 0 },
   })).toThrow();
+});
+
+test("durable run event catalog documents offline JSON-persistable settlement", () => {
+  expect(RunEventCatalog.events["events.iterate.com/itx/run-requested"].description).toMatch(
+    /durable offline/i,
+  );
+  expect(RunEventCatalog.events["events.iterate.com/itx/run-settled"].description).toMatch(
+    /JSON-persistable/,
+  );
 });

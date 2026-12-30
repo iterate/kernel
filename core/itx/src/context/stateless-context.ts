@@ -12,10 +12,12 @@ import {
   workersRoot,
 } from "./built-ins.ts";
 import { egress } from "./egress.ts";
-import { ItxExpressionResolver } from "./itx-expression-rewriting.ts";
+import { ItxExpressionResolver, refuseMoreArguments } from "./itx-expression-rewriting.ts";
 import { DurableObjectNameCodec, type DurableObjectAddress } from "./paths.ts";
+import { runLiveScript } from "./run.ts";
 import { ruleSnapshots, StaleTable, type RulesSnapshotAnswer } from "./rule-snapshots.ts";
 import { ROOT_TABLE_FORMAT } from "./root-table.ts";
+import type { ReachableContext } from "../stream/stream.ts";
 
 // Columns 12 and 13 identify the initiating reader and its context age.
 const reader = { object: 1, http: 2, upgrade: 3, session: 4, rpc: 5 } as const;
@@ -26,16 +28,16 @@ export function contextReach(args: {
   ctx: DurableObjectState | ExecutionContext;
   rootReader?: "http" | "upgrade" | "session";
   ambient?: () => Pick<Caller, "delivery" | "cause">;
-  readsRunSettlements?: boolean;
+  readContext?: (path: string) => Pick<ReachableContext, "read">;
 }) {
-  const { namespace, readsRunSettlements } = args;
+  const { namespace } = args;
   if (!firstReach.has(args.ctx)) firstReach.set(args.ctx, Date.now());
   const ambient: () => Pick<Caller, "delivery" | "cause"> = args.ambient || (() => ({}));
   const nameOf = (path: string) => DurableObjectNameCodec.stringify(path);
   const stubOf = (path: string) => namespace.getByName(nameOf(path));
   const addressOf = (path: string) => DurableObjectNameCodec.address(path);
   const contextOf = (path: string) =>
-    reachableContext(namespace, addressOf(path), "itx", { readsRunSettlements });
+    reachableContext(namespace, addressOf(path), "itx");
   const resolverAt = (path: string, cause: Cause | undefined, app?: true) =>
     statelessResolverFor({
       namespace,
@@ -90,6 +92,51 @@ export function contextReach(args: {
   };
   const snapshotOf = (path: string) =>
     ruleSnapshots.get(nameOf(path), args.ctx, read(path), keepAlive, measureSnapshot);
+  const workersOf = (
+    path: string,
+    caller: Caller,
+    hops: number,
+    vouched: boolean,
+    byConfigRow?: boolean,
+  ) => {
+    const cause = () => {
+      const now = caller.cause ?? ambient().cause;
+      return now && hops ? crossingOneMore(now, path, hops) : now;
+    };
+    return workersRoot({
+      path,
+      iterateContextName: nameOf(path),
+      itxEntrypoint: (config, visitor, loadedByConfig) =>
+        itxEntrypointFor(args.ctx, nameOf(path), config, visitor, undefined, loadedByConfig),
+      invoke: (call) => loadedCodeAt(path, cause())(call),
+      namedWorker: async (source) => {
+        const { at, spec, vouched } = await resolverAt(path, cause()).namedWorker(source);
+        return { spec, vouched, invoke: (call) => loadedCodeAt(at, cause())(call) };
+      },
+      keyScopeOf: async (source) =>
+        (await resolverAt(path, cause()).publishedConfigCall(source)).scope,
+      caller: () => caller,
+      delivery: () => ambient().delivery,
+      cause,
+      vouched,
+      byConfigRow,
+    });
+  };
+  const runOf = (targetPath: string, caller: Caller) => (
+    script: unknown,
+    options?: unknown,
+    ...more: unknown[]
+  ) => {
+    refuseMoreArguments("itx.run(script, options?)", more);
+    return runLiveScript({
+      path: targetPath,
+      caller,
+      script,
+      options,
+      readContext: args.readContext ?? contextOf,
+      workers: (scriptCaller) => workersOf(targetPath, scriptCaller, 0, false),
+    });
+  };
   return {
     contextOf,
     loadedCodeAt,
@@ -119,36 +166,8 @@ export function contextReach(args: {
         throw error;
       });
     },
-    workersOf: (
-      path: string,
-      caller: Caller,
-      hops: number,
-      vouched: boolean,
-      byConfigRow?: boolean,
-    ) => {
-      const cause = () => {
-        const now = ambient().cause;
-        return now && hops ? crossingOneMore(now, path, hops) : now;
-      };
-      return workersRoot({
-        path,
-        iterateContextName: nameOf(path),
-        itxEntrypoint: (config, visitor, loadedByConfig) =>
-          itxEntrypointFor(args.ctx, nameOf(path), config, visitor, undefined, loadedByConfig),
-        invoke: (call) => loadedCodeAt(path, cause())(call),
-        namedWorker: async (source) => {
-          const { at, spec, vouched } = await resolverAt(path, cause()).namedWorker(source);
-          return { spec, vouched, invoke: (call) => loadedCodeAt(at, cause())(call) };
-        },
-        keyScopeOf: async (source) =>
-          (await resolverAt(path, cause()).publishedConfigCall(source)).scope,
-        caller: () => caller,
-        delivery: () => ambient().delivery,
-        cause,
-        vouched,
-        byConfigRow,
-      });
-    },
+    workersOf,
+    runOf,
   };
 }
 
@@ -176,6 +195,7 @@ export function statelessResolverFor(args: {
         caller: () => callerNow,
         invokeAs: (callerThere, call) => resolverUnder(callerThere).invoke(call),
         itx: libraryItx,
+        run: (script, options) => reach.runOf(path, callerNow)(script, options),
       }),
       ...buildIdentityRoots({ path, caller: () => callerNow }),
     });

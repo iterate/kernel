@@ -72,7 +72,7 @@ const BUILT_IN_ROOT_DESCRIPTIONS = {
   processors:
     "hosted processors: `processors.enable(name, spec)`, or `(name, { repo, facet })` from the repo's own package.json · `list()` · `disable(name)`",
   workers: "load code as a stateless worker: `workers.get({ source }).run()`",
-  run: 'a fresh confined run of a script you write as text: `itx.run("async (itx) => …")`',
+  run: 'a fresh confined live run of a script you write as text, returning its RPC value directly: `itx.run("async (itx) => …")`',
   pruneSettledRuns:
     "delete old settled `itx/run-requested` and `itx/run-settled` rows of this context's log, and each `itx/woken` whose next row is another `itx/woken`, a bounded batch a call, to reclaim SQLite pages: `itx.pruneSettledRuns({ afterOffset?, beforeOffset?, limit?, budgetMs? })` → { deleted, scanned, scannedThroughOffset, atEnd, stoppedBy?, heldBy?, dbBytesBefore, dbBytesAfter }; another context: `itx.cd(path).pruneSettledRuns()`. For a member's own session, the mind's published config and the platform: a script is refused. One call stops at `limit` rows (500, at most 1000) or `budgetMs` (1000, at most 5000) and holds the context that long: go on from `scannedThroughOffset` until `atEnd`, and pause between calls for as long as the last call took",
 } as const satisfies Record<string, string>;
@@ -379,6 +379,7 @@ export function entersOwnRoot(call: ItxExpression): boolean {
     roots().context.has(root) &&
     root !== "cd" &&
     root !== "workers" &&
+    root !== "run" &&
     !IDENTITY_ROOTS.has(root)
   );
 }
@@ -896,6 +897,7 @@ type ResolverReach = {
     vouched: boolean,
     byConfigRow?: boolean,
   ) => unknown;
+  runOf?: (path: string, caller: Caller) => unknown;
 };
 
 const tablesCrossed = new Map<string, readonly string[]>();
@@ -1247,14 +1249,22 @@ export class ItxExpressionResolver {
               fixedPoint,
               at,
             )
-          : liveRules ||
-              (portable && Object.hasOwn(this.#builtIns, root)) ||
-              root === "cd" ||
-              ownIdentity
-            ? walked(this.#builtIns, fixedPoint, at)
-            : hops > 0 && !portable
-              ? located(at, entered, { ...caller, path: origin, cause })
-              : own();
+          : root === "run" && this.#reach.runOf
+            ? walked(
+                {
+                  run: this.#reach.runOf(at, { ...caller, path: origin, cause }),
+                },
+                fixedPoint,
+                at,
+              )
+            : liveRules ||
+                (portable && Object.hasOwn(this.#builtIns, root)) ||
+                root === "cd" ||
+                ownIdentity
+              ? walked(this.#builtIns, fixedPoint, at)
+              : hops > 0 && !portable
+                ? located(at, entered, { ...caller, path: origin, cause })
+                : own();
       return remembered({ route, validUntil, rules });
     }
   }
@@ -1305,5 +1315,5 @@ function sentWhole(
     return false;
   }
   const root = itxExpressionStepName(fixedPoint[2]) || "";
-  return root !== "cd" && root !== "workers" && !roots().portable.has(root);
+  return root !== "cd" && root !== "workers" && root !== "run" && !roots().portable.has(root);
 }

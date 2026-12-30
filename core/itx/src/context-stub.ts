@@ -6,14 +6,12 @@ import {
 } from "iterate/expression";
 import { codedError, releaseRpcSessions, releasedAnswer } from "iterate/lib";
 import type { StreamProcessorDurableObject } from "iterate/stream/target";
-import type { StreamEvent } from "iterate/stream/processor";
 import { failureKind, ONCE_NOW, retryPlatformFailures } from "iterate/platform-retry";
 import type { Caller } from "./caller.ts";
-import { DurableObjectNameCodec, type DurableObjectAddress } from "./context/paths.ts";
+import type { DurableObjectAddress } from "./context/paths.ts";
 import { StaleTable } from "./context/rule-snapshots.ts";
 import type { IterateContextNamespace } from "./iterate-context.ts";
 import type { IterateContextDurableObject } from "./iterate-context-durable-object.ts";
-import { settlementOfRun, type WaitForEventAt } from "./context/run.ts";
 import type { ReachableContext } from "./stream/stream.ts";
 import { unavailable } from "./unavailable.ts";
 
@@ -21,7 +19,6 @@ export function contextStub(
   namespace: Pick<IterateContextNamespace, "getByName">,
   address: DurableObjectAddress,
   area: string,
-  { readsRunSettlements = true }: { readsRunSettlements?: boolean } = {},
 ) {
   return {
     fetch(request: Request): Promise<Response> {
@@ -89,8 +86,7 @@ export function contextStub(
         throw unavailable(error);
       }
       if (answer instanceof StaleTable) throw answer;
-      if (!readsRunSettlements) return answer;
-      return settlementOfRun(answer, waitForEventOnContext(namespace)) ?? answer;
+      return answer;
     },
   };
 }
@@ -114,6 +110,14 @@ function isPlainScalar(value: unknown): value is PlainScalar {
 const NOT_PLAIN = Symbol("not plain");
 function plainCopy(value: unknown): unknown {
   if (isPlainScalar(value)) return value;
+  if (value instanceof Uint8Array && Object.getPrototypeOf(value) === Uint8Array.prototype)
+    return new Uint8Array(value);
+  if (
+    typeof Blob !== "undefined" &&
+    value instanceof Blob &&
+    Object.getPrototypeOf(value) === Blob.prototype
+  )
+    return value.slice(0, value.size, value.type);
   if (Array.isArray(value)) {
     const copy = value.map(plainCopy);
     return copy.includes(NOT_PLAIN) ? NOT_PLAIN : copy;
@@ -151,9 +155,8 @@ export function reachableContext(
   namespace: Pick<IterateContextNamespace, "getByName">,
   address: DurableObjectAddress,
   area: string,
-  options?: { readsRunSettlements?: boolean },
 ): ReachableContext {
-  const hop = contextStub(namespace, address, area, options);
+  const hop = contextStub(namespace, address, area);
   const stub = () => namespace.getByName(address.name);
   return {
     fetch: hop.fetch,
@@ -164,23 +167,6 @@ export function reachableContext(
     sentBefore: (key) => stub().sentBefore(key),
     invoke: (call, args = [], caller = { principal: null }) =>
       hop.invoke(normalizedItxExpression(call), args, caller),
-  };
-}
-
-export function waitForEventOnContext(
-  namespace: Pick<IterateContextNamespace, "getByName">,
-): WaitForEventAt {
-  return async (path, filter, givenUp) => {
-    const found = await contextStub(
-      namespace,
-      DurableObjectNameCodec.address(path),
-      "itx-run",
-    ).invoke(["itx", "builtins", ["waitForEvent", filter]], [], { principal: null }, givenUp);
-    try {
-      return structuredClone(found) as StreamEvent;
-    } finally {
-      releaseRpcSessions([found]);
-    }
   };
 }
 

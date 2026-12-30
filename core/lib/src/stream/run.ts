@@ -33,12 +33,12 @@ export const RunEventCatalog = {
   events: {
     "events.iterate.com/itx/run-requested": {
       description:
-        "A script this context is asked to run once, against its own itx, by whoever appended it (source.principal); the event's offset is the run.",
+        "A durable offline script this context is asked to run once, against its own itx, by whoever appended it (source.principal); the event's offset is the run. Persistable JSON results only.",
       payloadSchema: RunRequested,
     },
     "events.iterate.com/itx/run-settled": {
       description:
-        "What the requested script returned, or how it failed; a run the context's restart interrupted is settled here too, never re-run.",
+        "What the durable requested script returned (JSON-persistable), or how it failed; a run the context's restart interrupted is settled here too, never re-run.",
       payloadSchema: RunSettled,
     },
   },
