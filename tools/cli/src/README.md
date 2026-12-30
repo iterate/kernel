@@ -8,7 +8,6 @@ and every connection it makes is the Node client's ([`iterate/node`](./node.ts))
 
 ```sh
 npx iterate                               # offline help
-npx iterate cloudflare sign-in --file f  # a kept sign-in, for deploys with nobody at the page
 npx iterate identity show example.com     # the mind's id, and where its identity key is
 npx iterate login example.com             # sign in, and make it the profile's mind
 npx iterate login example.com --device    # approve from a phone, when the issuer offers it
@@ -99,7 +98,7 @@ mind itself has no way back for an owner: whoever holds an owner's mailbox must 
 mind. So the proof is the mind's Cloudflare account, as it is for a deploy. Its code is
 [recover.ts](recover.ts).
 
-The command signs in to Cloudflare and asks for only what recovery needs: it reads the
+The command uses your Cloudflare auth (`cf auth login` or `CLOUDFLARE_API_TOKEN`): it reads the
 domain, its routes and the boundary Worker's settings, and it writes to D1. It finds the mind by
 its domain (pass `--account <id>` when the domain is in more than one account), checks that the
 address is one of the mind's owners, asks for a yes (`--yes`), and then runs two statements on the

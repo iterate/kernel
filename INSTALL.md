@@ -1,12 +1,12 @@
 # Install Iterate
 
-Use an **unused active zone** in a Cloudflare account with Workers Paid and R2. Iterate manages the whole zone, including email. Sign in as the owner with an address outside it.
+Use an unused active Cloudflare zone with Workers Paid and R2. Iterate manages the whole zone, including email. Use an owner address outside it.
 
-## On your computer
+## Setup
 
-Install Bash, Git, curl with CA certificates, and Node 26 with npm. With Node on your PATH, run `npm install -g pnpm@12.18.0 cf@1.0.0-beta.12`. In a fresh container use [the Debian recipe](#fresh-debian-container) instead. A restored installer already has these tools.
+Install Bash, Git, curl with CA certificates and Node 26 with npm. Run `npm install -g pnpm@12.18.0 cf@1.0.0-beta.12`. For a [fresh Debian container](#fresh-debian-container) use the recipe below instead. A restored installer already has the tools.
 
-Verify each command prints a version (Node 26, pnpm 12.18.0, cf 1.0.0-beta.12). The last check should print the kernel’s main commit.
+Check the versions and that Git returns a commit for main.
 
 ```sh
 bash --version | head -1
@@ -18,17 +18,26 @@ cf --version
 git ls-remote https://git.iterate.com/repos/kernel refs/heads/main
 ```
 
+Sign in with `cf auth login` (headless, `cf auth login --no-browser`) unless already authorized. Set `export DOMAIN=your-zone.com` unless your host supplies it.
+
 ## Deploy
 
-Run `cf auth login` (headless, `cf auth login --no-browser`). Skip login if the hosting mind already supplied credentials. Run `export DOMAIN=your-zone.com` with your domain. From an empty directory run
+Run in Bash from a private working directory. Reuse it to resume.
 
 ```bash
+set -euo pipefail
 if [ ! -d kernel/.git ]; then git clone --depth 1 https://git.iterate.com/repos/kernel; fi
 cd kernel
-bash core/alchemy/install.sh
+pnpm install --frozen-lockfile --prefer-offline
+pnpm build
+cd core/alchemy
+export ITERATE_USE_CF=1 ITERATE_MIND_CONFIG=mind.config.local.json
+stage=$(node src/prepare.ts)
+pnpm exec alchemy deploy alchemy.run.ts --stage "$stage" --yes
+curl -fsSN --retry 5 --retry-all-errors --max-time 420 "https://iterate.$DOMAIN/birth" | grep '"status":"created"'
 ```
 
-Keep that checkout private. To resume, rerun from its parent directory. If Cloudflare is still starting the state worker or reports `ConsumerScriptUnbound`, wait two minutes first. Open `https://iterate.<domain>/sign-in` or the room link, verify your email and add a passkey.
+Open the room link or `https://iterate.<domain>/sign-in`, verify your email and add a passkey. If anything looks off, read the source in `core/alchemy` and fix it as you see fit.
 
 ## Fresh Debian container
 

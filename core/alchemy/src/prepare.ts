@@ -1,21 +1,22 @@
 // Prepare the single input to Alchemy from the owner's Cloudflare account.
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { cloudflareToken } from "./cf.ts";
-import { newMind, assertFreshZone, parseInstallerEnv, type Cloudflare } from "./new-mind.ts";
+import { loadMindConfig } from "./config.ts";
+import { cloudflare, cloudflareToken } from "./cf.ts";
+import { newMind, assertFreshZone, parseInstallerEnv } from "./new-mind.ts";
 
 const domain = process.env.DOMAIN?.trim().toLowerCase();
 if (!domain || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain)) throw Error("Set DOMAIN to an unused Cloudflare zone");
+const file = process.env.ITERATE_MIND_CONFIG;
+if (!file) throw Error("Set ITERATE_MIND_CONFIG");
+if (existsSync(file)) {
+  const config = loadMindConfig();
+  if (config.controlPlaneHostname !== "iterate." + domain) throw Error("Wrong zone");
+  console.log(config.alchemy.stageName);
+  process.exit(0);
+}
 const installer = parseInstallerEnv(process.env.ITERATE_INSTALLER);
-const token = await cloudflareToken();
-const cf: Cloudflare = async (method, path, body) => {
-  const res = await fetch("https://api.cloudflare.com/client/v4" + path, {
-    method, headers: { authorization: "Bearer " + token, "content-type": "application/json" },
-    body: JSON.stringify(body), redirect: "error",
-  });
-  const data = await res.json() as { result?: unknown; errors?: {message: string}[] };
-  return { status: res.status, result: data.result, error: data.errors?.map(e => e.message).join(", ") };
-};
+const cf = cloudflare(await cloudflareToken());
 const zones = await cf("GET", "/zones?name=" + domain);
 const zone = Array.isArray(zones.result) && zones.result.find(z => z.name === domain && z.status === "active");
 if (!zone?.account?.id) throw Error("Check the active zone and Cloudflare account for " + domain);
@@ -50,5 +51,5 @@ for (const [key, value] of [["http3", "on"], ["0rtt", "off"]]) {
   if ((read.result as {value?: string})?.value !== value && (await cf("PATCH", path, { value })).status !== 200)
     throw Error("Check zone setting " + key);
 }
-writeFileSync("mind.config.local.json", JSON.stringify(config, null, 2) + "\n", { flag: "wx" });
+writeFileSync(file, JSON.stringify(config, null, 2) + "\n", { flag: "wx" });
 console.log(stage);

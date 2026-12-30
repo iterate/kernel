@@ -5,7 +5,7 @@
 import * as v from "valibot";
 import { jsonOf } from "iterate/mind-identity-log";
 import { MindConfig, zoneCoversControlPlaneHostname } from "iterate/mind-config";
-import { type Cloudflare, parsed } from "./cloudflare-access.ts";
+import { type Cloudflare, parsed } from "../../../core/alchemy/src/cf.ts";
 
 /** A deployed mind's config as its Workers hold it. `mindId` may be absent: the Workers of a
  *  mind that was deployed before a mind had an id hold none. Every other rule of `MindConfig`

@@ -3,8 +3,8 @@
 // The mind itself offers no way back, since whoever holds an owner's mailbox must not hold the
 // mind (core/auth-worker `enrolment.ts`).
 //
-// The command signs in to Cloudflare (./cloudflare-access.ts), finds the mind by its zone, and
-// writes to the auth Worker's database through Cloudflare's D1 API:
+// The command uses Cloudflare auth (`cf auth login` or `CLOUDFLARE_API_TOKEN`), finds the mind by
+// its zone, and writes to the auth Worker's database through Cloudflare's D1 API:
 //
 //   1. every passkey of the owner is revoked: a link opens nothing while one is live;
 //   2. one row of `member_tickets` holds the hash of a new random ticket, with
@@ -22,11 +22,9 @@ import { isCodingAgent } from "./coding-agent.ts";
 import {
   type Cloudflare,
   cloudflare,
-  cloudflareAccess,
-  endAccess,
-  RECOVER_SCOPES,
+  cloudflareToken,
   resultOf,
-} from "./cloudflare-access.ts";
+} from "../../../core/alchemy/src/cf.ts";
 import { deployedMind } from "./deployed-mind.ts";
 
 /** A NEW TICKET: 32 random bytes as base64url, and its SHA-256 in hex. The ticket goes into the
@@ -86,12 +84,7 @@ export async function recoverOwner(input: {
   try {
     const domain = input.domain.toLowerCase();
     const owner = input.owner.toLowerCase();
-    const access = await cloudflareAccess(RECOVER_SCOPES, ({ url, code, minutes }) =>
-      p.log.step(
-        `Sign in at Cloudflare and approve the access. Check that the page shows the code ${code}. Select the account of the mind. The code works for ${minutes} minutes.\n${url.href}`,
-      ),
-    );
-    const cf = cloudflare(access.token);
+    const cf = cloudflare(await cloudflareToken());
 
     // the mind is found by its zone: the zone's account, and the boundary Worker in its routes
     const zone = await zoneForRecovery(cf, domain, input.account?.trim());
@@ -135,7 +128,6 @@ export async function recoverOwner(input: {
           `Cloudflare did not run a statement on ${databaseName} (${ran.status}: ${ran.error}). Run the command again: it revokes and makes a new link.`,
         );
     }
-    await endAccess(access);
     p.log.success(`Every passkey of ${owner} at ${mind.controlPlaneHostname} is revoked.`);
     // on a line of its own, so that a narrow terminal's wrap puts nothing into the link
     console.log(

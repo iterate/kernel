@@ -19,7 +19,7 @@ export default defineConfig([
     fixedExtension: true,
     platform: "node",
     target: "node22",
-    tsconfig: "../../tools/cli/tsconfig.json",
+    tsconfig: "../../tools/cli/tsconfig.node.json",
     deps: { neverBundle: ["@cloudflare/workers-types", /^iterate\//] },
     dts: true,
     sourcemap: true,

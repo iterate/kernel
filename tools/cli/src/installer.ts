@@ -16,10 +16,9 @@ import * as v from "valibot";
 import {
   type Cloudflare,
   cloudflare,
-  cloudflareAccess,
-  endAccess,
+  cloudflareToken,
   resultOf,
-} from "./cloudflare-access.ts";
+} from "../../../core/alchemy/src/cf.ts";
 import { deployedMind } from "./deployed-mind.ts";
 import { zoneForRecovery } from "./recover.ts";
 
@@ -27,13 +26,6 @@ import { zoneForRecovery } from "./recover.ts";
 export const INSTALLER_TOKEN_PREFIX = "iterate-installer.";
 /** What the row says made it (the auth Worker shows it on /sessions). */
 export const INSTALLER_COMMAND = "installer-command";
-/** A sign-in that is asked for this alone: the reads that find the mind, and D1's write. */
-export const INSTALLER_SCOPES = [
-  "zone.read",
-  "workers-routes.read",
-  "workers-scripts.read",
-  "d1.write",
-];
 const MAX_MINUTES = 120;
 
 /** A NEW TOKEN: the prefix and 32 random bytes as base64url; and its SHA-256 in hex, which is
@@ -106,47 +98,36 @@ export async function installerAccess(input: {
     throw new Error(
       "Pass --out <file>: the token is written there, for its owner alone, and shown nowhere.",
     );
-  const access = await cloudflareAccess(
-    INSTALLER_SCOPES,
-    ({ url, code, minutes }) =>
-      console.error(
-        `Sign in at Cloudflare and approve the access. Check that the page shows the code ${code}. Select the account of the mind. The code works for ${minutes} minutes.\n${url.href}`,
-      ),
+  const cf = cloudflare(await cloudflareToken());
+  const { mind, name, query } = await authDatabaseOf(
+    cf,
+    input.domain.toLowerCase(),
+    input.account?.trim(),
   );
-  try {
-    const cf = cloudflare(access.token);
-    const { mind, name, query } = await authDatabaseOf(
-      cf,
-      input.domain.toLowerCase(),
-      input.account?.trim(),
+  const at = Date.now();
+  const { token, hash } = newInstallerToken();
+  const statement = input.end
+    ? installerEndStatement(at)
+    : installerGrantStatement({
+        hash,
+        at,
+        minutes: input.minutes ?? 30,
+        by: input.by,
+      });
+  const ran = await cf("POST", query, statement);
+  if (ran.status !== 200)
+    throw new Error(
+      `Cloudflare did not run the statement on ${name} (${ran.status}: ${ran.error}).`,
     );
-    const at = Date.now();
-    const { token, hash } = newInstallerToken();
-    const statement = input.end
-      ? installerEndStatement(at)
-      : installerGrantStatement({
-          hash,
-          at,
-          minutes: input.minutes ?? 30,
-          by: input.by,
-        });
-    const ran = await cf("POST", query, statement);
-    if (ran.status !== 200)
-      throw new Error(
-        `Cloudflare did not run the statement on ${name} (${ran.status}: ${ran.error}).`,
-      );
-    if (input.end)
-      return {
-        message: `Every installer's way into ${mind.controlPlaneHostname} is ended.`,
-      };
-    writeFileSync(input.out!, token, { mode: 0o600 });
-    const until = new Date(Number(statement.params[3])).toISOString();
+  if (input.end)
     return {
-      mind: mind.controlPlaneHostname,
-      until,
-      message: `The installer may act at ${mind.controlPlaneHostname} until ${until}. Its token is in ${input.out}: ITERATE_MIND=${mind.controlPlaneHostname} ITERATE_MIND_TOKEN="$(cat ${input.out})" iterate itx run … . End it sooner: iterate installer --domain ${input.domain} --end.`,
+      message: `Every installer's way into ${mind.controlPlaneHostname} is ended.`,
     };
-  } finally {
-    await endAccess(access);
-  }
+  writeFileSync(input.out!, token, { mode: 0o600 });
+  const until = new Date(Number(statement.params[3])).toISOString();
+  return {
+    mind: mind.controlPlaneHostname,
+    until,
+    message: `The installer may act at ${mind.controlPlaneHostname} until ${until}. Its token is in ${input.out}: ITERATE_MIND=${mind.controlPlaneHostname} ITERATE_MIND_TOKEN="$(cat ${input.out})" iterate itx run … . End it sooner: iterate installer --domain ${input.domain} --end.`,
+  };
 }
