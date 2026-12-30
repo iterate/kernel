@@ -16,6 +16,8 @@ test("the CLI keeps positional arguments when converting schemas and omits remov
   expect(help).toContain("recover");
   expect(help).toContain("identity");
   expect(help).toContain("daemon");
+  const daemonHelp = execFileSync(process.execPath, [bin, "daemon", "--help"], { encoding: "utf8" });
+  expect(daemonHelp).toContain("wake");
 });
 
 test("cloudflareToken prefers CLOUDFLARE_API_TOKEN", async () => {

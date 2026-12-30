@@ -54,7 +54,7 @@ export async function runningDaemon(path = DAEMON_FILE): Promise<DaemonFile | nu
 }
 
 export type DaemonConnection = Disposable & {
-  status(): Promise<DaemonStatus>;
+  status(options?: { sample?: boolean }): Promise<DaemonStatus>;
   control(action: Control, name?: string): Promise<void>;
   provideFile(name: string, file: ProvidedFile, options?: Pick<LendOptions, "mind" | "context">): Promise<Disposable>;
   /** THE MIND'S ROOT CONTEXT over the daemon's connection (`mind`: another mind than the
@@ -109,7 +109,7 @@ export async function connectDaemon(input: { name?: string; file?: string } = {}
     });
   }
   return {
-    status: async () => await session.status(),
+    status: async (options) => await session.status(options),
     control: async (action, name) => await session.control(action, name),
     provideFile: async (name, file, options) => {
       class Factory extends RpcTarget {

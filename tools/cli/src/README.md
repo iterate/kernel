@@ -420,10 +420,11 @@ Only `minds` is required for a single mind. For multiple minds, set `defaultMind
 ```sh
 iterate daemon check           # validate the manifest offline
 iterate daemon install         # install or upgrade the running user service
-iterate daemon                 # status, children, schedules, clients and live lends
+iterate daemon                 # status, children (with on-demand CPU/RSS), schedules, clients and live lends
 iterate daemon reload          # apply computer, service and job changes
 iterate daemon restart codex   # replace a single service
 iterate daemon run-job sync    # run now or join an active run
+iterate daemon wake            # run onWake jobs and realign scheduled deadlines
 iterate daemon logs monitor    # tail a private local log
 iterate daemon restart         # restart the managed host after changing minds
 iterate daemon uninstall       # stop and remove the OS job, retain local data
@@ -431,9 +432,9 @@ iterate daemon uninstall       # stop and remove the OS job, retain local data
 
 The OS launches `iterate daemon run` using absolute paths to Node and the installed CLI. Run it directly for foreground debugging with the service stopped. On macOS install in the logged-in Aqua session. On Linux use the systemd user manager. Enable lingering separately for a host that runs without an interactive login. Re-run install when the Node or CLI path changes.
 
-Both child forms take an optional string-to-string `env` map. Supply a PATH for tools they launch. The daemon sets `ITERATE_DAEMON_FILE` and, if configured, `ITERATE_GADGET`. Keep credentials out of argv, env and logs. Each process has a bounded log in `iterate/host/`. Service failures back off up to a minute. A stop sends TERM to the process group and escalates after five seconds.
+Both child forms take an optional string-to-string `env` map. Supply a PATH for tools they launch. The daemon sets `ITERATE_DAEMON_FILE` and, if configured, `ITERATE_GADGET`. Keep credentials out of argv, env and logs. Each process has a rotating bounded log in `iterate/host/`. Service failures back off up to a minute. A stop sends TERM to the process group and escalates after five seconds. `iterate daemon` / `iterate daemon status` samples live CPU and RSS for running children on demand rather than polling in the background.
 
-Jobs run at most once concurrently. Use `every` for a fixed delay after completion. A dynamic job prints a final JSON line such as `{"nextAt":"2027-01-01T12:00:00Z"}` or `{"nextAt":null}` to disarm the timer. Missed deadlines are checked at startup and after sleep. `onStart` and `onWake` request fresh evaluations even for a disarmed job. A failed automatic job retries with backoff. With `scheduleFromResult`, `every` sets the minimum retry delay on failure only. Use a nonzero exit on failure. The default timeout is five minutes. A gap over 15 seconds in a five-second wall-clock check triggers one wake evaluation after a short delay.
+Jobs run at most once concurrently. Use `every` for a fixed delay after completion. A dynamic job prints a final JSON line such as `{"nextAt":"2027-01-01T12:00:00Z"}` or `{"nextAt":null}` to disarm the timer. Missed deadlines are checked at startup, on mind reconnect, on `SIGCONT`, and via `iterate daemon wake`. `onStart` runs on startup; `onWake` runs when `iterate daemon wake` or `SIGCONT` is triggered (for example from an OS resume hook), even for a disarmed job. A failed automatic job retries with backoff. With `scheduleFromResult`, `every` sets the minimum retry delay on failure only. Use a nonzero exit on failure. The default timeout is five minutes.
 
 ### Local clients
 

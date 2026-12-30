@@ -105,6 +105,79 @@ test("simultaneous starts elect one owner even offline", async () => {
   }
 });
 
+test("daemon dispatches explicit wake, on-demand status sampling, and reconnect hooks", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "host-"));
+  const file = join(dir, "daemon.json");
+  const sampled: (boolean | undefined)[] = [];
+  const controls: [string, string | undefined][] = [];
+  let reconnects = 0;
+  let attempt = 0;
+  const firstClosed = Promise.withResolvers<{ code: number; reason: string }>();
+  const daemon = await startDaemon({
+    file,
+    version: "test",
+    mind: "iterate.test.example",
+    addressOf: (v) => v,
+    timing: { reconnectMs: 10 },
+    connect: async (address) => {
+      attempt++;
+      if (attempt === 1) {
+        return {
+          address,
+          itx: { dup: () => ({ [Symbol.dispose]() {} }), [Symbol.dispose]() {} } as never,
+          closed: firstClosed.promise,
+          [Symbol.dispose]() {},
+        };
+      }
+      return {
+        address,
+        itx: { dup: () => ({ [Symbol.dispose]() {} }), [Symbol.dispose]() {} } as never,
+        closed: new Promise(() => {}),
+        [Symbol.dispose]() {},
+      };
+    },
+    host: {
+      status(sample) {
+        sampled.push(sample);
+        return { closed: false, services: {}, jobs: {} };
+      },
+      async control(action, name) {
+        controls.push([action, name]);
+      },
+      onReconnect() {
+        reconnects++;
+      },
+    },
+    log() {},
+  });
+  try {
+    using client = await connectDaemon({ file });
+    await vi.waitFor(async () => {
+      expect((await client.status()).minds[0]?.state).toBe("connected");
+    });
+    // Initial connect is not a reconnect; handshake/plain status never requests sampling.
+    expect(reconnects).toBe(0);
+    expect(sampled.every((s) => s === undefined)).toBe(true);
+
+    // Explicit on-demand health sampling forwards sample: true.
+    await client.status({ sample: true });
+    expect(sampled.at(-1)).toBe(true);
+
+    // Explicit wake control dispatches to host.
+    await client.control("wake");
+    expect(controls).toEqual([["wake", undefined]]);
+
+    // Dropping and reconnecting the mind triggers onReconnect once.
+    firstClosed.resolve({ code: 1006, reason: "dropped" });
+    await vi.waitFor(() => {
+      expect(reconnects).toBe(1);
+    });
+  } finally {
+    daemon.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a late retain cannot outlive the connection that requested it", async () => {
   const dir = mkdtempSync(join(tmpdir(), "computer-"));
   const path = join(dir, "grant.mjs");

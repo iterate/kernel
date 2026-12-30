@@ -51,6 +51,7 @@ import { finalStateOf, type ProvideState } from "./provide-state.ts";
 import { runTunnel } from "./tunnel.ts";
 import { runHost, runProvider, hostLogs, readHost } from "./host.ts";
 import { installDaemon, uninstallDaemon } from "./daemon-install.ts";
+import type { Control } from "./daemon.ts";
 import { connectDaemon, DAEMON_FILE, runningDaemon } from "./daemon-client.ts";
 import { shareMyComputer } from "./share-my-computer.ts";
 import {
@@ -825,6 +826,12 @@ const launcherProcedures = {
         description: "Run a job now and wait for the result",
       })
       .handler(async ({ input }) => hostCommand("run-job", input.name)),
+    wake: os
+      .input(v.object({}))
+      .meta({
+        description: "Run onWake jobs and realign scheduled deadlines (e.g. after OS resume)",
+      })
+      .handler(async () => hostCommand("wake")),
     logs: os
       .input(v.object({ name: v.pipe(v.optional(v.string()), v.metadata({ positional: true })) }))
       .meta({
@@ -837,12 +844,12 @@ const launcherProcedures = {
       .input(v.object({}))
       .meta({
         default: true,
-        description: "The daemon's minds and their connections, the local programs and their lends",
+        description: "The daemon's minds, supervised children (with live CPU/RSS), local programs and lends",
       })
       .handler(async () => {
         if (!(await runningDaemon())) return { running: false, file: DAEMON_FILE };
         using daemon = await connectDaemon({ name: "iterate daemon status" });
-        return await daemon.status();
+        return await daemon.status({ sample: true });
       }),
   },
   config: {
@@ -953,7 +960,7 @@ export function packageVersionOf(fromUrl: string = import.meta.url): string {
   }
 }
 
-async function hostCommand(action: "reload" | "restart" | "run-job", name?: string) {
+async function hostCommand(action: Control, name?: string) {
   using daemon = await connectDaemon({ name: "iterate daemon " + action });
   await daemon.control(action, name);
   return { action, name, ok: true };

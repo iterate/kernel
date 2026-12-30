@@ -124,7 +124,7 @@ export async function runHost(version: string) {
   const config = readHost();
   // Ambient bearer tokens must reach neither supervised programs nor other minds.
   if (process.env.ITERATE_MIND_TOKEN) throw new Error("Unset ITERATE_MIND_TOKEN and use a per-mind store");
-  const supervisor = new Supervisor(STATE, { onAlert: log });
+  const supervisor = new Supervisor(STATE, { log });
   const shutdown = Promise.withResolvers<void>();
   const stop = () => shutdown.resolve();
   const daemon = await startDaemon({
@@ -148,7 +148,8 @@ export async function runHost(version: string) {
       return end ? Date.parse(end) : undefined;
     },
     host: {
-      status: () => supervisor.status(),
+      status: (sample?: boolean) => (sample ? supervisor.health() : supervisor.status()),
+      onReconnect: () => supervisor.realign(),
       async control(action: Control, name?: string) {
         if (action === "reload") {
           const next = readHost();
@@ -167,31 +168,27 @@ export async function runHost(version: string) {
         } else if (action === "run-job" && name) {
           const result = await supervisor.runJob(name);
           if (!result.ok) throw new Error(result.error || `Job failed. Run iterate daemon logs ${name}`);
+        } else if (action === "wake") {
+          supervisor.wake();
         } else throw new Error("Unknown host command");
       },
     },
   });
+  const wake = () => supervisor.wake();
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
-  // Timers using a monotonic clock pause during sleep on both platforms. Detect
-  // elapsed wall time instead, then let the network settle before coalescing jobs.
-  let last = Date.now();
-  const check = setInterval(() => {
-    const now = Date.now();
-    if (now - last > 15_000) supervisor.wake();
-    last = now;
-  }, 5_000);
+  process.on("SIGCONT", wake);
   try {
     await supervisor.apply(config.services, config.jobs);
     await shutdown.promise;
   } finally {
-    clearInterval(check);
     try {
       await supervisor.close();
     } finally {
       daemon.stop();
       process.off("SIGINT", stop);
       process.off("SIGTERM", stop);
+      process.off("SIGCONT", wake);
     }
   }
 }

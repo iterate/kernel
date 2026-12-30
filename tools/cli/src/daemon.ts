@@ -35,10 +35,11 @@ import { DAEMON_FILE, type DaemonFile, readDaemonFile, runningDaemon } from "./d
 export const NAME = /^[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z][a-zA-Z0-9]*)*$/;
 
 export type LendOptions = { description?: string; typescript?: string; mind?: string; context?: string; gadget?: string; presentation?: GadgetPresentation };
-export type Control = "reload" | "restart" | "run-job";
+export type Control = "reload" | "restart" | "run-job" | "wake";
 export type HostControl = {
-  status(): ReturnType<Supervisor["status"]>;
+  status(sample?: boolean): Promise<ReturnType<Supervisor["status"]>> | ReturnType<Supervisor["status"]>;
   control(action: Control, name?: string): Promise<void>;
+  onReconnect?: () => void;
 };
 
 /** What `status()` answers. */
@@ -61,7 +62,7 @@ export type DaemonStatus = {
 
 /** What a program gets after `authenticate`. */
 export interface DaemonSessionApi {
-  status(): DaemonStatus;
+  status(options?: { sample?: boolean }): Promise<DaemonStatus> | DaemonStatus;
   control(action: Control, name?: string): Promise<void>;
   /** The root context of `mind` (the daemon's own mind when none is named), over the connection
    *  that is up now, waited for when none is. It lives as long as that connection: ask for it at
@@ -454,7 +455,9 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
           let { connection, endsAt } = await open(link);
           link.lastFailure = undefined;
           upAt = Date.now();
+          const reconnected = link.state === "reconnecting";
           setState("connected", `connected to ${address}`);
+          if (reconnected) input.host?.onReconnect?.();
           for (const waiter of link.waiters.splice(0)) waiter();
           // THE HANDOVER (provide.ts): a while before the sign-in ends, the next connection is
           // made and every name lent over it, and only then does the old one go. When the next
@@ -558,7 +561,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
       super();
       this.#client = client;
     }
-    status(): DaemonStatus {
+    async status(options?: { sample?: boolean }): Promise<DaemonStatus> {
       return {
         pid: file.pid,
         port: file.port,
@@ -571,7 +574,7 @@ async function listen(input: DaemonOptions, path: string): Promise<Daemon> {
           since: new Date(link.since).toISOString(),
           lastFailure: link.lastFailure,
         })),
-        children: input.host?.status(),
+        children: input.host ? await input.host.status(options?.sample) : undefined,
         clients: [...clients].map(({ id, name, pid }) => ({ id, name, pid })),
         lends: [...lends.values()].map((lend) => ({
           mind: lend.mind,

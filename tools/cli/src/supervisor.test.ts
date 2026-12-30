@@ -327,15 +327,15 @@ describe("jobs: single-flight, wake coalescing, timeouts, and dynamic schedules"
     expect(readFileSync(countFile, "utf8")).toBe("xs");
   });
 
-  test("coalesced wake triggers onWake jobs once per burst", async () => {
+  test("single-flight wake triggers onWake jobs once per burst", async () => {
     const dir = makeStateDir();
-    const sup = track(new Supervisor(dir, { wakeCoalesceMs: 40 }));
+    const sup = track(new Supervisor(dir));
 
     await sup.apply(
       {},
       {
         waker: {
-          argv: [NODE, "-e", "console.log('woke')"],
+          argv: [NODE, "-e", "setTimeout(() => console.log('woke'), 40)"],
           onWake: true,
         },
       },
@@ -350,10 +350,6 @@ describe("jobs: single-flight, wake coalescing, timeouts, and dynamic schedules"
       expect(sup.status().jobs.waker!.runs).toBe(1);
       expect(sup.status().jobs.waker!.running).toBe(false);
     });
-
-    // Confirm no extra runs fire after the coalesce window.
-    await new Promise((r) => setTimeout(r, 120));
-    expect(sup.status().jobs.waker!.runs).toBe(1);
   });
 
   test("timeout stops stubborn job (TERM then KILL) and applies bounded failure backoff", async () => {
@@ -427,7 +423,7 @@ describe("jobs: single-flight, wake coalescing, timeouts, and dynamic schedules"
     const futureIso = "2026-12-14T14:10:00.000Z";
     writeFileSync(modeFile, futureIso);
 
-    const sup1 = track(new Supervisor(dir, { now: () => clock, wakeCoalesceMs: 10 }));
+    const sup1 = track(new Supervisor(dir, { now: () => clock }));
     await sup1.apply({}, { dyn: dynJob });
 
     // Run once manually -> persists futureIso atomically.
@@ -450,7 +446,7 @@ describe("jobs: single-flight, wake coalescing, timeouts, and dynamic schedules"
     await sup1.close();
 
     // Restart with clock still BEFORE futureIso -> startup arms timer, does not run immediately.
-    const sup2 = track(new Supervisor(dir, { now: () => clock, wakeCoalesceMs: 10 }));
+    const sup2 = track(new Supervisor(dir, { now: () => clock }));
     writeFileSync(modeFile, "disarm");
     await sup2.apply({}, { dyn: dynJob });
     expect(sup2.status().jobs.dyn!.runs).toBe(0);
@@ -474,7 +470,7 @@ describe("jobs: single-flight, wake coalescing, timeouts, and dynamic schedules"
     await sup2.close();
 
     // Fresh startup after null disarm stays disarmed.
-    const sup3 = track(new Supervisor(dir, { now: () => clock, wakeCoalesceMs: 10 }));
+    const sup3 = track(new Supervisor(dir, { now: () => clock }));
     await sup3.apply({}, { dyn: dynJob });
     await new Promise((r) => setTimeout(r, 80));
     expect(sup3.status().jobs.dyn!.runs).toBe(0);
@@ -484,7 +480,7 @@ describe("jobs: single-flight, wake coalescing, timeouts, and dynamic schedules"
     // Fresh startup with an already-overdue persisted nextAt runs immediately on startup!
     writeFileSync(schedPath, JSON.stringify({ dyn: "2026-12-14T14:05:00.000Z" }), { mode: 0o600 });
     writeFileSync(modeFile, "disarm");
-    const sup4 = track(new Supervisor(dir, { now: () => clock, wakeCoalesceMs: 10 }));
+    const sup4 = track(new Supervisor(dir, { now: () => clock }));
     await sup4.apply({}, { dyn: dynJob });
     await vi.waitFor(() => {
       expect(sup4.status().jobs.dyn!.runs).toBe(1);
@@ -574,7 +570,7 @@ describe("private bounded logs and clean shutdown", () => {
     const baselineTimers = countOf("Timeout");
     const baselineChildren = countOf("ChildProcess");
 
-    const sup = track(new Supervisor(dir, { termGraceMs: 150, wakeCoalesceMs: 200 }));
+    const sup = track(new Supervisor(dir, { termGraceMs: 150 }));
 
     await sup.apply(
       {
@@ -676,17 +672,28 @@ test("reload keeps a future dynamic deadline but removal retires it", async () =
   expect(JSON.parse(readFileSync(join(dir, "schedules.json"), "utf8"))).toEqual({});
 });
 
-test("wake realigns future deadlines even without an onWake trigger", async () => {
+test("wake and realign adjust future deadlines, and realign skips onWake jobs", async () => {
   const dir = makeStateDir();
   let elapsed = 0;
   const now = () => Date.now() + elapsed;
-  const sup = track(new Supervisor(dir, { now, wakeCoalesceMs: 5 }));
-  await sup.apply({}, { probe: { argv: [NODE, "-e", ""], every: "1h" } });
-  elapsed = 3_600_000 - 300;
-  sup.wake();
+  const sup = track(new Supervisor(dir, { now }));
+  await sup.apply(
+    {},
+    {
+      probe: { argv: [NODE, "-e", ""], every: "1h" },
+      waker: { argv: [NODE, "-e", ""], onWake: true },
+    },
+  );
+  elapsed = 3_600_000 - 250;
+  sup.realign();
   await new Promise((resolve) => setTimeout(resolve, 60));
   expect(sup.status().jobs.probe!.runs).toBe(0);
+  expect(sup.status().jobs.waker!.runs).toBe(0);
   await vi.waitFor(() => expect(sup.status().jobs.probe!.runs).toBe(1));
+  expect(sup.status().jobs.waker!.runs).toBe(0);
+
+  sup.wake();
+  await vi.waitFor(() => expect(sup.status().jobs.waker!.runs).toBe(1));
 });
 
 test("every limits failed dynamic retries without overriding a successful null deadline", async () => {
@@ -705,7 +712,7 @@ test("every limits failed dynamic retries without overriding a successful null d
   expect(sup.status().jobs.probe!.disarmed).toBe(true);
 });
 
-describe("rotating logs and runaway service watchdog", () => {
+describe("rotating logs, on-demand health diagnostics, and lifecycle hooks", () => {
   test("rotates service logs across bounded backups and stitches tail via readRotatedLog", () => {
     const dir = makeStateDir();
     const logPath = join(dir, "svc.log");
@@ -723,62 +730,88 @@ describe("rotating logs and runaway service watchdog", () => {
     expect(stitched).toContain("chunk-5-");
   });
 
-  test("detects sustained high CPU on a supervised service, logs alerts, and clears on recovery", async () => {
+  test("samples live CPU and RSS on demand without background polling", async () => {
     const dir = makeStateDir();
-    let clock = 1_700_000_000_000;
-    let fakeCpu = 88.4;
-    const alerts: string[] = [];
+    const sampledPids: number[][] = [];
     const sup = track(
       new Supervisor(dir, {
-        now: () => clock,
-        healthCheckMs: 60_000,
-        runawayCpuPercent: 75,
-        runawayWindowMs: 120_000,
-        runawayAlertEveryMs: 300_000,
-        sampleProcesses: async (pids) =>
-          new Map(pids.map((pid) => [pid, { cpuPercent: fakeCpu, rssBytes: 320 * 1024 * 1024 }])),
-        onAlert: (line) => alerts.push(line),
+        sampleProcesses: async (pids) => {
+          sampledPids.push(pids);
+          return new Map(pids.map((pid) => [pid, { cpuPercent: 12.34, rssBytes: 64 * 1024 * 1024 }]));
+        },
       }),
     );
 
-    await sup.apply({ bridge: { argv: LONG_RUNNING_ARGV } }, {});
-    const pid = sup.status().services.bridge!.pid!;
-    expect(pid).toBeGreaterThan(0);
+    await sup.apply(
+      { bridge: { argv: LONG_RUNNING_ARGV } },
+      { worker: { argv: LONG_RUNNING_ARGV } },
+    );
+    const runningJob = sup.runJob("worker");
+    await vi.waitFor(() => {
+      expect(sup.status().jobs.worker!.pid).not.toBeNull();
+    });
 
-    // First high sample starts the window without flagging runaway yet.
-    await sup.checkHealth();
-    expect(sup.status().services.bridge!.cpuPercent).toBe(88.4);
-    expect(sup.status().services.bridge!.runaway).toBe(false);
-    expect(alerts).toHaveLength(0);
+    const svcPid = sup.status().services.bridge!.pid!;
+    const jobPid = sup.status().jobs.worker!.pid!;
 
-    // Still under runawayWindowMs (60s < 120s).
-    clock += 60_000;
-    await sup.checkHealth();
-    expect(sup.status().services.bridge!.runaway).toBe(false);
-    expect(alerts).toHaveLength(0);
+    // No background polling occurs while children run; status() stays synchronous and unsampled.
+    await new Promise((r) => setTimeout(r, 80));
+    expect(sampledPids).toHaveLength(0);
+    expect(sup.status().services.bridge!.cpuPercent).toBeNull();
+    expect(sup.status().services.bridge!.rssBytes).toBeNull();
+    expect(sup.status().services.bridge!.startedAt).not.toBeNull();
 
-    // Crossing runawayWindowMs (125s >= 120s) flags runaway and logs to both daemon + service log.
-    clock += 65_000;
-    await sup.checkHealth();
-    const st = sup.status().services.bridge!;
-    expect(st.runaway).toBe(true);
-    expect(st.runawayReason).toMatch(/Sustained high CPU \(88\.4% >= 75% for 125s, rss 320 MiB\)/);
-    expect(alerts).toHaveLength(1);
-    expect(alerts[0]).toContain(`[daemon watchdog] runaway service bridge (pid ${pid})`);
-    expect(readFileSync(join(dir, "bridge.log"), "utf8")).toContain("runaway service bridge");
+    // Explicit health() samples every running child once on demand.
+    const report = await sup.health();
+    expect(sampledPids).toHaveLength(1);
+    expect(sampledPids[0]!.sort()).toEqual([svcPid, jobPid].sort());
+    expect(report.services.bridge!.cpuPercent).toBe(12.3);
+    expect(report.services.bridge!.rssBytes).toBe(64 * 1024 * 1024);
+    expect(report.jobs.worker!.cpuPercent).toBe(12.3);
+    expect(report.jobs.worker!.rssBytes).toBe(64 * 1024 * 1024);
 
-    // Throttled within runawayAlertEveryMs.
-    clock += 60_000;
-    await sup.checkHealth();
-    expect(alerts).toHaveLength(1);
+    // After close, health() does not invoke sampleProcesses.
+    await sup.close();
+    await runningJob;
+    const afterClose = await sup.health();
+    expect(sampledPids).toHaveLength(1);
+    expect(afterClose.closed).toBe(true);
+    expect(afterClose.services.bridge!.cpuPercent).toBeNull();
+  });
 
-    // Recovery clears runaway and logs recovery.
-    fakeCpu = 2.1;
-    clock += 15_000;
-    await sup.checkHealth();
-    expect(sup.status().services.bridge!.runaway).toBe(false);
-    expect(sup.status().services.bridge!.runawayReason).toBeNull();
-    expect(alerts).toHaveLength(2);
-    expect(alerts[1]).toContain("recovered: cpu 2.1%");
+  test("logs service exits, explicit restarts, job failures, and wake events", async () => {
+    const dir = makeStateDir();
+    const events: string[] = [];
+    const sup = track(
+      new Supervisor(dir, {
+        backoffBaseMs: 40,
+        backoffMaxMs: 80,
+        log: (line) => events.push(line),
+      }),
+    );
+
+    await sup.apply(
+      {
+        flapper: { argv: [NODE, "-e", "process.exit(1)"] },
+        steady: { argv: LONG_RUNNING_ARGV },
+      },
+      {
+        bad: { argv: [NODE, "-e", "process.exit(3)"] },
+      },
+    );
+
+    await vi.waitFor(() => {
+      expect(events.some((line) => line.includes("service flapper exited (1)"))).toBe(true);
+    });
+
+    await sup.restart("steady");
+    expect(events).toContain("restarting service steady");
+
+    const res = await sup.runJob("bad");
+    expect(res.ok).toBe(false);
+    expect(events.some((line) => line.includes("job bad failed: Exited with 3"))).toBe(true);
+
+    sup.wake();
+    expect(events).toContain("wake: re-evaluating jobs");
   });
 });

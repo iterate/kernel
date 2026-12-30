@@ -63,17 +63,11 @@ type Entry = {
   kill?: Timer;
   runs: number;
   failures: number;
+  startedAt: string | null;
   lastExit: string | null;
   next: string | null;
   code: number | null;
   last?: Result;
-  cpuPercent: number | null;
-  rssBytes: number | null;
-  highCpuSince: number | null;
-  runaway: boolean;
-  runawaySince: string | null;
-  runawayReason: string | null;
-  lastRunawayAlertAt: number;
 };
 
 export function sampleProcesses(pids: number[]): Promise<Map<number, ProcessSample>> {
@@ -103,15 +97,10 @@ const defaults = {
   backoffMaxMs: 60_000,
   stableMs: 30_000,
   termGraceMs: 5000,
-  wakeCoalesceMs: 3000,
   maxLogBytes: 1024 * 1024,
   logRotations: 4,
-  healthCheckMs: 15_000,
-  runawayCpuPercent: 75,
-  runawayWindowMs: 120_000,
-  runawayAlertEveryMs: 300_000,
   sampleProcesses,
-  onAlert: undefined as ((line: string) => void) | undefined,
+  log: undefined as ((line: string) => void) | undefined,
   now: Date.now,
 };
 
@@ -160,9 +149,6 @@ export class Supervisor {
   private dir: string;
   private path: string;
   private settings: typeof defaults;
-  private wakeTimer?: Timer;
-  private healthTimer?: ReturnType<typeof setInterval>;
-  private healthRun?: Promise<void>;
   private closed = false;
   private changes = Promise.resolve();
 
@@ -176,38 +162,47 @@ export class Supervisor {
       : {};
   }
 
-  status() {
+  status(samples?: Map<number, ProcessSample>) {
     const list = (jobs: boolean) =>
       Object.fromEntries(
         [...this.entries.values()]
           .filter((e) => e.job === jobs)
-          .map(
-            (e) =>
-              [
-                e.name,
-                {
-                  running: !!e.running,
-                  pid: e.child?.pid ?? null,
-                  runs: e.runs,
-                  restarts: Math.max(0, e.runs - 1),
-                  lastExitCode: e.code,
-                  lastExitAt: e.lastExit,
-                  lastSignal: e.last?.signal ?? null,
-                  lastTimedOut: e.last?.timedOut ?? false,
-                  lastError: e.last?.error ?? null,
-                  consecutiveFailures: e.failures,
-                  nextAt: e.next,
-                  disarmed: !!e.spec.scheduleFromResult && !e.next && this.schedules[e.name] === null,
-                  cpuPercent: e.cpuPercent,
-                  rssBytes: e.rssBytes,
-                  runaway: e.runaway,
-                  runawaySince: e.runawaySince,
-                  runawayReason: e.runawayReason,
-                },
-              ] as const,
-          ),
+          .map((e) => {
+            const pid = e.child?.pid ?? null;
+            const sample = pid !== null ? samples?.get(pid) : undefined;
+            return [
+              e.name,
+              {
+                running: !!e.running,
+                pid,
+                startedAt: e.startedAt,
+                runs: e.runs,
+                restarts: Math.max(0, e.runs - 1),
+                lastExitCode: e.code,
+                lastExitAt: e.lastExit,
+                lastSignal: e.last?.signal ?? null,
+                lastTimedOut: e.last?.timedOut ?? false,
+                lastError: e.last?.error ?? null,
+                consecutiveFailures: e.failures,
+                nextAt: e.next,
+                disarmed: !!e.spec.scheduleFromResult && !e.next && this.schedules[e.name] === null,
+                cpuPercent: sample ? Math.round(sample.cpuPercent * 10) / 10 : null,
+                rssBytes: sample ? sample.rssBytes : null,
+              },
+            ] as const;
+          }),
       );
     return { closed: this.closed, services: list(false), jobs: list(true) };
+  }
+
+  /** Sample live CPU and RSS for currently running children on demand. */
+  async health() {
+    const pids = [...this.entries.values()]
+      .filter((e) => !e.stopped && e.child?.pid)
+      .map((e) => e.child!.pid!);
+    const samples =
+      this.closed || !pids.length ? new Map<number, ProcessSample>() : await this.settings.sampleProcesses(pids);
+    return this.status(samples);
   }
 
   private change(fn: () => Promise<void>) {
@@ -253,16 +248,10 @@ export class Supervisor {
           stopped: false,
           runs: 0,
           failures: 0,
+          startedAt: null,
           lastExit: null,
           next: null,
           code: null,
-          cpuPercent: null,
-          rssBytes: null,
-          highCpuSince: null,
-          runaway: false,
-          runawaySince: null,
-          runawayReason: null,
-          lastRunawayAlertAt: 0,
         };
         this.entries.set(name, entry);
         const saved = spec.scheduleFromResult && this.schedules[name];
@@ -271,86 +260,11 @@ export class Supervisor {
         else if (spec.every && !spec.scheduleFromResult)
           this.schedule(entry, this.settings.now() + parseDuration(spec.every)!);
       }
-      this.syncHealthTimer();
     });
-  }
-
-  private syncHealthTimer() {
-    const hasServices = [...this.entries.values()].some((e) => !e.job && !e.stopped);
-    if (!hasServices || this.closed || this.settings.healthCheckMs <= 0) {
-      if (this.healthTimer) {
-        clearInterval(this.healthTimer);
-        this.healthTimer = undefined;
-      }
-      return;
-    }
-    if (!this.healthTimer) {
-      this.healthTimer = setInterval(() => {
-        void this.checkHealth();
-      }, this.settings.healthCheckMs);
-    }
-  }
-
-  checkHealth(): Promise<void> {
-    if (this.closed) return Promise.resolve();
-    if (this.healthRun) return this.healthRun;
-    const run = (async () => {
-      const active = [...this.entries.values()].filter((e) => !e.job && e.child?.pid && !e.stopped);
-      if (!active.length) return;
-      const samples = await this.settings.sampleProcesses(active.map((e) => e.child!.pid!));
-      if (this.closed) return;
-      const now = this.settings.now();
-      const { runawayCpuPercent, runawayWindowMs, runawayAlertEveryMs, maxLogBytes, logRotations, onAlert } =
-        this.settings;
-      for (const e of active) {
-        const pid = e.child?.pid;
-        if (!pid) continue;
-        const sample = samples.get(pid);
-        if (!sample) continue;
-        const cpu = Math.round(sample.cpuPercent * 10) / 10;
-        const rssMb = Math.round(sample.rssBytes / (1024 * 1024));
-        e.cpuPercent = cpu;
-        e.rssBytes = sample.rssBytes;
-        const path = join(this.dir, e.name + ".log");
-        if (cpu >= runawayCpuPercent) {
-          if (e.highCpuSince === null) e.highCpuSince = now;
-          const sustainedMs = now - e.highCpuSince;
-          if (sustainedMs >= runawayWindowMs) {
-            e.runaway = true;
-            e.runawaySince ??= iso(e.highCpuSince);
-            e.runawayReason = `Sustained high CPU (${cpu}% >= ${runawayCpuPercent}% for ${Math.round(sustainedMs / 1000)}s, rss ${rssMb} MiB)`;
-            if (now - e.lastRunawayAlertAt >= runawayAlertEveryMs) {
-              e.lastRunawayAlertAt = now;
-              const message = `[daemon watchdog] runaway service ${e.name} (pid ${pid}): ${e.runawayReason}`;
-              try {
-                appendLog(path, Buffer.from(`\n${iso(now)} ${message}\n`), maxLogBytes, logRotations);
-              } catch {}
-              onAlert?.(message);
-            }
-          }
-        } else {
-          if (e.runaway) {
-            const message = `[daemon watchdog] service ${e.name} (pid ${pid}) recovered: cpu ${cpu}%, rss ${rssMb} MiB`;
-            try {
-              appendLog(path, Buffer.from(`\n${iso(now)} ${message}\n`), maxLogBytes, logRotations);
-            } catch {}
-            onAlert?.(message);
-          }
-          e.highCpuSince = null;
-          e.runaway = false;
-          e.runawaySince = null;
-          e.runawayReason = null;
-        }
-      }
-    })();
-    const tracked = run.finally(() => {
-      if (this.healthRun === tracked) this.healthRun = undefined;
-    });
-    this.healthRun = tracked;
-    return tracked;
   }
 
   private schedule(e: Entry, at: number) {
+    clearTimeout(e.timer);
     e.next = iso(at);
     const check = () => {
       if (e.stopped || this.closed) return;
@@ -389,15 +303,9 @@ export class Supervisor {
     e.next = null;
     e.runs++;
     const { argv, env, timeout, scheduleFromResult, every } = e.spec;
-    const { now, backoffBaseMs, backoffMaxMs, stableMs, maxLogBytes, logRotations } = this.settings;
+    const { now, backoffBaseMs, backoffMaxMs, stableMs, maxLogBytes, logRotations, log: eventLog } = this.settings;
     const started = now();
-    e.cpuPercent = null;
-    e.rssBytes = null;
-    e.highCpuSince = null;
-    e.runaway = false;
-    e.runawaySince = null;
-    e.runawayReason = null;
-    e.lastRunawayAlertAt = 0;
+    e.startedAt = iso(started);
     const path = join(this.dir, e.name + ".log");
     const log = (data: Buffer) => {
       try {
@@ -417,12 +325,7 @@ export class Supervisor {
       clearTimeout(timer);
       clearTimeout(e.kill);
       e.kill = e.child = e.running = undefined;
-      e.cpuPercent = null;
-      e.rssBytes = null;
-      e.highCpuSince = null;
-      e.runaway = false;
-      e.runawaySince = null;
-      e.runawayReason = null;
+      e.startedAt = null;
       e.code = code;
       const end = now();
       e.lastExit = iso(end);
@@ -450,6 +353,12 @@ export class Supervisor {
         } else if (every && !scheduleFromResult) at = end + parseDuration(every)!;
         if (at !== null) this.schedule(e, at);
         if (error) log(Buffer.from(`\n${e.lastExit} ${error}\n`));
+        if (!e.job) {
+          const why = signal ?? code ?? "error";
+          eventLog?.(`service ${e.name} exited (${why})${at !== null ? `, restarting in ${at - end}ms` : ""}`);
+        } else if (error) {
+          eventLog?.(`job ${e.name} failed: ${error}`);
+        }
       }
       e.last = { ok: !error, signal, timedOut, nextAt: e.next, error };
       result.resolve(e.last);
@@ -488,6 +397,7 @@ export class Supervisor {
     return this.change(async () => {
       const e = this.entries.get(name);
       if (!e || e.job) throw new Error(`Unknown service ${name}`);
+      this.settings.log?.(`restarting service ${name}`);
       await this.stop(e);
       e.stopped = false;
       e.failures = 0;
@@ -503,31 +413,29 @@ export class Supervisor {
     return this.run(e);
   }
 
-  wake() {
-    clearTimeout(this.wakeTimer);
+  /** Re-check pending job deadlines against wall-clock time (e.g. after reconnect). */
+  realign() {
     if (this.closed) return;
-    this.wakeTimer = setTimeout(() => {
-      for (const e of this.entries.values()) {
-        if (!e.job || this.closed || e.stopped) continue;
-        if (e.spec.onWake) void this.run(e);
-        else if (e.next) {
-          // Sleep can pause the monotonic timer even for deadlines still in the future.
-          clearTimeout(e.timer);
-          this.schedule(e, Date.parse(e.next));
-        }
-      }
-    }, this.settings.wakeCoalesceMs);
+    for (const e of this.entries.values()) {
+      if (!e.job || e.stopped || !e.next) continue;
+      this.schedule(e, Date.parse(e.next));
+    }
+  }
+
+  /** Run onWake jobs and realign all pending job deadlines against wall-clock time. */
+  wake() {
+    if (this.closed) return;
+    this.settings.log?.("wake: re-evaluating jobs");
+    for (const e of this.entries.values()) {
+      if (!e.job || e.stopped) continue;
+      if (e.spec.onWake) void this.run(e);
+      else if (e.next) this.schedule(e, Date.parse(e.next));
+    }
   }
 
   async close() {
     this.closed = true;
-    clearTimeout(this.wakeTimer);
-    if (this.healthTimer) {
-      clearInterval(this.healthTimer);
-      this.healthTimer = undefined;
-    }
     await this.changes;
-    await this.healthRun;
     await Promise.all([...this.entries.values()].map((e) => this.stop(e)));
   }
 }
