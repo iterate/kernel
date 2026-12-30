@@ -354,8 +354,10 @@ describe("jobs: single-flight, wake coalescing, timeouts, and dynamic schedules"
 
   test("timeout stops stubborn job (TERM then KILL) and applies bounded failure backoff", async () => {
     const dir = makeStateDir();
+    const now = Date.now();
     const sup = track(
       new Supervisor(dir, {
+        now: () => now,
         termGraceMs: 60,
         backoffBaseMs: 40,
         backoffMaxMs: 120,
@@ -382,18 +384,11 @@ describe("jobs: single-flight, wake coalescing, timeouts, and dynamic schedules"
     expect(res.signal).toBe("SIGKILL");
     expect(sup.status().jobs.hang!.lastTimedOut).toBe(true);
 
-    // Flaky periodic job backs off exponentially, capped at backoffMaxMs.
-    await vi.waitFor(
-      () => {
-        expect(sup.status().jobs.flaky!.consecutiveFailures).toBeGreaterThanOrEqual(3);
-      },
-      { timeout: 3_000 },
-    );
-    const flaky = sup.status().jobs.flaky!;
-    expect(flaky.nextAt).not.toBeNull();
-    const delay = Date.parse(flaky.nextAt!) - Date.parse(flaky.lastExitAt!);
-    expect(delay).toBeGreaterThanOrEqual(40);
-    expect(delay).toBeLessThanOrEqual(140);
+    // Drive each exit with a fixed clock so a new run cannot clear the deadline under test.
+    for (const delay of [40, 80, 120, 120]) {
+      const result = await sup.runJob("flaky");
+      expect(result.nextAt).toBe(new Date(now + delay).toISOString());
+    }
   });
 
   test("persists absolute nextAt atomically incl null disarm, parses final stdout json line, and re-evaluates on startup and wake", async () => {
