@@ -16,16 +16,14 @@ import {
   sha256Hex,
   unavailableError,
   type ItxEntrypointScope,
-  type WorkerManifest,
 } from "core-itx";
-import { fetchGitTip } from "./birth-git.ts";
 import { MindContract, type MindState } from "./contract.ts";
 import {
   assertConfigReposRow,
   configPointer,
-  isBootstrapCommits,
   repoCall,
-  type BootstrapFromOriginsResult,
+  type AdmittedTree,
+  type BootstrapSeedResult,
   type MindPublisher,
 } from "./publication.ts";
 import {
@@ -33,7 +31,6 @@ import {
   originBeside,
   reposNamedIn,
   treeKeyOf,
-  type TreeCommits,
 } from "iterate/publication-check";
 
 const PUBLICATION_BUDGET_MS = 60_000;
@@ -50,23 +47,22 @@ const ingressToConfig = () => ({
   payload: { target: ["itx", "config"] },
 });
 
-export const asksForPublication = (state: MindState, path: string): boolean =>
+export const asksForPublication = (
+  state: MindState,
+  path: string,
+  commitOid: string,
+): boolean =>
   isSiblingRepo(path) &&
   (!state.published ||
     state.publicationRefused ||
-    path === state.configured?.entry.repo ||
-    Object.hasOwn(state.published.commits, path));
+    ((path === state.configured?.entry.repo || Object.hasOwn(state.published.commits, path)) &&
+      (state.published.commits[path] !== commitOid ||
+        state.unpublishedCommits.some(commit => commit.path === path && commit.commitOid !== commitOid))));
 
 type OwedCommit = MindState["unpublishedCommits"][number];
 
 type PublicationAttempt =
-  | {
-      kind: "admitted";
-      tree: { commits: TreeCommits; key: string };
-      mainModule: string;
-      manifest: WorkerManifest;
-      missing: string[];
-    }
+  | { kind: "admitted"; tree: AdmittedTree }
   | { kind: "refused"; error: string; superseded?: true }
   | { kind: "behind"; error: string };
 
@@ -170,13 +166,8 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
         const repoTips = { ...state.repoTips, [path]: { commitOid, offset: event.offset } };
         const asks =
           event.type === "events.iterate.com/mind/publication-requested" ||
-          asksForPublication(state, path);
-        // The initial imports arrive independently. Only the last one can
-        // publish a complete replacement for the bootstrap tree.
-        const imports = state.published?.commits;
-        if (!asks || (state.creation?.status === "requested" && imports &&
-          isBootstrapCommits(imports) && Object.keys(imports).some(repo => !repoTips[repo])))
-          return { ...state, repoTips };
+          asksForPublication(state, path, commitOid);
+        if (!asks) return { ...state, repoTips };
         return {
           ...state,
           repoTips,
@@ -294,23 +285,13 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
       return;
     }
     if (state.creation?.status !== "requested" || this.#creating || !state.configured) return;
-    const entryRepo = state.configured.repos.find((r) => r.path === state.configured!.entry.repo);
-    const hasOrigin = Boolean(entryRepo?.origin);
-    if (!state.published && (!hasOrigin || !publisher.bootstrapFromOrigins)) return;
     this.#creating = true;
     runInBackground(async () => {
       try {
-        if (hasOrigin && publisher.bootstrapFromOrigins) {
-          let bootstrap: BootstrapFromOriginsResult | null = null;
-          if (!this.#newestState?.published) {
-            bootstrap = await publisher.bootstrapFromOrigins(this.#newestState!.configured!);
-            if (!bootstrap) return;
-          }
-          await this.#waitForConfigReposRow();
-          await this.#makeMissingRepos(this.#newestState!, publisher, bootstrap);
-        }
-        const live = this.#newestState?.published;
-        if (!live || isBootstrapCommits(live.commits)) return;
+        const current = this.#newestState!;
+        const bootstrap = current.published ? null : await publisher.bootstrapFromSeed(current.configured!);
+        await this.#waitForConfigReady();
+        await this.#makeMissingRepos(this.#newestState!, publisher, bootstrap);
         await append(ingressToConfig());
         await append({
           type: "events.iterate.com/mind/created",
@@ -328,85 +309,54 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
     });
   }
 
-  async #waitForConfigReposRow(): Promise<void> {
+  async #waitForConfigReady(): Promise<void> {
     const deadline = Date.now() + 30_000;
     let lastError: unknown;
-    const check = async () => {
-      using itx = this.getItx();
-      await assertConfigReposRow((call) => itx.invoke(call));
-    };
+    const targetOffset = this.#newestState?.lastPublicationFactOffset ?? 0;
     while (Date.now() < deadline) {
       try {
-        await check();
+        using itx = this.getItx();
+        await assertConfigReposRow((call) => itx.invoke(call));
+        if (targetOffset > 0) {
+          const sub = (await itx.invoke([
+            "itx", "builtins", "subscriptions", ["get", "config"],
+          ])) as SubscriptionListEntry | null;
+          if (sub && (sub.cursor?.confirmedOffset ?? 0) < targetOffset)
+            throw new Error(`birth: config subscription at ${sub.cursor?.confirmedOffset ?? 0}, waiting for ${targetOffset}`);
+        }
         return;
       } catch (error) {
         lastError = error;
         await new Promise((resolve) => setTimeout(resolve, 200));
       }
     }
-    throw lastError ?? new Error("birth: published config did not install `itx.repos` at `/`");
-  }
-
-  async #waitForRealPublication(): Promise<void> {
-    const deadline = Date.now() + 60_000;
-    while (Date.now() < deadline) {
-      const pub = this.#newestState?.published;
-      if (pub && !isBootstrapCommits(pub.commits)) break;
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    }
-    const pub = this.#newestState?.published;
-    if (!pub || isBootstrapCommits(pub.commits))
-      throw new Error("birth: first publication through `itx.repos` did not complete in time");
-    const targetOffset = this.#newestState?.lastPublicationFactOffset ?? 0;
-    if (targetOffset <= 0) return;
-    const readSub = async () => {
-      using itx = this.getItx();
-      return (await itx.invoke([
-        "itx",
-        "builtins",
-        "subscriptions",
-        ["get", "config"],
-      ])) as SubscriptionListEntry | null;
-    };
-    const subDeadline = Date.now() + 15_000;
-    while (Date.now() < subDeadline) {
-      try {
-        const sub = await readSub();
-        if ((sub?.cursor?.confirmedOffset ?? 0) >= targetOffset) return;
-      } catch {
-        return;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    }
+    throw lastError ?? new Error("birth: published config did not become ready at `/`");
   }
 
   async #makeMissingRepos(
     state: MindState,
     publisher: MindPublisher,
-    bootstrap: BootstrapFromOriginsResult | null,
+    bootstrap: BootstrapSeedResult | null,
   ): Promise<void> {
     const call = async (expression: ItxExpression) => {
       using itx = this.getItx();
       return await itx.invoke(expression);
     };
     const egress = publisher.egressFetch;
-    const originTips = bootstrap?.originTips ?? {};
+    const pinnedCommits = bootstrap?.commits ?? this.#newestState?.published?.commits ?? {};
     const make = async (path: string, origin: string | null, ref?: string) => {
       const cur = this.#newestState ?? state;
-      if (!cur.repos[path] && !this.#repoMade.has(path)) {
+      const existed = Boolean(cur.repos[path]);
+      if (!existed && !this.#repoMade.has(path)) {
         await call(["itx", "repos", ["create", path]]);
         this.#repoMade.add(path);
       }
       if (!origin || cur.repoTips[path] || this.#cloneTried.has(path)) return;
+      if (existed && (await publisher.head(path))) return;
       this.#cloneTried.add(path);
       try {
         await call(repoCall(path, "setOrigin", origin));
-        // no ref: the origin's release, as the first tree took it (birth-git.ts)
-        const taken =
-          ref ??
-          originTips[path] ??
-          (egress && (await fetchGitTip(origin, undefined, egress))) ??
-          undefined;
+        const taken = pinnedCommits[path] ?? ref;
         await call(
           repoCall(
             path,
@@ -435,13 +385,10 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
     for (const { path, from } of reposNamedIn(packageJson))
       if (!allSpecs.some((repo) => repo.path === path))
         allSpecs.push({ path, origin: originBeside(entryOrigin, from) });
-    // Pull the config and its imports together. Other pushes can start builds
-    // that need the routes installed by the first real config publication.
-    const imports = this.#newestState?.published?.commits ?? originTips;
+    // Pull the config and its imports before app repos whose builds may read them.
     const pull = (spec: (typeof allSpecs)[number]) => make(spec.path, spec.origin, spec.ref);
-    await Promise.all(allSpecs.filter(s => imports[s.path]).map(pull));
-    await this.#waitForRealPublication();
-    await Promise.all(allSpecs.filter(s => !imports[s.path]).map(pull));
+    await Promise.all(allSpecs.filter((s) => pinnedCommits[s.path]).map(pull));
+    await Promise.all(allSpecs.filter((s) => !pinnedCommits[s.path]).map(pull));
   }
 
   async #matchOwnRow(): Promise<void> {
@@ -559,33 +506,9 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
         });
         return true;
       }
-      const { tree, mainModule, manifest, missing } = attempt;
-      const pointer = configPointer(
-        { ...tree, entry: this.#newestState!.configured!.entry },
-        mainModule,
-        manifest,
-      );
-      const outcome = {
-        type: "events.iterate.com/mind/worker-updated",
-        idempotencyKey: `mind/publication:${generation}`,
-        payload: {
-          trigger,
-          commits: tree.commits,
-          generation,
-          modules: manifest.modules,
-          ...(missing.length > 0 && { missing }),
-        },
-      };
-      let pointed = false;
-      if (this.#newestState?.creation?.status === "requested")
-        try {
-          await publisher.appendAsPlatform(...pointer, ingressToConfig());
-          pointed = true;
-        } catch (error) {
-          if (errorCode(error) !== "IDEMPOTENCY_CONFLICT") throw error;
-        }
-      if (!pointed) await landOnce(publisher, ...pointer);
-      await landOnce(publisher, outcome);
+      const current = this.#newestState!;
+      await publishConfig(publisher, current.configured!.entry, attempt.tree, generation, trigger,
+        current.creation?.status === "requested");
       return true;
     }
     await publisher.appendAsPlatform({
@@ -620,23 +543,42 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
           kind: "behind",
           error: `main of ${commit.path} read ${head || "no commit (unborn)"}, not ${commit.commitOid}, and no newer commit of it is known`,
         };
-      const { commits, mainModule, modules, missing } = await publisher.admitted({
+      const tree = await publisher.admitted({
         entry: state.configured!.entry,
         commit: { path: commit.path, commitOid: commit.commitOid },
         repos: Object.keys(state.repos),
       });
-      return {
-        kind: "admitted",
-        tree: { commits, key: await sha256Hex(treeKeyOf(commits)) },
-        mainModule,
-        manifest: { generation, modules },
-        missing,
-      };
+      return { kind: "admitted", tree };
     } catch (error) {
       if (isPlatformFailureKind(failureKind(error))) throw error;
       return { kind: "refused", error: error instanceof Error ? error.message : String(error) };
     }
   }
+}
+
+export async function publishConfig(
+  publisher: MindPublisher,
+  entry: NonNullable<MindState["configured"]>["entry"],
+  { commits, mainModule, modules, missing }: AdmittedTree,
+  generation: number,
+  trigger: { path: string; commitOid: string },
+  installIngress: boolean,
+) {
+  const key = await sha256Hex(treeKeyOf(commits));
+  const pointer = configPointer({ commits, key, entry }, mainModule, { generation, modules });
+  if (installIngress) {
+    try {
+      await publisher.appendAsPlatform(...pointer, ingressToConfig());
+    } catch (error) {
+      if (errorCode(error) !== "IDEMPOTENCY_CONFLICT") throw error;
+      await landOnce(publisher, ...pointer);
+    }
+  } else await landOnce(publisher, ...pointer);
+  await landOnce(publisher, {
+    type: "events.iterate.com/mind/worker-updated",
+    idempotencyKey: `mind/publication:${generation}`,
+    payload: { trigger, commits, generation, modules, ...(missing.length > 0 && { missing }) },
+  });
 }
 
 async function landOnce(publisher: MindPublisher, ...events: StreamEventInput[]): Promise<void> {

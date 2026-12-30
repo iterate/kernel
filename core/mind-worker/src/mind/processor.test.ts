@@ -2,12 +2,13 @@ import { describe, expect, test, vi } from "vitest";
 import type { ItxExpression } from "iterate/expression";
 import type { ItxEntrypointScope } from "core-itx";
 import type { MindState } from "./contract.ts";
-import { MindProcessor } from "./processor.ts";
+import { asksForPublication, MindProcessor } from "./processor.ts";
 import { probedConfig, type MindPublisher } from "./publication.ts";
 
 const ENTRY_SHA = "a".repeat(40);
 const STDLIB_SHA = "b".repeat(40);
 const UI_SHA = "c".repeat(40);
+const NEXT_SHA = "d".repeat(40);
 
 function baseConfigured(): NonNullable<MindState["configured"]> {
   return {
@@ -48,40 +49,52 @@ function makeItx(invoke: (expr: ItxExpression) => Promise<unknown>): ItxEntrypoi
   } as unknown as ItxEntrypointScope & Disposable;
 }
 
-test.each(["/repos/stdlib", "/repos/config"])("birth waits for all imports when %s arrives first", first => {
-  const processor = new MindProcessor(vi.fn(), vi.fn());
-  const state = emptyState();
-  state.published = { commits: { "/repos/config": "bootstrap:1", "/repos/stdlib": "bootstrap:1" } };
-  const landed = (state: MindState, path: string, offset: number) => processor.reduce({
-    state,
-    event: {
-      type: "events.iterate.com/mind/publication-requested", offset,
-      payload: { path, commitOid: path === "/repos/config" ? ENTRY_SHA : STDLIB_SHA },
-    } as never,
-  })!;
-  const partial = landed(state, first, 2);
-  expect(partial.unpublishedCommits).toHaveLength(0);
-  expect(partial.repoTips[first]?.offset).toBe(2);
-  const last = first === "/repos/config" ? "/repos/stdlib" : "/repos/config";
-  const ready = landed(partial, last, 3);
-  expect(ready.unpublishedCommits.map(c => c.path)).toEqual([last]);
+describe("asksForPublication", () => {
+  test("skips commits already published at that exact OID, asks on new commits, reverts, or refused state", () => {
+    const state = emptyState();
+    // Unborn / unpublished always asks for sibling repos
+    expect(asksForPublication(state, "/repos/config", ENTRY_SHA)).toBe(true);
+    expect(asksForPublication(state, "/other/config", ENTRY_SHA)).toBe(false);
+
+    const published: MindState = {
+      ...state,
+      published: { commits: { "/repos/config": ENTRY_SHA, "/repos/stdlib": STDLIB_SHA } },
+    };
+    // Exact same commits already live (e.g. initial birth pulls) do not re-publish
+    expect(asksForPublication(published, "/repos/config", ENTRY_SHA)).toBe(false);
+    expect(asksForPublication(published, "/repos/stdlib", STDLIB_SHA)).toBe(false);
+    // Unimported repos never ask
+    expect(asksForPublication(published, "/repos/ui", UI_SHA)).toBe(false);
+    // New commits on config or stdlib ask
+    expect(asksForPublication(published, "/repos/config", NEXT_SHA)).toBe(true);
+    expect(asksForPublication(published, "/repos/stdlib", NEXT_SHA)).toBe(true);
+    // Reverting a queued change back to the live commit must supersede that change.
+    const pending = { path: "/repos/config", commitOid: NEXT_SHA, offset: 12 };
+    expect(asksForPublication({ ...published, unpublishedCommits: [pending] }, pending.path, ENTRY_SHA)).toBe(true);
+    // When previous publication was refused, even the same OID asks again
+    expect(asksForPublication({ ...published, publicationRefused: true }, "/repos/config", ENTRY_SHA)).toBe(true);
+  });
 });
 
-test.each([false, true])("birth uses one origin lookup and waits for all pulls (resume=%s)", async (resume) => {
+test.each([false, true])("birth publishes real seeded commits once, pins imports, and pulls apps without waiting for a second publication (resume=%s)", async (resume) => {
   const state = emptyState();
-  const initial = { commits: { "/repos/config": "bootstrap:1", "/repos/stdlib": "bootstrap:2" } };
   const tips = { "/repos/config": ENTRY_SHA, "/repos/stdlib": STDLIB_SHA };
   const manifest = JSON.stringify({ dependencies: { "@repos/stdlib": "../stdlib" } });
   const pulls = new Map<string, string | undefined>();
-  const pending = Promise.withResolvers<void>();
-  const ui = Promise.withResolvers<void>();
+  const importsHold = Promise.withResolvers<void>();
+  const uiHold = Promise.withResolvers<void>();
   const appended: string[] = [];
   const background: Promise<unknown>[] = [];
   const read = vi.fn(() => manifest);
+  let confirmedOffset = 0;
+
+  // Even if config specified a mutable branch ref, birth pins the exact seeded commit SHA.
+  state.configured!.repos[0]!.ref = "refs/heads/main";
   state.configured!.repos[1]!.ref = UI_SHA;
   if (resume) {
-    state.published = initial;
-    state.configured!.repos[0]!.ref = ENTRY_SHA;
+    state.published = { commits: tips };
+    state.lastPublicationFactOffset = 5;
+    confirmedOffset = 5;
   }
 
   function deliver(next: MindState, offset: number) {
@@ -98,44 +111,90 @@ test.each([false, true])("birth uses one origin lookup and waits for all pulls (
       blockProcessorWhile: async () => {},
     });
   }
+
   const bootstrap = vi.fn(async () => {
-    deliver({ ...state, published: initial }, 5);
-    return { originTips: tips, entryPackageJson: manifest };
+    deliver({ ...state, lastPublicationFactOffset: 5, published: { commits: tips } }, 5);
+    confirmedOffset = 5;
+    return { commits: tips, entryPackageJson: manifest };
   });
   const publisher: MindPublisher = {
     head: async () => null,
-    admitted: async () => { throw Error("unexpected admission"); },
+    admitted: async () => { throw Error("unexpected second publication"); },
     appendAsPlatform: async () => [],
-    bootstrapFromOrigins: bootstrap,
+    bootstrapFromSeed: bootstrap,
   };
   const processor = new MindProcessor(
     () => makeItx(async ([, scope, prop, call]) => {
       if (prop === "rewriteRules") return [{ match: "itx.repos", target: "ok", byConfig: true }];
-      if (prop === "subscriptions") return { cursor: { confirmedOffset: 10 } };
+      if (prop === "subscriptions") return { cursor: { confirmedOffset } };
       if (scope !== "repos" || !Array.isArray(prop) || prop[0] !== "get" || !Array.isArray(call)) return;
       if (call[0] === "readFile") return read();
       if (call[0] === "pull") {
         pulls.set(String(prop[1]), (call[1] as { ref?: string }).ref);
-        // A resumed install needs the entry's package.json before pulling its dependencies.
-        if (prop[1] === "/repos/ui") await ui.promise;
-        else if (!resume || prop[1] !== "/repos/config") await pending.promise;
+        if (prop[1] === "/repos/ui") await uiHold.promise;
+        else if (!resume || prop[1] !== "/repos/config") await importsHold.promise;
       }
     }),
     () => publisher,
   );
+
   deliver(state, 1);
   await vi.waitFor(() => expect(pulls.size).toBe(2));
   expect(bootstrap).toHaveBeenCalledTimes(resume ? 0 : 1);
   expect(read).toHaveBeenCalledTimes(resume ? 1 : 0);
+  // Both config and stdlib are pinned to the exact 40-hex commit SHAs, even on resume
   expect(pulls.get("/repos/config")).toBe(ENTRY_SHA);
+  expect(pulls.get("/repos/stdlib")).toBe(STDLIB_SHA);
   expect(pulls.has("/repos/ui")).toBe(false);
-  expect(pulls.get("/repos/stdlib")).toBe(resume ? undefined : STDLIB_SHA);
-  deliver({ ...state, lastPublicationFactOffset: 10, published: { commits: tips } }, 10);
-  pending.resolve();
+
+  // Finishing import pulls immediately starts app pulls with NO second publication wait
+  importsHold.resolve();
   await vi.waitFor(() => expect(pulls.get("/repos/ui")).toBe(UI_SHA));
   expect(appended).not.toContain("events.iterate.com/mind/created");
-  ui.resolve();
+
+  uiHold.resolve();
   await Promise.all(background);
+  expect(appended).toContain("events.iterate.com/mind/created");
+});
+
+test("resumed birth skips pulling repos that already exist with a commit", async () => {
+  const state = emptyState();
+  state.published = { commits: { "/repos/config": ENTRY_SHA, "/repos/stdlib": STDLIB_SHA } };
+  state.lastPublicationFactOffset = 5;
+  state.repos = {
+    "/repos/config": { createdAt: "2026-12-30T00:00:00Z" },
+    "/repos/stdlib": { createdAt: "2026-12-30T00:00:00Z" },
+  };
+  const pulls: string[] = [];
+  const appended: string[] = [];
+  const background: Promise<unknown>[] = [];
+  const publisher: MindPublisher = {
+    head: async (path) => (path === "/repos/config" ? ENTRY_SHA : null),
+    admitted: async () => { throw Error("unexpected admission"); },
+    appendAsPlatform: async () => [],
+    bootstrapFromSeed: vi.fn(),
+  };
+  const processor = new MindProcessor(
+    () => makeItx(async ([, scope, prop, call]) => {
+      if (prop === "rewriteRules") return [{ match: "itx.repos", target: "ok", byConfig: true }];
+      if (prop === "subscriptions") return { cursor: { confirmedOffset: 5 } };
+      if (scope !== "repos" || !Array.isArray(prop) || prop[0] !== "get" || !Array.isArray(call)) return;
+      if (call[0] === "readFile") return JSON.stringify({ dependencies: { "@repos/stdlib": "../stdlib" } });
+      if (call[0] === "pull") pulls.push(String(prop[1]));
+    }),
+    () => publisher,
+  );
+  processor.processEvent({
+    event: { type: "events.iterate.com/mind/create-requested", offset: 1 } as never,
+    state,
+    previousState: state,
+    delivery: { caughtUp: true } as never,
+    append: async (...events) => { appended.push(...events.map(e => e.type)); return [] as never; },
+    runInBackground: (fn) => { background.push(fn()); },
+    blockProcessorWhile: async () => {},
+  });
+  await Promise.all(background);
+  expect(pulls).toEqual(["/repos/stdlib", "/repos/ui"]);
   expect(appended).toContain("events.iterate.com/mind/created");
 });
 

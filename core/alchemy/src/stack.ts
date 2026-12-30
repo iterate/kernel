@@ -513,7 +513,10 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
 
     // ── the mind Worker, and what only it needs: with "full-cloudflare" alone ──
     const mindInTheStack = Effect.gen(function* () {
-      const repos = yield* ArtifactsNamespace("Repos", { namespace: names.repos });
+      const mindKv = yield* Cloudflare.KV.Namespace("MindKv", { title: names.mindKv });
+      const repos = yield* ArtifactsNamespace("Repos", {
+        namespace: names.repos, kvNamespaceId: mindKv.namespaceId, repos: config.repos, entry: config.entry,
+      });
       // A push to a repo that the mind's code loads from publishes the mind, and a write token
       // of such a repo is a right to publish it: each becomes an event on that repo's context.
       // The mind hears of every repo it is born with, since any of them may come to hold code.
@@ -563,7 +566,7 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
           }),
           CF_VERSION_METADATA: Cloudflare.Workers.VersionMetadata(),
           LOADER: Cloudflare.Workers.WorkerLoader("LOADER"),
-          MIND_KV: yield* Cloudflare.KV.Namespace("MindKv", { title: names.mindKv }),
+          MIND_KV: mindKv,
           // the name is the resource's output, so the mind is uploaded after its namespace is made
           ARTIFACTS: {
             kind: "Cloudflare.Artifacts.Namespace",

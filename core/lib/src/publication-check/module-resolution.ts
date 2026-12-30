@@ -649,7 +649,7 @@ function addPlatformModules(out: ModuleMap, names: string[], platform: PlatformM
   }
 }
 
-export function loaderModules(modules: ModuleMap): WorkerLoaderWorkerCode["modules"] {
+export function loaderModules(modules: ModuleMap): Record<string, string | { wasm: Uint8Array<ArrayBuffer> }> {
   return Object.fromEntries(
     Object.entries(modules).map(([name, module]) => [
       name,

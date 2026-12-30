@@ -167,6 +167,8 @@ export async function gatheredTree(input: {
   }
 }
 
+export const BIRTH_SEED_KEY = "birth-seed";
+
 export const treeKeyOf = (commits: TreeCommits) =>
   Object.keys(commits)
     .sort()

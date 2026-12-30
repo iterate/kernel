@@ -35,13 +35,8 @@ export type AdmittedTree = {
   missing: ConfigMethod[];
 };
 
-export const BOOTSTRAP_COMMIT_PREFIX = "bootstrap:";
-
-export const isBootstrapCommits = (commits: TreeCommits | null | undefined): boolean =>
-  Boolean(commits && Object.values(commits).some((oid) => oid.startsWith(BOOTSTRAP_COMMIT_PREFIX)));
-
-export type BootstrapFromOriginsResult = {
-  originTips: TreeCommits;
+export type BootstrapSeedResult = {
+  commits: TreeCommits;
   entryPackageJson: string | null;
 };
 
@@ -49,7 +44,7 @@ export type MindPublisher = {
   head(repoPath: string): Promise<string | null>;
   admitted(asked: PublicationAsked): Promise<AdmittedTree>;
   appendAsPlatform(...events: StreamEventInput[]): Promise<unknown>;
-  bootstrapFromOrigins?(configured: MindRepos): Promise<BootstrapFromOriginsResult | null>;
+  bootstrapFromSeed(configured: MindRepos): Promise<BootstrapSeedResult>;
   egressFetch?(request: Request): Promise<Response>;
 };
 

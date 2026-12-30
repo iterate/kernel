@@ -11,10 +11,14 @@ import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as v from "valibot";
+import { putNamespaceValue } from "@distilled.cloud/cloudflare/kv";
+import { BIRTH_SEED_KEY } from "iterate/publication-check";
+import { fetchBirthTree } from "./birth-seed.ts";
+import type { MindConfig } from "./config.ts";
 
 export type ArtifactsNamespace = Resource<
   "Iterate.ArtifactsNamespace",
-  { namespace: string },
+  { namespace: string; kvNamespaceId: string } & Pick<MindConfig, "repos" | "entry">,
   { namespace: string },
   never,
   Cloudflare.Providers
@@ -26,7 +30,7 @@ const Repos = v.object({ result: v.array(v.object({ name: v.string() })) });
 export const ArtifactsNamespaceProvider = () =>
   Provider.succeed(ArtifactsNamespace, {
     stables: ["namespace"],
-    reconcile: Effect.fn(function* ({ news: { namespace } }) {
+    reconcile: Effect.fn(function* ({ news: { namespace, kvNamespaceId, repos, entry } }) {
       // looked up by its own path: its list of repos answers 200 for any name
       const found = yield* namespacesApi("GET", `/${namespace}`);
       if (found.status === 200) return { namespace };
@@ -35,6 +39,16 @@ export const ArtifactsNamespaceProvider = () =>
         return yield* Effect.die(
           `Cloudflare did not say whether the Artifacts namespace ${namespace} exists (${found.status}): ${found.text.slice(0, 300)}`,
         );
+      // Only a new namespace needs a first publication. Write it before creating the
+      // namespace so a failed Git read or KV write can be retried by the same deploy.
+      if (!repos.find(r => r.path === entry.repo)?.origin)
+        return yield* Effect.die(`A new mind needs a Git origin for ${entry.repo}`);
+      const { accountId } = yield* yield* Cloudflare.CloudflareEnvironment;
+      const tree = yield* Effect.promise(() => fetchBirthTree({ repos, entry }));
+      yield* putNamespaceValue({
+        accountId, namespaceId: kvNamespaceId, keyName: BIRTH_SEED_KEY,
+        value: JSON.stringify({ entry, ...tree }),
+      }).pipe(Effect.orDie);
       const made = yield* namespacesApi("POST", "", { namespace });
       // 10201: it exists, made between the two calls
       if (made.status >= 300 && !/"code":\s*10201\b/.test(made.text))

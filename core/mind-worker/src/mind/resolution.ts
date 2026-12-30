@@ -15,31 +15,24 @@ import {
 } from "iterate/platform-retry";
 import {
   createResolutionCache,
-  gatheredTree,
   importedTopFolders,
-  originBeside,
-  reposNamedIn,
   type SourceFiles,
   type TreeCommits,
 } from "iterate/publication-check";
-import type { MindRepos } from "../config.ts";
 import {
   keepModulesOfIdentity,
   keepResolvedMemoOf,
   moduleIdentityOf,
 } from "../context/worker-loader.ts";
 import type { Env } from "../env.ts";
-import { fetchGitFiles, fetchGitTip } from "./birth-git.ts";
-import { filesDigest, keepBootstrapTree } from "./durable-object.ts";
+import { keepBootstrapTree } from "./durable-object.ts";
 import {
   admittedTree,
   assertConfigReposRow,
-  BOOTSTRAP_COMMIT_PREFIX,
   probedConfig,
   PublicationAsked,
   repoCall,
   type AdmittedTree,
-  type BootstrapFromOriginsResult,
   type MindPublisher,
   type ModuleIdentities,
   type TreeReader,
@@ -48,8 +41,6 @@ import {
 
 type Failure = { error: string; unavailable?: PlatformFailureKind };
 type Admitted = { admitted: AdmittedTree } | Failure;
-export type AdmittedFromOriginsTree = AdmittedTree & BootstrapFromOriginsResult;
-type AdmittedFromOrigins = { admitted: AdmittedFromOriginsTree } | Failure;
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -120,45 +111,6 @@ export class ModuleResolution extends WorkerEntrypoint<Env> {
     }));
   }
 
-  async admittedFromOrigins(configured: MindRepos, cause?: unknown): Promise<AdmittedFromOrigins> {
-    return this.#runAdmitted(cause, async (reader) => {
-      const doFetch = (request: Request) => this.env.DOOR.fetch(request);
-      const byPath = new Map(configured.repos.map((r) => [r.path, r]));
-      const entryOrigin = byPath.get(configured.entry.repo)?.origin ?? null;
-      let pkgJson: string | null = null;
-      const originOf = (repoPath: string): { origin: string; ref?: string } | null => {
-        const direct = byPath.get(repoPath);
-        if (direct) return direct.origin ? { origin: direct.origin, ref: direct.ref } : null;
-        const dep = reposNamedIn(pkgJson).find((d) => d.path === repoPath);
-        const derived = dep ? originBeside(entryOrigin, dep.from) : null;
-        return derived ? { origin: derived } : null;
-      };
-      const { files, commits: raw } = await gatheredTree({
-        entry: configured.entry,
-        commitOf: async (repoPath) => {
-          const found = originOf(repoPath);
-          return found ? await fetchGitTip(found.origin, found.ref, doFetch) : null;
-        },
-        filesOf: async (repoPath, commitOid, forImporter) => {
-          const found = originOf(repoPath);
-          if (!found) throw new Error(`birth: no origin for ${repoPath}`);
-          const repoFiles = await fetchGitFiles(found.origin, commitOid, forImporter, doFetch);
-          if (repoPath === configured.entry.repo && typeof repoFiles["package.json"] === "string")
-            pkgJson = repoFiles["package.json"];
-          return repoFiles;
-        },
-        importedFolders: reader.importedFolders,
-      });
-      const syntheticOid = `${BOOTSTRAP_COMMIT_PREFIX}${await filesDigest(files)}`;
-      const commits: TreeCommits = Object.fromEntries(
-        Object.keys(raw).map((repo) => [repo, syntheticOid]),
-      );
-      const probed = await probedConfig(files, reader);
-      await reader.keepTree?.(commits, configured.entry, files);
-      return { commits, ...probed, originTips: raw, entryPackageJson: pkgJson };
-    });
-  }
-
   async #runAdmitted<T extends AdmittedTree>(
     cause: unknown,
     run: (reader: TreeReader) => Promise<T>,
@@ -205,7 +157,6 @@ type Answer<T> = T | Promise<T>;
 export type ModuleResolutionService = {
   admitted(asked: PublicationAsked, cause?: unknown): Answer<Admitted>;
   admittedFiles(files: SourceFiles, commits: TreeCommits, cause?: unknown): Answer<Admitted>;
-  admittedFromOrigins(configured: MindRepos, cause?: unknown): Answer<AdmittedFromOrigins>;
 };
 
 async function unwrapAdmitted<T extends AdmittedTree>(
@@ -237,11 +188,4 @@ export function admittedFilesElsewhere(
 ): (files: SourceFiles, commits: TreeCommits) => Promise<AdmittedTree> {
   return (files, commits) =>
     unwrapAdmitted(() => service.admittedFiles(files, commits, runningCause()));
-}
-
-export function admittedFromOriginsElsewhere(
-  service: ModuleResolutionService,
-): (configured: MindRepos) => Promise<AdmittedFromOriginsTree> {
-  return (configured) =>
-    unwrapAdmitted(() => service.admittedFromOrigins(configured, runningCause()));
 }

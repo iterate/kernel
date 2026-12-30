@@ -71,7 +71,7 @@ export const MindConfig = v.pipe(v.strictObject({
            *  branch as its ref (`refs/heads/<branch>`), or one commit by its whole id. */
           ref: v.optional(v.pipe(v.string(), v.regex(/^(refs\/heads\/\S+|[a-f0-9]{40})$/))),
         })), v.minLength(1)),
-    /** THE MIND'S CODE: `module` of the repo `repo`, one of `repos`, answers every request, mail
+    /** THE MIND'S CODE: `module` of the repo `repo`, one of `repos` with a Git origin on first deploy, answers every request, mail
      *  and event. It names a file of another repo as `@repos/<repo>/<path>`. */
     entry: v.strictObject({ repo: repoPath, module: v.pipe(v.string(), v.minLength(1)) }),
     /** Facets attached to every context of the mind as shared-loaderId facets of `itx.config`. */
