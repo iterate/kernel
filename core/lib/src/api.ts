@@ -695,6 +695,7 @@ export type RepoSyncResult = {
   previousOid: string | null;
   keptAs?: string;
 };
+export type RepoPullResult = Omit<RepoSyncResult, "status"> & { status: RepoSyncResult["status"] | "behind" };
 export type RepoHandle = InvokeHandle & {
   tip(): Promise<string | null>;
   readFile(
@@ -738,9 +739,11 @@ export type RepoHandle = InvokeHandle & {
       force?: boolean;
       ref?: string;
       overLeftover?: boolean;
+      check?: boolean;
+      exact?: boolean;
     },
     egress?: (request: Request) => Promise<Response>,
-  ): Promise<RepoSyncResult>;
+  ): Promise<RepoPullResult>;
   push(
     options?: { remote?: string; force?: boolean },
     egress?: (request: Request) => Promise<Response>,
