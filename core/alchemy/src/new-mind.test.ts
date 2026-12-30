@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { simpleMindIdOf } from "iterate/simple-identity";
-import { assertFreshZone, type Cloudflare, newMind, parseInstallerEnv, stageNameOf } from "./new-mind.ts";
+import { cfAuthLogger } from "./cf.ts";
+import { assertFreshZone, type Cloudflare, newMind, stageNameOf } from "./new-mind.ts";
 
 const ACCOUNT_ID = "a".repeat(32);
 const SHA_A = "1".repeat(40);
@@ -76,41 +77,10 @@ void test("newMind rejects invalid inputs via MindConfig schema", async () => {
   );
 });
 
-void test("parseInstallerEnv and newMind validate optional bootstrap installer grants", async () => {
-  const madeAt = 1_700_000_000_000;
-  const grant = { hash: "b".repeat(64), madeAt, expiresAt: madeAt + 3600_000, run: "0123456789ab" };
-  assert.equal(parseInstallerEnv(undefined), undefined);
-  assert.equal(parseInstallerEnv("   "), undefined);
-  assert.deepEqual(parseInstallerEnv(JSON.stringify(grant)), grant);
-
-  const config = await newMind({
-    domain: "example.com",
-    accountId: ACCOUNT_ID,
-    owner: "ada@example.org",
-    installer: grant,
-  });
-  assert.deepEqual(config.installer, grant);
-
-  const without = await newMind({ domain: "example.com", accountId: ACCOUNT_ID, owner: "ada@example.org" });
-  assert.equal("installer" in without, false);
-
-  for (const bad of [
-    "{not-json",
-    JSON.stringify({ ...grant, hash: "iterate-installer.bare-secret" }),
-    JSON.stringify({ ...grant, token: "iterate-installer.bare-secret" }),
-    JSON.stringify({ ...grant, run: "too-short" }),
-    JSON.stringify({ ...grant, expiresAt: madeAt }),
-    JSON.stringify({ ...grant, expiresAt: madeAt + 2 * 3600_000 + 1 }),
-  ]) {
-    assert.throws(() => parseInstallerEnv(bad));
-  }
-});
-
 function mockCf(
   overrides: Partial<Record<string, { status: number; result?: unknown; error?: string }>> = {},
 ): Cloudflare {
   const defaults: Record<string, { status: number; result?: unknown; error?: string }> = {
-    [`GET /zones?name=example.com&account.id=${ACCOUNT_ID}`]: { status: 200, result: [{ id: "zone-1" }] },
     [`GET /accounts/${ACCOUNT_ID}/workers/scripts/iterate-example-com-boundary/settings`]: { status: 404 },
     "GET /zones/zone-1/dns_records": { status: 200, result: [] },
     "GET /zones/zone-1/workers/routes": { status: 200, result: [] },
@@ -123,30 +93,12 @@ function mockCf(
   };
 }
 
-void test("assertFreshZone succeeds on a clean zone with no existing mind", async () => {
-  await assert.doesNotReject(assertFreshZone(mockCf(), "example.com", ACCOUNT_ID, "example-com"));
+void test("assertFreshZone succeeds on a clean zone with no existing mind and no extra zone fetch", async () => {
+  await assert.doesNotReject(assertFreshZone(mockCf(), "zone-1", ACCOUNT_ID, "example-com"));
 });
 
-void test("assertFreshZone refuses when reading the zone fails or zone is absent", async () => {
-  await assert.rejects(
-    assertFreshZone(
-      mockCf({ [`GET /zones?name=example.com&account.id=${ACCOUNT_ID}`]: { status: 403, error: "Forbidden" } }),
-      "example.com",
-      ACCOUNT_ID,
-      "example-com",
-    ),
-    /failed reading zone.*403: Forbidden/,
-  );
-
-  await assert.rejects(
-    assertFreshZone(
-      mockCf({ [`GET /zones?name=example.com&account.id=${ACCOUNT_ID}`]: { status: 200, result: [] } }),
-      "example.com",
-      ACCOUNT_ID,
-      "example-com",
-    ),
-    /no Cloudflare zone/,
-  );
+void test("assertFreshZone refuses when zoneId is empty", async () => {
+  await assert.rejects(assertFreshZone(mockCf(), "", ACCOUNT_ID, "example-com"), /Missing Cloudflare zone id/);
 });
 
 void test("assertFreshZone refuses when an existing mind exists on the stage or checking fails", async () => {
@@ -158,7 +110,7 @@ void test("assertFreshZone refuses when an existing mind exists on the stage or 
           result: { bindings: [] },
         },
       }),
-      "example.com",
+      "zone-1",
       ACCOUNT_ID,
       "example-com",
     ),
@@ -173,7 +125,7 @@ void test("assertFreshZone refuses when an existing mind exists on the stage or 
           error: "Internal error",
         },
       }),
-      "example.com",
+      "zone-1",
       ACCOUNT_ID,
       "example-com",
     ),
@@ -185,7 +137,7 @@ void test("assertFreshZone refuses when DNS records or Worker routes exist or fa
   await assert.rejects(
     assertFreshZone(
       mockCf({ "GET /zones/zone-1/dns_records": { status: 200, result: [{ id: "rec-1" }] } }),
-      "example.com",
+      "zone-1",
       ACCOUNT_ID,
       "example-com",
     ),
@@ -195,7 +147,7 @@ void test("assertFreshZone refuses when DNS records or Worker routes exist or fa
   await assert.rejects(
     assertFreshZone(
       mockCf({ "GET /zones/zone-1/dns_records": { status: 500, error: "DNS error" } }),
-      "example.com",
+      "zone-1",
       ACCOUNT_ID,
       "example-com",
     ),
@@ -205,7 +157,7 @@ void test("assertFreshZone refuses when DNS records or Worker routes exist or fa
   await assert.rejects(
     assertFreshZone(
       mockCf({ "GET /zones/zone-1/workers/routes": { status: 200, result: [{ id: "route-1" }] } }),
-      "example.com",
+      "zone-1",
       ACCOUNT_ID,
       "example-com",
     ),
@@ -215,10 +167,35 @@ void test("assertFreshZone refuses when DNS records or Worker routes exist or fa
   await assert.rejects(
     assertFreshZone(
       mockCf({ "GET /zones/zone-1/workers/routes": { status: 403, error: "Denied" } }),
-      "example.com",
+      "zone-1",
       ACCOUNT_ID,
       "example-com",
     ),
     /failed reading Worker routes/,
   );
+});
+
+void test("cfAuthLogger writes log and debug output to stderr rather than stdout", () => {
+  let stdout = "";
+  let stderr = "";
+  const origOut = process.stdout.write.bind(process.stdout);
+  const origErr = process.stderr.write.bind(process.stderr);
+  process.stdout.write = ((chunk: string | Uint8Array) => {
+    stdout += String(chunk);
+    return true;
+  }) as typeof process.stdout.write;
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    stderr += String(chunk);
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    cfAuthLogger.log("oauth-log");
+    cfAuthLogger.debug("oauth-debug");
+  } finally {
+    process.stdout.write = origOut;
+    process.stderr.write = origErr;
+  }
+  assert.equal(stdout, "");
+  assert.match(stderr, /oauth-log/);
+  assert.match(stderr, /oauth-debug/);
 });

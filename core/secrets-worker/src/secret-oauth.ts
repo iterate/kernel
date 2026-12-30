@@ -22,6 +22,7 @@ const SECRET_OAUTH_TTL_MS = 60 * 60_000;
 
 export type NormalizedSecretOAuthOptions = {
   authorizationEndpoint: string;
+  device?: true;
   tokenEndpoint: string;
   clientId: string;
   clientSecret: string;
@@ -60,6 +61,7 @@ export type PendingSecretOAuth = {
   options: NormalizedSecretOAuthOptions;
   redirectUri: string;
   codeVerifier: string;
+  device?: { code: string; interval: number; next: number };
   nonce: string;
   until: number;
 };
@@ -184,7 +186,7 @@ export function normalizeSecretOAuth(
     scope: given.scope ?? cloud.scopes?.join(" "),
   };
   const options: Record<string, unknown> = ofMeld || ofCloud || given;
-  const endpoint = (key: "authorizationEndpoint" | "tokenEndpoint") => {
+  const endpoint = (key: "authorizationEndpoint" | "deviceAuthorizationEndpoint" | "tokenEndpoint") => {
     const url = new URL(String(options[key]));
     if (url.protocol !== "https:")
       throw new Error(`secrets.beginOAuth: ${key} must be an https URL`);
@@ -192,8 +194,12 @@ export function normalizeSecretOAuth(
       throw codedError("INVALID_INPUT", `secrets.beginOAuth: ${key} carries no user or password`);
     return url;
   };
-  const authorizationEndpoint = endpoint("authorizationEndpoint");
   const tokenEndpoint = endpoint("tokenEndpoint");
+  const device = given.deviceAuthorizationEndpoint !== undefined;
+  const authorizationEndpoint = endpoint(device ? "deviceAuthorizationEndpoint" : "authorizationEndpoint");
+  if (device && (cloud || isMeld || options.clientSecret || options.authorizationEndpoint ||
+    options.clientAuth !== "none" || options.anyoneWithLink !== true || authorizationEndpoint.origin !== tokenEndpoint.origin))
+    throw codedError("INVALID_INPUT", "Device sign-in needs a public client, anyoneWithLink and the token endpoint’s HTTPS origin");
   if (typeof options.clientId !== "string" || !options.clientId)
     throw new Error("secrets.beginOAuth: clientId is required");
   const urls = options.urls === undefined ? [tokenEndpoint.origin] : originsOf(options.urls);
@@ -227,6 +233,7 @@ export function normalizeSecretOAuth(
     );
   const normalized: NormalizedSecretOAuthOptions = {
     authorizationEndpoint: authorizationEndpoint.href,
+    ...(device && { device: true }),
     tokenEndpoint: tokenEndpoint.href,
     clientId: String(options.clientId),
     clientSecret,
@@ -376,6 +383,33 @@ function jsonPathOf(json: unknown, path: string): unknown {
     }
   }
   return value;
+}
+
+// Device authorization is single-use. Neither the device code nor the grant leaves the vault.
+export async function beginDevice(
+  options: NormalizedSecretOAuthOptions,
+  nonce: string,
+  send: (request: Request) => Promise<Response>,
+) {
+  const res = await send(oauthTokenRequest({
+    ...options, tokenEndpoint: options.authorizationEndpoint,
+    params: { ...options.extra, ...(options.scope && { scope: options.scope }) },
+  }));
+  const data: unknown = res.ok && await res.json().catch(() => null);
+  if (!isRecord(data) || typeof data.device_code !== "string" || !data.device_code ||
+      typeof data.verification_uri_complete !== "string" || typeof data.expires_in !== "number" ||
+      !(data.expires_in > 0))
+    throw new Error(`Device endpoint did not return a complete verification link (HTTP ${res.status})`);
+  const url = new URL(data.verification_uri_complete);
+  if (url.origin !== new URL(options.authorizationEndpoint).origin || url.username || url.password)
+    throw new Error("Unexpected device verification origin");
+  const interval = (typeof data.interval === "number" && data.interval > 0 ? data.interval : 5) * 1000;
+  const pending: PendingSecretOAuth = {
+    options, nonce, redirectUri: "", codeVerifier: "",
+    until: Date.now() + Math.min(SECRET_OAUTH_TTL_MS, data.expires_in * 1000),
+    device: { code: data.device_code, interval, next: Date.now() + interval },
+  };
+  return { pending, authorizationUrl: url.href };
 }
 
 export async function beginSecretOAuth(

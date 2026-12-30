@@ -328,6 +328,8 @@ export type SecretOAuthClient = CloudClientName & {
 };
 
 export type SecretOAuthOptions = {
+  /** RFC 8628 public client. The vault holds the device code and polls on oauthResult. */
+  deviceAuthorizationEndpoint?: string;
   authorizationEndpoint?: string;
   tokenEndpoint?: string;
   clientId?: string;
@@ -1044,7 +1046,7 @@ export interface IterateContextApi {
       | { status: "unavailable" }
     >;
     oauthCallbackUrl(): Promise<string>;
-    delete(path: string): Promise<{ path: string }>;
+    delete(path: string): Promise<{ path: string; revoked?: boolean }>;
     deleteIfProxy(path: string): Promise<{ path: string; deleted: boolean }>;
     describe(
       path: string,

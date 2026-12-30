@@ -1,4 +1,8 @@
+import { Console } from "node:console";
 import * as v from "valibot";
+
+// Route cf auth logs to stderr so callers like prepare.ts keep stdout clean for the stage name.
+export const cfAuthLogger = new Console(process.stderr, process.stderr);
 
 // Use the same profile as cf. Keep the token inside the process, including in a sandbox
 // where the environment holds a vault placeholder instead of an OAuth token.
@@ -7,7 +11,7 @@ export async function cloudflareToken() {
   const { createCfAuth } = await import("@cloudflare/workers-auth/cf");
   const login = async (): Promise<never> => { throw Error("Run cf auth login first"); };
   const auth = createCfAuth({
-    logger: console, userAgent: "iterate", prompt: login, select: login,
+    logger: cfAuthLogger, userAgent: "iterate", prompt: login, select: login,
     isNoDefaultValueProvidedError: () => false,
   });
   return (await auth.getOAuthTokenFromLocalState()) || login();

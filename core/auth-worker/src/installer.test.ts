@@ -4,7 +4,6 @@
 // mind this is how the dev account's operator enters, as on any other mind.
 import { mindApiUrlOf, mindMcpUrlOf } from "iterate/mind-api";
 import { expect, test } from "vitest";
-import { authConfigOf } from "./config.ts";
 import { sha256Hex } from "./gadget/protocol.ts";
 import { authResponse } from "./http.ts";
 import { endInstallers, INSTALLER_END_PATH, liveInstallers } from "./installer.ts";
@@ -32,6 +31,7 @@ test("the token acts for two hours at most, whatever its row says", async () => 
 
 test("its holder ends it with POST /installer/end, and then it acts no more", async () => {
   const { env, token } = await grantedMind({ devMind: true });
+  expect(await liveInstallers(env)).toHaveLength(1);
   const ended = await authResponse(
     new Request(`https://${MIND}${INSTALLER_END_PATH}`, {
       method: "POST",
@@ -42,74 +42,16 @@ test("its holder ends it with POST /installer/end, and then it acts no more", as
   );
   expect(await ended.json()).toEqual({ ended: true });
   expect(await whoIs(env, token, mindApiUrlOf(MIND))).toBeNull();
+  expect(await liveInstallers(env)).toEqual([]);
 });
 
-test("a bootstrap grant from auth config inserts once on first use, stays visible, and never resurrects after end", async () => {
-  const token = `iterate-installer.${"b".repeat(43)}`;
-  const hash = await sha256Hex(token);
-  const madeAt = Date.now();
-  const installer = { hash, madeAt, expiresAt: madeAt + 30 * 60_000, run: "abcdef012345" };
-  const { env, envOf } = sqliteStack({ installer });
-
-  let inserts = 0;
-  const origPrepare = env.DB.prepare.bind(env.DB);
-  env.DB.prepare = ((sql: string) => {
-    if (/^\s*insert\b/i.test(sql)) inserts++;
-    return origPrepare(sql);
-  }) as typeof env.DB.prepare;
-
-  // First use inserts once via INSERT OR IGNORE; subsequent RPCs do not insert.
-  expect(await whoIs(env, token, mindApiUrlOf(MIND))).toMatchObject({
-    principal: { actor: "iterate-installer" },
-    grant: `installer:${hash.slice(0, 16)}`,
-    member: true,
-  });
-  expect(inserts).toBe(1);
-  expect(await whoIs(env, token, mindMcpUrlOf(MIND))).toMatchObject({
-    principal: { actor: "iterate-installer" },
-    member: true,
-  });
-  expect(await whoIs(env, "not-an-installer-token", mindApiUrlOf(MIND))).toBeNull();
-  expect(inserts).toBe(1);
-
-  // Visible via liveInstallers with normal shape.
-  expect(await liveInstallers(env)).toEqual([
-    { id: hash.slice(0, 16), madeBy: "installer-bootstrap:abcdef012345", endsAt: madeAt + 30 * 60_000 },
-  ]);
-  expect(inserts).toBe(1);
-
-  // Ending revokes it permanently; even a fresh DB wrapper (cold start) never resurrects it.
-  expect(await endInstallers(env, "owner@example.net", hash.slice(0, 16))).toBe(1);
+test("a member can list and revoke a manual installer grant", async () => {
+  const { env, token } = await grantedMind({});
+  const [live] = await liveInstallers(env);
+  expect(live).toMatchObject({ madeBy: "installer-command" });
+  expect(await endInstallers(env, "owner@example.net", live!.id)).toBe(1);
   expect(await whoIs(env, token, mindApiUrlOf(MIND))).toBeNull();
   expect(await liveInstallers(env)).toEqual([]);
-
-  const coldEnv = { ...envOf(), DB: { ...env.DB, prepare: origPrepare } } as typeof env;
-  expect(await whoIs(coldEnv, token, mindApiUrlOf(MIND))).toBeNull();
-  expect(await liveInstallers(coldEnv)).toEqual([]);
-});
-
-test("a bootstrap grant is capped at 2h, rejected when expired, and config rejects bare secrets", async () => {
-  const token = `iterate-installer.${"c".repeat(43)}`;
-  const hash = await sha256Hex(token);
-
-  const old = Date.now() - 3 * 3600_000;
-  const expired = sqliteStack({
-    installer: { hash, madeAt: old, expiresAt: old + 2 * 3600_000, run: "112233445566" },
-  });
-  expect(await whoIs(expired.env, token, mindApiUrlOf(MIND))).toBeNull();
-  expect(await liveInstallers(expired.env)).toEqual([]);
-
-  const now = Date.now();
-  const capped = sqliteStack({
-    installer: { hash, madeAt: now, expiresAt: now + 4 * 3600_000, run: "112233445566" },
-  });
-  expect(() => authConfigOf(capped.env)).toThrow();
-
-  // Auth config rejects bare secrets or extra fields.
-  const bad = sqliteStack({
-    installer: { hash: token, madeAt: now, expiresAt: now + 60_000, run: "112233445566" },
-  });
-  expect(() => authConfigOf(bad.env)).toThrow();
 });
 
 /** A mind with one installer's row, as `iterate installer` writes it through D1's API. */

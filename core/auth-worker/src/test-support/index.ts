@@ -4,13 +4,13 @@
 // and a signing key.
 import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import type { InstallerGrant, MindConfig } from "iterate/mind-config";
+import type { MindConfig } from "iterate/mind-config";
 import { identityKeyIdOf } from "iterate/mind-identity";
 import { base64url, keyIdOf } from "iterate/signed";
 import type { Env } from "../env.ts";
 
 /** The config a test may set: the mind's, and whether it is a dev mind (../dev-mind.ts). */
-type TestConfig = MindConfig & { devMind: true; installer: InstallerGrant };
+type TestConfig = MindConfig & { devMind: true };
 
 export const configVars = (config: Partial<TestConfig> = {}) => ({
   ITERATE: JSON.stringify({

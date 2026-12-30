@@ -244,7 +244,7 @@ export type SecretOAuthResult =
 
 export type SecretVerbs = {
   set: { input: unknown; answer: SecretAnswer<{ path: string }> };
-  delete: { input: undefined; answer: SecretAnswer<{ path: string }> };
+  delete: { input: undefined; answer: SecretAnswer<{ path: string; revoked?: boolean }> };
   deleteIfProxy: { input: undefined; answer: SecretAnswer<{ path: string; deleted: boolean }> };
   describe: { input: undefined; answer: SecretDescription };
   importSealed: { input: { cell: string; proof: string }; answer: SecretAnswer<{ path: string }> };
@@ -256,7 +256,7 @@ export type SecretVerbs = {
     input: unknown;
     answer: SecretAnswer<{ authorizationUrl: string; nonce: string }> | SecretRefusal;
   };
-  oauthResult: { input: { nonce: string }; answer: SecretOAuthResult };
+  oauthResult: { input: { nonce: string }; answer: SecretAnswer<SecretOAuthResult> };
   collectFromUser: { input: unknown; answer: { path: string; url: string } };
   signHmac: { input: unknown; answer: SecretAnswer<string> | SecretRefusal };
   verifyHmac: { input: unknown; answer: SecretAnswer<boolean> | SecretRefusal };

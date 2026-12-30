@@ -371,7 +371,7 @@ async function startConnection({
     );
   const page = await visit(result.authorizationUrl);
   const cookie = page.headers.get("set-cookie")?.split(";")[0] || "";
-  const status = () => secret.secret(path, "oauthResult", { nonce: result.nonce });
+  const status = async () => (await secret.secret(path, "oauthResult", { nonce: result.nonce }) as { result: unknown }).result;
   const saved = () => !!state.storage.kv.get("current");
   return { page, cookie, visit, status, saved };
 }
@@ -860,3 +860,65 @@ test("a socket with no frames header goes as before, even to a URL whose frames 
   });
 });
 
+
+async function deviceLogin(replies: string[], revoke = 200) {
+  const origin = "https://issuer.example";
+  const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
+  onTestFinished(() => { clock.mockRestore(); });
+  const requests = gatewayOf(async request => {
+    const params = new URLSearchParams(await request.text());
+    expect(params.get("client_id")).toBe("example");
+    if (request.url === origin + "/device") {
+      expect(params.get("resource")).toBe(origin + "/api");
+      return Response.json({ verification_uri_complete: origin + "/verify?user_code=123", device_code: "private-code", expires_in: 300, interval: 1 });
+    }
+    if (request.url === origin + "/revoke") {
+      expect(params.get("token")).toBe("private-token");
+      return new Response(null, { status: revoke });
+    }
+    expect(params.get("device_code")).toBe("private-code");
+    const error = replies.shift();
+    return error ? Response.json({error}, {status: 400}) : Response.json({access_token: "private-token", scope: "read"});
+  });
+  const secret = new SecretDurableObject(fakeState(PATH) as never, {
+    ...VARS, APPROVALS: {getByName: () => ({ add: async () => {}, remove: async () => {} })},
+  } as never);
+  const started = await secret.secret(PATH, "beginOAuth", {
+    deviceAuthorizationEndpoint: origin + "/device", tokenEndpoint: origin + "/token",
+    revocationEndpoint: origin + "/revoke", extra: { resource: origin + "/api" },
+    clientId: "example", clientAuth:"none", scope:"read", anyoneWithLink: true,
+  });
+  const {result: {nonce,authorizationUrl}} = v.parse(v.object({result: v.object({nonce:v.string(),authorizationUrl:v.string()})}), started);
+  expect(authorizationUrl).toBe(origin + "/verify?user_code=123");
+  expect(JSON.stringify(started)).not.toContain("private-");
+  const poll = async (seconds: number) => {
+    clock.mockReturnValue(1000 + seconds * 1000);
+    const answer = await secret.secret(PATH, "oauthResult", {nonce});
+    expect(JSON.stringify(answer)).not.toContain("private-");
+    return answer;
+  };
+  return { requests, poll, drop: () => secret.secret(PATH, "delete", {}) };
+}
+
+test.each([200,503])("device sign-in keeps code and tokens private, backs off and reports revoke HTTP %i", async status => {
+  const {requests,poll,drop} = await deviceLogin(["authorization_pending", "slow_down"],status);
+  for (const t of [0,1,2,6]) expect(await poll(t)).toMatchObject({result:{status:"pending"},facts:[]});
+  expect(requests).toHaveLength(3);
+  expect(await poll(8)).toMatchObject({result:{status:"complete",scopes:["read"]},facts:[{path:PATH}]});
+  expect(await poll(9)).toMatchObject({result:{status:"complete"},facts:[]});
+  const answer = await drop();
+  expect(answer).toMatchObject({result:{revoked: status===200}});
+  expect(JSON.stringify(answer)).not.toContain("private-");
+  expect(await poll(10)).toMatchObject({result:{status:"unavailable"}});
+  expect(requests).toHaveLength(5);
+});
+
+test.each(["cancel","expire","access_denied"])("device sign-in stops polling on %s",async reason => {
+  const {requests,poll,drop} = await deviceLogin([reason]);
+  if(reason==="cancel") await drop();
+  const t=reason==="expire"?301:2;
+  const status=reason==="access_denied"?"declined":"unavailable";
+  expect(await poll(t)).toMatchObject({result:{status}});
+  expect(await poll(t+10)).toMatchObject({result:{status},facts:[]});
+  expect(requests).toHaveLength(status==="declined"?2:1);
+});

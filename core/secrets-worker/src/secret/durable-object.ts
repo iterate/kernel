@@ -66,6 +66,7 @@ import { isMindControlPlaneHostname } from "iterate/signed";
 import { decryptSecretMaterial, encryptSecretMaterial } from "../secret-at-rest.ts";
 import {
   accountOf,
+  beginDevice,
   beginSecretOAuth,
   completeSecretOAuth,
   grantRefusal,
@@ -85,6 +86,7 @@ import {
   isRecord,
   normalizeSecretRecord,
   oauthTokenRequest,
+  oauthTokensOf,
   originPinned,
   type ProxiedSecretRecord,
   proxiedSecretRecordOf,
@@ -192,7 +194,10 @@ type PendingAttempt = PendingSecretOAuth & {
   ended?: { status: "declined" | "failed"; error: string; at: number };
 };
 
+type Revoke = Pick<PendingSecretOAuth["options"], "clientId" | "clientAuth" | "clientSecret" | "tokenEndpoint" | "revocationEndpoint" | "cloud">;
+
 type Completed = {
+  revoke?: Revoke;
   nonce: string;
   version: number;
   scopes: string[];
@@ -410,11 +415,17 @@ export class SecretDurableObject extends DurableObject<Env> {
     };
   }
 
-  async #delete(path: string): Promise<SecretAnswer<{ path: string }>> {
+  async #delete(path: string): Promise<SecretAnswer<{ path: string; revoked?: boolean }>> {
     this.#pathOf(path);
-    if (this.#version() === 0)
+    if (this.#version() === 0 && !this.ctx.storage.kv.get<PendingAttempt>("pending")?.device)
       throw codedError("SECRET_NOT_SET", `secret ${path}: never set — nothing to delete`);
-    return this.#drop(path, this.#current());
+    const held = this.#current();
+    const done = this.ctx.storage.kv.get<Completed>("completed");
+    const dropped = await this.#drop(path, held);
+    if (!done?.revoke || !held || done.version !== held.cell.version) return dropped;
+    const { material } = await this.#open(path, held);
+    const revoked = await this.#revoke(path, done.revoke, material);
+    return { ...dropped, result: { path, revoked } };
   }
 
   // Synchronous look-and-drop so a concurrent write/attempt cannot race between check and delete.
@@ -1091,7 +1102,9 @@ export class SecretDurableObject extends DurableObject<Env> {
       if (!(error instanceof LendRefused)) throw error;
       return { refused: { code: "FORBIDDEN", message: error.message }, facts: error.facts };
     }
-    const { pending, authorizationUrl } = await beginSecretOAuth(normalized, {
+    const { pending, authorizationUrl } = normalized.device
+      ? await beginDevice(normalized, nonce, dispatch)
+      : await beginSecretOAuth(normalized, {
       redirectUri: cloud?.redirectUri || `${controlPlaneOrigin}${SECRET_OAUTH_CALLBACK_PATH}`,
       state: stateOf({ path, nonce }),
       nonce,
@@ -1103,7 +1116,7 @@ export class SecretDurableObject extends DurableObject<Env> {
     });
     return {
       result: {
-        authorizationUrl: normalized.programmatic
+        authorizationUrl: normalized.device || normalized.programmatic
           ? authorizationUrl
           : startLinkOf(controlPlaneOrigin, path, nonce),
         nonce,
@@ -1117,6 +1130,7 @@ export class SecretDurableObject extends DurableObject<Env> {
     const pending = this.ctx.storage.kv.get<PendingAttempt>("pending");
     if (
       !pending ||
+      pending.device ||
       pending.options.programmatic ||
       pending.nonce !== input.nonce ||
       pending.until <= Date.now()
@@ -1140,22 +1154,57 @@ export class SecretDurableObject extends DurableObject<Env> {
     };
   }
 
-  async #oauthResult(path: string, input: { nonce: string }): Promise<SecretOAuthResult> {
+  async #oauthResult(path: string, input: { nonce: string }): Promise<SecretAnswer<SecretOAuthResult>> {
     this.#pathOf(path);
     const nonce = String(input?.nonce || "");
     const pending = this.ctx.storage.kv.get<PendingAttempt>("pending");
-    if (pending?.nonce === nonce && pending.until > Date.now())
-      return pending.ended
-        ? { status: pending.ended.status, error: pending.ended.error }
-        : { status: "pending" };
+    if (pending?.nonce === nonce && pending.until > Date.now()) {
+      if (pending.ended)
+        return { result: { status: pending.ended.status, error: pending.ended.error }, facts: [] };
+      if (pending.device && Date.now() >= pending.device.next)
+        return this.#pollDevice(path, pending, pending.device);
+      return { result: { status: "pending" }, facts: [] };
+    }
     const completed = this.ctx.storage.kv.get<Completed>("completed");
     if (completed?.nonce !== nonce || completed.version !== this.#version())
-      return { status: "unavailable" };
-    return {
-      status: "complete",
-      scopes: completed.scopes,
-      account: completed.account,
+      return { result: { status: "unavailable" }, facts: [] };
+    return { result: { status: "complete", scopes: completed.scopes, account: completed.account }, facts: [] };
+  }
+
+  async #pollDevice(path: string, pending: PendingAttempt, device: NonNullable<PendingAttempt["device"]>): Promise<SecretAnswer<SecretOAuthResult>> {
+    const { options, nonce } = pending;
+    // Reserve the interval before yielding to another poll.
+    device.next = Date.now() + device.interval;
+    this.ctx.storage.kv.put("pending", pending);
+    const response = await dispatch(oauthTokenRequest({
+      ...options, params: { grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: device.code },
+    }));
+    const data: unknown = await response.clone().json().catch(() => null);
+    if (!response.ok) {
+      if (this.ctx.storage.kv.get<PendingAttempt>("pending")?.nonce !== nonce)
+        return { result: { status: "unavailable" }, facts: [] };
+      const error = isRecord(data) ? data.error : undefined;
+      if (error === "slow_down" || error === "authorization_pending" || response.status >= 500) {
+        if (error !== "authorization_pending") device.interval += 5000;
+        device.next = Date.now() + device.interval;
+        this.ctx.storage.kv.put("pending", pending);
+        return { result: { status: "pending" }, facts: [] };
+      }
+      const status = error === "access_denied" ? "declined" : "failed";
+      const message = error === "expired_token" ? "Device code expired" : "Device sign-in was not approved";
+      this.ctx.storage.kv.put("pending", { ...pending, ended: { status, error: message, at: Date.now() } });
+      return { result: { status, error: message }, facts: [{ path, events: [oauthEnded(nonce, status, message)] }] };
+    }
+    const granted = isRecord(data) && typeof data.scope === "string" ? data.scope : undefined;
+    const record = {
+      material: await oauthTokensOf(response, "device authorization"),
+      urls: options.urls, refresh: null, ...options.use,
     };
+    const stored = await this.#acceptGrant(path, pending, record, granted, null);
+    if ("refused" in stored)
+      return { result: { status: "failed", error: stored.refused.message }, facts: stored.facts };
+    const complete = await this.#oauthResult(path, { nonce });
+    return { result: complete.result, facts: stored.facts };
   }
 
   async recordOAuthError(
@@ -1166,6 +1215,7 @@ export class SecretDurableObject extends DurableObject<Env> {
     const pending = this.ctx.storage.kv.get<PendingAttempt>("pending");
     if (
       !pending ||
+      pending.device ||
       pending.options.programmatic ||
       pending.nonce !== input.nonce ||
       pending.until <= Date.now()
@@ -1201,6 +1251,7 @@ export class SecretDurableObject extends DurableObject<Env> {
     const pending = this.ctx.storage.kv.get<PendingAttempt>("pending");
     if (!pending || !(await secretsEqual(pending.nonce, input.nonce)))
       throw new Error("no pending attempt matches this callback — begin again");
+    if (pending.device) throw new Error("Device authorization has no callback");
     if (Boolean(pending.options.programmatic) !== programmatic)
       throw new Error(
         programmatic
@@ -1217,7 +1268,6 @@ export class SecretDurableObject extends DurableObject<Env> {
       this.ctx.storage.kv.delete("pending");
       throw new Error("the secret was changed since this attempt began — begin again");
     }
-    let scopes: string[] = [];
     let granted: string | undefined;
     const record = await completeSecretOAuth(
       pending,
@@ -1235,16 +1285,20 @@ export class SecretDurableObject extends DurableObject<Env> {
           .json()
           .catch(() => null);
         granted = isRecord(answer) && typeof answer.scope === "string" ? answer.scope : undefined;
-        scopes = granted
-          ? granted.split(/[\s,]+/).filter(Boolean)
-          : (pending.options.scope || "").split(/\s+/).filter(Boolean);
         return response;
       },
       this.#clientSecretOf(path),
       input.cloudProof,
     );
+    return this.#acceptGrant(path, pending, record, granted, programmatic ? null : by);
+  }
+
+  async #acceptGrant(
+    path: string, pending: PendingAttempt, record: SecretRecord, granted: string | undefined, by: PageCaller,
+  ): Promise<SecretAnswer<{ next: string | null; scopes: string[] }> | OAuthRefusal> {
+    const scopes = (granted || pending.options.scope || "").split(/[\s,]+/).filter(Boolean);
     const refuse = (words: string) =>
-      this.#refuseGrant(path, pending, input.nonce, record, words);
+      this.#refuseGrant(path, pending, pending.nonce, record, words);
     const ceiling = pending.options.grantedWithin;
     const overCeiling = ceiling && grantRefusal(granted, ceiling);
     if (overCeiling && ceiling) {
@@ -1300,18 +1354,25 @@ export class SecretDurableObject extends DurableObject<Env> {
     }
     if (
       this.#version() !== pending.basedOn ||
-      this.ctx.storage.kv.get<PendingAttempt>("pending")?.nonce !== input.nonce
-    )
+      this.ctx.storage.kv.get<PendingAttempt>("pending")?.nonce !== pending.nonce
+    ) {
+      if (pending.device) return refuse("Device sign-in was cancelled while the provider was answering");
       throw new Error(
         "the secret was changed while the provider was answering — the tokens were discarded; begin again",
       );
-    const fact = await this.#write(path, record, { by: programmatic ? null : by });
+    }
+    const fact = await this.#write(path, record, { by });
     this.ctx.storage.kv.delete("pending");
     this.ctx.storage.kv.put<Completed>("completed", {
-      nonce: input.nonce,
+      nonce: pending.nonce,
       version: this.#version(),
       scopes,
       account,
+      ...(pending.device && pending.options.revocationEndpoint && { revoke: {
+        clientId: pending.options.clientId, clientAuth: pending.options.clientAuth,
+        clientSecret: "", tokenEndpoint: pending.options.tokenEndpoint,
+        revocationEndpoint: pending.options.revocationEndpoint,
+      } }),
     });
     return { result: { next: pending.options.next, scopes }, facts: [{ path, events: [fact] }] };
   }
@@ -1351,7 +1412,7 @@ export class SecretDurableObject extends DurableObject<Env> {
 
   async #revoke(
     path: string,
-    options: PendingSecretOAuth["options"],
+    options: Revoke,
     material: SecretMaterial,
   ): Promise<boolean> {
     const endpoint = options.revocationEndpoint;

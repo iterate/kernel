@@ -15,34 +15,21 @@ type Row = {
   made_by: string;
   made_at: number;
   expires_at: number;
-  ended_at?: number | null;
 };
 
 const endOf = (row: Pick<Row, "made_at" | "expires_at">) =>
   Math.min(row.expires_at, row.made_at + MAX_MS);
 
-const initialized = new WeakSet<Env>();
-
-// The primary key includes ended grants, so a cold start can never revive one.
-async function ensureBootstrapGrant(env: Env) {
-  if (initialized.has(env)) return;
-  const grant = configOf(env).installer;
-  if (!grant || grant.expiresAt <= Date.now()) return;
-  await env.DB.prepare(
-    "insert or ignore into installer_grants (hash, made_by, made_at, expires_at) values (?1, ?2, ?3, ?4)",
-  ).bind(grant.hash, "installer-bootstrap:" + grant.run, grant.madeAt, grant.expiresAt).run();
-  initialized.add(env);
-}
-
 async function liveRow(env: Env, token: string): Promise<Row | null> {
   if (!token.startsWith(INSTALLER_TOKEN_PREFIX) || token.length > 128)
     return null;
-  const hash = await sha256Hex(token);
-  if (configOf(env).installer?.hash === hash) await ensureBootstrapGrant(env);
   const row = await env.DB.prepare(
-    "select hash, made_by, made_at, expires_at, ended_at from installer_grants where hash = ?1",
-  ).bind(hash).first<Row>();
-  return row && row.ended_at == null && endOf(row) > Date.now() ? row : null;
+    `select hash, made_by, made_at, expires_at from installer_grants
+     where hash = ?1 and ended_at is null`,
+  )
+    .bind(await sha256Hex(token))
+    .first<Row>();
+  return row && endOf(row) > Date.now() ? row : null;
 }
 
 export async function installerIdentity(
@@ -69,7 +56,6 @@ export async function installerIdentity(
 }
 
 export async function liveInstallers(env: Env) {
-  await ensureBootstrapGrant(env);
   const now = Date.now();
   const { results } = await env.DB.prepare(
     `select hash, made_by, made_at, expires_at from installer_grants where ended_at is null`,
@@ -84,7 +70,6 @@ export async function liveInstallers(env: Env) {
 }
 
 export async function endInstallers(env: Env, by: string, id?: string) {
-  await ensureBootstrapGrant(env);
   const ended = await env.DB.prepare(
     `update installer_grants set ended_at = ?1, ended_by = ?2
      where ended_at is null and (?3 is null or substr(hash, 1, 16) = ?3)`,

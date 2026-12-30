@@ -198,8 +198,7 @@ test("programmatic canonical meld beginOAuth returns provider URL, refuses brows
 
   // oauthResult reports complete.
   expect(await secret.secret(MELD_PATH, "oauthResult", { nonce })).toEqual({
-    status: "complete",
-    scopes: ["meld"],
+    result: { status: "complete", scopes: ["meld"] }, facts: [],
   });
 
   // Replaying the same POST callback fails because pending was consumed.

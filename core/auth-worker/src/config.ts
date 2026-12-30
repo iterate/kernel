@@ -3,7 +3,6 @@ import { mindApiUrlOf, mindMcpUrlOf, mindProvideConnectResourceOf } from "iterat
 import {
   domainOfOwnerEmailPattern,
   Hostname,
-  InstallerGrant,
   isOwnerEmail,
   type MindConfig,
   mindConfigOf,
@@ -17,7 +16,6 @@ const ownFields = {
   cloudflareAccessTeamDomain: Hostname,
   cloudflareAccessAudienceTag: v.pipe(v.string(), v.minLength(1)),
   devMind: v.optional(v.literal(true)),
-  installer: v.optional(InstallerGrant),
 };
 
 export function authConfigOf(env: object) {
