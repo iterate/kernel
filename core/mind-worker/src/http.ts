@@ -1,13 +1,15 @@
 import * as v from "valibot";
 import {
   type Caller,
+  type ReachableContext,
   causeOfOwnRequest,
   contextAt,
   fetchUpgradeLegResponse,
   serveHostRequest,
   withRequestTrace,
 } from "core-itx";
-import { ITERATE_CAUSE_HEADER, releasedAnswer } from "iterate/lib";
+import type { WaitForEventFilter } from "iterate/api";
+import { errorCode, ITERATE_CAUSE_HEADER, releasedAnswer } from "iterate/lib";
 import { controlPlaneRouteOf } from "iterate/mind-api";
 import { ANONYMOUS_SESSION_PATH, BIRTH_STATUS_PATH, SDK_MODULE_PATH, TICKET_REDEEM_PATH } from "iterate/mind-ingress";
 import { isControlPlaneHostname, controlPlaneOriginOf } from "iterate/mind-config";
@@ -44,6 +46,57 @@ export async function sdkModuleResponse(request: Request): Promise<Response> {
   });
 }
 
+// Facet calls have a 60s watchdog. Keep the long waits on the context logs
+// from this HTTP request, and only use the mind facet for immediate snapshots.
+export async function birthStatus(
+  wait: boolean,
+  at: (path: string) => Pick<ReachableContext, "read" | "invoke"> = contextAt,
+) {
+  const root = at("/");
+  const caller = { principal: null, platform: true } as const;
+  const status = () => root.invoke(
+    ["itx", "builtins", "facets", ["get", "mind"], ["birthStatus"]],
+    [],
+    caller,
+  );
+  if (!wait) return status();
+  const until = Date.now() + 90_000;
+  const tail = async (context: ReturnType<typeof at>) =>
+    (await context.read(0, 1, { before: true })).events[0]?.offset ?? 0;
+  const waitFor = async (context: ReturnType<typeof at>, filter: WaitForEventFilter) => {
+    const timeoutMs = until - Date.now();
+    if (timeoutMs <= 0) return;
+    try {
+      await context.invoke(["itx", "builtins", ["waitForEvent", { ...filter, timeoutMs }]], [], caller);
+    } catch (error) {
+      if (errorCode(error) !== "WAIT_TIMEOUT") throw error;
+    }
+  };
+
+  // Capture each cursor before its status check to replay concurrent completions.
+  const afterOffset = await tail(root);
+  let current = await status();
+  if (current === "unborn" || current === "requested") {
+    await waitFor(root, {
+      type: ["events.iterate.com/mind/created", "events.iterate.com/mind/create-failed"],
+      afterOffset,
+    });
+    current = await status();
+  }
+  if (current !== "building" || Date.now() >= until) return current;
+  const esm = at("/apps/esm");
+  const beforeBuild = await tail(esm);
+  current = await status();
+  if (current !== "building") return current;
+  await waitFor(esm, {
+    // A cache hit publishes the same pointer when dequeued.
+    type: ["events.iterate.com/esm/build-finished", "events.iterate.com/esm/build-dequeued"],
+    payload: { name: "ui", newest: true },
+    afterOffset: beforeBuild,
+  });
+  return status();
+}
+
 export async function mindResponse(request: Request, env: Env, ctx: ExecutionContext) {
   const leg = fetchUpgradeLegResponse(request);
   if (leg) return leg;
@@ -70,11 +123,7 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
   if (url.pathname === BIRTH_STATUS_PATH) {
     if (request.method !== "GET")
       return new Response("Method not allowed\n", { status: 405, headers: { allow: "GET" } });
-    const status = await contextAt("/").invoke(
-      ["itx", "builtins", "facets", ["get", "mind"], ["birthStatus", url.searchParams.get("wait") === "1"]],
-      [],
-      { principal: null, platform: true },
-    );
+    const status = await birthStatus(url.searchParams.get("wait") === "1");
     return Response.json({ status }, { headers: { "cache-control": "no-store", "access-control-allow-origin": "*" } });
   }
   const route = controlPlaneRouteOf(url);

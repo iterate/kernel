@@ -1,4 +1,5 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import { birthStatus } from "../http.ts";
 import { MindFacet } from "./durable-object.ts";
 
 test.each([
@@ -21,66 +22,57 @@ test.each([
   expect(await MindFacet.prototype.birthStatus.call(facet as unknown as MindFacet)).toBe(expected);
 });
 
-test("one wait spans creation and UI publication, using each log's own cursor", async () => {
-  let created = false;
-  let published = false;
-  let remaining = 0;
-  const facet = {
-    catchUpFromLog: async () => {},
-    snapshot: async () => ({
-      offset: 12,
-      state: { creation: { status: created ? "created" : "requested" }, repos: { "/repos/ui": {} } },
-    }),
-    getItx: () => ({
-      [Symbol.dispose]() {},
-      invoke: async (call: unknown[]) => {
-        const [method, input] = call.at(-1) as [string, unknown];
-        if (method === "list") return { keys: published ? [input] : [] };
-        if (method === "get") return "a".repeat(40);
-        if (method === "readEvents") {
-          expect(call.slice(2)).toEqual([["cd", "/apps/esm"], "builtins", ["readEvents", 0, 1, { before: true }]]);
-          return { events: [{ offset: 7 }] };
-        }
-        expect(method).toBe("waitForEvent");
-        const arg = input as { afterOffset: number; type: string[]; timeoutMs: number };
-        if (!created) {
-          expect(call[2]).toEqual(["cd", "/"]);
-          expect(arg.afterOffset).toBe(12);
-          expect(arg.type).toEqual(["events.iterate.com/mind/created", "events.iterate.com/mind/create-failed"]);
-          remaining = arg.timeoutMs;
-          expect(remaining).toBeLessThanOrEqual(90_000);
-          created = true;
-        } else {
-          expect(call[2]).toEqual(["cd", "/apps/esm"]);
-          expect(arg).toMatchObject({
-            afterOffset: 7,
-            type: ["events.iterate.com/esm/build-finished", "events.iterate.com/esm/build-dequeued"],
-            payload: { name: "ui", newest: true },
-          });
-          expect(arg.timeoutMs).toBeLessThanOrEqual(remaining);
-          published = true;
-        }
-      },
-    }),
-  };
-  expect(await MindFacet.prototype.birthStatus.call(facet as unknown as MindFacet, true)).toBe("created");
+test("a cold UI can take longer than the facet watchdog without holding a facet call open", async () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(0);
+  let status = "requested";
+  const calls: string[] = [];
+  const result = await birthStatus(true, (path) => ({
+    read: async (after, limit, options) => {
+      expect([after, limit, options]).toEqual([0, 1, { before: true }]);
+      return { events: [{ offset: path === "/" ? 12 : 7 }] } as never;
+    },
+    invoke: async (call) => {
+      const [method, filter] = (call as unknown[][]).at(-1)!;
+      if (method === "birthStatus") {
+        expect(path).toBe("/");
+        expect(call).toEqual(["itx", "builtins", "facets", ["get", "mind"], ["birthStatus"]]);
+        return status;
+      }
+      calls.push(path);
+      expect(call).toEqual(["itx", "builtins", ["waitForEvent", filter]]);
+      if (path === "/") {
+        expect(filter).toEqual({
+          type: ["events.iterate.com/mind/created", "events.iterate.com/mind/create-failed"],
+          afterOffset: 12,
+          timeoutMs: 90_000,
+        });
+        now.mockReturnValue(10_000);
+        status = "building";
+      } else {
+        expect(filter).toEqual({
+          type: ["events.iterate.com/esm/build-finished", "events.iterate.com/esm/build-dequeued"],
+          payload: { name: "ui", newest: true },
+          afterOffset: 7,
+          timeoutMs: 80_000,
+        });
+        now.mockReturnValue(85_000);
+        status = "created";
+      }
+    },
+  }));
+  expect(result).toBe("created");
+  expect(calls).toEqual(["/", "/apps/esm"]);
 });
 
 test("a timeout rechecks the current status without returning event details", async () => {
   let waiting = true;
-  const facet = {
-    catchUpFromLog: async () => {},
-    snapshot: async () => ({
-      offset: 1,
-      state: { creation: waiting ? undefined : { status: "failed", error: "private" } },
-    }),
-    getItx: () => ({
-      [Symbol.dispose]() {},
-      invoke: async () => {
-        waiting = false;
-        throw Object.assign(new Error("private"), { code: "WAIT_TIMEOUT" });
-      },
-    }),
-  };
-  expect(await MindFacet.prototype.birthStatus.call(facet as unknown as MindFacet, true)).toBe("failed");
+  const result = await birthStatus(true, () => ({
+    read: async () => ({ events: [], atHead: true, scannedThroughOffset: 0 }),
+    invoke: async (call) => {
+      if ((call as unknown[][]).at(-1)![0] === "birthStatus") return waiting ? "unborn" : "failed";
+      waiting = false;
+      throw Object.assign(new Error("private"), { code: "WAIT_TIMEOUT" });
+    },
+  }));
+  expect(result).toBe("failed");
 });

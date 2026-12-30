@@ -1,5 +1,3 @@
-import type { StreamPage, WaitForEventFilter } from "iterate/api";
-import { errorCode } from "iterate/lib";
 import { env } from "cloudflare:workers";
 import { StreamProcessorDurableObject } from "iterate/stream/target";
 import type { ItxEntrypointService } from "iterate/sdk";
@@ -165,56 +163,19 @@ export class MindFacet extends StreamProcessorDurableObject<
     return (creation?.status !== "created" && creation?.error) || null;
   }
 
-  async birthStatus(wait = false) {
-    const until = Date.now() + (wait ? 90_000 : 0);
-    const waitFor = async (path: string, filter: WaitForEventFilter) => {
-      const timeoutMs = until - Date.now();
-      if (timeoutMs <= 0) return;
-      using itx = this.getItx();
-      try {
-        await itx.invoke(["itx", "builtins", ["cd", path], "builtins", ["waitForEvent", { ...filter, timeoutMs }]]);
-      } catch (error) {
-        if (errorCode(error) !== "WAIT_TIMEOUT") throw error;
-      }
-    };
-
+  async birthStatus() {
     await this.catchUpFromLog();
-    let snapshot = await this.snapshot();
-    if (wait && (!snapshot.state.creation || snapshot.state.creation.status === "requested")) {
-      await waitFor("/", {
-        type: ["events.iterate.com/mind/created", "events.iterate.com/mind/create-failed"],
-        afterOffset: snapshot.offset,
-      });
-      await this.catchUpFromLog();
-      snapshot = await this.snapshot();
-    }
-    const { creation, repos, published } = snapshot.state;
+    const { creation, repos, published } = (await this.snapshot()).state;
     if (creation?.status !== "created") return creation?.status ?? "unborn";
     if (!repos["/repos/ui"] && !/^[0-9a-f]{40}$/.test(published?.commits["/repos/ui"] ?? "")) return "created";
-
+    // ESM writes this pointer last. Reading a missing value can cache the miss
+    // through the first page load, so check for the key before reading it.
     using itx = this.getItx();
-    const uiReady = async () => {
-      // ESM writes this pointer last. List first to avoid caching a miss through the first page load.
-      const key = "esm/ui@main";
-      const { keys } = await itx.invoke(["itx", "builtins", "kv", ["list", key]]) as { keys: string[] };
-      if (!keys.includes(key)) return false;
-      const commit = await itx.invoke(["itx", "builtins", "kv", ["get", key]]);
-      return typeof commit === "string" && /^[0-9a-f]{40}$/.test(commit);
-    };
-    if (wait && Date.now() < until) {
-      // Capture the ESM cursor before checking KV so a concurrent finish is replayed.
-      const { events } = await itx.invoke([
-        "itx", "builtins", ["cd", "/apps/esm"], "builtins", ["readEvents", 0, 1, { before: true }],
-      ]) as StreamPage;
-      if (await uiReady()) return "created";
-      await waitFor("/apps/esm", {
-        // A cached build publishes the same pointer when dequeued.
-        type: ["events.iterate.com/esm/build-finished", "events.iterate.com/esm/build-dequeued"],
-        payload: { name: "ui", newest: true },
-        afterOffset: events[0]?.offset ?? 0,
-      });
-    }
-    return (await uiReady()) ? "created" : "building";
+    const key = "esm/ui@main";
+    const { keys } = await itx.invoke(["itx", "builtins", "kv", ["list", key]]) as { keys: string[] };
+    if (!keys.includes(key)) return "building";
+    const commit = await itx.invoke(["itx", "builtins", "kv", ["get", key]]);
+    return typeof commit === "string" && /^[0-9a-f]{40}$/.test(commit) ? "created" : "building";
   }
 
   async commitLanded(told: unknown): Promise<{ asked: boolean }> {
