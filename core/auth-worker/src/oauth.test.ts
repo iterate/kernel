@@ -187,6 +187,7 @@ test("a grant for the API is refused to an address that is no member's", async (
 test.for([
   { name: "an unknown method", props: { method: "google", standingByMethod: true } },
   { name: "an unknown field", props: { via: "another issuer" } },
+  { name: "a legacy installer field", props: { installer: "0123456789abcdef" } },
 ])(
   "a stored grant with $name is no grant: its access token is nobody's, and its refresh is refused",
   async ({ props }) => {
@@ -673,6 +674,54 @@ test("a meld token names its mind by the id that the mind proved, not by its hos
   expect(await mindOfToken(stack, token)).toMatchObject({
     principal: { actor: clientMind.id, kind: "mind", hostname: clientMind.hostname },
   });
+});
+
+test("legacy installer meld grants and /installer/end are not accepted", async () => {
+  const kv = new Map<string, string>();
+  const stack = stackOf({}, kv);
+  const clientMind = { id: "d2".repeat(32), hostname: "iterate.signed.test", for: "meld" } as const;
+  const legacyProps = {
+    userId: "user_iterate-installer",
+    email: "",
+    clientMind,
+    installer: "0123456789abcdef",
+  } as unknown as GrantProps;
+  const lenient = new OAuthAuthorizationServer<Env>({
+    issuer: ISSUER,
+    resources: [API],
+    authorizeEndpoint: AUTHORIZE_ENDPOINT,
+    tokenEndpoint: TOKEN_ENDPOINT,
+    clientRegistrationEndpoint: CLIENT_REGISTRATION_ENDPOINT,
+    scopesSupported: ["iterate", "identity"],
+  });
+  const held = await exchanged(stack, API, legacyProps, "app", (request) =>
+    lenient.fetch(request, stack, ctx),
+  );
+  const tokens = v.parse(TokenAnswer, await held.answer.json());
+  expect(await mindOfToken(stack, tokens.access_token)).toBeNull();
+  expect(await whoIs(stack, tokens.access_token, API)).toBeNull();
+  expect(
+    (
+      await tokenAnswer(stack, {
+        grant_type: "refresh_token",
+        refresh_token: tokens.refresh_token,
+        client_id: held.clientId,
+        resource: API,
+      })
+    ).status,
+  ).toBe(400);
+  expect(
+    (
+      await authResponse(
+        new Request(`${ISSUER}/installer/end`, {
+          method: "POST",
+          headers: { authorization: `Bearer iterate-installer.${"a".repeat(43)}` },
+        }),
+        stack,
+        ctx,
+      )
+    ).status,
+  ).toBe(404);
 });
 
 test("only app-associated issuers publish view links for the native app", async () => {

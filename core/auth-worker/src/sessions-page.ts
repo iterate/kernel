@@ -10,8 +10,6 @@ import {
   type SessionRow,
 } from "./cookies.ts";
 import { configOf, type Env, issuerOf } from "./env.ts";
-import { endInstallers, INSTALLER_USER, liveInstallers } from "./installer.ts";
-import { isMemberSession } from "./members.ts";
 import { endAccess, sessionsByClientOf } from "./oauth.ts";
 import { errorPage, page, SIGN_OUT_PATH, text } from "./pages.ts";
 import { signInHref } from "./sign-in.ts";
@@ -39,24 +37,13 @@ export async function sessionsResponse(env: Env, request: Request): Promise<Resp
   const ends = endsOf(form);
   // this browser's own is ended by the sign-out, whose form is on its row
   const reach = reachOf(session);
-  const installer = form?.get("installer");
-  // the installer is the mind's, so a member ends it and nobody else
-  if (typeof installer === "string" && INSTALLER_ID.test(installer)) {
-    if (await isMemberSession(env, session)) await endInstallers(env, session.email, installer);
-  } else if (form?.get("installer") === ALLOWED) {
-    // what the installer allowed is the mind's too: a member ends it, as a sign-in of their own
-    if (ends && (await isMemberSession(env, session)))
-      await endAccess(env, INSTALLER_USER, "all", ends, facts);
-  } else if (typeof ended === "string" && ended && ended !== session.id)
+  if (typeof ended === "string" && ended && ended !== session.id)
     await endSessions(env, session.userId, reach, { session: ended }, facts);
   else if (form?.get("others"))
     await endSessions(env, session.userId, reach, { allBut: session.id }, facts);
   else if (ends) await endAccess(env, session.userId, reach, ends, facts);
   return facts.on(seeOther(SESSIONS_PATH));
 }
-
-const INSTALLER_ID = /^[0-9a-f]{16}$/;
-const ALLOWED = "allowed";
 
 export const minute = (at: number) =>
   `${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC`;
@@ -74,23 +61,10 @@ const formatBrowser = (browser?: { name: string }, system?: { name: string }) =>
 async function sessionsPage(env: Env, session: PersonSession): Promise<Response> {
   const mind = configOf(env).controlPlaneHostname;
   const now = Date.now();
-  const member = await isMemberSession(env, session);
-  const [browsers, access, installers, allowed] = await Promise.all([
+  const [browsers, access] = await Promise.all([
     liveSessionsOf(env, session.userId, reachOf(session)),
     sessionsByClientOf(env, session.userId, reachOf(session)),
-    member ? liveInstallers(env) : [],
-    // the minds that the installer let in while the install ran (./installer.ts): the mind's
-    member ? sessionsByClientOf(env, INSTALLER_USER, "all") : [],
   ]);
-  const allowedList = clientsWithAccess(
-    env,
-    allowed,
-    (ends, button, label) => `<form method="post" action="${SESSIONS_PATH}">
-          <input type="hidden" name="installer" value="${ALLOWED}">
-          ${endFields(ends)}
-          <button type="submit" class="secondary small" aria-label="${text(label)}">${text(button)}</button>
-        </form>`,
-  );
   const others = browsers.filter((browser) => browser.id !== session.id).length;
   const apps = clientsWithAccess(
     env,
@@ -103,7 +77,7 @@ async function sessionsPage(env: Env, session: PersonSession): Promise<Response>
   return page({
     title: `Sessions at ${mind}`,
     wide: true,
-    imageOrigin: logoOriginsOf([...access, ...allowed]),
+    imageOrigin: logoOriginsOf(access),
     body: `<div class="page-head">
         <h1>Where you are signed in</h1>
         <p class="muted"><strong>${text(session.email)}</strong> &middot; ${text(mind)}</p>
@@ -127,46 +101,8 @@ async function sessionsPage(env: Env, session: PersonSession): Promise<Response>
           <div class="section-title"><h2>Apps and tools</h2>${access.length ? `<span class="count">${access.length}</span>` : ""}</div>
         </div>
         ${apps ? `<ul class="access-list">${apps}</ul>` : `<p class="muted">Nothing acts as you.</p>`}
-      </section>${
-        installers.length
-          ? `
-      <section class="session-section" data-installers>
-        <div class="section-head">
-          <div class="section-title"><h2>iterate's installer</h2><span class="count">${installers.length}</span></div>
-        </div>
-        <p class="muted">The command that made this mind may still act here as a member, at the API and the MCP server alone. It ends by itself; you can end it now.</p>
-        <ul class="browser-sessions">${installers.map(installerItem).join("")}</ul>
-      </section>`
-          : ""
-      }${
-        allowedList
-          ? `
-      <section class="session-section" data-installer-allowed>
-        <div class="section-head">
-          <div class="section-title"><h2>Let in by iterate's installer</h2><span class="count">${allowed.length}</span></div>
-        </div>
-        <p class="muted">While this mind was made, its installer let these minds in for you. Each acts as a mind, never as you, and stays until a member ends it.</p>
-        <ul class="access-list">${allowedList}</ul>
-      </section>`
-          : ""
-      }`,
+      </section>`,
   });
-}
-
-function installerItem(installer: { id: string; madeBy: string; endsAt: number }): string {
-  return `<li class="browser-row" data-installer="${text(installer.id)}">
-        <div class="tile small" aria-hidden="true">i</div>
-        <div class="row-title">
-          <strong>iterate's installer can act here until ${text(minute(installer.endsAt))}</strong>
-        </div>
-        <div class="row-meta">
-          <div class="meta-line"><div class="meta-track"><span class="meta-item">Made by ${text(installer.madeBy)}</span></div></div>
-        </div>
-        <form method="post" action="${SESSIONS_PATH}">
-          <input type="hidden" name="installer" value="${text(installer.id)}">
-          <button type="submit" class="secondary small" aria-label="End iterate's installer now">End</button>
-        </form>
-      </li>`;
 }
 
 function browserItem(browser: SessionRow, current: string, now: number): string {

@@ -41,7 +41,6 @@ import {
   writeGitConfig,
 } from "./git.ts";
 import { IDENTITIES, type IdentityIo, postIdentity, shownIdentity } from "./identity.ts";
-import { installerAccess } from "./installer.ts";
 import { recoverOwner } from "./recover.ts";
 import { runFs } from "./fs.ts";
 import { loginFlowFor, unexpectedUser } from "./code-login/flow.ts";
@@ -407,34 +406,6 @@ const launcherProcedures = {
         "For an owner with no passkey left, run by whoever holds the mind's Cloudflare account (via cf auth login or CLOUDFLARE_API_TOKEN): revoke that owner's passkeys, and print a link that signs the owner in once to add a new one",
     })
     .handler(async ({ input }) => recoverOwner(input)),
-  installer: os
-    .input(
-      v.object({
-        domain: v.pipe(v.string(), v.description("A domain of the mind")),
-        account: v.pipe(v.optional(v.string()), v.description("The Cloudflare account, by id")),
-        minutes: v.pipe(
-          v.optional(v.number()),
-          v.description("How long the way in lasts (default 30, at most 120)"),
-        ),
-        out: v.pipe(
-          v.optional(v.string()),
-          v.description("The file that gets the token, for its owner alone"),
-        ),
-        by: v.pipe(
-          v.optional(v.string()),
-          v.description("Who installs, as the mind's /sessions page shows it"),
-        ),
-        end: v.pipe(
-          v.optional(v.boolean()),
-          v.description("End every installer's way into the mind now"),
-        ),
-      }),
-    )
-    .meta({
-      description:
-        "For whoever installs a mind and holds its Cloudflare account: make a token that acts in the mind as a member for some minutes (ITERATE_MIND_TOKEN, a bearer for the API and MCP), or end it",
-    })
-    .handler(async ({ input }) => installerAccess(input)),
   identity: {
     show: os
       .input(v.object({ mind: mindArgument }))

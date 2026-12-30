@@ -1,7 +1,6 @@
 import type { TokenIdentity } from "iterate/workers";
 import type { Env } from "./env.ts";
 import { hostTokenIdentity } from "./host-tokens.ts";
-import { installerIdentity } from "./installer.ts";
 import { keyTokenIdentity } from "./key-tokens.ts";
 import { tokenIdentity } from "./oauth.ts";
 
@@ -14,7 +13,6 @@ export async function whoIs(
   return (
     (await keyTokenIdentity(env, token, resource)) ??
     (await hostTokenIdentity(env, token, resource)) ??
-    (await installerIdentity(env, token, resource)) ??
     (await tokenIdentity(env, token, resource))
   );
 }

@@ -1,5 +1,4 @@
-// deployed-mind.ts — LOOKUP OF A DEPLOYED MIND IN CLOUDFLARE, used by `iterate recover` and
-// `iterate installer`.
+// deployed-mind.ts — LOOKUP OF A DEPLOYED MIND IN CLOUDFLARE, used by `iterate recover`.
 //
 // Installing a mind is documented in ../../../INSTALL.md.
 import * as v from "valibot";

@@ -62,10 +62,6 @@ import {
   SIGN_OUT_PATH,
 } from "./pages.ts";
 import { passkeySignInResponse } from "./passkey-sign-in.ts";
-import {
-  INSTALLER_END_PATH,
-  installerEndResponse,
-} from "./installer.ts";
 import { SESSIONS_PATH, sessionsResponse } from "./sessions-page.ts";
 import { applicationPage } from "./application.ts";
 import { launchOf, mindMarkOf } from "./mind-mark.ts";
@@ -219,8 +215,6 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
   if (firstPasskey) return firstPasskey;
   if (pathname === KEY_TOKEN_PATH && request.method === "POST")
     return keyTokenResponse(env, request);
-  if (pathname === INSTALLER_END_PATH && request.method === "POST")
-    return installerEndResponse(env, request);
   const sessions = await sessionsResponse(env, request);
   if (sessions) return sessions;
   const minds = await mindsPageResponse(env, request);

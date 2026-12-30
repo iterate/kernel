@@ -10,7 +10,6 @@ import { mindApiUrlOf } from "iterate/mind-api";
 import { type MindConfig, controlPlaneOriginOf, zoneOf } from "iterate/mind-config";
 import { SignInMethod } from "iterate/principal";
 import { oldIosClient } from "./ios.ts";
-import { INSTALLER_USER } from "./installer.ts";
 import { MELD_SCOPE, MIND_SIGN_IN_SCOPE } from "iterate/simple-identity";
 import type { TokenIdentity } from "iterate/workers";
 import * as v from "valibot";
@@ -122,7 +121,6 @@ const GrantFields = v.strictObject({
       hostname: v.pipe(v.string(), v.minLength(1)),
       for: v.picklist(["meld", "sign-in"]),
     })),
-  installer: v.optional(v.pipe(v.string(), v.regex(/^[0-9a-f]{16}$/))),
   deadline: v.optional(v.pipe(v.number(), v.safeInteger(), v.gtValue(0))),
   letIn: v.optional(v.strictObject({
       reason: v.string(),
@@ -131,12 +129,9 @@ const GrantFields = v.strictObject({
     })),
 });
 const markedHasMethod = (grant: v.InferOutput<typeof GrantFields>) =>
-  grant.installer
-    ? !grant.method && Boolean(grant.clientMind) && grant.userId === INSTALLER_USER
-    : (Boolean(grant.method) || !grant.standingByMethod) && grant.userId !== INSTALLER_USER;
+  Boolean(grant.method) || !grant.standingByMethod;
 const MARKED_HAS_METHOD = {
-  message:
-    "a grant with standingByMethod names its method, and the installer's is a mind's with none",
+  message: "a grant with standingByMethod names its method",
 };
 export const GrantProps = v.pipe(GrantFields, v.check(grant => markedHasMethod(grant), MARKED_HAS_METHOD.message));
 export type GrantProps = v.InferOutput<typeof GrantProps>;
@@ -356,11 +351,9 @@ export async function memberOfToken(env: Env, token: string) {
 }
 
 const mindGrantStands = async (env: Env, grant: GrantProps) =>
-  grant.installer
-    ? true
-    : grant.clientMind?.for === "meld" && grant.method === "mind"
-      ? grant.mind?.id === grant.clientMind.id
-      : grantIsMembers(env, grant);
+  grant.clientMind?.for === "meld" && grant.method === "mind"
+    ? grant.mind?.id === grant.clientMind.id
+    : grantIsMembers(env, grant);
 
 const grantIsMembers = async (env: Env, grant: GrantProps) =>
   grant.method === "passkey"
