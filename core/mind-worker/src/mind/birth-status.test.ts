@@ -24,13 +24,9 @@ test.each([
 
 test.each(["build-finished", "build-dequeued"])("a late UI %s is ready before KV reads catch up", async (kind) => {
   const now = vi.spyOn(Date, "now").mockReturnValue(0);
-  let status = "requested";
+  let status = kind === "build-finished" ? "failed" : "requested";
   const calls: string[] = [];
   const result = await birthStatus(true, (path) => ({
-    read: async (after, limit, options) => {
-      expect([after, limit, options]).toEqual([0, 1, { before: true }]);
-      return { events: [{ offset: 12 }] } as never;
-    },
     invoke: async (call) => {
       const [method, filter] = (call as unknown[][]).at(-1)!;
       if (method === "birthStatus") {
@@ -42,8 +38,8 @@ test.each(["build-finished", "build-dequeued"])("a late UI %s is ready before KV
       expect(call).toEqual(["itx", "builtins", ["waitForEvent", filter]]);
       if (path === "/") {
         expect(filter).toEqual({
-          type: ["events.iterate.com/mind/created", "events.iterate.com/mind/create-failed"],
-          afterOffset: 12,
+          type: "events.iterate.com/mind/created",
+          afterOffset: 0,
           timeoutMs: 110_000,
         });
         now.mockReturnValue(10_000);
@@ -67,7 +63,6 @@ test.each(["build-finished", "build-dequeued"])("a late UI %s is ready before KV
 test("a timeout rechecks the current status without returning event details", async () => {
   let waiting = true;
   const result = await birthStatus(true, () => ({
-    read: async () => ({ events: [], atHead: true, scannedThroughOffset: 0 }),
     invoke: async (call) => {
       if ((call as unknown[][]).at(-1)![0] === "birthStatus") return waiting ? "unborn" : "failed";
       waiting = false;

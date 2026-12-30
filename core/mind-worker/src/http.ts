@@ -50,7 +50,7 @@ export async function sdkModuleResponse(request: Request): Promise<Response> {
 // from this HTTP request, and only use the mind facet for immediate snapshots.
 export async function birthStatus(
   wait: boolean,
-  at: (path: string) => Pick<ReachableContext, "read" | "invoke"> = contextAt,
+  at: (path: string) => Pick<ReachableContext, "invoke"> = contextAt,
 ) {
   const root = at("/");
   const caller = { principal: null, platform: true } as const;
@@ -71,14 +71,11 @@ export async function birthStatus(
     }
   };
 
-  // Capture the cursor before checking creation to replay concurrent completions.
-  const afterOffset = (await root.read(0, 1, { before: true })).events[0]?.offset ?? 0;
   let current = await status();
-  if (current === "unborn" || current === "requested") {
-    await waitFor(root, {
-      type: ["events.iterate.com/mind/created", "events.iterate.com/mind/create-failed"],
-      afterOffset,
-    });
+  // Creation retries transient failures (including Cloudflare’s deployment
+  // placeholder). Only the first success is terminal. Replay it if necessary.
+  if (current === "unborn" || current === "requested" || current === "failed") {
+    await waitFor(root, { type: "events.iterate.com/mind/created", afterOffset: 0 });
     current = await status();
   }
   if (current !== "building" || Date.now() >= until) return current;
