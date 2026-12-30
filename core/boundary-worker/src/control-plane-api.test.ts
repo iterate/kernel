@@ -410,6 +410,9 @@ test("a busy gadget and a quiet peer without an actor share the API's link sampl
     await vi.advanceTimersByTimeAsync(15_000);
     await itx.whoami();
     await vi.advanceTimersByTimeAsync(5_000);
+    expect(stack.points).toHaveLength(0);
+    await itx.whoami();
+    await legacy.api.itxLivenessProbe();
     expect(stack.points).toHaveLength(2);
     const [first, second] = stack.points;
     expect(first!.blobs).toEqual(["api.link", "/gadgets/live/clients.note", key, expect.any(String), "ok", "open"]);
@@ -426,20 +429,20 @@ test("a busy gadget and a quiet peer without an actor share the API's link sampl
       expect(d[1]).toBe(d[8]! * 8 / 20_000);
       expect(d[2]).toBe(d[9]! * 8 / 20_000);
     }
-    await vi.advanceTimersByTimeAsync(45_000);
+    await vi.advanceTimersByTimeAsync(60_000);
     await itx.whoami();
     await legacy.api.itxLivenessProbe();
     await vi.advanceTimersByTimeAsync(15_000);
-    expect(stack.points).toHaveLength(8);
+    expect(stack.points).toHaveLength(4);
     // The gadget stayed active. Heartbeats alone never wake the mind.
     expect(stack.observed.map(([path]) => path)).toEqual(["/gadgets/live/clients.note", "/", "/gadgets/live/clients.note"]);
-    expect(replies).toBe(5);
+    expect(replies).toBe(1);
     expect(JSON.stringify([stack.observed, stack.points])).not.toContain(MEMBER);
     expect(stack.apis).toHaveLength(2);
     gadget.socket.close(1000);
     legacy.socket.close(1000);
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(stack.points).toHaveLength(8);
+    expect(stack.points).toHaveLength(6);
   } finally {
     vi.useRealTimers();
   }
@@ -614,10 +617,23 @@ test("the boundary closes the socket once, however its session ends", async () =
   }
 });
 
+test("one lifetime registration closes the socket when the mind releases it", async () => {
+  const watch = vi.fn<(lifetime: Disposable) => void>();
+  const stack = stackOf({ watch });
+  const { api, socket } = stack.dial();
+  const closed = new Promise<number>((resolve) => socket.addEventListener("close", (event) => resolve(event.code)));
+  await api.authenticate(MEMBER).mind.whoami();
+  expect(watch).toHaveBeenCalledTimes(1);
+  watch.mock.calls[0]![0][Symbol.dispose]();
+  expect(await closed).toBe(1012);
+  expect(stack.ends).toEqual(["disposed"]);
+});
+
 function stackOf(options: {
   member?: boolean;
   tokenEndsInMs?: number;
   metrics?: boolean;
+  watch?: (lifetime: Disposable) => void;
   write?: (bytes: Uint8Array) => Promise<void>;
 } = {}) {
   const points: MetricPoint[] = [];
@@ -747,7 +763,11 @@ function stackOf(options: {
     api: async (who: ApiCaller) => {
       apis.push(who);
       return Object.assign(mindOf(lends, undefined, options.write), {
-        sessionLives: () => true,
+        sessionLives: (lifetime: Disposable) => {
+          if (!options.watch) return true;
+          options.watch(lifetime);
+          return "watching";
+        },
         subscribe: () => new Handle(() => void ends.push("handle disposed")),
         // Workers RPC answers a call later, and lets a stub go at once: the mind runs the drop a turn later
         sessionDropped: async () => {

@@ -20,7 +20,7 @@ export type MindApiStub = Partial<Disposable> & {
   cd(path: unknown): MindApiStub;
   fetch(...args: unknown[]): Promise<unknown>;
   fetchUpgradeDial(request: Request): Promise<Request>;
-  sessionLives(): unknown;
+  sessionLives(lifetime: Disposable): unknown;
   sessionDropped(): unknown;
 };
 

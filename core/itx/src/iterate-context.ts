@@ -664,7 +664,7 @@ export function sessionContext(
   ctx: ExecutionContext,
   caller: Caller,
   callChain?: string,
-): IterateContextRpcTarget & Disposable & { sessionLives(): true; sessionDropped(): void } {
+): IterateContextRpcTarget & Disposable & { sessionLives(lifetime?: { dup(): Disposable }): true | "watching"; sessionDropped(): void } {
   const namespace = contexts();
   return new SessionRootContext(
     namespace,
@@ -685,14 +685,20 @@ class SessionRootContext extends IterateContextRpcTarget {
     super(...args);
     this.#teardown = args[2];
   }
-  sessionLives(): true {
-    return true;
+  #lifetime?: Disposable;
+  sessionLives(lifetime?: { dup(): Disposable }): true | "watching" {
+    if (!lifetime) return true;
+    this.#lifetime?.[Symbol.dispose]();
+    this.#lifetime = lifetime.dup();
+    return "watching";
   }
   /** The session's line died (its page gave it up): what it lent ends as a drop, with a dropped pager's grace. */
   sessionDropped(): void {
     this.#teardown.disposeAll(true);
   }
   [Symbol.dispose](): void {
+    this.#lifetime?.[Symbol.dispose]();
+    this.#lifetime = undefined;
     this.#teardown.disposeAll();
   }
 }

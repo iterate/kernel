@@ -86,7 +86,9 @@ test.each([false, true])("birth publishes real seeded commits once, pins imports
   const appended: string[] = [];
   const background: Promise<unknown>[] = [];
   const read = vi.fn(() => manifest);
-  let confirmedOffset = 0;
+  let installed = resume;
+  let checks = 0;
+  const waits: unknown[] = [];
 
   // Even if config specified a mutable branch ref, birth pins the exact seeded commit SHA.
   state.configured!.repos[0]!.ref = "refs/heads/main";
@@ -94,7 +96,6 @@ test.each([false, true])("birth publishes real seeded commits once, pins imports
   if (resume) {
     state.published = { commits: tips };
     state.lastPublicationFactOffset = 5;
-    confirmedOffset = 5;
   }
 
   function deliver(next: MindState, offset: number) {
@@ -114,7 +115,6 @@ test.each([false, true])("birth publishes real seeded commits once, pins imports
 
   const bootstrap = vi.fn(async () => {
     deliver({ ...state, lastPublicationFactOffset: 5, published: { commits: tips } }, 5);
-    confirmedOffset = 5;
     return { commits: tips, entryPackageJson: manifest };
   });
   const publisher: MindPublisher = {
@@ -125,8 +125,16 @@ test.each([false, true])("birth publishes real seeded commits once, pins imports
   };
   const processor = new MindProcessor(
     () => makeItx(async ([, scope, prop, call]) => {
-      if (prop === "rewriteRules") return [{ match: "itx.repos", target: "ok", byConfig: true }];
-      if (prop === "subscriptions") return { cursor: { confirmedOffset } };
+      if (prop === "rewriteRules") {
+        checks++;
+        return installed ? [{ match: "itx.repos", target: "ok", byConfig: true }] : [];
+      }
+      if (Array.isArray(prop) && prop[0] === "waitForEvent") {
+        waits.push(prop[1]);
+        if (waits.length === 1) return { offset: 6, payload: { match: ["itx", "describe"] } };
+        installed = true;
+        return { offset: 7, payload: { match: ["itx", "repos"] } };
+      }
       if (scope !== "repos" || !Array.isArray(prop) || prop[0] !== "get" || !Array.isArray(call)) return;
       if (call[0] === "readFile") return read();
       if (call[0] === "pull") {
@@ -140,6 +148,12 @@ test.each([false, true])("birth publishes real seeded commits once, pins imports
 
   deliver(state, 1);
   await vi.waitFor(() => expect(pulls.size).toBe(2));
+  expect(checks).toBe(resume ? 1 : 2);
+  expect(waits).toEqual(resume ? [] : [5, 6].map(afterOffset => ({
+    type: "events.iterate.com/itx/rewrite-rule-configured",
+    afterOffset,
+    timeoutMs: expect.any(Number),
+  })));
   expect(bootstrap).toHaveBeenCalledTimes(resume ? 0 : 1);
   expect(read).toHaveBeenCalledTimes(resume ? 1 : 0);
   // Both config and stdlib are pinned to the exact 40-hex commit SHAs, even on resume
@@ -177,7 +191,6 @@ test("resumed birth skips pulling repos that already exist with a commit", async
   const processor = new MindProcessor(
     () => makeItx(async ([, scope, prop, call]) => {
       if (prop === "rewriteRules") return [{ match: "itx.repos", target: "ok", byConfig: true }];
-      if (prop === "subscriptions") return { cursor: { confirmedOffset: 5 } };
       if (scope !== "repos" || !Array.isArray(prop) || prop[0] !== "get" || !Array.isArray(call)) return;
       if (call[0] === "readFile") return JSON.stringify({ dependencies: { "@repos/stdlib": "../stdlib" } });
       if (call[0] === "pull") pulls.push(String(prop[1]));

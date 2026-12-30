@@ -2,8 +2,6 @@ import { newWebSocketRpcSession, type RpcTarget } from "capnweb";
 import { isLineGivenUp, truncateCloseReason } from "iterate/lib";
 import type { Caller } from "./caller.ts";
 import { DurableObjectNameCodec } from "./context/paths.ts";
-import { disposeRpcStub } from "./context/rpc-stubs.ts";
-import { endWhenSilent } from "./end-when-silent.ts";
 import { contexts } from "./host.ts";
 import { IterateContextRpcTarget, sessionStatelessReach } from "./iterate-context.ts";
 
@@ -56,9 +54,7 @@ export function serveSession(
   const pair = new WebSocketPair();
   const [client, server] = [pair[0], pair[1]];
   server.accept();
-  const peer = newWebSocketRpcSession(server, root) as unknown as {
-    itxLivenessProbe(): Promise<unknown>;
-  };
+  newWebSocketRpcSession(server, root);
   const { endsAt, endReason, onFrame } = session;
   let heardAt = Date.now();
   let ended = false;
@@ -66,7 +62,6 @@ export function serveSession(
     if (ended) return;
     ended = true;
     if (timer) clearTimeout(timer);
-    silence.stop();
     teardown.disposeAll(dropped);
   };
   const closeAndEnd = (code: number, reason: string) => {
@@ -80,13 +75,6 @@ export function serveSession(
       () => closeAndEnd(1008, endReason),
       Math.max(0, Math.min(endsAt - Date.now(), MAX_TIMER_MS)),
     );
-  const silence = endWhenSilent({
-    probe: () =>
-      void Promise.resolve()
-        .then(() => peer.itxLivenessProbe())
-        .then(disposeRpcStub, () => {}),
-    end: (silentMs) => endSilent(silentMs, {}),
-  });
   const endSilent = (silentMs: number, seenBy: { unansweredRpcStubKey?: string }) => {
     if (ended) return;
     console.info({
@@ -105,7 +93,6 @@ export function serveSession(
   };
   server.addEventListener("message", () => {
     heardAt = Date.now();
-    silence.heard();
   });
   server.addEventListener("close", (event) => end(isLineGivenUp(event.code)), { once: true });
   server.addEventListener("error", () => end(), { once: true });

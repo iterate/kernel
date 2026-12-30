@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const CODE_EXT = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts"]);
-const SKIP_DIR = new Set(["node_modules", "dist", "build", "generated", ".git", "vendor", "test", "tests", "__tests__", "test-support", "e2e"]);
+const SKIP_DIR = new Set(["node_modules", "dist", "build", ".alchemy", "generated", ".git", "vendor", "test", "tests", "__tests__", "test-support", "e2e"]);
 const WORDS = ["agent-ui", "llmRequestPolicy", "llm-request", "widget", "mcp"].map((w) => [w, new RegExp(`\\b${w}\\b`, "i")]);
 const STDLIB_IMP = /\b(?:from|import|require)\b[^;\n]*["'][^"']*stdlib[^"']*["']/i;
 const MCP_ALLOW = new Set(

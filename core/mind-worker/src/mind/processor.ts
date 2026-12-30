@@ -1,4 +1,4 @@
-import type { ScheduledAppend, SubscriptionListEntry } from "iterate/api";
+import type { ScheduledAppend } from "iterate/api";
 import type { ItxExpression } from "iterate/expression";
 import { errorCode } from "iterate/lib";
 import { identitiesAfterAccepted, identitiesAfterRefused } from "iterate/mind-identity-log";
@@ -290,7 +290,7 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
       try {
         const current = this.#newestState!;
         const bootstrap = current.published ? null : await publisher.bootstrapFromSeed(current.configured!);
-        await this.#waitForConfigReady();
+        await this.#waitForRepos();
         await this.#makeMissingRepos(this.#newestState!, publisher, bootstrap);
         await append(ingressToConfig());
         await append({
@@ -309,28 +309,30 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
     });
   }
 
-  async #waitForConfigReady(): Promise<void> {
-    const deadline = Date.now() + 30_000;
-    let lastError: unknown;
-    const targetOffset = this.#newestState?.lastPublicationFactOffset ?? 0;
-    while (Date.now() < deadline) {
-      try {
-        using itx = this.getItx();
-        await assertConfigReposRow((call) => itx.invoke(call));
-        if (targetOffset > 0) {
-          const sub = (await itx.invoke([
-            "itx", "builtins", "subscriptions", ["get", "config"],
-          ])) as SubscriptionListEntry | null;
-          if (sub && (sub.cursor?.confirmedOffset ?? 0) < targetOffset)
-            throw new Error(`birth: config subscription at ${sub.cursor?.confirmedOffset ?? 0}, waiting for ${targetOffset}`);
-        }
-        return;
-      } catch (error) {
-        lastError = error;
-        await new Promise((resolve) => setTimeout(resolve, 200));
-      }
+  async #waitForRepos(): Promise<void> {
+    // Config installs the repo collection before writing its root rule. That rule is
+    // all the pulls need. The rest of the config delivery can run concurrently.
+    using itx = this.getItx();
+    let afterOffset = this.#newestState?.lastPublicationFactOffset ?? 0;
+    const check = () => assertConfigReposRow((call) => itx.invoke(call));
+    try {
+      await check();
+      return;
+    } catch (error) {
+      if (errorCode(error) !== "FORBIDDEN") throw error;
     }
-    throw lastError ?? new Error("birth: published config did not become ready at `/`");
+    // The log stores normalized expressions (arrays). Payload filters match scalars only.
+    // Replay rule events from publication so an install concurrent with the read is included.
+    const until = Date.now() + 30_000;
+    while (Date.now() < until) {
+      const event = await itx.invoke(["itx", "builtins", ["waitForEvent", {
+        type: "events.iterate.com/itx/rewrite-rule-configured", afterOffset, timeoutMs: Math.max(1, until - Date.now()),
+      }]]) as { offset: number; payload: { match: ItxExpression } };
+      afterOffset = event.offset;
+      const match = event.payload.match;
+      if (match.length === 2 && match[0] === "itx" && match[1] === "repos") break;
+    }
+    await check();
   }
 
   async #makeMissingRepos(
@@ -463,7 +465,7 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
     let lastFailure: unknown;
     for (const waitMs of PUBLICATION_ATTEMPT_WAITS_MS) {
       if (Date.now() + waitMs >= giveUpAt) break;
-      await new Promise((resolve) => setTimeout(resolve, waitMs));
+      if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
       let attempt: PublicationAttempt;
       let budget: ReturnType<typeof setTimeout> | undefined;
       try {

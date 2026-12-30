@@ -6,7 +6,6 @@ import {
   upgradeWebSocketResponse,
   WebSocketPair,
 } from "capnweb";
-import { endWhenSilent } from "core-itx/end-when-silent";
 import { codedError, isLineGivenUp, withTimeout } from "iterate/lib";
 import { proofsFromCaller, redactCredential, type Credential, type Proof } from "iterate/proof";
 import {
@@ -67,7 +66,6 @@ export const SESSION_ENDS = {
   credential: { code: 1008, reason: "the sign-in for this session ended: authenticate again" },
   mind: { code: 1012, reason: "the mind behind this session restarted: connect again" },
   takenOver: { code: MIND_TAKEN_OVER_CLOSE_CODE, reason: "another session handed in this mind" },
-  silent: { code: 4000, reason: "the peer went silent: dial again" },
   broken: { code: 1011, reason: "the session broke: connect again" },
 } as const;
 
@@ -124,7 +122,6 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
     if (over) return;
     over = true;
     clearTimeout(timer);
-    silence.stop();
     link?.sample(true);
     let dropping: Promise<void> | void = undefined;
     // the page's own close is answered at once: only what the mind lets go waits for a drop
@@ -205,22 +202,7 @@ export function controlPlaneApiResponse(request: Request, host: ControlPlaneApiH
   const ask = () => Promise.resolve().then(() =>
     (session as unknown as RpcStub<{ itxLivenessProbe(): void }>).itxLivenessProbe(),
   );
-  const silence = endWhenSilent({
-    active: () => {
-      if (link?.sample()) void link.probe(ask);
-    },
-    probe: () => {
-      if (link) {
-        link.sample();
-        void link.probe(ask);
-      } else void ask().catch(() => {});
-    },
-    end: (silentMs) => {
-      console.info({ event: "boundary.api-session-silent", silentMs });
-      end("silent");
-    },
-  });
-  server.addEventListener("message", () => silence.heard());
+  server.addEventListener("message", () => link?.sample());
   server.addEventListener(
     "close",
     (event) => {
@@ -251,7 +233,17 @@ type RootDeps = Pick<ControlPlaneApiHost, "auth" | "config" | "mind" | "egressGa
 
 const EGRESS_LEASE_MS = 30_000;
 const TOKEN_END_MARGIN_MS = 5_000;
-const MIND_ASKED_EVERY_MS = 10_000;
+// The mind retains one duplicate until disposal or disconnect.
+class SessionLifetime extends RpcTarget {
+  readonly #ended: () => void;
+  constructor(ended: () => void) {
+    super();
+    this.#ended = ended;
+  }
+  [Symbol.dispose]() {
+    this.#ended();
+  }
+}
 
 // Only the whole-mind OAuth branch of whoIs has a member's address and sign-in
 // method at the API resource. Keep the binding, never the token.
@@ -410,22 +402,30 @@ class ControlPlaneRpcTarget extends RpcTarget {
     };
   }
 
-  // Workers RPC stubs lack `onRpcBroken`, so poll `sessionLives()` (never a long-lived call,
-  // which would keep the mind's invocation alive after stub disposal).
   async #watchedMind(mind: NonNullable<RootDeps["mind"]>, who: ApiCaller) {
     const { mindChanged } = this.#deps;
     try {
       const stub = (await mind.api(who)) as MindApiStub;
-      const asked = setInterval(() => {
-        Promise.resolve()
-          .then(() => stub.sessionLives())
-          .catch(mindChanged);
-      }, MIND_ASKED_EVERY_MS);
+      let released = false;
+      let disposed = false;
+      let watching = false;
+      const changed = () => {
+        if (!released) mindChanged();
+      };
+      const lifetime = new SessionLifetime(() => {
+        disposed = true;
+        if (watching) changed();
+      });
+      // An older mind answers true and does not retain the callback.
+      void Promise.resolve().then(() => stub.sessionLives(lifetime)).then((answer) => {
+        watching = answer === "watching";
+        if (watching && disposed) changed();
+      }, changed);
       const mode = "lender" in who ? "key" : "person" in who ? "person" : "member";
       return {
         mind: new SessionMind(stub, (request) => mind.fetch(request), mode, false, this.#deps.lent),
         release: (dropped: boolean) => {
-          clearInterval(asked);
+          released = true;
           if (!dropped) return void stub[Symbol.dispose]?.();
           return Promise.resolve(stub.sessionDropped())
             .catch(() => {})
@@ -444,23 +444,8 @@ class ControlPlaneRpcTarget extends RpcTarget {
         mind.linked(linkOrder).then(back, back);
         return { mind: { refusal }, release: () => void (released = true) };
       }
-      if (data?.kind === "disconnected")
-        console.warn({
-          event: "boundary.session-asks-on-a-clock",
-          why: mind.linked
-            ? "the refusal names no hand-in number (data.linkOrder)"
-            : "the mind's transport has no linked",
-        });
-      const askedAgain = setInterval(() => {
-        Promise.resolve(mind.api(who)).then(
-          (stub) => {
-            (stub as MindApiStub)[Symbol.dispose]?.();
-            mindChanged();
-          },
-          () => {},
-        );
-      }, MIND_ASKED_EVERY_MS);
-      return { mind: { refusal }, release: () => clearInterval(askedAgain) };
+      // No hand-in signal is available. Let a new authentication try again.
+      throw refusal;
     }
   }
 }

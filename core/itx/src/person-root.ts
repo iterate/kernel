@@ -29,20 +29,20 @@ const principalOfPerson = (person: Person, member: boolean): Principal => ({
 /** Thin session wrapper living in mind-worker: forwards every name, as a path of any length
  *  (`mind.whoami()`, `mind.repos.list()`), to the attenuated stub returned by
  *  `config.narrowMind(caller, itx)`, so a session's top handle answers what `cd("/")` answers; answers
- *  `sessionLives()` for boundary liveness checks, and tears down both the attenuated stub and the
+ *  `sessionLives()` for boundary lifetime registration, and tears down both the attenuated stub and the
  *  underlying `sessionContext` (`SessionTeardown`) immediately when the WebSocket closes. */
 export class AttenuatedSessionTarget extends RpcTarget {
   readonly #narrowed: unknown;
-  readonly #root: Disposable & { sessionDropped(): void };
+  readonly #root: Disposable & { sessionDropped(): void; sessionLives?(lifetime?: { dup(): Disposable }): true | "watching" };
 
-  constructor(narrowed: unknown, root: Disposable & { sessionDropped(): void }) {
+  constructor(narrowed: unknown, root: Disposable & { sessionDropped(): void; sessionLives?(lifetime?: { dup(): Disposable }): true | "watching" }) {
     super();
     this.#narrowed = narrowed;
     this.#root = root;
   }
 
-  sessionLives(): true {
-    return true;
+  sessionLives(lifetime?: { dup(): Disposable }): true | "watching" {
+    return this.#root.sessionLives?.(lifetime) ?? true;
   }
 
   sessionDropped(): void {

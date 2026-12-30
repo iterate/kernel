@@ -12,7 +12,7 @@ import type { Lender } from "iterate/principal";
 import * as v from "valibot";
 
 type LentRoot = Pick<IterateContextRpcTarget, "provide" | "invoke"> &
-  Partial<Disposable> & { sessionLives(): true; sessionDropped(): void };
+  Partial<Disposable> & { sessionLives(lifetime?: { dup(): Disposable }): true | "watching"; sessionDropped(): void };
 
 const TableRows = v.array(v.object({ match: v.string(), target: v.nullable(v.string()) }));
 
@@ -74,8 +74,8 @@ export class LenderRoot extends RpcTarget {
     });
   }
 
-  sessionLives() {
-    return this.#root.sessionLives();
+  sessionLives(lifetime?: { dup(): Disposable }) {
+    return this.#root.sessionLives(lifetime);
   }
 
   sessionDropped() {

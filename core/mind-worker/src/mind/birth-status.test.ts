@@ -44,7 +44,7 @@ test("a cold UI can take longer than the facet watchdog without holding a facet 
         expect(filter).toEqual({
           type: ["events.iterate.com/mind/created", "events.iterate.com/mind/create-failed"],
           afterOffset: 12,
-          timeoutMs: 90_000,
+          timeoutMs: 110_000,
         });
         now.mockReturnValue(10_000);
         status = "building";
@@ -53,9 +53,9 @@ test("a cold UI can take longer than the facet watchdog without holding a facet 
           type: ["events.iterate.com/esm/build-finished", "events.iterate.com/esm/build-dequeued"],
           payload: { name: "ui", newest: true },
           afterOffset: 7,
-          timeoutMs: 80_000,
+          timeoutMs: 100_000,
         });
-        now.mockReturnValue(85_000);
+        now.mockReturnValue(105_000);
         status = "created";
       }
     },

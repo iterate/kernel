@@ -44,10 +44,10 @@ pnpm exec alchemy deploy alchemy.run.ts --stage "$stage" --yes
 
 ## Check readiness
 
-Wait for creation and the first UI build in one request. The server waits up to 90 seconds for events and returns the current status.
+Wait for creation and the first UI build in one request. The server waits up to 110 seconds for events and returns the current status.
 
 ```sh
-curl -fsS --max-time 100 "https://iterate.$DOMAIN/birth?wait=1"
+curl -fsS --max-time 120 "https://iterate.$DOMAIN/birth?wait=1"
 ```
 
 Continue when the status is `created`. A new route can take a minute to come up. If the route was unavailable, rerun just this check once it is live. If creation failed or the wait expired, inspect the root events, UI build events in `/apps/esm` and Worker logs.

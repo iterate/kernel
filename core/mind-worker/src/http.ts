@@ -60,7 +60,7 @@ export async function birthStatus(
     caller,
   );
   if (!wait) return status();
-  const until = Date.now() + 90_000;
+  const until = Date.now() + 110_000;
   const tail = async (context: ReturnType<typeof at>) =>
     (await context.read(0, 1, { before: true })).events[0]?.offset ?? 0;
   const waitFor = async (context: ReturnType<typeof at>, filter: WaitForEventFilter) => {
