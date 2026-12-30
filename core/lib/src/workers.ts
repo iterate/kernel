@@ -70,6 +70,7 @@ export interface Door {
   secret: SecretCall;
   listSecrets: SecretsService["listSecrets"];
   cloud: SecretsService["cloud"];
+  approveMeld: AuthService["approveMeld"];
   refreshGrants: SecretsService["refreshGrants"];
   sendEmail(
     message: OutboundEmail,
@@ -132,6 +133,7 @@ export interface EgressGatewayProviders {
 export const MIND_TAKEN_OVER_CLOSE_CODE = 4001;
 
 export interface AuthService {
+  approveMeld(request: string): Promise<void>;
   fetch(request: Request): Promise<Response>;
   whoIs(token: string, resource: string): Promise<TokenIdentity | null>;
   isMember(email: string): Promise<boolean>;

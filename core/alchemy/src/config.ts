@@ -4,7 +4,7 @@ import * as v from "valibot";
 // environment changes what it means.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { domainOfOwnerEmailPattern, OwnerEmailPattern } from "iterate/mind-config";
+import { domainOfOwnerEmailPattern, InstallerGrant, OwnerEmailPattern } from "iterate/mind-config";
 
 const hostname = v.pipe(
   v.string(),
@@ -44,6 +44,9 @@ export const MindConfig = v.pipe(v.strictObject({
      *  passkey was ever added, so it is for a new mind: on a mind in use it opens nothing, and the
      *  mind stays as it was. Absent: every owner adds a passkey. */
     devMind: v.optional(v.literal(true)),
+    /** Optional time-bound bootstrap installer grant (SHA-256 hash only, never a bare token),
+     *  populated during fresh prepare and passed only to the auth Worker. */
+    installer: v.optional(InstallerGrant),
     /** The method of the config worker's class that answers the mind's part of its own MCP
      *  server (iterate/mind-config `mcpTarget`): "mcp" in the default config. Absent: the
      *  platform's defaults answer. */

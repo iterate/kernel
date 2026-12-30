@@ -3,7 +3,7 @@ import { SECRET_PATH } from "iterate/secret-placeholder";
 import type { SecretAnswer, SecretRefusal } from "iterate/workers";
 import { admitted, callbackPage, escaped, plainPage, type PageCaller } from "./callback-page.ts";
 import { cloudflareWriteWarning, hasCloudflareWrite } from "./cloudflare-consent.ts";
-import { parseSecretOAuthState } from "./secret-oauth.ts";
+import { parseSecretOAuthState, stateOf } from "./secret-oauth.ts";
 import {
   notStartedHere,
   startedHere,
@@ -18,7 +18,13 @@ export type OAuthRefusal = SecretRefusal & {
 
 type CompleteOAuth = (
   path: string,
-  input: { code: string; nonce: string; by: PageCaller; cloudProof: string },
+  input: {
+    code: string;
+    nonce: string;
+    by: PageCaller;
+    cloudProof: string;
+    programmatic?: boolean;
+  },
 ) => Promise<SecretAnswer<{ next: string | null; scopes: string[] }> | OAuthRefusal>;
 type RecordOAuthError = (
   path: string,
@@ -31,6 +37,7 @@ export async function secretOAuthCallback(
   anyoneWithLinkOf: (path: string, nonce: string) => Promise<boolean>,
   recordOAuthError: RecordOAuthError,
 ): Promise<Response> {
+  if (request.method === "POST") return programmaticOAuthCallback(request, completeOAuth);
   const url = new URL(request.url);
   const state = parseSecretOAuthState(url.searchParams.get("state"));
   if (!state || !SECRET_PATH.test(state.path))
@@ -126,4 +133,23 @@ function seeOther(next: string): Response {
     status: 303,
     headers: { location: next, "cache-control": "no-store" },
   });
+}
+
+async function programmaticOAuthCallback(request: Request, complete: CompleteOAuth): Promise<Response> {
+  const input = await request.json<{ state?: string; code?: string }>().catch(() => null);
+  const state = typeof input?.state === "string" && parseSecretOAuthState(input.state);
+  if (!state || state.start !== undefined || !SECRET_PATH.test(state.path) ||
+      input?.state !== stateOf(state) || typeof input.code !== "string" || !input.code)
+    return Response.json({ ok: false }, { status: 400 });
+  try {
+    const answer = await complete(state.path, {
+      nonce: state.nonce, code: input.code, by: null, cloudProof: "", programmatic: true,
+    });
+    const response = "refused" in answer
+      ? Response.json({ ok: false }, { status: 403 })
+      : Response.json({ ok: true, scopes: answer.result.scopes });
+    return withFacts(response, answer.facts);
+  } catch {
+    return Response.json({ ok: false, error: "Invalid or changed OAuth attempt" }, { status: 400 });
+  }
 }

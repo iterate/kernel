@@ -1066,6 +1066,11 @@ export class SecretDurableObject extends DurableObject<Env> {
         ? nextOrigin.origin
         : null;
     const client = isRecord(options) && isRecord(options.client) ? options.client : null;
+    if (isRecord(options) && options.programmatic === true && client)
+      throw codedError(
+        "INVALID_INPUT",
+        "secrets.beginOAuth: programmatic is only for a canonical meld grant, never a Cloud client",
+      );
     const origin =
       typeof client?.cloud === "string"
         ? cloudOriginOf(client.origin, "secrets.beginOAuth: client.origin")
@@ -1077,6 +1082,7 @@ export class SecretDurableObject extends DurableObject<Env> {
       options,
       [controlPlaneOrigin, ...(mindOrigin ? [mindOrigin] : [])],
       cloud,
+      { path, from: config },
     );
     const nonce = crypto.randomUUID();
     try {
@@ -1096,7 +1102,12 @@ export class SecretDurableObject extends DurableObject<Env> {
       authorizationUrl,
     });
     return {
-      result: { authorizationUrl: startLinkOf(controlPlaneOrigin, path, nonce), nonce },
+      result: {
+        authorizationUrl: normalized.programmatic
+          ? authorizationUrl
+          : startLinkOf(controlPlaneOrigin, path, nonce),
+        nonce,
+      },
       facts: [],
     };
   }
@@ -1104,7 +1115,13 @@ export class SecretDurableObject extends DurableObject<Env> {
   async oauthStartTarget(path: string, input: { nonce: string }): Promise<StartTarget | null> {
     this.#pathOf(path);
     const pending = this.ctx.storage.kv.get<PendingAttempt>("pending");
-    if (!pending || pending.nonce !== input.nonce || pending.until <= Date.now()) return null;
+    if (
+      !pending ||
+      pending.options.programmatic ||
+      pending.nonce !== input.nonce ||
+      pending.until <= Date.now()
+    )
+      return null;
     const { urls, use, anyoneWithLink, straightToProvider, cloud } = pending.options;
     const callback = `${controlPlaneOriginOf(configOf(this.env))}${SECRET_OAUTH_CALLBACK_PATH}`;
     return {
@@ -1147,7 +1164,12 @@ export class SecretDurableObject extends DurableObject<Env> {
   ): Promise<SecretAnswer<{ status: "declined" | "failed"; next: string | null }>> {
     this.#pathOf(path);
     const pending = this.ctx.storage.kv.get<PendingAttempt>("pending");
-    if (!pending || pending.nonce !== input.nonce || pending.until <= Date.now())
+    if (
+      !pending ||
+      pending.options.programmatic ||
+      pending.nonce !== input.nonce ||
+      pending.until <= Date.now()
+    )
       throw new Error("no pending attempt matches this callback — begin again");
     if (!pending.options.anyoneWithLink && !input.by?.member)
       throw new Error("only a member of the mind, signed in, may answer this attempt");
@@ -1165,14 +1187,27 @@ export class SecretDurableObject extends DurableObject<Env> {
 
   async completeOAuth(
     path: string,
-    input: { code: string; nonce: string; by: PageCaller; cloudProof?: string },
+    input: {
+      code: string;
+      nonce: string;
+      by: PageCaller;
+      cloudProof?: string;
+      programmatic?: boolean;
+    },
   ): Promise<SecretAnswer<{ next: string | null; scopes: string[] }> | OAuthRefusal> {
     this.#pathOf(path);
     const { by } = input;
+    const programmatic = input.programmatic === true;
     const pending = this.ctx.storage.kv.get<PendingAttempt>("pending");
-    if (!pending || pending.nonce !== input.nonce)
+    if (!pending || !(await secretsEqual(pending.nonce, input.nonce)))
       throw new Error("no pending attempt matches this callback — begin again");
-    if (!pending.options.anyoneWithLink && !by?.member)
+    if (Boolean(pending.options.programmatic) !== programmatic)
+      throw new Error(
+        programmatic
+          ? "this attempt cannot be completed via programmatic callback"
+          : "this attempt cannot be completed via browser callback",
+      );
+    if (!programmatic && !pending.options.anyoneWithLink && !by?.member)
       throw new Error("only a member of the mind, signed in, may complete this attempt");
     if (pending.until <= Date.now()) {
       this.ctx.storage.kv.delete("pending");
@@ -1270,7 +1305,7 @@ export class SecretDurableObject extends DurableObject<Env> {
       throw new Error(
         "the secret was changed while the provider was answering — the tokens were discarded; begin again",
       );
-    const fact = await this.#write(path, record, { by });
+    const fact = await this.#write(path, record, { by: programmatic ? null : by });
     this.ctx.storage.kv.delete("pending");
     this.ctx.storage.kv.put<Completed>("completed", {
       nonce: input.nonce,

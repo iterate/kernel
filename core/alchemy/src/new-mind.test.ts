@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { simpleMindIdOf } from "iterate/simple-identity";
-import { assertFreshZone, type Cloudflare, newMind, stageNameOf } from "./new-mind.ts";
+import { assertFreshZone, type Cloudflare, newMind, parseInstallerEnv, stageNameOf } from "./new-mind.ts";
 
 const ACCOUNT_ID = "a".repeat(32);
 const SHA_A = "1".repeat(40);
@@ -74,6 +74,36 @@ void test("newMind rejects invalid inputs via MindConfig schema", async () => {
       kernelRef: "short-sha",
     }),
   );
+});
+
+void test("parseInstallerEnv and newMind validate optional bootstrap installer grants", async () => {
+  const madeAt = 1_700_000_000_000;
+  const grant = { hash: "b".repeat(64), madeAt, expiresAt: madeAt + 3600_000, run: "0123456789ab" };
+  assert.equal(parseInstallerEnv(undefined), undefined);
+  assert.equal(parseInstallerEnv("   "), undefined);
+  assert.deepEqual(parseInstallerEnv(JSON.stringify(grant)), grant);
+
+  const config = await newMind({
+    domain: "example.com",
+    accountId: ACCOUNT_ID,
+    owner: "ada@example.org",
+    installer: grant,
+  });
+  assert.deepEqual(config.installer, grant);
+
+  const without = await newMind({ domain: "example.com", accountId: ACCOUNT_ID, owner: "ada@example.org" });
+  assert.equal("installer" in without, false);
+
+  for (const bad of [
+    "{not-json",
+    JSON.stringify({ ...grant, hash: "iterate-installer.bare-secret" }),
+    JSON.stringify({ ...grant, token: "iterate-installer.bare-secret" }),
+    JSON.stringify({ ...grant, run: "too-short" }),
+    JSON.stringify({ ...grant, expiresAt: madeAt }),
+    JSON.stringify({ ...grant, expiresAt: madeAt + 2 * 3600_000 + 1 }),
+  ]) {
+    assert.throws(() => parseInstallerEnv(bad));
+  }
 });
 
 function mockCf(

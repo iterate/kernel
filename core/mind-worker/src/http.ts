@@ -133,6 +133,12 @@ const birthSource: BirthSource = {
       [],
       asThePlatform,
     )) as Awaited<ReturnType<BirthSource["creation"]>>,
+  uiReady: async () =>
+    (await contextAt("/").invoke(
+      ["itx", "builtins", "facets", ["get", "mind"], ["uiReady"]],
+      [],
+      asThePlatform,
+    )) as boolean,
   next: async (afterOffset) =>
     (await contextAt("/").invoke(
       [

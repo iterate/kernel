@@ -4,9 +4,11 @@ import {
   AuthorizationError,
   authorizationErrorRedirect,
   CimdFetchError,
+  type ClientInfo,
 } from "@cloudflare/workers-oauth-provider";
 import { cookieValueOf } from "iterate/lib";
 import { mindApiUrlOf, mindMcpUrlOf, mindProvideConnectResourceOf } from "iterate/mind-api";
+import { SECRET_OAUTH_CALLBACK_PATH } from "iterate/secret-placeholder";
 import { MELD_SCOPE, MIND_SIGN_IN_SCOPE, mindOfClient } from "iterate/simple-identity";
 import { AccountFacts } from "./account-facts.ts";
 import { appOf, appTakes, askingAppOf } from "./asking-app.ts";
@@ -17,6 +19,7 @@ import {
   clearSessionCookies,
   endThisSession,
   MIND_FRESH_COOKIE,
+  MIND_KEY_PREFIX,
   mindChoiceCookie,
   mindChoiceOf,
   mindFreshOf,
@@ -44,6 +47,7 @@ import { TOO_MANY } from "./gadget/limits.ts";
 import { mindPersonName, mindSignInHref } from "./mind-sign-in.ts";
 import { CALLBACK_PATH as GADGET_CALLBACK_PATH } from "./gadget/protocol.ts";
 import { gadgetStore } from "./gadget/store.ts";
+import { userOf } from "./users.ts";
 
 export async function authorizeResponse(env: Env, request: Request) {
   const answer = await authorizeAnswer(env, request);
@@ -365,13 +369,22 @@ type ByInstaller = {
   until?: undefined;
 };
 
-export async function installerApproves(
+type ParsedMindAuthRequest = {
+  url: URL;
+  authRequest: AuthRequest;
+  mindScope: "meld" | "sign-in";
+  clientMind: { mind: string; hostname: string; simple: boolean };
+  client: ClientInfo | null;
+};
+
+async function parseMindAuthRequest(
   env: Env,
   asked: string,
-  installer: string,
-): Promise<{ redirectTo: string } | { refused: string }> {
+): Promise<ParsedMindAuthRequest | { refused: string }> {
   const config = configOf(env);
-  const url = URL.canParse(asked) ? new URL(asked) : null;
+  const url = typeof asked === "string" && asked.length <= 4096 && URL.canParse(asked)
+    ? new URL(asked)
+    : null;
   if (!url || url.origin !== issuerOf(env) || url.pathname !== AUTHORIZE_ENDPOINT)
     return { refused: "`request` is this mind's own authorization endpoint with its query" };
   if (identityResourceOf(config, url.searchParams.get("resource")))
@@ -396,6 +409,17 @@ export async function installerApproves(
     return { refused: "only another mind asks for this scope: the client id is the address of its own document" };
   const authRequest = { ...parsed, scope };
   const client = await helpers.lookupClient(authRequest.clientId);
+  return { url, authRequest, mindScope, clientMind, client };
+}
+
+export async function installerApproves(
+  env: Env,
+  asked: string,
+  installer: string,
+): Promise<{ redirectTo: string } | { refused: string }> {
+  const parsed = await parseMindAuthRequest(env, asked);
+  if ("refused" in parsed) return parsed;
+  const { authRequest, mindScope, clientMind, client } = parsed;
   const { redirectTo } = await complete(
     env,
     { userId: INSTALLER_USER, email: "", installer },
@@ -411,6 +435,81 @@ export async function installerApproves(
     hostname: clientMind.hostname,
   });
   return { redirectTo };
+}
+
+export async function approveMeld(env: Env, asked: string): Promise<void> {
+  const parsed = await parseMindAuthRequest(env, asked);
+  if ("refused" in parsed) throw new Error(parsed.refused);
+  const { url, authRequest, mindScope, clientMind, client } = parsed;
+  const expectedResource = mindApiUrlOf(configOf(env).controlPlaneHostname);
+  if (
+    mindScope !== "meld" ||
+    authRequest.scope.length !== 1 ||
+    authRequest.scope[0] !== MELD_SCOPE ||
+    url.searchParams.getAll("scope").length !== 1
+  )
+    throw new Error("only canonical meld scope is allowed");
+  if (
+    authRequest.resource !== expectedResource ||
+    url.searchParams.getAll("resource").length !== 1
+  )
+    throw new Error("only canonical meld API resource is allowed");
+  if (!authRequest.state) throw new Error("state is required");
+  const callbackUrl = `https://${clientMind.hostname}${SECRET_OAUTH_CALLBACK_PATH}`;
+  if (
+    authRequest.redirectUri !== callbackUrl ||
+    !client ||
+    client.clientId !== authRequest.clientId ||
+    client.tokenEndpointAuthMethod !== "none" ||
+    !client.redirectUris.includes(callbackUrl)
+  )
+    throw new Error("redirect_uri and client metadata must match verified peer mind");
+  const mind = { id: clientMind.mind, hostname: clientMind.hostname, userId: clientMind.mind };
+  const user = await userOf(env.DB, `${MIND_KEY_PREFIX}${mind.id}:${mind.userId}`);
+  const signedIn: SignedIn = {
+    userId: user.id,
+    email: user.email,
+    method: "mind",
+    name: mindPersonName(clientMind.hostname),
+    mind,
+  };
+  const { redirectTo, grantId } = await complete(env, signedIn, authRequest, null, client);
+  const redirectUrl = new URL(redirectTo);
+  const code = redirectUrl.searchParams.get("code");
+  const state = redirectUrl.searchParams.get("state");
+  const revoke = () => oauthHelpers(env, null).revokeGrant(grantId, signedIn.userId).catch(() => {});
+  if (
+    !code ||
+    state !== authRequest.state ||
+    `${redirectUrl.origin}${redirectUrl.pathname}` !== callbackUrl
+  ) {
+    await revoke();
+    throw new Error("meld authorization code was not issued for verified callback");
+  }
+  let response: Response;
+  try {
+    response = await fetch(callbackUrl, {
+      method: "POST",
+      redirect: "error",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code, state }),
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch {
+    await revoke();
+    throw new Error(`meld callback delivery failed for ${clientMind.hostname}`);
+  }
+  await response.body?.cancel().catch(() => {});
+  if (!response.ok) {
+    await revoke();
+    throw new Error(`meld callback refused for ${clientMind.hostname} (${response.status})`);
+  }
+  console.info({
+    event: "auth.meld-granted",
+    by: "mind",
+    mind: clientMind.mind,
+    hostname: clientMind.hostname,
+  });
 }
 
 async function mindPersonAt(

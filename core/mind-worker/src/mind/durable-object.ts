@@ -301,6 +301,15 @@ export class MindFacet extends StreamProcessorDurableObject<
     return (await this.snapshot()).state.creation;
   }
 
+  async uiReady(): Promise<boolean> {
+    await this.catchUpFromLog();
+    const { repos, published } = (await this.snapshot()).state;
+    if (!repos["/repos/ui"] && !/^[0-9a-f]{40}$/.test(published?.commits["/repos/ui"] ?? "")) return true;
+    // The ESM publisher advances this pointer only after publishing the bundle.
+    using itx = this.getItx();
+    return /^[0-9a-f]{40}$/.test((await itx.invoke(["itx","builtins","kv",["get","esm/ui@main"]]) as string | null) ?? "");
+  }
+
   async commitLanded(told: unknown): Promise<{ asked: boolean }> {
     const { path, commitOid, key } = v.parse(CommitLanded, told);
     await this.catchUpFromLog();

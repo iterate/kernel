@@ -1,5 +1,6 @@
 import * as v from "valibot";
 import { simpleMindIdOf } from "iterate/simple-identity";
+import { InstallerGrant } from "iterate/mind-config";
 import { MindConfig, namesOf } from "./config.ts";
 
 export function stageNameOf(domain: string) {
@@ -7,8 +8,20 @@ export function stageNameOf(domain: string) {
   return (/^[a-z]/.test(name) ? name : "z" + name).slice(0, 32).replace(/-+$/, "");
 }
 
-export async function newMind({ domain, accountId, owner, kernelRef, devMind }: {
+export function parseInstallerEnv(raw: string | undefined): InstallerGrant | undefined {
+  if (!raw?.trim()) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw Error("Invalid ITERATE_INSTALLER JSON");
+  }
+  return v.parse(InstallerGrant, parsed);
+}
+
+export async function newMind({ domain, accountId, owner, kernelRef, devMind, installer }: {
   domain: string; accountId: string; owner: string; kernelRef?: string; devMind?: boolean;
+  installer?: InstallerGrant;
 }): Promise<MindConfig> {
   domain = domain.trim().toLowerCase();
   const controlPlaneHostname = "iterate." + domain;
@@ -16,7 +29,7 @@ export async function newMind({ domain, accountId, owner, kernelRef, devMind }: 
     ...(kernelRef ? [{ path: "/repos/kernel", origin: "https://git.iterate.com/repos/kernel", ref: kernelRef }] : [])];
   return v.parse(MindConfig, {
     mindId: await simpleMindIdOf(controlPlaneHostname), identity: "simple", controlPlaneHostname,
-    ownerEmails: [owner], ...(devMind && { devMind: true }),
+    ownerEmails: [owner], ...(devMind && { devMind: true }), ...(installer && { installer }),
     topology: "full-cloudflare", repos, entry: { repo: "/repos/config", module: "worker.ts" },
     alchemy: { stageName: stageNameOf(domain) }, cloudflare: { accountId, zones: [domain] },
   });

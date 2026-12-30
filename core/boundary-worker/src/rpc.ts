@@ -160,6 +160,10 @@ export class Door extends WorkerEntrypoint<Env, DoorProps> implements DoorServic
     return this.env.SECRETS.cloud(origin);
   }
 
+  approveMeld(request: string) {
+    return this.env.AUTH.approveMeld(request);
+  }
+
   async refreshGrants(after?: string) {
     return this.env.SECRETS.refreshGrants(after);
   }

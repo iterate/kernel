@@ -387,6 +387,7 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
               cloudflareAccessAudienceTag,
               // absent on any other mind: JSON leaves it out, so its variable is as it was
               devMind: config.devMind,
+              installer: config.installer,
             }),
           ),
         ),
@@ -470,8 +471,9 @@ export const mindStack = (config: MindConfig, options: { telemetryMode?: Telemet
         ITERATE: JSON.stringify(sharedConfigOf(config)),
         // This deploy's whole config, which no Worker reads: redeploying the stack reads it back
         // from the boundary Worker's settings so fields no Worker holds, such as the sandboxes'
-        // image, stay at the next deploy.
-        DEPLOY_CONFIG: JSON.stringify(config),
+        // image, stay at the next deploy. The fresh-bootstrap installer grant is auth-only and
+        // omitted so it never persists into redeploys.
+        DEPLOY_CONFIG: JSON.stringify({ ...config, installer: undefined }),
         AUTH: Cloudflare.WorkerEntrypoint(auth, { entrypoint: "Auth" }),
         SECRETS: Cloudflare.WorkerEntrypoint(secrets, { entrypoint: "Secrets" }),
         SECRET_USE: Cloudflare.WorkerEntrypoint(secrets, { entrypoint: "SecretUse" }),

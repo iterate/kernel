@@ -21,6 +21,17 @@ export const OwnerEmailPattern = v.pipe(v.string(), v.regex(
 
 export const domainOfOwnerEmailPattern = (pattern: string) => pattern.slice(2);
 
+export const InstallerGrant = v.pipe(
+  v.strictObject({
+    hash: v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/)),
+    run: v.pipe(v.string(), v.regex(/^[0-9a-f]{12}$/)),
+    madeAt: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
+    expiresAt: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
+  }),
+  v.check(({ madeAt, expiresAt }) => expiresAt > madeAt && expiresAt - madeAt <= 7_200_000),
+);
+export type InstallerGrant = v.InferOutput<typeof InstallerGrant>;
+
 const fields = {
     mindId: v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/, "a mind id: 64 lowercase hex characters")),
     controlPlaneHostname: Hostname,

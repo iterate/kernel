@@ -1,6 +1,7 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { isMindId } from "iterate/signed";
 import type { AuthService } from "iterate/workers";
+import { approveMeld } from "./authorize.ts";
 import { isBlocked } from "./blocked.ts";
 import { personSessionOf } from "./cookies.ts";
 import { type Env, issuerOf } from "./env.ts";
@@ -85,6 +86,10 @@ export class Auth extends WorkerEntrypoint<Env> implements AuthService {
 
   async proposeStatement(input: Parameters<AuthService["proposeStatement"]>[0]) {
     return proposeStatement(this.env, input);
+  }
+
+  async approveMeld(request: string): Promise<void> {
+    await approveMeld(this.env, request);
   }
 }
 

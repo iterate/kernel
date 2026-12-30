@@ -2,10 +2,11 @@
 import { writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { cloudflareToken } from "./cf.ts";
-import { newMind, assertFreshZone, type Cloudflare } from "./new-mind.ts";
+import { newMind, assertFreshZone, parseInstallerEnv, type Cloudflare } from "./new-mind.ts";
 
 const domain = process.env.DOMAIN?.trim().toLowerCase();
 if (!domain || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain)) throw Error("Set DOMAIN to an unused Cloudflare zone");
+const installer = parseInstallerEnv(process.env.ITERATE_INSTALLER);
 const token = await cloudflareToken();
 const cf: Cloudflare = async (method, path, body) => {
   const res = await fetch("https://api.cloudflare.com/client/v4" + path, {
@@ -26,7 +27,7 @@ const testOwner = process.env.SIGNUP_TEST_OWNER;
 const owner = user?.email || testOwner;
 if (!owner) throw Error("Sign in to Cloudflare as the future owner");
 const config = await newMind({
-  domain, accountId, owner, devMind: !user?.email && !!testOwner,
+  domain, accountId, owner, devMind: !user?.email && !!testOwner, installer,
   kernelRef: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
 });
 const stage = config.alchemy.stageName;

@@ -352,6 +352,7 @@ export type SecretOAuthOptions = {
   };
   anyoneWithLink?: boolean;
   straightToProvider?: boolean;
+  programmatic?: boolean;
 } & SecretUses;
 
 export type R2ObjectRecord = {
@@ -1023,6 +1024,7 @@ export interface IterateContextApi {
         proxy?: SecretProxy;
       } & SecretUses,
     ): Promise<{ path: string }>;
+    approveMeld(authorizationUrl: string): Promise<void>;
     beginOAuth(
       path: string,
       options: SecretOAuthOptions,

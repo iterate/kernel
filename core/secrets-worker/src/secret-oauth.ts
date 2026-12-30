@@ -3,6 +3,7 @@ import * as v from "valibot";
 import type { ClientAuth } from "iterate/api";
 import { codedError } from "iterate/lib";
 import { base64url } from "iterate/signed";
+import { meldOAuthOptions } from "iterate/simple-identity";
 import type { CloudClient } from "./cloud-client.ts";
 import {
   clientAuthOf,
@@ -36,6 +37,7 @@ export type NormalizedSecretOAuthOptions = {
   use: SecretUse;
   anyoneWithLink: boolean;
   straightToProvider?: true;
+  programmatic?: true;
   cloud?: {
     name: string;
     origin: string;
@@ -111,6 +113,7 @@ export function normalizeSecretOAuth(
   given: unknown,
   nextOrigins: readonly string[] = [],
   cloud: (CloudClient & { origin: string }) | null = null,
+  meld?: { path: string; from: { controlPlaneHostname: string; identity?: "simple" } },
 ): NormalizedSecretOAuthOptions {
   if (!isRecord(given)) throw new Error("secrets.beginOAuth: options is an object");
   const install = given.install === true;
@@ -190,7 +193,7 @@ export function normalizeSecretOAuth(
       "INVALID_INPUT",
       "secrets.beginOAuth: clientId is the client ID itself, never a getSecret placeholder: it is no secret, and it goes into the authorize URL",
     );
-  return {
+  const normalized: NormalizedSecretOAuthOptions = {
     authorizationEndpoint: authorizationEndpoint.href,
     tokenEndpoint: tokenEndpoint.href,
     clientId: String(options.clientId),
@@ -207,6 +210,7 @@ export function normalizeSecretOAuth(
     use: secretUseOf(options, urls),
     anyoneWithLink: options.anyoneWithLink === true,
     ...(options.straightToProvider === true && { straightToProvider: true }),
+    ...(options.programmatic === true && { programmatic: true }),
     ...(cloud && {
       cloud: {
         name: cloud.name,
@@ -218,6 +222,22 @@ export function normalizeSecretOAuth(
       },
     }),
   };
+  if (normalized.programmatic) assertProgrammaticMeldOAuth(normalized, meld);
+  return normalized;
+}
+
+function assertProgrammaticMeldOAuth(
+  options: NormalizedSecretOAuthOptions,
+  meld?: { path: string; from: { controlPlaneHostname: string; identity?: "simple" } },
+) {
+  const peer = meld?.path.match(/^\/secrets\/meld\.(.+)$/)?.[1];
+  if (!meld || !peer || options.cloud || options.anyoneWithLink)
+    throw codedError("INVALID_INPUT", "Programmatic OAuth requires a private meld grant");
+  const { options: expected } = meldOAuthOptions({ to: peer, from: meld.from });
+  const keys = ["authorizationEndpoint", "tokenEndpoint", "clientId", "clientAuth", "scope"] as const;
+  if (keys.some(k => options[k] !== expected[k]) || options.clientSecret ||
+      Object.keys(options.extra).length !== 1 || options.extra.resource !== expected.extra.resource)
+    throw codedError("INVALID_INPUT", "Expected the peer's meld endpoints, client and resource");
 }
 
 const AccountLookupInput = v.object({
