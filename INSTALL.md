@@ -26,7 +26,13 @@ Run in Bash from a private directory. This part needs no sign-in. Keep the check
 
 ```bash
 set -euo pipefail
-if [ ! -d kernel/.git ]; then git clone --depth 1 https://git.iterate.com/repos/kernel; fi
+if [ ! -e kernel/.git ]; then git clone --depth 1 https://git.iterate.com/repos/kernel; fi
+if [[ -n ${KERNEL_SHA:-} ]]; then
+  [[ $KERNEL_SHA =~ ^[0-9a-f]{40}$ ]]
+  test -z "$(git -C kernel status --porcelain)"
+  git -C kernel cat-file -e "$KERNEL_SHA^{commit}" 2>/dev/null || git -C kernel fetch origin "$KERNEL_SHA"
+  git -C kernel checkout --detach "$KERNEL_SHA"
+fi
 (cd kernel && pnpm install --frozen-lockfile --prefer-offline && pnpm build)
 ```
 

@@ -1,34 +1,46 @@
 # Maintain an existing mind
 
-Use Git for apps and config. For kernel, infrastructure or offline work, see [Cloudflare](#work-from-cloudflare).
+Use target access and public Git from a computer or another mind. For kernel, infrastructure or offline work, see [Cloudflare](#work-from-cloudflare).
 
 ## Update apps and config
 
 Test local edits and push to the target repo’s `main`. After an external push, call `await itx.repos.get(path).announceTip()` on the target. Compare its SHA with the push and check the running feature.
 
-For an upgrade, use the same upstream `main` commits as a [fresh install](INSTALL.md). Include the target’s installed shared apps in `optional`. Keep private repos and data local. Run this on the upstream mind and review the returned map.
+From a new private directory, pin the public template, its dependencies and the kernel once. Add only approved, installed public apps to the example’s empty list. Keep private apps local. Resume with the same `commits.json`.
 
-```js
-const optional = [] // e.g. ["/repos/calendar-app", "/repos/calls"]
-const repos = itx.cd("/").repos
-const template = repos.get("/repos/config-template")
-const commitOid = await template.tip()
-const { dependencies } = JSON.parse(await template.readFile("package.json", { commitOid }))
-const shared = Object.keys(dependencies).filter(k => k.startsWith("@repos/")).map(k => k.replace("@", "/"))
-const paths = new Set(["/repos/kernel", ...shared, ...optional])
-const tips = await Promise.all([...paths].map(async path => [path, await repos.get(path).tip()]))
-return Object.fromEntries([...tips, ["/repos/config-template", commitOid]])
+```bash
+set -euo pipefail
+git clone --depth 1 -b main https://git.iterate.com/repos/config-template
+node --input-type=module <<'JS'
+import {execFileSync} from "node:child_process"
+import {writeFileSync} from "node:fs"
+import pkg from "./config-template/package.json" with {type:"json"}
+const git = (...args) => execFileSync("git", args, {encoding:"utf8"}).trim()
+const optional = [] // e.g. ["calendar-app"]
+const shared = Object.keys(pkg.dependencies).filter(k => k.startsWith("@repos/")).map(k => k.slice("@repos/".length))
+const commits = {"/repos/config-template": git("-C", "config-template", "rev-parse", "HEAD")}
+for (const name of ["kernel", ...shared, ...optional]) {
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(name) || name === "config-template") throw Error(name)
+  const path = "/repos/" + name
+  const [sha] = git("ls-remote", "--exit-code", "https://git.iterate.com" + path, "refs/heads/main").split("\t")
+  if (!/^[a-f0-9]{40}$/.test(sha)) throw Error(path)
+  commits[path] = sha
+}
+writeFileSync("commits.json", JSON.stringify(commits, null, 2), {flag:"wx"})
+JS
 ```
 
-Deploy the pinned kernel first if it changed. On every redeploy rebase private config on the pinned template. Move common fixes upstream. If a fork is essential, document why in `forks` keyed by repo path and rebase it on its pin. Preserve private history and mirrors.
+Review `commits.json`. Deploy the exact pinned `/repos/kernel` SHA first if it changed. Rebase private `/repos/config` onto the pinned template commit (keeping private history and mirrors, never pushing private config upstream). Move common fixes upstream. If a fork is essential, document why in `forks` keyed by repo path and rebase it on its pin.
 
-On the target run `await itx.repos.updateFromOrigins(r => itx.fetch(r), { commits, template, forks, check: true })`. For a private config mirror, set `template` to the upstream template’s HTTPS Git URL. Omit unused options. Check `refused` and each repo result. Apply the same map without `check`. If interrupted, fix the failure and resume with those pins.
+On the target run `await itx.repos.updateFromOrigins(r => itx.fetch(r), { commits, template, forks, check: true })`. For a private config mirror, set `template` to `https://git.iterate.com/repos/config-template`. Omit unused options. Check `refused`, `kernel` and every repo result. Apply the same map without `check`. If interrupted, fix the failure and rerun apply with those same pins so unchanged repos also settle any pending commit events.
 
 Verify exact shared commits, ancestry for local changes, the published workers, the served UI and a reply in an existing chat.
 
 ## Work from Cloudflare
 
-Coordinate with other operators and use a private directory on a computer or sandbox. Follow [Setup](INSTALL.md#setup) and run `cf auth login` unless already authenticated. Set `export DOMAIN=example.com` to an existing zone. Export `CLOUDFLARE_ACCOUNT_ID` and `EXPECTED_STAGE` when known. For production rollouts of current main set both and `export PRODUCTION=1`. Use kernel `main` with dependencies installed as in [Build](INSTALL.md#build). Start each section beside `kernel/`.
+Coordinate with other operators and use a private directory on a computer or sandbox. Follow [Setup](INSTALL.md#setup) and run `cf auth login` unless already authorized. Set `export DOMAIN=example.com` to an existing zone. Export `CLOUDFLARE_ACCOUNT_ID` and `EXPECTED_STAGE` when known. For production rollouts set both and `export PRODUCTION=1`. Start each section beside `kernel/`.
+
+Export the reviewed `KERNEL_SHA` (the value of `/repos/kernel` in `commits.json` for upgrades) and follow [Build](INSTALL.md#build). Keep the same checkout and Alchemy state for the whole operation.
 
 Read the stack config from its boundary Worker. If routing is broken, read the known boundary Worker’s settings directly in the verified account and check its stage and zones. If the binding is missing, use the last good deployment or a backup.
 
@@ -63,10 +75,11 @@ Use [Cloudflare Artifacts](https://developers.cloudflare.com/artifacts/guides/au
 
 ### Upgrade the kernel or change infrastructure
 
-Use a clean checkout of the intended commit. Run [Build](INSTALL.md#build) after your last edit. Keep the same Alchemy state. For revisions without `ITERATE_USE_CF`, check their authentication instructions first. Run these two blocks in the same Bash session.
+Run this block from beside `kernel/` with `APPROVED` unset. Review the SHA, target, migrations, access changes and deletions. Back up and get owner approval before destructive changes. Never destroy a stack to repair it. To apply, repeat the block with `APPROVED` set to the exact value printed by the successful plan. Plan again if the live stack or inputs change.
 
 ```bash
 set -euo pipefail
+(
 cd kernel/core/alchemy
 unset ITERATE_TEST_LOCAL_STATE
 export ITERATE_USE_CF=1 ITERATE_MIND_CONFIG="$PWD/../../../existing-mind.json"
@@ -81,27 +94,19 @@ if (!m.cloudflare.zones.includes(DOMAIN) ||
 console.log(m.alchemy.stageName)
 JS
 )
-inputs() {
-  if [[ ${PRODUCTION:-} == 1 ]]; then
-    test "$(git rev-parse HEAD)" = "$(git ls-remote https://git.iterate.com/repos/kernel refs/heads/main | cut -f1)" || return 1
-  fi
-  git rev-parse HEAD
-  git hash-object "$ITERATE_MIND_CONFIG"
-}
 test -z "$(git status --porcelain)"
-planned=$(inputs)
-echo "$planned"
-pnpm exec alchemy plan alchemy.run.ts --stage "$stage"
-```
-
-Review the SHA, target, migrations, access changes and deletions, including old telemetry storage. Back up and get owner approval before destructive changes. Never destroy a stack to repair it. If the checkout, config or live stack changes, plan again.
-
-```bash
-test -z "$(git status --porcelain)"
-current=$(inputs)
-test "$planned" = "$current"
-unset planned
-pnpm exec alchemy deploy alchemy.run.ts --stage "$stage" --yes
+sha=$(git rev-parse HEAD)
+test "$sha" = "$KERNEL_SHA"
+config=$(git hash-object "$ITERATE_MIND_CONFIG")
+inputs="$sha:$stage:$config:$(pwd -P)"
+if [[ -z ${APPROVED:-} ]]; then
+  pnpm exec alchemy plan alchemy.run.ts --stage "$stage"
+  echo "APPROVED=$inputs"
+else
+  test "$APPROVED" = "$inputs"
+  pnpm exec alchemy deploy alchemy.run.ts --stage "$stage" --yes
+fi
+)
 ```
 
 Verify the live kernel commit, [readiness](INSTALL.md#check-readiness) on the actual control plane hostname, unchanged identity and owners, sign-in and an agent reply. Test the intended change.
