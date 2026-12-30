@@ -1,5 +1,7 @@
 # Install Iterate
 
+For an existing mind, [repair or upgrade it in place](RECOVER.md).
+
 Use an unused active Cloudflare zone with Workers Paid and R2. Iterate manages the whole zone, including email. Use an owner address outside it.
 
 ## Setup

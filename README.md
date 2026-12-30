@@ -29,7 +29,7 @@ The platform behind [iterate](https://iterate.com). A **mind** is one deployment
 ## Deploy a mind
 
 - Fresh install: [INSTALL.md](INSTALL.md) (or the wizard at [cloud.iterate.com](https://cloud.iterate.com)).
-- Redeploy an existing stack with Alchemy: [core/alchemy/README.md](core/alchemy/README.md).
+- [Repair or upgrade a mind](RECOVER.md) with Cloudflare access. See [Alchemy](core/alchemy/README.md) for stack details.
 
 ## Read the code in this order
 
