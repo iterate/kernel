@@ -48,6 +48,25 @@ function makeItx(invoke: (expr: ItxExpression) => Promise<unknown>): ItxEntrypoi
   } as unknown as ItxEntrypointScope & Disposable;
 }
 
+test.each(["/repos/stdlib", "/repos/config"])("birth waits for all imports when %s arrives first", first => {
+  const processor = new MindProcessor(vi.fn(), vi.fn());
+  const state = emptyState();
+  state.published = { commits: { "/repos/config": "bootstrap:1", "/repos/stdlib": "bootstrap:1" } };
+  const landed = (state: MindState, path: string, offset: number) => processor.reduce({
+    state,
+    event: {
+      type: "events.iterate.com/mind/publication-requested", offset,
+      payload: { path, commitOid: path === "/repos/config" ? ENTRY_SHA : STDLIB_SHA },
+    } as never,
+  })!;
+  const partial = landed(state, first, 2);
+  expect(partial.unpublishedCommits).toHaveLength(0);
+  expect(partial.repoTips[first]?.offset).toBe(2);
+  const last = first === "/repos/config" ? "/repos/stdlib" : "/repos/config";
+  const ready = landed(partial, last, 3);
+  expect(ready.unpublishedCommits.map(c => c.path)).toEqual([last]);
+});
+
 test.each([false, true])("birth uses one origin lookup and waits for all pulls (resume=%s)", async (resume) => {
   const state = emptyState();
   const initial = { commits: { "/repos/config": "bootstrap:1", "/repos/stdlib": "bootstrap:2" } };

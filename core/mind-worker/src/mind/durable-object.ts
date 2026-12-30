@@ -313,9 +313,14 @@ export class MindFacet extends StreamProcessorDurableObject<
     await this.catchUpFromLog();
     const { repos, published } = (await this.snapshot()).state;
     if (!repos["/repos/ui"] && !/^[0-9a-f]{40}$/.test(published?.commits["/repos/ui"] ?? "")) return true;
-    // The ESM publisher advances this pointer only after publishing the bundle.
+    // ESM writes this pointer last. Reading a missing value can cache the miss
+    // through the first page load, so check for the key before reading it.
     using itx = this.getItx();
-    return /^[0-9a-f]{40}$/.test((await itx.invoke(["itx","builtins","kv",["get","esm/ui@main"]]) as string | null) ?? "");
+    const key = "esm/ui@main";
+    const { keys } = await itx.invoke(["itx", "builtins", "kv", ["list", key]]) as { keys: string[] };
+    if (!keys.includes(key)) return false;
+    const commit = await itx.invoke(["itx", "builtins", "kv", ["get", key]]);
+    return typeof commit === "string" && /^[0-9a-f]{40}$/.test(commit);
   }
 
   async commitLanded(told: unknown): Promise<{ asked: boolean }> {

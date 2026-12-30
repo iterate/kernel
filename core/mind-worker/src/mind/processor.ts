@@ -171,7 +171,12 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
         const asks =
           event.type === "events.iterate.com/mind/publication-requested" ||
           asksForPublication(state, path);
-        if (!asks) return { ...state, repoTips };
+        // The initial imports arrive independently. Only the last one can
+        // publish a complete replacement for the bootstrap tree.
+        const imports = state.published?.commits;
+        if (!asks || (state.creation?.status === "requested" && imports &&
+          isBootstrapCommits(imports) && Object.keys(imports).some(repo => !repoTips[repo])))
+          return { ...state, repoTips };
         return {
           ...state,
           repoTips,
