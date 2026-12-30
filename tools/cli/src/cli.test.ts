@@ -2,8 +2,8 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
-import { type Cloudflare, cloudflareToken } from "../../../core/alchemy/src/cf.ts";
-import { newTicket, recoveryStatements, zoneForRecovery } from "./recover.ts";
+import { cloudflareToken } from "../../../core/alchemy/src/cf.ts";
+import { newTicket, recoveryStatements } from "./recover.ts";
 
 test("the CLI keeps positional arguments when converting schemas and omits removed deploy/cloudflare/installer commands", () => {
   const bin = fileURLToPath(new URL("../bin/iterate.js", import.meta.url));
@@ -27,32 +27,6 @@ test("cloudflareToken prefers CLOUDFLARE_API_TOKEN", async () => {
     if (before === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
     else process.env.CLOUDFLARE_API_TOKEN = before;
   }
-});
-
-test("zoneForRecovery enforces single domain/account match", async () => {
-  const cf =
-    (result: unknown): Cloudflare =>
-    async (_method, path) => ({
-      status: 200,
-      result,
-      total: Array.isArray(result) ? result.length : 0,
-      error: path,
-    });
-
-  await expect(zoneForRecovery(cf([]), "example.com")).rejects.toThrow("0 domains named example.com");
-  await expect(zoneForRecovery(cf([]), "example.com", "acc-1")).rejects.toThrow("in account acc-1");
-  await expect(
-    zoneForRecovery(
-      cf([
-        { id: "z1", account: { id: "a1" } },
-        { id: "z2", account: { id: "a2" } },
-      ]),
-      "example.com",
-    ),
-  ).rejects.toThrow("pass --account <id>");
-  expect(
-    await zoneForRecovery(cf([{ id: "z1", account: { id: "a1" } }]), "example.com", "a1"),
-  ).toEqual({ id: "z1", account: { id: "a1" } });
 });
 
 test("recover statements hash secrets and set 24h expiry", () => {

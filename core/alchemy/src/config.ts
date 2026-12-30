@@ -164,9 +164,7 @@ export const namesOf = ({ alchemy }: { alchemy: { stageName: string } }) => {
     boundary: `${prefix}-boundary`,
     cloudflareEvents: `${prefix}-events`,
     telemetry: `${prefix}-telemetry`,
-    telemetryBucket: `${prefix}-telemetry`,
-    // Analytics Engine and Pipelines take no `-` in a name
+    // Analytics Engine takes no `-` in a name
     telemetryMetrics: `${prefix.replaceAll("-", "_")}_metrics`,
-    telemetryTables: `${prefix.replaceAll("-", "_")}_telemetry`,
   };
 };

@@ -29,9 +29,11 @@ export const CLIENT_REGISTRATION_ENDPOINT = "/oauth2/register";
 export const USERINFO_ENDPOINT = "/oauth2/userinfo";
 
 const OAuthScope = v.picklist(["iterate", "identity"]);
-const MIND_SCOPES = [MELD_SCOPE, MIND_SIGN_IN_SCOPE];
+export const TEMPORARY_SCOPE = "iterate:temporary";
+const MIND_SCOPES = [MELD_SCOPE, MIND_SIGN_IN_SCOPE, TEMPORARY_SCOPE];
 
 export function grantedScopes(requested: readonly string[], hostResource: boolean): string[] | null {
+  if (requested.includes(TEMPORARY_SCOPE) && requested.length !== 1) return null;
   if (!hostResource && requested.length === 1 && MIND_SCOPES.includes(requested[0]!))
     return [requested[0]!];
   const scope = hostResource ? "identity" : "iterate";
@@ -448,7 +450,7 @@ export function grantLifetimeOf(
   // KV's shortest expiry, below which the library refuses a lifetime.
   if (remaining < 60) return "deadline_passed";
   if (exchange.refresh) return "let_in_no_refresh";
-  return { accessTokenTTL: remaining, refreshTokenTTL: remaining };
+  return { accessTokenTTL: remaining, refreshTokenTTL: 0 };
 }
 
 export async function tokenEndpointResponse(env: Env, request: Request, ctx: ExecutionContext) {

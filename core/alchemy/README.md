@@ -16,7 +16,7 @@ This reference covers the stack configuration and direct Alchemy commands.
 - Every resource of the account is named `iterate-<alchemy.stageName>-…` (`namesOf` in
   `src/config.ts`), but the Access application: it is named by the control plane's hostname,
   because Cloudflare's code page shows its name to the owner ("Log in to iterate.example.com").
-- The stack's state, with the generated keys, the telemetry API token's value and the secrets of
+- The stack's state, with the generated keys and the secrets of
   the SFU app and the TURN key, is in the Worker `iterate-<alchemy.stageName>-state` of the same account.
 - No OAuth client. A member connects the mind to its own account through Cloudflare's MCP
   server, for which the mind is its own client. A stack
@@ -160,10 +160,10 @@ pnpm run destroy --stage <alchemy.stageName>   # --yes with nobody at the termin
 - An Alchemy login (`pnpm exec alchemy login`) or `CLOUDFLARE_API_TOKEN` must hold write
   permissions for the stack's Cloudflare resources (Workers, D1, R2, KV, DNS, Access, Email,
   Artifacts, Containers, Calls).
-- `alchemy.run.ts` sets `telemetryMode` to `off` for every stack. Cloudflare Analytics SQL
-  and metrics remain available through the binding. Upgrading an older stack can remove its
-  telemetry bucket, pipelines, tables and tokens. Review the plan and preserve any needed data
-  before applying. The legacy providers remain registered to handle those deletions.
+- Telemetry uses Cloudflare Analytics SQL and metrics through their bindings (no R2 telemetry
+  bucket, pipelines, tables or tokens). Upgrading an older stack can remove its legacy telemetry
+  bucket, pipelines, tables and tokens. Review the plan and preserve any needed data before
+  applying. The legacy providers remain registered to handle those deletions.
 - The deploy makes a Realtime SFU app and a TURN key (`src/realtime.ts`), which need the
   permission to make Realtime (Calls) resources: "Calls Write" (`calls.write`), which the deploy
   asks for, or "Realtime" or "Realtime Admin". A credential without it is no failure either: the deploy makes neither,

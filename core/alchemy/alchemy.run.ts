@@ -58,9 +58,7 @@ export default Alchemy.Stack(
     ],
   },
   // the check again: a deploy runs the program, and none may take the placeholder stage.
-  // Every mind — legacy and newly onboarded alike — runs with telemetryMode: "off" (zero-token
-  // Cloudflare Analytics SQL binding + metrics; no R2 Iceberg tables or catalog tokens).
-  // The legacy telemetry providers stay registered above for one deploy cycle so Alchemy cleanly
-  // tears down existing Iceberg state rows on legacy stacks.
-  refuseAnotherStageOrAccount.pipe(Effect.andThen(mindStack(config, { telemetryMode: "off" }))),
+  // Legacy telemetry providers stay registered above so Alchemy cleanly tears down existing
+  // Iceberg and token state rows on older stacks.
+  refuseAnotherStageOrAccount.pipe(Effect.andThen(mindStack(config))),
 );

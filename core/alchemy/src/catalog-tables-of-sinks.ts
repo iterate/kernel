@@ -1,13 +1,8 @@
-// catalog-tables-of-sinks.ts — THE TABLES THAT THE STACK'S SINKS WRITE, AS A RESOURCE. A catalog
-// sink makes its own Iceberg table, and Cloudflare makes no sink for a table that exists
-// ("writing to existing Catalog tables is not yet supported"). R2 keeps a catalog's tables when
-// the catalog is turned off and when its bucket is deleted, and gives them back to a new bucket
-// of the same name. So without this resource a destroyed stage cannot deploy again.
-//
-// This resource makes nothing. The sinks take their tables' namespace from it, so a destroy
-// deletes the pipelines and the sinks first, then drops the tables here, and then turns the
-// catalog off. Alchemy's own `Cloudflare.Basin.Table` cannot stand in: it makes the table, which
-// a sink then refuses (2.0.0-beta.85 and beta.87).
+// catalog-tables-of-sinks.ts — THE TABLES THAT AN OLDER STACK'S SINKS WROTE, AS A RESOURCE THAT A
+// DEPLOY ONLY DELETES. A catalog sink made its own Iceberg table, and R2 keeps a catalog's tables
+// when the catalog is turned off and when its bucket is deleted. The stack no longer declares this
+// resource: this provider stays so upgrading or destroying an older stack deletes its pipelines
+// and sinks first, drops these tables here, and then turns the catalog off.
 import type * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
@@ -17,7 +12,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Redacted from "effect/Redacted";
 import * as v from "valibot";
 
-export type CatalogTablesOfSinks = Resource<
+type CatalogTablesOfSinks = Resource<
   "Iterate.CatalogTablesOfSinks",
   {
     /** The data catalog's Iceberg address and its id (`Cloudflare.R2.DataCatalog`'s outputs). */
@@ -33,14 +28,16 @@ export type CatalogTablesOfSinks = Resource<
   never,
   Cloudflare.Providers
 >;
-export const CatalogTablesOfSinks = Resource<CatalogTablesOfSinks>("Iterate.CatalogTablesOfSinks");
+const CatalogTablesOfSinks = Resource<CatalogTablesOfSinks>("Iterate.CatalogTablesOfSinks");
 
 /** The Iceberg REST catalog's list of a namespace's tables. */
 const TablesOfNamespace = v.object({ identifiers: v.array(v.object({ name: v.string() })) });
 
 export const CatalogTablesOfSinksProvider = () =>
   Provider.succeed(CatalogTablesOfSinks, {
-    reconcile: ({ news }) => Effect.succeed({ namespace: news.namespace }),
+    // no program declares the resource: only a row of an earlier deploy can reach this provider
+    reconcile: () =>
+      Effect.die("Iterate.CatalogTablesOfSinks is retired: the stack declares no telemetry tables"),
     delete: Effect.fn(function* ({ olds }) {
       const http = yield* HttpClient.HttpClient;
       const namespace = `${olds.catalogUri}/v1/${olds.catalogId}/namespaces/${olds.namespace}`;

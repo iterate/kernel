@@ -1,6 +1,7 @@
 // RFC 9700 §4.7.1: the state is bound to the browser that opened the start page, by a cookie, so no
 // link the mind writes skips the page and a start learned from one attempt completes no other.
 import { cookieValueOf } from "iterate/lib";
+import { SECRET_OAUTH_CALLBACK_PATH } from "iterate/secret-placeholder";
 import { base64url } from "iterate/signed";
 import { factsTable } from "iterate/standalone-page";
 import { admitted, callbackPage, escaped, plainPage, useLines } from "./callback-page.ts";
@@ -36,6 +37,7 @@ export type StartTarget = {
   use: Parameters<typeof useLines>[0];
   anyoneWithLink: boolean;
   straightToProvider?: true;
+  loopbackRedirectUri?: string;
   returnTo?: string;
   beginAt?: string;
 };
@@ -58,9 +60,26 @@ export async function secretOAuthStart(
   const began = !!given && (await startedHere(request, given, path, nonce));
   const start = began ? given : base64url(crypto.getRandomValues(new Uint8Array(16)));
   const bound = `${await startCookieNameOf(start, path, nonce)}=${start}; ${cookieAttributes}; Max-Age=3600`;
+  const to = new URL(target.authorizationUrl);
+  const state = parseSecretOAuthState(to.searchParams.get("state"));
+  if (!state) return callbackPage(request, 400, "This link is not one the platform issued.");
+  const own = stateOf({ ...state, start });
+  to.searchParams.set(
+    "state",
+    target.returnTo ? `${base64url(new TextEncoder().encode(target.returnTo))}.${own}` : own,
+  );
   const unusual = useLines(target.use, false);
   const confirmedElsewhere = !!target.beginAt || target.straightToProvider === true;
-  if (!began && (!confirmedElsewhere || unusual)) {
+  if (target.loopbackRedirectUri || (!began && (!confirmedElsewhere || unusual))) {
+    const action = target.loopbackRedirectUri
+      ? `<p><a class="button" href="${escaped(to.href)}" target="_blank" rel="noreferrer">Sign in at ${escaped(to.host)}</a></p>
+        <p>After approval, the new tab goes to <code>${escaped(target.loopbackRedirectUri)}</code>. It may say it cannot connect. Copy the full address from that tab and paste it here. Keep it out of chat.</p>
+        <form method="post" action="${SECRET_OAUTH_CALLBACK_PATH}" autocomplete="off">
+          <input type="hidden" name="state" value="${escaped(own)}">
+          <label>Redirect address <input type="url" name="redirect" required spellcheck="false"></label>
+          <button type="submit">Finish connecting</button>
+        </form>`
+      : null;
     url.searchParams.set("start", start);
     const page = plainPage(
       request,
@@ -72,19 +91,12 @@ export async function secretOAuthStart(
           value: target.urls.map(escaped).join(", "),
           help: "You sign in to the account on the next page. The mind keeps the tokens that come back in its vault, as this secret.",
         },
-      ])}${target.returnTo ? "<p>The app you approve is iterate's own. iterate Cloud adds the app's secret when the tokens are fetched, and keeps none of them.</p>" : ""}${useLines(target.use, target.anyoneWithLink)}<a class="button" href="${escaped(url.href)}">Continue</a>`,
+      ])}${target.returnTo ? "<p>The app you approve is iterate's own. iterate Cloud adds the app's secret when the tokens are fetched, and keeps none of them.</p>" : ""}${useLines(target.use, target.anyoneWithLink)}${action ?? `<a class="button" href="${escaped(url.href)}">Continue</a>`}`,
+      action ? { formAction: "'self'" } : {},
     );
     page.headers.append("set-cookie", bound);
     return page;
   }
-  const to = new URL(target.authorizationUrl);
-  const state = parseSecretOAuthState(to.searchParams.get("state"));
-  if (!state) return callbackPage(request, 400, "This link is not one the platform issued.");
-  const own = stateOf({ ...state, start });
-  to.searchParams.set(
-    "state",
-    target.returnTo ? `${base64url(new TextEncoder().encode(target.returnTo))}.${own}` : own,
-  );
   const begin = target.beginAt ? new URL(target.beginAt) : null;
   begin?.searchParams.set("to", to.href);
   const headers = new Headers({

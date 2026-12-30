@@ -861,64 +861,128 @@ test("a socket with no frames header goes as before, even to a URL whose frames 
 });
 
 
-async function deviceLogin(replies: string[], revoke = 200) {
-  const origin = "https://issuer.example";
-  const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
-  onTestFinished(() => { clock.mockRestore(); });
+async function temporaryLogin(revoke = 200, add = async () => {}) {
+  const issuer = "https://issuer.example";
+  const loopbackRedirectUri = "http://localhost:8877/oauth/callback";
   const requests = gatewayOf(async request => {
     const params = new URLSearchParams(await request.text());
     expect(params.get("client_id")).toBe("example");
-    if (request.url === origin + "/device") {
-      expect(params.get("resource")).toBe(origin + "/api");
-      return Response.json({ verification_uri_complete: origin + "/verify?user_code=123", device_code: "private-code", expires_in: 300, interval: 1 });
-    }
-    if (request.url === origin + "/revoke") {
+    if (request.url === issuer + "/revoke") {
       expect(params.get("token")).toBe("private-token");
       return new Response(null, { status: revoke });
     }
-    expect(params.get("device_code")).toBe("private-code");
-    const error = replies.shift();
-    return error ? Response.json({error}, {status: 400}) : Response.json({access_token: "private-token", scope: "read"});
+    expect(request.url).toBe(issuer + "/token");
+    if (params.get("code") === "expired") return new Response(null, { status: 400 });
+    expect(params.get("code")).toBe("private-code");
+    expect(params.get("grant_type")).toBe("authorization_code");
+    expect(params.get("redirect_uri")).toBe(loopbackRedirectUri);
+    expect(params.get("code_verifier")).toBeTruthy();
+    return Response.json({ access_token: "private-token", scope: "read" });
   });
-  const secret = new SecretDurableObject(fakeState(PATH) as never, {
-    ...VARS, APPROVALS: {getByName: () => ({ add: async () => {}, remove: async () => {} })},
-  } as never);
-  const started = await secret.secret(PATH, "beginOAuth", {
-    deviceAuthorizationEndpoint: origin + "/device", tokenEndpoint: origin + "/token",
-    revocationEndpoint: origin + "/revoke", extra: { resource: origin + "/api" },
-    clientId: "example", clientAuth:"none", scope:"read", anyoneWithLink: true,
-  });
-  const {result: {nonce,authorizationUrl}} = v.parse(v.object({result: v.object({nonce:v.string(),authorizationUrl:v.string()})}), started);
-  expect(authorizationUrl).toBe(origin + "/verify?user_code=123");
-  expect(JSON.stringify(started)).not.toContain("private-");
-  const poll = async (seconds: number) => {
-    clock.mockReturnValue(1000 + seconds * 1000);
-    const answer = await secret.secret(PATH, "oauthResult", {nonce});
-    expect(JSON.stringify(answer)).not.toContain("private-");
-    return answer;
+  const storage = fakeState(PATH);
+  const env = {
+    ...VARS,
+    SECRET: { getByName: () => secret },
+    APPROVALS: { getByName: () => ({ add, remove: async () => {} }) },
   };
-  return { requests, poll, drop: () => secret.secret(PATH, "delete", {}) };
+  const secret = new SecretDurableObject(storage as never, env as never);
+  const { result: { authorizationUrl, nonce } } = v.parse(
+    v.object({ result: v.object({ authorizationUrl: v.string(), nonce: v.string() }) }),
+    await secret.secret(PATH, "beginOAuth", {
+      authorizationEndpoint: issuer + "/authorize", tokenEndpoint: issuer + "/token",
+      revocationEndpoint: issuer + "/revoke", temporary: true, loopbackRedirectUri,
+      clientId: "example", clientAuth: "none", scope: "read", anyoneWithLink: true,
+    }),
+  );
+  const page = await secretsResponse(new Request(authorizationUrl, {
+    headers: { accept: "text/html" },
+  }), env as never);
+  const cookie = page.headers.get("set-cookie")!.split(";")[0]!;
+  const html = await page.text();
+  expect(html).toContain("code_challenge_method=S256");
+  expect(html).toContain(encodeURIComponent(loopbackRedirectUri));
+  const state = html.match(/name="state" value="([^"]+)"/)![1]!;
+  const origin = new URL(authorizationUrl).origin;
+  const finish = (address = loopbackRedirectUri, browser = cookie, answer = "code=private-code") =>
+    secretsResponse(new Request(origin + "/secrets/oauth/callback", {
+      method: "POST", headers: { cookie: browser, origin },
+      body: new URLSearchParams({ state, redirect: address + "?state=" + state + "&" + answer }),
+    }), env as never);
+  return {
+    requests, finish,
+    status: () => secret.secret(PATH, "oauthResult", { nonce }),
+    drop: () => secret.secret(PATH, "delete", {}),
+  };
 }
 
-test.each([200,503])("device sign-in keeps code and tokens private, backs off and reports revoke HTTP %i", async status => {
-  const {requests,poll,drop} = await deviceLogin(["authorization_pending", "slow_down"],status);
-  for (const t of [0,1,2,6]) expect(await poll(t)).toMatchObject({result:{status:"pending"},facts:[]});
-  expect(requests).toHaveLength(3);
-  expect(await poll(8)).toMatchObject({result:{status:"complete",scopes:["read"]},facts:[{path:PATH}]});
-  expect(await poll(9)).toMatchObject({result:{status:"complete"},facts:[]});
-  const answer = await drop();
-  expect(answer).toMatchObject({result:{revoked: status===200}});
-  expect(JSON.stringify(answer)).not.toContain("private-");
-  expect(await poll(10)).toMatchObject({result:{status:"unavailable"}});
-  expect(requests).toHaveLength(5);
+test.each([200, 503])("temporary grant wakes the waiter and reports revoke HTTP %i", async statusCode => {
+  const { requests, status, finish, drop } = await temporaryLogin(statusCode);
+  expect((await finish("https://wrong.example")).status).toBe(400);
+  expect((await finish(undefined, "")).status).toBe(403);
+  expect(await status()).toMatchObject({ result: { status: "pending" } });
+  expect(requests).toHaveLength(0);
+  const answer = await finish();
+  expect(answer.status).toBe(200);
+  expect(decodeFacts(answer.headers.get(FACTS_HEADER)!)).toMatchObject([
+    { path: PATH, events: [{ type: "events.iterate.com/secret/set" }] },
+  ]);
+  expect(await answer.text()).not.toContain("private-");
+  expect(await status()).toMatchObject({ result: { status: "complete", scopes: ["read"] } });
+  expect(await drop()).toMatchObject({ result: { revoked: statusCode === 200 } });
+  expect(await status()).toMatchObject({ result: { status: "unavailable" } });
+  expect(requests).toHaveLength(2);
 });
 
-test.each(["cancel","expire","access_denied"])("device sign-in stops polling on %s",async reason => {
-  const {requests,poll,drop} = await deviceLogin([reason]);
-  if(reason==="cancel") await drop();
-  const t=reason==="expire"?301:2;
-  const status=reason==="access_denied"?"declined":"unavailable";
-  expect(await poll(t)).toMatchObject({result:{status}});
-  expect(await poll(t+10)).toMatchObject({result:{status},facts:[]});
-  expect(requests).toHaveLength(status==="declined"?2:1);
+test("a failed temporary code exchange wakes the waiter", async () => {
+  const { finish, status } = await temporaryLogin();
+  const answer = await finish(undefined, undefined, "code=expired");
+  expect(answer.status).toBe(400);
+  expect(decodeFacts(answer.headers.get(FACTS_HEADER)!)).toMatchObject([
+    { path: PATH, events: [{ type: "events.iterate.com/secret/oauth-ended", payload: { status: "failed" } }] },
+  ]);
+  expect(await status()).toMatchObject({ result: { status: "failed" } });
+});
+
+test("a declined loopback attempt emits oauth-ended without exchanging a code", async () => {
+  const { requests, finish } = await temporaryLogin();
+  const answer = await finish(undefined, undefined, "error=access_denied");
+  expect(decodeFacts(answer.headers.get(FACTS_HEADER)!)).toMatchObject([
+    { path: PATH, events: [{ type: "events.iterate.com/secret/oauth-ended", payload: { status: "declined" } }] },
+  ]);
+  expect(requests).toHaveLength(0);
+});
+
+test("cancellation during storage revokes the grant without publishing it", async () => {
+  const writing = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
+  const { requests, finish, status, drop } = await temporaryLogin(200, async () => {
+    writing.resolve();
+    await proceed.promise;
+  });
+  const answer = finish();
+  await writing.promise;
+  await drop();
+  proceed.resolve();
+  expect((await answer).status).toBe(400);
+  expect(await status()).toMatchObject({ result: { status: "unavailable" } });
+  expect(requests.map(r => new URL(r.url).pathname)).toEqual(["/token", "/revoke"]);
+});
+
+test("delete sees revocation details as soon as the temporary token is stored", async () => {
+  const stored = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
+  let writes = 0;
+  const { requests, finish, status, drop } = await temporaryLogin(200, async () => {
+    if (++writes === 2) {
+      stored.resolve();
+      await proceed.promise;
+    }
+  });
+  const answer = finish();
+  await stored.promise;
+  expect(await drop()).toMatchObject({ result: { revoked: true } });
+  proceed.resolve();
+  expect((await answer).status).toBe(400);
+  expect(await status()).toMatchObject({ result: { status: "unavailable" } });
+  expect(requests.map(r => new URL(r.url).pathname)).toEqual(["/token", "/revoke"]);
 });

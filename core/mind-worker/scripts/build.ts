@@ -5,7 +5,6 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { build as esbuild } from "esbuild";
-import { createCli } from "trpc-cli";
 import { PLATFORM_ENTRIES } from "iterate/publication-check";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -85,14 +84,15 @@ async function sdkModule() {
 
 export default async function build() {
   mkdirSync(path.join(root, "src/generated"), { recursive: true });
+  const [platform, sdk] = await Promise.all([platformModules(), sdkModule()]);
   writeFileSync(
     path.join(root, "src/generated/platform-modules.js"),
-    `export default ${JSON.stringify(await platformModules())};\n`,
+    `export default ${JSON.stringify(platform)};\n`,
   );
   writeFileSync(
     path.join(root, "src/generated/sdk-module.js"),
-    `export default ${JSON.stringify(await sdkModule())};\n`,
+    `export default ${JSON.stringify(sdk)};\n`,
   );
 }
 
-void createCli(import.meta).run();
+if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) await build();

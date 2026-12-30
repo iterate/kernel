@@ -328,8 +328,10 @@ export type SecretOAuthClient = CloudClientName & {
 };
 
 export type SecretOAuthOptions = {
-  /** RFC 8628 public client. The vault holds the device code and polls on oauthResult. */
-  deviceAuthorizationEndpoint?: string;
+  /** A public client grant with no automatic refresh. Delete attempts revocation when configured. */
+  temporary?: boolean;
+  /** For a temporary grant, paste the provider's loopback redirect into the vault page. */
+  loopbackRedirectUri?: string;
   authorizationEndpoint?: string;
   tokenEndpoint?: string;
   clientId?: string;

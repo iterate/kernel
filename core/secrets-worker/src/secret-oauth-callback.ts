@@ -8,6 +8,7 @@ import {
   notStartedHere,
   startedHere,
   startLinkOf,
+  type StartTarget,
   withStartCleared,
 } from "./secret-oauth-start.ts";
 
@@ -34,12 +35,26 @@ type RecordOAuthError = (
 export async function secretOAuthCallback(
   request: Request,
   completeOAuth: CompleteOAuth,
-  anyoneWithLinkOf: (path: string, nonce: string) => Promise<boolean>,
+  targetOf: (path: string, nonce: string) => Promise<StartTarget | null>,
   recordOAuthError: RecordOAuthError,
 ): Promise<Response> {
-  if (request.method === "POST") return programmaticOAuthCallback(request, completeOAuth);
   const url = new URL(request.url);
-  const state = parseSecretOAuthState(url.searchParams.get("state"));
+  let params = url.searchParams;
+  let loopback: string | undefined;
+  if (request.method === "POST") {
+    if (!request.headers.get("content-type")?.startsWith("application/x-www-form-urlencoded"))
+      return programmaticOAuthCallback(request, completeOAuth);
+    if (request.headers.get("origin") !== url.origin) return notStartedHere(request);
+    const form = new URLSearchParams(await request.text());
+    const redirect = URL.parse(form.get("redirect") || "");
+    if (!redirect || redirect.username || redirect.password || redirect.hash ||
+        redirect.searchParams.getAll("state").length !== 1 ||
+        redirect.searchParams.get("state") !== form.get("state"))
+      return callbackPage(request, 400, "Paste the full redirect address from this sign-in.");
+    params = redirect.searchParams;
+    loopback = redirect.origin + redirect.pathname;
+  }
+  const state = parseSecretOAuthState(params.get("state"));
   if (!state || !SECRET_PATH.test(state.path))
     return callbackPage(
       request,
@@ -49,9 +64,12 @@ export async function secretOAuthCallback(
   const { start } = state;
   if (!start || !(await startedHere(request, start, state.path, state.nonce)))
     return notStartedHere(request);
-  const admission = admitted(request, await anyoneWithLinkOf(state.path, state.nonce));
+  const target = await targetOf(state.path, state.nonce);
+  if (target?.loopbackRedirectUri !== loopback)
+    return callbackPage(request, 400, "The redirect address does not match this sign-in.");
+  const admission = admitted(request, target?.anyoneWithLink === true);
   if (admission instanceof Response) return admission;
-  const providerError = url.searchParams.get("error");
+  const providerError = params.get("error");
   if (providerError) {
     let ended: Awaited<ReturnType<RecordOAuthError>>;
     try {
@@ -84,7 +102,7 @@ export async function secretOAuthCallback(
       facts,
     );
   }
-  const code = url.searchParams.get("code");
+  const code = params.get("code");
   if (!code) return callbackPage(request, 400, "The provider sent no authorization code.");
   let answer: Awaited<ReturnType<CompleteOAuth>>;
   try {
@@ -92,7 +110,7 @@ export async function secretOAuthCallback(
       code,
       nonce: state.nonce,
       by: admission.by,
-      cloudProof: url.searchParams.get("cloud_proof") || "",
+      cloudProof: params.get("cloud_proof") || "",
     });
   } catch (error) {
     return callbackPage(

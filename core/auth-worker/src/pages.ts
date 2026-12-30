@@ -309,6 +309,7 @@ export function notMemberPage(input: { mind: string; email: string; here?: strin
 
 export function consentPage(input: {
   details: ConsentDescription;
+  reason?: string;
   gadgetPhoto?: GadgetPhoto;
   handle: string;
   email: string;
@@ -350,6 +351,7 @@ export function consentPage(input: {
           : `<h1>${name} wants to access ${mind}</h1>
         <p>It will act as <strong>${text(input.email)}</strong> through ${text(input.resource)}, and can read and change everything in this mind.</p>`
       }
+        ${input.reason ? `<p><strong>Access lasts 10 minutes from approval and cannot be renewed.</strong></p><blockquote>${text(input.reason)}</blockquote>` : ""}
         ${input.asksAsMind ? "" : origin}
         ${loopback}
         <form method="post" class="actions">

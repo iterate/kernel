@@ -20,12 +20,11 @@ import * as v from "valibot";
 import { isOwnerEmail } from "iterate/mind-config";
 import { isCodingAgent } from "./coding-agent.ts";
 import {
-  type Cloudflare,
   cloudflare,
   cloudflareToken,
   resultOf,
 } from "../../../core/alchemy/src/cf.ts";
-import { deployedMind } from "./deployed-mind.ts";
+import { deployedMind } from "../../../core/alchemy/src/deployed-mind.ts";
 
 /** A NEW TICKET: 32 random bytes as base64url, and its SHA-256 in hex. The ticket goes into the
  *  link's fragment and nowhere else; the database gets the hash alone, as the auth Worker reads
@@ -52,28 +51,6 @@ export const recoveryStatements = (recovery: { owner: string; ticketHash: string
   },
 ];
 
-/** THE ONE ZONE OF THE MIND, by its domain, narrowed to `account` (an account id) when given. */
-export async function zoneForRecovery(cf: Cloudflare, domain: string, account?: string) {
-  const query = new URLSearchParams({ name: domain });
-  if (account) query.set("account.id", account);
-  const zones =
-    resultOf(
-      v.array(v.object({ id: v.string(), account: v.object({ id: v.string() }) })),
-      await cf("GET", `/zones?${query}`),
-    ) || [];
-  if (zones.length > 1)
-    throw new Error(
-      `This access to Cloudflare reaches ${zones.length} domains named ${domain} (accounts ${zones.map((candidate) => candidate.account.id).join(", ")}): pass --account <id> to choose one.`,
-    );
-  if (zones.length === 0)
-    throw new Error(
-      account
-        ? `This access to Cloudflare reaches no domain named ${domain} in account ${account}.`
-        : `This access to Cloudflare reaches 0 domains named ${domain}: a mind is found by its one domain.`,
-    );
-  return zones[0]!;
-}
-
 export async function recoverOwner(input: {
   domain: string;
   account?: string;
@@ -86,27 +63,15 @@ export async function recoverOwner(input: {
     const owner = input.owner.toLowerCase();
     const cf = cloudflare(await cloudflareToken());
 
-    // the mind is found by its zone: the zone's account, and the boundary Worker in its routes
-    const zone = await zoneForRecovery(cf, domain, input.account?.trim());
-    const { account } = zone;
-    const routes =
-      resultOf(
-        v.array(v.object({ script: v.nullish(v.string()) })),
-        await cf("GET", `/zones/${zone.id}/workers/routes`),
-      ) || [];
-    const stageName = routes
-      .map((route) => /^iterate-(.+)-boundary$/.exec(route.script || "")?.[1])
-      .find(Boolean);
-    const mind = stageName && (await deployedMind(cf, account.id, stageName));
-    if (!mind) throw new Error(`No mind is at ${domain}: no route there names a mind's boundary.`);
+    const { accountId, stageName, mind } = await deployedMind(cf, domain, input.account?.trim());
     if (!isOwnerEmail(mind, owner))
       throw new Error(
         `${owner} is no owner of the mind at ${mind.controlPlaneHostname}. Its owners: ${[...mind.ownerEmails, ...(mind.ownerEmailPatterns || [])].join(", ")}. The command is for an owner alone: an owner makes a link for another member on the mind's page /members.`,
       );
-    const databaseName = `iterate-${mind.stageName}-auth-db`;
+    const databaseName = `iterate-${stageName}-auth-db`;
     const database = resultOf(
       v.array(v.object({ uuid: v.string(), name: v.string() })),
-      await cf("GET", `/accounts/${account.id}/d1/database?name=${databaseName}`),
+      await cf("GET", `/accounts/${accountId}/d1/database?name=${databaseName}`),
     )?.find((candidate) => candidate.name === databaseName);
     if (!database)
       throw new Error(`The account has no database ${databaseName}: the mind's sign-in is there.`);
@@ -122,7 +87,7 @@ export async function recoverOwner(input: {
 
     const { ticket, hash } = newTicket();
     for (const statement of recoveryStatements({ owner, ticketHash: hash, at: Date.now() })) {
-      const ran = await cf("POST", `/accounts/${account.id}/d1/database/${database.uuid}/query`, statement);
+      const ran = await cf("POST", `/accounts/${accountId}/d1/database/${database.uuid}/query`, statement);
       if (ran.status !== 200)
         throw new Error(
           `Cloudflare did not run a statement on ${databaseName} (${ran.status}: ${ran.error}). Run the command again: it revokes and makes a new link.`,

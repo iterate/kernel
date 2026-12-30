@@ -22,7 +22,7 @@ type MindMadeTelemetryTables = Resource<
     bucket: string;
     /** Read for the order of a destroy alone. */
     streams: string[];
-    /** The start of every name (core/alchemy/src/config.ts `namesOf().telemetryTables`). */
+    /** The start of every legacy telemetry table name (`iterate_<stage>_telemetry`). */
     tables: string;
   },
   { bucket: string },
@@ -34,7 +34,7 @@ const MindMadeTelemetryTables = Resource<MindMadeTelemetryTables>(
 );
 
 /** A table's stream, sink and pipeline, by name: the stack's and the mind's own spell them so. */
-export const telemetryTableNames = (tables: string, table: "events" | "logs" | "spans") => ({
+const telemetryTableNames = (tables: string, table: "events" | "logs" | "spans") => ({
   stream: `${tables}_${table}_stream`,
   sink: `${tables}_${table}_sink`,
   pipeline: `${tables}_${table}`,

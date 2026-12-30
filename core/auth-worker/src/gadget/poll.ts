@@ -69,10 +69,5 @@ export async function gadgetPollResponse(env: Env, request: Request, ctx: Execut
     clientId: gadget.clientId,
     status: answer.status,
   });
-  if (!answer.ok || !gadget.letIn) return answer;
-  // Nobody may renew being let in, so the library's refresh token is dropped.
-  const { refresh_token: _dropped, ...tokens } = (await answer.json()) as Record<string, unknown>;
-  const headers = new Headers(answer.headers);
-  headers.delete("content-length");
-  return Response.json(tokens, { status: answer.status, headers });
+  return answer;
 }

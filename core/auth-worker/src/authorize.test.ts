@@ -1,3 +1,6 @@
+import { isDevMind } from "./dev-mind.ts";
+import { devMindSessionCookie } from "./access-sign-in.ts";
+import { authResponse } from "./http.ts";
 import { mindApiUrlOf, mindMcpUrlOf, mindProvideConnectResourceOf } from "iterate/mind-api";
 import { SECRET_OAUTH_CALLBACK_PATH } from "iterate/secret-placeholder";
 import {
@@ -270,4 +273,57 @@ test("approveMeld revokes the grant and leaks no code/state when callback delive
   });
   await expect(approveMeld(env, second.url)).rejects.toThrow(`meld callback refused for ${PEER_HOST} (302)`);
   expect(infoSpy).not.toHaveBeenCalled();
+});
+
+test("temporary API consent is bound to the reason and returns one revocable ten-minute token", async () => {
+  const { env } = sqliteStack({ devMind: true });
+  mockPeerFetch({}, () => { throw Error("unexpected callback"); });
+  const auth = (path: string, init: RequestInit = {}) =>
+    authResponse(new Request(new URL(path, ISSUER_ORIGIN), init), env, ctx);
+  expect(await isDevMind(env)).toBe(true);
+  const login = await devMindSessionCookie(env, new Request(ISSUER_ORIGIN + "/sign-in/access"), "owner@example.net");
+  if ("refused" in login) throw Error(login.refused);
+  const cookie = login.cookies[0]!.split(";")[0]!;
+  const registered = await auth("/oauth2/register", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      client_name: PEER_HOST, token_endpoint_auth_method: "none",
+      redirect_uris: [PEER_CALLBACK], grant_types: ["authorization_code"],
+    }),
+  });
+  expect(registered.ok).toBe(true);
+  const { client_id } = await registered.json() as { client_id: string };
+  const { url, verifier } = await meldRequestUrl({ client_id, scope: "iterate:temporary" });
+  const refused = await auth(url, { headers: { cookie } });
+  expect(refused.headers.get("location")).toContain("error=invalid_request");
+  const consent = await auth(url + "&reason=Share+%3Cboard%3E", { headers: { cookie } });
+  expect(consent.headers.get("location")).toBeNull();
+  const html = await consent.text();
+  expect(html).toContain("10 minutes");
+  expect(html).toContain("Share &#60;board&#62;");
+  const handle = html.match(/name="handle" value="([^"]+)"/)?.[1];
+  const approved = await auth(AUTHORIZE_ENDPOINT, {
+    method: "POST",
+    headers: { origin: ISSUER_ORIGIN, cookie: cookie + "; " + consent.headers.get("set-cookie")!.split(";")[0] },
+    body: new URLSearchParams({ handle: handle!, decision: "allow", reason: "tampered", scope: "iterate" }),
+  });
+  const redirect = new URL(approved.headers.get("location")!);
+  expect(redirect.origin + redirect.pathname).toBe(PEER_CALLBACK);
+  const resource = mindApiUrlOf(ISSUER_HOST);
+  const token = await auth(TOKEN_ENDPOINT, { method: "POST", body: new URLSearchParams({
+    client_id, resource, grant_type: "authorization_code", code_verifier: verifier,
+    code: redirect.searchParams.get("code")!, redirect_uri: PEER_CALLBACK,
+  }) });
+  expect(token.ok).toBe(true);
+  const tokens = await token.json() as { access_token: string; expires_in: number };
+  expect(tokens.expires_in).toBeLessThanOrEqual(600);
+  expect(tokens.expires_in).toBeGreaterThan(590);
+  expect(tokens).not.toHaveProperty("refresh_token");
+  expect(await whoIs(env, tokens.access_token, resource)).toMatchObject({ member: true });
+  const revoked = await auth(TOKEN_ENDPOINT, { method: "POST", body: new URLSearchParams({
+    client_id, token: tokens.access_token, token_type_hint: "access_token",
+  }) });
+  expect(revoked.ok).toBe(true);
+  expect(await whoIs(env, tokens.access_token, resource)).toBeNull();
 });

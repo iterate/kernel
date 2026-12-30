@@ -30,6 +30,7 @@ import {
 import { configOf, type Env, issuerOf } from "./env.ts";
 import {
   AUTHORIZE_ENDPOINT,
+  TEMPORARY_SCOPE,
   type GrantProps,
   grantedScopes,
   oauthHelpers,
@@ -136,7 +137,15 @@ async function describe(env: Env, request: Request, choice?: Choice) {
       ),
       302,
     );
-  const authRequest = { ...parsed, scope };
+  // Keep the reason in the same server-side consent transaction as the validated callback.
+  const temporary = scope[0] === TEMPORARY_SCOPE;
+  const reason = temporary ? new URL(request.url).searchParams.get("reason")?.trim() : undefined;
+  if (temporary && (!reason || reason.length > 300 || parsed.resource !== mindApiUrlOf(config.controlPlaneHostname)))
+    return Response.redirect(
+      authorizationErrorRedirect(parsed, "invalid_request", "Temporary access needs the mind API and a reason of 1 to 300 characters."),
+      302,
+    );
+  const authRequest = { ...parsed, scope, reason };
   const { prompt, here } = promptOf(new URL(request.url));
   // Anyone signed in: a mind hostname takes a person who is no member (`grantRefusal`).
   const person = await personSessionOf(env, request);
@@ -289,6 +298,7 @@ async function describe(env: Env, request: Request, choice?: Choice) {
   const consent = await helpers.beginConsent(authRequest);
   return consentPage({
     details,
+    reason,
     gadgetPhoto,
     handle: consent.handle,
     email: session.email,
@@ -557,7 +567,7 @@ type AskingClient = { clientName?: string; logoUri?: string } | null;
 async function complete(
   env: Env,
   session: SignedIn,
-  authRequest: AuthRequest,
+  authRequest: AuthRequest & { reason?: string },
   hostResource: string | null,
   client?: AskingClient,
 ) {
@@ -567,7 +577,11 @@ async function complete(
     authRequest.redirectUri === `${issuerOf(env)}${GADGET_CALLBACK_PATH}`
       ? await gadgetStore(env.OAUTH_KV).byKey(authRequest.state)
       : null;
-  const letIn = gadget?.letIn;
+  let letIn = gadget?.letIn;
+  if (authRequest.scope[0] === TEMPORARY_SCOPE) {
+    if (!authRequest.reason) throw new Error("Temporary access requires a consent reason");
+    letIn = { seconds: 600, reason: authRequest.reason };
+  }
   // a mind's grant names the client mind, read again as the grant is made
   const mindScope = mindScopeOf(authRequest.scope);
   const clientMind = mindScope ? await mindOfClient(authRequest.clientId) : null;

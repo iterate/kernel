@@ -44,7 +44,7 @@ test("being let in keeps its end: one token for the time asked for, no refresh, 
   const grant: GrantProps = { ...person, deadline: NOW + 900_000, letIn };
   expect(grantLifetimeOf(grant, { refresh: false, host: false, now: NOW })).toEqual({
     accessTokenTTL: 900,
-    refreshTokenTTL: 900,
+    refreshTokenTTL: 0,
   });
   expect(grantLifetimeOf(grant, { refresh: true, host: false, now: NOW })).toBe(
     "let_in_no_refresh",
@@ -59,6 +59,9 @@ test("being let in keeps its end: one token for the time asked for, no refresh, 
 
 test.for([
   ["the API's own scope", ["iterate"], false, ["iterate"]],
+  ["temporary access", ["iterate:temporary"], false, ["iterate:temporary"]],
+  ["mixed temporary and normal access", ["iterate:temporary", "iterate"], false, null],
+  ["temporary access for an app", ["iterate:temporary"], true, null],
   ["no scope at all", [], false, ["iterate"]],
   // the Codex CLI asks for every scope in the server's metadata
   ["every scope the metadata lists", ["iterate", "identity"], false, ["iterate"]],

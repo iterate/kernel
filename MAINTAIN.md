@@ -4,46 +4,39 @@ Use Git for app and config updates. Use Alchemy for kernel and infrastructure ch
 
 ## Update an app or config
 
-Use the mind’s Git repos. Test the change and push to the target repo’s `main`. Preserve private config and owner edits when merging upstream. Check the published commit and try the changed feature.
+Test and push to the target repo’s `main`. Preserve private config and owner edits. After an external push, call `await itx.repos.get(path).announceTip()` on the target, compare the SHA to the push and verify the served commit and changed feature.
 
-For a mind tracking upstream releases, preview with `await itx.repos.updateFromOrigins(r => itx.fetch(r), {check:true})` on the target. Review the required kernel, dependency changes and conflicts. The apply call without `{check:true}` reads the release branches again and can partially succeed. Check each result. For a mind tracking specific commits, merge those commits directly.
+For an upstream release use the successful `cutRelease` result’s `repos` map or a reviewed map of full commit SHAs keyed by `/repos/kernel`, `/repos/config-template` and each template dependency (`@repos/ui` becomes `/repos/ui`). When config uses a private mirror, pass the upstream HTTPS URL as `template` for this fetch. Otherwise omit it.
+
+Preview on the target with `await itx.repos.updateFromOrigins(r => itx.fetch(r), {commits, template, check:true})`. Review conflicts and new repos. Deploy the required kernel first if requested, then preview again. Apply the same inputs without `check:true`. Inspect `refused` and each repo result. A partial update can resume with the same commits.
 
 ## Work from Cloudflare
 
-Use a private directory. Follow [Setup](INSTALL.md#setup) and run `cf auth login` unless already authenticated. Set `export DOMAIN=example.com` to an existing zone. Use kernel `main` with dependencies installed as in [Build](INSTALL.md#build). Start each block beside `kernel/`.
+Coordinate with other operators and use a private directory on a computer or sandbox. Follow [Setup](INSTALL.md#setup) and run `cf auth login` unless already authenticated. Set `export DOMAIN=example.com` to an existing zone. Export `CLOUDFLARE_ACCOUNT_ID` and `EXPECTED_STAGE` when known. For production rollouts of current main set both and `export PRODUCTION=1`. Use kernel `main` with dependencies installed as in [Build](INSTALL.md#build). Start each section beside `kernel/`.
 
-Read the stack config from its boundary Worker. If routing is broken, use the known boundary Worker in the verified account. If the binding is missing, use the last good deployment or a backup.
+Read the stack config from its boundary Worker. If routing is broken, read the known boundary Worker’s settings directly in the verified account and check its stage and zones. If the binding is missing, use the last good deployment or a backup.
 
 ```bash
 set -euo pipefail
+(
 cd kernel/core/alchemy
 export ITERATE_MIND_CONFIG="$PWD/../../../existing-mind.json"
 node --input-type=module <<'JS'
 import {writeFileSync} from "node:fs"
 import {cloudflare, cloudflareToken} from "./src/cf.ts"
-import {namesOf} from "./src/config.ts"
-const {DOMAIN: domain, ITERATE_MIND_CONFIG: file} = process.env
+import {deployedMind} from "./src/deployed-mind.ts"
+const {DOMAIN, CLOUDFLARE_ACCOUNT_ID, EXPECTED_STAGE, ITERATE_MIND_CONFIG} = process.env
 const cf = cloudflare(await cloudflareToken())
-const {result: zones} = await cf("GET", "/zones?name=" + encodeURIComponent(domain))
-const matches = zones?.filter(z => z.name === domain && z.status === "active")
-if (matches?.length !== 1) throw Error("Select one active zone in the intended account")
-const [zone] = matches, account = zone.account.id
-const {result: routes} = await cf("GET", "/zones/" + zone.id + "/workers/routes")
-const workers = new Set(routes.filter(r => [domain+"/*", "*."+domain+"/*"].includes(r.pattern)).map(r => r.script))
-const [worker] = workers
-if (workers.size !== 1 || !worker) throw Error("Check the apex and wildcard routes")
-const {result} = await cf("GET", "/accounts/" + account + "/workers/scripts/" + worker + "/settings")
-const text = result?.bindings.find(b => b.name === "DEPLOY_CONFIG")?.text
-if (!text) throw Error("Missing DEPLOY_CONFIG")
-const m = JSON.parse(text)
-if (m.cloudflare.accountId !== account || !m.cloudflare.zones.includes(domain) ||
-    namesOf(m).boundary !== worker) throw Error("Wrong target")
-writeFileSync(file, text, {mode: 0o600, flag: "wx"})
-console.log(m.controlPlaneHostname, m.alchemy.stageName, m.mindId)
+const {accountId, stageName, mind, deployConfig} = await deployedMind(cf, DOMAIN, CLOUDFLARE_ACCOUNT_ID)
+if (!deployConfig) throw Error("Missing DEPLOY_CONFIG")
+if (EXPECTED_STAGE && EXPECTED_STAGE !== stageName) throw Error("Wrong stage")
+writeFileSync(ITERATE_MIND_CONFIG, JSON.stringify(deployConfig), {mode: 0o600, flag: "wx"})
+console.log(accountId, stageName, mind.controlPlaneHostname, mind.mindId, {devMind: !!deployConfig.devMind})
 JS
+)
 ```
 
-Confirm the printed hostname, stage and mind ID against the owner’s records or `https://<controlPlaneHostname>/.well-known/iterate` before changing anything.
+Confirm the printed account, hostname, stage, mind ID and owners (in the private file) against the owner’s records or `https://<controlPlaneHostname>/.well-known/iterate` before changing anything. Never use a dev mind as a production target or create a new identity for a repair.
 
 ### Edit a repo when the mind is offline
 
@@ -54,17 +47,46 @@ Use [Cloudflare Artifacts](https://developers.cloudflare.com/artifacts/guides/au
 
 ### Upgrade the kernel or change infrastructure
 
-Check out the intended commit and run [Build](INSTALL.md#build) after your last edit. Preview the change against the same Alchemy state. For older commits without `ITERATE_USE_CF`, check that revision’s authentication instructions first.
+Use a clean checkout of the intended commit. Run [Build](INSTALL.md#build) after your last edit. Keep the same Alchemy state. For revisions without `ITERATE_USE_CF`, check their authentication instructions first. Run these two blocks in the same Bash session.
 
 ```bash
 set -euo pipefail
 cd kernel/core/alchemy
+unset ITERATE_TEST_LOCAL_STATE
 export ITERATE_USE_CF=1 ITERATE_MIND_CONFIG="$PWD/../../../existing-mind.json"
-stage=$(node -p 'require(process.env.ITERATE_MIND_CONFIG).alchemy.stageName')
+stage=$(node --input-type=module <<'JS'
+import {loadMindConfig} from "./src/config.ts"
+const {DOMAIN, CLOUDFLARE_ACCOUNT_ID, EXPECTED_STAGE, PRODUCTION} = process.env
+const m = loadMindConfig()
+if (!m.cloudflare.zones.includes(DOMAIN) ||
+    (CLOUDFLARE_ACCOUNT_ID && CLOUDFLARE_ACCOUNT_ID !== m.cloudflare.accountId) ||
+    (EXPECTED_STAGE && EXPECTED_STAGE !== m.alchemy.stageName) ||
+    (PRODUCTION === "1" && (m.devMind || !EXPECTED_STAGE || !CLOUDFLARE_ACCOUNT_ID))) throw Error("Wrong target")
+console.log(m.alchemy.stageName)
+JS
+)
+inputs() {
+  if [[ ${PRODUCTION:-} == 1 ]]; then
+    test "$(git rev-parse HEAD)" = "$(git ls-remote https://git.iterate.com/repos/kernel refs/heads/main | cut -f1)" || return 1
+  fi
+  git rev-parse HEAD
+  git hash-object "$ITERATE_MIND_CONFIG"
+}
+test -z "$(git status --porcelain)"
+planned=$(inputs)
+echo "$planned"
 pnpm exec alchemy plan alchemy.run.ts --stage "$stage"
 ```
 
-Review migrations, access changes and deletions, including old telemetry storage. Back up and get owner approval before destructive changes. If the checkout or config changes, plan again. Repeat the block with `alchemy deploy` in place of `alchemy plan` and add `--yes`.
+Review the SHA, target, migrations, access changes and deletions, including old telemetry storage. Back up and get owner approval before destructive changes. Never destroy a stack to repair it. If the checkout, config or live stack changes, plan again.
+
+```bash
+test -z "$(git status --porcelain)"
+current=$(inputs)
+test "$planned" = "$current"
+unset planned
+pnpm exec alchemy deploy alchemy.run.ts --stage "$stage" --yes
+```
 
 Verify the live kernel commit, [readiness](INSTALL.md#check-readiness) on the actual control plane hostname, unchanged identity and owners, sign-in and an agent reply. Test the intended change.
 

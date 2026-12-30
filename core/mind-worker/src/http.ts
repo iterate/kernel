@@ -71,7 +71,7 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
     if (request.method !== "GET")
       return new Response("Method not allowed\n", { status: 405, headers: { allow: "GET" } });
     const status = await contextAt("/").invoke(
-      ["itx", "builtins", "facets", ["get", "mind"], ["birthStatus"]],
+      ["itx", "builtins", "facets", ["get", "mind"], ["birthStatus", url.searchParams.get("wait") === "1"]],
       [],
       { principal: null, platform: true },
     );

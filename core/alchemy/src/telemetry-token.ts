@@ -1,8 +1,8 @@
-// telemetry-token.ts — THE TELEMETRY TOKEN THAT A STACK ALREADY KEEPS IN STATE. A stack whose
-// tables an earlier deploy made with a token keeps that token: its Pipelines catalog sinks keep
-// the token they were made with. A deploy takes no new token, so a stack with none has no
-// telemetry tables: its mind reads Cloudflare's own datasets and `metrics` through
-// `itx.telemetry.query`. The mode is read from the stack's state alone.
+// telemetry-token.ts — DELETION PROVIDERS FOR LEGACY TELEMETRY TOKENS.
+//
+// `TelemetryTokenProvider` lets Alchemy delete legacy `Iterate.TelemetryToken` state rows when
+// upgrading older stacks (the stack no longer declares telemetry tables or tokens; its mind reads
+// Cloudflare's own datasets and `metrics` through `itx.telemetry.query`).
 //
 // `AccountApiTokenDeleteFallbackProvider` wraps Alchemy's `AccountApiTokenProvider` so deleting
 // an `AccountApiToken` resource succeeds even with a deploy sign-in that lacks API-token write
@@ -15,17 +15,14 @@ import * as Retry from "@distilled.cloud/cloudflare/Retry";
 import * as zones from "@distilled.cloud/cloudflare/zones";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
-import { isResourceState, type PersistedState, State } from "alchemy/State/State";
-import type { ResourceState } from "alchemy/State/ResourceState";
 import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
-import * as Redacted from "effect/Redacted";
+import type * as Redacted from "effect/Redacted";
 import * as v from "valibot";
 
-export type TelemetryToken = Resource<
+type TelemetryToken = Resource<
   "Iterate.TelemetryToken",
   {
     /** Descriptive name of the token (`iterate-<stage>-telemetry`). */
@@ -38,63 +35,16 @@ export type TelemetryToken = Resource<
   never,
   Cloudflare.Providers
 >;
-export const TelemetryToken = Resource<TelemetryToken>("Iterate.TelemetryToken");
+const TelemetryToken = Resource<TelemetryToken>("Iterate.TelemetryToken");
 
-/** How the stack wires telemetry tables, as its state says:
- *  - `"minted"`: state holds `TelemetryCatalogToken` or `TelemetryAnalyticsToken` — declare the
- *    catalog token's `AccountApiToken` so catalog sinks keep their original credentials. The
- *    analytics token, which nothing reads since 22 Nov 2026, is not declared: a deploy deletes it.
- *  - `"given"`: state holds `TelemetryToken` — use that one owner-created token.
- *  - `"off"`: neither — the stack has no telemetry tables and makes nothing for them: no bucket,
- *    stream, token, catalog, sink or pipeline. */
-export type TelemetryMode = "minted" | "given" | "off";
-
-const isLiveResource = (persisted: PersistedState | undefined): persisted is ResourceState =>
-  Boolean(persisted && isResourceState(persisted) && persisted.status !== "deleting");
-
-/** Whether a persisted state row represents a live `TelemetryToken` with a stored value. */
-export const isTelemetryTokenPersisted = (persisted: PersistedState | undefined): boolean =>
-  Boolean(isLiveResource(persisted) && persisted.attr && "value" in persisted.attr);
-
-/** Chooses the stack's telemetry mode from persisted state rows. */
-export const telemetryModeFromState = (rows: {
-  catalogToken?: PersistedState;
-  analyticsToken?: PersistedState;
-  givenToken?: PersistedState;
-}): TelemetryMode => {
-  if (isLiveResource(rows.catalogToken) || isLiveResource(rows.analyticsToken)) return "minted";
-  if (isTelemetryTokenPersisted(rows.givenToken)) return "given";
-  return "off";
-};
-
-/** Reads Alchemy's `State` once to determine the stack's telemetry mode for `stage`. A state
- *  that is not there or cannot be read stops the deploy: read as "off", it would plan the delete
- *  of a stack's telemetry tokens, catalog, sinks and pipelines. */
-export const telemetryModeOf = (stage: string) =>
-  Effect.gen(function* () {
-    const stateOption = yield* Effect.serviceOption(State);
-    if (Option.isNone(stateOption))
-      return yield* Effect.die(
-        `The stack's state is not there to read, so the telemetry mode of ${stage} is not known. Nothing was changed.`,
-      );
-    const state = yield* stateOption.value;
-    const [catalogToken, analyticsToken, givenToken] = yield* Effect.all([
-      state.get({ stack: "mind", stage, fqn: "TelemetryCatalogToken" }),
-      state.get({ stack: "mind", stage, fqn: "TelemetryAnalyticsToken" }),
-      state.get({ stack: "mind", stage, fqn: "TelemetryToken" }),
-    ]);
-    return telemetryModeFromState({ catalogToken, analyticsToken, givenToken });
-  });
-
-/** Provider for `TelemetryToken`: it answers the value that the stack's state keeps. */
+/** Deletion-only provider for legacy `Iterate.TelemetryToken` state rows. */
 export const TelemetryTokenProvider = () =>
   Provider.succeed(TelemetryToken, {
-    reconcile: ({ output }) =>
-      output
-        ? Effect.succeed({ value: output.value })
-        : Effect.die(
-            "This stack holds no telemetry token in its state, and a deploy takes no new one: the stack has no telemetry tables, and its mind reads Cloudflare's own datasets and metrics through itx.telemetry.query.",
-          ),
+    // no program declares the resource: only a row of an earlier deploy can reach this provider
+    reconcile: () =>
+      Effect.die(
+        "Iterate.TelemetryToken is retired: the stack has no telemetry tables, and its mind reads Cloudflare's own datasets and metrics through itx.telemetry.query.",
+      ),
     // The token was created by the person in Cloudflare's dashboard, not by the deploy.
     delete: () => Effect.void,
   });
