@@ -61,20 +61,18 @@ export async function birthStatus(
   );
   if (!wait) return status();
   const until = Date.now() + 110_000;
-  const tail = async (context: ReturnType<typeof at>) =>
-    (await context.read(0, 1, { before: true })).events[0]?.offset ?? 0;
   const waitFor = async (context: ReturnType<typeof at>, filter: WaitForEventFilter) => {
     const timeoutMs = until - Date.now();
     if (timeoutMs <= 0) return;
     try {
-      await context.invoke(["itx", "builtins", ["waitForEvent", { ...filter, timeoutMs }]], [], caller);
+      return await context.invoke(["itx", "builtins", ["waitForEvent", { ...filter, timeoutMs }]], [], caller);
     } catch (error) {
       if (errorCode(error) !== "WAIT_TIMEOUT") throw error;
     }
   };
 
-  // Capture each cursor before its status check to replay concurrent completions.
-  const afterOffset = await tail(root);
+  // Capture the cursor before checking creation to replay concurrent completions.
+  const afterOffset = (await root.read(0, 1, { before: true })).events[0]?.offset ?? 0;
   let current = await status();
   if (current === "unborn" || current === "requested") {
     await waitFor(root, {
@@ -84,17 +82,15 @@ export async function birthStatus(
     current = await status();
   }
   if (current !== "building" || Date.now() >= until) return current;
-  const esm = at("/apps/esm");
-  const beforeBuild = await tail(esm);
-  current = await status();
-  if (current !== "building") return current;
-  await waitFor(esm, {
-    // A cache hit publishes the same pointer when dequeued.
+  // During first boot even the first build can finish before mind/created.
+  // ESM sets newest only after publishing the main pointer. KV reads in
+  // another location can lag that write even after the event has arrived.
+  const published = await waitFor(at("/apps/esm"), {
     type: ["events.iterate.com/esm/build-finished", "events.iterate.com/esm/build-dequeued"],
     payload: { name: "ui", newest: true },
-    afterOffset: beforeBuild,
+    afterOffset: 0,
   });
-  return status();
+  return published ? "created" : status();
 }
 
 export async function mindResponse(request: Request, env: Env, ctx: ExecutionContext) {

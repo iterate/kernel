@@ -22,14 +22,14 @@ test.each([
   expect(await MindFacet.prototype.birthStatus.call(facet as unknown as MindFacet)).toBe(expected);
 });
 
-test("a cold UI can take longer than the facet watchdog without holding a facet call open", async () => {
+test.each(["build-finished", "build-dequeued"])("a late UI %s is ready before KV reads catch up", async (kind) => {
   const now = vi.spyOn(Date, "now").mockReturnValue(0);
   let status = "requested";
   const calls: string[] = [];
   const result = await birthStatus(true, (path) => ({
     read: async (after, limit, options) => {
       expect([after, limit, options]).toEqual([0, 1, { before: true }]);
-      return { events: [{ offset: path === "/" ? 12 : 7 }] } as never;
+      return { events: [{ offset: 12 }] } as never;
     },
     invoke: async (call) => {
       const [method, filter] = (call as unknown[][]).at(-1)!;
@@ -52,11 +52,11 @@ test("a cold UI can take longer than the facet watchdog without holding a facet 
         expect(filter).toEqual({
           type: ["events.iterate.com/esm/build-finished", "events.iterate.com/esm/build-dequeued"],
           payload: { name: "ui", newest: true },
-          afterOffset: 7,
+          afterOffset: 0,
           timeoutMs: 100_000,
         });
         now.mockReturnValue(105_000);
-        status = "created";
+        return { type: "events.iterate.com/esm/" + kind, payload: { name: "ui", newest: true } };
       }
     },
   }));
