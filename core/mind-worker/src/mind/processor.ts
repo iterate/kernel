@@ -430,8 +430,13 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
     for (const { path, from } of reposNamedIn(packageJson))
       if (!allSpecs.some((repo) => repo.path === path))
         allSpecs.push({ path, origin: originBeside(entryOrigin, from) });
-    await Promise.all(allSpecs.map((spec) => make(spec.path, spec.origin, spec.ref)));
+    // Pull the config and its imports together. Other pushes can start builds
+    // that need the routes installed by the first real config publication.
+    const imports = this.#newestState?.published?.commits ?? originTips;
+    const pull = (spec: (typeof allSpecs)[number]) => make(spec.path, spec.origin, spec.ref);
+    await Promise.all(allSpecs.filter(s => imports[s.path]).map(pull));
     await this.#waitForRealPublication();
+    await Promise.all(allSpecs.filter(s => !imports[s.path]).map(pull));
   }
 
   async #matchOwnRow(): Promise<void> {
