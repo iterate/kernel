@@ -26,10 +26,10 @@ The platform behind [iterate](https://iterate.com). A **mind** is one deployment
 - [docs/engineering-invariants.md](docs/engineering-invariants.md): expected outcomes are modeled, and recovery is bounded and observable.
 - [docs/telemetry.md](docs/telemetry.md): how a mind reads its own telemetry.
 
-## Deploy a mind
+## Install and maintain a mind
 
-- Fresh install: [INSTALL.md](INSTALL.md) (or the wizard at [cloud.iterate.com](https://cloud.iterate.com)).
-- [Repair or upgrade a mind](RECOVER.md) with Cloudflare access. See [Alchemy](core/alchemy/README.md) for stack details.
+- [Install a new mind](INSTALL.md) in the owner’s Cloudflare account.
+- [Maintain an existing mind](MAINTAIN.md) to update apps, upgrade the kernel or fix a problem. See [Alchemy](core/alchemy/README.md) for stack details.
 
 ## Read the code in this order
 

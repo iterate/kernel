@@ -5,8 +5,8 @@ One Alchemy script that deploys one mind into its owner's own Cloudflare account
 Worker is. `alchemy.run.ts` is the entry that Alchemy's CLI runs. This file says only what the
 script does not.
 
-For a fresh install, follow [`INSTALL.md`](../../INSTALL.md). What follows is the stack config
-and direct Alchemy deploy/redeploy.
+See [Install a new mind](../../INSTALL.md) or [Maintain an existing mind](../../MAINTAIN.md).
+This reference covers the stack configuration and direct Alchemy commands.
 
 ## What it makes
 
@@ -160,23 +160,10 @@ pnpm run destroy --stage <alchemy.stageName>   # --yes with nobody at the termin
 - An Alchemy login (`pnpm exec alchemy login`) or `CLOUDFLARE_API_TOKEN` must hold write
   permissions for the stack's Cloudflare resources (Workers, D1, R2, KV, DNS, Access, Email,
   Artifacts, Containers, Calls).
-- Telemetry tables (`events`, `logs`, `spans`, and `metrics` SQL) have three modes, read from the
-  stack's state (`src/telemetry-token.ts`, `telemetryModeOf`). A deploy takes no telemetry token.
-  - **`minted`:** the state holds `TelemetryCatalogToken` or `TelemetryAnalyticsToken`: the stack
-    declares the catalog token's `AccountApiToken`, the catalog, sinks and pipelines, so its sinks
-    keep their credentials. The analytics token is no longer declared, and the next deploy deletes
-    it: `metrics` is read on the Analytics SQL binding, with no token. When Cloudflare refuses that
-    delete, the deploy fails and the token stays in state: its log line names the token and the
-    dashboard page to delete it on, and the next deploy deletes it again.
-  - **`given`:** the state holds `TelemetryToken`, an owner-created token: the stack keeps using
-    it. **Do not delete or roll it:** the sinks keep the token they were made with.
-  - **`off`:** neither, which is every stack that a deploy makes now. The stack has no `events`,
-    `logs` or `spans` table, so it makes nothing that only fills them: no telemetry bucket, no
-    Pipelines stream, sink or pipeline, no OTLP destination and no token. Its mind reads
-    Cloudflare's own datasets and `metrics` through `itx.telemetry.query`, with no token. A
-    stack that an earlier deploy gave a bucket, three streams and two destinations loses them at
-    its next deploy, with what a mind made on them with a member's token
-    (`src/mind-made-telemetry-tables.ts`).
+- `alchemy.run.ts` sets `telemetryMode` to `off` for every stack. Cloudflare Analytics SQL
+  and metrics remain available through the binding. Upgrading an older stack can remove its
+  telemetry bucket, pipelines, tables and tokens. Review the plan and preserve any needed data
+  before applying. The legacy providers remain registered to handle those deletions.
 - The deploy makes a Realtime SFU app and a TURN key (`src/realtime.ts`), which need the
   permission to make Realtime (Calls) resources: "Calls Write" (`calls.write`), which the deploy
   asks for, or "Realtime" or "Realtime Admin". A credential without it is no failure either: the deploy makes neither,
