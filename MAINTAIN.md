@@ -1,14 +1,30 @@
 # Maintain an existing mind
 
-Use Git for app and config updates. Use Alchemy for kernel and infrastructure changes. Both work from the owner’s Cloudflare account even if the mind is offline.
+Use Git for apps and config. For kernel, infrastructure or offline work, see [Cloudflare](#work-from-cloudflare).
 
-## Update an app or config
+## Update apps and config
 
-Test and push to the target repo’s `main`. Preserve private config and owner edits. After an external push, call `await itx.repos.get(path).announceTip()` on the target, compare the SHA to the push and verify the served commit and changed feature.
+Test local edits and push to the target repo’s `main`. After an external push, call `await itx.repos.get(path).announceTip()` on the target. Compare its SHA with the push and check the running feature.
 
-For an upstream release use the successful `cutRelease` result’s `repos` map or a reviewed map of full commit SHAs keyed by `/repos/kernel`, `/repos/config-template` and each template dependency (`@repos/ui` becomes `/repos/ui`). When config uses a private mirror, pass the upstream HTTPS URL as `template` for this fetch. Otherwise omit it.
+For an upgrade, use the same upstream `main` commits as a [fresh install](INSTALL.md). Include the target’s installed shared apps in `optional`. Keep private repos and data local. Run this on the upstream mind and review the returned map.
 
-Preview on the target with `await itx.repos.updateFromOrigins(r => itx.fetch(r), {commits, template, check:true})`. Review conflicts and new repos. Deploy the required kernel first if requested, then preview again. Apply the same inputs without `check:true`. Inspect `refused` and each repo result. A partial update can resume with the same commits.
+```js
+const optional = [] // e.g. ["/repos/calendar-app", "/repos/calls"]
+const repos = itx.cd("/").repos
+const template = repos.get("/repos/config-template")
+const commitOid = await template.tip()
+const { dependencies } = JSON.parse(await template.readFile("package.json", { commitOid }))
+const shared = Object.keys(dependencies).filter(k => k.startsWith("@repos/")).map(k => k.replace("@", "/"))
+const paths = new Set(["/repos/kernel", ...shared, ...optional])
+const tips = await Promise.all([...paths].map(async path => [path, await repos.get(path).tip()]))
+return Object.fromEntries([...tips, ["/repos/config-template", commitOid]])
+```
+
+Deploy the pinned kernel first if it changed. On every redeploy rebase private config on the pinned template. Move common fixes upstream. If a fork is essential, document why in `forks` keyed by repo path and rebase it on its pin. Preserve private history and mirrors.
+
+On the target run `await itx.repos.updateFromOrigins(r => itx.fetch(r), { commits, template, forks, check: true })`. For a private config mirror, set `template` to the upstream template’s HTTPS Git URL. Omit unused options. Check `refused` and each repo result. Apply the same map without `check`. If interrupted, fix the failure and resume with those pins.
+
+Verify exact shared commits, ancestry for local changes, the published workers, the served UI and a reply in an existing chat.
 
 ## Work from Cloudflare
 
