@@ -28,6 +28,7 @@ import {
   configPointer,
   repoCall,
   type AdmittedTree,
+  type BootstrapFromOriginsResult,
   type MindPublisher,
 } from "./publication.ts";
 import {
@@ -116,13 +117,18 @@ export async function keepBootstrapTree(
   files: SourceFiles,
 ): Promise<void> {
   const key = await bootstrapTreeKey(commits, entry);
-  await kv.put(key, JSON.stringify(files));
+  const [, prevRaw] = await Promise.all([
+    kv.put(key, JSON.stringify(files)),
+    kv.get<string[]>(BOOTSTRAP_RECENT_KEY, "json").catch(() => null),
+  ]);
   try {
-    const prev = (await kv.get<string[]>(BOOTSTRAP_RECENT_KEY, "json")) ?? [];
+    const prev = prevRaw ?? [];
     const next = [key, ...prev.filter((k) => k !== key)];
     const drop = next.slice(KEEP_BOOTSTRAP_TREES);
-    await kv.put(BOOTSTRAP_RECENT_KEY, JSON.stringify(next.slice(0, KEEP_BOOTSTRAP_TREES)));
-    await Promise.all(drop.map((stale) => kv.delete(stale)));
+    await Promise.all([
+      kv.put(BOOTSTRAP_RECENT_KEY, JSON.stringify(next.slice(0, KEEP_BOOTSTRAP_TREES))),
+      ...drop.map((stale) => kv.delete(stale)),
+    ]);
   } catch {
     // Best-effort pruning of older bootstrap snapshots
   }
@@ -174,10 +180,11 @@ export class MindFacet extends StreamProcessorDurableObject<
       using itx = this.getItx();
       await assertConfigReposRow((call) => itx.invoke(call));
       const read: Record<string, SourceFiles> = {};
-      for (const [repoPath, commitOid] of Object.entries(commits))
-        read[repoPath] = (await itx.invoke(
+      await Promise.all(Object.entries(commits).map(async ([repoPath, commitOid]) => {
+        read[repoPath] = await itx.invoke(
           repoCall(repoPath, "files", { commitOid, forImporter: repoPath !== entry.repo }),
-        )) as SourceFiles;
+        ) as SourceFiles;
+      }));
       return mergedTree(entry, read);
     });
   }
@@ -208,15 +215,16 @@ export class MindFacet extends StreamProcessorDurableObject<
     return await this.#landBootstrap(entry, admitted, { markCreated: true });
   }
 
-  async #bootstrapFromOrigins(configured: MindRepos): Promise<boolean> {
+  async #bootstrapFromOrigins(configured: MindRepos): Promise<BootstrapFromOriginsResult | null> {
     const entryRepo = configured.repos.find((r) => r.path === configured.entry.repo);
-    if (!entryRepo?.origin) return false;
+    if (!entryRepo?.origin) return null;
     const { ModuleResolution } = this.ctx.exports as unknown as {
       ModuleResolution: ModuleResolutionService;
     };
-    const admitted = await admittedFromOriginsElsewhere(ModuleResolution)(configured);
+    const { originTips, entryPackageJson, ...admitted } =
+      await admittedFromOriginsElsewhere(ModuleResolution)(configured);
     await this.#landBootstrap(configured.entry, admitted, { markCreated: false });
-    return true;
+    return { originTips, entryPackageJson };
   }
 
   async #landBootstrap(

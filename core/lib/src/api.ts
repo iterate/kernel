@@ -352,6 +352,7 @@ export type SecretOAuthOptions = {
   };
   anyoneWithLink?: boolean;
   straightToProvider?: boolean;
+  meld?: boolean;
   programmatic?: boolean;
 } & SecretUses;
 

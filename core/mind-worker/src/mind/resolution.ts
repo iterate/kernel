@@ -39,6 +39,7 @@ import {
   PublicationAsked,
   repoCall,
   type AdmittedTree,
+  type BootstrapFromOriginsResult,
   type MindPublisher,
   type ModuleIdentities,
   type TreeReader,
@@ -47,6 +48,8 @@ import {
 
 type Failure = { error: string; unavailable?: PlatformFailureKind };
 type Admitted = { admitted: AdmittedTree } | Failure;
+export type AdmittedFromOriginsTree = AdmittedTree & BootstrapFromOriginsResult;
+type AdmittedFromOrigins = { admitted: AdmittedFromOriginsTree } | Failure;
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -117,7 +120,7 @@ export class ModuleResolution extends WorkerEntrypoint<Env> {
     }));
   }
 
-  async admittedFromOrigins(configured: MindRepos, cause?: unknown): Promise<Admitted> {
+  async admittedFromOrigins(configured: MindRepos, cause?: unknown): Promise<AdmittedFromOrigins> {
     return this.#runAdmitted(cause, async (reader) => {
       const doFetch = (request: Request) => this.env.DOOR.fetch(request);
       const byPath = new Map(configured.repos.map((r) => [r.path, r]));
@@ -152,14 +155,14 @@ export class ModuleResolution extends WorkerEntrypoint<Env> {
       );
       const probed = await probedConfig(files, reader);
       await reader.keepTree?.(commits, configured.entry, files);
-      return { commits, ...probed };
+      return { commits, ...probed, originTips: raw, entryPackageJson: pkgJson };
     });
   }
 
-  async #runAdmitted(
+  async #runAdmitted<T extends AdmittedTree>(
     cause: unknown,
-    run: (reader: TreeReader) => Promise<AdmittedTree>,
-  ): Promise<Admitted> {
+    run: (reader: TreeReader) => Promise<T>,
+  ): Promise<{ admitted: T } | Failure> {
     try {
       const keepTree: TreeReader["keepTree"] = this.env.MIND_KV
         ? (commits, entry, files) => keepBootstrapTree(this.env.MIND_KV, commits, entry, files)
@@ -202,11 +205,13 @@ type Answer<T> = T | Promise<T>;
 export type ModuleResolutionService = {
   admitted(asked: PublicationAsked, cause?: unknown): Answer<Admitted>;
   admittedFiles(files: SourceFiles, commits: TreeCommits, cause?: unknown): Answer<Admitted>;
-  admittedFromOrigins(configured: MindRepos, cause?: unknown): Answer<Admitted>;
+  admittedFromOrigins(configured: MindRepos, cause?: unknown): Answer<AdmittedFromOrigins>;
 };
 
-async function unwrapAdmitted(run: () => Answer<Admitted>): Promise<AdmittedTree> {
-  let answer: Admitted;
+async function unwrapAdmitted<T extends AdmittedTree>(
+  run: () => Answer<{ admitted: T } | Failure>,
+): Promise<T> {
+  let answer: { admitted: T } | Failure;
   try {
     answer = await run();
   } catch (error) {
@@ -236,7 +241,7 @@ export function admittedFilesElsewhere(
 
 export function admittedFromOriginsElsewhere(
   service: ModuleResolutionService,
-): (configured: MindRepos) => Promise<AdmittedTree> {
+): (configured: MindRepos) => Promise<AdmittedFromOriginsTree> {
   return (configured) =>
     unwrapAdmitted(() => service.admittedFromOrigins(configured, runningCause()));
 }

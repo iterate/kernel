@@ -25,6 +25,7 @@ import {
   configPointer,
   isBootstrapCommits,
   repoCall,
+  type BootstrapFromOriginsResult,
   type MindPublisher,
 } from "./publication.ts";
 import {
@@ -295,12 +296,13 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
     runInBackground(async () => {
       try {
         if (hasOrigin && publisher.bootstrapFromOrigins) {
+          let bootstrap: BootstrapFromOriginsResult | null = null;
           if (!this.#newestState?.published) {
-            const ok = await publisher.bootstrapFromOrigins(this.#newestState!.configured!);
-            if (!ok) return;
+            bootstrap = await publisher.bootstrapFromOrigins(this.#newestState!.configured!);
+            if (!bootstrap) return;
           }
           await this.#waitForConfigReposRow();
-          await this.#makeMissingRepos(this.#newestState!, publisher);
+          await this.#makeMissingRepos(this.#newestState!, publisher, bootstrap);
         }
         const live = this.#newestState?.published;
         if (!live || isBootstrapCommits(live.commits)) return;
@@ -373,12 +375,17 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
     }
   }
 
-  async #makeMissingRepos(state: MindState, publisher: MindPublisher): Promise<void> {
+  async #makeMissingRepos(
+    state: MindState,
+    publisher: MindPublisher,
+    bootstrap: BootstrapFromOriginsResult | null,
+  ): Promise<void> {
     const call = async (expression: ItxExpression) => {
       using itx = this.getItx();
       return await itx.invoke(expression);
     };
     const egress = publisher.egressFetch;
+    const originTips = bootstrap?.originTips ?? {};
     const make = async (path: string, origin: string | null, ref?: string) => {
       const cur = this.#newestState ?? state;
       if (!cur.repos[path] && !this.#repoMade.has(path)) {
@@ -390,7 +397,11 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
       try {
         await call(repoCall(path, "setOrigin", origin));
         // no ref: the origin's release, as the first tree took it (birth-git.ts)
-        const taken = ref ?? (egress && (await fetchGitTip(origin, undefined, egress))) ?? undefined;
+        const taken =
+          ref ??
+          originTips[path] ??
+          (egress && (await fetchGitTip(origin, undefined, egress))) ??
+          undefined;
         await call(
           repoCall(
             path,
@@ -406,24 +417,21 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
     };
     const { repos, entry } = state.configured!;
     const entrySpec = repos.find(({ path }) => path === entry.repo);
-    if (entrySpec) await make(entrySpec.path, entrySpec.origin, entrySpec.ref);
-    const packageJson = await call(repoCall(entry.repo, "readFile", "package.json"));
+    let packageJson: string | null;
+    if (bootstrap) {
+      packageJson = bootstrap.entryPackageJson;
+    } else {
+      if (entrySpec) await make(entrySpec.path, entrySpec.origin, entrySpec.ref);
+      const raw = await call(repoCall(entry.repo, "readFile", "package.json"));
+      packageJson = typeof raw === "string" ? raw : null;
+    }
     const entryOrigin = entrySpec?.origin || null;
     const allSpecs: { path: string; origin: string | null; ref?: string }[] = [...repos];
-    for (const { path, from } of reposNamedIn(typeof packageJson === "string" ? packageJson : null))
+    for (const { path, from } of reposNamedIn(packageJson))
       if (!allSpecs.some((repo) => repo.path === path))
         allSpecs.push({ path, origin: originBeside(entryOrigin, from) });
-    const bootstrapPaths = new Set(Object.keys(this.#newestState?.published?.commits ?? {}));
-    // the repos of each step are cloned at once
-    const makeAll = (bootstrap: boolean) =>
-      Promise.all(
-        allSpecs
-          .filter((spec) => spec.path !== entry.repo && bootstrapPaths.has(spec.path) === bootstrap)
-          .map((spec) => make(spec.path, spec.origin, spec.ref)),
-      );
-    await makeAll(true);
+    await Promise.all(allSpecs.map((spec) => make(spec.path, spec.origin, spec.ref)));
     await this.#waitForRealPublication();
-    await makeAll(false);
   }
 
   async #matchOwnRow(): Promise<void> {

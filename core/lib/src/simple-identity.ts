@@ -204,7 +204,7 @@ export function meldOAuthOptions({
       clientAuth: "none" as const,
       scope: MELD_SCOPE,
       extra: { resource: `${origin}/api` },
-      urls: urls?.length ? urls : [origin],
+      urls: [origin, ...(urls ?? [])],
       straightToProvider: true,
       ...(next && { next }),
     },

@@ -1066,10 +1066,10 @@ export class SecretDurableObject extends DurableObject<Env> {
         ? nextOrigin.origin
         : null;
     const client = isRecord(options) && isRecord(options.client) ? options.client : null;
-    if (isRecord(options) && options.programmatic === true && client)
+    if (isRecord(options) && (options.meld === true || options.programmatic === true) && client)
       throw codedError(
         "INVALID_INPUT",
-        "secrets.beginOAuth: programmatic is only for a canonical meld grant, never a Cloud client",
+        "secrets.beginOAuth: meld grants cannot use a Cloud client",
       );
     const origin =
       typeof client?.cloud === "string"

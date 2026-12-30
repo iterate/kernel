@@ -796,35 +796,47 @@ export async function moduleIdentityOf(
   );
 }
 
+const KEEP_MODULES_CONCURRENCY = 6;
+
 export async function keepModulesOfIdentity(
   files: WorkerModules,
   mainModules: string[],
   whereOf: (mainModule: string) => string,
   cache?: ResolutionCache,
 ): Promise<void> {
-  const kept = (async () => {
-    for (const mainModule of mainModules) {
-      const publisher = { iterateContextName: "/", where: whereOf(mainModule) };
-      try {
-        const { store, locks, wroteLock } = lockReadingStore();
-        const resolved = await resolveModules(files, {
-          ...resolveOptions(publisher.where, mainModule, cache),
-          store,
-        });
-        const kvKey = await keptModulesKey(await moduleIdentityOfResolved(resolved), mainModule);
-        const expiresAt = aDayFromNow();
-        if (!(await isKeptForLong(kvKey)))
-          await putKept(publisher, kvKey, async () => JSON.stringify(resolved.files), expiresAt);
-        if (wroteLock()) continue;
-        const memoKey = await resolvedMemoKey(kvKey, mainModule);
-        if (await isKeptForLong(memoKey)) continue;
+  const keepOne = async (mainModule: string) => {
+    const publisher = { iterateContextName: "/", where: whereOf(mainModule) };
+    try {
+      const { store, locks, wroteLock } = lockReadingStore();
+      const resolved = await resolveModules(files, {
+        ...resolveOptions(publisher.where, mainModule, cache),
+        store,
+      });
+      const kvKey = await keptModulesKey(await moduleIdentityOfResolved(resolved), mainModule);
+      const memoKey = await resolvedMemoKey(kvKey, mainModule);
+      const expiresAt = aDayFromNow();
+      const [filesKept, memoKept] = await Promise.all([
+        isKeptForLong(kvKey),
+        wroteLock() ? Promise.resolve(true) : isKeptForLong(memoKey),
+      ]);
+      const puts: Promise<void>[] = [];
+      if (!filesKept)
+        puts.push(putKept(publisher, kvKey, async () => JSON.stringify(resolved.files), expiresAt));
+      if (!memoKept) {
         const worker = enteredThroughPlatform(resolved, PLATFORM_MODULES);
-        await putKept(publisher, memoKey, () => sealedMemo(worker, locks), expiresAt);
-      } catch (error) {
-        moduleCacheFailed(publisher, "put")(error);
+        puts.push(putKept(publisher, memoKey, () => sealedMemo(worker, locks), expiresAt));
       }
+      if (puts.length > 0) await Promise.all(puts);
+    } catch (error) {
+      moduleCacheFailed(publisher, "put")(error);
     }
-  })();
+  };
+  let next = 0;
+  const kept = Promise.all(
+    Array.from({ length: Math.min(KEEP_MODULES_CONCURRENCY, mainModules.length) }, async () => {
+      while (next < mainModules.length) await keepOne(mainModules[next++]!);
+    }),
+  );
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<"late">((resolve) => {
     timer = setTimeout(() => resolve("late"), 10_000);

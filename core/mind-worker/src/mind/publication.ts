@@ -40,11 +40,16 @@ export const BOOTSTRAP_COMMIT_PREFIX = "bootstrap:";
 export const isBootstrapCommits = (commits: TreeCommits | null | undefined): boolean =>
   Boolean(commits && Object.values(commits).some((oid) => oid.startsWith(BOOTSTRAP_COMMIT_PREFIX)));
 
+export type BootstrapFromOriginsResult = {
+  originTips: TreeCommits;
+  entryPackageJson: string | null;
+};
+
 export type MindPublisher = {
   head(repoPath: string): Promise<string | null>;
   admitted(asked: PublicationAsked): Promise<AdmittedTree>;
   appendAsPlatform(...events: StreamEventInput[]): Promise<unknown>;
-  bootstrapFromOrigins?(configured: MindRepos): Promise<boolean>;
+  bootstrapFromOrigins?(configured: MindRepos): Promise<BootstrapFromOriginsResult | null>;
   egressFetch?(request: Request): Promise<Response>;
 };
 
@@ -129,11 +134,10 @@ export async function probedConfig(
       module,
       error,
     });
-  await resolver.keepModules(entry);
   const facetModules = modules.filter(
     (module) => module !== entry && (answer.classes[module] ?? []).length > 0,
   );
-  if (facetModules.length > 0) await resolver.keepModules(...facetModules);
+  await resolver.keepModules(entry, ...facetModules);
   return {
     mainModule: entry,
     missing: answer.missing,

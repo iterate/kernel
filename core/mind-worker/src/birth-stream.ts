@@ -18,7 +18,7 @@ const STREAM_MS = 15 * 60_000;
 export function birthStatusResponse(
   request: Request,
   source: BirthSource,
-  { lastsMs = STREAM_MS, pollMs = 2000 } = {},
+  { lastsMs = STREAM_MS, pollMs = 500 } = {},
 ): Response {
   if (request.method !== "GET")
     return new Response("Method not allowed\n", { status: 405, headers: { allow: "GET" } });

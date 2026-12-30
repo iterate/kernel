@@ -5,7 +5,13 @@ DOMAIN="${DOMAIN:?Set DOMAIN to the unused zone}"
 [[ "$DOMAIN" =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ ]] || { echo "Set DOMAIN to the unused zone" >&2; exit 1; }
 export DOMAIN
 
-pnpm install --frozen-lockfile
+for cmd in git node pnpm curl; do
+  command -v "$cmd" >/dev/null 2>&1 || { echo "Missing required command: $cmd" >&2; exit 1; }
+done
+
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+
+pnpm install --frozen-lockfile --prefer-offline
 pnpm build
 cd core/alchemy
 
@@ -16,12 +22,14 @@ pnpm exec alchemy deploy alchemy.run.ts --stage "$stage" --yes
 
 deadline=$((SECONDS+420))
 until (( SECONDS >= deadline )); do
-  result=$(curl -fsSN --max-time 60 "https://iterate.$DOMAIN/birth" || true)
+  started=$SECONDS
+  rem=$((deadline - SECONDS))
+  result=$(curl -fsSN --connect-timeout 10 --max-time "$rem" "https://iterate.$DOMAIN/birth" || true)
   case "$result" in
     *'"status":"failed"'*) echo "Mind creation failed" >&2; exit 1 ;;
     *'"status":"created"'*) exit 0 ;;
   esac
-  sleep 5
+  if (( SECONDS - started < 2 && SECONDS < deadline )); then sleep 2; fi
 done
 echo "Timed out waiting for /birth" >&2
 exit 1
