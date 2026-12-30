@@ -26,7 +26,7 @@ const Deployment = v.looseObject({
   ownerEmailPatterns: MindConfig.entries.ownerEmailPatterns,
 });
 
-export async function deployedMind(cf: Cloudflare, domain: string, account?: string) {
+export async function activeZone(cf: Cloudflare, domain: string, account?: string) {
   domain = v.parse(Hostname, domain);
   const query = new URLSearchParams({ name: domain, status: "active" });
   if (account) query.set("account.id", account);
@@ -37,6 +37,12 @@ export async function deployedMind(cf: Cloudflare, domain: string, account?: str
   if (!zone || zones.length !== 1 || answer.total > 1 || zone.name !== domain ||
       zone.status !== "active" || (account !== undefined && account !== zone.account.id))
     throw Error(`Expected one active zone named ${domain} in the intended account. Specify the account ID if needed.`);
+  return zone;
+}
+
+export async function deployedMind(cf: Cloudflare, domain: string, account?: string) {
+  const zone = await activeZone(cf, domain, account);
+  domain = zone.name;
   const accountId = zone.account.id;
   const routed = await cf("GET", `/zones/${zone.id}/workers/routes`);
   const routes = resultOf(v.array(Route), routed);
@@ -49,6 +55,11 @@ export async function deployedMind(cf: Cloudflare, domain: string, account?: str
     throw Error(`Check the apex and wildcard routes for ${domain}. Both must point at the same boundary.`);
 
   const settings = await cf("GET", `/accounts/${accountId}/workers/scripts/${worker}/settings`);
+  return mindInSettings(settings, domain, accountId, stageName);
+}
+
+export function mindInSettings(settings: Awaited<ReturnType<Cloudflare>>, domain: string, accountId: string, stageName: string) {
+  const worker = `iterate-${stageName}-boundary`;
   const bindings = resultOf(Settings, settings)?.bindings;
   if (settings.status !== 200 || !bindings) throw Error(`Cannot read ${worker} settings (${settings.status})`);
   const text = (name: string) => bindings.find(b => b.type === "plain_text" && b.name === name)?.text;

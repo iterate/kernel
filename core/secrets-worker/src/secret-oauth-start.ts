@@ -38,6 +38,7 @@ export type StartTarget = {
   anyoneWithLink: boolean;
   straightToProvider?: true;
   loopbackRedirectUri?: string;
+  temporary?: true;
   returnTo?: string;
   beginAt?: string;
 };

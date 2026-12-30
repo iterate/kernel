@@ -5,11 +5,8 @@ import { ITX_LINE_GIVEN_UP, ITX_SILENCE } from "../lib.ts";
 export const QUICK_WAITS_MS = [0, 250, 500, 1000, 2000, 4000, 8000] as const;
 export const SLOW_WAIT_MS = 15_000;
 export const HANDSHAKE_TIMEOUT_MS = 10_000;
-// The kernel gives a peer answerWithinMs to answer a call and answerWithinMs more to answer its probe before it
-// ends the peer's session. A page asks its line every half of answerWithinMs, and an ask unanswered for that long
-// fails the line, so a page finds a dead line within answerWithinMs, before the kernel can let it go. Only an answer
-// counts: frames that still arrive say nothing of the way out.
-export const ASK_LINE_EVERY_MS = ITX_SILENCE.answerWithinMs / 2;
+// A page can explicitly verify an open socket after resuming.
+export const PROBE_TIMEOUT_MS = ITX_SILENCE.answerWithinMs / 2;
 export const SIGN_IN_ENDED = 1008;
 
 export const ITX_SESSION = Symbol.for("iterate.itx-session");
@@ -44,7 +41,7 @@ export interface ReconnectingRpcOptions {
   url: string | (() => string);
   localMain?: unknown;
   enter?: (rpc: unknown, ctx: { attempt: number; epoch: number }) => unknown | Promise<unknown>;
-  heartbeat?: (rpc: unknown) => Promise<unknown>;
+  probe?: (rpc: unknown) => Promise<unknown>;
   onSession?: (itx: unknown, epoch: number) => unknown | Promise<unknown>;
   onDisconnect?: () => void;
   onStateChange?: (info: {
@@ -109,7 +106,7 @@ const isEnterResult = (val: unknown): val is { main: unknown; verify?: Promise<u
 
 export function createReconnectingRpcSession(options: ReconnectingRpcOptions): ReconnectingRpcController {
   const {
-    url, localMain, enter = null, heartbeat = null, onSession, onDisconnect, onStateChange, onError,
+    url, localMain, enter = null, probe = null, onSession, onDisconnect, onStateChange, onError,
     onAuthEnded = null, signedOut = null, now = () => Date.now(),
     handshakeTimeoutMs = HANDSHAKE_TIMEOUT_MS,
     quickWaitsMs = QUICK_WAITS_MS, slowWaitMs = SLOW_WAIT_MS,
@@ -120,8 +117,9 @@ export function createReconnectingRpcSession(options: ReconnectingRpcOptions): R
   let disposed = false, epoch = 0, openEpoch = 0, attempt = 0;
   let state: "opening" | "open" | "reconnecting" | "auth-ended" | "closed" = "opening";
   let error: string | null = null, socket: WebSocketLike | null = null, session: unknown = null, main: unknown = null;
-  let reconnectTimer: Timer = null, handshakeTimer: Timer = null, askTimer: Timer = null;
-  let probeInFlight = false, openedAt = 0, sessionGood = false, authRetryUsed = false;
+  let reconnectTimer: Timer = null, handshakeTimer: Timer = null;
+  let probeTimer: Timer = null;
+  let openedAt = 0, sessionGood = false, authRetryUsed = false;
   let listeners: [string, (ev?: unknown) => void][] | null = null;
   let connection: ConnectionSnapshot = Object.freeze({ epoch: 0, state: "opening" });
 
@@ -238,39 +236,27 @@ export function createReconnectingRpcSession(options: ReconnectingRpcOptions): R
     quietly(() => onStateChange?.({ state, epoch, attempt, detail, ...more }));
   };
 
-  const askLineLater = () => {
-    askTimer = clearTimer(askTimer);
-    if (heartbeat && isWsOpen()) askTimer = setTimeout(() => { askTimer = null; void runLivenessProbe("every"); }, ASK_LINE_EVERY_MS);
-  };
-
   const runLivenessProbe = async (why: string) => {
-    if (!heartbeat || probeInFlight || !session || !isWsOpen()) return;
+    if (!probe || probeTimer !== null || !session || !isWsOpen()) return;
     const targetWs = socket, targetRpc = session;
-    probeInFlight = true;
-    let timer: Timer = null;
     try {
       await Promise.race([
-        Promise.resolve().then(() => heartbeat(targetRpc)),
-        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`liveness probe timeout (${why})`)), ASK_LINE_EVERY_MS); }),
+        Promise.resolve().then(() => probe(targetRpc)),
+        new Promise<never>((_, reject) => { probeTimer = setTimeout(() => reject(new Error(`liveness probe timeout (${why})`)), PROBE_TIMEOUT_MS); }),
       ]);
-      timer = clearTimer(timer);
-      if (disposed || socket !== targetWs) return;
-      askLineLater();
     } catch (err) {
-      timer = clearTimer(timer);
       if (disposed || socket !== targetWs) return;
       teardown(ITX_LINE_GIVEN_UP.probeUnanswered, "liveness probe failed");
       scheduleReconnect(err instanceof Error ? err.message : `liveness failed (${why})`);
     } finally {
-      probeInFlight = false;
+      if (socket === targetWs) probeTimer = clearTimer(probeTimer);
     }
   };
 
   const teardown = (code = 1000, reason = "reconnect") => {
     reconnectTimer = clearTimer(reconnectTimer);
     handshakeTimer = clearTimer(handshakeTimer);
-    askTimer = clearTimer(askTimer);
-    probeInFlight = false;
+    probeTimer = clearTimer(probeTimer);
     const [prevSession, prevMain, prevSocket, prevListeners] = [session, main, socket, listeners];
     if (sessionGood && now() - openedAt >= 5_000) attempt = 0;
     session = main = socket = listeners = null;
@@ -369,7 +355,6 @@ export function createReconnectingRpcSession(options: ReconnectingRpcOptions): R
         if (disposed || socket !== ws) return;
         sessionGood = true; authRetryUsed = false; openEpoch += 1;
         setState("open");
-        askLineLater();
       } catch (err) {
         if (disposed || socket !== ws) return;
         onError?.(err);
@@ -391,7 +376,7 @@ export function createReconnectingRpcSession(options: ReconnectingRpcOptions): R
       if (!signedOut || wsOpened) scheduleReconnect(why, false); else probeAuth(why);
     };
 
-    listeners = [["error", () => {}], ["close", onClose], ["open", onOpen]];
+    listeners = [["error", () => onClose()], ["close", onClose], ["open", onOpen]];
     for (const [ev, fn] of listeners.slice(0, 2)) ws.addEventListener(ev, fn);
     if (ws.readyState === WebSocketImpl.OPEN) { void onOpen(); return; }
     handshakeTimer = setTimeout(() => {

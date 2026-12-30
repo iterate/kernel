@@ -22,7 +22,6 @@ import {
   type LenderStamp,
   type RpcStubPagerAttachRequest,
   RPC_STUB_PAGER_HEAD_OFFSET_HEADER,
-  RPC_STUB_PAGER_KEEPALIVE_REQUEST,
   RPC_STUB_PAGER_KEEPALIVE_RESPONSE,
   RPC_STUB_PAGER_WEBSOCKET_HEADER,
   RPC_STUB_REGISTRATION_HEADER,
@@ -204,13 +203,15 @@ export async function whileClientAnswers(
     ]).finally(() => clearTimeout(timer));
   };
   const startedAt = Date.now();
-  while ((await within(settled, ITX_SILENCE.answerWithinMs)) === "silent") {
+  // One slow call may check the peer once. A responding peer may legitimately
+  // keep the call open until it completes or the session breaks.
+  if ((await within(settled, ITX_SILENCE.answerWithinMs)) === "silent") {
     const probedAt = Date.now();
     const probe = Promise.resolve()
       .then(() => (clientRpcStub.itxLivenessProbe as () => Promise<unknown>)())
       .then(disposeRpcStub, () => undefined)
       .then(() => "answered" as const);
-    if ((await within(Promise.race([settled, probe]), ITX_SILENCE.answerWithinMs)) !== "silent") continue;
+    if ((await within(Promise.race([settled, probe]), ITX_SILENCE.answerWithinMs)) !== "silent") return await call;
     if (sessionPeer && sessionPeer.heardAt() < probedAt) sessionPeer.endSilent(rpcStubKey);
     else
       console.warn({
@@ -359,37 +360,10 @@ export async function lendRpcStubOverPager(
   const attachPager = (ws: WebSocket): void => {
     pagerWebSocket = ws;
     let answeredAt = Date.now();
-    let unanswered = 0;
     let retired = false;
-    const keepalive = setInterval(() => {
-      if (unanswered >= 3) {
-        retired = true;
-        clearInterval(keepalive);
-        waitUntil(
-          redialPager({
-            code: 4000,
-            reason: `${unanswered} keepalives unanswered`,
-            answeredAt,
-          }).finally(() => {
-            try {
-              ws.close(4000, "keepalive unanswered");
-            } catch {
-              // already closing
-            }
-          }),
-        );
-        return;
-      }
-      unanswered += 1;
-      try {
-        ws.send(RPC_STUB_PAGER_KEEPALIVE_REQUEST);
-      } catch {
-      }
-    }, 500);
     ws.addEventListener("message", (event: MessageEvent) => {
-      if (typeof event.data !== "string") return;
+      if (retired || lendEnded.reason || typeof event.data !== "string") return;
       answeredAt = Date.now();
-      unanswered = 0;
       if (event.data === RPC_STUB_PAGER_KEEPALIVE_RESPONSE) return;
       let page: unknown;
       try {
@@ -400,8 +374,7 @@ export async function lendRpcStubOverPager(
       if ((page as { type?: string } | null)?.type !== "page") return;
       waitUntil(answerPage());
     });
-    ws.addEventListener("close", (event: CloseEvent) => {
-      clearInterval(keepalive);
+    const detach = (event: Pick<CloseEvent, "code" | "reason">) => {
       if (retired) return;
       retired = true;
       if (lendEnded.reason) return;
@@ -411,6 +384,11 @@ export async function lendRpcStubOverPager(
         return;
       }
       waitUntil(redialPager({ code: event.code, reason: event.reason, answeredAt }));
+    };
+    ws.addEventListener("close", detach);
+    ws.addEventListener("error", () => {
+      detach({ code: 1006, reason: "transport error" });
+      try { ws.close(4000, "transport error"); } catch {}
     });
   };
   const redialPager = async (dropped: {

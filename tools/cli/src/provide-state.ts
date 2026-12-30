@@ -3,7 +3,7 @@
 // human lines (those stay on stderr). The states, in order of a lend's life:
 //
 //   connecting    the process asks for its first connection
-//   notAllowed    the mind refused the key: no member allowed it yet (waiting, with the link), or
+//   notAllowed    the mind refused the key: no member allowed it yet (with the link), or
 //                 a member removed it
 //   incompatible  this CLI and the mind disagree on the protocol: one of them is too old
 //   live          the name is lent (`again` after a reconnect)
@@ -33,7 +33,7 @@ export const ProvideState = v.variant("state", [
     why: v.string(),
     /** where a member allows the key */
     link: v.optional(v.string()),
-    /** true while the CLI waits for a member to allow it */
+    /** false: the CLI refuses immediately with the enrolment link instead of waiting */
     waiting: v.boolean(),
   }),
   v.object({ state: v.literal("incompatible"), why: v.string() }),

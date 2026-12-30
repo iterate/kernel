@@ -389,8 +389,12 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
         allSpecs.push({ path, origin: originBeside(entryOrigin, from) });
     // Pull the config and its imports before app repos whose builds may read them.
     const pull = (spec: (typeof allSpecs)[number]) => make(spec.path, spec.origin, spec.ref);
-    await Promise.all(allSpecs.filter((s) => pinnedCommits[s.path]).map(pull));
-    await Promise.all(allSpecs.filter((s) => !pinnedCommits[s.path]).map(pull));
+    // A retry must not see an in-flight sibling in #cloneTried and skip it.
+    for (const seeded of [true, false]) {
+      const batch = allSpecs.filter(s => Boolean(pinnedCommits[s.path]) === seeded);
+      const failed = (await Promise.allSettled(batch.map(pull))).find(result => result.status === "rejected");
+      if (failed) throw failed.reason;
+    }
   }
 
   async #matchOwnRow(): Promise<void> {

@@ -48,8 +48,8 @@ const CONTEXT_HEDGE_MS = 750;
 // An expired short lease or a platform retry must not restart the wait.
 const RESCUE_MS = 2_100;
 const ROOT_WAIT_MS = 3_000;
-// Once slow, check for other completed reads more often than we send.
-const RECHECK_MS = 50;
+// Rate limit extra sends across distinct owners.
+const CONTEXT_HEDGE_SPACING_MS = 50;
 const MIN_CALL_MS = 500;
 
 export class StaleTable extends Error {
@@ -102,6 +102,23 @@ export class RuleSnapshotCache {
   #nextContextHedgeAt = -Infinity;
   readonly #recentHedges = new Map<string, number>();
   readonly #blockingRoot = new Set<ReadBudget>();
+  readonly #waiting = new Map<string, Set<() => void>>();
+
+  // Only a change notification crosses scopes. The reader still checks its
+  // own lease and deadline, and never joins another request's in-flight I/O.
+  #listen(name: string, wake: () => void) {
+    let waiting = this.#waiting.get(name);
+    if (!waiting) this.#waiting.set(name, (waiting = new Set()));
+    waiting.add(wake);
+    return () => {
+      waiting.delete(wake);
+      if (!waiting.size) this.#waiting.delete(name);
+    };
+  }
+
+  #changed(name: string) {
+    for (const wake of this.#waiting.get(name) ?? []) wake();
+  }
 
   held(name: string): RuleSnapshot | undefined {
     return this.#held.get(name);
@@ -223,7 +240,8 @@ export class RuleSnapshotCache {
     budget.readers++;
     const result = this.#lookup(group.active, name, read, measure, budget).finally(() => {
       group.foreground.delete(name);
-      if (name === "/") this.#blockingRoot.delete(budget);
+      if (name === "/" && this.#blockingRoot.delete(budget) && !this.#blockingRoot.size)
+        this.#changed("/");
     });
     group.foreground.set(name, { result, budget });
     return result;
@@ -250,6 +268,7 @@ export class RuleSnapshotCache {
         this.#expireRootWaiters(now);
         this.#blockingRoot.add(budget);
       }
+      if (pending) reading.owner.wake();
       const deadline = Math.min(budget.blockingDeadline, reading.deadline);
       const snapshot = await this.#answerInTime(reads, name, reading, deadline);
       if (snapshot && Date.now() < snapshot.expiresAt) return snapshot;
@@ -308,18 +327,18 @@ export class RuleSnapshotCache {
     // spend the root's spare read while a foreground reader is waiting.
     if (name === "/") {
       if (!blocking) this.#expireRootWaiters(now);
-      if ((!blocking && this.#blockingRoot.size > 0) || now < this.#nextRootHedgeAt)
-        return "limited" as const;
+      if (!blocking && this.#blockingRoot.size > 0) return Infinity;
+      if (now < this.#nextRootHedgeAt) return this.#nextRootHedgeAt;
       this.#nextRootHedgeAt = now + ROOT_HEDGE_MS;
     } else {
       // Keep a single busy owner at the root's rate. Give unrelated owners
-      // a turn every tick. At most seven entries can be live at this rate.
-      if (now < this.#nextContextHedgeAt || now < (this.#recentHedges.get(name) ?? -Infinity))
-        return "limited" as const;
+      // a turn every 50ms. At most seven entries can be live at this rate.
+      const available = Math.max(this.#nextContextHedgeAt, this.#recentHedges.get(name) ?? -Infinity);
+      if (now < available) return available;
       for (const [key, until] of this.#recentHedges)
         if (until <= now) this.#recentHedges.delete(key);
       this.#recentHedges.set(name, now + ROOT_HEDGE_MS);
-      this.#nextContextHedgeAt = now + RECHECK_MS;
+      this.#nextContextHedgeAt = now + CONTEXT_HEDGE_SPACING_MS;
     }
     return "send" as const;
   }
@@ -347,6 +366,7 @@ export class RuleSnapshotCache {
       // A joined prediction can have spent both sends before demand.
       budget ?? { remaining: 4, sent: 0, readers: 0 },
       (allowSend, blocking) => this.#slowRead(name, held, allowSend, blocking),
+      (wake) => this.#listen(name, wake),
       measure,
       read.syncWrites,
       name === "/" && relay ? () => relay(held?.version, readAt) : undefined,
@@ -405,6 +425,7 @@ export class RuleSnapshotCache {
     if ((this.#held.get(name)?.readAt ?? -Infinity) >= readAt) return snapshot;
     this.#held.delete(name);
     this.#held.set(name, snapshot);
+    if (snapshot.expiresAt > Date.now()) this.#changed(name);
     if (this.#held.size > 1_000) this.#held.delete(this.#held.keys().next().value!);
     return snapshot;
   }
@@ -429,7 +450,8 @@ function ownerRead(
   deadline: number,
   reason: keyof typeof readStart,
   budget: ReadBudget,
-  slow: (allowSend: boolean, blocking: boolean) => RuleSnapshot | "send" | "limited" | undefined,
+  slow: (allowSend: boolean, blocking: boolean) => RuleSnapshot | "send" | number | undefined,
+  listen: (wake: () => void) => () => void,
   measure?: SnapshotMeasure,
   syncWrites?: () => Promise<void>,
   relay?: () => Promise<RulesSnapshotAnswer> | undefined,
@@ -440,6 +462,8 @@ function ownerRead(
   const reread = reason === "reread";
   const pending = new Set<Promise<RulesSnapshotAnswer>>();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let wake: (() => void) | undefined;
+  let unlisten: (() => void) | undefined;
   let checkDue = deadline;
   let lateBy = 0;
   let handlerAt = -1;
@@ -540,13 +564,18 @@ function ownerRead(
       if (!canSend()) return;
       const first = attempts ? "retry" : reread ? "reread" : "original";
       let active = call(first);
-      let interval = hedgeDelay;
+      checkDue = Date.now() + hedgeDelay;
       while (inTime()) {
-        checkDue = Date.now() + interval;
         const delayed = new Promise<undefined>((resolve) => {
-          timer = setTimeout(() => resolve(undefined), interval);
+          wake = () => resolve(undefined);
+          // #answerInTime owns the hard deadline. Only arm a timer here
+          // when a specific hedge, rescue or rate-limit slot becomes due.
+          if (checkDue < deadline)
+            timer = setTimeout(wake, Math.max(0, checkDue - Date.now()));
         });
         const result = await Promise.race([active, delayed]);
+        clearTimeout(timer);
+        wake = undefined;
         lateBy = Math.max(lateBy, Date.now() - checkDue);
         if (result) {
           handlerAt = result.answered.handlerAtMs ?? -1;
@@ -559,7 +588,8 @@ function ownerRead(
           return result.answered;
         }
         if (!inTime()) return;
-        interval = RECHECK_MS;
+        unlisten ??= listen(() => wake?.());
+        checkDue = deadline;
         // Another request can refresh the lease even after both calls stall.
         // Only a blocking reader can spend the final send, whether the
         // second call was a hedge or a retry after an early disconnect.
@@ -573,9 +603,15 @@ function ownerRead(
           !reread && canSend() && (attempts === 1 || rescue),
           budget.blockingDeadline !== undefined,
         );
-        if (!next) continue;
-        if (next === "limited") {
-          if (hedgeAt === undefined) winner = next;
+        if (next === undefined) {
+          if (attempts === 2 && !reread && !reading.canRefresh() &&
+              budget.blockingDeadline !== undefined && started + RESCUE_MS > Date.now())
+            checkDue = started + RESCUE_MS;
+          continue;
+        }
+        if (typeof next === "number") {
+          if (hedgeAt === undefined) winner = "limited";
+          checkDue = Math.min(deadline, next);
           continue;
         }
         if (next !== "send") {
@@ -585,15 +621,21 @@ function ownerRead(
         const label = rescue ? "rescue" : "hedge";
         hedgeAt ??= Date.now();
         active = firstAnswer(active, call(label));
+        if (!rescue && budget.blockingDeadline !== undefined && !reading.canRefresh())
+          checkDue = started + RESCUE_MS;
       }
     } catch (error) {
       if (!reading.finished) throw error;
     } finally {
       clearTimeout(timer);
+      unlisten?.();
+      unlisten = undefined;
+      wake = undefined;
     }
   }
 
   const reading = {
+    wake() { if (unlisten) wake?.(); },
     started,
     async attempt() {
       try {
@@ -635,7 +677,7 @@ function ownerRead(
     budget,
     finished: false,
     timeout() {
-      // A different scope may have completed after the last polling tick.
+      // A different scope may have completed before this timeout ran.
       const ready = slow(false, budget.blockingDeadline !== undefined);
       if (typeof ready === "object") {
         reading.finish("reused");
@@ -646,6 +688,9 @@ function ownerRead(
     finish(outcome = winner) {
       if (reading.finished) return;
       reading.finished = true;
+      wake?.();
+      unlisten?.();
+      unlisten = undefined;
       clearTimeout(timer);
       releaseRpcSessions([...pending]);
       pending.clear();

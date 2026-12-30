@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { ITX_SILENCE } from "../lib.ts";
-import { ASK_LINE_EVERY_MS, createReconnectingRpcSession } from "./reconnecting-rpc.ts";
+import { PROBE_TIMEOUT_MS, createReconnectingRpcSession } from "./reconnecting-rpc.ts";
 
 class FakeSocket {
   static OPEN = 1;
@@ -16,12 +15,12 @@ class FakeSocket {
   receive() { for (const fn of this.listeners.message ?? []) fn({ data: "[]" }); }
 }
 
-const open = (heartbeat: () => Promise<unknown>) =>
+const open = (probe: () => Promise<unknown>) =>
   createReconnectingRpcSession({
     url: "wss://mind.example/api",
     WebSocketImpl: FakeSocket,
     createRpcSession: () => ({}),
-    heartbeat,
+    probe,
   });
 // A line whose way out is dead: the page's asks go unanswered.
 const unanswered = () => new Promise(() => {});
@@ -29,27 +28,29 @@ const unanswered = () => new Promise(() => {});
 beforeEach(() => { vi.useFakeTimers(); FakeSocket.dialled = []; });
 afterEach(() => { vi.useRealTimers(); });
 
-test("a page replaces a line that stops answering within answerWithinMs, though frames still arrive on it", async () => {
-  const conn = open(unanswered);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(conn.session.get().state).toBe("open");
-  const frames = setInterval(() => FakeSocket.dialled[0]!.receive(), 1_000);
-
-  await vi.advanceTimersByTimeAsync(ITX_SILENCE.answerWithinMs - 1);
-  expect(FakeSocket.dialled).toHaveLength(1);
-  await vi.advanceTimersByTimeAsync(1);
-  expect(FakeSocket.dialled[0]!.closedWith).toBe(4003);
+test.each(["close", "error"])("a socket %s reconnects once without periodic probes", async (event) => {
+  const probe = vi.fn(async () => true);
+  const conn = open(probe);
+  await vi.advanceTimersByTimeAsync(60_000);
+  const first = FakeSocket.dialled[0]!;
+  first.receive();
+  for (const fn of first.listeners[event]!) fn();
+  for (const fn of first.listeners.close!) fn();
+  await vi.advanceTimersByTimeAsync(60_000);
   expect(FakeSocket.dialled).toHaveLength(2);
-  clearInterval(frames);
+  expect(probe).not.toHaveBeenCalled();
+  expect(conn.session.get().state).toBe("open");
   conn.dispose();
+  expect(vi.getTimerCount()).toBe(0);
 });
 
-test("a line that answers keeps its socket", async () => {
-  const heartbeat = vi.fn(async () => true);
-  const conn = open(heartbeat);
+test("a successful explicit probe does not schedule another", async () => {
+  const probe = vi.fn(async () => true);
+  const conn = open(probe);
+  await vi.advanceTimersByTimeAsync(0);
+  conn.session.probe();
   await vi.advanceTimersByTimeAsync(60_000);
-  expect(FakeSocket.dialled).toHaveLength(1);
-  expect(heartbeat).toHaveBeenCalledTimes(60_000 / ASK_LINE_EVERY_MS);
+  expect(probe).toHaveBeenCalledOnce();
   conn.dispose();
 });
 
@@ -57,8 +58,18 @@ test("probe() asks the line at once", async () => {
   const conn = open(unanswered);
   await vi.advanceTimersByTimeAsync(1_000);
   conn.session.probe();
-  await vi.advanceTimersByTimeAsync(ASK_LINE_EVERY_MS);
+  await vi.advanceTimersByTimeAsync(PROBE_TIMEOUT_MS);
   expect(FakeSocket.dialled[0]!.closedWith).toBe(4003);
   expect(FakeSocket.dialled).toHaveLength(2);
   conn.dispose();
+});
+
+test("disposing during a pending resume check clears its deadline", async () => {
+  const conn = open(unanswered);
+  await vi.advanceTimersByTimeAsync(0);
+  conn.session.probe();
+  await vi.advanceTimersByTimeAsync(1);
+  conn.dispose();
+  expect(vi.getTimerCount()).toBe(0);
+  expect(FakeSocket.dialled[0]!.closedWith).toBe(1000);
 });

@@ -163,29 +163,26 @@ async function provideWith(input: {
     });
   }
   // THE BRIDGE'S OWN KEY (bridge-key.ts): each connection asks for a new token, which lives
-  // an hour. The first waits for a member to allow the key. A later one does not: a key that
-  // a member removed is refused, and the bridge says so and ends.
+  // an hour. An unapproved or removed key is refused immediately with the enrolment link.
   const key = await bridgeKeyOf(input.key);
   const paths = input.paths?.split(",").map((path) => path.trim());
   // ITERATE_KEY_TOKEN_SECONDS: a test's, to see a token end without waiting an hour
   const seconds = Number(process.env.ITERATE_KEY_TOKEN_SECONDS) || undefined;
   let tokenEndsAt = 0;
-  const connectWithKey = async (wait?: (line: string) => void) => {
+  const connectWithKey = async () => {
     const token = await bridgeToken({
       address,
       name,
       key,
       paths,
       seconds,
-      wait,
-      report,
     });
     // a key's token lives the hour, or the seconds asked for
     tokenEndsAt = Date.now() + (seconds || 3600) * 1000;
     return connectMind({ address, token, signIn: false, reconnect: false });
   };
   return runProvide({
-    connection: await connectWithKey((line) => console.error(line)),
+    connection: await connectWithKey(),
     reconnect: () => connectWithKey(),
     file,
     name,

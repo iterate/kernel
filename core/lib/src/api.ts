@@ -328,7 +328,7 @@ export type SecretOAuthClient = CloudClientName & {
 };
 
 export type SecretOAuthOptions = {
-  /** A public client grant with no automatic refresh. Delete attempts revocation when configured. */
+  /** A public client grant with no automatic refresh. Requires revocationEndpoint. Delete reports whether revocation succeeded. */
   temporary?: boolean;
   /** For a temporary grant, paste the provider's loopback redirect into the vault page. */
   loopbackRedirectUri?: string;

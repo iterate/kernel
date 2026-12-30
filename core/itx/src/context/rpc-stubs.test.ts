@@ -10,11 +10,9 @@ import type { Caller } from "../caller.ts";
 import { itxHandleReferenceOf } from "./dispatch.ts";
 import { DurableObjectNameCodec } from "./paths.ts";
 import { SessionTeardown } from "../session.ts";
-import { lendRpcStubOverPager } from "./rpc-stub-relay.ts";
+import { lendRpcStubOverPager, whileClientAnswers } from "./rpc-stub-relay.ts";
 import {
   RPC_STUB_PAGER_DROP_GRACE_MS,
-  RPC_STUB_PAGER_KEEPALIVE_REQUEST,
-  RPC_STUB_PAGER_KEEPALIVE_RESPONSE,
   RPC_STUB_PAGER_WEBSOCKET_HEADER,
   RPC_STUB_REGISTRATION_HEADER,
   RPC_STUB_END_HEADER,
@@ -1089,21 +1087,17 @@ test("a fresh attach refuses another lender's name by key, and a redial restores
   expect(append.mock.calls).toEqual([[[rule("itx.scanner"), feed("fresh")]]]);
 });
 
-test("plain keepalive ACKs keep a pager alive without JSON.parse and still answer pages", async () => {
+test("an idle pager sends nothing and still answers pages", async () => {
   const { rpcStubs, pagers } = directory();
-  const key = "subscription:keepalive";
+  const key = "subscription:idle";
+  const sent = vi.fn();
   const tasks: Promise<unknown>[] = [];
   const server = {
     lendRpcStub: rpcStubs.lendRpcStub.bind(rpcStubs),
     fetch: vi.fn(async (url: string, init: RequestInit) => {
       const result = rpcStubs.acceptRpcStubPagerWebSocket(new Request(url, init))!;
       const reply = "afterConnect" in result ? await result.afterConnect() : result;
-      const peer = pagers.at(-1);
-      if (reply.webSocket && peer) {
-        reply.webSocket.send = (data) => {
-          if (data === RPC_STUB_PAGER_KEEPALIVE_REQUEST) peer.send(RPC_STUB_PAGER_KEEPALIVE_RESPONSE);
-        };
-      }
+      if (reply.webSocket) reply.webSocket.send = sent;
       return reply;
     }),
   };
@@ -1112,17 +1106,38 @@ test("plain keepalive ACKs keep a pager alive without JSON.parse and still answe
     { dup() { return this; }, ping: () => "pong" },
     key, [], (task) => tasks.push(task), { principal: null },
   );
-  const parse = vi.spyOn(JSON, "parse");
   try {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(server.fetch).toHaveBeenCalledOnce();
     expect(pagers).toHaveLength(1);
-    expect(parse).not.toHaveBeenCalledWith(RPC_STUB_PAGER_KEEPALIVE_RESPONSE);
+    expect(sent).not.toHaveBeenCalled();
     expect(await rpcStubs.invokeRpcStub(key, [["ping"]], { principal: null })).toBe("pong");
     expect(server.fetch).toHaveBeenCalledOnce();
   } finally {
-    parse.mockRestore();
     handle.dispose();
     await Promise.all(tasks);
   }
+});
+
+test("a slow RPC checks its peer only once and can still complete", async () => {
+  const call = Promise.withResolvers<string>();
+  const peer = { dup() { return this; }, itxLivenessProbe: vi.fn(async () => true) };
+  const result = whileClientAnswers(peer, "slow", () => call.promise);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(peer.itxLivenessProbe).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+  call.resolve("complete");
+  expect(await result).toBe("complete");
+});
+
+test("one unanswered RPC and probe end a silent peer", async () => {
+  const stalled = () => new Promise(() => {});
+  const peer = { dup() { return this; }, itxLivenessProbe: vi.fn(stalled) };
+  const session = { heardAt: () => 0, endSilent: vi.fn() };
+  const result = whileClientAnswers(peer, "slow", stalled, session).catch((error) => error);
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(await result).toMatchObject({ code: "RPC_STUB_OFFLINE" });
+  expect(session.endSilent).toHaveBeenCalledWith("slow");
+  expect(peer.itxLivenessProbe).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
 });

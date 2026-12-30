@@ -549,7 +549,7 @@ test("background renewal hedges once and never replaces a newer table", async ()
   calls[1]!.resolve(table("old"));
   await Promise.all(behind);
   expect(cache.held("/")?.version).toBe("new");
-  expect(measure).toHaveBeenCalledExactlyOnceWith("rule_snapshot.root_ms", [350, 2, 0, 0, -1], "hedge");
+  expect(measure).toHaveBeenCalledExactlyOnceWith("rule_snapshot.root_ms", [350, 2, 0, 0, -1], "reused");
 });
 
 test("a short lease that expired in transit forces a reread", async () => {
@@ -593,9 +593,8 @@ test("a completed table can free both stalled legs without sending another RPC",
   const b = get({});
   calls[2]!.resolve(table("fresh"));
   const fresh = await b;
-  await vi.advanceTimersByTimeAsync(50);
-  expect(measure).toHaveBeenLastCalledWith("rule_snapshot.root_ms", [450, 2, 100, 1, 450], "reused");
   expect(await a).toBe(fresh);
+  expect(measure).toHaveBeenLastCalledWith("rule_snapshot.root_ms", [400, 2, 50, 1, 400], "reused");
   expect(calls).toHaveLength(3);
   expect(calls[0]!.dispose).toHaveBeenCalledTimes(1);
   expect(calls[1]!.dispose).toHaveBeenCalledTimes(1);
@@ -651,7 +650,7 @@ test("resetting both stubs near the limit cannot extend the recovery window", as
   expect(vi.getTimerCount()).toBe(0);
 });
 
-test("both waiters can reuse a live answer completed during the final timer interval", async () => {
+test("both waiters reuse a live answer immediately before their deadline", async () => {
   const { calls, get, measure } = fixture();
   const a = get().catch((e: unknown) => e);
   const b = get().catch((e: unknown) => e);
@@ -662,7 +661,7 @@ test("both waiters can reuse a live answer completed during the final timer inte
   await vi.advanceTimersByTimeAsync(10);
   expect(await a).toBe(ready);
   expect(await b).toBe(ready);
-  expect(measure).toHaveBeenLastCalledWith("rule_snapshot.root_ms", [3_000, 3, 2_650, 1, 3_000], "reused");
+  expect(measure).toHaveBeenLastCalledWith("rule_snapshot.root_ms", [2_990, 3, 2_640, 1, 2_990], "reused");
   expect(measure).toHaveBeenCalledTimes(2);
   expect(vi.getTimerCount()).toBe(0);
 });
@@ -671,10 +670,10 @@ test("an expired table cannot rescue a stalled read or get a new lease", async (
   const { calls, cache, get, measure } = fixture();
   const result = get().catch((e: unknown) => e);
   await vi.advanceTimersByTimeAsync(2_990);
-  cache.put("/", table("too old", 10), Date.now());
+  cache.put("/", table("too old", 10), Date.now() - 10);
   await vi.advanceTimersByTimeAsync(10);
   expect(await result).toMatchObject({ code: "UNAVAILABLE" });
-  expect(cache.held("/")?.expiresAt).toBe(Date.now());
+  expect(cache.held("/")?.expiresAt).toBe(Date.now() - 10);
   expect(measure).toHaveBeenCalledExactlyOnceWith(
     "rule_snapshot.root_ms", [3_000, 3, 2_650, 1, 3_000], "deadline",
   );
@@ -753,7 +752,7 @@ test("a refusal on the last leg fails closed without another attempt", async () 
   expect(vi.getTimerCount()).toBe(0);
 });
 
-test("48 waiters behind 26 hung RPCs all get the next live answer within one more tick", async () => {
+test("48 waiters behind 26 hung RPCs all wake on the next live answer", async () => {
   const { get, calls, measure } = fixture();
   const waiters = Array.from({ length: 24 }, () => {
     const scope = {};
@@ -763,7 +762,7 @@ test("48 waiters behind 26 hung RPCs all get the next live answer within one mor
   await vi.advanceTimersByTimeAsync(1_050);
   expect(calls).toHaveLength(27);
   calls[26]!.resolve(table("current"));
-  await vi.advanceTimersByTimeAsync(50);
+  await vi.advanceTimersByTimeAsync(0);
   expect(measure).toHaveBeenCalledTimes(24);
   const snapshots = await Promise.all(waiters);
   expect(new Set(snapshots).size).toBe(1);
@@ -1641,7 +1640,7 @@ test.each(["disconnect", "bad-reply", "near-deadline"])(
       expect(calls).toHaveLength(4);
       expect(measure).toHaveBeenLastCalledWith(
         "rule_snapshot.root_ms",
-        [2_570, 3, 2_220, 1, 2_570],
+        [2_560, 3, 2_210, 1, 2_560],
         "reused",
       );
       expect(vi.getTimerCount()).toBe(0);

@@ -47,7 +47,10 @@ yet: its fetch route rides a member's lend on `/`.
 `iterate login --device` signs in a computer whose browser nobody sees, such as a remote machine or
 an agent's, when the mind's issuer offers the device flow (RFC 8628,
 `device_authorization_endpoint` in its metadata). The person opens the printed page on any device,
-or scans the QR code, checks the code and approves. It is the default over SSH (`SSH_CONNECTION`),
+or scans the QR code, checks the code and approves. In an interactive terminal, press Return once
+after approving to finish signing in. In a noninteractive environment (such as noninteractive SSH
+or a coding agent), the CLI saves a private expiring pending session (mode 600) and exits; run
+`iterate login` again after approving to finish. It is the default over SSH (`SSH_CONNECTION`),
 on Linux with no display, and under a coding agent; `ITERATE_LOGIN_FLOW=browser` or `=device`
 overrides that. With an issuer that does not offer it, the CLI prints the loopback flow's URL
 instead, which needs this machine's localhost. Every login prints whom it signed in.
@@ -357,10 +360,10 @@ lend one capability and nothing else gets a key of its own:
 iterate provide ./whatsapp.ts --key ~/.iterate/whatsapp.key --mind example.com
 ```
 
-- **The first run** makes a P-256 key pair, writes the private half to the file (mode 600) and
-  prints a link to `<mind>/keys/enrol`. A member of the mind opens it, signs in and presses
-  Allow, which asks for their passkey: the passkey signs the key and what it may do. The bridge
-  waits for that, for 15 minutes, and then connects.
+- **The first run** makes a P-256 key pair, writes the private half to the file (mode 600),
+  prints a link to `<mind>/keys/enrol`, and exits. A member of the mind opens it, signs in and
+  presses Allow, which asks for their passkey: the passkey signs the key and what it may do.
+  Run the command again after approval to connect.
 - **Every later run** connects with no person. Each connection asks the mind for a token with a
   statement the key signs. The token lives one hour and has no refresh token.
   `provide` tries to hand over to a new connection before expiry. In-flight

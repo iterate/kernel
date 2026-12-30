@@ -171,6 +171,46 @@ test.each([false, true])("birth publishes real seeded commits once, pins imports
   expect(appended).toContain("events.iterate.com/mind/created");
 });
 
+test("birth drains failed sibling pulls before retrying the batch", async () => {
+  const state = emptyState();
+  state.published = { commits: { "/repos/config": ENTRY_SHA } };
+  state.repoTips["/repos/config"] = { offset: 1, commitOid: ENTRY_SHA };
+  state.configured!.repos.push({ path: "/repos/other", origin: "https://git.example/other" });
+  const slow = Promise.withResolvers<void>();
+  const attempts: string[] = [];
+  const appended: string[] = [];
+  const processor = new MindProcessor(
+    () => makeItx(async ([, scope, prop, call]) => {
+      if (prop === "rewriteRules") return [{ match: "itx.repos", target: "ok", byConfig: true }];
+      if (scope !== "repos" || !Array.isArray(prop) || !Array.isArray(call) || call[0] !== "pull") return;
+      attempts.push(String(prop[1]));
+      if (attempts.length === 1) throw Error("fast failure");
+      if (attempts.length === 2) await slow.promise;
+    }),
+    () => ({ head: async () => null, admitted: vi.fn(), appendAsPlatform: vi.fn(), bootstrapFromSeed: vi.fn() }),
+  );
+  const deliver = () => {
+    const background: Promise<unknown>[] = [];
+    processor.processEvent({
+      event: { type: "events.iterate.com/mind/create-requested", offset: 1 } as never,
+      state, previousState: state, delivery: { caughtUp: true } as never,
+      append: async (...events) => { appended.push(...events.map(e => e.type)); return [] as never; },
+      runInBackground: fn => { background.push(fn()); },
+      blockProcessorWhile: async () => {},
+    });
+    return Promise.all(background);
+  };
+  const first = deliver();
+  await vi.waitFor(() => expect(attempts).toHaveLength(2));
+  expect(appended).toEqual([]);
+  slow.reject(Error("late failure"));
+  await first;
+  expect(appended).toEqual(["events.iterate.com/mind/create-failed"]);
+  await deliver();
+  expect(attempts).toEqual(["/repos/ui", "/repos/other", "/repos/ui", "/repos/other"]);
+  expect(appended.at(-1)).toBe("events.iterate.com/mind/created");
+});
+
 test("resumed birth skips pulling repos that already exist with a commit", async () => {
   const state = emptyState();
   state.published = { commits: { "/repos/config": ENTRY_SHA, "/repos/stdlib": STDLIB_SHA } };

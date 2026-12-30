@@ -417,15 +417,34 @@ export class SecretDurableObject extends DurableObject<Env> {
 
   async #delete(path: string): Promise<SecretAnswer<{ path: string; revoked?: boolean }>> {
     this.#pathOf(path);
-    if (this.#version() === 0 && !this.ctx.storage.kv.get<PendingAttempt>("pending"))
-      throw codedError("SECRET_NOT_SET", `secret ${path}: never set — nothing to delete`);
     const held = this.#current();
     const done = this.ctx.storage.kv.get<Completed>("completed");
-    const dropped = await this.#drop(path, held);
-    if (!done?.revoke || !held || done.version !== held.cell.version) return dropped;
-    const { material } = await this.#open(path, held);
-    const revoked = await this.#revoke(path, done.revoke, material);
-    return { ...dropped, result: { path, revoked } };
+    const pending = this.ctx.storage.kv.get<PendingAttempt>("pending");
+    // Keep the outcome, never the token, if the provider cannot confirm revocation.
+    // This also covers a delete while the provider is still exchanging the code.
+    let revoked = this.ctx.storage.kv.get<boolean>("revoked");
+    if (!held && !pending && revoked !== undefined) return { result: { path, revoked }, facts: [] };
+    if (!this.#version() && !pending)
+      throw codedError("SECRET_NOT_SET", `secret ${path}: never set — nothing to delete`);
+    const revoke = held && done?.version === held.cell.version && done.revoke;
+    if (revoke) this.ctx.storage.kv.put("revoked", false);
+    const nonce = pending?.nonce ?? (held && done?.version === held.cell.version ? done.nonce : undefined);
+    // Fence any in-flight #write before contacting the provider.
+    this.ctx.storage.kv.put("deleted-through", this.#version());
+    for (const key of ["current", "pending", "completed", "collecting"]) this.ctx.storage.kv.delete(key);
+    if (revoke && held) {
+      revoked = await this.#open(path, held)
+        .then(({ material }) => this.#revoke(path, revoke, material))
+        .catch(() => false);
+      this.ctx.storage.kv.put("revoked", revoked);
+    }
+    await this.keepListed(path);
+    if (held) console.info({ event: "secret.deleted", path, version: held.cell.version, revoked });
+    const result = { path, ...(revoked !== undefined && { revoked }) };
+    const events: SecretFact[] = nonce || (held && !this.#current())
+      ? [{ type: "events.iterate.com/secret/deleted", payload: { ...result, ...(nonce && { nonce }) } }]
+      : [];
+    return { result, facts: events.length ? [{ path, events }] : [] };
   }
 
   // Synchronous look-and-drop so a concurrent write/attempt cannot race between check and delete.
@@ -441,22 +460,8 @@ export class SecretDurableObject extends DurableObject<Env> {
       !(attempt && !attempt.ended && attempt.until > now) &&
       !(form && form.until > now);
     if (!byProxy) return { result: { path, deleted: false }, facts: [] };
-    const { facts } = await this.#drop(path, held);
+    const { facts } = await this.#delete(path);
     return { result: { path, deleted: true }, facts };
-  }
-
-  async #drop(path: string, held: Current | undefined): Promise<SecretAnswer<{ path: string }>> {
-    // Fence any in-flight #write that reserved an earlier version before its seal finishes.
-    this.ctx.storage.kv.put("deleted-through", this.#version());
-    for (const key of ["current", "pending", "completed", "collecting"]) this.ctx.storage.kv.delete(key);
-    await this.keepListed(path);
-    // Re-check after await: a concurrent set may have landed and emitted its own set fact.
-    const events: SecretFact[] =
-      held && !this.#current()
-        ? [{ type: "events.iterate.com/secret/deleted", payload: { path } }]
-        : [];
-    if (held) console.info({ event: "secret.deleted", path, version: held.cell.version });
-    return { result: { path }, facts: events.length ? [{ path, events }] : [] };
   }
 
   async #describe(path: string): Promise<SecretDescription> {
@@ -611,6 +616,14 @@ export class SecretDurableObject extends DurableObject<Env> {
         `secrets.set with proxy: ${path} has an approval rule, which no use by proxy can pass; clear the rule first`,
       );
     }
+    if (!grant) {
+      const attempt = this.ctx.storage.kv.get<PendingAttempt>("pending");
+      if (this.ctx.storage.kv.get("revoked") === false ||
+          this.ctx.storage.kv.get<Completed>("completed")?.revoke ||
+          (attempt?.options.temporary && attempt.until > Date.now()))
+        throw codedError("INVALID_INPUT", `secrets: ${path} is reserved for temporary access. Delete it and confirm revocation first.`);
+      this.ctx.storage.kv.delete("revoked");
+    }
     // No await between empty/proxy check and version reservation below.
     if (
       (empty || "proxy" in record) &&
@@ -657,7 +670,7 @@ export class SecretDurableObject extends DurableObject<Env> {
       proxy: "proxy" in record ? record.proxy.url : undefined,
     });
     await this.keepListed(path);
-    const fact = await this.#setFact(path, record, publicFields, imported, by);
+    const fact = await this.#setFact(path, record, publicFields, imported, by, grant?.nonce);
     if (version <= (this.ctx.storage.kv.get<number>("deleted-through") ?? 0))
       throw codedError("SECRET_NOT_SET", deletedWhileStored(path));
     return fact;
@@ -680,11 +693,13 @@ export class SecretDurableObject extends DurableObject<Env> {
     publicFields: Record<string, string> | undefined,
     imported?: true,
     by?: PageCaller,
+    nonce?: string,
   ): Promise<SecretFact> {
     return {
       type: "events.iterate.com/secret/set",
       payload: {
         path,
+        ...(nonce && { nonce }),
         urls: record.urls,
         refresh: record.refresh?.kind,
         refreshSourceSha256:
@@ -1122,6 +1137,15 @@ export class SecretDurableObject extends DurableObject<Env> {
       state: stateOf({ path, nonce }),
       nonce,
     });
+    const previous = this.ctx.storage.kv.get<PendingAttempt>("pending");
+    if (this.ctx.storage.kv.get("revoked") === false ||
+        this.ctx.storage.kv.get<Completed>("completed")?.revoke ||
+        (previous && previous.until > Date.now() && (previous.options.temporary || normalized.temporary)) ||
+        (normalized.temporary && (this.#current() ||
+          this.#version() > (this.ctx.storage.kv.get<number>("deleted-through") ?? 0) ||
+          (this.ctx.storage.kv.get<Collecting>("collecting")?.until ?? 0) > Date.now())))
+      throw codedError("INVALID_INPUT", `secrets.beginOAuth: temporary access needs an unused path. Choose a fresh path or delete ${path} and confirm revocation first.`);
+    this.ctx.storage.kv.delete("revoked");
     this.ctx.storage.kv.put<PendingAttempt>("pending", {
       ...pending,
       basedOn: this.#version(),
@@ -1145,6 +1169,7 @@ export class SecretDurableObject extends DurableObject<Env> {
       !pending ||
       !pending.redirectUri ||
       pending.options.programmatic ||
+      (pending.options.temporary && (pending.ended || this.ctx.storage.kv.get("revoked") === false)) ||
       pending.nonce !== input.nonce ||
       pending.until <= Date.now()
     )
@@ -1158,6 +1183,7 @@ export class SecretDurableObject extends DurableObject<Env> {
       anyoneWithLink,
       straightToProvider,
       loopbackRedirectUri: pending.options.loopbackRedirectUri,
+      temporary: pending.options.temporary,
       ...(cloud && {
         returnTo: callback,
         beginAt:
@@ -1193,6 +1219,7 @@ export class SecretDurableObject extends DurableObject<Env> {
       !pending ||
       !pending.redirectUri ||
       pending.options.programmatic ||
+      (pending.options.temporary && (pending.ended || this.ctx.storage.kv.get("revoked") === false)) ||
       pending.nonce !== input.nonce ||
       pending.until <= Date.now()
     )
@@ -1245,7 +1272,13 @@ export class SecretDurableObject extends DurableObject<Env> {
       this.ctx.storage.kv.delete("pending");
       throw new Error("the secret was changed since this attempt began — begin again");
     }
+    if (pending.options.temporary) {
+      if (pending.ended || this.ctx.storage.kv.get("revoked") === false)
+        throw new Error("This temporary sign-in is already in progress or has ended.");
+      this.ctx.storage.kv.put("revoked", false);
+    }
     let granted: string | undefined;
+    let denied = false;
     let record: SecretRecord;
     try {
       record = await completeSecretOAuth(
@@ -1259,6 +1292,7 @@ export class SecretDurableObject extends DurableObject<Env> {
           const response = await (
             cloud ? this.#brokered({ cloud: cloud.name, origin: cloud.origin }, "token") : dispatch
           )(exchange);
+          denied = response.status >= 400 && response.status < 500;
           const answer: unknown = await response
             .clone()
             .json()
@@ -1271,11 +1305,30 @@ export class SecretDurableObject extends DurableObject<Env> {
       );
     } catch (error) {
       if (!pending.options.temporary) throw error;
-      const message = "The provider did not exchange the authorization code. Begin again.";
-      const { facts } = await this.recordOAuthError(path, { by, nonce: input.nonce, error: message });
+      // A lost response may still have issued a token. Keep cleanup unconfirmed
+      // unless the provider explicitly rejected the exchange.
+      if (denied) this.ctx.storage.kv.delete("revoked");
+      const message = denied
+        ? "The provider rejected the authorization code. Request a new link."
+        : "The vault received no usable token. Check the provider and revoke any grant.";
+      const current = this.ctx.storage.kv.get<PendingAttempt>("pending");
+      const facts: Facts = [];
+      if (current?.nonce === pending.nonce) {
+        this.ctx.storage.kv.put<PendingAttempt>("pending", {
+          ...current,
+          ended: { status: "failed", error: message, at: Date.now() },
+        });
+        facts.push({ path, events: [oauthEnded(pending.nonce, "failed", message)] });
+      }
       return { refused: { code: "FORBIDDEN", message }, facts };
     }
-    return this.#acceptGrant(path, pending, record, granted, programmatic ? null : by);
+    try {
+      return await this.#acceptGrant(path, pending, record, granted, programmatic ? null : by);
+    } catch (error) {
+      // Once the version advances, the stored grant (or its delete) owns revocation.
+      if (!pending.options.temporary || pending.basedOn !== this.#version()) throw error;
+      return this.#refuseGrant(path, pending, pending.nonce, record, "The vault could not store the temporary grant.");
+    }
   }
 
   async #acceptGrant(
@@ -1363,6 +1416,11 @@ export class SecretDurableObject extends DurableObject<Env> {
     record: SecretRecord,
     words: string,
   ): Promise<SecretRefusal> {
+    const revoked = await this.#revoke(path, pending.options, record.material);
+    if (pending.options.temporary) {
+      this.ctx.storage.kv.put("revoked", revoked);
+      if (!revoked) words += " Revocation was not confirmed. Revoke the grant at the provider.";
+    }
     const now = this.ctx.storage.kv.get<PendingAttempt>("pending");
     const ended = now?.nonce === nonce;
     if (ended)
@@ -1370,7 +1428,6 @@ export class SecretDurableObject extends DurableObject<Env> {
         ...now,
         ended: { status: "failed", error: words, at: Date.now() },
       });
-    const revoked = await this.#revoke(path, pending.options, record.material);
     console.info({ event: "secret.grant-refused", path, revoked });
     return {
       refused: { code: "FORBIDDEN", message: words },
@@ -1403,7 +1460,8 @@ export class SecretDurableObject extends DurableObject<Env> {
       return false;
     try {
       const clientSecret = await this.#clientSecretOf(path)(options.clientSecret, endpoint);
-      let revoked = true;
+      let revoked = false;
+      let failed = false;
       for (const hint of ["refreshToken", "accessToken"] as const) {
         const token = secretMaterialStringOf(material, hint);
         if (!token) continue;
@@ -1418,11 +1476,12 @@ export class SecretDurableObject extends DurableObject<Env> {
               token_type_hint: hint === "refreshToken" ? "refresh_token" : "access_token",
             },
           }),
-        );
-        await response.body?.cancel();
-        revoked &&= response.ok;
+        ).catch(() => null);
+        await response?.body?.cancel().catch(() => {});
+        if (response?.ok) revoked = true;
+        else failed = true;
       }
-      return revoked;
+      return revoked && !failed;
     } catch (error) {
       console.info({ event: "secret.revoke-failed", path, error: String(error) });
       return false;

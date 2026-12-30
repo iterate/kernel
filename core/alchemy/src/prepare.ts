@@ -3,25 +3,22 @@ import { existsSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { loadMindConfig } from "./config.ts";
 import { cloudflare, cloudflareToken } from "./cf.ts";
-import { newMind, assertFreshZone } from "./new-mind.ts";
+import { activeZone } from "./deployed-mind.ts";
+import { newMind, assertFreshZone, checkInstallResume } from "./new-mind.ts";
 
 const domain = process.env.DOMAIN?.trim().toLowerCase();
 if (!domain || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain)) throw Error("Set DOMAIN to an unused Cloudflare zone");
 const file = process.env.ITERATE_MIND_CONFIG;
 if (!file) throw Error("Set ITERATE_MIND_CONFIG");
+const cf = cloudflare(await cloudflareToken());
 if (existsSync(file)) {
   const config = loadMindConfig();
-  if (config.controlPlaneHostname !== "iterate." + domain) throw Error("Wrong zone");
+  await checkInstallResume(cf, config, domain, process.env.CLOUDFLARE_ACCOUNT_ID);
   console.log(config.alchemy.stageName);
   process.exit(0);
 }
-const cf = cloudflare(await cloudflareToken());
-const zones = await cf("GET", "/zones?name=" + domain);
-const zone = Array.isArray(zones.result) && zones.result.find(z => z.name === domain && z.status === "active");
-if (!zone?.id || !zone?.account?.id) throw Error("Check the active zone and Cloudflare account for " + domain);
+const zone = await activeZone(cf, domain, process.env.CLOUDFLARE_ACCOUNT_ID);
 const accountId = zone.account.id;
-if (process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_ACCOUNT_ID !== accountId)
-  throw Error("Cloudflare account mismatch");
 const user = (await cf("GET", "/user")).result as { email?: string } | null;
 const testOwner = process.env.SIGNUP_TEST_OWNER;
 const owner = user?.email || testOwner;

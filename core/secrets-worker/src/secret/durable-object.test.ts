@@ -868,11 +868,15 @@ async function temporaryLogin(revoke = 200, add = async () => {}) {
     const params = new URLSearchParams(await request.text());
     expect(params.get("client_id")).toBe("example");
     if (request.url === issuer + "/revoke") {
+      if (params.get("token") === "private-refresh") throw Error("unreachable");
       expect(params.get("token")).toBe("private-token");
       return new Response(null, { status: revoke });
     }
     expect(request.url).toBe(issuer + "/token");
+    if (params.get("code") === "lost") throw Error("response lost");
     if (params.get("code") === "expired") return new Response(null, { status: 400 });
+    if (params.get("code") === "with-refresh")
+      return Response.json({ access_token: "private-token", refresh_token: "private-refresh" });
     expect(params.get("code")).toBe("private-code");
     expect(params.get("grant_type")).toBe("authorization_code");
     expect(params.get("redirect_uri")).toBe(loopbackRedirectUri);
@@ -909,14 +913,18 @@ async function temporaryLogin(revoke = 200, add = async () => {}) {
       body: new URLSearchParams({ state, redirect: address + "?state=" + state + "&" + answer }),
     }), env as never);
   return {
-    requests, finish,
+    requests, finish, nonce,
+    replace: () => secret.secret(PATH, "set", { material: "replacement", urls: [issuer] }),
+    beginAgain: () => secret.secret(PATH, "beginOAuth", {
+      clientId: "another", authorizationEndpoint: issuer + "/authorize", tokenEndpoint: issuer + "/token",
+    }),
     status: () => secret.secret(PATH, "oauthResult", { nonce }),
     drop: () => secret.secret(PATH, "delete", {}),
   };
 }
 
 test.each([200, 503])("temporary grant wakes the waiter and reports revoke HTTP %i", async statusCode => {
-  const { requests, status, finish, drop } = await temporaryLogin(statusCode);
+  const { requests, status, finish, drop, nonce } = await temporaryLogin(statusCode);
   expect((await finish("https://wrong.example")).status).toBe(400);
   expect((await finish(undefined, "")).status).toBe(403);
   expect(await status()).toMatchObject({ result: { status: "pending" } });
@@ -924,13 +932,71 @@ test.each([200, 503])("temporary grant wakes the waiter and reports revoke HTTP 
   const answer = await finish();
   expect(answer.status).toBe(200);
   expect(decodeFacts(answer.headers.get(FACTS_HEADER)!)).toMatchObject([
-    { path: PATH, events: [{ type: "events.iterate.com/secret/set" }] },
+    { path: PATH, events: [{ type: "events.iterate.com/secret/set", payload: { nonce } }] },
   ]);
   expect(await answer.text()).not.toContain("private-");
   expect(await status()).toMatchObject({ result: { status: "complete", scopes: ["read"] } });
-  expect(await drop()).toMatchObject({ result: { revoked: statusCode === 200 } });
+  const revoked = statusCode === 200;
+  expect(await drop()).toMatchObject({
+    result: { revoked },
+    facts: [{ path: PATH, events: [{ type: "events.iterate.com/secret/deleted", payload: { nonce, revoked } }] }],
+  });
+  expect(await drop()).toEqual({ result: { path: PATH, revoked }, facts: [] });
   expect(await status()).toMatchObject({ result: { status: "unavailable" } });
   expect(requests).toHaveLength(2);
+});
+
+test("a failed refresh token revocation still attempts to revoke the access token", async () => {
+  const { finish, drop, requests } = await temporaryLogin();
+  expect((await finish(undefined, undefined, "code=with-refresh")).status).toBe(200);
+  expect(await drop()).toMatchObject({ result: { revoked: false } });
+  expect(requests.map(r => new URL(r.url).pathname)).toEqual(["/token", "/revoke", "/revoke"]);
+});
+
+test("temporary access cannot be overwritten by another grant or a set", async () => {
+  const { replace, beginAgain, finish, status, drop } = await temporaryLogin();
+  await expect(beginAgain()).rejects.toThrow(/temporary access/);
+  await expect(replace()).rejects.toThrow(/temporary access/);
+  expect((await finish()).status).toBe(200);
+  await expect(beginAgain()).rejects.toThrow(/temporary access/);
+  await expect(replace()).rejects.toThrow(/temporary access/);
+  expect(await status()).toMatchObject({ result: { status: "complete" } });
+  expect(await drop()).toMatchObject({ result: { revoked: true } });
+  await replace();
+  expect(await drop()).toMatchObject({ result: { path: PATH } });
+});
+
+test("cancelling an unanswered attempt clears its waiter without claiming revocation", async () => {
+  const { nonce, finish, requests, drop } = await temporaryLogin();
+  expect(await drop()).toEqual({
+    result: { path: PATH },
+    facts: [{ path: PATH, events: [{ type: "events.iterate.com/secret/deleted", payload: { path: PATH, nonce } }] }],
+  });
+  expect((await finish()).status).toBe(400);
+  expect(requests).toHaveLength(0);
+});
+
+test("failure to store a temporary grant triggers revocation and reports unconfirmed cleanup", async () => {
+  const { finish, drop, nonce, status } = await temporaryLogin(503, async () => { throw Error("storage failed"); });
+  const answer = await finish();
+  expect(await answer.text()).toContain("Revoke the grant at the provider");
+  expect(decodeFacts(answer.headers.get(FACTS_HEADER)!)).toMatchObject([
+    { path: PATH, events: [
+      { type: "events.iterate.com/secret/grant-refused", payload: { nonce, revoked: false } },
+      { type: "events.iterate.com/secret/oauth-ended", payload: { nonce, status: "failed" } },
+    ] },
+  ]);
+  expect(await status()).toMatchObject({ result: { status: "failed" } });
+  expect(await drop()).toMatchObject({ result: { revoked: false } });
+  expect(await drop()).toMatchObject({ result: { revoked: false } });
+});
+
+test("a lost exchange response leaves cleanup unconfirmed", async () => {
+  const { finish, status, drop } = await temporaryLogin();
+  const answer = await finish(undefined, undefined, "code=lost");
+  expect(await answer.text()).toContain("revoke any grant");
+  expect(await status()).toMatchObject({ result: { status: "failed" } });
+  expect(await drop()).toMatchObject({ result: { revoked: false } });
 });
 
 test("a failed temporary code exchange wakes the waiter", async () => {
@@ -961,9 +1027,10 @@ test("cancellation during storage revokes the grant without publishing it", asyn
   });
   const answer = finish();
   await writing.promise;
-  await drop();
+  expect(await drop()).toMatchObject({ result: { revoked: false } });
   proceed.resolve();
   expect((await answer).status).toBe(400);
+  expect(await drop()).toMatchObject({ result: { revoked: true } });
   expect(await status()).toMatchObject({ result: { status: "unavailable" } });
   expect(requests.map(r => new URL(r.url).pathname)).toEqual(["/token", "/revoke"]);
 });

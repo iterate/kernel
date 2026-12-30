@@ -218,6 +218,8 @@ export function normalizeSecretOAuth(
   const account = accountLookupOf(options.account, urls);
   const grantedWithin = grantedWithinOf(options.grantedWithin, options.scope, Boolean(cloud));
   const revocationEndpoint = revocationEndpointOf(options.revocationEndpoint, tokenEndpoint.origin);
+  if (temporary && !revocationEndpoint)
+    throw codedError("INVALID_INPUT", "Temporary OAuth requires a revocation endpoint");
   const expectAccount = typeof options.expectAccount === "string" ? options.expectAccount : "";
   if ("expectAccount" in options && !expectAccount)
     throw codedError(

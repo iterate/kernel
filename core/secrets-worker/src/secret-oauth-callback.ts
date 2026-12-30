@@ -69,7 +69,8 @@ export async function secretOAuthCallback(
     return callbackPage(request, 400, "The redirect address does not match this sign-in.");
   const admission = admitted(request, target?.anyoneWithLink === true);
   if (admission instanceof Response) return admission;
-  const providerError = params.get("error");
+  const code = params.get("code");
+  const providerError = params.get("error") || (!code && target?.temporary ? "missing_code" : null);
   if (providerError) {
     let ended: Awaited<ReturnType<RecordOAuthError>>;
     try {
@@ -92,6 +93,11 @@ export async function secretOAuthCallback(
         ),
         facts,
       );
+    if (target?.temporary)
+      return withFacts(
+        callbackPage(request, 400, "The provider could not connect this account. Request a new link."),
+        facts,
+      );
     const again = new URL(startLinkOf(url.origin, state.path, state.nonce));
     return withFacts(
       plainPage(
@@ -102,7 +108,6 @@ export async function secretOAuthCallback(
       facts,
     );
   }
-  const code = params.get("code");
   if (!code) return callbackPage(request, 400, "The provider sent no authorization code.");
   let answer: Awaited<ReturnType<CompleteOAuth>>;
   try {

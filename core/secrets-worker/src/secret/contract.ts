@@ -90,6 +90,7 @@ export type SecretFact =
   | {
       type: "events.iterate.com/secret/set";
       payload: {
+        nonce?: string;
         path: string;
         urls: string[];
         refresh?: SecretRefreshKind;
@@ -105,7 +106,7 @@ export type SecretFact =
         proxy?: { mind: string; url: string };
       };
     }
-  | { type: "events.iterate.com/secret/deleted"; payload: { path: string } }
+  | { type: "events.iterate.com/secret/deleted"; payload: { path: string; nonce?: string; revoked?: boolean } }
   | {
       type: "events.iterate.com/secret/grant-refused";
       payload: { nonce: string; reason: string; revoked: boolean };

@@ -220,8 +220,8 @@ export type MindConnection = Disposable & {
  *  person typed, before this): a bearer for its API (`mindToken`), a WebSocket to
  *  `https://<address>/api`, and on its root `authenticate(token).mind`, the mind's `itx` as the
  *  token's member. The token goes in that call and in no header: the boundary ends the session
- *  and checks it there. A refused token fails the first connection, before this answers. The line
- *  is asked on a beat (`itxLivenessProbe`), and one that stops answering is dialled again. */
+ *  and checks it there. A refused token fails the first connection, before this answers. A transport failure
+ *  triggers reconnect unless disabled. */
 // Explicit return type keeps declaration emit from expanding capnweb's recursive mapped types.
 export async function connectMind(input: {
   address: string;
@@ -281,7 +281,6 @@ export async function connectMind(input: {
       const authenticating = (rpc as RpcStub<ControlPlaneApi>).authenticate(token);
       return { main: authenticating.mind, verify: Promise.resolve(authenticating) };
     },
-    heartbeat: (rpc) => (rpc as RpcStub<{ itxLivenessProbe(): true }>).itxLivenessProbe(),
     // the token's end: the stored session's refresh, and a dial with the new token
     onAuthEnded: input.reconnect === false ? undefined : async () => {
       if (sandbox) return true;

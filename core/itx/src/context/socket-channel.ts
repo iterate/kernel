@@ -3,11 +3,8 @@ import { codedError } from "iterate/lib";
 import { unavailableError } from "../unavailable.ts";
 import {
   disposeRpcStub,
-  RPC_STUB_PAGER_KEEPALIVE_REQUEST,
   RPC_STUB_PAGER_KEEPALIVE_RESPONSE,
 } from "./rpc-stubs.ts";
-
-const KEEPALIVE_EVERY_MS = 5_000;
 
 type MessageCallback = ((data: string) => unknown) & {
   dup?(): MessageCallback;
@@ -58,29 +55,13 @@ export async function openSocketChannel(deps: {
   ws.accept();
   const callback = deps.onMessage.dup ? deps.onMessage.dup() : deps.onMessage;
   let closed = false;
-  let unanswered = 0;
   let settleEnded = (_reason: string) => {};
   const ended = new Promise<string>((resolve) => (settleEnded = resolve));
   let lease: { dispose(): void } | undefined;
 
-  const keepalive = setInterval(() => {
-    if (closed) return;
-    if (unanswered >= 3) {
-      finish("keepalives went unanswered");
-      return;
-    }
-    unanswered += 1;
-    try {
-      ws.send(RPC_STUB_PAGER_KEEPALIVE_REQUEST);
-    } catch {
-      finish("send failed");
-    }
-  }, KEEPALIVE_EVERY_MS);
-
   const finish = (reason: string) => {
     if (closed) return;
     closed = true;
-    clearInterval(keepalive);
     try {
       ws.close(1000, reason.slice(0, 120));
     } catch {
@@ -94,7 +75,6 @@ export async function openSocketChannel(deps: {
   };
 
   ws.addEventListener("message", (event) => {
-    unanswered = 0;
     if (closed || typeof event.data !== "string") return;
     if (event.data === RPC_STUB_PAGER_KEEPALIVE_RESPONSE) return;
     try {
@@ -104,15 +84,20 @@ export async function openSocketChannel(deps: {
   });
   ws.addEventListener("close", (event) => finish(event.reason || "closed"));
   ws.addEventListener("error", () => finish("transport error"));
-  callback.onRpcBroken?.(() => finish("the session broke"));
   lease = deps.register({ dispose: () => finish("the session ended") });
+  callback.onRpcBroken?.(() => finish("the session broke"));
 
   return new SocketHandle(
     (data: string) => {
       if (closed) throw unavailableError("disconnected", "openSocket: the socket is closed");
       if (typeof data !== "string")
         throw codedError("INVALID_INPUT", "openSocket.send(data): data must be a string");
-      ws.send(data);
+      try {
+        ws.send(data);
+      } catch (error) {
+        finish("send failed");
+        throw error;
+      }
     },
     () => finish("the caller closed it"),
     ended,
