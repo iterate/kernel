@@ -71,14 +71,6 @@ export const MindConfig = v.pipe(v.strictObject({
     /** THE MIND'S CODE: `module` of the repo `repo`, one of `repos` with a Git origin on first deploy, answers every request, mail
      *  and event. It names a file of another repo as `@repos/<repo>/<path>`. */
     entry: v.strictObject({ repo: repoPath, module: v.pipe(v.string(), v.minLength(1)) }),
-    /** Facets attached to every context of the mind as shared-loaderId facets of `itx.config`. */
-    contextFacets: v.optional(v.array(v.strictObject({
-          name: v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]+$/)),
-          mainModule: v.pipe(v.string(), v.minLength(1)),
-          className: v.pipe(v.string(), v.minLength(1)),
-          consumes: v.optional(v.array(v.pipe(v.string(), v.minLength(1)))),
-          replace: v.optional(v.boolean()),
-        }))),
     alchemy: v.strictObject({
       /** The Alchemy stage, and the middle of every resource's name: `iterate-<stageName>-auth`.
        *  Typically derived from the first zone. At most 32 characters: the state store's

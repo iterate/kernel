@@ -116,6 +116,7 @@ const serializedChars = (events: StreamEvent[]): number =>
   events.reduce((n, event) => n + JSON.stringify(event).length, 0);
 
 type FanOutRow = {
+  onDrained?: () => void;
   configuredAtOffset: number;
   admittedThroughOffset: number;
   slots: Set<number>;
@@ -1532,6 +1533,17 @@ export class SubscriptionDelivery {
     return record.fanOut;
   }
 
+  // Replacing a row discards its per-event receipts. Wait for the outstanding
+  // calls, including retries restored from storage, before changing its target.
+  deferUntilDrained(name: string, retry: () => void): boolean {
+    const row = this.#stream.coreReducedState.subscriptions[name]!;
+    const fanOut = this.#fanOutRowFor(name, row);
+    if (fanOut.admittedThroughOffset >= this.#stream.highestDurableOffset() &&
+        !this.#deliveryRecordFor(name).deliveries.size) return false;
+    fanOut.onDrained = retry;
+    return true;
+  }
+
   #pumpFanOut(name: string): void {
     const row = this.#stream.coreReducedState.subscriptions[name];
     if (!row || !isFanOutRow(this.#stream.coreReducedState, row)) return;
@@ -1548,6 +1560,12 @@ export class SubscriptionDelivery {
       } while (fanOut.pumpAgain && this.#isStillTheRow(name, row));
     } finally {
       fanOut.pumping = false;
+    }
+    if (fanOut.onDrained && !fanOut.slots.size && !this.#deliveryRecordFor(name).deliveries.size &&
+        fanOut.admittedThroughOffset >= this.#stream.highestDurableOffset()) {
+      const retry = fanOut.onDrained;
+      delete fanOut.onDrained;
+      queueMicrotask(retry);
     }
     this.#reconcileAlarm();
   }

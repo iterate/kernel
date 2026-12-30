@@ -24,11 +24,7 @@ import { prepareConfinedWorker } from "./context/worker-loader.ts";
 import { emailRoot } from "./integrations/email.ts";
 import { ItxAi } from "./itx-ai.ts";
 import { libraryRoots } from "./library.ts";
-import {
-  contextFacetWakeEvents,
-  mindContextBirthEvents,
-  rootBirthEvents,
-} from "./mind/context-birth-events.ts";
+import { CONFIG_WAKE_EVENT, rootBirthEvents } from "./mind/context-birth-events.ts";
 import { MindContract } from "./mind/contract.ts";
 import { CONTAINER_ROOT_DESCRIPTION, containerRoot } from "./sandbox/root.ts";
 
@@ -48,11 +44,8 @@ defineItxHost({
       consumes: MindContract.consumes,
     },
   },
-  birthEvents: (path) => [
-    ...mindContextBirthEvents(config().contextFacets),
-    ...(path === "/" ? rootBirthEvents() : []),
-  ],
-  wakeEvents: () => [...PLATFORM_WAKE_EVENTS, ...contextFacetWakeEvents(config().contextFacets)],
+  birthEvents: (path) => path === "/" ? rootBirthEvents() : [],
+  wakeEvents: () => [...PLATFORM_WAKE_EVENTS, CONFIG_WAKE_EVENT],
   get metrics() {
     return env.TELEMETRY_METRICS;
   },

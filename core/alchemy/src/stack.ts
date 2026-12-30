@@ -371,7 +371,6 @@ export const mindStack = (config: MindConfig) =>
             // where its repos are in Artifacts, the remote of each but its own name
             reposRemote: `https://${accountId}.artifacts.cloudflare.net/git/${names.repos}/`,
             entry: config.entry,
-            ...(config.contextFacets && { contextFacets: config.contextFacets }),
             kernel: kernelCommit(),
           }),
           ITERATE__SIGNING_KEY: yield* Alchemy.makeRandom("MindSigningKey", KEY),

@@ -7,6 +7,7 @@ import type { StreamEventInput } from "iterate/stream/processor";
 import { defineItxHost } from "../host.ts";
 import { CoreContract, normalizeControlEvent } from "./core-processor.ts";
 import { Stream } from "./stream.ts";
+import { SubscriptionDelivery } from "./subscription-delivery.ts";
 
 test("a new version empties the core state and keeps the log, every offset as it was", () => {
   const db = new DatabaseSync(":memory:");
@@ -354,4 +355,48 @@ test("a wake interrupts only runs without a queued marker, and a version end int
       settlement: expect.objectContaining({ status: "failed", failureKind: "interrupted" }),
     }),
   ));
+});
+
+test("a wake replacement waits for an outstanding delivery and skips already settled work", async () => {
+  const db = new DatabaseSync(":memory:");
+  const type = "events.iterate.com/itx/subscription-configured";
+  const name = "config";
+  const old = born(db, [], [{
+    type, payload: { name, ordered: false, consumes: ["test/input"], target: ["itx", "old", "receive"] },
+  }]);
+  const [pending, done] = old.append({ type: "test/input" }, { type: "test/input" });
+  old.storage.writeSubscriptionCursor(name, { confirmedOffset: done!.offset, attempt: 0 });
+  old.storage.writeSubscriptionDelivery(name, {
+    offset: pending!.offset, attempt: 1, nextAttemptAtMs: 0, leased: false, error: null,
+  });
+  const wake = [{
+    type, idempotencyKey: "itx/context-facet-replace:config",
+    payload: { name, target: ["itx", "ordered", "receive"], consumes: ["test/input"] },
+  }];
+  const release = Promise.withResolvers<void>();
+  const seen: number[] = [];
+  let delivery: SubscriptionDelivery;
+  const next = new Stream({
+    storage: storageOf(db) as never, path: "/x", wakeEvents: () => wake,
+    deferUntilDrained: (key, retry) => delivery.deferUntilDrained(key, retry),
+    onCommit: (...args) => delivery.onCommit(...args),
+  });
+  delivery = new SubscriptionDelivery({
+    stream: next,
+    evaluateItxExpression: async () => ({
+      value: { receive: ({ offset }: { offset: number }) => { seen.push(offset); return release.promise; } },
+      validUntil: 0, routedTo: "",
+    }),
+    pushEventBatchToFacet: async () => {}, catchUpFacetFromLog: async () => {},
+    runAsDelivery: (_, work) => work(), reconcileAlarm() {}, metrics() {},
+    appendCopy: async () => {}, abortIncarnation() {},
+  });
+  next.appendWakeRecord({ cause: "call" });
+  expect(next.coreReducedState.subscriptions[name]?.ordered).toBe(false);
+  release.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  expect(seen).toEqual([pending!.offset]);
+  const replaced = next.coreReducedState.subscriptions[name]!;
+  expect(replaced.target).toEqual(wake[0]!.payload.target);
+  expect(born(db, wake).coreReducedState.subscriptions[name]).toEqual(replaced);
 });

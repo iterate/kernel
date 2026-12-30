@@ -106,6 +106,7 @@ interface StreamDeps {
   path: string;
   birthEvents?: readonly StreamEventInput[];
   wakeEvents?: () => readonly StreamEventInput[];
+  deferUntilDrained?: (name: string, retry: () => void) => boolean;
   onCommit: (freshEvents: StreamEvent[], afterOffset: number, throughOffset: number) => void;
   wakeRecordDetail?: () => Record<string, unknown>;
   wakeLogDetail?: () => Record<string, unknown>;
@@ -121,6 +122,7 @@ export class Stream {
   readonly #path: string;
   readonly #birthEvents: readonly StreamEventInput[];
   readonly #wakeEvents: NonNullable<StreamDeps["wakeEvents"]>;
+  readonly #deferUntilDrained: StreamDeps["deferUntilDrained"];
   readonly #onCommit: StreamDeps["onCommit"];
   readonly #wakeRecordDetail: StreamDeps["wakeRecordDetail"];
   readonly #wakeLogDetail: StreamDeps["wakeLogDetail"];
@@ -141,6 +143,7 @@ export class Stream {
     this.#path = deps.path;
     this.#birthEvents = deps.birthEvents || [];
     this.#wakeEvents = deps.wakeEvents || (() => []);
+    this.#deferUntilDrained = deps.deferUntilDrained;
     this.#onCommit = deps.onCommit;
     this.#wakeRecordDetail = deps.wakeRecordDetail;
     this.#wakeLogDetail = deps.wakeLogDetail;
@@ -400,7 +403,13 @@ export class Stream {
         (key) => !!this.storage.readEventByIdempotencyKey(key),
         Object.keys(this.#coreReducedState.subscriptions),
         !!this.#coreReducedState.paused,
-      );
+      ).filter(event => {
+        if (event.type !== "events.iterate.com/itx/subscription-configured") return true;
+        const { name } = event.payload as { name: string };
+        const row = this.#coreReducedState.subscriptions[name];
+        if (row?.halted) return false;
+        return row?.ordered !== false || !this.#deferUntilDrained?.(name, () => this.#appendOwedAtWake(source));
+      });
       if (owed.length === 0) return;
       this.append(...owed.map((event) => ({ ...event, source })));
       for (const event of owed)

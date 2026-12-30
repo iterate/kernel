@@ -608,6 +608,7 @@ export class IterateContextDurableObject extends DurableObject<Env> {
     path: this.#durableObjectAddress.path,
     birthEvents: itxHost().birthEvents?.(this.#durableObjectAddress.path),
     wakeEvents: () => itxHost().wakeEvents?.(this.#durableObjectAddress.path) || [],
+    deferUntilDrained: (name, retry) => this.#subscriptionDelivery.deferUntilDrained(name, retry),
     wakeRecordDetail: () => this.#residency.wakeRecordDetail(),
     wakeLogDetail: () => ({ ...this.#wakeTook, ...this.#residency.wakeLogDetail() }),
     wakeSaid: () => this.#wakeSaid(),
