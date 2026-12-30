@@ -5,7 +5,7 @@ import { nameInEmail } from "iterate/principal";
 import { KEY_TOKEN_PATH, STATEMENTS_PATH } from "iterate/signed";
 import { accessSignInResponse } from "./access-sign-in.ts";
 import { signInOf } from "./asking-app.ts";
-import { authorizeResponse, installerApproves } from "./authorize.ts";
+import { authorizeResponse } from "./authorize.ts";
 import { personSessionOf } from "./cookies.ts";
 import { gadgetCallbackResponse } from "./gadget/callback.ts";
 import { gadgetPageResponse } from "./gadget/page.ts";
@@ -63,10 +63,8 @@ import {
 } from "./pages.ts";
 import { passkeySignInResponse } from "./passkey-sign-in.ts";
 import {
-  INSTALLER_APPROVE_PATH,
   INSTALLER_END_PATH,
   installerEndResponse,
-  installerOf,
 } from "./installer.ts";
 import { SESSIONS_PATH, sessionsResponse } from "./sessions-page.ts";
 import { applicationPage } from "./application.ts";
@@ -223,8 +221,6 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
     return keyTokenResponse(env, request);
   if (pathname === INSTALLER_END_PATH && request.method === "POST")
     return installerEndResponse(env, request);
-  if (pathname === INSTALLER_APPROVE_PATH && request.method === "POST")
-    return installerApproveResponse(env, request);
   const sessions = await sessionsResponse(env, request);
   if (sessions) return sessions;
   const minds = await mindsPageResponse(env, request);
@@ -236,18 +232,6 @@ async function answerOf(asked: Request, env: Env, ctx: ExecutionContext) {
   const drafts = await statementDraftsResponse(env, request);
   if (drafts) return drafts;
   return authorizationServer(env).fetch(request, oauthEnv(env), ctx);
-}
-
-async function installerApproveResponse(env: Env, request: Request): Promise<Response> {
-  const installer = await installerOf(env, request);
-  if (!installer) return noStoreJson({ error: "invalid_token" }, 401);
-  const body = (await request.json().catch(() => null)) as { request?: unknown } | null;
-  if (typeof body?.request !== "string" || body.request.length > 4096)
-    return noStoreJson({ error: "invalid_request", error_description: "send { request }" }, 400);
-  const answer = await installerApproves(env, body.request, installer);
-  return "refused" in answer
-    ? noStoreJson({ error: "access_denied", error_description: answer.refused }, 403)
-    : noStoreJson(answer);
 }
 
 /** `GET /oauth2/userinfo` with `Authorization: Bearer <token>` and optional `?resource=<origin>`:

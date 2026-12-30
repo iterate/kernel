@@ -4,7 +4,6 @@ import {
   AuthorizationError,
   authorizationErrorRedirect,
   CimdFetchError,
-  type ClientInfo,
 } from "@cloudflare/workers-oauth-provider";
 import { cookieValueOf } from "iterate/lib";
 import { mindApiUrlOf, mindMcpUrlOf, mindProvideConnectResourceOf } from "iterate/mind-api";
@@ -38,7 +37,6 @@ import {
   identityResourceOf,
   mindHostResourceOf,
 } from "./oauth.ts";
-import { INSTALLER_USER } from "./installer.ts";
 import { isMemberSession } from "./members.ts";
 import { mindMarkOf } from "./mind-mark.ts";
 import { CHOICE_FIELD, chooserPage, consentPage, errorPage, notMemberPage } from "./pages.ts";
@@ -359,102 +357,26 @@ export type SignedIn = Pick<PersonSession, "userId" | "email" | "method"> & {
   until?: number;
 };
 
-type ByInstaller = {
-  userId: typeof INSTALLER_USER;
-  email: "";
-  installer: string;
-  method?: undefined;
-  name?: undefined;
-  mind?: undefined;
-  until?: undefined;
-};
-
-type ParsedMindAuthRequest = {
-  url: URL;
-  authRequest: AuthRequest;
-  mindScope: "meld" | "sign-in";
-  clientMind: { mind: string; hostname: string; simple: boolean };
-  client: ClientInfo | null;
-};
-
-async function parseMindAuthRequest(
-  env: Env,
-  asked: string,
-): Promise<ParsedMindAuthRequest | { refused: string }> {
-  const config = configOf(env);
-  const url = typeof asked === "string" && asked.length <= 4096 && URL.canParse(asked)
-    ? new URL(asked)
-    : null;
-  if (!url || url.origin !== issuerOf(env) || url.pathname !== AUTHORIZE_ENDPOINT)
-    return { refused: "`request` is this mind's own authorization endpoint with its query" };
-  if (identityResourceOf(config, url.searchParams.get("resource")))
-    return { refused: "a hostname's sign-in is a person's" };
-  const helpers = oauthHelpers(env, null);
-  let parsed: AuthRequest;
-  try {
-    parsed = await helpers.parseAuthRequest(new Request(url));
-  } catch (error) {
-    if (error instanceof AuthorizationError) return { refused: error.description };
-    if (error instanceof CimdFetchError) return { refused: "the client's document did not answer" };
-    throw error;
-  }
-  if (parsed.codeChallengeMethod !== "S256" || !parsed.codeChallenge)
-    return { refused: "PKCE with S256 is required" };
-  const scope = grantedScopes(parsed.scope, false);
-  const mindScope = scope && mindScopeOf(scope);
-  if (!scope || !mindScope)
-    return { refused: "the installer approves a mind's scope alone: a meld, or a sign-in with this mind" };
-  const clientMind = await mindOfClient(parsed.clientId);
-  if (!clientMind || clientMind.mind === config.mindId)
-    return { refused: "only another mind asks for this scope: the client id is the address of its own document" };
-  const authRequest = { ...parsed, scope };
-  const client = await helpers.lookupClient(authRequest.clientId);
-  return { url, authRequest, mindScope, clientMind, client };
-}
-
-export async function installerApproves(
-  env: Env,
-  asked: string,
-  installer: string,
-): Promise<{ redirectTo: string } | { refused: string }> {
-  const parsed = await parseMindAuthRequest(env, asked);
-  if ("refused" in parsed) return parsed;
-  const { authRequest, mindScope, clientMind, client } = parsed;
-  const { redirectTo } = await complete(
-    env,
-    { userId: INSTALLER_USER, email: "", installer },
-    authRequest,
-    null,
-    client,
-  );
-  console.info({
-    event: "auth.installer-approved",
-    installer,
-    for: mindScope,
-    mind: clientMind.mind,
-    hostname: clientMind.hostname,
-  });
-  return { redirectTo };
-}
-
+// Internal RPC only. Approval proves the peer's identity and grants no room access.
+// Only the registered vault gets the code, and only it has the PKCE verifier.
 export async function approveMeld(env: Env, asked: string): Promise<void> {
-  const parsed = await parseMindAuthRequest(env, asked);
-  if ("refused" in parsed) throw new Error(parsed.refused);
-  const { url, authRequest, mindScope, clientMind, client } = parsed;
-  const expectedResource = mindApiUrlOf(configOf(env).controlPlaneHostname);
-  if (
-    mindScope !== "meld" ||
-    authRequest.scope.length !== 1 ||
-    authRequest.scope[0] !== MELD_SCOPE ||
-    url.searchParams.getAll("scope").length !== 1
-  )
-    throw new Error("only canonical meld scope is allowed");
-  if (
-    authRequest.resource !== expectedResource ||
-    url.searchParams.getAll("resource").length !== 1
-  )
-    throw new Error("only canonical meld API resource is allowed");
-  if (!authRequest.state) throw new Error("state is required");
+  const url = typeof asked === "string" && asked.length <= 4096 ? URL.parse(asked) : null;
+  if (!url || url.origin !== issuerOf(env) || url.pathname !== AUTHORIZE_ENDPOINT)
+    throw new Error("Expected this mind's authorization endpoint");
+  const config = configOf(env);
+  const helpers = oauthHelpers(env, null);
+  const authRequest = await helpers.parseAuthRequest(new Request(url));
+  if (authRequest.codeChallengeMethod !== "S256" || !authRequest.codeChallenge || !authRequest.state)
+    throw new Error("Meld requires PKCE S256 and state");
+  if (url.searchParams.getAll("scope").length !== 1 ||
+      authRequest.scope.length !== 1 || authRequest.scope[0] !== MELD_SCOPE)
+    throw new Error("Expected only the meld scope");
+  if (url.searchParams.getAll("resource").length !== 1 ||
+      authRequest.resource !== mindApiUrlOf(config.controlPlaneHostname))
+    throw new Error("Expected this mind's API resource");
+  const clientMind = await mindOfClient(authRequest.clientId);
+  if (!clientMind || clientMind.mind === config.mindId) throw new Error("Expected another mind");
+  const client = await helpers.lookupClient(authRequest.clientId);
   const callbackUrl = `https://${clientMind.hostname}${SECRET_OAUTH_CALLBACK_PATH}`;
   if (
     authRequest.redirectUri !== callbackUrl ||
@@ -477,7 +399,7 @@ export async function approveMeld(env: Env, asked: string): Promise<void> {
   const redirectUrl = new URL(redirectTo);
   const code = redirectUrl.searchParams.get("code");
   const state = redirectUrl.searchParams.get("state");
-  const revoke = () => oauthHelpers(env, null).revokeGrant(grantId, signedIn.userId).catch(() => {});
+  const revoke = () => helpers.revokeGrant(grantId, signedIn.userId).catch(() => {});
   if (
     !code ||
     state !== authRequest.state ||
@@ -634,7 +556,7 @@ type AskingClient = { clientName?: string; logoUri?: string } | null;
 
 async function complete(
   env: Env,
-  session: SignedIn | ByInstaller,
+  session: SignedIn,
   authRequest: AuthRequest,
   hostResource: string | null,
   client?: AskingClient,
@@ -660,7 +582,6 @@ async function complete(
     email: session.email,
     method: session.method,
     name: session.name,
-    ...("installer" in session && { installer: session.installer }),
     // a meld is the client mind's, and does not end with the session of whoever got it
     ...(session.mind && { mind: session.mind, ...(!mindScope && { deadline: session.until }) }),
     // a rule to remove, with its unmarked case (./oauth.ts `GrantProps.standingByMethod`)

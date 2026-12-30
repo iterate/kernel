@@ -7,7 +7,6 @@ import { noStoreJson } from "./util.ts";
 export const INSTALLER_ACTOR = "iterate-installer";
 export const INSTALLER_TOKEN_PREFIX = "iterate-installer.";
 export const INSTALLER_END_PATH = "/installer/end";
-export const INSTALLER_APPROVE_PATH = "/installer/approve";
 export const INSTALLER_USER = "user_iterate-installer";
 const MAX_MS = 2 * 3600_000;
 
@@ -33,11 +32,6 @@ async function ensureBootstrapGrant(env: Env) {
     "insert or ignore into installer_grants (hash, made_by, made_at, expires_at) values (?1, ?2, ?3, ?4)",
   ).bind(grant.hash, "installer-bootstrap:" + grant.run, grant.madeAt, grant.expiresAt).run();
   initialized.add(env);
-}
-
-export async function installerOf(env: Env, request: Request): Promise<string | null> {
-  const token = request.headers.get("authorization")?.match(/^Bearer +(.+)$/i)?.[1] || "";
-  return (await liveRow(env, token))?.hash.slice(0, 16) ?? null;
 }
 
 async function liveRow(env: Env, token: string): Promise<Row | null> {

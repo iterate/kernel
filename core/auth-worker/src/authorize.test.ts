@@ -10,7 +10,7 @@ import {
 } from "iterate/simple-identity";
 import { calculatePKCECodeChallenge, generateRandomCodeVerifier } from "oauth4webapi";
 import { expect, test, vi } from "vitest";
-import { approveMeld, installerApproves } from "./authorize.ts";
+import { approveMeld } from "./authorize.ts";
 import { AUTHORIZE_ENDPOINT, mindOfToken, TOKEN_ENDPOINT, tokenEndpointResponse } from "./oauth.ts";
 import { Auth } from "./rpc.ts";
 import { sqliteStack } from "./test-support/index.ts";
@@ -270,16 +270,4 @@ test("approveMeld revokes the grant and leaks no code/state when callback delive
   });
   await expect(approveMeld(env, second.url)).rejects.toThrow(`meld callback refused for ${PEER_HOST} (302)`);
   expect(infoSpy).not.toHaveBeenCalled();
-});
-
-test("installerApproves continues to work for meld and mind-sign-in via shared parsing", async () => {
-  const { env } = sqliteStack();
-  const { doc: peerDoc } = await peerIdentity();
-  mockPeerFetch({ [PEER_CLIENT_ID]: peerDoc }, async () => new Response(null, { status: 204 }));
-  const { url } = await meldRequestUrl({
-    scope: MIND_SIGN_IN_SCOPE,
-    redirect_uri: `https://${PEER_HOST}${MIND_SIGN_IN_CALLBACK_PATH}`,
-  });
-  const approved = await installerApproves(env, url, "0123456789abcdef");
-  expect("redirectTo" in approved).toBe(true);
 });
