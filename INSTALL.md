@@ -34,7 +34,14 @@ cd core/alchemy
 export ITERATE_USE_CF=1 ITERATE_MIND_CONFIG=mind.config.local.json
 stage=$(node src/prepare.ts)
 pnpm exec alchemy deploy alchemy.run.ts --stage "$stage" --yes
-curl -fsSN --retry 60 --retry-delay 3 --retry-all-errors --retry-max-time 180 --max-time 420 "https://iterate.$DOMAIN/birth" | grep '"status":"created"'
+```
+
+## Check readiness
+
+Poll every few seconds until the status is `created`. A new route can take a minute to come up. Retry just this check. If you see `failed` or progress stalls, inspect the root events and Worker logs.
+
+```sh
+curl -fsS --retry 60 --retry-delay 3 --retry-all-errors --max-time 15 "https://iterate.$DOMAIN/birth"
 ```
 
 Open the room link or `https://iterate.<domain>/sign-in`, verify your email and add a passkey. If anything looks off, read the source in `core/alchemy` and fix it as you see fit.

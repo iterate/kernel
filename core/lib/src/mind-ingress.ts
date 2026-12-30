@@ -9,8 +9,7 @@ export const ITERATE_VISITOR_HEADER = "x-iterate-visitor";
  *  CORS `*` and immutable content-addressed `?v=<hash>` caching. */
 export const SDK_MODULE_PATH = "/sdk.js";
 
-/** WHERE A MIND'S BIRTH STANDS, as a stream of server-sent events on the control-plane hostname
- *  (`https://iterate.<domain>/birth`): `{ status: "unborn" | "requested" | "failed" | "created" }`. */
+/** GET returns the current status as JSON. "created" includes the first UI build. */
 export const BIRTH_STATUS_PATH = "/birth";
 
 export const TICKET_REDEEM_PATH = "/api/ticket";

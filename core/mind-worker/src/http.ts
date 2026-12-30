@@ -12,7 +12,6 @@ import { controlPlaneRouteOf } from "iterate/mind-api";
 import { ANONYMOUS_SESSION_PATH, BIRTH_STATUS_PATH, SDK_MODULE_PATH, TICKET_REDEEM_PATH } from "iterate/mind-ingress";
 import { isControlPlaneHostname, controlPlaneOriginOf } from "iterate/mind-config";
 import { stampedCallerOf } from "iterate/principal";
-import { BIRTH_EVENT_TYPES, birthStatusResponse, type BirthSource } from "./birth-stream.ts";
 import { mindWorkerConfigOf } from "./config.ts";
 import { FILES_PATH, serveMindFileRequest } from "./context/file-urls.ts";
 import { serveAnonymousSession, serveTicketRedeem } from "./context/tickets.ts";
@@ -68,7 +67,16 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
   }
   // Control-plane served platform assets (`/sdk.js`, `/birth`) with CORS `*`.
   if (url.pathname === SDK_MODULE_PATH) return sdkModuleResponse(request);
-  if (url.pathname === BIRTH_STATUS_PATH) return birthStatusResponse(request, birthSource);
+  if (url.pathname === BIRTH_STATUS_PATH) {
+    if (request.method !== "GET")
+      return new Response("Method not allowed\n", { status: 405, headers: { allow: "GET" } });
+    const status = await contextAt("/").invoke(
+      ["itx", "builtins", "facets", ["get", "mind"], ["birthStatus"]],
+      [],
+      { principal: null, platform: true },
+    );
+    return Response.json({ status }, { headers: { "cache-control": "no-store", "access-control-allow-origin": "*" } });
+  }
   const route = controlPlaneRouteOf(url);
   if (route === "api" && url.pathname.startsWith(FILES_PATH))
     return serveMindFileRequest({
@@ -123,33 +131,6 @@ export async function mindResponse(request: Request, env: Env, ctx: ExecutionCon
   }
   return new Response("Not found\n", { status: 404 });
 }
-
-const asThePlatform = { principal: null, platform: true } as const;
-const birthSource: BirthSource = {
-  start: () => contextAt("/").read(0, 1),
-  creation: async () =>
-    (await contextAt("/").invoke(
-      ["itx", "builtins", "facets", ["get", "mind"], ["creation"]],
-      [],
-      asThePlatform,
-    )) as Awaited<ReturnType<BirthSource["creation"]>>,
-  uiReady: async () =>
-    (await contextAt("/").invoke(
-      ["itx", "builtins", "facets", ["get", "mind"], ["uiReady"]],
-      [],
-      asThePlatform,
-    )) as boolean,
-  next: async (afterOffset) =>
-    (await contextAt("/").invoke(
-      [
-        "itx",
-        "builtins",
-        ["waitForEvent", { type: BIRTH_EVENT_TYPES, afterOffset, timeoutMs: 120_000 }],
-      ],
-      [],
-      asThePlatform,
-    )) as Awaited<ReturnType<BirthSource["next"]>>,
-};
 
 export function hostRequestOf(request: Request): { request: Request; cause: Caller["cause"] } {
   const cause = causeOfOwnRequest(request.headers, new URL(request.url).hostname);
