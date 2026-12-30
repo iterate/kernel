@@ -490,7 +490,7 @@ export async function approveMeld(env: Env, asked: string): Promise<void> {
   try {
     response = await fetch(callbackUrl, {
       method: "POST",
-      redirect: "error",
+      redirect: "manual",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ code, state }),
       signal: AbortSignal.timeout(10_000),

@@ -69,7 +69,7 @@ function mockPeerFetch(
   });
 }
 
-test("Auth.approveMeld issues a real method=mind meld grant, POSTs {code,state} with redirect:error, and never returns or logs secrets", async () => {
+test("Auth.approveMeld issues a real method=mind meld grant, POSTs {code,state} with redirect:manual, and never returns or logs secrets", async () => {
   const { env, db } = sqliteStack();
   const { mindId: peerMindId, doc: peerDoc } = await peerIdentity();
   const { url, verifier } = await meldRequestUrl();
@@ -89,7 +89,7 @@ test("Auth.approveMeld issues a real method=mind meld grant, POSTs {code,state} 
   expect(delivered).toHaveLength(1);
   expect(delivered[0]!.url).toBe(PEER_CALLBACK);
   expect(delivered[0]!.init?.method).toBe("POST");
-  expect(delivered[0]!.init?.redirect).toBe("error");
+  expect(delivered[0]!.init?.redirect).toBe("manual");
   expect(new Headers(delivered[0]!.init?.headers).get("content-type")).toBe("application/json");
   expect(delivered[0]!.body).toEqual({ code: expect.any(String), state: "meld-state-123" });
   const code = delivered[0]!.body.code!;
@@ -263,12 +263,12 @@ test("approveMeld revokes the grant and leaks no code/state when callback delive
   );
   expect(exchange.status).toBe(400);
 
-  // 2. Network/redirect error from fetch (e.g. redirect: "error")
+  // 2. Peer redirect returned by the worker runtime
   const second = await meldRequestUrl();
   mockPeerFetch({ [PEER_CLIENT_ID]: peerDoc }, async () => {
-    throw new TypeError("redirect is not allowed");
+    return Response.redirect("https://other.example.org", 302);
   });
-  await expect(approveMeld(env, second.url)).rejects.toThrow(`meld callback delivery failed for ${PEER_HOST}`);
+  await expect(approveMeld(env, second.url)).rejects.toThrow(`meld callback refused for ${PEER_HOST} (302)`);
   expect(infoSpy).not.toHaveBeenCalled();
 });
 
