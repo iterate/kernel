@@ -18,12 +18,7 @@ This reference covers the stack configuration and direct Alchemy commands.
   because Cloudflare's code page shows its name to the owner ("Log in to iterate.example.com").
 - The stack's state, with the generated keys and the secrets of
   the SFU app and the TURN key, is in the Worker `iterate-<alchemy.stageName>-state` of the same account.
-- No OAuth client. A member connects the mind to its own account through Cloudflare's MCP
-  server, for which the mind is its own client. A stack
-  deployed before 19 Nov 2026 has a client `iterate-<alchemy.stageName>-cloudflare`: its row
-  leaves the state at the next deploy with no call (`src/retired-cloudflare-oauth-client.ts`),
-  and the client stays in the account until a member deletes it (Manage Account, OAuth
-  clients).
+- The stack creates no OAuth client. A member connects to Cloudflare through its MCP server.
 - One Realtime SFU app, `iterate-<alchemy.stageName>-realtime-sfu`, and one TURN key,
   `iterate-<alchemy.stageName>-turn`, by Alchemy's own resources. The secrets Worker alone holds
   their secrets, and serves them as `/secrets/cloudflare-realtime-sfu` and
@@ -50,10 +45,7 @@ This reference covers the stack configuration and direct Alchemy commands.
     gateway Worker is gone. Nothing checks that the Worker has the entrypoint
     `EgressGatewayProviders`: without it the deploy passes, and a dial of `/api/egress-gateway`
     is a 500.
-- Our own providers beside the script handle what Alchemy does not do yet (read in 2.0.0-beta.85
-  and beta.87, the version that `pnpm-workspace.yaml` pins), along with thin wrappers of Alchemy's
-  providers (`src/realtime.ts`, `src/telemetry-token.ts`). The header of each file says what, and
-  when the file can go.
+- [Stack providers](src/stack-providers.ts) cover resources and operations missing from Alchemy.
 
 ## The one input
 
@@ -160,10 +152,8 @@ pnpm run destroy --stage <alchemy.stageName>   # --yes with nobody at the termin
 - An Alchemy login (`pnpm exec alchemy login`) or `CLOUDFLARE_API_TOKEN` must hold write
   permissions for the stack's Cloudflare resources (Workers, D1, R2, KV, DNS, Access, Email,
   Artifacts, Containers, Calls).
-- Telemetry uses Cloudflare Analytics SQL and metrics through their bindings (no R2 telemetry
-  bucket, pipelines, tables or tokens). Upgrading an older stack can remove its legacy telemetry
-  bucket, pipelines, tables and tokens. Review the plan and preserve any needed data before
-  applying. The legacy providers remain registered to handle those deletions.
+- Telemetry uses Cloudflare Analytics SQL and metrics bindings. The stack manages no
+  telemetry bucket, pipeline, table or token.
 - The deploy makes a Realtime SFU app and a TURN key (`src/realtime.ts`), which need the
   permission to make Realtime (Calls) resources: "Calls Write" (`calls.write`), which the deploy
   asks for, or "Realtime" or "Realtime Admin". A credential without it is no failure either: the deploy makes neither,
@@ -196,9 +186,6 @@ A destroy erases the mind: its contexts, files, repos, members and secrets. It l
   in the account's Secrets Store, which are named after the Worker. A Secrets Store holds a
   limited number.
 - The TXT record `_dmarc.<zone>`, which Cloudflare's Email Sending wrote.
-- R2's record of the telemetry bucket's data catalog, as inactive. No API removes it.
-- The OAuth client of a stack deployed before 19 Nov 2026: a member deletes it in the
-  dashboard.
 - The SFU app and the TURN key, when the destroy's credential lacks the permission to delete Realtime (Calls)
   resources: the destroy
   says so and goes on.

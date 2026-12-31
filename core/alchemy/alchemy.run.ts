@@ -58,7 +58,5 @@ export default Alchemy.Stack(
     ],
   },
   // the check again: a deploy runs the program, and none may take the placeholder stage.
-  // Legacy telemetry providers stay registered above so Alchemy cleanly tears down existing
-  // Iceberg and token state rows on older stacks.
   refuseAnotherStageOrAccount.pipe(Effect.andThen(mindStack(config))),
 );

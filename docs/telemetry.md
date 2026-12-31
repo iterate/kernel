@@ -416,42 +416,11 @@ await itx.telemetry.query(
 
 Compare by `=` alone: a JSON attribute refuses `LIKE` and `position()`.
 
-## The telemetry tables: with a token
+## Telemetry tables
 
-`events`, `logs` and `spans` are R2 SQL tables that the stack's streams fill: the mind's own events,
-and the logs and spans that Cloudflare's OpenTelemetry export posts to the Telemetry Worker
-(`core/telemetry-worker/src/query.ts`, at most 720 hours). Only a stack whose deploy made them
-with a telemetry token has them (telemetry mode `minted` or `given`, `core/alchemy/README.md`). A
-stack in mode `off`, which is every stack that a deploy makes now, has no tables, no stream and
-no export: a query over the tables answers `{ rows: [], sql, notice }`, and the notice names
-Cloudflare's own datasets, which every mind reads with no token. Its events are still counted in
-`metrics`.
-
-A query that names a column that none of its tables has is refused before it is sent, and the
-sentence lists the columns that they have (`COLUMNS` in `query.ts`): `events` has `timestamp`, and
-no `createdAt`. A query that R2 SQL itself refuses (HTTP 400) throws `INVALID_INPUT` with a fixed
-sentence of our own that says why, when R2 SQL's answer holds a refusal that the Telemetry Worker
-knows (`TABLES_REFUSALS` in `rpc.ts`): a column or a function that is not there, a selected column
-outside the GROUP BY, a type that does not fit, SQL that R2 SQL does not support or does not read.
-Any other refusal says "refused the query" with the status alone. After our sentence come R2 SQL's
-own words, "… R2 SQL said: …", on one line and at most 2,000 characters, for a failure that is
-not the query's own too: the tables are the stack's own, so the words name nothing that the mind
-may not read. They are never logged.
-
-Until 25 Nov 2026 a mind could turn its tables on with a member's token. Such a mind can no longer
-read its tables: `itx.config.telemetryQuery` and `itx.telemetry.cut` are gone, and
-`itx.telemetry.query` answers the notice. The template's publish hook still removes the rewrite
-rule `itx.telemetry.query ⇒ itx.config.telemetryQuery` that such a mind may hold
-(`core/configs/default/telemetry-query-rule.ts`), and the stack's next deploy removes the tables
-it made, with their streams and bucket (`core/alchemy/src/mind-made-telemetry-tables.ts`).
-
-Neither removes the token. A member does two things:
-
-1. Delete the vault entry: `await itx.secrets.delete("/secrets/cloudflare-telemetry")`. The mind's
-   code can then no longer send the token. The token itself stays valid.
-2. Delete the token in Cloudflare, on the account's API tokens page (it was named
-   "iterate telemetry", unless the member renamed it). This revokes it. The sinks keep their own
-   copy of the token, so their writes into the tables stop then.
+The stack provisions no R2 telemetry tables or tokens. Queries against `events`, `logs` or
+`spans` return an empty result with a notice pointing to Cloudflare's datasets.
+Use the datasets above and `metrics` for live diagnosis.
 
 ### Publishing a live measurement
 
