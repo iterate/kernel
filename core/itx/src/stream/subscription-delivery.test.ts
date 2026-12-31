@@ -306,6 +306,36 @@ test.each(["separate", "grouped"] as const)(
   },
 );
 
+test("a durable facet leaves trailing ephemeral offsets available for reuse after restart", async () => {
+  const first = setup(false, 432);
+  first.send(432);
+  for (const offset of [433, 434])
+    first.delivery.onCommit([{ ...first.eventAt(offset), ephemeral: true }], offset - 1, offset);
+  await first.done();
+  const checkpoint = first.push.mock.calls[0]![2].through;
+  const restarted = setup(false, 434);
+  const wake = { ...restarted.eventAt(433), type: "events.iterate.com/itx/woken" };
+  restarted.delivery.onCommit([wake], 432, 433);
+  restarted.send(434);
+  await restarted.done();
+  const received = restarted.push.mock.calls[0]![1].filter(event => event.offset > checkpoint);
+  expect(received.map(event => event.offset)).toEqual([433, 434]);
+});
+
+test("leading ephemerals preserve the initial gap and reach explicit subscribers", async () => {
+  for (const subscribed of [false, true]) {
+    const { delivery, row, eventAt, send, done, push } = setup(false, 4);
+    if (subscribed) (row as Subscription).consumes = ["test/input"];
+    for (const offset of [2, 3])
+      delivery.onCommit([{ ...eventAt(offset), ephemeral: true }], offset - 1, offset);
+    send(4);
+    await done();
+    const [, events, range] = push.mock.calls[0]!;
+    expect(range).toEqual({ after: 1, through: 4 });
+    expect(events.map(event => event.offset)).toEqual(subscribed ? [2, 3, 4] : [4]);
+  }
+});
+
 test("a fast push is silent, a refusal and its alarm are visible even when fast", async () => {
   const { delivery, send, push, advance, done, metrics, catchUp } = setup();
   send(2);

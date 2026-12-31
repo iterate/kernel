@@ -447,10 +447,11 @@ export class SubscriptionDelivery {
           this.#stream.storage.deleteSubscriptionDeliveries(name);
         }
         if (events.length === 0) {
-          // Carry skipped offsets into a pending batch's scanned range without crossing
-          // before the row was configured.
+          // Only durable commits reserve their offsets across restarts. A facet
+          // can checkpoint range.through, so never extend it over a transient tail.
           const pending = record.pendingPush;
           if (
+            durable &&
             pending &&
             pending.events.length > pending.start &&
             throughOffset > pending.range.through
@@ -461,6 +462,7 @@ export class SubscriptionDelivery {
             record.lastDeliveredThroughOffset === undefined &&
             afterOffset >= row.configuredAtOffset
           ) {
+            // Keep the gap before the first skipped commit, even if ephemeral.
             record.lastDeliveredThroughOffset = afterOffset;
           }
           continue;
