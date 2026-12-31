@@ -1,9 +1,12 @@
 import { describe, expect, test, vi } from "vitest";
 import type { ItxExpression } from "iterate/expression";
+import { codedError } from "iterate/lib";
+import { failureKind } from "iterate/platform-retry";
 import type { ItxEntrypointScope } from "core-itx";
 import type { MindState } from "./contract.ts";
 import { asksForPublication, MindProcessor } from "./processor.ts";
 import { probedConfig, type MindPublisher } from "./publication.ts";
+import { admittedElsewhere, ModuleResolution } from "./resolution.ts";
 
 const ENTRY_SHA = "a".repeat(40);
 const STDLIB_SHA = "b".repeat(40);
@@ -71,8 +74,28 @@ describe("asksForPublication", () => {
     // Reverting a queued change back to the live commit must supersede that change.
     const pending = { path: "/repos/config", commitOid: NEXT_SHA, offset: 12 };
     expect(asksForPublication({ ...published, unpublishedCommits: [pending] }, pending.path, ENTRY_SHA)).toBe(true);
-    // When previous publication was refused, even the same OID asks again
-    expect(asksForPublication({ ...published, publicationRefused: true }, "/repos/config", ENTRY_SHA)).toBe(true);
+    const other = { path: "/repos/stdlib", commitOid: NEXT_SHA, offset: 13 };
+    const queued = { ...published, unpublishedCommits: [pending, other] };
+    expect(asksForPublication(queued, pending.path, NEXT_SHA)).toBe(false);
+    const reverted = { ...pending, commitOid: ENTRY_SHA, offset: 14 };
+    queued.unpublishedCommits.push(reverted);
+    expect(asksForPublication(queued, pending.path, ENTRY_SHA)).toBe(false);
+    expect(asksForPublication(queued, pending.path, NEXT_SHA)).toBe(true);
+    expect(asksForPublication({ ...published, publicationRefused: true }, pending.path, ENTRY_SHA)).toBe(true);
+  });
+
+  test("racing notifications queue one publication and allow retry after unavailability", () => {
+    const processor = new MindProcessor(vi.fn(), vi.fn());
+    const payload = { path: "/repos/stdlib", commitOid: NEXT_SHA };
+    const ask = (state: MindState, offset: number) => processor.reduce({
+      state,
+      event: { type: "events.iterate.com/mind/publication-requested", offset, payload } as never,
+    })!;
+    const first = ask(emptyState(), 10);
+    const second = ask(first, 13);
+    expect(second.unpublishedCommits.map((c) => c.offset)).toEqual([10]);
+    expect(second.newestAsking?.offset).toBe(10);
+    expect(ask({ ...second, lastPublicationFactOffset: 14 }, 15).newestAsking?.offset).toBe(15);
   });
 });
 
@@ -286,4 +309,25 @@ describe("probedConfig", () => {
     });
     expect(keepCalls).toEqual([["config/index.ts", "stdlib/facet-a.ts", "stdlib/facet-b.ts"]]);
   });
+});
+
+test("repo restarts cross resolution RPC as unavailable, real refusals stay refused", async () => {
+  const asked = {
+    entry: baseConfigured().entry,
+    commit: { path: "/repos/stdlib", commitOid: NEXT_SHA },
+    repos: ["/repos/config", "/repos/stdlib"],
+  };
+  const restart = 'facet "repos" was restarted (loaded identity changed) — its next call runs on the new instance';
+  const service = new ModuleResolution({} as never, {} as never);
+  const rules = [{ match: "itx.repos", target: "ok", byConfig: true }];
+  const invoke = vi.fn(async () => rules);
+  const ItxEntrypoint = () => ({ get: () => makeItx(invoke) });
+  Object.assign(service, { env: {}, ctx: { exports: { ItxEntrypoint } } });
+  const admit = admittedElsewhere(service);
+  for (const error of [codedError("FACET_RESTARTED", restart), new Error(restart)]) {
+    invoke.mockResolvedValueOnce(rules).mockRejectedValueOnce(error);
+    await expect(admit(asked)).rejects.toSatisfy((e: unknown) => failureKind(e) === "disconnected");
+  }
+  invoke.mockResolvedValueOnce([]);
+  await expect(admit(asked)).rejects.toThrow("publication refused");
 });

@@ -1,8 +1,8 @@
 import type { ItxExpression } from "iterate/expression";
-import { codedError } from "iterate/lib";
+import { codedError, errorCode } from "iterate/lib";
 import type { StreamEventInput } from "iterate/stream/processor";
 import * as v from "valibot";
-import type { WorkerManifest } from "core-itx";
+import { unavailableError, type WorkerManifest } from "core-itx";
 import { MindRepos } from "../config.ts";
 import {
   gatheredTree,
@@ -61,6 +61,20 @@ export type TreeReader = {
   keepTree?(commits: TreeCommits, entry: MindRepos["entry"], files: RepoFiles): Promise<void>;
 };
 
+// A restart is safe to retry on publication reads. Worker RPC can strip the error code.
+export async function readRepo<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    const code = errorCode(error);
+    const message = error instanceof Error ? error.message : String(error);
+    if (code === "FACET_RESTARTED" ||
+        (!code && /^facet "repos" was restarted \(.+\) — its next call runs on the new instance$/.test(message)))
+      throw unavailableError("disconnected", message);
+    throw error;
+  }
+}
+
 export async function admittedTree(
   asked: PublicationAsked,
   reader: TreeReader,
@@ -69,9 +83,10 @@ export async function admittedTree(
     entry: asked.entry,
     commitOf: async (repoPath) => {
       if (repoPath === asked.commit.path) return asked.commit.commitOid;
-      return asked.repos.includes(repoPath) ? await reader.head(repoPath) : null;
+      return asked.repos.includes(repoPath) ? await readRepo(() => reader.head(repoPath)) : null;
     },
-    filesOf: (repoPath, commitOid, forImporter) => reader.files(repoPath, commitOid, forImporter),
+    filesOf: (repoPath, commitOid, forImporter) =>
+      readRepo(() => reader.files(repoPath, commitOid, forImporter)),
     importedFolders: (tree, entry, where) => reader.importedFolders(tree, entry, where),
   });
   const probed = await probedConfig(files, reader);

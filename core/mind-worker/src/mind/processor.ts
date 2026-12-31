@@ -21,6 +21,7 @@ import { MindContract, type MindState } from "./contract.ts";
 import {
   assertConfigReposRow,
   configPointer,
+  readRepo,
   repoCall,
   type AdmittedTree,
   type BootstrapSeedResult,
@@ -51,13 +52,22 @@ export const asksForPublication = (
   state: MindState,
   path: string,
   commitOid: string,
-): boolean =>
-  isSiblingRepo(path) &&
-  (!state.published ||
+  explicit = false,
+): boolean => {
+  if (!isSiblingRepo(path)) return false;
+  const pending = state.unpublishedCommits.findLast((commit) => commit.path === path);
+  // Concurrent commitLanded calls can both append before either sees the other.
+  // An unavailable attempt leaves its commit owed, so allow a fresh ask after it.
+  if (pending)
+    return pending.commitOid !== commitOid || pending.offset < (state.lastPublicationFactOffset ?? 0);
+  return (
+    explicit ||
+    !state.published ||
     state.publicationRefused ||
     ((path === state.configured?.entry.repo || Object.hasOwn(state.published.commits, path)) &&
-      (state.published.commits[path] !== commitOid ||
-        state.unpublishedCommits.some(commit => commit.path === path && commit.commitOid !== commitOid))));
+      state.published.commits[path] !== commitOid)
+  );
+};
 
 type OwedCommit = MindState["unpublishedCommits"][number];
 
@@ -164,9 +174,8 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
         const { path, commitOid } = event.payload;
         if (!isSiblingRepo(path)) return undefined;
         const repoTips = { ...state.repoTips, [path]: { commitOid, offset: event.offset } };
-        const asks =
-          event.type === "events.iterate.com/mind/publication-requested" ||
-          asksForPublication(state, path, commitOid);
+        const explicit = event.type === "events.iterate.com/mind/publication-requested";
+        const asks = asksForPublication(state, path, commitOid, explicit);
         if (!asks) return { ...state, repoTips };
         return {
           ...state,
@@ -543,7 +552,7 @@ export class MindProcessor extends StreamProcessor<MindState, ConsumedEvent<type
         error: `${newer.path} moved on to ${newer.commitOid} before this commit was published`,
       };
     try {
-      const head = await publisher.head(commit.path);
+      const head = await readRepo(() => publisher.head(commit.path));
       if (head !== commit.commitOid)
         return {
           kind: "behind",
