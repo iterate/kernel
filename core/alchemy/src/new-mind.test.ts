@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { simpleMindIdOf } from "iterate/simple-identity";
-import { cfAuthLogger } from "./cf.ts";
-import { assertFreshZone, checkInstallResume, type Cloudflare, newMind, stageNameOf } from "./new-mind.ts";
+import { cfAuthLogger, type Cloudflare, type Answer } from "./cf.ts";
+import { assertFreshZone, checkInstallResume, newMind, stageNameOf } from "./new-mind.ts";
 
 const ACCOUNT_ID = "a".repeat(32);
 const SHA_A = "1".repeat(40);
@@ -77,10 +77,9 @@ void test("newMind rejects invalid inputs via MindConfig schema", async () => {
   );
 });
 
-function mockCf(
-  overrides: Partial<Record<string, { status: number; result?: unknown; error?: string }>> = {},
-): Cloudflare {
-  const defaults: Record<string, { status: number; result?: unknown; error?: string }> = {
+type Reply = Pick<Answer, "status"> & Partial<Answer>;
+function mockCf(overrides: Record<string, Reply> = {}): Cloudflare {
+  const defaults: Record<string, Reply> = {
     [`GET /accounts/${ACCOUNT_ID}/workers/scripts/iterate-example-com-boundary/settings`]: { status: 404 },
     "GET /zones/zone-1/dns_records": { status: 200, result: [] },
     "GET /zones/zone-1/workers/routes": { status: 200, result: [] },
@@ -89,7 +88,7 @@ function mockCf(
   return async (method, path) => {
     const key = `${method} ${path}`;
     if (!(key in table)) throw new Error(`unexpected cf call: ${key}`);
-    return table[key]!;
+    return { error: "", total: 0, result: undefined, ...table[key]! };
   };
 }
 
@@ -213,19 +212,33 @@ void test("resume checks the active account and saved config even before both ro
     bindings: Object.entries({ ITERATE: { ...m, zones: [domain] }, DEPLOY_CONFIG: m })
       .map(([name, value]) => ({ name, type: "plain_text", text: JSON.stringify(value) })),
   });
-  const resume = (settings?: unknown, zones = [zone], account = ACCOUNT_ID, routes: unknown[] = []) =>
+  const resume = (
+    settings?: unknown,
+    zones = [zone],
+    account = ACCOUNT_ID,
+    routes: unknown[] = [],
+    dns: Answer = { status: 200, result: [], total: 0, error: "" },
+  ) =>
     checkInstallResume(async (method, path) => {
       assert.equal(method, "GET");
+      if (path === "/zones/zone/dns_records") return dns;
       const result = path.startsWith("/zones?") ? zones
         : path === "/zones/zone/workers/routes" ? routes
         : path === `/accounts/${ACCOUNT_ID}/workers/scripts/iterate-example-com-boundary/settings` ? settings
         : assert.fail(path);
       return { status: result === undefined ? 404 : 200, result, total: Array.isArray(result) ? result.length : 0, error: "" };
     }, config, domain, account);
+  const existingDns = { status: 200, result: [{ id: "rec-1", name: domain, type: "A" }], total: 1, error: "" };
 
   await resume();
   await resume(placeholder);
-  await resume(deployed(config), [zone], ACCOUNT_ID, [{ pattern: domain + "/*", script: "iterate-example-com-boundary" }]);
+  await resume(deployed(config), [zone], ACCOUNT_ID, [], existingDns);
+  await resume(deployed(config), [zone], ACCOUNT_ID, [{ pattern: domain + "/*", script: "iterate-example-com-boundary" }], existingDns);
+  await assert.rejects(resume(undefined, [zone], ACCOUNT_ID, [], existingDns), /existing DNS records/);
+  await assert.rejects(resume(placeholder, [zone], ACCOUNT_ID, [], existingDns), /existing DNS records/);
+  await assert.rejects(resume(undefined, [zone], ACCOUNT_ID, [], { status: 200, result: [], total: 1, error: "" }), /existing DNS records/);
+  await assert.rejects(resume(placeholder, [zone], ACCOUNT_ID, [], { status: 500, result: undefined, total: 0, error: "DNS error" }), /failed reading DNS records/);
+  await assert.rejects(resume(undefined, [zone], ACCOUNT_ID, [], { status: 200, result: {}, total: 0, error: "" }), /failed reading DNS records/);
   await assert.rejects(resume(undefined, [zone], other), /account mismatch/);
   await assert.rejects(resume(undefined, [{ ...zone, account: { id: other } }]), /one active zone/);
   await assert.rejects(resume(undefined, [{ ...zone, status: "pending" }]), /one active zone/);
