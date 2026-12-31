@@ -46,12 +46,18 @@ export async function assertFreshZone(cf: Cloudflare, zoneId: string, accountId:
 
 // An install can stop before the boundary exists, during Alchemy's placeholder upload
 // (before stack.ts creates any DNS), or after the real boundary exists.
-export async function checkInstallResume(cf: Cloudflare, config: MindConfig, domain: string, account?: string) {
+export async function checkInstallResume(
+  cf: Cloudflare, config: MindConfig, domain: string, kernelRef: string, account?: string,
+) {
   const { accountId, zones } = config.cloudflare;
   const { stageName } = config.alchemy;
   if (account && account !== accountId) throw Error("Cloudflare account mismatch");
   if (config.controlPlaneHostname !== "iterate." + domain || zones.length !== 1 || zones[0] !== domain ||
       stageName !== stageNameOf(domain)) throw Error("Wrong install target");
+  const savedRef = config.repos.find(r => r.path === "/repos/kernel")?.ref;
+  if (!savedRef) throw Error("Saved install is missing a /repos/kernel commit SHA");
+  if (kernelRef !== savedRef)
+    throw Error(`Kernel checkout (${kernelRef}) does not match saved install (${savedRef}). Set KERNEL_SHA=${savedRef}, rebuild from INSTALL.md, and resume`);
   const zone = await activeZone(cf, domain, accountId);
   const { boundary } = namesOf(config);
   const settings = await cf("GET", `/accounts/${accountId}/workers/scripts/${boundary}/settings`);

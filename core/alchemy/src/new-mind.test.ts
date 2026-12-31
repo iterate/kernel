@@ -227,13 +227,17 @@ void test("resume checks the active account and saved config even before both ro
         : path === `/accounts/${ACCOUNT_ID}/workers/scripts/iterate-example-com-boundary/settings` ? settings
         : assert.fail(path);
       return { status: result === undefined ? 404 : 200, result, total: Array.isArray(result) ? result.length : 0, error: "" };
-    }, config, domain, account);
+    }, config, domain, SHA_A, account);
   const existingDns = { status: 200, result: [{ id: "rec-1", name: domain, type: "A" }], total: 1, error: "" };
 
   await resume();
   await resume(placeholder);
   await resume(deployed(config), [zone], ACCOUNT_ID, [], existingDns);
   await resume(deployed(config), [zone], ACCOUNT_ID, [{ pattern: domain + "/*", script: "iterate-example-com-boundary" }], existingDns);
+  await assert.rejects(
+    checkInstallResume(async (_, path) => assert.fail(path), config, domain, "2".repeat(40), ACCOUNT_ID),
+    new RegExp(`KERNEL_SHA=${SHA_A}`),
+  );
   await assert.rejects(resume(undefined, [zone], ACCOUNT_ID, [], existingDns), /existing DNS records/);
   await assert.rejects(resume(placeholder, [zone], ACCOUNT_ID, [], existingDns), /existing DNS records/);
   await assert.rejects(resume(undefined, [zone], ACCOUNT_ID, [], { status: 200, result: [], total: 1, error: "" }), /existing DNS records/);

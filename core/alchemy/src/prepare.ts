@@ -10,10 +10,11 @@ const domain = process.env.DOMAIN?.trim().toLowerCase();
 if (!domain || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain)) throw Error("Set DOMAIN to an unused Cloudflare zone");
 const file = process.env.ITERATE_MIND_CONFIG;
 if (!file) throw Error("Set ITERATE_MIND_CONFIG");
+const kernelRef = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 const cf = cloudflare(await cloudflareToken());
 if (existsSync(file)) {
   const config = loadMindConfig();
-  await checkInstallResume(cf, config, domain, process.env.CLOUDFLARE_ACCOUNT_ID);
+  await checkInstallResume(cf, config, domain, kernelRef, process.env.CLOUDFLARE_ACCOUNT_ID);
   console.log(config.alchemy.stageName);
   process.exit(0);
 }
@@ -24,8 +25,7 @@ const testOwner = process.env.SIGNUP_TEST_OWNER;
 const owner = user?.email || testOwner;
 if (!owner) throw Error("Sign in to Cloudflare as the future owner");
 const config = await newMind({
-  domain, accountId, owner, devMind: !user?.email && !!testOwner,
-  kernelRef: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+  domain, accountId, owner, devMind: !user?.email && !!testOwner, kernelRef,
 });
 const stage = config.alchemy.stageName;
 await assertFreshZone(cf, zone.id, accountId, stage);
