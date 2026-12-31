@@ -4,7 +4,7 @@ import { codedError } from "iterate/lib";
 import { failureKind } from "iterate/platform-retry";
 import type { ItxEntrypointScope } from "core-itx";
 import type { MindState } from "./contract.ts";
-import { asksForPublication, MindProcessor } from "./processor.ts";
+import { asksForPublication, MindProcessor, publishConfig } from "./processor.ts";
 import { probedConfig, type MindPublisher } from "./publication.ts";
 import { admittedElsewhere, ModuleResolution } from "./resolution.ts";
 
@@ -97,6 +97,35 @@ describe("asksForPublication", () => {
     expect(second.newestAsking?.offset).toBe(10);
     expect(ask({ ...second, lastPublicationFactOffset: 14 }, 15).newestAsking?.offset).toBe(15);
   });
+
+  test("a pending config may import a sibling absent from the published tree", () => {
+    const state = { ...emptyState(), published: { commits: { "/repos/config": ENTRY_SHA } } };
+    expect(asksForPublication(state, "/repos/helper", UI_SHA)).toBe(false);
+    state.unpublishedCommits.push({ path: "/repos/config", commitOid: NEXT_SHA, offset: 12 });
+    expect(asksForPublication(state, "/repos/helper", UI_SHA)).toBe(true);
+  });
+});
+
+test.each(["normal", "birth", "existing ingress"])("publishes pointer and fact together (%s)", async mode => {
+  const tree = {
+    commits: { "/repos/config": ENTRY_SHA },
+    mainModule: "config/index.ts",
+    modules: { "config/index.ts": { identity: "id:entry", classes: [] } },
+    missing: [],
+  };
+  const append = vi.fn<MindPublisher["appendAsPlatform"]>().mockResolvedValue([]);
+  if (mode === "existing ingress") append.mockRejectedValueOnce(codedError("IDEMPOTENCY_CONFLICT", "ingress exists"));
+  const publisher = { head: vi.fn(), admitted: vi.fn(), appendAsPlatform: append, bootstrapFromSeed: vi.fn() };
+  const trigger = { path: "/repos/config", commitOid: ENTRY_SHA };
+  await publishConfig(publisher, baseConfigured().entry, tree, 7, trigger, mode !== "normal");
+  expect(append).toHaveBeenCalledTimes(mode === "existing ingress" ? 2 : 1);
+  for (const [i, batch] of append.mock.calls.entries()) {
+    expect(batch.map(e => e.idempotencyKey)).toEqual([
+      "mind/config-modules:tree", "mind/config-pointer:7",
+      ...(i === 0 && mode !== "normal" ? ["itx/ingress-configured"] : []),
+      "mind/publication:7",
+    ]);
+  }
 });
 
 test.each([false, true])("birth publishes real seeded commits once, pins imports, and pulls apps without waiting for a second publication (resume=%s)", async (resume) => {

@@ -64,7 +64,9 @@ export const asksForPublication = (
     explicit ||
     !state.published ||
     state.publicationRefused ||
-    ((path === state.configured?.entry.repo || Object.hasOwn(state.published.commits, path)) &&
+    ((path === state.configured?.entry.repo ||
+      Object.hasOwn(state.published.commits, path) ||
+      state.unpublishedCommits.length > 0) &&
       state.published.commits[path] !== commitOid)
   );
 };
@@ -581,19 +583,20 @@ export async function publishConfig(
 ) {
   const key = await sha256Hex(treeKeyOf(commits));
   const pointer = configPointer({ commits, key, entry }, mainModule, { generation, modules });
-  if (installIngress) {
-    try {
-      await publisher.appendAsPlatform(...pointer, ingressToConfig());
-    } catch (error) {
-      if (errorCode(error) !== "IDEMPOTENCY_CONFLICT") throw error;
-      await landOnce(publisher, ...pointer);
-    }
-  } else await landOnce(publisher, ...pointer);
-  await landOnce(publisher, {
+  const updated: StreamEventInput = {
     type: "events.iterate.com/mind/worker-updated",
     idempotencyKey: `mind/publication:${generation}`,
     payload: { trigger, commits, generation, modules, ...(missing.length > 0 && { missing }) },
-  });
+  };
+  if (installIngress) {
+    try {
+      await publisher.appendAsPlatform(...pointer, ingressToConfig(), updated);
+      return;
+    } catch (error) {
+      if (errorCode(error) !== "IDEMPOTENCY_CONFLICT") throw error;
+    }
+  }
+  await landOnce(publisher, ...pointer, updated);
 }
 
 async function landOnce(publisher: MindPublisher, ...events: StreamEventInput[]): Promise<void> {
