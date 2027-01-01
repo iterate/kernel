@@ -7,14 +7,16 @@ defineItxHost({ firstPartyFacets: {}, roots: {} });
 const typescript = "interface Actor { ping(): Promise<string> }";
 const actor = { match: "itx.box.peer", target: "itx.builtins.facets.get('test')", description: "Test peer", context: "/" };
 const provider = { match: "itx.describe", target: "itx.builtins.kv.get", context: "/", byConfig: true as const };
-const rows = [actor, provider, { ...actor, match: "itx.hidden", target: null }];
+const service = { ...actor, match: "itx.box", target: "itx.builtins.box", typescript };
+const rows = [actor, service, provider, { ...actor, match: "itx.hidden", target: null }];
 
 test("actor discovery uses the caller's script rows and never invokes the peer", async () => {
   const resolver = new ItxExpressionResolver({
     path: "/",
     caller: () => ({ principal: null }),
-    rewriteRules: () => [{ ...normalizeRewriteRuleConfigured(provider), byConfig: true }],
+    rewriteRules: () => [normalizeRewriteRuleConfigured(service), { ...normalizeRewriteRuleConfigured(provider), byConfig: true }],
     builtIns: {
+      box: { child: { describe: () => ({ description: "Child", typescript }) } },
       rewriteRules: { forScripts: () => rows },
       kv: { get: (input: { name: string }) => input.name === actor.match ? typescript : "" },
     },
@@ -26,9 +28,10 @@ test("actor discovery uses the caller's script rows and never invokes the peer",
     },
   });
   const root = await resolver.invoke("itx.describe()");
-  expect(root).toMatchObject({ description: actor.match, typescript: expect.stringContaining('"box"') });
+  expect(root).toMatchObject({ description: expect.stringContaining(actor.match), typescript: expect.stringContaining('"box"') });
   expect(JSON.stringify(root)).not.toContain("hidden");
   await expect(resolver.invoke("itx.box.peer.describe()")).resolves.toEqual({ description: actor.description, typescript });
+  await expect(resolver.invoke("itx.box.child.describe()")).resolves.toEqual({ description: "Child", typescript });
   await expect(resolver.invoke("itx.hidden.describe()")).rejects.toThrow("No visible actor");
 });
 

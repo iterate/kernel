@@ -120,9 +120,9 @@ export function normalizeSecretOAuth(
   meld?: { path: string; from: { controlPlaneHostname: string; identity?: "simple" } },
 ): NormalizedSecretOAuthOptions {
   if (!isRecord(given)) throw new Error("secrets.beginOAuth: options is an object");
-  const isMeld = given.meld === true;
+  const isMeld = given.meld !== undefined;
   if (given.programmatic === true && !isMeld)
-    throw codedError("INVALID_INPUT", "secrets.beginOAuth: programmatic requires meld: true");
+    throw codedError("INVALID_INPUT", "secrets.beginOAuth: programmatic requires a meld hostname");
   let ofMeld: Record<string, unknown> | null = null;
   if (isMeld) {
     const disallowed = Object.keys(given).filter(
@@ -131,19 +131,17 @@ export function normalizeSecretOAuth(
     if (cloud || disallowed.length)
       throw codedError(
         "INVALID_INPUT",
-        `secrets.beginOAuth: with meld: true, only urls, next and programmatic may be passed`,
+        `secrets.beginOAuth: with a meld hostname, only urls, next and programmatic may be passed`,
       );
-    const peer = meld?.path.match(/^\/secrets\/meld\.(.+)$/)?.[1];
-    if (!meld || !peer)
-      throw codedError(
-        "INVALID_INPUT",
-        "secrets.beginOAuth: meld requires a /secrets/meld.<hostname> path",
-      );
-    const { options: canonical } = meldOAuthOptions({
-      to: peer,
+    if (!meld || typeof given.meld !== "string")
+      throw codedError("INVALID_INPUT", "secrets.beginOAuth: specify the meld peer hostname");
+    const { path, options: canonical } = meldOAuthOptions({
+      to: given.meld,
       from: meld.from,
       urls: given.urls === undefined ? undefined : originsOf(given.urls),
     });
+    if (path !== meld.path)
+      throw codedError("INVALID_INPUT", "secrets.beginOAuth: secret and meld peer must match");
     ofMeld = {
       ...canonical,
       ...(given.next !== undefined && { next: given.next }),

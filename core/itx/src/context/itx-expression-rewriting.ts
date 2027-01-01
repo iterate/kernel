@@ -959,8 +959,14 @@ export class ItxExpressionResolver {
       const query = !extraArgs.length && actorQuery(typeof call === "string" ? parse(call) : call);
       if (query) {
         const { base, name } = query;
-        const rows = await this.invoke([...base, "rewriteRules", ["forScripts"]]);
-        return await describeActor(name, rows as RewriteRuleListEntry[], async (actor) =>
+        const rows = await this.invoke([...base, "rewriteRules", ["forScripts"]]) as RewriteRuleListEntry[];
+        // A named actor owns its RPC properties. Only registered names and namespaces
+        // (including masked rows) belong to the directory.
+        const parent = name.slice(0, name.lastIndexOf("."));
+        if (rows.some(r => r.match === parent && r.target && r.typescript) &&
+            !rows.some(r => r.match === name || r.match.startsWith(name + ".")))
+          return (await this.#dispatch(call, extraArgs)).value;
+        return await describeActor(name, rows, async (actor) =>
           (await this.invoke([...base, ["describe", actor]])) as string,
         );
       }

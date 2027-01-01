@@ -1107,7 +1107,7 @@ export class SecretDurableObject extends DurableObject<Env> {
         ? nextOrigin.origin
         : null;
     const client = isRecord(options) && isRecord(options.client) ? options.client : null;
-    if (isRecord(options) && (options.meld === true || options.programmatic === true) && client)
+    if (isRecord(options) && (options.meld !== undefined || options.programmatic === true) && client)
       throw codedError(
         "INVALID_INPUT",
         "secrets.beginOAuth: meld grants cannot use a Cloud client",

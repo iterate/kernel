@@ -101,7 +101,7 @@ test("programmatic canonical meld beginOAuth returns provider URL, refuses brows
   const { secretOf, call } = harness();
   const secret = secretOf(MELD_PATH);
   const begun = await beginOAuth(secret, MELD_PATH, {
-    meld: true,
+    meld: PEER,
     urls: ["https://extra.example.com/api"],
     programmatic: true,
   });
@@ -212,11 +212,11 @@ test("programmatic canonical meld beginOAuth returns provider URL, refuses brows
   expect(replay.status).toBe(400);
 });
 
-test("meld: true derives simple vs signed clientId from vault config and keeps peer origin plus extra urls on start", async () => {
+test("meld: PEER derives simple vs signed clientId from vault config and keeps peer origin plus extra urls on start", async () => {
   const { secretOf } = harness("simple");
   const secret = secretOf(MELD_PATH);
   const begun = await beginOAuth(secret, MELD_PATH, {
-    meld: true,
+    meld: PEER,
     urls: ["https://extra.example.com/hook"],
     next: `https://${HOST}/done`,
   });
@@ -234,25 +234,28 @@ test("meld: true derives simple vs signed clientId from vault config and keeps p
   expect(providerUrl.searchParams.get("scope")).toBe("meld");
 });
 
-test("meld: true and programmatic: true reject invalid paths, overrides, cloud, anyoneWithLink, and bare programmatic", async () => {
+test("meld: PEER and programmatic: true reject invalid paths, overrides, cloud, anyoneWithLink, and bare programmatic", async () => {
   const { secretOf } = harness();
   const cases: [string, Record<string, unknown>][] = [
-    ["/secrets/gmail", { meld: true }],
-    ["/secrets/gmail", { meld: true, programmatic: true }],
-    [`/secrets/meld.${HOST}`, { meld: true }],
-    [`/secrets/meld.bad_host`, { meld: true }],
+    [MELD_PATH, { meld: true }],
+    [MELD_PATH, { meld: "other.example.com" }],
+    [MELD_PATH, { meld: HOST }],
+    ["/secrets/gmail", { meld: PEER }],
+    ["/secrets/gmail", { meld: PEER, programmatic: true }],
+    [`/secrets/meld.${HOST}`, { meld: PEER }],
+    [`/secrets/meld.bad_host`, { meld: PEER }],
     [MELD_PATH, { ...MELD.options, programmatic: true }],
-    [MELD_PATH, { meld: true, authorizationEndpoint: `https://${PEER}/other` }],
-    [MELD_PATH, { meld: true, tokenEndpoint: `https://${PEER}/other` }],
-    [MELD_PATH, { meld: true, clientId: "https://other.example.com/.well-known/iterate-client" }],
-    [MELD_PATH, { meld: true, scope: "meld admin" }],
-    [MELD_PATH, { meld: true, extra: { resource: `https://${PEER}/other` } }],
-    [MELD_PATH, { meld: true, anyoneWithLink: true }],
-    [MELD_PATH, { meld: true, next: "https://evil.example.net/cb" }],
+    [MELD_PATH, { meld: PEER, authorizationEndpoint: `https://${PEER}/other` }],
+    [MELD_PATH, { meld: PEER, tokenEndpoint: `https://${PEER}/other` }],
+    [MELD_PATH, { meld: PEER, clientId: "https://other.example.com/.well-known/iterate-client" }],
+    [MELD_PATH, { meld: PEER, scope: "meld admin" }],
+    [MELD_PATH, { meld: PEER, extra: { resource: `https://${PEER}/other` } }],
+    [MELD_PATH, { meld: PEER, anyoneWithLink: true }],
+    [MELD_PATH, { meld: PEER, next: "https://evil.example.net/cb" }],
     [
       MELD_PATH,
       {
-        meld: true,
+        meld: PEER,
         client: { cloud: "github", origin: "https://cloud.iterate.com" },
       },
     ],
@@ -273,9 +276,9 @@ test("POST callback refuses browser attempts, state with start, non-canonical st
   const { secretOf, call } = harness();
   const tokenCalls = mockTokenEndpoint(() => Response.json({ access_token: "never" }));
 
-  // Browser attempt (meld: true without programmatic: true) returns start link, and POST callback refuses it.
+  // Browser attempt (meld: PEER without programmatic: true) returns start link, and POST callback refuses it.
   const browserSecret = secretOf(MELD_PATH);
-  const browserBegun = await beginOAuth(browserSecret, MELD_PATH, { meld: true });
+  const browserBegun = await beginOAuth(browserSecret, MELD_PATH, { meld: PEER });
   if ("refused" in browserBegun) throw new Error("unexpected refusal");
   expect(new URL(browserBegun.result.authorizationUrl).pathname).toBe(SECRET_OAUTH_START_PATH);
 
@@ -292,7 +295,7 @@ test("POST callback refuses browser attempts, state with start, non-canonical st
 
   // Programmatic attempt: state carrying `start` or non-canonical extra field is refused.
   const progBegun = await beginOAuth(browserSecret, MELD_PATH, {
-    meld: true,
+    meld: PEER,
     programmatic: true,
   });
   if ("refused" in progBegun) throw new Error("unexpected refusal");

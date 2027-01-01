@@ -1,7 +1,7 @@
 import * as v from "valibot";
 import { sha256Hex } from "./acts.ts";
 import { publishedMindOf } from "./mind-identity-log.ts";
-import { placeholderOf, SECRET_OAUTH_CALLBACK_PATH } from "./secret-placeholder.ts";
+import { meldSecretPathOf, SECRET_OAUTH_CALLBACK_PATH } from "./secret-placeholder.ts";
 
 export const SIMPLE_IDENTITY_PATH = "/.well-known/iterate";
 export const MIND_CLIENT_PATH = "/.well-known/iterate-client";
@@ -176,10 +176,7 @@ export async function mindOfClient(
     : { mind: found.mind, hostname, simple };
 }
 
-export const meldSecretPathOf = (hostname: string) => `/secrets/meld.${hostname}`;
-
-export const meldAuthorizationOf = (hostname: string) =>
-  `Bearer ${placeholderOf(meldSecretPathOf(hostname), "accessToken")}`;
+export { meldSecretPathOf, meldAuthorizationOf } from "./secret-placeholder.ts";
 
 export function meldOAuthOptions({
   to,

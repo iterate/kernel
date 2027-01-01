@@ -108,3 +108,8 @@ export const isHostOnlyCookiePair = (pair: string) => {
   const at = pair.indexOf("=");
   return at > 0 && cookieTrimmed(pair.slice(0, at)).startsWith("__Host-");
 };
+
+export const meldSecretPathOf = (hostname: string) => `/secrets/meld.${hostname}`;
+
+export const meldAuthorizationOf = (hostname: string) =>
+  `Bearer ${placeholderOf(meldSecretPathOf(hostname), "accessToken")}`;

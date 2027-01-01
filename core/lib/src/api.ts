@@ -356,7 +356,8 @@ export type SecretOAuthOptions = {
   };
   anyoneWithLink?: boolean;
   straightToProvider?: boolean;
-  meld?: boolean;
+  /** Control-plane hostname of the OAuth peer. */
+  meld?: string;
   programmatic?: boolean;
 } & SecretUses;
 
