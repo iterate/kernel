@@ -428,7 +428,7 @@ export class SecretDurableObject extends DurableObject<Env> {
     if (held) console.info({ event: "secret.deleted", path, version: held.cell.version, revoked });
     const result = { path, ...(revoked !== undefined && { revoked }) };
     const events: SecretFact[] = nonce || (held && !this.#current())
-      ? [{ type: "events.iterate.com/secret/deleted", payload: { ...result, ...(nonce && { nonce }), ...(held?.public && { previous: held.public }) } }]
+      ? [{ type: "events.iterate.com/secret/deleted", payload: { ...result, ...(nonce && { nonce }) } }]
       : [];
     return { result, facts: events.length ? [{ path, events }] : [] };
   }
@@ -657,7 +657,7 @@ export class SecretDurableObject extends DurableObject<Env> {
       proxy: "proxy" in record ? record.proxy.url : undefined,
     });
     await this.keepListed(path);
-    const fact = await this.#setFact(path, record, publicFields, imported, by, grant?.nonce, current?.public);
+    const fact = await this.#setFact(path, record, publicFields, imported, by, grant?.nonce);
     if (version <= (this.ctx.storage.kv.get<number>("deleted-through") ?? 0))
       throw codedError("SECRET_NOT_SET", deletedWhileStored(path));
     return fact;
@@ -681,7 +681,6 @@ export class SecretDurableObject extends DurableObject<Env> {
     imported?: true,
     by?: PageCaller,
     nonce?: string,
-    previous?: Record<string, string>,
   ): Promise<SecretFact> {
     return {
       type: "events.iterate.com/secret/set",
@@ -693,7 +692,6 @@ export class SecretDurableObject extends DurableObject<Env> {
         refreshSourceSha256:
           record.refresh?.kind === "worker" ? await sha256Hex(record.refresh.source) : undefined,
         public: publicFields,
-        ...(previous && { previous }),
         imported,
         placement: record.placement,
         operations: record.operations,
