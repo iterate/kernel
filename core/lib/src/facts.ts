@@ -76,7 +76,7 @@ export function recordFacts(
 function notStored(answer: Response): Response {
   void answer.body?.cancel();
   return Response.json(
-    { refused: "this was not stored: send the same request again" },
+    { refused: "Could not confirm the event was recorded. Check the current state before retrying." },
     { status: 503, headers: { "cache-control": "no-store" } },
   );
 }
