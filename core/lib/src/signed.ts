@@ -202,6 +202,7 @@ export function envelopeOf(value: unknown): Envelope | null {
 
 export const ITERATE_STATEMENT_HEADER = "iterate-auth-statement";
 
+export const VAULT_EXCHANGE = "events.iterate.com/secret/oauth-exchange";
 export const MIND_FETCH_STATEMENT_TYPE = "events.iterate.com/mind/fetch-requested";
 
 export function mindFetchStatements(size: number) {

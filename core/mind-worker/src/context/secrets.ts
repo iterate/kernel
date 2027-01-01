@@ -47,7 +47,7 @@ export function secretsRoot(context: ItxHostRootContext, egress: Door) {
   const call = <V extends SecretVerb>(verb: V, path: string, input: SecretVerbs[V]["input"]) =>
     releasedAnswer(egress.secret(assertSecretPath(path), verb, input));
   const operated =
-    (verb: Exclude<SecretOperation, "signStatement">) =>
+    (verb: Exclude<SecretOperation, "signStatement" | "oauthClient">) =>
     (path: string, input: unknown): Promise<string | boolean> =>
       record<string | boolean>(call(verb, path, input));
   return {

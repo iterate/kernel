@@ -126,6 +126,10 @@ export function secretUseOf(
   // not narrowed, and it is the one way to lend to secrets whose paths are not known yet. Any
   // other value that is no list of paths ("", 0, false) is refused below.
   const givenLendTo = options?.lendTo;
+  if (operations.includes("oauthClient") &&
+      (operations.length !== 1 || bodyFields?.length || givenLendTo === null ||
+       (Array.isArray(givenLendTo) && givenLendTo.length) || placement !== "header"))
+    throw new Error("An OAuth client is used exclusively by the vault");
   if (givenLendTo === null)
     return {
       placement,
@@ -224,7 +228,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && !!value && !Array.isArray(value);
 }
 
-const CLIENT_AUTHS: readonly ClientAuth[] = ["client_secret_basic", "client_secret_post", "none"];
+const CLIENT_AUTHS: readonly ClientAuth[] = ["client_secret_basic", "client_secret_post", "none", "vault"];
 
 export function clientAuthOf(value: unknown): ClientAuth {
   if (value === undefined) return "client_secret_basic";

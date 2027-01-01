@@ -1,3 +1,4 @@
+import { exchangeClient } from "../oauth-exchange.ts";
 import { generateKeyPairSync, timingSafeEqual } from "node:crypto";
 import {
   SECRET_FRAMES_HEADER,
@@ -1058,10 +1059,10 @@ const [OAUTH_AUTH, OAUTH_API, OAUTH_EVIL] = ["https://auth.example.com", "https:
 const OAUTH_TOKEN = `${OAUTH_AUTH}/oauth/token`;
 const oauthRefresh = (tokenEndpoint = OAUTH_TOKEN) => ({ kind: "oauth-refresh-token", tokenEndpoint, clientAuth: "client_secret_post" });
 
-function oauthHarness() {
+function oauthHarness(auth?: object) {
   const objects = new Map<string, SecretDurableObject>();
   const env = {
-    ...VARS, APPROVALS: { getByName: () => ({ add: async () => {}, remove: async () => {} }) },
+    ...VARS, AUTH: auth, APPROVALS: { getByName: () => ({ add: async () => {}, remove: async () => {} }) },
     SECRET: { getByName: (n: string) => objects.get(n) ?? objects.set(n, new SecretDurableObject(fakeState(n) as never, env as never)).get(n)! },
   };
   const call = (p: string, verb: string, arg?: unknown) => env.SECRET.getByName(p).secret(p, verb, arg);
@@ -1079,7 +1080,7 @@ function oauthHarness() {
     const cb = `${provider.searchParams.get("redirect_uri")}?state=${encodeURIComponent(provider.searchParams.get("state")!)}&code=initial-code`;
     return { html, done: await visit(cb, cookie) };
   };
-  return { call, use, complete };
+  return { call, use, complete, visit, objects };
 }
 
 test("standard OAuth separates tokenEndpoint from API urls, defaults urls, and refreshes without leaking tokens", async () => {
@@ -1167,4 +1168,85 @@ test("secrets.set and borrowed clientSecret cannot exfiltrate material, and GitH
     { url: "https://api.github.com/app/installations/67890/access_tokens", authorization: expect.stringMatching(/^Bearer [^.]+\.[^.]+\.[^.]+$/), redirect: "manual" },
     { url: "https://api.github.com/repos/org/repo", authorization: "Bearer ghs-token-aaaa", redirect: "manual" },
   ]]);
+});
+
+test("ordinary OAuth keeps a borrowed client, code, access token and rotated grant inside the vaults", async () => {
+  const path = "/secrets/borrowed", app = "/secrets/issuer-client";
+  const endpoint = "https://iterate.issuer.example/secrets/oauth/clients/issuer-client";
+  const principal = { kind: "mind", actor: "borrower", hostname: "iterate.example.com" };
+  const auth = {
+    sign: async (statement: object) => ({ statement }),
+    verify: async ({ statement }: { statement: object }) => ({ statement, signer: { principal } }),
+  };
+  const { call, use, visit, objects } = oauthHarness(auth);
+  const config = JSON.stringify({
+    clientId: "example", tokenEndpoint: OAUTH_TOKEN, authorizationEndpoint: OAUTH_AUTH + "/authorize",
+    policy: "https://issuer.example/policy", urls: [OAUTH_API], clientAuth: "client_secret_post",
+    profiles: [{ url: OAUTH_API + "/me", fields: ["account.id"] }],
+  });
+  const registration = {
+    operations: ["oauthClient"], urls: [OAUTH_AUTH, OAUTH_API], material: { config, clientSecret: "test-private" },
+  };
+  await call(app, "set", registration);
+  await expect(call(app, "set", { ...registration, lendTo: null })).rejects.toThrow(/exclusively/);
+  await expect(call(app, "oauthClient")).rejects.toThrow(/verb/);
+  expect((await use(app, OAUTH_TOKEN, "clientSecret")).status).toBe(403);
+  const exposed: unknown[] = [];
+  const calls: URLSearchParams[] = [];
+  const resources: (string | null)[] = [];
+  const policy = async (req: Request) => {
+    exposed.push(await req.json());
+    return Response.json({ scope: "read" });
+  };
+  const provider = async (req: Request) => {
+    if (req.url === OAUTH_API + "/me")
+      return Response.json({ account: { id: "verified", access_token: "hidden-child" }, id_token: "hidden-id" });
+    if (req.url !== OAUTH_TOKEN) throw Error("unexpected upstream");
+    calls.push(new URLSearchParams(await req.text()));
+    return Response.json({
+      access_token: "test-access-" + calls.length, refresh_token: "test-refresh-" + calls.length,
+      expires_in: calls.length === 1 ? 1 : 3600, scope: "read", id_token: "hidden-id",
+    });
+  };
+  const issuer = (req: Request) => exchangeClient(req, policy, {
+    auth: auth as never, key: "test-issuer",
+    client: (name) => objects.get(name)!.oauthClient(name), send: provider,
+  });
+  vi.stubGlobal("fetch", async (req: Request) => {
+    if (req.url === endpoint) return issuer(req);
+    if (req.url !== OAUTH_API + "/resource") throw Error("unexpected egress");
+    resources.push(req.headers.get("authorization"));
+    return new Response("ok");
+  });
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  const options = { authorizationEndpoint: endpoint + "/authorize", tokenEndpoint: endpoint,
+    clientId: "opaque-loan", clientAuth: "vault", urls: [OAUTH_API], scope: "read" };
+  await expect(call(path, "beginOAuth", { ...options, placement: "url" })).rejects.toThrow(/header/);
+  const { result } = await call(path, "beginOAuth", options) as { result: { authorizationUrl: string } };
+  const start = await visit(result.authorizationUrl);
+  const html = await start.text();
+  const cookie = start.headers.get("set-cookie")!.split(";")[0];
+  const link = html.match(/<a class="button" href="([^"]+)">Continue<\/a>/)![1].replaceAll("&#38;", "&");
+  const consent = await issuer(new Request((await visit(link, cookie)).headers.get("location")!));
+  const upstream = new URL(consent.headers.get("location")!);
+  const back = new URL(upstream.searchParams.get("redirect_uri")!);
+  back.searchParams.set("state", upstream.searchParams.get("state")!);
+  back.searchParams.set("code", "test-upstream-code");
+  const returned = await issuer(new Request(back, { headers: { cookie: consent.headers.get("set-cookie")!.split(";")[0] } }));
+  const callback = returned.headers.get("location")!;
+  expect(callback).not.toContain("test-upstream-code");
+  const done = await visit(callback, cookie);
+  exposed.push(await done.text(), [...done.headers], await call(path, "describe"), await call(app, "describe"));
+  expect(done.status).toBe(200);
+  const requests = await Promise.all([use(path, OAUTH_API + "/resource"), use(path, OAUTH_API + "/resource")]);
+  expect(requests.map(r => r.status)).toEqual([200, 200]);
+  expect(resources).toEqual(["Bearer test-access-2", "Bearer test-access-2"]);
+  expect(calls).toHaveLength(2);
+  expect(calls[0].get("code")).toBe("test-upstream-code");
+  expect(calls[0].get("client_secret")).toBe("test-private");
+  expect(calls[1].get("refresh_token")).toBe("test-refresh-1");
+  expect((await use(path, OAUTH_API + "/resource", "refreshToken")).status).toBe(403);
+  expect((await use(path, OAUTH_EVIL)).status).toBe(403);
+  expect(JSON.stringify(exposed)).toContain("verified");
+  expect(JSON.stringify(exposed)).not.toMatch(/test-(access|refresh|private|upstream)|hidden-|code_verifier/);
 });

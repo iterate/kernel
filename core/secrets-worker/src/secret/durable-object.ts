@@ -1,3 +1,4 @@
+import { borrowClient, oauthClientOf } from "../oauth-exchange.ts";
 import { DurableObject, env } from "cloudflare:workers";
 import type {
   SecretBodyField,
@@ -579,6 +580,11 @@ export class SecretDurableObject extends DurableObject<Env> {
       grant?: Omit<Completed, "version">;
     },
   ): Promise<SecretFact> {
+    if (record.operations.includes("oauthClient")) {
+      if (!("material" in record) || publicFields || this.#rule())
+        throw codedError("INVALID_INPUT", "An OAuth client requires private, dedicated material");
+      oauthClientOf(record);
+    }
     if ("material" in record && record.operations.includes("signStatement")) {
       if (record.refresh)
         throw codedError("INVALID_INPUT", `secrets: ${path} is made to sign, so it has no refresh`);
@@ -735,7 +741,20 @@ export class SecretDurableObject extends DurableObject<Env> {
     return { material, urls: cell.urls, refresh: cell.refresh, ...useOf(cell) };
   }
 
+  // Only our own secrets service holds this namespace. Never expose this as a SecretVerb.
+  async oauthClient(path: string): Promise<SecretRecord> {
+    this.#pathOf(path);
+    if (this.#rule()) throw new SecretRefused(unopened(path));
+    const held = this.#current();
+    if (!held) throw new SecretRefused(unopened(path));
+    const record = await this.#opened(path, held);
+    if ("proxy" in record || !record.operations.includes("oauthClient")) throw new SecretRefused(unopened(path));
+    return record;
+  }
+
   async #open(path: string, current: Current): Promise<SecretRecord> {
+    if (current.cell.operations?.includes("oauthClient"))
+      throw new SecretRefused("An OAuth client is used exclusively by the vault");
     if (current.cell.byProxy)
       throw new SecretRefused(`secrets: ${path} goes by proxy and holds no value here`);
     const record = await this.#opened(path, current);
@@ -1226,7 +1245,9 @@ export class SecretDurableObject extends DurableObject<Env> {
         input.code,
         async (exchange) => {
           assertPinnedTokenEndpoint(exchange.url, pending.options.tokenEndpoint);
-          const response = await dispatch(exchange);
+          const response = pending.options.clientAuth === "vault"
+            ? await borrowClient(this.env.AUTH, exchange, pending.options.urls, dispatch)
+            : await dispatch(exchange);
           denied = response.status >= 400 && response.status < 500;
           const answer: unknown = await response
             .clone()
@@ -2227,7 +2248,9 @@ export class SecretDurableObject extends DurableObject<Env> {
           (exchange) => {
             assertPinnedTokenEndpoint(exchange.url, refresh.tokenEndpoint);
             console.info({ event: "secret.refresh-request", path, url: new URL(exchange.url).origin });
-            return dispatch(exchange);
+            return refresh.clientAuth === "vault"
+              ? borrowClient(this.env.AUTH, exchange, urls, dispatch)
+              : dispatch(exchange);
           },
           this.#clientSecretOf(path),
         );

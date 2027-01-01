@@ -3,12 +3,13 @@ import {
   envelopeOf,
   statementHashOf,
   statementOf,
+  VAULT_EXCHANGE,
   verifySignature,
 } from "iterate/signed";
 import type { Verified } from "iterate/workers";
 import { configOf, type Env, issuerOf } from "./env.ts";
 import { isMember } from "./members.ts";
-import { isForThisMind, mindKeyOf } from "./minds.ts";
+import { isForThisMind, mindKeyOf, mindSignerOf } from "./minds.ts";
 import { stackKeyOf } from "./stack-key.ts";
 
 const MAX_LIFETIME_MS = 24 * 3600 * 1000;
@@ -30,7 +31,7 @@ export type KnownKey = {
 export async function verifiedStatement(
   env: Env,
   value: unknown,
-  { once = true } = {},
+  { once = true, exchange = false } = {},
 ): Promise<
   | (Exclude<Verified, { refused: string }> & {
       paths?: string[];
@@ -41,10 +42,29 @@ export async function verifiedStatement(
 > {
   const envelope = envelopeOf(value);
   if (!envelope) return { refused: "not an envelope: { statement, signature }" };
-  // The stack's own key signs for others to check, never a statement to this stack.
-  if (envelope.signature.key === (await stackKeyOf(env)).key)
-    return { refused: "the stack's own key signs for others, not for this stack" };
-  const key = (await knownKey(env, envelope.signature.key)) || (await mindKeyOf(env, envelope));
+  const stack = await stackKeyOf(env);
+  const local = envelope.signature.key === stack.key;
+  let key: KnownKey | { refused: string } | null;
+  if (exchange) {
+    // Only the vault may ask for this check. No member keys or event append rights.
+    const fields = statementOf(envelope.statement);
+    if ("refused" in fields || fields.type !== VAULT_EXCHANGE ||
+        fields.at >= fields.expires || fields.expires - fields.at > 60_000)
+      return { refused: "expected a short-lived vault exchange" };
+    if (local) {
+      const { mindId: actor, controlPlaneHostname: hostname } = configOf(env);
+      if (fields.from !== actor || fields.fromHost !== hostname) return { refused: "wrong local issuer" };
+      key = { principal: { kind: "mind", actor, hostname }, format: "ML-DSA-65", publicKey: stack.publicKey, label: "vault" };
+    } else {
+      const remote = await mindSignerOf(env, envelope);
+      if (!remote || "refused" in remote) return remote ?? { refused: "expected a mind" };
+      if (isForThisMind(remote.mind, configOf(env))) return { refused: "wrong local key" };
+      key = remote.key;
+    }
+  } else {
+    if (local) return { refused: "the stack's own key signs for others, not for this stack" };
+    key = (await knownKey(env, envelope.signature.key)) || (await mindKeyOf(env, envelope));
+  }
   if (!key) return { refused: UNKNOWN_KEY };
   if ("refused" in key) return key;
   if (key.format !== envelope.signature.format)

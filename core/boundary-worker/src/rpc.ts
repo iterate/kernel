@@ -1,3 +1,4 @@
+import { VAULT_EXCHANGE } from "iterate/signed";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { requestWithOwnedBody } from "core-itx/request-body";
 import {
@@ -244,6 +245,7 @@ export class Door extends WorkerEntrypoint<Env, DoorProps> implements DoorServic
   // Always require an explicit target mind on signed statements.
   async signForMind(input: Parameters<DoorService["signForMind"]>[0]) {
     if (!input?.mind) throw codedError("INVALID_INPUT", "signForMind names the mind it is for");
+    if (input.type === VAULT_EXCHANGE) throw codedError("FORBIDDEN", "Only the vault signs an OAuth exchange");
     return this.env.AUTH.sign(input);
   }
 

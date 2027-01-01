@@ -146,7 +146,7 @@ export interface AuthService {
   identityLog(hostname: string, after: string | null): Promise<Response>;
   identityFactsToDeliver(): Promise<IdentityFact[]>;
   identityFactsDelivered(ids: string[]): Promise<void>;
-  verify(envelope: Envelope): Promise<Verified>;
+  verify(envelope: Envelope, purpose?: "oauth-exchange"): Promise<Verified>;
   sign(input: {
     mind?: string;
     path: string;
@@ -269,6 +269,7 @@ export type SecretCall = <V extends SecretVerb>(
 ) => Promise<SecretVerbs[V]["answer"]>;
 
 export interface SecretsService {
+  exchange(request: Request, policy: (request: Request) => Promise<Response>): Promise<Response>;
   fetch(request: Request): Promise<Response>;
   secret: SecretCall;
   listSecrets(): Promise<SecretDescription[]>;

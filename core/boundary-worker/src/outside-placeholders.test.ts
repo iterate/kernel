@@ -121,3 +121,12 @@ function stackOf() {
       boundaryResponse(new Request(url, init), env, ctx, mind),
   };
 }
+
+test("the public app route cannot receive a vault policy stamp from the network", async () => {
+  const stack = stackOf();
+  await stack.answered("https://app.example.com/clients/example/policy", {
+    method: "POST", headers: { "x-itx-oauth-policy": "/secrets/client" }, body: "{}",
+  });
+  expect(stack.reached).toHaveLength(1);
+  expect(stack.reached[0].headers).not.toHaveProperty("x-itx-oauth-policy");
+});

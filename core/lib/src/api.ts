@@ -206,7 +206,7 @@ export type SecretMaterial = string | Record<string, unknown>;
 
 export type SecretProxy = { mind: string; url: string };
 
-export type ClientAuth = "client_secret_basic" | "client_secret_post" | "none";
+export type ClientAuth = "client_secret_basic" | "client_secret_post" | "none" | "vault";
 
 export type SecretRefresh =
   | {
@@ -240,6 +240,7 @@ export type SecretCatalogEntry = {
 };
 
 export const SECRET_OPERATIONS = [
+  "oauthClient",
   "signHmac",
   "verifyHmac",
   "verifyEquals",

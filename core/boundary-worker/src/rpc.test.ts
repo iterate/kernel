@@ -1,3 +1,4 @@
+import { VAULT_EXCHANGE } from "iterate/signed";
 import { SECRET_USE_HEADER } from "iterate/secret-placeholder";
 import { meldAuthorizationOf, meldSecretPathOf } from "iterate/simple-identity";
 import type { AuthService, SecretsService } from "iterate/workers";
@@ -66,4 +67,12 @@ test("Door omits removed Cloud methods while keeping signForMind, approveMeld, a
   const forwarded = vi.mocked(env.SECRET_USE.fetch).mock.calls[0]?.[0] as Request;
   expect(forwarded.headers.get(SECRET_USE_HEADER)).toBe(meldSecretPathOf("iterate.peer.example"));
   expect(forwarded.headers.get("authorization")).toBe(meldAuthorizationOf("iterate.peer.example"));
+});
+
+test("application code cannot mint a vault proof", async () => {
+  const { door, env } = makeDoor({});
+  await expect(door.signForMind({
+    mind: "b".repeat(64), path: "/secrets/app", type: VAULT_EXCHANGE,
+  })).rejects.toThrow("Only the vault");
+  expect(env.AUTH.sign).not.toHaveBeenCalled();
 });

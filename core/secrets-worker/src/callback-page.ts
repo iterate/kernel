@@ -112,7 +112,9 @@ export function useLines(
           ),
         ]
       : []),
-    use.operations.length
+    use.operations.includes("oauthClient")
+      ? "<p>Only the vault may use this client for OAuth authorization and refresh. Check the client configuration and resource origins before saving.</p>"
+      : use.operations.length
       ? `<p>The mind may sign and verify with it: ${use.operations.join(", ")}.</p>`
       : "",
     // oxlint-disable-next-line iterate/simple-truthiness-check -- null is every path; an empty list is no path

@@ -9,7 +9,7 @@ import { isControlPlaneHostname } from "iterate/mind-config";
 import { MIND_IDENTITY_PATH } from "iterate/mind-identity-log";
 import { ANONYMOUS_SESSION_PATH, BIRTH_STATUS_PATH, SDK_MODULE_PATH, TICKET_REDEEM_PATH } from "iterate/mind-ingress";
 import { ITERATE_CAUSE_HEADER, ITX_OWN_HEADER, matchesIfNoneMatch } from "iterate/lib";
-import { withoutOutsidePlaceholders } from "iterate/secret-placeholder";
+import { VAULT_EXCHANGE_PATH, withoutOutsidePlaceholders } from "iterate/secret-placeholder";
 import type { MindTarget } from "iterate/workers";
 import { boundaryConfigOf } from "./config.ts";
 import { controlPlaneApiResponse } from "./control-plane-api.ts";
@@ -71,6 +71,9 @@ export async function boundaryResponse(
         mind.fetch(own ? ownStamped(forwarded, request) : forwarded),
       ),
     );
+  // Never route the token request or the issuer response through the application.
+  if (url.pathname.startsWith(VAULT_EXCHANGE_PATH + "/"))
+    return env.SECRETS.exchange(request, (policy) => mind.fetch(policy));
   const route = controlPlaneRouteOf(url);
   if (route === "api" && url.pathname === "/api") {
     if (!isWebSocketUpgrade(request) || !request.headers.has(MIND_PROVIDE_EXTERNAL_MIND_HEADER))

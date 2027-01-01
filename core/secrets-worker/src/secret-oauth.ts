@@ -3,6 +3,7 @@ import * as v from "valibot";
 import type { ClientAuth } from "iterate/api";
 import { codedError } from "iterate/lib";
 import { base64url } from "iterate/signed";
+import { vaultClientPath } from "iterate/secret-placeholder";
 import { meldOAuthOptions } from "iterate/simple-identity";
 import {
   clientAuthOf,
@@ -197,6 +198,15 @@ export function normalizeSecretOAuth(
     for (const [key, value] of Object.entries(options.extra)) extra[key] = String(value);
   const clientSecret = typeof options.clientSecret === "string" ? options.clientSecret : "";
   clientSecretReferenceOf(clientSecret);
+  if (options.clientAuth === "vault") {
+    vaultClientPath(tokenEndpointHref);
+    if (authorizationEndpoint.href !== tokenEndpointHref + "/authorize")
+      throw codedError("INVALID_INPUT", "Use the same vault client for consent and exchange");
+    if (clientSecret || temporary || options.operations !== undefined || options.lendTo !== undefined ||
+        options.bodyFields !== undefined || options.placement === "url" || options.revocationEndpoint ||
+        options.programmatic || extra.resource)
+      throw codedError("INVALID_INPUT", "A borrowed OAuth grant only supports pinned header credentials");
+  }
   if (String(options.clientId).includes("getSecret("))
     throw codedError(
       "INVALID_INPUT",

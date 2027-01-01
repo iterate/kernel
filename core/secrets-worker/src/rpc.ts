@@ -1,9 +1,10 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { releasedAnswer } from "iterate/lib";
+import { fetchLeavingTheStack, releasedAnswer } from "iterate/lib";
 import { SECRET_FRAMES_HEADER, SECRET_PATH, SECRET_USE_HEADER } from "iterate/secret-placeholder";
 import type { SecretsService, SecretVerb, SecretVerbs } from "iterate/workers";
 import { INDEX, SET } from "./approvals-index.ts";
-import type { Env } from "./env.ts";
+import { configOf, type Env } from "./env.ts";
+import { exchangeClient } from "./oauth-exchange.ts";
 import { relayFillingFrames } from "./frame-relay.ts";
 import { secretsResponse } from "./http.ts";
 import { actsGate, secretObject } from "./objects.ts";
@@ -12,6 +13,15 @@ import { STACK_SECRET_PATHS } from "./stack-secrets.ts";
 import { waitingApprovals } from "./waiting.ts";
 
 export class Secrets extends WorkerEntrypoint<Env> implements SecretsService {
+  exchange(...[request, policy]: Parameters<SecretsService["exchange"]>) {
+    return exchangeClient(request, policy, {
+      auth: this.env.AUTH,
+      send: (outbound) => fetchLeavingTheStack(this.env, outbound, { redirect: "manual" }),
+      key: configOf(this.env).atRestKey.exposeSecret(),
+      client: (path) => secretObject(this.env, path).oauthClient(path),
+    });
+  }
+
   fetch(request: Parameters<SecretsService["fetch"]>[0]) {
     return secretsResponse(request, this.env);
   }

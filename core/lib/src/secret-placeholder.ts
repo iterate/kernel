@@ -2,6 +2,17 @@ import { cookieTrimmed } from "./lib.ts";
 
 const SECRET_NAME = String.raw`(?!\.\.?(?![a-zA-Z0-9._-]))[a-zA-Z0-9._-]+`;
 
+export const VAULT_EXCHANGE_PATH = "/secrets/oauth/clients";
+export function vaultClientUrl(hostname: string, path: string) {
+  return "https://" + hostname + VAULT_EXCHANGE_PATH + assertSecretPath(path).slice("/secrets".length);
+}
+export function vaultClientPath(target: string) {
+  const url = new URL(target);
+  const path = "/secrets" + url.pathname.slice(VAULT_EXCHANGE_PATH.length);
+  if (target !== vaultClientUrl(url.hostname, path)) throw Error("Invalid OAuth vault endpoint");
+  return path;
+}
+export const VAULT_POLICY_HEADER = "x-itx-oauth-policy";
 export const SECRET_OAUTH_CALLBACK_PATH = "/secrets/oauth/callback";
 
 export const SECRET_PATH = new RegExp(`^/secrets/${SECRET_NAME}$`);

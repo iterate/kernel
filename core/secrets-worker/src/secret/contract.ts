@@ -34,7 +34,7 @@ const StoredRefresh: v.GenericSchema<unknown, SecretRefresh> = v.union([
         );
       }),
     ),
-    clientAuth: v.picklist(["client_secret_basic", "client_secret_post", "none"]),
+    clientAuth: v.picklist(["client_secret_basic", "client_secret_post", "none", "vault"]),
     resource: v.optional(v.pipe(v.string(), v.minLength(1))),
     statuses,
   }),

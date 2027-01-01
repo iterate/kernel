@@ -63,8 +63,8 @@ export class Auth extends WorkerEntrypoint<Env> implements AuthService {
   }
 
   // a key's `paths` stay here: only the intake reads them
-  async verify(envelope: Parameters<AuthService["verify"]>[0]) {
-    const verified = await verifiedStatement(this.env, envelope);
+  async verify(envelope: Parameters<AuthService["verify"]>[0], purpose?: "oauth-exchange") {
+    const verified = await verifiedStatement(this.env, envelope, { exchange: purpose === "oauth-exchange" });
     if ("refused" in verified) return verified;
     return { signer: verified.signer, statement: verified.statement };
   }

@@ -8,6 +8,7 @@ import {
   isMindControlPlaneHostname,
   isMindId,
   MIND_FETCH_STATEMENT_TYPE,
+  VAULT_EXCHANGE,
   signedMlDsa65,
   type StackKeyDocument,
   statementText,
@@ -109,7 +110,7 @@ export async function signedByStack(
     throw new Error(
       "the mind's identity lists no working key of this stack yet, so the mind signs nothing as itself",
     );
-  const requestToItself = type === MIND_FETCH_STATEMENT_TYPE;
+  const requestToItself = type === MIND_FETCH_STATEMENT_TYPE || type === VAULT_EXCHANGE;
   if (
     mind &&
     ((!isMindId(mind) && !isMindControlPlaneHostname(mind)) ||
