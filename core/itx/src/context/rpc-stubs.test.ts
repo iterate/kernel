@@ -217,6 +217,36 @@ test.each(["close", "replace", "drop", "expiry", "failure"])("releasing the last
   expect(vi.getTimerCount()).toBe(0);
 });
 
+test("the short loan is only for subscriptions, and a callback can be paged again", async () => {
+  const { attach, close, rpcStubs, unsets } = directory();
+  const key = "subscription:updates";
+  const callback = await attach(key);
+  const named = await attach("itx.display");
+  const dispose = vi.fn();
+  const lend = (socket: WebSocket, rpcStubKey: string) => {
+    const { registration } = socket.deserializeAttachment();
+    rpcStubs.lendRpcStub({
+      rpcStubKey, registration,
+      stub: { invoke: async () => "answered", [Symbol.dispose]: dispose } as never,
+    });
+  };
+  expect(rpcStubs.onlySubscriptionStubsBorrowed()).toBe(false);
+  lend(callback, key);
+  expect(rpcStubs.onlySubscriptionStubsBorrowed()).toBe(true);
+  lend(named, "itx.display");
+  expect(rpcStubs.onlySubscriptionStubsBorrowed()).toBe(false);
+  close(named, 1000);
+  expect(rpcStubs.onlySubscriptionStubsBorrowed()).toBe(true);
+  rpcStubs.returnBorrowedRpcStubs();
+  expect(dispose).toHaveBeenCalledTimes(2);
+  expect(callback.readyState).toBe(WebSocket.OPEN);
+  lend(callback, key);
+  await expect(rpcStubs.invokeRpcStub(key, [["update"]], { principal: null })).resolves.toBe("answered");
+  expect(unsets).not.toContainEqual([key, expect.anything()]);
+  close(callback, 1000);
+  expect(dispose).toHaveBeenCalledTimes(3);
+});
+
 test("a key lost at a wake keeps its rows when its lender re-dials within the drop's grace", async () => {
   const { rpcStubs, attach, unsets, presence } = directory();
   rpcStubs.rpcStubPagerLost("subscription:page-a");

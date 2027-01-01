@@ -10,6 +10,7 @@ function fixture(name: string) {
   const hasBorrowedRpcStubs = vi.fn(() => false);
   const rpcStubs = {
     hasBorrowedRpcStubs,
+    onlySubscriptionStubsBorrowed: vi.fn(() => false),
     returnBorrowedRpcStubs: vi.fn(() => { hasBorrowedRpcStubs.mockReturnValue(false); }),
   };
   const residency = new Residency({
@@ -75,6 +76,55 @@ function withBorrowedStub() {
   residency.pinCallEnded();
   return { residency, ...rpcStubs };
 }
+
+test("a burst of subscription deliveries shares a short loan, then leaves no timer", () => {
+  const { residency, rpcStubs } = fixture("/room");
+  rpcStubs.hasBorrowedRpcStubs.mockReturnValue(true);
+  rpcStubs.onlySubscriptionStubsBorrowed.mockReturnValue(true);
+  for (let i = 0; i < 5; i++) {
+    residency.pinCallStarted("rpc-stub");
+    residency.pinCallEnded();
+    vi.advanceTimersByTime(800);
+  }
+  residency.pinCallStarted();
+  residency.pinCallEnded();
+  vi.advanceTimersByTime(199);
+  expect(rpcStubs.returnBorrowedRpcStubs).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(rpcStubs.returnBorrowedRpcStubs).toHaveBeenCalledOnce();
+  expect(residency.busy()).toBe(false);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a direct call during the subscription grace gets its full loan", () => {
+  const { residency, rpcStubs } = fixture("/room");
+  rpcStubs.hasBorrowedRpcStubs.mockReturnValue(true);
+  rpcStubs.onlySubscriptionStubsBorrowed.mockReturnValue(true);
+  residency.checkBorrowedRpcStubs();
+  vi.advanceTimersByTime(500);
+  residency.pinCallStarted("rpc-stub");
+  rpcStubs.onlySubscriptionStubsBorrowed.mockReturnValue(false);
+  vi.advanceTimersByTime(1_000);
+  residency.pinCallEnded();
+  vi.advanceTimersByTime(29_999);
+  expect(rpcStubs.returnBorrowedRpcStubs).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(rpcStubs.returnBorrowedRpcStubs).toHaveBeenCalledOnce();
+});
+
+test("a subscription timer cannot return a stub during an open response", async () => {
+  const { residency, rpcStubs } = fixture("/room");
+  rpcStubs.hasBorrowedRpcStubs.mockReturnValue(true);
+  rpcStubs.onlySubscriptionStubsBorrowed.mockReturnValue(true);
+  residency.checkBorrowedRpcStubs();
+  residency.pinCallStarted();
+  const response = untilBodyEnds(new Response("body"), () => residency.pinCallEnded()) as Response;
+  vi.advanceTimersByTime(5_000);
+  expect(rpcStubs.returnBorrowedRpcStubs).not.toHaveBeenCalled();
+  expect(await response.text()).toBe("body");
+  expect(rpcStubs.returnBorrowedRpcStubs).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
 
 test("unrelated traffic cannot renew a borrowed stub's lease", () => {
   const { residency, returnBorrowedRpcStubs } = withBorrowedStub();

@@ -504,6 +504,12 @@ export class RpcStubDirectory {
     return this.#borrowedRpcStubs.size > 0;
   }
 
+  onlySubscriptionStubsBorrowed(): boolean {
+    for (const key of this.#borrowedRpcStubs.keys())
+      if (!key.startsWith("subscription:")) return false;
+    return this.#borrowedRpcStubs.size > 0;
+  }
+
   returnBorrowedRpcStubs(): void {
     for (const rpcStubKey of this.#borrowedRpcStubs.keys()) this.#returnBorrowedRpcStub(rpcStubKey);
   }

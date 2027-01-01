@@ -22,7 +22,10 @@ type ResidencyDeps = {
     FacetHost,
     "snapshot" | "resetUnclaimedLoadedFacets" | "startFacetsTheLastIncarnationRan" | "hasPinnedFacet"
   >;
-  rpcStubs: Pick<RpcStubDirectory, "hasBorrowedRpcStubs" | "returnBorrowedRpcStubs">;
+  rpcStubs: Pick<
+    RpcStubDirectory,
+    "hasBorrowedRpcStubs" | "onlySubscriptionStubsBorrowed" | "returnBorrowedRpcStubs"
+  >;
   scriptRunsInFlight: () => number;
   reconcileAlarm: () => void;
   inboundCallsHeldChanged: () => void;
@@ -68,7 +71,7 @@ export class Residency {
   }
 
   // Borrowed stubs keep the DO resident (workerd#6800). Only using a stub renews
-  // the 30 s grace period. Other calls may hold a response open across expiry,
+  // the grace period. Other calls may hold a response open across expiry,
   // but a stream of unrelated requests must not keep a loan alive forever.
   #pinReleaseTimer: ReturnType<typeof setTimeout> | undefined;
   #pinReleaseDue = false;
@@ -103,11 +106,15 @@ export class Residency {
       return;
     }
     if (this.#pinReleaseTimer !== undefined) return;
+    // Keep a burst of deliveries together. Between bursts the subscription
+    // can page the same client over its hibernating socket. A direct loan,
+    // even alongside subscriptions, keeps the usual grace for follow-up calls.
+    const graceMs = this.#deps.rpcStubs.onlySubscriptionStubsBorrowed() ? 1_000 : 30_000;
     this.#pinReleaseTimer = setTimeout(() => {
       this.#pinReleaseTimer = undefined;
       this.#pinReleaseDue = true;
       this.checkBorrowedRpcStubs();
-    }, 30_000);
+    }, graceMs);
   }
 
   #unclaimedFacetSweepArmedFor: number | null = null;
