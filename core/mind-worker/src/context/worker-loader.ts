@@ -177,7 +177,7 @@ function applySdkCompatibilityFlags(declared: string[] | undefined, where: strin
   return [...new Set([...base, ...SDK_REQUIRED_COMPATIBILITY_FLAGS])];
 }
 
-const LOADED_CODE_FORMAT = 5;
+const LOADED_CODE_FORMAT = 6;
 let platformIdentity: string | undefined;
 const platformCodeIdentity = async () =>
   (platformIdentity ||= await sha256Hex(
